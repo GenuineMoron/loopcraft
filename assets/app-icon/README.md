@@ -1,6 +1,6 @@
 # LoopCraft app icon
 
-**Creature:** a woodpecker, engraved, with a metronome, a gear and a waveform worked into the drawing.
+**Creature:** an engraved woodpecker facing left, on a branch.
 
 **Tile:** 512 × 512 viewBox, rounded square `rx=112`, no border.
 
