@@ -95,6 +95,54 @@ pub mod wavetable {
     pub const RELEASE: usize = 12;
 }
 
+/// Additive synth parameter indexes.
+pub mod additive {
+    /// How many partials sound, 1..=32.
+    pub const HARMONICS: usize = 0;
+    /// The spectral tilt: 0 is close to a sine, 1 gives every partial the same level.
+    pub const BRIGHTNESS: usize = 1;
+    /// -1 leaves only the even partials, 1 only the odd ones.
+    pub const ODD_EVEN: usize = 2;
+    /// Where the resonance sits (0..1 is 200 Hz to 5 kHz) and how far it lifts the partials near it.
+    pub const FORMANT: usize = 3;
+    pub const FORMANT_AMOUNT: usize = 4;
+    /// How far the partials are stretched off the harmonic series, as on a stiff string or a bell.
+    pub const STRETCH: usize = 5;
+    /// How far the brightness follows the envelope: above 0 the sound darkens as the envelope
+    /// falls, below 0 it brightens.
+    pub const ENV_AMOUNT: usize = 6;
+    pub const ATTACK: usize = 7;
+    pub const DECAY: usize = 8;
+    pub const SUSTAIN: usize = 9;
+    pub const RELEASE: usize = 10;
+}
+
+/// SoundFont Player parameter indexes.
+pub mod soundfont {
+    /// The preset's place in the file, ordered by bank and program.
+    pub const PRESET: usize = 0;
+    /// 0 plays every note with the volume envelope the file gives it, 1 with the one below.
+    pub const ENVELOPE: usize = 1;
+    pub const ATTACK: usize = 2;
+    pub const DECAY: usize = 3;
+    pub const SUSTAIN: usize = 4;
+    pub const RELEASE: usize = 5;
+}
+
+/// Slicer parameter indexes. Slice `n` plays on key `ROOT_KEY + n`.
+pub mod slicer {
+    /// 0 cuts the sample into `SLICES` equal parts, 1 at its transients.
+    pub const MODE: usize = 0;
+    pub const SLICES: usize = 1;
+    /// How weak a transient still starts a slice: 0 keeps the strongest only, 1 all of them.
+    pub const SENSITIVITY: usize = 2;
+    /// Fade at both ends of a slice, in milliseconds.
+    pub const FADE: usize = 3;
+    /// 0 plays the whole slice whatever the note's length, 1 only while the note is held; either
+    /// way it ends where the next slice starts.
+    pub const PLAY: usize = 4;
+}
+
 /// Parametric EQ parameter indexes; band `n` (0-based) is at `FREQ + n`, `GAIN + n`, `Q + n`.
 pub mod parametric_eq {
     pub const BANDS: usize = 5;
@@ -215,6 +263,37 @@ const SUPER_SAW: &[ParamDesc] = &[
     ENVELOPE[3],
 ];
 
+const ADDITIVE: &[ParamDesc] = &[
+    p("harmonics", "Harmonics", 1.0, 32.0, 16.0),
+    p("brightness", "Brightness", 0.0, 1.0, 0.6),
+    p("odd_even", "Odd / even", -1.0, 1.0, 0.0),
+    p("formant", "Formant", 0.0, 1.0, 0.5),
+    p("formant_amount", "Formant amount", 0.0, 1.0, 0.0),
+    p("stretch", "Stretch", 0.0, 1.0, 0.0),
+    p("env_amount", "Brightness env", -1.0, 1.0, 0.0),
+    ENVELOPE[0],
+    ENVELOPE[1],
+    ENVELOPE[2],
+    ENVELOPE[3],
+];
+
+const SOUND_FONT: &[ParamDesc] = &[
+    p("preset", "Preset", 0.0, 255.0, 0.0),
+    choice("envelope", "Envelope", &["From file", "Custom"], 0.0),
+    ENVELOPE[0],
+    ENVELOPE[1],
+    ENVELOPE[2],
+    ENVELOPE[3],
+];
+
+const SLICER: &[ParamDesc] = &[
+    choice("mode", "Slice at", &["Equal parts", "Transients"], 0.0),
+    p("slices", "Slices", 1.0, 64.0, 16.0),
+    p("sensitivity", "Sensitivity", 0.0, 1.0, 0.5),
+    p("fade", "Fade (ms)", 0.0, 50.0, 2.0),
+    choice("play", "Play", &["One shot", "While held"], 0.0),
+];
+
 const CHORUS: &[ParamDesc] = &[p("rate", "Rate (Hz)", 0.05, 5.0, 0.8), p("depth", "Depth", 0.0, 1.0, 0.5), p("mix", "Mix", 0.0, 1.0, 0.5)];
 
 const FLANGER: &[ParamDesc] =
@@ -292,6 +371,9 @@ pub enum PluginKind {
     Limiter,
     Fm,
     SuperSaw,
+    Additive,
+    SoundFont,
+    Slicer,
     Chorus,
     Flanger,
     Phaser,
@@ -317,6 +399,9 @@ impl PluginKind {
         PluginKind::Limiter,
         PluginKind::Fm,
         PluginKind::SuperSaw,
+        PluginKind::Additive,
+        PluginKind::SoundFont,
+        PluginKind::Slicer,
         PluginKind::Chorus,
         PluginKind::Flanger,
         PluginKind::Phaser,
@@ -329,7 +414,12 @@ impl PluginKind {
 
     pub fn is_generator(self) -> bool {
         use PluginKind::*;
-        matches!(self, Sampler | TripleOsc | DrumSynth | Pluck | Fm | SuperSaw | Wavetable)
+        matches!(self, Sampler | TripleOsc | DrumSynth | Pluck | Fm | SuperSaw | Wavetable | Additive | SoundFont | Slicer)
+    }
+
+    /// Whether the plugin plays the file named by [`Plugin::sample`] (and is silent without it).
+    pub fn takes_sample(self) -> bool {
+        matches!(self, PluginKind::Sampler | PluginKind::SoundFont | PluginKind::Slicer)
     }
 
     pub fn label(self) -> &'static str {
@@ -347,6 +437,9 @@ impl PluginKind {
             PluginKind::Limiter => "Limiter",
             PluginKind::Fm => "FM Synth",
             PluginKind::SuperSaw => "Super Saw",
+            PluginKind::Additive => "Additive",
+            PluginKind::SoundFont => "SoundFont Player",
+            PluginKind::Slicer => "Slicer",
             PluginKind::Chorus => "Chorus",
             PluginKind::Flanger => "Flanger",
             PluginKind::Phaser => "Phaser",
@@ -374,6 +467,9 @@ impl PluginKind {
             PluginKind::Limiter => "limiter",
             PluginKind::Fm => "fm",
             PluginKind::SuperSaw => "super-saw",
+            PluginKind::Additive => "additive",
+            PluginKind::SoundFont => "sound-font",
+            PluginKind::Slicer => "slicer",
             PluginKind::Chorus => "chorus",
             PluginKind::Flanger => "flanger",
             PluginKind::Phaser => "phaser",
@@ -404,6 +500,9 @@ impl PluginKind {
             PluginKind::Limiter => LIMITER,
             PluginKind::Fm => FM,
             PluginKind::SuperSaw => SUPER_SAW,
+            PluginKind::Additive => ADDITIVE,
+            PluginKind::SoundFont => SOUND_FONT,
+            PluginKind::Slicer => SLICER,
             PluginKind::Chorus => CHORUS,
             PluginKind::Flanger => FLANGER,
             PluginKind::Phaser => PHASER,
@@ -425,7 +524,7 @@ pub struct Plugin {
     pub kind: PluginKind,
     #[serde(default)]
     pub params: Vec<f32>,
-    /// Sampler: path of the audio file.
+    /// Sampler and Slicer: path of the audio file. SoundFont Player: path of the `.sf2` file.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sample: String,
 }

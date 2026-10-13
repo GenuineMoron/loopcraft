@@ -82,8 +82,9 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   playback follows the curve for as long as the clip lasts.
 - **Mix** on a master and twenty insert tracks: faders, pan, mute, solo, meters, ten effect slots each,
   sends from any track to any other, and sidechain compression keyed from another track.
-- **Seven instruments** (sampler with regions, loop points and tempo-synced time-stretch, three-oscillator synth, drum synth,
-  plucked string, FM synth, super saw, wavetable synth) and **fourteen effects** (reverb, delay,
+- **Ten instruments** (sampler with regions, loop points and tempo-synced time-stretch, three-oscillator synth, drum synth,
+  plucked string, FM synth, super saw, wavetable synth, additive synth, SoundFont 2 player, and a slicer that
+  chops a loop at equal parts or at its hits and lays the slices out as notes) and **fourteen effects** (reverb, delay,
   equalizer, five-band parametric EQ with a draggable curve, compressor, filter, distortion, limiter,
   chorus, flanger, phaser, bitcrusher, tremolo, stereo widener), each with factory presets.
 - **Browse your sounds:** add folders to the browser, click a file to hear it, double-click to load it,

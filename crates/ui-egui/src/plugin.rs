@@ -1,10 +1,11 @@
 //! Plugin editor windows. One generic editor serves every instrument and effect: it lays out a
-//! knob (or a stepped selector) per entry of the plugin's parameter table. The sampler adds its
-//! waveform with the play and loop regions, the parametric equalizer its response curve with a
-//! handle per band.
+//! knob (or a stepped selector) per entry of the plugin's parameter table. A plugin that plays a
+//! file adds a display of it to click on: the sampler its waveform with the play and loop regions,
+//! the slicer its waveform with the cuts, the SoundFont player the preset it plays. The parametric
+//! equalizer adds its response curve with a handle per band.
 
 use egui::{Align2, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_project::{Plugin, PluginKind, parametric_eq as peq, sampler};
+use loopcraft_project::{Plugin, PluginKind, parametric_eq as peq, sampler, soundfont};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
@@ -73,12 +74,12 @@ fn set_param(app: &mut LoopcraftApp, target: PluginTarget, id: &str, param: &str
 
 fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Plugin) {
     let params = plugin.kind.params();
-    let (sampler, eq) = (plugin.kind == PluginKind::Sampler, plugin.kind == PluginKind::ParametricEq);
+    let (filed, eq) = (plugin.kind.takes_sample(), plugin.kind == PluginKind::ParametricEq);
     // The equalizer's table is a row per property, so each column of knobs is a band.
     let columns = if eq { peq::BANDS } else { COLUMNS };
     let rows = params.len().div_ceil(columns);
     // What sits between the preset row and the knobs.
-    let display = if sampler {
+    let display = if filed {
         WAVE_H + 6.0
     } else if eq {
         EQ_H + 6.0
@@ -118,24 +119,34 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
     }
     top += PRESET_ROW;
 
-    if sampler {
+    if filed {
         let wave = Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, WAVE_H));
-        let resp = widgets::hit(app, ui, &format!("{tag}.sample"), wave, Sense::click(), "Sample: click to load an audio file");
+        let (what, a, tip) = match plugin.kind {
+            PluginKind::SoundFont => ("SoundFont", "a SoundFont", "SoundFont: click to load an .sf2 file"),
+            _ => ("Sample", "a sample", "Sample: click to load an audio file"),
+        };
+        let resp = widgets::hit(app, ui, &format!("{tag}.sample"), wave, Sense::click(), tip);
         widgets::lcd(&p, wave, "", 10.0, t::TEXT(), Align2::LEFT_TOP);
-        match app.session.sample(&plugin.sample) {
-            Some(buf) => {
-                waveform(&p, wave.shrink(3.0), buf.channels.first().map_or(&[][..], Vec::as_slice));
-                sample_regions(&p, wave.shrink(3.0), plugin);
-            }
-            None => {
-                p.text(
-                    wave.center(),
-                    Align2::CENTER_CENTER,
-                    if plugin.sample.is_empty() { "Click to load a sample" } else { "Sample not found — click to replace" },
-                    font(11.0),
-                    t::TEXT_DIM(),
-                );
-            }
+        let inner = wave.shrink(3.0);
+        let shown = if plugin.kind == PluginKind::SoundFont {
+            app.session.soundfont(&plugin.sample).map(|sf| {
+                // The preset the knob picks: its place in the file and its name.
+                let index = (plugin.get(soundfont::PRESET).round() as usize).min(sf.presets.len().saturating_sub(1));
+                let name = sf.preset(index).map_or("", |preset| preset.name.as_str());
+                p.text(wave.center(), Align2::CENTER_CENTER, format!("{} / {}  {name}", index + 1, sf.presets.len()), t::display(13.0), t::TEXT());
+            })
+        } else {
+            app.session.sample(&plugin.sample).map(|buf| {
+                waveform(&p, inner, buf.channels.first().map_or(&[][..], Vec::as_slice));
+                match plugin.kind {
+                    PluginKind::Sampler => sample_regions(&p, inner, plugin),
+                    _ => slice_marks(&p, inner, &app.session.slice_frames(plugin), buf.frames()),
+                }
+            })
+        };
+        if shown.is_none() {
+            let hint = if plugin.sample.is_empty() { format!("Click to load {a}") } else { format!("{what} not found — click to replace") };
+            p.text(wave.center(), Align2::CENTER_CENTER, hint, font(11.0), t::TEXT_DIM());
         }
         let file = std::path::Path::new(&plugin.sample).file_name().and_then(|f| f.to_str()).unwrap_or("");
         p.text(wave.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, file, font(10.0), t::ACCENT());
@@ -208,6 +219,13 @@ fn sample_regions(p: &egui::Painter, rect: Rect, plugin: &Plugin) {
     for (edge, label, align) in [(x(start), "S", Align2::LEFT_BOTTOM), (x(end), "E", Align2::RIGHT_BOTTOM)] {
         p.vline(edge, rect.y_range(), line(t::TEXT()));
         p.text(pos2(edge + if align == Align2::LEFT_BOTTOM { 3.0 } else { -3.0 }, rect.bottom() - 1.0), align, label, font(8.5), t::TEXT());
+    }
+}
+
+/// The slicer's cuts over its waveform: a line where every slice but the first starts.
+fn slice_marks(p: &egui::Painter, rect: Rect, slices: &[(usize, usize)], frames: usize) {
+    for (from, _) in slices.iter().skip(1) {
+        p.vline(rect.left() + rect.width() * *from as f32 / frames.max(1) as f32, rect.y_range(), line(t::ACCENT()));
     }
 }
 

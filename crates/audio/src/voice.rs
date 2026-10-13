@@ -3,9 +3,10 @@
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
-use loopcraft_dsp::{Adsr, AudioBuffer, Env, Noise, Osc, Svf, Wave, db_to_gain, note_hz, svf_g};
-use loopcraft_project::{Channel, Plugin, PluginKind, drum, osc3, sampler, wavetable as wt};
+use loopcraft_dsp::{Adsr, AudioBuffer, Env, Noise, Osc, Region, Svf, Wave, db_to_gain, note_hz, pan_gains, svf_g};
+use loopcraft_project::{Channel, Plugin, PluginKind, ROOT_KEY, additive as add, drum, osc3, sampler, slicer, soundfont as sf, wavetable as wt};
 
+use crate::additive::Partials;
 use crate::wavetable::Scanner;
 use crate::{SampleBank, cutoff_hz, key_ratio};
 
@@ -13,9 +14,56 @@ use crate::{SampleBank, cutoff_hz, key_ratio};
 const MAX_BEND: f32 = 48.0;
 /// How long the step at a loop seam takes to fade out, in seconds.
 const SEAM_SECS: f32 = 0.005;
+/// The most regions of a SoundFont preset one note sounds (a stereo pair, twice over).
+const MAX_LAYERS: usize = 4;
 
-/// A sampler voice's read head: a region of the sample played forwards or backwards, once or
-/// around a loop.
+/// What a read head plays of its buffer.
+struct Cut {
+    /// The playable region in source frames, end exclusive.
+    span: (f64, f64),
+    /// The loop region in source frames, and whether it bounces (ping-pong) instead of wrapping.
+    looped: Option<(f64, f64, bool)>,
+    reverse: bool,
+    /// Source frames per second.
+    rate: f64,
+    gain: f32,
+    /// The fade at both ends of the region, in milliseconds (0 = none).
+    declick: f32,
+}
+
+impl Cut {
+    /// The sampler's: its start and end, loop, direction, gain and declick parameters.
+    fn of_sampler(p: &Plugin, buf: &AudioBuffer) -> Self {
+        let frames = buf.frames() as f64;
+        let ((lo, hi), (a, b)) = sampler::regions(p);
+        let at = |fraction: f32| f64::from(fraction) * frames;
+        let mode = p.get(sampler::LOOP) as usize;
+        Cut {
+            span: (at(lo), at(hi)),
+            looped: (mode > 0).then(|| (at(a), at(b), mode == 2)),
+            reverse: p.get(sampler::REVERSE) >= 0.5,
+            rate: f64::from(buf.sample_rate),
+            gain: db_to_gain(p.get(sampler::GAIN)),
+            declick: p.get(sampler::DECLICK),
+        }
+    }
+
+    /// A SoundFont region's, in the font's sample pool.
+    fn of_region(r: &Region) -> Self {
+        let frames = |(from, to): (usize, usize)| (from as f64, to as f64);
+        Cut {
+            span: frames(r.span),
+            looped: r.looped.map(frames).map(|(a, b)| (a, b, false)),
+            reverse: false,
+            rate: f64::from(r.sample_rate),
+            gain: r.gain,
+            declick: 0.0,
+        }
+    }
+}
+
+/// A read head on sampled audio: a region of it played forwards or backwards, once or around a
+/// loop.
 struct Playhead {
     buf: Arc<AudioBuffer>,
     pos: f64,
@@ -40,15 +88,12 @@ struct Playhead {
 }
 
 impl Playhead {
-    fn new(p: &Plugin, buf: Arc<AudioBuffer>, ratio: f32, sr: f32, skip_secs: f64) -> Self {
-        let (frames, rate) = (buf.frames() as f64, f64::from(buf.sample_rate));
-        let ((lo, hi), (a, b)) = sampler::regions(p);
-        let at = |fraction: f32| f64::from(fraction) * frames;
-        let (span, mode) = ((at(lo), at(hi)), p.get(sampler::LOOP) as usize);
-        let reverse = p.get(sampler::REVERSE) >= 0.5;
+    /// `ratio` is the pitch as a speed (1 = the audio as recorded).
+    fn new(buf: Arc<AudioBuffer>, cut: Cut, ratio: f32, sr: f32, skip_secs: f64) -> Self {
+        let Cut { span, reverse, rate, .. } = cut;
         let speed = rate / f64::from(sr) * f64::from(ratio);
         let skip = skip_secs.max(0.0) * rate;
-        let fade = match p.get(sampler::DECLICK) {
+        let fade = match cut.declick {
             ms if ms > 0.0 => 1000.0 / (ms * sr),
             _ => 0.0,
         };
@@ -58,8 +103,8 @@ impl Playhead {
             step: if reverse { -speed } else { speed },
             span,
             // A loop needs at least two frames to go around.
-            looped: (mode > 0 && at(b) - at(a) >= 2.0).then(|| (at(a), at(b), mode == 2)),
-            gain: db_to_gain(p.get(sampler::GAIN)),
+            looped: cut.looped.filter(|(a, b, _)| b - a >= 2.0),
+            gain: cut.gain,
             last: (0.0, 0.0),
             seam: (0.0, 0.0, 0.0),
             seam_dec: 1.0 / (SEAM_SECS * sr),
@@ -151,6 +196,10 @@ enum Source {
     },
     /// A wavetable scanner through an optional low-pass per side.
     Wavetable(Scanner, Option<([Svf; 2], f32, f32)>),
+    /// A bank of sine partials.
+    Additive(Box<Partials>),
+    /// The regions of a SoundFont preset a note sounds, each with its left and right gain.
+    Font(Box<[Option<(Playhead, f32, f32)>; MAX_LAYERS]>),
 }
 
 pub(crate) struct Voice {
@@ -224,7 +273,32 @@ impl Voice {
                 // One-shots ignore note length; audio clips, held notes and loops follow the gate.
                 let one_shot = p.get(sampler::ONE_SHOT) >= 0.5 && gate.is_finite() && gate < f64::from(sr) && skip_secs == 0.0 && p.get(sampler::LOOP) < 0.5;
                 let env = if one_shot { None } else { adsr(sampler::ATTACK, sampler::DECAY, sampler::SUSTAIN, sampler::RELEASE) };
-                (Source::Sample(Playhead::new(p, buf, ratio, sr, skip_secs)), env)
+                let cut = Cut::of_sampler(p, &buf);
+                (Source::Sample(Playhead::new(buf, cut, ratio, sr, skip_secs)), env)
+            }
+            PluginKind::Slicer => {
+                let (buf, slicing) = crate::slices(p, bank)?;
+                let (from, to) = slicing.bounds(buf.frames(), usize::from(key.checked_sub(ROOT_KEY)?))?;
+                let fade = p.get(slicer::FADE);
+                let cut = Cut { span: (from as f64, to as f64), looped: None, reverse: false, rate: f64::from(buf.sample_rate), gain: 1.0, declick: fade };
+                // Held, the slice ends with its note, over the same fade.
+                let held = (p.get(slicer::PLAY) >= 0.5).then(|| Env::new(Adsr { attack: 0.0, decay: 0.0, sustain: 1.0, release: fade / 1000.0 }, sr));
+                (Source::Sample(Playhead::new(buf.clone(), cut, key_ratio(ch.pitch), sr, 0.0)), held)
+            }
+            PluginKind::SoundFont => {
+                let font = bank.fonts.get(&p.sample)?;
+                let mut regions = font.regions(p.get(sf::PRESET).round() as usize, key, (vel.clamp(0.0, 1.0) * 127.0).round() as u8).peekable();
+                // One envelope for the note: the first region's, unless the plugin overrides it.
+                let own = Env::new(regions.peek()?.envelope, sr);
+                let env = if p.get(sf::ENVELOPE) >= 0.5 { adsr(sf::ATTACK, sf::DECAY, sf::SUSTAIN, sf::RELEASE) } else { Some(own) };
+                let layer = |r: &Region| {
+                    let (left, right) = pan_gains(r.pan);
+                    (Playhead::new(font.pool.clone(), Cut::of_region(r), key_ratio(semis - r.root), sr, 0.0), left, right)
+                };
+                (Source::Font(Box::new(std::array::from_fn(|_| regions.next().map(layer)))), env)
+            }
+            PluginKind::Additive => {
+                (Source::Additive(Box::new(Partials::new(p, note_hz(semis) / sr, sr))), adsr(add::ATTACK, add::DECAY, add::SUSTAIN, add::RELEASE))
             }
             PluginKind::Wavetable => {
                 let cutoff = p.get(wt::CUTOFF);
@@ -305,19 +379,20 @@ impl Voice {
             }
             self.tune(bend);
         }
-        let (mut l, mut r) = self.src.next(self.sample_rate, self.ratio)?;
+        let mut level = 1.0;
         if let Some(env) = &mut self.env {
             if self.gate <= 0.0 {
                 env.release();
             }
             self.gate -= 1.0;
-            let e = env.next();
+            level = env.next();
             if env.done() {
                 return None;
             }
-            l *= e;
-            r *= e;
         }
+        let (mut l, mut r) = self.src.next(self.sample_rate, self.ratio, level)?;
+        l *= level;
+        r *= level;
         if let Some((gain, dec)) = &mut self.fade {
             *gain -= *dec;
             if *gain <= 0.0 {
@@ -331,8 +406,9 @@ impl Voice {
 }
 
 impl Source {
-    /// `bend` is the pitch ratio of a glide (1 = the note's own pitch).
-    fn next(&mut self, sr: f32, bend: f32) -> Option<(f32, f32)> {
+    /// `bend` is the pitch ratio of a glide (1 = the note's own pitch), `env` the level of the
+    /// note's envelope, for a source whose tone follows it (the caller applies it to the output).
+    fn next(&mut self, sr: f32, bend: f32, env: f32) -> Option<(f32, f32)> {
         let mono = match self {
             Source::Osc3 { oscs, filter } => {
                 let mut x = oscs.iter_mut().map(|(osc, wave, inc, level)| osc.next(*wave, *inc * bend) * *level).sum::<f32>() * 0.4;
@@ -378,6 +454,24 @@ impl Source {
                     Some(([left, right], g, k)) => (left.process(l, *g, *k).0, right.process(r, *g, *k).0),
                     None => (l, r),
                 });
+            }
+            Source::Additive(partials) => partials.next(bend, env),
+            Source::Font(layers) => {
+                let (mut l, mut r, mut sounding) = (0.0, 0.0, false);
+                for layer in layers.iter_mut() {
+                    let Some((head, left, right)) = layer else { continue };
+                    match head.next(bend) {
+                        Some((x, _)) => {
+                            // The pool is 16-bit audio: only the fade of a loop seam can leave full scale.
+                            let x = x.clamp(-1.0, 1.0);
+                            l += x * *left;
+                            r += x * *right;
+                            sounding = true;
+                        }
+                        None => *layer = None,
+                    }
+                }
+                return sounding.then_some((l, r));
             }
             Source::Fm { carrier, modulator, inc, ratio, amount } => {
                 *modulator = (*modulator + *inc * bend * *ratio).fract();
