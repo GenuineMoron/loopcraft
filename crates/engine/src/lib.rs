@@ -18,14 +18,25 @@ pub mod catalog;
 mod commands;
 pub mod demo;
 pub mod presets;
+mod routing;
 
 pub use commands::Command;
 
 /// Every command, assembled once from the modules that define them. To add a group of commands,
 /// write a module with its own `pub const COMMANDS: &[Command]` (using the `pub(crate)` helpers in
 /// `commands.rs`) and list it here.
-pub static COMMANDS: std::sync::LazyLock<Vec<Command>> =
-    std::sync::LazyLock::new(|| [commands::CORE, autosave::COMMANDS, arrange::COMMANDS, presets::COMMANDS].concat());
+// One module per line, so branches that each add one merge cleanly.
+#[rustfmt::skip]
+pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::new(|| {
+    [
+        commands::CORE,
+        autosave::COMMANDS,
+        arrange::COMMANDS,
+        presets::COMMANDS,
+        routing::COMMANDS,
+    ]
+    .concat()
+});
 
 /// Native project file extension (JSON inside).
 pub const PROJECT_EXTENSION: &str = "loopproj";

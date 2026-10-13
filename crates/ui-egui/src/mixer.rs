@@ -1,9 +1,9 @@
-//! The mixer: a strip per insert (name, mute, pan, fader, meter) and the selected insert's effect
-//! rack on the right.
+//! The mixer: a strip per insert (name, mute, pan, fader, meter, and at its foot the send it
+//! receives from the selected insert) and the selected insert's effect rack on the right.
 
 use std::f32::consts::FRAC_PI_2;
 
-use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
+use egui::{Align2, Pos2, Rect, Sense, Ui, pos2, vec2};
 use loopcraft_engine::Session;
 use loopcraft_project::PluginKind;
 use serde_json::json;
@@ -15,6 +15,8 @@ const STRIP_W: f32 = 38.0;
 const MASTER_W: f32 = 50.0;
 const FX_W: f32 = 190.0;
 const SLOTS: usize = 10;
+/// Height of the routing row at the foot of a strip.
+const SEND_H: f32 = 28.0;
 
 /// Fader travel ↔ gain: 80% of the travel is unity, the top is about +4 dB.
 pub(crate) fn fader_to_gain(pos: f32) -> f32 {
@@ -114,10 +116,11 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
         app.exec("mixer.set", json!({"insert": i, "pan": v * 2.0 - 1.0, "drag": key}));
     }
 
-    let travel = Rect::from_min_max(pos2(rect.left() + 5.0, head.bottom() + 52.0), pos2(rect.right() - 5.0, rect.bottom() - 8.0));
+    let travel = Rect::from_min_max(pos2(rect.left() + 5.0, head.bottom() + 52.0), pos2(rect.right() - 5.0, rect.bottom() - SEND_H));
     if travel.height() < 20.0 {
         return;
     }
+    send(app, ui, i, pos2(cx, rect.bottom() - SEND_H / 2.0));
     let slot = Rect::from_min_max(pos2(travel.left() + 6.0, travel.top()), pos2(travel.left() + 9.0, travel.bottom()));
     widgets::sunken(&p, slot.expand2(vec2(1.0, 0.0)), 1.0, t::FADER_SLOT());
     // Scale marks every 6 dB, longer at unity.
@@ -155,6 +158,35 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     if let Some(pos) = new {
         let key = app.drag_key(&id("volume"));
         app.exec("mixer.set", json!({"insert": i, "volume": fader_to_gain(pos), "drag": key}));
+    }
+}
+
+/// The routing control at the foot of strip `i`: how much of the selected insert it receives, or
+/// on the master whether the selected insert feeds it. The selected strip and the master's own
+/// selection show none.
+fn send(app: &mut LoopcraftApp, ui: &Ui, i: usize, center: Pos2) {
+    let from = app.session.insert;
+    let project = app.session.project.clone();
+    let Some(src) = project.mixer.get(from).filter(|_| from != 0 && from != i) else { return };
+    let id = format!("mixer.{i}.send");
+    let name = insert_name(&app.session, from);
+    if i == 0 {
+        let lamp = Rect::from_center_size(center, vec2(13.0, 13.0));
+        if widgets::led(app, ui, &id, lamp, src.to_master, &format!("{name} to master: click to switch the route on or off")).clicked() {
+            app.exec("mixer.route", json!({"insert": from, "to_master": !src.to_master}));
+        }
+        return;
+    }
+    let level = src.sends.iter().find(|s| s.to == i).map_or(0.0, |s| s.level);
+    let knob = Rect::from_center_size(center - vec2(5.0, 0.0), vec2(20.0, 20.0));
+    let hint = format!("Send from {name}: click to connect, drag for the level, down to zero to disconnect");
+    let turned = widgets::knob(app, ui, &id, knob, level, 1.0, &hint);
+    widgets::light(ui.painter(), center + vec2(12.0, 0.0), 2.5, t::LED(), level > 0.0);
+    if level == 0.0 && ui.ctx().read_response(egui::Id::new(id.as_str())).is_some_and(|r| r.clicked()) {
+        app.exec("mixer.send", json!({"insert": from, "to": i, "level": 1.0}));
+    } else if let Some(v) = turned {
+        let key = app.drag_key(&id);
+        app.exec("mixer.send", json!({"insert": from, "to": i, "level": v, "drag": key}));
     }
 }
 

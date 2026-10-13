@@ -281,6 +281,15 @@ impl Default for EffectSlot {
     }
 }
 
+/// Routes an insert's post-fader signal into another insert.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Send {
+    pub to: usize,
+    /// Linear gain, 0..1.
+    pub level: f32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Insert {
@@ -292,11 +301,24 @@ pub struct Insert {
     pub muted: bool,
     pub solo: bool,
     pub effects: Vec<EffectSlot>,
+    /// Whether the insert feeds the master (ignored on the master itself).
+    pub to_master: bool,
+    pub sends: Vec<Send>,
 }
 
 impl Default for Insert {
     fn default() -> Self {
-        Insert { name: String::new(), color: [86, 98, 108], volume: 1.0, pan: 0.0, muted: false, solo: false, effects: Vec::new() }
+        Insert {
+            name: String::new(),
+            color: [86, 98, 108],
+            volume: 1.0,
+            pan: 0.0,
+            muted: false,
+            solo: false,
+            effects: Vec::new(),
+            to_master: true,
+            sends: Vec::new(),
+        }
     }
 }
 

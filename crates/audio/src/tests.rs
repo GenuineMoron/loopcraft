@@ -176,3 +176,59 @@ fn automation_clips_drive_their_target_only_while_they_last() {
     assert!(level(3.7) < level(1.0) * 0.01, "nearly silent at the end of the fade: {} vs {}", level(3.7), level(1.0));
     assert!(level(4.5) > level(1.0) * 0.5, "bar 3: the clip is over and the stored volume is back");
 }
+
+/// The kick pattern with the kick on `insert`, which leaves the master route and sends to `to`.
+fn sent(insert: usize, to: &[(usize, f32)]) -> Project {
+    use loopcraft_project::Send;
+    let mut p = kick_pattern();
+    p.channels[0].insert = insert;
+    p.mixer[insert].to_master = false;
+    p.mixer[insert].sends = to.iter().map(|&(to, level)| Send { to, level }).collect();
+    p
+}
+
+fn pattern(p: &Project) -> AudioBuffer {
+    render_offline(Arc::new(p.clone()), bank(), 22050, PlayMode::Pattern(0), 0.5)
+}
+
+#[test]
+fn sends_route_through_the_destination_and_leaving_the_master_is_silent() {
+    let direct = pattern(&kick_pattern());
+    assert_eq!(pattern(&sent(1, &[])).peak(), 0.0, "off the master with no sends");
+
+    let mut p = sent(1, &[(5, 1.0)]);
+    assert_eq!(pattern(&p).channels, direct.channels, "a full-level send is the same signal");
+    p.mixer[1].sends[0].level = 0.5;
+    assert!((pattern(&p).peak() - direct.peak() * 0.5).abs() < 1e-4);
+    p.mixer[5].effects = vec![EffectSlot { plugin: Plugin::new(PluginKind::Distortion), ..EffectSlot::default() }];
+    let through = pattern(&p);
+    assert!(through.peak() > 0.01 && through.channels != direct.channels, "the destination's effects are heard");
+    p.mixer[5].muted = true;
+    assert_eq!(pattern(&p).peak(), 0.0, "the destination's fader is in the path");
+}
+
+#[test]
+fn send_chains_render_in_dependency_order() {
+    let direct = pattern(&kick_pattern());
+    // Against the index order: 3 → 2 → 1 → master.
+    let mut p = sent(3, &[(2, 1.0)]);
+    p.mixer[2] = sent(2, &[(1, 1.0)]).mixer[2].clone();
+    assert_eq!(pattern(&p).channels, direct.channels);
+    p.mixer[1].to_master = false;
+    assert_eq!(pattern(&p).peak(), 0.0);
+}
+
+#[test]
+fn feedback_loops_and_stale_sends_in_a_file_render_finite_audio() {
+    // 1 → 2 → 3 → 1, a send to itself, one past the end and one with a broken level.
+    let mut p = sent(1, &[(2, 1.0), (1, 1.0), (999, 1.0), (4, f32::NAN)]);
+    p.mixer[2] = sent(2, &[(3, 1.0)]).mixer[2].clone();
+    p.mixer[3] = sent(3, &[(1, 1.0)]).mixer[3].clone();
+    p.mixer[3].to_master = true;
+    let out = pattern(&p);
+    assert!(out.peak() > 0.01 && out.peak() <= 1.0, "the loop is broken, the rest still plays");
+    assert!(out.channels.iter().flatten().all(|s| s.is_finite()));
+    // Inserts can vanish under a playing renderer.
+    p.mixer.truncate(2);
+    assert!(pattern(&p).channels.iter().flatten().all(|s| s.is_finite()));
+}
