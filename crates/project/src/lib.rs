@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 mod plugins;
+mod settings;
 pub use plugins::{ParamDesc, Plugin, PluginKind, additive, auto_pan, drum, multiband, osc3, parametric_eq, sampler, slicer, soundfont, wavetable};
+pub use settings::{ARPS, ChannelSettings, DIVISIONS, Setting, division};
 
 /// Ticks per quarter note.
 pub const PPQ: u32 = 96;
@@ -64,6 +66,8 @@ pub struct Channel {
     pub solo: bool,
     /// Mixer insert this channel feeds (0 = master).
     pub insert: usize,
+    /// What the channel does to its notes before its instrument plays them.
+    pub settings: ChannelSettings,
 }
 
 impl Default for Channel {
@@ -79,6 +83,7 @@ impl Default for Channel {
             muted: false,
             solo: false,
             insert: 0,
+            settings: ChannelSettings::default(),
         }
     }
 }

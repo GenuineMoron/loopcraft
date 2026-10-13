@@ -64,6 +64,9 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
 - **Program drums** in the channel rack's step sequencer, up to four bars a row, with swing, per-channel
   mute, solo, volume, pan and mixer routing, step fills, a graph editor for each step's velocity,
   pan, pitch and shift, drag-painting, rotate and randomise, and channels you can rename, reorder and clone.
+  Every instrument's window opens on its channel's settings: cut groups (a closed hat chokes the open one),
+  mono with portamento, a polyphony limit, an arpeggiator, note echoes, swing share, time shift, transpose,
+  key range and velocity response; and a channel can layer others, playing them with every note it gets.
 - **Write melodies and chords** in the piano roll: draw, paint, delete, mute, select and slice tools;
   rubber-band selection with cut, copy, paste and duplicate; quantise, legato, chords, arpeggios, strum,
   flip, transpose and snap-to-scale, with the scale tinted on the keys; slide notes that glide the held

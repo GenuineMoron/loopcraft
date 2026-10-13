@@ -2,10 +2,12 @@
 //! knob (or a stepped selector) per entry of the plugin's parameter table. A plugin that plays a
 //! file adds a display of it to click on: the sampler its waveform with the play and loop regions,
 //! the slicer its waveform with the cuts, the SoundFont player the preset it plays. The parametric
-//! equalizer adds its response curve with a handle per band.
+//! equalizer adds its response curve with a handle per band. An instrument's window ends in a strip
+//! that opens on its channel's note settings (polyphony, cut groups, arpeggiator, echoes, timing,
+//! tuning and levels), laid out from their table the same way.
 
 use egui::{Align2, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_project::{Plugin, PluginKind, Project, parametric_eq as peq, sampler, soundfont};
+use loopcraft_project::{ChannelSettings, ParamDesc, Plugin, PluginKind, Project, parametric_eq as peq, sampler, soundfont};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
@@ -14,6 +16,8 @@ use crate::{FileDialog, LoopcraftApp, PluginTarget, mixer, widgets};
 const CELL: egui::Vec2 = vec2(74.0, 76.0);
 const COLUMNS: usize = 6;
 const PRESET_ROW: f32 = 28.0;
+/// The bar that opens and closes a channel's settings.
+const STRIP_ROW: f32 = 28.0;
 const WAVE_H: f32 = 66.0;
 const EQ_H: f32 = 150.0;
 /// The equalizer display's axes: 20 Hz–20 kHz on a logarithmic scale, ±18 dB.
@@ -106,7 +110,20 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Plugin
     } else {
         0.0
     };
-    let (rect, _) = ui.allocate_exact_size(vec2(CELL.x * columns.max(4) as f32 + 12.0, CELL.y * rows as f32 + PRESET_ROW + display + 12.0), Sense::hover());
+    // An instrument's window ends in its channel's settings: a bar, and under it, when open, their knobs.
+    let channel = match target {
+        PluginTarget::Channel(i) => project.channels.get(i).map(|ch| (i, &ch.settings)),
+        PluginTarget::Effect(..) => None,
+    };
+    let open = channel.is_some() && app.session.view.channel_settings;
+    let settings = ChannelSettings::FIELDS;
+    let strip = match channel {
+        Some(_) if open => STRIP_ROW + CELL.y * settings.len().div_ceil(COLUMNS) as f32,
+        Some(_) => STRIP_ROW,
+        None => 0.0,
+    };
+    let width = CELL.x * if open { columns.max(COLUMNS) } else { columns.max(4) } as f32 + 12.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, CELL.y * rows as f32 + PRESET_ROW + display + strip + 12.0), Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
     let tag = format!("plugin.{target:?}");
@@ -198,47 +215,79 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Plugin
 
     for (i, (d, (column, row))) in params.iter().zip(cells).enumerate() {
         let cell = Rect::from_min_size(pos2(rect.left() + 6.0 + CELL.x * column as f32, top + CELL.y * row as f32), CELL);
-        let value = plugin.get(i);
         let id = format!("{tag}.{}", d.id);
-        let mut new = None;
-        let shown = if d.choices.is_empty() {
-            // A range of many octaves (a frequency in Hz) turns logarithmically.
-            let octaves = if d.min > 0.0 && d.max / d.min >= 500.0 { (d.max / d.min).log2() } else { 0.0 };
-            let norm = |v: f32| if octaves > 0.0 { (v / d.min).log2() / octaves } else { (v - d.min) / (d.max - d.min).max(1e-9) };
-            let knob = Rect::from_center_size(pos2(cell.center().x, cell.top() + 22.0), vec2(34.0, 34.0));
-            new = widgets::knob(
-                app,
-                ui,
-                &id,
-                knob,
-                norm(value),
-                norm(d.default),
-                &format!("{}: drag, double-click to reset, right-click to automate or link a controller", d.name),
-            )
-            .map(|n| if octaves > 0.0 { d.min * 2f32.powf(n * octaves) } else { d.min + n * (d.max - d.min) });
-            let driven = automation_target(project, target, i);
-            mixer::target_menu(app, ui, &id, driven);
-            if value.abs() >= 100.0 { format!("{value:.0}") } else { format!("{value:.2}") }
-        } else {
-            let selector = Rect::from_center_size(pos2(cell.center().x, cell.top() + 22.0), vec2(CELL.x - 8.0, 22.0));
-            let resp = widgets::hit(app, ui, &id, selector, Sense::click(), "Click for the next choice, right-click for the previous");
-            let count = d.choices.len() as f32;
-            if resp.clicked() {
-                new = Some((value + 1.0) % count);
-            }
-            if resp.secondary_clicked() {
-                new = Some((value + count - 1.0) % count);
-            }
-            let text = d.choices.get(value as usize).copied().unwrap_or("?");
-            widgets::lcd(&p, selector, text, 10.0, t::ACCENT(), Align2::CENTER_CENTER);
-            String::new()
-        };
-        p.text(pos2(cell.center().x, cell.top() + 48.0), Align2::CENTER_CENTER, d.name, font(10.0), t::TEXT());
-        p.text(pos2(cell.center().x, cell.top() + 61.0), Align2::CENTER_CENTER, shown, font(9.0), t::TEXT_DIM());
-        if let Some(v) = new {
+        if let Some(v) = control(app, ui, cell, &id, d, plugin.get(i), false, Some(automation_target(project, target, i))) {
             set_param(app, target, &id, d.id, v);
         }
     }
+
+    let Some((index, channel)) = channel else { return };
+    top += CELL.y * rows as f32;
+    let bar = Rect::from_min_size(pos2(rect.left() + 6.0, top + 4.0), vec2(rect.width() - 12.0, STRIP_ROW - 6.0));
+    let hint = "Channel settings: polyphony, cut groups, arpeggiator, echoes, timing, tuning and levels. Click to show or hide";
+    let resp = widgets::hit(app, ui, &format!("{tag}.channel"), bar, Sense::click(), hint);
+    widgets::button_face(&p, bar, &resp, t::BUTTON(), false);
+    p.text(bar.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, "CHANNEL", t::display(10.5), t::TEXT_DIM());
+    // What the bar says while closed: the layer, if the channel is one, else what is in there.
+    let layered: Vec<&str> = channel.layer.iter().filter_map(|id| project.channels.iter().find(|c| c.id == *id)).map(|c| c.name.as_str()).collect();
+    let summary = match (layered.is_empty(), open) {
+        (false, _) => format!("Layer: {}", layered.join(", ")),
+        (true, true) => "Hide".to_string(),
+        (true, false) => "Polyphony, cut, arpeggio, echo, time, tuning".to_string(),
+    };
+    p.with_clip_rect(bar).text(bar.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, summary, font(10.5), t::TEXT());
+    if resp.clicked() {
+        app.exec("view.channelSettings", json!({}));
+    }
+    if !open {
+        return;
+    }
+    top += STRIP_ROW;
+    for (n, field) in settings.iter().enumerate() {
+        let cell = Rect::from_min_size(pos2(rect.left() + 6.0 + CELL.x * (n % COLUMNS) as f32, top + CELL.y * (n / COLUMNS) as f32), CELL);
+        let id = format!("{tag}.channel.{}", field.desc.id);
+        if let Some(v) = control(app, ui, cell, &id, &field.desc, (field.get)(channel), field.whole, None) {
+            app.exec("channel.settings", json!({"channel": index, field.desc.id: v, "drag": app.drag_key(&id)}));
+        }
+    }
+}
+
+/// One cell of a grid of parameters: a knob (for a stepped parameter, a selector) over its name
+/// and value. Returns the new value while it is being changed. `whole` values show and step as
+/// whole numbers; `driven` is what an automation clip of the parameter would drive, if it can
+/// have one.
+fn control(app: &mut LoopcraftApp, ui: &mut Ui, cell: Rect, id: &str, d: &ParamDesc, value: f32, whole: bool, driven: Option<Value>) -> Option<f32> {
+    let p = ui.painter().clone();
+    let mut new = None;
+    let shown = if d.choices.is_empty() {
+        // A range of many octaves (a frequency in Hz) turns logarithmically.
+        let octaves = if d.min > 0.0 && d.max / d.min >= 500.0 { (d.max / d.min).log2() } else { 0.0 };
+        let norm = |v: f32| if octaves > 0.0 { (v / d.min).log2() / octaves } else { (v - d.min) / (d.max - d.min).max(1e-9) };
+        let knob = Rect::from_center_size(pos2(cell.center().x, cell.top() + 22.0), vec2(34.0, 34.0));
+        let automate = if driven.is_some() { ", right-click to automate or link a controller" } else { "" };
+        new = widgets::knob(app, ui, id, knob, norm(value), norm(d.default), &format!("{}: drag, double-click to reset{automate}", d.name))
+            .map(|n| if octaves > 0.0 { d.min * 2f32.powf(n * octaves) } else { d.min + n * (d.max - d.min) });
+        if let Some(driven) = driven {
+            mixer::target_menu(app, ui, id, driven);
+        }
+        if whole || value.abs() >= 100.0 { format!("{value:.0}") } else { format!("{value:.2}") }
+    } else {
+        let selector = Rect::from_center_size(pos2(cell.center().x, cell.top() + 22.0), vec2(CELL.x - 8.0, 22.0));
+        let resp = widgets::hit(app, ui, id, selector, Sense::click(), "Click for the next choice, right-click for the previous");
+        let (count, value) = (d.choices.len() as f32, if whole { value.round() } else { value });
+        if resp.clicked() {
+            new = Some((value + 1.0) % count);
+        }
+        if resp.secondary_clicked() {
+            new = Some((value + count - 1.0) % count);
+        }
+        let text = d.choices.get(value as usize).copied().unwrap_or("?");
+        widgets::lcd(&p, selector, text, 10.0, t::ACCENT(), Align2::CENTER_CENTER);
+        String::new()
+    };
+    p.text(pos2(cell.center().x, cell.top() + 48.0), Align2::CENTER_CENTER, d.name, font(10.0), t::TEXT());
+    p.text(pos2(cell.center().x, cell.top() + 61.0), Align2::CENTER_CENTER, shown, font(9.0), t::TEXT_DIM());
+    new
 }
 
 /// The sampler's regions over its waveform: what lies outside start–end is dimmed, the loop is a

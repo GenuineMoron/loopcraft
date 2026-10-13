@@ -237,6 +237,10 @@ pub(crate) struct Voice {
     pub delay: usize,
     /// Frames until note-off; infinite for held notes.
     pub gate: f64,
+    /// The channel and key a player holds down for it; `None` for a note of the song.
+    pub played: Option<(usize, u8)>,
+    /// Frames until another note cuts it off (mono, a cut group, the polyphony limit).
+    choke: f64,
     env: Option<Env>,
     /// Fast fade-out (transport stop): current gain and its per-sample decrement.
     fade: Option<(f32, f32)>,
@@ -358,6 +362,8 @@ impl Voice {
             pan,
             delay,
             gate,
+            played: None,
+            choke: f64::INFINITY,
             env,
             fade: None,
             bend: 0.0,
@@ -399,7 +405,23 @@ impl Voice {
 
     /// Whether the note has started and is still held at block frame `at`.
     pub fn held_at(&self, at: usize) -> bool {
-        self.fade.is_none() && self.delay <= at && self.delay as f64 + self.gate > at as f64
+        self.fade.is_none() && self.delay <= at && self.delay as f64 + self.gate.min(self.choke) > at as f64
+    }
+
+    /// Cuts the note off at block frame `at`, with the fade of a fast release; a note that starts
+    /// later is left alone.
+    pub fn choke(&mut self, at: usize) {
+        if at >= self.delay {
+            self.choke = self.choke.min((at - self.delay) as f64);
+        }
+    }
+
+    /// Mono legato: instead of a new note starting at block frame `at`, this one glides to it
+    /// (`semis` from its own key) over `frames` and is held for the new note's `gate`.
+    pub fn legato(&mut self, at: usize, semis: f32, frames: f64, gate: f64, played: Option<(usize, u8)>) {
+        self.glide(at, semis, frames);
+        self.gate = at.saturating_sub(self.delay) as f64 + gate;
+        self.played = played;
     }
 
     /// Sets the pitch `semis` semitones from the note's own key.
@@ -427,12 +449,18 @@ impl Voice {
             }
             self.tune(bend);
         }
+        if self.choke <= 0.0 {
+            self.release(true);
+        }
+        self.choke -= 1.0;
         let mut level = 1.0;
+        // Every voice counts its note down, so one without an envelope also knows when it is held.
+        let held = self.gate > 0.0;
+        self.gate -= 1.0;
         if let Some(env) = &mut self.env {
-            if self.gate <= 0.0 {
+            if !held {
                 env.release();
             }
-            self.gate -= 1.0;
             level = env.next();
             if env.done() {
                 return None;

@@ -17,6 +17,7 @@ pub mod audioedit;
 pub mod autosave;
 pub mod bounce;
 pub mod catalog;
+mod chansettings;
 mod commands;
 pub mod composer;
 pub mod controllers;
@@ -64,6 +65,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         controllers::COMMANDS,
         composer::COMMANDS,
         audioedit::COMMANDS,
+        chansettings::COMMANDS,
     ]
     .concat()
 });
@@ -144,6 +146,8 @@ pub struct View {
     pub composer: composer::State,
     /// The audio editor: the sampler channel it is open on, its selection and its settings.
     pub audio_editor: audioedit::State,
+    /// Instrument windows show the channel's note settings under the instrument's own.
+    pub channel_settings: bool,
 }
 
 impl Default for View {
@@ -164,6 +168,7 @@ impl Default for View {
             workspace: None,
             composer: composer::State::default(),
             audio_editor: audioedit::State::default(),
+            channel_settings: false,
         }
     }
 }
