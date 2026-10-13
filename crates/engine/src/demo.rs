@@ -12,7 +12,7 @@ const RED: Rgb = [176, 92, 104];
 const TEAL: Rgb = [72, 148, 156];
 
 fn note(step: u32, len: u32, key: u8, vel: f32) -> Note {
-    Note { start: step * STEP, len: len * STEP, key, vel, pan: 0.0 }
+    Note { start: step * STEP, len: len * STEP, key, vel, ..Note::default() }
 }
 
 fn hits(steps: &[u32], vel: f32) -> Vec<Note> {

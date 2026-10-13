@@ -1,5 +1,6 @@
 //! Piano-roll tools: quantize, legato, chords, arpeggios, strumming, humanising, flipping, scale
-//! snapping, slicing and gluing. Each addresses `channel?`, `pattern?` and `indexes?` (every note
+//! snapping, slicing and gluing, and the per-note switches and amounts (mute, slide, fine pitch,
+//! transpose, length). Each addresses `channel?`, `pattern?` and `indexes?` (every note
 //! when omitted) like `note.edit`. Chord and scale spellings are the textbook interval tables; the
 //! random source is SplitMix64 (Steele, Lea & Flood, "Fast Splittable Pseudorandom Number
 //! Generators", 2014), so a given `seed` always gives the same result.
@@ -44,6 +45,11 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd("note.slice", "Slice notes", "", "", addressed!(", tick"), slice),
     cmd("note.glue", "Glue notes", "", "", addressed!(""), glue),
+    cmd("note.mute", "Mute notes", "", "", addressed!(", muted? (each note toggles when omitted)"), |s, p| switch(s, p, "muted", |n| &mut n.muted)),
+    cmd("note.slide", "Slide notes", "", "", addressed!(", on? (each note toggles when omitted)"), |s, p| switch(s, p, "on", |n| &mut n.slide)),
+    cmd("note.transpose", "Transpose notes", "", "", addressed!(", semitones (shortened where the notes would leave the keyboard)"), transpose),
+    cmd("note.setLength", "Set note length", "", "", addressed!(", len (ticks)"), set_length),
+    cmd("note.fine", "Fine-tune notes", "", "", addressed!(", cents (-100–100)"), fine),
 ];
 
 /// Chord kinds and the semitones their other tones sit above the root.
@@ -374,6 +380,40 @@ fn glue(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"removed": gone.len()}))
 }
 
+/// Sets one switch of the picked notes to `key`, or flips each when that is left out.
+fn switch(s: &mut Session, p: &Value, key: &str, of: fn(&mut Note) -> &mut bool) -> Result<Value> {
+    let to = match p.get(key).filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(format!("'{key}' must be true or false")))?),
+    };
+    let (notes, indexes) = picked(s, p)?;
+    Ok(change(notes, &indexes, |n| {
+        let on = of(n);
+        *on = to.unwrap_or(!*on);
+    }))
+}
+
+fn transpose(s: &mut Session, p: &Value) -> Result<Value> {
+    let semitones = ranged(p, "semitones", -127.0, 127.0, None)? as i64;
+    let (notes, indexes) = picked(s, p)?;
+    // Every note moves by the same amount, so chords keep their shape at the keyboard's ends.
+    let keys = || indexes.iter().filter_map(|i| notes.get(*i)).map(|n| i64::from(n.key));
+    let by = semitones.clamp(-keys().min().unwrap_or(0), 127 - keys().max().unwrap_or(127));
+    Ok(change(notes, &indexes, |n| n.key = (i64::from(n.key) + by).clamp(0, 127) as u8))
+}
+
+fn set_length(s: &mut Session, p: &Value) -> Result<Value> {
+    let len = ranged(p, "len", 1.0, MAX_TICK as f64, None)? as u32;
+    let (notes, indexes) = picked(s, p)?;
+    Ok(change(notes, &indexes, |n| n.len = len))
+}
+
+fn fine(s: &mut Session, p: &Value) -> Result<Value> {
+    let cents = ranged(p, "cents", -100.0, 100.0, None)? as f32;
+    let (notes, indexes) = picked(s, p)?;
+    Ok(change(notes, &indexes, |n| n.fine = cents))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,10 +548,71 @@ mod tests {
         assert_eq!(notes(&s), [(0, 120, 60), (48, 96, 64), (200, 24, 60)]);
     }
 
+    /// The stored notes of the selected channel.
+    fn stored(s: &Session) -> &[Note] {
+        &s.project.patterns[s.pattern].notes[&s.project.channels[s.channel].id]
+    }
+
+    #[test]
+    fn mute_and_slide_flip_each_note_or_set_them_all() {
+        let mut s = session(&[(0, 24, 60), (24, 24, 62), (48, 24, 64)]);
+        let muted = |s: &Session| stored(s).iter().map(|n| n.muted).collect::<Vec<_>>();
+        assert_eq!(run(&mut s, "note.mute", json!({"indexes": [1]}))["changed"], 1);
+        assert_eq!(muted(&s), [false, true, false]);
+        run(&mut s, "note.mute", json!({}));
+        assert_eq!(muted(&s), [true, false, true]);
+        assert_eq!(run(&mut s, "note.mute", json!({"muted": true}))["changed"], 1);
+        assert_eq!(run(&mut s, "note.mute", json!({"muted": false, "indexes": [0, 2]}))["changed"], 2);
+        assert_eq!(muted(&s), [false, true, false]);
+        run(&mut s, "note.slide", json!({"indexes": [2]}));
+        assert_eq!(run(&mut s, "note.slide", json!({"on": true}))["changed"], 2);
+        run(&mut s, "note.slide", json!({"indexes": [0]}));
+        assert_eq!(stored(&s).iter().map(|n| n.slide).collect::<Vec<_>>(), [false, true, true]);
+        // The switches travel with a note through the tools that copy it.
+        run(&mut s, "note.slice", json!({"tick": 36}));
+        assert!(stored(&s)[3].muted && stored(&s)[3].slide);
+    }
+
+    #[test]
+    fn transpose_moves_every_note_alike_and_stops_at_the_keyboard_ends() {
+        let mut s = session(&[(0, 24, 60), (0, 24, 64), (0, 24, 120)]);
+        assert_eq!(run(&mut s, "note.transpose", json!({"semitones": -12, "indexes": [0, 1]}))["changed"], 2);
+        assert_eq!(notes(&s).iter().map(|n| n.2).collect::<Vec<_>>(), [48, 52, 120]);
+        // An octave does not fit under the top key: the chord goes as far as it can, in shape.
+        run(&mut s, "note.transpose", json!({"semitones": 12}));
+        assert_eq!(notes(&s).iter().map(|n| n.2).collect::<Vec<_>>(), [55, 59, 127]);
+        assert_eq!(run(&mut s, "note.transpose", json!({"semitones": 1}))["changed"], 0);
+        run(&mut s, "note.transpose", json!({"semitones": -127}));
+        assert_eq!(notes(&s).iter().map(|n| n.2).collect::<Vec<_>>(), [0, 4, 72]);
+    }
+
+    #[test]
+    fn set_length_and_fine_give_the_picked_notes_one_value() {
+        let mut s = session(&[(0, 24, 60), (24, 10, 62)]);
+        assert_eq!(run(&mut s, "note.setLength", json!({"len": 24}))["changed"], 1);
+        run(&mut s, "note.setLength", json!({"len": 5, "indexes": [0]}));
+        assert_eq!(notes(&s), [(0, 5, 60), (24, 24, 62)]);
+        run(&mut s, "note.fine", json!({"cents": -37.5, "indexes": [1]}));
+        assert_eq!(stored(&s).iter().map(|n| n.fine).collect::<Vec<_>>(), [0.0, -37.5]);
+        // A drag is one undo step.
+        for cents in [10, 20, 30] {
+            run(&mut s, "note.fine", json!({"cents": cents, "indexes": [0], "drag": "lane#1"}));
+        }
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(stored(&s)[0].fine, 0.0);
+    }
+
+    #[test]
+    fn notes_saved_before_the_new_properties_load_with_them_off() {
+        let old: Note = serde_json::from_value(json!({"start": 48, "len": 24, "key": 64, "vel": 0.5, "pan": -0.25})).unwrap();
+        assert_eq!(old, Note { start: 48, len: 24, key: 64, vel: 0.5, pan: -0.25, fine: 0.0, muted: false, slide: false });
+    }
+
     #[test]
     fn empty_selections_and_empty_patterns_change_nothing() {
         let params = |extra: Value| {
-            let mut p = json!({"kind": "major", "amount": 6, "axis": "time", "root": 0, "tick": 10, "velocity": 1, "timing": 9});
+            let mut p =
+                json!({"kind": "major", "amount": 6, "axis": "time", "root": 0, "tick": 10, "velocity": 1, "timing": 9, "semitones": 3, "len": 7, "cents": 5});
             p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             p
         };
@@ -556,6 +657,15 @@ mod tests {
             ("note.slice", json!({})),
             ("note.slice", json!({"tick": -1})),
             ("note.glue", json!({"indexes": ["a"]})),
+            ("note.mute", json!({"muted": 1})),
+            ("note.mute", json!({"indexes": [9]})),
+            ("note.slide", json!({"on": "yes"})),
+            ("note.transpose", json!({})),
+            ("note.transpose", json!({"semitones": 128})),
+            ("note.setLength", json!({})),
+            ("note.setLength", json!({"len": 0})),
+            ("note.fine", json!({})),
+            ("note.fine", json!({"cents": 101})),
         ] {
             let failure = s.execute(id, &p).expect_err(&format!("{id} {p} should fail"));
             assert!(matches!(failure, Error::BadParam(_) | Error::NotFound(_)), "{id} {p}: {failure}");
