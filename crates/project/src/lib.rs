@@ -71,6 +71,8 @@ pub struct Channel {
     pub insert: usize,
     /// What the channel does to its notes before its instrument plays them.
     pub settings: ChannelSettings,
+    /// The rack group the channel is filed under; empty is unsorted.
+    pub group: String,
 }
 
 impl Default for Channel {
@@ -87,6 +89,7 @@ impl Default for Channel {
             solo: false,
             insert: 0,
             settings: ChannelSettings::default(),
+            group: String::new(),
         }
     }
 }
@@ -98,11 +101,13 @@ pub struct Pattern {
     pub color: Rgb,
     /// Notes per channel id.
     pub notes: BTreeMap<u32, Vec<Note>>,
+    /// The length in bars the pattern is set to; 0 follows the notes (see [`Project::pattern_len`]).
+    pub bars: u32,
 }
 
 impl Default for Pattern {
     fn default() -> Self {
-        Pattern { name: "Pattern 1".into(), color: [72, 128, 150], notes: BTreeMap::new() }
+        Pattern { name: "Pattern 1".into(), color: [72, 128, 150], notes: BTreeMap::new(), bars: 0 }
     }
 }
 
@@ -450,6 +455,8 @@ pub struct Project {
 /// The note values a beat can be: whole, half, quarter, eighth, sixteenth.
 pub const BEAT_UNITS: [u32; 5] = [1, 2, 4, 8, 16];
 pub const DEFAULT_TRACKS: usize = 30;
+/// The most bars a pattern can be set to.
+pub const MAX_PATTERN_BARS: u32 = 64;
 pub const DEFAULT_INSERTS: usize = 21;
 
 impl Default for Project {
@@ -498,11 +505,16 @@ impl Project {
         self.channels.len() - 1
     }
 
-    /// Playback length of a pattern: its notes rounded up to whole bars, at least one bar.
+    /// Playback length of a pattern: the bars it is set to, else its notes rounded up to whole
+    /// bars, at least one bar. A set length wins over the notes: the pattern loops there, the rack
+    /// shows that many steps and a new playlist clip is that long. Notes past it stay in the
+    /// pattern (the piano roll still shows them) and the loop never reaches them.
     pub fn pattern_len(&self, index: usize) -> Tick {
         let bar = self.bar_ticks();
-        let end = self.patterns.get(index).map_or(0, Pattern::end);
-        end.div_ceil(bar).max(1).saturating_mul(bar)
+        let pattern = self.patterns.get(index);
+        let bars = pattern.map_or(0, |p| p.bars).min(MAX_PATTERN_BARS);
+        let bars = if bars > 0 { bars } else { pattern.map_or(0, Pattern::end).div_ceil(bar).max(1) };
+        bars.saturating_mul(bar)
     }
 
     /// End of the last playlist clip.
@@ -565,6 +577,12 @@ mod tests {
         assert_eq!(p.pattern_len(99), 384);
         p.patterns[0].notes.insert(1, vec![Note { start: 380, len: 24, ..Note::default() }]);
         assert_eq!(p.pattern_len(0), 768);
+        // A set length wins either way, and a file's nonsense is capped.
+        for (bars, len) in [(1, 384), (4, 1536), (u32::MAX, MAX_PATTERN_BARS * 384)] {
+            p.patterns[0].bars = bars;
+            assert_eq!(p.pattern_len(0), len);
+        }
+        assert_eq!(serde_json::from_str::<Pattern>(r#"{"name": "Old"}"#).unwrap().bars, 0);
         assert!(!p.patterns[0].step_on(1, 0) && !p.patterns[0].step_on(9, 0));
     }
 

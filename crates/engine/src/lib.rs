@@ -32,7 +32,7 @@ pub mod recopts;
 mod recording;
 mod routing;
 mod slicer;
-mod steps;
+pub mod steps;
 mod stretch;
 pub mod views;
 pub mod workspace;
@@ -156,6 +156,8 @@ pub struct View {
     pub piano: pianoroll::State,
     /// How wide the mixer draws its strips.
     pub mixer_layout: MixerLayout,
+    /// The channel rack's selected channels and the group it shows.
+    pub rack: steps::State,
 }
 
 impl Default for View {
@@ -180,6 +182,7 @@ impl Default for View {
             channel_settings: false,
             piano: pianoroll::State::default(),
             mixer_layout: MixerLayout::default(),
+            rack: steps::State::default(),
         }
     }
 }
@@ -408,6 +411,7 @@ impl Session {
         self.controllers.forget();
         (self.pattern, self.channel, self.insert, self.song_mode, self.loop_range) = (0, 0, 0, false, None);
         self.view.arrange = arrange::State::default();
+        self.view.rack = steps::State::default();
         self.load_samples()
     }
 

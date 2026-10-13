@@ -9,6 +9,7 @@ use loopcraft_project::{
 use serde_json::{Value, json};
 
 use crate::package::{EXPORT_PARAMS, Format, Split, export};
+use crate::steps::{MANY, each};
 use crate::{Error, PROJECT_EXTENSION, Result, Session, View, demo, prefs};
 
 #[derive(Clone, Copy)]
@@ -95,17 +96,17 @@ pub const CORE: &[Command] = &[
     cmd("transport.seek", "Set song position", "", "", "tick", transport_seek),
     cmd("transport.tempo", "Set tempo", "", "", "bpm (10–522)", transport_tempo),
     cmd("transport.mode", "Pattern / song mode", "", "L", "mode? (song|pattern; toggles when omitted)", transport_mode),
-    cmd("channel.add", "Add channel", "", "", "kind? (plugin id), name?, sample? (path)", channel_add),
-    cmd("channel.remove", "Delete channel", "", "", "channel?", channel_remove),
-    cmd("channel.clone", "Clone channel", "", "", "channel?", channel_clone),
+    cmd("channel.add", "Add channel", "", "", "kind? (plugin id), name?, sample? (path), at? (the row it takes; the end when omitted)", channel_add),
+    cmd("channel.remove", "Delete channel", "", "", MANY, |s, p| each(s, p, true, channel_remove)),
+    cmd("channel.clone", "Clone channel", "", "", MANY, |s, p| each(s, p, true, channel_clone)),
     cmd("channel.move", "Move channel", "", "", "channel?, to", channel_move),
     cmd(
         "channel.set",
         "Channel settings",
         "",
         "",
-        "channel?, name?, volume? (0–1), pan? (-1–1), pitch? (semitones), muted?, solo?, insert?, color? (#rrggbb)",
-        channel_set,
+        "channel?, channels? (indexes; the rack's selection when neither is given), name?, volume? (0–1), pan? (-1–1), pitch? (semitones), muted?, solo?, insert?, color? (#rrggbb)",
+        |s, p| each(s, p, false, channel_set),
     ),
     cmd("channel.param", "Set instrument parameter", "", "", "channel?, param (id or index), value", channel_param),
     cmd("channel.sample", "Load sample", "", "", "channel?, path", channel_sample),
@@ -403,7 +404,14 @@ fn channel_add(s: &mut Session, p: &Value) -> Result<Value> {
         plugin.sample = sample.to_string();
     }
     let name = text(p, "name").unwrap_or(kind.label()).chars().take(64).collect();
-    let i = s.edit().add_channel(Channel { name, plugin, ..Channel::default() });
+    // Filed under the group the rack shows, so it does not vanish as it is made.
+    let group = s.view.rack.filter.clone().filter(|group| crate::steps::groups(&s.project).contains(&group.as_str())).unwrap_or_default();
+    let end = s.edit().add_channel(Channel { name, plugin, group, ..Channel::default() });
+    // `at` gives it a row among the others: they move down to make room.
+    let i = index(p, "at", end)?.min(end);
+    if let Some(below) = s.edit().channels.get_mut(i..) {
+        below.rotate_right(1);
+    }
     s.channel = i;
     let warnings = s.load_samples();
     Ok(json!({"channel": i, "id": s.project.channels.get(i).map(|c| c.id), "warnings": warnings}))
@@ -496,10 +504,12 @@ fn channel_sample(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn channel_select(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "channel")? as usize;
-    if i >= s.project.channels.len() {
-        return Err(missing("channel", i));
-    }
+    let id = s.project.channels.get(i).ok_or_else(|| missing("channel", i))?.id;
     s.channel = i;
+    // Focusing a channel outside the rack's selection lets the selection go.
+    if !s.view.rack.selected.contains(&id) {
+        s.view.rack.selected.clear();
+    }
     Ok(Value::Null)
 }
 
@@ -1012,7 +1022,7 @@ fn pattern_split(s: &mut Session, p: &Value) -> Result<Value> {
     let mut made = Vec::new();
     for (id, notes) in source.notes.iter().filter(|(_, notes)| !notes.is_empty()) {
         let name = project.channels.iter().find(|c| c.id == *id).map_or_else(|| source.name.clone(), |c| format!("{} - {}", source.name, c.name));
-        project.patterns.push(Pattern { name, color: source.color, notes: [(*id, notes.clone())].into_iter().collect() });
+        project.patterns.push(Pattern { name, color: source.color, notes: [(*id, notes.clone())].into_iter().collect(), bars: source.bars });
         made.push(project.patterns.len() - 1);
     }
     Ok(json!({"patterns": made}))

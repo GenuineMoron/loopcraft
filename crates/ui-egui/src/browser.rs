@@ -2,16 +2,19 @@
 //! and the user's folders. Rows are bare lettering with a small icon; the row under the pointer
 //! lights up. Clicking a folder opens or closes it, an instrument adds a channel, an effect goes
 //! onto the selected mixer track, an audio file is auditioned (and loaded on a double-click).
-//! With the pointer over the browser the arrow keys walk the rows and Enter loads.
+//! With the pointer over the browser the arrow keys walk the rows and Enter loads. Audio files,
+//! SoundFonts, plugins and patterns can be dragged out, onto the channel rack, the playlist or a
+//! mixer track: [`DragPayload`]'s methods here say what a drop does where.
 
 use std::path::Path;
 
 use egui::{Color32, Key, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use loopcraft_engine::{library, presets};
+use loopcraft_project::PluginKind;
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
-use crate::{LoopcraftApp, widgets};
+use crate::{DragPayload, LoopcraftApp, widgets};
 
 const TABS: [&str; 4] = ["ALL", "PROJECT", "PLUGINS", "FILES"];
 const HISTORY: Color32 = Color32::from_rgb(214, 170, 200);
@@ -181,6 +184,66 @@ enum Act {
     Collapse,
     /// An item of its right-click menu, by label.
     Menu(&'static str),
+}
+
+impl Node {
+    /// What dragging the row out of the browser carries: an audio file or a SoundFont, a plugin
+    /// or a pattern. The other rows stay where they are.
+    fn payload(&self) -> Option<DragPayload> {
+        match &self.kind {
+            Kind::File(path, kind) if matches!(kind.as_str(), "audio" | "soundfont") => Some(DragPayload::File(path.clone(), kind.clone())),
+            Kind::Run { command: "channel.add" | "mixer.addEffect", params, .. } => {
+                params["kind"].as_str().and_then(PluginKind::from_id).map(DragPayload::Plugin)
+            }
+            Kind::Run { command: "pattern.select", params, .. } => params["pattern"].as_u64().map(|i| DragPayload::Pattern(i as usize)),
+            _ => None,
+        }
+    }
+}
+
+/// The `channel.add` parameters of a channel that plays the file at `path`: a sampler for audio,
+/// the SoundFont player for a SoundFont, named after the file.
+fn channel_for(path: &str, kind: &str) -> Value {
+    let plugin = if kind == "soundfont" { PluginKind::SoundFont } else { PluginKind::Sampler };
+    json!({"kind": plugin.id(), "sample": path, "name": Path::new(path).file_stem().and_then(|stem| stem.to_str())})
+}
+
+/// What letting go of a drag does, by where: the command and its parameters, or nothing.
+impl DragPayload {
+    /// Whether this is a file a channel playing a `kind` instrument can load in place of its own.
+    pub(crate) fn loads_into(&self, kind: PluginKind) -> bool {
+        matches!(self, DragPayload::File(_, file) if kind.takes_sample() && (file == "soundfont") == (kind == PluginKind::SoundFont))
+    }
+
+    /// On the channel rack: a file goes into the channel `over` (one that [`Self::loads_into`]
+    /// it), else it or an instrument becomes a new channel in row `at`.
+    pub(crate) fn on_rack(&self, over: Option<usize>, at: usize) -> Option<(&'static str, Value)> {
+        let mut added = match (self, over) {
+            (DragPayload::File(path, _), Some(channel)) => return Some(("channel.sample", json!({"channel": channel, "path": path}))),
+            (DragPayload::File(path, kind), None) => channel_for(path, kind),
+            (DragPayload::Plugin(kind), _) if kind.is_generator() => json!({"kind": kind.id()}),
+            _ => return None,
+        };
+        added["at"] = json!(at);
+        Some(("channel.add", added))
+    }
+
+    /// On the playlist grid: an audio file becomes a channel and its clip, a pattern a clip of it.
+    pub(crate) fn on_playlist(&self, track: usize, tick: u32) -> Option<(&'static str, Value)> {
+        match self {
+            DragPayload::File(path, kind) if kind == "audio" => Some(("record.import", json!({"path": path, "tick": tick, "track": track}))),
+            DragPayload::Pattern(pattern) => Some(("playlist.addClip", json!({"pattern": pattern, "track": track, "start": tick}))),
+            _ => None,
+        }
+    }
+
+    /// On a mixer track: an effect joins its chain.
+    pub(crate) fn on_mixer(&self, insert: usize) -> Option<(&'static str, Value)> {
+        match self {
+            DragPayload::Plugin(kind) if !kind.is_generator() => Some(("mixer.addEffect", json!({"insert": insert, "kind": kind.id()}))),
+            _ => None,
+        }
+    }
 }
 
 /// The rows of the tree, top to bottom, as this frame shows them.
@@ -380,7 +443,16 @@ fn tree(app: &mut LoopcraftApp, st: &mut State, favorites: &[String]) -> Vec<Nod
 /// favourite.
 fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: bool, hint: &str) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-    let resp = widgets::hit(app, ui, &node.id, rect, if matches!(node.kind, Kind::Note) { Sense::hover() } else { Sense::click() }, hint);
+    let payload = node.payload();
+    let sense = match node.kind {
+        Kind::Note => Sense::hover(),
+        _ if payload.is_some() => Sense::click_and_drag(),
+        _ => Sense::click(),
+    };
+    let resp = widgets::hit(app, ui, &node.id, rect, sense, hint);
+    if let Some(payload) = payload.filter(|_| resp.drag_started_by(egui::PointerButton::Primary)) {
+        app.start_drag(payload, &node.text);
+    }
     let p = ui.painter();
     let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered(), 0.1);
     let down = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
@@ -488,8 +560,7 @@ fn file(app: &mut LoopcraftApp, st: &mut State, path: &str, kind: &str, act: Act
                 app.exec("file.importMidi", json!({"path": path}));
             }
             "soundfont" => {
-                let name = Path::new(path).file_stem().and_then(|stem| stem.to_str());
-                app.exec("channel.add", json!({"kind": loopcraft_project::PluginKind::SoundFont.id(), "sample": path, "name": name}));
+                app.exec("channel.add", channel_for(path, kind));
             }
             // Opening replaces the project: never over unsaved work from a stray double-click.
             _ if app.session.dirty => app.status = "Save or discard your changes before opening another project".into(),
@@ -785,6 +856,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("loopcraft-ui-browser-sf2-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Keys.sf2"), b"RIFF").unwrap();
+        // A tenth of a second of 16-bit mono, for the drags further down.
+        let (rate, frames) = (48_000u32, 4_800u32);
+        let mut wav = [&b"RIFF"[..], &(36 + frames * 2).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &1u16.to_le_bytes()].concat();
+        wav.extend(
+            [&rate.to_le_bytes()[..], &(rate * 2).to_le_bytes(), &2u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &(frames * 2).to_le_bytes()].concat(),
+        );
+        wav.extend((0..frames).flat_map(|i| (((i as f32 * 0.05).sin() * 9000.0) as i16).to_le_bytes()));
+        for name in ["Boom.wav", "Tick.wav"] {
+            std::fs::write(dir.join(name), &wav).unwrap();
+        }
         let folder = dir.to_string_lossy().into_owned();
         h.state_mut().session.execute("browser.addFolder", &json!({"path": folder})).unwrap();
         h.state_mut().browser_tab = 3;
@@ -815,6 +896,71 @@ mod tests {
         assert_eq!(project.channels.len(), channels + 1);
         assert_eq!((added.name.as_str(), added.plugin.kind), ("Keys", loopcraft_project::PluginKind::SoundFont));
         assert!(added.plugin.sample.ends_with("Keys.sf2"), "{}", added.plugin.sample);
+
+        // Rows drag out of the browser. The press, the way there a frame at a time, and the release.
+        let rect = |h: &egui_kittest::Harness<'_, LoopcraftApp>, tail: &str| {
+            h.state().widgets.iter().rev().find(|(id, _)| id.ends_with(tail)).unwrap_or_else(|| panic!("no control '…{tail}'")).1
+        };
+        let drag = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, tail: &str, onto: &str, off_centre: egui::Vec2| {
+            let (from, to) = (rect(h, tail).center(), rect(h, onto).center() + off_centre);
+            h.event(egui::Event::PointerMoved(from));
+            h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+            for step in 1..=6 {
+                h.step();
+                h.event(egui::Event::PointerMoved(from + (to - from) * (step as f32 / 6.0)));
+            }
+            h.step();
+            assert!(h.state().drag.is_some(), "'…{tail}' is being dragged");
+            h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+            h.run_steps(3);
+            assert!(h.state().drag.is_none());
+        };
+        let names = |h: &egui_kittest::Harness<'_, LoopcraftApp>| h.state().session.project.channels.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        // An audio file let go between the second and third rows is a new sampler channel there.
+        drag(&mut h, "Boom.wav", "rack.1.name", vec2(0.0, 14.0));
+        assert_eq!(names(&h), ["Kick", "Clap", "Boom", "Hat", "Snare", "Keys"]);
+        // On the middle of a sampler's row it replaces the sample; on a drum synth's it cannot, and is a new channel.
+        drag(&mut h, "Tick.wav", "rack.2.name", egui::Vec2::ZERO);
+        let project = h.state().session.project.clone();
+        assert!(project.channels.len() == 6 && project.channels[2].plugin.sample.ends_with("Tick.wav"), "{:?}", names(&h));
+        drag(&mut h, "Tick.wav", "rack.0.name", egui::Vec2::ZERO);
+        assert_eq!(names(&h)[..2], ["Kick", "Tick"]);
+        // A SoundFont only loads into a SoundFont player; anywhere else it brings its own.
+        drag(&mut h, "Keys.sf2", "rack.3.name", egui::Vec2::ZERO);
+        assert_eq!((names(&h).len(), names(&h)[4].as_str()), (8, "Keys"));
+        // On the playlist an audio file is a channel and its clip on the track and the beat under the pointer.
+        let (ruler, track) = (rect(&h, "playlist.ruler"), rect(&h, "playlist.track2.name"));
+        let beat = crate::playlist::View::default().px_per_tick * 96.0;
+        drag(&mut h, "Boom.wav", "playlist.track2.name", vec2(ruler.left() + 2.3 * beat - track.center().x, 0.0));
+        let project = h.state().session.project.clone();
+        let (clip, take) = (project.clips.last().unwrap(), project.channels.last().unwrap());
+        assert_eq!((project.channels.len(), take.name.as_str(), clip.track, clip.start), (9, "Boom", 2, 192));
+        assert_eq!(clip.source, loopcraft_project::ClipSource::Audio { channel: take.id });
+        // Outside any panel that takes it, a drag does nothing.
+        drag(&mut h, "Boom.wav", "browser.search", egui::Vec2::ZERO);
+        assert_eq!(h.state().session.project.channels.len(), 9);
+
+        // A pattern goes onto the playlist as a clip of it; an instrument onto the rack, an effect onto a mixer track.
+        h.state_mut().browser_tab = 0;
+        h.state_mut().browser_closed.extend(["files", "channels", "history", "generators"]);
+        h.run_steps(3);
+        drag(&mut h, "browser.pattern0", "playlist.track4.name", vec2(ruler.left() + 4.1 * beat - track.center().x, 0.0));
+        let project = h.state().session.project.clone();
+        let clip = project.clips.last().unwrap();
+        assert_eq!((clip.track, clip.start, &clip.source), (4, 384, &loopcraft_project::ClipSource::Pattern { index: 0 }));
+        drag(&mut h, "browser.plugin.reverb", "mixer.2.volume", egui::Vec2::ZERO);
+        let project = h.state().session.project.clone();
+        assert_eq!(project.mixer[2].effects.iter().map(|fx| fx.plugin.kind).collect::<Vec<_>>(), [PluginKind::Reverb]);
+        // An effect is nothing to the rack, and an instrument nothing to the mixer.
+        drag(&mut h, "browser.plugin.reverb", "rack.0.name", egui::Vec2::ZERO);
+        h.state_mut().browser_closed.retain(|key| *key != "generators");
+        h.state_mut().browser_closed.push("effects");
+        h.run_steps(3);
+        drag(&mut h, "browser.plugin.pluck", "mixer.2.volume", egui::Vec2::ZERO);
+        let project = h.state().session.project.clone();
+        assert_eq!((project.channels.len(), project.mixer[2].effects.len()), (9, 1));
+        drag(&mut h, "browser.plugin.pluck", "rack.0.name", vec2(0.0, -14.0));
+        assert_eq!((names(&h).len(), names(&h)[0].as_str()), (10, "Pluck"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
