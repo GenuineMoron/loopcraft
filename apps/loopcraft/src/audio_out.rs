@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
-use loopcraft_audio::Renderer;
+use loopcraft_audio::{Callback, Renderer};
 use loopcraft_engine::prefs::Prefs;
 use loopcraft_ui_egui::AudioSettingsHost;
 
@@ -56,7 +56,9 @@ fn stream<T: SizedSample + FromSample<f32>>(
     signals: Arc<Signals>,
 ) -> Result<cpal::Stream, String> {
     let channels = usize::from(config.channels).max(1);
-    let mut stereo: Vec<f32> = Vec::new();
+    // Room for any usual buffer, so the callback does not have to make it.
+    let mut stereo: Vec<f32> = Vec::with_capacity(2 * 8192);
+    let mut callback = Callback::default();
     let failed = signals.clone();
     device
         .build_output_stream(
@@ -64,13 +66,9 @@ fn stream<T: SizedSample + FromSample<f32>>(
             move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
                 signals.block.store(u32::try_from(out.len() / channels).unwrap_or(u32::MAX), Ordering::Relaxed);
                 stereo.resize(out.len() / channels * 2, 0.0);
-                {
-                    // Timed from before the lock: waiting for it is part of the audio thread's load.
-                    let started = std::time::Instant::now();
-                    let mut renderer = renderer.lock().unwrap_or_else(PoisonError::into_inner);
-                    renderer.render(&mut stereo);
-                    renderer.took(started.elapsed().as_secs_f64(), stereo.len() / 2);
-                }
+                // Never waits: while the interface holds the renderer, the block is a fade to silence.
+                let started = std::time::Instant::now();
+                callback.fill(&renderer, &mut stereo, || started.elapsed().as_secs_f64());
                 for (frame, s) in out.chunks_mut(channels).zip(stereo.chunks_exact(2)) {
                     for (c, o) in frame.iter_mut().enumerate() {
                         let v = match (channels, c) {
@@ -109,7 +107,9 @@ fn config_for(device: &cpal::Device, rate: u32) -> Result<cpal::SupportedStreamC
         .ok_or_else(|| format!("{rate} Hz is not offered"))
 }
 
-/// Builds and starts a stream; the renderer is told its rate before the first callback.
+/// Builds and starts a stream; the renderer is told its rate before the first callback. What the
+/// rate takes (effect chains, impulse responses) is made while the renderer is not held, and what
+/// that replaces is freed likewise: the interface never waits for it.
 fn start(
     device: &cpal::Device,
     supported: &cpal::SupportedStreamConfig,
@@ -133,7 +133,11 @@ fn start(
         cpal::SampleFormat::I32 => stream::<i32>(device, &config, r, s),
         other => Err(format!("unsupported sample format {other:?}")),
     }?;
-    renderer.lock().unwrap_or_else(PoisonError::into_inner).set_sample_rate(config.sample_rate.0 as f32);
+    let held = || renderer.lock().unwrap_or_else(PoisonError::into_inner);
+    let basis = held().basis();
+    let staged = basis.retune(config.sample_rate.0 as f32);
+    let replaced = held().install(staged);
+    drop(replaced);
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, config))
 }

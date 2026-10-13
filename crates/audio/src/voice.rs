@@ -19,6 +19,8 @@ const MAX_BEND: f32 = 48.0;
 const SEAM_SECS: f32 = 0.005;
 /// The most regions of a SoundFont preset one note sounds (a stereo pair, twice over).
 const MAX_LAYERS: usize = 4;
+/// The most samples a plucked string's delay line holds.
+const MAX_LINE: usize = 8192;
 
 /// The drums of [`Source::Drum`], in the order of the Drum Synth's choice.
 const KICK: usize = 0;
@@ -271,7 +273,52 @@ enum Source {
     /// A bank of sine partials.
     Additive(Box<Partials>),
     /// The regions of a SoundFont preset a note sounds, each with its left and right gain.
-    Font(Box<[Option<(Playhead, f32, f32)>; MAX_LAYERS]>),
+    Font(Box<Layers>),
+    /// A voice that has ended and given its heap back ([`Voice::reclaim`]).
+    Done,
+}
+
+type Layers = [Option<(Playhead, f32, f32)>; MAX_LAYERS];
+
+/// The heap that finished voices leave behind, kept for the notes to come: once as many notes
+/// have sounded together before, a note neither allocates as it starts nor frees as it ends.
+// The boxes are what is kept: a note takes one as it is, with nothing to allocate.
+#[allow(clippy::vec_box)]
+#[derive(Default)]
+pub(crate) struct Spare {
+    lines: Vec<Vec<f32>>,
+    partials: Vec<Box<Partials>>,
+    layers: Vec<Box<Layers>>,
+    /// How often there was nothing to reuse: the allocations made as notes started.
+    pub made: u32,
+}
+
+impl Spare {
+    /// Room for what `voices` voices leave behind.
+    pub fn new(voices: usize) -> Self {
+        Spare { lines: Vec::with_capacity(voices), partials: Vec::with_capacity(voices), layers: Vec::with_capacity(voices), made: 0 }
+    }
+
+    /// `value` in a box that was used before, or in a new one.
+    fn boxed<T>(pool: &mut Vec<Box<T>>, made: &mut u32, value: T) -> Box<T> {
+        match pool.pop() {
+            Some(mut used) => {
+                *used = value;
+                used
+            }
+            None => {
+                *made += 1;
+                Box::new(value)
+            }
+        }
+    }
+
+    /// Keeps `part` for a later note while there is room, which there is for every voice the renderer runs.
+    fn keep<T>(pool: &mut Vec<T>, part: T) {
+        if pool.len() < pool.capacity() {
+            pool.push(part);
+        }
+    }
 }
 
 /// What an audio clip asks of its voice: a gain, and a fade at each end of the clip. Counted in
@@ -323,6 +370,8 @@ pub(crate) struct Voice {
 }
 
 impl Voice {
+    /// A voice that owes nothing to earlier ones.
+    #[cfg(test)]
     pub fn new(
         channel: usize,
         ch: &Channel,
@@ -335,6 +384,24 @@ impl Voice {
         delay: usize,
         gate: f64,
         skip_secs: f64,
+    ) -> Option<Voice> {
+        Voice::start(channel, ch, bank, stretched, sr, key, vel, pan, delay, gate, skip_secs, &mut Spare::default())
+    }
+
+    /// Starts a note; what it needs on the heap comes out of `spare` when something is there.
+    pub fn start(
+        channel: usize,
+        ch: &Channel,
+        bank: &SampleBank,
+        stretched: Option<&Arc<AudioBuffer>>,
+        sr: f32,
+        key: u8,
+        vel: f32,
+        pan: f32,
+        delay: usize,
+        gate: f64,
+        skip_secs: f64,
+        spare: &mut Spare,
     ) -> Option<Voice> {
         let p = &ch.plugin;
         let semis = f32::from(key) + ch.pitch;
@@ -435,10 +502,11 @@ impl Voice {
                     let (left, right) = pan_gains(r.pan);
                     (Playhead::new(font.pool.clone(), Cut::of_region(r), key_ratio(semis - r.root), sr, 0.0), left, right)
                 };
-                (Source::Font(Box::new(std::array::from_fn(|_| regions.next().map(layer)))), env)
+                (Source::Font(Spare::boxed(&mut spare.layers, &mut spare.made, std::array::from_fn(|_| regions.next().map(layer)))), env)
             }
             PluginKind::Additive => {
-                (Source::Additive(Box::new(Partials::new(p, note_hz(semis) / sr, sr))), adsr(add::ATTACK, add::DECAY, add::SUSTAIN, add::RELEASE))
+                let partials = Spare::boxed(&mut spare.partials, &mut spare.made, Partials::new(p, note_hz(semis) / sr, sr));
+                (Source::Additive(partials), adsr(add::ATTACK, add::DECAY, add::SUSTAIN, add::RELEASE))
             }
             PluginKind::Wavetable => {
                 let cutoff = p.get(wt::CUTOFF);
@@ -446,9 +514,14 @@ impl Voice {
                 (Source::Wavetable(Scanner::new(p, note_hz(semis) / sr, sr)?, filter), adsr(wt::ATTACK, wt::DECAY, wt::SUSTAIN, wt::RELEASE))
             }
             PluginKind::Pluck => {
-                let len = ((sr / note_hz(semis).max(20.0)) as usize).clamp(2, 8192);
+                let len = ((sr / note_hz(semis).max(20.0)) as usize).clamp(2, MAX_LINE);
                 let mut noise = Noise(u32::from(key) * 7919 + 1);
-                let line = (0..len).map(|_| noise.next()).collect();
+                let mut line = spare.lines.pop().unwrap_or_else(|| {
+                    spare.made += 1;
+                    Vec::with_capacity(MAX_LINE)
+                });
+                line.clear();
+                line.extend((0..len).map(|_| noise.next()));
                 let env = Env::new(Adsr { attack: 0.0, decay: 1.0, sustain: 1.0, release: 0.08 + p.get(0) * 1.5 }, sr);
                 (
                     Source::Pluck { line, idx: 0, feedback: 0.985 + p.get(0) * 0.0145, damp: 0.1 + p.get(1) * 0.8, last: 0.0, phase: 0.0, out: (0.0, 0.0) },
@@ -483,6 +556,20 @@ impl Voice {
             src,
             clip: None,
         })
+    }
+
+    /// Hands what the voice holds on the heap to `spare`, as it ends: it is silent from here on.
+    pub fn reclaim(&mut self, spare: &mut Spare) {
+        match std::mem::replace(&mut self.src, Source::Done) {
+            Source::Pluck { line, .. } => Spare::keep(&mut spare.lines, line),
+            Source::Additive(partials) => Spare::keep(&mut spare.partials, partials),
+            Source::Font(mut layers) => {
+                // The font's samples are not kept alive by a voice that has ended.
+                layers.fill_with(|| None);
+                Spare::keep(&mut spare.layers, layers);
+            }
+            _ => {}
+        }
     }
 
     /// Plays as the audio clip asks: at `gain` (linear), with fades of `fades` (in, out) frames at
@@ -690,6 +777,7 @@ impl Source {
                 let y = ladder.process(osc.next(*wave, *inc * bend) * 0.5 * (1.0 + 0.5 * *feedback), *g, *feedback);
                 (y * *drive).tanh() / drive.tanh() * *level
             }
+            Source::Done => return None,
             Source::Sample(head) => return head.next(bend),
             Source::Wavetable(scanner, filter) => {
                 let (l, r) = scanner.next(bend);

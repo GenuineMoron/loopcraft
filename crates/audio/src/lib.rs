@@ -1,6 +1,7 @@
 //! The LoopCraft audio engine: turns a [`Project`] into samples. One [`Renderer`] serves both the
 //! real-time output (the app calls [`Renderer::render`] from the audio callback) and offline export
 //! ([`render_offline`]); they share every code path, so what you hear is what you export.
+//! [`realtime`] is how the callback gets its block without waiting or allocating.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::HashMap;
@@ -16,6 +17,7 @@ mod analyser;
 pub mod channel;
 mod fx;
 mod impulse;
+pub mod realtime;
 mod slicer;
 mod stretch;
 mod voice;
@@ -23,9 +25,11 @@ mod wavetable;
 
 use fx::FxChain;
 pub use impulse::Impulses;
+pub use realtime::{Basis, Callback, Snapshot, Staged};
+use realtime::{Live, Scratch};
 pub use slicer::slices;
 pub use stretch::Stretched;
-use voice::Voice;
+use voice::{Spare, Voice};
 
 /// What the files named by [`loopcraft_project::Plugin::sample`] hold, by that path: decoded
 /// audio (the bank is used as that map), parsed SoundFonts, and the transients of the audio the
@@ -79,9 +83,13 @@ pub enum LeadIn {
 const MAX_VOICES: usize = 256;
 /// The most keys of a chord an arpeggio runs over.
 const MAX_CHORD: usize = 16;
+/// The most metronome clicks room is kept for: more than sound together at any tempo and block.
+const MAX_CLICKS: usize = 64;
+/// The points of [`Renderer::scope`].
+const SCOPE: usize = 128;
 /// The range of an audio clip's own gain, in decibels.
 pub const CLIP_GAIN_DB: (f32, f32) = (-48.0, 24.0);
-/// `Renderer::waiting` mark of an insert that already has its place in the render order.
+/// The mark, in the routing scratch, of an insert that already has its place in the render order.
 const ROUTED: usize = usize::MAX;
 
 /// Adds insert `from`'s block into insert `to`'s; stale or equal indexes do nothing.
@@ -117,20 +125,20 @@ pub struct Renderer {
     /// The song-mode loop region (start, end) in ticks.
     loop_range: Option<(f64, f64)>,
     voices: Vec<Voice>,
+    /// What finished voices held on the heap, for the notes to come.
+    spare: Spare,
     /// Note scratch: what the note being started becomes on its channel, and the keys of its chord.
     events: Vec<Event>,
     chord: Vec<u8>,
     fx: Vec<FxChain>,
-    bufs: Vec<[Vec<f32>; 2]>,
-    /// The sidechain bus of each insert: the sum of the sidechain-only sends into it.
-    keys: Vec<[Vec<f32>; 2]>,
-    /// Routing scratch: the inserts in the order they render, and how many sends each still
-    /// waits for ([`ROUTED`] once it is in the order).
-    order: Vec<usize>,
-    waiting: Vec<usize>,
+    /// The project as automation has it; `None` for a project without automation clips.
+    live: Option<Live>,
+    /// The scratch of a block: a buffer and a sidechain bus per insert, the routing order (in
+    /// `waiting`, [`ROUTED`] marks an insert that is in the order) and what the playhead passes.
+    mix: Scratch,
     /// Post-fader block peak per mixer insert (left, right).
     pub peaks: Vec<[f32; 2]>,
-    /// The last block of the master output, mono, thinned to about 128 points (for a scope).
+    /// The last block of the master output, mono, thinned to about [`SCOPE`] points (for a scope).
     pub scope: Vec<f32>,
     /// Click on every beat while playing (higher on the bar).
     pub metronome: bool,
@@ -148,7 +156,8 @@ pub struct Renderer {
 }
 
 /// How hard the audio thread works: the time a block took to render over the time it plays for
-/// (above 1 the output drops out). The engine has no clock, so the host measures.
+/// (above 1 the output drops out). The engine has no clock, so the host measures. And the two
+/// things that make an output glitch with load to spare, counted since the renderer was made.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Load {
     /// Smoothed over the last blocks.
@@ -157,6 +166,12 @@ pub struct Load {
     pub peak: f32,
     /// Frames in the last block.
     pub block: usize,
+    /// Blocks the callback could not render because something else held the renderer: each was
+    /// a short fade to silence instead ([`Callback`]).
+    pub contended: u32,
+    /// Allocations on the render path: scratch that had to grow, an effect chain that was not
+    /// staged, a note with no finished voice's memory to reuse. A warm renderer makes none.
+    pub allocations: u32,
 }
 
 impl Renderer {
@@ -164,11 +179,11 @@ impl Renderer {
         // Build the wavetables here, on the caller's thread, rather than on the first note in the audio callback.
         let _ = wavetable::level(0, 0.0);
         let stretched = Arc::new(Stretched::build(&project, &bank, &Stretched::default()));
-        let sample_rate = sample_rate.clamp(8000.0, 384_000.0);
+        let sample_rate = sane_rate(sample_rate);
         // And the impulse responses of the convolution reverbs.
         let impulses = Arc::new(Impulses::build(&project, sample_rate, &Impulses::default()));
-        Renderer {
-            project,
+        let mut renderer = Renderer {
+            project: project.clone(),
             bank,
             stretched,
             impulses,
@@ -180,23 +195,26 @@ impl Renderer {
             tps: 0.0,
             seeked: true,
             loop_range: None,
-            voices: Vec::new(),
+            voices: Vec::with_capacity(MAX_VOICES),
+            spare: Spare::new(MAX_VOICES),
             events: Vec::with_capacity(MAX_EVENTS),
             chord: Vec::with_capacity(MAX_CHORD),
             fx: Vec::new(),
-            bufs: Vec::new(),
-            keys: Vec::new(),
-            order: Vec::new(),
-            waiting: Vec::new(),
+            live: None,
+            mix: Scratch::default(),
             peaks: Vec::new(),
-            scope: Vec::new(),
+            scope: Vec::with_capacity(SCOPE),
             metronome: false,
-            clicks: Vec::new(),
+            clicks: Vec::with_capacity(MAX_CLICKS),
             lead_in: LeadIn::None,
             lead: None,
             preview: None,
             load: Load::default(),
-        }
+        };
+        // As for any project it is given later: its effect chains and scratch are made here.
+        let staged = renderer.basis().stage(project);
+        drop(renderer.install(staged));
+        renderer
     }
 
     pub fn sample_rate(&self) -> f32 {
@@ -204,27 +222,32 @@ impl Renderer {
     }
 
     /// Follows the output device's rate. Sounding notes are dropped: their pitch is rate-bound. So
-    /// are the impulse responses, which are made again here: call this as the device starts, not
-    /// from its callback.
+    /// are the effect chains and the impulse responses, which are made again right here. A host
+    /// that shares the renderer with a running callback stages the change instead
+    /// ([`Renderer::basis`], [`Basis::retune`], [`Renderer::install`]) and holds it only to swap.
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
-        self.sample_rate = sample_rate.clamp(8000.0, 384_000.0);
-        self.voices.clear();
-        if self.impulses.rate() != self.sample_rate {
-            self.impulses = Arc::new(Impulses::build(&self.project, self.sample_rate, &self.impulses));
-        }
+        let staged = self.basis().retune(sample_rate);
+        drop(self.install(staged));
     }
 
-    /// Neither this nor [`Renderer::set_bank`] stretches anything or makes an impulse response:
+    /// Plays `project` from the next block on, with whatever it takes made right here: a caller
+    /// that shares the renderer with a running callback stages it instead ([`Renderer::basis`],
+    /// [`Basis::stage`], [`Renderer::install`]).
+    ///
+    /// Neither way, nor [`Renderer::set_bank`], stretches anything or makes an impulse response:
     /// when the project then asks for other stretched copies than [`Renderer::stretched`] holds, or
     /// other responses than [`Renderer::impulses`], the caller makes them ([`Stretched::build`],
     /// [`Impulses::build`]) without holding the renderer and hands them to
     /// [`Renderer::set_stretched`] and [`Renderer::set_impulses`].
     pub fn set_project(&mut self, project: Arc<Project>) {
-        self.project = project;
+        let staged = self.basis().stage(project);
+        drop(self.install(staged));
     }
 
-    pub fn set_bank(&mut self, bank: Arc<SampleBank>) {
-        self.bank = bank;
+    /// Swaps in the sample bank and returns the old one, for the caller to drop after it has let
+    /// go of the renderer.
+    pub fn set_bank(&mut self, bank: Arc<SampleBank>) -> Arc<SampleBank> {
+        std::mem::replace(&mut self.bank, bank)
     }
 
     pub fn stretched(&self) -> Arc<Stretched> {
@@ -306,25 +329,38 @@ impl Renderer {
         self.release_all();
     }
 
+    /// Ends the voices `keep` turns down; what they held on the heap stays for the notes to come.
+    fn retain_voices(&mut self, mut keep: impl FnMut(&Voice) -> bool) {
+        let spare = &mut self.spare;
+        self.voices.retain_mut(|v| {
+            let kept = keep(v);
+            if !kept {
+                v.reclaim(spare);
+            }
+            kept
+        });
+    }
+
     fn release_all(&mut self) {
         // What an arpeggio or an echo had still to play is never heard.
-        self.voices.retain(|v| v.delay == 0);
+        self.retain_voices(|v| v.delay == 0);
         for v in &mut self.voices {
             v.release(true);
         }
     }
 
-    /// Starts a held note (keyboard, piano-roll preview); ends with [`Renderer::note_off`].
-    /// Auditions `audio` from its start, straight to the output; `None` stops it.
-    pub fn preview(&mut self, audio: Option<Arc<AudioBuffer>>) {
-        self.preview = audio.map(|a| (a, 0.0));
+    /// Auditions `audio` from its start, straight to the output; `None` stops it. Returns the
+    /// audio auditioned before, for the caller to drop after it has let go of the renderer.
+    pub fn preview(&mut self, audio: Option<Arc<AudioBuffer>>) -> Option<Arc<AudioBuffer>> {
+        std::mem::replace(&mut self.preview, audio.map(|a| (a, 0.0))).map(|(old, _)| old)
     }
 
     /// How far into the auditioned audio playback is, in its frames; `None` when nothing is auditioned.
     pub fn preview_pos(&self) -> Option<f64> {
-        self.preview.as_ref().map(|(_, at)| *at)
+        self.preview.as_ref().filter(|preview| unplayed(preview)).map(|(_, at)| *at)
     }
 
+    /// Starts a held note (keyboard, piano-roll preview); ends with [`Renderer::note_off`].
     pub fn note_on(&mut self, channel: usize, key: u8, vel: f32) {
         let (project, tps) = (self.project.clone(), self.ticks_per_sample(self.block_tempo()));
         self.chord.clear();
@@ -335,7 +371,7 @@ impl Renderer {
     pub fn note_off(&mut self, channel: usize, key: u8) {
         let played = Some((channel, key));
         // What its arpeggio and echoes had still to play goes with it.
-        self.voices.retain(|v| v.played != played || v.delay == 0);
+        self.retain_voices(|v| v.played != played || v.delay == 0);
         for v in self.voices.iter_mut().filter(|v| v.played == played && v.gate.is_infinite()) {
             v.release(false);
         }
@@ -354,12 +390,13 @@ impl Renderer {
     pub fn took(&mut self, secs: f64, frames: usize) {
         let ratio = (secs * f64::from(self.sample_rate) / frames.max(1) as f64) as f32;
         let ratio = if ratio.is_finite() { ratio.clamp(0.0, 100.0) } else { 0.0 };
-        self.load = Load { average: self.load.average + (ratio - self.load.average) * 0.1, peak: ratio.max(self.load.peak * 0.999), block: frames };
+        let (average, peak) = (self.load.average + (ratio - self.load.average) * 0.1, ratio.max(self.load.peak * 0.999));
+        self.load = Load { average, peak, block: frames, ..self.load };
     }
 
     /// The tempo the next block plays at: the stored one unless a tempo clip lies under the playhead.
     fn block_tempo(&self) -> f32 {
-        sane_tempo(self.automated(&self.project).map_or(self.project.tempo, |live| live.tempo))
+        if self.mode == PlayMode::Song { tempo_at(&self.project, self.pos) } else { sane_tempo(self.project.tempo) }
     }
 
     fn ticks_per_sample(&self, tempo: f32) -> f64 {
@@ -390,11 +427,12 @@ impl Renderer {
     fn spawn(&mut self, channels: &[Channel], channel: usize, key: u8, vel: f32, pan: f32, delay: usize, gate: f64, skip_secs: f64) -> Option<&mut Voice> {
         if self.voices.len() >= MAX_VOICES {
             // Steal the oldest voice rather than drop the new note.
-            self.voices.remove(0);
+            self.voices.remove(0).reclaim(&mut self.spare);
         }
         // Stretched copies go by what the project stores, never by automation.
         let stretched = self.stretched.get(&self.project.channels.get(channel)?.plugin, &self.bank, sane_tempo(self.project.tempo));
-        let mut v = Voice::new(channel, channels.get(channel)?, &self.bank, stretched, self.sample_rate, key, vel, pan, delay, gate, skip_secs)?;
+        let (ch, sr) = (channels.get(channel)?, self.sample_rate);
+        let mut v = Voice::start(channel, ch, &self.bank, stretched, sr, key, vel, pan, delay, gate, skip_secs, &mut self.spare)?;
         // A closed hat cuts off the open hats of its kit that ring as it starts, in whichever
         // order the two were started.
         let other = v.hat().map(|open| !open);
@@ -475,8 +513,10 @@ impl Renderer {
         let project = self.project.clone();
         let channel_index = |id: u32| project.channels.iter().position(|c| c.id == id);
         let delay = |tick: f64| frame0 + ((tick - t0) / tps).max(0.0) as usize;
-        // (pattern, local range start/end, local→song shift)
-        let mut spans: Vec<(usize, f64, f64, f64)> = Vec::new();
+        // The scratch is taken for the stretch, so that the notes can be started while it is read.
+        let (mut spans, mut slides) = (std::mem::take(&mut self.mix.spans), std::mem::take(&mut self.mix.slides));
+        spans.clear();
+        slides.clear();
         match self.mode {
             PlayMode::Pattern(i) => spans.push((i, t0, t1, 0.0)),
             PlayMode::Song => {
@@ -516,9 +556,7 @@ impl Renderer {
         // Swing delays every second sixteenth by up to a third of a step.
         let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(loopcraft_project::STEP) / 3.0;
         let ms = tps * f64::from(self.sample_rate) / 1000.0;
-        // (channel, block frame, key to reach, frames it takes)
-        let mut slides: Vec<(usize, usize, f32, f64)> = Vec::new();
-        for (pattern, a, b, shift) in spans {
+        for &(pattern, a, b, shift) in &spans {
             let Some(pat) = project.patterns.get(pattern) else { continue };
             for (&id, notes) in &pat.notes {
                 let Some((ch, live)) = channel_index(id).filter(|&ch| project.channel_audible(ch)).and_then(|ch| Some((ch, channels.get(ch)?))) else {
@@ -550,11 +588,12 @@ impl Renderer {
             }
         }
         // Once every note of this stretch has its voice, so a slide also bends the ones it starts with.
-        for (ch, at, key, frames) in slides {
+        for &(ch, at, key, frames) in &slides {
             for v in self.voices.iter_mut().filter(|v| v.channel == ch && v.held_at(at)) {
                 v.glide(at, key - f32::from(v.key), frames);
             }
         }
+        (self.mix.spans, self.mix.slides) = (spans, slides);
         self.seeked = false;
     }
 
@@ -618,43 +657,30 @@ impl Renderer {
         }
     }
 
-    /// The tempo, channels and mixer (the rest is left empty) with the automation clips under the
-    /// playhead applied, or `None` when nothing is automated here (the usual case, which then
-    /// costs nothing).
-    /// shortcut: clones channels and mixer once per block while automation plays; give targets
-    /// their own smoothed values if that shows up in profiles.
-    fn automated(&self, project: &Project) -> Option<Project> {
-        if self.mode != PlayMode::Song {
-            return None;
-        }
-        let mut changed: Option<Project> = None;
-        for (target, value) in automation_at(project, self.pos) {
-            // Only what automation can touch is copied.
-            let scratch = changed.get_or_insert_with(|| Project {
-                channels: project.channels.clone(),
-                mixer: project.mixer.clone(),
-                patterns: Vec::new(),
-                tracks: Vec::new(),
-                clips: Vec::new(),
-                automation: Vec::new(),
-                markers: Vec::new(),
-                info: Default::default(),
-                title: String::new(),
-                controllers: Vec::new(),
-                ..*project
-            });
-            scratch.apply_automation(target, value);
-        }
-        changed
+    /// Renders the next block into interleaved stereo `out` (`out.len() / 2` frames). A warm
+    /// renderer allocates nothing here (see [`realtime`]); what it does allocate it counts.
+    pub fn render(&mut self, out: &mut [f32]) {
+        let held = self.held();
+        // Automation is read where the block starts, so the notes the block starts play its values.
+        // Its copy of the project is taken for the block, so that the rest can change while it is read.
+        let (project, mut live) = (self.project.clone(), self.live.take());
+        let automated = self.mode == PlayMode::Song && live.as_mut().is_some_and(|live| live.automate(&project, self.pos));
+        let unstaged = self.block(out, &project, live.as_ref().filter(|_| automated).map_or(&project, |live| &live.project));
+        self.live = live;
+        let allocations = unstaged + std::mem::take(&mut self.spare.made) + u32::from(self.held() != held);
+        self.load.allocations = self.load.allocations.saturating_add(allocations);
     }
 
-    /// Renders the next block into interleaved stereo `out` (`out.len() / 2` frames).
-    pub fn render(&mut self, out: &mut [f32]) {
+    /// Renders the block of `project` as `live` has its channels, mixer and tempo (the project
+    /// itself, or its copy with automation written in). Answers how many effect chains had to be
+    /// made here, for want of having been staged.
+    fn block(&mut self, out: &mut [f32], project: &Project, live: &Project) -> u32 {
         let frames = out.len() / 2;
-        let inserts = self.project.mixer.len().max(1);
-        self.bufs.resize_with(inserts, Default::default);
-        self.keys.resize_with(inserts, Default::default);
-        for b in self.bufs.iter_mut().chain(&mut self.keys) {
+        let inserts = project.mixer.len().max(1);
+        // The scratch has its size from staging: these fit it only to a block longer than any before.
+        self.mix.bufs.resize_with(inserts, Default::default);
+        self.mix.keys.resize_with(inserts, Default::default);
+        for b in self.mix.bufs.iter_mut().chain(&mut self.mix.keys) {
             for side in b.iter_mut() {
                 side.clear();
                 side.resize(frames, 0.0);
@@ -662,36 +688,40 @@ impl Renderer {
         }
         self.peaks.resize(inserts, [0.0; 2]);
 
-        // Automation is read where the block starts, so the notes the block starts play its values.
-        let project = self.project.clone();
-        let automated = self.automated(&project);
-        let live = automated.as_ref().unwrap_or(&project);
         let (channels, mixer, tempo) = (&live.channels[..], &live.mixer[..], sane_tempo(live.tempo));
         if self.playing {
             self.advance(channels, frames, self.ticks_per_sample(tempo));
         }
-        let bufs = &mut self.bufs;
+        let (bufs, spare) = (&mut self.mix.bufs, &mut self.spare);
         self.voices.retain_mut(|v| {
-            let Some(ch) = channels.get(v.channel) else { return false };
-            let (pl, pr) = pan_gains(ch.pan + v.pan);
-            let gain = ch.volume.clamp(0.0, 2.0) * v.vel;
-            let Some([l, r]) = bufs.get_mut(if ch.insert < inserts { ch.insert } else { 0 }) else { return false };
-            let start = v.delay.min(frames);
-            v.delay -= start;
-            for (l, r) in l.iter_mut().zip(r.iter_mut()).skip(start) {
-                let Some((a, b)) = v.next() else { return false };
-                *l += a * gain * pl;
-                *r += b * gain * pr;
+            let mut sound = || {
+                let ch = channels.get(v.channel)?;
+                let (pl, pr) = pan_gains(ch.pan + v.pan);
+                let gain = ch.volume.clamp(0.0, 2.0) * v.vel;
+                let [l, r] = bufs.get_mut(if ch.insert < inserts { ch.insert } else { 0 })?;
+                let start = v.delay.min(frames);
+                v.delay -= start;
+                for (l, r) in l.iter_mut().zip(r.iter_mut()).skip(start) {
+                    let (a, b) = v.next()?;
+                    *l += a * gain * pl;
+                    *r += b * gain * pr;
+                }
+                Some(())
+            };
+            let sounding = sound().is_some();
+            if !sounding {
+                v.reclaim(spare);
             }
-            true
+            sounding
         });
 
         self.fx.resize_with(inserts, FxChain::default);
         let impulses = &*self.impulses;
-        let strip = |index: usize, buf: &mut [Vec<f32>; 2], key: &[Vec<f32>; 2], fx: &mut FxChain, peak: &mut [f32; 2]| {
+        let mut unstaged = 0;
+        let mut strip = |index: usize, buf: &mut [Vec<f32>; 2], key: &[Vec<f32>; 2], fx: &mut FxChain, peak: &mut [f32; 2]| {
             let Some(ins) = mixer.get(index) else { return };
             let [l, r] = buf;
-            fx.process(&ins.effects, l, r, key, impulses, self.sample_rate, tempo);
+            unstaged += u32::from(fx.process(&ins.effects, l, r, key, impulses, self.sample_rate, tempo));
             let (pl, pr) = pan_gains(ins.pan);
             let gain = if project.insert_audible(index) { ins.volume.clamp(0.0, 4.0) } else { 0.0 };
             *peak = [0.0; 2];
@@ -705,7 +735,7 @@ impl Renderer {
         // An insert renders after everything that sends to it (a topological order).
         let sends =
             |i: usize| mixer.get(i).into_iter().flat_map(move |ins| ins.sends.iter().filter(move |s| s.to != i && s.to > 0 && s.to < inserts && s.level > 0.0));
-        let (order, waiting) = (&mut self.order, &mut self.waiting);
+        let Scratch { bufs, keys, order, waiting, .. } = &mut self.mix;
         waiting.clear();
         waiting.resize(inserts, 0);
         for s in (1..inserts).flat_map(sends) {
@@ -732,14 +762,14 @@ impl Renderer {
                 continue;
             };
             at += 1;
-            if let (Some(buf), Some(key), Some(fx), Some(peak)) = (self.bufs.get_mut(i), self.keys.get(i), self.fx.get_mut(i), self.peaks.get_mut(i)) {
+            if let (Some(buf), Some(key), Some(fx), Some(peak)) = (bufs.get_mut(i), keys.get(i), self.fx.get_mut(i), self.peaks.get_mut(i)) {
                 strip(i, buf, key, fx, peak);
             }
             for s in sends(i) {
                 let Some(n) = waiting.get_mut(s.to).filter(|n| **n != ROUTED) else { continue };
-                match (s.sidechain, self.bufs.get(i), self.keys.get_mut(s.to)) {
+                match (s.sidechain, bufs.get(i), keys.get_mut(s.to)) {
                     (true, Some(src), Some(key)) => add_scaled(key, src, s.level.min(1.0)),
-                    _ => mix_into(&mut self.bufs, i, s.to, s.level.min(1.0)),
+                    _ => mix_into(bufs, i, s.to, s.level.min(1.0)),
                 }
                 *n = n.saturating_sub(1);
                 if *n == 0 {
@@ -748,12 +778,12 @@ impl Renderer {
                 }
             }
             if mixer.get(i).is_some_and(|ins| ins.to_master) {
-                mix_into(&mut self.bufs, i, 0, 1.0);
+                mix_into(bufs, i, 0, 1.0);
             }
         }
-        let Some(master) = self.bufs.first_mut() else { return };
+        let Some(master) = bufs.first_mut() else { return unstaged };
         // Nothing sends to the master's sidechain bus: its key is silence.
-        if let (Some(key), Some(fx), Some(peak)) = (self.keys.first(), self.fx.get_mut(0), self.peaks.get_mut(0)) {
+        if let (Some(key), Some(fx), Some(peak)) = (keys.first(), self.fx.get_mut(0), self.peaks.get_mut(0)) {
             strip(0, master, key, fx, peak);
         }
         let [l, r] = master;
@@ -771,24 +801,23 @@ impl Renderer {
             *t < 0.08
         });
         // So does a browser preview.
-        if let Some((audio, at)) = &mut self.preview {
-            let step = f64::from(audio.sample_rate) / f64::from(self.sample_rate);
+        let step = 1.0 / f64::from(self.sample_rate);
+        if let Some((audio, at)) = self.preview.as_mut().filter(|preview| unplayed(preview)) {
+            let step = f64::from(audio.sample_rate) * step;
             for (l, r) in l.iter_mut().zip(r.iter_mut()) {
                 let (a, b) = audio.frame_at(*at);
                 *l += a * 0.8;
                 *r += b * 0.8;
                 *at += step;
             }
-            if *at >= audio.frames() as f64 {
-                self.preview = None;
-            }
         }
         self.scope.clear();
-        self.scope.extend(l.iter().zip(r.iter()).step_by((frames / 128).max(1)).take(128).map(|(a, b)| (a + b) * 0.5));
+        self.scope.extend(l.iter().zip(r.iter()).step_by((frames / SCOPE).max(1)).take(SCOPE).map(|(a, b)| (a + b) * 0.5));
         for ((o, l), r) in out.chunks_exact_mut(2).zip(l.iter()).zip(r.iter()) {
             o[0] = l.clamp(-1.0, 1.0);
             o[1] = r.clamp(-1.0, 1.0);
         }
+        unstaged
     }
 }
 
@@ -888,6 +917,23 @@ pub(crate) fn sane_tempo(tempo: f32) -> f32 {
     if tempo.is_finite() { tempo.clamp(10.0, 999.0) } else { 130.0 }
 }
 
+/// Whether auditioned audio has frames left to play. Played out, it is kept until the next
+/// [`Renderer::preview`], so that the callback never frees it.
+fn unplayed((audio, at): &(Arc<AudioBuffer>, f64)) -> bool {
+    *at < audio.frames() as f64
+}
+
+/// A sample rate in the range the engine is made for.
+pub(crate) fn sane_rate(rate: f32) -> f32 {
+    rate.clamp(8000.0, 384_000.0)
+}
+
+/// The tempo at song position `pos`: the stored one unless a tempo clip plays there.
+fn tempo_at(project: &Project, pos: f64) -> f32 {
+    let automated = automation_at(project, pos).filter(|(target, _)| **target == Target::Tempo).last();
+    sane_tempo(automated.map_or(project.tempo, |(_, value)| Target::tempo(value)))
+}
+
 /// The automation playing at song position `pos`: each target with its curve's value there.
 fn automation_at(project: &Project, pos: f64) -> impl Iterator<Item = (&Target, f32)> {
     project.clips.iter().filter(|c| !c.muted && !project.tracks.get(c.track).is_some_and(|t| t.muted)).filter_map(move |clip| {
@@ -901,10 +947,7 @@ fn automation_at(project: &Project, pos: f64) -> impl Iterator<Item = (&Target, 
 /// Seconds from the start of the song to `tick` in song mode: the project tempo, and under a
 /// tempo automation clip the tempo of its curve.
 pub fn song_secs(project: &Project, tick: f64) -> f64 {
-    let tempo_at = |at: f64| {
-        let automated = automation_at(project, at).filter(|(target, _)| **target == Target::Tempo).last();
-        f64::from(sane_tempo(automated.map_or(project.tempo, |(_, value)| Target::tempo(value))))
-    };
+    let tempo_at = |at: f64| f64::from(tempo_at(project, at));
     // Between these ticks the tempo is a straight line: where clips start and end and where their curves bend.
     let mut edges = vec![0.0, tick.max(0.0)];
     for clip in &project.clips {
@@ -926,6 +969,12 @@ pub fn song_secs(project: &Project, tick: f64) -> f64 {
     secs.sum::<f64>() * 60.0 / f64::from(PPQ)
 }
 
+/// A fingerprint of rendered audio (FNV-1a over the bits of every sample): equal exactly when the
+/// audio is the same bit for bit, which is how tests pin a render across a change to the engine.
+pub fn fingerprint(audio: &AudioBuffer) -> u64 {
+    audio.channels.iter().flatten().fold(0xcbf2_9ce4_8422_2325, |hash, s| (hash ^ u64::from(s.to_bits())).wrapping_mul(0x0100_0000_01b3))
+}
+
 pub(crate) fn key_ratio(semitones: f32) -> f32 {
     note_hz(69.0 + semitones) / 440.0
 }
@@ -944,5 +993,7 @@ mod tests_clipprops;
 mod tests_more;
 #[cfg(test)]
 mod tests_preroll;
+#[cfg(test)]
+mod tests_realtime;
 #[cfg(test)]
 mod tests_smart;

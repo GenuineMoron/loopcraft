@@ -510,7 +510,7 @@ fn spectrum_analyser_passes_the_audio_untouched_and_reports_the_peak_of_a_sine()
     let ch = p.add_channel(Channel { plugin: plugin_with(PluginKind::Fm, &[(1, 0.0)]), insert: 2, ..Channel::default() });
     p.mixer[2].effects = vec![EffectSlot::default(), EffectSlot { plugin: Plugin::new(PluginKind::Analyser), ..EffectSlot::default() }];
     let mut r = Renderer::new(Arc::new(p), Arc::new(SampleBank::new()), 44100.0);
-    assert!(r.spectrum(2, 1).is_none(), "nothing has been measured before the first block");
+    assert!(r.spectrum(2, 1).is_some_and(|levels| levels.iter().all(|level| *level == 0.0)), "silence is all there is before the first block");
     r.note_on(ch, 69, 1.0);
     r.render(&mut vec![0.0; 44100]);
     let levels = r.spectrum(2, 1).unwrap();

@@ -40,8 +40,9 @@ Measured where we can, estimated honestly where we can't.
 
 ### What's thin in what exists
 
-- The real-time engine takes a lock on the audio thread and allocates when notes start; fine on a
-  desktop, not yet hard real-time.
+- The real-time engine no longer waits or allocates on the audio thread once it is warm (the
+  performance monitor counts both), but it still shares one renderer with the interface: a block
+  the interface holds it for is a short fade to silence, not a rendered block. Unheard on a device.
 - Fidelity against the incumbent is unmeasured: no test compares our output with theirs.
 - Only Windows has been run by hand so far.
 

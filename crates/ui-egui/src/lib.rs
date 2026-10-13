@@ -7,7 +7,7 @@
 use std::sync::mpsc::{Receiver, Sender};
 
 use egui::{Align2, Rect, Sense, pos2, vec2};
-use loopcraft_engine::{COMMANDS, LINKS, Session, prefs, recopts::LeadIn};
+use loopcraft_engine::{COMMANDS, LINKS, Session, Snapshot, prefs, recopts::LeadIn};
 use loopcraft_project::{PluginKind, STEP};
 use serde_json::{Value, json};
 
@@ -312,7 +312,8 @@ pub struct LoopcraftApp {
     waited: bool,
     /// Snap setting for the editors.
     pub(crate) snap: Snap,
-    scope: Vec<f32>,
+    /// What the renderer last reported: transport, meters, scope and load, read once a frame.
+    pub(crate) heard: Snapshot,
     pub(crate) settings: settings::State,
     pub(crate) controllers: controllers::State,
 }
@@ -363,7 +364,7 @@ impl LoopcraftApp {
             take: None,
             waited: false,
             snap: Snap::Auto,
-            scope: Vec::new(),
+            heard: Snapshot::default(),
             settings: settings::State::new(),
             controllers: controllers::State::default(),
         }
@@ -967,12 +968,12 @@ impl LoopcraftApp {
         }
         self.last_widgets = std::mem::take(&mut self.widgets);
         self.hint_shown = std::mem::take(&mut self.hint);
-        let (playing, tick, lead, peaks, scope) = self.session.with_renderer(|r| (r.playing, r.pos_ticks(), r.leading(), r.peaks.clone(), r.scope.clone()));
-        self.scope = scope;
-        self.transport = Transport { playing, tick };
-        (self.lead, self.recording) = (lead, self.session.live.armed);
-        self.meters.resize(peaks.len(), [0.0; 2]);
-        for (m, p) in self.meters.iter_mut().zip(&peaks) {
+        self.session.with_renderer(|r| r.snapshot(&mut self.heard));
+        let playing = self.heard.playing;
+        self.transport = Transport { playing, tick: self.heard.tick };
+        (self.lead, self.recording) = (self.heard.lead, self.session.live.armed);
+        self.meters.resize(self.heard.peaks.len(), [0.0; 2]);
+        for (m, p) in self.meters.iter_mut().zip(&self.heard.peaks) {
             for (m, p) in m.iter_mut().zip(p) {
                 *m = if playing { p.max(*m * 0.86) } else { *m * 0.86 };
             }
@@ -1311,8 +1312,9 @@ impl LoopcraftApp {
         let scope = Rect::from_min_max(pos2(stats.left() - 112.0, y1), pos2(stats.left() - 6.0, y1 + h));
         if prefs::toolbar_shown("monitor") && scope.left() > row.x + 6.0 {
             widgets::lcd(&p, scope, "", 10.0, t::TEXT(), Align2::LEFT_CENTER);
-            let n = self.scope.len().max(2) as f32;
+            let n = self.heard.scope.len().max(2) as f32;
             let trace: Vec<egui::Pos2> = self
+                .heard
                 .scope
                 .iter()
                 .enumerate()
@@ -1334,7 +1336,7 @@ impl LoopcraftApp {
                 Rect::from_min_size(stats.min + vec2(6.0, 5.0), vec2(10.0, stats.height() - 10.0)),
                 self.meters.first().copied().unwrap_or_default(),
             );
-            let (voices, rate) = self.session.with_renderer(|r| (r.voice_count(), r.sample_rate() as u32));
+            let (voices, rate) = (self.heard.voices, self.heard.sample_rate as u32);
             p.text(stats.right_top() + vec2(-8.0, 4.0), Align2::RIGHT_TOP, format!("{voices} voices"), t::font(10.0), t::TEXT());
             p.text(stats.right_bottom() + vec2(-8.0, -4.0), Align2::RIGHT_BOTTOM, format!("{rate} Hz"), t::font(10.0), t::TEXT_DIM());
         }

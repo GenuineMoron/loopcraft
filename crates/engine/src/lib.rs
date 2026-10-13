@@ -6,6 +6,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+pub use loopcraft_audio::Snapshot;
 use loopcraft_audio::{PlayMode, Renderer, SampleBank};
 use loopcraft_dsp::{AudioBuffer, SoundFont};
 use loopcraft_project::{PluginKind, Project};
@@ -279,7 +280,9 @@ impl Session {
     }
 
     /// Runs `f` on the renderer (a poisoned lock is recovered: the renderer holds no invariants a
-    /// panic could break beyond a glitched block).
+    /// panic could break beyond a glitched block). The audio callback plays a fade to silence for
+    /// as long as this holds the renderer, so `f` reads, sets or swaps and leaves: what takes
+    /// time or memory is made before and freed after (hand it out of `f` for that).
     pub fn with_renderer<T>(&self, f: impl FnOnce(&mut Renderer) -> T) -> T {
         f(&mut self.renderer.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -293,9 +296,10 @@ impl Session {
         if self.song_mode { PlayMode::Song } else { PlayMode::Pattern(self.pattern) }
     }
 
-    /// Pushes the project, sample bank and play mode to the renderer. Stretched sampler audio and
-    /// reverb impulse responses the project newly asks for follow from a worker: until they are
-    /// there, the renderer plays what it has.
+    /// Pushes the project, sample bank and play mode to the renderer: what the project needs is
+    /// made between two short holds of it, and what it replaces is freed after the second.
+    /// Stretched sampler audio and reverb impulse responses the project newly asks for follow
+    /// from a worker: until they are there, the renderer plays what it has.
     pub(crate) fn sync(&mut self) {
         let last = |len: usize| len.saturating_sub(1);
         self.pattern = self.pattern.min(last(self.project.patterns.len()));
@@ -303,14 +307,13 @@ impl Session {
         self.insert = self.insert.min(last(self.project.mixer.len()));
         let (project, bank, mode, metronome, loop_range) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome, self.loop_range);
         let lead_in = self.lead_in();
-        let (stretched, impulses) = self.with_renderer(|r| {
+        let staged = self.with_renderer(|r| r.basis()).stage(project.clone());
+        let (stretched, impulses, _replaced) = self.with_renderer(|r| {
             r.metronome = metronome;
             r.lead_in = lead_in;
             r.set_loop(loop_range);
-            r.set_project(project.clone());
-            r.set_bank(bank.clone());
             r.mode = mode;
-            (r.stretched(), r.impulses())
+            (r.stretched(), r.impulses(), (r.install(staged), r.set_bank(bank.clone())))
         });
         if !stretched.fits(&project, &bank) || !impulses.fits(&project) {
             stretch::restretch(&self.restretch, &self.renderer, project, bank);
@@ -466,7 +469,10 @@ impl Session {
 
     /// Everything an agent needs to verify its work without a screenshot.
     pub fn inspect(&self) -> Value {
-        let (playing, pos, peaks) = self.with_renderer(|r| (r.playing, r.pos_ticks(), r.peaks.clone()));
+        // Room for the meters and the scope is made here, not while the renderer is held.
+        let mut heard = Snapshot { peaks: Vec::with_capacity(self.project.mixer.len().max(1)), scope: Vec::with_capacity(128), ..Snapshot::default() };
+        self.with_renderer(|r| r.snapshot(&mut heard));
+        let Snapshot { playing, tick: pos, peaks, .. } = heard;
         json!({
             "project": &*self.project,
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert},
@@ -482,3 +488,5 @@ impl Session {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_realtime;

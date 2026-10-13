@@ -47,6 +47,15 @@ Per block it advances the playhead in ticks, starts a voice for every note whose
 block (sample-accurately, wrapping at the loop point), renders voices into their insert's buffer,
 runs each insert's effect chain, and sums into the master. Meters are per-insert block peaks.
 
+The callback and the interface share the renderer behind one lock, and `crates/audio/src/realtime.rs`
+keeps that from being heard. The callback never waits: when the renderer is held it plays a fade to
+silence and counts the block. So nothing slow happens under the lock: a project or sample-rate change
+is staged first (`Renderer::basis`, `Basis::stage`, `Renderer::install`: effect chains, scratch
+buffers and the copy automation writes to are made outside, swapped inside, freed outside), and the
+interface reads transport, meters and scope with one `Renderer::snapshot` a frame. A warm renderer
+allocates nothing per block; what still allocates on the render path is counted, and the performance
+monitor shows both counts.
+
 ## UI and automation
 
 The UI reads the session and dispatches commands; it owns only view state (zoom, scroll, the drag in
