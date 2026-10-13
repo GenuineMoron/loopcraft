@@ -178,7 +178,7 @@ fn large_project() -> Project {
         .map(|n| AutomationClip {
             name: format!("Automation {}", n + 1),
             target: Target::InsertVolume { insert: n + 1 },
-            points: (0..50u32).map(|k| AutoPoint { tick: k * PPQ / 2, value: ((k * 7 + n as u32) % 10) as f32 / 10.0 }).collect(),
+            points: (0..50u32).map(|k| AutoPoint::at(k * PPQ / 2, ((k * 7 + n as u32) % 10) as f32 / 10.0)).collect(),
             ..AutomationClip::default()
         })
         .collect();
