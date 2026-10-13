@@ -198,12 +198,18 @@ impl Renderer {
                 }
             }
         }
+        let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(loopcraft_project::STEP) / 3.0;
         for (pattern, a, b, shift) in spans {
             let Some(pat) = project.patterns.get(pattern) else { continue };
             for (&id, notes) in &pat.notes {
                 let Some(ch) = channel_index(id).filter(|&ch| project.channel_audible(ch)) else { continue };
-                for n in notes.iter().filter(|n| f64::from(n.start) >= a && f64::from(n.start) < b) {
-                    self.spawn(ch, n.key, n.vel, n.pan, delay(f64::from(n.start) + shift), f64::from(n.len.max(1)) / tps, 0.0);
+                // Swing delays every second sixteenth by up to a third of a step.
+                let swung = |n: &loopcraft_project::Note| {
+                    f64::from(n.start)
+                        + if (n.start / loopcraft_project::STEP) % 2 == 1 && n.start.is_multiple_of(loopcraft_project::STEP) { swing } else { 0.0 }
+                };
+                for n in notes.iter().filter(|n| swung(n) >= a && swung(n) < b) {
+                    self.spawn(ch, n.key, n.vel, n.pan, delay(swung(n) + shift), f64::from(n.len.max(1)) / tps, 0.0);
                 }
             }
         }

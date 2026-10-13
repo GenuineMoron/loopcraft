@@ -70,6 +70,14 @@ pub const COMMANDS: &[Command] = &[
         s.metronome = flag(p, "on").unwrap_or(!s.metronome);
         Ok(json!({"on": s.metronome}))
     }),
+    cmd("options.typingKeyboard", "Typing keyboard to piano", "Options/Typing keyboard to piano", "Ctrl+T", "on? (toggles when omitted)", |s, p| {
+        s.typing_keyboard = flag(p, "on").unwrap_or(!s.typing_keyboard);
+        Ok(json!({"on": s.typing_keyboard}))
+    }),
+    cmd("transport.swing", "Set swing", "", "", "amount (0–1)", |s, p| {
+        s.edit().swing = (need(p, "amount")? as f32).clamp(0.0, 1.0);
+        Ok(json!({"amount": s.project.swing}))
+    }),
     cmd("transport.seek", "Set song position", "", "", "tick", transport_seek),
     cmd("transport.tempo", "Set tempo", "", "", "bpm (10–522)", transport_tempo),
     cmd("transport.mode", "Pattern / song mode", "", "L", "mode? (song|pattern; toggles when omitted)", transport_mode),

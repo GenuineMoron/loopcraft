@@ -277,6 +277,8 @@ fn versions_revert_metronome_and_view() {
     assert_eq!(run(&mut s, "options.theme", json!({}))["theme"], "light");
     assert_eq!(run(&mut s, "options.theme", json!({"theme": "slate"}))["theme"], "slate");
     assert!(s.execute("options.theme", &json!({"theme": "neon"})).is_err());
+    assert_eq!(run(&mut s, "transport.swing", json!({"amount": 7}))["amount"], 1.0);
+    assert_eq!(run(&mut s, "options.typingKeyboard", json!({}))["on"], false);
     run(&mut s, "transport.panic", json!({}));
     std::fs::remove_dir_all(&dir).unwrap();
 }

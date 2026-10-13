@@ -70,11 +70,14 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   stretch or trim them, mute tracks. Audio files can be placed as clips too.
 - **Mix** on a mixer with a master and twenty insert tracks: faders, pan, mute, solo, peak meters, and
   up to ten effects per track.
-- **Four instruments:** a sampler (WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC, CAF), a
-  three-oscillator synth with a resonant filter, a drum synthesiser (kick, snare, clap, hats, tom) and
-  a plucked-string synth.
-- **Seven effects:** reverb, delay (with ping-pong), three-band equalizer, compressor, filter,
-  distortion and limiter.
+- **Six instruments:** a sampler (WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC, CAF), a
+  three-oscillator synth with a resonant filter, a drum synthesiser (kick, snare, clap, hats, tom), a
+  plucked-string synth, a two-operator FM synth and a seven-voice super saw.
+- **Thirteen effects:** reverb, delay (with ping-pong), three-band equalizer, compressor, filter,
+  distortion, limiter, chorus, flanger, phaser, bitcrusher, tremolo / auto-pan and stereo widener.
+- **Play it in:** the computer keyboard is a two-octave piano for the selected channel; arm Record and
+  what you play lands in the looping pattern, snapped to the grid. Swing and a metronome are a knob and
+  a button away.
 - **Undo everything**, save and reopen projects, and **export to WAV** (16, 24 or 32-bit float). The
   export runs the same code as playback, so the file is what you heard.
 - **MIDI in and out:** import a Standard MIDI File as channels and a pattern, or export a pattern or

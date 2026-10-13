@@ -184,6 +184,8 @@ impl Default for Insert {
 pub struct Project {
     pub title: String,
     pub tempo: f32,
+    /// 0..1: how late every second sixteenth plays (1 = a full triplet shuffle).
+    pub swing: f32,
     pub beats_per_bar: u32,
     pub channels: Vec<Channel>,
     pub patterns: Vec<Pattern>,
@@ -202,6 +204,7 @@ impl Default for Project {
         let mut p = Project {
             title: String::new(),
             tempo: 130.0,
+            swing: 0.0,
             beats_per_bar: 4,
             channels: Vec::new(),
             patterns: vec![Pattern::default()],

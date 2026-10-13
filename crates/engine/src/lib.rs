@@ -98,6 +98,8 @@ pub struct Session {
     pub insert: usize,
     pub song_mode: bool,
     pub metronome: bool,
+    /// The computer keyboard plays the selected channel.
+    pub typing_keyboard: bool,
     pub view: View,
     pub path: Option<String>,
     pub dirty: bool,
@@ -129,6 +131,7 @@ impl Session {
             insert: 0,
             song_mode: false,
             metronome: false,
+            typing_keyboard: true,
             view: View::default(),
             path: None,
             dirty: false,
@@ -283,7 +286,7 @@ impl Session {
         json!({
             "project": &*self.project,
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert},
-            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "metronome": self.metronome, "song_ticks": self.project.song_len(), "pattern_ticks": self.project.pattern_len(self.pattern)},
+            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "pattern_ticks": self.project.pattern_len(self.pattern)},
             "view": &self.view,
             "file": {"path": &self.path, "dirty": self.dirty, "can_undo": self.can_undo(), "can_redo": self.can_redo(), "revision": self.revision},
             "meters": peaks,

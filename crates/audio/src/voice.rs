@@ -9,10 +9,45 @@ use loopcraft_project::{Channel, PluginKind, drum, osc3, sampler};
 use crate::{SampleBank, cutoff_hz, key_ratio};
 
 enum Source {
-    Osc3 { oscs: [(Osc, Wave, f32, f32); 3], filter: Option<(Svf, f32, f32)> },
-    Drum { kind: usize, t: f32, phase: f32, noise: Noise, svf: Svf, ratio: f32, decay: f32, tone: f32 },
-    Sample { buf: Arc<AudioBuffer>, pos: f64, step: f64 },
-    Pluck { line: Vec<f32>, idx: usize, feedback: f32, damp: f32, last: f32 },
+    Osc3 {
+        oscs: [(Osc, Wave, f32, f32); 3],
+        filter: Option<(Svf, f32, f32)>,
+    },
+    Drum {
+        kind: usize,
+        t: f32,
+        phase: f32,
+        noise: Noise,
+        svf: Svf,
+        ratio: f32,
+        decay: f32,
+        tone: f32,
+    },
+    Sample {
+        buf: Arc<AudioBuffer>,
+        pos: f64,
+        step: f64,
+    },
+    Pluck {
+        line: Vec<f32>,
+        idx: usize,
+        feedback: f32,
+        damp: f32,
+        last: f32,
+    },
+    /// Two-operator FM: phases and increments of carrier and modulator.
+    Fm {
+        carrier: f32,
+        modulator: f32,
+        inc: f32,
+        ratio: f32,
+        amount: f32,
+    },
+    /// Seven detuned saws through a low-pass.
+    SuperSaw {
+        oscs: [(Osc, f32); 7],
+        filter: (Svf, f32, f32),
+    },
 }
 
 pub(crate) struct Voice {
@@ -86,6 +121,13 @@ impl Voice {
                 let line = (0..len).map(|_| noise.next()).collect();
                 let env = Env::new(Adsr { attack: 0.0, decay: 1.0, sustain: 1.0, release: 0.08 + p.get(0) * 1.5 }, sr);
                 (Source::Pluck { line, idx: 0, feedback: 0.985 + p.get(0) * 0.0145, damp: 0.1 + p.get(1) * 0.8, last: 0.0 }, Some(env))
+            }
+            PluginKind::Fm => (Source::Fm { carrier: 0.0, modulator: 0.0, inc: note_hz(semis) / sr, ratio: p.get(0), amount: p.get(1) }, adsr(2, 3, 4, 5)),
+            PluginKind::SuperSaw => {
+                const SPREAD: [f32; 7] = [-0.11, -0.063, -0.02, 0.0, 0.02, 0.063, 0.11];
+                let base = note_hz(semis) / sr;
+                let oscs = std::array::from_fn(|i| (Osc::with_phase(i as f32 * 0.137), base * (1.0 + SPREAD[i] * p.get(0) * 0.5)));
+                (Source::SuperSaw { oscs, filter: (Svf::default(), svf_g(cutoff_hz(p.get(1)), sr), 2.0 - 1.9 * p.get(2)) }, adsr(3, 4, 5, 6))
             }
             _ => return None,
         };
@@ -173,6 +215,15 @@ impl Source {
                 let frame = buf.frame_at(*pos);
                 *pos += *step;
                 return Some(frame);
+            }
+            Source::Fm { carrier, modulator, inc, ratio, amount } => {
+                *modulator = (*modulator + *inc * *ratio).fract();
+                *carrier = (*carrier + *inc).fract();
+                ((*carrier * TAU + *amount * (*modulator * TAU).sin()).sin()) * 0.5
+            }
+            Source::SuperSaw { oscs, filter } => {
+                let x = oscs.iter_mut().map(|(osc, inc)| osc.next(Wave::Saw, *inc)).sum::<f32>() * 0.16;
+                filter.0.process(x, filter.1, filter.2).0
             }
             Source::Pluck { line, idx, feedback, damp, last } => {
                 let n = line.len();

@@ -11,6 +11,14 @@ enum State {
     Eq([[Biquad; 3]; 2]),
     Dynamics(Compressor),
     Filter([Svf; 2]),
+    /// Chorus and flanger: a short modulated delay per side and the LFO phase.
+    Modulated(Box<[DelayLine; 2]>, f32),
+    /// Phaser: four first-order all-pass states per side, feedback memory and the LFO phase.
+    Phaser([[f32; 4]; 2], [f32; 2], f32),
+    /// Bitcrusher: the held sample per side and the hold counter.
+    Crush([f32; 2], f32),
+    /// Tremolo: the LFO phase.
+    Lfo(f32),
     Stateless,
 }
 
@@ -41,6 +49,13 @@ impl FxChain {
                     PluginKind::Eq => State::Eq(Default::default()),
                     PluginKind::Compressor | PluginKind::Limiter => State::Dynamics(Compressor::default()),
                     PluginKind::Filter => State::Filter(Default::default()),
+                    PluginKind::Chorus | PluginKind::Flanger => {
+                        let n = (sr * 0.05) as usize + 8;
+                        State::Modulated(Box::new([DelayLine::new(n), DelayLine::new(n)]), 0.0)
+                    }
+                    PluginKind::Phaser => State::Phaser(Default::default(), [0.0; 2], 0.0),
+                    PluginKind::Bitcrusher => State::Crush([0.0; 2], 0.0),
+                    PluginKind::Tremolo => State::Lfo(0.0),
                     _ => State::Stateless,
                 };
                 (e.plugin.kind, state)
@@ -51,6 +66,7 @@ impl FxChain {
     pub fn process(&mut self, effects: &[EffectSlot], l: &mut [f32], r: &mut [f32], sr: f32, tempo: f32) {
         self.sync(effects, sr);
         for ((kind, state), slot) in self.slots.iter_mut().zip(effects) {
+            let kind = *kind;
             if !slot.enabled {
                 continue;
             }
@@ -117,6 +133,70 @@ impl FxChain {
                     let pick = |(lo, band, hi): (f32, f32, f32)| [lo, hi, band].get(mode).copied().unwrap_or(lo);
                     let [left, right] = svfs;
                     run(&mut |l, r| (pick(left.process(l, g, k)), pick(right.process(r, g, k))));
+                }
+                (PluginKind::Chorus | PluginKind::Flanger, State::Modulated(lines, phase)) => {
+                    // Chorus sweeps around 18 ms with no feedback; the flanger around 3 ms with it.
+                    let flanger = kind == PluginKind::Flanger;
+                    let (rate, depth, feedback, wet) = if flanger { (p(0), p(1), p(2), p(3)) } else { (p(0), p(1), 0.0, p(2)) };
+                    let (centre, sweep) = if flanger { (0.003, 0.0025) } else { (0.018, 0.006) };
+                    let [dl, dr] = lines.as_mut();
+                    run(&mut |l, r| {
+                        *phase = (*phase + rate / sr).fract();
+                        let lfo = |offset: f32| ((*phase + offset) * std::f32::consts::TAU).sin();
+                        let (a, b) = (dl.read((centre + sweep * depth * lfo(0.0)) * sr), dr.read((centre + sweep * depth * lfo(0.25)) * sr));
+                        dl.write(l + a * feedback);
+                        dr.write(r + b * feedback);
+                        (l + (a - l) * wet, r + (b - r) * wet)
+                    });
+                }
+                (PluginKind::Phaser, State::Phaser(stages, memory, phase)) => {
+                    let (rate, depth, feedback, wet) = (p(0), p(1), p(2), p(3));
+                    run(&mut |l, r| {
+                        *phase = (*phase + rate / sr).fract();
+                        // Sweep the all-pass corner between 300 Hz and 3 kHz.
+                        let hz = 300.0 * 10f32.powf(depth * 0.5 * (1.0 + (*phase * std::f32::consts::TAU).sin()));
+                        let t = (std::f32::consts::PI * hz / sr).tan();
+                        let a = (t - 1.0) / (t + 1.0);
+                        let mut out = [l, r];
+                        for (side, x) in out.iter_mut().enumerate() {
+                            let mut y = *x + memory[side] * feedback;
+                            for z in stages[side].iter_mut() {
+                                let v = a * y + *z;
+                                *z = y - a * v;
+                                y = v;
+                            }
+                            memory[side] = if y.is_finite() { y } else { 0.0 };
+                            // Dry plus phase-shifted copy: the notches are where they cancel.
+                            *x = (*x + y * wet) * (1.0 - wet * 0.25);
+                        }
+                        (out[0], out[1])
+                    });
+                }
+                (PluginKind::Bitcrusher, State::Crush(held, count)) => {
+                    let (levels, every) = (2f32.powf(p(0)) / 2.0, p(1));
+                    run(&mut |l, r| {
+                        *count += 1.0;
+                        if *count >= every {
+                            *count = 0.0;
+                            *held = [(l * levels).round() / levels, (r * levels).round() / levels];
+                        }
+                        (held[0], held[1])
+                    });
+                }
+                (PluginKind::Tremolo, State::Lfo(phase)) => {
+                    let (rate, depth, pan) = (p(0), p(1), p(2) >= 0.5);
+                    run(&mut |l, r| {
+                        *phase = (*phase + rate / sr).fract();
+                        let lfo = |offset: f32| 1.0 - depth * 0.5 * (1.0 + ((*phase + offset) * std::f32::consts::TAU).sin());
+                        (l * lfo(0.0), r * lfo(if pan { 0.5 } else { 0.0 }))
+                    });
+                }
+                (PluginKind::Widener, _) => {
+                    let width = p(0);
+                    run(&mut |l, r| {
+                        let (mid, side) = ((l + r) * 0.5, (l - r) * 0.5 * width);
+                        (mid + side, mid - side)
+                    });
                 }
                 (PluginKind::Distortion, _) => {
                     let (drive, level) = (1.0 + p(0) * 24.0, p(1));

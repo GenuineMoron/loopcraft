@@ -139,3 +139,17 @@ fn metronome_clicks_on_beats_but_stays_out_of_the_meters() {
     assert!(energy(2000, 3900) < 1e-6, "silence between beats");
     assert_eq!(r.peaks[0], [0.0, 0.0]);
 }
+
+#[test]
+fn swing_delays_the_off_beat_sixteenths() {
+    let onset = |swing: f32| {
+        let mut p = Project { tempo: 120.0, swing, ..Project::default() };
+        let id = p.channels[0].id;
+        p.patterns[0].notes.insert(id, vec![Note { start: STEP, ..Note::default() }]);
+        let out = render_offline(Arc::new(p), bank(), 8000, PlayMode::Pattern(0), 0.2);
+        out.channels[0].iter().position(|s| s.abs() > 0.01).unwrap()
+    };
+    // One step at 120 bpm is 125 ms; full swing adds a third of that.
+    assert!((onset(0.0) as i64 - 1000).abs() < 12, "{}", onset(0.0));
+    assert!((onset(1.0) as i64 - 1333).abs() < 12, "{}", onset(1.0));
+}

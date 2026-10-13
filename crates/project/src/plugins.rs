@@ -129,6 +129,39 @@ const DISTORTION: &[ParamDesc] = &[p("drive", "Drive", 0.0, 1.0, 0.4), p("level"
 const LIMITER: &[ParamDesc] =
     &[p("gain", "Gain (dB)", 0.0, 24.0, 0.0), p("ceiling", "Ceiling (dB)", -24.0, 0.0, -0.3), p("release", "Release (ms)", 1.0, 1000.0, 100.0)];
 
+const ENVELOPE: [ParamDesc; 4] = [
+    p("attack", "Attack", 0.0, 2.0, 0.005),
+    p("decay", "Decay", 0.0, 4.0, 0.3),
+    p("sustain", "Sustain", 0.0, 1.0, 0.7),
+    p("release", "Release", 0.0, 4.0, 0.2),
+];
+
+const FM: &[ParamDesc] = &[p("ratio", "Ratio", 0.5, 8.0, 2.0), p("amount", "FM amount", 0.0, 10.0, 2.5), ENVELOPE[0], ENVELOPE[1], ENVELOPE[2], ENVELOPE[3]];
+
+const SUPER_SAW: &[ParamDesc] = &[
+    p("detune", "Detune", 0.0, 1.0, 0.35),
+    p("cutoff", "Cutoff", 0.0, 1.0, 0.8),
+    p("resonance", "Resonance", 0.0, 1.0, 0.1),
+    ENVELOPE[0],
+    ENVELOPE[1],
+    ENVELOPE[2],
+    ENVELOPE[3],
+];
+
+const CHORUS: &[ParamDesc] = &[p("rate", "Rate (Hz)", 0.05, 5.0, 0.8), p("depth", "Depth", 0.0, 1.0, 0.5), p("mix", "Mix", 0.0, 1.0, 0.5)];
+
+const FLANGER: &[ParamDesc] =
+    &[p("rate", "Rate (Hz)", 0.05, 5.0, 0.25), p("depth", "Depth", 0.0, 1.0, 0.7), p("feedback", "Feedback", 0.0, 0.95, 0.5), p("mix", "Mix", 0.0, 1.0, 0.5)];
+
+const PHASER: &[ParamDesc] =
+    &[p("rate", "Rate (Hz)", 0.05, 5.0, 0.4), p("depth", "Depth", 0.0, 1.0, 0.8), p("feedback", "Feedback", 0.0, 0.9, 0.4), p("mix", "Mix", 0.0, 1.0, 0.5)];
+
+const BITCRUSHER: &[ParamDesc] = &[p("bits", "Bits", 2.0, 16.0, 8.0), p("downsample", "Downsample", 1.0, 40.0, 4.0)];
+
+const TREMOLO: &[ParamDesc] = &[p("rate", "Rate (Hz)", 0.1, 20.0, 5.0), p("depth", "Depth", 0.0, 1.0, 0.6), choice("pan", "Auto-pan", OFF_ON, 0.0)];
+
+const WIDENER: &[ParamDesc] = &[p("width", "Width", 0.0, 2.0, 1.3)];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PluginKind {
@@ -143,6 +176,14 @@ pub enum PluginKind {
     Filter,
     Distortion,
     Limiter,
+    Fm,
+    SuperSaw,
+    Chorus,
+    Flanger,
+    Phaser,
+    Bitcrusher,
+    Tremolo,
+    Widener,
 }
 
 impl PluginKind {
@@ -158,10 +199,18 @@ impl PluginKind {
         PluginKind::Filter,
         PluginKind::Distortion,
         PluginKind::Limiter,
+        PluginKind::Fm,
+        PluginKind::SuperSaw,
+        PluginKind::Chorus,
+        PluginKind::Flanger,
+        PluginKind::Phaser,
+        PluginKind::Bitcrusher,
+        PluginKind::Tremolo,
+        PluginKind::Widener,
     ];
 
     pub fn is_generator(self) -> bool {
-        matches!(self, PluginKind::Sampler | PluginKind::TripleOsc | PluginKind::DrumSynth | PluginKind::Pluck)
+        matches!(self, PluginKind::Sampler | PluginKind::TripleOsc | PluginKind::DrumSynth | PluginKind::Pluck | PluginKind::Fm | PluginKind::SuperSaw)
     }
 
     pub fn label(self) -> &'static str {
@@ -177,6 +226,14 @@ impl PluginKind {
             PluginKind::Filter => "Filter",
             PluginKind::Distortion => "Distortion",
             PluginKind::Limiter => "Limiter",
+            PluginKind::Fm => "FM Synth",
+            PluginKind::SuperSaw => "Super Saw",
+            PluginKind::Chorus => "Chorus",
+            PluginKind::Flanger => "Flanger",
+            PluginKind::Phaser => "Phaser",
+            PluginKind::Bitcrusher => "Bitcrusher",
+            PluginKind::Tremolo => "Tremolo",
+            PluginKind::Widener => "Stereo Widener",
         }
     }
 
@@ -194,6 +251,14 @@ impl PluginKind {
             PluginKind::Filter => "filter",
             PluginKind::Distortion => "distortion",
             PluginKind::Limiter => "limiter",
+            PluginKind::Fm => "fm",
+            PluginKind::SuperSaw => "super-saw",
+            PluginKind::Chorus => "chorus",
+            PluginKind::Flanger => "flanger",
+            PluginKind::Phaser => "phaser",
+            PluginKind::Bitcrusher => "bitcrusher",
+            PluginKind::Tremolo => "tremolo",
+            PluginKind::Widener => "widener",
         }
     }
 
@@ -214,6 +279,14 @@ impl PluginKind {
             PluginKind::Filter => FILTER,
             PluginKind::Distortion => DISTORTION,
             PluginKind::Limiter => LIMITER,
+            PluginKind::Fm => FM,
+            PluginKind::SuperSaw => SUPER_SAW,
+            PluginKind::Chorus => CHORUS,
+            PluginKind::Flanger => FLANGER,
+            PluginKind::Phaser => PHASER,
+            PluginKind::Bitcrusher => BITCRUSHER,
+            PluginKind::Tremolo => TREMOLO,
+            PluginKind::Widener => WIDENER,
         }
     }
 

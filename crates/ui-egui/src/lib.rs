@@ -198,6 +198,10 @@ pub struct LoopcraftApp {
     pub(crate) playlist: playlist::View,
     pub(crate) dock: Dock,
     pub(crate) browser_tab: usize,
+    /// Record is armed: typing-keyboard notes are written into the playing pattern.
+    recording: bool,
+    /// Keys held on the typing keyboard: the key, its note, the channel and the tick it went down.
+    held: Vec<(egui::Key, u8, usize, f64)>,
     /// Snap setting for the editors.
     pub(crate) snap: Snap,
     scope: Vec<f32>,
@@ -227,6 +231,8 @@ impl LoopcraftApp {
             playlist: playlist::View::default(),
             dock: Dock { side_width: rack::WIDTH + 12.0, top_tab: Panel::Playlist, floating: [false; 4], was_open: [false; 4] },
             browser_tab: 0,
+            recording: false,
+            held: Vec::new(),
             snap: Snap::Auto,
             scope: Vec::new(),
         }
@@ -340,6 +346,82 @@ impl LoopcraftApp {
                 continue;
             }
             self.invoke(id);
+        }
+    }
+
+    /// The computer keyboard as a two-octave piano for the selected channel: Z S X D C… from C5,
+    /// Q 2 W 3 E… from C6. With Record armed and a pattern playing, what is played is written
+    /// into that pattern, snapped to the grid.
+    fn typing_keyboard(&mut self, ctx: &egui::Context) {
+        use egui::Key as K;
+        const KEYS: [(K, u8); 25] = [
+            (K::Z, 0),
+            (K::S, 1),
+            (K::X, 2),
+            (K::D, 3),
+            (K::C, 4),
+            (K::V, 5),
+            (K::G, 6),
+            (K::B, 7),
+            (K::H, 8),
+            (K::N, 9),
+            (K::J, 10),
+            (K::M, 11),
+            (K::Q, 12),
+            (K::Num2, 13),
+            (K::W, 14),
+            (K::Num3, 15),
+            (K::E, 16),
+            (K::R, 17),
+            (K::Num5, 18),
+            (K::T, 19),
+            (K::Num6, 20),
+            (K::Y, 21),
+            (K::Num7, 22),
+            (K::U, 23),
+            (K::I, 24),
+        ];
+        if !self.session.typing_keyboard || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let events: Vec<(K, bool)> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key { key, pressed, repeat: false, modifiers, .. } if !modifiers.any() => Some((*key, *pressed)),
+                    _ => None,
+                })
+                .collect()
+        });
+        let (tick, playing) = (self.transport.tick, self.transport.playing);
+        for (key, pressed) in events {
+            let Some(note) = KEYS.iter().find(|(k, _)| *k == key).map(|(_, offset)| loopcraft_project::ROOT_KEY + offset) else { continue };
+            let held = self.held.iter().position(|h| h.0 == key);
+            match (pressed, held) {
+                (true, None) => {
+                    let channel = self.session.channel;
+                    self.exec("channel.noteOn", json!({"channel": channel, "key": note}));
+                    self.held.push((key, note, channel, tick));
+                }
+                (false, Some(at)) => {
+                    let (_, note, channel, start) = self.held.remove(at);
+                    self.exec("channel.noteOff", json!({"channel": channel, "key": note}));
+                    if self.recording && playing {
+                        if self.session.song_mode {
+                            self.status = "Recording writes into a pattern: switch to pattern mode (L)".into();
+                            continue;
+                        }
+                        let project = self.session.project.clone();
+                        let grid = self.snap_grid(STEP, project.bar_ticks());
+                        // A note held across the loop point ends at the pattern's end.
+                        let end = if tick < start { f64::from(project.pattern_len(self.session.pattern)) } else { tick };
+                        let begin = snap(start as f32 + grid as f32 / 2.0, grid);
+                        let len = (snap((end - start) as f32 + grid as f32 / 2.0, grid)).max(grid);
+                        self.exec("note.add", json!({"channel": channel, "start": begin, "key": note, "len": len}));
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -582,7 +664,22 @@ impl LoopcraftApp {
         if widgets::icon_button(self, ui, "transport.stop", row.slot(32.0, 0.0), Icon::Stop, false, t::TEXT(), "Stop").clicked() {
             self.exec("transport.stop", json!({}));
         }
-        widgets::icon_button(self, ui, "transport.record", row.slot(32.0, 0.0), Icon::Record, false, t::RECORD(), "Record");
+        let recording = self.recording;
+        let record_color = if recording { t::TEXT_DARK() } else { t::RECORD() };
+        if widgets::icon_button(
+            self,
+            ui,
+            "transport.record",
+            row.slot(32.0, 0.0),
+            Icon::Record,
+            recording,
+            record_color,
+            "Record: notes you play on the typing keyboard go into the pattern while it plays",
+        )
+        .clicked()
+        {
+            self.recording = !recording;
+        }
 
         row.group(&p);
         let tempo = row.slot(78.0, 0.0);
@@ -906,6 +1003,7 @@ impl LoopcraftApp {
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.shortcuts(&ctx);
+        self.typing_keyboard(&ctx);
         let full = ui.max_rect();
         let (bar, mut ws) = full.split_top_bottom_at_y(full.top() + t::TOOLBAR_H);
         widgets::shade(ui.painter(), ws, widgets::tint(t::WORKSPACE(), 0.06), widgets::tint(t::WORKSPACE(), -0.14));

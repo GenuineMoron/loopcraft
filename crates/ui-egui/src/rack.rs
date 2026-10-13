@@ -13,9 +13,8 @@ use crate::{LoopcraftApp, PluginTarget};
 pub const WIDTH: f32 = 500.0;
 const ROW: f32 = 28.0;
 const STEPS_X: f32 = 226.0;
-/// shortcut: the rack shows the first bar's sixteen steps; scroll the step area once patterns in
-/// the step view need more than one bar.
-const STEPS: u32 = 16;
+/// The most steps a row shows (four bars); longer patterns are edited in the piano roll.
+const MAX_STEPS: u32 = 64;
 
 fn is_step_note(n: &Note) -> bool {
     n.key == ROOT_KEY && n.start.is_multiple_of(STEP) && n.len <= STEP
@@ -26,7 +25,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let pattern = app.session.pattern;
     let panel = ui.clip_rect();
     widgets::shade(ui.painter(), panel, widgets::tint(t::RACK(), 0.07), widgets::tint(t::RACK(), -0.1));
-    let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, project.channels.len() as f32 * ROW + 38.0), Sense::hover());
+    // One button per sixteenth of the pattern's length; the panel scrolls when that is wide.
+    let steps = (project.pattern_len(pattern) / STEP).clamp(16, MAX_STEPS);
+    let width = WIDTH.max(STEPS_X + steps as f32 * 15.0 + (steps / 4) as f32 * 5.0 + 10.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, project.channels.len() as f32 * ROW + 38.0), Sense::hover());
     let p = ui.painter().clone();
     let no_notes = Vec::new();
 
@@ -130,7 +132,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
         let notes = project.patterns.get(pattern).and_then(|pat| pat.notes.get(&ch.id)).unwrap_or(&no_notes);
         if notes.iter().all(is_step_note) {
-            for step in 0..STEPS {
+            for step in 0..steps {
                 let r = cell(STEPS_X + step as f32 * 15.0 + (step / 4) as f32 * 5.0, 13.0, 20.0);
                 let on = notes.iter().any(|n| n.start == step * STEP);
                 let resp = widgets::hit(app, ui, &id(&format!("step{step}")), r, Sense::click(), "Step: click to switch on, right-click to switch off");
@@ -161,7 +163,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     }
 
-    let add = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 16.0), vec2(40.0, 20.0));
+    let swing = Rect::from_center_size(pos2(rect.left() + 20.0, rect.bottom() - 16.0), vec2(20.0, 20.0));
+    if let Some(v) = widgets::knob(app, ui, "rack.swing", swing, project.swing, 0.0, "Swing: how late every second step plays") {
+        let key = app.drag_key("swing");
+        app.exec("transport.swing", json!({"amount": v, "drag": key}));
+    }
+    p.text(swing.right_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, "Swing", font(10.0), t::TEXT_DIM());
+    let add = Rect::from_center_size(pos2(rect.left() + WIDTH / 2.0, rect.bottom() - 16.0), vec2(40.0, 20.0));
     let resp = widgets::icon_button(app, ui, "rack.add", add, Icon::Plus, false, t::TEXT(), "Add a channel");
     let mut kind = None;
     egui::Popup::menu(&resp).show(|ui| {
