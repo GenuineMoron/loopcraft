@@ -1363,7 +1363,7 @@ impl LoopcraftApp {
             let label = project.patterns.get(self.session.pattern).map_or("", |pat| pat.name.as_str());
             let clip = p.with_clip_rect(name.shrink2(vec2(6.0, 0.0)));
             clip.text(name.center() + vec2(0.0, 1.0), Align2::CENTER_CENTER, label, t::display(13.5), egui::Color32::from_black_alpha(140));
-            clip.text(name.center(), Align2::CENTER_CENTER, label, t::display(13.5), egui::Color32::WHITE);
+            clip.text(name.center(), Align2::CENTER_CENTER, label, t::display(13.5), t::TEXT());
             let mut pick = None;
             egui::Popup::menu(&resp).show(|ui| {
                 for (i, pat) in project.patterns.iter().enumerate() {

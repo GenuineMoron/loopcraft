@@ -391,7 +391,9 @@ fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: boo
     if cursor {
         p.rect_stroke(rect.shrink2(vec2(1.0, 1.0)), 3.0, Stroke::new(1.0, t::ACCENT().gamma_multiply(0.75)), egui::StrokeKind::Inside);
     }
-    let color = widgets::mix(node.tint, Color32::WHITE, if node.current { 0.75 } else { lit * 0.8 });
+    // The pastel tints are made for dark panels: on a light one they lean towards the text colour.
+    let lean = if t::current() == loopcraft_engine::Theme::Light { 0.45 } else { 0.0 };
+    let color = widgets::mix(node.tint, t::TEXT(), if node.current { 0.75 } else { lean + lit * (0.8 - lean) });
     let x = rect.left() + 8.0 + node.depth as f32 * INDENT;
     glyph(p, node.glyph, pos2(x + 7.0, rect.center().y + down), color);
     let folder = matches!(node.kind, Kind::Folder(_) | Kind::Dir { .. });

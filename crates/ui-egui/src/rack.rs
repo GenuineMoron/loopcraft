@@ -264,7 +264,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             t::display(12.5),
             egui::Color32::from_black_alpha(150),
         );
-        p.with_clip_rect(name.shrink(2.0)).text(name.center() + vec2(2.0, sink), Align2::CENTER_CENTER, &ch.name, t::display(12.5), egui::Color32::WHITE);
+        p.with_clip_rect(name.shrink(2.0)).text(name.center() + vec2(2.0, sink), Align2::CENTER_CENTER, &ch.name, t::display(12.5), t::TEXT());
         if resp.clicked() {
             app.exec("channel.select", json!({"channel": i}));
             app.open_plugin(PluginTarget::Channel(i));
