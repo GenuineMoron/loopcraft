@@ -97,8 +97,7 @@ const MAX_CHORD: usize = 16;
 const MAX_CLICKS: usize = 64;
 /// The points of [`Renderer::scope`].
 const SCOPE: usize = 128;
-/// The range of an audio clip's own gain, in decibels.
-pub const CLIP_GAIN_DB: (f32, f32) = (-48.0, 24.0);
+pub use loopcraft_project::CLIP_GAIN_DB;
 /// The mark, in the routing scratch, of an insert that already has its place in the render order.
 const ROUTED: usize = usize::MAX;
 
@@ -829,13 +828,19 @@ impl Renderer {
         }
         self.scope.clear();
         self.scope.extend(l.iter().zip(r.iter()).step_by((frames / SCOPE).max(1)).take(SCOPE).map(|(a, b)| (a + b) * 0.5));
+        // The last word on what reaches the output: inside full scale, and silence for what is no number.
+        let safe = |sample: &f32| if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 };
         for ((o, l), r) in out.chunks_exact_mut(2).zip(l.iter()).zip(r.iter()) {
-            o[0] = l.clamp(-1.0, 1.0);
-            o[1] = r.clamp(-1.0, 1.0);
+            (o[0], o[1]) = (safe(l), safe(r));
         }
         unstaged
     }
 }
+
+/// The most frames an offline render makes (some 100 minutes at 44.1 kHz; 12 on the web, whose
+/// memory is 32 bits): what bounds its memory and its time, whatever the length of the song comes
+/// to. Callers refuse a longer range first.
+pub const MAX_RENDER_FRAMES: usize = if cfg!(target_pointer_width = "64") { 1 << 28 } else { 1 << 25 };
 
 /// Renders a pattern or the whole song once, plus the effect tail (until silence, at most
 /// `max_tail_secs`).
@@ -848,7 +853,7 @@ pub fn render_offline(project: Arc<Project>, bank: Arc<SampleBank>, sample_rate:
     let mut block = [0.0f32; 2048];
     let mut tail = (max_tail_secs.max(0.0) * sample_rate as f32) as usize;
     // An empty song has no end: render nothing rather than forever.
-    while r.end_tick().is_some() {
+    while r.end_tick().is_some() && out.frames() < MAX_RENDER_FRAMES {
         r.render(&mut block);
         let quiet = block.iter().all(|s| s.abs() < 1e-4);
         for f in block.chunks_exact(2) {
@@ -908,6 +913,9 @@ pub fn render_span(
         let frames = (left as usize).min(BLOCK);
         more(&mut r, frames);
         body += frames;
+        if body >= MAX_RENDER_FRAMES {
+            break;
+        }
     }
     r.playing = false;
     // Nothing played (an empty song): nothing rings out either.
@@ -941,7 +949,7 @@ fn unplayed((audio, at): &(Arc<AudioBuffer>, f64)) -> bool {
 
 /// A sample rate in the range the engine is made for.
 pub(crate) fn sane_rate(rate: f32) -> f32 {
-    rate.clamp(8000.0, 384_000.0)
+    if rate.is_finite() { rate.clamp(8000.0, 384_000.0) } else { 48_000.0 }
 }
 
 /// The tempo at song position `pos`: the stored one unless a tempo clip plays there.
@@ -1019,6 +1027,8 @@ mod tests_channel;
 mod tests_clipprops;
 #[cfg(test)]
 mod tests_fixes;
+#[cfg(test)]
+mod tests_fuzz;
 #[cfg(test)]
 mod tests_more;
 #[cfg(test)]

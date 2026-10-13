@@ -8,6 +8,14 @@ use loopcraft_engine::package::{Format, Range, RenderOptions, Split, Tail};
 use loopcraft_engine::{COMMANDS, Session};
 use serde_json::{Value, json};
 
+/// Prints a line to stdout. A closed pipe (`loopcraft-cli commands | head`) is not worth a
+/// panic, which is what `println!` makes of it: the rest of the output is dropped.
+macro_rules! say {
+    ($($arg:tt)*) => {
+        drop(writeln!(std::io::stdout(), $($arg)*))
+    };
+}
+
 const USAGE: &str = "\
 loopcraft-cli: LoopCraft without a window
 
@@ -107,14 +115,14 @@ fn run(mut argv: impl Iterator<Item = String>) -> Result<(), String> {
         "commands" => {
             let args = Args::parse(argv, &[])?;
             if args.has("--json") {
-                println!("{}", Session::default().control("engine.commands", &Value::Null).and_then(Result::ok).unwrap_or_default());
+                say!("{}", Session::default().control("engine.commands", &Value::Null).and_then(Result::ok).unwrap_or_default());
             } else {
                 for c in COMMANDS.iter() {
-                    println!("{:<22} {:<28} {}", c.id, c.label, c.params);
+                    say!("{:<22} {:<28} {}", c.id, c.label, c.params);
                 }
             }
         }
-        "info" => println!("{:#}", open(&Args::parse(argv, &[])?)?.inspect()),
+        "info" => say!("{:#}", open(&Args::parse(argv, &[])?)?.inspect()),
         "run" => {
             let args = Args::parse(argv, &["-c", "--script"])?;
             let mut session = open(&args)?;
@@ -132,11 +140,11 @@ fn run(mut argv: impl Iterator<Item = String>) -> Result<(), String> {
             for line in &lines {
                 let (id, params) = parse_command(line)?;
                 let result = session.execute(id, &params).map_err(|e| format!("{id}: {e}"))?;
-                println!("{}", json!({"command": id, "result": result}));
+                say!("{}", json!({"command": id, "result": result}));
             }
             if args.has("--save") {
                 let saved = session.execute("file.save", &json!({"path": args.value("--save")})).map_err(|e| e.to_string())?;
-                println!("{}", json!({"command": "file.save", "result": saved}));
+                say!("{}", json!({"command": "file.save", "result": saved}));
             }
         }
         "render" => {
@@ -173,7 +181,7 @@ fn run(mut argv: impl Iterator<Item = String>) -> Result<(), String> {
             // The options are the command's parameters.
             let mut params = json!(options);
             params["path"] = json!(path);
-            println!("{}", open(&args)?.execute("file.export", &params).map_err(|e| e.to_string())?);
+            say!("{}", open(&args)?.execute("file.export", &params).map_err(|e| e.to_string())?);
         }
         "convert" => {
             let args = Args::parse(argv, &["--bits"])?;
@@ -185,7 +193,7 @@ fn run(mut argv: impl Iterator<Item = String>) -> Result<(), String> {
             let ext = std::path::Path::new(input).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
             let audio = decode(std::fs::read(input).map_err(|e| format!("{input}: {e}"))?, ext.as_deref()).map_err(|e| format!("{input}: {e}"))?;
             std::fs::write(output, encode_wav(&audio, format)).map_err(|e| format!("{output}: {e}"))?;
-            println!("{}", json!({"path": output, "sample_rate": audio.sample_rate, "channels": audio.channels.len(), "frames": audio.frames()}));
+            say!("{}", json!({"path": output, "sample_rate": audio.sample_rate, "channels": audio.channels.len(), "frames": audio.frames()}));
         }
         "mcp" => {
             let args = Args::parse(argv, &["--bridge"])?;
@@ -204,10 +212,10 @@ fn run(mut argv: impl Iterator<Item = String>) -> Result<(), String> {
             let port: u16 = port.parse().map_err(|_| format!("'{port}' is not a port"))?;
             let params = rest.first().map_or(Ok(json!({})), |p| serde_json::from_str(p).map_err(|e| format!("parameters are not JSON: {e}")))?;
             let result = Bridge::connect(port).map_err(|e| format!("cannot reach the app on port {port}: {e}"))?.call(method, &params)?;
-            println!("{result}");
+            say!("{result}");
         }
-        "" | "help" | "-h" | "--help" => print!("{USAGE}"),
-        "-V" | "--version" => println!("loopcraft-cli {}", env!("CARGO_PKG_VERSION")),
+        "" | "help" | "-h" | "--help" => say!("{}", USAGE.trim_end()),
+        "-V" | "--version" => say!("loopcraft-cli {}", env!("CARGO_PKG_VERSION")),
         other => return Err(format!("unknown subcommand '{other}'\n\n{USAGE}")),
     }
     Ok(())

@@ -68,7 +68,7 @@ fn layer(s: &mut Session, p: &Value) -> Result<Value> {
     let children = p.get("children").and_then(Value::as_array).ok_or_else(|| Error::BadParam("'children' (a list of channel indexes) is required".into()))?;
     let mut ids = Vec::new();
     for child in children {
-        let i = child.as_u64().map(|i| i as usize).ok_or_else(|| Error::BadParam("'children' must be channel indexes".into()))?;
+        let i = crate::commands::whole(child).ok_or_else(|| Error::BadParam("'children' must be channel indexes".into()))?;
         let ch = channels.get(i).ok_or_else(|| missing("channel", i))?;
         if reaches(channels, ch.id, own) {
             return Err(Error::BadParam(format!("channel {i} ('{}') plays channel {parent} itself: a layer cannot go round in a circle", ch.name)));

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 mod curve;
 mod plugins;
+mod sanitise;
 mod settings;
 pub use curve::{AutoPoint, AutomationClip, CurveMode, DEFAULT_STEPS, LFO_BEAT_RANGE, LFO_BEATS, LFO_HZ_RANGE, Lfo, LfoShape, MAX_STEPS, simplify};
 pub use plugins::{
@@ -17,6 +18,7 @@ pub use plugins::{
     loudness, maximizer, multiband, osc3, parametric_eq, pitch_shifter, sampler, shaper, slicer, soundfont, strings, stutter, tone_gen, tuner, vocoder,
     wavetable,
 };
+pub use sanitise::{CLIP_GAIN_DB, MAX_EFFECTS, MAX_INSERTS, MAX_LINKS, MAX_POINTS, MAX_TICK, MAX_TRACKS, VERSION};
 pub use settings::{ARPS, ChannelSettings, DIVISIONS, Setting, division};
 
 /// Ticks per quarter note.
@@ -275,7 +277,8 @@ impl Scale {
 
     /// The target's number at curve level `level`.
     pub fn units(&self, level: f32) -> f32 {
-        let v = level.clamp(0.0, 1.0);
+        // (A level that is no number is the bottom of the range, not a number that is none either.)
+        let v = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
         if self.fader { (v / 0.8).powi(2) } else { self.min + v * (self.max - self.min) }
     }
 
@@ -485,6 +488,9 @@ impl Default for Insert {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Project {
+    /// The file format the project was written in ([`VERSION`]); 0 for a file from before it was kept.
+    #[serde(default)]
+    pub version: u32,
     pub title: String,
     pub tempo: f32,
     /// 0..1: how late every second sixteenth plays (1 = a full triplet shuffle).
@@ -518,6 +524,7 @@ impl Default for Project {
     /// The new-project template: a four-piece drum rack, one empty pattern.
     fn default() -> Self {
         let mut p = Project {
+            version: VERSION,
             title: String::new(),
             tempo: 130.0,
             swing: 0.0,

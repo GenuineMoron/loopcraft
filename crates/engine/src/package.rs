@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use loopcraft_audio::{PlayMode, render_span, ticks_to_secs};
+use loopcraft_audio::{PlayMode, render_span, song_secs, ticks_to_secs};
 use loopcraft_audiofile::{MP3_BITRATES, MP3_RATES, WavFormat, dither, encode_flac, encode_mp3, encode_wav, zip};
 use loopcraft_dsp::{AudioBuffer, db_to_gain};
 use loopcraft_project::{Plugin, Project};
@@ -179,12 +179,12 @@ impl RenderOptions {
     /// How long the exported range is, in seconds, before any tail; an error when there is no
     /// such range.
     pub fn seconds(&self, s: &Session) -> Result<f64> {
-        let ticks = match self.span(s)? {
-            (_, Some((start, end))) => end - start,
-            (PlayMode::Song, None) => s.project.song_len(),
-            (PlayMode::Pattern(i), None) => s.project.pattern_len(i),
-        };
-        Ok(ticks_to_secs(&s.project, ticks))
+        let song = |tick: u32| song_secs(&s.project, f64::from(tick));
+        Ok(match self.span(s)? {
+            (_, Some((start, end))) => song(end) - song(start),
+            (PlayMode::Song, None) => song(s.project.song_len()),
+            (PlayMode::Pattern(i), None) => ticks_to_secs(&s.project, s.project.pattern_len(i)),
+        })
     }
 
     /// The range as audio, with the tail and level these options ask for.
@@ -224,6 +224,21 @@ impl RenderOptions {
     }
 }
 
+/// Refuses a render of `secs` at `rate` that is longer than the session lets one be
+/// ([`Session::render_limit`]): it would take hours and more memory than there may be.
+pub(crate) fn check_length(s: &Session, secs: f64, rate: u32) -> Result<()> {
+    let limit = s.render_limit as f64 / f64::from(rate.max(1));
+    // (A length that is no number is refused too.)
+    if secs <= limit {
+        return Ok(());
+    }
+    Err(Error::BadParam(format!(
+        "{:.0} minutes at {rate} Hz is more than is rendered at once ({:.0} minutes): render a shorter range or at a lower sample rate",
+        secs / 60.0,
+        limit / 60.0
+    )))
+}
+
 /// Every export of sound or notes; `format` and `split` are what the command exports when its
 /// parameters do not say. Split, `path` is a folder that gets one file per mixer insert or channel
 /// that sounds: the whole mix with the others silent, so effects and levels are as heard.
@@ -235,6 +250,7 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
         return file_export_midi(s, &json!({"path": path, "mode": mode}));
     }
     let span = o.span(s)?;
+    check_length(s, o.seconds(s)?, o.sample_rate)?;
     let mut project = (*s.project).clone();
     if !o.master_fx
         && let Some(master) = project.mixer.first_mut()
@@ -318,7 +334,7 @@ fn export_zip(s: &mut Session, p: &Value) -> Result<Value> {
             .collect();
         // The file as it is on disk. A sample that only lives in memory (the web app), or whose
         // file has gone since it was loaded, is written as a float WAV, which loses nothing.
-        let bytes = match (std::fs::read(&plugin.sample), s.sample(&plugin.sample)) {
+        let bytes = match (crate::read_file(&plugin.sample), s.sample(&plugin.sample)) {
             (Ok(bytes), _) => bytes,
             (Err(_), Some(audio)) => {
                 file += ".wav";
@@ -351,7 +367,7 @@ fn export_zip(s: &mut Session, p: &Value) -> Result<Value> {
 fn open_zip(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
     let io = |e: &dyn std::fmt::Display| Error::Io(format!("{path}: {e}"));
-    let bytes = std::fs::read(path).map_err(|e| io(&e))?;
+    let bytes = crate::read_file(path).map_err(|e| io(&e))?;
     // The reader rejects archives with entry names that are not plain relative paths.
     let entries = zip::read(&bytes).map_err(|e| io(&e))?;
     let json =
