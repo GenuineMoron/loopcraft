@@ -208,7 +208,7 @@ with its author, source and license in [ATTRIBUTION.md](ATTRIBUTION.md).
 
 LoopCraft ships no samples: its drum sounds are synthesised, and the demo song is an original
 composition written for it. Audio decoding uses the [Symphonia](https://github.com/pdeljanov/Symphonia)
-decoders (MPL-2.0); the interface is built with [egui](https://github.com/emilk/egui) and set in [Archivo](https://github.com/Omnibus-Type/Archivo) (SIL OFL 1.1).
+decoders (MPL-2.0); the interface is built with [egui](https://github.com/emilk/egui) and set in [Roboto Condensed](https://fonts.google.com/specimen/Roboto+Condensed) (SIL OFL 1.1).
 
 The ArtCraft name, wordmark and logos in [`docs/brand/`](docs/brand/) are trademarks of the
 ArtCraft Team and are not covered by this license. They may be used only unmodified, and only as

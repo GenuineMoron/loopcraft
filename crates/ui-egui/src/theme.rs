@@ -103,22 +103,21 @@ pub fn display(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name("display".into()))
 }
 
-/// Archivo (SIL OFL 1.1, see ATTRIBUTION.md), a variable font: one file gives both faces.
-const UI_FONT: &[u8] = include_bytes!("../../../assets/fonts/Archivo-Variable.ttf");
+/// Roboto Condensed (SIL OFL 1.1, see ATTRIBUTION.md), a variable font: one file gives both faces.
+const UI_FONT: &[u8] = include_bytes!("../../../assets/fonts/RobotoCondensed-Variable.ttf");
 
-/// Two cuts of the same family, set through its width and weight axes: a condensed medium for
-/// labels and lists, and a tighter semi-bold for menus, headers and displays. Dense panels need
-/// narrow letters.
+/// Two weights of the same narrow family: regular for labels and lists, medium for menus,
+/// headers and displays. Dense panels need narrow letters.
 pub fn install_fonts(ctx: &egui::Context) {
     use egui::epaint::text::{FontTweak, VariationCoords};
-    let cut = |width: f32, weight: f32| {
-        let tweak = FontTweak { coords: VariationCoords::new([(b"wdth", width), (b"wght", weight)]), ..FontTweak::default() };
+    let cut = |weight: f32| {
+        let tweak = FontTweak { coords: VariationCoords::new([(b"wght", weight)]), ..FontTweak::default() };
         std::sync::Arc::new(egui::FontData::from_static(UI_FONT).tweak(tweak))
     };
     let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert("label".into(), cut(80.0, 480.0));
-    fonts.font_data.insert("display".into(), cut(68.0, 620.0));
-    // egui's own fonts stay behind ours for the symbols Archivo lacks.
+    fonts.font_data.insert("label".into(), cut(400.0));
+    fonts.font_data.insert("display".into(), cut(500.0));
+    // egui's own fonts stay behind ours for the symbols it lacks.
     let fallback = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
     fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "label".into());
     fonts.families.insert(egui::FontFamily::Name("display".into()), std::iter::once("display".to_string()).chain(fallback).collect());

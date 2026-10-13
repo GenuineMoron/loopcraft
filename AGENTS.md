@@ -91,7 +91,7 @@ copied from someone else's synth, note data transcribed from someone else's demo
    still need a sidecar and an `ATTRIBUTION.md` row (licence `LicenseRef-ArtCraft-Trademark`). No other
    non-open asset is allowed, and this exception never covers third-party marks (Discord, GitHub and
    other logos stay out; draw a generic icon instead).
-9. **Fonts:** the UI face is Archivo (OFL, variable, set condensed), bundled in `assets/fonts/`. Proprietary system fonts (Segoe UI, San
+9. **Fonts:** the UI face is Roboto Condensed (OFL, variable), bundled in `assets/fonts/`. Proprietary system fonts (Segoe UI, San
    Francisco) are never bundled. Further fonts are added to [storytold/craft-fonts](https://github.com/storytold/craft-fonts), never to this
    repo (craftrules `standards/fonts.md`); LoopCraft builds and runs without it.
 

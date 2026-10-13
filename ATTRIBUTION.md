@@ -10,7 +10,7 @@ cover every asset in the repository.
 
 | Asset | Author | Source | Licence |
 |---|---|---|---|
-| `assets/fonts/Archivo-Variable.ttf` | The Archivo Project Authors (Omnibus-Type) | https://github.com/google/fonts/tree/main/ofl/archivo | OFL-1.1 (`assets/fonts/OFL-Archivo.txt`) |
+| `assets/fonts/RobotoCondensed-Variable.ttf` | The Roboto Project Authors | https://github.com/google/fonts/tree/main/ofl/robotocondensed | OFL-1.1 (`assets/fonts/OFL-RobotoCondensed.txt`) |
 | `docs/images/light-theme.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (LoopCraft in its light theme with the demo song open) | MIT OR Apache-2.0 |
 | `docs/images/loopcraft-hero.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (LoopCraft with the built-in demo song "First Light": browser, playlist, channel rack and mixer) | MIT OR Apache-2.0 |
 | `docs/images/piano-roll.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The piano roll editing the demo song's lead melody, with ghost notes and the velocity lane) | MIT OR Apache-2.0 |

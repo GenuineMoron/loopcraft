@@ -1,0 +1,8 @@
+asset:        RobotoCondensed-Variable.ttf
+title:        Roboto Condensed, variable (weight axis): the UI typeface
+author:       The Roboto Project Authors
+source:       https://github.com/google/fonts/tree/main/ofl/robotocondensed (RobotoCondensed[wght].ttf at commit 69d0549e8fc7ad72e1531734c81237be401ec4fd, renamed)
+license:      OFL-1.1
+license-file: assets/fonts/OFL-RobotoCondensed.txt
+added:        2026-10-13 by Claude (agent) for the ArtCraft Team
+notes:        Unmodified font file, embedded via include_bytes! in the UI (crates/ui-egui/src/theme.rs), which uses two weights of it.
