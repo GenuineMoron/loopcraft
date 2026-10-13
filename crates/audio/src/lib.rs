@@ -25,6 +25,7 @@ mod more;
 mod offline;
 mod pdc;
 pub mod realtime;
+mod sculpt;
 mod slicer;
 mod stretch;
 mod strings;
@@ -745,6 +746,7 @@ impl Renderer {
             let mut sound = || {
                 let ch = channels.get(v.channel)?;
                 v.follow(ch);
+                v.clock(song.pos, song.tps, tempo);
                 let (pl, pr) = pan_gains(ch.pan + v.pan);
                 let gain = ch.volume.clamp(0.0, 2.0) * v.vel;
                 let [l, r] = bufs.get_mut(if ch.insert < inserts { ch.insert } else { 0 })?;
@@ -1020,6 +1022,8 @@ mod tests_pdc;
 mod tests_preroll;
 #[cfg(test)]
 mod tests_realtime;
+#[cfg(test)]
+mod tests_sampler2;
 #[cfg(test)]
 mod tests_smart;
 #[cfg(test)]

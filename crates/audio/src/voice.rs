@@ -1,6 +1,6 @@
 //! One sounding note of a generator plugin.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
 use loopcraft_dsp::{Adsr, AudioBuffer, Env, Ladder, Noise, Osc, Region, Svf, Wave, db_to_gain, fract, note_hz, pan_gains, svf_g};
@@ -12,6 +12,7 @@ use loopcraft_project::{granular as gr, strings as sg};
 
 use crate::additive::Partials;
 use crate::granular::Grains;
+use crate::sculpt::{Sculpt, drawn};
 use crate::strings::{Ensemble, Tone};
 use crate::wavetable::Scanner;
 use crate::{SampleBank, cutoff_hz, key_ratio};
@@ -133,9 +134,80 @@ struct Playhead {
     age: f32,
     fade: f32,
     fade_out: f64,
+    /// Whether a frame is read through four points (Hermite) instead of two.
+    cubic: bool,
+    /// Source frames of the loop's end that cross over into its start (0 = none): the loop is
+    /// that much shorter, and seamless.
+    cross: f64,
+    /// Where the note starts and the furthest it may start from there, and the step as it was
+    /// made and the cents it may be off: what [`Playhead::scatter`] draws from.
+    home: f64,
+    roam: f64,
+    pace: f64,
+    wobble: f32,
+}
+
+/// The frame of `buf` at `pos`, through its four neighbours (a Catmull-Rom spline: third-order
+/// Hermite with the slopes of the neighbours).
+fn cubic(buf: &AudioBuffer, pos: f64) -> (f32, f32) {
+    let i = pos.max(0.0) as usize;
+    let f = (pos - i as f64) as f32;
+    let at = |c: &Vec<f32>| {
+        let s = |n: usize| (i + n).checked_sub(1).and_then(|j| c.get(j)).copied().unwrap_or(0.0);
+        let (before, a, b, after) = (s(0), s(1), s(2), s(3));
+        let (c1, c2, c3) = (0.5 * (b - before), before - 2.5 * a + 2.0 * b - 0.5 * after, 0.5 * (after - before) + 1.5 * (a - b));
+        ((c3 * f + c2) * f + c1) * f + a
+    };
+    match (buf.channels.first(), buf.channels.get(1)) {
+        (Some(l), Some(r)) => (at(l), at(r)),
+        (Some(l), None) => {
+            let v = at(l);
+            (v, v)
+        }
+        _ => (0.0, 0.0),
+    }
 }
 
 impl Playhead {
+    /// The sampler's finer points, for a note at `vel` (0..1, and as struck): how it reads
+    /// between frames, the crossfade of its loop, where in the region it starts, and how much of
+    /// its velocity its level takes. As the sampler comes, nothing changes.
+    fn refine(&mut self, p: &Plugin, vel: f32, struck: f32) {
+        self.cubic = p.get(sampler::INTERPOLATION) >= 0.5;
+        if let Some((a, b, false)) = self.looped {
+            self.cross = (f64::from(p.get(sampler::CROSSFADE)) / 1000.0 * f64::from(self.buf.sample_rate)).min((b - a) / 2.0);
+        }
+        let (room, forwards) = (self.span.1 - self.span.0, self.step.signum());
+        let into = f64::from(p.get(sampler::VEL_START) * (1.0 - vel)) * room;
+        if into > 0.0 {
+            self.pos += forwards * into;
+        }
+        self.home = self.pos;
+        self.roam = forwards * f64::from(p.get(sampler::RANDOM_START)) * (room - into).max(0.0);
+        self.wobble = p.get(sampler::DETUNE);
+        let heeded = p.get(sampler::VEL_VOLUME);
+        if heeded < 1.0 && struck > 0.0 {
+            // The mixer takes the whole velocity: what is not to count is made up here.
+            self.gain *= (1.0 - heeded + heeded * struck) / struck;
+        }
+    }
+
+    /// Draws from `seed` where the note starts and how far it is off its pitch, where the
+    /// sampler asks for either. Before the note's first frame.
+    fn scatter(&mut self, seed: u32) {
+        if self.roam != 0.0 {
+            self.pos = self.home + self.roam * f64::from(drawn(seed));
+        }
+        if self.wobble != 0.0 {
+            self.step = self.pace * f64::from(key_ratio(self.wobble / 100.0 * (drawn(seed ^ 0x5bd1_e995) * 2.0 - 1.0)));
+        }
+    }
+
+    #[inline]
+    fn read(&self, pos: f64) -> (f32, f32) {
+        if self.cubic { cubic(&self.buf, pos) } else { self.buf.frame_at(pos) }
+    }
+
     /// Turns the read head around for a clip that is `age` output frames in and has `left` to go:
     /// it plays what the clip would have played of the region, from where that would have ended
     /// (the clip's end or the region's, whichever comes first) back to where it began, and no
@@ -168,10 +240,11 @@ impl Playhead {
             ms if ms > 0.0 => 1000.0 / (ms * sr),
             _ => 0.0,
         };
+        let (pos, step) = if reverse { (span.1 - 1.0 - skip, -speed) } else { (span.0 + skip, speed) };
         Playhead {
             buf,
-            pos: if reverse { span.1 - 1.0 - skip } else { span.0 + skip },
-            step: if reverse { -speed } else { speed },
+            pos,
+            step,
             span,
             // A loop needs at least two frames to go around.
             looped: cut.looped.filter(|(a, b, _)| b - a >= 2.0),
@@ -182,6 +255,12 @@ impl Playhead {
             age: 0.0,
             fade,
             fade_out: if speed > 0.0 { f64::from(fade) / speed } else { 0.0 },
+            cubic: false,
+            cross: 0.0,
+            home: pos,
+            roam: 0.0,
+            pace: step,
+            wobble: 0.0,
         }
     }
 
@@ -194,11 +273,13 @@ impl Playhead {
                     self.pos = 2.0 * edge - self.pos;
                     self.step = -self.step;
                 } else {
-                    self.pos += if over { a - b } else { b - a };
+                    // What crossed over has been played: the loop goes on behind it.
+                    let around = b - a - self.cross;
+                    self.pos += if over { -around } else { around };
                 }
                 self.pos = self.pos.clamp(a, b - 1.0);
-                if !bounce {
-                    let (l, r) = self.buf.frame_at(self.pos);
+                if !bounce && self.cross == 0.0 {
+                    let (l, r) = self.read(self.pos);
                     self.seam = (self.last.0 - l, self.last.1 - r, 1.0);
                 }
             }
@@ -207,7 +288,19 @@ impl Playhead {
         if !(self.pos >= self.span.0 && self.pos < self.span.1) {
             return None;
         }
-        let (mut l, mut r) = self.buf.frame_at(self.pos);
+        let (mut l, mut r) = self.read(self.pos);
+        if self.cross > 0.0
+            && let Some((a, b, _)) = self.looped
+        {
+            // How far into the end of the loop the read head is: there the start of the loop
+            // comes up under it at equal power, and is where the loop goes on.
+            let into = if self.step > 0.0 { self.pos - (b - self.cross) } else { a + self.cross - self.pos };
+            if into > 0.0 {
+                let (down, up) = (((into / self.cross) as f32).min(1.0) * FRAC_PI_2).sin_cos();
+                let (from_l, from_r) = self.read(if self.step > 0.0 { a + into } else { b - into });
+                (l, r) = (l * up + from_l * down, r * up + from_r * down);
+            }
+        }
         if self.seam.2 > 0.0 {
             l += self.seam.0 * self.seam.2;
             r += self.seam.1 * self.seam.2;
@@ -323,6 +416,7 @@ pub(crate) struct Spare {
     layers: Vec<Box<Layers>>,
     grains: Vec<Box<Grains>>,
     ensembles: Vec<Box<Ensemble>>,
+    sculpts: Vec<Box<Sculpt>>,
     /// How often there was nothing to reuse: the allocations made as notes started.
     pub made: u32,
 }
@@ -331,7 +425,16 @@ impl Spare {
     /// Room for what `voices` voices leave behind.
     pub fn new(voices: usize) -> Self {
         let (grains, ensembles) = (Vec::with_capacity(voices), Vec::with_capacity(voices));
-        Spare { lines: Vec::with_capacity(voices), partials: Vec::with_capacity(voices), layers: Vec::with_capacity(voices), grains, ensembles, made: 0 }
+        let sculpts = Vec::with_capacity(voices);
+        Spare {
+            lines: Vec::with_capacity(voices),
+            partials: Vec::with_capacity(voices),
+            layers: Vec::with_capacity(voices),
+            grains,
+            ensembles,
+            sculpts,
+            made: 0,
+        }
     }
 
     /// `value` in a box that was used before, or in a new one.
@@ -430,6 +533,8 @@ pub(crate) struct Voice {
     clip: Option<ClipShape>,
     /// The channel as [`Voice::follow`] last read it.
     heard: Option<Heard>,
+    /// What a sampler makes of the note beyond playing it back; `None` for a plain one.
+    sculpt: Option<Box<Sculpt>>,
 }
 
 impl Voice {
@@ -483,7 +588,7 @@ impl Voice {
             snap,
             drive,
         };
-        let mut hat = None;
+        let (mut hat, mut sculpt, mut delay) = (None, None, delay);
         let (src, env) = match p.kind {
             PluginKind::TripleOsc => {
                 let oscs = std::array::from_fn(|i| (Osc::with_phase(i as f32 * 0.31), Wave::Saw, 0.0, 0.0));
@@ -533,12 +638,21 @@ impl Voice {
                 let buf = stretched.or_else(|| bank.get(&p.sample))?.clone();
                 // With stretch on the pitch shift is in the stretched audio, where it costs no length.
                 let shift = if p.get(sampler::STRETCH) < 0.5 { p.get(sampler::PITCH) } else { 0.0 };
-                let ratio = key_ratio(semis - p.get(sampler::ROOT) + p.get(sampler::TUNE) / 100.0 + shift);
+                let soft = 1.0 - vel.clamp(0.0, 1.0);
+                let ratio = key_ratio(semis - p.get(sampler::ROOT) + p.get(sampler::TUNE) / 100.0 + shift - p.get(sampler::VEL_PITCH) * soft);
                 // One-shots ignore note length; audio clips, held notes and loops follow the gate.
                 let one_shot = p.get(sampler::ONE_SHOT) >= 0.5 && gate.is_finite() && gate < f64::from(sr) && skip_secs == 0.0 && p.get(sampler::LOOP) < 0.5;
-                let env = if one_shot { None } else { adsr(sampler::ATTACK, sampler::DECAY, sampler::SUSTAIN, sampler::RELEASE) };
+                sculpt = Sculpt::of(p, semis, 1.0 - soft, one_shot, sr).map(|sculpt| Spare::boxed(&mut spare.sculpts, &mut spare.made, sculpt));
+                let enveloped = sculpt.as_ref().is_some_and(|sculpt| sculpt.enveloped());
+                let env = if one_shot || enveloped { None } else { adsr(sampler::ATTACK, sampler::DECAY, sampler::SUSTAIN, sampler::RELEASE) };
+                // The envelope's delay is the note's: nothing of it plays before.
+                delay += (p.get(sampler::ENV_DELAY) * sr) as usize;
                 let cut = Cut::of_sampler(p, &buf);
-                (Source::Sample(Playhead::new(buf, cut, ratio, sr, skip_secs)), env)
+                let mut head = Playhead::new(buf, cut, ratio, sr, skip_secs);
+                head.refine(p, 1.0 - soft, vel.clamp(0.0, 1.5));
+                // A note nobody gave a seed (an audio clip) draws from its key ([`Voice::seed`]).
+                head.scatter(u32::from(key));
+                (Source::Sample(head), env)
             }
             PluginKind::Slicer => {
                 let (buf, slicing) = crate::slices(p, bank)?;
@@ -628,6 +742,7 @@ impl Voice {
             src,
             clip: None,
             heard: None,
+            sculpt,
         };
         voice.follow(ch);
         Some(voice)
@@ -689,12 +804,20 @@ impl Voice {
                 }
                 (filter.1, filter.2) = low_pass(1, 2);
             }
+            (Source::Sample(_), PluginKind::Sampler) => {
+                if let Some(sculpt) = &mut self.sculpt {
+                    sculpt.follow(p);
+                }
+            }
             _ => {}
         }
     }
 
     /// Hands what the voice holds on the heap to `spare`, as it ends: it is silent from here on.
     pub fn reclaim(&mut self, spare: &mut Spare) {
+        if let Some(sculpt) = self.sculpt.take() {
+            Spare::keep(&mut spare.sculpts, sculpt);
+        }
         match std::mem::replace(&mut self.src, Source::Done) {
             Source::Pluck { line, .. } => Spare::keep(&mut spare.lines, line),
             Source::Additive(partials) => Spare::keep(&mut spare.partials, partials),
@@ -786,8 +909,22 @@ impl Voice {
     /// Gives the note a seed of its own, for what a source draws at random (the Granular's grains):
     /// the same note of a song then sounds the same in every render. Before its first frame.
     pub fn seed(&mut self, seed: u32) {
-        if let Source::Granular(grains) = &mut self.src {
-            grains.seed(seed ^ (u32::from(self.key) << 16));
+        let seed = seed ^ (u32::from(self.key) << 16);
+        match &mut self.src {
+            Source::Granular(grains) => grains.seed(seed),
+            Source::Sample(head) => head.scatter(seed),
+            _ => {}
+        }
+        if let Some(sculpt) = &mut self.sculpt {
+            sculpt.seed(seed);
+        }
+    }
+
+    /// Where the song is as a block starts (`pos` in ticks, moving `tps` ticks a frame at
+    /// `tempo`), for what of a note keeps time with it: a sampler's LFO ([`Sculpt::clock`]).
+    pub fn clock(&mut self, pos: f64, tps: f64, tempo: f32) {
+        if let Some(sculpt) = &mut self.sculpt {
+            sculpt.clock(pos, tps, tempo, self.delay);
         }
     }
 
@@ -833,7 +970,17 @@ impl Voice {
                 return None;
             }
         }
-        let (mut l, mut r) = self.src.next(self.sample_rate, self.ratio, level)?;
+        let mut ratio = self.ratio;
+        if let Some(sculpt) = &mut self.sculpt {
+            if !held {
+                sculpt.release();
+            }
+            ratio *= sculpt.step()?;
+        }
+        let (mut l, mut r) = self.src.next(self.sample_rate, ratio, level)?;
+        if let Some(sculpt) = &mut self.sculpt {
+            (l, r) = sculpt.apply((l, r));
+        }
         l *= level;
         r *= level;
         if let Some(clip) = &mut self.clip {

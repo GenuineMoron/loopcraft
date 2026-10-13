@@ -104,9 +104,13 @@ fn chord(kind: PluginKind, notes: usize) -> impl Iterator<Item = u8> {
 }
 
 /// A plugin of `kind` playing the kit, with every parameter `turned` that far up its range (as it comes, without).
+/// Of the sampler, the parameters the fingerprints of [`super::tests_exact`] were taken with: what
+/// it has had since is left as it comes, which is how those prove that it then changes nothing
+/// ([`super::tests_sampler2`] turns the rest).
 pub(super) fn plugin(kind: PluginKind, turned: Option<f32>) -> Plugin {
     let mut plugin = Plugin { sample: "kit".into(), ..Plugin::new(kind) };
-    for (index, d) in kind.params().iter().enumerate() {
+    let pinned = if kind == PluginKind::Sampler { loopcraft_project::sampler::CLASSIC } else { usize::MAX };
+    for (index, d) in kind.params().iter().enumerate().take(pinned) {
         if let Some(turned) = turned {
             plugin.set(index, d.min + (d.max - d.min) * turned);
         }

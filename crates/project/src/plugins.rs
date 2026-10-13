@@ -13,6 +13,9 @@ pub struct ParamDesc {
     pub choices: &'static [&'static str],
 }
 
+/// A page of an editor: its name and the indexes of the parameters on it.
+pub type Page = (&'static str, &'static [usize]);
+
 const fn p(id: &'static str, name: &'static str, min: f32, max: f32, default: f32) -> ParamDesc {
     ParamDesc { id, name, min, max, default, choices: &[] }
 }
@@ -51,6 +54,67 @@ pub mod sampler {
     pub const PITCH: usize = 17;
     /// What the stretch is best at: 0 tonal (long grains), 1 rhythmic (transients kept as they are).
     pub const QUALITY: usize = 18;
+    /// The parameters the sampler had before it shaped its notes: what a file from then holds, and
+    /// what the pinned fingerprints of the renderer turn. Everything from here on is neutral as it
+    /// comes: a sampler that leaves it alone sounds bit for bit as it did.
+    pub const CLASSIC: usize = 19;
+    /// Seconds a note waits before it starts, and seconds the envelope stays at its peak.
+    pub const ENV_DELAY: usize = 19;
+    pub const HOLD: usize = 20;
+    /// 0 exponential decay and release, 1 straight lines.
+    pub const CURVE: usize = 21;
+    /// 0 off, 1 low-pass 12 dB, 2 low-pass 24 dB, 3 high-pass, 4 band-pass, 5 notch.
+    pub const FILTER: usize = 22;
+    /// 0..1 over 20 Hz–20 kHz, like every cutoff.
+    pub const CUTOFF: usize = 23;
+    pub const RESONANCE: usize = 24;
+    /// How far the cutoff follows the key: 1 moves it an octave per octave from the root key.
+    pub const KEY_TRACK: usize = 25;
+    /// Octaves a note at no velocity is darker than one at full ([`VEL_OCTAVES`] at 1).
+    pub const VEL_CUTOFF: usize = 26;
+    pub const FILTER_ATTACK: usize = 27;
+    pub const FILTER_DECAY: usize = 28;
+    pub const FILTER_SUSTAIN: usize = 29;
+    pub const FILTER_RELEASE: usize = 30;
+    /// Octaves the filter's envelope moves the cutoff at its peak.
+    pub const FILTER_ENV: usize = 31;
+    /// 0 sine, 1 triangle, 2 saw, 3 square, 4 random (a new level every cycle).
+    pub const LFO_SHAPE: usize = 32;
+    /// Hz, while [`LFO_SYNC`] is 0.
+    pub const LFO_RATE: usize = 33;
+    /// 0 free (in Hz), else an index into [`LFO_BEATS`]: the length of a cycle.
+    pub const LFO_SYNC: usize = 34;
+    /// Seconds before the LFO sets in, and seconds it takes to reach its depth.
+    pub const LFO_DELAY: usize = 35;
+    pub const LFO_FADE: usize = 36;
+    /// Semitones, octaves, and shares of the level and of the way to one side.
+    pub const LFO_PITCH: usize = 37;
+    pub const LFO_CUTOFF: usize = 38;
+    pub const LFO_VOLUME: usize = 39;
+    pub const LFO_PAN: usize = 40;
+    /// 0 every note starts its own cycle, 1 the cycle runs with the song.
+    pub const LFO_RUN: usize = 41;
+    /// Semitones a note starts off its pitch, and the seconds it takes to arrive there.
+    pub const PITCH_ENV: usize = 42;
+    pub const PITCH_DECAY: usize = 43;
+    /// Cents a note may be off, either way: drawn per note.
+    pub const DETUNE: usize = 44;
+    /// Semitones a note at no velocity is below one at full.
+    pub const VEL_PITCH: usize = 45;
+    /// Shares of the region a note at no velocity starts into it, and a note may start into it at random.
+    pub const VEL_START: usize = 46;
+    pub const RANDOM_START: usize = 47;
+    /// Milliseconds of the loop's end that cross over into its start (at most half the loop).
+    pub const CROSSFADE: usize = 48;
+    /// How much of its velocity a note's level takes: 1 all of it, 0 every note as loud as the loudest.
+    pub const VEL_VOLUME: usize = 49;
+    /// 0 linear, 1 cubic (four points, Hermite).
+    pub const INTERPOLATION: usize = 50;
+
+    /// The length of an LFO cycle in beats, by [`LFO_SYNC`] (0 = in Hz).
+    pub const LFO_BEATS: [f32; 8] = [0.0, 16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25];
+    /// The octaves [`VEL_CUTOFF`] spans.
+    pub const VEL_OCTAVES: f32 = 4.0;
 
     /// The playable region and the loop region inside it, as ordered fractions of the sample
     /// (a start after the end swaps the two; loop points outside the region move to its edge).
@@ -466,7 +530,72 @@ const SAMPLER: &[ParamDesc] = &[
     p("tempo", "Tempo (BPM)", 0.0, 522.0, 0.0),
     p("pitch", "Pitch (semis)", -24.0, 24.0, 0.0),
     choice("quality", "Stretch quality", &["Tonal", "Rhythmic"], 0.0),
+    p("env_delay", "Delay", 0.0, 2.0, 0.0),
+    p("hold", "Hold", 0.0, 2.0, 0.0),
+    choice("curve", "Curve", &["Exponential", "Linear"], 0.0),
+    choice("filter", "Filter", &["Off", "Low 12", "Low 24", "High", "Band", "Notch"], 0.0),
+    p("cutoff", "Cutoff", 0.0, 1.0, 1.0),
+    p("resonance", "Resonance", 0.0, 1.0, 0.0),
+    p("key_track", "Key track", 0.0, 1.0, 0.0),
+    p("vel_cutoff", "Vel > cutoff", 0.0, 1.0, 0.0),
+    p("filter_attack", "Attack", 0.0, 2.0, 0.0),
+    p("filter_decay", "Decay", 0.0, 4.0, 0.3),
+    p("filter_sustain", "Sustain", 0.0, 1.0, 0.0),
+    p("filter_release", "Release", 0.0, 4.0, 0.1),
+    p("filter_env", "Env (oct)", -8.0, 8.0, 0.0),
+    choice("lfo_shape", "LFO shape", &["Sine", "Triangle", "Saw", "Square", "Random"], 0.0),
+    p("lfo_rate", "Rate (Hz)", 0.05, 30.0, 4.0),
+    choice("lfo_sync", "Sync", &["Hz", "4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8", "1/16"], 0.0),
+    p("lfo_delay", "Delay", 0.0, 4.0, 0.0),
+    p("lfo_fade", "Fade in", 0.0, 4.0, 0.0),
+    p("lfo_pitch", "> Pitch (semis)", 0.0, 12.0, 0.0),
+    p("lfo_cutoff", "> Cutoff (oct)", 0.0, 4.0, 0.0),
+    p("lfo_volume", "> Volume", 0.0, 1.0, 0.0),
+    p("lfo_pan", "> Pan", 0.0, 1.0, 0.0),
+    choice("lfo_run", "Start", &["Per note", "With song"], 0.0),
+    p("pitch_env", "Env (semis)", -48.0, 48.0, 0.0),
+    p("pitch_decay", "Env time", 0.005, 2.0, 0.1),
+    p("detune", "Random (cents)", 0.0, 100.0, 0.0),
+    p("vel_pitch", "Vel > pitch", 0.0, 24.0, 0.0),
+    p("vel_start", "Vel > start", 0.0, 1.0, 0.0),
+    p("random_start", "Random start", 0.0, 1.0, 0.0),
+    p("crossfade", "Crossfade (ms)", 0.0, 500.0, 0.0),
+    p("vel_volume", "Vel > volume", 0.0, 1.0, 1.0),
+    choice("interpolation", "Interpolation", &["Linear", "Cubic"], 0.0),
 ];
+
+/// The sampler's pages: what it plays, then how it shapes it.
+const SAMPLER_PAGES: &[Page] = {
+    use sampler::*;
+    &[
+        (
+            "Sample",
+            &[
+                ROOT,
+                ONE_SHOT,
+                START,
+                END,
+                REVERSE,
+                GAIN,
+                LOOP,
+                LOOP_START,
+                LOOP_END,
+                CROSSFADE,
+                DECLICK,
+                INTERPOLATION,
+                STRETCH,
+                TEMPO,
+                QUALITY,
+                VEL_START,
+                RANDOM_START,
+            ],
+        ),
+        ("Amp", &[ENV_DELAY, ATTACK, HOLD, DECAY, SUSTAIN, RELEASE, CURVE, VEL_VOLUME]),
+        ("Filter", &[FILTER, CUTOFF, RESONANCE, KEY_TRACK, VEL_CUTOFF, FILTER_ENV, FILTER_ATTACK, FILTER_DECAY, FILTER_SUSTAIN, FILTER_RELEASE]),
+        ("LFO", &[LFO_SHAPE, LFO_RATE, LFO_SYNC, LFO_RUN, LFO_DELAY, LFO_FADE, LFO_PITCH, LFO_CUTOFF, LFO_VOLUME, LFO_PAN]),
+        ("Pitch", &[TUNE, PITCH, PITCH_ENV, PITCH_DECAY, DETUNE, VEL_PITCH]),
+    ]
+};
 
 const TRIPLE_OSC: &[ParamDesc] = &[
     choice("osc1_wave", "Osc 1 shape", WAVES, 2.0),
@@ -1168,6 +1297,16 @@ impl PluginKind {
             PluginKind::Strings | PluginKind::Vocoder | PluginKind::LoFi => &[4, 4],
             // What it does, then the switch and the mix.
             PluginKind::Stutter => &[5, 2],
+            _ => &[],
+        }
+    }
+
+    /// The pages an editor spreads the parameter table over, where there is too much of it for
+    /// one: each a name and the parameters on it, in the order they are laid out. Empty shows the
+    /// whole table at once.
+    pub fn pages(self) -> &'static [Page] {
+        match self {
+            PluginKind::Sampler => SAMPLER_PAGES,
             _ => &[],
         }
     }
