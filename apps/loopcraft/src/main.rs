@@ -1,5 +1,5 @@
 //! The LoopCraft desktop app: the egui frontend in a native window, audio out through the system
-//! device, native file dialogs, and (with `--control <port>`) the JSON control channel that the
+//! device, MIDI keyboards in, native file dialogs, and (with `--control <port>`) the JSON control channel that the
 //! CLI bridge and MCP server drive.
 //!
 //! ```text
@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 mod audio_in;
 mod audio_out;
+mod midi_in;
 
 /// LoopCraft draws its own title bar and window buttons, except on macOS, where the system's
 /// traffic lights and title bar stay.
@@ -157,6 +158,7 @@ fn main() -> eframe::Result {
                 .with_file_picker(Box::new(pick_file))
                 .with_audio_recorder(Box::new(audio_in::CpalIn::new(input)))
                 .with_audio_settings(Box::new(audio))
+                .with_midi_input(Box::new(midi_in::MidirIn::new(cc.egui_ctx.clone())))
                 .with_recovery();
             if CUSTOM_CHROME {
                 app = app.with_custom_chrome();
