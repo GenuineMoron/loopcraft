@@ -17,6 +17,8 @@ pub const PPQ: u32 = 96;
 pub const STEP: u32 = PPQ / 4;
 /// The key a step-sequencer step plays (C5 in LoopCraft's octave numbering, MIDI 60).
 pub const ROOT_KEY: u8 = 60;
+/// The tempo range in BPM: what the transport takes, and what a tempo automation curve spans.
+pub const TEMPO_RANGE: (f32, f32) = (10.0, 522.0);
 pub type Tick = u32;
 pub type Rgb = [u8; 3];
 
@@ -177,6 +179,20 @@ pub enum Target {
         slot: usize,
         param: usize,
     },
+    /// A parameter of a channel's instrument. Notes take the value as they start.
+    ChannelParam {
+        channel: u32,
+        param: usize,
+    },
+    /// The project tempo, across [`TEMPO_RANGE`]. Stretched sampler audio keeps to the stored tempo.
+    Tempo,
+}
+
+impl Target {
+    /// The tempo in BPM a curve value (0..1) of a [`Target::Tempo`] clip stands for.
+    pub fn tempo(value: f32) -> f32 {
+        TEMPO_RANGE.0 + value.clamp(0.0, 1.0) * (TEMPO_RANGE.1 - TEMPO_RANGE.0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -224,6 +240,11 @@ impl Project {
     /// Writes an automation value (0..1) onto its target, in the target's own units.
     pub fn apply_automation(&mut self, target: &Target, value: f32) {
         let v = value.clamp(0.0, 1.0);
+        let set = |plugin: &mut Plugin, param: usize| {
+            if let Some(d) = plugin.kind.params().get(param) {
+                plugin.set(param, d.min + v * (d.max - d.min));
+            }
+        };
         match *target {
             Target::ChannelVolume { channel } => {
                 if let Some(c) = self.channels.iter_mut().find(|c| c.id == channel) {
@@ -252,12 +273,16 @@ impl Project {
                 }
             }
             Target::EffectParam { insert, slot, param } => {
-                if let Some(fx) = self.mixer.get_mut(insert).and_then(|i| i.effects.get_mut(slot))
-                    && let Some(d) = fx.plugin.kind.params().get(param)
-                {
-                    fx.plugin.set(param, d.min + v * (d.max - d.min));
+                if let Some(fx) = self.mixer.get_mut(insert).and_then(|i| i.effects.get_mut(slot)) {
+                    set(&mut fx.plugin, param);
                 }
             }
+            Target::ChannelParam { channel, param } => {
+                if let Some(c) = self.channels.iter_mut().find(|c| c.id == channel) {
+                    set(&mut c.plugin, param);
+                }
+            }
+            Target::Tempo => self.tempo = Target::tempo(v),
         }
     }
 }
@@ -443,6 +468,22 @@ mod tests {
         assert_eq!(p.tempo, 90.0);
         assert_eq!(p.channels[0].volume, 0.78);
         assert_eq!(p.mixer.len(), DEFAULT_INSERTS);
+    }
+
+    #[test]
+    fn automation_reaches_the_tempo_and_instrument_parameters() {
+        let mut p = Project::default();
+        p.apply_automation(&Target::Tempo, 0.5);
+        p.apply_automation(&Target::ChannelParam { channel: 1, param: drum::DECAY }, 9.0);
+        // A channel or a parameter that is not there changes nothing.
+        p.apply_automation(&Target::ChannelParam { channel: 99, param: 0 }, 1.0);
+        p.apply_automation(&Target::ChannelParam { channel: 1, param: 99 }, 1.0);
+        let decay = PluginKind::DrumSynth.params()[drum::DECAY];
+        assert_eq!((p.tempo, p.channels[0].plugin.get(drum::DECAY)), (266.0, decay.max));
+        let clip = AutomationClip { target: Target::ChannelParam { channel: 1, param: 2 }, ..AutomationClip::default() };
+        let json = serde_json::to_string(&(&clip, Target::Tempo)).unwrap();
+        assert!(json.contains(r#"{"type":"channel-param","channel":1,"param":2}"#) && json.contains(r#"{"type":"tempo"}"#), "{json}");
+        assert_eq!(serde_json::from_str::<(AutomationClip, Target)>(&json).unwrap(), (clip, Target::Tempo));
     }
 
     #[test]

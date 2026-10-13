@@ -134,6 +134,8 @@ pub struct Session {
     /// Shared with the audio callback.
     pub renderer: Arc<Mutex<Renderer>>,
     bank: Arc<SampleBank>,
+    /// The stretched sampler audio waiting to be made for the renderer.
+    restretch: Arc<Mutex<stretch::Restretch>>,
     /// Selected pattern, channel and mixer insert.
     pub pattern: usize,
     pub channel: usize,
@@ -176,6 +178,7 @@ impl Session {
             undo: Vec::new(),
             redo: Vec::new(),
             bank,
+            restretch: Arc::default(),
             pattern: 0,
             channel: 0,
             insert: 0,
@@ -213,20 +216,30 @@ impl Session {
         if self.song_mode { PlayMode::Song } else { PlayMode::Pattern(self.pattern) }
     }
 
-    /// Pushes the project, sample bank and play mode to the renderer.
+    /// Pushes the project, sample bank and play mode to the renderer. Stretched sampler audio the
+    /// project newly asks for follows from a worker: until it is there, the renderer plays what it has.
     pub(crate) fn sync(&mut self) {
         let last = |len: usize| len.saturating_sub(1);
         self.pattern = self.pattern.min(last(self.project.patterns.len()));
         self.channel = self.channel.min(last(self.project.channels.len()));
         self.insert = self.insert.min(last(self.project.mixer.len()));
         let (project, bank, mode, metronome, loop_range) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome, self.loop_range);
-        self.with_renderer(|r| {
+        let stretched = self.with_renderer(|r| {
             r.metronome = metronome;
             r.set_loop(loop_range);
-            r.set_project(project);
-            r.set_bank(bank);
+            r.set_project(project.clone());
+            r.set_bank(bank.clone());
             r.mode = mode;
+            r.stretched()
         });
+        if !stretched.fits(&project, &bank) {
+            stretch::restretch(&self.restretch, &self.renderer, project, bank);
+        }
+    }
+
+    /// Seconds from the start of what plays (the pattern, or the song with its tempo automation) to `tick`.
+    pub fn secs_at(&self, tick: f64) -> f64 {
+        if self.song_mode { loopcraft_audio::song_secs(&self.project, tick) } else { tick * loopcraft_audio::ticks_to_secs(&self.project, 1) }
     }
 
     /// Decodes every sampler file that isn't in the bank yet. Missing or unreadable files stay
@@ -347,7 +360,7 @@ impl Session {
         json!({
             "project": &*self.project,
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert},
-            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.loop_range.map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "pattern_ticks": self.project.pattern_len(self.pattern)},
+            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.loop_range.map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": loopcraft_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
             "options": {"record_audio": self.record_audio},
             "view": &self.view,
             "file": {"path": &self.path, "dirty": self.dirty, "can_undo": self.can_undo(), "can_redo": self.can_redo(), "revision": self.revision},

@@ -528,22 +528,26 @@ fn stretched_audio_is_made_once_and_remade_when_the_tempo_changes() {
     let (mut p, b, _) = stretched_clip(&[(sampler::STRETCH, 1.0), (sampler::TEMPO, 120.0)], 240.0);
     let ch = p.channels.len() - 1;
     let mut r = Renderer::new(Arc::new(p.clone()), b.clone(), 8000.0);
-    let made = r.stretched.get(ch).unwrap().clone();
-    assert_eq!((made.frames(), r.stretched.get(0).is_none()), (8000, true));
-    r.set_project(Arc::new(p.clone()));
-    r.set_bank(b.clone());
-    assert!(Arc::ptr_eq(&made, r.stretched.get(ch).unwrap()), "the same request reuses the audio");
+    // The copy channel `ch` of `p` plays.
+    let copy = |r: &Renderer, p: &Project, b: &SampleBank| r.stretched.get(&p.channels.get(ch)?.plugin, b, sane_tempo(p.tempo)).cloned();
+    let made = copy(&r, &p, &b).unwrap();
+    assert_eq!((made.frames(), r.stretched.get(&p.channels[0].plugin, &b, 240.0).is_none()), (8000, true));
+    r.set_stretched(Arc::new(Stretched::build(&p, &b, &r.stretched())));
+    assert!(Arc::ptr_eq(&made, &copy(&r, &p, &b).unwrap()), "the same request reuses the audio");
+    // The renderer stretches nothing itself: at a new tempo it plays the copy it has until it is handed the new one.
     p.tempo = 80.0;
     r.set_project(Arc::new(p.clone()));
-    assert_eq!(r.stretched.get(ch).unwrap().frames(), 24000);
+    r.set_bank(b.clone());
+    assert!(Arc::ptr_eq(&made, &copy(&r, &p, &b).unwrap()) && !r.stretched().fits(&p, &b));
+    r.set_stretched(Arc::new(Stretched::build(&p, &b, &r.stretched())));
+    assert_eq!((copy(&r, &p, &b).unwrap().frames(), r.stretched().fits(&p, &b)), (24000, true));
     // A missing sample, a channel that went away and a tempo that is not a number are survived.
-    r.set_bank(bank());
-    assert!(r.stretched.get(ch).is_none());
+    assert!(copy(&r, &p, &bank()).is_none() && Stretched::build(&p, &bank(), &r.stretched()).fits(&p, &bank()));
     p.tempo = f32::NAN;
     p.channels.truncate(1);
-    r.set_project(Arc::new(p));
-    r.set_bank(b);
-    assert!(r.stretched.get(ch).is_none());
+    r.set_project(Arc::new(p.clone()));
+    assert!(copy(&r, &p, &b).is_none() && !r.stretched().fits(&p, &b));
+    assert!(Stretched::build(&p, &b, &r.stretched()).fits(&p, &b));
 }
 
 // ---- per-note pan, fine pitch, mute and slide ----
@@ -838,4 +842,87 @@ fn every_effect_is_finite_at_default_and_extreme_settings_and_the_master_stays_w
             assert!(out.channels.iter().flatten().all(|s| s.is_finite() && s.abs() <= 1.0), "{kind:?} at {:?}", plugin.params);
         }
     }
+}
+
+// ---- tempo and instrument-parameter automation ----
+
+use loopcraft_project::{AutoPoint, AutomationClip, TEMPO_RANGE, osc3};
+
+/// The curve value of a tempo automation clip that stands for `bpm`.
+fn tempo_value(bpm: f32) -> f32 {
+    (bpm - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0)
+}
+
+/// `p` with pattern 0 as a one-bar song and an automation clip across it taking `target` from `from` to `to`.
+fn automated_bar(mut p: Project, target: Target, from: f32, to: f32) -> Arc<Project> {
+    p.automation.push(AutomationClip {
+        target,
+        points: vec![AutoPoint { tick: 0, value: from }, AutoPoint { tick: 384, value: to }],
+        ..AutomationClip::default()
+    });
+    for (track, source) in [ClipSource::Pattern { index: 0 }, ClipSource::Automation { index: 0 }].into_iter().enumerate() {
+        p.clips.push(Clip { track, start: 0, len: 384, offset: 0, source, muted: false });
+    }
+    Arc::new(p)
+}
+
+#[test]
+fn a_tempo_ramp_makes_its_bar_last_as_long_as_the_curve_says() {
+    let p = automated_bar(kick_pattern(), Target::Tempo, tempo_value(60.0), tempo_value(120.0));
+    // Beats along a ramp from 60 BPM take 4 · ln(tempo reached / 60) seconds: 2.77 for the bar,
+    // which at the stored 130 BPM would take 1.85.
+    let bar = 4.0 * std::f64::consts::LN_2;
+    assert!((song_secs(&p, 384.0) - bar).abs() < 1e-3 && (song_secs(&p, 192.0) - 4.0 * 1.5f64.ln()).abs() < 1e-3, "{}", song_secs(&p, 384.0));
+    assert!((song_secs(&p, 768.0) - bar - ticks_to_secs(&p, 384)).abs() < 1e-3, "past the clip the stored tempo is back");
+    assert_eq!((song_secs(&p, -1.0), song_secs(&p, f64::NAN)), (0.0, 0.0));
+    // Offline, in 1024-frame blocks that each run at the tempo they start with.
+    let offline = render_offline(p.clone(), bank(), 8000, PlayMode::Song, 0.0).frames() as f64 / 8000.0;
+    assert!((offline - bar).abs() < 2.0 * 1024.0 / 8000.0, "{offline}");
+    // In real time, in small blocks.
+    let mut r = Renderer::new(p, bank(), 48000.0);
+    (r.mode, r.looping) = (PlayMode::Song, false);
+    r.play();
+    let (mut block, mut frames) = ([0.0f32; 128], 0);
+    while r.playing {
+        r.render(&mut block);
+        frames += block.len() / 2;
+    }
+    assert!((frames as f64 / 48000.0 - bar).abs() < 0.005, "{frames}");
+}
+
+#[test]
+fn a_tempo_change_keeps_an_audio_clip_its_length_in_ticks() {
+    // A looping tone under a two-beat audio clip, at a tempo that doubles half way through it.
+    let mut p = Project { tempo: 60.0, ..Project::default() };
+    let plugin = Plugin { sample: "tone".into(), ..plugin_with(PluginKind::Sampler, &[(sampler::LOOP, 1.0)]) };
+    let ch = p.add_channel(Channel { plugin, volume: 1.0, ..Channel::default() });
+    p.automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint { tick: 0, value: tempo_value(120.0) }], ..AutomationClip::default() });
+    for (track, (start, len, source)) in
+        [(0, 2, ClipSource::Audio { channel: p.channels[ch].id }), (0, 4, ClipSource::Pattern { index: 0 }), (1, 3, ClipSource::Automation { index: 0 })]
+            .into_iter()
+            .enumerate()
+    {
+        p.clips.push(Clip { track, start: PPQ * start, len: PPQ * len, offset: 0, source, muted: false });
+    }
+    let mut b = SampleBank::new();
+    b.insert("tone".into(), Arc::new(AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 800]] }));
+    let out = render_offline(Arc::new(p), Arc::new(b), 8000, PlayMode::Song, 0.0);
+    // One beat at 60 and one at 120 BPM: the clip ends after a second and a half, not after two.
+    assert!(energy(&out, 1.0, 1.4) > 100.0 && energy(&out, 1.7, 2.0) < 1e-3, "{} {}", energy(&out, 1.0, 1.4), energy(&out, 1.7, 2.0));
+}
+
+#[test]
+fn an_automated_instrument_parameter_is_heard_from_note_to_note() {
+    let mut p = Project { tempo: 120.0, ..Project::default() };
+    let ch = p.add_channel(Channel { plugin: Plugin::new(PluginKind::TripleOsc), volume: 1.0, ..Channel::default() });
+    let id = p.channels[ch].id;
+    p.patterns[0].notes.insert(id, (0..4).map(|beat| Note { start: beat * PPQ, len: PPQ / 2, ..Note::default() }).collect());
+    // The filter opens across the bar: from 80 Hz at the first note to 5 kHz at the last.
+    let out = render_offline(automated_bar(p, Target::ChannelParam { channel: id, param: osc3::CUTOFF }, 0.2, 1.0), bank(), 22050, PlayMode::Song, 0.0);
+    // Brightness: the energy of the sample-to-sample steps against the energy of the samples.
+    let bright = |from: f64| {
+        let s = &out.channels[0][(from * 22050.0) as usize..((from + 0.2) * 22050.0) as usize];
+        s.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>() / s.iter().map(|x| x * x).sum::<f32>()
+    };
+    assert!(bright(0.0) > 0.0 && bright(1.0) > bright(0.0) * 1.5 && bright(1.5) > bright(1.0) * 1.5, "{} {} {}", bright(0.0), bright(1.0), bright(1.5));
 }

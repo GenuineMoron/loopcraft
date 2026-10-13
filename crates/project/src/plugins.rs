@@ -42,7 +42,8 @@ pub mod sampler {
     pub const GAIN: usize = 12;
     pub const TUNE: usize = 13;
     pub const DECLICK: usize = 14;
-    /// 0 off, 1 time-stretched to follow the project tempo.
+    /// 0 off, 1 time-stretched to follow the project tempo (the stored one: a tempo automation
+    /// clip moves the song, not the stretched audio).
     pub const STRETCH: usize = 15;
     /// The sample's own tempo in BPM; 0 when it is not known (nothing is stretched then).
     pub const TEMPO: usize = 16;

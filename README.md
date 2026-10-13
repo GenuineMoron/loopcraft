@@ -77,9 +77,10 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   them between tracks, Shift-drag a copy, Ctrl-click to slice, insert or delete space, and drop named
   time markers on the ruler. Draw, paint, delete, mute, slice and select tools; select clips to move,
   duplicate or mute them together; Ctrl-drag the ruler to loop a region.
-- **Automate:** right-click a mixer fader for an automation clip, or make one for any channel or mixer
-  volume, pan, effect mix or effect knob. Place it in the playlist, click to add points, drag them, and
-  playback follows the curve for as long as the clip lasts.
+- **Automate:** right-click a mixer fader, any knob of an instrument or effect, or the tempo for an
+  automation clip, or make one for any channel or mixer volume, pan or effect mix. Place it in the
+  playlist, click to add points, drag them, and playback follows the curve for as long as the clip lasts
+  (a tempo curve moves the song and its export; an instrument knob moves from note to note).
 - **Mix** on a master and twenty insert tracks: faders, pan, mute, solo, meters, ten effect slots each,
   sends from any track to any other, and sidechain compression keyed from another track.
 - **Seven instruments** (sampler with regions, loop points and tempo-synced time-stretch, three-oscillator synth, drum synth,
