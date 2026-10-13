@@ -95,6 +95,8 @@ pub struct Session {
     /// Bumped on every project change; UIs cache against it.
     pub revision: u64,
     last_drag: Option<String>,
+    /// Notes cut or copied in the piano roll.
+    pub(crate) clipboard: Vec<loopcraft_project::Note>,
 }
 
 impl Default for Session {
@@ -123,6 +125,7 @@ impl Session {
             dirty: false,
             revision: 0,
             last_drag: None,
+            clipboard: Vec::new(),
         };
         s.load_samples();
         s.sync();

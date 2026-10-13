@@ -107,6 +107,19 @@ pub const COMMANDS: &[Command] = &[
     cmd("note.add", "Add note", "", "", "channel?, pattern?, start (ticks), key, len? (ticks), vel? (0–1), pan? (-1–1)", note_add),
     cmd("note.set", "Change note", "", "", "channel?, pattern?, index, start?, key?, len?, vel?, pan?", note_set),
     cmd("note.remove", "Delete note", "", "", "channel?, pattern?, index", note_remove),
+    cmd(
+        "note.edit",
+        "Change notes",
+        "",
+        "",
+        "channel?, pattern?, indexes? (all when omitted), dstart?, dkey?, dlen? (deltas), vel?, quantize? (grid in ticks)",
+        note_edit,
+    ),
+    cmd("note.removeMany", "Delete notes", "", "", "channel?, pattern?, indexes? (all when omitted)", note_remove_many),
+    cmd("note.duplicate", "Duplicate notes", "", "Ctrl+D", "channel?, pattern?, indexes?, offset? (ticks; the notes' own span when omitted)", note_duplicate),
+    cmd("edit.copy", "Copy", "Edit/Copy", "Ctrl+C", "channel?, pattern?, indexes?", |s, p| copy_notes(s, p, false)),
+    cmd("edit.cut", "Cut", "Edit/Cut", "Ctrl+X", "channel?, pattern?, indexes?", |s, p| copy_notes(s, p, true)),
+    cmd("edit.paste", "Paste", "Edit/Paste", "Ctrl+V", "channel?, pattern?, start? (ticks; the copied position when omitted)", paste_notes),
     cmd("note.clear", "Delete all notes", "", "", "channel?, pattern?", note_clear),
     cmd("playlist.addClip", "Add clip", "", "", "track? (0), start (ticks), pattern? | audio (channel index), len? (ticks)", playlist_add_clip),
     cmd("playlist.setClip", "Change clip", "", "", "clip, track?, start?, len?, offset?, muted?", playlist_set_clip),
@@ -944,4 +957,82 @@ fn playlist_reset_empty(s: &mut Session, _: &Value) -> Result<Value> {
         }
     }
     Ok(Value::Null)
+}
+
+// ---- editing several notes ----
+
+/// `indexes` as sorted, distinct note indexes below `len`; every note when omitted.
+fn note_indexes(p: &Value, len: usize) -> Result<Vec<usize>> {
+    let Some(list) = p.get("indexes").filter(|v| !v.is_null()) else { return Ok((0..len).collect()) };
+    let mut out = list
+        .as_array()
+        .ok_or_else(|| Error::BadParam("'indexes' must be a list of note indexes".into()))?
+        .iter()
+        .map(|v| v.as_u64().map(|i| i as usize).filter(|i| *i < len).ok_or_else(|| Error::NotFound(format!("note {v}"))))
+        .collect::<Result<Vec<_>>>()?;
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+fn note_edit(s: &mut Session, p: &Value) -> Result<Value> {
+    let delta = |key: &str| num(p, key).unwrap_or(0.0) as i64;
+    let (dstart, dkey, dlen) = (delta("dstart"), delta("dkey"), delta("dlen"));
+    let grid = num(p, "quantize").map(|g| g.clamp(1.0, 96.0 * 64.0) as i64);
+    let notes = notes_mut(s, p)?;
+    for i in note_indexes(p, notes.len())? {
+        let Some(n) = notes.get_mut(i) else { continue };
+        let mut start = (i64::from(n.start) + dstart).clamp(0, i64::from(u32::MAX / 2));
+        if let Some(grid) = grid {
+            start = (start + grid / 2) / grid * grid;
+        }
+        n.start = start as u32;
+        n.key = (i64::from(n.key) + dkey).clamp(0, 127) as u8;
+        n.len = (i64::from(n.len) + dlen).clamp(1, i64::from(u32::MAX / 2)) as u32;
+        set_f32(p, "vel", &mut n.vel, 0.0, 1.0);
+    }
+    Ok(Value::Null)
+}
+
+fn note_remove_many(s: &mut Session, p: &Value) -> Result<Value> {
+    let notes = notes_mut(s, p)?;
+    let doomed = note_indexes(p, notes.len())?;
+    let mut i = 0;
+    notes.retain(|_| {
+        i += 1;
+        doomed.binary_search(&(i - 1)).is_err()
+    });
+    Ok(json!({"removed": doomed.len()}))
+}
+
+fn note_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
+    let notes = notes_mut(s, p)?;
+    let picked: Vec<Note> = note_indexes(p, notes.len())?.into_iter().filter_map(|i| notes.get(i).cloned()).collect();
+    let (first, last) = picked.iter().fold((u32::MAX, 0), |(a, b), n| (a.min(n.start), b.max(n.start.saturating_add(n.len))));
+    // By default the copy follows the original, on the step grid.
+    let offset = tick(p, "offset").unwrap_or_else(|| last.saturating_sub(first).div_ceil(STEP).max(1) * STEP);
+    let from = notes.len();
+    notes.extend(picked.into_iter().map(|n| Note { start: n.start.saturating_add(offset), ..n }));
+    Ok(json!({"indexes": (from..notes.len()).collect::<Vec<_>>()}))
+}
+
+fn copy_notes(s: &mut Session, p: &Value, cut: bool) -> Result<Value> {
+    let notes = notes_mut(s, p)?;
+    let picked: Vec<Note> = note_indexes(p, notes.len())?.into_iter().filter_map(|i| notes.get(i).cloned()).collect();
+    let count = picked.len();
+    if cut {
+        note_remove_many(s, p)?;
+    }
+    s.clipboard = picked;
+    Ok(json!({"copied": count}))
+}
+
+fn paste_notes(s: &mut Session, p: &Value) -> Result<Value> {
+    let clip = s.clipboard.clone();
+    let first = clip.iter().map(|n| n.start).min().unwrap_or(0);
+    let at = tick(p, "start").unwrap_or(first);
+    let notes = notes_mut(s, p)?;
+    let from = notes.len();
+    notes.extend(clip.into_iter().map(|n| Note { start: n.start - first + at, ..n }));
+    Ok(json!({"indexes": (from..notes.len()).collect::<Vec<_>>()}))
 }

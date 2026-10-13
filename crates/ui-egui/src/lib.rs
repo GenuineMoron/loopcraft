@@ -167,14 +167,28 @@ impl LoopcraftApp {
             "file.exportMidi" => Some(FileDialog::ExportMidi),
             _ => None,
         };
-        let params = match dialog {
+        let mut params = match dialog {
             None => json!({}),
             Some(d) => match self.picker.as_mut().and_then(|pick| pick(d)) {
                 Some(path) => json!({"path": path}),
                 None => return,
             },
         };
-        self.exec(id, params);
+        // Clipboard commands act on the piano roll's selection (every note when nothing is selected).
+        let on_selection = matches!(id, "edit.copy" | "edit.cut" | "note.duplicate");
+        if on_selection && !self.piano.selected.is_empty() {
+            params["indexes"] = json!(self.piano.selected);
+        }
+        let result = self.exec(id, params);
+        match id {
+            "edit.cut" => self.piano.selected.clear(),
+            "edit.paste" | "note.duplicate" => {
+                if let Some(indexes) = result.as_ref().and_then(|r| r["indexes"].as_array()) {
+                    self.piano.selected = indexes.iter().filter_map(|i| i.as_u64()).map(|i| i as usize).collect();
+                }
+            }
+            _ => {}
+        }
     }
 
     pub(crate) fn open_plugin(&mut self, target: PluginTarget) {

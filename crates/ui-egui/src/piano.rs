@@ -19,8 +19,17 @@ const BLACK_KEY: Color32 = Color32::from_rgb(40, 48, 54);
 
 #[derive(Clone, Copy)]
 enum Drag {
-    Move { index: usize, grab: f32 },
-    Resize { index: usize },
+    Move {
+        index: usize,
+        grab: f32,
+    },
+    Resize {
+        index: usize,
+    },
+    /// Rubber-band selection from this corner.
+    Select {
+        origin: Pos2,
+    },
 }
 
 pub(crate) struct View {
@@ -33,11 +42,14 @@ pub(crate) struct View {
     drag: Option<Drag>,
     /// The note sounding while the pointer is held (channel, key).
     previewing: Option<(usize, u8)>,
+    /// Selected note indexes, valid for `selected_in` (channel, pattern).
+    pub selected: Vec<usize>,
+    selected_in: (usize, usize),
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { px_per_tick: 1.0, scroll: 0.0, top_key: 84.0, note_len: STEP * 2, drag: None, previewing: None }
+        View { px_per_tick: 1.0, scroll: 0.0, top_key: 84.0, note_len: STEP * 2, drag: None, previewing: None, selected: Vec::new(), selected_in: (0, 0) }
     }
 }
 
@@ -158,6 +170,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             g.rect_filled(note_rect(n), 2.0, t::TEXT_DIM().gamma_multiply(0.22));
         }
     }
+    if app.piano.selected_in != (channel, pattern) {
+        app.piano.selected.clear();
+        app.piano.selected_in = (channel, pattern);
+    }
+    app.piano.selected.retain(|i| *i < notes.len());
     let color = t::rgb_of(ch.color).gamma_multiply(1.35);
     let v = p.with_clip_rect(lane);
     v.rect_filled(lane, 0.0, t::INSET());
@@ -166,6 +183,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let nr = note_rect(n);
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
         widgets::raised(&g, nr, 3.0, color.gamma_multiply(0.55 + 0.45 * n.vel), false);
+        if app.piano.selected.contains(&i) {
+            g.rect_stroke(nr, 3.0, Stroke::new(1.5, egui::Color32::WHITE), egui::StrokeKind::Inside);
+        }
         if nr.width() > 26.0 {
             g.with_clip_rect(nr.intersect(grid)).text(nr.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, key_name(n.key), font(9.0), t::TEXT_DARK());
         }
@@ -187,29 +207,46 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let key_resp = widgets::hit(app, ui, "piano.keys", keys, Sense::drag(), "Keyboard: press to hear a note");
     let held_key = key_resp.interact_pointer_pos().filter(|_| key_resp.is_pointer_button_down_on()).map(|pos| (channel, key_of(pos.y)));
 
-    // Grid: add, move, resize, delete.
+    // Grid: add, select, move, resize, delete.
     let resp = widgets::hit(
         app,
         ui,
         "piano.grid",
         grid,
         Sense::click_and_drag(),
-        "Piano roll: click to add a note, drag to move, drag the right edge to resize, right-click to delete",
+        "Piano roll: click to add a note, drag to move or resize, right-click to delete. Ctrl+drag selects, Shift+click adds to the selection",
     );
     let note_at = |pos: Pos2| notes.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(pos));
+    let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
     let origin = ui.input(|i| i.pointer.press_origin());
     let primary_press = resp.drag_started_by(egui::PointerButton::Primary) || resp.clicked();
     if primary_press && let Some(origin) = origin.or(resp.interact_pointer_pos()) {
-        let (index, grab, resize) = match note_at(origin) {
-            Some((i, n)) => (Some(i), tick_of(origin.x) - n.start as f32, origin.x > note_rect(n).right() - EDGE),
-            None => {
-                let (start, key) = (snap(tick_of(origin.x), STEP), key_of(origin.y));
-                let added = app.exec("note.add", json!({"channel": channel, "start": start, "key": key, "len": app.piano.note_len}));
-                (added.and_then(|v| v["index"].as_u64()).map(|i| i as usize), tick_of(origin.x) - start as f32, false)
+        if ctrl {
+            if resp.drag_started() {
+                app.piano.drag = Some(Drag::Select { origin });
             }
-        };
-        if let Some(index) = index.filter(|_| resp.drag_started()) {
-            app.piano.drag = Some(if resize { Drag::Resize { index } } else { Drag::Move { index, grab } });
+        } else {
+            let (index, grab, resize) = match note_at(origin) {
+                Some((i, n)) => {
+                    let selected = &mut app.piano.selected;
+                    match (shift, selected.iter().position(|s| *s == i)) {
+                        (true, Some(at)) => drop(selected.remove(at)),
+                        (true, None) => selected.push(i),
+                        (false, Some(_)) => {}
+                        (false, None) => *selected = vec![i],
+                    }
+                    (Some(i), tick_of(origin.x) - n.start as f32, origin.x > note_rect(n).right() - EDGE)
+                }
+                None => {
+                    app.piano.selected.clear();
+                    let (start, key) = (snap(tick_of(origin.x), STEP), key_of(origin.y));
+                    let added = app.exec("note.add", json!({"channel": channel, "start": start, "key": key, "len": app.piano.note_len}));
+                    (added.and_then(|v| v["index"].as_u64()).map(|i| i as usize), tick_of(origin.x) - start as f32, false)
+                }
+            };
+            if let Some(index) = index.filter(|_| resp.drag_started()) {
+                app.piano.drag = Some(if resize { Drag::Resize { index } } else { Drag::Move { index, grab } });
+            }
         }
     }
     let mut held_note = None;
@@ -217,12 +254,21 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let key = app.drag_key("note");
         match drag {
             Drag::Move { index, grab } => {
-                let pitch = key_of(pos.y);
+                let (start, pitch) = (snap(tick_of(pos.x) - grab + STEP as f32 / 2.0, STEP), key_of(pos.y));
                 held_note = Some((channel, pitch));
-                app.exec(
-                    "note.set",
-                    json!({"channel": channel, "index": index, "start": snap(tick_of(pos.x) - grab + STEP as f32 / 2.0, STEP), "key": pitch, "drag": key}),
-                );
+                let group = app.piano.selected.clone();
+                match notes.get(index) {
+                    // A selected note drags the whole selection by the same amount.
+                    Some(n) if group.len() > 1 && group.contains(&index) => {
+                        let (dstart, dkey) = (i64::from(start) - i64::from(n.start), i64::from(pitch) - i64::from(n.key));
+                        if dstart != 0 || dkey != 0 {
+                            app.exec("note.edit", json!({"channel": channel, "indexes": group, "dstart": dstart, "dkey": dkey, "drag": key}));
+                        }
+                    }
+                    _ => {
+                        app.exec("note.set", json!({"channel": channel, "index": index, "start": start, "key": pitch, "drag": key}));
+                    }
+                }
             }
             Drag::Resize { index } => {
                 let start = notes.get(index).map_or(0, |n| n.start);
@@ -230,8 +276,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 app.piano.note_len = len;
                 app.exec("note.set", json!({"channel": channel, "index": index, "len": len, "drag": key}));
             }
+            Drag::Select { origin } => {
+                let band = Rect::from_two_pos(origin, pos);
+                g.rect_filled(band, 2.0, t::ACCENT().gamma_multiply(0.15));
+                g.rect_stroke(band, 2.0, line(t::ACCENT()), egui::StrokeKind::Inside);
+                app.piano.selected = notes.iter().enumerate().filter(|(_, n)| note_rect(n).intersects(band)).map(|(i, _)| i).collect();
+            }
         }
-    } else if resp.is_pointer_button_down_on()
+    } else if !ctrl
+        && resp.is_pointer_button_down_on()
         && let Some(pos) = resp.interact_pointer_pos()
         && ui.input(|i| i.pointer.primary_down())
     {
@@ -243,7 +296,24 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if resp.secondary_clicked()
         && let Some((i, _)) = resp.interact_pointer_pos().and_then(note_at)
     {
-        app.exec("note.remove", json!({"channel": channel, "index": i}));
+        // Right-clicking one of several selected notes deletes them all.
+        let group = std::mem::take(&mut app.piano.selected);
+        app.exec("note.removeMany", json!({"channel": channel, "indexes": if group.contains(&i) { group } else { vec![i] }}));
+    }
+    if ui.rect_contains_pointer(rect) && !ui.ctx().egui_wants_keyboard_input() {
+        let (delete, all) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Delete) || i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace),
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::A),
+            )
+        });
+        if all {
+            app.piano.selected = (0..notes.len()).collect();
+        }
+        if delete && !app.piano.selected.is_empty() {
+            let group = std::mem::take(&mut app.piano.selected);
+            app.exec("note.removeMany", json!({"channel": channel, "indexes": group}));
+        }
     }
     app.preview(held_key.or(held_note));
 

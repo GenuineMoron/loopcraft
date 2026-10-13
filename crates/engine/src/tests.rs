@@ -276,3 +276,37 @@ fn versions_revert_metronome_and_view() {
     run(&mut s, "transport.panic", json!({}));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn editing_several_notes_at_once() {
+    let mut s = Session::default();
+    for (start, key) in [(0, 60), (30, 62), (50, 64), (96, 65)] {
+        run(&mut s, "note.add", json!({"start": start, "key": key, "len": 20}));
+    }
+    let notes = |s: &Session| s.project.patterns[0].notes[&1].iter().map(|n| (n.start, n.key, n.len)).collect::<Vec<_>>();
+    run(&mut s, "note.edit", json!({"indexes": [1, 2], "quantize": 24, "dkey": 12, "dlen": 4}));
+    assert_eq!(notes(&s), [(0, 60, 20), (24, 74, 24), (48, 76, 24), (96, 65, 20)]);
+    run(&mut s, "note.edit", json!({"dkey": -500, "dstart": -500}));
+    assert!(notes(&s).iter().all(|n| n.0 == 0 && n.1 == 0));
+    run(&mut s, "edit.undo", json!({}));
+
+    assert_eq!(run(&mut s, "note.duplicate", json!({"indexes": [1, 2]}))["indexes"], json!([4, 5]));
+    assert_eq!(notes(&s)[4..], [(72, 74, 24), (96, 76, 24)], "the copy starts where the original span ends");
+    assert_eq!(run(&mut s, "edit.cut", json!({"indexes": [0, 3, 3]}))["copied"], 2);
+    assert_eq!(notes(&s).len(), 4);
+    run(&mut s, "pattern.add", json!({}));
+    assert_eq!(run(&mut s, "edit.paste", json!({"start": 384}))["indexes"], json!([0, 1]));
+    assert_eq!(notes_in(&s, 1), [(384, 60, 20), (480, 65, 20)]);
+    run(&mut s, "edit.paste", json!({}));
+    assert_eq!(notes_in(&s, 1)[2..], [(0, 60, 20), (96, 65, 20)]);
+    assert_eq!(run(&mut s, "note.removeMany", json!({"indexes": [0, 2]}))["removed"], 2);
+    assert_eq!(notes_in(&s, 1), [(480, 65, 20), (96, 65, 20)]);
+    assert_eq!(run(&mut s, "edit.copy", json!({}))["copied"], 2);
+    for bad in [json!({"indexes": [9]}), json!({"indexes": "all"}), json!({"indexes": [-1]})] {
+        assert!(s.execute("note.edit", &bad).is_err());
+    }
+}
+
+fn notes_in(s: &Session, pattern: usize) -> Vec<(u32, u8, u32)> {
+    s.project.patterns[pattern].notes[&1].iter().map(|n| (n.start, n.key, n.len)).collect()
+}
