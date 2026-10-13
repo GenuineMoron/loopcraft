@@ -36,7 +36,7 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 /// Runs another registered command inside this one, so both land in one undo step.
-fn sub(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
+pub(crate) fn sub(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     let command = crate::COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| Error::UnknownCommand(id.to_string()))?;
     (command.run)(s, p)
 }

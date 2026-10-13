@@ -11,7 +11,7 @@ use loopcraft_project::{Note, STEP};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
-use crate::{BEAT, LoopcraftApp, snap, widgets};
+use crate::{LoopcraftApp, snap, widgets};
 
 const KEYS_W: f32 = 64.0;
 const TOOLS_H: f32 = 26.0;
@@ -445,7 +445,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let x = x_of(tick as f32);
         let color = if tick.is_multiple_of(bar) {
             t::GRID_BAR()
-        } else if tick.is_multiple_of(BEAT) {
+        } else if (tick % bar).is_multiple_of(project.beat_ticks()) {
             t::GRID_LINE().gamma_multiply(0.8)
         } else if STEP as f32 * ppt > 7.0 {
             t::GRID_LINE()

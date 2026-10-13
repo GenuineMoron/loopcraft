@@ -576,6 +576,17 @@ fn search(app: &mut LoopcraftApp, ui: &mut Ui, bar: Rect, st: &mut State, hovere
             st.query.clone_from(query);
         }
     }
+    // View ▸ Plugin database and Add ▸ Browse presets open the plugins tab on what they name.
+    if let Some(place) = library::take_place() {
+        app.browser_tab = 2;
+        st.query.clear();
+        let (open, closed): (&[&'static str], &[&'static str]) = match place {
+            library::Place::Plugins => (&["plugins", "generators", "effects"], &[]),
+            library::Place::Presets => (&["plugins", "presets"], &["generators", "effects"]),
+        };
+        app.browser_closed.retain(|key| !open.contains(key) && !closed.contains(key));
+        app.browser_closed.extend(closed);
+    }
     let focused = ui.memory(|m| m.has_focus(id));
     let field = Rect::from_min_max(pos2(well.left() + 22.0, well.top()), pos2(well.right() - 20.0, well.bottom()));
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(egui::Layout::left_to_right(egui::Align::Center)));

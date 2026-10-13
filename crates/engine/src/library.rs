@@ -142,6 +142,28 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// A part of the plugin database the browser can be asked to open on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Every instrument and effect.
+    Plugins,
+    Presets,
+}
+
+/// The place the browser was asked to show (`view.pluginDatabase`, `view.presets`), until the UI takes it.
+static PLACE: Mutex<Option<Place>> = Mutex::new(None);
+
+/// The place the browser should open on, if one was asked for since the last call.
+pub fn take_place() -> Option<Place> {
+    PLACE.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+pub(crate) fn open_at(s: &mut Session, place: Place) -> Result<Value> {
+    s.view.browser = true;
+    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some(place);
+    Ok(Value::Null)
+}
+
 /// What a file is to LoopCraft, by extension.
 pub fn kind_of(path: &Path) -> &'static str {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();

@@ -178,16 +178,8 @@ pub const CORE: &[Command] = &[
     cmd("view.playlist", "Playlist", "View/Playlist", "F5", "open?", |s, p| toggle(s, p, |v| &mut v.playlist)),
     cmd("view.mixer", "Mixer", "View/Mixer", "F9", "open?", |s, p| toggle(s, p, |v| &mut v.mixer)),
     cmd("view.closeAll", "Close all windows", "View/Close all windows", "F12", "", |s, _| {
-        s.view = View {
-            browser: false,
-            channel_rack: false,
-            piano_roll: false,
-            playlist: false,
-            mixer: false,
-            about: false,
-            theme: s.view.theme,
-            ..View::default()
-        };
+        // Everything else is closed by default.
+        s.view = View { browser: false, channel_rack: false, playlist: false, mixer: false, theme: s.view.theme, ..View::default() };
         Ok(Value::Null)
     }),
 ];

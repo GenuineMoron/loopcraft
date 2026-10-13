@@ -1,7 +1,9 @@
 <p align="center">
   <a href="https://getartcraft.com/">
-    <img alt="ArtCraft" src="docs/brand/artcraft-logo.svg#gh-light-mode-only" width="200">
-    <img alt="ArtCraft" src="docs/brand/artcraft-logo-white.svg#gh-dark-mode-only" width="200">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/brand/artcraft-logo-white.png">
+      <img alt="ArtCraft" src="docs/brand/artcraft-logo.png" width="200">
+    </picture>
   </a>
 </p>
 
@@ -238,6 +240,6 @@ Forks and modified versions must remove them.
 <sub>FL Studio and Image-Line are trademarks or registered trademarks of Image-Line NV. LoopCraft is an independent, open-source project and is not affiliated with, sponsored by or endorsed by Image-Line; these names are used only to describe the workflows it is compatible with.</sub>
 
 <p align="center">
-  <a href="https://getartcraft.com/"><img alt="ArtCraft" src="docs/brand/artcraft-mark.svg" width="28"></a><br>
+  <a href="https://getartcraft.com/"><img alt="ArtCraft" src="docs/brand/artcraft-mark.png" width="28"></a><br>
   <sub>Made by the <a href="https://getartcraft.com/">ArtCraft</a> team and community.</sub>
 </p>

@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use egui::{Align2, Rect, Sense, pos2, vec2};
 use loopcraft_engine::{COMMANDS, LINKS, Session, prefs};
-use loopcraft_project::{PPQ, PluginKind, STEP};
+use loopcraft_project::{PluginKind, STEP};
 use serde_json::{Value, json};
 
 mod browser;
@@ -17,6 +17,7 @@ mod export;
 pub mod midi;
 mod mixer;
 mod piano;
+mod pickers;
 mod playlist;
 mod plugin;
 mod rack;
@@ -179,11 +180,16 @@ impl Row {
         }
     }
 
-    /// Ends the open group and starts the next.
-    fn group(&mut self, p: &egui::Painter) {
+    /// Ends the open group and starts the next, `id` in `views::TOOLBARS`. False when the user has
+    /// that group hidden (View ▸ Toolbars): nothing of it is laid out.
+    fn group(&mut self, p: &egui::Painter, id: &str) -> bool {
         self.close(p);
-        self.x += 7.0;
-        self.open = Some((p.add(egui::Shape::Noop), self.x));
+        let shown = prefs::toolbar_shown(id);
+        if shown {
+            self.x += 7.0;
+            self.open = Some((p.add(egui::Shape::Noop), self.x));
+        }
+        shown
     }
 }
 
@@ -454,7 +460,7 @@ impl LoopcraftApp {
         match self.snap {
             Snap::Auto => auto,
             Snap::Step => STEP,
-            Snap::Beat => BEAT,
+            Snap::Beat => self.session.project.beat_ticks(),
             Snap::Bar => bar.max(1),
             Snap::None => 1,
         }
@@ -486,6 +492,12 @@ impl LoopcraftApp {
         if id == "options.project" {
             let title = self.session.project.title.clone();
             self.ask("Project title", &title, "options.project", json!({}));
+            return;
+        }
+        if id == "pattern.timeSignature" {
+            let project = &self.session.project;
+            let signature = format!("{}/{}", project.beats_per_bar, project.beat_unit);
+            self.ask("Time signature", &signature, "pattern.timeSignature", json!({}));
             return;
         }
         if id == "file.saveAsTemplate" {
@@ -894,6 +906,10 @@ impl LoopcraftApp {
                         }
                     }
                     if top == "Add" {
+                        // The picker is in the View menu too: one command, two places.
+                        if let Some(c) = COMMANDS.iter().find(|c| c.id == "view.pluginPicker") {
+                            item(ui, c, c.label);
+                        }
                         for kind in PluginKind::ALL.iter().filter(|k| k.is_generator()) {
                             if ui.button(kind.label()).clicked() {
                                 add_kind = Some(*kind);
@@ -1049,30 +1065,30 @@ impl LoopcraftApp {
 
         // Row one: transport and read-outs.
         let mut row = Row { x: panel(y1).right() + 1.0, top: y1, height: h, open: None };
-        row.group(&p);
-        let mode = row.slot(50.0, 0.0);
-        let resp = widgets::hit(self, ui, "transport.mode", mode, Sense::click(), "Pattern / song mode (L)");
-        widgets::sunken(&p, mode, 4.0, t::INSET_DARK());
-        for (i, (text, on)) in [("PAT", !self.session.song_mode), ("SONG", self.session.song_mode)].into_iter().enumerate() {
-            let half = Rect::from_min_size(pos2(mode.left() + 2.0, mode.top() + 2.0 + 13.0 * i as f32), vec2(mode.width() - 4.0, 13.0));
-            if on {
-                widgets::raised(&p, half, 2.0, t::ACCENT(), false);
+        if row.group(&p, "transport") {
+            let mode = row.slot(50.0, 0.0);
+            let resp = widgets::hit(self, ui, "transport.mode", mode, Sense::click(), "Pattern / song mode (L)");
+            widgets::sunken(&p, mode, 4.0, t::INSET_DARK());
+            for (i, (text, on)) in [("PAT", !self.session.song_mode), ("SONG", self.session.song_mode)].into_iter().enumerate() {
+                let half = Rect::from_min_size(pos2(mode.left() + 2.0, mode.top() + 2.0 + 13.0 * i as f32), vec2(mode.width() - 4.0, 13.0));
+                if on {
+                    widgets::raised(&p, half, 2.0, t::ACCENT(), false);
+                }
+                p.text(half.center(), Align2::CENTER_CENTER, text, t::display(10.0), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
             }
-            p.text(half.center(), Align2::CENTER_CENTER, text, t::display(10.0), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
-        }
-        if resp.clicked() {
-            self.exec("transport.mode", json!({}));
-        }
-        let playing = self.transport.playing;
-        if widgets::icon_button(self, ui, "transport.play", row.slot(32.0, 0.0), Icon::Play, playing, t::LED(), "Play (Space)").clicked() {
-            self.exec("transport.play", json!({}));
-        }
-        if widgets::icon_button(self, ui, "transport.stop", row.slot(32.0, 0.0), Icon::Stop, false, t::TEXT(), "Stop").clicked() {
-            self.exec("transport.stop", json!({}));
-        }
-        let recording = self.recording;
-        let record_color = if recording { t::TEXT_DARK() } else { t::RECORD() };
-        if widgets::icon_button(
+            if resp.clicked() {
+                self.exec("transport.mode", json!({}));
+            }
+            let playing = self.transport.playing;
+            if widgets::icon_button(self, ui, "transport.play", row.slot(32.0, 0.0), Icon::Play, playing, t::LED(), "Play (Space)").clicked() {
+                self.exec("transport.play", json!({}));
+            }
+            if widgets::icon_button(self, ui, "transport.stop", row.slot(32.0, 0.0), Icon::Stop, false, t::TEXT(), "Stop").clicked() {
+                self.exec("transport.stop", json!({}));
+            }
+            let recording = self.recording;
+            let record_color = if recording { t::TEXT_DARK() } else { t::RECORD() };
+            if widgets::icon_button(
             self,
             ui,
             "transport.record",
@@ -1086,73 +1102,79 @@ impl LoopcraftApp {
         {
             self.recording = !recording;
         }
-
-        row.group(&p);
-        let tempo = row.slot(78.0, 0.0);
-        let resp = widgets::hit(self, ui, "transport.tempo", tempo, Sense::click_and_drag(), "Tempo: drag up or down, right-click to tap it in or automate it");
-        widgets::lcd(&p, tempo, &format!("{:.3}", project.tempo), 16.0, t::TEXT(), Align2::RIGHT_CENTER);
-        let tools = || {
-            [("Tap tempo", "view.tempoTapper", json!({})), ("Create automation clip", "automation.add", json!({"target": {"type": "tempo"}, "place": true}))]
-        };
-        match mixer::menu(&resp, tools) {
-            // The tap is timed by `invoke`.
-            Some(("view.tempoTapper", _)) => self.invoke("view.tempoTapper"),
-            Some((command, params)) => drop(self.exec(command, params)),
-            None => {}
         }
-        if let Some(d) = widgets::drag_amount(ui, &resp, 1.0) {
-            let key = self.drag_key("tempo");
-            self.exec("transport.tempo", json!({"bpm": project.tempo + d * 0.5, "drag": key}));
+        if row.group(&p, "tempo") {
+            let tempo = row.slot(78.0, 0.0);
+            let resp =
+                widgets::hit(self, ui, "transport.tempo", tempo, Sense::click_and_drag(), "Tempo: drag up or down, right-click to tap it in or automate it");
+            widgets::lcd(&p, tempo, &format!("{:.3}", project.tempo), 16.0, t::TEXT(), Align2::RIGHT_CENTER);
+            let tools = || {
+                [
+                    ("Tap tempo", "view.tempoTapper", json!({})),
+                    ("Create automation clip", "automation.add", json!({"target": {"type": "tempo"}, "place": true})),
+                ]
+            };
+            match mixer::menu(&resp, tools) {
+                // The tap is timed by `invoke`.
+                Some(("view.tempoTapper", _)) => self.invoke("view.tempoTapper"),
+                Some((command, params)) => drop(self.exec(command, params)),
+                None => {}
+            }
+            if let Some(d) = widgets::drag_amount(ui, &resp, 1.0) {
+                let key = self.drag_key("tempo");
+                self.exec("transport.tempo", json!({"bpm": project.tempo + d * 0.5, "drag": key}));
+            }
         }
-
-        row.group(&p);
-        let (bar_ticks, tick) = (f64::from(project.bar_ticks()), self.transport.tick);
-        let time = format!("{}:{:02}:{:02}", (tick / bar_ticks) as u32 + 1, ((tick % bar_ticks) / f64::from(STEP)) as u32 + 1, (tick % f64::from(STEP)) as u32);
-        let clock = row.slot(146.0, 0.0);
-        widgets::lcd(&p, clock, &time, 27.0, t::TEXT(), Align2::CENTER_CENTER);
-        p.text(clock.right_top() + vec2(-5.0, 3.0), Align2::RIGHT_TOP, "B:S:T", t::font(7.0), t::TEXT_DIM());
-
-        row.group(&p);
-        let metronome = self.session.metronome;
-        if widgets::icon_button(self, ui, "options.metronome", row.slot(32.0, 0.0), Icon::Metronome, metronome, t::TEXT(), "Metronome (Ctrl+M)").clicked() {
-            self.exec("options.metronome", json!({}));
+        if row.group(&p, "position") {
+            let (bar_ticks, tick) = (f64::from(project.bar_ticks()), self.transport.tick);
+            let time =
+                format!("{}:{:02}:{:02}", (tick / bar_ticks) as u32 + 1, ((tick % bar_ticks) / f64::from(STEP)) as u32 + 1, (tick % f64::from(STEP)) as u32);
+            let clock = row.slot(146.0, 0.0);
+            widgets::lcd(&p, clock, &time, 27.0, t::TEXT(), Align2::CENTER_CENTER);
+            p.text(clock.right_top() + vec2(-5.0, 3.0), Align2::RIGHT_TOP, "B:S:T", t::font(7.0), t::TEXT_DIM());
         }
-        if widgets::icon_button(self, ui, "transport.panic", row.slot(32.0, 0.0), Icon::Panic, false, t::TEXT(), "Stop sound (Ctrl+H)").clicked() {
-            self.exec("transport.panic", json!({}));
+        if row.group(&p, "metronome") {
+            let metronome = self.session.metronome;
+            if widgets::icon_button(self, ui, "options.metronome", row.slot(32.0, 0.0), Icon::Metronome, metronome, t::TEXT(), "Metronome (Ctrl+M)").clicked() {
+                self.exec("options.metronome", json!({}));
+            }
+            if widgets::icon_button(self, ui, "transport.panic", row.slot(32.0, 0.0), Icon::Panic, false, t::TEXT(), "Stop sound (Ctrl+H)").clicked() {
+                self.exec("transport.panic", json!({}));
+            }
         }
-
-        row.group(&p);
-        let bars = if self.session.song_mode {
-            project.song_len().div_ceil(project.bar_ticks())
-        } else {
-            project.pattern_len(self.session.pattern) / project.bar_ticks()
-        };
-        widgets::lcd(&p, row.slot(70.0, 0.0), &format!("{bars} bar{}", if bars == 1 { "" } else { "s" }), 11.0, t::TEXT_DIM(), Align2::CENTER_CENTER);
-
-        row.group(&p);
-        let vol = row.slot(86.0, 0.0);
-        let resp = widgets::hit(self, ui, "master.volume", vol, Sense::click_and_drag(), "Master volume");
-        let groove = Rect::from_center_size(vol.center(), vec2(vol.width() - 16.0, 4.0));
-        widgets::sunken(&p, groove, 2.0, t::FADER_SLOT());
-        let level = mixer::gain_to_fader(project.mixer.first().map_or(1.0, |m| m.volume));
-        p.rect_filled(Rect::from_min_max(groove.min, pos2(groove.left() + groove.width() * level, groove.bottom())).shrink(1.0), 1.0, t::ACCENT());
-        widgets::raised(
-            &p,
-            Rect::from_center_size(pos2(groove.left() + groove.width() * level, vol.center().y), vec2(9.0, 20.0)),
-            2.0,
-            t::FADER_CAP(),
-            resp.dragged(),
-        );
-        if let Some(ptr) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
-            let key = self.drag_key("master.volume");
-            self.exec("mixer.set", json!({"insert": 0, "volume": mixer::fader_to_gain((ptr.x - groove.left()) / groove.width()), "drag": key}));
+        if row.group(&p, "length") {
+            let bars = if self.session.song_mode {
+                project.song_len().div_ceil(project.bar_ticks())
+            } else {
+                project.pattern_len(self.session.pattern) / project.bar_ticks()
+            };
+            widgets::lcd(&p, row.slot(70.0, 0.0), &format!("{bars} bar{}", if bars == 1 { "" } else { "s" }), 11.0, t::TEXT_DIM(), Align2::CENTER_CENTER);
+        }
+        if row.group(&p, "volume") {
+            let vol = row.slot(86.0, 0.0);
+            let resp = widgets::hit(self, ui, "master.volume", vol, Sense::click_and_drag(), "Master volume");
+            let groove = Rect::from_center_size(vol.center(), vec2(vol.width() - 16.0, 4.0));
+            widgets::sunken(&p, groove, 2.0, t::FADER_SLOT());
+            let level = mixer::gain_to_fader(project.mixer.first().map_or(1.0, |m| m.volume));
+            p.rect_filled(Rect::from_min_max(groove.min, pos2(groove.left() + groove.width() * level, groove.bottom())).shrink(1.0), 1.0, t::ACCENT());
+            widgets::raised(
+                &p,
+                Rect::from_center_size(pos2(groove.left() + groove.width() * level, vol.center().y), vec2(9.0, 20.0)),
+                2.0,
+                t::FADER_CAP(),
+                resp.dragged(),
+            );
+            if let Some(ptr) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+                let key = self.drag_key("master.volume");
+                self.exec("mixer.set", json!({"insert": 0, "volume": mixer::fader_to_gain((ptr.x - groove.left()) / groove.width()), "drag": key}));
+            }
         }
         row.close(&p);
 
         // Row one, right: scope and engine read-out, when there is room for them.
         let stats = Rect::from_min_max(pos2(right - 176.0, y1), pos2(right - 8.0, y1 + h));
         let scope = Rect::from_min_max(pos2(stats.left() - 112.0, y1), pos2(stats.left() - 6.0, y1 + h));
-        if scope.left() > row.x + 6.0 {
+        if prefs::toolbar_shown("monitor") && scope.left() > row.x + 6.0 {
             widgets::lcd(&p, scope, "", 10.0, t::TEXT(), Align2::LEFT_CENTER);
             let n = self.scope.len().max(2) as f32;
             let trace: Vec<egui::Pos2> = self
@@ -1184,66 +1206,68 @@ impl LoopcraftApp {
 
         // Row two: window shortcuts, snap, patterns, history.
         let mut row = Row { x: hint.right() + 1.0, top: y2, height: h, open: None };
-        row.group(&p);
-        let v = self.session.view.clone();
-        for (id, glyph, open, hint) in [
-            ("view.playlist", Icon::Playlist, v.playlist, "View playlist (F5)"),
-            ("view.pianoRoll", Icon::PianoRoll, v.piano_roll, "View piano roll (F7)"),
-            ("view.channelRack", Icon::Rack, v.channel_rack, "View channel rack (F6)"),
-            ("view.mixer", Icon::Mixer, v.mixer, "View mixer (F9)"),
-            ("view.browser", Icon::Browser, v.browser, "View browser (Alt+F8)"),
-        ] {
-            if widgets::icon_button(self, ui, id, row.slot(32.0, 0.0), glyph, open, t::TEXT(), hint).clicked() {
-                self.exec(id, json!({}));
-            }
-        }
-
-        row.group(&p);
-        let snap_rect = row.slot(96.0, 0.0);
-        let resp = widgets::hit(self, ui, "snap", snap_rect, Sense::click(), "Snap: what edits align to. Click for the next setting");
-        widgets::lcd(&p, snap_rect, "", 11.5, t::TEXT(), Align2::CENTER_CENTER);
-        p.text(snap_rect.left_center() + vec2(7.0, 0.0), Align2::LEFT_CENTER, "SNAP", t::font(8.0), t::TEXT_DIM());
-        p.text(snap_rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, self.snap.label(), t::font(11.5), t::TEXT());
-        if resp.clicked() {
-            self.snap = self.snap.next();
-        }
-
-        row.group(&p);
-        if widgets::icon_button(self, ui, "pattern.prev", row.slot(20.0, 0.0), Icon::Left, false, t::TEXT(), "Previous pattern").clicked() {
-            self.exec("pattern.select", json!({"delta": -1}));
-        }
-        let name = row.slot(170.0, 0.0);
-        let resp = widgets::hit(self, ui, "pattern.picker", name, Sense::click(), "Pattern selector: click to pick, F4 for a new pattern");
-        widgets::button_face(&p, name, &resp, t::RACK_BUTTON(), false);
-        let label = project.patterns.get(self.session.pattern).map_or("", |pat| pat.name.as_str());
-        let clip = p.with_clip_rect(name.shrink2(vec2(6.0, 0.0)));
-        clip.text(name.center() + vec2(0.0, 1.0), Align2::CENTER_CENTER, label, t::display(13.5), egui::Color32::from_black_alpha(140));
-        clip.text(name.center(), Align2::CENTER_CENTER, label, t::display(13.5), egui::Color32::WHITE);
-        let mut pick = None;
-        egui::Popup::menu(&resp).show(|ui| {
-            for (i, pat) in project.patterns.iter().enumerate() {
-                if ui.selectable_label(i == self.session.pattern, &pat.name).clicked() {
-                    pick = Some(i);
-                    ui.close();
+        if row.group(&p, "windows") {
+            let v = self.session.view.clone();
+            for (id, glyph, open, hint) in [
+                ("view.playlist", Icon::Playlist, v.playlist, "View playlist (F5)"),
+                ("view.pianoRoll", Icon::PianoRoll, v.piano_roll, "View piano roll (F7)"),
+                ("view.channelRack", Icon::Rack, v.channel_rack, "View channel rack (F6)"),
+                ("view.mixer", Icon::Mixer, v.mixer, "View mixer (F9)"),
+                ("view.browser", Icon::Browser, v.browser, "View browser (Alt+F8)"),
+            ] {
+                if widgets::icon_button(self, ui, id, row.slot(32.0, 0.0), glyph, open, t::TEXT(), hint).clicked() {
+                    self.exec(id, json!({}));
                 }
             }
-        });
-        if let Some(i) = pick {
-            self.exec("pattern.select", json!({"pattern": i}));
         }
-        if widgets::icon_button(self, ui, "pattern.next", row.slot(20.0, 0.0), Icon::Right, false, t::TEXT(), "Next pattern").clicked() {
-            self.exec("pattern.select", json!({"delta": 1}));
+        if row.group(&p, "snap") {
+            let snap_rect = row.slot(96.0, 0.0);
+            let resp = widgets::hit(self, ui, "snap", snap_rect, Sense::click(), "Snap: what edits align to. Click for the next setting");
+            widgets::lcd(&p, snap_rect, "", 11.5, t::TEXT(), Align2::CENTER_CENTER);
+            p.text(snap_rect.left_center() + vec2(7.0, 0.0), Align2::LEFT_CENTER, "SNAP", t::font(8.0), t::TEXT_DIM());
+            p.text(snap_rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, self.snap.label(), t::font(11.5), t::TEXT());
+            if resp.clicked() {
+                self.snap = self.snap.next();
+            }
         }
-        if widgets::icon_button(self, ui, "pattern.add", row.slot(26.0, 0.0), Icon::Plus, false, t::TEXT(), "New pattern (F4)").clicked() {
-            self.exec("pattern.add", json!({}));
+        if row.group(&p, "patterns") {
+            if widgets::icon_button(self, ui, "pattern.prev", row.slot(20.0, 0.0), Icon::Left, false, t::TEXT(), "Previous pattern").clicked() {
+                self.exec("pattern.select", json!({"delta": -1}));
+            }
+            let name = row.slot(170.0, 0.0);
+            let resp = widgets::hit(self, ui, "pattern.picker", name, Sense::click(), "Pattern selector: click to pick, F4 for a new pattern");
+            widgets::button_face(&p, name, &resp, t::RACK_BUTTON(), false);
+            let label = project.patterns.get(self.session.pattern).map_or("", |pat| pat.name.as_str());
+            let clip = p.with_clip_rect(name.shrink2(vec2(6.0, 0.0)));
+            clip.text(name.center() + vec2(0.0, 1.0), Align2::CENTER_CENTER, label, t::display(13.5), egui::Color32::from_black_alpha(140));
+            clip.text(name.center(), Align2::CENTER_CENTER, label, t::display(13.5), egui::Color32::WHITE);
+            let mut pick = None;
+            egui::Popup::menu(&resp).show(|ui| {
+                for (i, pat) in project.patterns.iter().enumerate() {
+                    if ui.selectable_label(i == self.session.pattern, &pat.name).clicked() {
+                        pick = Some(i);
+                        ui.close();
+                    }
+                }
+            });
+            if let Some(i) = pick {
+                self.exec("pattern.select", json!({"pattern": i}));
+            }
+            if widgets::icon_button(self, ui, "pattern.next", row.slot(20.0, 0.0), Icon::Right, false, t::TEXT(), "Next pattern").clicked() {
+                self.exec("pattern.select", json!({"delta": 1}));
+            }
+            if widgets::icon_button(self, ui, "pattern.add", row.slot(26.0, 0.0), Icon::Plus, false, t::TEXT(), "New pattern (F4)").clicked() {
+                self.exec("pattern.add", json!({}));
+            }
         }
-
-        row.group(&p);
-        let (can_undo, can_redo) = (self.session.can_undo(), self.session.can_redo());
-        for (id, glyph, enabled, hint) in [("edit.undo", Icon::Undo, can_undo, "Undo (Ctrl+Z)"), ("edit.redo", Icon::Redo, can_redo, "Redo (Ctrl+Shift+Z)")] {
-            let color = if enabled { t::TEXT() } else { t::TEXT_DIM().gamma_multiply(0.5) };
-            if widgets::icon_button(self, ui, id, row.slot(32.0, 0.0), glyph, false, color, hint).clicked() {
-                self.exec(id, json!({}));
+        if row.group(&p, "history") {
+            let (can_undo, can_redo) = (self.session.can_undo(), self.session.can_redo());
+            for (id, glyph, enabled, hint) in [("edit.undo", Icon::Undo, can_undo, "Undo (Ctrl+Z)"), ("edit.redo", Icon::Redo, can_redo, "Redo (Ctrl+Shift+Z)")]
+            {
+                let color = if enabled { t::TEXT() } else { t::TEXT_DIM().gamma_multiply(0.5) };
+                if widgets::icon_button(self, ui, id, row.slot(32.0, 0.0), glyph, false, color, hint).clicked() {
+                    self.exec(id, json!({}));
+                }
             }
         }
         row.close(&p);
@@ -1415,6 +1439,7 @@ impl LoopcraftApp {
         plugin::show_windows(self, &ctx, ws, frame);
         settings::show(self, &ctx, ws, frame);
         export::show(self, &ctx, ws, frame);
+        pickers::show(self, &ctx, ws, frame);
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
@@ -1494,8 +1519,6 @@ impl eframe::App for LoopcraftApp {
 pub(crate) fn snap(tick: f32, grid: u32) -> u32 {
     ((tick.max(0.0) / grid as f32).floor() as u32).saturating_mul(grid)
 }
-
-pub(crate) const BEAT: u32 = PPQ;
 
 #[cfg(test)]
 mod tests {

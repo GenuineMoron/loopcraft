@@ -298,6 +298,24 @@ pub fn text_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, captio
     resp.clicked()
 }
 
+/// Height of a line in the scrolling lists.
+pub const LINE: f32 = 24.0;
+
+/// A scrolling list of `count` lines in `area`; `line` paints the nth into its rect. Only the
+/// lines on screen are laid out.
+pub fn list(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, area: Rect, count: usize, mut line: impl FnMut(&mut LoopcraftApp, &Ui, usize, Rect)) {
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(id));
+    ui.set_clip_rect(area);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    egui::ScrollArea::vertical().auto_shrink(false).show_rows(&mut ui, LINE, count, |ui, range| {
+        for n in range {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), LINE), Sense::hover());
+            // The scroll bar keeps its own strip.
+            line(app, ui, n, rect.with_max_x(rect.right() - 10.0));
+        }
+    });
+}
+
 /// A recessed display showing `text` (tempo, song position, pattern name), behind glass.
 pub fn lcd(p: &egui::Painter, rect: Rect, text: &str, size: f32, color: Color32, align: Align2) {
     sunken(p, rect, 3.0, t::INSET_DARK());

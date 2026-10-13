@@ -372,7 +372,9 @@ pub struct Project {
     pub tempo: f32,
     /// 0..1: how late every second sixteenth plays (1 = a full triplet shuffle).
     pub swing: f32,
+    /// The time signature: `beats_per_bar` beats, each the note value `beat_unit` names (4 = a quarter).
     pub beats_per_bar: u32,
+    pub beat_unit: u32,
     pub channels: Vec<Channel>,
     pub patterns: Vec<Pattern>,
     pub tracks: Vec<Track>,
@@ -385,6 +387,8 @@ pub struct Project {
     pub mixer: Vec<Insert>,
 }
 
+/// The note values a beat can be: whole, half, quarter, eighth, sixteenth.
+pub const BEAT_UNITS: [u32; 5] = [1, 2, 4, 8, 16];
 pub const DEFAULT_TRACKS: usize = 30;
 pub const DEFAULT_INSERTS: usize = 21;
 
@@ -396,6 +400,7 @@ impl Default for Project {
             tempo: 130.0,
             swing: 0.0,
             beats_per_bar: 4,
+            beat_unit: 4,
             channels: Vec::new(),
             patterns: vec![Pattern::default()],
             tracks: vec![Track::default(); DEFAULT_TRACKS],
@@ -415,8 +420,14 @@ impl Default for Project {
 }
 
 impl Project {
+    /// One beat of the time signature in ticks. A `beat_unit` that is no note value counts as a quarter.
+    pub fn beat_ticks(&self) -> Tick {
+        PPQ * 4 / if BEAT_UNITS.contains(&self.beat_unit) { self.beat_unit } else { 4 }
+    }
+
+    /// One bar in ticks: everything that counts, draws or snaps to bars asks here.
     pub fn bar_ticks(&self) -> Tick {
-        PPQ * self.beats_per_bar.clamp(1, 32)
+        self.beat_ticks() * self.beats_per_bar.clamp(1, 32)
     }
 
     /// Appends a channel under a fresh id and returns its index.

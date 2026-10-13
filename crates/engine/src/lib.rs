@@ -28,6 +28,7 @@ mod routing;
 mod slicer;
 mod steps;
 mod stretch;
+pub mod views;
 
 pub use commands::Command;
 
@@ -52,6 +53,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         prefs::COMMANDS,
         stretch::COMMANDS,
         slicer::COMMANDS,
+        views::COMMANDS,
     ]
     .concat()
 });
@@ -67,6 +69,7 @@ pub const LINKS: &[(&str, &str, &str)] = &[
     ("help.github", "LoopCraft on GitHub", "https://github.com/storytold/loopcraft"),
     ("help.index", "Help index", "https://github.com/storytold/loopcraft#readme"),
     ("help.whatsNew", "What's new", "https://github.com/storytold/loopcraft/releases"),
+    ("help.tutorials", "Tutorials", "https://github.com/storytold/loopcraft/tree/main/docs"),
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -119,6 +122,8 @@ pub struct View {
     pub settings: Option<prefs::Tab>,
     /// The export dialog: closed, or open on these options.
     pub export: Option<package::RenderOptions>,
+    /// The pickers and the smaller tool windows.
+    pub tools: views::Tools,
 }
 
 impl Default for View {
@@ -133,6 +138,7 @@ impl Default for View {
             theme: Theme::Slate,
             settings: None,
             export: None,
+            tools: views::Tools::default(),
         }
     }
 }
@@ -174,6 +180,8 @@ pub struct Session {
     pub(crate) autosaved: Option<u64>,
     /// Notes cut or copied in the piano roll.
     pub(crate) clipboard: Vec<loopcraft_project::Note>,
+    /// The commands that ran last, oldest first (Options ▸ Debugging log).
+    pub(crate) log: std::collections::VecDeque<views::LogEntry>,
 }
 
 impl Default for Session {
@@ -209,6 +217,7 @@ impl Session {
             taps: Vec::new(),
             autosaved: None,
             clipboard: Vec::new(),
+            log: std::collections::VecDeque::new(),
         };
         s.load_samples();
         s.sync();
@@ -343,6 +352,12 @@ impl Session {
     /// Runs a command by id. A failed command leaves the project untouched. Pass `"drag": "<key>"`
     /// in `params` to merge a continuous gesture (a knob drag) into one undo step.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        let result = self.run(id, params);
+        views::record(&mut self.log, id, params, result.as_ref().err());
+        result
+    }
+
+    fn run(&mut self, id: &str, params: &Value) -> Result<Value> {
         let cmd = COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| Error::UnknownCommand(id.to_string()))?;
         let before = self.project.clone();
         let result = (cmd.run)(self, params);

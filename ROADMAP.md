@@ -27,7 +27,7 @@ and most of the breadth is still ahead.
 
 Measured where we can, estimated honestly where we can't.
 
-- **Menu breadth: see [docs/parity.md](docs/parity.md)** (a little over half of the catalogued menu actions
+- **Menu breadth: see [docs/parity.md](docs/parity.md)** (about seven in ten of the catalogued menu actions
   are live). `cargo xtask parity` regenerates it; a test keeps it from going down.
 - **Overall: roughly 14% (estimate).** FL Studio is one of the largest creative applications there is:
   over a hundred instruments and effects, a deep piano roll, audio recording and editing, automation
