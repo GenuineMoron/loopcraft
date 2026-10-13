@@ -3,7 +3,7 @@
 //! notes), and under the rows the graph editor: a bar per step of the selected channel.
 
 use egui::{Align2, Pos2, Rect, Response, Sense, Ui, pos2, vec2};
-use loopcraft_project::{Note, ROOT_KEY, Rgb, STEP};
+use loopcraft_project::{Note, Project, ROOT_KEY, STEP};
 use serde_json::json;
 
 use crate::theme::{self as t, font};
@@ -13,28 +13,33 @@ use crate::{LoopcraftApp, PluginTarget};
 pub const WIDTH: f32 = 500.0;
 const ROW: f32 = 28.0;
 const STEPS_X: f32 = 226.0;
-/// The most steps a row shows (four bars); longer patterns are edited in the piano roll.
+/// The most steps a row shows (four bars of 4/4); longer patterns are edited in the piano roll.
 const MAX_STEPS: u32 = 64;
 
 const GRAPH_H: f32 = 76.0;
-/// Colours offered for a channel: one muted tone around the wheel, so every name stays readable.
-const SWATCHES: [Rgb; 12] = [
-    [178, 84, 88],
-    [190, 128, 78],
-    [184, 164, 80],
-    [130, 162, 84],
-    [88, 150, 118],
-    [78, 154, 160],
-    [84, 132, 178],
-    [100, 108, 184],
-    [142, 108, 170],
-    [176, 98, 150],
-    [128, 136, 150],
-    [150, 124, 104],
-];
 
-fn step_x(step: u32) -> f32 {
-    STEPS_X + step as f32 * 15.0 + (step / 4) as f32 * 5.0
+/// How a row's steps fall into the time signature: steps to the beat and to the bar.
+#[derive(Clone, Copy)]
+struct Beats {
+    beat: u32,
+    bar: u32,
+}
+
+impl Beats {
+    fn of(project: &Project) -> Self {
+        Beats { beat: (project.beat_ticks() / STEP).max(1), bar: (project.bar_ticks() / STEP).max(1) }
+    }
+
+    /// Left edge of a step's button: a gap sets the beats apart.
+    fn x(self, step: u32) -> f32 {
+        STEPS_X + step as f32 * 15.0 + (step / self.beat) as f32 * 5.0
+    }
+
+    /// Whether the step is in the second shade: the beats of a bar alternate, and every bar
+    /// starts on the first.
+    fn alt(self, step: u32) -> bool {
+        step % self.bar / self.beat % 2 == 1
+    }
 }
 
 /// The row's lit steps as a bit mask, when its notes are steps: none longer than a step and no
@@ -167,9 +172,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let pattern = app.session.pattern;
     let panel = ui.clip_rect();
     widgets::shade(ui.painter(), panel, widgets::tint(t::RACK(), 0.07), widgets::tint(t::RACK(), -0.1));
-    // One button per sixteenth of the pattern's length; the panel scrolls when that is wide.
-    let steps = (project.pattern_len(pattern) / STEP).clamp(16, MAX_STEPS);
-    let width = WIDTH.max(step_x(steps) + 10.0);
+    // One button per sixteenth of the pattern's length, which is whole bars of the time signature;
+    // the panel scrolls when that is wide.
+    let beats = Beats::of(&project);
+    let steps = (project.pattern_len(pattern) / STEP).clamp(1, MAX_STEPS);
+    let width = WIDTH.max(beats.x(steps) + 10.0);
     // The graph editor is view state of this panel alone, kept in egui's memory under the toggle's
     // id: whether it is open (a `bool`) and what it edits (a `Graph`). The toggle is painted in the
     // footer but its click is read here, so the panel is sized for the strip in the same frame.
@@ -263,25 +270,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let mut action: Option<(&str, serde_json::Value)> = None;
         let mut rename = false;
         resp.context_menu(|ui| {
-            if ui.button("Rename…").clicked() {
-                rename = true;
-                ui.close();
+            let menu = id("menu");
+            rename = widgets::menu_item(app, ui, &menu, "rename", "Rename…", true);
+            if let Some(color) = widgets::color_menu(app, ui, &menu, ch.color, "Channel colour") {
+                action = Some(("channel.set", json!({"channel": i, "color": color})));
             }
-            ui.menu_button("Color…", |ui| {
-                let (grid, _) = ui.allocate_exact_size(vec2(6.0 * 24.0 - 4.0, 2.0 * 24.0 - 4.0), Sense::hover());
-                for (k, rgb) in SWATCHES.iter().enumerate() {
-                    let r = Rect::from_min_size(grid.min + vec2((k % 6) as f32, (k / 6) as f32) * 24.0, vec2(20.0, 20.0));
-                    let resp = widgets::hit(app, ui, &id(&format!("color{k}")), r, Sense::click(), "Channel colour");
-                    widgets::button_face(ui.painter(), r, &resp, t::rgb_of(*rgb), false);
-                    if *rgb == ch.color {
-                        ui.painter().circle_filled(r.center(), 2.5, egui::Color32::WHITE);
-                    }
-                    if resp.clicked() {
-                        action = Some(("channel.set", json!({"channel": i, "color": format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])})));
-                        ui.close();
-                    }
-                }
-            });
             for (label, command, params) in [
                 ("", "", json!(null)),
                 ("Piano roll", "view.pianoRoll", json!({"open": true})),
@@ -305,9 +298,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             ] {
                 if label.is_empty() {
                     ui.separator();
-                } else if ui.button(label).clicked() {
+                } else if widgets::menu_item(app, ui, &menu, &widgets::menu_id(label), label, true) {
                     action = Some((command, params));
-                    ui.close();
                 }
             }
         });
@@ -333,7 +325,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let notes = notes_of(ch.id);
         if let Some(mask) = step_mask(notes) {
             for step in 0..steps {
-                let r = cell(step_x(step), 13.0, 20.0);
+                let r = cell(beats.x(step), 13.0, 20.0);
                 let on = mask >> step & 1 == 1;
                 let resp = widgets::hit(
                     app,
@@ -343,8 +335,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     Sense::click(),
                     "Step: click or drag across to switch on, with the right button to switch off",
                 );
-                let alt = step / 4 % 2 == 1;
-                let color = match (on, alt) {
+                let color = match (on, beats.alt(step)) {
                     (true, false) => t::STEP_A_ON(),
                     (true, true) => t::STEP_B_ON(),
                     (false, false) => t::STEP_A(),
@@ -380,9 +371,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let resp = text_button(app, ui, "rack.graph.kind", kind, label, false, "What the graph's bars edit");
         egui::Popup::menu(&resp).show(|ui| {
             for g in Graph::ALL {
-                if ui.button(g.names().0).clicked() {
+                let (label, param) = g.names();
+                if widgets::menu_item(app, ui, "rack.graph.kind.menu", param, label, true) {
                     graph_kind = g;
-                    ui.close();
                 }
             }
         });
@@ -393,7 +384,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         let notes = ch.map_or(&no_notes, |ch| notes_of(ch.id));
         for step in 0..steps {
-            let r = Rect::from_min_max(pos2(rect.left() + step_x(step), strip.top()), pos2(rect.left() + step_x(step) + 13.0, strip.bottom()));
+            let r = Rect::from_min_max(pos2(rect.left() + beats.x(step), strip.top()), pos2(rect.left() + beats.x(step) + 13.0, strip.bottom()));
             let resp =
                 widgets::hit(app, ui, &format!("rack.graph.bar{step}"), r, Sense::click(), "Graph: click or drag across the bars to set each step's value");
             widgets::sunken(&p, r, 2.0, t::INSET_DARK());
@@ -404,7 +395,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let Some(note) = notes.iter().find(|n| n.start / STEP == step) else { continue };
             let frac = graph_kind.frac(note);
             let (y, base) = (inner.bottom() - frac * inner.height(), if graph_kind.bipolar() { inner.center().y } else { inner.bottom() });
-            let color = widgets::tint(if step / 4 % 2 == 1 { t::STEP_B_ON() } else { t::STEP_A_ON() }, 0.2 * widgets::hover(&p, &resp));
+            let color = widgets::tint(if beats.alt(step) { t::STEP_B_ON() } else { t::STEP_A_ON() }, 0.2 * widgets::hover(&p, &resp));
             p.rect_filled(Rect::from_two_pos(pos2(inner.left(), base), pos2(inner.right(), y)), 0.0, color.gamma_multiply(0.55));
             // The cap marks the value even where the bar has no height: silence, centre, on the grid.
             p.rect_filled(
@@ -443,9 +434,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut kind = None;
     egui::Popup::menu(&resp).show(|ui| {
         for k in loopcraft_engine::workspace::visible_kinds().iter().filter(|k| k.is_generator()) {
-            if ui.button(k.label()).clicked() {
+            if widgets::menu_item(app, ui, "rack.add.menu", k.id(), k.label(), true) {
                 kind = Some(*k);
-                ui.close();
             }
         }
     });
@@ -465,5 +455,60 @@ pub fn mini_notes(p: &egui::Painter, rect: Rect, notes: &[Note], len: u32, color
         let w = (rect.width() * n.len as f32 / len.max(1) as f32 - 1.0).max(1.5);
         let y = rect.bottom() - (f32::from(n.key.saturating_sub(lo)) + 1.0) / span * rect.height();
         p.rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), 0.0, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use loopcraft_engine::Session;
+
+    #[test]
+    fn steps_group_and_shade_by_the_beats_of_the_bar() {
+        let mut project = Project::default();
+        let groups = |project: &Project, steps: u32| {
+            let beats = Beats::of(project);
+            // The shade of each step, and how many gaps come before the last one.
+            ((0..steps).map(|step| u8::from(beats.alt(step))).collect::<Vec<_>>(), ((beats.x(steps - 1) - beats.x(0) - (steps - 1) as f32 * 15.0) / 5.0) as u32)
+        };
+        assert_eq!(groups(&project, 16), (vec![0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1], 3));
+        // 3/4: three beats of four steps, and the second bar starts on the first shade again.
+        project.beats_per_bar = 3;
+        assert_eq!(groups(&project, 24).0, [[0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0]; 2].concat());
+        // 6/8: six beats of two steps.
+        (project.beats_per_bar, project.beat_unit) = (6, 8);
+        assert_eq!(groups(&project, 12), (vec![0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1], 5));
+        // A beat unit no file should hold still draws.
+        project.beat_unit = 0;
+        assert_eq!(groups(&project, 4).1, 0);
+    }
+
+    #[test]
+    fn a_bar_of_three_four_shows_twelve_steps_and_the_row_menu_goes_by_id() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.execute("pattern.timeSignature", &json!({"numerator": 3, "denominator": 4})).unwrap();
+        session.execute("channel.step", &json!({"channel": 0, "step": 11})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
+        h.run_steps(3);
+        let has = |h: &egui_kittest::Harness<'_, LoopcraftApp>, id: &str| h.state().widgets.iter().any(|(w, _)| w == id);
+        assert!(has(&h, "rack.0.step11") && !has(&h, "rack.0.step12"));
+
+        // What `ui.click` does with an id: a click in the middle of the rect registered under it.
+        let click = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, id: &str, button: egui::PointerButton| {
+            let at = h.state().widgets.iter().rev().find(|(w, _)| w == id).unwrap_or_else(|| panic!("no control '{id}' on screen")).1.center();
+            h.event(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE });
+            }
+            h.run_steps(3);
+        };
+        click(&mut h, "rack.0.name", egui::PointerButton::Secondary);
+        assert!(has(&h, "rack.0.menu.rename") && has(&h, "rack.0.menu.color") && has(&h, "rack.0.menu.clearNotesInThisPattern"));
+        click(&mut h, "rack.0.menu.rotateRight", egui::PointerButton::Primary);
+        let project = &h.state().session.project;
+        let starts: Vec<u32> = project.patterns[0].notes[&project.channels[0].id].iter().map(|n| n.start).collect();
+        assert_eq!(starts, [0], "the last step of the 3/4 bar wraps to the first");
+        assert!(!has(&h, "rack.0.menu.rotateRight"), "choosing an item closes the menu");
     }
 }

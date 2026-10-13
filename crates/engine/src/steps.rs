@@ -196,6 +196,27 @@ mod tests {
     }
 
     #[test]
+    fn row_tools_work_on_a_bar_of_the_time_signature() {
+        let mut s = Session::default();
+        run(&mut s, "pattern.timeSignature", json!({"numerator": 3, "denominator": 4}));
+        // A note in the second bar of 3/4, which would be inside the first bar of 4/4.
+        run(&mut s, "note.add", json!({"channel": 0, "start": 13 * STEP, "key": 64}));
+        run(&mut s, "channel.step", json!({"channel": 0, "step": 11}));
+        run(&mut s, "step.rotate", json!({"channel": 0, "by": 1}));
+        assert_eq!(row(&s, 0), [(0, ROOT_KEY), (13 * STEP, 64)], "twelve steps wrap; the next bar stays");
+        assert_eq!(run(&mut s, "step.rotate", json!({"channel": 0, "by": -13}))["by"], 11);
+        assert_eq!(row(&s, 0), [(11 * STEP, ROOT_KEY), (13 * STEP, 64)]);
+        assert_eq!(run(&mut s, "step.randomize", json!({"channel": 0, "density": 1}))["steps"], 12);
+        assert_eq!(row(&s, 0).len(), 13);
+        assert_eq!(run(&mut s, "channel.fillSteps", json!({"channel": 0, "every": 4}))["steps"], 3);
+        assert_eq!(row(&s, 0), [(0, ROOT_KEY), (4 * STEP, ROOT_KEY), (8 * STEP, ROOT_KEY), (13 * STEP, 64)]);
+        // 6/8 is twelve steps too; 7/8 is fourteen.
+        run(&mut s, "pattern.timeSignature", json!({"numerator": 7, "denominator": 8}));
+        assert_eq!(run(&mut s, "channel.fillSteps", json!({"channel": 0, "every": 2}))["steps"], 7);
+        assert_eq!(run(&mut s, "step.randomize", json!({"channel": 0, "density": 1}))["steps"], 14);
+    }
+
+    #[test]
     fn randomize_is_deterministic_for_a_seed() {
         let mut s = Session::default();
         run(&mut s, "note.add", json!({"channel": 0, "start": 400, "key": 64}));

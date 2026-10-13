@@ -170,6 +170,7 @@ pub fn kind_of(path: &Path) -> &'static str {
     match ext.as_str() {
         e if loopcraft_audiofile::EXTENSIONS.contains(&e) => "audio",
         "mid" | "midi" => "midi",
+        "sf2" => "soundfont",
         e if e == crate::PROJECT_EXTENSION => "project",
         _ => "other",
     }
@@ -274,6 +275,7 @@ mod tests {
         let tone = loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![(0..4000).map(|i| (i as f32 * 0.3).sin() * 0.5).collect()] };
         std::fs::write(dir.join("b tone.wav"), loopcraft_audiofile::encode_wav(&tone, loopcraft_audiofile::WavFormat::Pcm16)).unwrap();
         std::fs::write(dir.join("A song.mid"), b"MThd").unwrap();
+        std::fs::write(dir.join("c piano.SF2"), b"RIFF").unwrap();
         std::fs::write(dir.join("notes.txt"), b"x").unwrap();
         std::fs::write(dir.join(".hidden.wav"), b"x").unwrap();
         let path = dir.to_str().unwrap();
@@ -282,7 +284,15 @@ mod tests {
         let listed = s.execute("browser.list", &json!({"path": path})).unwrap();
         let names: Vec<_> =
             listed["entries"].as_array().unwrap().iter().map(|e| (e["name"].as_str().unwrap().to_string(), e["kind"].as_str().unwrap().to_string())).collect();
-        assert_eq!(names, [("Drums".into(), "folder".into()), ("A song.mid".into(), "midi".into()), ("b tone.wav".into(), "audio".into())]);
+        assert_eq!(
+            names,
+            [
+                ("Drums".into(), "folder".into()),
+                ("A song.mid".into(), "midi".into()),
+                ("b tone.wav".into(), "audio".into()),
+                ("c piano.SF2".into(), "soundfont".into())
+            ]
+        );
 
         let info = s.execute("browser.preview", &json!({"path": dir.join("b tone.wav").to_str().unwrap()})).unwrap();
         assert_eq!(info["seconds"], 0.5);

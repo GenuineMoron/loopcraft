@@ -15,15 +15,13 @@ use serde_json::{Value, json};
 
 use crate::midi::{MidiInputHost, MidiNote};
 use crate::theme as t;
-use crate::widgets::{self, Icon};
+use crate::widgets::{self, Icon, LINE, list, text_button};
 use crate::{AudioSettingsHost, LoopcraftApp, control};
 
 const SIZE: egui::Vec2 = vec2(480.0, 318.0);
 const PAD: f32 = 12.0;
 const ROW: f32 = 30.0;
 const LABEL_W: f32 = 124.0;
-/// Height of a line in the scrolling lists.
-const LINE: f32 = 24.0;
 /// How long the test tone sounds, in seconds.
 const TONE: f64 = 0.4;
 
@@ -191,16 +189,6 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     }
 }
 
-/// A push button with a caption. Returns whether it was clicked.
-fn button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, caption: &str, active: bool, hint: &str) -> bool {
-    let resp = widgets::hit(app, ui, id, rect, Sense::click(), hint);
-    let p = ui.painter();
-    widgets::button_face(p, rect, &resp, t::BUTTON(), active);
-    let down = vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 });
-    p.text(rect.center() + down, Align2::CENTER_CENTER, caption, t::display(12.0), if active { t::TEXT_DARK() } else { t::TEXT() });
-    resp.clicked()
-}
-
 /// The rows of a tab: a caption on the left, the control's rect on the right.
 struct Rows {
     left: f32,
@@ -273,24 +261,9 @@ fn listed(state: &mut State) -> &[Vec<String>; 3] {
 
 /// The Rescan button of the device tabs.
 fn rescan(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect) {
-    if button(app, ui, id, rect, "Rescan devices", false, "Lists the audio and MIDI devices again and reopens them") {
+    if text_button(app, ui, id, rect, "Rescan devices", false, "Lists the audio and MIDI devices again and reopens them") {
         app.settings.rescan();
     }
-}
-
-/// A scrolling list of `count` lines in `area`; `line` paints the nth into its rect. Only the
-/// lines on screen are laid out.
-fn list(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, area: Rect, count: usize, mut line: impl FnMut(&mut LoopcraftApp, &Ui, usize, Rect)) {
-    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(id));
-    ui.set_clip_rect(area);
-    ui.spacing_mut().item_spacing.y = 0.0;
-    egui::ScrollArea::vertical().auto_shrink(false).show_rows(&mut ui, LINE, count, |ui, range| {
-        for n in range {
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), LINE), Sense::hover());
-            // The scroll bar keeps its own strip.
-            line(app, ui, n, rect.with_max_x(rect.right() - 10.0));
-        }
-    });
 }
 
 fn audio(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
@@ -340,7 +313,9 @@ fn audio(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
 
     let (tone, rescan) = Rect::from_min_size(pos2(rows.left, rows.y), vec2(rows.right - rows.left, 24.0)).split_left_right_at_fraction(0.5);
     let sounding = app.settings.tone.is_some();
-    if button(app, ui, "settings.audio.test", tone.shrink2(vec2(3.0, 0.0)), "Test tone", sounding, "Plays a short note on the selected channel") && !sounding {
+    if text_button(app, ui, "settings.audio.test", tone.shrink2(vec2(3.0, 0.0)), "Test tone", sounding, "Plays a short note on the selected channel")
+        && !sounding
+    {
         let channel = app.session.channel;
         if app.exec("channel.noteOn", json!({"channel": channel, "key": loopcraft_project::ROOT_KEY})).is_some() {
             app.settings.tone = Some((app.now + TONE, channel));
@@ -391,7 +366,7 @@ fn keyboard(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
     let (field, all) = head.split_left_right_at_x(head.right() - 96.0);
     let edit = ui.put(field, egui::TextEdit::singleline(&mut app.settings.search).hint_text("Search commands").desired_width(field.width()));
     app.register("settings.keyboard.search", edit.rect);
-    if button(app, ui, "settings.keyboard.resetAll", all.with_min_x(all.left() + 6.0), "Reset all", false, "Every command gets its own shortcut back") {
+    if text_button(app, ui, "settings.keyboard.resetAll", all.with_min_x(all.left() + 6.0), "Reset all", false, "Every command gets its own shortcut back") {
         app.exec("options.resetShortcuts", json!({}));
     }
     let query = app.settings.search.trim().to_string();
@@ -526,7 +501,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, tab: Tab) {
     for (n, other) in Tab::ALL.into_iter().enumerate() {
         let (id, caption) = (other.id(), ["Audio", "MIDI", "General", "Keyboard", "Theme"].get(n).copied().unwrap_or_default());
         let at = Rect::from_min_size(inner.min + vec2(pitch * n as f32, 0.0), vec2(pitch - 4.0, 24.0));
-        if button(app, ui, &format!("settings.tab.{id}"), at, caption, other == tab, &format!("{caption} settings")) {
+        if text_button(app, ui, &format!("settings.tab.{id}"), at, caption, other == tab, &format!("{caption} settings")) {
             app.exec(&format!("options.{id}"), json!({}));
         }
     }
@@ -545,10 +520,18 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, tab: Tab) {
     }
 
     let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 24.0), inner.max);
-    if button(app, ui, "settings.reset", Rect::from_min_size(foot.min, vec2(130.0, 24.0)), "Reset to defaults", false, "Puts every setting back as it came") {
+    if text_button(
+        app,
+        ui,
+        "settings.reset",
+        Rect::from_min_size(foot.min, vec2(130.0, 24.0)),
+        "Reset to defaults",
+        false,
+        "Puts every setting back as it came",
+    ) {
         app.exec("options.reset", json!({}));
     }
-    if button(app, ui, "settings.close", Rect::from_min_max(pos2(foot.right() - 88.0, foot.top()), foot.max), "Close", false, "Close the settings") {
+    if text_button(app, ui, "settings.close", Rect::from_min_max(pos2(foot.right() - 88.0, foot.top()), foot.max), "Close", false, "Close the settings") {
         app.session.view.settings = None;
     }
 }

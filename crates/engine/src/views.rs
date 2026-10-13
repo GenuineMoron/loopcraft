@@ -65,8 +65,8 @@ pub struct Tools {
     pub performance: bool,
     pub toolbars: bool,
     pub log: bool,
-    /// What the menus asked of the open windows (`view.closeUnfocused`, `view.alignEditors`),
-    /// until the UI takes it.
+    /// What the menus asked of the open windows (`view.closeUnfocused`, `view.alignEditors`,
+    /// `view.closePlugins`), until the UI takes it.
     #[serde(skip)]
     pub arrange: Option<Arrange>,
 }
@@ -120,9 +120,11 @@ pub enum Arrange {
     CloseUnfocused,
     /// Tile the open plugin editors.
     AlignEditors,
+    /// Close every plugin editor.
+    ClosePlugins,
 }
 
-fn ask(s: &mut Session, arrange: Arrange) -> Result<Value> {
+pub(crate) fn ask(s: &mut Session, arrange: Arrange) -> Result<Value> {
     s.view.tools.arrange = Some(arrange);
     Ok(json!({"windows": arrange}))
 }
@@ -310,6 +312,7 @@ mod tests {
         run(&mut s, "view.presets", json!({}));
         assert_eq!(library::take_place(), Some(Place::Presets));
 
+        assert_eq!(run(&mut s, "view.closePlugins", json!({}))["windows"], "closePlugins");
         assert_eq!(run(&mut s, "view.closeUnfocused", json!({}))["windows"], "closeUnfocused");
         assert_eq!(run(&mut s, "view.alignEditors", json!({}))["windows"], "alignEditors");
         assert_eq!(

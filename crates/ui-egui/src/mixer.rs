@@ -34,14 +34,21 @@ pub fn insert_name(session: &Session, i: usize) -> String {
     }
 }
 
-/// A right-click menu of commands on `resp` (label, command, parameters): the one picked, if any.
-pub(crate) fn menu<const N: usize>(resp: &Response, items: impl FnOnce() -> [(&'static str, &'static str, Value); N]) -> Option<(&'static str, Value)> {
+/// A right-click menu of commands on the control `id`, whose response is `resp` (label, command,
+/// parameters): the one picked, if any. Agents click an item as `<id>.menu.<label>`, the label
+/// spelled as [`widgets::menu_id`] has it.
+pub(crate) fn menu<const N: usize>(
+    app: &mut LoopcraftApp,
+    resp: &Response,
+    id: &str,
+    items: impl FnOnce() -> [(&'static str, &'static str, Value); N],
+) -> Option<(&'static str, Value)> {
     let mut picked = None;
     resp.context_menu(|ui| {
+        let menu = format!("{id}.menu");
         for (label, command, params) in items() {
-            if ui.button(label).clicked() {
+            if widgets::menu_item(app, ui, &menu, &widgets::menu_id(label), label, true) {
                 picked = Some((command, params));
-                ui.close();
             }
         }
     });
@@ -80,21 +87,29 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     p.line_segment([rect.right_top(), rect.right_bottom()], line(t::BORDER()));
 
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), 86.0));
-    let head_resp =
-        widgets::hit(app, ui, &id("select"), head, Sense::click(), "Mixer track: click to select and see its effects, double-click or right-click to rename");
+    let head_resp = widgets::hit(
+        app,
+        ui,
+        &id("select"),
+        head,
+        Sense::click(),
+        "Mixer track: click to select and see its effects, double-click to rename, right-click for more",
+    );
     if head_resp.clicked() {
         app.exec("mixer.select", json!({"insert": i}));
     }
-    let mut rename = head_resp.double_clicked();
+    let (mut rename, mut color) = (head_resp.double_clicked(), None);
     head_resp.context_menu(|ui| {
-        if ui.button("Rename…").clicked() {
-            rename = true;
-            ui.close();
-        }
+        let menu = id("menu");
+        rename |= widgets::menu_item(app, ui, &menu, "rename", "Rename…", true);
+        color = widgets::color_menu(app, ui, &menu, ins.color, "Mixer track colour");
     });
     if rename {
         let name = insert_name(&app.session, i);
         app.ask("Rename mixer track", &name, "mixer.set", json!({"insert": i}));
+    }
+    if let Some(color) = color {
+        app.exec("mixer.set", json!({"insert": i, "color": color}));
     }
     widgets::raised(
         &p,
@@ -171,7 +186,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
             ("Reset this track", "mixer.reset", json!({"insert": i})),
         ]
     };
-    if let Some((command, params)) = menu(&resp, tools) {
+    if let Some((command, params)) = menu(app, &resp, &id("volume"), tools) {
         app.exec(command, params);
     }
     let pos = gain_to_fader(ins.volume);
@@ -210,7 +225,7 @@ fn send(app: &mut LoopcraftApp, ui: &Ui, i: usize, center: Pos2) {
         if resp.clicked() {
             app.exec("mixer.route", json!({"insert": from, "to_master": !src.to_master}));
         }
-        if let Some((command, params)) = menu(&resp, || [only()]) {
+        if let Some((command, params)) = menu(app, &resp, &id, || [only()]) {
             app.exec(command, params);
         }
         return;
@@ -223,9 +238,9 @@ fn send(app: &mut LoopcraftApp, ui: &Ui, i: usize, center: Pos2) {
     widgets::light(ui.painter(), center + vec2(12.0, 0.0), 2.5, if keyed { t::ACCENT() } else { t::LED() }, level > 0.0);
     let Some(resp) = ui.ctx().read_response(egui::Id::new(id.as_str())) else { return };
     // A plain send is the sidechain switched off: either way the send is made when it is missing.
-    let sidechain = |on: bool| json!({"from": from, "to": i, "on": on});
+    let sidechain = |on: bool| json!({"insert": from, "to": i, "on": on});
     let routes = || [only(), ("Sidechain to this track", "mixer.sidechain", sidechain(true)), ("Send to this track", "mixer.sidechain", sidechain(false))];
-    if let Some((command, params)) = menu(&resp, routes) {
+    if let Some((command, params)) = menu(app, &resp, &id, routes) {
         app.exec(command, params);
     } else if level == 0.0 && resp.clicked() {
         app.exec("mixer.send", json!({"insert": from, "to": i, "level": 1.0}));
@@ -287,7 +302,7 @@ fn effects(app: &mut LoopcraftApp, ui: &Ui, rect: Rect) {
                         ("Remove", "mixer.removeEffect", json!({"insert": insert, "slot": s})),
                     ]
                 };
-                if let Some((command, params)) = menu(&resp, moves) {
+                if let Some((command, params)) = menu(app, &resp, &id, moves) {
                     // Slot numbers shift: any open editors for this track would point at the wrong effect.
                     app.plugin_windows.retain(|w| !matches!(w, PluginTarget::Effect(i, _) if *i == insert));
                     app.exec(command, params);
@@ -298,9 +313,8 @@ fn effects(app: &mut LoopcraftApp, ui: &Ui, rect: Rect) {
                 let mut kind = None;
                 egui::Popup::menu(&resp).show(|ui| {
                     for k in loopcraft_engine::workspace::visible_kinds().iter().filter(|k| !k.is_generator()) {
-                        if ui.button(k.label()).clicked() {
+                        if widgets::menu_item(app, ui, &format!("{id}.menu"), k.id(), k.label(), true) {
                             kind = Some(*k);
-                            ui.close();
                         }
                     }
                 });

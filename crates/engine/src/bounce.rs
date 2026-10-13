@@ -26,7 +26,9 @@ pub const COMMANDS: &[Command] = &[
     cmd("file.exportData", "Project data files…", "File/Export/Project data files…", "", "path (folder the project's samples are copied into)", export_data),
     cmd("tools.purgeAudioClips", "Purge unused audio clips", "Tools/Purge unused audio clips", "", "", purge_audio),
     cmd("help.diagnostics", "Diagnostics", "Help/Diagnostics", "", "", diagnostics),
-    cmd("view.closePlugins", "Close all plugin windows", "View/Close all plugin windows", "Alt+F12", "", |_, _| Ok(json!({"close_plugins": true}))),
+    cmd("view.closePlugins", "Close all plugin windows", "View/Close all plugin windows", "Alt+F12", "", |s, _| {
+        crate::views::ask(s, crate::views::Arrange::ClosePlugins)
+    }),
     cmd("view.arrange", "Dock all windows", "View/Dock all windows", "Ctrl+Shift+H", "", |s, _| {
         let (browser, theme) = (s.view.browser, s.view.theme);
         s.view = crate::View { browser, theme, ..crate::View::default() };
