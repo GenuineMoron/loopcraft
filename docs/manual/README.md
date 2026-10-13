@@ -27,7 +27,11 @@ limits.
 
 ## Ten minutes: the demo song
 
-1. Start LoopCraft. To open the demo at any time, choose **File ▸ Demo songs ▸ First Light**.
+1. Start LoopCraft. The **Welcome** window opens: under **Learn**, click **First Light**. (To open
+   the demo at any time, choose **File ▸ Demo songs ▸ First Light**; **Help ▸ Welcome** brings the
+   window back.)
+
+   ![The welcome window: where to start, recent projects, and the demo songs and links](images/welcome.png)
 2. Press <kbd>Space</kbd>. The song plays; <kbd>Space</kbd> again stops it.
 3. The button at the left of the transport reads **PAT** or **SONG**. <kbd>L</kbd> switches between
    playing the selected pattern on a loop and playing the whole playlist.
@@ -42,7 +46,7 @@ limits.
 
 ## Ten minutes: a first beat from an empty project
 
-1. **File ▸ New** (<kbd>Ctrl</kbd>+<kbd>N</kbd>). The rack holds four drum channels: Kick, Clap, Hat
+1. **File ▸ New** (<kbd>Ctrl</kbd>+<kbd>N</kbd>), or **New empty project** in the Welcome window. The rack holds four drum channels: Kick, Clap, Hat
    and Snare. (**File ▸ New from template** has other places to start: see
    [Files](files.md#templates).)
 2. Click steps 1, 5, 9 and 13 of the Kick row, and steps 5 and 13 of the Clap row. Right-click a

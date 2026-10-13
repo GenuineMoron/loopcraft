@@ -17,6 +17,8 @@ use crate::{Error, Result, Session};
 pub struct Demo {
     pub id: &'static str,
     pub title: &'static str,
+    /// What it is, in a line.
+    pub about: &'static str,
     pub build: fn() -> Project,
     /// The channel and the mixer track that are selected as it opens.
     focus: (usize, usize),
@@ -24,10 +26,10 @@ pub struct Demo {
 
 /// The first is what `file.openDemo` opens when no name is given.
 pub const DEMOS: &[Demo] = &[
-    Demo { id: "first-light", title: "First Light", build: demo::project, focus: (5, 6) },
-    Demo { id: "after-hours", title: "After Hours", build: after_hours, focus: (2, 3) },
-    Demo { id: "rainy-window", title: "Rainy Window", build: rainy_window, focus: (1, 2) },
-    Demo { id: "tide-pools", title: "Tide Pools", build: tide_pools, focus: (1, 2) },
+    Demo { id: "first-light", title: "First Light", about: "Step drums, a bass, chords, a lead and an arpeggio", build: demo::project, focus: (5, 6) },
+    Demo { id: "after-hours", title: "After Hours", about: "House in C minor: a sidechained bass line and a pumping pad", build: after_hours, focus: (2, 3) },
+    Demo { id: "rainy-window", title: "Rainy Window", about: "A swung lo-fi beat: worn keys, strings and vinyl hiss", build: rainy_window, focus: (1, 2) },
+    Demo { id: "tide-pools", title: "Tide Pools", about: "Ambient in 6/8: wavetable pads, arpeggiated mallets, a hall", build: tide_pools, focus: (1, 2) },
 ];
 
 pub const COMMANDS: &[Command] = &[

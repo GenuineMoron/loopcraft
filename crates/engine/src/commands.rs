@@ -68,6 +68,7 @@ pub const CORE: &[Command] = &[
         s.view.tools.exit = true;
         Ok(json!({"exit": true}))
     })),
+    cmd("help.welcome", "Welcome", "Help/Welcome", "", "open? (toggles when omitted)", |s, p| toggle(s, p, |v| &mut v.welcome)),
     cmd("help.about", "About LoopCraft", "Help/About LoopCraft", "", "open?", |s, p| toggle(s, p, |v| &mut v.about)),
     cmd("file.importSample", "Audio file…", "File/Import/Audio file…", "", "path, name?", file_import_sample),
     no_history(cmd(
@@ -592,24 +593,12 @@ fn pattern_clone(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn pattern_remove(s: &mut Session, p: &Value) -> Result<Value> {
     let i = index(p, "pattern", s.pattern)?;
-    let project = s.edit();
-    if i >= project.patterns.len() {
+    let count = s.project.patterns.len();
+    if i >= count {
         return Err(missing("pattern", i));
     }
-    if project.patterns.len() == 1 {
-        // A project always has a pattern: deleting the last one empties it.
-        project.patterns = vec![Pattern::default()];
-    } else {
-        project.patterns.remove(i);
-    }
-    project.clips.retain(|c| c.source != ClipSource::Pattern { index: i });
-    for clip in &mut project.clips {
-        if let ClipSource::Pattern { index } = &mut clip.source
-            && *index > i
-        {
-            *index -= 1;
-        }
-    }
+    // Its clips go with it, and a project always has a pattern: deleting the last one empties it.
+    crate::patterns::relist(s, &(0..count).filter(|kept| *kept != i).collect::<Vec<_>>());
     Ok(Value::Null)
 }
 

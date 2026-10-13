@@ -33,11 +33,35 @@ Bottom row:
   (<kbd>F6</kbd>), mixer (<kbd>F9</kbd>), browser (<kbd>Alt</kbd>+<kbd>F8</kbd>). Lit means open.
 - **Snap**: what edits align to. Click for the next of Line, Step, Beat, Bar and none.
 - **Pattern selector**: the arrows step through the patterns, the name opens the list, **+** makes
-  a new pattern (<kbd>F4</kbd>). <kbd>F2</kbd> renames the selected pattern.
+  a new pattern (<kbd>F4</kbd>). <kbd>F2</kbd> renames the selected pattern. In the list, drag a
+  pattern to another place, or right-click it for its menu: see
+  [Managing patterns](channel-rack.md#managing-patterns).
 - **Undo** and **Redo** (<kbd>Ctrl</kbd>+<kbd>Z</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>).
   **View ▸ Undo history** opens the history in the browser, where a click jumps to any step.
 
 **View ▸ Toolbars** lists the eleven toolbar groups; switch off the ones you do not use.
+
+## The welcome window
+
+LoopCraft starts on the Welcome window when it is not given a project to open. **Help ▸ Welcome**
+opens it at any time.
+
+| Column | What is in it |
+|---|---|
+| Start | A new empty project, each starter [template](files.md#templates), and **Open…** |
+| Recent | The projects you last opened or saved, newest first. One whose file is gone is dimmed; clicking it takes it off the list |
+| Learn | The four [demo songs](files.md#demo-songs), and links to this manual, the Discord and the website |
+
+- Click a line, or move the highlight with the arrow keys and press <kbd>Enter</kbd>.
+  <kbd>Esc</kbd> closes the window.
+- Anything that replaces the open project asks about unsaved changes first, as the File menu does.
+- **Show welcome on start** at the bottom switches it off; **Options ▸ General settings ▸ Welcome
+  on start** switches it back on. With **Reopen last project** on, LoopCraft opens that project
+  instead and the window stays away.
+
+**Help ▸ About LoopCraft** shows the version, the licence and the project's links. **Copy
+diagnostics** puts the version, your system and the state of the audio engine on the clipboard,
+for a bug report.
 
 ## Windows
 
@@ -75,7 +99,7 @@ The Options menu opens the settings window on one of five tabs.
 |---|---|
 | Audio | Output device, input device, buffer size, sample rate, **Test tone**, **Rescan devices** |
 | MIDI | Input ports to listen to, the output port, **Rescan devices** |
-| General | Interface scale, how often the recovery copy is written, tempo of new projects, typing keyboard, metronome, reopen the last project on start |
+| General | Interface scale, how often the recovery copy is written, tempo of new projects, typing keyboard, metronome, reopen the last project on start, show the welcome window on start |
 | Keyboard | Every command with its shortcut |
 | Theme | Slate, Dark, Light |
 

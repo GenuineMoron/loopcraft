@@ -71,6 +71,9 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   Every instrument's window opens on its channel's settings: cut groups (a closed hat chokes the open one),
   mono with portamento, a polyphony limit, an arpeggiator, note echoes, swing share, time shift, transpose,
   key range and velocity response; and a channel can layer others, playing them with every note it gets.
+- **Start from the welcome window:** a new project, a starter template, a recent project or a demo
+  song, one click each. Keep patterns in order from the pattern selector: drag to reorder, and rename,
+  colour, clone, merge, split by channel or delete from the right-click menu.
 - **Write melodies and chords** in the piano roll: draw, paint, delete, mute, select and slice tools;
   a chord and scale-run stamp for the draw tool, previewed under the pointer; rubber-band selection
   and a time selection on the ruler, with cut, copy, paste and duplicate; a Tools menu with quantise,
@@ -94,7 +97,7 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   their own gain, fades (drag the handles at their top corners) and reverse.
 - **Arrange a song** in the playlist: place patterns and audio clips (drawn with their waveforms), drag
   them between tracks, resize them from either edge (Alt leaves the grid), Shift-drag a copy, Ctrl-click
-  to slice, insert or delete space, and drop named time markers on the ruler. Draw, paint, delete, mute,
+  to slice, insert or delete space, and drop named time markers on the ruler (a marker can loop the song back or end it). Draw, paint, delete, mute,
   slice and select tools; select clips to move, duplicate, mute, cut, copy and paste them together;
   Ctrl-drag the ruler to loop a region. Shift-drag the ruler to select a stretch of time, then cut, copy,
   paste or delete it (clips across its edges are cut there and the song closes up or opens), fill it

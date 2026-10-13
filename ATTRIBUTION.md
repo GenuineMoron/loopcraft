@@ -21,6 +21,9 @@ cover every asset in the repository.
 | `docs/manual/images/automation-lfo.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (An automation clip's properties with its LFO switched on) | MIT OR Apache-2.0 |
 | `docs/manual/images/browser-files.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The browser's Files tab with the menu of a sound) | MIT OR Apache-2.0 |
 | `docs/manual/images/browser-search.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The browser narrowed by a search) | MIT OR Apache-2.0 |
+| `docs/manual/images/welcome.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The welcome window: Start, Recent and Learn) | MIT OR Apache-2.0 |
+| `docs/manual/images/pattern-menu.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The menu of a pattern in the pattern selector) | MIT OR Apache-2.0 |
+| `docs/manual/images/marker-menu.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The menu of a time marker on the playlist ruler) | MIT OR Apache-2.0 |
 | `docs/manual/images/channel-rack.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The channel rack with the demo song's Drums pattern) | MIT OR Apache-2.0 |
 | `docs/manual/images/channel-rack-graph.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The channel rack with the graph editor open) | MIT OR Apache-2.0 |
 | `docs/manual/images/channel-rack-menu.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The right-click menu of a channel in the channel rack) | MIT OR Apache-2.0 |

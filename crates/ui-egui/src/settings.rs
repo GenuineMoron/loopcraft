@@ -250,7 +250,7 @@ fn choice(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, key: &str, curr
 }
 
 /// An on/off light over the boolean setting `key`.
-fn toggle(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, key: &str, current: &Value, hint: &str) {
+pub(crate) fn toggle(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, key: &str, current: &Value, hint: &str) {
     let on = current[key] == true;
     let lamp = Rect::from_min_size(rect.min, vec2(rect.height(), rect.height()));
     if widgets::led(app, ui, id, lamp, on, hint).clicked() {
@@ -481,6 +481,8 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     toggle(app, ui, "settings.general.metronome", rows.next(ui, "Metronome"), "metronome", current, "A click on every beat while playing");
     let hint = "When LoopCraft starts: open the project you last opened or saved, instead of a new one";
     toggle(app, ui, "settings.general.reopen", rows.next(ui, "Reopen last project"), "reopen_last", current, hint);
+    let hint = "When LoopCraft starts without a project: show the welcome window (Help ▸ Welcome)";
+    toggle(app, ui, "settings.general.welcome", rows.next(ui, "Welcome on start"), "show_welcome", current, hint);
 }
 
 fn themes(app: &mut LoopcraftApp, ui: &Ui, area: Rect) {

@@ -192,7 +192,7 @@ fn large_project() -> Project {
             Clip { track, start: slot * 4 * BAR, len: 4 * BAR - PPQ, offset: 0, source, muted: n % 17 == 0, group: 0, audio: Default::default() }
         })
         .collect();
-    p.markers = (0..8).map(|n| Marker { tick: n * 10 * BAR, name: format!("Part {}", n + 1) }).collect();
+    p.markers = (0..8).map(|n| Marker { tick: n * 10 * BAR, name: format!("Part {}", n + 1), ..Marker::default() }).collect();
     let kinds = [PluginKind::Reverb, PluginKind::Delay, PluginKind::Compressor, PluginKind::ParametricEq];
     p.mixer = (0..=60usize)
         .map(|i| Insert {

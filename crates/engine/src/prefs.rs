@@ -27,7 +27,7 @@ pub const COMMANDS: &[Command] = &[
         "any of: theme (slate|dark|light), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, step_edit, \
          auto_scroll, record_automation, output_device, input_device ('' = system default), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5), autosave_secs (5–3600), default_tempo (10–522), \
-         midi_inputs (names of the MIDI input ports to listen to), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start)",
+         midi_inputs (names of the MIDI input ports to listen to), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens)",
         set,
     ),
     no_history(cmd(
@@ -138,6 +138,8 @@ pub struct Prefs {
     pub recent_projects: Vec<String>,
     /// The newest of them opens when LoopCraft starts.
     pub reopen_last: bool,
+    /// The welcome window shows when LoopCraft starts on no project.
+    pub show_welcome: bool,
 }
 
 impl Default for Prefs {
@@ -163,6 +165,7 @@ impl Default for Prefs {
             workspace: workspace::Options::default(),
             recent_projects: Vec::new(),
             reopen_last: false,
+            show_welcome: true,
         }
     }
 }
@@ -312,6 +315,12 @@ pub fn recent_projects() -> Vec<String> {
 /// who asked for that (Settings ▸ General) and still has the file.
 pub fn reopen() -> Option<String> {
     with(|prefs| prefs.recent_projects.first().filter(|path| prefs.reopen_last && std::path::Path::new(path).is_file()).cloned())
+}
+
+/// Whether the app starts on the welcome window: when it `opened` no project (none was named, and
+/// none was reopened) and the user has not turned the window off (Settings ▸ General).
+pub fn welcome(opened: bool) -> bool {
+    !opened && with(|prefs| prefs.show_welcome)
 }
 
 fn recent(s: &mut Session, p: &Value) -> Result<Value> {
@@ -506,6 +515,12 @@ pub(crate) mod tests {
         assert!(reopen().is_none(), "only when asked for");
         s.execute("options.set", &json!({"reopen_last": true})).unwrap();
         assert_eq!(reopen(), Some(path("quiet.loopproj")));
+        // The welcome window is for a start on nothing: an opened project comes first, and it can be turned off.
+        assert!(welcome(false) && !welcome(true));
+        s.execute("options.set", &json!({"show_welcome": false})).unwrap();
+        store(None);
+        assert!(!welcome(false), "and a later run finds that on disk");
+        s.execute("options.set", &json!({"show_welcome": true})).unwrap();
 
         // By index it opens; one that is gone is taken off the list, with an error that says so.
         s.execute("file.recent", &json!({"index": 2})).unwrap();
@@ -548,7 +563,7 @@ pub(crate) mod tests {
             "backups_keep": 3, "backup_folder": "", "favorite_plugins": ["pluck"], "hidden_plugins": ["delay"],
             "background": "grid", "background_tone": "mint", "groups": true,
             "midi_output_port": "Synth", "midi_remote": true, "midi_output": true, "midi_sync": false,
-            "recent_projects": ["a.loopproj", "b.loopproj"], "reopen_last": true,
+            "recent_projects": ["a.loopproj", "b.loopproj"], "reopen_last": true, "show_welcome": false,
         });
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
         assert_eq!(s.execute("options.get", &json!({})).unwrap(), wanted);

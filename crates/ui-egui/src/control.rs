@@ -34,9 +34,10 @@
 //!
 //! | What | Id | Example |
 //! |---|---|---|
-//! | The right-click (or click) menu of a control, or of the row or strip it is in | `<control>.menu.<item>` | `rack.0.menu.rotateLeft`, `mixer.3.menu.color5`, `playlist.track2.menu.rename`, `mixer.slot1.menu.reverb`, `plugin.Channel(0).presets.menu.<preset>` |
+//! | The right-click (or click) menu of a control, or of the row or strip it is in | `<control>.menu.<item>` | `rack.0.menu.rotateLeft`, `mixer.3.menu.color5`, `playlist.track2.menu.rename`, `pattern.picker.menu.mergeWithNext`, `playlist.marker.menu.loop`, `mixer.slot1.menu.reverb`, `plugin.Channel(0).presets.menu.<preset>` |
 //! | An entry of a submenu of such a menu | `<control>.menu.<submenu>.<item>`, after a click on `<control>.menu.<submenu>` | `mixer.slot0.menu.replace.delay` |
 //! | The rows of a drop-down | `<control>.<n>`, counted from 0 | `piano.channel.2`, `pattern.picker.1` |
+//! | The lines of the welcome window, by column (`start`, `recent`, `learn`) | `welcome.<column>.<n>` | `welcome.learn.0` |
 //! | The main menu bar | `menu.<name>` | `menu.file`, `menu.help` |
 //! | A command in the main menu | `menu.<command id>` | `menu.file.save`, `menu.view.mixer` |
 //! | A submenu of the main menu | `menu.<name>.sub.<submenu>` | `menu.file.sub.export` |

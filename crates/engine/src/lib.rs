@@ -27,6 +27,7 @@ pub mod controllers;
 pub mod demo;
 pub mod library;
 pub mod package;
+mod patterns;
 pub mod pianoroll;
 pub mod prefs;
 pub mod presets;
@@ -80,6 +81,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         templates::COMMANDS,
         userpresets::COMMANDS,
         chanstate::COMMANDS,
+        patterns::COMMANDS,
     ]
     .concat()
 });
@@ -158,6 +160,8 @@ pub struct View {
     pub playlist: bool,
     pub mixer: bool,
     pub about: bool,
+    /// The welcome window: where to start, what was open before and where to learn.
+    pub welcome: bool,
     pub theme: Theme,
     /// The settings window: closed, or open on this tab.
     pub settings: Option<prefs::Tab>,
@@ -201,6 +205,7 @@ impl Default for View {
             playlist: true,
             mixer: true,
             about: false,
+            welcome: false,
             theme: Theme::Slate,
             settings: None,
             export: None,
@@ -404,9 +409,13 @@ impl Session {
             let now = ids(&self.project);
             self.view.rack.selected.retain(|id| now.contains(id));
         }
-        let (project, bank, mode, metronome, loop_range) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome, self.loop_range);
+        let (project, bank, mode, metronome) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome);
         let lead_in = self.lead_in();
-        let staged = self.with_renderer(|r| r.basis()).stage(project.clone());
+        let (basis, pos) = self.with_renderer(|r| (r.basis(), r.pos_ticks()));
+        // shortcut: the loop marker ahead is looked for here, after a command; a song left to wrap
+        // round by itself past its last loop marker passes the first until the next command.
+        // Follow the playhead from the host's frame if that shows.
+        let (loop_range, staged) = (self.looped(pos), basis.stage(project.clone()));
         let (stretched, impulses, _replaced) = self.with_renderer(|r| {
             r.metronome = metronome;
             r.lead_in = lead_in;
@@ -417,6 +426,12 @@ impl Session {
         if !stretched.fits(&project, &bank) || !impulses.fits(&project) {
             stretch::restretch(&self.restretch, &self.renderer, project, bank);
         }
+    }
+
+    /// The region song-mode playback goes round with the playhead at `tick`: the one the user
+    /// set, else the one the loop marker ahead makes with the marker before it.
+    pub fn looped(&self, tick: f64) -> Option<(u32, u32)> {
+        self.loop_range.or_else(|| self.project.marker_loop(tick))
     }
 
     /// Seconds from the start of what plays (the pattern, or the song with its tempo automation) to `tick`.
@@ -604,7 +619,7 @@ impl Session {
         json!({
             "project": &*self.project,
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert},
-            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.loop_range.map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": loopcraft_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
+            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.looped(pos).map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": loopcraft_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
             "options": self.options(),
             "controllers": &self.controllers,
             "view": &self.view,
