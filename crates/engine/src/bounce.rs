@@ -23,6 +23,15 @@ pub const COMMANDS: &[Command] = &[
     }),
     cmd("options.projectInfo", "Project info", "", "", "author?, genre?, comments?", project_info),
     cmd("file.saveAsTemplate", "Save as template…", "File/Save as template…", "", "name", save_template),
+    cmd("file.exportData", "Project data files…", "File/Export/Project data files…", "", "path (folder the project's samples are copied into)", export_data),
+    cmd("tools.purgeAudioClips", "Purge unused audio clips", "Tools/Purge unused audio clips", "", "", purge_audio),
+    cmd("help.diagnostics", "Diagnostics", "Help/Diagnostics", "", "", diagnostics),
+    cmd("view.closePlugins", "Close all plugin windows", "View/Close all plugin windows", "Alt+F12", "", |_, _| Ok(json!({"close_plugins": true}))),
+    cmd("view.arrange", "Dock all windows", "View/Dock all windows", "Ctrl+Shift+H", "", |s, _| {
+        let (browser, theme) = (s.view.browser, s.view.theme);
+        s.view = crate::View { browser, theme, ..crate::View::default() };
+        Ok(json!({"dock_all": true}))
+    }),
     no_history(cmd("file.templates", "List templates", "", "", "", |_, _| Ok(json!(templates())))),
 ];
 
@@ -94,6 +103,58 @@ fn render(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
         }
     }
     Ok(json!({"path": path, "channel": placed["channel"], "replaced": replaced}))
+}
+
+/// Copies every sample the project uses into `path`, for handing the project to someone else
+/// by hand. Two different files with one name get a number.
+fn export_data(s: &mut Session, p: &Value) -> Result<Value> {
+    let dir = PathBuf::from(crate::commands::path_of(p)?);
+    std::fs::create_dir_all(&dir).map_err(|e| Error::Io(format!("{}: {e}", dir.display())))?;
+    let (mut copied, mut missing_files) = (Vec::new(), Vec::new());
+    let mut sources: Vec<&str> = s.project.channels.iter().map(|c| c.plugin.sample.as_str()).filter(|p| !p.is_empty()).collect();
+    sources.sort_unstable();
+    sources.dedup();
+    for source in sources {
+        let name = Path::new(source).file_name().and_then(|n| n.to_str()).unwrap_or("sample.wav");
+        let target = (1..1000).map(|n| if n == 1 { dir.join(name) } else { dir.join(format!("{n}_{name}")) }).find(|t| !t.exists());
+        match target.map(|t| std::fs::copy(source, &t).map(|_| t)) {
+            Some(Ok(t)) => copied.push(t.to_string_lossy().into_owned()),
+            _ => missing_files.push(source.to_string()),
+        }
+    }
+    Ok(json!({"copied": copied, "missing": missing_files}))
+}
+
+/// Removes sampler channels that nothing plays: no notes in any pattern and no audio clip.
+fn purge_audio(s: &mut Session, _: &Value) -> Result<Value> {
+    let project = s.edit();
+    let unused: Vec<u32> = project
+        .channels
+        .iter()
+        .filter(|c| c.plugin.kind == loopcraft_project::PluginKind::Sampler)
+        .filter(|c| !project.patterns.iter().any(|pat| pat.notes.get(&c.id).is_some_and(|n| !n.is_empty())))
+        .filter(|c| !project.clips.iter().any(|clip| clip.source == ClipSource::Audio { channel: c.id }))
+        .map(|c| c.id)
+        .collect();
+    project.channels.retain(|c| !unused.contains(&c.id));
+    for pat in &mut project.patterns {
+        pat.notes.retain(|id, _| !unused.contains(id));
+    }
+    Ok(json!({"removed": unused.len()}))
+}
+
+fn diagnostics(s: &mut Session, _: &Value) -> Result<Value> {
+    let (sample_rate, voices, playing) = s.with_renderer(|r| (r.sample_rate(), r.voice_count(), r.playing));
+    let project = &s.project;
+    Ok(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "audio": {"sample_rate": sample_rate, "voices": voices, "playing": playing},
+        "project": {"channels": project.channels.len(), "patterns": project.patterns.len(), "clips": project.clips.len(), "notes": project.patterns.iter().flat_map(|p| p.notes.values()).map(Vec::len).sum::<usize>(), "effects": project.mixer.iter().map(|m| m.effects.len()).sum::<usize>()},
+        "commands": crate::COMMANDS.len(),
+        "data_folder": autosave::data_dir().map(|d| d.to_string_lossy().into_owned()),
+    }))
 }
 
 fn project_info(s: &mut Session, p: &Value) -> Result<Value> {
@@ -178,6 +239,25 @@ mod tests {
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.project.clips.iter().filter(|c| c.source == ClipSource::Pattern { index: 0 }).count(), 2);
         assert!(s.execute("pattern.render", &json!({"pattern": 9})).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn housekeeping_commands() {
+        let (mut s, dir) = saved_session("housekeeping");
+        s.execute("channel.step", &json!({"channel": 0, "step": 0})).unwrap();
+        s.execute("pattern.quickRender", &json!({"sample_rate": 8000, "tail": 0.1})).unwrap();
+        let out = s.execute("file.exportData", &json!({"path": dir.join("data").to_str().unwrap()})).unwrap();
+        assert_eq!((out["copied"].as_array().unwrap().len(), out["missing"].as_array().unwrap().len()), (1, 0));
+        assert_eq!(s.execute("tools.purgeAudioClips", &json!({})).unwrap()["removed"], 0, "the render is on the playlist");
+        s.execute("playlist.removeClip", &json!({"clip": 0})).unwrap();
+        assert_eq!(s.execute("tools.purgeAudioClips", &json!({})).unwrap()["removed"], 1);
+        assert_eq!(s.project.channels.len(), 4);
+        let d = s.execute("help.diagnostics", &json!({})).unwrap();
+        assert_eq!((d["project"]["channels"].as_u64(), d["project"]["notes"].as_u64()), (Some(4), Some(1)));
+        s.view.mixer = false;
+        s.execute("view.arrange", &json!({})).unwrap();
+        assert!(s.view.mixer && s.view.playlist);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

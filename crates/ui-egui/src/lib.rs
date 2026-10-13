@@ -492,6 +492,8 @@ impl LoopcraftApp {
         let result = self.exec(id, params);
         match id {
             "file.exit" => self.quit = true,
+            "view.closePlugins" => self.plugin_windows.clear(),
+            "view.arrange" => self.dock.floating = [false; 4],
             "edit.cut" => self.piano.selected.clear(),
             "edit.paste" | "note.duplicate" => {
                 if let Some(indexes) = result.as_ref().and_then(|r| r["indexes"].as_array()) {
