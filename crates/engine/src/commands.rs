@@ -519,15 +519,16 @@ fn channel_select(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn channel_step(s: &mut Session, p: &Value) -> Result<Value> {
-    let start = (need(p, "step")?.clamp(0.0, 4096.0) as u32) * STEP;
+    let step = need(p, "step")?.clamp(0.0, 4096.0) as u32;
     let want = flag(p, "on");
     let notes = notes_mut(s, p)?;
-    let was_on = notes.iter().any(|n| n.start == start);
+    // The step is whatever note starts inside its cell, however late or at whatever pitch.
+    let was_on = notes.iter().any(|n| n.start / STEP == step);
     let on = want.unwrap_or(!was_on);
     if on && !was_on {
-        notes.push(Note { start, key: ROOT_KEY, ..Note::default() });
+        notes.push(Note { start: step * STEP, key: ROOT_KEY, ..Note::default() });
     } else if !on {
-        notes.retain(|n| n.start != start);
+        notes.retain(|n| n.start / STEP != step);
     }
     Ok(json!({"on": on}))
 }
