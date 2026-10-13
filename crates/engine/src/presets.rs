@@ -2,7 +2,8 @@
 //! presets are the tables below (original settings, tuned by ear); a preset only names the
 //! parameters it changes, so it layers over the plugin's defaults.
 
-use loopcraft_project::{Plugin, PluginKind};
+use loopcraft_dsp::{Biquad, BiquadKind};
+use loopcraft_project::{Plugin, PluginKind, parametric_eq as peq};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, index, missing, text};
@@ -137,11 +138,113 @@ pub const FACTORY: &[Preset] = &[
     preset(K::Bitcrusher, "Eight Bit", &[("bits", 8.0), ("downsample", 6.0)]),
     preset(K::Tremolo, "Auto Pan", &[("rate", 2.0), ("depth", 0.9), ("pan", 1.0)]),
     preset(K::Widener, "Mono", &[("width", 0.0)]),
+    preset(
+        K::Wavetable,
+        "Morph Lead",
+        &[
+            ("table", 0.0),
+            ("position", 0.6),
+            ("lfo_rate", 0.3),
+            ("lfo_depth", 0.3),
+            ("unison", 2.0),
+            ("detune", 0.3),
+            ("spread", 0.6),
+            ("cutoff", 0.85),
+            ("release", 0.25),
+        ],
+    ),
+    preset(
+        K::Wavetable,
+        "Pulse Strings",
+        &[
+            ("table", 1.0),
+            ("position", 0.3),
+            ("lfo_rate", 0.6),
+            ("lfo_depth", 0.5),
+            ("unison", 4.0),
+            ("detune", 0.4),
+            ("spread", 0.8),
+            ("cutoff", 0.7),
+            ("attack", 0.4),
+            ("sustain", 0.85),
+            ("release", 1.2),
+        ],
+    ),
+    preset(
+        K::Wavetable,
+        "Vowel Pad",
+        &[
+            ("table", 2.0),
+            ("position", 0.4),
+            ("lfo_rate", 0.15),
+            ("lfo_depth", 0.6),
+            ("unison", 2.0),
+            ("detune", 0.25),
+            ("spread", 0.7),
+            ("cutoff", 0.75),
+            ("attack", 0.6),
+            ("sustain", 0.9),
+            ("release", 1.5),
+        ],
+    ),
+    preset(
+        K::Wavetable,
+        "Glass Sweep",
+        &[
+            ("table", 3.0),
+            ("position", 0.5),
+            ("lfo_rate", 0.2),
+            ("lfo_depth", 1.0),
+            ("unison", 1.0),
+            ("detune", 0.15),
+            ("spread", 1.0),
+            ("attack", 0.01),
+            ("decay", 1.5),
+            ("sustain", 0.4),
+            ("release", 1.0),
+        ],
+    ),
+    preset(
+        K::Wavetable,
+        "Hollow Bass",
+        &[("table", 0.0), ("position", 1.0), ("unison", 0.0), ("cutoff", 0.45), ("resonance", 0.3), ("decay", 0.25), ("sustain", 0.5), ("release", 0.08)],
+    ),
+    preset(
+        K::ParametricEq,
+        "Vocal Presence",
+        &[("band1_freq", 100.0), ("band1_gain", -6.0), ("band3_freq", 3000.0), ("band3_gain", 3.0), ("band3_q", 1.2), ("band5_gain", 2.0)],
+    ),
+    preset(K::ParametricEq, "Bass Boost", &[("band1_freq", 90.0), ("band1_gain", 5.0), ("band2_freq", 300.0), ("band2_gain", -2.0)]),
+    preset(
+        K::ParametricEq,
+        "Small Speaker",
+        &[
+            ("band1_freq", 400.0),
+            ("band1_gain", -18.0),
+            ("band3_freq", 1500.0),
+            ("band3_gain", 6.0),
+            ("band3_q", 0.8),
+            ("band5_freq", 3000.0),
+            ("band5_gain", -18.0),
+        ],
+    ),
+    preset(K::ParametricEq, "Smile", &[("band1_gain", 4.0), ("band3_freq", 700.0), ("band3_gain", -4.0), ("band3_q", 0.8), ("band5_gain", 4.0)]),
 ];
 
 /// The factory presets of one plugin kind.
 pub fn of(kind: PluginKind) -> impl Iterator<Item = &'static Preset> {
     FACTORY.iter().filter(move |p| p.kind == kind)
+}
+
+/// The Parametric EQ's summed response at `sample_rate`: gain in dB by frequency, for drawing
+/// its curve. It is here because presets are where the UI already meets plugin maths.
+pub fn eq_response(plugin: &Plugin, sample_rate: f32) -> impl Fn(f32) -> f32 {
+    let bands: [Biquad; peq::BANDS] = std::array::from_fn(|n| {
+        let mut band = Biquad::default();
+        band.set(BiquadKind::eq_band(n, peq::BANDS), plugin.get(peq::FREQ + n), plugin.get(peq::Q + n), plugin.get(peq::GAIN + n), sample_rate);
+        band
+    });
+    move |hz| bands.iter().map(|b| b.magnitude_db(hz, sample_rate)).sum()
 }
 
 fn list(_: &mut Session, p: &Value) -> Result<Value> {
@@ -199,6 +302,15 @@ mod tests {
         let n = seen.len();
         seen.dedup();
         assert_eq!(seen.len(), n, "preset names are unique per plugin");
+    }
+
+    #[test]
+    fn eq_response_is_the_sum_of_the_bands() {
+        let mut eq = Plugin::new(PluginKind::ParametricEq);
+        assert!([20.0, 1000.0, 20000.0].into_iter().all(|hz| eq_response(&eq, 48000.0)(hz).abs() < 1e-3), "flat by default");
+        load(&mut eq, "Smile").unwrap();
+        let curve = eq_response(&eq, 48000.0);
+        assert!((curve(700.0) + 4.0).abs() < 0.5 && curve(25.0) > 3.0 && curve(19000.0) > 3.0, "{} {} {}", curve(25.0), curve(700.0), curve(19000.0));
     }
 
     #[test]

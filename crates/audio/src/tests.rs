@@ -232,3 +232,186 @@ fn feedback_loops_and_stale_sends_in_a_file_render_finite_audio() {
     p.mixer.truncate(2);
     assert!(pattern(&p).channels.iter().flatten().all(|s| s.is_finite()));
 }
+
+// ---- sampler depth, wavetable, parametric EQ ----
+
+use loopcraft_project::{parametric_eq as peq, sampler, wavetable as wt};
+
+fn plugin_with(kind: PluginKind, set: &[(usize, f32)]) -> Plugin {
+    let mut plugin = Plugin::new(kind);
+    for &(i, v) in set {
+        assert!(plugin.set(i, v));
+    }
+    plugin
+}
+
+/// A sampler voice at 8 kHz on the root key, as left-side samples (at most `max`).
+fn sampler_voice(set: &[(usize, f32)], sample: Vec<f32>, gate: f64, max: usize) -> Vec<f32> {
+    let mut b = SampleBank::new();
+    b.insert("s".into(), Arc::new(AudioBuffer { sample_rate: 8000, channels: vec![sample] }));
+    let ch = Channel { plugin: Plugin { sample: "s".into(), ..plugin_with(PluginKind::Sampler, set) }, ..Channel::default() };
+    let Some(mut v) = voice::Voice::new(0, &ch, &b, 8000.0, 60, 1.0, 0.0, 0, gate, 0.0) else { return Vec::new() };
+    std::iter::from_fn(|| v.next()).take(max).map(|(l, _)| l).collect()
+}
+
+fn ramp(frames: usize) -> Vec<f32> {
+    (0..frames).map(|i| i as f32 / frames as f32).collect()
+}
+
+fn biggest_step(x: &[f32]) -> f32 {
+    x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+}
+
+#[test]
+fn sampler_one_shots_play_the_region_forwards_or_backwards() {
+    let shot = |set: &[(usize, f32)], frames: usize| sampler_voice(set, ramp(frames), 100.0, 9999);
+    assert_eq!(shot(&[], 4), [0.0, 0.25, 0.5, 0.75], "the defaults play the sample as it is");
+    assert_eq!(shot(&[(sampler::REVERSE, 1.0)], 4), [0.75, 0.5, 0.25, 0.0], "reverse plays the last sample first");
+    let middle = [0.25, 0.375, 0.5, 0.625];
+    assert_eq!(shot(&[(sampler::START, 0.25), (sampler::END, 0.75)], 8), middle);
+    assert_eq!(shot(&[(sampler::START, 0.75), (sampler::END, 0.25)], 8), middle, "a start after the end swaps them");
+    assert_eq!(shot(&[(sampler::START, 0.75), (sampler::END, 0.25), (sampler::REVERSE, 1.0)], 8), [0.625, 0.5, 0.375, 0.25]);
+    assert!(shot(&[(sampler::START, 0.5), (sampler::END, 0.5)], 8).is_empty(), "an empty region is silent");
+    assert!(shot(&[], 0).is_empty(), "so is an empty sample");
+
+    let loud = shot(&[(sampler::GAIN, 6.0206)], 4);
+    assert!((loud[2] - 1.0).abs() < 1e-3, "+6 dB doubles: {loud:?}");
+    let sharp = shot(&[(sampler::TUNE, 100.0)], 800).len();
+    assert!((750..=760).contains(&sharp), "a semitone up is about 6% shorter: {sharp}");
+
+    // Declick at 10 ms is 80 frames at 8 kHz, in and out.
+    let soft = sampler_voice(&[(sampler::DECLICK, 10.0)], vec![1.0; 800], 100.0, 9999);
+    assert_eq!((soft.len(), soft[0]), (800, 0.0));
+    assert!((soft[40] - 0.5).abs() < 0.02 && soft[400] == 1.0 && (soft[759] - 0.5).abs() < 0.02 && soft[799] < 0.02, "{} {}", soft[40], soft[759]);
+    assert!(biggest_step(&soft) < 0.02);
+}
+
+#[test]
+fn sampler_loops_keep_sounding_past_the_end_without_a_click() {
+    let held = |set: &[(usize, f32)]| sampler_voice(set, ramp(800), f64::INFINITY, 4000);
+    assert_eq!(held(&[]).len(), 800, "without a loop the voice ends with the sample");
+
+    let forward = held(&[(sampler::LOOP, 1.0)]);
+    assert_eq!(forward.len(), 4000, "a loop sounds for as long as the note is held");
+    assert!(forward[3200..].iter().map(|s| s * s).sum::<f32>() > 50.0);
+    // The ramp jumps from 1 to 0 at the seam: that step is spread over 5 ms (40 frames).
+    assert!(biggest_step(&forward[100..]) < 0.03, "{}", biggest_step(&forward[100..]));
+    assert!((forward[1200] - 0.5).abs() < 0.01 && (forward[3600] - 0.5).abs() < 0.01, "the loop keeps its length");
+
+    let bounce = held(&[(sampler::LOOP, 2.0)]);
+    assert_eq!(bounce.len(), 4000);
+    assert!((bounce[1000] - 0.75).abs() < 0.01 && (bounce[2000] - 0.5).abs() < 0.01, "back down, then up again: {} {}", bounce[1000], bounce[2000]);
+    assert!(biggest_step(&bounce[100..]) < 0.005);
+
+    // A loop inside the region: once in, the read head stays between the loop points.
+    let inner = held(&[(sampler::LOOP, 1.0), (sampler::LOOP_START, 0.5), (sampler::LOOP_END, 0.75), (sampler::REVERSE, 1.0)]);
+    assert!(inner.len() == 4000 && inner[400..].iter().all(|s| (0.45..0.8).contains(s)));
+    // Loop points too close to loop end the voice with the sample; a looped step ends after its gate.
+    assert_eq!(held(&[(sampler::LOOP, 1.0), (sampler::LOOP_START, 0.5), (sampler::LOOP_END, 0.5)]).len(), 800);
+    let stepped = sampler_voice(&[(sampler::LOOP, 1.0)], ramp(800), 100.0, 40000).len();
+    assert!(stepped < 2000, "a looped note still ends: {stepped}");
+}
+
+fn wavetable_voice(set: &[(usize, f32)], key: u8, frames: usize) -> Vec<(f32, f32)> {
+    let ch = Channel { plugin: plugin_with(PluginKind::Wavetable, set), ..Channel::default() };
+    let mut v = voice::Voice::new(0, &ch, &SampleBank::new(), 44100.0, key, 1.0, 0.0, 0, f64::INFINITY, 0.0).unwrap();
+    (0..frames).map(|_| v.next().unwrap()).collect()
+}
+
+#[test]
+fn wavetable_is_finite_audible_and_stereo_only_with_spread() {
+    for table in 0..wavetable::TABLES {
+        for position in [0.0, 0.33, 0.5, 1.0] {
+            for key in [12, 60, 127] {
+                let out = wavetable_voice(&[(wt::TABLE, table as f32), (wt::POSITION, position), (wt::LFO_DEPTH, 1.0), (wt::LFO_RATE, 20.0)], key, 4000);
+                let peak = out.iter().fold(0.0f32, |m, (l, r)| m.max(l.abs()).max(r.abs()));
+                assert!(out.iter().all(|(l, r)| l.is_finite() && r.is_finite()));
+                assert!(peak > 0.05 && peak <= 0.5, "table {table} at {position}, key {key}: peak {peak}");
+                assert!(out.iter().all(|(l, r)| l == r), "one voice sits in the centre");
+            }
+        }
+    }
+    let wide = wavetable_voice(&[(wt::UNISON, 6.0), (wt::SPREAD, 1.0), (wt::DETUNE, 0.5), (wt::CUTOFF, 0.7), (wt::RESONANCE, 0.9)], 48, 20000);
+    assert!(wide.iter().all(|(l, r)| l.is_finite() && r.is_finite() && l.abs() <= 1.0 && r.abs() <= 1.0));
+    let side = wide.iter().map(|(l, r)| (l - r).powi(2)).sum::<f32>();
+    let mid = wide.iter().map(|(l, r)| (l + r).powi(2)).sum::<f32>();
+    assert!(side > mid * 0.05, "spread voices differ between the sides: side {side}, mid {mid}");
+    let narrow = wavetable_voice(&[(wt::UNISON, 6.0), (wt::SPREAD, 0.0), (wt::DETUNE, 0.5)], 48, 4000);
+    assert!(narrow.iter().all(|(l, r)| l == r) && narrow.iter().any(|(l, _)| l.abs() > 0.05), "no spread is mono");
+}
+
+/// The share of a signal's energy further than eight bins from every harmonic of `hz`, and the
+/// second harmonic's energy relative to the first (Hann window, plain DFT).
+fn off_harmonic_share(x: &[f32], hz: f32, sr: f32) -> (f32, f32) {
+    let n = x.len();
+    let turn: Vec<(f32, f32)> = (0..n).map(|i| (std::f32::consts::TAU * i as f32 / n as f32).sin_cos()).collect();
+    let windowed: Vec<f32> = x.iter().zip(&turn).map(|(s, (_, cos))| s * 0.5 * (1.0 - cos)).collect();
+    let (mut on, mut off, mut first, mut second) = (0.0, 0.0, 0.0, 0.0);
+    for bin in 1..n / 2 {
+        let (re, im) = windowed.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, s)| (re + s * turn[bin * i % n].1, im + s * turn[bin * i % n].0));
+        let power = re * re + im * im;
+        let harmonic = (bin as f32 * sr / n as f32 / hz).round();
+        if harmonic >= 1.0 && (bin as f32 - harmonic * hz * n as f32 / sr).abs() <= 8.0 {
+            on += power;
+            match harmonic as usize {
+                1 => first += power,
+                2 => second += power,
+                _ => {}
+            }
+        } else {
+            off += power;
+        }
+    }
+    (off / (on + off), second / first)
+}
+
+#[test]
+fn wavetable_does_not_alias_at_a_high_note() {
+    // Key 108 is 4186 Hz: at 44.1 kHz only five harmonics fit under Nyquist, and whatever is not
+    // on a harmonic is aliasing (or interpolation noise).
+    let (sr, key) = (44100.0, 108);
+    let hz = note_hz(f32::from(key));
+    let steady = |set: &[(usize, f32)]| -> Vec<f32> {
+        let held = [set, &[(wt::ATTACK, 0.0), (wt::SUSTAIN, 1.0)]].concat();
+        wavetable_voice(&held, key, 6048)[4000..].iter().map(|(l, _)| *l).collect()
+    };
+    for (table, position) in [(0.0, 0.667), (0.0, 1.0), (1.0, 0.9), (2.0, 1.0), (3.0, 1.0)] {
+        let (off, _) = off_harmonic_share(&steady(&[(wt::TABLE, table), (wt::POSITION, position)]), hz, sr);
+        assert!(off < 1e-3, "table {table} at {position}: {off} of the energy is off the harmonics");
+    }
+    // The saw keeps the overtones that fit (it is not simply turned into a sine)…
+    let (_, second) = off_harmonic_share(&steady(&[(wt::POSITION, 0.667)]), hz, sr);
+    assert!(second > 0.15, "second harmonic: {second}");
+    // …and the check has teeth: a naive saw at the same pitch fails it by a wide margin.
+    let naive: Vec<f32> = (0..2048).map(|i| 2.0 * (i as f32 * hz / sr).fract() - 1.0).collect();
+    assert!(off_harmonic_share(&naive, hz, sr).0 > 0.02, "{}", off_harmonic_share(&naive, hz, sr).0);
+}
+
+#[test]
+fn parametric_eq_boosts_and_cuts_where_set() {
+    // Steady-state gain in dB of a sine at `hz` through the equalizer.
+    let gain_at = |set: &[(usize, f32)], hz: f32| {
+        let slot = [EffectSlot { plugin: plugin_with(PluginKind::ParametricEq, set), ..EffectSlot::default() }];
+        let sr = 44100.0;
+        let mut l: Vec<f32> = (0..22050).map(|i| 0.25 * (std::f32::consts::TAU * hz * i as f32 / sr).sin()).collect();
+        let mut r = l.clone();
+        let mut chain = fx::FxChain::default();
+        for (l, r) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+            chain.process(&slot, l, r, sr, 120.0);
+        }
+        assert_eq!(l, r, "both sides get the same curve");
+        loopcraft_dsp::gain_to_db(l[11025..].iter().fold(0.0f32, |m, s| m.max(s.abs())) / 0.25)
+    };
+    let near = |db: f32, want: f32| (db - want).abs() < 0.3;
+    assert!(near(gain_at(&[], 1000.0), 0.0), "flat by default");
+    let boost = [(peq::FREQ + 2, 1000.0), (peq::GAIN + 2, 12.0), (peq::Q + 2, 2.0)];
+    assert!(near(gain_at(&boost, 1000.0), 12.0), "{}", gain_at(&boost, 1000.0));
+    assert!(near(gain_at(&boost, 60.0), 0.0) && near(gain_at(&boost, 12000.0), 0.0), "and only there");
+    let cut = [(peq::FREQ + 3, 4000.0), (peq::GAIN + 3, -12.0)];
+    assert!(near(gain_at(&cut, 4000.0), -12.0) && near(gain_at(&cut, 100.0), 0.0));
+    let shelves = [(peq::FREQ, 200.0), (peq::GAIN, 6.0), (peq::FREQ + 4, 5000.0), (peq::GAIN + 4, -9.0)];
+    assert!(near(gain_at(&shelves, 30.0), 6.0) && near(gain_at(&shelves, 18000.0), -9.0) && near(gain_at(&shelves, 1000.0), 0.0));
+    // A narrow band reaches less far than a wide one.
+    let q = |q: f32| gain_at(&[(peq::FREQ + 1, 500.0), (peq::GAIN + 1, 12.0), (peq::Q + 1, q)], 1000.0);
+    assert!(q(0.3) > q(8.0) + 3.0, "{} vs {}", q(0.3), q(8.0));
+}

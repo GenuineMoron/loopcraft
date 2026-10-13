@@ -261,7 +261,29 @@ pub enum BiquadKind {
     HighShelf,
 }
 
+impl BiquadKind {
+    /// Band `n` of a `count`-band equalizer: a shelf at each end, peaks between.
+    pub fn eq_band(n: usize, count: usize) -> Self {
+        match n {
+            0 => BiquadKind::LowShelf,
+            n if n + 1 >= count => BiquadKind::HighShelf,
+            _ => BiquadKind::Peak,
+        }
+    }
+}
+
 impl Biquad {
+    /// Gain in dB at `hz`: the transfer function evaluated on the unit circle, in double
+    /// precision because numerator and denominator nearly cancel at low frequencies.
+    pub fn magnitude_db(&self, hz: f32, sample_rate: f32) -> f32 {
+        let w = std::f64::consts::TAU * f64::from(hz) / f64::from(sample_rate.max(1.0));
+        let ((s1, c1), (s2, c2)) = (w.sin_cos(), (2.0 * w).sin_cos());
+        let [b0, b1, b2, a1, a2] = [self.b0, self.b1, self.b2, self.a1, self.a2].map(f64::from);
+        let power = |re: f64, im: f64| re * re + im * im;
+        let ratio = power(b0 + b1 * c1 + b2 * c2, b1 * s1 + b2 * s2) / power(1.0 + a1 * c1 + a2 * c2, a1 * s1 + a2 * s2);
+        if ratio.is_finite() { (10.0 * ratio.max(1e-18).log10()) as f32 } else { 0.0 }
+    }
+
     pub fn set(&mut self, kind: BiquadKind, hz: f32, q: f32, gain_db: f32, sample_rate: f32) {
         let a = 10f32.powf(gain_db / 40.0);
         let w0 = TAU * hz.clamp(10.0, sample_rate * 0.49) / sample_rate;
@@ -482,6 +504,31 @@ mod tests {
         let mut o = Osc::default();
         let peak = (0..8820).map(|_| b.process(o.next(Wave::Sine, 1000.0 / 44100.0)).abs()).skip(4000).fold(0.0, f32::max);
         assert!((peak - db_to_gain(12.0)).abs() < 0.2, "{peak}");
+    }
+
+    #[test]
+    fn magnitude_response_matches_the_filter() {
+        let sr = 48000.0;
+        let band = |kind: BiquadKind, hz: f32, q: f32, db: f32| {
+            let mut b = Biquad::default();
+            b.set(kind, hz, q, db, sr);
+            b
+        };
+        let peak = band(BiquadKind::Peak, 1000.0, 1.0, 6.0);
+        assert!((peak.magnitude_db(1000.0, sr) - 6.0).abs() < 0.01, "{}", peak.magnitude_db(1000.0, sr));
+        assert!(peak.magnitude_db(20.0, sr).abs() < 0.05 && peak.magnitude_db(20000.0, sr).abs() < 0.05);
+        let cut = band(BiquadKind::Peak, 300.0, 2.0, -12.0);
+        assert!((cut.magnitude_db(300.0, sr) + 12.0).abs() < 0.01);
+        let low = band(BiquadKind::LowShelf, 200.0, 0.7, 6.0);
+        assert!((low.magnitude_db(20.0, sr) - 6.0).abs() < 0.1 && low.magnitude_db(10000.0, sr).abs() < 0.05);
+        assert!((low.magnitude_db(200.0, sr) - 3.0).abs() < 0.1, "a shelf is half-way at its corner");
+        let high = band(BiquadKind::HighShelf, 5000.0, 0.7, -9.0);
+        assert!((high.magnitude_db(20000.0, sr) + 9.0).abs() < 0.1 && high.magnitude_db(50.0, sr).abs() < 0.05);
+        // What it reports is what the filter does to a sine.
+        let (mut b, mut o) = (peak, Osc::default());
+        let heard = (0..9600).map(|_| b.process(o.next(Wave::Sine, 1500.0 / sr)).abs()).skip(4800).fold(0.0, f32::max);
+        assert!((gain_to_db(heard) - peak.magnitude_db(1500.0, sr)).abs() < 0.05);
+        assert_eq!([0, 1, 3, 4].map(|n| BiquadKind::eq_band(n, 5)), [BiquadKind::LowShelf, BiquadKind::Peak, BiquadKind::Peak, BiquadKind::HighShelf]);
     }
 
     #[test]
