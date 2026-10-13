@@ -1,7 +1,7 @@
 //! Mixer insert effects: per-slot state kept across blocks, rebuilt when the slot list changes.
 
 use loopcraft_dsp::{Biquad, BiquadKind, Compressor, DelayLine, Reverb, Svf, db_to_gain, svf_g};
-use loopcraft_project::{EffectSlot, PluginKind};
+use loopcraft_project::{EffectSlot, PluginKind, parametric_eq as peq};
 
 use crate::cutoff_hz;
 
@@ -9,6 +9,7 @@ enum State {
     Reverb(Box<Reverb>),
     Delay(Box<[DelayLine; 2]>),
     Eq([[Biquad; 3]; 2]),
+    ParametricEq([[Biquad; peq::BANDS]; 2]),
     Dynamics(Compressor),
     Filter([Svf; 2]),
     /// Chorus and flanger: a short modulated delay per side and the LFO phase.
@@ -47,6 +48,7 @@ impl FxChain {
                         State::Delay(Box::new([DelayLine::new(n), DelayLine::new(n)]))
                     }
                     PluginKind::Eq => State::Eq(Default::default()),
+                    PluginKind::ParametricEq => State::ParametricEq(Default::default()),
                     PluginKind::Compressor | PluginKind::Limiter => State::Dynamics(Compressor::default()),
                     PluginKind::Filter => State::Filter(Default::default()),
                     PluginKind::Chorus | PluginKind::Flanger => {
@@ -109,6 +111,15 @@ impl FxChain {
                         side[0].set(BiquadKind::LowShelf, 120.0, 0.7, p(0), sr);
                         side[1].set(BiquadKind::Peak, p(2), 0.9, p(1), sr);
                         side[2].set(BiquadKind::HighShelf, 8000.0, 0.7, p(3), sr);
+                    }
+                    let [bl, br] = bands;
+                    run(&mut |l, r| (bl.iter_mut().fold(l, |x, b| b.process(x)), br.iter_mut().fold(r, |x, b| b.process(x))));
+                }
+                (PluginKind::ParametricEq, State::ParametricEq(bands)) => {
+                    for side in bands.iter_mut() {
+                        for (n, band) in side.iter_mut().enumerate() {
+                            band.set(BiquadKind::eq_band(n, peq::BANDS), p(peq::FREQ + n), p(peq::Q + n), p(peq::GAIN + n), sr);
+                        }
                     }
                     let [bl, br] = bands;
                     run(&mut |l, r| (bl.iter_mut().fold(l, |x, b| b.process(x)), br.iter_mut().fold(r, |x, b| b.process(x))));

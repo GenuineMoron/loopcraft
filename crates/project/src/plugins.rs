@@ -32,6 +32,28 @@ pub mod sampler {
     pub const RELEASE: usize = 3;
     pub const ROOT: usize = 4;
     pub const ONE_SHOT: usize = 5;
+    pub const START: usize = 6;
+    pub const END: usize = 7;
+    /// 0 off, 1 forward, 2 ping-pong.
+    pub const LOOP: usize = 8;
+    pub const LOOP_START: usize = 9;
+    pub const LOOP_END: usize = 10;
+    pub const REVERSE: usize = 11;
+    pub const GAIN: usize = 12;
+    pub const TUNE: usize = 13;
+    pub const DECLICK: usize = 14;
+
+    /// The playable region and the loop region inside it, as ordered fractions of the sample
+    /// (a start after the end swaps the two; loop points outside the region move to its edge).
+    pub fn regions(p: &super::Plugin) -> ((f32, f32), (f32, f32)) {
+        let ordered = |a: usize, b: usize| {
+            let (x, y) = (p.get(a), p.get(b));
+            (x.min(y), x.max(y))
+        };
+        let (lo, hi) = ordered(START, END);
+        let (a, b) = ordered(LOOP_START, LOOP_END);
+        ((lo, hi), (a.clamp(lo, hi), b.clamp(lo, hi)))
+    }
 }
 
 /// Triple Osc parameter indexes; oscillator `i` starts at `i * OSC_STRIDE`.
@@ -49,6 +71,32 @@ pub mod osc3 {
     pub const RESONANCE: usize = 17;
 }
 
+/// Wavetable parameter indexes.
+pub mod wavetable {
+    pub const TABLE: usize = 0;
+    pub const POSITION: usize = 1;
+    pub const LFO_RATE: usize = 2;
+    pub const LFO_DEPTH: usize = 3;
+    /// A choice: the value is the voice count minus one.
+    pub const UNISON: usize = 4;
+    pub const DETUNE: usize = 5;
+    pub const SPREAD: usize = 6;
+    pub const CUTOFF: usize = 7;
+    pub const RESONANCE: usize = 8;
+    pub const ATTACK: usize = 9;
+    pub const DECAY: usize = 10;
+    pub const SUSTAIN: usize = 11;
+    pub const RELEASE: usize = 12;
+}
+
+/// Parametric EQ parameter indexes; band `n` (0-based) is at `FREQ + n`, `GAIN + n`, `Q + n`.
+pub mod parametric_eq {
+    pub const BANDS: usize = 5;
+    pub const FREQ: usize = 0;
+    pub const GAIN: usize = BANDS;
+    pub const Q: usize = 2 * BANDS;
+}
+
 /// Drum Synth parameter indexes.
 pub mod drum {
     pub const KIND: usize = 0;
@@ -64,6 +112,15 @@ const SAMPLER: &[ParamDesc] = &[
     p("release", "Release", 0.0, 4.0, 0.03),
     p("root", "Root key", 0.0, 127.0, 60.0),
     choice("one_shot", "One shot", OFF_ON, 1.0),
+    p("start", "Start", 0.0, 1.0, 0.0),
+    p("end", "End", 0.0, 1.0, 1.0),
+    choice("loop", "Loop", &["Off", "Forward", "Ping-pong"], 0.0),
+    p("loop_start", "Loop start", 0.0, 1.0, 0.0),
+    p("loop_end", "Loop end", 0.0, 1.0, 1.0),
+    choice("reverse", "Reverse", OFF_ON, 0.0),
+    p("gain", "Gain (dB)", -24.0, 24.0, 0.0),
+    p("tune", "Tune (cents)", -100.0, 100.0, 0.0),
+    p("declick", "Declick (ms)", 0.0, 20.0, 0.0),
 ];
 
 const TRIPLE_OSC: &[ParamDesc] = &[
@@ -162,6 +219,53 @@ const TREMOLO: &[ParamDesc] = &[p("rate", "Rate (Hz)", 0.1, 20.0, 5.0), p("depth
 
 const WIDENER: &[ParamDesc] = &[p("width", "Width", 0.0, 2.0, 1.3)];
 
+const WAVETABLE: &[ParamDesc] = &[
+    choice("table", "Table", &["Shapes", "Pulse width", "Formant", "Harmonics"], 0.0),
+    p("position", "Position", 0.0, 1.0, 0.5),
+    p("lfo_rate", "LFO rate (Hz)", 0.05, 20.0, 1.0),
+    p("lfo_depth", "LFO depth", 0.0, 1.0, 0.0),
+    choice("unison", "Unison", &["1 voice", "2 voices", "3 voices", "4 voices", "5 voices", "6 voices", "7 voices"], 0.0),
+    p("detune", "Detune", 0.0, 1.0, 0.25),
+    p("spread", "Stereo spread", 0.0, 1.0, 0.5),
+    p("cutoff", "Cutoff", 0.0, 1.0, 1.0),
+    p("resonance", "Resonance", 0.0, 1.0, 0.0),
+    ENVELOPE[0],
+    ENVELOPE[1],
+    ENVELOPE[2],
+    ENVELOPE[3],
+];
+
+const fn freq(id: &'static str, name: &'static str, default: f32) -> ParamDesc {
+    p(id, name, 20.0, 20000.0, default)
+}
+
+const fn gain(id: &'static str, name: &'static str) -> ParamDesc {
+    p(id, name, -18.0, 18.0, 0.0)
+}
+
+const fn q(id: &'static str, name: &'static str, default: f32) -> ParamDesc {
+    p(id, name, 0.1, 10.0, default)
+}
+
+/// Low shelf, three peaks, high shelf: a row of frequencies, a row of gains, a row of Qs.
+const PARAMETRIC_EQ: &[ParamDesc] = &[
+    freq("band1_freq", "Low freq", 80.0),
+    freq("band2_freq", "Band 2 freq", 250.0),
+    freq("band3_freq", "Band 3 freq", 1000.0),
+    freq("band4_freq", "Band 4 freq", 4000.0),
+    freq("band5_freq", "High freq", 10000.0),
+    gain("band1_gain", "Low gain"),
+    gain("band2_gain", "Band 2 gain"),
+    gain("band3_gain", "Band 3 gain"),
+    gain("band4_gain", "Band 4 gain"),
+    gain("band5_gain", "High gain"),
+    q("band1_q", "Low Q", 0.7),
+    q("band2_q", "Band 2 Q", 1.0),
+    q("band3_q", "Band 3 Q", 1.0),
+    q("band4_q", "Band 4 Q", 1.0),
+    q("band5_q", "High Q", 0.7),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PluginKind {
@@ -184,6 +288,8 @@ pub enum PluginKind {
     Bitcrusher,
     Tremolo,
     Widener,
+    Wavetable,
+    ParametricEq,
 }
 
 impl PluginKind {
@@ -207,10 +313,13 @@ impl PluginKind {
         PluginKind::Bitcrusher,
         PluginKind::Tremolo,
         PluginKind::Widener,
+        PluginKind::Wavetable,
+        PluginKind::ParametricEq,
     ];
 
     pub fn is_generator(self) -> bool {
-        matches!(self, PluginKind::Sampler | PluginKind::TripleOsc | PluginKind::DrumSynth | PluginKind::Pluck | PluginKind::Fm | PluginKind::SuperSaw)
+        use PluginKind::*;
+        matches!(self, Sampler | TripleOsc | DrumSynth | Pluck | Fm | SuperSaw | Wavetable)
     }
 
     pub fn label(self) -> &'static str {
@@ -234,6 +343,8 @@ impl PluginKind {
             PluginKind::Bitcrusher => "Bitcrusher",
             PluginKind::Tremolo => "Tremolo",
             PluginKind::Widener => "Stereo Widener",
+            PluginKind::Wavetable => "Wavetable",
+            PluginKind::ParametricEq => "Parametric EQ",
         }
     }
 
@@ -259,6 +370,8 @@ impl PluginKind {
             PluginKind::Bitcrusher => "bitcrusher",
             PluginKind::Tremolo => "tremolo",
             PluginKind::Widener => "widener",
+            PluginKind::Wavetable => "wavetable",
+            PluginKind::ParametricEq => "parametric-eq",
         }
     }
 
@@ -287,6 +400,8 @@ impl PluginKind {
             PluginKind::Bitcrusher => BITCRUSHER,
             PluginKind::Tremolo => TREMOLO,
             PluginKind::Widener => WIDENER,
+            PluginKind::Wavetable => WAVETABLE,
+            PluginKind::ParametricEq => PARAMETRIC_EQ,
         }
     }
 

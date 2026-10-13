@@ -1,16 +1,25 @@
 //! Plugin editor windows. One generic editor serves every instrument and effect: it lays out a
-//! knob (or a stepped selector) per entry of the plugin's parameter table.
+//! knob (or a stepped selector) per entry of the plugin's parameter table. The sampler adds its
+//! waveform with the play and loop regions, the parametric equalizer its response curve with a
+//! handle per band.
 
-use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
-use loopcraft_project::{Plugin, PluginKind};
+use egui::{Align2, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use loopcraft_project::{Plugin, PluginKind, parametric_eq as peq, sampler};
 use serde_json::{Value, json};
 
-use crate::theme::{self as t, font};
+use crate::theme::{self as t, font, line};
 use crate::{FileDialog, LoopcraftApp, PluginTarget, mixer, widgets};
 
 const CELL: egui::Vec2 = vec2(74.0, 76.0);
 const COLUMNS: usize = 6;
 const PRESET_ROW: f32 = 28.0;
+const WAVE_H: f32 = 66.0;
+const EQ_H: f32 = 150.0;
+/// The equalizer display's axes: 20 Hz–20 kHz on a logarithmic scale, ±18 dB.
+const EQ_HZ: (f32, f32) = (20.0, 20000.0);
+const EQ_DB: f32 = 18.0;
+/// The sample rate the curve is drawn for: across the audible band it looks alike at any real one.
+const EQ_RATE: f32 = 48000.0;
 
 pub fn show_windows(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let project = app.session.project.clone();
@@ -52,14 +61,32 @@ fn param_command(target: PluginTarget) -> (&'static str, Value) {
     }
 }
 
+/// Sets one parameter of `target` through its command; `id` names the control, so a drag on it
+/// is one undo step.
+fn set_param(app: &mut LoopcraftApp, target: PluginTarget, id: &str, param: &str, value: f32) {
+    let (command, mut params) = param_command(target);
+    params["param"] = json!(param);
+    params["value"] = json!(value);
+    params["drag"] = json!(app.drag_key(id));
+    app.exec(command, params);
+}
+
 fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Plugin) {
     let params = plugin.kind.params();
-    let rows = params.len().div_ceil(COLUMNS);
-    let sampler = plugin.kind == PluginKind::Sampler;
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(CELL.x * COLUMNS.min(params.len()).max(4) as f32 + 12.0, CELL.y * rows as f32 + PRESET_ROW + if sampler { 84.0 } else { 12.0 }),
-        Sense::hover(),
-    );
+    let (sampler, eq) = (plugin.kind == PluginKind::Sampler, plugin.kind == PluginKind::ParametricEq);
+    // The equalizer's table is a row per property, so each column of knobs is a band.
+    let columns = if eq { peq::BANDS } else { COLUMNS };
+    let rows = params.len().div_ceil(columns);
+    // What sits between the preset row and the knobs.
+    let display = if sampler {
+        WAVE_H + 6.0
+    } else if eq {
+        EQ_H + 6.0
+    } else {
+        0.0
+    };
+    let (rect, _) = ui
+        .allocate_exact_size(vec2(CELL.x * columns.min(params.len()).max(4) as f32 + 12.0, CELL.y * rows as f32 + PRESET_ROW + display + 12.0), Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
     let tag = format!("plugin.{target:?}");
@@ -92,11 +119,14 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
     top += PRESET_ROW;
 
     if sampler {
-        let wave = Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, 66.0));
+        let wave = Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, WAVE_H));
         let resp = widgets::hit(app, ui, &format!("{tag}.sample"), wave, Sense::click(), "Sample: click to load an audio file");
         widgets::lcd(&p, wave, "", 10.0, t::TEXT(), Align2::LEFT_TOP);
         match app.session.sample(&plugin.sample) {
-            Some(buf) => waveform(&p, wave.shrink(3.0), buf.channels.first().map_or(&[][..], Vec::as_slice)),
+            Some(buf) => {
+                waveform(&p, wave.shrink(3.0), buf.channels.first().map_or(&[][..], Vec::as_slice));
+                sample_regions(&p, wave.shrink(3.0), plugin);
+            }
             None => {
                 p.text(
                     wave.center(),
@@ -115,18 +145,24 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
         {
             app.exec("channel.sample", json!({"channel": i, "path": path}));
         }
-        top += 72.0;
     }
+    if eq {
+        equalizer(app, ui, Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, EQ_H)), target, &tag, plugin);
+    }
+    top += display;
 
     for (i, d) in params.iter().enumerate() {
-        let cell = Rect::from_min_size(pos2(rect.left() + 6.0 + CELL.x * (i % COLUMNS) as f32, top + CELL.y * (i / COLUMNS) as f32), CELL);
+        let cell = Rect::from_min_size(pos2(rect.left() + 6.0 + CELL.x * (i % columns) as f32, top + CELL.y * (i / columns) as f32), CELL);
         let value = plugin.get(i);
         let id = format!("{tag}.{}", d.id);
         let mut new = None;
         let shown = if d.choices.is_empty() {
-            let norm = |v: f32| (v - d.min) / (d.max - d.min).max(1e-9);
+            // A range of many octaves (a frequency in Hz) turns logarithmically.
+            let octaves = if d.min > 0.0 && d.max / d.min >= 500.0 { (d.max / d.min).log2() } else { 0.0 };
+            let norm = |v: f32| if octaves > 0.0 { (v / d.min).log2() / octaves } else { (v - d.min) / (d.max - d.min).max(1e-9) };
             let knob = Rect::from_center_size(pos2(cell.center().x, cell.top() + 22.0), vec2(34.0, 34.0));
-            new = widgets::knob(app, ui, &id, knob, norm(value), norm(d.default), d.name).map(|n| d.min + n * (d.max - d.min));
+            new = widgets::knob(app, ui, &id, knob, norm(value), norm(d.default), d.name)
+                .map(|n| if octaves > 0.0 { d.min * 2f32.powf(n * octaves) } else { d.min + n * (d.max - d.min) });
             if value.abs() >= 100.0 { format!("{value:.0}") } else { format!("{value:.2}") }
         } else {
             let selector = Rect::from_center_size(pos2(cell.center().x, cell.top() + 22.0), vec2(CELL.x - 8.0, 22.0));
@@ -145,11 +181,102 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
         p.text(pos2(cell.center().x, cell.top() + 48.0), Align2::CENTER_CENTER, d.name, font(10.0), t::TEXT());
         p.text(pos2(cell.center().x, cell.top() + 61.0), Align2::CENTER_CENTER, shown, font(9.0), t::TEXT_DIM());
         if let Some(v) = new {
-            let (command, mut params) = param_command(target);
-            params["param"] = json!(d.id);
-            params["value"] = json!(v);
-            params["drag"] = json!(app.drag_key(&id));
-            app.exec(command, params);
+            set_param(app, target, &id, d.id, v);
+        }
+    }
+}
+
+/// The sampler's regions over its waveform: what lies outside start–end is dimmed, the loop is a
+/// tinted band.
+fn sample_regions(p: &egui::Painter, rect: Rect, plugin: &Plugin) {
+    let ((start, end), (from, to)) = sampler::regions(plugin);
+    let x = |fraction: f32| rect.left() + rect.width() * fraction;
+    let band = |a: f32, b: f32| Rect::from_min_max(pos2(x(a), rect.top()), pos2(x(b), rect.bottom()));
+    for outside in [band(0.0, start), band(end, 1.0)] {
+        p.rect_filled(outside, 0.0, t::INSET_DARK().gamma_multiply(0.8));
+    }
+    let mode = plugin.get(sampler::LOOP) as usize;
+    if mode > 0 {
+        let looped = band(from, to);
+        p.rect_filled(looped, 0.0, t::ACCENT().gamma_multiply(0.2));
+        for edge in [looped.left(), looped.right()] {
+            p.vline(edge, rect.y_range(), line(t::ACCENT()));
+        }
+        let label = if mode == 2 { "PING-PONG" } else { "LOOP" };
+        p.with_clip_rect(rect).text(looped.center_bottom() - vec2(0.0, 1.0), Align2::CENTER_BOTTOM, label, font(8.5), t::ACCENT());
+    }
+    for (edge, label, align) in [(x(start), "S", Align2::LEFT_BOTTOM), (x(end), "E", Align2::RIGHT_BOTTOM)] {
+        p.vline(edge, rect.y_range(), line(t::TEXT()));
+        p.text(pos2(edge + if align == Align2::LEFT_BOTTOM { 3.0 } else { -3.0 }, rect.bottom() - 1.0), align, label, font(8.5), t::TEXT());
+    }
+}
+
+/// The parametric equalizer's display: the summed response of its bands, and a handle per band
+/// to drag (frequency across, gain up and down; the wheel or Shift+drag sets Q).
+fn equalizer(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, target: PluginTarget, tag: &str, plugin: &Plugin) {
+    let p = ui.painter().clone();
+    widgets::lcd(&p, rect, "", 10.0, t::TEXT(), Align2::LEFT_TOP);
+    let plot = rect.shrink(9.0);
+    let octaves = (EQ_HZ.1 / EQ_HZ.0).log2();
+    let hz_at = |fraction: f32| EQ_HZ.0 * 2f32.powf(octaves * fraction.clamp(0.0, 1.0));
+    let x_of = |hz: f32| plot.left() + plot.width() * (hz / EQ_HZ.0).log2() / octaves;
+    let y_of = |db: f32| plot.center().y - (db / EQ_DB).clamp(-1.0, 1.0) * plot.height() / 2.0;
+
+    let grid = |strength: f32| line(t::TEXT_DIM().gamma_multiply(strength));
+    for (hz, label) in [(100.0, "100"), (1000.0, "1k"), (10000.0, "10k")] {
+        p.vline(x_of(hz), plot.y_range(), grid(0.22));
+        p.text(pos2(x_of(hz) + 3.0, rect.bottom() - 2.0), Align2::LEFT_BOTTOM, label, font(8.5), t::TEXT_DIM());
+    }
+    for db in [-12.0, 0.0, 12.0] {
+        p.hline(plot.x_range(), y_of(db), grid(if db == 0.0 { 0.5 } else { 0.22 }));
+        p.text(
+            pos2(rect.left() + 3.0, y_of(db) - 1.0),
+            Align2::LEFT_BOTTOM,
+            if db == 0.0 { "0".to_string() } else { format!("{db:+.0}") },
+            font(8.5),
+            t::TEXT_DIM(),
+        );
+    }
+
+    let response = loopcraft_engine::presets::eq_response(plugin, EQ_RATE);
+    let steps = ((plot.width() / 2.0) as usize).max(1);
+    let curve: Vec<Pos2> = (0..=steps).map(|i| i as f32 / steps as f32).map(|f| pos2(plot.left() + plot.width() * f, y_of(response(hz_at(f))))).collect();
+    p.add(Shape::line(curve, Stroke::new(1.8, t::ACCENT())));
+
+    let (shift, wheel) = ui.input(|i| (i.modifiers.shift, i.smooth_scroll_delta.y));
+    for n in 0..peq::BANDS {
+        let (freq, gain, q) = (peq::FREQ + n, peq::GAIN + n, peq::Q + n);
+        let centre = pos2(x_of(plugin.get(freq)), y_of(plugin.get(gain)));
+        let id = format!("{tag}.band{}", n + 1);
+        let hint = "Drag: frequency and gain. Wheel or Shift+drag: Q. Double-click: reset the band";
+        let resp = widgets::hit(app, ui, &id, Rect::from_center_size(centre, vec2(18.0, 18.0)), Sense::click_and_drag(), hint);
+        let near = widgets::hover(&p, &resp);
+        p.circle_filled(centre + vec2(0.0, 1.5), 7.5, t::BORDER().gamma_multiply(0.6));
+        p.circle_filled(centre, 7.5, t::BORDER());
+        p.circle_filled(centre, 6.5, widgets::tint(t::LED(), 0.35 * near));
+        p.text(centre, Align2::CENTER_CENTER, (n + 1).to_string(), font(9.5), t::TEXT_DARK());
+
+        let mut set = |index: usize, value: f32| {
+            if let Some(d) = plugin.kind.params().get(index) {
+                set_param(app, target, &id, d.id, value);
+            }
+        };
+        let default = |index: usize| plugin.kind.params().get(index).map_or(0.0, |d| d.default);
+        if resp.double_clicked() {
+            for index in [freq, gain, q] {
+                set(index, default(index));
+            }
+        } else if resp.dragged() && shift {
+            if resp.drag_delta().y != 0.0 {
+                set(q, plugin.get(q) * 2f32.powf(-resp.drag_delta().y / 40.0));
+            }
+        } else if resp.dragged()
+            && let Some(at) = resp.interact_pointer_pos()
+        {
+            set(freq, hz_at((at.x - plot.left()) / plot.width()));
+            set(gain, ((plot.center().y - at.y) / (plot.height() / 2.0)).clamp(-1.0, 1.0) * EQ_DB);
+        } else if resp.hovered() && wheel != 0.0 {
+            set(q, plugin.get(q) * 2f32.powf(wheel / 120.0));
         }
     }
 }

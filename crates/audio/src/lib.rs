@@ -11,6 +11,7 @@ use loopcraft_project::{ClipSource, PPQ, Project, Tick};
 
 mod fx;
 mod voice;
+mod wavetable;
 
 use fx::FxChain;
 use voice::Voice;

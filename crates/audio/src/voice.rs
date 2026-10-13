@@ -3,10 +3,110 @@
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
-use loopcraft_dsp::{Adsr, AudioBuffer, Env, Noise, Osc, Svf, Wave, note_hz, svf_g};
-use loopcraft_project::{Channel, PluginKind, drum, osc3, sampler};
+use loopcraft_dsp::{Adsr, AudioBuffer, Env, Noise, Osc, Svf, Wave, db_to_gain, note_hz, svf_g};
+use loopcraft_project::{Channel, Plugin, PluginKind, drum, osc3, sampler, wavetable as wt};
 
+use crate::wavetable::Scanner;
 use crate::{SampleBank, cutoff_hz, key_ratio};
+
+/// How long the step at a loop seam takes to fade out, in seconds.
+const SEAM_SECS: f32 = 0.005;
+
+/// A sampler voice's read head: a region of the sample played forwards or backwards, once or
+/// around a loop.
+struct Playhead {
+    buf: Arc<AudioBuffer>,
+    pos: f64,
+    /// Source frames per output frame; negative while it runs backwards.
+    step: f64,
+    /// The playable region in source frames, end exclusive.
+    span: (f64, f64),
+    /// The loop region in source frames, and whether it bounces (ping-pong) instead of wrapping.
+    looped: Option<(f64, f64, bool)>,
+    gain: f32,
+    /// The last frame put out, and what is left of the step at the last loop wrap: the jump per
+    /// side and how much of it is still applied (1 → 0). Fading the step out instead of
+    /// overlapping two reads keeps the loop its exact length and leaves a seamless loop untouched.
+    last: (f32, f32),
+    seam: (f32, f32, f32),
+    seam_dec: f32,
+    /// Declick: output frames played, the fade's slope per output frame and per source frame
+    /// left (0 = off).
+    age: f32,
+    fade: f32,
+    fade_out: f64,
+}
+
+impl Playhead {
+    fn new(p: &Plugin, buf: Arc<AudioBuffer>, ratio: f32, sr: f32, skip_secs: f64) -> Self {
+        let (frames, rate) = (buf.frames() as f64, f64::from(buf.sample_rate));
+        let ((lo, hi), (a, b)) = sampler::regions(p);
+        let at = |fraction: f32| f64::from(fraction) * frames;
+        let (span, mode) = ((at(lo), at(hi)), p.get(sampler::LOOP) as usize);
+        let reverse = p.get(sampler::REVERSE) >= 0.5;
+        let speed = rate / f64::from(sr) * f64::from(ratio);
+        let skip = skip_secs.max(0.0) * rate;
+        let fade = match p.get(sampler::DECLICK) {
+            ms if ms > 0.0 => 1000.0 / (ms * sr),
+            _ => 0.0,
+        };
+        Playhead {
+            buf,
+            pos: if reverse { span.1 - 1.0 - skip } else { span.0 + skip },
+            step: if reverse { -speed } else { speed },
+            span,
+            // A loop needs at least two frames to go around.
+            looped: (mode > 0 && at(b) - at(a) >= 2.0).then(|| (at(a), at(b), mode == 2)),
+            gain: db_to_gain(p.get(sampler::GAIN)),
+            last: (0.0, 0.0),
+            seam: (0.0, 0.0, 0.0),
+            seam_dec: 1.0 / (SEAM_SECS * sr),
+            age: 0.0,
+            fade,
+            fade_out: if speed > 0.0 { f64::from(fade) / speed } else { 0.0 },
+        }
+    }
+
+    fn next(&mut self) -> Option<(f32, f32)> {
+        if let Some((a, b, bounce)) = self.looped {
+            let (over, under) = (self.step > 0.0 && self.pos >= b, self.step < 0.0 && self.pos < a);
+            if over || under {
+                let edge = if over { b } else { a };
+                if bounce {
+                    self.pos = 2.0 * edge - self.pos;
+                    self.step = -self.step;
+                } else {
+                    self.pos += if over { a - b } else { b - a };
+                }
+                self.pos = self.pos.clamp(a, b - 1.0);
+                if !bounce {
+                    let (l, r) = self.buf.frame_at(self.pos);
+                    self.seam = (self.last.0 - l, self.last.1 - r, 1.0);
+                }
+            }
+        }
+        // `!(..)` also ends a voice whose position is not a number.
+        if !(self.pos >= self.span.0 && self.pos < self.span.1) {
+            return None;
+        }
+        let (mut l, mut r) = self.buf.frame_at(self.pos);
+        if self.seam.2 > 0.0 {
+            l += self.seam.0 * self.seam.2;
+            r += self.seam.1 * self.seam.2;
+            self.seam.2 -= self.seam_dec;
+        }
+        self.last = (l, r);
+        let mut gain = self.gain;
+        if self.fade > 0.0 {
+            let left = if self.step > 0.0 { self.span.1 - self.pos } else { self.pos - self.span.0 };
+            let out = if self.looped.is_some() { 1.0 } else { (left * self.fade_out) as f32 };
+            gain *= (self.age * self.fade).min(out).min(1.0);
+            self.age += 1.0;
+        }
+        self.pos += self.step;
+        Some((l * gain, r * gain))
+    }
+}
 
 enum Source {
     Osc3 {
@@ -23,11 +123,7 @@ enum Source {
         decay: f32,
         tone: f32,
     },
-    Sample {
-        buf: Arc<AudioBuffer>,
-        pos: f64,
-        step: f64,
-    },
+    Sample(Playhead),
     Pluck {
         line: Vec<f32>,
         idx: usize,
@@ -48,6 +144,8 @@ enum Source {
         oscs: [(Osc, f32); 7],
         filter: (Svf, f32, f32),
     },
+    /// A wavetable scanner through an optional low-pass per side.
+    Wavetable(Scanner, Option<([Svf; 2], f32, f32)>),
 }
 
 pub(crate) struct Voice {
@@ -109,11 +207,16 @@ impl Voice {
             ),
             PluginKind::Sampler => {
                 let buf = bank.get(&p.sample)?.clone();
-                let step = f64::from(buf.sample_rate) / f64::from(sr) * f64::from(key_ratio(semis - p.get(sampler::ROOT)));
-                // One-shots ignore note length; audio clips and held notes follow the gate.
-                let one_shot = p.get(sampler::ONE_SHOT) >= 0.5 && gate.is_finite() && gate < f64::from(sr) && skip_secs == 0.0;
+                let ratio = key_ratio(semis - p.get(sampler::ROOT) + p.get(sampler::TUNE) / 100.0);
+                // One-shots ignore note length; audio clips, held notes and loops follow the gate.
+                let one_shot = p.get(sampler::ONE_SHOT) >= 0.5 && gate.is_finite() && gate < f64::from(sr) && skip_secs == 0.0 && p.get(sampler::LOOP) < 0.5;
                 let env = if one_shot { None } else { adsr(sampler::ATTACK, sampler::DECAY, sampler::SUSTAIN, sampler::RELEASE) };
-                (Source::Sample { pos: skip_secs.max(0.0) * f64::from(buf.sample_rate), buf, step }, env)
+                (Source::Sample(Playhead::new(p, buf, ratio, sr, skip_secs)), env)
+            }
+            PluginKind::Wavetable => {
+                let cutoff = p.get(wt::CUTOFF);
+                let filter = (cutoff < 0.995).then(|| ([Svf::default(); 2], svf_g(cutoff_hz(cutoff), sr), 2.0 - 1.9 * p.get(wt::RESONANCE)));
+                (Source::Wavetable(Scanner::new(p, note_hz(semis) / sr, sr)?, filter), adsr(wt::ATTACK, wt::DECAY, wt::SUSTAIN, wt::RELEASE))
             }
             PluginKind::Pluck => {
                 let len = ((sr / note_hz(semis).max(20.0)) as usize).clamp(2, 8192);
@@ -208,13 +311,13 @@ impl Source {
                 }
                 x
             }
-            Source::Sample { buf, pos, step } => {
-                if *pos >= buf.frames() as f64 {
-                    return None;
-                }
-                let frame = buf.frame_at(*pos);
-                *pos += *step;
-                return Some(frame);
+            Source::Sample(head) => return head.next(),
+            Source::Wavetable(scanner, filter) => {
+                let (l, r) = scanner.next();
+                return Some(match filter {
+                    Some(([left, right], g, k)) => (left.process(l, *g, *k).0, right.process(r, *g, *k).0),
+                    None => (l, r),
+                });
             }
             Source::Fm { carrier, modulator, inc, ratio, amount } => {
                 *modulator = (*modulator + *inc * *ratio).fract();
