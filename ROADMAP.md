@@ -12,24 +12,24 @@ and most of the breadth is still ahead.
 | M3 | Built for agents: MCP server, command-line tool, control channel with pointer, keyboard and screenshots | Done |
 | M4 | Piano roll depth: selection, copy/paste, tools (paint, slice, mute), quantise, chords, scales, slides, note properties | Mostly done: tools, selection and clipboard, quantise, legato, chords, arpeggio, strum, flip, scale snap and highlight. No slides, note mute or per-note properties |
 | M5 | Playlist depth: audio clips with waveforms, automation clips, tools, markers, time selection, loop regions, track grouping | Audio clips with waveforms, automation clips, copy-drag, slicing, space, markers. Tool strip, clip selection and loop regions in progress |
-| M6 | Mixer depth: routing and sends, sidechain, more effects (parametric EQ, chorus, flanger, phaser, multiband, convolution reverb), presets | Routing and sends, thirteen effects, factory presets. No sidechain, multiband or convolution |
-| M7 | Instruments: sampler depth (loop points, time-stretch, slicing), FM, subtractive, wavetable and additive synths, multisample player (SoundFont 2), drum pads | Sampler, Triple Osc, Drum Synth, Pluck, FM Synth, Super Saw |
-| M8 | Files: project package with samples, MIDI import/export, FLAC/MP3/Ogg export, stems, templates, backups and crash recovery | WAV, FLAC, MIDI and per-channel export, zipped project packages, crash recovery, audio and MIDI import. No MP3/Ogg export or templates |
-| M9 | Recording: audio and MIDI input, metronome, count-in, loop recording, typing keyboard, controller linking | Metronome, typing keyboard, note recording into the playing pattern; no audio or MIDI-device input yet |
+| M6 | Mixer depth: routing and sends, sidechain, more effects (parametric EQ, chorus, flanger, phaser, multiband, convolution reverb), presets | Routing and sends, fourteen effects including a parametric EQ, factory presets. No sidechain, multiband or convolution |
+| M7 | Instruments: sampler depth (loop points, time-stretch, slicing), FM, subtractive, wavetable and additive synths, multisample player (SoundFont 2), drum pads | Sampler with regions and loop points, Triple Osc, Drum Synth, Pluck, FM Synth, Super Saw, Wavetable. Time-stretch in progress; no slicing, additive synth or SoundFont player |
+| M8 | Files: project package with samples, MIDI import/export, FLAC/MP3/Ogg export, stems, templates, backups and crash recovery | WAV, FLAC, MIDI and per-channel export, zipped project packages, templates, pattern render to audio, crash recovery, audio and MIDI import. No MP3/Ogg export |
+| M9 | Recording: audio and MIDI input, metronome, count-in, loop recording, typing keyboard, controller linking | Metronome, typing keyboard, note recording into the playing pattern, audio input recording to playlist takes (no latency compensation); no MIDI-device input, count-in or loop recording yet |
 | M10 | Automation: automation clips, LFO and envelope controllers, link any parameter, event editor | Automation clips for channel and mixer volume and pan, effect mix and effect parameters, with point editing in the playlist; no controllers, tempo or instrument-parameter automation yet |
 | M11 | Browser depth: file tree, sample preview, drag and drop, search, presets, plugin database | File tree with preview and load, project and plugin lists, presets in plugin windows. No search or drag into the playlist |
 | M12 | Third-party plugins: CLAP hosting first (open standard), then VST3 | Not started |
 | M13 | The web app (WebAssembly, Web Audio) | A web shell builds and runs with audio; not yet hosted |
 | M14 | Releases: signed installers for Windows, macOS, Linux, FreeBSD and the web build | Workflows and packaging written; never run, signing not set up |
-| M15 | Settings, themes, keyboard shortcut editor, localisation, accessibility | Three themes, project settings. No settings window or shortcut editor |
+| M15 | Settings, themes, keyboard shortcut editor, localisation, accessibility | Three themes, project settings. Settings window in progress; no shortcut editor |
 
 ## How far from full parity
 
 Measured where we can, estimated honestly where we can't.
 
-- **Menu breadth: see [docs/parity.md](docs/parity.md)** (a little under half of the catalogued menu actions
+- **Menu breadth: see [docs/parity.md](docs/parity.md)** (a little over half of the catalogued menu actions
   are live). `cargo xtask parity` regenerates it; a test keeps it from going down.
-- **Overall: roughly 12% (estimate).** FL Studio is one of the largest creative applications there is:
+- **Overall: roughly 14% (estimate).** FL Studio is one of the largest creative applications there is:
   over a hundred instruments and effects, a deep piano roll, audio recording and editing, automation
   everywhere, time-stretching, third-party plugin hosting, and twenty-five years of workflow detail.
   LoopCraft today is a working core: you can program drums, write melodies, arrange a song, mix it

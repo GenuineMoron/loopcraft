@@ -68,6 +68,8 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   flip and snap-to-scale, with the scale tinted on the keys; velocities in the lane underneath.
 - **Play it in:** the computer keyboard is a two-octave piano for the selected channel. Arm Record and
   what you play lands in the looping pattern, on the grid. A metronome and tap tempo keep time.
+- **Record audio:** turn on audio input and Record captures a take from your input device, saved as a
+  WAV beside the project and placed in the playlist where the song was.
 - **Arrange a song** in the playlist: place patterns and audio clips (drawn with their waveforms), drag
   them between tracks, Shift-drag a copy, Ctrl-click to slice, insert or delete space, and drop named
   time markers on the ruler.
@@ -76,15 +78,17 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   playback follows the curve for as long as the clip lasts.
 - **Mix** on a master and twenty insert tracks: faders, pan, mute, solo, meters, ten effect slots each,
   and sends from any track to any other.
-- **Six instruments** (sampler, three-oscillator synth, drum synth, plucked string, FM synth, super
-  saw) and **thirteen effects** (reverb, delay, equalizer, compressor, filter, distortion, limiter,
+- **Seven instruments** (sampler with regions and loop points, three-oscillator synth, drum synth,
+  plucked string, FM synth, super saw, wavetable synth) and **fourteen effects** (reverb, delay,
+  equalizer, five-band parametric EQ with a draggable curve, compressor, filter, distortion, limiter,
   chorus, flanger, phaser, bitcrusher, tremolo, stereo widener), each with factory presets.
 - **Browse your sounds:** add folders to the browser, click a file to hear it, double-click to load it.
   The sampler reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC and CAF.
 - **Files:** save and reopen projects, or pack one with its samples into a single zip. Export WAV or
   FLAC (the same code as playback, so the file is what you heard), one WAV per channel, or MIDI; import
-  MIDI and audio; drop files on the window.
-- **Nothing lost:** undo everything; unsaved work is kept in a recovery copy and offered back after a
+  MIDI and audio; drop files on the window. Render a pattern to an audio clip, and start new projects
+  from your own templates.
+- **Nothing lost:** undo everything, or jump to any step in the history list; unsaved work is kept in a recovery copy and offered back after a
   crash; closing asks before discarding changes.
 - **Three themes**, and windows that dock to the desk and follow the app window or float free.
 - **Drive it without touching it:** a command-line tool, an MCP server and a control channel that can
@@ -149,7 +153,7 @@ it, checks its own work and exports it, using nothing but MCP. The details are i
 ## Roadmap
 
 The honest version: LoopCraft covers the core loop of making a track and a fair amount around it,
-which is still a modest part of what a mature workstation does. Still ahead are audio recording, MIDI
+which is still a modest part of what a mature workstation does. Still ahead are MIDI
 devices, tempo and instrument automation, time-stretching, many more instruments and effects, MP3 and
 Ogg export, third-party plugin hosting, and published installers and a hosted web app. [ROADMAP.md](ROADMAP.md) has the milestones and our estimate of the distance;
 [docs/parity.md](docs/parity.md) is a generated list of which menu actions exist.
