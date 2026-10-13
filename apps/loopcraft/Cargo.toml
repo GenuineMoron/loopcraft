@@ -20,8 +20,11 @@ eframe = { workspace = true, features = ["default_fonts", "wgpu", "links", "wayl
 serde_json = { workspace = true }
 rfd = { workspace = true }
 cpal = { workspace = true }
-midir = { workspace = true }
 log = { workspace = true }
+
+# MIDI ports. The library has no FreeBSD backend, so that build goes without them.
+[target.'cfg(not(target_os = "freebsd"))'.dependencies]
+midir = { workspace = true }
 
 [build-dependencies]
 # Icon + VERSIONINFO for loopcraft.exe; build.rs only uses it when targeting Windows.

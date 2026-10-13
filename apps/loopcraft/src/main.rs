@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 
 mod audio_in;
 mod audio_out;
+#[cfg(not(target_os = "freebsd"))]
 mod midi_in;
+#[cfg(not(target_os = "freebsd"))]
 mod midi_out;
 
 /// LoopCraft draws its own title bar and window buttons, except on macOS, where the system's
@@ -167,9 +169,11 @@ fn main() -> eframe::Result {
                 .with_file_picker(Box::new(pick_file))
                 .with_audio_recorder(Box::new(audio_in::CpalIn::new(input)))
                 .with_audio_settings(Box::new(audio))
-                .with_midi_input(Box::new(midi_in::MidirIn::new(cc.egui_ctx.clone())))
-                .with_midi_output(Box::new(midi_out::MidirOut::default()))
                 .with_recovery();
+            #[cfg(not(target_os = "freebsd"))]
+            {
+                app = app.with_midi_input(Box::new(midi_in::MidirIn::new(cc.egui_ctx.clone()))).with_midi_output(Box::new(midi_out::MidirOut::default()));
+            }
             if CUSTOM_CHROME {
                 app = app.with_custom_chrome();
             }

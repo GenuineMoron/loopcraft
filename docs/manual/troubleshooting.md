@@ -79,5 +79,6 @@ and audio edits.
 
 - Only Windows has been run by hand so far, according to the project's roadmap.
 - Recording and MIDI are untested on hardware.
+- The FreeBSD build has no MIDI ports: the MIDI library it would use has no FreeBSD backend.
 - A project stores sample paths as they were when loaded; moving a project without its samples
   breaks them. A [zipped package](files.md#packages) carries them along.
