@@ -1027,4 +1027,6 @@ mod tests_sampler2;
 #[cfg(test)]
 mod tests_smart;
 #[cfg(test)]
+mod tests_stack;
+#[cfg(test)]
 mod tests_stretch2;
