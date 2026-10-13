@@ -968,7 +968,7 @@ fn file_import_midi(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
     let bytes = crate::read_file(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     let smf = loopcraft_midi::read(&bytes).map_err(|e| Error::Io(format!("{path}: {e}")))?;
-    let scale = |tick: u32| (u64::from(tick) * u64::from(PPQ) / u64::from(smf.ppq.max(1))).min(u64::from(u32::MAX / 2)) as u32;
+    let scale = |tick: u32| (u64::from(tick) * u64::from(PPQ) / u64::from(smf.ppq.max(1))).min(u64::from(MAX_TICK)) as u32;
     let project = s.edit();
     // Tempo is stored in whole microseconds per beat: round the conversion noise away.
     project.tempo = ((smf.tempo * 1000.0).round() / 1000.0).clamp(TEMPO_RANGE.0, TEMPO_RANGE.1);
@@ -1119,13 +1119,13 @@ fn note_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let notes = notes_mut(s, p)?;
     for i in note_indexes(p, notes.len())? {
         let Some(n) = notes.get_mut(i) else { continue };
-        let mut start = (i64::from(n.start) + dstart).clamp(0, i64::from(u32::MAX / 2));
+        let mut start = (i64::from(n.start) + dstart).clamp(0, i64::from(MAX_TICK));
         if let Some(grid) = grid {
             start = (start + grid / 2) / grid * grid;
         }
         n.start = start as u32;
         n.key = (i64::from(n.key) + dkey).clamp(0, 127) as u8;
-        n.len = (i64::from(n.len) + dlen).clamp(1, i64::from(u32::MAX / 2)) as u32;
+        n.len = (i64::from(n.len) + dlen).clamp(1, i64::from(MAX_TICK)) as u32;
         set_f32(p, "vel", &mut n.vel, 0.0, 1.0);
     }
     Ok(Value::Null)
@@ -1184,7 +1184,7 @@ pub(crate) fn points_of(p: &Value) -> Result<Vec<AutoPoint>> {
         .ok_or_else(bad)?
         .iter()
         .map(|pair| match (pair.get(0).and_then(Value::as_f64), pair.get(1).and_then(Value::as_f64)) {
-            (Some(tick), Some(value)) => Ok(AutoPoint::at(tick.clamp(0.0, f64::from(u32::MAX / 2)) as u32, (value as f32).clamp(0.0, 1.0))),
+            (Some(tick), Some(value)) => Ok(AutoPoint::at(tick.clamp(0.0, f64::from(MAX_TICK)) as u32, (value as f32).clamp(0.0, 1.0))),
             _ => Err(bad()),
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1282,14 +1282,14 @@ fn automation_points(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
-    let (tick, value) = (need(p, "tick")?.clamp(0.0, f64::from(u32::MAX / 2)) as u32, (need(p, "value")? as f32).clamp(0.0, 1.0));
+    let (tick, value) = (need(p, "tick")?.clamp(0.0, f64::from(MAX_TICK)) as u32, (need(p, "value")? as f32).clamp(0.0, 1.0));
     let points = &mut automation_mut(s, p)?.points;
     let i = match p.get("index").filter(|v| !v.is_null()) {
         Some(v) => {
             let i = whole(v).filter(|i| *i < points.len()).ok_or_else(|| Error::NotFound(format!("point {v}")))?;
             // A moved point stays between its neighbours, so indexes stay put during a drag.
             let lo = i.checked_sub(1).and_then(|j| points.get(j)).map_or(0, |n| n.tick);
-            let hi = points.get(i + 1).map_or(u32::MAX / 2, |n| n.tick);
+            let hi = points.get(i + 1).map_or(MAX_TICK, |n| n.tick);
             // It keeps the shape of the stretch after it.
             if let Some(pt) = points.get_mut(i) {
                 (pt.tick, pt.value) = (tick.clamp(lo, hi), value);

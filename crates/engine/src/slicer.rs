@@ -2,7 +2,7 @@
 //! sample, so a chopped loop first plays back as itself and can then be rearranged.
 
 use loopcraft_audio::{slices, ticks_to_secs};
-use loopcraft_project::{Note, Plugin, PluginKind, ROOT_KEY};
+use loopcraft_project::{MAX_TICK, Note, Plugin, PluginKind, ROOT_KEY};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, index, missing, notes_mut};
@@ -35,7 +35,7 @@ fn to_pattern(s: &mut Session, p: &Value) -> Result<Value> {
     // A transposed channel plays its slices faster or slower.
     let pitch = if ch.pitch.is_finite() { ch.pitch.clamp(-48.0, 48.0) } else { 0.0 };
     let per_tick = ticks_to_secs(&s.project, 1) * f64::from(rate) * 2f64.powf(f64::from(pitch) / 12.0);
-    let tick = |frame: usize| (frame as f64 / per_tick).round().min(f64::from(u32::MAX / 2)) as u32;
+    let tick = |frame: usize| (frame as f64 / per_tick).round().min(f64::from(MAX_TICK)) as u32;
     let notes: Vec<Note> = frames
         .iter()
         .zip(ROOT_KEY..)

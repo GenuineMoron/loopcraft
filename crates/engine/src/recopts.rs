@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 pub use loopcraft_audio::LeadIn;
 use loopcraft_audio::{Renderer, ticks_to_secs};
-use loopcraft_project::{Note, Project, ROOT_KEY, STEP, Tick};
+use loopcraft_project::{MAX_TICK, Note, Project, ROOT_KEY, STEP, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -155,7 +155,7 @@ const LOG_NOTES: usize = 4096;
 
 impl Live {
     fn advance(&mut self, grid: Tick) {
-        self.step = self.step.saturating_add(grid).min(u32::MAX / 2);
+        self.step = self.step.saturating_add(grid).min(MAX_TICK);
     }
 
     fn log(&mut self, note: Played, on: bool) {
@@ -311,7 +311,7 @@ fn one_click(s: &mut Session, p: &Value) -> Result<Value> {
 fn dump(s: &mut Session, p: &Value) -> Result<Value> {
     let (first, grid) = (s.live.log.front().map_or(0.0, |n| n.at), tick(p, "grid").filter(|grid| *grid > 1));
     let ticks = |secs: f64| {
-        let ticks = (secs / ticks_to_secs(&s.project, 1)).clamp(0.0, f64::from(u32::MAX / 2));
+        let ticks = (secs / ticks_to_secs(&s.project, 1)).clamp(0.0, f64::from(MAX_TICK));
         grid.map_or(ticks.round(), |grid| (ticks / f64::from(grid)).round() * f64::from(grid)) as Tick
     };
     let played: Vec<(u32, Note)> = s

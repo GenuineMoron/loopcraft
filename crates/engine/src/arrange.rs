@@ -431,7 +431,7 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let clips = &mut s.edit().clips;
         for (_, clip) in clips.iter_mut().enumerate().filter(|(i, _)| list.binary_search(i).is_ok()) {
-            clip.start = i64::from(clip.start).saturating_add(dstart).clamp(0, i64::from(u32::MAX / 2)) as u32;
+            clip.start = i64::from(clip.start).saturating_add(dstart).clamp(0, i64::from(MAX_TICK)) as u32;
             clip.track = track(clip).saturating_add(dtrack).clamp(0, last) as usize;
         }
     }

@@ -17,7 +17,9 @@
 
 use std::sync::Arc;
 
-use loopcraft_project::{AutoPoint, ClipSource, CurveMode, LFO_BEAT_RANGE, LFO_HZ_RANGE, LfoShape, MAX_STEPS, Project, STEP, Target, Tick, simplify as thin};
+use loopcraft_project::{
+    AutoPoint, ClipSource, CurveMode, LFO_BEAT_RANGE, LFO_HZ_RANGE, LfoShape, MAX_STEPS, MAX_TICK, Project, STEP, Target, Tick, simplify as thin,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -443,7 +445,7 @@ fn move_points(s: &mut Session, p: &Value) -> Result<Value> {
     let moved = || picked.iter().filter_map(|i| points.get(*i));
     let (first, last) = (moved().map(|pt| pt.tick).min().unwrap_or(0), moved().map(|pt| pt.tick).max().unwrap_or(0));
     let (low, high) = moved().fold((1.0f32, 0.0f32), |(low, high), pt| (low.min(pt.value), high.max(pt.value)));
-    let dtick = dtick.round().min(f64::from((u32::MAX / 2).saturating_sub(last))).max(-f64::from(first)) as i64;
+    let dtick = dtick.round().min(f64::from(MAX_TICK.saturating_sub(last))).max(-f64::from(first)) as i64;
     let dvalue = dvalue.min(1.0 - high).max(-low);
     let now = rearrange(points, &picked, |pt| {
         pt.tick = u32::try_from(i64::from(pt.tick) + dtick).unwrap_or(0);
@@ -461,7 +463,7 @@ fn scale(s: &mut Session, p: &Value) -> Result<Value> {
     let origin = picked.first().and_then(|i| points.get(*i)).map_or(0, |pt| pt.tick);
     let now = rearrange(points, &picked, |pt| {
         pt.value = (center + (pt.value - center) * levels).clamp(0.0, 1.0);
-        pt.tick = origin.saturating_add((f64::from(pt.tick.saturating_sub(origin)) * time).round().min(f64::from(u32::MAX / 2)) as u32).min(u32::MAX / 2);
+        pt.tick = origin.saturating_add((f64::from(pt.tick.saturating_sub(origin)) * time).round().min(f64::from(MAX_TICK)) as u32).min(MAX_TICK);
     });
     select(s, clip, now.clone());
     Ok(json!({"indexes": now}))
@@ -483,7 +485,7 @@ fn flip(s: &mut Session, p: &Value) -> Result<Value> {
                 let (shape, turn) =
                     old.len().checked_sub(i + 2).and_then(|before| old.get(before)).map_or((old.last().unwrap_or(from), 1.0), |shape| (shape, -1.0));
                 *pt = AutoPoint {
-                    tick: start.saturating_add(end.saturating_sub(from.tick)).min(loopcraft_project::MAX_TICK),
+                    tick: start.saturating_add(end.saturating_sub(from.tick)).min(MAX_TICK),
                     value: from.value,
                     tension: turn * shape.tension,
                     mode: shape.mode,
@@ -535,7 +537,7 @@ fn paste_points(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(span) = copied.last().map(|pt| pt.tick) else { return Err(Error::BadParam("no points have been copied (automation.copyPoints)".into())) };
     let at =
         tick(p, "tick").unwrap_or_else(|| s.project.automation.get(clip).map_or(0, |a| a.end().saturating_add(if a.points.is_empty() { 0 } else { STEP })));
-    let new: Vec<AutoPoint> = copied.iter().map(|pt| AutoPoint { tick: at.saturating_add(pt.tick).min(u32::MAX / 2), ..*pt }).collect();
+    let new: Vec<AutoPoint> = copied.iter().map(|pt| AutoPoint { tick: at.saturating_add(pt.tick).min(MAX_TICK), ..*pt }).collect();
     let first = splice(points_mut(s, clip)?, at, at.saturating_add(span), new)?;
     let now: Vec<usize> = (first..first + copied.len()).collect();
     select(s, clip, now.clone());
@@ -566,7 +568,7 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
     let placed = s.project.clips.iter().filter(|c| !c.muted && f64::from(c.start) <= song && song < f64::from(c.end())).find_map(|c| {
         let ClipSource::Automation { index } = c.source else { return None };
         let playing = s.project.automation.get(index).is_some_and(|a| a.target == *target);
-        playing.then(|| (index, (song - f64::from(c.start) + f64::from(c.offset)).min(f64::from(u32::MAX / 2)) as Tick))
+        playing.then(|| (index, (song - f64::from(c.start) + f64::from(c.offset)).min(f64::from(MAX_TICK)) as Tick))
     });
     let Some((clip, at)) = placed else { return Ok(false) };
     let take = &mut s.live.automation;
