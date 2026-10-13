@@ -15,6 +15,44 @@ cover every asset in the repository.
 | `docs/images/loopcraft-hero.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (LoopCraft with the built-in demo song "First Light": browser, playlist, channel rack and mixer) | MIT OR Apache-2.0 |
 | `docs/images/piano-roll.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The piano roll editing the demo song's lead melody, with ghost notes and the velocity lane) | MIT OR Apache-2.0 |
 | `docs/images/instrument-and-mixer.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Triple Osc instrument editor over the playlist, channel rack and mixer) | MIT OR Apache-2.0 |
+| `docs/manual/images/audio-editor.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The audio editor with part of a drum loop selected) | MIT OR Apache-2.0 |
+| `docs/manual/images/automation-clip.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (An automation clip in the playlist with the menu of one of its points) | MIT OR Apache-2.0 |
+| `docs/manual/images/automation-editor.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The automation editor with a four-point curve) | MIT OR Apache-2.0 |
+| `docs/manual/images/automation-lfo.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (An automation clip's properties with its LFO switched on) | MIT OR Apache-2.0 |
+| `docs/manual/images/browser-files.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The browser's Files tab with the menu of a sound) | MIT OR Apache-2.0 |
+| `docs/manual/images/browser-search.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The browser narrowed by a search) | MIT OR Apache-2.0 |
+| `docs/manual/images/channel-rack.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The channel rack with the demo song's Drums pattern) | MIT OR Apache-2.0 |
+| `docs/manual/images/channel-rack-graph.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The channel rack with the graph editor open) | MIT OR Apache-2.0 |
+| `docs/manual/images/channel-rack-menu.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The right-click menu of a channel in the channel rack) | MIT OR Apache-2.0 |
+| `docs/manual/images/channel-settings.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The channel settings strip in a Drum Synth window) | MIT OR Apache-2.0 |
+| `docs/manual/images/chord-progression.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Chord progression tool) | MIT OR Apache-2.0 |
+| `docs/manual/images/effect-parametric-eq.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Parametric EQ window) | MIT OR Apache-2.0 |
+| `docs/manual/images/export-dialog.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The export dialog) | MIT OR Apache-2.0 |
+| `docs/manual/images/first-beat-rack.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The channel rack with a first beat: kick, clap, hat and snare steps) | MIT OR Apache-2.0 |
+| `docs/manual/images/floating-window.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The mixer floating over the docked windows) | MIT OR Apache-2.0 |
+| `docs/manual/images/hint-bar.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The toolbar's hint bar explaining the tempo display) | MIT OR Apache-2.0 |
+| `docs/manual/images/instrument-sampler.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Sampler window with a drum loop loaded) | MIT OR Apache-2.0 |
+| `docs/manual/images/instrument-triple-osc.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Triple Osc window) | MIT OR Apache-2.0 |
+| `docs/manual/images/mixer.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The mixer in its compact layout) | MIT OR Apache-2.0 |
+| `docs/manual/images/mixer-add-effect.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The mixer with the list of effects of an empty slot) | MIT OR Apache-2.0 |
+| `docs/manual/images/mixer-effect-menu.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The mixer with the right-click menu of an effect slot) | MIT OR Apache-2.0 |
+| `docs/manual/images/mixer-wide.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The mixer floated, in its wide layout) | MIT OR Apache-2.0 |
+| `docs/manual/images/performance-monitor.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The performance monitor) | MIT OR Apache-2.0 |
+| `docs/manual/images/piano-roll.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The piano roll with the demo song's lead melody) | MIT OR Apache-2.0 |
+| `docs/manual/images/piano-roll-dialog.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The piano roll's Arpeggiate dialog) | MIT OR Apache-2.0 |
+| `docs/manual/images/piano-roll-properties.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The piano roll's note properties dialog) | MIT OR Apache-2.0 |
+| `docs/manual/images/piano-roll-scale.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The piano roll with a scale tinted, a time selection and a chord stamp preview) | MIT OR Apache-2.0 |
+| `docs/manual/images/piano-roll-tools.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The piano roll's Tools menu) | MIT OR Apache-2.0 |
+| `docs/manual/images/playlist.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The playlist with markers, a loop region, a time selection and an audio clip) | MIT OR Apache-2.0 |
+| `docs/manual/images/playlist-audio-clip-menu.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The menu of an audio clip in the playlist) | MIT OR Apache-2.0 |
+| `docs/manual/images/playlist-time-menu.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The menu of a time selection on the playlist's ruler) | MIT OR Apache-2.0 |
+| `docs/manual/images/plugin-picker.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The plugin picker) | MIT OR Apache-2.0 |
+| `docs/manual/images/remote-control.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Remote control window with one controller link) | MIT OR Apache-2.0 |
+| `docs/manual/images/riff-machine.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Riff machine) | MIT OR Apache-2.0 |
+| `docs/manual/images/settings-keyboard.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Keyboard tab of the settings window) | MIT OR Apache-2.0 |
+| `docs/manual/images/theme-light.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (LoopCraft in its Light theme with the theme settings open) | MIT OR Apache-2.0 |
+| `docs/manual/images/toolbar.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The toolbar) | MIT OR Apache-2.0 |
+| `docs/manual/images/touch-controller.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Touch controller's pads and keys) | MIT OR Apache-2.0 |
 | `assets/app-icon/loopcraft.svg` | LoopCraft contributors | Original work: LoopCraft app icon (master vector) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
 | `assets/app-icon/loopcraft-small.svg` | LoopCraft contributors | Original work: LoopCraft app icon (lighter vector) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
 | `assets/app-icon/loopcraft-1024.png` | LoopCraft contributors | Original work: LoopCraft app icon, 1024 px | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |

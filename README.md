@@ -182,6 +182,7 @@ That opens the app with the demo song. Press <kbd>Space</kbd> to play. A few key
 <kbd>F5</kbd> playlist, <kbd>F6</kbd> channel rack, <kbd>F7</kbd> piano roll, <kbd>F9</kbd> mixer,
 <kbd>L</kbd> to switch between playing the pattern and playing the song, <kbd>Ctrl</kbd>+<kbd>Z</kbd>
 to undo. The bar at the top left tells you what the thing under your pointer does.
+The [user manual](docs/manual/README.md) goes through every window, starting with a first beat in ten minutes.
 
 To hear it without opening a window:
 

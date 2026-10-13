@@ -85,7 +85,7 @@ pub const LINKS: &[(&str, &str, &str)] = &[
     ("help.github", "LoopCraft on GitHub", "https://github.com/storytold/loopcraft"),
     ("help.index", "Help index", "https://github.com/storytold/loopcraft#readme"),
     ("help.whatsNew", "What's new", "https://github.com/storytold/loopcraft/releases"),
-    ("help.tutorials", "Tutorials", "https://github.com/storytold/loopcraft/tree/main/docs"),
+    ("help.tutorials", "Tutorials", "https://github.com/storytold/loopcraft/tree/main/docs/manual"),
 ];
 
 #[derive(Debug, Clone, PartialEq)]

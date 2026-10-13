@@ -1,0 +1,103 @@
+# The interface
+
+What you can do here: find your way around the toolbar, move and float the windows, change the
+theme and settings, and give any command your own keyboard shortcut.
+
+![The toolbar: menus, transport, tempo, song position, metronome, song length, master volume, scope and voice count; below them the hint bar, window buttons, snap, pattern selector and undo](images/toolbar.png)
+
+## Toolbar, left to right
+
+Top row:
+
+- **Menus**: File, Edit, Add, Patterns, View, Options, Tools, Help. A switch that is on is
+  highlighted in its menu.
+- **PAT / SONG**: what Play plays, the selected pattern or the playlist (<kbd>L</kbd>).
+- **Play**, **Stop**, **Record**. <kbd>Space</kbd> plays and stops.
+- **Tempo**: drag up or down. Right-click for **Tap tempo**, **Create automation clip** and
+  **Link to controller…**.
+- **Song position** in bars, steps and ticks.
+- **Metronome** (<kbd>Ctrl</kbd>+<kbd>M</kbd>) and **Stop sound** (<kbd>Ctrl</kbd>+<kbd>H</kbd>),
+  which silences everything that is ringing.
+- **Song length** in bars.
+- **Master volume**.
+- A scope of the output, the number of voices sounding and the sample rate.
+
+Bottom row:
+
+- **Hint bar**: the project's title and the time; while the pointer is on a control, what that
+  control does.
+
+  ![The hint bar explaining the tempo display while the pointer is on it](images/hint-bar.png)
+
+- **Window buttons**: playlist (<kbd>F5</kbd>), piano roll (<kbd>F7</kbd>), channel rack
+  (<kbd>F6</kbd>), mixer (<kbd>F9</kbd>), browser (<kbd>Alt</kbd>+<kbd>F8</kbd>). Lit means open.
+- **Snap**: what edits align to. Click for the next of Line, Step, Beat, Bar and none.
+- **Pattern selector**: the arrows step through the patterns, the name opens the list, **+** makes
+  a new pattern (<kbd>F4</kbd>). <kbd>F2</kbd> renames the selected pattern.
+- **Undo** and **Redo** (<kbd>Ctrl</kbd>+<kbd>Z</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>).
+  **View ▸ Undo history** opens the history in the browser, where a click jumps to any step.
+
+**View ▸ Toolbars** lists the eleven toolbar groups; switch off the ones you do not use.
+
+## Windows
+
+The browser sits at the left. The channel rack and mixer share the next column, and the playlist
+and piano roll share the rest as tabs. They follow the size of the app window.
+
+- Drag the divider between the columns to resize them.
+- The two small buttons in a window's header **float** it and **close** it. A floating window can
+  be moved anywhere; the same button docks it again.
+- **View ▸ Dock all windows** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>) puts every window back.
+- **View ▸ Close all windows** is <kbd>F12</kbd>; plugin windows alone close with
+  <kbd>Alt</kbd>+<kbd>F12</kbd>.
+- **View ▸ Background** sets how the desk behind the windows is painted (shade, solid or grid) and
+  its tone.
+
+![The mixer floating over the docked channel rack and playlist](images/floating-window.png)
+
+## Themes
+
+**Options ▸ Theme settings** offers Slate (the default), Dark and Light. The choice is remembered.
+
+![LoopCraft in the Light theme with the settings window on its Theme tab](images/theme-light.png)
+
+## Settings
+
+The Options menu opens the settings window on one of five tabs.
+
+| Tab | What is there |
+|---|---|
+| Audio | Output device, input device, buffer size, sample rate, **Test tone**, **Rescan devices** |
+| MIDI | Input ports to listen to, the output port, **Rescan devices** |
+| General | Interface scale, how often the recovery copy is written, tempo of new projects, typing keyboard, metronome |
+| Keyboard | Every command with its shortcut |
+| Theme | Slate, Dark, Light |
+
+**Reset to defaults** at the bottom puts every setting back. Settings are kept between runs in
+`prefs.json` in the user data folder (see [Troubleshooting](troubleshooting.md)).
+
+**Options ▸ File settings** shows the user data and backup folders, how many backups are kept, the
+recovery interval and the folders the browser searches. **Options ▸ Manage plugins** hides built-in
+plugins you do not use and stars the ones you want listed first.
+
+## Keyboard shortcuts
+
+**Options ▸ Keyboard shortcuts** lists every command with its menu path and key.
+
+![The Keyboard tab of the settings window: a search field and a list of commands with their shortcuts](images/settings-keyboard.png)
+
+1. Type in **Search commands** to narrow the list.
+2. Click the key box of a command.
+3. Press the new keys. <kbd>Esc</kbd> cancels, <kbd>Delete</kbd> clears the shortcut.
+
+If another command had those keys, it loses them and the hint bar says which one. The small button
+beside a changed shortcut gives the command its own key back; **Reset all** does that for every
+command. The defaults are in [Shortcuts](shortcuts.md).
+
+## Known limits
+
+- Which windows float, and the snap setting, are not part of the project file.
+- The Audio and MIDI tabs depend on the build: one without device access says so there instead of
+  listing devices.
+- Device changes were not tested on hardware for this manual.
+- No localisation: the interface is in English.

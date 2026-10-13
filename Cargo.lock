@@ -4784,6 +4784,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "loopcraft-engine",
+ "loopcraft-project",
 ]
 
 [[package]]

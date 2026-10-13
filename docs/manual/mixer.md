@@ -1,0 +1,94 @@
+# Mixer
+
+What you can do here: set the level and pan of each mixer track, route tracks into one another,
+send part of a track to another, key a compressor from another track, and load up to ten effects on
+each track.
+
+Open it with <kbd>F9</kbd>.
+
+![The mixer in its compact layout: the master and seven named tracks, with the Lead track selected and its effect rack at the right](images/mixer.png)
+
+## Strips
+
+The first strip is the master (**M**). The others are insert tracks; a new project has twenty. A
+channel plays into the track whose number is in its row in the [channel rack](channel-rack.md).
+
+From top to bottom of a strip:
+
+| Control | What it does |
+|---|---|
+| Number and name | Click to select the track and see its effects. Right-click for the track menu |
+| Light | Mute. Right-click to solo. <kbd>Ctrl</kbd>+click to solo this track alone |
+| Knob | Pan |
+| Readout | The highest peak since the last reset, in dB. It turns red once the track has gone over 0 dB. Click to reset |
+| Fader and meter | Level. Drag; hold <kbd>Alt</kbd> for fine steps. Right-click for **Create automation clip**, **Link to controller…** and **Reset this track** |
+| Small knob and light at the foot | Routing from the selected track: see below |
+
+The master stays in view while the other strips scroll with the bar underneath.
+
+## Routing, sends and sidechain
+
+Select a track. The controls at the foot of the other strips now say where it goes, and cables along
+the bottom draw its routes.
+
+- The light at the foot of the **master** strip: the selected track's route to the master. Click to
+  switch it off or on.
+- The knob at the foot of **another track**: a send from the selected track to that track. Drag it up
+  to make the send and set its level; drag it down to zero to remove it.
+- Right-click that knob for:
+  - **Route to this track only**: the selected track stops feeding the master and plays into this
+    track instead (a group bus).
+  - **Send to this track**: an ordinary send.
+  - **Sidechain to this track**: the send is not heard; it keys the Compressor or Noise Gate on
+    that track when their **Detector** is set to sidechain.
+
+## Effects
+
+The rack at the right belongs to the selected track and has ten slots.
+
+![The list of effects that opens from an empty slot, with a search field at its top](images/mixer-add-effect.png)
+
+- Click an **empty slot** for the list of effects. Type in the search field to narrow it, then click
+  one. **Paste** at the top puts the copied effect there.
+- Click a **loaded slot** to open the effect's window. Drag it up or down to reorder.
+- The **light** at its left switches the effect off and on.
+- The **knob** at its right is the mix: how much of the signal goes through the effect.
+- Right-click a loaded slot:
+
+  ![The right-click menu of an effect slot](images/mixer-effect-menu.png)
+
+  | Item | What it does |
+  |---|---|
+  | Replace with | Swaps the effect; the slot keeps its mix and switches |
+  | Presets | The effect's factory presets |
+  | Move up, Move down | |
+  | Bypass / Switch on | |
+  | Smart disable | When on, the effect stops working while it has nothing to process |
+  | Copy, Paste over, Delete | |
+
+Effects run from the top slot down. They are described in [Effects](effects.md). You can also drag
+an effect from the [browser](browser.md) onto a strip.
+
+## The track menu
+
+Right-click a strip's name: **Rename…**, **Color…**, **Route *channel* here** (the channel selected
+in the rack), **Copy state to** (name, colour, level, pan and effects to another track; routing
+stays), **Move left**, **Move right**, **Add track after**, **Save state…** and **Load state…**
+(a `.loopmix` file), **Reset**, **Delete track**.
+
+Deleting a track sends its channels to the master and removes the sends to it, its automation clips
+and its controller links. Moving a track keeps everything that points at it pointing at it.
+
+## Layouts
+
+The button above the effect rack switches the strips between **Compact**, **Wide**, and **Large**
+with taller meters. **+** beside it adds a track after the selected one.
+
+![The mixer floated and in its wide layout](images/mixer-wide.png)
+
+## Known limits
+
+- Only the Compressor and the Noise Gate listen to a sidechain.
+- In the effect list of an empty slot, rows below the visible ones need scrolling or the search
+  field.
+- Levels and meters were checked by setting them and reading them back, not by ear.
