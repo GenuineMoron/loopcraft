@@ -1,0 +1,126 @@
+use super::*;
+use loopcraft_project::{Channel, Clip, EffectSlot, Note, Plugin, PluginKind, STEP};
+
+fn bank() -> Arc<SampleBank> {
+    Arc::new(SampleBank::new())
+}
+
+fn kick_pattern() -> Project {
+    let mut p = Project::default();
+    let id = p.channels[0].id;
+    p.patterns[0].notes.insert(id, (0..4).map(|b| Note { start: b * 4 * STEP, ..Note::default() }).collect());
+    p
+}
+
+fn energy(buf: &AudioBuffer, from: f64, to: f64) -> f32 {
+    let sr = f64::from(buf.sample_rate);
+    buf.channels[0][(from * sr) as usize..(to * sr) as usize].iter().map(|s| s * s).sum()
+}
+
+#[test]
+fn four_on_the_floor_lands_on_the_beats() {
+    let mut p = kick_pattern();
+    p.tempo = 120.0;
+    let out = render_offline(Arc::new(p), bank(), 44100, PlayMode::Pattern(0), 2.0);
+    assert!(out.frames() >= 88200, "one bar at 120 bpm is two seconds");
+    for beat in 0..4 {
+        let t = f64::from(beat) * 0.5;
+        assert!(energy(&out, t, t + 0.05) > 1.0, "kick on beat {beat}");
+        assert!(energy(&out, t + 0.4, t + 0.45) * 10.0 < energy(&out, t, t + 0.05), "decayed before the next beat");
+    }
+    assert!(out.peak() <= 1.0);
+}
+
+#[test]
+fn mute_solo_and_empty_song_are_silent_or_finite() {
+    let mut p = kick_pattern();
+    p.channels[0].muted = true;
+    assert_eq!(render_offline(Arc::new(p.clone()), bank(), 22050, PlayMode::Pattern(0), 1.0).peak(), 0.0);
+    p.channels[0].muted = false;
+    p.mixer[1].muted = true;
+    assert_eq!(render_offline(Arc::new(p.clone()), bank(), 22050, PlayMode::Pattern(0), 1.0).peak(), 0.0);
+    assert_eq!(render_offline(Arc::new(p), bank(), 22050, PlayMode::Song, 1.0).frames(), 0);
+}
+
+#[test]
+fn song_mode_plays_clips_at_their_position_with_offset() {
+    let mut p = kick_pattern();
+    p.tempo = 120.0;
+    // Second half of the pattern (beats 3 and 4), placed at bar 2.
+    p.clips.push(Clip { track: 0, start: 384, len: 192, offset: 192, source: ClipSource::Pattern { index: 0 }, muted: false });
+    let out = render_offline(Arc::new(p), bank(), 44100, PlayMode::Song, 0.5);
+    assert!(energy(&out, 0.0, 1.9) == 0.0, "nothing before the clip");
+    assert!(energy(&out, 2.0, 2.05) > 1.0 && energy(&out, 2.5, 2.55) > 1.0);
+}
+
+#[test]
+fn every_generator_and_effect_renders_finite_audio() {
+    for kind in PluginKind::ALL.iter().filter(|k| k.is_generator() && **k != PluginKind::Sampler) {
+        let mut p = Project::default();
+        let ch = p.add_channel(Channel { plugin: Plugin::new(*kind), insert: 1, ..Channel::default() });
+        let id = p.channels[ch].id;
+        p.patterns[0].notes.insert(id, vec![Note { len: 96, ..Note::default() }]);
+        p.mixer[1].effects = PluginKind::ALL.iter().filter(|k| !k.is_generator()).map(|k| EffectSlot { plugin: Plugin::new(*k), ..EffectSlot::default() }).collect();
+        let out = render_offline(Arc::new(p), bank(), 44100, PlayMode::Pattern(0), 1.0);
+        assert!(out.peak() > 0.01, "{kind:?} makes sound");
+        assert!(out.channels.iter().flatten().all(|s| s.is_finite()));
+    }
+}
+
+#[test]
+fn sampler_plays_audio_clips_and_resumes_mid_clip() {
+    let mut p = Project::default();
+    let mut plugin = Plugin::new(PluginKind::Sampler);
+    plugin.sample = "ramp".into();
+    let ch = p.add_channel(Channel { plugin, volume: 1.0, ..Channel::default() });
+    let id = p.channels[ch].id;
+    p.tempo = 60.0;
+    p.clips.push(Clip { track: 0, start: 0, len: 96 * 4, offset: 0, source: ClipSource::Audio { channel: id }, muted: false });
+    let mut b = SampleBank::new();
+    b.insert("ramp".into(), Arc::new(AudioBuffer { sample_rate: 8000, channels: vec![(0..32000).map(|i| i as f32 / 64000.0).collect()] }));
+    let b = Arc::new(b);
+    let out = render_offline(Arc::new(p.clone()), b.clone(), 8000, PlayMode::Song, 0.0);
+    assert!((out.channels[0][16000] - 0.25).abs() < 0.01, "{} {:?}", out.frames(), &out.channels[0][15998..16003]);
+
+    let mut r = Renderer::new(Arc::new(p), b, 8000.0);
+    r.mode = PlayMode::Song;
+    r.seek(96.0 * 2.0);
+    r.play();
+    let mut block = [0.0f32; 1600];
+    r.render(&mut block);
+    assert!((block[1598] - 0.2624).abs() < 0.01, "resumed two seconds in: {}", block[1598]);
+}
+
+#[test]
+fn held_notes_sound_until_released_and_stop_rewinds() {
+    let mut p = Project::default();
+    let ch = p.add_channel(Channel { plugin: Plugin::new(PluginKind::TripleOsc), ..Channel::default() });
+    let mut r = Renderer::new(Arc::new(p), bank(), 44100.0);
+    r.note_on(ch, 60, 1.0);
+    r.note_on(99, 60, 1.0);
+    let mut block = vec![0.0f32; 8820];
+    r.render(&mut block);
+    assert!(block.iter().any(|s| s.abs() > 0.05) && r.voice_count() == 1);
+    assert!(r.peaks[0][0] > 0.05);
+    r.note_off(ch, 60);
+    for _ in 0..10 {
+        r.render(&mut block);
+    }
+    assert_eq!(r.voice_count(), 0);
+    r.play();
+    r.render(&mut block);
+    assert!(r.pos_ticks() > 0.0);
+    r.stop();
+    assert!(!r.playing && r.pos_ticks() == 0.0);
+}
+
+#[test]
+fn pattern_mode_loops() {
+    let mut r = Renderer::new(Arc::new(kick_pattern()), bank(), 8000.0);
+    r.play();
+    let mut block = vec![0.0f32; 16000];
+    for _ in 0..5 {
+        r.render(&mut block);
+    }
+    assert!(r.playing && r.pos_ticks() < 384.0);
+}

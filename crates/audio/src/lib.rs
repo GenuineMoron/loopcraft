@@ -1,0 +1,338 @@
+//! The LoopCraft audio engine: turns a [`Project`] into samples. One [`Renderer`] serves both the
+//! real-time output (the app calls [`Renderer::render`] from the audio callback) and offline export
+//! ([`render_offline`]); they share every code path, so what you hear is what you export.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use loopcraft_dsp::{AudioBuffer, note_hz, pan_gains};
+use loopcraft_project::{ClipSource, PPQ, Project, Tick};
+
+mod fx;
+mod voice;
+
+use fx::FxChain;
+use voice::Voice;
+
+/// Decoded samples by the path stored in [`loopcraft_project::Plugin::sample`].
+pub type SampleBank = HashMap<String, Arc<AudioBuffer>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayMode {
+    /// Loop one pattern.
+    Pattern(usize),
+    /// Play the playlist.
+    Song,
+}
+
+const MAX_VOICES: usize = 256;
+
+pub struct Renderer {
+    project: Arc<Project>,
+    bank: Arc<SampleBank>,
+    sample_rate: f32,
+    pub playing: bool,
+    pub looping: bool,
+    pub mode: PlayMode,
+    /// Playhead in ticks.
+    pos: f64,
+    /// The playhead jumped: audio clips under it must start mid-way.
+    seeked: bool,
+    voices: Vec<Voice>,
+    fx: Vec<FxChain>,
+    bufs: Vec<[Vec<f32>; 2]>,
+    /// Post-fader block peak per mixer insert (left, right).
+    pub peaks: Vec<[f32; 2]>,
+}
+
+impl Renderer {
+    pub fn new(project: Arc<Project>, bank: Arc<SampleBank>, sample_rate: f32) -> Self {
+        Renderer {
+            project,
+            bank,
+            sample_rate: sample_rate.clamp(8000.0, 384_000.0),
+            playing: false,
+            looping: true,
+            mode: PlayMode::Pattern(0),
+            pos: 0.0,
+            seeked: true,
+            voices: Vec::new(),
+            fx: Vec::new(),
+            bufs: Vec::new(),
+            peaks: Vec::new(),
+        }
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.sample_rate
+    }
+
+    pub fn set_project(&mut self, project: Arc<Project>) {
+        self.project = project;
+    }
+
+    pub fn set_bank(&mut self, bank: Arc<SampleBank>) {
+        self.bank = bank;
+    }
+
+    pub fn pos_ticks(&self) -> f64 {
+        self.pos
+    }
+
+    pub fn seek(&mut self, tick: f64) {
+        self.pos = tick.max(0.0);
+        self.seeked = true;
+        self.release_all();
+    }
+
+    pub fn play(&mut self) {
+        self.playing = true;
+        self.seeked = true;
+    }
+
+    /// Stops and rewinds.
+    pub fn stop(&mut self) {
+        self.playing = false;
+        self.seek(0.0);
+    }
+
+    pub fn pause(&mut self) {
+        self.playing = false;
+        self.release_all();
+    }
+
+    fn release_all(&mut self) {
+        for v in &mut self.voices {
+            v.release(true);
+        }
+    }
+
+    /// Starts a held note (keyboard, piano-roll preview); ends with [`Renderer::note_off`].
+    pub fn note_on(&mut self, channel: usize, key: u8, vel: f32) {
+        self.spawn(channel, key, vel, 0.0, 0, f64::INFINITY, 0.0);
+    }
+
+    pub fn note_off(&mut self, channel: usize, key: u8) {
+        for v in self.voices.iter_mut().filter(|v| v.channel == channel && v.key == key && v.gate.is_infinite()) {
+            v.release(false);
+        }
+    }
+
+    pub fn voice_count(&self) -> usize {
+        self.voices.len()
+    }
+
+    fn ticks_per_sample(&self) -> f64 {
+        let tempo = if self.project.tempo.is_finite() { self.project.tempo.clamp(10.0, 999.0) } else { 130.0 };
+        f64::from(tempo) * f64::from(PPQ) / (60.0 * f64::from(self.sample_rate))
+    }
+
+    /// Where playback wraps or ends; `None` plays on (an empty song).
+    fn end_tick(&self) -> Option<f64> {
+        match self.mode {
+            PlayMode::Pattern(i) => Some(f64::from(self.project.pattern_len(i))),
+            PlayMode::Song => Some(f64::from(self.project.song_len())).filter(|&l| l > 0.0),
+        }
+    }
+
+    fn spawn(&mut self, channel: usize, key: u8, vel: f32, pan: f32, delay: usize, gate: f64, skip_secs: f64) {
+        if self.voices.len() >= MAX_VOICES {
+            // Steal the oldest voice rather than drop the new note.
+            self.voices.remove(0);
+        }
+        if let Some(ch) = self.project.channels.get(channel)
+            && let Some(v) = Voice::new(channel, ch, &self.bank, self.sample_rate, key, vel, pan, delay, gate, skip_secs)
+        {
+            self.voices.push(v);
+        }
+    }
+
+    /// Starts every note whose start lies in `[t0, t1)`. `frame0` is the block frame of `t0`.
+    fn trigger(&mut self, t0: f64, t1: f64, frame0: usize, tps: f64) {
+        let project = self.project.clone();
+        let channel_index = |id: u32| project.channels.iter().position(|c| c.id == id);
+        let delay = |tick: f64| frame0 + ((tick - t0) / tps).max(0.0) as usize;
+        // (pattern, local range start/end, local→song shift)
+        let mut spans: Vec<(usize, f64, f64, f64)> = Vec::new();
+        match self.mode {
+            PlayMode::Pattern(i) => spans.push((i, t0, t1, 0.0)),
+            PlayMode::Song => {
+                for clip in project.clips.iter().filter(|c| !c.muted && !project.tracks.get(c.track).is_some_and(|t| t.muted)) {
+                    let (start, end, offset) = (f64::from(clip.start), f64::from(clip.end()), f64::from(clip.offset));
+                    match clip.source {
+                        ClipSource::Pattern { index } => {
+                            let (a, b) = (t0.max(start), t1.min(end));
+                            if a < b {
+                                spans.push((index, a - start + offset, b - start + offset, start - offset));
+                            }
+                        }
+                        ClipSource::Audio { channel } => {
+                            let starts_now = start >= t0 && start < t1;
+                            let resumes = self.seeked && start < t0 && end > t0;
+                            if (starts_now || resumes)
+                                && let Some(ch) = channel_index(channel)
+                                && project.channel_audible(ch)
+                            {
+                                let from = if starts_now { start } else { t0 };
+                                let root = project.channels.get(ch).map_or(60.0, |c| c.plugin.get(loopcraft_project::sampler::ROOT)) as u8;
+                                self.spawn(ch, root, 1.0, 0.0, delay(from), (end - from) / tps, (from - start + offset) / tps / f64::from(self.sample_rate));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (pattern, a, b, shift) in spans {
+            let Some(pat) = project.patterns.get(pattern) else { continue };
+            for (&id, notes) in &pat.notes {
+                let Some(ch) = channel_index(id).filter(|&ch| project.channel_audible(ch)) else { continue };
+                for n in notes.iter().filter(|n| f64::from(n.start) >= a && f64::from(n.start) < b) {
+                    self.spawn(ch, n.key, n.vel, n.pan, delay(f64::from(n.start) + shift), f64::from(n.len.max(1)) / tps, 0.0);
+                }
+            }
+        }
+        self.seeked = false;
+    }
+
+    fn advance(&mut self, frames: usize) {
+        let tps = self.ticks_per_sample();
+        let mut frame = 0;
+        while self.playing && frame < frames {
+            let end = self.end_tick();
+            if let Some(end) = end
+                && self.pos >= end
+            {
+                if self.looping {
+                    self.pos = 0.0;
+                    self.seeked = true;
+                } else {
+                    self.playing = false;
+                    break;
+                }
+            }
+            let left = end.map_or(usize::MAX, |e| (((e - self.pos) / tps).ceil() as usize).max(1));
+            let n = (frames - frame).min(left);
+            let t1 = self.pos + n as f64 * tps;
+            self.trigger(self.pos, end.map_or(t1, |e| t1.min(e)), frame, tps);
+            self.pos = t1;
+            frame += n;
+        }
+    }
+
+    /// Renders the next block into interleaved stereo `out` (`out.len() / 2` frames).
+    pub fn render(&mut self, out: &mut [f32]) {
+        let frames = out.len() / 2;
+        let inserts = self.project.mixer.len().max(1);
+        self.bufs.resize_with(inserts, Default::default);
+        for b in &mut self.bufs {
+            for side in b.iter_mut() {
+                side.clear();
+                side.resize(frames, 0.0);
+            }
+        }
+        self.peaks.resize(inserts, [0.0; 2]);
+        if self.playing {
+            self.advance(frames);
+        }
+
+        let project = self.project.clone();
+        let bufs = &mut self.bufs;
+        self.voices.retain_mut(|v| {
+            let Some(ch) = project.channels.get(v.channel) else { return false };
+            let (pl, pr) = pan_gains(ch.pan + v.pan);
+            let gain = ch.volume.clamp(0.0, 2.0) * v.vel;
+            let Some([l, r]) = bufs.get_mut(if ch.insert < inserts { ch.insert } else { 0 }) else { return false };
+            let start = v.delay.min(frames);
+            v.delay -= start;
+            for (l, r) in l.iter_mut().zip(r.iter_mut()).skip(start) {
+                let Some((a, b)) = v.next() else { return false };
+                *l += a * gain * pl;
+                *r += b * gain * pr;
+            }
+            true
+        });
+
+        self.fx.resize_with(inserts, FxChain::default);
+        let tempo = project.tempo;
+        let Some((master, rest)) = self.bufs.split_first_mut() else { return };
+        let strip = |index: usize, buf: &mut [Vec<f32>; 2], fx: &mut FxChain, peak: &mut [f32; 2]| {
+            let Some(ins) = project.mixer.get(index) else { return };
+            let [l, r] = buf;
+            fx.process(&ins.effects, l, r, self.sample_rate, tempo);
+            let (pl, pr) = pan_gains(ins.pan);
+            let gain = if project.insert_audible(index) { ins.volume.clamp(0.0, 4.0) } else { 0.0 };
+            *peak = [0.0; 2];
+            for (s, g, p) in [(l, gain * pl, 0), (r, gain * pr, 1)] {
+                for x in s.iter_mut() {
+                    *x = if x.is_finite() { *x * g } else { 0.0 };
+                    peak[p] = peak[p].max(x.abs());
+                }
+            }
+        };
+        for (i, buf) in rest.iter_mut().enumerate() {
+            if let (Some(fx), Some(peak)) = (self.fx.get_mut(i + 1), self.peaks.get_mut(i + 1)) {
+                strip(i + 1, buf, fx, peak);
+            }
+            for (m, s) in master.iter_mut().zip(buf.iter()) {
+                for (m, s) in m.iter_mut().zip(s) {
+                    *m += s;
+                }
+            }
+        }
+        if let (Some(fx), Some(peak)) = (self.fx.get_mut(0), self.peaks.get_mut(0)) {
+            strip(0, master, fx, peak);
+        }
+        let [l, r] = master;
+        for ((o, l), r) in out.chunks_exact_mut(2).zip(l.iter()).zip(r.iter()) {
+            o[0] = l.clamp(-1.0, 1.0);
+            o[1] = r.clamp(-1.0, 1.0);
+        }
+    }
+}
+
+/// Renders a pattern or the whole song once, plus the effect tail (until silence, at most
+/// `max_tail_secs`).
+pub fn render_offline(project: Arc<Project>, bank: Arc<SampleBank>, sample_rate: u32, mode: PlayMode, max_tail_secs: f32) -> AudioBuffer {
+    let mut r = Renderer::new(project, bank, sample_rate as f32);
+    r.mode = mode;
+    r.looping = false;
+    r.play();
+    let mut out = AudioBuffer { sample_rate, channels: vec![Vec::new(), Vec::new()] };
+    let mut block = [0.0f32; 2048];
+    let mut tail = (max_tail_secs.max(0.0) * sample_rate as f32) as usize;
+    // An empty song has no end: render nothing rather than forever.
+    while r.end_tick().is_some() {
+        r.render(&mut block);
+        let quiet = block.iter().all(|s| s.abs() < 1e-4);
+        for f in block.chunks_exact(2) {
+            for (c, s) in out.channels.iter_mut().zip(f) {
+                c.push(*s);
+            }
+        }
+        if !r.playing {
+            if tail == 0 || (quiet && r.voices.is_empty()) {
+                break;
+            }
+            tail = tail.saturating_sub(block.len() / 2);
+        }
+    }
+    out
+}
+
+/// Length of `ticks` in seconds at the project tempo.
+pub fn ticks_to_secs(project: &Project, ticks: Tick) -> f64 {
+    f64::from(ticks) * 60.0 / (f64::from(project.tempo.max(1.0)) * f64::from(PPQ))
+}
+
+pub(crate) fn key_ratio(semitones: f32) -> f32 {
+    note_hz(69.0 + semitones) / 440.0
+}
+
+pub(crate) fn cutoff_hz(norm: f32) -> f32 {
+    20.0 * 1000f32.powf(norm.clamp(0.0, 1.0))
+}
+
+
+#[cfg(test)]
+mod tests;

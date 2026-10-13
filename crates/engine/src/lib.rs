@@ -1,0 +1,259 @@
+//! The LoopCraft command engine. A [`Session`] owns the project, its undo history, the audio
+//! renderer and the serde view state. Every user-visible action is a registered [`Command`]; menus,
+//! shortcuts, the CLI, the control channel and MCP all dispatch the same commands by id through
+//! [`Session::execute`]. Nothing here depends on a UI toolkit.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use loopcraft_audio::{PlayMode, Renderer, SampleBank};
+use loopcraft_dsp::AudioBuffer;
+use loopcraft_project::{PluginKind, Project};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+mod commands;
+pub mod demo;
+
+pub use commands::{COMMANDS, Command};
+
+/// Native project file extension (JSON inside).
+pub const PROJECT_EXTENSION: &str = "loopproj";
+
+pub const LINKS: &[(&str, &str, &str)] = &[
+    ("help.discord", "Join us on Discord", "https://discord.gg/artcraft"),
+    ("help.website", "LoopCraft website", "https://getartcraft.com/apps/loopcraft"),
+    ("help.artcraft", "ArtCraft", "https://getartcraft.com/"),
+    ("help.apps", "All Crafting Apps", "https://getartcraft.com/apps"),
+    ("help.github", "LoopCraft on GitHub", "https://github.com/storytold/loopcraft"),
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Error {
+    UnknownCommand(String),
+    /// A parameter is missing, of the wrong type or out of range.
+    BadParam(String),
+    /// The addressed channel, pattern, note, clip, insert or effect doesn't exist.
+    NotFound(String),
+    Io(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::UnknownCommand(id) => write!(f, "unknown command '{id}'"),
+            Error::BadParam(m) => write!(f, "bad parameter: {m}"),
+            Error::NotFound(m) => write!(f, "not found: {m}"),
+            Error::Io(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Which windows are open. Serde data so agents can read and drive it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct View {
+    pub browser: bool,
+    pub channel_rack: bool,
+    pub piano_roll: bool,
+    pub playlist: bool,
+    pub mixer: bool,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View { browser: true, channel_rack: true, piano_roll: false, playlist: true, mixer: true }
+    }
+}
+
+const UNDO_LIMIT: usize = 200;
+pub const DEFAULT_SAMPLE_RATE: f32 = 48000.0;
+
+pub struct Session {
+    pub project: Arc<Project>,
+    undo: Vec<Arc<Project>>,
+    redo: Vec<Arc<Project>>,
+    /// Shared with the audio callback.
+    pub renderer: Arc<Mutex<Renderer>>,
+    bank: Arc<SampleBank>,
+    /// Selected pattern, channel and mixer insert.
+    pub pattern: usize,
+    pub channel: usize,
+    pub insert: usize,
+    pub song_mode: bool,
+    pub view: View,
+    pub path: Option<String>,
+    pub dirty: bool,
+    /// Bumped on every project change; UIs cache against it.
+    pub revision: u64,
+    last_drag: Option<String>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session::new(Project::default())
+    }
+}
+
+impl Session {
+    pub fn new(project: Project) -> Self {
+        let project = Arc::new(project);
+        let bank = Arc::new(SampleBank::new());
+        let mut s = Session {
+            renderer: Arc::new(Mutex::new(Renderer::new(project.clone(), bank.clone(), DEFAULT_SAMPLE_RATE))),
+            project,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            bank,
+            pattern: 0,
+            channel: 0,
+            insert: 0,
+            song_mode: false,
+            view: View::default(),
+            path: None,
+            dirty: false,
+            revision: 0,
+            last_drag: None,
+        };
+        s.load_samples();
+        s.sync();
+        s
+    }
+
+    /// Runs `f` on the renderer (a poisoned lock is recovered: the renderer holds no invariants a
+    /// panic could break beyond a glitched block).
+    pub fn with_renderer<T>(&self, f: impl FnOnce(&mut Renderer) -> T) -> T {
+        f(&mut self.renderer.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Copy-on-write access for commands; [`Session::execute`] turns the change into an undo step.
+    pub(crate) fn edit(&mut self) -> &mut Project {
+        Arc::make_mut(&mut self.project)
+    }
+
+    pub fn play_mode(&self) -> PlayMode {
+        if self.song_mode { PlayMode::Song } else { PlayMode::Pattern(self.pattern) }
+    }
+
+    /// Pushes the project, sample bank and play mode to the renderer.
+    pub(crate) fn sync(&mut self) {
+        let last = |len: usize| len.saturating_sub(1);
+        self.pattern = self.pattern.min(last(self.project.patterns.len()));
+        self.channel = self.channel.min(last(self.project.channels.len()));
+        self.insert = self.insert.min(last(self.project.mixer.len()));
+        let (project, bank, mode) = (self.project.clone(), self.bank.clone(), self.play_mode());
+        self.with_renderer(|r| {
+            r.set_project(project);
+            r.set_bank(bank);
+            r.mode = mode;
+        });
+    }
+
+    /// Decodes every sampler file that isn't in the bank yet. Missing or unreadable files stay
+    /// silent and are reported, never fatal.
+    pub(crate) fn load_samples(&mut self) -> Vec<String> {
+        let mut problems = Vec::new();
+        let project = self.project.clone();
+        for path in project.channels.iter().map(|c| &c.plugin).filter(|p| p.kind == PluginKind::Sampler && !p.sample.is_empty()).map(|p| &p.sample) {
+            if self.bank.contains_key(path) {
+                continue;
+            }
+            let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+            match std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| loopcraft_audiofile::decode(bytes, ext.as_deref()).map_err(|e| e.to_string())) {
+                Ok(buf) => self.add_sample(path, buf),
+                Err(e) => problems.push(format!("{path}: {e}")),
+            }
+        }
+        problems
+    }
+
+    /// Registers decoded audio under `name` (the web app and tests have no file system).
+    pub fn add_sample(&mut self, name: &str, buf: AudioBuffer) {
+        Arc::make_mut(&mut self.bank).insert(name.to_string(), Arc::new(buf));
+    }
+
+    pub fn sample(&self, name: &str) -> Option<&Arc<AudioBuffer>> {
+        self.bank.get(name)
+    }
+
+    pub(crate) fn bank(&self) -> Arc<SampleBank> {
+        self.bank.clone()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub(crate) fn step_history(&mut self, back: bool) -> bool {
+        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        let Some(p) = from.pop() else { return false };
+        to.push(std::mem::replace(&mut self.project, p));
+        self.dirty = true;
+        true
+    }
+
+    /// Replaces the project (new, open): clears history and stops playback.
+    pub(crate) fn replace_project(&mut self, project: Project, path: Option<String>) -> Vec<String> {
+        self.with_renderer(Renderer::stop);
+        self.project = Arc::new(project);
+        self.undo.clear();
+        self.redo.clear();
+        self.path = path;
+        self.dirty = false;
+        (self.pattern, self.channel, self.insert, self.song_mode) = (0, 0, 0, false);
+        self.load_samples()
+    }
+
+    /// Runs a command by id. A failed command leaves the project untouched. Pass `"drag": "<key>"`
+    /// in `params` to merge a continuous gesture (a knob drag) into one undo step.
+    pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        let cmd = COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| Error::UnknownCommand(id.to_string()))?;
+        let before = self.project.clone();
+        let result = (cmd.run)(self, params);
+        if result.is_err() {
+            self.project = before;
+            return result;
+        }
+        if !Arc::ptr_eq(&before, &self.project) {
+            if cmd.history {
+                let drag = params.get("drag").and_then(Value::as_str).map(|d| format!("{id}:{d}"));
+                if drag.is_none() || drag != self.last_drag {
+                    self.undo.push(before);
+                    if self.undo.len() > UNDO_LIMIT {
+                        self.undo.remove(0);
+                    }
+                }
+                self.last_drag = drag;
+                self.redo.clear();
+                self.dirty = true;
+            }
+            self.revision += 1;
+        }
+        self.sync();
+        result
+    }
+
+    /// Everything an agent needs to verify its work without a screenshot.
+    pub fn inspect(&self) -> Value {
+        let (playing, pos, peaks) = self.with_renderer(|r| (r.playing, r.pos_ticks(), r.peaks.clone()));
+        json!({
+            "project": &*self.project,
+            "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert},
+            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "song_ticks": self.project.song_len(), "pattern_ticks": self.project.pattern_len(self.pattern)},
+            "view": &self.view,
+            "file": {"path": &self.path, "dirty": self.dirty, "can_undo": self.can_undo(), "can_redo": self.can_redo(), "revision": self.revision},
+            "meters": peaks,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

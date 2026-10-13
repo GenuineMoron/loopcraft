@@ -1,0 +1,297 @@
+//! The LoopCraft document: pure serde data, no behaviour beyond small queries. Time is in ticks
+//! ([`PPQ`] per quarter note). Instruments and effects are [`Plugin`]s: a kind plus a flat list of
+//! parameters described by a static table, so the UI, automation, the CLI and MCP can address
+//! every knob of every plugin the same way.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+mod plugins;
+pub use plugins::{ParamDesc, Plugin, PluginKind, drum, osc3, sampler};
+
+/// Ticks per quarter note.
+pub const PPQ: u32 = 96;
+/// One step-sequencer step (a sixteenth note).
+pub const STEP: u32 = PPQ / 4;
+/// The key a step-sequencer step plays (C5 in LoopCraft's octave numbering, MIDI 60).
+pub const ROOT_KEY: u8 = 60;
+pub type Tick = u32;
+pub type Rgb = [u8; 3];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Note {
+    pub start: Tick,
+    pub len: Tick,
+    pub key: u8,
+    /// 0..1
+    pub vel: f32,
+    /// -1..1
+    pub pan: f32,
+}
+
+impl Default for Note {
+    fn default() -> Self {
+        Note { start: 0, len: STEP, key: ROOT_KEY, vel: 0.78, pan: 0.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Channel {
+    /// Stable id: patterns key their notes by it, so channels can be reordered and removed.
+    pub id: u32,
+    pub name: String,
+    pub color: Rgb,
+    pub plugin: Plugin,
+    /// Linear gain, 0..1.
+    pub volume: f32,
+    pub pan: f32,
+    /// Semitones.
+    pub pitch: f32,
+    pub muted: bool,
+    pub solo: bool,
+    /// Mixer insert this channel feeds (0 = master).
+    pub insert: usize,
+}
+
+impl Default for Channel {
+    fn default() -> Self {
+        Channel { id: 0, name: "Sampler".into(), color: [92, 104, 114], plugin: Plugin::new(PluginKind::Sampler), volume: 0.78, pan: 0.0, pitch: 0.0, muted: false, solo: false, insert: 0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pattern {
+    pub name: String,
+    pub color: Rgb,
+    /// Notes per channel id.
+    pub notes: BTreeMap<u32, Vec<Note>>,
+}
+
+impl Default for Pattern {
+    fn default() -> Self {
+        Pattern { name: "Pattern 1".into(), color: [72, 128, 150], notes: BTreeMap::new() }
+    }
+}
+
+impl Pattern {
+    /// End of the last note.
+    pub fn end(&self) -> Tick {
+        self.notes.values().flatten().map(|n| n.start.saturating_add(n.len)).max().unwrap_or(0)
+    }
+
+    pub fn step_on(&self, channel: u32, step: u32) -> bool {
+        self.notes.get(&channel).is_some_and(|ns| ns.iter().any(|n| n.start == step.saturating_mul(STEP)))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum ClipSource {
+    Pattern { index: usize },
+    /// An audio clip plays a Sampler channel's sample at its natural pitch.
+    Audio { channel: u32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub track: usize,
+    pub start: Tick,
+    pub len: Tick,
+    /// Where inside the source the clip starts (left-trimmed clips).
+    #[serde(default)]
+    pub offset: Tick,
+    pub source: ClipSource,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+impl Clip {
+    pub fn end(&self) -> Tick {
+        self.start.saturating_add(self.len)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Track {
+    pub name: String,
+    pub color: Rgb,
+    pub muted: bool,
+}
+
+impl Default for Track {
+    fn default() -> Self {
+        Track { name: String::new(), color: [86, 98, 108], muted: false }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EffectSlot {
+    pub plugin: Plugin,
+    pub enabled: bool,
+    /// Dry/wet of the whole slot, 0..1.
+    pub mix: f32,
+}
+
+impl Default for EffectSlot {
+    fn default() -> Self {
+        EffectSlot { plugin: Plugin::new(PluginKind::Reverb), enabled: true, mix: 1.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Insert {
+    pub name: String,
+    pub color: Rgb,
+    /// Linear gain; 1.0 = 0 dB.
+    pub volume: f32,
+    pub pan: f32,
+    pub muted: bool,
+    pub solo: bool,
+    pub effects: Vec<EffectSlot>,
+}
+
+impl Default for Insert {
+    fn default() -> Self {
+        Insert { name: String::new(), color: [86, 98, 108], volume: 1.0, pan: 0.0, muted: false, solo: false, effects: Vec::new() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Project {
+    pub title: String,
+    pub tempo: f32,
+    pub beats_per_bar: u32,
+    pub channels: Vec<Channel>,
+    pub patterns: Vec<Pattern>,
+    pub tracks: Vec<Track>,
+    pub clips: Vec<Clip>,
+    /// Insert 0 is the master.
+    pub mixer: Vec<Insert>,
+}
+
+pub const DEFAULT_TRACKS: usize = 30;
+pub const DEFAULT_INSERTS: usize = 21;
+
+impl Default for Project {
+    /// The new-project template: a four-piece drum rack, one empty pattern.
+    fn default() -> Self {
+        let mut p = Project {
+            title: String::new(),
+            tempo: 130.0,
+            beats_per_bar: 4,
+            channels: Vec::new(),
+            patterns: vec![Pattern::default()],
+            tracks: vec![Track::default(); DEFAULT_TRACKS],
+            clips: Vec::new(),
+            mixer: vec![Insert::default(); DEFAULT_INSERTS],
+        };
+        for (i, (name, kind)) in [("Kick", 0.0), ("Clap", 2.0), ("Hat", 3.0), ("Snare", 1.0)].into_iter().enumerate() {
+            let mut plugin = Plugin::new(PluginKind::DrumSynth);
+            plugin.set(drum::KIND, kind);
+            p.add_channel(Channel { name: name.into(), plugin, insert: i + 1, ..Channel::default() });
+        }
+        p
+    }
+}
+
+impl Project {
+    pub fn bar_ticks(&self) -> Tick {
+        PPQ * self.beats_per_bar.clamp(1, 32)
+    }
+
+    /// Appends a channel under a fresh id and returns its index.
+    pub fn add_channel(&mut self, mut channel: Channel) -> usize {
+        channel.id = self.channels.iter().map(|c| c.id).max().map_or(1, |m| m.saturating_add(1));
+        self.channels.push(channel);
+        self.channels.len() - 1
+    }
+
+    /// Playback length of a pattern: its notes rounded up to whole bars, at least one bar.
+    pub fn pattern_len(&self, index: usize) -> Tick {
+        let bar = self.bar_ticks();
+        let end = self.patterns.get(index).map_or(0, Pattern::end);
+        end.div_ceil(bar).max(1).saturating_mul(bar)
+    }
+
+    /// End of the last playlist clip.
+    pub fn song_len(&self) -> Tick {
+        self.clips.iter().map(Clip::end).max().unwrap_or(0)
+    }
+
+    /// Whether a channel is audible given every channel's mute and solo state.
+    pub fn channel_audible(&self, index: usize) -> bool {
+        let any_solo = self.channels.iter().any(|c| c.solo);
+        self.channels.get(index).is_some_and(|c| if any_solo { c.solo } else { !c.muted })
+    }
+
+    pub fn insert_audible(&self, index: usize) -> bool {
+        let any_solo = self.mixer.iter().skip(1).any(|i| i.solo);
+        self.mixer.get(index).is_some_and(|i| !i.muted && (index == 0 || !any_solo || i.solo))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_project_round_trips_through_json() {
+        let p = Project::default();
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+        assert_eq!(p.channels.iter().map(|c| c.id).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn missing_and_unknown_fields_load_with_defaults() {
+        let p: Project = serde_json::from_str(r#"{"tempo": 90, "future_field": 1, "channels": [{"name": "X"}]}"#).unwrap();
+        assert_eq!(p.tempo, 90.0);
+        assert_eq!(p.channels[0].volume, 0.78);
+        assert_eq!(p.mixer.len(), DEFAULT_INSERTS);
+    }
+
+    #[test]
+    fn pattern_length_rounds_up_to_bars() {
+        let mut p = Project::default();
+        assert_eq!(p.pattern_len(0), 384);
+        assert_eq!(p.pattern_len(99), 384);
+        p.patterns[0].notes.insert(1, vec![Note { start: 380, len: 24, ..Note::default() }]);
+        assert_eq!(p.pattern_len(0), 768);
+        assert!(p.patterns[0].step_on(1, 0) == false && !p.patterns[0].step_on(9, 0));
+    }
+
+    #[test]
+    fn solo_overrides_mute() {
+        let mut p = Project::default();
+        p.channels[0].muted = true;
+        assert!(!p.channel_audible(0) && p.channel_audible(1));
+        p.channels[0].solo = true;
+        assert!(p.channel_audible(0) && !p.channel_audible(1));
+        p.mixer[2].solo = true;
+        assert!(p.insert_audible(0) && p.insert_audible(2) && !p.insert_audible(1) && !p.insert_audible(999));
+    }
+
+    #[test]
+    fn plugin_params_clamp_and_default() {
+        let mut pl = Plugin::new(PluginKind::Reverb);
+        assert!(pl.set_by_id("wet", 7.0));
+        assert_eq!(pl.get(pl.kind.param_index("wet").unwrap()), 1.0);
+        assert!(!pl.set_by_id("nope", 1.0));
+        pl.params.clear();
+        assert_eq!(pl.get(0), PluginKind::Reverb.params()[0].default);
+        assert_eq!(pl.get(999), 0.0);
+        for kind in PluginKind::ALL {
+            assert!(!kind.params().is_empty() && !kind.label().is_empty());
+            assert_eq!(Plugin::new(*kind).params.len(), kind.params().len());
+        }
+    }
+}

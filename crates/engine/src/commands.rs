@@ -1,0 +1,680 @@
+//! The command registry. Each command takes a JSON object; indexes that are left out fall back to
+//! the current selection, so `channel.set {"volume": 0.5}` edits the selected channel.
+
+use loopcraft_audio::{PlayMode, render_offline, ticks_to_secs};
+use loopcraft_audiofile::{WavFormat, encode_wav};
+use loopcraft_project::{Channel, Clip, ClipSource, EffectSlot, Insert, Note, Pattern, Plugin, PluginKind, Project, ROOT_KEY, Rgb, STEP, Track};
+use serde_json::{Value, json};
+
+use crate::{Error, PROJECT_EXTENSION, Result, Session, View, demo};
+
+pub struct Command {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Menu path (`File/Save`); empty for commands without a menu item.
+    pub menu: &'static str,
+    pub shortcut: &'static str,
+    /// Human-readable parameter list for `commands` listings.
+    pub params: &'static str,
+    /// Whether a project change made by this command is an undo step.
+    pub history: bool,
+    pub run: fn(&mut Session, &Value) -> Result<Value>,
+}
+
+const fn cmd(id: &'static str, label: &'static str, menu: &'static str, shortcut: &'static str, params: &'static str, run: fn(&mut Session, &Value) -> Result<Value>) -> Command {
+    Command { id, label, menu, shortcut, params, history: true, run }
+}
+
+const fn no_history(mut c: Command) -> Command {
+    c.history = false;
+    c
+}
+
+pub const COMMANDS: &[Command] = &[
+    no_history(cmd("file.new", "New", "File/New", "Ctrl+N", "", file_new)),
+    no_history(cmd("file.open", "Open…", "File/Open…", "Ctrl+O", "path", file_open)),
+    cmd("file.save", "Save", "File/Save", "Ctrl+S", "path?", file_save),
+    cmd("file.saveAs", "Save as…", "File/Save as…", "Ctrl+Shift+S", "path", file_save),
+    cmd("file.export", "WAV file…", "File/Export/WAV file…", "Ctrl+R", "path, bits? (16|24|32), sample_rate?, mode? (song|pattern), tail? (seconds)", file_export),
+    cmd("file.importSample", "Audio file…", "File/Import/Audio file…", "", "path, name?", file_import_sample),
+    no_history(cmd("file.openDemo", "Open demo project", "File/Open demo project", "", "", file_open_demo)),
+    no_history(cmd("edit.undo", "Undo", "Edit/Undo", "Ctrl+Z", "", |s, _| Ok(json!({"changed": s.step_history(true)})))),
+    no_history(cmd("edit.redo", "Redo", "Edit/Redo", "Ctrl+Shift+Z", "", |s, _| Ok(json!({"changed": s.step_history(false)})))),
+    cmd("transport.play", "Play", "", "", "", |s, _| transport(s, Some(true))),
+    cmd("transport.stop", "Stop", "", "", "", |s, _| transport(s, Some(false))),
+    cmd("transport.toggle", "Play / stop", "", "Space", "", |s, _| transport(s, None)),
+    cmd("transport.seek", "Set song position", "", "", "tick", transport_seek),
+    cmd("transport.tempo", "Set tempo", "", "", "bpm (10–522)", transport_tempo),
+    cmd("transport.mode", "Pattern / song mode", "", "L", "mode? (song|pattern; toggles when omitted)", transport_mode),
+    cmd("channel.add", "Add channel", "", "", "kind? (plugin id), name?, sample? (path)", channel_add),
+    cmd("channel.remove", "Delete channel", "", "", "channel?", channel_remove),
+    cmd("channel.clone", "Clone channel", "", "", "channel?", channel_clone),
+    cmd("channel.move", "Move channel", "", "", "channel?, to", channel_move),
+    cmd("channel.set", "Channel settings", "", "", "channel?, name?, volume? (0–1), pan? (-1–1), pitch? (semitones), muted?, solo?, insert?, color? (#rrggbb)", channel_set),
+    cmd("channel.param", "Set instrument parameter", "", "", "channel?, param (id or index), value", channel_param),
+    cmd("channel.sample", "Load sample", "", "", "channel?, path", channel_sample),
+    cmd("channel.select", "Select channel", "", "", "channel", channel_select),
+    cmd("channel.step", "Toggle step", "", "", "channel?, pattern?, step, on? (toggles when omitted)", channel_step),
+    cmd("channel.noteOn", "Preview note on", "", "", "channel?, key? (60), vel? (0.8)", |s, p| preview(s, p, true)),
+    cmd("channel.noteOff", "Preview note off", "", "", "channel?, key? (60)", |s, p| preview(s, p, false)),
+    cmd("pattern.add", "New pattern", "Patterns/New pattern", "F4", "name?", pattern_add),
+    cmd("pattern.clone", "Clone", "Patterns/Clone", "Ctrl+B", "pattern?", pattern_clone),
+    cmd("pattern.remove", "Delete", "Patterns/Delete", "", "pattern?", pattern_remove),
+    cmd("pattern.clear", "Clear", "Patterns/Clear", "", "pattern?", pattern_clear),
+    cmd("pattern.set", "Rename and color", "", "F2", "pattern?, name?, color? (#rrggbb)", pattern_set),
+    cmd("pattern.select", "Select pattern", "", "", "pattern | delta", pattern_select),
+    cmd("note.add", "Add note", "", "", "channel?, pattern?, start (ticks), key, len? (ticks), vel? (0–1), pan? (-1–1)", note_add),
+    cmd("note.set", "Change note", "", "", "channel?, pattern?, index, start?, key?, len?, vel?, pan?", note_set),
+    cmd("note.remove", "Delete note", "", "", "channel?, pattern?, index", note_remove),
+    cmd("note.clear", "Delete all notes", "", "", "channel?, pattern?", note_clear),
+    cmd("playlist.addClip", "Add clip", "", "", "track? (0), start (ticks), pattern? | audio (channel index), len? (ticks)", playlist_add_clip),
+    cmd("playlist.setClip", "Change clip", "", "", "clip, track?, start?, len?, offset?, muted?", playlist_set_clip),
+    cmd("playlist.removeClip", "Delete clip", "", "", "clip", playlist_remove_clip),
+    cmd("playlist.track", "Track settings", "", "", "track, name?, muted?, color? (#rrggbb)", playlist_track),
+    cmd("mixer.set", "Mixer track settings", "", "", "insert?, name?, volume? (0–2, 1 = 0 dB), pan?, muted?, solo?, color?", mixer_set),
+    cmd("mixer.select", "Select mixer track", "", "", "insert", mixer_select),
+    cmd("mixer.addEffect", "Add effect", "", "", "insert?, kind (plugin id)", mixer_add_effect),
+    cmd("mixer.removeEffect", "Remove effect", "", "", "insert?, slot", mixer_remove_effect),
+    cmd("mixer.effect", "Effect settings", "", "", "insert?, slot, enabled?, mix? (0–1), param? (id or index) + value?", mixer_effect),
+    cmd("view.browser", "Browser", "View/Browser", "Alt+F8", "open?", |s, p| toggle(s, p, |v| &mut v.browser)),
+    cmd("view.channelRack", "Channel rack", "View/Channel rack", "F6", "open?", |s, p| toggle(s, p, |v| &mut v.channel_rack)),
+    cmd("view.pianoRoll", "Piano roll", "View/Piano roll", "F7", "open?", |s, p| toggle(s, p, |v| &mut v.piano_roll)),
+    cmd("view.playlist", "Playlist", "View/Playlist", "F5", "open?", |s, p| toggle(s, p, |v| &mut v.playlist)),
+    cmd("view.mixer", "Mixer", "View/Mixer", "F9", "open?", |s, p| toggle(s, p, |v| &mut v.mixer)),
+];
+
+// ---- parameter helpers ----
+
+fn num(p: &Value, key: &str) -> Option<f64> {
+    p.get(key).and_then(Value::as_f64)
+}
+
+fn need(p: &Value, key: &str) -> Result<f64> {
+    num(p, key).ok_or_else(|| Error::BadParam(format!("'{key}' (number) is required")))
+}
+
+fn text<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
+    p.get(key).and_then(Value::as_str)
+}
+
+fn flag(p: &Value, key: &str) -> Option<bool> {
+    p.get(key).and_then(Value::as_bool)
+}
+
+/// An index parameter; the selection when omitted.
+fn index(p: &Value, key: &str, default: usize) -> Result<usize> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v.as_u64().map(|v| v as usize).ok_or_else(|| Error::BadParam(format!("'{key}' must be a non-negative integer"))),
+    }
+}
+
+fn tick(p: &Value, key: &str) -> Option<u32> {
+    num(p, key).map(|v| v.clamp(0.0, f64::from(u32::MAX / 2)) as u32)
+}
+
+fn color(p: &Value) -> Result<Option<Rgb>> {
+    let Some(hex) = text(p, "color") else { return Ok(None) };
+    let h = hex.trim_start_matches('#');
+    let byte = |i: usize| h.get(i..i + 2).and_then(|s| u8::from_str_radix(s, 16).ok());
+    match (h.len(), byte(0), byte(2), byte(4)) {
+        (6, Some(r), Some(g), Some(b)) => Ok(Some([r, g, b])),
+        _ => Err(Error::BadParam(format!("color '{hex}' is not #rrggbb"))),
+    }
+}
+
+fn missing(what: &str, i: usize) -> Error {
+    Error::NotFound(format!("{what} {i}"))
+}
+
+fn set_f32(p: &Value, key: &str, target: &mut f32, min: f32, max: f32) {
+    if let Some(v) = num(p, key) {
+        *target = (v as f32).clamp(min, max);
+    }
+}
+
+fn set_common(p: &Value, name: &mut String, rgb: &mut Rgb, muted: &mut bool) -> Result<()> {
+    if let Some(n) = text(p, "name") {
+        *name = n.chars().take(64).collect();
+    }
+    if let Some(c) = color(p)? {
+        *rgb = c;
+    }
+    if let Some(m) = flag(p, "muted") {
+        *muted = m;
+    }
+    Ok(())
+}
+
+fn plugin_kind(p: &Value, generator: bool) -> Result<PluginKind> {
+    let id = text(p, "kind").unwrap_or("sampler");
+    PluginKind::from_id(id).filter(|k| k.is_generator() == generator).ok_or_else(|| {
+        let known: Vec<_> = PluginKind::ALL.iter().filter(|k| k.is_generator() == generator).map(|k| k.id()).collect();
+        Error::BadParam(format!("kind '{id}' is not one of {}", known.join(", ")))
+    })
+}
+
+fn set_plugin_param(plugin: &mut Plugin, p: &Value) -> Result<()> {
+    let value = need(p, "value")? as f32;
+    let i = match p.get("param") {
+        Some(Value::String(id)) => plugin.kind.param_index(id),
+        Some(v) => v.as_u64().map(|i| i as usize),
+        None => None,
+    };
+    match i {
+        Some(i) if plugin.set(i, value) => Ok(()),
+        _ => Err(Error::BadParam(format!("'param' must be one of: {}", plugin.kind.params().iter().map(|d| d.id).collect::<Vec<_>>().join(", ")))),
+    }
+}
+
+fn channel_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Channel> {
+    let i = index(p, "channel", s.channel)?;
+    s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))
+}
+
+fn pattern_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Pattern> {
+    let i = index(p, "pattern", s.pattern)?;
+    s.edit().patterns.get_mut(i).ok_or_else(|| missing("pattern", i))
+}
+
+/// The addressed channel's notes in the addressed pattern.
+fn notes_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Vec<Note>> {
+    let ch = index(p, "channel", s.channel)?;
+    let id = s.project.channels.get(ch).ok_or_else(|| missing("channel", ch))?.id;
+    Ok(pattern_mut(s, p)?.notes.entry(id).or_default())
+}
+
+fn insert_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Insert> {
+    let i = index(p, "insert", s.insert)?;
+    s.edit().mixer.get_mut(i).ok_or_else(|| missing("mixer track", i))
+}
+
+// ---- file ----
+
+fn file_new(s: &mut Session, _: &Value) -> Result<Value> {
+    s.replace_project(Project::default(), None);
+    Ok(Value::Null)
+}
+
+fn file_open_demo(s: &mut Session, _: &Value) -> Result<Value> {
+    s.replace_project(demo::project(), None);
+    s.song_mode = true;
+    s.channel = 5;
+    s.insert = 6;
+    Ok(Value::Null)
+}
+
+fn path_of(p: &Value) -> Result<&str> {
+    text(p, "path").filter(|p| !p.is_empty()).ok_or_else(|| Error::BadParam("'path' is required".into()))
+}
+
+fn file_open(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = path_of(p)?;
+    let bytes = std::fs::read(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    let project: Project = serde_json::from_slice(&bytes).map_err(|e| Error::Io(format!("{path} is not a LoopCraft project: {e}")))?;
+    let warnings = s.replace_project(project, Some(path.to_string()));
+    Ok(json!({"warnings": warnings}))
+}
+
+fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut path = text(p, "path").map(str::to_string).or_else(|| s.path.clone()).ok_or_else(|| Error::BadParam("'path' is required for a project that was never saved".into()))?;
+    if std::path::Path::new(&path).extension().is_none() {
+        path = format!("{path}.{PROJECT_EXTENSION}");
+    }
+    let json = serde_json::to_vec_pretty(&*s.project).map_err(|e| Error::Io(e.to_string()))?;
+    // Write beside the target, then rename: a failed save never truncates the previous file.
+    let tmp = format!("{path}.tmp");
+    std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    s.path = Some(path.clone());
+    s.dirty = false;
+    Ok(json!({"path": path}))
+}
+
+fn file_export(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = path_of(p)?;
+    let format = match num(p, "bits") {
+        None => WavFormat::default(),
+        Some(b) => WavFormat::from_bits(b as u64).ok_or_else(|| Error::BadParam("'bits' must be 16, 24 or 32".into()))?,
+    };
+    let rate = num(p, "sample_rate").unwrap_or(44100.0).clamp(8000.0, 384_000.0) as u32;
+    let mode = match text(p, "mode") {
+        Some("song") => PlayMode::Song,
+        Some("pattern") => PlayMode::Pattern(s.pattern),
+        None if s.project.clips.is_empty() => PlayMode::Pattern(s.pattern),
+        None => PlayMode::Song,
+        Some(m) => return Err(Error::BadParam(format!("mode '{m}' is not song or pattern"))),
+    };
+    let tail = num(p, "tail").unwrap_or(4.0).clamp(0.0, 60.0) as f32;
+    let audio = render_offline(s.project.clone(), s.bank(), rate, mode, tail);
+    std::fs::write(path, encode_wav(&audio, format)).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    Ok(json!({"path": path, "frames": audio.frames(), "seconds": audio.frames() as f64 / f64::from(rate), "peak": audio.peak()}))
+}
+
+fn file_import_sample(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = path_of(p)?;
+    let name = text(p, "name").map(str::to_string).or_else(|| std::path::Path::new(path).file_stem().and_then(|n| n.to_str()).map(str::to_string));
+    channel_add(s, &json!({"kind": "sampler", "sample": path, "name": name}))
+}
+
+// ---- transport ----
+
+fn transport(s: &mut Session, play: Option<bool>) -> Result<Value> {
+    let mode = s.play_mode();
+    let playing = s.with_renderer(|r| {
+        if play.unwrap_or(!r.playing) {
+            r.mode = mode;
+            r.play();
+        } else {
+            r.stop();
+        }
+        r.playing
+    });
+    Ok(json!({"playing": playing}))
+}
+
+fn transport_seek(s: &mut Session, p: &Value) -> Result<Value> {
+    let tick = need(p, "tick")?.max(0.0);
+    s.with_renderer(|r| r.seek(tick));
+    Ok(Value::Null)
+}
+
+fn transport_tempo(s: &mut Session, p: &Value) -> Result<Value> {
+    s.edit().tempo = (need(p, "bpm")? as f32).clamp(10.0, 522.0);
+    Ok(json!({"bpm": s.project.tempo}))
+}
+
+fn transport_mode(s: &mut Session, p: &Value) -> Result<Value> {
+    s.song_mode = match text(p, "mode") {
+        Some("song") => true,
+        Some("pattern") => false,
+        None => !s.song_mode,
+        Some(m) => return Err(Error::BadParam(format!("mode '{m}' is not song or pattern"))),
+    };
+    // The playhead means something else in the other mode.
+    s.with_renderer(|r| r.seek(0.0));
+    Ok(json!({"mode": if s.song_mode { "song" } else { "pattern" }}))
+}
+
+// ---- channels ----
+
+fn channel_add(s: &mut Session, p: &Value) -> Result<Value> {
+    let kind = plugin_kind(p, true)?;
+    let mut plugin = Plugin::new(kind);
+    if let Some(sample) = text(p, "sample") {
+        plugin.sample = sample.to_string();
+    }
+    let name = text(p, "name").unwrap_or(kind.label()).chars().take(64).collect();
+    let i = s.edit().add_channel(Channel { name, plugin, ..Channel::default() });
+    s.channel = i;
+    let warnings = s.load_samples();
+    Ok(json!({"channel": i, "id": s.project.channels.get(i).map(|c| c.id), "warnings": warnings}))
+}
+
+fn channel_remove(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = index(p, "channel", s.channel)?;
+    let project = s.edit();
+    if i >= project.channels.len() {
+        return Err(missing("channel", i));
+    }
+    let id = project.channels.remove(i).id;
+    for pat in &mut project.patterns {
+        pat.notes.remove(&id);
+    }
+    project.clips.retain(|c| c.source != ClipSource::Audio { channel: id });
+    Ok(Value::Null)
+}
+
+fn channel_clone(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = index(p, "channel", s.channel)?;
+    let project = s.edit();
+    let src = project.channels.get(i).ok_or_else(|| missing("channel", i))?.clone();
+    let src_id = src.id;
+    let new = project.add_channel(src);
+    let new_id = project.channels.get(new).map_or(0, |c| c.id);
+    for pat in &mut project.patterns {
+        if let Some(notes) = pat.notes.get(&src_id).cloned() {
+            pat.notes.insert(new_id, notes);
+        }
+    }
+    // Next to its source, like the incumbent.
+    let ch = project.channels.remove(new);
+    project.channels.insert(i + 1, ch);
+    s.channel = i + 1;
+    Ok(json!({"channel": i + 1}))
+}
+
+fn channel_move(s: &mut Session, p: &Value) -> Result<Value> {
+    let from = index(p, "channel", s.channel)?;
+    let to = need(p, "to")? as usize;
+    let channels = &mut s.edit().channels;
+    if from >= channels.len() {
+        return Err(missing("channel", from));
+    }
+    let ch = channels.remove(from);
+    let to = to.min(channels.len());
+    channels.insert(to, ch);
+    s.channel = to;
+    Ok(json!({"channel": to}))
+}
+
+fn channel_set(s: &mut Session, p: &Value) -> Result<Value> {
+    let inserts = s.project.mixer.len();
+    let ch = channel_mut(s, p)?;
+    set_common(p, &mut ch.name, &mut ch.color, &mut ch.muted)?;
+    set_f32(p, "volume", &mut ch.volume, 0.0, 1.0);
+    set_f32(p, "pan", &mut ch.pan, -1.0, 1.0);
+    set_f32(p, "pitch", &mut ch.pitch, -48.0, 48.0);
+    if let Some(solo) = flag(p, "solo") {
+        ch.solo = solo;
+    }
+    if p.get("insert").is_some() {
+        let i = index(p, "insert", 0)?;
+        if i >= inserts {
+            return Err(missing("mixer track", i));
+        }
+        ch.insert = i;
+    }
+    Ok(Value::Null)
+}
+
+fn channel_param(s: &mut Session, p: &Value) -> Result<Value> {
+    set_plugin_param(&mut channel_mut(s, p)?.plugin, p)?;
+    Ok(Value::Null)
+}
+
+fn channel_sample(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = path_of(p)?.to_string();
+    let ch = channel_mut(s, p)?;
+    if ch.plugin.kind != PluginKind::Sampler {
+        return Err(Error::BadParam(format!("channel '{}' is not a sampler", ch.name)));
+    }
+    ch.plugin.sample = path;
+    Ok(json!({"warnings": s.load_samples()}))
+}
+
+fn channel_select(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = need(p, "channel")? as usize;
+    if i >= s.project.channels.len() {
+        return Err(missing("channel", i));
+    }
+    s.channel = i;
+    Ok(Value::Null)
+}
+
+fn channel_step(s: &mut Session, p: &Value) -> Result<Value> {
+    let start = (need(p, "step")?.clamp(0.0, 4096.0) as u32) * STEP;
+    let want = flag(p, "on");
+    let notes = notes_mut(s, p)?;
+    let was_on = notes.iter().any(|n| n.start == start);
+    let on = want.unwrap_or(!was_on);
+    if on && !was_on {
+        notes.push(Note { start, key: ROOT_KEY, ..Note::default() });
+    } else if !on {
+        notes.retain(|n| n.start != start);
+    }
+    Ok(json!({"on": on}))
+}
+
+fn preview(s: &mut Session, p: &Value, on: bool) -> Result<Value> {
+    let ch = index(p, "channel", s.channel)?;
+    let key = num(p, "key").unwrap_or(f64::from(ROOT_KEY)).clamp(0.0, 127.0) as u8;
+    let vel = num(p, "vel").unwrap_or(0.8) as f32;
+    s.with_renderer(|r| if on { r.note_on(ch, key, vel) } else { r.note_off(ch, key) });
+    Ok(Value::Null)
+}
+
+// ---- patterns ----
+
+fn pattern_add(s: &mut Session, p: &Value) -> Result<Value> {
+    let project = s.edit();
+    let i = project.patterns.len();
+    let name = text(p, "name").map(str::to_string).unwrap_or_else(|| format!("Pattern {}", i + 1));
+    project.patterns.push(Pattern { name, ..Pattern::default() });
+    s.pattern = i;
+    Ok(json!({"pattern": i}))
+}
+
+fn pattern_clone(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut pat = pattern_mut(s, p)?.clone();
+    let project = s.edit();
+    let i = project.patterns.len();
+    pat.name = format!("Pattern {}", i + 1);
+    project.patterns.push(pat);
+    s.pattern = i;
+    Ok(json!({"pattern": i}))
+}
+
+fn pattern_remove(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = index(p, "pattern", s.pattern)?;
+    let project = s.edit();
+    if i >= project.patterns.len() {
+        return Err(missing("pattern", i));
+    }
+    if project.patterns.len() == 1 {
+        // A project always has a pattern: deleting the last one empties it.
+        project.patterns = vec![Pattern::default()];
+    } else {
+        project.patterns.remove(i);
+    }
+    project.clips.retain(|c| c.source != ClipSource::Pattern { index: i });
+    for clip in &mut project.clips {
+        if let ClipSource::Pattern { index } = &mut clip.source
+            && *index > i
+        {
+            *index -= 1;
+        }
+    }
+    Ok(Value::Null)
+}
+
+fn pattern_clear(s: &mut Session, p: &Value) -> Result<Value> {
+    pattern_mut(s, p)?.notes.clear();
+    Ok(Value::Null)
+}
+
+fn pattern_set(s: &mut Session, p: &Value) -> Result<Value> {
+    let pat = pattern_mut(s, p)?;
+    set_common(p, &mut pat.name, &mut pat.color, &mut false)?;
+    Ok(Value::Null)
+}
+
+fn pattern_select(s: &mut Session, p: &Value) -> Result<Value> {
+    let last = s.project.patterns.len().saturating_sub(1);
+    let i = match num(p, "delta") {
+        Some(d) => (s.pattern as f64 + d).clamp(0.0, last as f64) as usize,
+        None => need(p, "pattern")? as usize,
+    };
+    if i > last {
+        return Err(missing("pattern", i));
+    }
+    s.pattern = i;
+    Ok(json!({"pattern": i}))
+}
+
+// ---- notes ----
+
+fn apply_note(p: &Value, n: &mut Note) {
+    if let Some(v) = tick(p, "start") {
+        n.start = v;
+    }
+    if let Some(v) = tick(p, "len") {
+        n.len = v.max(1);
+    }
+    if let Some(v) = num(p, "key") {
+        n.key = v.clamp(0.0, 127.0) as u8;
+    }
+    set_f32(p, "vel", &mut n.vel, 0.0, 1.0);
+    set_f32(p, "pan", &mut n.pan, -1.0, 1.0);
+}
+
+fn note_add(s: &mut Session, p: &Value) -> Result<Value> {
+    need(p, "start")?;
+    need(p, "key")?;
+    let mut n = Note::default();
+    apply_note(p, &mut n);
+    let notes = notes_mut(s, p)?;
+    notes.push(n);
+    Ok(json!({"index": notes.len() - 1}))
+}
+
+fn note_at<'a>(s: &'a mut Session, p: &Value) -> Result<(&'a mut Vec<Note>, usize)> {
+    let i = need(p, "index")? as usize;
+    let notes = notes_mut(s, p)?;
+    if i < notes.len() { Ok((notes, i)) } else { Err(missing("note", i)) }
+}
+
+fn note_set(s: &mut Session, p: &Value) -> Result<Value> {
+    let (notes, i) = note_at(s, p)?;
+    if let Some(n) = notes.get_mut(i) {
+        apply_note(p, n);
+    }
+    Ok(Value::Null)
+}
+
+fn note_remove(s: &mut Session, p: &Value) -> Result<Value> {
+    let (notes, i) = note_at(s, p)?;
+    notes.remove(i);
+    Ok(Value::Null)
+}
+
+fn note_clear(s: &mut Session, p: &Value) -> Result<Value> {
+    notes_mut(s, p)?.clear();
+    Ok(Value::Null)
+}
+
+// ---- playlist ----
+
+fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
+    let track = index(p, "track", 0)?;
+    if track >= s.project.tracks.len() {
+        return Err(missing("track", track));
+    }
+    let start = tick(p, "start").ok_or_else(|| Error::BadParam("'start' (ticks) is required".into()))?;
+    let (source, natural) = if p.get("audio").is_some() {
+        let i = index(p, "audio", 0)?;
+        let ch = s.project.channels.get(i).filter(|c| c.plugin.kind == PluginKind::Sampler).ok_or_else(|| Error::NotFound(format!("sampler channel {i}")))?;
+        let secs = s.sample(&ch.plugin.sample).map_or(0.0, |b| b.frames() as f64 / f64::from(b.sample_rate.max(1)));
+        let ticks = (secs / ticks_to_secs(&s.project, 1)).ceil() as u32;
+        (ClipSource::Audio { channel: ch.id }, if ticks == 0 { s.project.bar_ticks() } else { ticks })
+    } else {
+        let i = index(p, "pattern", s.pattern)?;
+        if i >= s.project.patterns.len() {
+            return Err(missing("pattern", i));
+        }
+        (ClipSource::Pattern { index: i }, s.project.pattern_len(i))
+    };
+    let clips = &mut s.edit().clips;
+    clips.push(Clip { track, start, len: tick(p, "len").unwrap_or(natural).max(1), offset: 0, source, muted: false });
+    Ok(json!({"clip": clips.len() - 1}))
+}
+
+fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = need(p, "clip")? as usize;
+    let tracks = s.project.tracks.len();
+    let clip = s.edit().clips.get_mut(i).ok_or_else(|| missing("clip", i))?;
+    if p.get("track").is_some() {
+        let t = index(p, "track", 0)?;
+        if t >= tracks {
+            return Err(missing("track", t));
+        }
+        clip.track = t;
+    }
+    if let Some(v) = tick(p, "start") {
+        clip.start = v;
+    }
+    if let Some(v) = tick(p, "len") {
+        clip.len = v.max(1);
+    }
+    if let Some(v) = tick(p, "offset") {
+        clip.offset = v;
+    }
+    if let Some(m) = flag(p, "muted") {
+        clip.muted = m;
+    }
+    Ok(Value::Null)
+}
+
+fn playlist_remove_clip(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = need(p, "clip")? as usize;
+    let clips = &mut s.edit().clips;
+    if i >= clips.len() {
+        return Err(missing("clip", i));
+    }
+    clips.remove(i);
+    Ok(Value::Null)
+}
+
+fn playlist_track(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = need(p, "track")? as usize;
+    let Track { name, color, muted } = s.edit().tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
+    set_common(p, name, color, muted)?;
+    Ok(Value::Null)
+}
+
+// ---- mixer ----
+
+fn mixer_set(s: &mut Session, p: &Value) -> Result<Value> {
+    let ins = insert_mut(s, p)?;
+    set_common(p, &mut ins.name, &mut ins.color, &mut ins.muted)?;
+    set_f32(p, "volume", &mut ins.volume, 0.0, 2.0);
+    set_f32(p, "pan", &mut ins.pan, -1.0, 1.0);
+    if let Some(solo) = flag(p, "solo") {
+        ins.solo = solo;
+    }
+    Ok(Value::Null)
+}
+
+fn mixer_select(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = need(p, "insert")? as usize;
+    if i >= s.project.mixer.len() {
+        return Err(missing("mixer track", i));
+    }
+    s.insert = i;
+    Ok(Value::Null)
+}
+
+/// Effect slots per mixer track.
+pub const MAX_EFFECTS: usize = 10;
+
+fn mixer_add_effect(s: &mut Session, p: &Value) -> Result<Value> {
+    let kind = plugin_kind(p, false)?;
+    let effects = &mut insert_mut(s, p)?.effects;
+    if effects.len() >= MAX_EFFECTS {
+        return Err(Error::BadParam(format!("a mixer track holds at most {MAX_EFFECTS} effects")));
+    }
+    effects.push(EffectSlot { plugin: Plugin::new(kind), ..EffectSlot::default() });
+    Ok(json!({"slot": effects.len() - 1}))
+}
+
+fn slot_index(p: &Value, len: usize) -> Result<usize> {
+    let i = need(p, "slot")? as usize;
+    if i < len { Ok(i) } else { Err(missing("effect slot", i)) }
+}
+
+fn mixer_remove_effect(s: &mut Session, p: &Value) -> Result<Value> {
+    let effects = &mut insert_mut(s, p)?.effects;
+    effects.remove(slot_index(p, effects.len())?);
+    Ok(Value::Null)
+}
+
+fn mixer_effect(s: &mut Session, p: &Value) -> Result<Value> {
+    let effects = &mut insert_mut(s, p)?.effects;
+    let i = slot_index(p, effects.len())?;
+    let Some(slot) = effects.get_mut(i) else { return Err(missing("effect slot", i)) };
+    if let Some(e) = flag(p, "enabled") {
+        slot.enabled = e;
+    }
+    set_f32(p, "mix", &mut slot.mix, 0.0, 1.0);
+    if p.get("param").is_some() {
+        set_plugin_param(&mut slot.plugin, p)?;
+    }
+    Ok(Value::Null)
+}
+
+// ---- view ----
+
+fn toggle(s: &mut Session, p: &Value, pick: fn(&mut View) -> &mut bool) -> Result<Value> {
+    let open = pick(&mut s.view);
+    *open = flag(p, "open").unwrap_or(!*open);
+    Ok(json!({"open": *open}))
+}
