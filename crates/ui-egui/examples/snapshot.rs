@@ -90,9 +90,12 @@ fn run() -> Result<(), String> {
 }
 
 fn main() {
-    // Scripted runs never touch the user's preferences or recovery copy.
-    loopcraft_engine::autosave::set_data_dir(std::env::temp_dir().join("loopcraft-snapshot"));
-    if let Err(e) = run() {
+    // Scripted runs never touch the user's preferences or recovery copy, nor each other's.
+    let data = std::env::temp_dir().join(format!("loopcraft-snapshot-{}", std::process::id()));
+    loopcraft_engine::autosave::set_data_dir(data.clone());
+    let result = run();
+    let _ = std::fs::remove_dir_all(data);
+    if let Err(e) = result {
         eprintln!("{e}");
         std::process::exit(1);
     }
