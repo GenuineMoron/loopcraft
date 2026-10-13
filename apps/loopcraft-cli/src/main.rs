@@ -18,8 +18,8 @@ usage:
   loopcraft-cli run [project | --demo] [-c '<command> [json params]']... [--script file] [--save [path]]
       Run commands on a project (a new one when none is given). A script holds one
       '<command> [json params]' per line. Results are printed as JSON lines.
-  loopcraft-cli render <project | --demo> -o out.wav [--bits 16|24|32] [--rate hz] [--mode song|pattern] [--tail seconds]
-      Render to a WAV file.
+  loopcraft-cli render <project | --demo> -o <out.wav | out.flac> [--bits 16|24|32] [--rate hz] [--mode song|pattern] [--tail seconds]
+      Render to a WAV file, or to a lossless FLAC file (16 or 24 bits) when the output ends in .flac.
   loopcraft-cli convert <audio file> <out.wav> [--bits 16|24|32]
       Decode WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC or CAF and write WAV.
   loopcraft-cli mcp [project | --demo] [--bridge <port>]
@@ -133,9 +133,10 @@ fn run(mut argv: impl Iterator<Item = String>) -> Result<(), String> {
         }
         "render" => {
             let args = Args::parse(argv, &["-o", "--bits", "--rate", "--mode", "--tail"])?;
-            let out = args.value("-o").ok_or("render needs -o <out.wav>")?;
+            let out = args.value("-o").ok_or("render needs -o <out.wav | out.flac>")?;
+            let command = if out.to_ascii_lowercase().ends_with(".flac") { "file.exportFlac" } else { "file.export" };
             let params = json!({"path": out, "bits": args.number("--bits")?, "sample_rate": args.number("--rate")?, "mode": args.value("--mode"), "tail": args.number("--tail")?});
-            println!("{}", open(&args)?.execute("file.export", &params).map_err(|e| e.to_string())?);
+            println!("{}", open(&args)?.execute(command, &params).map_err(|e| e.to_string())?);
         }
         "convert" => {
             let args = Args::parse(argv, &["--bits"])?;

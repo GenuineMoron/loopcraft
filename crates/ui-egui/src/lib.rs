@@ -42,6 +42,9 @@ pub enum FileDialog {
     ExportMidi,
     /// A folder to write several files into.
     ExportFolder,
+    ExportFlac,
+    ExportZip,
+    OpenZip,
 }
 
 /// Supplied by the host (native dialogs on desktop); returns the chosen path.
@@ -331,6 +334,9 @@ impl LoopcraftApp {
             "file.importMidi" => Some(FileDialog::ImportMidi),
             "file.exportMidi" => Some(FileDialog::ExportMidi),
             "file.exportStems" => Some(FileDialog::ExportFolder),
+            "file.exportFlac" => Some(FileDialog::ExportFlac),
+            "file.exportZip" => Some(FileDialog::ExportZip),
+            "file.openZip" => Some(FileDialog::OpenZip),
             _ => None,
         };
         let mut params = match dialog {
@@ -432,13 +438,14 @@ impl LoopcraftApp {
         self.session.view.about = open;
     }
 
-    /// Files dropped on the window: projects open, MIDI files import, audio becomes a sampler.
+    /// Files dropped on the window: projects and packages open, MIDI files import, audio becomes a sampler.
     fn dropped_files(&mut self, ctx: &egui::Context) {
         let paths: Vec<String> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_string_lossy().into_owned()).filter(|p| !p.is_empty()).collect());
         for path in paths {
             let ext = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
             let command = match ext.as_str() {
                 e if e == loopcraft_engine::PROJECT_EXTENSION => "file.open",
+                "zip" => "file.openZip",
                 "mid" | "midi" => "file.importMidi",
                 _ => "file.importSample",
             };
