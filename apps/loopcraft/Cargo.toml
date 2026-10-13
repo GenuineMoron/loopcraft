@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+loopcraft-dsp = { workspace = true }
 loopcraft-engine = { workspace = true }
 loopcraft-audio = { workspace = true }
 loopcraft-audiofile = { workspace = true }

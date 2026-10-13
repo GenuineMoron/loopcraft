@@ -47,6 +47,13 @@ pub enum FileDialog {
 /// Supplied by the host (native dialogs on desktop); returns the chosen path.
 pub type FilePicker = Box<dyn FnMut(FileDialog) -> Option<String>>;
 
+/// The system audio input, supplied by hosts that have one. `start` opens the device (the moment
+/// the system may ask the user for the microphone); `stop` closes it and hands back what it heard.
+pub trait AudioRecorder {
+    fn start(&mut self) -> Result<(), String>;
+    fn stop(&mut self) -> Result<loopcraft_dsp::AudioBuffer, String>;
+}
+
 /// A plugin whose editor window is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PluginTarget {
@@ -231,6 +238,11 @@ pub struct LoopcraftApp {
     recording: bool,
     /// Keys held on the typing keyboard: the key, its note, the channel and the tick it went down.
     held: Vec<(egui::Key, u8, usize, f64)>,
+    recorder: Option<Box<dyn AudioRecorder>>,
+    /// Last frame's answer to "should the audio input be captured now?".
+    capture_wanted: bool,
+    /// The audio take being captured: the song position it started at.
+    take: Option<u32>,
     /// Snap setting for the editors.
     pub(crate) snap: Snap,
     scope: Vec<f32>,
@@ -271,6 +283,9 @@ impl LoopcraftApp {
             quit: false,
             recording: false,
             held: Vec::new(),
+            recorder: None,
+            capture_wanted: false,
+            take: None,
             snap: Snap::Auto,
             scope: Vec::new(),
         }
@@ -300,6 +315,46 @@ impl LoopcraftApp {
     pub fn with_file_picker(mut self, picker: FilePicker) -> Self {
         self.picker = Some(picker);
         self
+    }
+
+    /// For hosts with an audio input: Options ▸ Record audio input captures it into the playlist.
+    pub fn with_audio_recorder(mut self, recorder: Box<dyn AudioRecorder>) -> Self {
+        self.recorder = Some(recorder);
+        self
+    }
+
+    /// Closes the audio input and keeps what it captured as a take in the playlist.
+    fn end_take(&mut self) {
+        let (Some(tick), Some(recorder)) = (self.take.take(), self.recorder.as_mut()) else { return };
+        match recorder.stop().and_then(|audio| self.session.commit_take(audio, tick).map_err(|e| e.to_string())) {
+            Ok(_) => self.status.clear(),
+            Err(e) => self.status = format!("Audio recording: {e}"),
+        }
+    }
+
+    /// Audio recording: with Record armed and Options ▸ Record audio input on, capture runs for
+    /// as long as the song plays, and the take lands where the song was when capture began (the
+    /// engine's `recording` module says what is not compensated).
+    fn record_audio(&mut self) {
+        if self.session.record_audio && self.recorder.is_none() {
+            self.exec("options.recordAudio", json!({"on": false}));
+            self.status = "Recording audio needs an audio input: it is not available in this version of LoopCraft".into();
+        }
+        let want = self.recording && self.session.record_audio && self.transport.playing;
+        if want == std::mem::replace(&mut self.capture_wanted, want) {
+            return;
+        }
+        if !want {
+            self.end_take();
+        } else if !self.session.song_mode {
+            self.status = "Audio is recorded into the playlist: switch to song mode (L)".into();
+        } else if let Some(recorder) = self.recorder.as_mut() {
+            match recorder.start() {
+                // Read once the device is open: opening it takes a moment, and the song plays on.
+                Ok(()) => self.take = Some(self.session.with_renderer(|r| r.pos_ticks()) as u32),
+                Err(e) => self.status = format!("Audio input: {e}"),
+            }
+        }
     }
 
     /// Synthetic input queued by the control channel (the headless harness feeds it itself).
@@ -370,6 +425,10 @@ impl LoopcraftApp {
     pub fn invoke(&mut self, id: &str) {
         // Anything that throws the open project away asks first when there is unsaved work.
         let discards = matches!(id, "file.new" | "file.newFromTemplate" | "file.open" | "file.openDemo" | "file.revert" | "file.exit");
+        if discards {
+            // A take in progress belongs to the project that is about to go.
+            self.end_take();
+        }
         if discards && self.session.dirty && !std::mem::take(&mut self.confirmed) {
             self.confirm = Some(Confirm::Unsaved(id.to_string()));
             return;
@@ -1248,6 +1307,7 @@ impl LoopcraftApp {
         let ctx = ui.ctx().clone();
         self.shortcuts(&ctx);
         self.typing_keyboard(&ctx);
+        self.record_audio();
         let full = ui.max_rect();
         let (bar, mut ws) = full.split_top_bottom_at_y(full.top() + t::TOOLBAR_H);
         widgets::shade(ui.painter(), ws, widgets::tint(t::WORKSPACE(), 0.06), widgets::tint(t::WORKSPACE(), -0.14));
@@ -1280,6 +1340,8 @@ impl LoopcraftApp {
 
 impl eframe::App for LoopcraftApp {
     fn on_exit(&mut self) {
+        // The window closed mid-take: the recording is still written to disk.
+        self.end_take();
         // A clean exit: whatever was unsaved was let go on purpose.
         if self.recovery {
             loopcraft_engine::autosave::clear();
@@ -1317,3 +1379,76 @@ pub(crate) fn snap(tick: f32, grid: u32) -> u32 {
 }
 
 pub(crate) const BEAT: u32 = PPQ;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An input that "hears" a short ramp, or cannot be opened.
+    struct Input(bool);
+
+    impl AudioRecorder for Input {
+        fn start(&mut self) -> Result<(), String> {
+            if self.0 { Ok(()) } else { Err("no audio input device".into()) }
+        }
+
+        fn stop(&mut self) -> Result<loopcraft_dsp::AudioBuffer, String> {
+            Ok(loopcraft_dsp::AudioBuffer { sample_rate: 48000, channels: vec![(0..480).map(|i| i as f32 / 480.0).collect()] })
+        }
+    }
+
+    /// Record armed, the option on, and the transport as given: one frame of the recording logic.
+    fn frame(app: &mut LoopcraftApp, playing: bool) {
+        app.recording = true;
+        app.transport.playing = playing;
+        app.record_audio();
+    }
+
+    #[test]
+    fn a_take_runs_from_play_to_stop_and_lands_in_the_playlist() {
+        let dir = std::env::temp_dir().join(format!("loopcraft-ui-take-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = LoopcraftApp::new(Session::default());
+        app.session.path = Some(dir.join("song.loopproj").to_string_lossy().into_owned());
+        let channels = app.session.project.channels.len();
+
+        // No input (web, headless): the option says so and switches itself off.
+        app.session.record_audio = true;
+        frame(&mut app, true);
+        assert!(!app.session.record_audio && app.status.contains("audio input") && app.take.is_none());
+        frame(&mut app, false);
+
+        // An input that cannot be opened is a message, and nothing is recorded.
+        app = app.with_audio_recorder(Box::new(Input(false)));
+        app.session.execute("transport.mode", &json!({"mode": "song"})).unwrap();
+        app.session.record_audio = true;
+        frame(&mut app, true);
+        assert!(app.status.contains("no audio input device") && app.take.is_none());
+        frame(&mut app, false);
+        assert_eq!(app.session.project.channels.len(), channels);
+
+        // Pattern mode has no playlist position to record at.
+        app = app.with_audio_recorder(Box::new(Input(true)));
+        app.session.song_mode = false;
+        frame(&mut app, true);
+        assert!(app.status.contains("song mode") && app.take.is_none());
+        frame(&mut app, false);
+
+        app.session.song_mode = true;
+        app.session.execute("transport.seek", &json!({"tick": 192})).unwrap();
+        frame(&mut app, true);
+        frame(&mut app, true);
+        assert_eq!((app.take, app.session.project.channels.len()), (Some(192), channels), "capturing, nothing committed yet");
+        frame(&mut app, false);
+        let (project, clip) = (app.session.project.clone(), app.session.project.clips.last().cloned().unwrap());
+        assert_eq!((project.channels.len(), project.channels.last().unwrap().name.as_str(), clip.start), (channels + 1, "Take 1", 192));
+        assert!(app.take.is_none() && app.status.is_empty());
+
+        // Disarming Record ends a take too.
+        frame(&mut app, true);
+        app.recording = false;
+        app.record_audio();
+        assert_eq!(app.session.project.channels.len(), channels + 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

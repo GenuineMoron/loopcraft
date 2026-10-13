@@ -32,11 +32,10 @@ pub fn set_data_dir(dir: PathBuf) {
     *DATA_DIR.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir);
 }
 
-/// Where the recovery copy lives: the folder given to [`set_data_dir`], else the platform's
-/// per-user data folder.
-fn path() -> Option<PathBuf> {
+/// The folder given to [`set_data_dir`], else the platform's per-user data folder.
+pub(crate) fn data_dir() -> Option<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let dir = DATA_DIR
+    DATA_DIR
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
@@ -46,8 +45,12 @@ fn path() -> Option<PathBuf> {
         .or_else(|| var("XDG_DATA_HOME").map(|d| d.join("loopcraft")))
         .or_else(|| {
             var("HOME").map(|h| if cfg!(target_os = "macos") { h.join("Library/Application Support/LoopCraft") } else { h.join(".local/share/loopcraft") })
-        })?;
-    Some(dir.join("autosave.loopproj"))
+        })
+}
+
+/// Where the recovery copy lives.
+fn path() -> Option<PathBuf> {
+    Some(data_dir()?.join("autosave.loopproj"))
 }
 
 /// The project left behind by a session that did not end cleanly, if any.

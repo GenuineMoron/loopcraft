@@ -19,6 +19,8 @@ use loopcraft_engine::{PROJECT_EXTENSION, Session};
 use loopcraft_ui_egui::{ControlRequest, FileDialog, LoopcraftApp};
 use serde_json::{Value, json};
 
+mod audio_in;
+
 fn stream<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
@@ -197,7 +199,8 @@ fn main() -> eframe::Result {
         "LoopCraft",
         options,
         Box::new(move |cc| {
-            let mut app = LoopcraftApp::new(session).with_file_picker(Box::new(pick_file)).with_recovery();
+            let mut app =
+                LoopcraftApp::new(session).with_file_picker(Box::new(pick_file)).with_audio_recorder(Box::new(audio_in::CpalIn::default())).with_recovery();
             if CUSTOM_CHROME {
                 app = app.with_custom_chrome();
             }
