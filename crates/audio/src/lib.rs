@@ -10,13 +10,16 @@ use loopcraft_dsp::{AudioBuffer, Onset, SoundFont, db_to_gain, note_hz, pan_gain
 use loopcraft_project::{Channel, ClipSource, PPQ, Project, Target, Tick};
 
 mod additive;
+mod analyser;
 mod fx;
+mod impulse;
 mod slicer;
 mod stretch;
 mod voice;
 mod wavetable;
 
 use fx::FxChain;
+pub use impulse::Impulses;
 pub use slicer::slices;
 pub use stretch::Stretched;
 use voice::Voice;
@@ -95,6 +98,7 @@ pub struct Renderer {
     project: Arc<Project>,
     bank: Arc<SampleBank>,
     stretched: Arc<Stretched>,
+    impulses: Arc<Impulses>,
     sample_rate: f32,
     pub playing: bool,
     pub looping: bool,
@@ -152,11 +156,15 @@ impl Renderer {
         // Build the wavetables here, on the caller's thread, rather than on the first note in the audio callback.
         let _ = wavetable::level(0, 0.0);
         let stretched = Arc::new(Stretched::build(&project, &bank, &Stretched::default()));
+        let sample_rate = sample_rate.clamp(8000.0, 384_000.0);
+        // And the impulse responses of the convolution reverbs.
+        let impulses = Arc::new(Impulses::build(&project, sample_rate, &Impulses::default()));
         Renderer {
             project,
             bank,
             stretched,
-            sample_rate: sample_rate.clamp(8000.0, 384_000.0),
+            impulses,
+            sample_rate,
             playing: false,
             looping: true,
             mode: PlayMode::Pattern(0),
@@ -185,15 +193,22 @@ impl Renderer {
         self.sample_rate
     }
 
-    /// Follows the output device's rate. Sounding notes are dropped: their pitch is rate-bound.
+    /// Follows the output device's rate. Sounding notes are dropped: their pitch is rate-bound. So
+    /// are the impulse responses, which are made again here: call this as the device starts, not
+    /// from its callback.
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
         self.sample_rate = sample_rate.clamp(8000.0, 384_000.0);
         self.voices.clear();
+        if self.impulses.rate() != self.sample_rate {
+            self.impulses = Arc::new(Impulses::build(&self.project, self.sample_rate, &self.impulses));
+        }
     }
 
-    /// Neither this nor [`Renderer::set_bank`] stretches anything: when the project then asks for
-    /// other stretched copies than [`Renderer::stretched`] holds, the caller makes them
-    /// ([`Stretched::build`]) without holding the renderer and hands them to [`Renderer::set_stretched`].
+    /// Neither this nor [`Renderer::set_bank`] stretches anything or makes an impulse response:
+    /// when the project then asks for other stretched copies than [`Renderer::stretched`] holds, or
+    /// other responses than [`Renderer::impulses`], the caller makes them ([`Stretched::build`],
+    /// [`Impulses::build`]) without holding the renderer and hands them to
+    /// [`Renderer::set_stretched`] and [`Renderer::set_impulses`].
     pub fn set_project(&mut self, project: Arc<Project>) {
         self.project = project;
     }
@@ -210,6 +225,22 @@ impl Renderer {
     /// has let go of the renderer.
     pub fn set_stretched(&mut self, stretched: Arc<Stretched>) -> Arc<Stretched> {
         std::mem::replace(&mut self.stretched, stretched)
+    }
+
+    pub fn impulses(&self) -> Arc<Impulses> {
+        self.impulses.clone()
+    }
+
+    /// Swaps in the impulse responses, unless they were made for another sample rate, and returns
+    /// those no longer used, for the caller to drop after it has let go of the renderer.
+    pub fn set_impulses(&mut self, impulses: Arc<Impulses>) -> Arc<Impulses> {
+        if impulses.rate() == self.sample_rate { std::mem::replace(&mut self.impulses, impulses) } else { impulses }
+    }
+
+    /// What the spectrum analyser in `slot` of mixer track `insert` measured up to the last block:
+    /// the level of each bin from 0 Hz to half the sample rate, where a full-scale sine reads 1.
+    pub fn spectrum(&self, insert: usize, slot: usize) -> Option<&[f32]> {
+        self.fx.get(insert)?.spectrum(slot)
     }
 
     /// The region song-mode playback loops over while `looping`; `None` (or an empty range) loops
@@ -346,7 +377,20 @@ impl Renderer {
         }
         // Stretched copies go by what the project stores, never by automation.
         let stretched = self.stretched.get(&self.project.channels.get(channel)?.plugin, &self.bank, sane_tempo(self.project.tempo));
-        let v = Voice::new(channel, channels.get(channel)?, &self.bank, stretched, self.sample_rate, key, vel, pan, delay, gate, skip_secs)?;
+        let mut v = Voice::new(channel, channels.get(channel)?, &self.bank, stretched, self.sample_rate, key, vel, pan, delay, gate, skip_secs)?;
+        // A closed hat cuts off the open hats of its kit that ring as it starts, in whichever
+        // order the two were started.
+        let other = v.hat().map(|open| !open);
+        let hats = self.voices.iter_mut().filter(|o| o.channel == channel && other.is_some() && o.hat() == other);
+        match v.hat() {
+            Some(false) => hats.filter(|open| open.delay <= delay).for_each(|open| open.choke(delay - open.delay)),
+            Some(true) => {
+                if let Some(at) = hats.map(|closed| closed.delay).filter(|at| *at > delay).min() {
+                    v.choke(at - delay);
+                }
+            }
+            None => {}
+        }
         self.voices.push(v);
         self.voices.last_mut()
     }
@@ -554,10 +598,11 @@ impl Renderer {
         });
 
         self.fx.resize_with(inserts, FxChain::default);
+        let impulses = &*self.impulses;
         let strip = |index: usize, buf: &mut [Vec<f32>; 2], key: &[Vec<f32>; 2], fx: &mut FxChain, peak: &mut [f32; 2]| {
             let Some(ins) = mixer.get(index) else { return };
             let [l, r] = buf;
-            fx.process(&ins.effects, l, r, key, self.sample_rate, tempo);
+            fx.process(&ins.effects, l, r, key, impulses, self.sample_rate, tempo);
             let (pl, pr) = pan_gains(ins.pan);
             let gain = if project.insert_audible(index) { ins.volume.clamp(0.0, 4.0) } else { 0.0 };
             *peak = [0.0; 2];
@@ -804,6 +849,8 @@ pub(crate) fn cutoff_hz(norm: f32) -> f32 {
 mod tests;
 #[cfg(test)]
 mod tests_clipprops;
+#[cfg(test)]
+mod tests_more;
 #[cfg(test)]
 mod tests_preroll;
 #[cfg(test)]

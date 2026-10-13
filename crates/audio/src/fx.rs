@@ -1,11 +1,16 @@
 //! Mixer insert effects: per-slot state kept across blocks, rebuilt when the slot list changes.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_4, PI, SQRT_2, TAU};
 
-use loopcraft_dsp::{Biquad, BiquadKind, Compressor, Crossover, DelayLine, Reverb, Svf, db_to_gain, follow, gain_to_db, svf_g};
-use loopcraft_project::{EffectSlot, PluginKind, auto_pan, multiband as mb, parametric_eq as peq};
+use loopcraft_dsp::{Biquad, BiquadKind, Compressor, Convolver, Crossover, DelayLine, Hilbert, Reverb, Svf, db_to_gain, follow, gain_to_db, svf_g};
+use loopcraft_project::{
+    EffectSlot, PluginKind, analyser as an, auto_pan, convolution as cv, freq_shifter as fs, imager as im, multiband as mb, parametric_eq as peq,
+    pitch_shifter as ps,
+};
 
-use crate::cutoff_hz;
+use crate::analyser::Analyser;
+use crate::impulse::Impulses;
+use crate::{cutoff_hz, key_ratio};
 
 enum State {
     Reverb(Box<Reverb>),
@@ -22,8 +27,16 @@ enum State {
     Shaper([f32; 3]),
     /// Distortion: the tone filter's memory per side.
     Tone([f32; 2]),
-    /// Chorus, flanger and vibrato: a short modulated delay per side and the LFO phase.
+    /// Chorus, flanger, vibrato and the pitch shifter: a short modulated delay per side and the
+    /// phase of its sweep.
     Modulated(Box<[DelayLine; 2]>, f32),
+    /// Convolution reverb, per side: the convolution's memory, the pre-delay and the low and high cut.
+    Convolve(Box<[(Convolver, DelayLine, [Svf; 2]); 2]>),
+    /// Frequency shifter: the quadrature pair per side and the carrier's phase.
+    Sideband([Hilbert; 2], f32),
+    /// Stereo imager: the crossover per side under which the sound is made mono.
+    Imager([Crossover; 2]),
+    Analyser(Box<Analyser>),
     /// Phaser: four first-order all-pass states per side, feedback memory and the LFO phase.
     Phaser([[f32; 4]; 2], [f32; 2], f32),
     /// Bitcrusher: the held sample per side and the hold counter.
@@ -55,6 +68,12 @@ const MAX_DELAY_SECS: f32 = 8.0;
 
 /// The most a transient shaper moves the level either way, in dB.
 const SHAPER_DB: f32 = 12.0;
+
+/// The longest grain of the pitch shifter, in seconds: the range of its window.
+const MAX_GRAIN_SECS: f32 = 0.1;
+/// The longest response and pre-delay of the convolution reverb, in seconds.
+const MAX_IMPULSE_SECS: f32 = cv::MAX_DECAY;
+const MAX_PRE_DELAY_SECS: f32 = cv::MAX_PRE_DELAY_MS / 1000.0;
 
 /// What a dynamics effect listens to, frame by frame: the insert itself or, `keyed`, what the
 /// sidechain sends bring in.
@@ -123,6 +142,18 @@ impl FxChain {
                     PluginKind::Phaser => State::Phaser(Default::default(), [0.0; 2], 0.0),
                     PluginKind::Bitcrusher => State::Crush([0.0; 2], 0.0),
                     PluginKind::Tremolo | PluginKind::AutoPan | PluginKind::RingMod => State::Lfo(0.0),
+                    PluginKind::PitchShifter => {
+                        let n = (sr * MAX_GRAIN_SECS) as usize + 8;
+                        State::Modulated(Box::new([DelayLine::new(n), DelayLine::new(n)]), 0.0)
+                    }
+                    PluginKind::Convolution => {
+                        let side =
+                            || (Convolver::new((sr * MAX_IMPULSE_SECS) as usize), DelayLine::new((sr * MAX_PRE_DELAY_SECS) as usize + 8), Default::default());
+                        State::Convolve(Box::new([side(), side()]))
+                    }
+                    PluginKind::FreqShifter => State::Sideband(Default::default(), 0.0),
+                    PluginKind::Widener => State::Imager(Default::default()),
+                    PluginKind::Analyser => State::Analyser(Box::new(Analyser::new())),
                     _ => State::Stateless,
                 };
                 (e.plugin.kind, state)
@@ -135,8 +166,18 @@ impl FxChain {
         self.quiet.iter().zip(effects).filter(|(quiet, slot)| slot.enabled && slot.smart_disable && **quiet >= sleep_after(slot, self.sample_rate)).count()
     }
 
-    /// Runs the insert's effects over `l` and `r`; `key` is its sidechain bus.
-    pub fn process(&mut self, effects: &[EffectSlot], l: &mut [f32], r: &mut [f32], key: &[Vec<f32>; 2], sr: f32, tempo: f32) {
+    /// What the spectrum analyser in `slot` measures: the level of each bin from 0 Hz to half the
+    /// sample rate. `None` when that slot holds something else.
+    pub fn spectrum(&self, slot: usize) -> Option<&[f32]> {
+        match self.slots.get(slot) {
+            Some((_, State::Analyser(analyser))) => Some(analyser.levels()),
+            _ => None,
+        }
+    }
+
+    /// Runs the insert's effects over `l` and `r`; `key` is its sidechain bus, `impulses` what the
+    /// convolution reverbs convolve with.
+    pub fn process(&mut self, effects: &[EffectSlot], l: &mut [f32], r: &mut [f32], key: &[Vec<f32>; 2], impulses: &Impulses, sr: f32, tempo: f32) {
         self.sync(effects, sr);
         for (((kind, state), quiet), slot) in self.slots.iter_mut().zip(&mut self.quiet).zip(effects) {
             let kind = *kind;
@@ -351,12 +392,90 @@ impl FxChain {
                         (l * carrier, r * carrier)
                     });
                 }
-                (PluginKind::Widener, _) => {
-                    let width = p(0);
+                (PluginKind::Widener, State::Imager(splits)) => {
+                    let (width, swap) = (p(im::WIDTH), p(im::SWAP) >= 0.5);
+                    let flip = |side: usize| if p(side) >= 0.5 { -1.0 } else { 1.0 };
+                    let (flip_l, flip_r) = (flip(im::INVERT_LEFT), flip(im::INVERT_RIGHT));
+                    // A constant-power pan, scaled to leave the centre at unity.
+                    let (pan_r, pan_l) = ((p(im::PAN) + 1.0) * FRAC_PI_4).sin_cos();
+                    let gain = db_to_gain(p(im::GAIN)) * SQRT_2;
+                    let bass = (p(im::MONO_BELOW) >= 1.0).then(|| svf_g(p(im::MONO_BELOW), sr));
+                    let [left, right] = splits;
                     run(&mut |l, r| {
+                        let (l, r) = if swap { (r * flip_l, l * flip_r) } else { (l * flip_l, r * flip_r) };
                         let (mid, side) = ((l + r) * 0.5, (l - r) * 0.5 * width);
-                        (mid + side, mid - side)
+                        let (mut l, mut r) = (mid + side, mid - side);
+                        if let Some(g) = bass {
+                            let ((low_l, high_l), (low_r, high_r)) = (left.split(l, g), right.split(r, g));
+                            let low = (low_l + low_r) * 0.5;
+                            (l, r) = (low + high_l, low + high_r);
+                        }
+                        (l * pan_l * gain, r * pan_r * gain)
                     });
+                }
+                (PluginKind::PitchShifter, State::Modulated(lines, phase)) => {
+                    let (ratio, grain, wet) = (key_ratio(p(ps::SEMITONES) + p(ps::CENTS) / 100.0), p(ps::WINDOW) / 1000.0 * sr, p(ps::MIX));
+                    let [dl, dr] = lines.as_mut();
+                    run(&mut |l, r| {
+                        // Two taps half a grain apart, their delay sweeping at the rate that reads the
+                        // line `ratio` times as fast; each is faded out while it jumps back to the start.
+                        // shortcut: the grains are not lined up with the sound's period, so a steady tone
+                        // warbles and sits up to half a grain rate off; align them by correlation if it grates.
+                        *phase = (*phase + (1.0 - ratio) / grain).rem_euclid(1.0);
+                        dl.write(l);
+                        dr.write(r);
+                        let mut out = (0.0, 0.0);
+                        for tap in [*phase, (*phase + 0.5).fract()] {
+                            let (delay, gain) = (1.0 + tap * grain, (tap * PI).sin().powi(2));
+                            out = (out.0 + dl.read(delay) * gain, out.1 + dr.read(delay) * gain);
+                        }
+                        (l + (out.0 - l) * wet, r + (out.1 - r) * wet)
+                    });
+                }
+                (PluginKind::FreqShifter, State::Sideband(pairs, phase)) => {
+                    let (hz, wet) = (p(fs::SHIFT) + p(fs::FINE), p(fs::MIX));
+                    let [left, right] = pairs;
+                    run(&mut |l, r| {
+                        *phase = (*phase + hz / sr).rem_euclid(1.0);
+                        let (sin, cos) = (*phase * TAU).sin_cos();
+                        // The signal and its quadrature copy, each times its phase of the carrier: one
+                        // sideband adds up and the other cancels, so every partial moves by `hz`.
+                        let shift = |(i, q): (f32, f32)| i * cos + q * sin;
+                        let (a, b) = (shift(left.process(l)), shift(right.process(r)));
+                        (l + (a - l) * wet, r + (b - r) * wet)
+                    });
+                }
+                (PluginKind::Convolution, State::Convolve(sides)) => {
+                    // Until its response has been made, the reverb passes the dry signal on.
+                    if let Some(responses) = impulses.get(&slot.plugin) {
+                        let (delay, wet) = (p(cv::PRE_DELAY) / 1000.0 * sr, p(cv::MIX));
+                        // A cut at the end of its range is out of the path.
+                        let low = (p(cv::LOW_CUT) > 20.5).then(|| svf_g(p(cv::LOW_CUT), sr));
+                        let high = (p(cv::HIGH_CUT) < 19999.0).then(|| svf_g(p(cv::HIGH_CUT), sr));
+                        run(&mut |l, r| {
+                            let mut out = [l, r];
+                            for ((x, (convolver, line, [rumble, hiss])), response) in out.iter_mut().zip(sides.iter_mut()).zip(responses) {
+                                let fed = if delay >= 1.0 { line.read(delay) } else { *x };
+                                line.write(*x);
+                                let mut y = convolver.process(response, fed);
+                                if let Some(g) = low {
+                                    y = rumble.process(y, g, SQRT_2).2;
+                                }
+                                if let Some(g) = high {
+                                    y = hiss.process(y, g, SQRT_2).0;
+                                }
+                                *x += (y - *x) * wet;
+                            }
+                            (out[0], out[1])
+                        });
+                    }
+                }
+                (PluginKind::Analyser, State::Analyser(analyser)) => {
+                    // It only listens: the audio goes on as it came.
+                    let smoothing = p(an::SMOOTHING);
+                    for (l, r) in l.iter().zip(r.iter()) {
+                        analyser.push((l + r) * 0.5, smoothing);
+                    }
                 }
                 (PluginKind::Distortion, State::Tone(memory)) => {
                     let (drive, level, curve, wet) = (1.0 + p(0) * 24.0, p(1), p(2) as usize, p(4));
@@ -382,7 +501,13 @@ impl FxChain {
 }
 
 /// The frames of silence after which a smart-disabled `slot` sleeps. A delay holds sound it has
-/// yet to play for as long as its line is, so it waits that much longer.
+/// yet to play for as long as its line is, and a convolution reverb for as long as its longest
+/// response and pre-delay, so they wait that much longer.
 fn sleep_after(slot: &EffectSlot, sr: f32) -> usize {
-    ((SLEEP_SECS + if slot.plugin.kind == PluginKind::Delay { MAX_DELAY_SECS } else { 0.0 }) * sr) as usize
+    let memory = match slot.plugin.kind {
+        PluginKind::Delay => MAX_DELAY_SECS,
+        PluginKind::Convolution => MAX_IMPULSE_SECS + MAX_PRE_DELAY_SECS,
+        _ => 0.0,
+    };
+    ((SLEEP_SECS + memory) * sr) as usize
 }

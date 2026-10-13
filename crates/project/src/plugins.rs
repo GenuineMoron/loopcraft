@@ -186,6 +186,91 @@ pub mod drum {
     pub const TONE: usize = 3;
 }
 
+/// Bass Line parameter indexes.
+pub mod bass_line {
+    pub const WAVE: usize = 0;
+    pub const TUNE: usize = 1;
+    pub const CUTOFF: usize = 2;
+    pub const RESONANCE: usize = 3;
+    /// How far the filter's envelope opens the cutoff.
+    pub const ENV_MOD: usize = 4;
+    /// How long that envelope takes to fall, in seconds.
+    pub const DECAY: usize = 5;
+    /// How much a note struck harder than [`ACCENT_FROM`] gains in level and filter sweep.
+    pub const ACCENT: usize = 6;
+    pub const DRIVE: usize = 7;
+    /// The velocity above which a note is accented; at full velocity it is fully so.
+    pub const ACCENT_FROM: f32 = 0.8;
+}
+
+/// Drum Machine parameter indexes. Its pieces play on the keys from [`super::ROOT_KEY`] up, in the
+/// order of [`PIECES`], and again every `PIECES.len()` keys above and below.
+pub mod drum_machine {
+    pub const KICK_TUNE: usize = 0;
+    pub const KICK_DECAY: usize = 1;
+    pub const SNARE_TONE: usize = 2;
+    /// The share of the snare wires in the snare.
+    pub const SNARE_SNAP: usize = 3;
+    /// Of both hats; a closed hat cuts a ringing open one off.
+    pub const HAT_DECAY: usize = 4;
+    pub const DRIVE: usize = 5;
+    pub const PIECES: [&str; 11] = ["Kick", "Snare", "Closed Hat", "Open Hat", "Clap", "Low Tom", "Mid Tom", "High Tom", "Rimshot", "Cowbell", "Cymbal"];
+}
+
+/// Convolution Reverb parameter indexes.
+pub mod convolution {
+    /// Which synthesised space: room, hall, plate or spring.
+    pub const IMPULSE: usize = 0;
+    /// How far apart the early reflections lie and how slowly the tail builds.
+    pub const SIZE: usize = 1;
+    /// Seconds until the tail has fallen by 60 dB, which is also where the response ends.
+    pub const DECAY: usize = 2;
+    pub const PRE_DELAY: usize = 3;
+    /// Filters on the reverberated signal; at the end of its range a cut is out of the path.
+    pub const LOW_CUT: usize = 4;
+    pub const HIGH_CUT: usize = 5;
+    pub const MIX: usize = 6;
+    pub const MAX_DECAY: f32 = 4.0;
+    pub const MAX_PRE_DELAY_MS: f32 = 250.0;
+}
+
+/// Stereo Imager parameter indexes.
+pub mod imager {
+    pub const WIDTH: usize = 0;
+    pub const GAIN: usize = 1;
+    /// Constant-power pan, at unity in the centre.
+    pub const PAN: usize = 2;
+    pub const INVERT_LEFT: usize = 3;
+    pub const INVERT_RIGHT: usize = 4;
+    /// Everything below this frequency is made mono; 0 is off.
+    pub const MONO_BELOW: usize = 5;
+    pub const SWAP: usize = 6;
+}
+
+/// Pitch Shifter parameter indexes.
+pub mod pitch_shifter {
+    pub const SEMITONES: usize = 0;
+    pub const CENTS: usize = 1;
+    /// The length of the grains, in milliseconds: longer is smoother on chords, shorter tighter on drums.
+    pub const WINDOW: usize = 2;
+    pub const MIX: usize = 3;
+}
+
+/// Frequency Shifter parameter indexes. The shift is `SHIFT + FINE` Hz, the same for every partial.
+pub mod freq_shifter {
+    pub const SHIFT: usize = 0;
+    pub const FINE: usize = 1;
+    pub const MIX: usize = 2;
+}
+
+/// Spectrum Analyser parameter indexes.
+pub mod analyser {
+    /// How slowly the display falls back after a peak.
+    pub const SMOOTHING: usize = 0;
+    /// The decibels from the top of the display to its bottom.
+    pub const RANGE: usize = 1;
+}
+
 const SAMPLER: &[ParamDesc] = &[
     p("attack", "Attack", 0.0, 2.0, 0.0),
     p("decay", "Decay", 0.0, 4.0, 0.5),
@@ -229,16 +314,46 @@ const TRIPLE_OSC: &[ParamDesc] = &[
 ];
 
 const DRUM_SYNTH: &[ParamDesc] = &[
-    choice("kind", "Drum", &["Kick", "Snare", "Clap", "Closed Hat", "Open Hat", "Tom"], 0.0),
+    choice("kind", "Drum", &["Kick", "Snare", "Clap", "Closed Hat", "Open Hat", "Tom", "Rimshot", "Cowbell", "Cymbal"], 0.0),
     p("tune", "Tune", -24.0, 24.0, 0.0),
     p("decay", "Decay", 0.1, 4.0, 1.0),
     p("tone", "Tone", 0.0, 1.0, 0.5),
+];
+
+const BASS_LINE: &[ParamDesc] = &[
+    choice("wave", "Shape", &["Saw", "Square"], 0.0),
+    p("tune", "Tune (semis)", -24.0, 24.0, 0.0),
+    p("cutoff", "Cutoff", 0.0, 1.0, 0.35),
+    p("resonance", "Resonance", 0.0, 1.0, 0.6),
+    p("env_mod", "Env mod", 0.0, 1.0, 0.5),
+    p("decay", "Decay", 0.05, 2.0, 0.3),
+    p("accent", "Accent", 0.0, 1.0, 0.6),
+    p("drive", "Drive", 0.0, 1.0, 0.2),
+];
+
+const DRUM_MACHINE: &[ParamDesc] = &[
+    p("kick_tune", "Kick tune", -12.0, 12.0, 0.0),
+    p("kick_decay", "Kick decay", 0.2, 3.0, 1.0),
+    p("snare_tone", "Snare tone", 0.0, 1.0, 0.5),
+    p("snare_snap", "Snare snap", 0.0, 1.0, 0.5),
+    p("hat_decay", "Hat decay", 0.2, 3.0, 1.0),
+    p("drive", "Drive", 0.0, 1.0, 0.0),
 ];
 
 const PLUCK: &[ParamDesc] = &[p("decay", "Decay", 0.0, 1.0, 0.6), p("damp", "Damping", 0.0, 1.0, 0.4)];
 
 const REVERB: &[ParamDesc] =
     &[p("size", "Room size", 0.0, 1.0, 0.6), p("damp", "Damping", 0.0, 1.0, 0.4), p("wet", "Wet", 0.0, 1.0, 0.3), p("dry", "Dry", 0.0, 1.0, 1.0)];
+
+const CONVOLUTION: &[ParamDesc] = &[
+    choice("impulse", "Space", &["Room", "Hall", "Plate", "Spring"], 1.0),
+    p("size", "Size", 0.0, 1.0, 0.5),
+    p("decay", "Decay (s)", 0.2, convolution::MAX_DECAY, 1.8),
+    p("pre_delay", "Pre-delay (ms)", 0.0, convolution::MAX_PRE_DELAY_MS, 0.0),
+    freq("low_cut", "Low cut (Hz)", 20.0),
+    freq("high_cut", "High cut (Hz)", 20000.0),
+    p("mix", "Mix", 0.0, 1.0, 0.3),
+];
 
 const DELAY: &[ParamDesc] = &[
     p("time", "Time (beats)", 0.0625, 4.0, 0.75),
@@ -384,7 +499,28 @@ const BITCRUSHER: &[ParamDesc] = &[p("bits", "Bits", 2.0, 16.0, 8.0), p("downsam
 
 const TREMOLO: &[ParamDesc] = &[p("rate", "Rate (Hz)", 0.1, 20.0, 5.0), p("depth", "Depth", 0.0, 1.0, 0.6), choice("pan", "Auto-pan", OFF_ON, 0.0)];
 
-const WIDENER: &[ParamDesc] = &[p("width", "Width", 0.0, 2.0, 1.3)];
+/// All but the width came later: their defaults are what the effect did before it had them.
+const WIDENER: &[ParamDesc] = &[
+    p("width", "Width", 0.0, 2.0, 1.3),
+    p("gain", "Gain (dB)", -24.0, 24.0, 0.0),
+    p("pan", "Pan", -1.0, 1.0, 0.0),
+    choice("invert_left", "Invert left", OFF_ON, 0.0),
+    choice("invert_right", "Invert right", OFF_ON, 0.0),
+    p("mono_below", "Mono below (Hz)", 0.0, 500.0, 0.0),
+    choice("swap", "Swap sides", OFF_ON, 0.0),
+];
+
+const PITCH_SHIFTER: &[ParamDesc] = &[
+    p("semitones", "Semitones", -12.0, 12.0, 0.0),
+    p("cents", "Fine (cents)", -100.0, 100.0, 0.0),
+    p("window", "Window (ms)", 20.0, 100.0, 50.0),
+    p("mix", "Mix", 0.0, 1.0, 1.0),
+];
+
+const FREQ_SHIFTER: &[ParamDesc] =
+    &[p("shift", "Shift (Hz)", -1000.0, 1000.0, 100.0), p("fine", "Fine (Hz)", -10.0, 10.0, 0.0), p("mix", "Mix", 0.0, 1.0, 1.0)];
+
+const ANALYSER: &[ParamDesc] = &[p("smoothing", "Smoothing", 0.0, 1.0, 0.6), p("range", "Range (dB)", 40.0, 120.0, 90.0)];
 
 const AUTO_PAN: &[ParamDesc] = &[
     p("rate", "Rate (Hz)", 0.05, 20.0, 1.0),
@@ -478,6 +614,12 @@ pub enum PluginKind {
     AutoPan,
     Vibrato,
     RingMod,
+    BassLine,
+    DrumMachine,
+    Convolution,
+    PitchShifter,
+    FreqShifter,
+    Analyser,
 }
 
 impl PluginKind {
@@ -512,11 +654,17 @@ impl PluginKind {
         PluginKind::AutoPan,
         PluginKind::Vibrato,
         PluginKind::RingMod,
+        PluginKind::BassLine,
+        PluginKind::DrumMachine,
+        PluginKind::Convolution,
+        PluginKind::PitchShifter,
+        PluginKind::FreqShifter,
+        PluginKind::Analyser,
     ];
 
     pub fn is_generator(self) -> bool {
         use PluginKind::*;
-        matches!(self, Sampler | TripleOsc | DrumSynth | Pluck | Fm | SuperSaw | Wavetable | Additive | SoundFont | Slicer)
+        matches!(self, Sampler | TripleOsc | DrumSynth | Pluck | Fm | SuperSaw | Wavetable | Additive | SoundFont | Slicer | BassLine | DrumMachine)
     }
 
     /// Whether the plugin plays the file named by [`Plugin::sample`] (and is silent without it).
@@ -547,7 +695,7 @@ impl PluginKind {
             PluginKind::Phaser => "Phaser",
             PluginKind::Bitcrusher => "Bitcrusher",
             PluginKind::Tremolo => "Tremolo",
-            PluginKind::Widener => "Stereo Widener",
+            PluginKind::Widener => "Stereo Imager",
             PluginKind::Wavetable => "Wavetable",
             PluginKind::ParametricEq => "Parametric EQ",
             PluginKind::Gate => "Noise Gate",
@@ -556,6 +704,12 @@ impl PluginKind {
             PluginKind::AutoPan => "Auto-Pan",
             PluginKind::Vibrato => "Vibrato",
             PluginKind::RingMod => "Ring Modulator",
+            PluginKind::BassLine => "Bass Line",
+            PluginKind::DrumMachine => "Drum Machine",
+            PluginKind::Convolution => "Convolution Reverb",
+            PluginKind::PitchShifter => "Pitch Shifter",
+            PluginKind::FreqShifter => "Frequency Shifter",
+            PluginKind::Analyser => "Spectrum Analyser",
         }
     }
 
@@ -592,6 +746,12 @@ impl PluginKind {
             PluginKind::AutoPan => "auto-pan",
             PluginKind::Vibrato => "vibrato",
             PluginKind::RingMod => "ring-mod",
+            PluginKind::BassLine => "bass-line",
+            PluginKind::DrumMachine => "drum-machine",
+            PluginKind::Convolution => "convolution",
+            PluginKind::PitchShifter => "pitch-shifter",
+            PluginKind::FreqShifter => "freq-shifter",
+            PluginKind::Analyser => "analyser",
         }
     }
 
@@ -631,6 +791,12 @@ impl PluginKind {
             PluginKind::AutoPan => AUTO_PAN,
             PluginKind::Vibrato => VIBRATO,
             PluginKind::RingMod => RING_MOD,
+            PluginKind::BassLine => BASS_LINE,
+            PluginKind::DrumMachine => DRUM_MACHINE,
+            PluginKind::Convolution => CONVOLUTION,
+            PluginKind::PitchShifter => PITCH_SHIFTER,
+            PluginKind::FreqShifter => FREQ_SHIFTER,
+            PluginKind::Analyser => ANALYSER,
         }
     }
 

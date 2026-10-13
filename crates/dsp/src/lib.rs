@@ -1,16 +1,21 @@
 //! DSP primitives shared by LoopCraft's instruments and effects. Pure math, no allocation in
 //! per-sample paths, no dependencies. Every algorithm here is a textbook one (polyBLEP oscillators,
 //! TPT state-variable filter, Linkwitz-Riley crossover, RBJ biquads, Schroeder/Moorer reverb,
-//! feed-forward compressor, WSOLA time-stretching).
+//! feed-forward compressor, WSOLA time-stretching, the radix-2 FFT, partitioned convolution, a
+//! zero-delay-feedback ladder filter and an all-pass Hilbert pair).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::f32::consts::{PI, SQRT_2, TAU};
 
+mod convolve;
 pub mod edit;
+mod fft;
 mod slice;
 mod soundfont;
 mod stretch;
 
+pub use convolve::{BLOCK, Convolver, Impulse};
+pub use fft::Fft;
 pub use slice::{Onset, Slicing, onsets};
 pub use soundfont::{Preset, Region, SoundFont};
 pub use stretch::{MAX_RATIO, stretch};
@@ -263,6 +268,71 @@ impl Crossover {
         let Crossover([first, low, high]) = self;
         let (lo, _, hi) = first.process(x, g, SQRT_2);
         (low.process(lo, g, SQRT_2).0, high.process(hi, g, SQRT_2).2)
+    }
+}
+
+/// Four one-pole low-passes in a row with feedback around them: the ladder filter's shape, 24 dB
+/// per octave with a resonance at the corner. The loop is solved without a delay in it
+/// (Zavalishin, "The Art of VA Filter Design", ch. 5), and its input is rounded off, so the
+/// resonance rings but never runs away: the output stays within ±1.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ladder([f32; 4]);
+
+impl Ladder {
+    /// `g = svf_g(cutoff, sr)`; `k` is the feedback, from 0 (none) to 4 (self-oscillation).
+    pub fn process(&mut self, x: f32, g: f32, k: f32) -> f32 {
+        let pole = g / (1.0 + g);
+        let [a, b, c, d] = self.0;
+        // What the four stages put out for no input: the part of the feedback already known.
+        let held = (1.0 - pole) * (pole * pole * pole * a + pole * pole * b + pole * c + d);
+        let mut y = ((x - k * held) / (1.0 + k * pole.powi(4))).tanh();
+        for s in &mut self.0 {
+            let v = (y - *s) * pole;
+            y = v + *s;
+            *s = y + v;
+        }
+        if !y.is_finite() {
+            *self = Ladder::default();
+            return 0.0;
+        }
+        y
+    }
+}
+
+/// The squared coefficients of [`Hilbert`]'s two chains, four sections each.
+const HILBERT: [[f32; 4]; 2] = [[0.479_400_87, 0.876_218_5, 0.976_597_6, 0.997_499_3], [0.161_758_5, 0.733_028_9, 0.945_349_7, 0.990_599_1]];
+
+/// Two all-pass chains whose outputs stay a quarter cycle apart across the audible band: the
+/// input as an analytic signal (in phase, in quadrature), which is what shifting every frequency
+/// by the same number of Hz needs. Each section is `y[n] = c * (x[n] + y[n-2]) - x[n-2]`; the
+/// coefficients are those of Olli Niemitalo's half-band design ("Hilbert transform", 2003), whose
+/// first chain runs one sample late.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Hilbert {
+    /// Per chain, the last two samples of its input and of each section's output.
+    taps: [[[f32; 2]; 5]; 2],
+    late: f32,
+}
+
+impl Hilbert {
+    /// Returns (in phase, in quadrature).
+    pub fn process(&mut self, x: f32) -> (f32, f32) {
+        let mut out = [0.0f32; 2];
+        for ((taps, coefs), out) in self.taps.iter_mut().zip(&HILBERT).zip(&mut out) {
+            let mut signal = x;
+            for (stage, c) in coefs.iter().enumerate() {
+                let y = c * (signal + taps[stage + 1][1]) - taps[stage][1];
+                taps[stage] = [signal, taps[stage][0]];
+                signal = y;
+            }
+            taps[4] = [signal, taps[4][0]];
+            *out = signal;
+        }
+        if !(out[0].is_finite() && out[1].is_finite()) {
+            *self = Hilbert::default();
+            return (0.0, 0.0);
+        }
+        (std::mem::replace(&mut self.late, out[0]), out[1])
     }
 }
 
@@ -589,6 +659,35 @@ mod tests {
             g = c.gain(1.0, 1.0, -20.0, 4.0, 0.001, 0.1, 44100.0);
         }
         assert!((gain_to_db(g) + 15.0).abs() < 0.5, "{}", gain_to_db(g));
+    }
+
+    #[test]
+    fn ladder_rolls_off_steeply_resonates_and_stays_bounded() {
+        let sr = 44100.0;
+        let peak = |hz: f32, k: f32, amp: f32| {
+            let (mut f, mut o) = (Ladder::default(), Osc::default());
+            (0..8820).map(|_| f.process(amp * o.next(Wave::Sine, hz / sr), svf_g(1000.0, sr), k).abs()).skip(4410).fold(0.0, f32::max)
+        };
+        assert!((gain_to_db(peak(100.0, 0.0, 0.1)) + 20.0).abs() < 0.5, "the pass band is left alone");
+        let octave = gain_to_db(peak(4000.0, 0.0, 0.1)) - gain_to_db(peak(8000.0, 0.0, 0.1));
+        assert!((octave - 24.0).abs() < 3.0, "four poles: {octave} dB per octave");
+        assert!(peak(1000.0, 3.5, 0.01) > 4.0 * peak(1000.0, 0.0, 0.01), "feedback lifts the corner");
+        for (k, amp) in [(4.0, 100.0), (40.0, 1.0), (f32::NAN, 1.0), (1.0, f32::INFINITY)] {
+            assert!(peak(1000.0, k, amp) <= 1.0, "{k} {amp}");
+        }
+    }
+
+    #[test]
+    fn hilbert_outputs_are_a_quarter_cycle_apart_at_the_same_level() {
+        let sr = 44100.0;
+        for hz in [60.0, 440.0, 3000.0, 15000.0] {
+            let (mut h, mut o) = (Hilbert::default(), Osc::default());
+            // The envelope of the pair is flat for a steady sine only if the two are in quadrature.
+            let envelope: Vec<f32> = (0..22050).map(|_| h.process(o.next(Wave::Sine, hz / sr))).skip(11025).map(|(i, q)| i.hypot(q)).collect();
+            let (lo, hi) = envelope.iter().fold((f32::MAX, 0.0f32), |(lo, hi), e| (lo.min(*e), hi.max(*e)));
+            assert!(lo > 0.98 && hi < 1.02, "{hz} Hz: {lo}..{hi}");
+        }
+        assert_eq!(Hilbert::default().process(f32::NAN), (0.0, 0.0));
     }
 
     #[test]

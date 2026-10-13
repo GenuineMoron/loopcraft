@@ -3,8 +3,11 @@
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
-use loopcraft_dsp::{Adsr, AudioBuffer, Env, Noise, Osc, Region, Svf, Wave, db_to_gain, note_hz, pan_gains, svf_g};
-use loopcraft_project::{Channel, Plugin, PluginKind, ROOT_KEY, additive as add, drum, osc3, sampler, slicer, soundfont as sf, wavetable as wt};
+use loopcraft_dsp::{Adsr, AudioBuffer, Env, Ladder, Noise, Osc, Region, Svf, Wave, db_to_gain, note_hz, pan_gains, svf_g};
+use loopcraft_project::{
+    Channel, Plugin, PluginKind, ROOT_KEY, additive as add, bass_line as bass, drum, drum_machine as kit, osc3, sampler, slicer, soundfont as sf,
+    wavetable as wt,
+};
 
 use crate::additive::Partials;
 use crate::wavetable::Scanner;
@@ -16,6 +19,46 @@ const MAX_BEND: f32 = 48.0;
 const SEAM_SECS: f32 = 0.005;
 /// The most regions of a SoundFont preset one note sounds (a stereo pair, twice over).
 const MAX_LAYERS: usize = 4;
+
+/// The drums of [`Source::Drum`], in the order of the Drum Synth's choice.
+const KICK: usize = 0;
+const SNARE: usize = 1;
+const CLAP: usize = 2;
+const CLOSED_HAT: usize = 3;
+const OPEN_HAT: usize = 4;
+const RIMSHOT: usize = 6;
+const COWBELL: usize = 7;
+const CYMBAL: usize = 8;
+/// The Drum Machine's pieces in key order: the drum each is and its tuning in semitones.
+const KIT: [(usize, f32); kit::PIECES.len()] = {
+    const TOM: usize = 5;
+    [
+        (KICK, 0.0),
+        (SNARE, 0.0),
+        (CLOSED_HAT, 0.0),
+        (OPEN_HAT, 0.0),
+        (CLAP, 0.0),
+        (TOM, -5.0),
+        (TOM, 0.0),
+        (TOM, 5.0),
+        (RIMSHOT, 0.0),
+        (COWBELL, 0.0),
+        (CYMBAL, 0.0),
+    ]
+};
+/// The cymbal's partials, as multiples of an oscillator far below them: close enough together
+/// to ring like metal rather than play a note.
+const CYMBAL_PARTIALS: [f32; 5] = [43.0, 61.0, 79.0, 97.0, 113.0];
+
+/// The Bass Line's cutoff range in Hz, the octaves its envelope opens the filter at full
+/// modulation, and the samples between two updates of the cutoff.
+const BASS_CUTOFF: (f32, f32) = (50.0, 6400.0);
+const BASS_SWEEP: f32 = 5.0;
+const BASS_CONTROL: u8 = 16;
+/// What a full accent adds: octaves of filter sweep, feedback, and level (as a share).
+const ACCENT_SWEEP: f32 = 2.0;
+const ACCENT_FEEDBACK: f32 = 0.3;
+const ACCENT_LEVEL: f32 = 0.5;
 
 /// What a read head plays of its buffer.
 struct Cut {
@@ -175,6 +218,29 @@ enum Source {
         ratio: f32,
         decay: f32,
         tone: f32,
+        /// The share of the snare wires in the snare.
+        snap: f32,
+        /// The Drum Machine's output stage: how hard it rounds the peaks off. The Drum Synth has none.
+        drive: Option<f32>,
+    },
+    /// The Bass Line: one oscillator through a ladder filter that its own envelope sweeps.
+    Bass {
+        osc: Osc,
+        wave: Wave,
+        inc: f32,
+        ladder: Ladder,
+        /// The filter's coefficient and the samples until it is next worked out.
+        g: f32,
+        tick: u8,
+        /// The filter envelope: its level (from 1 down) and what is left of it a sample later.
+        contour: f32,
+        fall: f32,
+        /// The cutoff in Hz with the envelope at rest, and the octaves the envelope adds.
+        base: f32,
+        sweep: f32,
+        feedback: f32,
+        drive: f32,
+        level: f32,
     },
     Sample(Playhead),
     Pluck {
@@ -245,6 +311,8 @@ pub(crate) struct Voice {
     ratio: f32,
     /// The glide under way: frames until it starts, where it ends and semitones per frame (0 = none).
     glide: (usize, f32, f32),
+    /// A hat of the Drum Machine: an open one (`true`), which a closed one (`false`) cuts off.
+    hat: Option<bool>,
     sample_rate: f32,
     src: Source,
     clip: Option<ClipShape>,
@@ -268,6 +336,19 @@ impl Voice {
         let semis = f32::from(key) + ch.pitch;
         let adsr =
             |a: usize, d: usize, s: usize, r: usize| Some(Env::new(Adsr { attack: p.get(a), decay: p.get(d), sustain: p.get(s), release: p.get(r) }, sr));
+        let hit = |kind: usize, semis: f32, decay: f32, tone: f32, snap: f32, drive: Option<f32>| Source::Drum {
+            kind,
+            t: 0.0,
+            phase: 0.0,
+            noise: Noise::default(),
+            svf: Svf::default(),
+            ratio: key_ratio(semis),
+            decay: decay.max(0.05),
+            tone,
+            snap,
+            drive,
+        };
+        let mut hat = None;
         let (src, env) = match p.kind {
             PluginKind::TripleOsc => {
                 let osc = |i: usize| {
@@ -279,19 +360,47 @@ impl Voice {
                 let filter = (cutoff < 0.995).then(|| (Svf::default(), svf_g(cutoff_hz(cutoff), sr), 2.0 - 1.9 * p.get(osc3::RESONANCE)));
                 (Source::Osc3 { oscs: [osc(0), osc(1), osc(2)], filter }, adsr(osc3::ATTACK, osc3::DECAY, osc3::SUSTAIN, osc3::RELEASE))
             }
-            PluginKind::DrumSynth => (
-                Source::Drum {
-                    kind: p.get(drum::KIND) as usize,
-                    t: 0.0,
-                    phase: 0.0,
-                    noise: Noise::default(),
-                    svf: Svf::default(),
-                    ratio: key_ratio(semis - 60.0 + p.get(drum::TUNE)),
-                    decay: p.get(drum::DECAY).max(0.05),
-                    tone: p.get(drum::TONE),
-                },
-                None,
-            ),
+            PluginKind::DrumSynth => {
+                (hit(p.get(drum::KIND) as usize, semis - 60.0 + p.get(drum::TUNE), p.get(drum::DECAY), p.get(drum::TONE), 0.5, None), None)
+            }
+            PluginKind::DrumMachine => {
+                // The key picks the piece, not its pitch: only the channel's own pitch tunes the kit.
+                let piece = (i32::from(key) - i32::from(ROOT_KEY)).rem_euclid(KIT.len() as i32) as usize;
+                let (kind, offset) = KIT.get(piece).copied()?;
+                let (tune, decay, tone) = match kind {
+                    KICK => (p.get(kit::KICK_TUNE), p.get(kit::KICK_DECAY), 0.5),
+                    SNARE => (0.0, 1.0, p.get(kit::SNARE_TONE)),
+                    CLOSED_HAT | OPEN_HAT => (0.0, p.get(kit::HAT_DECAY), 0.5),
+                    _ => (0.0, 1.0, 0.5),
+                };
+                hat = match kind {
+                    CLOSED_HAT => Some(false),
+                    OPEN_HAT => Some(true),
+                    _ => None,
+                };
+                (hit(kind, ch.pitch + offset + tune, decay, tone, p.get(kit::SNARE_SNAP), Some(p.get(kit::DRIVE))), None)
+            }
+            PluginKind::BassLine => {
+                // How far over the accent's threshold the note was struck, by the accent's amount.
+                let accent = ((vel - bass::ACCENT_FROM) / (1.0 - bass::ACCENT_FROM)).clamp(0.0, 1.0) * p.get(bass::ACCENT);
+                let src = Source::Bass {
+                    osc: Osc::default(),
+                    wave: if p.get(bass::WAVE) >= 0.5 { Wave::Square } else { Wave::Saw },
+                    inc: note_hz(semis + p.get(bass::TUNE)) / sr,
+                    ladder: Ladder::default(),
+                    g: 0.0,
+                    tick: 0,
+                    contour: 1.0,
+                    // An accented note opens the filter further and closes it sooner.
+                    fall: (-5.0 / (p.get(bass::DECAY) * (1.0 - 0.5 * accent) * sr)).exp(),
+                    base: BASS_CUTOFF.0 * (BASS_CUTOFF.1 / BASS_CUTOFF.0).powf(p.get(bass::CUTOFF)),
+                    sweep: p.get(bass::ENV_MOD) * BASS_SWEEP + accent * ACCENT_SWEEP,
+                    feedback: p.get(bass::RESONANCE) * 3.6 + accent * ACCENT_FEEDBACK,
+                    drive: 1.0 + p.get(bass::DRIVE) * 8.0,
+                    level: 0.6 * (1.0 + accent * ACCENT_LEVEL),
+                };
+                (src, Some(Env::new(Adsr { attack: 0.003, decay: 2.0, sustain: 0.6, release: 0.03 }, sr)))
+            }
             PluginKind::Sampler => {
                 let buf = stretched.or_else(|| bank.get(&p.sample))?.clone();
                 // With stretch on the pitch shift is in the stretched audio, where it costs no length.
@@ -363,6 +472,7 @@ impl Voice {
             bend: 0.0,
             ratio: 1.0,
             glide: (0, 0.0, 0.0),
+            hat,
             sample_rate: sr,
             src,
             clip: None,
@@ -392,9 +502,23 @@ impl Voice {
     /// Note-off. `fast` also fades sources that ignore the gate (drums, one-shots) within 5 ms.
     pub fn release(&mut self, fast: bool) {
         self.gate = 0.0;
-        if fast && self.fade.is_none() {
-            self.fade = Some((1.0, 1.0 / (0.005 * self.sample_rate)));
+        if fast {
+            self.choke(0);
         }
+    }
+
+    /// Fades the voice out within 5 ms, from `after` frames into what it has yet to play.
+    pub fn choke(&mut self, after: usize) {
+        if self.fade.is_none() {
+            let dec = 1.0 / (0.005 * self.sample_rate);
+            // The gain counts down from above 1 and is heard only once it is below.
+            self.fade = Some((1.0 + after as f32 * dec, dec));
+        }
+    }
+
+    /// A hat of the Drum Machine: an open one (`true`), which a closed one (`false`) cuts off.
+    pub fn hat(&self) -> Option<bool> {
+        self.hat
     }
 
     /// Whether the note has started and is still held at block frame `at`.
@@ -451,8 +575,8 @@ impl Voice {
             if *gain <= 0.0 {
                 return None;
             }
-            l *= *gain;
-            r *= *gain;
+            l *= gain.min(1.0);
+            r *= gain.min(1.0);
         }
         Some((l, r))
     }
@@ -470,35 +594,73 @@ impl Source {
                 }
                 x
             }
-            Source::Drum { kind, t, phase, noise, svf, ratio, decay, tone } => {
+            Source::Drum { kind, t, phase, noise, svf, ratio, decay, tone, snap, drive } => {
                 let (time, d, ratio) = (*t, *decay, *ratio * bend);
                 *t += 1.0 / sr;
-                let mut sine = |hz: f32| {
+                // The oscillator's phase in cycles, moved on a sample at `hz`.
+                let mut turn = |hz: f32| {
                     *phase = (*phase + hz * ratio / sr).fract();
-                    (*phase * TAU).sin()
+                    *phase
                 };
+                let square = |cycles: f32| if cycles.fract() < 0.5 { 1.0 } else { -1.0 };
                 // (sample, amplitude-envelope rate): the voice ends once the envelope is inaudible.
                 let (x, rate) = match *kind {
-                    0 => (sine(48.0 + 180.0 * (-time * 38.0).exp()) * (-time * 6.0 / d).exp() + noise.next() * (-time * 400.0).exp() * 0.4 * *tone, 6.0),
-                    1 => {
-                        let body = sine(190.0 + 80.0 * (-time * 40.0).exp()) * (-time * 22.0 / d).exp() * 0.6;
-                        let snares = svf.process(noise.next(), svf_g(1500.0 + *tone * 3000.0, sr), 1.2).2 * (-time * 16.0 / d).exp() * 0.8;
+                    KICK => {
+                        let body = (turn(48.0 + 180.0 * (-time * 38.0).exp()) * TAU).sin() * (-time * 6.0 / d).exp();
+                        (body + noise.next() * (-time * 400.0).exp() * 0.4 * *tone, 6.0)
+                    }
+                    SNARE => {
+                        let body = (turn(190.0 + 80.0 * (-time * 40.0).exp()) * TAU).sin() * (-time * 22.0 / d).exp() * 0.6;
+                        let snares = svf.process(noise.next(), svf_g(1500.0 + *tone * 3000.0, sr), 1.2).2 * (-time * 16.0 / d).exp() * 1.6 * *snap;
                         (body + snares, 16.0)
                     }
-                    2 => {
+                    CLAP => {
                         let env = if time < 0.03 { (-(time % 0.011) * 300.0).exp() } else { (-(time - 0.03) * 28.0 / d).exp() };
                         (svf.process(noise.next(), svf_g((900.0 + *tone * 600.0) * ratio, sr), 0.7).1 * env * 0.9, 28.0)
                     }
-                    3 | 4 => {
-                        let rate = if *kind == 3 { 70.0 } else { 9.0 };
+                    CLOSED_HAT | OPEN_HAT => {
+                        let rate = if *kind == CLOSED_HAT { 70.0 } else { 9.0 };
                         (svf.process(noise.next(), svf_g((6000.0 + *tone * 4000.0) * ratio, sr), 1.0).2 * (-time * rate / d).exp() * 0.5, rate)
                     }
-                    _ => (sine(110.0 + 90.0 * (-time * 20.0).exp()) * (-time * 7.0 / d).exp(), 7.0),
+                    RIMSHOT => {
+                        // A short knock on the shell under a click of noise.
+                        let knock = (turn(820.0) * TAU).sin() * (-time * 60.0 / d).exp() * 0.7;
+                        let click = svf.process(noise.next(), svf_g(2500.0 * ratio, sr), 0.8).1 * (-time * 180.0).exp() * (0.3 + 0.6 * *tone);
+                        (knock + click, 60.0)
+                    }
+                    COWBELL => {
+                        // Two square waves a fifth apart through a band-pass: a hard start, then a longer ring.
+                        let cycles = turn(270.0);
+                        let pair = (square(cycles * 2.0) + square(cycles * 3.0)) * 0.5;
+                        let env = 0.7 * (-time * 40.0 / d).exp() + 0.3 * (-time * 9.0 / d).exp();
+                        (svf.process(pair, svf_g((2000.0 + *tone * 1500.0) * ratio, sr), 0.7).1 * env * 0.6, 9.0)
+                    }
+                    CYMBAL => {
+                        // A cluster of high square partials and noise, high-passed and left to ring.
+                        let cycles = turn(47.0);
+                        let metal = CYMBAL_PARTIALS.iter().map(|n| square(cycles * n)).sum::<f32>() / CYMBAL_PARTIALS.len() as f32;
+                        let hiss = svf.process(metal * 0.6 + noise.next() * 0.4, svf_g((5000.0 + *tone * 4000.0) * ratio, sr), 1.0).2;
+                        (hiss * (-time * 3.5 / d).exp() * 0.6, 3.5)
+                    }
+                    _ => ((turn(110.0 + 90.0 * (-time * 20.0).exp()) * TAU).sin() * (-time * 7.0 / d).exp(), 7.0),
                 };
                 if time * rate / d > 8.0 {
                     return None;
                 }
-                x
+                match drive {
+                    Some(drive) => (x * (1.0 + *drive * 6.0)).tanh(),
+                    None => x,
+                }
+            }
+            Source::Bass { osc, wave, inc, ladder, g, tick, contour, fall, base, sweep, feedback, drive, level } => {
+                if *tick == 0 {
+                    *g = svf_g(*base * 2f32.powf(*sweep * *contour), sr);
+                }
+                *tick = (*tick + 1) % BASS_CONTROL;
+                *contour *= *fall;
+                // Feedback takes level off the pass band: it is made up going in.
+                let y = ladder.process(osc.next(*wave, *inc * bend) * 0.5 * (1.0 + 0.5 * *feedback), *g, *feedback);
+                (y * *drive).tanh() / drive.tanh() * *level
             }
             Source::Sample(head) => return head.next(bend),
             Source::Wavetable(scanner, filter) => {

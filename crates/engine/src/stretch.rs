@@ -1,11 +1,11 @@
 //! Fitting sampler audio to the project tempo: a sample's own tempo is worked out from its length
 //! and the number of bars it holds, and the sampler's stretch then makes it follow the project's.
 //! The stretched audio itself is made here too, on a worker, so that neither the audio callback
-//! nor the UI waits for it.
+//! nor the UI waits for it; the same worker makes the convolution reverbs' impulse responses.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use loopcraft_audio::{Renderer, SampleBank, Stretched, ticks_to_secs};
+use loopcraft_audio::{Impulses, Renderer, SampleBank, Stretched, ticks_to_secs};
 use loopcraft_project::{PPQ, PluginKind, Project, sampler};
 use serde_json::{Value, json};
 
@@ -25,7 +25,7 @@ pub(crate) struct Restretch {
     busy: bool,
 }
 
-/// Has the stretched copies `project` plays made and handed to `renderer`. Returns at once: the
+/// Has the stretched copies and impulse responses `project` plays made and handed to `renderer`. Returns at once: the
 /// work is done by a thread, or right here where there are none (the web).
 pub(crate) fn restretch(queue: &Arc<Mutex<Restretch>>, renderer: &Arc<Mutex<Renderer>>, project: Arc<Project>, bank: Arc<SampleBank>) {
     {
@@ -55,9 +55,15 @@ fn work(queue: &Mutex<Restretch>, renderer: &Mutex<Renderer>) {
                 }
             }
         };
-        let old = renderer.lock().unwrap_or_else(PoisonError::into_inner).stretched();
-        let made = Arc::new(Stretched::build(&project, &bank, &old));
-        let _replaced = renderer.lock().unwrap_or_else(PoisonError::into_inner).set_stretched(made);
+        let (old, responses, rate) = {
+            let r = renderer.lock().unwrap_or_else(PoisonError::into_inner);
+            (r.stretched(), r.impulses(), r.sample_rate())
+        };
+        let (made, responses) = (Arc::new(Stretched::build(&project, &bank, &old)), Arc::new(Impulses::build(&project, rate, &responses)));
+        let _replaced = {
+            let mut r = renderer.lock().unwrap_or_else(PoisonError::into_inner);
+            (r.set_stretched(made), r.set_impulses(responses))
+        };
     }
 }
 
@@ -160,6 +166,28 @@ mod tests {
         assert!(settled(&s).fits(&project, &s.bank()));
         s.execute("transport.tempo", &json!({"bpm": 120})).unwrap();
         assert!(settled(&s).fits(&Project::default(), &s.bank()), "at its own tempo the sample plays as it is");
+    }
+
+    #[test]
+    fn a_convolution_reverb_gets_its_impulse_response_from_the_worker() {
+        let mut s = Session::default();
+        assert!(s.with_renderer(|r| r.impulses()).fits(&s.project), "nothing to make without a reverb");
+        s.execute("mixer.addEffect", &json!({"insert": 1, "kind": "convolution"})).unwrap();
+        let slot = s.project.mixer[1].effects.len() - 1;
+        // A drag on the decay: every step asks, and what is left at the end is the last value's response alone.
+        for decay in [1.0, 2.0, 3.0] {
+            s.execute("mixer.effect", &json!({"insert": 1, "slot": slot, "param": "decay", "value": decay, "drag": "decay"})).unwrap();
+        }
+        let arrived = (0..2000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.with_renderer(|r| r.impulses()).fits(&s.project)
+        });
+        assert!(arrived, "the impulse response never arrived");
+        s.execute("mixer.removeEffect", &json!({"insert": 1, "slot": slot})).unwrap();
+        assert!((0..2000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.with_renderer(|r| r.impulses()).fits(&Project::default())
+        }));
     }
 
     #[test]
