@@ -90,6 +90,8 @@ fn run() -> Result<(), String> {
 }
 
 fn main() {
+    // Scripted runs never touch the user's preferences or recovery copy.
+    loopcraft_engine::autosave::set_data_dir(std::env::temp_dir().join("loopcraft-snapshot"));
     if let Err(e) = run() {
         eprintln!("{e}");
         std::process::exit(1);
