@@ -8,3 +8,4 @@ publish = false
 
 [dependencies]
 loopcraft-engine = { workspace = true }
+loopcraft-project = { workspace = true }

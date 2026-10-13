@@ -1,0 +1,118 @@
+# Channel rack
+
+What you can do here: program drums and simple parts on a step grid, set each step's velocity, pan,
+pitch and timing, manage the channels (instruments) of the project, and set how each channel plays
+its notes.
+
+Open it with <kbd>F6</kbd>.
+
+![The channel rack with the demo song's nine channels and the Drums pattern](images/channel-rack.png)
+
+## A row
+
+Each row is a channel: one instrument. From left to right:
+
+| Control | What it does |
+|---|---|
+| Light | Mute. Right-click to solo; right-click again to bring the others back |
+| First knob | Pan |
+| Second knob | Volume |
+| Number box | The mixer track the channel plays into. Drag up or down, or turn the wheel over it. **—** is the master |
+| Name | Click to open the instrument's window. Drag up or down to move the row. Right-click for the menu |
+| Thin bar | Selects the channel. A small light beside the steps shows the channel playing |
+| Steps | Sixteen steps a bar in 4/4 |
+
+## Steps
+
+- Click a step to switch it on, click it again to switch it off.
+- Drag across steps to switch on a run of them; drag with the right button to switch them off.
+- A step is a note a sixteenth long on the channel's root key, so the rack and the
+  [piano roll](piano-roll.md) show the same notes. A channel whose notes are longer or on other
+  keys shows a miniature of them instead of steps; click it to edit them in the piano roll.
+- The **Swing** knob under the rows delays every second step.
+
+## Graph editor
+
+Select a channel and click **Graph editor**. A bar appears under each lit step. Click in a bar, or
+drag across the bars, to set the value. The box at the left chooses what the bars edit: **Velocity**,
+**Pan**, **Pitch** (semitones from the root key) or **Shift** (how late in the step the note plays).
+
+![The graph editor open under the rows, showing the velocity of the selected channel's steps](images/channel-rack-graph.png)
+
+## Pattern length
+
+The box beside **+** shows the pattern's length. Click it for the next of auto, 1, 2, 4 and 8 bars;
+right-click to choose. **Auto** follows the notes. Longer patterns scroll sideways.
+
+## The row menu
+
+Right-click a channel's name.
+
+![The right-click menu of a channel](images/channel-rack-menu.png)
+
+| Item | What it does |
+|---|---|
+| Rename…, Color… | The name and the colour of the row |
+| Move to group | Files the channel into a group, or makes a new one |
+| Piano roll | Opens the channel's notes |
+| Fill each 2 steps, Fill each 4 steps | Lights every second or fourth step |
+| Rotate left, Rotate right | Moves the steps round by one; the bar wraps |
+| Randomize | Replaces the steps with a random pattern |
+| Copy steps, Paste steps | Carries one row's steps to another |
+| Clear steps | Removes the steps and keeps longer notes |
+| Clear notes in this pattern | Removes everything the channel plays in this pattern |
+| Layer selected channels under this one, Clear layer | See [Layers](#layers) |
+| Route to free mixer track | Gives the channel a mixer track nothing else uses |
+| Move up, Move down, Clone, Delete | Act on the channel, or on the selection |
+
+## Selecting several channels
+
+Click the thin bar beside a name to select that channel. <kbd>Ctrl</kbd>+click adds or removes one;
+<kbd>Shift</kbd>+click selects up to the row you click. With several selected, mute, colour, group,
+route, move, clone and delete act on all of them.
+
+## Groups
+
+**Move to group ▸ New group…** in the row menu names a group and puts the selected channels in it.
+The box above the rows then shows **All**, **Unsorted** or one group at a time.
+
+## Adding channels
+
+**+** under the rows lists the instruments; so does the **Add** menu. You can also drag an
+instrument or a sound from the [browser](browser.md) onto the rack.
+
+## Channel settings
+
+Every instrument window has a **CHANNEL** bar. Click it to show the settings every channel has,
+whatever its instrument.
+
+![The channel settings strip in a Drum Synth window](images/channel-settings.png)
+
+Drag a knob to change it; click a box for its next choice, right-click for the previous one.
+
+| Setting | What it does |
+|---|---|
+| Max poly | The most notes that sound at once. 0 is no limit |
+| Mono, Porta ms | One note at a time, and how long it glides to the next |
+| Cut, Cut by | Cut groups: a note of a channel in group *n* silences the channels cut by *n*. Give an open hat **Cut by 1** and the closed hat **Cut 1** and the closed hat chokes the open one |
+| Arp, Arp range, Arp rate, Arp gate, Arp repeat | Arpeggiator: direction (off, up, down, up-down, random), octaves, speed, how much of each step sounds, repeats of each note |
+| Echoes, Echo time, Echo feed, Echo pitch, Ping-pong | Repeats of each note: how many, how far apart, how fast they fade, a pitch step per echo and how far they swing from side to side |
+| Swing mix | How much of the project's swing this channel takes |
+| Shift ms | Plays the channel early or late |
+| Length | Scales the length of every note |
+| Transpose, Fine | Semitones and cents |
+| Vel > vol | How much velocity changes loudness |
+| Key low, Key high | The keys the channel answers to |
+| Fixed vel | Plays every note at this velocity. 0 is off |
+
+## Layers
+
+A channel can play other channels with every note it gets. Select the channels to be played, then
+right-click the channel that should play them and choose **Layer selected channels under this one**.
+Its CHANNEL bar then reads **Layer:** and the names. **Clear layer** undoes it.
+
+## Known limits
+
+- The step grid is sixteenths only.
+- Randomize takes no settings from the menu.
+- The channel settings were checked by setting them and reading them back, not by ear.
