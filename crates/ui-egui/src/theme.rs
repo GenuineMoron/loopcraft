@@ -1,6 +1,6 @@
 //! Design tokens: every colour and metric the panels use, in three themes. Slate, the default, is
-//! the grey-blue desk a pattern-based workstation is expected to be: recessed toolbar groups, dark
-//! tactile keys, an amber accent and green lights. Dark is near-black in the ArtCraft house style;
+//! an indigo-slate desk in the pattern-workstation tradition: recessed toolbar groups, dark tactile
+//! keys, a gold accent and mint lights (our own hues, not another product's). Dark is near-black in the ArtCraft house style;
 //! Light is for bright rooms. Every value here was chosen by eye; nothing is sampled from another
 //! product (AGENTS.md §2).
 
@@ -42,45 +42,45 @@ macro_rules! tokens {
 }
 
 tokens! {
-    APP_BAR: (78, 88, 96), (10, 10, 13), (52, 56, 64);
+    APP_BAR: (72, 80, 97), (10, 10, 13), (52, 56, 64);
     APP_BAR_TEXT: (226, 231, 235), (226, 230, 238), (236, 239, 244);
-    BROWSER: (36, 44, 50), (14, 14, 17), (240, 242, 245);
-    TOOLBAR: (88, 98, 106), (24, 24, 28), (246, 247, 249);
-    INSET: (54, 63, 70), (20, 20, 23), (236, 238, 242);
-    INSET_DARK: (41, 49, 55), (13, 13, 16), (228, 231, 237);
-    WORKSPACE: (84, 93, 104), (16, 16, 20), (222, 226, 233);
-    WINDOW: (62, 71, 78), (22, 22, 25), (250, 251, 252);
-    WINDOW_TITLE: (72, 82, 90), (34, 34, 38), (232, 236, 242);
-    BORDER: (34, 41, 46), (44, 44, 49), (204, 209, 218);
-    TEXT: (224, 230, 234), (250, 250, 250), (38, 42, 50);
-    TEXT_DIM: (152, 163, 171), (150, 150, 156), (110, 116, 128);
+    BROWSER: (33, 38, 50), (14, 14, 17), (240, 242, 245);
+    TOOLBAR: (82, 90, 108), (24, 24, 28), (246, 247, 249);
+    INSET: (50, 57, 72), (20, 20, 23), (236, 238, 242);
+    INSET_DARK: (38, 44, 57), (13, 13, 16), (228, 231, 237);
+    WORKSPACE: (76, 84, 101), (16, 16, 20), (222, 226, 233);
+    WINDOW: (58, 65, 81), (22, 22, 25), (250, 251, 252);
+    WINDOW_TITLE: (70, 78, 96), (34, 34, 38), (232, 236, 242);
+    BORDER: (30, 35, 46), (44, 44, 49), (204, 209, 218);
+    TEXT: (226, 230, 238), (250, 250, 250), (38, 42, 50);
+    TEXT_DIM: (154, 162, 178), (150, 150, 156), (110, 116, 128);
     TEXT_DARK: (26, 32, 36), (10, 10, 12), (26, 30, 38);
-    ACCENT: (246, 152, 56), (0, 149, 224), (38, 120, 218);
-    LED: (160, 234, 76), (64, 214, 150), (40, 168, 108);
-    LED_OFF: (56, 68, 60), (44, 44, 49), (200, 206, 216);
-    RECORD: (228, 84, 76), (255, 92, 80), (214, 54, 54);
-    RACK: (95, 104, 113), (24, 24, 28), (246, 247, 249);
-    RACK_BUTTON: (126, 136, 145), (40, 40, 46), (228, 232, 239);
-    BUTTON: (70, 80, 88), (36, 36, 41), (234, 237, 242);
-    KNOB: (50, 58, 64), (52, 52, 59), (206, 212, 222);
-    STEP_A: (70, 78, 85), (36, 36, 41), (222, 226, 233);
-    STEP_B: (104, 75, 77), (52, 52, 59), (204, 210, 220);
-    STEP_A_ON: (216, 224, 230), (0, 149, 224), (38, 120, 218);
-    STEP_B_ON: (238, 198, 198), (96, 190, 255), (110, 170, 238);
-    GRID: (44, 60, 68), (18, 18, 21), (252, 252, 253);
-    GRID_ALT: (48, 65, 74), (22, 22, 25), (245, 246, 249);
-    GRID_BLACK_KEY: (38, 52, 60), (14, 14, 17), (238, 240, 244);
-    GRID_LINE: (37, 50, 57), (30, 30, 34), (228, 231, 236);
-    GRID_BAR: (25, 34, 39), (50, 50, 56), (186, 192, 203);
-    TRACK_HEADER: (93, 103, 112), (30, 30, 34), (236, 238, 242);
-    RULER: (40, 52, 60), (22, 22, 25), (240, 242, 245);
-    PLAYHEAD: (150, 232, 90), (255, 133, 41), (226, 112, 36);
-    MIXER: (56, 65, 72), (22, 22, 25), (250, 251, 252);
-    MIXER_SELECTED: (74, 85, 94), (36, 36, 41), (222, 232, 246);
-    FADER_SLOT: (26, 32, 36), (10, 10, 12), (206, 212, 222);
+    ACCENT: (250, 176, 64), (0, 149, 224), (38, 120, 218);
+    LED: (110, 226, 170), (64, 214, 150), (40, 168, 108);
+    LED_OFF: (52, 66, 62), (44, 44, 49), (200, 206, 216);
+    RECORD: (236, 88, 96), (255, 92, 80), (214, 54, 54);
+    RACK: (90, 98, 117), (24, 24, 28), (246, 247, 249);
+    RACK_BUTTON: (122, 130, 150), (40, 40, 46), (228, 232, 239);
+    BUTTON: (66, 74, 92), (36, 36, 41), (234, 237, 242);
+    KNOB: (48, 54, 68), (52, 52, 59), (206, 212, 222);
+    STEP_A: (66, 73, 90), (36, 36, 41), (222, 226, 233);
+    STEP_B: (96, 74, 98), (52, 52, 59), (204, 210, 220);
+    STEP_A_ON: (220, 226, 238), (0, 149, 224), (38, 120, 218);
+    STEP_B_ON: (232, 204, 236), (96, 190, 255), (110, 170, 238);
+    GRID: (40, 48, 66), (18, 18, 21), (252, 252, 253);
+    GRID_ALT: (45, 54, 73), (22, 22, 25), (245, 246, 249);
+    GRID_BLACK_KEY: (35, 42, 58), (14, 14, 17), (238, 240, 244);
+    GRID_LINE: (34, 41, 56), (30, 30, 34), (228, 231, 236);
+    GRID_BAR: (23, 28, 39), (50, 50, 56), (186, 192, 203);
+    TRACK_HEADER: (90, 98, 118), (30, 30, 34), (236, 238, 242);
+    RULER: (38, 45, 61), (22, 22, 25), (240, 242, 245);
+    PLAYHEAD: (110, 226, 170), (255, 133, 41), (226, 112, 36);
+    MIXER: (52, 59, 75), (22, 22, 25), (250, 251, 252);
+    MIXER_SELECTED: (70, 79, 99), (36, 36, 41), (222, 232, 246);
+    FADER_SLOT: (23, 27, 36), (10, 10, 12), (206, 212, 222);
     FADER_CAP: (214, 220, 224), (228, 230, 236), (84, 92, 108);
-    METER_LOW: (130, 220, 70), (64, 214, 150), (40, 168, 108);
-    METER_HIGH: (246, 152, 56), (255, 176, 64), (226, 150, 40);
+    METER_LOW: (110, 226, 170), (64, 214, 150), (40, 168, 108);
+    METER_HIGH: (250, 176, 64), (255, 176, 64), (226, 150, 40);
 }
 
 pub const TOOLBAR_H: f32 = 74.0;
@@ -98,13 +98,30 @@ pub fn font(size: f32) -> egui::FontId {
     egui::FontId::proportional(size)
 }
 
-/// Inter (SIL OFL 1.1, see ATTRIBUTION.md): the same UI face on every platform.
-const UI_FONT: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+/// Compact lettering for menus, headers and displays.
+pub fn display(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("display".into()))
+}
 
+/// Archivo (SIL OFL 1.1, see ATTRIBUTION.md), a variable font: one file gives both faces.
+const UI_FONT: &[u8] = include_bytes!("../../../assets/fonts/Archivo-Variable.ttf");
+
+/// Two cuts of the same family, set through its width and weight axes: a condensed medium for
+/// labels and lists, and a tighter semi-bold for menus, headers and displays. Dense panels need
+/// narrow letters.
 pub fn install_fonts(ctx: &egui::Context) {
+    use egui::epaint::text::{FontTweak, VariationCoords};
+    let cut = |width: f32, weight: f32| {
+        let tweak = FontTweak { coords: VariationCoords::new([(b"wdth", width), (b"wght", weight)]), ..FontTweak::default() };
+        std::sync::Arc::new(egui::FontData::from_static(UI_FONT).tweak(tweak))
+    };
     let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert("inter".into(), std::sync::Arc::new(egui::FontData::from_static(UI_FONT)));
-    fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "inter".into());
+    fonts.font_data.insert("label".into(), cut(80.0, 480.0));
+    fonts.font_data.insert("display".into(), cut(68.0, 620.0));
+    // egui's own fonts stay behind ours for the symbols Archivo lacks.
+    let fallback = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "label".into());
+    fonts.families.insert(egui::FontFamily::Name("display".into()), std::iter::once("display".to_string()).chain(fallback).collect());
     ctx.set_fonts(fonts);
 }
 
@@ -136,9 +153,13 @@ pub fn install(ctx: &egui::Context) {
         s.spacing.item_spacing = egui::vec2(6.0, 3.0);
         s.spacing.button_padding = egui::vec2(6.0, 2.0);
         s.spacing.window_margin = egui::Margin::same(0);
-        for (style, size) in [(egui::TextStyle::Body, 12.0), (egui::TextStyle::Button, 12.0), (egui::TextStyle::Small, 10.0), (egui::TextStyle::Heading, 13.0)]
-        {
-            s.text_styles.insert(style, font(size));
+        for (style, id) in [
+            (egui::TextStyle::Body, font(13.0)),
+            (egui::TextStyle::Button, display(13.0)),
+            (egui::TextStyle::Small, font(11.0)),
+            (egui::TextStyle::Heading, display(14.0)),
+        ] {
+            s.text_styles.insert(style, id);
         }
     });
 }

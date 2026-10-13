@@ -5,7 +5,7 @@ use egui::{Color32, Rect, Sense, Ui, pos2, vec2};
 use loopcraft_project::PluginKind;
 use serde_json::{Value, json};
 
-use crate::theme::{self as t, font, line};
+use crate::theme::{self as t, line};
 use crate::{LoopcraftApp, widgets};
 
 const TABS: [&str; 3] = ["ALL", "PROJECT", "PLUGINS"];
@@ -23,12 +23,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
 
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), 22.0));
     widgets::shade(&p, header, widgets::tint(t::WINDOW_TITLE(), 0.05), widgets::tint(t::WINDOW_TITLE(), -0.06));
-    widgets::label(&p, header.shrink2(vec2(10.0, 0.0)), "Browser", 11.5, t::TEXT());
+    p.text(header.left_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, "Browser", t::display(13.0), t::TEXT());
     let tabs = Rect::from_min_size(header.left_bottom(), vec2(rect.width(), 26.0));
     p.rect_filled(tabs, 0.0, t::INSET());
     let mut x = tabs.left() + 6.0;
     for (i, name) in TABS.into_iter().enumerate() {
-        let galley = p.layout_no_wrap(name.to_string(), font(10.0), if app.browser_tab == i { t::TEXT() } else { t::TEXT_DIM() });
+        let galley = p.layout_no_wrap(name.to_string(), t::display(11.5), if app.browser_tab == i { t::TEXT() } else { t::TEXT_DIM() });
         let r = Rect::from_min_size(pos2(x, tabs.top() + 3.0), vec2(galley.size().x + 14.0, 20.0));
         let resp = widgets::hit(app, ui, &format!("browser.tab.{}", name.to_lowercase()), r, Sense::click(), "Browser tab");
         if app.browser_tab == i {

@@ -261,8 +261,8 @@ pub fn lcd(p: &egui::Painter, rect: Rect, text: &str, size: f32, color: Color32,
     sunken(p, rect, 3.0, t::INSET_DARK());
     let inner = rect.shrink2(vec2(6.0, 0.0));
     let clipped = p.with_clip_rect(rect);
-    clipped.text(align.pos_in_rect(&inner) + vec2(0.0, 1.0), align, text, font(size), Color32::from_black_alpha(110));
-    clipped.text(align.pos_in_rect(&inner), align, text, font(size), color);
+    clipped.text(align.pos_in_rect(&inner) + vec2(0.0, 1.0), align, text, t::display(size), Color32::from_black_alpha(110));
+    clipped.text(align.pos_in_rect(&inner), align, text, t::display(size), color);
     let glass = Rect::from_min_max(rect.min + vec2(2.0, 1.5), pos2(rect.right() - 2.0, rect.center().y));
     shade(p, glass, Color32::from_white_alpha(16), Color32::from_white_alpha(3));
 }

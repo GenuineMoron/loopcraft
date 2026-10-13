@@ -182,6 +182,7 @@ pub struct LoopcraftApp {
     /// The host window has no system frame: draw the window buttons and handle drag and resize.
     chrome: bool,
     styled: bool,
+    fonts_ready: bool,
     /// Hint-bar text set by the hovered control; shown one frame later.
     pub(crate) hint: String,
     hint_shown: String,
@@ -214,6 +215,7 @@ impl LoopcraftApp {
             picker: None,
             chrome: false,
             styled: false,
+            fonts_ready: false,
             hint: String::new(),
             hint_shown: String::new(),
             status: String::new(),
@@ -568,7 +570,7 @@ impl LoopcraftApp {
             if on {
                 widgets::raised(&p, half, 2.0, t::ACCENT(), false);
             }
-            p.text(half.center(), Align2::CENTER_CENTER, text, t::font(9.0), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
+            p.text(half.center(), Align2::CENTER_CENTER, text, t::display(10.0), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
         }
         if resp.clicked() {
             self.exec("transport.mode", json!({}));
@@ -585,7 +587,7 @@ impl LoopcraftApp {
         row.group(&p);
         let tempo = row.slot(78.0, 0.0);
         let resp = widgets::hit(self, ui, "transport.tempo", tempo, Sense::click_and_drag(), "Tempo: drag up or down");
-        widgets::lcd(&p, tempo, &format!("{:.3}", project.tempo), 14.0, t::TEXT(), Align2::RIGHT_CENTER);
+        widgets::lcd(&p, tempo, &format!("{:.3}", project.tempo), 16.0, t::TEXT(), Align2::RIGHT_CENTER);
         if let Some(d) = widgets::drag_amount(ui, &resp, 1.0) {
             let key = self.drag_key("tempo");
             self.exec("transport.tempo", json!({"bpm": project.tempo + d * 0.5, "drag": key}));
@@ -595,7 +597,7 @@ impl LoopcraftApp {
         let (bar_ticks, tick) = (f64::from(project.bar_ticks()), self.transport.tick);
         let time = format!("{}:{:02}:{:02}", (tick / bar_ticks) as u32 + 1, ((tick % bar_ticks) / f64::from(STEP)) as u32 + 1, (tick % f64::from(STEP)) as u32);
         let clock = row.slot(146.0, 0.0);
-        widgets::lcd(&p, clock, &time, 23.0, t::TEXT(), Align2::CENTER_CENTER);
+        widgets::lcd(&p, clock, &time, 27.0, t::TEXT(), Align2::CENTER_CENTER);
         p.text(clock.right_top() + vec2(-5.0, 3.0), Align2::RIGHT_TOP, "B:S:T", t::font(7.0), t::TEXT_DIM());
 
         row.group(&p);
@@ -703,8 +705,8 @@ impl LoopcraftApp {
         widgets::button_face(&p, name, &resp, t::RACK_BUTTON(), false);
         let label = project.patterns.get(self.session.pattern).map_or("", |pat| pat.name.as_str());
         let clip = p.with_clip_rect(name.shrink2(vec2(6.0, 0.0)));
-        clip.text(name.center() + vec2(0.0, 1.0), Align2::CENTER_CENTER, label, t::font(12.0), egui::Color32::from_black_alpha(140));
-        clip.text(name.center(), Align2::CENTER_CENTER, label, t::font(12.0), egui::Color32::WHITE);
+        clip.text(name.center() + vec2(0.0, 1.0), Align2::CENTER_CENTER, label, t::display(13.5), egui::Color32::from_black_alpha(140));
+        clip.text(name.center(), Align2::CENTER_CENTER, label, t::display(13.5), egui::Color32::WHITE);
         let mut pick = None;
         egui::Popup::menu(&resp).show(|ui| {
             for (i, pat) in project.patterns.iter().enumerate() {
@@ -766,7 +768,7 @@ impl LoopcraftApp {
         p.line_segment([rect.left_bottom(), rect.right_bottom()], t::line(t::BORDER()));
         let mut x = rect.left() + 8.0;
         for &tab in tabs {
-            let galley = p.layout_no_wrap(tab.title().to_string(), t::font(11.5), if tab == active { t::TEXT() } else { t::TEXT_DIM() });
+            let galley = p.layout_no_wrap(tab.title().to_string(), t::display(13.0), if tab == active { t::TEXT() } else { t::TEXT_DIM() });
             let r = Rect::from_min_size(pos2(x - 4.0, rect.top()), vec2(galley.size().x + 8.0, rect.height()));
             let resp = widgets::hit(self, ui, &format!("panel.{}.tab", tab.id()), r, Sense::click(), "");
             if tabs.len() > 1 && tab == active {
@@ -935,6 +937,12 @@ impl eframe::App for LoopcraftApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Fonts set this frame are usable from the next one: draw nothing until then.
+        if !self.fonts_ready {
+            self.fonts_ready = true;
+            ui.ctx().request_repaint();
+            return;
+        }
         self.frame(ui);
     }
 }

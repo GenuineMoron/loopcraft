@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img alt="Status: early alpha" src="https://img.shields.io/badge/status-early%20alpha-f69838">
+  <img alt="Status: early alpha" src="https://img.shields.io/badge/status-early%20alpha-fab040">
   <img alt="Pure Rust" src="https://img.shields.io/badge/pure-Rust-b7410e">
   <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue">
 </p>
@@ -208,7 +208,7 @@ with its author, source and license in [ATTRIBUTION.md](ATTRIBUTION.md).
 
 LoopCraft ships no samples: its drum sounds are synthesised, and the demo song is an original
 composition written for it. Audio decoding uses the [Symphonia](https://github.com/pdeljanov/Symphonia)
-decoders (MPL-2.0); the interface is built with [egui](https://github.com/emilk/egui) and set in [Inter](https://rsms.me/inter/) (SIL OFL 1.1).
+decoders (MPL-2.0); the interface is built with [egui](https://github.com/emilk/egui) and set in [Archivo](https://github.com/Omnibus-Type/Archivo) (SIL OFL 1.1).
 
 The ArtCraft name, wordmark and logos in [`docs/brand/`](docs/brand/) are trademarks of the
 ArtCraft Team and are not covered by this license. They may be used only unmodified, and only as
