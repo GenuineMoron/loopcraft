@@ -426,7 +426,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             for (out, corner, reach) in [(false, cr.left(), clip.audio.fade_in as f32 * ppt), (true, cr.right(), -(clip.audio.fade_out as f32) * ppt)] {
                 let full = pos2(corner + reach, top);
                 if reach != 0.0 {
-                    c.add(Shape::convex_polygon(vec![pos2(corner, top), full, pos2(corner, cr.bottom())], Color32::from_black_alpha(96), Stroke::NONE));
+                    c.add(Shape::convex_polygon(vec![pos2(corner, top), full, pos2(corner, cr.bottom())], egui::Color32::from_black_alpha(96), Stroke::NONE));
                     c.line_segment([pos2(corner, cr.bottom()), full], Stroke::new(1.2, t::TEXT()));
                 }
                 let handle = Rect::from_center_size(full + vec2(0.0, HANDLE / 2.0), egui::Vec2::splat(HANDLE))
