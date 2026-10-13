@@ -21,6 +21,7 @@ pub mod library;
 mod package;
 pub mod pianoroll;
 pub mod presets;
+mod recording;
 mod routing;
 
 pub use commands::Command;
@@ -36,6 +37,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         autosave::COMMANDS,
         arrange::COMMANDS,
         presets::COMMANDS,
+        recording::COMMANDS,
         routing::COMMANDS,
         library::COMMANDS,
         package::COMMANDS,
@@ -127,6 +129,8 @@ pub struct Session {
     pub metronome: bool,
     /// The computer keyboard plays the selected channel.
     pub typing_keyboard: bool,
+    /// With Record armed, Play also captures the audio input into the playlist.
+    pub record_audio: bool,
     pub view: View,
     pub path: Option<String>,
     pub dirty: bool,
@@ -163,6 +167,7 @@ impl Session {
             song_mode: false,
             metronome: false,
             typing_keyboard: true,
+            record_audio: false,
             view: View::default(),
             path: None,
             dirty: false,
@@ -320,6 +325,7 @@ impl Session {
             "project": &*self.project,
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert},
             "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "pattern_ticks": self.project.pattern_len(self.pattern)},
+            "options": {"record_audio": self.record_audio},
             "view": &self.view,
             "file": {"path": &self.path, "dirty": self.dirty, "can_undo": self.can_undo(), "can_redo": self.can_redo(), "revision": self.revision},
             "meters": peaks,
