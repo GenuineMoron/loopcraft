@@ -2,7 +2,8 @@
 //! knob (or a stepped selector) per entry of the plugin's parameter table. A plugin that plays a
 //! file adds a display of it to click on: the sampler its waveform with the play and loop regions,
 //! the slicer its waveform with the cuts, the SoundFont player the preset it plays. The parametric
-//! equalizer adds its response curve with a handle per band, the spectrum analyser what it measures.
+//! equalizer adds its response curve with a handle per band, the spectrum analyser what it measures,
+//! the loudness meter and the tuner what they read.
 //! An instrument's window ends in a strip that opens on its channel's note settings (polyphony, cut
 //! groups, arpeggiator, echoes, timing, tuning and levels), laid out from their table the same way.
 
@@ -10,7 +11,7 @@ use std::sync::Arc;
 
 use egui::{Align2, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use loopcraft_dsp::{AudioBuffer, gain_to_db};
-use loopcraft_project::{ChannelSettings, ParamDesc, Plugin, PluginKind, Project, analyser, parametric_eq as peq, sampler, soundfont};
+use loopcraft_project::{ChannelSettings, ParamDesc, Plugin, PluginKind, Project, analyser, loudness, parametric_eq as peq, sampler, soundfont, tuner};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
@@ -170,8 +171,9 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     // The equalizer's table is a row per property, so each column of knobs is a band.
     let cells = grid(plugin.kind.rows(), if eq { peq::BANDS } else { COLUMNS }, params.len());
     let (columns, rows) = cells.iter().fold((0, 0), |(columns, rows), (column, row)| (columns.max(column + 1), rows.max(row + 1)));
+    let metered = matches!(plugin.kind, PluginKind::Loudness | PluginKind::Tuner);
     // What sits between the preset row and the knobs.
-    let display = if filed {
+    let display = if filed || metered {
         WAVE_H + 6.0
     } else if eq || measured {
         EQ_H + 6.0
@@ -281,6 +283,9 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     }
     if measured && let Place::Effect(insert, slot) = target {
         spectrum(app, ui, plot, (insert, slot), plugin);
+    }
+    if metered && let Place::Effect(insert, slot) = target {
+        readings(app, ui, Rect::from_min_size(plot.min, vec2(plot.width(), WAVE_H)), (insert, slot), plugin);
     }
     top += display;
 
@@ -411,9 +416,82 @@ fn hz_axis(p: &egui::Painter, rect: Rect) -> (Rect, impl Fn(f32) -> f32) {
     (plot, x_of)
 }
 
+/// What the measuring effect in a slot of a mixer track measured, as it came with the frame's
+/// [`loopcraft_engine::Snapshot`]. The first time there is nothing yet: it is asked for from the
+/// next frame on, for as long as the effect's window is open: no hold of the renderer of its own,
+/// and room for `room` numbers made here, once, not while the renderer is held.
+fn heard<'a>(app: &'a mut LoopcraftApp, ui: &Ui, (insert, slot): (usize, usize), room: usize) -> Option<&'a [f32]> {
+    match app.heard.spectra.iter().position(|(i, s, _)| (*i, *s) == (insert, slot)) {
+        Some(found) => app.heard.spectra.get(found).map(|(.., measured)| &measured[..]),
+        None => {
+            app.heard.spectra.push((insert, slot, Vec::with_capacity(room)));
+            ui.ctx().request_repaint();
+            None
+        }
+    }
+}
+
+/// The loudness meter's and the tuner's display: a row of readings, each under its name. The
+/// loudness meter shows how far the song's loudness is off its target; the tuner the note, and
+/// under the row a needle for the cents it is off.
+fn readings(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, at: (usize, usize), plugin: &Plugin) {
+    let p = ui.painter().clone();
+    widgets::lcd(&p, rect, "", 10.0, t::TEXT(), Align2::LEFT_TOP);
+    let tuning = plugin.kind == PluginKind::Tuner;
+    let count = if tuning { tuner::READINGS } else { loudness::READINGS };
+    let Some(read) = heard(app, ui, at, count).filter(|read| read.len() == count) else { return };
+    let value = |n: usize| read.get(n).copied().unwrap_or(0.0);
+    let level = |n: usize| if value(n) <= loudness::FLOOR { "–".to_string() } else { format!("{:.1}", value(n)) };
+    // What a reading is drawn in: plain while there is none, green on the mark, the accent off it.
+    let tint = |there: bool, on: bool| {
+        if !there {
+            t::TEXT()
+        } else if on {
+            t::LED()
+        } else {
+            t::ACCENT()
+        }
+    };
+    let (cells, live) = if tuning {
+        let (hz, cents) = (value(0), value(2));
+        let good = tint(hz > 0.0, cents.abs() < 5.0);
+        if hz > 0.0 {
+            // The needle: the middle is in tune, the ends half a semitone off.
+            let track = Rect::from_min_max(pos2(rect.left() + 12.0, rect.bottom() - 9.0), pos2(rect.right() - 12.0, rect.bottom() - 6.0));
+            p.rect_filled(track, 1.0, t::TEXT_DIM().gamma_multiply(0.3));
+            p.vline(track.center().x, track.y_range().expand(3.0), line(t::TEXT_DIM()));
+            p.circle_filled(pos2(track.center().x + cents.clamp(-50.0, 50.0) / 50.0 * track.width() / 2.0, track.center().y), 4.0, good);
+        }
+        let shown = |text: String| if hz > 0.0 { text } else { "–".to_string() };
+        let note = shown(crate::piano::key_name(value(1).clamp(0.0, 127.0) as u8));
+        (vec![("PITCH (Hz)", shown(format!("{hz:.1}")), t::TEXT()), ("NOTE", note, good), ("CENTS", shown(format!("{cents:+.0}")), good)], hz > 0.0)
+    } else {
+        let off = value(2) - plugin.get(loudness::TARGET);
+        let measured = value(2) > loudness::FLOOR;
+        let good = tint(measured, off.abs() <= 1.0);
+        if measured {
+            let note = format!("{off:+.1} LU against the target");
+            p.text(rect.center_bottom() - vec2(0.0, 3.0), Align2::CENTER_BOTTOM, note, font(9.0), good);
+        }
+        let over = if value(3) > 0.0 { t::RECORD() } else { t::TEXT() };
+        let cells =
+            vec![("MOMENTARY", level(0), t::TEXT()), ("SHORT-TERM", level(1), t::TEXT()), ("INTEGRATED", level(2), good), ("TRUE PEAK (dB)", level(3), over)];
+        (cells, value(0) > loudness::FLOOR)
+    };
+    let width = rect.width() / cells.len() as f32;
+    for (n, (name, text, colour)) in cells.into_iter().enumerate() {
+        let centre = rect.left() + width * (n as f32 + 0.5);
+        p.text(pos2(centre, rect.top() + 6.0), Align2::CENTER_TOP, name, font(8.5), t::TEXT_DIM());
+        p.text(pos2(centre, rect.top() + 20.0), Align2::CENTER_TOP, text, t::display(17.0), colour);
+    }
+    // The readings move for as long as there is sound: keep drawing until it has gone.
+    if live {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
 /// The spectrum analyser's display: the level by frequency of what passes through the effect,
 /// as the renderer last measured it, from full scale at the top down over the effect's range.
-/// The levels come with the frame's [`loopcraft_engine::Snapshot`], for as long as this asks.
 fn spectrum(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, (insert, slot): (usize, usize), plugin: &Plugin) {
     let p = ui.painter().clone();
     let (plot, x_of) = hz_axis(&p, rect);
@@ -423,14 +501,9 @@ fn spectrum(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, (insert, slot): (usize,
         p.hline(plot.x_range(), y_of(db), grid_line(0.22));
         p.text(pos2(rect.left() + 3.0, y_of(db) - 1.0), Align2::LEFT_BOTTOM, format!("{db:.0}"), font(8.5), t::TEXT_DIM());
     }
-    let Some((.., levels)) = app.heard.spectra.iter().find(|(i, s, _)| (*i, *s) == (insert, slot)) else {
-        // Asked for from the next frame on, for as long as this window is open: no hold of the
-        // renderer of its own, and room for the levels made here, once, not while it is held.
-        app.heard.spectra.push((insert, slot, Vec::with_capacity(loopcraft_engine::SPECTRUM_BINS)));
-        ui.ctx().request_repaint();
-        return;
-    };
-    let bin_hz = app.heard.sample_rate / 2.0 / levels.len().max(1) as f32;
+    let rate = app.heard.sample_rate;
+    let Some(levels) = heard(app, ui, (insert, slot), loopcraft_engine::SPECTRUM_BINS) else { return };
+    let bin_hz = rate / 2.0 / levels.len().max(1) as f32;
     // A point per bin where the bins are sparse; where they crowd, the loudest of each pixel.
     let mut trace: Vec<Pos2> = Vec::new();
     for (bin, level) in levels.iter().enumerate().skip(1) {
@@ -587,6 +660,38 @@ mod tests {
         assert_eq!(follow(&then, &s.project, clap), Some(clap));
         let then = run(&mut s, "channel.remove", json!({"channel": 3}));
         assert_eq!(follow(&then, &s.project, clap), None);
+    }
+
+    #[test]
+    fn a_meter_asks_for_its_readings_when_its_editor_opens_and_has_them_with_the_next_frame() {
+        let mut session = loopcraft_engine::Session::default();
+        session.view.browser = false;
+        for kind in ["loudness", "tuner", "reverb"] {
+            session.execute("mixer.addEffect", &json!({"insert": 0, "kind": kind})).unwrap();
+        }
+        // A second of the first channel's drum through the master.
+        session.with_renderer(|r| {
+            r.note_on(0, 60, 1.0);
+            r.render(&mut vec![0.0; 2 * r.sample_rate() as usize]);
+        });
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
+        h.run_steps(3);
+        assert!(h.state().heard.spectra.is_empty(), "nothing is asked for while no meter is shown");
+        for slot in 0..3 {
+            h.state_mut().open_plugin(PluginTarget::Effect(0, slot));
+        }
+        h.run_steps(3);
+        // The reverb measures nothing and asks for nothing.
+        let heard = &h.state().heard.spectra;
+        assert_eq!(
+            heard.iter().map(|(insert, slot, read)| (*insert, *slot, read.len())).collect::<Vec<_>>(),
+            [(0, 0, loudness::READINGS), (0, 1, tuner::READINGS)]
+        );
+        assert!(heard[0].2[2] > -60.0 && heard[0].2[2] < 0.0 && heard[0].2[3] > -30.0, "the drum's loudness and peak: {:?}", heard[0].2);
+        // Closed, they are no longer asked for.
+        h.state_mut().plugin_windows.clear();
+        h.run_steps(2);
+        assert!(h.state().heard.spectra.is_empty());
     }
 
     #[test]

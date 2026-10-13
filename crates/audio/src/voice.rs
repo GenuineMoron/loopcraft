@@ -8,8 +8,11 @@ use loopcraft_project::{
     Channel, Plugin, PluginKind, ROOT_KEY, additive as add, bass_line as bass, drum, drum_machine as kit, osc3, sampler, slicer, soundfont as sf,
     wavetable as wt,
 };
+use loopcraft_project::{granular as gr, strings as sg};
 
 use crate::additive::Partials;
+use crate::granular::Grains;
+use crate::strings::{Ensemble, Tone};
 use crate::wavetable::Scanner;
 use crate::{SampleBank, cutoff_hz, key_ratio};
 
@@ -282,6 +285,12 @@ enum Source {
     Additive(Box<Partials>),
     /// The regions of a SoundFont preset a note sounds, each with its left and right gain.
     Font(Box<Layers>),
+    /// A cloud of grains of a sample.
+    Granular(Box<Grains>),
+    /// The String Ensemble: its ranks, its body and its three swept delays.
+    Strings(Box<Ensemble>),
+    /// Noise & Tone.
+    Tone(Tone),
     /// A voice that has ended and given its heap back ([`Voice::reclaim`]).
     Done,
 }
@@ -297,6 +306,8 @@ pub(crate) struct Spare {
     lines: Vec<Vec<f32>>,
     partials: Vec<Box<Partials>>,
     layers: Vec<Box<Layers>>,
+    grains: Vec<Box<Grains>>,
+    ensembles: Vec<Box<Ensemble>>,
     /// How often there was nothing to reuse: the allocations made as notes started.
     pub made: u32,
 }
@@ -304,7 +315,8 @@ pub(crate) struct Spare {
 impl Spare {
     /// Room for what `voices` voices leave behind.
     pub fn new(voices: usize) -> Self {
-        Spare { lines: Vec::with_capacity(voices), partials: Vec::with_capacity(voices), layers: Vec::with_capacity(voices), made: 0 }
+        let (grains, ensembles) = (Vec::with_capacity(voices), Vec::with_capacity(voices));
+        Spare { lines: Vec::with_capacity(voices), partials: Vec::with_capacity(voices), layers: Vec::with_capacity(voices), grains, ensembles, made: 0 }
     }
 
     /// `value` in a box that was used before, or in a new one.
@@ -543,6 +555,21 @@ impl Voice {
                 let oscs = std::array::from_fn(|i| (Osc::with_phase(i as f32 * 0.137), base * (1.0 + SPREAD[i] * p.get(0) * 0.5)));
                 (Source::SuperSaw { oscs, filter: (Svf::default(), svf_g(cutoff_hz(p.get(1)), sr), 2.0 - 1.9 * p.get(2)) }, adsr(3, 4, 5, 6))
             }
+            PluginKind::Granular => {
+                let sample = bank.get(&p.sample).filter(|sample| sample.frames() > 0)?.clone();
+                // The sample plays at its own pitch on the root key; the note's own seed follows ([`Voice::seed`]).
+                let grains = Grains::new(p, sample, key_ratio(semis - f32::from(ROOT_KEY)), sr, u32::from(key));
+                (Source::Granular(Spare::boxed(&mut spare.grains, &mut spare.made, grains)), adsr(gr::ATTACK, gr::DECAY, gr::SUSTAIN, gr::RELEASE))
+            }
+            PluginKind::Strings => {
+                let env = Env::new(Adsr { attack: p.get(sg::ATTACK), decay: 0.1, sustain: 1.0, release: p.get(sg::RELEASE) }, sr);
+                (Source::Strings(Spare::boxed(&mut spare.ensembles, &mut spare.made, Ensemble::new(p, note_hz(semis) / sr, sr))), Some(env))
+            }
+            PluginKind::ToneGen => {
+                // Just enough of an envelope that a note neither starts nor ends on a click.
+                let env = Env::new(Adsr { attack: 0.005, decay: 0.1, sustain: 1.0, release: 0.02 }, sr);
+                (Source::Tone(Tone::new(p, note_hz(semis) / sr, sr, u32::from(key) * 7919 + 1)), Some(env))
+            }
             _ => return None,
         };
         Some(Voice {
@@ -576,6 +603,11 @@ impl Voice {
                 layers.fill_with(|| None);
                 Spare::keep(&mut spare.layers, layers);
             }
+            Source::Granular(mut grains) => {
+                grains.end();
+                Spare::keep(&mut spare.grains, grains);
+            }
+            Source::Strings(ensemble) => Spare::keep(&mut spare.ensembles, ensemble),
             _ => {}
         }
     }
@@ -641,6 +673,14 @@ impl Voice {
         self.glide(at, semis, frames);
         self.gate = at.saturating_sub(self.delay) as f64 + gate;
         self.played = played;
+    }
+
+    /// Gives the note a seed of its own, for what a source draws at random (the Granular's grains):
+    /// the same note of a song then sounds the same in every render. Before its first frame.
+    pub fn seed(&mut self, seed: u32) {
+        if let Source::Granular(grains) = &mut self.src {
+            grains.seed(seed ^ (u32::from(self.key) << 16));
+        }
     }
 
     /// Sets the pitch `semis` semitones from the note's own key.
@@ -786,6 +826,9 @@ impl Source {
                 (y * *drive).tanh() / drive.tanh() * *level
             }
             Source::Done => return None,
+            Source::Granular(grains) => return Some(grains.next(bend)),
+            Source::Strings(ensemble) => return Some(ensemble.next(bend)),
+            Source::Tone(tone) => tone.next(bend),
             Source::Sample(head) => return head.next(bend),
             Source::Wavetable(scanner, filter) => {
                 let (l, r) = scanner.next(bend);

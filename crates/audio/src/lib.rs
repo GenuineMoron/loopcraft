@@ -16,10 +16,17 @@ mod additive;
 mod analyser;
 pub mod channel;
 mod fx;
+mod granular;
 mod impulse;
+mod lofi;
+mod meter;
+mod more;
 pub mod realtime;
 mod slicer;
 mod stretch;
+mod strings;
+mod timefx;
+mod vocoder;
 mod voice;
 mod wavetable;
 
@@ -275,6 +282,7 @@ impl Renderer {
 
     /// What the spectrum analyser in `slot` of mixer track `insert` measured up to the last block:
     /// the level of each bin from 0 Hz to half the sample rate, where a full-scale sine reads 1.
+    /// A loudness meter or a tuner there gives its readings the same way (`loopcraft_project::loudness`, `tuner`).
     pub fn spectrum(&self, insert: usize, slot: usize) -> Option<&[f32]> {
         self.fx.get(insert)?.spectrum(slot)
     }
@@ -465,7 +473,8 @@ impl Renderer {
         // In the order they sound, so each finds the notes before it.
         events.sort_unstable_by(|a, b| a.at.total_cmp(&b.at));
         for e in &events {
-            self.start(channels, e, at + (e.at / tps) as usize, e.len / tps, played);
+            // What a voice draws at random it draws from the note it comes from, and where in that it is.
+            self.start(channels, e, at + (e.at / tps) as usize, e.len / tps, played, note.seed.wrapping_add(e.at as u32));
         }
         self.events = events;
     }
@@ -476,7 +485,7 @@ impl Renderer {
     /// oldest held note of a channel at its polyphony limit.
     /// shortcut: a voice holds one glide, so of several legato notes scheduled at once (echoes
     /// longer than their spacing) only the last one's is heard.
-    fn start(&mut self, channels: &[Channel], e: &Event, at: usize, gate: f64, played: Option<(usize, u8)>) {
+    fn start(&mut self, channels: &[Channel], e: &Event, at: usize, gate: f64, played: Option<(usize, u8)>, seed: u32) {
         let Some(s) = channels.get(e.channel).map(|ch| &ch.settings) else { return };
         let held = |v: &&mut Voice| v.channel == e.channel && v.held_at(at);
         if s.mono()
@@ -505,6 +514,7 @@ impl Renderer {
                 v.tune(e.fine);
             }
             v.played = played;
+            v.seed(seed);
             if let Some(cut) = cut {
                 v.choke(cut);
             }
@@ -692,6 +702,9 @@ impl Renderer {
         self.peaks.resize(inserts, [0.0; 2]);
 
         let (channels, mixer, tempo) = (&live.channels[..], &live.mixer[..], sane_tempo(live.tempo));
+        // Where the song is as the block starts, for the effects that go by it.
+        let moving = self.playing && self.lead.is_none();
+        let song = more::Song { pos: self.pos, tps: if moving { self.ticks_per_sample(tempo) } else { 0.0 }, bar: f64::from(project.bar_ticks()) };
         if self.playing {
             self.advance(channels, frames, self.ticks_per_sample(tempo));
         }
@@ -724,7 +737,7 @@ impl Renderer {
         let mut strip = |index: usize, buf: &mut [Vec<f32>; 2], key: &[Vec<f32>; 2], fx: &mut FxChain, peak: &mut [f32; 2]| {
             let Some(ins) = mixer.get(index) else { return };
             let [l, r] = buf;
-            unstaged += u32::from(fx.process(&ins.effects, l, r, key, impulses, self.sample_rate, tempo));
+            unstaged += u32::from(fx.process_at(&ins.effects, l, r, key, impulses, self.sample_rate, tempo, song));
             let (pl, pr) = pan_gains(ins.pan);
             let gain = if project.insert_audible(index) { ins.volume.clamp(0.0, 4.0) } else { 0.0 };
             *peak = [0.0; 2];
@@ -998,6 +1011,8 @@ pub(crate) fn cutoff_hz(norm: f32) -> f32 {
 mod tests;
 #[cfg(test)]
 mod tests_automation;
+#[cfg(test)]
+mod tests_batch3;
 #[cfg(test)]
 mod tests_channel;
 #[cfg(test)]

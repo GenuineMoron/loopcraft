@@ -271,6 +271,164 @@ pub mod analyser {
     pub const RANGE: usize = 1;
 }
 
+/// Volume Shaper parameter indexes.
+pub mod shaper {
+    /// Which of [`SHAPES`] the gain follows.
+    pub const SHAPE: usize = 0;
+    /// How long one pass of the curve takes: an index into [`BARS`].
+    pub const LENGTH: usize = 1;
+    pub const DEPTH: usize = 2;
+    /// How long the gain takes to follow a step of the curve, in milliseconds.
+    pub const SMOOTH: usize = 3;
+    /// Where in the curve the start of the song falls, in degrees.
+    pub const PHASE: usize = 4;
+    pub const MIX: usize = 5;
+    pub const SHAPES: &[&str] = &["Duck soft", "Duck hard", "Gate 1/8", "Gate 1/16", "Trance A", "Trance B", "Saw up", "Saw down", "Tremolo"];
+    pub(super) const LENGTHS: &[&str] = &["1/4 bar", "1/2 bar", "1 bar", "2 bars", "4 bars"];
+    /// Bars per pass of the curve for each `LENGTH` choice.
+    pub const BARS: [f32; LENGTHS.len()] = [0.25, 0.5, 1.0, 2.0, 4.0];
+}
+
+/// Stutter parameter indexes.
+pub mod stutter {
+    /// 0 repeats the last slice, 1 slows the sound to a halt like a tape, 2 plays the last slice backwards.
+    pub const MODE: usize = 0;
+    /// The slice: an index into [`BARS`].
+    pub const LENGTH: usize = 1;
+    /// How often the slice is played before the sound comes back; 0 for as long as it is held.
+    pub const REPEATS: usize = 2;
+    /// The share of every pass of the slice that sounds.
+    pub const GATE: usize = 3;
+    /// Seconds the tape takes to stop.
+    pub const STOP_TIME: usize = 4;
+    /// The switch an automation clip (or a hand) engages the effect with.
+    pub const HOLD: usize = 5;
+    pub const MIX: usize = 6;
+    pub(super) const LENGTHS: &[&str] = &["1/32", "1/16", "1/8", "1/4", "1/2", "1 bar"];
+    /// The slice as a share of a bar for each `LENGTH` choice.
+    pub const BARS: [f32; LENGTHS.len()] = [1.0 / 32.0, 1.0 / 16.0, 0.125, 0.25, 0.5, 1.0];
+    pub const MAX_STOP: f32 = 4.0;
+}
+
+/// Vocoder parameter indexes. The insert's own sound is the modulator; the carrier is what its
+/// sidechain bus brings in and, while that is silent, the carrier of its own.
+pub mod vocoder {
+    /// An index into [`COUNTS`].
+    pub const BANDS: usize = 0;
+    /// The carrier of its own: 0 a saw, 1 noise.
+    pub const CARRIER: usize = 1;
+    /// The key the saw plays.
+    pub const PITCH: usize = 2;
+    pub const ATTACK: usize = 3;
+    pub const RELEASE: usize = 4;
+    /// Semitones the bands of the carrier lie above those measured on the modulator.
+    pub const FORMANT: usize = 5;
+    /// How much of the modulator's top end (its consonants) is passed on as it is.
+    pub const HIGH_PASS: usize = 6;
+    pub const MIX: usize = 7;
+    pub const COUNTS: [usize; 3] = [8, 16, 24];
+}
+
+/// Vowel Filter parameter indexes.
+pub mod formant {
+    /// 0..4 is A, E, I, O, U, and anything between two of them a blend.
+    pub const VOWEL: usize = 0;
+    pub const RESONANCE: usize = 1;
+    pub const LFO_RATE: usize = 2;
+    /// How far the LFO moves the vowel, as a share of the whole range.
+    pub const LFO_AMOUNT: usize = 3;
+    /// How far the level of the sound moves the vowel, either way.
+    pub const ENV_AMOUNT: usize = 4;
+    pub const MIX: usize = 5;
+    /// The first three formants of each vowel in Hz (Peterson and Barney, "Control methods used
+    /// in a study of the vowels", JASA 24, 1952: the averages of the men's voices).
+    pub const VOWELS: [[f32; 3]; 5] =
+        [[730.0, 1090.0, 2440.0], [530.0, 1840.0, 2480.0], [270.0, 2290.0, 3010.0], [570.0, 840.0, 2410.0], [300.0, 870.0, 2240.0]];
+}
+
+/// Lo-Fi parameter indexes.
+pub mod lofi {
+    pub const WOW: usize = 0;
+    pub const FLUTTER: usize = 1;
+    pub const SATURATION: usize = 2;
+    /// The top of the band that is passed on, in Hz.
+    pub const BANDWIDTH: usize = 3;
+    pub const HISS: usize = 4;
+    pub const CRACKLE: usize = 5;
+    /// One knob for wear: more of everything above and less band.
+    pub const AGE: usize = 6;
+    pub const MIX: usize = 7;
+}
+
+/// Maximizer parameter indexes.
+pub mod maximizer {
+    pub const GAIN: usize = 0;
+    pub const CEILING: usize = 1;
+    pub const RELEASE: usize = 2;
+}
+
+/// Loudness Meter parameter indexes, and what it reports.
+pub mod loudness {
+    /// The loudness aimed for, in LUFS: the editor shows how far off the song is.
+    pub const TARGET: usize = 0;
+    /// What the meter reports, in this order: momentary (400 ms), short-term (3 s) and integrated
+    /// loudness in LUFS, and the highest true peak in dBTP. Silence reads [`FLOOR`].
+    pub const READINGS: usize = 4;
+    pub const FLOOR: f32 = -120.0;
+}
+
+/// Tuner parameter indexes, and what it reports.
+pub mod tuner {
+    /// The frequency of the A above middle C, in Hz.
+    pub const REFERENCE: usize = 0;
+    /// What the tuner reports: the pitch in Hz (0 for none), the nearest key and the cents off it.
+    pub const READINGS: usize = 3;
+}
+
+/// Granular parameter indexes.
+pub mod granular {
+    /// Where in the sample the grains are taken from, and how far around it they scatter.
+    pub const POSITION: usize = 0;
+    pub const POSITION_JITTER: usize = 1;
+    /// The length of a grain in milliseconds, and how many start a second.
+    pub const SIZE: usize = 2;
+    pub const DENSITY: usize = 3;
+    /// How far apart the grains are panned.
+    pub const SPREAD: usize = 4;
+    pub const PITCH: usize = 5;
+    pub const PITCH_JITTER: usize = 6;
+    pub const WINDOW: usize = 7;
+    /// The share of the grains that play backwards.
+    pub const REVERSE: usize = 8;
+    pub const ATTACK: usize = 9;
+    pub const DECAY: usize = 10;
+    pub const SUSTAIN: usize = 11;
+    pub const RELEASE: usize = 12;
+}
+
+/// String Ensemble parameter indexes.
+pub mod strings {
+    /// 0 is a saw, 1 a pulse.
+    pub const SHAPE: usize = 0;
+    /// The level of the rank an octave up (4') next to the one at pitch (8').
+    pub const OCTAVE: usize = 1;
+    pub const ENSEMBLE: usize = 2;
+    pub const BODY: usize = 3;
+    pub const VIBRATO_RATE: usize = 4;
+    pub const VIBRATO: usize = 5;
+    pub const ATTACK: usize = 6;
+    pub const RELEASE: usize = 7;
+}
+
+/// Noise & Tone parameter indexes.
+pub mod tone_gen {
+    /// 0 white, 1 pink and 2 brown noise, 3 a sine at the key, 4 a sine sweeping 20 Hz to 20 kHz.
+    pub const SIGNAL: usize = 0;
+    pub const LEVEL: usize = 1;
+    /// Seconds one sweep takes.
+    pub const SWEEP: usize = 2;
+}
+
 const SAMPLER: &[ParamDesc] = &[
     p("attack", "Attack", 0.0, 2.0, 0.0),
     p("decay", "Decay", 0.0, 4.0, 0.5),
@@ -550,6 +708,98 @@ const WAVETABLE: &[ParamDesc] = &[
     ENVELOPE[3],
 ];
 
+const MIX: ParamDesc = p("mix", "Mix", 0.0, 1.0, 1.0);
+
+const VOLUME_SHAPER: &[ParamDesc] = &[
+    choice("shape", "Shape", shaper::SHAPES, 0.0),
+    choice("length", "Length", shaper::LENGTHS, 0.0),
+    p("depth", "Depth", 0.0, 1.0, 0.8),
+    p("smooth", "Smooth (ms)", 0.0, 50.0, 5.0),
+    p("phase", "Phase (deg)", 0.0, 360.0, 0.0),
+    MIX,
+];
+
+const STUTTER: &[ParamDesc] = &[
+    choice("mode", "Mode", &["Repeat", "Tape stop", "Reverse"], 0.0),
+    choice("length", "Slice", stutter::LENGTHS, 2.0),
+    p("repeats", "Repeats (0 = held)", 0.0, 16.0, 0.0),
+    p("gate", "Gate", 0.05, 1.0, 1.0),
+    p("stop_time", "Stop time (s)", 0.05, stutter::MAX_STOP, 0.5),
+    choice("hold", "Hold", OFF_ON, 0.0),
+    MIX,
+];
+
+const VOCODER: &[ParamDesc] = &[
+    choice("bands", "Bands", &["8", "16", "24"], 1.0),
+    choice("carrier", "Own carrier", &["Saw", "Noise"], 0.0),
+    p("pitch", "Saw key", 24.0, 84.0, 45.0),
+    p("attack", "Attack (ms)", 0.5, 50.0, 5.0),
+    p("release", "Release (ms)", 5.0, 500.0, 40.0),
+    p("formant", "Formant (semis)", -12.0, 12.0, 0.0),
+    p("high_pass", "Highs through", 0.0, 1.0, 0.2),
+    MIX,
+];
+
+const FORMANT: &[ParamDesc] = &[
+    p("vowel", "Vowel (A-U)", 0.0, 4.0, 0.0),
+    p("resonance", "Resonance", 0.0, 1.0, 0.6),
+    p("lfo_rate", "LFO rate (Hz)", 0.05, 10.0, 0.5),
+    p("lfo_amount", "LFO amount", 0.0, 1.0, 0.0),
+    p("env_amount", "Envelope", -1.0, 1.0, 0.0),
+    MIX,
+];
+
+const LOFI: &[ParamDesc] = &[
+    p("wow", "Wow", 0.0, 1.0, 0.3),
+    p("flutter", "Flutter", 0.0, 1.0, 0.2),
+    p("saturation", "Saturation", 0.0, 1.0, 0.3),
+    p("bandwidth", "Bandwidth (Hz)", 1000.0, 20000.0, 8000.0),
+    p("hiss", "Hiss", 0.0, 1.0, 0.1),
+    p("crackle", "Crackle", 0.0, 1.0, 0.1),
+    p("age", "Age", 0.0, 1.0, 0.0),
+    MIX,
+];
+
+const MAXIMIZER: &[ParamDesc] =
+    &[p("gain", "Gain (dB)", 0.0, 24.0, 3.0), p("ceiling", "Ceiling (dB)", -12.0, 0.0, -0.3), p("release", "Release (ms)", 1.0, 1000.0, 80.0)];
+
+const LOUDNESS: &[ParamDesc] = &[p("target", "Target (LUFS)", -36.0, 0.0, -14.0)];
+
+const TUNER: &[ParamDesc] = &[p("reference", "A (Hz)", 415.0, 466.0, 440.0)];
+
+const GRANULAR: &[ParamDesc] = &[
+    p("position", "Position", 0.0, 1.0, 0.25),
+    p("position_jitter", "Pos jitter", 0.0, 1.0, 0.1),
+    p("size", "Size (ms)", 10.0, 500.0, 80.0),
+    p("density", "Density (/s)", 1.0, 100.0, 25.0),
+    p("spread", "Spread", 0.0, 1.0, 0.5),
+    p("pitch", "Pitch (semis)", -24.0, 24.0, 0.0),
+    p("pitch_jitter", "Pitch jitter", 0.0, 12.0, 0.0),
+    choice("window", "Window", &["Hann", "Triangle", "Flat top", "Decay"], 0.0),
+    p("reverse", "Reverse", 0.0, 1.0, 0.0),
+    ENVELOPE[0],
+    ENVELOPE[1],
+    ENVELOPE[2],
+    ENVELOPE[3],
+];
+
+const STRINGS: &[ParamDesc] = &[
+    p("shape", "Saw / pulse", 0.0, 1.0, 0.3),
+    p("octave", "4' level", 0.0, 1.0, 0.4),
+    p("ensemble", "Ensemble", 0.0, 1.0, 0.7),
+    p("body", "Body", 0.0, 1.0, 0.5),
+    p("vibrato_rate", "Vibrato (Hz)", 0.5, 10.0, 5.5),
+    p("vibrato", "Vibrato (cents)", 0.0, 50.0, 6.0),
+    p("attack", "Attack", 0.005, 3.0, 0.25),
+    p("release", "Release", 0.02, 5.0, 0.6),
+];
+
+const TONE_GEN: &[ParamDesc] = &[
+    choice("signal", "Signal", &["White", "Pink", "Brown", "Sine", "Sweep"], 0.0),
+    p("level", "Level (dB)", -60.0, 0.0, -12.0),
+    p("sweep", "Sweep (s)", 0.1, 20.0, 5.0),
+];
+
 const fn freq(id: &'static str, name: &'static str, default: f32) -> ParamDesc {
     p(id, name, 20.0, 20000.0, default)
 }
@@ -620,6 +870,17 @@ pub enum PluginKind {
     PitchShifter,
     FreqShifter,
     Analyser,
+    VolumeShaper,
+    Stutter,
+    Vocoder,
+    Formant,
+    LoFi,
+    Maximizer,
+    Loudness,
+    Tuner,
+    Granular,
+    Strings,
+    ToneGen,
 }
 
 impl PluginKind {
@@ -660,16 +921,44 @@ impl PluginKind {
         PluginKind::PitchShifter,
         PluginKind::FreqShifter,
         PluginKind::Analyser,
+        PluginKind::VolumeShaper,
+        PluginKind::Stutter,
+        PluginKind::Vocoder,
+        PluginKind::Formant,
+        PluginKind::LoFi,
+        PluginKind::Maximizer,
+        PluginKind::Loudness,
+        PluginKind::Tuner,
+        PluginKind::Granular,
+        PluginKind::Strings,
+        PluginKind::ToneGen,
     ];
 
     pub fn is_generator(self) -> bool {
         use PluginKind::*;
-        matches!(self, Sampler | TripleOsc | DrumSynth | Pluck | Fm | SuperSaw | Wavetable | Additive | SoundFont | Slicer | BassLine | DrumMachine)
+        matches!(
+            self,
+            Sampler
+                | TripleOsc
+                | DrumSynth
+                | Pluck
+                | Fm
+                | SuperSaw
+                | Wavetable
+                | Additive
+                | SoundFont
+                | Slicer
+                | BassLine
+                | DrumMachine
+                | Granular
+                | Strings
+                | ToneGen
+        )
     }
 
     /// Whether the plugin plays the file named by [`Plugin::sample`] (and is silent without it).
     pub fn takes_sample(self) -> bool {
-        matches!(self, PluginKind::Sampler | PluginKind::SoundFont | PluginKind::Slicer)
+        matches!(self, PluginKind::Sampler | PluginKind::SoundFont | PluginKind::Slicer | PluginKind::Granular)
     }
 
     pub fn label(self) -> &'static str {
@@ -710,6 +999,17 @@ impl PluginKind {
             PluginKind::PitchShifter => "Pitch Shifter",
             PluginKind::FreqShifter => "Frequency Shifter",
             PluginKind::Analyser => "Spectrum Analyser",
+            PluginKind::VolumeShaper => "Volume Shaper",
+            PluginKind::Stutter => "Stutter",
+            PluginKind::Vocoder => "Vocoder",
+            PluginKind::Formant => "Vowel Filter",
+            PluginKind::LoFi => "Lo-Fi",
+            PluginKind::Maximizer => "Maximizer",
+            PluginKind::Loudness => "Loudness Meter",
+            PluginKind::Tuner => "Tuner",
+            PluginKind::Granular => "Granular",
+            PluginKind::Strings => "String Ensemble",
+            PluginKind::ToneGen => "Noise & Tone",
         }
     }
 
@@ -752,6 +1052,17 @@ impl PluginKind {
             PluginKind::PitchShifter => "pitch-shifter",
             PluginKind::FreqShifter => "freq-shifter",
             PluginKind::Analyser => "analyser",
+            PluginKind::VolumeShaper => "volume-shaper",
+            PluginKind::Stutter => "stutter",
+            PluginKind::Vocoder => "vocoder",
+            PluginKind::Formant => "formant",
+            PluginKind::LoFi => "lo-fi",
+            PluginKind::Maximizer => "maximizer",
+            PluginKind::Loudness => "loudness",
+            PluginKind::Tuner => "tuner",
+            PluginKind::Granular => "granular",
+            PluginKind::Strings => "strings",
+            PluginKind::ToneGen => "tone-gen",
         }
     }
 
@@ -797,6 +1108,17 @@ impl PluginKind {
             PluginKind::PitchShifter => PITCH_SHIFTER,
             PluginKind::FreqShifter => FREQ_SHIFTER,
             PluginKind::Analyser => ANALYSER,
+            PluginKind::VolumeShaper => VOLUME_SHAPER,
+            PluginKind::Stutter => STUTTER,
+            PluginKind::Vocoder => VOCODER,
+            PluginKind::Formant => FORMANT,
+            PluginKind::LoFi => LOFI,
+            PluginKind::Maximizer => MAXIMIZER,
+            PluginKind::Loudness => LOUDNESS,
+            PluginKind::Tuner => TUNER,
+            PluginKind::Granular => GRANULAR,
+            PluginKind::Strings => STRINGS,
+            PluginKind::ToneGen => TONE_GEN,
         }
     }
 
@@ -806,6 +1128,11 @@ impl PluginKind {
         match self {
             // A row per band, then the crossovers and the timing.
             PluginKind::Multiband => &[3, 3, 3, 4],
+            // Where and how the grains are taken, how they are played, the envelope.
+            PluginKind::Granular => &[5, 4, 4],
+            PluginKind::Strings | PluginKind::Vocoder | PluginKind::LoFi => &[4, 4],
+            // What it does, then the switch and the mix.
+            PluginKind::Stutter => &[5, 2],
             _ => &[],
         }
     }
@@ -820,7 +1147,7 @@ pub struct Plugin {
     pub kind: PluginKind,
     #[serde(default)]
     pub params: Vec<f32>,
-    /// Sampler and Slicer: path of the audio file. SoundFont Player: path of the `.sf2` file.
+    /// Sampler, Slicer and Granular: path of the audio file. SoundFont Player: path of the `.sf2` file.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sample: String,
 }

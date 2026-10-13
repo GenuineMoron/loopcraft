@@ -10,6 +10,7 @@ use loopcraft_project::{
 
 use crate::analyser::Analyser;
 use crate::impulse::Impulses;
+use crate::more::{Ctx, More, Song};
 use crate::{cutoff_hz, key_ratio};
 
 enum State {
@@ -37,6 +38,8 @@ enum State {
     /// Stereo imager: the crossover per side under which the sound is made mono.
     Imager([Crossover; 2]),
     Analyser(Box<Analyser>),
+    /// The effects with a module of their own (see [`crate::more`]).
+    More(More),
     /// Phaser: four first-order all-pass states per side, feedback memory and the LFO phase.
     Phaser([[f32; 4]; 2], [f32; 2], f32),
     /// Bitcrusher: the held sample per side and the hold counter.
@@ -171,12 +174,18 @@ impl FxChain {
                     PluginKind::FreqShifter => State::Sideband(Default::default(), 0.0),
                     PluginKind::Widener => State::Imager(Default::default()),
                     PluginKind::Analyser => State::Analyser(Box::new(Analyser::new())),
-                    _ => State::Stateless,
+                    kind => More::new(kind, sr).map_or(State::Stateless, State::More),
                 };
                 (e.plugin.kind, state)
             })
             .collect();
         FxChain { slots, quiet: vec![0; effects.len()], sample_rate: sr }
+    }
+
+    /// [`FxChain::process_at`] with the song standing still.
+    #[cfg(test)]
+    pub fn process(&mut self, effects: &[EffectSlot], l: &mut [f32], r: &mut [f32], key: &[Vec<f32>; 2], impulses: &Impulses, sr: f32, tempo: f32) -> bool {
+        self.process_at(effects, l, r, key, impulses, sr, tempo, Song::default())
     }
 
     /// How many of `effects` smart disable has asleep: left out of the render until sound reaches them.
@@ -185,18 +194,31 @@ impl FxChain {
     }
 
     /// What the spectrum analyser in `slot` measures: the level of each bin from 0 Hz to half the
-    /// sample rate. `None` when that slot holds something else.
+    /// sample rate. For a loudness meter or a tuner there, its readings instead. `None` when that
+    /// slot holds something that measures nothing.
     pub fn spectrum(&self, slot: usize) -> Option<&[f32]> {
         match self.slots.get(slot) {
             Some((_, State::Analyser(analyser))) => Some(analyser.levels()),
+            Some((_, State::More(more))) => more.readings(),
             _ => None,
         }
     }
 
     /// Runs the insert's effects over `l` and `r`; `key` is its sidechain bus, `impulses` what the
-    /// convolution reverbs convolve with. Answers whether the chain had to be made first (see
+    /// convolution reverbs convolve with, `song` where the song is as the block starts, for the
+    /// effects that go by it. Answers whether the chain had to be made first (see
     /// [`FxChain::new`]): an allocation on the caller's thread.
-    pub fn process(&mut self, effects: &[EffectSlot], l: &mut [f32], r: &mut [f32], key: &[Vec<f32>; 2], impulses: &Impulses, sr: f32, tempo: f32) -> bool {
+    pub fn process_at(
+        &mut self,
+        effects: &[EffectSlot],
+        l: &mut [f32],
+        r: &mut [f32],
+        key: &[Vec<f32>; 2],
+        impulses: &Impulses,
+        sr: f32,
+        tempo: f32,
+        song: Song,
+    ) -> bool {
         let made = self.sync(effects, sr);
         for (((kind, state), quiet), slot) in self.slots.iter_mut().zip(&mut self.quiet).zip(effects) {
             let kind = *kind;
@@ -496,6 +518,7 @@ impl FxChain {
                         analyser.push((l + r) * 0.5, smoothing);
                     }
                 }
+                (_, State::More(more)) => more.process(&slot.plugin, l, r, &Ctx { key, sr, tempo, song, mix }),
                 (PluginKind::Distortion, State::Tone(memory)) => {
                     let (drive, level, curve, wet) = (1.0 + p(0) * 24.0, p(1), p(2) as usize, p(4));
                     // A one-pole low pass from 500 Hz up; fully open it is out of the path.
@@ -521,12 +544,14 @@ impl FxChain {
 }
 
 /// The frames of silence after which a smart-disabled `slot` sleeps. A delay holds sound it has
-/// yet to play for as long as its line is, and a convolution reverb for as long as its longest
-/// response and pre-delay, so they wait that much longer.
+/// yet to play for as long as its line is, a convolution reverb for as long as its longest
+/// response and pre-delay, and a stutter for as long as the slice it may be holding, so they wait
+/// that much longer.
 fn sleep_after(slot: &EffectSlot, sr: f32) -> usize {
     let memory = match slot.plugin.kind {
         PluginKind::Delay => MAX_DELAY_SECS,
         PluginKind::Convolution => MAX_IMPULSE_SECS + MAX_PRE_DELAY_SECS,
+        PluginKind::Stutter => crate::timefx::MAX_SLICE_SECS,
         _ => 0.0,
     };
     ((SLEEP_SECS + memory) * sr) as usize
