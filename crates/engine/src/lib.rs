@@ -18,6 +18,7 @@ pub mod catalog;
 mod commands;
 pub mod demo;
 pub mod library;
+mod package;
 pub mod presets;
 mod routing;
 
@@ -36,6 +37,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         presets::COMMANDS,
         routing::COMMANDS,
         library::COMMANDS,
+        package::COMMANDS,
     ]
     .concat()
 });

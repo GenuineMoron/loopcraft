@@ -1,6 +1,7 @@
 //! Audio file I/O. Decoding (WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC, CAF, MKV/WebM audio)
 //! goes through the pure-Rust `symphonia` decoders; WAV encoding is written here from the RIFF/WAVE
-//! specification. Works on bytes, so it builds for the web too.
+//! specification, FLAC encoding ([`encode_flac`]) from RFC 9639 and the stored-only ZIP container
+//! ([`zip`]) from the PKWARE application note. Works on bytes, so it builds for the web too.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use loopcraft_dsp::AudioBuffer;
@@ -12,12 +13,19 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
+mod flac;
+pub mod zip;
+
+pub use flac::encode_flac;
+
 #[derive(Debug)]
 pub enum Error {
     /// Not an audio file we can read, or a damaged one.
     Decode(String),
     /// The file decoded to nothing.
     Empty,
+    /// A ZIP container that is damaged, unsafe to unpack or beyond what [`zip`] handles.
+    Zip(String),
 }
 
 impl std::fmt::Display for Error {
@@ -25,6 +33,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Decode(e) => write!(f, "cannot decode audio: {e}"),
             Error::Empty => write!(f, "the file contains no audio"),
+            Error::Zip(e) => write!(f, "{e}"),
         }
     }
 }
