@@ -103,6 +103,32 @@ pub mod parametric_eq {
     pub const Q: usize = 2 * BANDS;
 }
 
+/// Multiband Compressor parameter indexes; band `n` (0 low, 1 mid, 2 high) starts at
+/// `n * BAND_STRIDE`.
+pub mod multiband {
+    pub const BANDS: usize = 3;
+    pub const BAND_STRIDE: usize = 3;
+    pub const THRESHOLD: usize = 0;
+    pub const RATIO: usize = 1;
+    pub const GAIN: usize = 2;
+    pub const LOW_FREQ: usize = BANDS * BAND_STRIDE;
+    pub const HIGH_FREQ: usize = LOW_FREQ + 1;
+    pub const ATTACK: usize = LOW_FREQ + 2;
+    pub const RELEASE: usize = LOW_FREQ + 3;
+}
+
+/// Auto-Pan parameter indexes.
+pub mod auto_pan {
+    pub const RATE: usize = 0;
+    pub const SYNC: usize = 1;
+    pub const DEPTH: usize = 2;
+    pub const SHAPE: usize = 3;
+    pub const PHASE: usize = 4;
+    pub(super) const SYNC_LABELS: &[&str] = &["Off", "1/4 beat", "1/2 beat", "1 beat", "2 beats", "4 beats", "8 beats", "16 beats"];
+    /// Beats per sweep for each `SYNC` choice; 0 is off, where `RATE` sets the speed.
+    pub const SYNC_BEATS: [f32; SYNC_LABELS.len()] = [0.0, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
+}
+
 /// Drum Synth parameter indexes.
 pub mod drum {
     pub const KIND: usize = 0;
@@ -179,19 +205,70 @@ const EQ: &[ParamDesc] = &[
     p("high", "High (dB)", -18.0, 18.0, 0.0),
 ];
 
+/// What a dynamics effect listens to: the insert itself or its sidechain bus.
+const DETECTOR: ParamDesc = choice("detector", "Detector", &["Input", "Sidechain"], 0.0);
+
+const fn threshold(id: &'static str, name: &'static str, default: f32) -> ParamDesc {
+    p(id, name, -60.0, 0.0, default)
+}
+
+const fn ratio(id: &'static str, name: &'static str, default: f32) -> ParamDesc {
+    p(id, name, 1.0, 20.0, default)
+}
+
 const COMPRESSOR: &[ParamDesc] = &[
-    p("threshold", "Threshold (dB)", -60.0, 0.0, -18.0),
-    p("ratio", "Ratio", 1.0, 20.0, 4.0),
+    threshold("threshold", "Threshold (dB)", -18.0),
+    ratio("ratio", "Ratio", 4.0),
     p("attack", "Attack (ms)", 0.1, 200.0, 10.0),
     p("release", "Release (ms)", 10.0, 2000.0, 150.0),
     p("makeup", "Gain (dB)", 0.0, 24.0, 0.0),
-    choice("detector", "Detector", &["Input", "Sidechain"], 0.0),
+    DETECTOR,
 ];
+
+const GATE: &[ParamDesc] = &[
+    p("threshold", "Threshold (dB)", -80.0, 0.0, -40.0),
+    p("attack", "Attack (ms)", 0.1, 100.0, 1.0),
+    p("hold", "Hold (ms)", 0.0, 1000.0, 50.0),
+    p("release", "Release (ms)", 5.0, 2000.0, 100.0),
+    p("range", "Range (dB)", -80.0, 0.0, -80.0),
+    DETECTOR,
+];
+
+const fn band_gain(id: &'static str, name: &'static str) -> ParamDesc {
+    p(id, name, -12.0, 12.0, 0.0)
+}
+
+/// Threshold, ratio and gain for each band, then the two crossovers and the shared timing.
+const MULTIBAND: &[ParamDesc] = &[
+    threshold("low_threshold", "Low thresh (dB)", -20.0),
+    ratio("low_ratio", "Low ratio", 3.0),
+    band_gain("low_gain", "Low gain (dB)"),
+    threshold("mid_threshold", "Mid thresh (dB)", -20.0),
+    ratio("mid_ratio", "Mid ratio", 2.0),
+    band_gain("mid_gain", "Mid gain (dB)"),
+    threshold("high_threshold", "High thresh (dB)", -20.0),
+    ratio("high_ratio", "High ratio", 2.0),
+    band_gain("high_gain", "High gain (dB)"),
+    p("low_freq", "Low/mid (Hz)", 40.0, 1000.0, 200.0),
+    p("high_freq", "Mid/high (Hz)", 1000.0, 16000.0, 3000.0),
+    p("attack", "Attack (ms)", 0.1, 200.0, 10.0),
+    p("release", "Release (ms)", 10.0, 2000.0, 150.0),
+];
+
+const TRANSIENT_SHAPER: &[ParamDesc] =
+    &[p("attack", "Attack", -1.0, 1.0, 0.0), p("sustain", "Sustain", -1.0, 1.0, 0.0), p("output", "Output (dB)", -24.0, 12.0, 0.0)];
 
 const FILTER: &[ParamDesc] =
     &[choice("mode", "Mode", &["Low pass", "High pass", "Band pass"], 0.0), p("cutoff", "Cutoff", 0.0, 1.0, 0.6), p("resonance", "Resonance", 0.0, 1.0, 0.2)];
 
-const DISTORTION: &[ParamDesc] = &[p("drive", "Drive", 0.0, 1.0, 0.4), p("level", "Level", 0.0, 1.0, 0.8)];
+/// The last three came later: their defaults are what the effect did before it had them.
+const DISTORTION: &[ParamDesc] = &[
+    p("drive", "Drive", 0.0, 1.0, 0.4),
+    p("level", "Level", 0.0, 1.0, 0.8),
+    choice("curve", "Curve", &["Soft", "Tube", "Hard"], 0.0),
+    p("tone", "Tone", 0.0, 1.0, 1.0),
+    p("mix", "Mix", 0.0, 1.0, 1.0),
+];
 
 const LIMITER: &[ParamDesc] =
     &[p("gain", "Gain (dB)", 0.0, 24.0, 0.0), p("ceiling", "Ceiling (dB)", -24.0, 0.0, -0.3), p("release", "Release (ms)", 1.0, 1000.0, 100.0)];
@@ -228,6 +305,18 @@ const BITCRUSHER: &[ParamDesc] = &[p("bits", "Bits", 2.0, 16.0, 8.0), p("downsam
 const TREMOLO: &[ParamDesc] = &[p("rate", "Rate (Hz)", 0.1, 20.0, 5.0), p("depth", "Depth", 0.0, 1.0, 0.6), choice("pan", "Auto-pan", OFF_ON, 0.0)];
 
 const WIDENER: &[ParamDesc] = &[p("width", "Width", 0.0, 2.0, 1.3)];
+
+const AUTO_PAN: &[ParamDesc] = &[
+    p("rate", "Rate (Hz)", 0.05, 20.0, 1.0),
+    choice("sync", "Tempo sync", auto_pan::SYNC_LABELS, 0.0),
+    p("depth", "Depth", 0.0, 1.0, 1.0),
+    choice("shape", "Shape", &["Sine", "Triangle", "Square"], 0.0),
+    p("phase", "Phase (deg)", 0.0, 360.0, 180.0),
+];
+
+const VIBRATO: &[ParamDesc] = &[p("rate", "Rate (Hz)", 0.5, 12.0, 5.5), p("depth", "Depth (cents)", 0.0, 100.0, 25.0)];
+
+const RING_MOD: &[ParamDesc] = &[p("frequency", "Frequency (Hz)", 1.0, 5000.0, 220.0), p("mix", "Mix", 0.0, 1.0, 1.0)];
 
 const WAVETABLE: &[ParamDesc] = &[
     choice("table", "Table", &["Shapes", "Pulse width", "Formant", "Harmonics"], 0.0),
@@ -300,6 +389,12 @@ pub enum PluginKind {
     Widener,
     Wavetable,
     ParametricEq,
+    Gate,
+    Multiband,
+    TransientShaper,
+    AutoPan,
+    Vibrato,
+    RingMod,
 }
 
 impl PluginKind {
@@ -325,6 +420,12 @@ impl PluginKind {
         PluginKind::Widener,
         PluginKind::Wavetable,
         PluginKind::ParametricEq,
+        PluginKind::Gate,
+        PluginKind::Multiband,
+        PluginKind::TransientShaper,
+        PluginKind::AutoPan,
+        PluginKind::Vibrato,
+        PluginKind::RingMod,
     ];
 
     pub fn is_generator(self) -> bool {
@@ -355,6 +456,12 @@ impl PluginKind {
             PluginKind::Widener => "Stereo Widener",
             PluginKind::Wavetable => "Wavetable",
             PluginKind::ParametricEq => "Parametric EQ",
+            PluginKind::Gate => "Noise Gate",
+            PluginKind::Multiband => "Multiband Compressor",
+            PluginKind::TransientShaper => "Transient Shaper",
+            PluginKind::AutoPan => "Auto-Pan",
+            PluginKind::Vibrato => "Vibrato",
+            PluginKind::RingMod => "Ring Modulator",
         }
     }
 
@@ -382,6 +489,12 @@ impl PluginKind {
             PluginKind::Widener => "widener",
             PluginKind::Wavetable => "wavetable",
             PluginKind::ParametricEq => "parametric-eq",
+            PluginKind::Gate => "gate",
+            PluginKind::Multiband => "multiband",
+            PluginKind::TransientShaper => "transient-shaper",
+            PluginKind::AutoPan => "auto-pan",
+            PluginKind::Vibrato => "vibrato",
+            PluginKind::RingMod => "ring-mod",
         }
     }
 
@@ -412,6 +525,12 @@ impl PluginKind {
             PluginKind::Widener => WIDENER,
             PluginKind::Wavetable => WAVETABLE,
             PluginKind::ParametricEq => PARAMETRIC_EQ,
+            PluginKind::Gate => GATE,
+            PluginKind::Multiband => MULTIBAND,
+            PluginKind::TransientShaper => TRANSIENT_SHAPER,
+            PluginKind::AutoPan => AUTO_PAN,
+            PluginKind::Vibrato => VIBRATO,
+            PluginKind::RingMod => RING_MOD,
         }
     }
 

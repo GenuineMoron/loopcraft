@@ -545,3 +545,214 @@ fn stretched_audio_is_made_once_and_remade_when_the_tempo_changes() {
     r.set_bank(b);
     assert!(r.stretched.get(ch).is_none());
 }
+
+// ---- gate, multiband, transient shaper, distortion curves, auto-pan, vibrato, ring modulator, ping-pong ----
+
+use loopcraft_project::{auto_pan, multiband as mb};
+
+const SR: f32 = 44100.0;
+
+fn sine(hz: f32, amp: f32, frames: usize) -> Vec<f32> {
+    (0..frames).map(|i| amp * (std::f32::consts::TAU * hz * i as f32 / SR).sin()).collect()
+}
+
+/// `input` on both sides through one effect at 44.1 kHz and 120 BPM, in blocks, with nothing on
+/// the sidechain bus.
+fn through(plugin: Plugin, input: &[f32]) -> [Vec<f32>; 2] {
+    let slot = [EffectSlot { plugin, ..EffectSlot::default() }];
+    let (mut l, mut r) = (input.to_vec(), input.to_vec());
+    let mut chain = fx::FxChain::default();
+    for (l, r) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+        chain.process(&slot, l, r, &Default::default(), SR, 120.0);
+    }
+    [l, r]
+}
+
+fn rms(x: &[f32]) -> f32 {
+    (x.iter().map(|s| s * s).sum::<f32>() / x.len().max(1) as f32).sqrt()
+}
+
+/// The amplitude of the `hz` component of `x`, which holds a whole number of its cycles.
+fn level_at(x: &[f32], hz: f32) -> f32 {
+    let (re, im) = x.iter().enumerate().fold((0.0f64, 0.0f64), |(re, im), (i, s)| {
+        let (sin, cos) = (std::f64::consts::TAU * f64::from(hz) * i as f64 / f64::from(SR)).sin_cos();
+        (re + f64::from(*s) * cos, im + f64::from(*s) * sin)
+    });
+    (2.0 * re.hypot(im) / x.len() as f64) as f32
+}
+
+#[test]
+fn gate_silences_what_is_below_the_threshold_and_passes_what_is_above() {
+    // Half a second at -50 dB, then half a second at -6 dB, through a gate at -20 dB.
+    let half = 22050;
+    let input = [sine(440.0, 0.003, half), sine(440.0, 0.5, half)].concat();
+    let gate = |set: &[(usize, f32)]| {
+        let [out, _] = through(plugin_with(PluginKind::Gate, &[&[(0, -20.0)], set].concat()), &input);
+        out
+    };
+    let (quiet, loud) = (4410..half, half + 4410..2 * half);
+    let out = gate(&[]);
+    assert!(rms(&out[quiet.clone()]) < 1e-6, "closed: {}", rms(&out[quiet.clone()]));
+    assert!((rms(&out[loud.clone()]) / rms(&input[loud.clone()]) - 1.0).abs() < 0.01, "open: {}", rms(&out[loud.clone()]));
+    // The range is how far a closed gate turns the signal down.
+    let ducked = rms(&gate(&[(4, -12.0)])[quiet.clone()]) / rms(&input[quiet]);
+    assert!((loopcraft_dsp::gain_to_db(ducked) + 12.0).abs() < 0.2, "{ducked}");
+    // Keyed, it listens to the sidechain bus, and nothing is on it.
+    assert!(rms(&gate(&[(5, 1.0)])[loud]) < 1e-4);
+}
+
+#[test]
+fn multiband_sums_flat_when_neutral_and_turns_down_only_the_loud_band() {
+    let (second, half) = (44100, 22050);
+    let neutral = [0, 1, 2].map(|band| (band * mb::BAND_STRIDE + mb::THRESHOLD, 0.0));
+    // Across the bands and right on both crossovers.
+    for hz in [50.0, 200.0, 1000.0, 3000.0, 10000.0] {
+        let [out, _] = through(plugin_with(PluginKind::Multiband, &neutral), &sine(hz, 0.25, second));
+        let db = loopcraft_dsp::gain_to_db(level_at(&out[half..], hz) / 0.25);
+        assert!(db.abs() < 0.1, "{hz} Hz comes out {db} dB off");
+    }
+    // A loud bass note under a quiet high one: only the low band is over its threshold.
+    let input: Vec<f32> = sine(60.0, 0.5, second).iter().zip(sine(5000.0, 0.05, second)).map(|(a, b)| a + b).collect();
+    let low_only = [&neutral[..], &[(mb::THRESHOLD, -30.0), (mb::RATIO, 10.0)]].concat();
+    let [out, _] = through(plugin_with(PluginKind::Multiband, &low_only), &input);
+    let (low, high) = (level_at(&out[half..], 60.0), level_at(&out[half..], 5000.0));
+    assert!(low < 0.5 * 0.2, "the bass is compressed: {low}");
+    assert!((high / 0.05 - 1.0).abs() < 0.03, "the highs are left alone: {high}");
+}
+
+#[test]
+fn transient_shaper_moves_the_attack_and_leaves_the_held_note() {
+    let quarter = 11025;
+    let input = [vec![0.0; quarter], sine(440.0, 0.25, quarter)].concat();
+    let shaped = |attack: f32| {
+        let [out, _] = through(plugin_with(PluginKind::TransientShaper, &[(0, attack)]), &input);
+        out
+    };
+    let (onset, held) = (quarter..quarter + 441, quarter + 6615..2 * quarter);
+    let (punchy, soft) = (shaped(1.0), shaped(-1.0));
+    assert!(rms(&punchy[onset.clone()]) > rms(&input[onset.clone()]) * 2.0, "{}", rms(&punchy[onset.clone()]));
+    assert!(rms(&soft[onset.clone()]) < rms(&input[onset]) * 0.5);
+    for out in [&punchy, &soft, &shaped(0.0)] {
+        assert!((rms(&out[held.clone()]) / rms(&input[held.clone()]) - 1.0).abs() < 0.1, "{}", rms(&out[held.clone()]));
+    }
+}
+
+#[test]
+fn distortion_curves_stay_bounded_and_add_their_harmonics() {
+    let input = sine(441.0, 0.8, 44100);
+    let driven = |set: &[(usize, f32)]| {
+        let [out, _] = through(plugin_with(PluginKind::Distortion, &[&[(0, 0.5), (1, 1.0)], set].concat()), &input);
+        out
+    };
+    assert!(level_at(&input, 1323.0) < 1e-4, "the input is a pure tone");
+    for curve in [0.0, 1.0, 2.0] {
+        let out = driven(&[(2, curve)]);
+        assert!(out.iter().all(|s| s.abs() <= 1.0), "curve {curve} stays within full scale");
+        assert!(level_at(&out, 1323.0) > 0.05, "curve {curve} adds a third harmonic: {}", level_at(&out, 1323.0));
+    }
+    // Only the lopsided curve adds even harmonics.
+    assert!(level_at(&driven(&[(2, 1.0)]), 882.0) > 0.02 && level_at(&driven(&[]), 882.0) < 1e-3);
+    assert!(level_at(&driven(&[(3, 0.0)]), 1323.0) < level_at(&driven(&[]), 1323.0) * 0.5, "the tone knob takes the edge off");
+    assert!((level_at(&driven(&[(4, 0.0)]), 441.0) - 0.8).abs() < 1e-3, "dry at no mix");
+    // A project from before the curve, tone and mix sounds as it did.
+    let old = Plugin { params: vec![0.5, 0.7], ..Plugin::new(PluginKind::Distortion) };
+    let was: Vec<f32> = input.iter().map(|x| (x * 13.0).tanh() * 0.7).collect();
+    assert!(through(old, &input)[0].iter().zip(&was).all(|(a, b)| (a - b).abs() < 1e-6));
+}
+
+#[test]
+fn auto_pan_moves_the_sound_between_the_sides_at_its_rate() {
+    let input = vec![0.5; 44100];
+    let pan = |set: &[(usize, f32)]| through(plugin_with(PluginKind::AutoPan, set), &input);
+    let [l, r] = pan(&[(auto_pan::RATE, 2.0)]);
+    // Two sweeps a second: the sound is on one side every quarter second, alternately.
+    for quarter in 0..4 {
+        let at = (0.125 + 0.25 * quarter as f32) * SR;
+        let window = (at - 0.02 * SR) as usize..(at + 0.02 * SR) as usize;
+        let (quiet, loud) = if quarter % 2 == 0 { (&l, &r) } else { (&r, &l) };
+        assert!(rms(&loud[window.clone()]) > 0.45 && rms(&quiet[window.clone()]) < 0.02, "quarter {quarter}");
+    }
+    assert_eq!(pan(&[(auto_pan::SYNC, 3.0)]), [l, r], "a sweep per beat at 120 BPM is the same two a second");
+    let [l, r] = pan(&[(auto_pan::PHASE, 0.0), (auto_pan::SHAPE, 2.0)]);
+    assert!(l == r && l[100] == 0.0 && l[33000] == 0.5, "with no phase offset the sides move together; a square is on or off");
+}
+
+#[test]
+fn vibrato_bends_the_pitch_and_not_the_level() {
+    let [out, right] = through(plugin_with(PluginKind::Vibrato, &[(0, 5.0), (1, 100.0)]), &sine(1000.0, 0.5, 44100));
+    assert_eq!(out, right);
+    // The time of each rising zero crossing, to a fraction of a sample.
+    let rising = out[4410..].windows(2).enumerate().filter(|(_, w)| w[0] < 0.0 && w[1] >= 0.0);
+    let crossings: Vec<f32> = rising.map(|(i, w)| i as f32 - w[0] / (w[1] - w[0])).collect();
+    let pitches = crossings.windows(2).map(|w| SR / (w[1] - w[0]));
+    let (low, high) = pitches.fold((f32::MAX, 0.0f32), |(low, high), hz| (low.min(hz), high.max(hz)));
+    // A hundred cents either way of 1 kHz.
+    let bend = 1000.0 * (2f32.powf(100.0 / 1200.0) - 1.0);
+    assert!((low - (1000.0 - bend)).abs() < 8.0 && (high - (1000.0 + bend)).abs() < 8.0, "{low}..{high}");
+    for window in out[4410..].chunks_exact(2205) {
+        assert!((rms(window) / (0.5 * std::f32::consts::FRAC_1_SQRT_2) - 1.0).abs() < 0.03, "{}", rms(window));
+    }
+}
+
+#[test]
+fn ring_modulator_makes_the_sum_and_difference_frequencies() {
+    let input = sine(1000.0, 0.5, 44100);
+    let ring = |mix: f32| {
+        let [out, _] = through(plugin_with(PluginKind::RingMod, &[(0, 300.0), (1, mix)]), &input);
+        out
+    };
+    let out = ring(1.0);
+    let (difference, sum) = (level_at(&out, 700.0), level_at(&out, 1300.0));
+    assert!((difference - 0.25).abs() < 0.005 && (sum - 0.25).abs() < 0.005, "{difference} {sum}");
+    assert!(level_at(&out, 1000.0) < 0.005, "and the note itself is gone");
+    assert_eq!(ring(0.0), input);
+}
+
+#[test]
+fn ping_pong_delay_alternates_sides() {
+    let mut input = vec![0.0; 26460];
+    input[0] = 1.0;
+    // A sixteenth at 120 BPM: an echo every eighth of a second.
+    let echoes = |ping_pong: f32| through(plugin_with(PluginKind::Delay, &[(0, 0.25), (1, 0.5), (2, 1.0), (3, ping_pong)]), &input);
+    let peak = |x: &[f32], echo: usize| {
+        let at = (echo as f32 * 0.125 * SR) as usize;
+        x[at - 20..at + 20].iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    };
+    let [l, r] = echoes(1.0);
+    for echo in 1..=4 {
+        let (loud, quiet) = if echo % 2 == 1 { (&l, &r) } else { (&r, &l) };
+        assert!(peak(loud, echo) > 0.03 && peak(quiet, echo) == 0.0, "echo {echo}: {} / {}", peak(loud, echo), peak(quiet, echo));
+    }
+    let [l, r] = echoes(0.0);
+    assert!(l == r && peak(&l, 2) > 0.05, "and stays put when it is off");
+}
+
+#[test]
+fn every_effect_is_finite_at_default_and_extreme_settings_and_the_master_stays_within_full_scale() {
+    let frames = 11025;
+    let mut noise = loopcraft_dsp::Noise::default();
+    let mut impulse = vec![0.0; frames];
+    impulse[0] = 1.0;
+    let signals = [vec![0.0; frames], impulse, (0..frames).map(|_| noise.next()).collect::<Vec<f32>>()];
+    let mut b = SampleBank::new();
+    b.insert("noise".into(), Arc::new(AudioBuffer { sample_rate: 44100, channels: vec![signals[2].clone()] }));
+    let b = Arc::new(b);
+    for kind in PluginKind::ALL.iter().filter(|k| !k.is_generator()) {
+        let table = kind.params();
+        let picks: [fn(&loopcraft_project::ParamDesc) -> f32; 3] = [|d| d.default, |d| d.min, |d| d.max];
+        for params in picks.map(|pick| table.iter().map(pick).collect::<Vec<f32>>()) {
+            let plugin = Plugin { params, ..Plugin::new(*kind) };
+            for signal in &signals {
+                assert!(through(plugin.clone(), signal).iter().flatten().all(|s| s.is_finite()), "{kind:?} at {:?}", plugin.params);
+            }
+            // Whatever an effect does to full-scale noise, the master never goes over.
+            let mut p = Project::default();
+            let sampler = Plugin { sample: "noise".into(), ..Plugin::new(PluginKind::Sampler) };
+            let ch = p.add_channel(Channel { plugin: sampler, insert: 1, volume: 1.0, ..Channel::default() });
+            p.clips.push(Clip { track: 0, start: 0, len: PPQ, offset: 0, source: ClipSource::Audio { channel: p.channels[ch].id }, muted: false });
+            p.mixer[1].effects = vec![EffectSlot { plugin: plugin.clone(), ..EffectSlot::default() }];
+            let out = render_offline(Arc::new(p), b.clone(), 44100, PlayMode::Song, 0.0);
+            assert!(out.channels.iter().flatten().all(|s| s.is_finite() && s.abs() <= 1.0), "{kind:?} at {:?}", plugin.params);
+        }
+    }
+}
