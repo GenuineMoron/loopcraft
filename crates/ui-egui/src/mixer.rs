@@ -131,14 +131,24 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     }
     widgets::meter(&p, Rect::from_min_max(pos2(travel.right() - 9.0, travel.top()), travel.right_bottom()), app.meters.get(i).copied().unwrap_or_default());
     let fader = Rect::from_min_max(travel.min, pos2(travel.right() - 11.0, travel.bottom()));
-    let resp = widgets::hit(app, ui, &id("volume"), fader, Sense::click_and_drag(), "Mixer track volume: drag, double-click to reset");
-    let mut automate = false;
+    let db = 20.0 * ins.volume.max(1e-5).log10();
+    let reading =
+        if ins.volume < 1e-4 { "Mixer track volume: -inf dB".to_string() } else { format!("Mixer track volume: {db:+.1} dB (drag; double-click for 0 dB)") };
+    let resp = widgets::hit(app, ui, &id("volume"), fader, Sense::click_and_drag(), &reading);
+    let (mut automate, mut reset) = (false, false);
     resp.context_menu(|ui| {
         if ui.button("Create automation clip").clicked() {
             automate = true;
             ui.close();
         }
+        if ui.button("Reset this track").clicked() {
+            reset = true;
+            ui.close();
+        }
     });
+    if reset {
+        app.exec("mixer.reset", json!({"insert": i}));
+    }
     if automate {
         app.exec("automation.add", json!({"target": {"type": "insert-volume", "insert": i}, "place": true}));
     }
@@ -218,7 +228,7 @@ fn effects(app: &mut LoopcraftApp, ui: &Ui, rect: Rect) {
             &id,
             name,
             Sense::click(),
-            if slot.is_some() { "Effect: click to open, right-click to remove" } else { "Empty slot: click to add an effect" },
+            if slot.is_some() { "Effect: click to open, right-click to move or remove" } else { "Empty slot: click to add an effect" },
         );
         if slot.is_some() {
             widgets::button_face(&p, row, &resp, t::BUTTON(), false);
@@ -235,9 +245,23 @@ fn effects(app: &mut LoopcraftApp, ui: &Ui, rect: Rect) {
                 if resp.clicked() {
                     app.open_plugin(PluginTarget::Effect(insert, s));
                 }
-                if resp.secondary_clicked() {
+                let mut action: Option<(&str, serde_json::Value)> = None;
+                resp.context_menu(|ui| {
+                    for (label, command, params) in [
+                        ("Move up", "mixer.moveEffect", json!({"insert": insert, "slot": s, "to": s.saturating_sub(1)})),
+                        ("Move down", "mixer.moveEffect", json!({"insert": insert, "slot": s, "to": s + 1})),
+                        ("Remove", "mixer.removeEffect", json!({"insert": insert, "slot": s})),
+                    ] {
+                        if ui.button(label).clicked() {
+                            action = Some((command, params));
+                            ui.close();
+                        }
+                    }
+                });
+                if let Some((command, params)) = action {
+                    // Slot numbers shift: any open editors for this track would point at the wrong effect.
                     app.plugin_windows.retain(|w| !matches!(w, PluginTarget::Effect(i, _) if *i == insert));
-                    app.exec("mixer.removeEffect", json!({"insert": insert, "slot": s}));
+                    app.exec(command, params);
                 }
             }
             None => {

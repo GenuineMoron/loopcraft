@@ -9,6 +9,8 @@ use crate::{Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
     cmd("mixer.route", "Route to master", "", "", "insert?, to_master", mixer_route),
+    cmd("mixer.moveEffect", "Move effect", "", "", "insert?, slot, to (slot index)", move_effect),
+    cmd("mixer.reset", "Reset mixer track", "", "", "insert?", reset_track),
     cmd("mixer.send", "Send to mixer track", "", "", "insert?, to, level (0–1; 0 removes the send)", mixer_send),
 ];
 
@@ -86,8 +88,42 @@ fn mixer_send(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"level": level}))
 }
 
+/// Effects run top to bottom, so order is part of the sound.
+fn move_effect(s: &mut Session, p: &Value) -> Result<Value> {
+    let (from, to) = (need(p, "slot")? as usize, need(p, "to")? as usize);
+    let effects = &mut insert_mut(s, p)?.effects;
+    if from >= effects.len() {
+        return Err(missing("effect slot", from));
+    }
+    let slot = effects.remove(from);
+    let to = to.min(effects.len());
+    effects.insert(to, slot);
+    Ok(serde_json::json!({"slot": to}))
+}
+
+/// Back to a blank strip: unity gain, centred, unmuted, no effects, routed to the master.
+fn reset_track(s: &mut Session, p: &Value) -> Result<Value> {
+    *insert_mut(s, p)? = Default::default();
+    Ok(Value::Null)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn effects_reorder_and_tracks_reset() {
+        let mut s = crate::Session::default();
+        for kind in ["reverb", "delay", "filter"] {
+            s.execute("mixer.addEffect", &serde_json::json!({"insert": 2, "kind": kind})).unwrap();
+        }
+        assert_eq!(s.execute("mixer.moveEffect", &serde_json::json!({"insert": 2, "slot": 0, "to": 99})).unwrap()["slot"], 2);
+        let kinds: Vec<_> = s.project.mixer[2].effects.iter().map(|e| e.plugin.kind.id()).collect();
+        assert_eq!(kinds, ["delay", "filter", "reverb"]);
+        assert!(s.execute("mixer.moveEffect", &serde_json::json!({"insert": 2, "slot": 7, "to": 0})).is_err());
+        s.execute("mixer.set", &serde_json::json!({"insert": 2, "volume": 0.3, "name": "Bus"})).unwrap();
+        s.execute("mixer.reset", &serde_json::json!({"insert": 2})).unwrap();
+        assert_eq!(s.project.mixer[2], Default::default());
+    }
+
     use super::*;
 
     fn send(s: &mut Session, insert: usize, to: usize, level: f64) -> Result<Value> {
