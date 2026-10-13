@@ -219,6 +219,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         view.menu = None;
         view.clip_count = project.clips.len();
     }
+    // Patterns ▸ Select in playlist: the engine names the clips, the selection is kept here.
+    if let Some(clips) = app.session.view.composer.select.take() {
+        app.playlist.selected = clips;
+    }
 
     // Tool strip: the tools, then the follow toggle.
     let strip = Rect::from_min_max(full.min, pos2(full.right(), full.top() + TOOLS_H));
@@ -374,7 +378,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let name = if track.name.is_empty() { format!("Track {}", i + 1) } else { track.name.clone() };
         widgets::label(
             &h,
-            Rect::from_min_max(head.min + vec2(9.0, 2.0), pos2(head.right() - 6.0, head.top() + 18.0)),
+            Rect::from_min_max(head.min + vec2(9.0, 2.0), pos2(head.right() - if track.locked { 20.0 } else { 6.0 }, head.top() + 18.0)),
             &name,
             11.0,
             if track.muted { t::TEXT_DIM() } else { t::TEXT() },
@@ -394,6 +398,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             if resp.secondary_clicked() {
                 app.exec("playlist.soloTrack", json!({"track": i}));
+            }
+        }
+        // A track locked to its content wears a padlock; a click takes it off.
+        let lock = Rect::from_center_size(pos2(head.right() - 10.0, head.top() + 10.0), vec2(11.0, 11.0));
+        if track.locked && heads.contains(lock.center()) {
+            let hint = "Locked to its content: it takes only clips of what it already holds. Click to unlock";
+            let resp = widgets::hit(app, ui, &format!("playlist.track{i}.lock"), lock, Sense::click(), hint);
+            widgets::padlock(&h, lock, widgets::mix(t::ACCENT(), t::TEXT(), widgets::hover(&h, &resp)));
+            if resp.clicked() {
+                app.exec("playlist.track", json!({"track": i, "locked": false}));
             }
         }
         let led = Rect::from_center_size(pos2(head.right() - 10.0, head.bottom() - 10.0), vec2(11.0, 11.0));

@@ -290,6 +290,11 @@ impl Renderer {
         self.voices.len()
     }
 
+    /// How many effects smart disable has asleep as of the last block.
+    pub fn effects_asleep(&self) -> usize {
+        self.fx.iter().zip(&self.project.mixer).map(|(fx, insert)| fx.asleep(&insert.effects)).sum()
+    }
+
     /// The host's report on the block it just rendered: `secs` on its clock for `frames` of audio.
     pub fn took(&mut self, secs: f64, frames: usize) {
         let ratio = (secs * f64::from(self.sample_rate) / frames.max(1) as f64) as f32;
@@ -793,3 +798,5 @@ pub(crate) fn cutoff_hz(norm: f32) -> f32 {
 mod tests;
 #[cfg(test)]
 mod tests_preroll;
+#[cfg(test)]
+mod tests_smart;

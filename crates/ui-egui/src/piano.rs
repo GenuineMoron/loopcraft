@@ -21,7 +21,7 @@ const VEL_H: f32 = 64.0;
 const EDGE: f32 = 5.0;
 const WHITE_KEY: Color32 = Color32::from_rgb(214, 220, 224);
 const BLACK_KEY: Color32 = Color32::from_rgb(40, 48, 54);
-const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+pub(crate) const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 /// The most notes the paint tool lays down in one frame, however far the pointer jumped.
 const PAINT_BURST: usize = 64;
 
@@ -185,7 +185,7 @@ pub fn key_name(key: u8) -> String {
 }
 
 /// A command name as a label: `harmonic-minor` → `Harmonic minor`.
-fn title(name: &str) -> String {
+pub(crate) fn title(name: &str) -> String {
     let mut chars = name.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars.map(|c| if c == '-' { ' ' } else { c })).collect()).unwrap_or_default()
 }

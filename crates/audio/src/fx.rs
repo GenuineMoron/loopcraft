@@ -36,7 +36,18 @@ enum State {
 #[derive(Default)]
 pub(crate) struct FxChain {
     slots: Vec<(PluginKind, State)>,
+    /// Per slot, the frames it has had silence both going in and coming out (smart disable).
+    quiet: Vec<usize>,
     sample_rate: f32,
+}
+
+/// What smart disable takes for silence: 120 dB below full scale.
+pub(crate) const SILENT: f32 = 1e-6;
+/// How long a smart-disabled effect stays silent before it is left out, in seconds.
+const SLEEP_SECS: f32 = 0.5;
+
+fn silent(l: &[f32], r: &[f32]) -> bool {
+    l.iter().chain(r).all(|x| x.abs() <= SILENT)
 }
 
 /// Longest delay time kept in memory, in seconds.
@@ -87,6 +98,7 @@ impl FxChain {
             return;
         }
         self.sample_rate = sr;
+        self.quiet = vec![0; effects.len()];
         self.slots = effects
             .iter()
             .map(|e| {
@@ -118,13 +130,28 @@ impl FxChain {
             .collect();
     }
 
+    /// How many of `effects` smart disable has asleep: left out of the render until sound reaches them.
+    pub fn asleep(&self, effects: &[EffectSlot]) -> usize {
+        self.quiet.iter().zip(effects).filter(|(quiet, slot)| slot.enabled && slot.smart_disable && **quiet >= sleep_after(slot, self.sample_rate)).count()
+    }
+
     /// Runs the insert's effects over `l` and `r`; `key` is its sidechain bus.
     pub fn process(&mut self, effects: &[EffectSlot], l: &mut [f32], r: &mut [f32], key: &[Vec<f32>; 2], sr: f32, tempo: f32) {
         self.sync(effects, sr);
-        for ((kind, state), slot) in self.slots.iter_mut().zip(effects) {
+        for (((kind, state), quiet), slot) in self.slots.iter_mut().zip(&mut self.quiet).zip(effects) {
             let kind = *kind;
             if !slot.enabled {
                 continue;
+            }
+            // Smart disable: silence in and, for long enough, silence out is passed through as it
+            // is, and the first block with sound in it is processed whole. The effect's memory
+            // stays as it was (a free-running LFO stands still meanwhile).
+            if slot.smart_disable {
+                if !silent(l, r) {
+                    *quiet = 0;
+                } else if *quiet >= sleep_after(slot, sr) {
+                    continue;
+                }
             }
             let p = |i: usize| slot.plugin.get(i);
             let mix = slot.mix.clamp(0.0, 1.0);
@@ -349,6 +376,13 @@ impl FxChain {
                 }
                 _ => {}
             }
+            *quiet = if slot.smart_disable && silent(l, r) { quiet.saturating_add(l.len()) } else { 0 };
         }
     }
+}
+
+/// The frames of silence after which a smart-disabled `slot` sleeps. A delay holds sound it has
+/// yet to play for as long as its line is, so it waits that much longer.
+fn sleep_after(slot: &EffectSlot, sr: f32) -> usize {
+    ((SLEEP_SECS + if slot.plugin.kind == PluginKind::Delay { MAX_DELAY_SECS } else { 0.0 }) * sr) as usize
 }

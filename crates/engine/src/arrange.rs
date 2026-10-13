@@ -4,7 +4,7 @@
 use loopcraft_project::{Clip, ClipSource, Marker};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, flag, index, missing, need, notes_mut, num, text, tick};
+use crate::commands::{Command, cmd, fits_track, flag, index, missing, need, notes_mut, num, text, tick};
 use crate::{COMMANDS as ALL, Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
@@ -99,6 +99,11 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let (dstart, dtrack) = (delta("dstart").max(-first_start), delta("dtrack").min(last.saturating_sub(bottom)).max(-top));
     // Nothing to do is not an edit (a drag held against the edge asks for this every frame).
     if dstart != 0 || dtrack != 0 {
+        if dtrack != 0 {
+            for clip in chosen() {
+                fits_track(&s.project, track(clip).saturating_add(dtrack).clamp(0, last) as usize, &clip.source)?;
+            }
+        }
         let clips = &mut s.edit().clips;
         for (_, clip) in clips.iter_mut().enumerate().filter(|(i, _)| list.binary_search(i).is_ok()) {
             clip.start = i64::from(clip.start).saturating_add(dstart).clamp(0, i64::from(u32::MAX / 2)) as u32;

@@ -89,16 +89,51 @@ const MAX_TICK: i64 = (u32::MAX / 2) as i64;
 /// The coarsest grid or offset a tool takes: 64 quarter notes.
 const MAX_GRID: f64 = 96.0 * 64.0;
 /// The most notes one command may create.
-const MAX_NEW: usize = 16_384;
+pub(crate) const MAX_NEW: usize = 16_384;
 
 #[derive(Clone, Copy)]
-enum Direction {
+pub(crate) enum Direction {
     Up,
     Down,
     UpDown,
 }
 
-fn bad(message: String) -> Error {
+/// The ways an arpeggio runs, by name.
+pub(crate) const DIRECTIONS: &[(&str, Direction)] = &[("up", Direction::Up), ("down", Direction::Down), ("updown", Direction::UpDown)];
+
+/// `tones` (lowest first) in the order an arpeggio plays them, once through.
+pub(crate) fn run_of<T: Clone>(mut tones: Vec<T>, direction: Direction) -> Vec<T> {
+    match direction {
+        Direction::Up => {}
+        Direction::Down => tones.reverse(),
+        // Up, then back down without repeating the top or bottom tone.
+        Direction::UpDown => {
+            let back: Vec<T> = tones.iter().rev().skip(1).take(tones.len().saturating_sub(2)).cloned().collect();
+            tones.extend(back);
+        }
+    }
+    tones
+}
+
+/// SplitMix64 (see the module notes): the same seed always gives the same numbers.
+pub(crate) struct Rng(pub u64);
+
+impl Rng {
+    pub(crate) fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// The next number, mapped to -1..1.
+    pub(crate) fn signed(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+    }
+}
+
+pub(crate) fn bad(message: String) -> Error {
     Error::BadParam(message)
 }
 
@@ -233,7 +268,7 @@ fn chord(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn arpeggiate(s: &mut Session, p: &Value) -> Result<Value> {
     let grid = ranged(p, "grid", 1.0, MAX_GRID, Some(f64::from(STEP)))? as u32;
-    let direction = choice(p, "direction", &[("up", Direction::Up), ("down", Direction::Down), ("updown", Direction::UpDown)], Some(Direction::Up))?;
+    let direction = choice(p, "direction", DIRECTIONS, Some(Direction::Up))?;
     let (notes, indexes) = picked(s, p)?;
     let (mut run, mut gone) = (Vec::new(), Vec::new());
     for (start, group) in chords(notes, &indexes) {
@@ -243,15 +278,7 @@ fn arpeggiate(s: &mut Session, p: &Value) -> Result<Value> {
         if tones.len() < 2 {
             continue;
         }
-        match direction {
-            Direction::Up => {}
-            Direction::Down => tones.reverse(),
-            // Up, then back down without repeating the top or bottom tone.
-            Direction::UpDown => {
-                let back: Vec<Note> = tones.iter().rev().skip(1).take(tones.len() - 2).cloned().collect();
-                tones.extend(back);
-            }
-        }
+        let tones = run_of(tones, direction);
         let span = group.iter().filter_map(|i| notes.get(*i)).map(|n| n.len).max().unwrap_or(grid).max(1);
         let steps = span.div_ceil(grid);
         if run.len().saturating_add(steps as usize) > MAX_NEW {
@@ -295,22 +322,14 @@ fn randomize(s: &mut Session, p: &Value) -> Result<Value> {
     let velocity = ranged(p, "velocity", 0.0, 1.0, Some(0.0))? as f32;
     let timing = ranged(p, "timing", 0.0, MAX_GRID, Some(0.0))?;
     // Without a seed each call differs, yet a replayed session still gives the same notes.
-    let mut state = match p.get("seed").filter(|v| !v.is_null()) {
+    let mut random = Rng(match p.get("seed").filter(|v| !v.is_null()) {
         None => s.revision,
         Some(v) => v.as_u64().or_else(|| v.as_i64().map(|v| v as u64)).ok_or_else(|| bad("'seed' must be an integer".into()))?,
-    };
-    // SplitMix64, mapped to -1..1.
-    let mut random = move || {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
-    };
+    });
     let (notes, indexes) = picked(s, p)?;
     Ok(change(notes, &indexes, |n| {
-        n.vel = (n.vel + random() as f32 * velocity).clamp(0.0, 1.0);
-        n.start = to_tick(i64::from(n.start) + (random() * timing).round() as i64);
+        n.vel = (n.vel + random.signed() as f32 * velocity).clamp(0.0, 1.0);
+        n.start = to_tick(i64::from(n.start) + (random.signed() * timing).round() as i64);
     }))
 }
 

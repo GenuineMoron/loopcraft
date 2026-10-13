@@ -299,11 +299,14 @@ pub struct Track {
     pub name: String,
     pub color: Rgb,
     pub muted: bool,
+    /// Locked to its content: the track takes only clips of the patterns, audio and automation
+    /// it already holds.
+    pub locked: bool,
 }
 
 impl Default for Track {
     fn default() -> Self {
-        Track { name: String::new(), color: [86, 98, 108], muted: false }
+        Track { name: String::new(), color: [86, 98, 108], muted: false, locked: false }
     }
 }
 
@@ -314,11 +317,14 @@ pub struct EffectSlot {
     pub enabled: bool,
     /// Dry/wet of the whole slot, 0..1.
     pub mix: f32,
+    /// Smart disable: the effect is left out of the render while it has nothing to work on and
+    /// its tail has rung out, and is back with the first sound that reaches it.
+    pub smart_disable: bool,
 }
 
 impl Default for EffectSlot {
     fn default() -> Self {
-        EffectSlot { plugin: Plugin::new(PluginKind::Reverb), enabled: true, mix: 1.0 }
+        EffectSlot { plugin: Plugin::new(PluginKind::Reverb), enabled: true, mix: 1.0, smart_disable: false }
     }
 }
 

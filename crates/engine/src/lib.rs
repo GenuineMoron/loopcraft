@@ -17,6 +17,7 @@ pub mod autosave;
 pub mod bounce;
 pub mod catalog;
 mod commands;
+pub mod composer;
 pub mod demo;
 pub mod library;
 pub mod package;
@@ -56,6 +57,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         stretch::COMMANDS,
         slicer::COMMANDS,
         views::COMMANDS,
+        composer::COMMANDS,
     ]
     .concat()
 });
@@ -126,6 +128,9 @@ pub struct View {
     pub export: Option<package::RenderOptions>,
     /// The pickers and the smaller tool windows.
     pub tools: views::Tools,
+    /// The riff machine and the chord progression tool, and what the Patterns menu asks of the
+    /// playlist and the browser.
+    pub composer: composer::State,
 }
 
 impl Default for View {
@@ -141,6 +146,7 @@ impl Default for View {
             settings: None,
             export: None,
             tools: views::Tools::default(),
+            composer: composer::State::default(),
         }
     }
 }
