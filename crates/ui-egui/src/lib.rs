@@ -20,6 +20,7 @@ mod export;
 pub mod midi;
 mod mixer;
 mod piano;
+mod pianotools;
 mod pickers;
 mod playlist;
 mod plugin;
@@ -614,8 +615,8 @@ impl LoopcraftApp {
                 });
             }
             "edit.paste" | "note.duplicate" => {
-                if let Some(indexes) = result.as_ref().and_then(|r| r["indexes"].as_array()) {
-                    self.piano.selected = indexes.iter().filter_map(|i| i.as_u64()).map(|i| i as usize).collect();
+                if let Some(result) = result.as_ref().filter(|r| r["indexes"].is_array()) {
+                    self.piano.selected = piano::indexes_of(result);
                 }
             }
             _ => {}
@@ -1577,6 +1578,7 @@ impl LoopcraftApp {
         workspace::show(self, &ctx, ws, frame);
         controllers::show(self, &ctx, ws, frame);
         composer::show(self, &ctx, ws, frame);
+        pianotools::show(self, &ctx, ws, frame);
         audioedit::show(self, &ctx, ws, frame);
     }
 

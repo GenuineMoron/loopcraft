@@ -77,5 +77,7 @@ renders the real UI offscreen, plays the given control requests, and writes a PN
 `ui_widgets` lists what is on screen. The patterns: `transport.play`, `transport.tempo`,
 `view.mixer`, `pattern.picker`, `rack.<channel>.step<n>`, `rack.<channel>.volume`,
 `rack.<channel>.name`, `playlist.grid`, `playlist.clip<n>`, `playlist.track<n>.mute`, `piano.grid`,
-`piano.note<n>`, `piano.keys`, `mixer.<insert>.volume`, `mixer.<insert>.mute`, `mixer.slot<n>`,
+`piano.note<n>`, `piano.keys`, `piano.ruler`, `piano.tool.<tool>`, `piano.channel`, `piano.stamp`,
+`piano.tools` (its entries are `piano.menu.<item>`, a tool's dialog `piano.menu.dialog.<tool>` with
+the controls `piano.dialog.<param>`, `piano.dialog.go`), `piano.view`, `mixer.<insert>.volume`, `mixer.<insert>.mute`, `mixer.slot<n>`,
 `plugin.<target>.<param>`, `browser.plugin.<kind>`.

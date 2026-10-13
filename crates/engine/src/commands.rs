@@ -178,8 +178,9 @@ pub const CORE: &[Command] = &[
     cmd("view.playlist", "Playlist", "View/Playlist", "F5", "open?", |s, p| toggle(s, p, |v| &mut v.playlist)),
     cmd("view.mixer", "Mixer", "View/Mixer", "F9", "open?", |s, p| toggle(s, p, |v| &mut v.mixer)),
     cmd("view.closeAll", "Close all windows", "View/Close all windows", "F12", "", |s, _| {
-        // Everything else is closed by default.
-        s.view = View { browser: false, channel_rack: false, playlist: false, mixer: false, theme: s.view.theme, ..View::default() };
+        // Everything else is closed by default. The piano roll's switches are not windows: they stay.
+        let piano = crate::pianoroll::State { dialog: None, ..s.view.piano.clone() };
+        s.view = View { browser: false, channel_rack: false, playlist: false, mixer: false, theme: s.view.theme, piano, ..View::default() };
         Ok(Value::Null)
     }),
 ];
@@ -585,7 +586,7 @@ fn pattern_select(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---- notes ----
 
-fn apply_note(p: &Value, n: &mut Note) {
+pub(crate) fn apply_note(p: &Value, n: &mut Note) {
     if let Some(v) = tick(p, "start") {
         n.start = v;
     }

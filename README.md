@@ -65,9 +65,14 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   mute, solo, volume, pan and mixer routing, step fills, a graph editor for each step's velocity,
   pan, pitch and shift, drag-painting, rotate and randomise, and channels you can rename, reorder and clone.
 - **Write melodies and chords** in the piano roll: draw, paint, delete, mute, select and slice tools;
-  rubber-band selection with cut, copy, paste and duplicate; quantise, legato, chords, arpeggios, strum,
-  flip, transpose and snap-to-scale, with the scale tinted on the keys; slide notes that glide the held
-  note to a new pitch; velocity, pan and fine pitch per note in the lane underneath; other channels as ghost notes.
+  a chord and scale-run stamp for the draw tool, previewed under the pointer; rubber-band selection
+  and a time selection on the ruler, with cut, copy, paste and duplicate; a Tools menu with quantise,
+  legato, staccato, chords, arpeggios, strum, chop, thin out, glue, flip, transpose, randomise,
+  humanise and scale levels, each with its settings; the scale tinted on the keys, to limit notes to
+  or to snap to as you draw; slide notes that glide the held note to a new pitch; a properties
+  dialog for one note or many; velocity, pan and fine pitch per note in the lane underneath, with an
+  LFO to shape them; other channels as ghost notes you can click through to; zoom to the pattern or
+  the selection, and key rows of any height.
 - **Play it in:** the computer keyboard is a two-octave piano for the selected channel, and MIDI
   keyboards play it too, as does the on-screen Touch controller. Right-click a knob or fader to link it
   to a knob on your MIDI controller. Arm Record and

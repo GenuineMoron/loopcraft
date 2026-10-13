@@ -144,6 +144,8 @@ pub struct View {
     pub composer: composer::State,
     /// The audio editor: the sampler channel it is open on, its selection and its settings.
     pub audio_editor: audioedit::State,
+    /// The piano roll's switches, its time selection and its tool dialog.
+    pub piano: pianoroll::State,
 }
 
 impl Default for View {
@@ -164,6 +166,7 @@ impl Default for View {
             workspace: None,
             composer: composer::State::default(),
             audio_editor: audioedit::State::default(),
+            piano: pianoroll::State::default(),
         }
     }
 }
