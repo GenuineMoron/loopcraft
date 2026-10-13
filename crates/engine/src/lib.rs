@@ -12,6 +12,7 @@ use loopcraft_project::{PluginKind, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub mod autosave;
 pub mod catalog;
 mod commands;
 pub mod demo;
@@ -21,7 +22,7 @@ pub use commands::Command;
 /// Every command, assembled once from the modules that define them. To add a group of commands,
 /// write a module with its own `pub const COMMANDS: &[Command]` (using the `pub(crate)` helpers in
 /// `commands.rs`) and list it here.
-pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::new(|| [commands::CORE].concat());
+pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::new(|| [commands::CORE, autosave::COMMANDS].concat());
 
 /// Native project file extension (JSON inside).
 pub const PROJECT_EXTENSION: &str = "loopproj";
@@ -112,6 +113,8 @@ pub struct Session {
     /// Bumped on every project change; UIs cache against it.
     pub revision: u64,
     last_drag: Option<String>,
+    /// The revision the recovery copy holds.
+    pub(crate) autosaved: Option<u64>,
     /// Notes cut or copied in the piano roll.
     pub(crate) clipboard: Vec<loopcraft_project::Note>,
 }
@@ -143,6 +146,7 @@ impl Session {
             dirty: false,
             revision: 0,
             last_drag: None,
+            autosaved: None,
             clipboard: Vec::new(),
         };
         s.load_samples();

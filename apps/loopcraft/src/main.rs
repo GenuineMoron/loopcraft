@@ -197,7 +197,7 @@ fn main() -> eframe::Result {
         "LoopCraft",
         options,
         Box::new(move |cc| {
-            let mut app = LoopcraftApp::new(session).with_file_picker(Box::new(pick_file));
+            let mut app = LoopcraftApp::new(session).with_file_picker(Box::new(pick_file)).with_recovery();
             if CUSTOM_CHROME {
                 app = app.with_custom_chrome();
             }

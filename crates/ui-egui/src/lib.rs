@@ -165,6 +165,12 @@ impl Row {
     }
 }
 
+enum Confirm {
+    /// Unsaved changes stand in the way of this command.
+    Unsaved(String),
+    Recover,
+}
+
 /// The one-line text prompt (renaming).
 struct Prompt {
     title: String,
@@ -212,6 +218,11 @@ pub struct LoopcraftApp {
     /// Browser folders the user has closed.
     pub(crate) browser_closed: Vec<&'static str>,
     prompt: Option<Prompt>,
+    confirm: Option<Confirm>,
+    /// The user already answered the unsaved-changes question for the next command.
+    confirmed: bool,
+    recovery: bool,
+    last_autosave: f64,
     /// File ▸ Exit was chosen: close the window on the next frame.
     quit: bool,
     /// Record is armed: typing-keyboard notes are written into the playing pattern.
@@ -249,6 +260,10 @@ impl LoopcraftApp {
             browser_tab: 0,
             browser_closed: Vec::new(),
             prompt: None,
+            confirm: None,
+            confirmed: false,
+            recovery: false,
+            last_autosave: 0.0,
             quit: false,
             recording: false,
             held: Vec::new(),
@@ -265,6 +280,16 @@ impl LoopcraftApp {
     /// For hosts that open the window without decorations: LoopCraft draws its own title bar.
     pub fn with_custom_chrome(mut self) -> Self {
         self.chrome = true;
+        self
+    }
+
+    /// Offers to recover work left behind by a session that did not end cleanly, and keeps a
+    /// recovery copy of this one. For hosts with a real user (not the snapshot harness).
+    pub fn with_recovery(mut self) -> Self {
+        self.recovery = true;
+        if loopcraft_engine::autosave::recovery().is_some() {
+            self.confirm = Some(Confirm::Recover);
+        }
         self
     }
 
@@ -315,6 +340,12 @@ impl LoopcraftApp {
 
     /// Menu-style invocation: commands that need a path ask the host's file dialog first.
     pub fn invoke(&mut self, id: &str) {
+        // Anything that throws the open project away asks first when there is unsaved work.
+        let discards = matches!(id, "file.new" | "file.newFromTemplate" | "file.open" | "file.openDemo" | "file.revert" | "file.exit");
+        if discards && self.session.dirty && !std::mem::take(&mut self.confirmed) {
+            self.confirm = Some(Confirm::Unsaved(id.to_string()));
+            return;
+        }
         // Renaming asks for the name first.
         if id == "pattern.set" {
             let pattern = self.session.pattern;
@@ -397,6 +428,75 @@ impl LoopcraftApp {
             }
             Some(false) => {}
             None => self.prompt = Some(prompt),
+        }
+    }
+
+    /// The two questions LoopCraft ever interrupts with: unsaved changes before they are lost,
+    /// and work left behind by a session that ended badly.
+    fn show_confirm(&mut self, ctx: &egui::Context) {
+        let Some(confirm) = self.confirm.take() else { return };
+        let (title, text, buttons): (&str, String, &[&str]) = match &confirm {
+            Confirm::Unsaved(_) => ("Unsaved changes", "This project has changes that are not saved.".into(), &["Save", "Don't save", "Cancel"]),
+            Confirm::Recover => {
+                ("Recover your work?", "LoopCraft did not close cleanly last time. The work that was not saved has been kept.".into(), &["Recover", "Discard"])
+            }
+        };
+        let mut picked = None;
+        egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, -40.0]).show(ctx, |ui| {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.label(text);
+                ui.add_space(10.0);
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                for (i, label) in buttons.iter().enumerate() {
+                    let button = ui.button(format!("  {label}  "));
+                    self.register(&format!("confirm.{}", label.to_lowercase().replace([' ', '\''], "")), button.rect);
+                    if button.clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        });
+        match (confirm, picked) {
+            (confirm, None) => self.confirm = Some(confirm),
+            (Confirm::Unsaved(then), Some(0)) => {
+                self.invoke("file.save");
+                // A cancelled save dialog or a failed save leaves the project dirty: stay put.
+                if !self.session.dirty {
+                    self.invoke(&then);
+                }
+            }
+            (Confirm::Unsaved(then), Some(1)) => {
+                self.confirmed = true;
+                self.invoke(&then);
+            }
+            (Confirm::Recover, Some(0)) => {
+                self.exec("file.recover", json!({}));
+            }
+            (Confirm::Recover, Some(_)) => {
+                self.exec("file.discardRecovery", json!({}));
+            }
+            (Confirm::Unsaved(_), Some(_)) => {}
+        }
+    }
+
+    /// Keeps the recovery copy fresh while there is unsaved work.
+    fn autosave(&mut self, ctx: &egui::Context) {
+        const EVERY: f64 = 15.0;
+        let now = ctx.input(|i| i.time);
+        if now - self.last_autosave >= EVERY {
+            self.last_autosave = now;
+            if let Err(e) = self.session.autosave() {
+                self.status = e.to_string();
+            }
+        }
+        if self.session.dirty {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(EVERY));
         }
     }
 
@@ -667,11 +767,11 @@ impl LoopcraftApp {
                 }
             }
             if resp.clicked() {
-                ctx.send_viewport_cmd(match i {
-                    0 => egui::ViewportCommand::Minimized(true),
-                    1 => egui::ViewportCommand::Maximized(!maximized),
-                    _ => egui::ViewportCommand::Close,
-                });
+                match i {
+                    0 => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                    1 => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)),
+                    _ => self.invoke("file.exit"),
+                }
             }
         }
         bar.right() - W * 3.0
@@ -1136,12 +1236,28 @@ impl LoopcraftApp {
         self.toolbar(ui, bar);
         self.windows(ui, ws);
         self.show_prompt(&ctx);
+        self.show_confirm(&ctx);
+        if self.recovery {
+            self.autosave(&ctx);
+        }
+        // The system's own close button gets the same question as File > Exit.
+        if ctx.input(|i| i.viewport().close_requested()) && self.session.dirty && !self.quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.invoke("file.exit");
+        }
         self.show_about(&ctx);
         self.resize_edges(&ctx, full);
     }
 }
 
 impl eframe::App for LoopcraftApp {
+    fn on_exit(&mut self) {
+        // A clean exit: whatever was unsaved was let go on purpose.
+        if self.recovery {
+            loopcraft_engine::autosave::clear();
+        }
+    }
+
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let events = self.take_synthetic_input();
         raw_input.events.extend(events);
