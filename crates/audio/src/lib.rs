@@ -1098,4 +1098,6 @@ mod tests_realtime;
 #[cfg(test)]
 mod tests_smart;
 #[cfg(test)]
+mod tests_stack;
+#[cfg(test)]
 mod tests_stretch2;

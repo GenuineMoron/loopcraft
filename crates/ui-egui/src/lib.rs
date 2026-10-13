@@ -34,6 +34,8 @@ mod rig;
 mod settings;
 #[cfg(test)]
 mod tests_agent;
+#[cfg(test)]
+mod tests_stack;
 pub mod theme;
 mod widgets;
 mod workspace;

@@ -35,6 +35,7 @@ mod regressions;
 /// The SoundFont writer of `loopcraft-audiofile`'s tests: the one encoder the crate does not export.
 #[path = "../../../audiofile/src/sf2_fixture.rs"]
 mod sf2_fixture;
+mod stack;
 
 /// SplitMix64: small, fast and the same on every machine.
 pub struct Rng(pub u64);
