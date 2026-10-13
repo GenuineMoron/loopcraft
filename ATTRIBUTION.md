@@ -16,6 +16,7 @@ cover every asset in the repository.
 | `docs/images/piano-roll.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The piano roll editing the demo song's lead melody, with ghost notes and the velocity lane) | MIT OR Apache-2.0 |
 | `docs/images/instrument-and-mixer.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Triple Osc instrument editor over the playlist, channel rack and mixer) | MIT OR Apache-2.0 |
 | `assets/app-icon/loopcraft.svg` | LoopCraft contributors | Original work: LoopCraft app icon (master vector) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
+| `assets/app-icon/loopcraft-small.svg` | LoopCraft contributors | Original work: LoopCraft app icon (lighter vector) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
 | `assets/app-icon/loopcraft-1024.png` | LoopCraft contributors | Original work: LoopCraft app icon, 1024 px | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
 | `assets/app-icon/loopcraft-macos-512.png` | LoopCraft contributors | Original work: LoopCraft macOS runtime Dock icon, 512 px | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
 | `assets/app-icon/loopcraft.icns` | LoopCraft contributors | Original work: LoopCraft macOS app icon | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |

@@ -1,8 +1,8 @@
 asset:        loopcraft.svg
 title:        LoopCraft app icon (master vector)
-author:       LoopCraft contributors
+author:       LoopCraft contributors (drawing by the project owner)
 source:       original work
 license:      MIT OR Apache-2.0
 license-file: assets/app-icon/LICENSE.txt
 added:        2026-10-13 by Claude (agent) for the ArtCraft Team
-notes:        Hand-written SVG, drawn from scratch: a cyan loop arrow around five waveform bars on a dark slate tile (512 viewBox, rx 112). No third-party material and no reference to another product's artwork.
+notes:        The owner's drawing of an engraved woodpecker on a yellow field, vectorised at 2048 px with craftrules assets/logo-options/_tools/vectorize_tile.py (potrace; three colours: ink #0b0b0c, paper #efe9dc, field #f4e506). Canonical artwork; the other icon files derive from it.
