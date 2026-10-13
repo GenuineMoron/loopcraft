@@ -11,6 +11,7 @@ use loopcraft_engine::{COMMANDS, LINKS, Session, prefs, recopts::LeadIn};
 use loopcraft_project::{PluginKind, STEP};
 use serde_json::{Value, json};
 
+mod audioedit;
 mod browser;
 mod composer;
 mod control;
@@ -1576,6 +1577,7 @@ impl LoopcraftApp {
         workspace::show(self, &ctx, ws, frame);
         controllers::show(self, &ctx, ws, frame);
         composer::show(self, &ctx, ws, frame);
+        audioedit::show(self, &ctx, ws, frame);
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {

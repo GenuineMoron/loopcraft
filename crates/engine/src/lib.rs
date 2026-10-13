@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub mod arrange;
+pub mod audioedit;
 pub mod autosave;
 pub mod bounce;
 pub mod catalog;
@@ -62,6 +63,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         workspace::COMMANDS,
         controllers::COMMANDS,
         composer::COMMANDS,
+        audioedit::COMMANDS,
     ]
     .concat()
 });
@@ -140,6 +142,8 @@ pub struct View {
     /// The riff machine and the chord progression tool, and what the Patterns menu asks of the
     /// playlist and the browser.
     pub composer: composer::State,
+    /// The audio editor: the sampler channel it is open on, its selection and its settings.
+    pub audio_editor: audioedit::State,
 }
 
 impl Default for View {
@@ -159,6 +163,7 @@ impl Default for View {
             tools: views::Tools::default(),
             workspace: None,
             composer: composer::State::default(),
+            audio_editor: audioedit::State::default(),
         }
     }
 }

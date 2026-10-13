@@ -25,7 +25,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("record.import", "Place an audio file as a take", "", "", "path, tick? (0), track? (the first one with no clips)", record_import),
 ];
 
-/// Takes kept in one recordings folder.
+/// Files of one name kept in one recordings folder.
 const MAX_TAKES: u32 = 9999;
 
 /// Runs a core command as part of this one, inside its undo step.
@@ -77,23 +77,27 @@ impl Session {
         for s in audio.channels.iter_mut().flatten() {
             *s = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
         }
-        let dir = self.recordings_dir()?;
-        let io = |at: &Path, e: std::io::Error| Error::Io(format!("{}: {e}", at.display()));
-        std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
-        // Never over an earlier take: the first free number.
-        let file = (1..=MAX_TAKES)
-            .map(|n| dir.join(format!("Take {n}.wav")))
-            .find(|f| !f.exists())
-            .ok_or_else(|| Error::Io(format!("{}: no free take number", dir.display())))?;
-        let path = file.to_str().ok_or_else(|| Error::Io(format!("{}: the path is not valid Unicode", file.display())))?.to_string();
-        if let Err(e) = std::fs::write(&file, encode_wav(&audio, WavFormat::Pcm24)) {
-            // A full disk leaves no half-written take behind.
-            let _ = std::fs::remove_file(&file);
-            return Err(io(&file, e));
-        }
+        let path = self.keep_wav(&audio, |n| format!("Take {n}.wav"))?;
         // Saves decoding it again, and replaces audio the bank may still hold under a reused name.
         self.add_sample(&path, audio);
         self.execute("record.import", &json!({"path": path, "tick": start_tick}))
+    }
+
+    /// Writes `audio` as a new 24-bit WAV in the recordings folder and returns its path. The file
+    /// is the first of `name(1)`, `name(2)`… that is not there yet: never over an earlier one.
+    pub(crate) fn keep_wav(&self, audio: &AudioBuffer, name: impl Fn(u32) -> String) -> Result<String> {
+        let dir = self.recordings_dir()?;
+        let io = |at: &Path, e: std::io::Error| Error::Io(format!("{}: {e}", at.display()));
+        std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
+        let file =
+            (1..=MAX_TAKES).map(|n| dir.join(name(n))).find(|f| !f.exists()).ok_or_else(|| Error::Io(format!("{}: no free file name", dir.display())))?;
+        let path = file.to_str().ok_or_else(|| Error::Io(format!("{}: the path is not valid Unicode", file.display())))?.to_string();
+        if let Err(e) = std::fs::write(&file, encode_wav(audio, WavFormat::Pcm24)) {
+            // A full disk leaves no half-written file behind.
+            let _ = std::fs::remove_file(&file);
+            return Err(io(&file, e));
+        }
+        Ok(path)
     }
 }
 

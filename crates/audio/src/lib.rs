@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use loopcraft_dsp::{AudioBuffer, Onset, SoundFont, note_hz, pan_gains};
+use loopcraft_dsp::{AudioBuffer, Onset, SoundFont, db_to_gain, note_hz, pan_gains};
 use loopcraft_project::{Channel, ClipSource, PPQ, Project, Target, Tick};
 
 mod additive;
@@ -71,6 +71,8 @@ pub enum LeadIn {
 }
 
 const MAX_VOICES: usize = 256;
+/// The range of an audio clip's own gain, in decibels.
+pub const CLIP_GAIN_DB: (f32, f32) = (-48.0, 24.0);
 /// `Renderer::waiting` mark of an insert that already has its place in the render order.
 const ROUTED: usize = usize::MAX;
 
@@ -275,6 +277,11 @@ impl Renderer {
         self.preview = audio.map(|a| (a, 0.0));
     }
 
+    /// How far into the auditioned audio playback is, in its frames; `None` when nothing is auditioned.
+    pub fn preview_pos(&self) -> Option<f64> {
+        self.preview.as_ref().map(|(_, at)| *at)
+    }
+
     pub fn note_on(&mut self, channel: usize, key: u8, vel: f32) {
         let project = self.project.clone();
         self.spawn(&project.channels, channel, key, vel, 0.0, 0, f64::INFINITY, 0.0);
@@ -373,16 +380,14 @@ impl Renderer {
                             {
                                 let from = if starts_now { start } else { t0 };
                                 let root = channels.get(ch).map_or(60.0, |c| c.plugin.get(loopcraft_project::sampler::ROOT)) as u8;
-                                self.spawn(
-                                    channels,
-                                    ch,
-                                    root,
-                                    1.0,
-                                    0.0,
-                                    delay(from),
-                                    (end - from) / tps,
-                                    (from - start + offset) / tps / f64::from(self.sample_rate),
-                                );
+                                let (left, props) = ((end - from) / tps, clip.audio);
+                                let voice =
+                                    self.spawn(channels, ch, root, 1.0, 0.0, delay(from), left, (from - start + offset) / tps / f64::from(self.sample_rate));
+                                // A plain clip leaves its voice as any note's.
+                                if let Some(v) = voice.filter(|_| props != Default::default()) {
+                                    let fades = (f64::from(props.fade_in) / tps, f64::from(props.fade_out) / tps);
+                                    v.shape(db_to_gain(props.gain.clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1)), fades, (from - start) / tps, left, props.reversed);
+                                }
                             }
                         }
                     }
@@ -450,7 +455,7 @@ impl Renderer {
         // A tempo change keeps held notes and audio clips their length in ticks.
         if self.tps > 0.0 && self.tps != tps {
             for v in self.voices.iter_mut().filter(|v| v.gate.is_finite()) {
-                v.gate *= self.tps / tps;
+                v.stretch(self.tps / tps);
             }
         }
         self.tps = tps;
@@ -797,6 +802,8 @@ pub(crate) fn cutoff_hz(norm: f32) -> f32 {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_clipprops;
 #[cfg(test)]
 mod tests_preroll;
 #[cfg(test)]

@@ -175,6 +175,21 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Plugin
         {
             app.exec("channel.sample", json!({"channel": i, "path": path}));
         }
+        // A sampler's sample opens in the audio editor.
+        let edit = Rect::from_min_size(wave.right_top() + vec2(-46.0, 4.0), vec2(42.0, 18.0));
+        if let (PluginKind::Sampler, PluginTarget::Channel(i), Some(())) = (plugin.kind, target, shown)
+            && widgets::text_button(
+                app,
+                ui,
+                &format!("{tag}.edit"),
+                edit,
+                "Edit",
+                false,
+                "Open the sample in the audio editor: trim, fade, reverse, normalise…",
+            )
+        {
+            app.exec("audio.edit", json!({"channel": i}));
+        }
     }
     if eq {
         equalizer(app, ui, Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, EQ_H)), target, &tag, plugin);
@@ -330,11 +345,16 @@ fn equalizer(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, target: PluginTarget, 
 
 /// Min/max envelope of `samples` across `rect`.
 pub fn waveform(p: &egui::Painter, rect: Rect, samples: &[f32]) {
+    waveform_from(p, rect, samples, false);
+}
+
+/// [`waveform`], drawn from the right edge back when `mirrored`: the samples as they play reversed.
+pub fn waveform_from(p: &egui::Painter, rect: Rect, samples: &[f32], mirrored: bool) {
     let columns = rect.width().max(1.0) as usize;
     let per = (samples.len() / columns).max(1);
     for (x, chunk) in samples.chunks(per).take(columns).enumerate() {
         let (lo, hi) = chunk.iter().fold((0.0f32, 0.0f32), |(lo, hi), s| (lo.min(*s), hi.max(*s)));
-        let px = rect.left() + x as f32;
+        let px = if mirrored { rect.right() - 1.0 - x as f32 } else { rect.left() + x as f32 };
         let y = |v: f32| rect.center().y - v.clamp(-1.0, 1.0) * rect.height() / 2.0;
         p.line_segment([pos2(px, y(hi) - 0.5), pos2(px, y(lo) + 0.5)], egui::Stroke::new(1.0, t::LED()));
     }

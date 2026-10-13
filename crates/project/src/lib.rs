@@ -139,6 +139,22 @@ pub struct Clip {
     /// Clips that share a group (0 is none) are selected, moved, muted and deleted as one.
     #[serde(default)]
     pub group: u32,
+    /// Audio clips only: how the clip plays its sample.
+    #[serde(flatten)]
+    pub audio: AudioProps,
+}
+
+/// What an audio clip does to the sample it plays; a pattern or automation clip keeps the defaults.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioProps {
+    /// Decibels on top of the channel's level.
+    pub gain: f32,
+    /// The fades at the clip's two ends, in ticks.
+    pub fade_in: Tick,
+    pub fade_out: Tick,
+    /// Plays the sample backwards.
+    pub reversed: bool,
 }
 
 /// Who made the project and what they want remembered about it.

@@ -64,9 +64,12 @@ fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let clips = &mut s.edit().clips;
     if let Some(first) = clips.get_mut(i) {
         first.len = head;
+        first.audio.fade_out = 0;
     }
-    // The second half starts where the first stopped, in the source as well as in the song.
-    clips.push(Clip { start: at, len: clip.len - head, offset: clip.offset.saturating_add(head), ..clip });
+    // The second half starts where the first stopped, in the source as well as in the song; each
+    // half keeps the fade at its own outer end.
+    let audio = loopcraft_project::AudioProps { fade_in: 0, ..clip.audio };
+    clips.push(Clip { start: at, len: clip.len - head, offset: clip.offset.saturating_add(head), audio, ..clip });
     Ok(json!({"clip": clips.len() - 1}))
 }
 
