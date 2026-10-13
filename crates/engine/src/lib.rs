@@ -134,6 +134,8 @@ pub struct Session {
     pub insert: usize,
     pub song_mode: bool,
     pub metronome: bool,
+    /// The region (start, end) in ticks that song-mode playback loops over.
+    pub loop_range: Option<(u32, u32)>,
     /// The computer keyboard plays the selected channel.
     pub typing_keyboard: bool,
     /// With Record armed, Play also captures the audio input into the playlist.
@@ -173,6 +175,7 @@ impl Session {
             insert: 0,
             song_mode: false,
             metronome: false,
+            loop_range: None,
             typing_keyboard: true,
             record_audio: false,
             view: View::default(),
@@ -210,9 +213,10 @@ impl Session {
         self.pattern = self.pattern.min(last(self.project.patterns.len()));
         self.channel = self.channel.min(last(self.project.channels.len()));
         self.insert = self.insert.min(last(self.project.mixer.len()));
-        let (project, bank, mode, metronome) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome);
+        let (project, bank, mode, metronome, loop_range) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome, self.loop_range);
         self.with_renderer(|r| {
             r.metronome = metronome;
+            r.set_loop(loop_range);
             r.set_project(project);
             r.set_bank(bank);
             r.mode = mode;
@@ -280,7 +284,7 @@ impl Session {
         self.redo.clear();
         self.path = path;
         self.dirty = false;
-        (self.pattern, self.channel, self.insert, self.song_mode) = (0, 0, 0, false);
+        (self.pattern, self.channel, self.insert, self.song_mode, self.loop_range) = (0, 0, 0, false, None);
         self.load_samples()
     }
 
@@ -336,7 +340,7 @@ impl Session {
         json!({
             "project": &*self.project,
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert},
-            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "pattern_ticks": self.project.pattern_len(self.pattern)},
+            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.loop_range.map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "pattern_ticks": self.project.pattern_len(self.pattern)},
             "options": {"record_audio": self.record_audio},
             "view": &self.view,
             "file": {"path": &self.path, "dirty": self.dirty, "can_undo": self.can_undo(), "can_redo": self.can_redo(), "revision": self.revision},

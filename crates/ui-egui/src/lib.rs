@@ -674,6 +674,10 @@ impl LoopcraftApp {
         // Most modifiers first: Ctrl+Shift+Z must win over Ctrl+Z.
         bound.sort_by_key(|(s, _)| std::cmp::Reverse(u8::from(s.modifiers.shift) + u8::from(s.modifiers.alt) + u8::from(s.modifiers.command)));
         for (shortcut, id) in bound {
+            // Over the playlist with clips selected, duplicate is the playlist's.
+            if id == "note.duplicate" && self.playlist.hovered && !self.playlist.selected.is_empty() {
+                continue;
+            }
             if (typing && !shortcut.modifiers.command) || !ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
                 continue;
             }

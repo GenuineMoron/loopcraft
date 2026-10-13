@@ -4,12 +4,20 @@
 use loopcraft_project::{Clip, ClipSource, Marker};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, index, missing, need, notes_mut, num, text, tick};
-use crate::{Error, Result, Session};
+use crate::commands::{Command, cmd, flag, index, missing, need, notes_mut, num, text, tick};
+use crate::{COMMANDS as ALL, Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
     cmd("playlist.duplicateClip", "Duplicate clip", "", "", "clip (the copy follows it on the same track)", duplicate_clip),
     cmd("playlist.sliceClip", "Slice clip", "", "", "clip, tick (song position inside the clip)", slice_clip),
+    cmd("playlist.moveClips", "Move clips", "", "", "clips (indexes), dstart? (ticks), dtrack? (tracks); the group keeps its shape", move_clips),
+    cmd("playlist.removeClips", "Delete clips", "", "", "clips (indexes)", remove_clips),
+    cmd("playlist.duplicateClips", "Duplicate clips", "", "", "clips (indexes; the copies follow the group's span)", duplicate_clips),
+    cmd("playlist.muteClips", "Mute clips", "", "", "clips (indexes), muted? (toggles when omitted)", mute_clips),
+    cmd("playlist.makeUnique", "Make clip unique", "", "", "clip (a pattern clip: it gets its own copy of the pattern)", make_unique),
+    cmd("playlist.soloTrack", "Solo playlist track", "", "", "track (mutes every other track; again unmutes them all)", solo_track),
+    cmd("transport.loop", "Set loop region", "", "", "start, end (ticks; song mode loops over the region)", set_loop),
+    cmd("transport.clearLoop", "Clear loop region", "", "", "", clear_loop),
     cmd("playlist.insertSpace", "Insert space", "", "", "tick, len (everything from tick on moves later)", |s, p| shift(s, p, true)),
     cmd("playlist.deleteSpace", "Delete space", "", "", "tick, len (clips starting in the range go; later ones move earlier)", |s, p| shift(s, p, false)),
     cmd("marker.add", "Add time marker", "", "Alt+T", "tick? (the playhead when omitted), name?", marker_add),
@@ -60,6 +68,119 @@ fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
     // The second half starts where the first stopped, in the source as well as in the song.
     clips.push(Clip { start: at, len: clip.len - head, offset: clip.offset.saturating_add(head), ..clip });
     Ok(json!({"clip": clips.len() - 1}))
+}
+
+/// The `clips` parameter: the clips it names, each once, in ascending order.
+fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
+    let list = p.get("clips").and_then(Value::as_array).filter(|l| !l.is_empty());
+    let list = list.ok_or_else(|| Error::BadParam("'clips' (a list of clip indexes, at least one) is required".into()))?;
+    let mut clips = list
+        .iter()
+        .map(|v| {
+            let i = v.as_u64().ok_or_else(|| Error::BadParam(format!("'clips' holds clip indexes, not {v}")))? as usize;
+            if i < s.project.clips.len() { Ok(i) } else { Err(missing("clip", i)) }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    clips.sort_unstable();
+    clips.dedup();
+    Ok(clips)
+}
+
+/// Moves a group of clips in time and across tracks. The group keeps its shape: it stops as a
+/// whole at the start of the song and at the first and last track.
+fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
+    let list = clip_list(s, p)?;
+    let delta = |key: &str| num(p, key).unwrap_or(0.0) as i64;
+    let last = i64::try_from(s.project.tracks.len().saturating_sub(1)).unwrap_or(i64::MAX);
+    let track = |c: &Clip| i64::try_from(c.track).unwrap_or(i64::MAX);
+    let chosen = || list.iter().filter_map(|i| s.project.clips.get(*i));
+    let first_start = chosen().map(|c| i64::from(c.start)).min().unwrap_or(0);
+    let (top, bottom) = (chosen().map(track).min().unwrap_or(0), chosen().map(track).max().unwrap_or(0));
+    let (dstart, dtrack) = (delta("dstart").max(-first_start), delta("dtrack").min(last.saturating_sub(bottom)).max(-top));
+    // Nothing to do is not an edit (a drag held against the edge asks for this every frame).
+    if dstart != 0 || dtrack != 0 {
+        let clips = &mut s.edit().clips;
+        for (_, clip) in clips.iter_mut().enumerate().filter(|(i, _)| list.binary_search(i).is_ok()) {
+            clip.start = i64::from(clip.start).saturating_add(dstart).clamp(0, i64::from(u32::MAX / 2)) as u32;
+            clip.track = track(clip).saturating_add(dtrack).clamp(0, last) as usize;
+        }
+    }
+    Ok(json!({"dstart": dstart, "dtrack": dtrack}))
+}
+
+fn remove_clips(s: &mut Session, p: &Value) -> Result<Value> {
+    let list = clip_list(s, p)?;
+    let mut at = 0;
+    s.edit().clips.retain(|_| {
+        at += 1;
+        list.binary_search(&(at - 1)).is_err()
+    });
+    Ok(json!({"removed": list.len()}))
+}
+
+/// Copies a group of clips to just after the span it covers, so repeating it tiles the song.
+fn duplicate_clips(s: &mut Session, p: &Value) -> Result<Value> {
+    let list = clip_list(s, p)?;
+    let chosen: Vec<Clip> = list.iter().filter_map(|i| s.project.clips.get(*i).cloned()).collect();
+    let from = chosen.iter().map(|c| c.start).min().unwrap_or(0);
+    let span = chosen.iter().map(Clip::end).max().unwrap_or(0).saturating_sub(from);
+    let clips = &mut s.edit().clips;
+    let first = clips.len();
+    clips.extend(chosen.into_iter().map(|c| Clip { start: c.start.saturating_add(span), ..c }));
+    Ok(json!({"clips": (first..clips.len()).collect::<Vec<_>>()}))
+}
+
+/// Mutes or unmutes a group of clips; with no `muted`, unmutes when all are muted, else mutes.
+fn mute_clips(s: &mut Session, p: &Value) -> Result<Value> {
+    let list = clip_list(s, p)?;
+    let all = list.iter().all(|i| s.project.clips.get(*i).is_some_and(|c| c.muted));
+    let muted = flag(p, "muted").unwrap_or(!all);
+    let clips = &mut s.edit().clips;
+    for (_, clip) in clips.iter_mut().enumerate().filter(|(i, _)| list.binary_search(i).is_ok()) {
+        clip.muted = muted;
+    }
+    Ok(json!({"muted": muted}))
+}
+
+/// Gives a pattern clip its own copy of its pattern (and selects the copy), so editing it leaves
+/// the other clips of that pattern alone.
+fn make_unique(s: &mut Session, p: &Value) -> Result<Value> {
+    let (i, clip) = clip_at(s, p)?;
+    let ClipSource::Pattern { index } = clip.source else { return Err(Error::BadParam(format!("clip {i} is not a pattern clip"))) };
+    let clone = ALL.iter().find(|c| c.id == "pattern.clone").ok_or_else(|| Error::UnknownCommand("pattern.clone".into()))?;
+    let made = (clone.run)(s, &json!({"pattern": index}))?;
+    let pattern = made["pattern"].as_u64().ok_or_else(|| Error::NotFound("the cloned pattern".into()))? as usize;
+    if let Some(clip) = s.edit().clips.get_mut(i) {
+        clip.source = ClipSource::Pattern { index: pattern };
+    }
+    Ok(json!({"pattern": pattern}))
+}
+
+/// Mutes every track but this one; when that is already so, unmutes them all.
+fn solo_track(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = p.get("track").and_then(Value::as_u64).ok_or_else(|| Error::BadParam("'track' (index) is required".into()))? as usize;
+    if i >= s.project.tracks.len() {
+        return Err(missing("track", i));
+    }
+    let solo = !s.project.tracks.iter().enumerate().all(|(j, t)| t.muted == (j != i));
+    for (j, track) in s.edit().tracks.iter_mut().enumerate() {
+        track.muted = solo && j != i;
+    }
+    Ok(json!({"solo": solo}))
+}
+
+fn set_loop(s: &mut Session, p: &Value) -> Result<Value> {
+    let (Some(start), Some(end)) = (tick(p, "start"), tick(p, "end")) else { return Err(Error::BadParam("'start' and 'end' (ticks) are required".into())) };
+    if end <= start {
+        return Err(Error::BadParam(format!("the loop must end after it starts ({start}–{end})")));
+    }
+    s.loop_range = Some((start, end));
+    Ok(json!({"start": start, "end": end}))
+}
+
+fn clear_loop(s: &mut Session, _: &Value) -> Result<Value> {
+    s.loop_range = None;
+    Ok(Value::Null)
 }
 
 fn shift(s: &mut Session, p: &Value, insert: bool) -> Result<Value> {
@@ -238,6 +359,105 @@ mod tests {
         run(&mut s, "playlist.deleteSpace", json!({"tick": 900, "len": 200}));
         assert_eq!(s.project.clips.iter().map(|c| c.start).collect::<Vec<_>>(), [384, 1336]);
         assert!(s.execute("playlist.insertSpace", &json!({"tick": 0, "len": 0})).is_err());
+    }
+
+    fn spans(s: &Session) -> Vec<(usize, u32)> {
+        s.project.clips.iter().map(|c| (c.track, c.start)).collect()
+    }
+
+    #[test]
+    fn clip_groups_move_duplicate_mute_and_go() {
+        let mut s = Session::default();
+        for (track, start) in [(0, 0), (1, 384), (2, 768)] {
+            run(&mut s, "playlist.addClip", json!({"track": track, "start": start}));
+        }
+        let moved = run(&mut s, "playlist.moveClips", json!({"clips": [1, 0, 1], "dstart": 96, "dtrack": 2}));
+        assert_eq!((moved["dstart"].as_i64(), moved["dtrack"].as_i64()), (Some(96), Some(2)));
+        assert_eq!(spans(&s), [(2, 96), (3, 480), (2, 768)]);
+        // The group stops as a whole at the song start and the first track, keeping its shape.
+        let moved = run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": -5000, "dtrack": -9}));
+        assert_eq!((moved["dstart"].as_i64(), moved["dtrack"].as_i64()), (Some(-96), Some(-2)));
+        assert_eq!(spans(&s), [(0, 0), (1, 384), (2, 768)]);
+        let last = s.project.tracks.len() - 1;
+        run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dtrack": 1e12}));
+        assert_eq!(spans(&s), [(last - 1, 0), (last, 384), (2, 768)]);
+        run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dtrack": -1e12}));
+        // A move that goes nowhere is not an undo step.
+        let revision = s.revision;
+        run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": -1, "dtrack": -1}));
+        assert_eq!(s.revision, revision);
+
+        // The copies follow the group's span (0 to 768) and are reported.
+        assert_eq!(run(&mut s, "playlist.duplicateClips", json!({"clips": [0, 1]}))["clips"], json!([3, 4]));
+        assert_eq!(spans(&s)[3..], [(0, 768), (1, 1152)]);
+
+        assert_eq!(run(&mut s, "playlist.muteClips", json!({"clips": [0, 3]}))["muted"], true);
+        assert_eq!(run(&mut s, "playlist.muteClips", json!({"clips": [0, 1]}))["muted"], true, "a mixed group mutes");
+        assert_eq!(s.project.clips.iter().map(|c| c.muted).collect::<Vec<_>>(), [true, true, false, true, false]);
+        assert_eq!(run(&mut s, "playlist.muteClips", json!({"clips": [0, 1, 3]}))["muted"], false);
+        run(&mut s, "playlist.muteClips", json!({"clips": [4], "muted": true}));
+        assert!(s.project.clips[4].muted && !s.project.clips[0].muted);
+
+        assert_eq!(run(&mut s, "playlist.removeClips", json!({"clips": [4, 0, 0]}))["removed"], 2);
+        assert_eq!(spans(&s), [(1, 384), (2, 768), (0, 768)]);
+
+        let before = s.project.clone();
+        for command in ["playlist.moveClips", "playlist.removeClips", "playlist.duplicateClips", "playlist.muteClips"] {
+            for bad in [json!({}), json!({"clips": []}), json!({"clips": [0, 3]}), json!({"clips": [-1]}), json!({"clips": ["a"]}), json!({"clips": 0})] {
+                assert!(s.execute(command, &bad).is_err(), "{command} {bad}");
+            }
+        }
+        assert_eq!(s.project, before, "a refused command changes nothing");
+    }
+
+    #[test]
+    fn a_clip_gets_its_own_pattern_and_a_track_solos() {
+        let mut s = Session::default();
+        run(&mut s, "channel.step", json!({"channel": 0, "step": 4}));
+        run(&mut s, "playlist.addClip", json!({"start": 0}));
+        run(&mut s, "playlist.addClip", json!({"start": 384}));
+        assert_eq!(run(&mut s, "playlist.makeUnique", json!({"clip": 1}))["pattern"], 1);
+        assert_eq!(s.project.clips.iter().map(|c| c.source.clone()).collect::<Vec<_>>(), [ClipSource::Pattern { index: 0 }, ClipSource::Pattern { index: 1 }]);
+        assert_eq!((s.project.patterns.len(), s.pattern), (2, 1));
+        assert_eq!(s.project.patterns[1].notes, s.project.patterns[0].notes);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((s.project.patterns.len(), &s.project.clips[1].source), (1, &ClipSource::Pattern { index: 0 }), "one undo step");
+        let stray = Clip { source: ClipSource::Automation { index: 0 }, ..s.project.clips[0].clone() };
+        s.edit().clips.push(stray);
+        for bad in [json!({"clip": 2}), json!({"clip": 9}), json!({})] {
+            assert!(s.execute("playlist.makeUnique", &bad).is_err(), "{bad}");
+        }
+        assert_eq!(s.project.patterns.len(), 1);
+
+        let muted = |s: &Session| s.project.tracks.iter().enumerate().filter(|(_, t)| t.muted).map(|(i, _)| i).collect::<Vec<_>>();
+        let others: Vec<usize> = (0..s.project.tracks.len()).filter(|i| *i != 2).collect();
+        assert_eq!(run(&mut s, "playlist.soloTrack", json!({"track": 2}))["solo"], true);
+        assert_eq!(muted(&s), others);
+        assert_eq!(run(&mut s, "playlist.soloTrack", json!({"track": 2}))["solo"], false, "again restores");
+        assert!(muted(&s).is_empty());
+        run(&mut s, "playlist.track", json!({"track": 2, "muted": true}));
+        run(&mut s, "playlist.soloTrack", json!({"track": 2}));
+        assert_eq!(muted(&s), others, "soloing a muted track unmutes it");
+        for bad in [json!({"track": 999}), json!({"track": -1}), json!({})] {
+            assert!(s.execute("playlist.soloTrack", &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_loop_region_is_session_state_that_survives_edits() {
+        let mut s = Session::default();
+        assert_eq!(s.inspect()["transport"]["loop"], Value::Null);
+        assert_eq!(run(&mut s, "transport.loop", json!({"start": 384, "end": 768})), json!({"start": 384, "end": 768}));
+        for bad in [json!({"start": 768, "end": 768}), json!({"start": 768, "end": 384}), json!({"start": 0}), json!({"end": 96}), json!({})] {
+            assert!(s.execute("transport.loop", &bad).is_err(), "{bad}");
+        }
+        run(&mut s, "playlist.addClip", json!({"start": 0}));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.inspect()["transport"]["loop"], json!({"start": 384, "end": 768}));
+        run(&mut s, "transport.clearLoop", json!({}));
+        assert_eq!((s.loop_range, &s.inspect()["transport"]["loop"]), (None, &Value::Null));
+        assert!(!s.can_undo(), "the loop is not a project edit");
+        run(&mut s, "transport.clearLoop", json!({}));
     }
 
     #[test]

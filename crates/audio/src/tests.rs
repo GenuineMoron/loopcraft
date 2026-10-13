@@ -415,3 +415,37 @@ fn parametric_eq_boosts_and_cuts_where_set() {
     let q = |q: f32| gain_at(&[(peq::FREQ + 1, 500.0), (peq::GAIN + 1, 12.0), (peq::Q + 1, q)], 1000.0);
     assert!(q(0.3) > q(8.0) + 3.0, "{} vs {}", q(0.3), q(8.0));
 }
+
+#[test]
+fn a_loop_region_wraps_the_playhead_and_retriggers_its_start() {
+    let mut p = kick_pattern();
+    p.tempo = 120.0;
+    // Kicks in bar 2 and bar 4 only: silence at 4 s can only be bar 3, a kick there only bar 2 again.
+    for start in [384, 1152] {
+        p.clips.push(Clip { track: 0, start, len: 384, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false });
+    }
+    let project = Arc::new(p);
+    let mut r = Renderer::new(project.clone(), bank(), 44100.0);
+    r.mode = PlayMode::Song;
+    r.set_loop(Some((384, 768)));
+    r.play();
+    let (mut left, mut block) = (Vec::new(), vec![0.0f32; 4410 * 2]);
+    for _ in 0..90 {
+        r.render(&mut block);
+        assert!(r.playing && r.pos_ticks() < 768.5, "the playhead stays inside the loop: {}", r.pos_ticks());
+        left.extend(block.chunks_exact(2).map(|f| f[0]));
+    }
+    let energy = |secs: f64| left[(secs * 44100.0) as usize..((secs + 0.05) * 44100.0) as usize].iter().map(|s| s * s).sum::<f32>();
+    assert_eq!(energy(0.5), 0.0, "bar 1 is empty");
+    for pass in [2.0, 4.0, 6.0, 8.0] {
+        assert!(energy(pass) > 1.0, "the kick at the loop start sounds at {pass} s");
+    }
+    // An empty or backwards range is no loop; pattern mode and offline export ignore the region.
+    r.set_loop(Some((768, 768)));
+    assert_eq!(r.wrap(), (0.0, Some(1536.0)));
+    r.set_loop(Some((384, 768)));
+    r.mode = PlayMode::Pattern(0);
+    assert_eq!(r.wrap(), (0.0, Some(384.0)));
+    let whole = render_offline(project, bank(), 8000, PlayMode::Song, 0.0).frames();
+    assert!((64000..64000 + 1024).contains(&whole), "export plays the four bars through once: {whole}");
+}
