@@ -52,6 +52,39 @@ pub(crate) enum PluginTarget {
     Effect(usize, usize),
 }
 
+/// What edits in the playlist and the piano roll snap to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Snap {
+    /// Each editor's own grid: steps in the piano roll, beats in the playlist.
+    Auto,
+    Step,
+    Beat,
+    Bar,
+    None,
+}
+
+impl Snap {
+    fn label(self) -> &'static str {
+        match self {
+            Snap::Auto => "Line",
+            Snap::Step => "Step",
+            Snap::Beat => "Beat",
+            Snap::Bar => "Bar",
+            Snap::None => "(none)",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Snap::Auto => Snap::Step,
+            Snap::Step => Snap::Beat,
+            Snap::Beat => Snap::Bar,
+            Snap::Bar => Snap::None,
+            Snap::None => Snap::Auto,
+        }
+    }
+}
+
 /// Height of a panel's header strip.
 const PANEL_HEADER: f32 = 24.0;
 
@@ -116,8 +149,8 @@ impl Row {
 
     fn close(&mut self, p: &egui::Painter) {
         if let Some((idx, start)) = self.open.take() {
-            let r = Rect::from_min_max(pos2(start - 4.0, self.top - 4.0), pos2(self.x + 1.0, self.top + self.height + 4.0));
-            p.set(idx, egui::epaint::RectShape::new(r, 5.0, t::INSET(), t::line(t::BORDER()), egui::StrokeKind::Inside));
+            let r = Rect::from_min_max(pos2(start - 3.0, self.top - 2.0), pos2(self.x, self.top + self.height + 2.0));
+            p.set(idx, egui::Shape::Vec(widgets::sunken_shapes(r, 5.0, t::INSET())));
             self.x += 2.0;
         }
     }
@@ -125,7 +158,7 @@ impl Row {
     /// Ends the open group and starts the next.
     fn group(&mut self, p: &egui::Painter) {
         self.close(p);
-        self.x += 8.0;
+        self.x += 7.0;
         self.open = Some((p.add(egui::Shape::Noop), self.x));
     }
 }
@@ -164,6 +197,9 @@ pub struct LoopcraftApp {
     pub(crate) playlist: playlist::View,
     pub(crate) dock: Dock,
     pub(crate) browser_tab: usize,
+    /// Snap setting for the editors.
+    pub(crate) snap: Snap,
+    scope: Vec<f32>,
 }
 
 impl LoopcraftApp {
@@ -189,6 +225,8 @@ impl LoopcraftApp {
             playlist: playlist::View::default(),
             dock: Dock { side_width: rack::WIDTH + 12.0, top_tab: Panel::Playlist, floating: [false; 4], was_open: [false; 4] },
             browser_tab: 0,
+            snap: Snap::Auto,
+            scope: Vec::new(),
         }
     }
 
@@ -229,6 +267,17 @@ impl LoopcraftApp {
                 self.status = e.to_string();
                 None
             }
+        }
+    }
+
+    /// The snap grid in ticks: `auto` is the calling editor's own grid.
+    pub(crate) fn snap_grid(&self, auto: u32, bar: u32) -> u32 {
+        match self.snap {
+            Snap::Auto => auto,
+            Snap::Step => STEP,
+            Snap::Beat => BEAT,
+            Snap::Bar => bar.max(1),
+            Snap::None => 1,
         }
     }
 
@@ -304,7 +353,8 @@ impl LoopcraftApp {
         }
         self.last_widgets = std::mem::take(&mut self.widgets);
         self.hint_shown = std::mem::take(&mut self.hint);
-        let (playing, tick, peaks) = self.session.with_renderer(|r| (r.playing, r.pos_ticks(), r.peaks.clone()));
+        let (playing, tick, peaks, scope) = self.session.with_renderer(|r| (r.playing, r.pos_ticks(), r.peaks.clone(), r.scope.clone()));
+        self.scope = scope;
         self.transport = Transport { playing, tick };
         self.meters.resize(peaks.len(), [0.0; 2]);
         for (m, p) in self.meters.iter_mut().zip(&peaks) {
@@ -380,60 +430,25 @@ impl LoopcraftApp {
         }
     }
 
-    /// The title row: brand, menus, the project name and, with custom chrome, the window buttons.
-    /// Its empty space drags the window; a double-click maximises.
-    fn title_bar(&mut self, ui: &mut egui::Ui, rect: Rect) {
+    /// Minimize, maximize and close at the right end of the bar (custom chrome only). Returns the
+    /// x where they begin, so the bar's own controls stop short of them.
+    fn window_buttons(&mut self, ui: &egui::Ui, bar: Rect) -> f32 {
+        if !self.chrome {
+            return bar.right();
+        }
+        const W: f32 = 42.0;
         let p = ui.painter().clone();
         let ctx = ui.ctx().clone();
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        if self.chrome {
-            let drag = widgets::hit(self, ui, "window.titlebar", rect, Sense::click_and_drag(), "");
-            if drag.double_clicked() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-            } else if drag.drag_started_by(egui::PointerButton::Primary) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
-        }
-        p.circle_filled(pos2(rect.left() + 16.0, rect.center().y), 5.0, t::ACCENT());
-        p.circle_filled(pos2(rect.left() + 16.0, rect.center().y), 2.0, t::APP_BAR());
-        p.text(pos2(rect.left() + 28.0, rect.center().y), Align2::LEFT_CENTER, "LoopCraft", t::font(12.5), t::APP_BAR_TEXT());
-        let mut menu_ui = ui.new_child(
-            egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(rect.left() + 100.0, rect.top() + 4.0), pos2(rect.left() + 620.0, rect.bottom() - 2.0))),
-        );
-        // The bar is dark in every theme: its menus keep light text.
-        let bar_hover = widgets::tint(t::APP_BAR(), 0.14);
-        let visuals = menu_ui.visuals_mut();
-        visuals.override_text_color = Some(t::APP_BAR_TEXT());
-        for w in [&mut visuals.widgets.hovered, &mut visuals.widgets.open, &mut visuals.widgets.active] {
-            w.weak_bg_fill = bar_hover;
-            w.bg_fill = bar_hover;
-        }
-        self.menus(&mut menu_ui);
-
-        let project = &self.session.project;
-        let name = match (&self.session.path, project.title.is_empty()) {
-            (Some(path), _) => std::path::Path::new(path).file_name().and_then(|f| f.to_str()).unwrap_or("Untitled").to_string(),
-            (None, false) => project.title.clone(),
-            (None, true) => "Untitled".to_string(),
-        };
-        let title = format!("{name}{}", if self.session.dirty { " •" } else { "" });
-        if rect.width() > 1100.0 {
-            p.text(rect.center(), Align2::CENTER_CENTER, title, t::font(12.0), t::APP_BAR_TEXT().gamma_multiply(0.7));
-        }
-
-        if !self.chrome {
-            return;
-        }
-        const W: f32 = 46.0;
         for (i, (id, hint)) in [("window.minimize", "Minimize"), ("window.maximize", "Maximize / restore"), ("window.close", "Close")].into_iter().enumerate() {
-            let r = Rect::from_min_max(pos2(rect.right() - W * (3 - i) as f32, rect.top()), pos2(rect.right() - W * (2 - i) as f32, rect.bottom()));
+            let r = Rect::from_min_max(pos2(bar.right() - W * (3 - i) as f32, bar.top()), pos2(bar.right() - W * (2 - i) as f32, bar.top() + 28.0));
             let resp = widgets::hit(self, ui, id, r, Sense::click(), hint);
             let close = i == 2;
             if resp.hovered() {
-                p.rect_filled(r, 0.0, if close { t::RECORD() } else { bar_hover });
+                p.rect_filled(r, 0.0, if close { t::RECORD() } else { widgets::tint(t::TOOLBAR(), 0.16) });
             }
-            let stroke = egui::Stroke::new(1.2, if resp.hovered() && close { egui::Color32::WHITE } else { t::APP_BAR_TEXT() });
-            let (c, s) = (r.center(), 5.0);
+            let stroke = egui::Stroke::new(1.2, if resp.hovered() && close { egui::Color32::WHITE } else { t::TEXT() });
+            let (c, s) = (r.center(), 4.5);
             match i {
                 0 => {
                     p.line_segment([c + vec2(-s, 0.0), c + vec2(s, 0.0)], stroke);
@@ -459,6 +474,7 @@ impl LoopcraftApp {
                 });
             }
         }
+        bar.right() - W * 3.0
     }
 
     /// With custom chrome the window has no system frame: its edges resize it.
@@ -485,28 +501,72 @@ impl LoopcraftApp {
         }
     }
 
+    /// The top bar, two rows read left to right. Row one: menus, transport, tempo, song position,
+    /// mode buttons, length, master volume, the output scope and engine read-out, then the window
+    /// buttons. Row two: the hint and project panel under the menus, then the window shortcuts,
+    /// snap, the pattern selector and undo / redo. Its empty space drags the window.
     fn toolbar(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(rect, 0.0, t::TOOLBAR());
+        let ctx = ui.ctx().clone();
+        widgets::shade(&p, rect, widgets::tint(t::TOOLBAR(), 0.1), widgets::tint(t::TOOLBAR(), -0.12));
+        p.line_segment([rect.left_top() + vec2(0.0, 0.5), rect.right_top() + vec2(0.0, 0.5)], t::line(widgets::tint(t::TOOLBAR(), 0.26)));
         p.line_segment([rect.left_bottom(), rect.right_bottom()], t::line(t::BORDER()));
-        let (title, tools) = rect.split_top_bottom_at_y(rect.top() + 30.0);
-        widgets::shade(&p, rect, widgets::tint(t::TOOLBAR(), 0.05), widgets::tint(t::TOOLBAR(), -0.06));
-        p.rect_filled(title, 0.0, t::APP_BAR());
-        self.title_bar(ui, title);
+        if self.chrome {
+            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            let drag = widgets::hit(self, ui, "window.titlebar", rect, Sense::click_and_drag(), "");
+            if drag.double_clicked() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            } else if drag.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+        }
+        let right = self.window_buttons(ui, rect);
         let project = self.session.project.clone();
+        const LEFT_W: f32 = 364.0;
+        let (y1, y2, h) = (rect.top() + 4.0, rect.top() + 40.0, 30.0);
+        let panel = |y: f32| Rect::from_min_size(pos2(rect.left() + 5.0, y - 2.0), vec2(LEFT_W, h + 4.0));
 
-        // One row of controls, laid out left to right in recessed groups.
-        let mut row = Row { x: tools.left() + 2.0, top: tools.top() + 7.0, height: 30.0, open: None };
-        let (top, height) = (row.top, row.height);
+        // Row one, left: the menus in their own recess.
+        widgets::sunken(&p, panel(y1), 5.0, t::INSET());
+        let mut menu_ui = ui.new_child(egui::UiBuilder::new().max_rect(panel(y1).shrink2(vec2(4.0, 5.0))));
+        self.menus(&mut menu_ui);
 
+        // Row two, left: the hint bar. At rest it names the project and counts elapsed time.
+        let hint = panel(y2);
+        widgets::sunken(&p, hint, 5.0, t::INSET_DARK());
+        let inner = hint.shrink2(vec2(8.0, 0.0));
+        if !self.status.is_empty() {
+            widgets::label(&p, inner, &self.status, 11.0, t::RECORD());
+        } else if !self.hint_shown.is_empty() {
+            widgets::label(&p, inner, &self.hint_shown, 11.0, t::TEXT());
+        } else {
+            let name = match (&self.session.path, project.title.is_empty()) {
+                (Some(path), _) => std::path::Path::new(path).file_name().and_then(|f| f.to_str()).unwrap_or("Untitled").to_string(),
+                (None, false) => project.title.clone(),
+                (None, true) => "Untitled".to_string(),
+            };
+            let secs = self.transport.tick * 60.0 / (f64::from(project.tempo.max(1.0)) * f64::from(PPQ));
+            let elapsed = format!("{}:{:02}:{:02}", (secs / 60.0) as u32, (secs % 60.0) as u32, (secs.fract() * 100.0) as u32);
+            p.with_clip_rect(inner).text(
+                inner.left_top() + vec2(0.0, 4.0),
+                Align2::LEFT_TOP,
+                format!("[{name}]{}", if self.session.dirty { " •" } else { "" }),
+                t::font(10.0),
+                t::TEXT_DIM(),
+            );
+            p.text(inner.left_bottom() - vec2(0.0, 3.0), Align2::LEFT_BOTTOM, elapsed, t::font(11.5), t::TEXT());
+        }
+
+        // Row one: transport and read-outs.
+        let mut row = Row { x: panel(y1).right() + 1.0, top: y1, height: h, open: None };
         row.group(&p);
-        let mode = row.slot(52.0, 0.0);
+        let mode = row.slot(50.0, 0.0);
         let resp = widgets::hit(self, ui, "transport.mode", mode, Sense::click(), "Pattern / song mode (L)");
-        widgets::sunken(&p, mode, 3.0, t::INSET_DARK());
+        widgets::sunken(&p, mode, 4.0, t::INSET_DARK());
         for (i, (text, on)) in [("PAT", !self.session.song_mode), ("SONG", self.session.song_mode)].into_iter().enumerate() {
-            let half = Rect::from_min_size(pos2(mode.left(), mode.top() + 15.0 * i as f32), vec2(mode.width(), 15.0)).shrink(2.0);
+            let half = Rect::from_min_size(pos2(mode.left() + 2.0, mode.top() + 2.0 + 13.0 * i as f32), vec2(mode.width() - 4.0, 13.0));
             if on {
-                widgets::raised(&p, half, 3.0, t::ACCENT(), false);
+                widgets::raised(&p, half, 2.0, t::ACCENT(), false);
             }
             p.text(half.center(), Align2::CENTER_CENTER, text, t::font(9.0), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
         }
@@ -514,30 +574,102 @@ impl LoopcraftApp {
             self.exec("transport.mode", json!({}));
         }
         let playing = self.transport.playing;
-        if widgets::icon_button(self, ui, "transport.play", row.slot(34.0, 0.0), Icon::Play, playing, t::LED(), "Play (Space)").clicked() {
+        if widgets::icon_button(self, ui, "transport.play", row.slot(32.0, 0.0), Icon::Play, playing, t::LED(), "Play (Space)").clicked() {
             self.exec("transport.play", json!({}));
         }
-        if widgets::icon_button(self, ui, "transport.stop", row.slot(34.0, 0.0), Icon::Stop, false, t::TEXT(), "Stop").clicked() {
+        if widgets::icon_button(self, ui, "transport.stop", row.slot(32.0, 0.0), Icon::Stop, false, t::TEXT(), "Stop").clicked() {
             self.exec("transport.stop", json!({}));
         }
-        widgets::icon_button(self, ui, "transport.record", row.slot(34.0, 0.0), Icon::Record, false, t::RECORD(), "Record");
-        let metronome = self.session.metronome;
-        if widgets::icon_button(self, ui, "options.metronome", row.slot(34.0, 0.0), Icon::Metronome, metronome, t::TEXT(), "Metronome (Ctrl+M)").clicked() {
-            self.exec("options.metronome", json!({}));
-        }
+        widgets::icon_button(self, ui, "transport.record", row.slot(32.0, 0.0), Icon::Record, false, t::RECORD(), "Record");
 
         row.group(&p);
-        let tempo = row.slot(84.0, 0.0);
+        let tempo = row.slot(78.0, 0.0);
         let resp = widgets::hit(self, ui, "transport.tempo", tempo, Sense::click_and_drag(), "Tempo: drag up or down");
-        widgets::lcd(&p, tempo, &format!("{:.3}", project.tempo), 14.0, t::ACCENT(), Align2::RIGHT_CENTER);
+        widgets::lcd(&p, tempo, &format!("{:.3}", project.tempo), 14.0, t::TEXT(), Align2::RIGHT_CENTER);
         if let Some(d) = widgets::drag_amount(ui, &resp, 1.0) {
             let key = self.drag_key("tempo");
             self.exec("transport.tempo", json!({"bpm": project.tempo + d * 0.5, "drag": key}));
         }
+
+        row.group(&p);
         let (bar_ticks, tick) = (f64::from(project.bar_ticks()), self.transport.tick);
         let time = format!("{}:{:02}:{:02}", (tick / bar_ticks) as u32 + 1, ((tick % bar_ticks) / f64::from(STEP)) as u32 + 1, (tick % f64::from(STEP)) as u32);
-        widgets::lcd(&p, row.slot(112.0, 0.0), &time, 19.0, t::TEXT(), Align2::RIGHT_CENTER);
+        let clock = row.slot(146.0, 0.0);
+        widgets::lcd(&p, clock, &time, 23.0, t::TEXT(), Align2::CENTER_CENTER);
+        p.text(clock.right_top() + vec2(-5.0, 3.0), Align2::RIGHT_TOP, "B:S:T", t::font(7.0), t::TEXT_DIM());
 
+        row.group(&p);
+        let metronome = self.session.metronome;
+        if widgets::icon_button(self, ui, "options.metronome", row.slot(32.0, 0.0), Icon::Metronome, metronome, t::TEXT(), "Metronome (Ctrl+M)").clicked() {
+            self.exec("options.metronome", json!({}));
+        }
+        if widgets::icon_button(self, ui, "transport.panic", row.slot(32.0, 0.0), Icon::Panic, false, t::TEXT(), "Stop sound (Ctrl+H)").clicked() {
+            self.exec("transport.panic", json!({}));
+        }
+
+        row.group(&p);
+        let bars = if self.session.song_mode {
+            project.song_len().div_ceil(project.bar_ticks())
+        } else {
+            project.pattern_len(self.session.pattern) / project.bar_ticks()
+        };
+        widgets::lcd(&p, row.slot(70.0, 0.0), &format!("{bars} bar{}", if bars == 1 { "" } else { "s" }), 11.0, t::TEXT_DIM(), Align2::CENTER_CENTER);
+
+        row.group(&p);
+        let vol = row.slot(86.0, 0.0);
+        let resp = widgets::hit(self, ui, "master.volume", vol, Sense::click_and_drag(), "Master volume");
+        let groove = Rect::from_center_size(vol.center(), vec2(vol.width() - 16.0, 4.0));
+        widgets::sunken(&p, groove, 2.0, t::FADER_SLOT());
+        let level = mixer::gain_to_fader(project.mixer.first().map_or(1.0, |m| m.volume));
+        p.rect_filled(Rect::from_min_max(groove.min, pos2(groove.left() + groove.width() * level, groove.bottom())).shrink(1.0), 1.0, t::ACCENT());
+        widgets::raised(
+            &p,
+            Rect::from_center_size(pos2(groove.left() + groove.width() * level, vol.center().y), vec2(9.0, 20.0)),
+            2.0,
+            t::FADER_CAP(),
+            resp.dragged(),
+        );
+        if let Some(ptr) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+            let key = self.drag_key("master.volume");
+            self.exec("mixer.set", json!({"insert": 0, "volume": mixer::fader_to_gain((ptr.x - groove.left()) / groove.width()), "drag": key}));
+        }
+        row.close(&p);
+
+        // Row one, right: scope and engine read-out, when there is room for them.
+        let stats = Rect::from_min_max(pos2(right - 176.0, y1), pos2(right - 8.0, y1 + h));
+        let scope = Rect::from_min_max(pos2(stats.left() - 112.0, y1), pos2(stats.left() - 6.0, y1 + h));
+        if scope.left() > row.x + 6.0 {
+            widgets::lcd(&p, scope, "", 10.0, t::TEXT(), Align2::LEFT_CENTER);
+            let n = self.scope.len().max(2) as f32;
+            let trace: Vec<egui::Pos2> = self
+                .scope
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    pos2(scope.left() + 4.0 + (scope.width() - 8.0) * i as f32 / n, scope.center().y - s.clamp(-1.0, 1.0) * (scope.height() / 2.0 - 3.0))
+                })
+                .collect();
+            if trace.len() > 1 {
+                p.with_clip_rect(scope).add(egui::Shape::line(trace, egui::Stroke::new(1.2, t::LED())));
+            } else {
+                p.line_segment(
+                    [scope.left_center() + vec2(4.0, 0.0), scope.right_center() - vec2(4.0, 0.0)],
+                    egui::Stroke::new(1.2, t::LED().gamma_multiply(0.6)),
+                );
+            }
+            widgets::lcd(&p, stats, "", 10.0, t::TEXT(), Align2::LEFT_CENTER);
+            widgets::meter(
+                &p,
+                Rect::from_min_size(stats.min + vec2(6.0, 5.0), vec2(10.0, stats.height() - 10.0)),
+                self.meters.first().copied().unwrap_or_default(),
+            );
+            let (voices, rate) = self.session.with_renderer(|r| (r.voice_count(), r.sample_rate() as u32));
+            p.text(stats.right_top() + vec2(-8.0, 4.0), Align2::RIGHT_TOP, format!("{voices} voices"), t::font(10.0), t::TEXT());
+            p.text(stats.right_bottom() + vec2(-8.0, -4.0), Align2::RIGHT_BOTTOM, format!("{rate} Hz"), t::font(10.0), t::TEXT_DIM());
+        }
+
+        // Row two: window shortcuts, snap, patterns, history.
+        let mut row = Row { x: hint.right() + 1.0, top: y2, height: h, open: None };
         row.group(&p);
         let v = self.session.view.clone();
         for (id, glyph, open, hint) in [
@@ -547,18 +679,32 @@ impl LoopcraftApp {
             ("view.mixer", Icon::Mixer, v.mixer, "View mixer (F9)"),
             ("view.browser", Icon::Browser, v.browser, "View browser (Alt+F8)"),
         ] {
-            if widgets::icon_button(self, ui, id, row.slot(34.0, 0.0), glyph, open, t::TEXT(), hint).clicked() {
+            if widgets::icon_button(self, ui, id, row.slot(32.0, 0.0), glyph, open, t::TEXT(), hint).clicked() {
                 self.exec(id, json!({}));
             }
+        }
+
+        row.group(&p);
+        let snap_rect = row.slot(96.0, 0.0);
+        let resp = widgets::hit(self, ui, "snap", snap_rect, Sense::click(), "Snap: what edits align to. Click for the next setting");
+        widgets::lcd(&p, snap_rect, "", 11.5, t::TEXT(), Align2::CENTER_CENTER);
+        p.text(snap_rect.left_center() + vec2(7.0, 0.0), Align2::LEFT_CENTER, "SNAP", t::font(8.0), t::TEXT_DIM());
+        p.text(snap_rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, self.snap.label(), t::font(11.5), t::TEXT());
+        if resp.clicked() {
+            self.snap = self.snap.next();
         }
 
         row.group(&p);
         if widgets::icon_button(self, ui, "pattern.prev", row.slot(20.0, 0.0), Icon::Left, false, t::TEXT(), "Previous pattern").clicked() {
             self.exec("pattern.select", json!({"delta": -1}));
         }
-        let name = row.slot(180.0, 0.0);
+        let name = row.slot(170.0, 0.0);
         let resp = widgets::hit(self, ui, "pattern.picker", name, Sense::click(), "Pattern selector: click to pick, F4 for a new pattern");
-        widgets::lcd(&p, name, project.patterns.get(self.session.pattern).map_or("", |pat| pat.name.as_str()), 12.0, t::TEXT(), Align2::LEFT_CENTER);
+        widgets::button_face(&p, name, &resp, t::RACK_BUTTON(), false);
+        let label = project.patterns.get(self.session.pattern).map_or("", |pat| pat.name.as_str());
+        let clip = p.with_clip_rect(name.shrink2(vec2(6.0, 0.0)));
+        clip.text(name.center() + vec2(0.0, 1.0), Align2::CENTER_CENTER, label, t::font(12.0), egui::Color32::from_black_alpha(140));
+        clip.text(name.center(), Align2::CENTER_CENTER, label, t::font(12.0), egui::Color32::WHITE);
         let mut pick = None;
         egui::Popup::menu(&resp).show(|ui| {
             for (i, pat) in project.patterns.iter().enumerate() {
@@ -574,27 +720,19 @@ impl LoopcraftApp {
         if widgets::icon_button(self, ui, "pattern.next", row.slot(20.0, 0.0), Icon::Right, false, t::TEXT(), "Next pattern").clicked() {
             self.exec("pattern.select", json!({"delta": 1}));
         }
-        if widgets::icon_button(self, ui, "pattern.add", row.slot(28.0, 0.0), Icon::Plus, false, t::TEXT(), "New pattern (F4)").clicked() {
+        if widgets::icon_button(self, ui, "pattern.add", row.slot(26.0, 0.0), Icon::Plus, false, t::TEXT(), "New pattern (F4)").clicked() {
             self.exec("pattern.add", json!({}));
         }
 
-        row.close(&p);
-        let x = row.x;
-        // The right end: output meter and engine read-out; the hint bar takes what is left between.
-        let master = Rect::from_min_max(pos2(tools.right() - 178.0, top), pos2(tools.right() - 8.0, top + height));
-        widgets::lcd(&p, master, "", 10.0, t::TEXT(), Align2::LEFT_CENTER);
-        widgets::meter(
-            &p,
-            Rect::from_min_size(master.min + vec2(6.0, 5.0), vec2(10.0, master.height() - 10.0)),
-            self.meters.first().copied().unwrap_or_default(),
-        );
-        let (voices, rate) = self.session.with_renderer(|r| (r.voice_count(), r.sample_rate() as u32));
-        p.text(master.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, format!("{voices} voices   {rate} Hz"), t::font(10.0), t::TEXT_DIM());
-        let hint = Rect::from_min_max(pos2(x + 8.0, top), pos2(master.left() - 8.0, top + height));
-        if hint.width() > 60.0 {
-            let (text, color) = if self.status.is_empty() { (self.hint_shown.as_str(), t::TEXT_DIM()) } else { (self.status.as_str(), t::RECORD()) };
-            widgets::lcd(&p, hint, text, 11.0, color, Align2::LEFT_CENTER);
+        row.group(&p);
+        let (can_undo, can_redo) = (self.session.can_undo(), self.session.can_redo());
+        for (id, glyph, enabled, hint) in [("edit.undo", Icon::Undo, can_undo, "Undo (Ctrl+Z)"), ("edit.redo", Icon::Redo, can_redo, "Redo (Ctrl+Shift+Z)")] {
+            let color = if enabled { t::TEXT() } else { t::TEXT_DIM().gamma_multiply(0.5) };
+            if widgets::icon_button(self, ui, id, row.slot(32.0, 0.0), glyph, false, color, hint).clicked() {
+                self.exec(id, json!({}));
+            }
         }
+        row.close(&p);
     }
 
     fn show_panel(&mut self, panel: Panel, ui: &mut egui::Ui) {
@@ -623,7 +761,8 @@ impl LoopcraftApp {
     /// A panel's header strip: its tabs on the left; float/dock and close on the right.
     fn panel_header(&mut self, ui: &egui::Ui, rect: Rect, tabs: &[Panel], active: Panel) {
         let p = ui.painter().with_clip_rect(rect);
-        widgets::shade(&p, rect, widgets::tint(t::WINDOW_TITLE(), 0.06), widgets::tint(t::WINDOW_TITLE(), -0.06));
+        widgets::shade(&p, rect, widgets::tint(t::WINDOW_TITLE(), 0.12), widgets::tint(t::WINDOW_TITLE(), -0.1));
+        p.line_segment([rect.left_top() + vec2(0.0, 0.5), rect.right_top() + vec2(0.0, 0.5)], t::line(egui::Color32::from_white_alpha(38)));
         p.line_segment([rect.left_bottom(), rect.right_bottom()], t::line(t::BORDER()));
         let mut x = rect.left() + 8.0;
         for &tab in tabs {
@@ -665,7 +804,9 @@ impl LoopcraftApp {
 
     /// A docked panel: frame, header and body laid into `rect`, so it follows the window size.
     fn docked(&mut self, ui: &mut egui::Ui, rect: Rect, tabs: &[Panel], active: Panel) {
-        ui.painter().rect_filled(rect.translate(vec2(0.0, 2.0)), 4.0, egui::Color32::from_black_alpha(50));
+        for (grow, alpha) in [(4.0, 14), (2.5, 22), (1.0, 34)] {
+            ui.painter().rect_filled(rect.expand(grow).translate(vec2(0.0, 2.0)), 4.0 + grow, egui::Color32::from_black_alpha(alpha));
+        }
         ui.painter().rect_filled(rect, 4.0, t::WINDOW());
         let (header, body) = rect.shrink(1.0).split_top_bottom_at_y(rect.top() + 1.0 + PANEL_HEADER);
         self.panel_header(ui, header, tabs, active);
@@ -765,7 +906,7 @@ impl LoopcraftApp {
         self.shortcuts(&ctx);
         let full = ui.max_rect();
         let (bar, mut ws) = full.split_top_bottom_at_y(full.top() + t::TOOLBAR_H);
-        ui.painter().rect_filled(ws, 0.0, t::WORKSPACE());
+        widgets::shade(ui.painter(), ws, widgets::tint(t::WORKSPACE(), 0.06), widgets::tint(t::WORKSPACE(), -0.14));
         if self.session.view.browser {
             let (side, rest) = ws.split_left_right_at_x(ws.left() + t::BROWSER_W);
             ws = rest;

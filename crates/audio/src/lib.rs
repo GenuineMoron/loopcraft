@@ -44,6 +44,8 @@ pub struct Renderer {
     bufs: Vec<[Vec<f32>; 2]>,
     /// Post-fader block peak per mixer insert (left, right).
     pub peaks: Vec<[f32; 2]>,
+    /// The last block of the master output, mono, thinned to about 128 points (for a scope).
+    pub scope: Vec<f32>,
     /// Click on every beat while playing (higher on the bar).
     pub metronome: bool,
     /// Sounding clicks: frames until it starts, seconds elapsed, pitch.
@@ -65,6 +67,7 @@ impl Renderer {
             fx: Vec::new(),
             bufs: Vec::new(),
             peaks: Vec::new(),
+            scope: Vec::new(),
             metronome: false,
             clicks: Vec::new(),
         }
@@ -317,6 +320,8 @@ impl Renderer {
             }
             *t < 0.08
         });
+        self.scope.clear();
+        self.scope.extend(l.iter().zip(r.iter()).step_by((frames / 128).max(1)).take(128).map(|(a, b)| (a + b) * 0.5));
         for ((o, l), r) in out.chunks_exact_mut(2).zip(l.iter()).zip(r.iter()) {
             o[0] = l.clamp(-1.0, 1.0);
             o[1] = r.clamp(-1.0, 1.0);

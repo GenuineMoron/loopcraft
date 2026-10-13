@@ -24,12 +24,19 @@ fn is_step_note(n: &Note) -> bool {
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let pattern = app.session.pattern;
+    let panel = ui.clip_rect();
+    widgets::shade(ui.painter(), panel, widgets::tint(t::RACK(), 0.07), widgets::tint(t::RACK(), -0.1));
     let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, project.channels.len() as f32 * ROW + 38.0), Sense::hover());
     let p = ui.painter().clone();
     let no_notes = Vec::new();
 
     for (i, ch) in project.channels.iter().enumerate() {
         let cy = rect.top() + 6.0 + ROW * (i as f32 + 0.5);
+        if i > 0 {
+            let y = cy - ROW / 2.0;
+            p.line_segment([pos2(rect.left() + 6.0, y), pos2(rect.right() - 6.0, y)], egui::Stroke::new(1.0, egui::Color32::from_black_alpha(34)));
+            p.line_segment([pos2(rect.left() + 6.0, y + 1.0), pos2(rect.right() - 6.0, y + 1.0)], egui::Stroke::new(1.0, egui::Color32::from_white_alpha(16)));
+        }
         let cell = |x: f32, w: f32, h: f32| Rect::from_min_size(pos2(rect.left() + x, cy - h / 2.0), vec2(w, h));
         let id = |what: &str| format!("rack.{i}.{what}");
 
@@ -78,6 +85,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             &ch.name,
             font(11.0),
             egui::Color32::from_black_alpha(110),
+        );
+        p.with_clip_rect(name.shrink(2.0)).text(
+            name.center() + vec2(2.0, 1.0),
+            Align2::CENTER_CENTER,
+            &ch.name,
+            font(11.0),
+            egui::Color32::from_black_alpha(150),
         );
         p.with_clip_rect(name.shrink(2.0)).text(name.center() + vec2(2.0, 0.0), Align2::CENTER_CENTER, &ch.name, font(11.0), egui::Color32::WHITE);
         if resp.clicked() {

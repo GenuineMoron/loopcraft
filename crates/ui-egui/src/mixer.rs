@@ -17,11 +17,11 @@ const FX_W: f32 = 190.0;
 const SLOTS: usize = 10;
 
 /// Fader travel ↔ gain: 80% of the travel is unity, the top is about +4 dB.
-fn fader_to_gain(pos: f32) -> f32 {
+pub(crate) fn fader_to_gain(pos: f32) -> f32 {
     (pos.clamp(0.0, 1.0) / 0.8).powi(2)
 }
 
-fn gain_to_fader(gain: f32) -> f32 {
+pub(crate) fn gain_to_fader(gain: f32) -> f32 {
     (gain.max(0.0).sqrt() * 0.8).clamp(0.0, 1.0)
 }
 
@@ -61,6 +61,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     let id = |what: &str| format!("mixer.{i}.{what}");
     let base = if selected { t::MIXER_SELECTED() } else { t::MIXER() };
     widgets::shade(&p, rect.shrink2(vec2(0.5, 0.0)), widgets::tint(base, 0.05), widgets::tint(base, -0.1));
+    p.line_segment([rect.left_top() + vec2(1.0, 0.0), rect.left_bottom() + vec2(1.0, 0.0)], line(egui::Color32::from_white_alpha(22)));
     p.line_segment([rect.right_top(), rect.right_bottom()], line(t::BORDER()));
 
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), 86.0));
@@ -99,7 +100,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
         app,
         ui,
         &id("pan"),
-        Rect::from_center_size(pos2(cx, head.bottom() + 32.0), vec2(22.0, 22.0)),
+        Rect::from_center_size(pos2(cx, head.bottom() + 32.0), vec2(26.0, 26.0)),
         (ins.pan + 1.0) / 2.0,
         0.5,
         "Mixer track panning",
@@ -114,11 +115,17 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     }
     let slot = Rect::from_min_max(pos2(travel.left() + 6.0, travel.top()), pos2(travel.left() + 9.0, travel.bottom()));
     widgets::sunken(&p, slot.expand2(vec2(1.0, 0.0)), 1.0, t::FADER_SLOT());
+    // Scale marks every 6 dB, longer at unity.
+    for db in [6.0f32, 0.0, -6.0, -12.0, -18.0, -24.0, -36.0, -48.0] {
+        let y = travel.bottom() - 5.0 - (travel.height() - 10.0) * gain_to_fader(10f32.powf(db / 20.0));
+        let len = if db == 0.0 { 5.0 } else { 3.0 };
+        p.line_segment([pos2(slot.left() - 2.0 - len, y), pos2(slot.left() - 2.0, y)], line(t::TEXT_DIM().gamma_multiply(if db == 0.0 { 0.9 } else { 0.45 })));
+    }
     widgets::meter(&p, Rect::from_min_max(pos2(travel.right() - 9.0, travel.top()), travel.right_bottom()), app.meters.get(i).copied().unwrap_or_default());
     let fader = Rect::from_min_max(travel.min, pos2(travel.right() - 11.0, travel.bottom()));
     let resp = widgets::hit(app, ui, &id("volume"), fader, Sense::click_and_drag(), "Mixer track volume: drag, double-click to reset");
     let pos = gain_to_fader(ins.volume);
-    let cap = Rect::from_center_size(pos2(slot.center().x, travel.bottom() - 5.0 - (travel.height() - 10.0) * pos), vec2(15.0, 10.0));
+    let cap = Rect::from_center_size(pos2(slot.center().x, travel.bottom() - 5.0 - (travel.height() - 10.0) * pos), vec2(15.0, 13.0));
     let cap_color = if i == 0 {
         t::LED()
     } else if resp.hovered() || resp.dragged() {
@@ -128,7 +135,9 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     };
     p.rect_filled(cap.translate(vec2(0.0, 2.0)), 2.0, egui::Color32::from_black_alpha(80));
     widgets::raised(&p, cap, 2.0, cap_color, false);
-    p.line_segment([cap.left_center() + vec2(2.0, 0.0), cap.right_center() - vec2(2.0, 0.0)], line(t::BORDER()));
+    for dy in [-2.5, 0.0, 2.5] {
+        p.line_segment([cap.left_center() + vec2(2.5, dy), cap.right_center() + vec2(-2.5, dy)], line(widgets::tint(cap_color, -0.45)));
+    }
     let new = if resp.double_clicked() {
         Some(0.8)
     } else {

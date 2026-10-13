@@ -97,6 +97,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let grid = Rect::from_min_max(ruler.left_bottom(), lane.right_top());
     let keys = Rect::from_min_max(pos2(rect.left(), grid.top()), grid.left_bottom());
     let (ppt, scroll, top_key) = (app.piano.px_per_tick, app.piano.scroll, app.piano.top_key);
+    let snap_to = app.snap_grid(STEP, project.bar_ticks());
     let x_of = |tick: f32| grid.left() + (tick - scroll) * ppt;
     let tick_of = |x: f32| scroll + (x - grid.left()) / ppt;
     let y_of = |key: f32| grid.top() + (top_key - key) * KEY_H;
@@ -239,7 +240,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 }
                 None => {
                     app.piano.selected.clear();
-                    let (start, key) = (snap(tick_of(origin.x), STEP), key_of(origin.y));
+                    let (start, key) = (snap(tick_of(origin.x), snap_to), key_of(origin.y));
                     let added = app.exec("note.add", json!({"channel": channel, "start": start, "key": key, "len": app.piano.note_len}));
                     (added.and_then(|v| v["index"].as_u64()).map(|i| i as usize), tick_of(origin.x) - start as f32, false)
                 }
@@ -254,7 +255,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let key = app.drag_key("note");
         match drag {
             Drag::Move { index, grab } => {
-                let (start, pitch) = (snap(tick_of(pos.x) - grab + STEP as f32 / 2.0, STEP), key_of(pos.y));
+                let (start, pitch) = (snap(tick_of(pos.x) - grab + snap_to as f32 / 2.0, snap_to), key_of(pos.y));
                 held_note = Some((channel, pitch));
                 let group = app.piano.selected.clone();
                 match notes.get(index) {
@@ -272,7 +273,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             Drag::Resize { index } => {
                 let start = notes.get(index).map_or(0, |n| n.start);
-                let len = snap(tick_of(pos.x) + STEP as f32 / 2.0, STEP).saturating_sub(start).max(STEP);
+                let len = snap(tick_of(pos.x) + snap_to as f32 / 2.0, snap_to).saturating_sub(start).max(snap_to);
                 app.piano.note_len = len;
                 app.exec("note.set", json!({"channel": channel, "index": index, "len": len, "drag": key}));
             }

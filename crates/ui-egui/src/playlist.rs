@@ -92,6 +92,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let y_of = |track: usize| grid.top() + track as f32 * TRACK_H - scroll_y;
     let track_of = |y: f32| (((y - grid.top() + scroll_y) / TRACK_H).max(0.0) as usize).min(project.tracks.len().saturating_sub(1));
     let bar = project.bar_ticks();
+    let snap_to = app.snap_grid(BEAT, bar);
 
     // Grid.
     let g = p.with_clip_rect(grid);
@@ -130,7 +131,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             continue;
         }
         let head = Rect::from_min_size(pos2(heads.left(), y), vec2(HEAD_W, TRACK_H));
-        widgets::shade(&h, head.shrink2(vec2(0.0, 0.5)), widgets::tint(t::TRACK_HEADER(), 0.05), widgets::tint(t::TRACK_HEADER(), -0.07));
+        widgets::shade(&h, head.shrink2(vec2(0.0, 0.5)), widgets::tint(t::TRACK_HEADER(), 0.1), widgets::tint(t::TRACK_HEADER(), -0.1));
+        h.line_segment([head.left_top() + vec2(0.0, 1.0), head.right_top() + vec2(0.0, 1.0)], line(egui::Color32::from_white_alpha(34)));
+        h.line_segment([head.left_bottom(), head.right_bottom()], line(t::BORDER()));
         h.rect_filled(Rect::from_min_size(head.min, vec2(4.0, TRACK_H)), 0.0, t::rgb_of(track.color));
         let name = if track.name.is_empty() { format!("Track {}", i + 1) } else { track.name.clone() };
         widgets::label(
@@ -162,12 +165,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let muted = clip.muted || project.tracks.get(clip.track).is_some_and(|tr| tr.muted);
         let body = if muted { color.gamma_multiply(0.3) } else { color.gamma_multiply(0.55) };
         g.rect_filled(cr, 3.0, body);
-        widgets::shade(&g, cr.shrink(1.0), widgets::tint(body, 0.08), widgets::tint(body, -0.14));
+        g.rect_filled(cr.translate(vec2(0.0, 1.5)), 3.0, egui::Color32::from_black_alpha(70));
+        g.rect_filled(cr, 3.0, body);
+        widgets::shade(&g, cr.shrink(1.0), widgets::tint(body, 0.1), widgets::tint(body, -0.18));
         g.rect_filled(
             Rect::from_min_size(cr.min, vec2(cr.width(), 10.0)),
             egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 },
             if muted { color.gamma_multiply(0.5) } else { color },
         );
+        g.line_segment([cr.left_top() + vec2(2.0, 1.5), cr.right_top() + vec2(-2.0, 1.5)], line(egui::Color32::from_white_alpha(if muted { 24 } else { 80 })));
         g.rect_stroke(cr, 3.0, line(t::BORDER()), StrokeKind::Inside);
         g.with_clip_rect(cr.intersect(grid)).text(cr.min + vec2(4.0, 5.0), Align2::LEFT_CENTER, name, font(9.0), t::TEXT_DARK());
         if let ClipSource::Pattern { index } = clip.source
@@ -192,7 +198,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Ruler: click or drag to move the song position.
     let resp = widgets::hit(app, ui, "playlist.ruler", ruler, Sense::click_and_drag(), "Song position: click or drag");
     if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
-        app.exec("transport.seek", json!({"tick": snap(tick_of(pos.x), BEAT)}));
+        app.exec("transport.seek", json!({"tick": snap(tick_of(pos.x), snap_to)}));
     }
 
     // Grid interaction.
@@ -217,13 +223,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         match drag {
             Drag::Move { clip, grab } => app.exec(
                 "playlist.setClip",
-                json!({"clip": clip, "start": snap(tick_of(pos.x) - grab + BEAT as f32 / 2.0, BEAT), "track": track_of(pos.y), "drag": key}),
+                json!({"clip": clip, "start": snap(tick_of(pos.x) - grab + snap_to as f32 / 2.0, snap_to), "track": track_of(pos.y), "drag": key}),
             ),
             Drag::Resize { clip } => {
                 let start = project.clips.get(clip).map_or(0, |c| c.start);
                 app.exec(
                     "playlist.setClip",
-                    json!({"clip": clip, "len": snap(tick_of(pos.x) + BEAT as f32 / 2.0, BEAT).saturating_sub(start).max(BEAT), "drag": key}),
+                    json!({"clip": clip, "len": snap(tick_of(pos.x) + snap_to as f32 / 2.0, snap_to).saturating_sub(start).max(snap_to), "drag": key}),
                 )
             }
         };
@@ -240,7 +246,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     }
                 }
                 None => {
-                    app.exec("playlist.addClip", json!({"track": track_of(pos.y), "start": snap(tick_of(pos.x), BEAT)}));
+                    app.exec("playlist.addClip", json!({"track": track_of(pos.y), "start": snap(tick_of(pos.x), snap_to)}));
                 }
             }
         }

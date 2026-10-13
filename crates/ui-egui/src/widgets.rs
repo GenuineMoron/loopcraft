@@ -39,71 +39,104 @@ pub fn tint(color: Color32, amount: f32) -> Color32 {
     mix(color, if amount >= 0.0 { Color32::WHITE } else { Color32::BLACK }, amount.abs())
 }
 
-/// A vertical gradient over `rect`.
-pub fn shade(p: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
+/// A vertical gradient over `rect`, as a shape.
+pub fn shade_shape(rect: Rect, top: Color32, bottom: Color32) -> Shape {
     let mut mesh = egui::Mesh::default();
     for (pos, color) in [(rect.left_top(), top), (rect.right_top(), top), (rect.right_bottom(), bottom), (rect.left_bottom(), bottom)] {
         mesh.colored_vertex(pos, color);
     }
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
-    p.add(Shape::mesh(mesh));
+    Shape::mesh(mesh)
 }
 
-/// A surface that stands out of the panel: lit from above, with a highlight along its upper
-/// edge and a dark outline; pushed in while `pressed`.
+/// A vertical gradient over `rect`.
+pub fn shade(p: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
+    p.add(shade_shape(rect, top, bottom));
+}
+
+/// A key standing out of the panel, the way hardware buttons do: a contact shadow underneath,
+/// a dark seam around it, a face lit from above with a bright upper edge and a shaded lower one.
+/// `pressed` pushes it in: the shadow goes and the light reverses.
 pub fn raised(p: &egui::Painter, rect: Rect, radius: f32, color: Color32, pressed: bool) {
-    p.rect_filled(rect, radius, color);
-    let inner = rect.shrink(1.0);
-    let (top, bottom) = if pressed { (tint(color, -0.2), tint(color, 0.02)) } else { (tint(color, 0.13), tint(color, -0.13)) };
-    if inner.height() > 3.0 {
-        shade(p, inner.shrink2(vec2(radius * 0.3, 0.0)), top, bottom);
+    if !pressed {
+        p.rect_filled(rect.translate(vec2(0.0, 1.5)), radius, Color32::from_black_alpha(64));
     }
-    if !pressed && inner.height() > 6.0 {
-        p.line_segment([inner.left_top() + vec2(radius * 0.6, 0.5), inner.right_top() + vec2(-radius * 0.6, 0.5)], line(tint(color, 0.3)));
+    p.rect_filled(rect, radius, t::BORDER());
+    let face = rect.shrink(1.0);
+    p.rect_filled(face, (radius - 1.0).max(0.0), color);
+    let (top, bottom) = if pressed { (tint(color, -0.26), tint(color, -0.04)) } else { (tint(color, 0.2), tint(color, -0.2)) };
+    let body = face.shrink2(vec2(radius * 0.45, 0.0));
+    if body.height() > 2.0 && body.width() > 1.0 {
+        shade(p, body, top, bottom);
     }
-    p.rect_stroke(rect, radius, line(t::BORDER()), StrokeKind::Inside);
+    if !pressed && face.height() > 7.0 {
+        let inset = radius * 0.7;
+        p.line_segment([face.left_top() + vec2(inset, 0.5), face.right_top() + vec2(-inset, 0.5)], line(tint(color, 0.42)));
+        p.line_segment([face.left_bottom() + vec2(inset, -0.5), face.right_bottom() + vec2(-inset, -0.5)], line(tint(color, -0.34)));
+    }
 }
 
-/// A recess in the panel: darker, with a shadow under its upper lip and a lit lower lip.
+/// The shapes of a recess cut into the panel: a dark well, the shadow its upper lip casts into
+/// it, a seam, and light catching the lower lip.
+pub fn sunken_shapes(rect: Rect, radius: f32, color: Color32) -> Vec<Shape> {
+    let inner = rect.shrink(1.0);
+    let lip = Rect::from_min_size(inner.min, vec2(inner.width(), 6.0f32.min(inner.height())));
+    vec![
+        Shape::line_segment([rect.left_bottom() + vec2(radius, 1.0), rect.right_bottom() + vec2(-radius, 1.0)], line(Color32::from_white_alpha(34))),
+        Shape::rect_filled(rect, radius, color),
+        shade_shape(lip.shrink2(vec2(radius * 0.4, 0.0)), Color32::from_black_alpha(120), Color32::TRANSPARENT),
+        Shape::rect_stroke(rect, radius, line(tint(t::BORDER(), -0.25)), StrokeKind::Inside),
+    ]
+}
+
+/// A recess in the panel (see [`sunken_shapes`]).
 pub fn sunken(p: &egui::Painter, rect: Rect, radius: f32, color: Color32) {
-    p.rect_filled(rect, radius, color);
-    let inner = rect.shrink(1.0);
-    shade(p, Rect::from_min_size(inner.min, vec2(inner.width(), 4.0f32.min(inner.height()))), Color32::from_black_alpha(70), Color32::TRANSPARENT);
-    p.rect_stroke(rect, radius, line(t::BORDER()), StrokeKind::Inside);
-    p.line_segment([rect.left_bottom() + vec2(radius, 0.5), rect.right_bottom() + vec2(-radius, 0.5)], line(Color32::from_white_alpha(20)));
+    p.extend(sunken_shapes(rect, radius, color));
 }
 
-/// A rotary knob over a normalised value: a dark cap with a light pointer, sitting in a rim.
-/// Returns the new value while dragged; double-click resets.
+/// A rotary knob over a normalised value, drawn as hardware: a shadow on the panel, a bezel lit
+/// from above, a dished cap and a white pointer. Returns the new value while dragged;
+/// double-click resets.
 pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, default: f32, hint: &str) -> Option<f32> {
     let resp = hit(app, ui, id, rect, Sense::click_and_drag(), hint);
     let p = ui.painter();
     let (c, r) = (rect.center(), rect.width().min(rect.height()) * 0.5 - 1.0);
-    let body = if resp.hovered() || resp.dragged() { tint(t::KNOB(), 0.12) } else { t::KNOB() };
-    p.circle_filled(c + vec2(0.0, 1.5), r, Color32::from_black_alpha(80));
+    let body = if resp.hovered() || resp.dragged() { tint(t::KNOB(), 0.14) } else { t::KNOB() };
+    p.circle_filled(c + vec2(0.0, 2.0), r + 0.5, Color32::from_black_alpha(85));
     p.circle_filled(c, r, t::BORDER());
-    p.circle_filled(c, r - 1.0, tint(body, -0.2));
-    p.circle_filled(c - vec2(0.0, r * 0.1), r - 1.8, body);
-    p.circle_filled(c - vec2(r * 0.15, r * 0.28), r * 0.45, tint(body, 0.1));
+    // Bezel: bright where the light lands, dark underneath.
+    p.circle_filled(c, r - 1.0, tint(body, -0.38));
+    p.circle_filled(c - vec2(0.0, 0.9), r - 1.3, tint(body, 0.34));
+    // Cap, dished: darker towards the lower rim, a soft sheen above centre.
+    let cap = r - 2.4;
+    p.circle_filled(c, cap, tint(body, -0.16));
+    p.circle_filled(c - vec2(0.0, cap * 0.1), cap * 0.92, body);
+    p.circle_filled(c - vec2(cap * 0.16, cap * 0.3), cap * 0.46, tint(body, 0.12));
     let angle = (-225.0 + value.clamp(0.0, 1.0) * 270.0).to_radians();
     let dir = vec2(angle.cos(), angle.sin());
-    p.line_segment([c + dir * (r * 0.25), c + dir * (r - 2.0)], Stroke::new(1.8, t::TEXT()));
+    p.line_segment([c + dir * (cap * 0.3) + vec2(0.0, 0.8), c + dir * (cap - 0.5) + vec2(0.0, 0.8)], Stroke::new(2.0, Color32::from_black_alpha(90)));
+    p.line_segment([c + dir * (cap * 0.3), c + dir * (cap - 0.5)], Stroke::new(1.8, Color32::WHITE));
     if resp.double_clicked() {
         return Some(default);
     }
     drag_amount(ui, &resp, 140.0).map(|d| (value + d).clamp(0.0, 1.0))
 }
 
-/// Paints a round light in a dark socket; lit, it glows and catches a highlight.
+/// Paints an indicator lamp set into the panel: a socket whose lower lip catches the light, and
+/// a lens that glows and shows a highlight when lit.
 pub fn light(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, on: bool) {
-    p.circle_filled(center, radius + 1.5, t::BORDER());
+    p.circle_filled(center + vec2(0.0, 0.9), radius + 2.0, Color32::from_white_alpha(36));
+    p.circle_filled(center, radius + 1.8, tint(t::BORDER(), -0.3));
     if on {
-        p.circle_filled(center, radius + 3.5, color.gamma_multiply(0.15));
-        p.circle_filled(center, radius, color);
-        p.circle_filled(center - vec2(radius * 0.25, radius * 0.3), radius * 0.4, tint(color, 0.5));
+        p.circle_filled(center, radius + 4.5, color.gamma_multiply(0.1));
+        p.circle_filled(center, radius + 3.0, color.gamma_multiply(0.14));
+        p.circle_filled(center, radius, tint(color, -0.18));
+        p.circle_filled(center - vec2(0.0, radius * 0.1), radius * 0.86, color);
+        p.circle_filled(center - vec2(radius * 0.22, radius * 0.34), radius * 0.36, tint(color, 0.65));
     } else {
         p.circle_filled(center, radius, t::LED_OFF());
+        p.circle_filled(center - vec2(radius * 0.22, radius * 0.34), radius * 0.3, tint(t::LED_OFF(), 0.16));
     }
 }
 
@@ -128,6 +161,9 @@ pub enum Icon {
     Left,
     Right,
     Metronome,
+    Undo,
+    Redo,
+    Panic,
 }
 
 /// Original line-art glyphs, drawn from primitives.
@@ -183,6 +219,18 @@ pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
             p.add(Shape::closed_line(vec![at(-0.25, -0.7), at(0.25, -0.7), at(0.6, 0.7), at(-0.6, 0.7)], stroke));
             p.line_segment([at(0.0, 0.45), at(0.45, -0.5)], stroke);
         }
+        Icon::Undo | Icon::Redo => {
+            // An arc over the top with an arrowhead where it lands.
+            let side = if icon == Icon::Undo { -1.0 } else { 1.0 };
+            let arc: Vec<Pos2> =
+                (0..=12).map(|i| std::f32::consts::PI * (1.0 + i as f32 / 12.0)).map(|a| at(-side * 0.55 * a.cos(), 0.2 + 0.6 * a.sin())).collect();
+            p.add(Shape::line(arc, stroke));
+            poly(&[at(side * 0.95, 0.05), at(side * 0.2, 0.05), at(side * 0.58, 0.7)]);
+        }
+        Icon::Panic => {
+            p.circle_stroke(c, s * 0.75, stroke);
+            p.line_segment([at(-0.5, -0.5), at(0.5, 0.5)], stroke);
+        }
         Icon::Plus => {
             bar(-0.5, -0.09, 0.5, 0.09);
             bar(-0.09, -0.5, 0.09, 0.5);
@@ -202,16 +250,21 @@ pub fn icon_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph:
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
     button_face(p, rect, &resp, t::BUTTON(), active);
-    let glyph_rect = rect.shrink(rect.height() * 0.25).translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
+    let glyph_rect = Rect::from_center_size(rect.center(), egui::Vec2::splat(rect.width().min(rect.height()) * 0.56))
+        .translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
     icon(p, glyph, glyph_rect, if active { t::TEXT_DARK() } else { color });
     resp
 }
 
-/// A recessed display showing `text` (tempo, song position, pattern name).
+/// A recessed display showing `text` (tempo, song position, pattern name), behind glass.
 pub fn lcd(p: &egui::Painter, rect: Rect, text: &str, size: f32, color: Color32, align: Align2) {
     sunken(p, rect, 3.0, t::INSET_DARK());
     let inner = rect.shrink2(vec2(6.0, 0.0));
-    p.with_clip_rect(rect).text(align.pos_in_rect(&inner), align, text, font(size), color);
+    let clipped = p.with_clip_rect(rect);
+    clipped.text(align.pos_in_rect(&inner) + vec2(0.0, 1.0), align, text, font(size), Color32::from_black_alpha(110));
+    clipped.text(align.pos_in_rect(&inner), align, text, font(size), color);
+    let glass = Rect::from_min_max(rect.min + vec2(2.0, 1.5), pos2(rect.right() - 2.0, rect.center().y));
+    shade(p, glass, Color32::from_white_alpha(16), Color32::from_white_alpha(3));
 }
 
 /// Text clipped to `rect`, left-aligned and vertically centred.
