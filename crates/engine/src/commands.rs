@@ -102,6 +102,9 @@ pub const COMMANDS: &[Command] = &[
     cmd("view.pianoRoll", "Piano roll", "View/Piano roll", "F7", "open?", |s, p| toggle(s, p, |v| &mut v.piano_roll)),
     cmd("view.playlist", "Playlist", "View/Playlist", "F5", "open?", |s, p| toggle(s, p, |v| &mut v.playlist)),
     cmd("view.mixer", "Mixer", "View/Mixer", "F9", "open?", |s, p| toggle(s, p, |v| &mut v.mixer)),
+    cmd("options.theme", "Dark theme", "Options/Dark theme", "", "open? (true = dark, false = slate; toggles when omitted)", |s, p| {
+        toggle(s, p, |v| &mut v.dark)
+    }),
 ];
 
 // ---- parameter helpers ----

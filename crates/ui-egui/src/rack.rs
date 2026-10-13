@@ -26,8 +26,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let pattern = app.session.pattern;
     let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, project.channels.len() as f32 * ROW + 38.0), Sense::hover());
     let p = ui.painter().clone();
-    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, widgets::tint(t::RACK, -0.08));
-    widgets::shade(&p, rect.shrink2(vec2(0.0, 4.0)), widgets::tint(t::RACK, 0.05), widgets::tint(t::RACK, -0.08));
+    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, widgets::tint(t::RACK(), -0.08));
+    widgets::shade(&p, rect.shrink2(vec2(0.0, 4.0)), widgets::tint(t::RACK(), 0.05), widgets::tint(t::RACK(), -0.08));
     let no_notes = Vec::new();
 
     for (i, ch) in project.channels.iter().enumerate() {
@@ -53,7 +53,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
         let route = cell(72.0, 24.0, 18.0);
         let resp = widgets::hit(app, ui, &id("insert"), route, Sense::click_and_drag(), "Target mixer track: drag up or down");
-        widgets::lcd(&p, route, &if ch.insert == 0 { "—".to_string() } else { ch.insert.to_string() }, 10.0, t::TEXT, Align2::CENTER_CENTER);
+        widgets::lcd(&p, route, &if ch.insert == 0 { "—".to_string() } else { ch.insert.to_string() }, 10.0, t::TEXT(), Align2::CENTER_CENTER);
         if let Some(d) = widgets::drag_amount(ui, &resp, 8.0) {
             // Accumulate sub-step drags in egui's per-widget memory so slow drags still move.
             let acc = ui.data_mut(|data| {
@@ -72,7 +72,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
         let name = cell(100.0, 112.0, 22.0);
         let resp = widgets::hit(app, ui, &id("name"), name, Sense::click(), "Channel: click to open the instrument, right-click for more");
-        widgets::button_face(&p, name, &resp, t::RACK_BUTTON, false);
+        widgets::button_face(&p, name, &resp, t::RACK_BUTTON(), false);
         p.rect_filled(Rect::from_min_size(name.min, vec2(4.0, name.height())), egui::CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 }, t::rgb_of(ch.color));
         p.with_clip_rect(name.shrink(2.0)).text(
             name.center() + vec2(2.0, 1.0),
@@ -110,10 +110,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if widgets::hit(app, ui, &id("select"), select, Sense::click(), "Channel selector").clicked() {
             app.exec("channel.select", json!({"channel": i}));
         }
-        widgets::sunken(&p, select, 2.0, t::INSET_DARK);
+        widgets::sunken(&p, select, 2.0, t::INSET_DARK());
         if selected {
-            p.rect_filled(select.expand(2.0), 3.0, t::LED.gamma_multiply(0.18));
-            p.rect_filled(select.shrink(1.0), 1.0, t::LED);
+            p.rect_filled(select.expand(2.0), 3.0, t::LED().gamma_multiply(0.18));
+            p.rect_filled(select.shrink(1.0), 1.0, t::LED());
         }
 
         let notes = project.patterns.get(pattern).and_then(|pat| pat.notes.get(&ch.id)).unwrap_or(&no_notes);
@@ -124,10 +124,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 let resp = widgets::hit(app, ui, &id(&format!("step{step}")), r, Sense::click(), "Step: click to switch on, right-click to switch off");
                 let alt = step / 4 % 2 == 1;
                 let color = match (on, alt) {
-                    (true, false) => t::STEP_A_ON,
-                    (true, true) => t::STEP_B_ON,
-                    (false, false) => t::STEP_A,
-                    (false, true) => t::STEP_B,
+                    (true, false) => t::STEP_A_ON(),
+                    (true, true) => t::STEP_B_ON(),
+                    (false, false) => t::STEP_A(),
+                    (false, true) => t::STEP_B(),
                 };
                 if on {
                     p.rect_filled(r.expand(2.0), 4.0, color.gamma_multiply(0.14));
@@ -140,7 +140,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         } else {
             let r = Rect::from_min_max(cell(STEPS_X, 0.0, 22.0).min, pos2(rect.right() - 8.0, cy + 11.0));
             let resp = widgets::hit(app, ui, &id("notes"), r, Sense::click(), "Click to edit these notes in the piano roll");
-            widgets::sunken(&p, r, 2.0, t::INSET);
+            widgets::sunken(&p, r, 2.0, t::INSET());
             mini_notes(&p, r.shrink(2.0), notes, project.pattern_len(pattern), t::rgb_of(ch.color).gamma_multiply(1.4));
             if resp.clicked() {
                 app.exec("channel.select", json!({"channel": i}));
@@ -150,7 +150,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     let add = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 16.0), vec2(40.0, 20.0));
-    let resp = widgets::icon_button(app, ui, "rack.add", add, Icon::Plus, false, t::TEXT, "Add a channel");
+    let resp = widgets::icon_button(app, ui, "rack.add", add, Icon::Plus, false, t::TEXT(), "Add a channel");
     let mut kind = None;
     egui::Popup::menu(&resp).show(|ui| {
         for k in PluginKind::ALL.iter().filter(|k| k.is_generator()) {

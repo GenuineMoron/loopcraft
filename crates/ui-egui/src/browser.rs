@@ -9,8 +9,8 @@ use crate::LoopcraftApp;
 use crate::theme::{self as t, line};
 
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
-    ui.painter().rect_filled(rect, 0.0, t::INSET);
-    ui.painter().line_segment([rect.right_top(), rect.right_bottom()], line(t::BORDER));
+    ui.painter().rect_filled(rect, 0.0, t::INSET());
+    ui.painter().line_segment([rect.right_top(), rect.right_bottom()], line(t::BORDER()));
     let project = app.session.project.clone();
     let mut action: Option<(&str, Value)> = None;
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(6.0)));
@@ -22,8 +22,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
                 action = Some((command, params));
             }
         };
-        let section = |title: &str| egui::CollapsingHeader::new(egui::RichText::new(title).color(t::TEXT).strong()).default_open(true);
-        ui.label(egui::RichText::new("BROWSER").color(t::ACCENT).small());
+        let section = |title: &str| egui::CollapsingHeader::new(egui::RichText::new(title).color(t::TEXT()).strong()).default_open(true);
+        ui.label(egui::RichText::new("BROWSER").color(t::ACCENT()).small());
         section("Current project").show(ui, |ui| {
             section("Patterns").show(ui, |ui| {
                 for (i, pat) in project.patterns.iter().enumerate() {

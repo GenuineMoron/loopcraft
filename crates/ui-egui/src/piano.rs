@@ -71,9 +71,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, Sense::hover());
     let p = ui.painter().with_clip_rect(rect);
-    p.rect_filled(rect, 0.0, t::WINDOW);
+    p.rect_filled(rect, 0.0, t::WINDOW());
     let Some(ch) = project.channels.get(channel) else {
-        p.text(rect.center(), Align2::CENTER_CENTER, "Add a channel to edit its notes", font(12.0), t::TEXT_DIM);
+        p.text(rect.center(), Align2::CENTER_CENTER, "Add a channel to edit its notes", font(12.0), t::TEXT_DIM());
         return;
     };
     let no_notes = Vec::new();
@@ -94,13 +94,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
 
     // Corner: which channel is being edited.
-    widgets::label(&p, Rect::from_min_max(rect.min + vec2(6.0, 0.0), pos2(keys.right(), ruler.bottom())), &ch.name, 11.0, t::ACCENT);
-    widgets::label(&p, Rect::from_min_max(pos2(rect.left() + 6.0, lane.top()), pos2(keys.right(), lane.top() + 18.0)), "Velocity", 10.0, t::TEXT_DIM);
+    widgets::label(&p, Rect::from_min_max(rect.min + vec2(6.0, 0.0), pos2(keys.right(), ruler.bottom())), &ch.name, 11.0, t::ACCENT());
+    widgets::label(&p, Rect::from_min_max(pos2(rect.left() + 6.0, lane.top()), pos2(keys.right(), lane.top() + 18.0)), "Velocity", 10.0, t::TEXT_DIM());
 
     // Rows and keyboard.
     let g = p.with_clip_rect(grid);
     let k = p.with_clip_rect(keys);
-    g.rect_filled(grid, 0.0, t::GRID);
+    g.rect_filled(grid, 0.0, t::GRID());
     let rows = (grid.height() / KEY_H).ceil() as i32 + 1;
     for row in 0..rows {
         let key = top_key as i32 - row;
@@ -109,65 +109,65 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         let y = y_of(key as f32);
         if is_black(key) {
-            g.rect_filled(Rect::from_min_max(pos2(grid.left(), y), pos2(grid.right(), y + KEY_H)), 0.0, t::GRID_BLACK_KEY);
+            g.rect_filled(Rect::from_min_max(pos2(grid.left(), y), pos2(grid.right(), y + KEY_H)), 0.0, t::GRID_BLACK_KEY());
         }
         if key % 12 == 0 {
-            g.line_segment([pos2(grid.left(), y + KEY_H), pos2(grid.right(), y + KEY_H)], line(t::GRID_BAR));
+            g.line_segment([pos2(grid.left(), y + KEY_H), pos2(grid.right(), y + KEY_H)], line(t::GRID_BAR()));
         }
         let key_rect = Rect::from_min_size(pos2(keys.left(), y), vec2(KEYS_W, KEY_H));
         let sounding = app.piano.previewing == Some((channel, key as u8));
         // White rows span the keyboard; black keys are shorter and sit on top, like the real thing.
         let white = key_rect.shrink2(vec2(0.0, 0.5));
-        k.rect_filled(white, 0.0, if sounding && !is_black(key) { t::ACCENT } else { WHITE_KEY });
+        k.rect_filled(white, 0.0, if sounding && !is_black(key) { t::ACCENT() } else { WHITE_KEY });
         k.rect_filled(Rect::from_min_max(pos2(white.right() - 3.0, white.top()), white.max), 0.0, egui::Color32::from_black_alpha(40));
         if is_black(key) {
             let black = Rect::from_min_size(white.min, vec2(KEYS_W * 0.62, white.height()));
-            widgets::raised(&k, black, 1.0, if sounding { t::ACCENT } else { BLACK_KEY }, false);
+            widgets::raised(&k, black, 1.0, if sounding { t::ACCENT() } else { BLACK_KEY }, false);
         }
         if key % 12 == 0 {
-            k.text(key_rect.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, key_name(key as u8), font(9.0), t::TEXT_DARK);
+            k.text(key_rect.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, key_name(key as u8), font(9.0), t::TEXT_DARK());
         }
     }
 
     // Time lines and ruler.
     let r = p.with_clip_rect(ruler);
-    widgets::shade(&r, ruler, widgets::tint(t::RULER, 0.08), widgets::tint(t::RULER, -0.1));
+    widgets::shade(&r, ruler, widgets::tint(t::RULER(), 0.08), widgets::tint(t::RULER(), -0.1));
     let bar = project.bar_ticks();
     let first = (scroll / STEP as f32).floor().max(0.0) as u32;
     for step in first..first + (grid.width() / (STEP as f32 * ppt)).ceil() as u32 + 1 {
         let tick = step * STEP;
         let x = x_of(tick as f32);
         let color = if tick.is_multiple_of(bar) {
-            t::GRID_BAR
+            t::GRID_BAR()
         } else if tick.is_multiple_of(BEAT) {
-            t::GRID_LINE.gamma_multiply(0.8)
+            t::GRID_LINE().gamma_multiply(0.8)
         } else if STEP as f32 * ppt > 7.0 {
-            t::GRID_LINE
+            t::GRID_LINE()
         } else {
             continue;
         };
         g.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], line(color));
         if tick.is_multiple_of(bar) {
-            r.text(pos2(x + 3.0, ruler.center().y), Align2::LEFT_CENTER, (tick / bar + 1).to_string(), font(10.0), t::TEXT);
+            r.text(pos2(x + 3.0, ruler.center().y), Align2::LEFT_CENTER, (tick / bar + 1).to_string(), font(10.0), t::TEXT());
         }
     }
 
     // Ghost notes, then this channel's notes.
     if let Some(pat) = pat {
         for n in pat.notes.iter().filter(|(id, _)| **id != ch.id).flat_map(|(_, ns)| ns) {
-            g.rect_filled(note_rect(n), 2.0, t::TEXT_DIM.gamma_multiply(0.22));
+            g.rect_filled(note_rect(n), 2.0, t::TEXT_DIM().gamma_multiply(0.22));
         }
     }
     let color = t::rgb_of(ch.color).gamma_multiply(1.35);
     let v = p.with_clip_rect(lane);
-    v.rect_filled(lane, 0.0, t::INSET);
-    v.line_segment([lane.left_top(), lane.right_top()], line(t::BORDER));
+    v.rect_filled(lane, 0.0, t::INSET());
+    v.line_segment([lane.left_top(), lane.right_top()], line(t::BORDER()));
     for (i, n) in notes.iter().enumerate() {
         let nr = note_rect(n);
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
         widgets::raised(&g, nr, 2.0, color.gamma_multiply(0.55 + 0.45 * n.vel), false);
         if nr.width() > 26.0 {
-            g.with_clip_rect(nr.intersect(grid)).text(nr.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, key_name(n.key), font(9.0), t::TEXT_DARK);
+            g.with_clip_rect(nr.intersect(grid)).text(nr.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, key_name(n.key), font(9.0), t::TEXT_DARK());
         }
         let x = x_of(n.start as f32);
         let top = lane.bottom() - (lane.height() - 6.0) * n.vel;
@@ -179,7 +179,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if !app.session.song_mode && app.transport.playing {
         let x = x_of(app.transport.tick as f32);
         if x >= grid.left() {
-            p.line_segment([pos2(x, ruler.top()), pos2(x, lane.bottom())], Stroke::new(1.0, t::PLAYHEAD));
+            p.line_segment([pos2(x, ruler.top()), pos2(x, lane.bottom())], Stroke::new(1.0, t::PLAYHEAD()));
         }
     }
 

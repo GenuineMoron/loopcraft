@@ -53,11 +53,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, Sense::hover());
     let p = ui.painter().with_clip_rect(rect);
-    p.rect_filled(rect, 0.0, t::WINDOW);
+    p.rect_filled(rect, 0.0, t::WINDOW());
 
     // Pattern picker.
     let picker = Rect::from_min_size(rect.min, vec2(PICK_W, rect.height()));
-    p.rect_filled(picker, 0.0, t::INSET);
+    p.rect_filled(picker, 0.0, t::INSET());
     for (i, pat) in project.patterns.iter().enumerate() {
         let row = Rect::from_min_size(picker.min + vec2(4.0, 4.0 + 21.0 * i as f32), vec2(PICK_W - 8.0, 19.0));
         if row.bottom() > picker.bottom() {
@@ -69,15 +69,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             row,
             2.0,
             if selected {
-                t::WINDOW_TITLE
+                t::WINDOW_TITLE()
             } else if resp.hovered() {
-                t::WINDOW
+                t::WINDOW()
             } else {
-                t::INSET
+                t::INSET()
             },
         );
         p.rect_filled(Rect::from_min_size(row.min, vec2(4.0, row.height())), 1.0, t::rgb_of(pat.color));
-        widgets::label(&p, row.shrink2(vec2(9.0, 0.0)), &pat.name, 11.0, if selected { t::TEXT } else { t::TEXT_DIM });
+        widgets::label(&p, row.shrink2(vec2(9.0, 0.0)), &pat.name, 11.0, if selected { t::TEXT() } else { t::TEXT_DIM() });
         if resp.clicked() {
             app.exec("pattern.select", json!({"pattern": i}));
         }
@@ -95,27 +95,27 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     // Grid.
     let g = p.with_clip_rect(grid);
-    g.rect_filled(grid, 0.0, t::GRID);
+    g.rect_filled(grid, 0.0, t::GRID());
     let first_bar = (scroll / bar as f32).floor().max(0.0) as u32;
     let bars_visible = (grid.width() / (bar as f32 * ppt)).ceil() as u32 + 1;
     let r = p.with_clip_rect(ruler);
-    widgets::shade(&r, ruler, widgets::tint(t::RULER, 0.08), widgets::tint(t::RULER, -0.1));
+    widgets::shade(&r, ruler, widgets::tint(t::RULER(), 0.08), widgets::tint(t::RULER(), -0.1));
     // Thin the bar numbers out when zoomed far out.
     let label_every = ((36.0 / (bar as f32 * ppt)).ceil() as u32).max(1);
     for b in first_bar..first_bar + bars_visible {
         let x = x_of((b * bar) as f32);
         if b / 4 % 2 == 1 {
-            g.rect_filled(Rect::from_min_max(pos2(x, grid.top()), pos2(x_of(((b + 1) * bar) as f32), grid.bottom())), 0.0, t::GRID_ALT);
+            g.rect_filled(Rect::from_min_max(pos2(x, grid.top()), pos2(x_of(((b + 1) * bar) as f32), grid.bottom())), 0.0, t::GRID_ALT());
         }
         if bar as f32 * ppt > 28.0 {
             for beat in 1..project.beats_per_bar {
                 let bx = x_of((b * bar + beat * BEAT) as f32);
-                g.line_segment([pos2(bx, grid.top()), pos2(bx, grid.bottom())], line(t::GRID_LINE));
+                g.line_segment([pos2(bx, grid.top()), pos2(bx, grid.bottom())], line(t::GRID_LINE()));
             }
         }
-        g.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], line(t::GRID_BAR));
+        g.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], line(t::GRID_BAR()));
         if b % label_every == 0 {
-            r.text(pos2(x + 3.0, ruler.center().y), Align2::LEFT_CENTER, (b + 1).to_string(), font(10.0), if b % 4 == 0 { t::TEXT } else { t::TEXT_DIM });
+            r.text(pos2(x + 3.0, ruler.center().y), Align2::LEFT_CENTER, (b + 1).to_string(), font(10.0), if b % 4 == 0 { t::TEXT() } else { t::TEXT_DIM() });
         }
     }
 
@@ -130,8 +130,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             continue;
         }
         let head = Rect::from_min_size(pos2(heads.left(), y), vec2(HEAD_W, TRACK_H));
-        widgets::shade(&h, head.shrink2(vec2(0.0, 0.5)), widgets::tint(t::TRACK_HEADER, 0.08), widgets::tint(t::TRACK_HEADER, -0.1));
-        h.line_segment([head.left_top() + vec2(0.0, 1.0), head.right_top() + vec2(0.0, 1.0)], line(widgets::tint(t::TRACK_HEADER, 0.2)));
+        widgets::shade(&h, head.shrink2(vec2(0.0, 0.5)), widgets::tint(t::TRACK_HEADER(), 0.08), widgets::tint(t::TRACK_HEADER(), -0.1));
+        h.line_segment([head.left_top() + vec2(0.0, 1.0), head.right_top() + vec2(0.0, 1.0)], line(widgets::tint(t::TRACK_HEADER(), 0.2)));
         h.rect_filled(Rect::from_min_size(head.min, vec2(4.0, TRACK_H)), 0.0, t::rgb_of(track.color));
         let name = if track.name.is_empty() { format!("Track {}", i + 1) } else { track.name.clone() };
         widgets::label(
@@ -139,13 +139,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             Rect::from_min_max(head.min + vec2(9.0, 0.0), head.max - vec2(20.0, 0.0)),
             &name,
             11.0,
-            if track.muted { t::TEXT_DIM } else { t::TEXT },
+            if track.muted { t::TEXT_DIM() } else { t::TEXT() },
         );
         let led = Rect::from_center_size(pos2(head.right() - 10.0, head.center().y), vec2(11.0, 11.0));
         if heads.contains(led.center()) && widgets::led(app, ui, &format!("playlist.track{i}.mute"), led, !track.muted, "Mute / unmute this track").clicked() {
             app.exec("playlist.track", json!({"track": i, "muted": !track.muted}));
         }
-        g.line_segment([pos2(grid.left(), y + TRACK_H), pos2(grid.right(), y + TRACK_H)], line(t::GRID_LINE));
+        g.line_segment([pos2(grid.left(), y + TRACK_H), pos2(grid.right(), y + TRACK_H)], line(t::GRID_LINE()));
     }
 
     // Clips.
@@ -170,15 +170,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             if muted { color.gamma_multiply(0.5) } else { color },
         );
         g.line_segment([cr.left_top() + vec2(2.0, 1.5), cr.right_top() + vec2(-2.0, 1.5)], line(egui::Color32::from_white_alpha(if muted { 20 } else { 70 })));
-        g.rect_stroke(cr, 3.0, line(t::BORDER), StrokeKind::Inside);
-        g.with_clip_rect(cr.intersect(grid)).text(cr.min + vec2(4.0, 5.0), Align2::LEFT_CENTER, name, font(9.0), t::TEXT_DARK);
+        g.rect_stroke(cr, 3.0, line(t::BORDER()), StrokeKind::Inside);
+        g.with_clip_rect(cr.intersect(grid)).text(cr.min + vec2(4.0, 5.0), Align2::LEFT_CENTER, name, font(9.0), t::TEXT_DARK());
         if let ClipSource::Pattern { index } = clip.source
             && let Some(pat) = project.patterns.get(index)
         {
             let len = project.pattern_len(index);
             let notes: Vec<_> = pat.notes.values().flatten().cloned().collect();
             let inner = Rect::from_min_size(pos2(cr.left() - clip.offset as f32 * ppt, cr.top() + 12.0), vec2(len as f32 * ppt, cr.height() - 14.0));
-            rack::mini_notes(&g.with_clip_rect(cr.intersect(grid)), inner, &notes, len, t::TEXT.gamma_multiply(0.85));
+            rack::mini_notes(&g.with_clip_rect(cr.intersect(grid)), inner, &notes, len, t::TEXT().gamma_multiply(0.85));
         }
     }
 
@@ -186,8 +186,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if app.session.song_mode {
         let x = x_of(app.transport.tick as f32);
         if x >= grid.left() && x <= grid.right() {
-            p.line_segment([pos2(x, ruler.top()), pos2(x, grid.bottom())], Stroke::new(1.0, t::PLAYHEAD));
-            p.add(Shape::convex_polygon(vec![pos2(x - 5.0, ruler.top()), pos2(x + 5.0, ruler.top()), pos2(x, ruler.top() + 7.0)], t::PLAYHEAD, Stroke::NONE));
+            p.line_segment([pos2(x, ruler.top()), pos2(x, grid.bottom())], Stroke::new(1.0, t::PLAYHEAD()));
+            p.add(Shape::convex_polygon(vec![pos2(x - 5.0, ruler.top()), pos2(x + 5.0, ruler.top()), pos2(x, ruler.top() + 7.0)], t::PLAYHEAD(), Stroke::NONE));
         }
     }
 

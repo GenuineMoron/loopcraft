@@ -59,7 +59,7 @@ pub fn raised(p: &egui::Painter, rect: Rect, radius: f32, color: Color32, presse
     if !pressed {
         p.line_segment([inner.left_top() + vec2(radius * 0.6, 0.5), inner.right_top() + vec2(-radius * 0.6, 0.5)], line(tint(color, 0.16)));
     }
-    p.rect_stroke(rect, radius, line(t::BORDER), StrokeKind::Inside);
+    p.rect_stroke(rect, radius, line(t::BORDER()), StrokeKind::Inside);
 }
 
 /// A recess in the panel: dark, with a shadow under its upper lip and a lit lower lip.
@@ -67,7 +67,7 @@ pub fn sunken(p: &egui::Painter, rect: Rect, radius: f32, color: Color32) {
     p.rect_filled(rect, radius, color);
     let inner = rect.shrink(1.0);
     shade(p, Rect::from_min_size(inner.min, vec2(inner.width(), 5.0f32.min(inner.height()))), Color32::from_black_alpha(90), Color32::TRANSPARENT);
-    p.rect_stroke(rect, radius, line(t::BORDER), StrokeKind::Inside);
+    p.rect_stroke(rect, radius, line(t::BORDER()), StrokeKind::Inside);
     p.line_segment([rect.left_bottom() + vec2(radius, 0.5), rect.right_bottom() + vec2(-radius, 0.5)], line(Color32::from_white_alpha(22)));
 }
 
@@ -84,15 +84,15 @@ pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, d
         let points: Vec<Pos2> = (0..=20).map(|i| angle(to * i as f32 / 20.0)).map(|a| c + vec2(a.cos(), a.sin()) * (r - ring / 2.0)).collect();
         p.add(Shape::line(points, Stroke::new(ring, color)));
     };
-    arc(1.0, t::INSET_DARK);
-    arc(value, t::ACCENT);
+    arc(1.0, t::INSET_DARK());
+    arc(value, t::ACCENT());
     let cap = r - ring - 1.5;
-    let body = if resp.hovered() || resp.dragged() { tint(t::KNOB, 0.14) } else { t::KNOB };
+    let body = if resp.hovered() || resp.dragged() { tint(t::KNOB(), 0.14) } else { t::KNOB() };
     p.circle_filled(c + vec2(0.0, 1.0), cap, Color32::from_black_alpha(90));
     p.circle_filled(c, cap, tint(body, -0.18));
     p.circle_filled(c - vec2(0.0, cap * 0.1), cap - 0.6, body);
     let dir = vec2(angle(value).cos(), angle(value).sin());
-    p.line_segment([c + dir * (cap * 0.35), c + dir * (cap - 1.0)], Stroke::new(1.6, t::TEXT));
+    p.line_segment([c + dir * (cap * 0.35), c + dir * (cap - 1.0)], Stroke::new(1.6, t::TEXT()));
     if resp.double_clicked() {
         return Some(default);
     }
@@ -101,20 +101,20 @@ pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, d
 
 /// Paints a round light: a recessed socket, and when lit a glow and a specular highlight.
 pub fn light(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, on: bool) {
-    p.circle_filled(center, radius + 1.5, t::BORDER);
+    p.circle_filled(center, radius + 1.5, t::BORDER());
     if on {
         p.circle_filled(center, radius + 3.5, color.gamma_multiply(0.16));
         p.circle_filled(center, radius, color);
         p.circle_filled(center - vec2(radius * 0.25, radius * 0.3), radius * 0.4, tint(color, 0.55));
     } else {
-        p.circle_filled(center, radius, t::LED_OFF);
+        p.circle_filled(center, radius, t::LED_OFF());
     }
 }
 
 /// A small round on/off light. Returns the click response.
 pub fn led(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, on: bool, hint: &str) -> Response {
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
-    light(ui.painter(), rect.center(), rect.width().min(rect.height()) * 0.5 - 2.5, t::LED, on);
+    light(ui.painter(), rect.center(), rect.width().min(rect.height()) * 0.5 - 2.5, t::LED(), on);
     resp
 }
 
@@ -192,7 +192,7 @@ pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
 /// A push-button face: raised, brighter under the pointer, pushed in while held; amber when
 /// `active`.
 pub fn button_face(p: &egui::Painter, rect: Rect, resp: &Response, color: Color32, active: bool) {
-    let color = if active { t::ACCENT } else { color };
+    let color = if active { t::ACCENT() } else { color };
     raised(p, rect, 5.0, if resp.hovered() { tint(color, 0.1) } else { color }, resp.is_pointer_button_down_on());
 }
 
@@ -200,17 +200,17 @@ pub fn button_face(p: &egui::Painter, rect: Rect, resp: &Response, color: Color3
 pub fn icon_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph: Icon, active: bool, color: Color32, hint: &str) -> Response {
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
-    button_face(p, rect, &resp, t::BUTTON, active);
+    button_face(p, rect, &resp, t::BUTTON(), active);
     let glyph_rect = rect.shrink(rect.height() * 0.24).translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
     // A hairline of shadow under the glyph makes it read as engraved.
     icon(p, glyph, glyph_rect.translate(vec2(0.0, 1.0)), Color32::from_black_alpha(if active { 40 } else { 90 }));
-    icon(p, glyph, glyph_rect, if active { t::TEXT_DARK } else { color });
+    icon(p, glyph, glyph_rect, if active { t::TEXT_DARK() } else { color });
     resp
 }
 
 /// A recessed display showing `text` (tempo, song position, pattern name).
 pub fn lcd(p: &egui::Painter, rect: Rect, text: &str, size: f32, color: Color32, align: Align2) {
-    sunken(p, rect, 5.0, t::INSET_DARK);
+    sunken(p, rect, 5.0, t::INSET_DARK());
     let inner = rect.shrink2(vec2(6.0, 0.0));
     p.with_clip_rect(rect).text(align.pos_in_rect(&inner), align, text, font(size), color);
 }
@@ -222,12 +222,13 @@ pub fn label(p: &egui::Painter, rect: Rect, text: &str, size: f32, color: Color3
 
 /// A stereo peak meter (levels are linear gain): green, turning amber then red near the top.
 pub fn meter(p: &egui::Painter, rect: Rect, levels: [f32; 2]) {
-    sunken(p, rect, 1.0, t::FADER_SLOT);
+    sunken(p, rect, 1.0, t::FADER_SLOT());
     let inner = rect.shrink(1.0);
     let w = inner.width() / 2.0;
     let y_of = |frac: f32| inner.bottom() - inner.height() * frac;
     // -48 dB..+6 dB over the height, so 0 dB sits at 0.89.
-    let zones = [(0.0, 0.7, tint(t::METER_LOW, -0.3), t::METER_LOW), (0.7, 0.89, t::METER_LOW, t::METER_HIGH), (0.89, 1.0, t::METER_HIGH, t::RECORD)];
+    let zones =
+        [(0.0, 0.7, tint(t::METER_LOW(), -0.3), t::METER_LOW()), (0.7, 0.89, t::METER_LOW(), t::METER_HIGH()), (0.89, 1.0, t::METER_HIGH(), t::RECORD())];
     for (i, level) in levels.into_iter().enumerate() {
         let frac = ((20.0 * level.max(1e-6).log10() + 48.0) / 54.0).clamp(0.0, 1.0);
         let (x0, x1) = (inner.left() + w * i as f32 + 0.5, inner.left() + w * (i as f32 + 1.0) - 0.5);

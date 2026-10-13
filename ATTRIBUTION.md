@@ -10,6 +10,8 @@ cover every asset in the repository.
 
 | Asset | Author | Source | Licence |
 |---|---|---|---|
+| `assets/fonts/Inter-Regular.ttf` | The Inter Project Authors | https://github.com/rsms/inter | OFL-1.1 (`assets/fonts/OFL-Inter.txt`) |
+| `docs/images/dark-theme.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (LoopCraft in its dark theme with the demo song open) | MIT OR Apache-2.0 |
 | `docs/images/loopcraft-hero.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (LoopCraft with the built-in demo song "First Light": browser, playlist, channel rack and mixer) | MIT OR Apache-2.0 |
 | `docs/images/piano-roll.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The piano roll editing the demo song's lead melody, with ghost notes and the velocity lane) | MIT OR Apache-2.0 |
 | `docs/images/instrument-and-mixer.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Triple Osc instrument editor over the playlist, channel rack and mixer) | MIT OR Apache-2.0 |
@@ -23,7 +25,7 @@ Nothing here was traced, sampled or copied from another product.
 |---|---|---|
 | Toolbar and editor icons | `crates/ui-egui/src/widgets.rs` (`icon`) | Line-art glyphs drawn from rectangles, circles and triangles |
 | Knobs, LEDs, faders, meters, step buttons, piano keys | `crates/ui-egui/src/widgets.rs`, panel modules | Painted with egui primitives |
-| Colour scheme | `crates/ui-egui/src/theme.rs` | Our own palette: neutral dark surfaces, cyan and violet accents |
+| Colour scheme | `crates/ui-egui/src/theme.rs` | Our own palette in two themes (slate and dark), cyan and violet accents |
 | Drum sounds (kick, snare, clap, hats, tom) | `crates/audio/src/voice.rs` | Synthesised from sine sweeps and filtered noise; no samples |
 | Demo song "First Light" | `crates/engine/src/demo.rs` | Original composition, written as code; plays only LoopCraft's synthesised instruments |
 | Reverb | `crates/dsp/src/lib.rs` | Schroeder/Moorer comb-allpass design with the widely published public-domain delay tunings |

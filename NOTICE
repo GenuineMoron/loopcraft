@@ -9,5 +9,7 @@ docs/brand/LICENSE-brand.txt.
 
 Third-party material
 
-None: every bundled asset is original to LoopCraft. The per-file list (author, source, license)
-is in ATTRIBUTION.md.
+This product bundles third-party material under its own licenses, listed below. The per-file
+list (author, source, license) is in ATTRIBUTION.md.
+
+Inter (assets/fonts/Inter-Regular.ttf) — SIL Open Font License 1.1. See assets/fonts/OFL-Inter.txt.

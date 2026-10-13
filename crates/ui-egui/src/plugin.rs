@@ -60,15 +60,15 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
         Sense::hover(),
     );
     let p = ui.painter().clone();
-    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, widgets::tint(t::RACK, -0.1));
-    widgets::shade(&p, rect.shrink2(vec2(0.0, 4.0)), widgets::tint(t::RACK, 0.06), widgets::tint(t::RACK, -0.1));
+    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, widgets::tint(t::RACK(), -0.1));
+    widgets::shade(&p, rect.shrink2(vec2(0.0, 4.0)), widgets::tint(t::RACK(), 0.06), widgets::tint(t::RACK(), -0.1));
     let tag = format!("plugin.{target:?}");
     let mut top = rect.top() + 6.0;
 
     if sampler {
         let wave = Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, 66.0));
         let resp = widgets::hit(app, ui, &format!("{tag}.sample"), wave, Sense::click(), "Sample: click to load an audio file");
-        widgets::lcd(&p, wave, "", 10.0, t::TEXT, Align2::LEFT_TOP);
+        widgets::lcd(&p, wave, "", 10.0, t::TEXT(), Align2::LEFT_TOP);
         match app.session.sample(&plugin.sample) {
             Some(buf) => waveform(&p, wave.shrink(3.0), buf.channels.first().map_or(&[][..], Vec::as_slice)),
             None => {
@@ -77,12 +77,12 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
                     Align2::CENTER_CENTER,
                     if plugin.sample.is_empty() { "Click to load a sample" } else { "Sample not found — click to replace" },
                     font(11.0),
-                    t::TEXT_DIM,
+                    t::TEXT_DIM(),
                 );
             }
         }
         let file = std::path::Path::new(&plugin.sample).file_name().and_then(|f| f.to_str()).unwrap_or("");
-        p.text(wave.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, file, font(10.0), t::ACCENT);
+        p.text(wave.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, file, font(10.0), t::ACCENT());
         if resp.clicked()
             && let PluginTarget::Channel(i) = target
             && let Some(path) = app.pick(FileDialog::ImportAudio)
@@ -113,11 +113,11 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
                 new = Some((value + count - 1.0) % count);
             }
             let text = d.choices.get(value as usize).copied().unwrap_or("?");
-            widgets::lcd(&p, selector, text, 10.0, t::ACCENT, Align2::CENTER_CENTER);
+            widgets::lcd(&p, selector, text, 10.0, t::ACCENT(), Align2::CENTER_CENTER);
             String::new()
         };
-        p.text(pos2(cell.center().x, cell.top() + 48.0), Align2::CENTER_CENTER, d.name, font(10.0), t::TEXT);
-        p.text(pos2(cell.center().x, cell.top() + 61.0), Align2::CENTER_CENTER, shown, font(9.0), t::TEXT_DIM);
+        p.text(pos2(cell.center().x, cell.top() + 48.0), Align2::CENTER_CENTER, d.name, font(10.0), t::TEXT());
+        p.text(pos2(cell.center().x, cell.top() + 61.0), Align2::CENTER_CENTER, shown, font(9.0), t::TEXT_DIM());
         if let Some(v) = new {
             let (command, mut params) = param_command(target);
             params["param"] = json!(d.id);
@@ -136,7 +136,7 @@ pub fn waveform(p: &egui::Painter, rect: Rect, samples: &[f32]) {
         let (lo, hi) = chunk.iter().fold((0.0f32, 0.0f32), |(lo, hi), s| (lo.min(*s), hi.max(*s)));
         let px = rect.left() + x as f32;
         let y = |v: f32| rect.center().y - v.clamp(-1.0, 1.0) * rect.height() / 2.0;
-        p.line_segment([pos2(px, y(hi) - 0.5), pos2(px, y(lo) + 0.5)], egui::Stroke::new(1.0, t::LED));
+        p.line_segment([pos2(px, y(hi) - 0.5), pos2(px, y(lo) + 0.5)], egui::Stroke::new(1.0, t::LED()));
     }
 }
 

@@ -93,6 +93,12 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   </tr>
 </table>
 
+<p align="center">
+  <img alt="LoopCraft in its dark theme: the same windows on near-black surfaces with cyan and violet highlights" src="docs/images/dark-theme.png" width="80%">
+  <br>
+  <sub><b>Two themes.</b> Slate by default; Options ▸ Dark theme for late nights.</sub>
+</p>
+
 ## Build and run
 
 You need [Rust](https://rustup.rs/) 1.95 or newer. On Linux you also need the ALSA development
@@ -200,7 +206,7 @@ with its author, source and license in [ATTRIBUTION.md](ATTRIBUTION.md).
 
 LoopCraft ships no samples: its drum sounds are synthesised, and the demo song is an original
 composition written for it. Audio decoding uses the [Symphonia](https://github.com/pdeljanov/Symphonia)
-decoders (MPL-2.0); the interface is built with [egui](https://github.com/emilk/egui).
+decoders (MPL-2.0); the interface is built with [egui](https://github.com/emilk/egui) and set in [Inter](https://rsms.me/inter/) (SIL OFL 1.1).
 
 The ArtCraft name, wordmark and logos in [`docs/brand/`](docs/brand/) are trademarks of the
 ArtCraft Team and are not covered by this license. They may be used only unmodified, and only as

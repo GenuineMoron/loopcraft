@@ -63,11 +63,13 @@ pub struct View {
     pub piano_roll: bool,
     pub playlist: bool,
     pub mixer: bool,
+    /// The dark theme instead of the default slate one.
+    pub dark: bool,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { browser: true, channel_rack: true, piano_roll: false, playlist: true, mixer: true }
+        View { browser: true, channel_rack: true, piano_roll: false, playlist: true, mixer: true, dark: false }
     }
 }
 
