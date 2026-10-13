@@ -101,7 +101,7 @@ fn run(mut argv: impl Iterator<Item = String>) -> Result<(), String> {
             if args.has("--json") {
                 println!("{}", Session::default().control("engine.commands", &Value::Null).and_then(Result::ok).unwrap_or_default());
             } else {
-                for c in COMMANDS {
+                for c in COMMANDS.iter() {
                     println!("{:<22} {:<28} {}", c.id, c.label, c.params);
                 }
             }

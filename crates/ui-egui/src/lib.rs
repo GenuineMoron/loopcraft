@@ -580,14 +580,14 @@ impl LoopcraftApp {
             for top in ["File", "Edit", "Add", "Patterns", "View", "Options", "Tools", "Help"] {
                 ui.menu_button(top.to_uppercase(), |ui| {
                     let mut subs: Vec<&str> = Vec::new();
-                    for c in COMMANDS {
+                    for c in COMMANDS.iter() {
                         let Some(rest) = c.menu.strip_prefix(top).and_then(|r| r.strip_prefix('/')) else { continue };
                         match rest.split_once('/') {
                             None => item(ui, c, rest),
                             Some((sub, _)) if !subs.contains(&sub) => {
                                 subs.push(sub);
                                 ui.menu_button(sub, |ui| {
-                                    for c in COMMANDS {
+                                    for c in COMMANDS.iter() {
                                         if let Some(leaf) = c
                                             .menu
                                             .strip_prefix(top)

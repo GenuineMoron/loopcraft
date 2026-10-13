@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::{Error, PROJECT_EXTENSION, Result, Session, Theme, View, demo};
 
+#[derive(Clone, Copy)]
 pub struct Command {
     pub id: &'static str,
     pub label: &'static str,
@@ -24,7 +25,7 @@ pub struct Command {
     pub run: fn(&mut Session, &Value) -> Result<Value>,
 }
 
-const fn cmd(
+pub(crate) const fn cmd(
     id: &'static str,
     label: &'static str,
     menu: &'static str,
@@ -35,12 +36,12 @@ const fn cmd(
     Command { id, label, menu, shortcut, params, history: true, run }
 }
 
-const fn no_history(mut c: Command) -> Command {
+pub(crate) const fn no_history(mut c: Command) -> Command {
     c.history = false;
     c
 }
 
-pub const COMMANDS: &[Command] = &[
+pub const CORE: &[Command] = &[
     no_history(cmd("file.new", "New", "File/New", "Ctrl+N", "", file_new)),
     no_history(cmd("file.newFromTemplate", "Empty project", "File/New from template/Empty", "", "template? (basic|empty)", file_new_from_template)),
     no_history(cmd("file.open", "Open…", "File/Open…", "Ctrl+O", "path", file_open)),
@@ -185,35 +186,35 @@ pub const COMMANDS: &[Command] = &[
 
 // ---- parameter helpers ----
 
-fn num(p: &Value, key: &str) -> Option<f64> {
+pub(crate) fn num(p: &Value, key: &str) -> Option<f64> {
     p.get(key).and_then(Value::as_f64)
 }
 
-fn need(p: &Value, key: &str) -> Result<f64> {
+pub(crate) fn need(p: &Value, key: &str) -> Result<f64> {
     num(p, key).ok_or_else(|| Error::BadParam(format!("'{key}' (number) is required")))
 }
 
-fn text<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)
 }
 
-fn flag(p: &Value, key: &str) -> Option<bool> {
+pub(crate) fn flag(p: &Value, key: &str) -> Option<bool> {
     p.get(key).and_then(Value::as_bool)
 }
 
 /// An index parameter; the selection when omitted.
-fn index(p: &Value, key: &str, default: usize) -> Result<usize> {
+pub(crate) fn index(p: &Value, key: &str, default: usize) -> Result<usize> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(v) => v.as_u64().map(|v| v as usize).ok_or_else(|| Error::BadParam(format!("'{key}' must be a non-negative integer"))),
     }
 }
 
-fn tick(p: &Value, key: &str) -> Option<u32> {
+pub(crate) fn tick(p: &Value, key: &str) -> Option<u32> {
     num(p, key).map(|v| v.clamp(0.0, f64::from(u32::MAX / 2)) as u32)
 }
 
-fn color(p: &Value) -> Result<Option<Rgb>> {
+pub(crate) fn color(p: &Value) -> Result<Option<Rgb>> {
     let Some(hex) = text(p, "color") else { return Ok(None) };
     let h = hex.trim_start_matches('#');
     let byte = |i: usize| h.get(i..i + 2).and_then(|s| u8::from_str_radix(s, 16).ok());
@@ -223,17 +224,17 @@ fn color(p: &Value) -> Result<Option<Rgb>> {
     }
 }
 
-fn missing(what: &str, i: usize) -> Error {
+pub(crate) fn missing(what: &str, i: usize) -> Error {
     Error::NotFound(format!("{what} {i}"))
 }
 
-fn set_f32(p: &Value, key: &str, target: &mut f32, min: f32, max: f32) {
+pub(crate) fn set_f32(p: &Value, key: &str, target: &mut f32, min: f32, max: f32) {
     if let Some(v) = num(p, key) {
         *target = (v as f32).clamp(min, max);
     }
 }
 
-fn set_common(p: &Value, name: &mut String, rgb: &mut Rgb, muted: &mut bool) -> Result<()> {
+pub(crate) fn set_common(p: &Value, name: &mut String, rgb: &mut Rgb, muted: &mut bool) -> Result<()> {
     if let Some(n) = text(p, "name") {
         *name = n.chars().take(64).collect();
     }
@@ -246,7 +247,7 @@ fn set_common(p: &Value, name: &mut String, rgb: &mut Rgb, muted: &mut bool) -> 
     Ok(())
 }
 
-fn plugin_kind(p: &Value, generator: bool) -> Result<PluginKind> {
+pub(crate) fn plugin_kind(p: &Value, generator: bool) -> Result<PluginKind> {
     let id = text(p, "kind").unwrap_or("sampler");
     PluginKind::from_id(id).filter(|k| k.is_generator() == generator).ok_or_else(|| {
         let known: Vec<_> = PluginKind::ALL.iter().filter(|k| k.is_generator() == generator).map(|k| k.id()).collect();
@@ -254,7 +255,7 @@ fn plugin_kind(p: &Value, generator: bool) -> Result<PluginKind> {
     })
 }
 
-fn set_plugin_param(plugin: &mut Plugin, p: &Value) -> Result<()> {
+pub(crate) fn set_plugin_param(plugin: &mut Plugin, p: &Value) -> Result<()> {
     let value = need(p, "value")? as f32;
     let i = match p.get("param") {
         Some(Value::String(id)) => plugin.kind.param_index(id),
@@ -267,24 +268,24 @@ fn set_plugin_param(plugin: &mut Plugin, p: &Value) -> Result<()> {
     }
 }
 
-fn channel_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Channel> {
+pub(crate) fn channel_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Channel> {
     let i = index(p, "channel", s.channel)?;
     s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))
 }
 
-fn pattern_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Pattern> {
+pub(crate) fn pattern_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Pattern> {
     let i = index(p, "pattern", s.pattern)?;
     s.edit().patterns.get_mut(i).ok_or_else(|| missing("pattern", i))
 }
 
 /// The addressed channel's notes in the addressed pattern.
-fn notes_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Vec<Note>> {
+pub(crate) fn notes_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Vec<Note>> {
     let ch = index(p, "channel", s.channel)?;
     let id = s.project.channels.get(ch).ok_or_else(|| missing("channel", ch))?.id;
     Ok(pattern_mut(s, p)?.notes.entry(id).or_default())
 }
 
-fn insert_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Insert> {
+pub(crate) fn insert_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Insert> {
     let i = index(p, "insert", s.insert)?;
     s.edit().mixer.get_mut(i).ok_or_else(|| missing("mixer track", i))
 }
@@ -304,7 +305,7 @@ fn file_open_demo(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-fn path_of(p: &Value) -> Result<&str> {
+pub(crate) fn path_of(p: &Value) -> Result<&str> {
     text(p, "path").filter(|p| !p.is_empty()).ok_or_else(|| Error::BadParam("'path' is required".into()))
 }
 
@@ -780,7 +781,7 @@ fn mixer_effect(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---- view ----
 
-fn toggle(s: &mut Session, p: &Value, pick: fn(&mut View) -> &mut bool) -> Result<Value> {
+pub(crate) fn toggle(s: &mut Session, p: &Value, pick: fn(&mut View) -> &mut bool) -> Result<Value> {
     let open = pick(&mut s.view);
     *open = flag(p, "open").unwrap_or(!*open);
     Ok(json!({"open": *open}))
