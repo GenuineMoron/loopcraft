@@ -176,6 +176,7 @@ const COMPRESSOR: &[ParamDesc] = &[
     p("attack", "Attack (ms)", 0.1, 200.0, 10.0),
     p("release", "Release (ms)", 10.0, 2000.0, 150.0),
     p("makeup", "Gain (dB)", 0.0, 24.0, 0.0),
+    choice("detector", "Detector", &["Input", "Sidechain"], 0.0),
 ];
 
 const FILTER: &[ParamDesc] =

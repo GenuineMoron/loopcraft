@@ -32,12 +32,17 @@ const MAX_VOICES: usize = 256;
 const ROUTED: usize = usize::MAX;
 
 /// Adds insert `from`'s block into insert `to`'s; stale or equal indexes do nothing.
-fn mix_into(bufs: &mut [[Vec<f32>; 2]], from: usize, to: usize, gain: f32) {
-    let Ok([src, dst]) = bufs.get_disjoint_mut([from, to]) else { return };
-    for (d, s) in dst.iter_mut().zip(src.iter()) {
+fn add_scaled(dst: &mut [Vec<f32>; 2], src: &[Vec<f32>; 2], gain: f32) {
+    for (d, s) in dst.iter_mut().zip(src) {
         for (d, s) in d.iter_mut().zip(s) {
             *d += s * gain;
         }
+    }
+}
+
+fn mix_into(bufs: &mut [[Vec<f32>; 2]], from: usize, to: usize, gain: f32) {
+    if let Ok([src, dst]) = bufs.get_disjoint_mut([from, to]) {
+        add_scaled(dst, src, gain);
     }
 }
 
@@ -57,6 +62,8 @@ pub struct Renderer {
     voices: Vec<Voice>,
     fx: Vec<FxChain>,
     bufs: Vec<[Vec<f32>; 2]>,
+    /// The sidechain bus of each insert: the sum of the sidechain-only sends into it.
+    keys: Vec<[Vec<f32>; 2]>,
     /// Routing scratch: the inserts in the order they render, and how many sends each still
     /// waits for ([`ROUTED`] once it is in the order).
     order: Vec<usize>,
@@ -90,6 +97,7 @@ impl Renderer {
             voices: Vec::new(),
             fx: Vec::new(),
             bufs: Vec::new(),
+            keys: Vec::new(),
             order: Vec::new(),
             waiting: Vec::new(),
             peaks: Vec::new(),
@@ -337,7 +345,8 @@ impl Renderer {
         let frames = out.len() / 2;
         let inserts = self.project.mixer.len().max(1);
         self.bufs.resize_with(inserts, Default::default);
-        for b in &mut self.bufs {
+        self.keys.resize_with(inserts, Default::default);
+        for b in self.bufs.iter_mut().chain(&mut self.keys) {
             for side in b.iter_mut() {
                 side.clear();
                 side.resize(frames, 0.0);
@@ -369,10 +378,10 @@ impl Renderer {
 
         self.fx.resize_with(inserts, FxChain::default);
         let tempo = project.tempo;
-        let strip = |index: usize, buf: &mut [Vec<f32>; 2], fx: &mut FxChain, peak: &mut [f32; 2]| {
+        let strip = |index: usize, buf: &mut [Vec<f32>; 2], key: &[Vec<f32>; 2], fx: &mut FxChain, peak: &mut [f32; 2]| {
             let Some(ins) = mixer.get(index) else { return };
             let [l, r] = buf;
-            fx.process(&ins.effects, l, r, self.sample_rate, tempo);
+            fx.process(&ins.effects, l, r, key, self.sample_rate, tempo);
             let (pl, pr) = pan_gains(ins.pan);
             let gain = if project.insert_audible(index) { ins.volume.clamp(0.0, 4.0) } else { 0.0 };
             *peak = [0.0; 2];
@@ -413,12 +422,15 @@ impl Renderer {
                 continue;
             };
             at += 1;
-            if let (Some(buf), Some(fx), Some(peak)) = (self.bufs.get_mut(i), self.fx.get_mut(i), self.peaks.get_mut(i)) {
-                strip(i, buf, fx, peak);
+            if let (Some(buf), Some(key), Some(fx), Some(peak)) = (self.bufs.get_mut(i), self.keys.get(i), self.fx.get_mut(i), self.peaks.get_mut(i)) {
+                strip(i, buf, key, fx, peak);
             }
             for s in sends(i) {
                 let Some(n) = waiting.get_mut(s.to).filter(|n| **n != ROUTED) else { continue };
-                mix_into(&mut self.bufs, i, s.to, s.level.min(1.0));
+                match (s.sidechain, self.bufs.get(i), self.keys.get_mut(s.to)) {
+                    (true, Some(src), Some(key)) => add_scaled(key, src, s.level.min(1.0)),
+                    _ => mix_into(&mut self.bufs, i, s.to, s.level.min(1.0)),
+                }
                 *n = n.saturating_sub(1);
                 if *n == 0 {
                     *n = ROUTED;
@@ -430,8 +442,9 @@ impl Renderer {
             }
         }
         let Some(master) = self.bufs.first_mut() else { return };
-        if let (Some(fx), Some(peak)) = (self.fx.get_mut(0), self.peaks.get_mut(0)) {
-            strip(0, master, fx, peak);
+        // Nothing sends to the master's sidechain bus: its key is silence.
+        if let (Some(key), Some(fx), Some(peak)) = (self.keys.first(), self.fx.get_mut(0), self.peaks.get_mut(0)) {
+            strip(0, master, key, fx, peak);
         }
         let [l, r] = master;
         // The metronome goes straight to the output: it is never part of the mix or its meters.

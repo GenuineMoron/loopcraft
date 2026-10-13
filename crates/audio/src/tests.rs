@@ -183,7 +183,7 @@ fn sent(insert: usize, to: &[(usize, f32)]) -> Project {
     let mut p = kick_pattern();
     p.channels[0].insert = insert;
     p.mixer[insert].to_master = false;
-    p.mixer[insert].sends = to.iter().map(|&(to, level)| Send { to, level }).collect();
+    p.mixer[insert].sends = to.iter().map(|&(to, level)| Send { to, level, sidechain: false }).collect();
     p
 }
 
@@ -231,6 +231,34 @@ fn feedback_loops_and_stale_sends_in_a_file_render_finite_audio() {
     // Inserts can vanish under a playing renderer.
     p.mixer.truncate(2);
     assert!(pattern(&p).channels.iter().flatten().all(|s| s.is_finite()));
+}
+
+#[test]
+fn a_sidechained_compressor_ducks_on_the_beats_and_the_send_stays_out_of_the_mix() {
+    use loopcraft_project::Send;
+    // The kick is heard nowhere: it only keys the compressor on the pad's insert.
+    let mut p = sent(1, &[]);
+    p.tempo = 120.0;
+    let pad = p.add_channel(Channel { plugin: Plugin::new(PluginKind::TripleOsc), insert: 2, ..Channel::default() });
+    let id = p.channels[pad].id;
+    p.patterns[0].notes.insert(id, vec![Note { len: 16 * STEP, ..Note::default() }]);
+    let keyed = plugin_with(PluginKind::Compressor, &[(0, -16.0), (1, 20.0), (2, 1.0), (3, 40.0), (5, 1.0)]);
+    p.mixer[2].effects = vec![EffectSlot { plugin: keyed, ..EffectSlot::default() }];
+    let alone = pattern(&p);
+    assert!(energy(&alone, 0.5, 0.55) > 0.1, "with nothing on the sidechain bus the pad plays untouched");
+
+    p.mixer[1].sends = vec![Send { to: 2, level: 1.0, sidechain: true }];
+    let ducked = pattern(&p);
+    for beat in 0..4 {
+        let t = f64::from(beat) * 0.5;
+        assert!(energy(&ducked, t + 0.01, t + 0.06) * 4.0 < energy(&alone, t + 0.01, t + 0.06), "ducked on beat {beat}");
+        assert!(energy(&ducked, t + 0.42, t + 0.48) > energy(&alone, t + 0.42, t + 0.48) * 0.8, "back up before beat {}", beat + 1);
+    }
+    p.mixer[2].effects[0].enabled = false;
+    assert_eq!(pattern(&p).channels, alone.channels, "the kick itself never reaches the pad's insert");
+    // An audio send of the same kick does.
+    p.mixer[1].sends[0].sidechain = false;
+    assert_ne!(pattern(&p).channels, alone.channels);
 }
 
 // ---- sampler depth, wavetable, parametric EQ ----
@@ -397,7 +425,7 @@ fn parametric_eq_boosts_and_cuts_where_set() {
         let mut r = l.clone();
         let mut chain = fx::FxChain::default();
         for (l, r) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
-            chain.process(&slot, l, r, sr, 120.0);
+            chain.process(&slot, l, r, &Default::default(), sr, 120.0);
         }
         assert_eq!(l, r, "both sides get the same curve");
         loopcraft_dsp::gain_to_db(l[11025..].iter().fold(0.0f32, |m, s| m.max(s.abs())) / 0.25)

@@ -292,17 +292,21 @@ pub fn label(p: &egui::Painter, rect: Rect, text: &str, size: f32, color: Color3
     p.with_clip_rect(rect).text(rect.left_center(), Align2::LEFT_CENTER, text, font(size), color);
 }
 
+/// How far up a meter `db` reads: -48 dB..+6 dB over the height, so 0 dB sits at 0.89.
+pub fn meter_frac(db: f32) -> f32 {
+    ((db + 48.0) / 54.0).clamp(0.0, 1.0)
+}
+
 /// A stereo peak meter (levels are linear gain): green, turning amber then red near the top.
 pub fn meter(p: &egui::Painter, rect: Rect, levels: [f32; 2]) {
     sunken(p, rect, 1.0, t::FADER_SLOT());
     let inner = rect.shrink(1.0);
     let w = inner.width() / 2.0;
     let y_of = |frac: f32| inner.bottom() - inner.height() * frac;
-    // -48 dB..+6 dB over the height, so 0 dB sits at 0.89.
     let zones =
         [(0.0, 0.7, tint(t::METER_LOW(), -0.3), t::METER_LOW()), (0.7, 0.89, t::METER_LOW(), t::METER_HIGH()), (0.89, 1.0, t::METER_HIGH(), t::RECORD())];
     for (i, level) in levels.into_iter().enumerate() {
-        let frac = ((20.0 * level.max(1e-6).log10() + 48.0) / 54.0).clamp(0.0, 1.0);
+        let frac = meter_frac(20.0 * level.max(1e-6).log10());
         let (x0, x1) = (inner.left() + w * i as f32 + 0.5, inner.left() + w * (i as f32 + 1.0) - 0.5);
         for (from, to, low, high) in zones {
             if frac > from {

@@ -65,7 +65,8 @@ impl FxChain {
             .collect();
     }
 
-    pub fn process(&mut self, effects: &[EffectSlot], l: &mut [f32], r: &mut [f32], sr: f32, tempo: f32) {
+    /// Runs the insert's effects over `l` and `r`; `key` is its sidechain bus.
+    pub fn process(&mut self, effects: &[EffectSlot], l: &mut [f32], r: &mut [f32], key: &[Vec<f32>; 2], sr: f32, tempo: f32) {
         self.sync(effects, sr);
         for ((kind, state), slot) in self.slots.iter_mut().zip(effects) {
             let kind = *kind;
@@ -126,8 +127,11 @@ impl FxChain {
                 }
                 (PluginKind::Compressor, State::Dynamics(c)) => {
                     let makeup = db_to_gain(p(4));
+                    // The detector hears the insert itself, or what the sidechain sends bring in.
+                    let mut keyed = (p(5) >= 0.5).then(|| key[0].iter().zip(&key[1]));
                     run(&mut |l, r| {
-                        let g = c.gain(l, r, p(0), p(1), p(2) / 1000.0, p(3) / 1000.0, sr) * makeup;
+                        let (a, b) = keyed.as_mut().map_or((l, r), |k| k.next().map_or((0.0, 0.0), |(a, b)| (*a, *b)));
+                        let g = c.gain(a, b, p(0), p(1), p(2) / 1000.0, p(3) / 1000.0, sr) * makeup;
                         (l * g, r * g)
                     });
                 }

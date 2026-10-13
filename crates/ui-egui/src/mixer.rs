@@ -3,10 +3,10 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use egui::{Align2, Pos2, Rect, Sense, Ui, pos2, vec2};
+use egui::{Align2, Pos2, Rect, Response, Sense, Ui, pos2, vec2};
 use loopcraft_engine::Session;
 use loopcraft_project::PluginKind;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
 use crate::{LoopcraftApp, PluginTarget, widgets};
@@ -33,6 +33,20 @@ pub fn insert_name(session: &Session, i: usize) -> String {
         _ if i == 0 => "Master".into(),
         _ => format!("Insert {i}"),
     }
+}
+
+/// A right-click menu of commands on `resp` (label, command, parameters): the one picked, if any.
+fn menu<const N: usize>(resp: &Response, items: impl FnOnce() -> [(&'static str, &'static str, Value); N]) -> Option<(&'static str, Value)> {
+    let mut picked = None;
+    resp.context_menu(|ui| {
+        for (label, command, params) in items() {
+            if ui.button(label).clicked() {
+                picked = Some((command, params));
+                ui.close();
+            }
+        }
+    });
+    picked
 }
 
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
@@ -67,11 +81,19 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     p.line_segment([rect.right_top(), rect.right_bottom()], line(t::BORDER()));
 
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), 86.0));
-    let head_resp = widgets::hit(app, ui, &id("select"), head, Sense::click(), "Mixer track: click to select and see its effects, double-click to rename");
+    let head_resp =
+        widgets::hit(app, ui, &id("select"), head, Sense::click(), "Mixer track: click to select and see its effects, double-click or right-click to rename");
     if head_resp.clicked() {
         app.exec("mixer.select", json!({"insert": i}));
     }
-    if head_resp.double_clicked() {
+    let mut rename = head_resp.double_clicked();
+    head_resp.context_menu(|ui| {
+        if ui.button("Rename…").clicked() {
+            rename = true;
+            ui.close();
+        }
+    });
+    if rename {
         let name = insert_name(&app.session, i);
         app.ask("Rename mixer track", &name, "mixer.set", json!({"insert": i}));
     }
@@ -129,28 +151,29 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
         let len = if db == 0.0 { 5.0 } else { 3.0 };
         p.line_segment([pos2(slot.left() - 2.0 - len, y), pos2(slot.left() - 2.0, y)], line(t::TEXT_DIM().gamma_multiply(if db == 0.0 { 0.9 } else { 0.45 })));
     }
-    widgets::meter(&p, Rect::from_min_max(pos2(travel.right() - 9.0, travel.top()), travel.right_bottom()), app.meters.get(i).copied().unwrap_or_default());
+    let meter = Rect::from_min_max(pos2(travel.right() - 9.0, travel.top()), travel.right_bottom());
+    widgets::meter(&p, meter, app.meters.get(i).copied().unwrap_or_default());
+    if i == 0 {
+        // The master's meter carries a dB scale, in the room its wider strip leaves beside the fader.
+        for db in [0.0f32, 6.0, 12.0, 18.0, 24.0, 36.0] {
+            let y = meter.bottom() - 1.0 - (meter.height() - 2.0) * widgets::meter_frac(-db);
+            p.line_segment([pos2(meter.left() - 3.0, y), pos2(meter.left() - 1.0, y)], line(t::TEXT_DIM().gamma_multiply(0.6)));
+            p.text(pos2(meter.left() - 4.0, y), Align2::RIGHT_CENTER, db.to_string(), font(8.0), t::TEXT_DIM());
+        }
+    }
     let fader = Rect::from_min_max(travel.min, pos2(travel.right() - 11.0, travel.bottom()));
     let db = 20.0 * ins.volume.max(1e-5).log10();
     let reading =
         if ins.volume < 1e-4 { "Mixer track volume: -inf dB".to_string() } else { format!("Mixer track volume: {db:+.1} dB (drag; double-click for 0 dB)") };
     let resp = widgets::hit(app, ui, &id("volume"), fader, Sense::click_and_drag(), &reading);
-    let (mut automate, mut reset) = (false, false);
-    resp.context_menu(|ui| {
-        if ui.button("Create automation clip").clicked() {
-            automate = true;
-            ui.close();
-        }
-        if ui.button("Reset this track").clicked() {
-            reset = true;
-            ui.close();
-        }
-    });
-    if reset {
-        app.exec("mixer.reset", json!({"insert": i}));
-    }
-    if automate {
-        app.exec("automation.add", json!({"target": {"type": "insert-volume", "insert": i}, "place": true}));
+    let tools = || {
+        [
+            ("Create automation clip", "automation.add", json!({"target": {"type": "insert-volume", "insert": i}, "place": true})),
+            ("Reset this track", "mixer.reset", json!({"insert": i})),
+        ]
+    };
+    if let Some((command, params)) = menu(&resp, tools) {
+        app.exec(command, params);
     }
     let pos = gain_to_fader(ins.volume);
     let cap = Rect::from_center_size(pos2(slot.center().x, travel.bottom() - 5.0 - (travel.height() - 10.0) * pos), vec2(15.0, 13.0));
@@ -171,28 +194,41 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     }
 }
 
-/// The routing control at the foot of strip `i`: how much of the selected insert it receives, or
-/// on the master whether the selected insert feeds it. The selected strip and the master's own
-/// selection show none.
+/// The routing control at the foot of strip `i`: how much of the selected insert it receives (its
+/// light is the accent colour when that feeds the sidechain bus), or on the master whether the
+/// selected insert feeds it. Right-click for the routing menu. The selected strip and the master's
+/// own selection show none.
 fn send(app: &mut LoopcraftApp, ui: &Ui, i: usize, center: Pos2) {
     let from = app.session.insert;
     let project = app.session.project.clone();
     let Some(src) = project.mixer.get(from).filter(|_| from != 0 && from != i) else { return };
     let id = format!("mixer.{i}.send");
     let name = insert_name(&app.session, from);
+    let only = || ("Route to this track only", "mixer.routeTo", json!({"insert": from, "to": i}));
     if i == 0 {
         let lamp = Rect::from_center_size(center, vec2(13.0, 13.0));
-        if widgets::led(app, ui, &id, lamp, src.to_master, &format!("{name} to master: click to switch the route on or off")).clicked() {
+        let resp = widgets::led(app, ui, &id, lamp, src.to_master, &format!("{name} to master: click to switch the route on or off, right-click for routing"));
+        if resp.clicked() {
             app.exec("mixer.route", json!({"insert": from, "to_master": !src.to_master}));
+        }
+        if let Some((command, params)) = menu(&resp, || [only()]) {
+            app.exec(command, params);
         }
         return;
     }
-    let level = src.sends.iter().find(|s| s.to == i).map_or(0.0, |s| s.level);
+    let (level, keyed) = src.sends.iter().find(|s| s.to == i).map_or((0.0, false), |s| (s.level, s.sidechain));
     let knob = Rect::from_center_size(center - vec2(5.0, 0.0), vec2(20.0, 20.0));
-    let hint = format!("Send from {name}: click to connect, drag for the level, down to zero to disconnect");
+    let kind = if keyed { "Sidechain" } else { "Send" };
+    let hint = format!("{kind} from {name}: click to connect, drag for the level, down to zero to disconnect, right-click for routing");
     let turned = widgets::knob(app, ui, &id, knob, level, 1.0, &hint);
-    widgets::light(ui.painter(), center + vec2(12.0, 0.0), 2.5, t::LED(), level > 0.0);
-    if level == 0.0 && ui.ctx().read_response(egui::Id::new(id.as_str())).is_some_and(|r| r.clicked()) {
+    widgets::light(ui.painter(), center + vec2(12.0, 0.0), 2.5, if keyed { t::ACCENT() } else { t::LED() }, level > 0.0);
+    let Some(resp) = ui.ctx().read_response(egui::Id::new(id.as_str())) else { return };
+    // A plain send is the sidechain switched off: either way the send is made when it is missing.
+    let sidechain = |on: bool| json!({"from": from, "to": i, "on": on});
+    let routes = || [only(), ("Sidechain to this track", "mixer.sidechain", sidechain(true)), ("Send to this track", "mixer.sidechain", sidechain(false))];
+    if let Some((command, params)) = menu(&resp, routes) {
+        app.exec(command, params);
+    } else if level == 0.0 && resp.clicked() {
         app.exec("mixer.send", json!({"insert": from, "to": i, "level": 1.0}));
     } else if let Some(v) = turned {
         let key = app.drag_key(&id);
@@ -245,20 +281,14 @@ fn effects(app: &mut LoopcraftApp, ui: &Ui, rect: Rect) {
                 if resp.clicked() {
                     app.open_plugin(PluginTarget::Effect(insert, s));
                 }
-                let mut action: Option<(&str, serde_json::Value)> = None;
-                resp.context_menu(|ui| {
-                    for (label, command, params) in [
+                let moves = || {
+                    [
                         ("Move up", "mixer.moveEffect", json!({"insert": insert, "slot": s, "to": s.saturating_sub(1)})),
                         ("Move down", "mixer.moveEffect", json!({"insert": insert, "slot": s, "to": s + 1})),
                         ("Remove", "mixer.removeEffect", json!({"insert": insert, "slot": s})),
-                    ] {
-                        if ui.button(label).clicked() {
-                            action = Some((command, params));
-                            ui.close();
-                        }
-                    }
-                });
-                if let Some((command, params)) = action {
+                    ]
+                };
+                if let Some((command, params)) = menu(&resp, moves) {
                     // Slot numbers shift: any open editors for this track would point at the wrong effect.
                     app.plugin_windows.retain(|w| !matches!(w, PluginTarget::Effect(i, _) if *i == insert));
                     app.exec(command, params);

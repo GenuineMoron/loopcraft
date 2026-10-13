@@ -12,18 +12,20 @@ pub const COMMANDS: &[Command] = &[
     cmd("mixer.moveEffect", "Move effect", "", "", "insert?, slot, to (slot index)", move_effect),
     cmd("mixer.reset", "Reset mixer track", "", "", "insert?", reset_track),
     cmd("mixer.send", "Send to mixer track", "", "", "insert?, to, level (0–1; 0 removes the send)", mixer_send),
+    cmd("mixer.routeTo", "Route to this track only", "", "", "insert?, to (0 is the master)", route_to),
+    cmd("mixer.sidechain", "Sidechain to mixer track", "", "", "from?, to, on? (toggles when left out; makes the send at level 1 if missing)", mixer_sidechain),
 ];
 
 /// The source insert of a routing command: any insert but the master, which is the output.
-fn source(s: &Session, p: &Value) -> Result<usize> {
-    match index(p, "insert", s.insert)? {
+fn source(s: &Session, p: &Value, key: &str) -> Result<usize> {
+    match index(p, key, s.insert)? {
         0 => Err(Error::BadParam("the master is the output: it has no route or sends".into())),
         i => Ok(i),
     }
 }
 
 fn set_to_master(s: &mut Session, p: &Value, on: bool) -> Result<Value> {
-    source(s, p)?;
+    source(s, p, "insert")?;
     insert_mut(s, p)?.to_master = on;
     Ok(json!({"to_master": on}))
 }
@@ -59,8 +61,35 @@ fn path(mixer: &[Insert], from: usize, goal: usize) -> Option<Vec<usize>> {
     None
 }
 
+/// Changes `from`'s send to `to`, starting from the one that is there (a full-level audio send
+/// when there is none); a level of zero removes it.
+fn set_send(s: &mut Session, from: usize, to: usize, change: impl FnOnce(&mut Send)) -> Result<Value> {
+    let mixer = &s.project.mixer;
+    if to >= mixer.len() {
+        return Err(missing("mixer track", to));
+    }
+    if to == from {
+        return Err(Error::BadParam(format!("mixer track {from} can't send to itself")));
+    }
+    let mut send = mixer.get(from).and_then(|ins| ins.sends.iter().find(|send| send.to == to)).cloned().unwrap_or(Send { to, level: 1.0, sidechain: false });
+    change(&mut send);
+    if send.level > 0.0
+        && let Some(back) = path(mixer, to, from)
+    {
+        let names: Vec<_> = std::iter::once(from).chain(back).map(|i| i.to_string()).collect();
+        return Err(Error::BadParam(format!("sending mixer track {from} to {to} would make a feedback loop: {}", names.join(" → "))));
+    }
+    let sends = &mut s.edit().mixer.get_mut(from).ok_or_else(|| missing("mixer track", from))?.sends;
+    sends.retain(|send| send.to != to);
+    let set = json!({"level": send.level, "sidechain": send.sidechain});
+    if send.level > 0.0 {
+        sends.push(send);
+    }
+    Ok(set)
+}
+
 fn mixer_send(s: &mut Session, p: &Value) -> Result<Value> {
-    let from = source(s, p)?;
+    let from = source(s, p, "insert")?;
     need(p, "to")?;
     let to = index(p, "to", 0)?;
     let level = need(p, "level")?.clamp(0.0, 1.0) as f32;
@@ -68,24 +97,39 @@ fn mixer_send(s: &mut Session, p: &Value) -> Result<Value> {
         // A send to the master is the master route.
         return set_to_master(s, p, level > 0.0);
     }
-    if to >= s.project.mixer.len() {
-        return Err(missing("mixer track", to));
+    set_send(s, from, to, |send| send.level = level)
+}
+
+/// Leaves `to` as the insert's only destination: the master route and every other send go.
+fn route_to(s: &mut Session, p: &Value) -> Result<Value> {
+    let from = source(s, p, "insert")?;
+    need(p, "to")?;
+    let to = index(p, "to", 0)?;
+    if to > 0 {
+        set_send(s, from, to, |send| *send = Send { to, level: 1.0, sidechain: false })?;
     }
-    if to == from {
-        return Err(Error::BadParam(format!("mixer track {from} can't send to itself")));
+    let ins = insert_mut(s, p)?;
+    ins.to_master = to == 0;
+    ins.sends.retain(|send| send.to == to);
+    Ok(json!({"to": to}))
+}
+
+/// Switches whether `from`'s send to `to` feeds the sidechain bus there instead of the audio.
+fn mixer_sidechain(s: &mut Session, p: &Value) -> Result<Value> {
+    let from = source(s, p, "from")?;
+    need(p, "to")?;
+    let to = index(p, "to", 0)?;
+    if to == 0 {
+        return Err(Error::BadParam("the master has no sidechain input".into()));
     }
-    if level > 0.0
-        && let Some(back) = path(&s.project.mixer, to, from)
-    {
-        let names: Vec<_> = std::iter::once(from).chain(back).map(|i| i.to_string()).collect();
-        return Err(Error::BadParam(format!("sending mixer track {from} to {to} would make a feedback loop: {}", names.join(" → "))));
-    }
-    let sends = &mut insert_mut(s, p)?.sends;
-    sends.retain(|send| send.to != to);
-    if level > 0.0 {
-        sends.push(Send { to, level });
-    }
-    Ok(json!({"level": level}))
+    let on = flag(p, "on");
+    set_send(s, from, to, |send| {
+        send.sidechain = on.unwrap_or(!send.sidechain);
+        // A send a file left at no level would be removed again: connect it.
+        if send.level.is_nan() || send.level <= 0.0 {
+            send.level = 1.0;
+        }
+    })
 }
 
 /// Effects run top to bottom, so order is part of the sound.
@@ -135,7 +179,7 @@ mod tests {
         let mut s = Session::default();
         send(&mut s, 1, 2, 0.5).unwrap();
         send(&mut s, 1, 2, 7.0).unwrap();
-        assert_eq!(s.project.mixer[1].sends, [Send { to: 2, level: 1.0 }]);
+        assert_eq!(s.project.mixer[1].sends, [Send { to: 2, level: 1.0, sidechain: false }]);
         send(&mut s, 1, 2, 0.0).unwrap();
         assert!(s.project.mixer[1].sends.is_empty());
         // The selected insert is the default source; undo takes the send back.
@@ -180,11 +224,51 @@ mod tests {
     }
 
     #[test]
+    fn sidechain_makes_toggles_and_keeps_the_send() {
+        let mut s = Session::default();
+        let sidechain = |s: &mut Session, p: Value| s.execute("mixer.sidechain", &p);
+        assert_eq!(sidechain(&mut s, json!({"from": 1, "to": 2})).unwrap(), json!({"level": 1.0, "sidechain": true}));
+        assert_eq!(s.inspect()["project"]["mixer"][1]["sends"], json!([{"to": 2, "level": 1.0, "sidechain": true}]));
+        // The level command leaves the flag alone; the flag leaves the level alone.
+        send(&mut s, 1, 2, 0.5).unwrap();
+        assert_eq!(s.project.mixer[1].sends, [Send { to: 2, level: 0.5, sidechain: true }]);
+        sidechain(&mut s, json!({"from": 1, "to": 2})).unwrap();
+        sidechain(&mut s, json!({"from": 1, "to": 2, "on": false})).unwrap();
+        assert_eq!(s.project.mixer[1].sends, [Send { to: 2, level: 0.5, sidechain: false }]);
+        // The selected insert is the default source; a sidechain is a dependency like any send.
+        s.insert = 3;
+        sidechain(&mut s, json!({"to": 1, "on": true})).unwrap();
+        assert!(s.project.mixer[3].sends[0].sidechain);
+        let before = s.project.clone();
+        assert!(matches!(sidechain(&mut s, json!({"from": 2, "to": 3})), Err(Error::BadParam(m)) if m.ends_with("2 → 3 → 1 → 2")));
+        for bad in [json!({"from": 1, "to": 0}), json!({"from": 0, "to": 1}), json!({"from": 1, "to": 1}), json!({"from": 1, "to": 999}), json!({"from": 1})] {
+            assert!(sidechain(&mut s, bad).is_err());
+        }
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn route_to_leaves_one_destination() {
+        let mut s = Session::default();
+        send(&mut s, 1, 2, 0.5).unwrap();
+        s.execute("mixer.sidechain", &json!({"from": 1, "to": 3})).unwrap();
+        s.execute("mixer.routeTo", &json!({"insert": 1, "to": 3})).unwrap();
+        assert_eq!(s.project.mixer[1].sends, [Send { to: 3, level: 1.0, sidechain: false }]);
+        assert!(!s.project.mixer[1].to_master);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.project.mixer[1].sends.len(), 2, "one undo step");
+        s.execute("mixer.routeTo", &json!({"insert": 1, "to": 0})).unwrap();
+        assert!(s.project.mixer[1].to_master && s.project.mixer[1].sends.is_empty());
+        assert!(s.execute("mixer.routeTo", &json!({"insert": 1, "to": 1})).is_err());
+        assert!(s.execute("mixer.routeTo", &json!({"insert": 1})).is_err());
+    }
+
+    #[test]
     fn a_loop_already_in_the_file_does_not_hang_the_check() {
         let mut s = Session::default();
         let mixer = &mut s.edit().mixer;
-        mixer[1].sends = vec![Send { to: 2, level: 1.0 }, Send { to: 999, level: 1.0 }];
-        mixer[2].sends = vec![Send { to: 1, level: 1.0 }];
+        mixer[1].sends = vec![Send { to: 2, level: 1.0, ..Send::default() }, Send { to: 999, level: 1.0, ..Send::default() }];
+        mixer[2].sends = vec![Send { to: 1, level: 1.0, ..Send::default() }];
         send(&mut s, 3, 1, 1.0).unwrap();
         assert!(send(&mut s, 2, 3, 1.0).is_err());
     }
