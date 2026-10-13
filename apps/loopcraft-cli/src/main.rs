@@ -4,6 +4,7 @@ use std::io::{BufReader, Write};
 
 use loopcraft_audiofile::{WavFormat, decode, encode_wav};
 use loopcraft_automation::{Backend, Bridge, Headless, serve};
+use loopcraft_engine::package::{Format, Range, RenderOptions, Split, Tail};
 use loopcraft_engine::{COMMANDS, Session};
 use serde_json::{Value, json};
 
@@ -18,8 +19,14 @@ usage:
   loopcraft-cli run [project | --demo] [-c '<command> [json params]']... [--script file] [--save [path]]
       Run commands on a project (a new one when none is given). A script holds one
       '<command> [json params]' per line. Results are printed as JSON lines.
-  loopcraft-cli render <project | --demo> -o <out.wav | out.flac> [--bits 16|24|32] [--rate hz] [--mode song|pattern] [--tail seconds]
+  loopcraft-cli render <project | --demo> <-o out.wav | -o out.flac | --stems folder> [--pattern | --mode song|pattern]
+                       [--rate hz] [--bits 16|24|32] [--tail seconds|cut|wrap] [--normalize dBFS]
       Render to a WAV file, or to a lossless FLAC file (16 or 24 bits) when the output ends in .flac.
+      --stems writes one WAV per mixer track into the folder instead. The song is rendered when
+      the project has an arrangement, else (or with --pattern) its first pattern. --tail is how
+      many seconds effects may ring on after the end (4), or `cut` to end on the last bar, or
+      `wrap` to mix the remainder into the start for a seamless loop. --normalize brings the
+      peak of each file to that level (0 or below).
   loopcraft-cli convert <audio file> <out.wav> [--bits 16|24|32]
       Decode WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC or CAF and write WAV.
   loopcraft-cli mcp [project | --demo] [--bridge <port>]
@@ -132,11 +139,34 @@ fn run(mut argv: impl Iterator<Item = String>) -> Result<(), String> {
             }
         }
         "render" => {
-            let args = Args::parse(argv, &["-o", "--bits", "--rate", "--mode", "--tail"])?;
-            let out = args.value("-o").ok_or("render needs -o <out.wav | out.flac>")?;
-            let command = if out.to_ascii_lowercase().ends_with(".flac") { "file.exportFlac" } else { "file.export" };
-            let params = json!({"path": out, "bits": args.number("--bits")?, "sample_rate": args.number("--rate")?, "mode": args.value("--mode"), "tail": args.number("--tail")?});
-            println!("{}", open(&args)?.execute(command, &params).map_err(|e| e.to_string())?);
+            let args = Args::parse(argv, &["-o", "--stems", "--bits", "--rate", "--mode", "--tail", "--normalize"])?;
+            let stems = args.value("--stems");
+            let path = stems.or(args.value("-o")).ok_or("render needs -o <out.wav | out.flac> or --stems <folder>")?;
+            let defaults = RenderOptions::default();
+            let (tail_mode, tail) = match args.value("--tail") {
+                Some("cut") => (Tail::Cut, defaults.tail),
+                Some("wrap") => (Tail::Wrap, defaults.tail),
+                _ => (Tail::Leave, args.number("--tail")?.map_or(defaults.tail, |t| t as f32)),
+            };
+            let options = RenderOptions {
+                format: if stems.is_none() && path.to_ascii_lowercase().ends_with(".flac") { Format::Flac } else { Format::Wav },
+                mode: match args.value("--mode") {
+                    _ if args.has("--pattern") => Range::Pattern,
+                    Some(mode) => serde_json::from_value(json!(mode)).map_err(|_| format!("--mode is song or pattern, not '{mode}'"))?,
+                    None => defaults.mode,
+                },
+                sample_rate: args.number("--rate")?.map_or(defaults.sample_rate, |r| r as u32),
+                bits: args.number("--bits")?.map_or(defaults.bits, |b| b as u8),
+                tail_mode,
+                tail,
+                normalize: args.number("--normalize")?.map(|n| n as f32),
+                split: if stems.is_some() { Split::Tracks } else { Split::Single },
+                ..defaults
+            };
+            // The options are the command's parameters.
+            let mut params = json!(options);
+            params["path"] = json!(path);
+            println!("{}", open(&args)?.execute("file.export", &params).map_err(|e| e.to_string())?);
         }
         "convert" => {
             let args = Args::parse(argv, &["--bits"])?;

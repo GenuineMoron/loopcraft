@@ -19,7 +19,7 @@ pub mod catalog;
 mod commands;
 pub mod demo;
 pub mod library;
-mod package;
+pub mod package;
 pub mod pianoroll;
 pub mod prefs;
 pub mod presets;
@@ -115,11 +115,23 @@ pub struct View {
     pub theme: Theme,
     /// The settings window: closed, or open on this tab.
     pub settings: Option<prefs::Tab>,
+    /// The export dialog: closed, or open on these options.
+    pub export: Option<package::RenderOptions>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { browser: true, channel_rack: true, piano_roll: false, playlist: true, mixer: true, about: false, theme: Theme::Slate, settings: None }
+        View {
+            browser: true,
+            channel_rack: true,
+            piano_roll: false,
+            playlist: true,
+            mixer: true,
+            about: false,
+            theme: Theme::Slate,
+            settings: None,
+            export: None,
+        }
     }
 }
 

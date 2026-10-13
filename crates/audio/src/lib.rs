@@ -531,6 +531,62 @@ pub fn render_offline(project: Arc<Project>, bank: Arc<SampleBank>, sample_rate:
     out
 }
 
+/// Renders `span` of the song (start and end tick) or, with `None`, the pattern or whole song of
+/// `mode` once, then the effect tail as [`render_offline`] does. Returns the audio and how many
+/// of its frames are the span itself, so the tail can be cut off or folded back into the start.
+pub fn render_span(
+    project: Arc<Project>,
+    bank: Arc<SampleBank>,
+    sample_rate: u32,
+    mode: PlayMode,
+    span: Option<(Tick, Tick)>,
+    max_tail_secs: f32,
+) -> (AudioBuffer, usize) {
+    const BLOCK: usize = 1024;
+    let mut r = Renderer::new(project, bank, sample_rate as f32);
+    r.mode = mode;
+    // The span is the loop region, so notes past its end never start; blocks end on it below, so it never wraps.
+    r.looping = span.is_some();
+    r.set_loop(span);
+    r.seek(span.map_or(0.0, |(start, _)| f64::from(start)));
+    r.play();
+    let mut out = AudioBuffer { sample_rate, channels: vec![Vec::new(), Vec::new()] };
+    // Renders `frames` more frames; whether they were silent.
+    let mut more = |r: &mut Renderer, frames: usize| {
+        let mut block = [0.0f32; BLOCK * 2];
+        let block = &mut block[..frames.min(BLOCK) * 2];
+        r.render(block);
+        for f in block.chunks_exact(2) {
+            for (c, s) in out.channels.iter_mut().zip(f) {
+                c.push(*s);
+            }
+        }
+        block.iter().all(|s| s.abs() < 1e-4)
+    };
+    let mut body = 0;
+    while let (_, Some(end)) = r.wrap() {
+        // Less a hair, so the rounding of the playhead never adds a frame.
+        let left = ((end - r.pos) / r.ticks_per_sample() - 1e-6).ceil();
+        if left < 1.0 {
+            break;
+        }
+        let frames = (left as usize).min(BLOCK);
+        more(&mut r, frames);
+        body += frames;
+    }
+    r.playing = false;
+    // Nothing played (an empty song): nothing rings out either.
+    let mut tail = if body == 0 { 0 } else { (max_tail_secs.max(0.0) * sample_rate as f32) as usize };
+    while tail > 0 {
+        let frames = tail.min(BLOCK);
+        tail -= frames;
+        if more(&mut r, frames) && r.voices.is_empty() {
+            break;
+        }
+    }
+    (out, body)
+}
+
 /// Length of `ticks` in seconds at the project tempo.
 pub fn ticks_to_secs(project: &Project, ticks: Tick) -> f64 {
     f64::from(ticks) * 60.0 / (f64::from(project.tempo.max(1.0)) * f64::from(PPQ))

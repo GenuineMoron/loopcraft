@@ -151,6 +151,17 @@ pub fn encode_wav(buf: &AudioBuffer, format: WavFormat) -> Vec<u8> {
     out
 }
 
+/// Adds triangular (TPDF) dither of up to one least significant bit at `bits` per sample; apply it
+/// before encoding at that depth. The rounding error then is steady noise rather than distortion
+/// that follows the signal. The noise is the same on every run, so exports are reproducible.
+pub fn dither(buf: &mut AudioBuffer, bits: u8) {
+    let lsb = 1.0 / ((1u32 << (u32::from(bits).clamp(2, 24) - 1)) - 1) as f32;
+    let mut noise = loopcraft_dsp::Noise::default();
+    for s in buf.channels.iter_mut().flatten() {
+        *s += (noise.next() + noise.next()) * 0.5 * lsb;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +180,18 @@ mod tests {
             let worst = src.channels.iter().flatten().zip(back.channels.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             assert!(worst <= tolerance, "{format:?}: {worst}");
         }
+    }
+
+    #[test]
+    fn dithered_silence_flickers_within_one_bit() {
+        let mut silence = AudioBuffer { sample_rate: 8000, channels: vec![vec![0.0; 4000]; 2] };
+        dither(&mut silence, 16);
+        let back = decode(encode_wav(&silence, WavFormat::Pcm16), Some("wav")).unwrap();
+        let steps: Vec<i32> = back.channels.iter().flatten().map(|s| (s * 32768.0).round() as i32).collect();
+        assert!(steps.iter().all(|s| s.abs() <= 1), "never more than one step");
+        let moved = steps.iter().filter(|s| **s != 0).count();
+        assert!(moved > steps.len() / 10 && moved < steps.len() / 2, "{moved} of {} samples moved", steps.len());
+        assert!(steps.iter().sum::<i32>().abs() < 200, "and it averages out");
     }
 
     #[test]

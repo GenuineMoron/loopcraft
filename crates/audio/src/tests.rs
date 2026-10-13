@@ -628,3 +628,25 @@ fn every_generator_survives_a_slide_and_a_bent_string_rings_in_tune() {
     let (plain, bent) = (alike(0.0), alike(12.0));
     assert!(plain[1] > 0.8 && plain[0] < 0.5 && bent[0] > 0.8, "{plain:?} {bent:?}");
 }
+
+#[test]
+fn a_span_renders_to_the_frame_and_its_tail_is_counted_apart() {
+    // A beat per clip: four kicks, 0.5 s apart at 120 BPM.
+    let mut p = kick_pattern();
+    p.tempo = 120.0;
+    p.clips.push(Clip { track: 0, start: 0, len: p.pattern_len(0), offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false });
+    let (project, beat) = (Arc::new(p.clone()), 4000);
+    let span = |span, tail| render_span(project.clone(), bank(), 8000, PlayMode::Song, span, tail);
+    let (whole, body) = span(None, 0.0);
+    assert_eq!((whole.frames(), body), (beat * 4, beat * 4), "no tail: the song to the frame");
+    let (ringing, body) = span(None, 2.0);
+    assert!(body == beat * 4 && ringing.frames() > body && ringing.frames() <= body + 16000, "{}", ringing.frames());
+    // Beats two and three: a kick at the start of each, and the one on beat four never starts.
+    let (region, body) = span(Some((PPQ, PPQ * 3)), 0.5);
+    assert!(body == beat * 2 && region.frames() > body, "{body} of {}", region.frames());
+    let (first, second, after) = (energy(&region, 0.0, 0.1), energy(&region, 0.5, 0.6), energy(&region, 1.0, 1.1));
+    assert!(first > 1.0 && second > 1.0 && after < first * 0.05, "{first} {second} {after}");
+    // A region past the end of the song is silence of its length; an empty one is nothing.
+    assert_eq!(span(Some((PPQ * 100, PPQ * 101)), 0.0).0.peak(), 0.0);
+    assert_eq!(render_span(Arc::new(Project::default()), bank(), 8000, PlayMode::Song, None, 1.0).0.frames(), 0);
+}

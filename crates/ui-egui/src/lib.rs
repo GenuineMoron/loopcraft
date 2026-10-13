@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 mod browser;
 mod control;
+mod export;
 pub mod midi;
 mod mixer;
 mod piano;
@@ -497,16 +498,16 @@ impl LoopcraftApp {
             self.ask("Rename pattern", &name, "pattern.set", json!({"pattern": pattern}));
             return;
         }
+        // Rendering asks how first: the export dialog picks the path once the options are set.
+        if export::open(self, id) {
+            return;
+        }
         let dialog = match id {
             "file.open" => Some(FileDialog::Open),
             "file.saveAs" => Some(FileDialog::Save),
             "file.save" if self.session.path.is_none() => Some(FileDialog::Save),
-            "file.export" => Some(FileDialog::ExportWav),
             "file.importSample" => Some(FileDialog::ImportAudio),
             "file.importMidi" => Some(FileDialog::ImportMidi),
-            "file.exportMidi" => Some(FileDialog::ExportMidi),
-            "file.exportStems" => Some(FileDialog::ExportFolder),
-            "file.exportFlac" => Some(FileDialog::ExportFlac),
             "file.exportZip" => Some(FileDialog::ExportZip),
             "file.openZip" => Some(FileDialog::OpenZip),
             _ => None,
@@ -1407,6 +1408,7 @@ impl LoopcraftApp {
         }
         plugin::show_windows(self, &ctx, ws, frame);
         settings::show(self, &ctx, ws, frame);
+        export::show(self, &ctx, ws, frame);
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
