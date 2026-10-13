@@ -131,7 +131,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     // Time lines and ruler.
     let r = p.with_clip_rect(ruler);
-    widgets::shade(&r, ruler, widgets::tint(t::RULER(), 0.08), widgets::tint(t::RULER(), -0.1));
+    r.rect_filled(ruler, 0.0, t::RULER());
     let bar = project.bar_ticks();
     let first = (scroll / STEP as f32).floor().max(0.0) as u32;
     for step in first..first + (grid.width() / (STEP as f32 * ppt)).ceil() as u32 + 1 {
@@ -165,7 +165,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     for (i, n) in notes.iter().enumerate() {
         let nr = note_rect(n);
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
-        widgets::raised(&g, nr, 2.0, color.gamma_multiply(0.55 + 0.45 * n.vel), false);
+        widgets::raised(&g, nr, 3.0, color.gamma_multiply(0.55 + 0.45 * n.vel), false);
         if nr.width() > 26.0 {
             g.with_clip_rect(nr.intersect(grid)).text(nr.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, key_name(n.key), font(9.0), t::TEXT_DARK());
         }

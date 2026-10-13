@@ -1,6 +1,7 @@
 //! Design tokens: every colour and metric the panels use, in two themes. LoopCraft's look is its
-//! own: cool slate surfaces (or near-black in the dark theme), a cyan accent with a violet second
-//! voice, ring knobs, soft depth. It is deliberately not modelled on any other workstation's skin
+//! own and follows the ArtCraft house style: flat neutral-grey surfaces (near-black in the dark
+//! theme), hairline borders, generous corner radii, ArtCraft blue as the accent with a warm orange
+//! second voice, ring knobs. It is deliberately not modelled on any other workstation's skin
 //! (AGENTS.md §2).
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,45 +33,45 @@ macro_rules! tokens {
 }
 
 tokens! {
-    TOOLBAR: (74, 82, 94), (31, 34, 42);
-    INSET: (50, 56, 66), (22, 24, 30);
-    INSET_DARK: (36, 41, 49), (14, 16, 20);
-    WORKSPACE: (62, 69, 80), (17, 19, 24);
-    WINDOW: (48, 54, 64), (27, 30, 37);
-    WINDOW_TITLE: (64, 71, 84), (39, 43, 53);
-    BORDER: (24, 27, 33), (9, 10, 13);
-    TEXT: (234, 238, 244), (228, 232, 240);
-    TEXT_DIM: (164, 173, 186), (128, 137, 152);
-    TEXT_DARK: (14, 17, 22), (10, 13, 17);
-    ACCENT: (64, 206, 228), (46, 200, 224);
-    LED: (96, 232, 200), (84, 230, 196);
-    LED_OFF: (48, 58, 64), (34, 42, 48);
-    RECORD: (255, 98, 100), (255, 92, 96);
-    RACK: (84, 92, 105), (33, 36, 45);
-    RACK_BUTTON: (114, 123, 138), (56, 62, 76);
-    BUTTON: (88, 96, 110), (46, 51, 62);
-    KNOB: (108, 117, 132), (60, 66, 80);
-    STEP_A: (60, 67, 78), (46, 51, 62);
-    STEP_B: (74, 82, 96), (62, 68, 83);
-    STEP_A_ON: (64, 206, 228), (46, 200, 224);
-    STEP_B_ON: (160, 144, 255), (150, 132, 255);
-    GRID: (42, 48, 57), (21, 23, 29);
-    GRID_ALT: (47, 53, 63), (25, 28, 35);
-    GRID_BLACK_KEY: (36, 41, 49), (16, 18, 23);
-    GRID_LINE: (54, 60, 71), (32, 35, 44);
-    GRID_BAR: (26, 30, 36), (52, 57, 70);
-    TRACK_HEADER: (90, 98, 112), (39, 43, 53);
-    RULER: (44, 50, 59), (27, 30, 37);
-    PLAYHEAD: (64, 206, 228), (46, 200, 224);
-    MIXER: (48, 54, 64), (27, 30, 37);
-    MIXER_SELECTED: (68, 76, 90), (41, 46, 58);
-    FADER_SLOT: (20, 23, 28), (11, 12, 15);
-    FADER_CAP: (216, 222, 230), (204, 210, 220);
-    METER_LOW: (96, 232, 200), (84, 230, 196);
-    METER_HIGH: (255, 196, 84), (255, 196, 84);
+    TOOLBAR: (60, 62, 69), (24, 24, 28);
+    INSET: (38, 40, 45), (20, 20, 23);
+    INSET_DARK: (28, 29, 33), (13, 13, 16);
+    WORKSPACE: (52, 54, 60), (16, 16, 20);
+    WINDOW: (44, 46, 52), (22, 22, 25);
+    WINDOW_TITLE: (58, 60, 68), (34, 34, 38);
+    BORDER: (31, 32, 36), (44, 44, 49);
+    TEXT: (242, 243, 246), (250, 250, 250);
+    TEXT_DIM: (166, 169, 178), (150, 150, 156);
+    TEXT_DARK: (12, 13, 16), (10, 10, 12);
+    ACCENT: (26, 160, 255), (0, 149, 224);
+    LED: (64, 214, 150), (64, 214, 150);
+    LED_OFF: (70, 73, 82), (44, 44, 49);
+    RECORD: (255, 92, 80), (255, 92, 80);
+    RACK: (58, 60, 68), (24, 24, 28);
+    RACK_BUTTON: (78, 81, 92), (40, 40, 46);
+    BUTTON: (72, 75, 85), (36, 36, 41);
+    KNOB: (88, 91, 103), (52, 52, 59);
+    STEP_A: (72, 75, 85), (36, 36, 41);
+    STEP_B: (90, 93, 105), (52, 52, 59);
+    STEP_A_ON: (26, 160, 255), (0, 149, 224);
+    STEP_B_ON: (255, 140, 50), (255, 133, 41);
+    GRID: (40, 42, 47), (18, 18, 21);
+    GRID_ALT: (44, 46, 52), (22, 22, 25);
+    GRID_BLACK_KEY: (35, 36, 41), (14, 14, 17);
+    GRID_LINE: (52, 54, 61), (30, 30, 34);
+    GRID_BAR: (28, 29, 33), (50, 50, 56);
+    TRACK_HEADER: (66, 69, 78), (30, 30, 34);
+    RULER: (48, 50, 56), (22, 22, 25);
+    PLAYHEAD: (255, 140, 50), (255, 133, 41);
+    MIXER: (44, 46, 52), (22, 22, 25);
+    MIXER_SELECTED: (62, 65, 75), (36, 36, 41);
+    FADER_SLOT: (24, 25, 28), (10, 10, 12);
+    FADER_CAP: (228, 230, 236), (228, 230, 236);
+    METER_LOW: (64, 214, 150), (64, 214, 150);
+    METER_HIGH: (255, 176, 64), (255, 176, 64);
 }
 
-pub const TOOLBAR_H: f32 = 62.0;
+pub const TOOLBAR_H: f32 = 68.0;
 pub const BROWSER_W: f32 = 220.0;
 
 pub fn line(color: Color32) -> Stroke {
@@ -101,12 +102,12 @@ pub fn install(ctx: &egui::Context) {
     v.panel_fill = WORKSPACE();
     v.window_fill = WINDOW();
     v.window_stroke = line(BORDER());
-    v.window_corner_radius = egui::CornerRadius::same(8);
-    v.menu_corner_radius = egui::CornerRadius::same(6);
+    v.window_corner_radius = egui::CornerRadius::same(10);
+    v.menu_corner_radius = egui::CornerRadius::same(8);
     v.override_text_color = Some(TEXT());
     v.extreme_bg_color = INSET_DARK();
     v.selection.bg_fill = ACCENT().gamma_multiply(0.6);
-    v.window_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(110) };
+    v.window_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(70) };
     v.popup_shadow = v.window_shadow;
     v.widgets.noninteractive.bg_fill = WINDOW();
     v.widgets.noninteractive.bg_stroke = line(BORDER());

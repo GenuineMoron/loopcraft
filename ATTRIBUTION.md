@@ -25,7 +25,7 @@ Nothing here was traced, sampled or copied from another product.
 |---|---|---|
 | Toolbar and editor icons | `crates/ui-egui/src/widgets.rs` (`icon`) | Line-art glyphs drawn from rectangles, circles and triangles |
 | Knobs, LEDs, faders, meters, step buttons, piano keys | `crates/ui-egui/src/widgets.rs`, panel modules | Painted with egui primitives |
-| Colour scheme | `crates/ui-egui/src/theme.rs` | Our own palette in two themes (slate and dark), cyan and violet accents |
+| Colour scheme | `crates/ui-egui/src/theme.rs` | Our own palette in two themes (graphite and dark), ArtCraft blue and orange accents |
 | Drum sounds (kick, snare, clap, hats, tom) | `crates/audio/src/voice.rs` | Synthesised from sine sweeps and filtered noise; no samples |
 | Demo song "First Light" | `crates/engine/src/demo.rs` | Original composition, written as code; plays only LoopCraft's synthesised instruments |
 | Reverb | `crates/dsp/src/lib.rs` | Schroeder/Moorer comb-allpass design with the widely published public-domain delay tunings |

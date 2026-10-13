@@ -60,8 +60,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     let selected = app.session.insert == i;
     let id = |what: &str| format!("mixer.{i}.{what}");
     let base = if selected { t::MIXER_SELECTED() } else { t::MIXER() };
-    widgets::shade(&p, rect.shrink2(vec2(0.5, 0.0)), widgets::tint(base, 0.07), widgets::tint(base, -0.12));
-    p.line_segment([rect.left_top() + vec2(1.0, 0.0), rect.left_bottom() + vec2(1.0, 0.0)], line(egui::Color32::from_white_alpha(14)));
+    p.rect_filled(rect.shrink2(vec2(0.5, 0.0)), 0.0, base);
     p.line_segment([rect.right_top(), rect.right_bottom()], line(t::BORDER()));
 
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), 86.0));
@@ -72,16 +71,10 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
         &p,
         Rect::from_min_size(rect.min, vec2(rect.width(), 16.0)).shrink(1.0),
         2.0,
-        if selected { t::LED().gamma_multiply(0.75) } else { t::rgb_of(ins.color).gamma_multiply(0.8) },
+        if selected { t::ACCENT() } else { t::rgb_of(ins.color).gamma_multiply(0.8) },
         false,
     );
-    p.text(
-        pos2(rect.center().x, rect.top() + 8.0),
-        Align2::CENTER_CENTER,
-        if i == 0 { "M".to_string() } else { i.to_string() },
-        font(10.0),
-        if selected { t::TEXT_DARK() } else { t::TEXT() },
-    );
+    p.text(pos2(rect.center().x, rect.top() + 8.0), Align2::CENTER_CENTER, if i == 0 { "M".to_string() } else { i.to_string() }, font(10.0), t::TEXT());
     let galley = p.layout_no_wrap(insert_name(&app.session, i), font(11.0), if project.insert_audible(i) { t::TEXT() } else { t::TEXT_DIM() });
     // Rotated a quarter turn: reads bottom to top.
     let text_pos = pos2(rect.center().x - galley.size().y / 2.0, (head.bottom() - 2.0).min(rect.top() + 20.0 + galley.size().x.min(64.0)));
@@ -126,7 +119,6 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     let resp = widgets::hit(app, ui, &id("volume"), fader, Sense::click_and_drag(), "Mixer track volume: drag, double-click to reset");
     let pos = gain_to_fader(ins.volume);
     let cap = Rect::from_center_size(pos2(slot.center().x, travel.bottom() - 5.0 - (travel.height() - 10.0) * pos), vec2(15.0, 10.0));
-    p.rect_filled(cap.translate(vec2(0.0, 2.0)), 2.0, egui::Color32::from_black_alpha(80));
     let cap_color = if i == 0 {
         t::LED()
     } else if resp.hovered() || resp.dragged() {
@@ -134,7 +126,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     } else {
         t::FADER_CAP()
     };
-    widgets::raised(&p, cap, 2.0, cap_color, false);
+    widgets::raised(&p, cap, 4.0, cap_color, false);
     p.line_segment([cap.left_center() + vec2(2.0, 0.0), cap.right_center() - vec2(2.0, 0.0)], line(t::BORDER()));
     let new = if resp.double_clicked() {
         Some(0.8)

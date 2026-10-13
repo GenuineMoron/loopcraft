@@ -68,6 +68,10 @@ fn start_audio(renderer: &Arc<Mutex<Renderer>>) -> Result<cpal::Stream, String> 
     Ok(stream)
 }
 
+/// LoopCraft draws its own title bar and window buttons, except on macOS, where the system's
+/// traffic lights and title bar stay.
+const CUSTOM_CHROME: bool = !cfg!(target_os = "macos");
+
 fn pick_file(dialog: FileDialog) -> Option<String> {
     let audio = loopcraft_audiofile::EXTENSIONS;
     let picked = match dialog {
@@ -164,7 +168,11 @@ fn main() -> eframe::Result {
     let _audio = start_audio(&session.renderer).map_err(|e| eprintln!("loopcraft: no audio: {e}")).ok();
 
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("LoopCraft").with_inner_size([1600.0, 900.0]).with_min_inner_size([900.0, 560.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_title("LoopCraft")
+            .with_inner_size([1600.0, 900.0])
+            .with_min_inner_size([900.0, 560.0])
+            .with_decorations(!CUSTOM_CHROME),
         ..Default::default()
     };
     eframe::run_native(
@@ -172,6 +180,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let mut app = LoopcraftApp::new(session).with_file_picker(Box::new(pick_file));
+            if CUSTOM_CHROME {
+                app = app.with_custom_chrome();
+            }
             if let Some(port) = control {
                 let (tx, rx) = mpsc::channel();
                 start_control(port, tx, cc.egui_ctx.clone());

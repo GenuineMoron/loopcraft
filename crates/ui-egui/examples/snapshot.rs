@@ -72,7 +72,7 @@ fn run() -> Result<(), String> {
         .with_size(egui::vec2(size.0, size.1))
         .with_pixels_per_point(scale)
         .wgpu()
-        .build_eframe(move |_cc| LoopcraftApp::new(session).with_control(rx));
+        .build_eframe(move |_cc| LoopcraftApp::new(session).with_control(rx).with_custom_chrome());
     settle(&mut harness);
     for step in steps {
         let method = step["method"].as_str().unwrap_or_default().to_string();

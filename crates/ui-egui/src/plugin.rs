@@ -60,8 +60,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
         Sense::hover(),
     );
     let p = ui.painter().clone();
-    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, widgets::tint(t::RACK(), -0.1));
-    widgets::shade(&p, rect.shrink2(vec2(0.0, 4.0)), widgets::tint(t::RACK(), 0.06), widgets::tint(t::RACK(), -0.1));
+    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 }, t::RACK());
     let tag = format!("plugin.{target:?}");
     let mut top = rect.top() + 6.0;
 
