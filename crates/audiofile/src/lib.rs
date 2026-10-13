@@ -1,6 +1,7 @@
 //! Audio file I/O. Decoding (WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC, CAF, MKV/WebM audio)
 //! goes through the pure-Rust `symphonia` decoders; WAV encoding is written here from the RIFF/WAVE
-//! specification, FLAC encoding ([`encode_flac`]) from RFC 9639 and the stored-only ZIP container
+//! specification, FLAC encoding ([`encode_flac`]) from RFC 9639, MP3 encoding ([`encode_mp3`]) from
+//! the description of MPEG-1 Layer III in ISO/IEC 11172-3 and the stored-only ZIP container
 //! ([`zip`]) from the PKWARE application note. SoundFont 2 files are read by [`parse_sf2`], from
 //! their specification. Works on bytes, so it builds for the web too.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -15,12 +16,14 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 mod flac;
+mod mp3;
 mod sf2;
 #[cfg(test)]
 mod sf2_fixture;
 pub mod zip;
 
 pub use flac::encode_flac;
+pub use mp3::{MP3_BITRATES, MP3_DELAY, MP3_RATES, encode_mp3};
 pub use sf2::parse_sf2;
 
 #[derive(Debug)]

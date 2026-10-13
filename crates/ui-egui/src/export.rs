@@ -1,4 +1,4 @@
-//! The export dialog: what File ▸ Export's WAV, FLAC, MIDI and stems items open instead of
+//! The export dialog: what File ▸ Export's WAV, FLAC, MP3, MIDI and stems items open instead of
 //! rendering at once. It edits the [`RenderOptions`] in `Session::view.export` (so `inspect` shows
 //! them), and Export asks the host where to write and then runs `file.export` with them: the
 //! dialog renders nothing itself.
@@ -22,6 +22,7 @@ pub fn open(app: &mut LoopcraftApp, id: &str) -> bool {
     let (format, split) = match id {
         "file.export" => (Format::Wav, Split::Single),
         "file.exportFlac" => (Format::Flac, Split::Single),
+        "file.exportMp3" => (Format::Mp3, Split::Single),
         "file.exportMidi" => (Format::Midi, Split::Single),
         "file.exportStems" => (Format::Wav, Split::Channels),
         _ => return false,
@@ -58,6 +59,7 @@ fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
         (Format::Midi, _) => FileDialog::ExportMidi,
         (Format::Wav, Split::Single) => FileDialog::ExportWav,
         (Format::Flac, Split::Single) => FileDialog::ExportFlac,
+        (Format::Mp3, Split::Single) => FileDialog::ExportMp3,
         _ => FileDialog::ExportFolder,
     };
     let Some(path) = app.picker.as_mut().and_then(|pick| pick(dialog)) else { return false };
@@ -114,7 +116,9 @@ fn estimate(app: &LoopcraftApp, o: &RenderOptions) -> Result<String, &'static st
         return Ok(length);
     }
     let rings = o.tail_mode == Tail::Leave && o.tail > 0.0;
-    let megabytes = (seconds + if rings { f64::from(o.tail) } else { 0.0 }) * f64::from(o.sample_rate) * 2.0 * f64::from(o.bits / 8) / 1e6;
+    // An MP3 file is its bitrate (kilobits, so 125 bytes, a second); the others two channels of samples.
+    let rate = if o.format == Format::Mp3 { f64::from(o.bitrate) * 125.0 } else { f64::from(o.sample_rate) * 2.0 * f64::from(o.bits / 8) };
+    let megabytes = (seconds + if rings { f64::from(o.tail) } else { 0.0 }) * rate / 1e6;
     // A tail ends when it is silent, and lossless packing depends on the music: both only shrink the file.
     Ok(format!(
         "{length}{}, {}{megabytes:.1} MB{}",
@@ -141,12 +145,15 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
     let ui = &*ui;
     let when = |applies: bool| if applies { ui } else { &off };
 
-    let formats = [(Format::Wav, "wav", "WAV"), (Format::Flac, "flac", "FLAC"), (Format::Midi, "midi", "MIDI")];
-    rows.pick(app, ui, "format", "Format", &mut o.format, &formats, "WAV and FLAC hold the sound, a MIDI file the notes");
-    let audio = o.format != Format::Midi;
+    let formats = [(Format::Wav, "wav", "WAV"), (Format::Flac, "flac", "FLAC"), (Format::Mp3, "mp3", "MP3"), (Format::Midi, "midi", "MIDI")];
+    rows.pick(app, ui, "format", "Format", &mut o.format, &formats, "WAV and FLAC hold the sound exactly, MP3 a small copy of it, a MIDI file the notes");
+    let (audio, mp3) = (o.format != Format::Midi, o.format == Format::Mp3);
     // What the format cannot hold falls back to what it can.
     if o.format == Format::Flac && o.bits == 32 {
         o.bits = 24;
+    }
+    if mp3 && o.sample_rate > 48000 {
+        o.sample_rate = 48000;
     }
     if !audio && o.mode == Range::Loop {
         o.mode = Range::Song;
@@ -159,12 +166,20 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
     let splits = [(Split::Single, "single", "One file"), (Split::Tracks, "tracks", "Mixer tracks"), (Split::Channels, "channels", "Channels")];
     rows.pick(app, u, "split", "Files", &mut o.split, &splits, "The mix in one file, or a folder with a file per mixer track or channel");
     let rates = [(44100, "44100", "44.1 kHz"), (48000, "48000", "48 kHz"), (88200, "88200", "88.2 kHz"), (96000, "96000", "96 kHz")];
-    rows.pick(app, u, "rate", "Sample rate", &mut o.sample_rate, &rates, "44.1 kHz is the standard for music, 48 kHz for video");
-    let depths = [(16, "16", "16 bit"), (24, "24", "24 bit"), (32, "32", "32 bit float")];
-    let depths = depths.get(..if o.format == Format::Flac { 2 } else { 3 }).unwrap_or_default();
-    rows.pick(app, u, "bits", "Bit depth", &mut o.bits, depths, "16 bit for release; 24 bit or float to work on further");
+    let rates = rates.get(..if mp3 { 2 } else { 4 }).unwrap_or_default();
+    rows.pick(app, u, "rate", "Sample rate", &mut o.sample_rate, rates, "44.1 kHz is the standard for music, 48 kHz for video");
+    // An MP3 file has a bitrate where the others have a depth.
+    if mp3 {
+        let bitrates =
+            [(128, "128", "128 kbit/s"), (160, "160", "160 kbit/s"), (192, "192", "192 kbit/s"), (256, "256", "256 kbit/s"), (320, "320", "320 kbit/s")];
+        rows.pick(app, u, "bitrate", "Bitrate", &mut o.bitrate, &bitrates, "More bits a second keep more of the sound in a larger file");
+    } else {
+        let depths = [(16, "16", "16 bit"), (24, "24", "24 bit"), (32, "32", "32 bit float")];
+        let depths = depths.get(..if o.format == Format::Flac { 2 } else { 3 }).unwrap_or_default();
+        rows.pick(app, u, "bits", "Bit depth", &mut o.bits, depths, "16 bit for release; 24 bit or float to work on further");
+    }
     // Dither is for 16 bits only: at other depths its light is out, and the choice kept.
-    let dithers = audio && o.bits == 16;
+    let dithers = audio && !mp3 && o.bits == 16;
     let mut dither = o.dither && dithers;
     rows.toggle(app, when(dithers), "dither", "Dither", &mut dither, "A trace of noise that hides the rounding to 16 bits");
     if dithers {
@@ -233,11 +248,22 @@ mod tests {
         *answer.borrow_mut() = Some(dir.join("stems").to_str().unwrap().to_string());
         assert!(!export(&mut app, &RenderOptions { mode: Range::Loop, ..options }) && app.status.contains("loop region") && !dir.join("stems").exists());
         assert!(export(&mut app, &options) && app.status.is_empty() && dir.join("stems").join("01 Kick.wav").is_file());
-        // Each format asks for its own kind of file.
-        for (format, dialog, name) in
-            [(Format::Wav, FileDialog::ExportWav, "a.wav"), (Format::Flac, FileDialog::ExportFlac, "a.flac"), (Format::Midi, FileDialog::ExportMidi, "a.mid")]
-        {
+        // Each format asks for its own kind of file. An MP3 file's size is its bitrate's.
+        let mp3 = RenderOptions { format: Format::Mp3, split: Split::Single, sample_rate: 44100, bitrate: 320, ..options };
+        assert_eq!(
+            (estimate(&app, &mp3).unwrap(), estimate(&app, &RenderOptions { bitrate: 128, ..mp3 }).unwrap()),
+            ("Length 0:01.8, 0.1 MB".into(), "Length 0:01.8, 0.0 MB".into())
+        );
+        app.invoke("file.exportMp3");
+        assert_eq!(app.session.view.export.map(|o| (o.format, o.split, o.bitrate)), Some((Format::Mp3, Split::Single, 192)));
+        for (format, dialog, name) in [
+            (Format::Wav, FileDialog::ExportWav, "a.wav"),
+            (Format::Flac, FileDialog::ExportFlac, "a.flac"),
+            (Format::Mp3, FileDialog::ExportMp3, "a.mp3"),
+            (Format::Midi, FileDialog::ExportMidi, "a.mid"),
+        ] {
             *answer.borrow_mut() = Some(dir.join(name).to_str().unwrap().to_string());
+            let options = if format == Format::Mp3 { mp3 } else { options };
             let single = RenderOptions { format, split: if format == Format::Midi { Split::Channels } else { Split::Single }, ..options };
             assert!(export(&mut app, &single) && asked.borrow().last() == Some(&dialog) && dir.join(name).is_file(), "{name}");
         }

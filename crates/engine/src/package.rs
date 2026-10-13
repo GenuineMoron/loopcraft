@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use loopcraft_audio::{PlayMode, render_span, ticks_to_secs};
-use loopcraft_audiofile::{WavFormat, dither, encode_flac, encode_wav, zip};
+use loopcraft_audiofile::{MP3_BITRATES, MP3_RATES, WavFormat, dither, encode_flac, encode_mp3, encode_wav, zip};
 use loopcraft_dsp::{AudioBuffer, db_to_gain};
 use loopcraft_project::{Plugin, Project};
 use serde::{Deserialize, Serialize};
@@ -17,12 +17,13 @@ use crate::commands::{Command, cmd, file_export_midi, flag, no_history, num, pat
 use crate::{Error, Result, Session};
 
 /// The parameters of every export command: `path` and the fields of [`RenderOptions`].
-pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|midi), mode? (song|pattern|loop), sample_rate?, bits? (16|24|32; FLAC 16|24), \
-     dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), split? (single|tracks|channels), \
+pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|mp3|midi), mode? (song|pattern|loop), sample_rate? (MP3 32000|44100|48000), \
+     bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), split? (single|tracks|channels), \
      master_fx? (false bypasses the master effects)";
 
 pub const COMMANDS: &[Command] = &[
     cmd("file.exportFlac", "FLAC file…", "File/Export/FLAC file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Flac, Split::Single)),
+    cmd("file.exportMp3", "MP3 file…", "File/Export/MP3 file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Mp3, Split::Single)),
     cmd("file.exportZip", "Zipped loop package…", "File/Export/Zipped loop package…", "", "path", export_zip),
     no_history(cmd("file.openZip", "Open zipped loop package…", "File/Open zipped loop package…", "", "path", open_zip)),
 ];
@@ -38,6 +39,8 @@ pub enum Format {
     #[default]
     Wav,
     Flac,
+    /// Lossy, at [`RenderOptions::bitrate`]: `bits` and `dither` do not apply.
+    Mp3,
     /// The notes rather than the sound: of the options only `mode` applies.
     Midi,
 }
@@ -90,6 +93,8 @@ pub struct RenderOptions {
     pub sample_rate: u32,
     /// Bits per sample: 16, 24 or (WAV only) 32-bit float.
     pub bits: u8,
+    /// Kilobits per second of an MP3 file, one of [`MP3_BITRATES`]; other formats ignore it.
+    pub bitrate: u32,
     /// Triangular dither when writing 16 bits.
     pub dither: bool,
     pub tail_mode: Tail,
@@ -109,6 +114,7 @@ impl Default for RenderOptions {
             mode: Range::Auto,
             sample_rate: 44100,
             bits: 24,
+            bitrate: 192,
             dither: false,
             tail_mode: Tail::Leave,
             tail: 4.0,
@@ -138,6 +144,7 @@ impl RenderOptions {
         self.sample_rate = num(p, "sample_rate").map_or(self.sample_rate, |r| r.clamp(8000.0, 384_000.0) as u32);
         self.tail = num(p, "tail").map_or(self.tail, |t| t.clamp(0.0, 60.0) as f32);
         self.bits = num(p, "bits").map_or(self.bits, |b| b as u8);
+        self.bitrate = num(p, "bitrate").map_or(self.bitrate, |b| b as u32);
         self.dither = flag(p, "dither").unwrap_or(self.dither);
         self.master_fx = flag(p, "master_fx").unwrap_or(self.master_fx);
         if let Some(v) = p.get("normalize").filter(|v| !v.is_null()) {
@@ -146,7 +153,11 @@ impl RenderOptions {
         }
         match (self.format, self.bits) {
             (Format::Midi, _) if self.mode == Range::Loop => Err(Error::BadParam("a MIDI file holds the whole song or one pattern".into())),
-            (Format::Midi, _) | (_, 16 | 24) | (Format::Wav, 32) => Ok(self),
+            (Format::Mp3, _) if !MP3_BITRATES.contains(&self.bitrate) => Err(Error::BadParam(format!("'bitrate' must be one of {MP3_BITRATES:?} kbit/s"))),
+            (Format::Mp3, _) if !MP3_RATES.contains(&self.sample_rate) => {
+                Err(Error::BadParam("an MP3 file holds 32000, 44100 or 48000 Hz: set 'sample_rate' to one of them".into()))
+            }
+            (Format::Midi | Format::Mp3, _) | (_, 16 | 24) | (Format::Wav, 32) => Ok(self),
             (Format::Flac, _) => Err(Error::BadParam("'bits' must be 16 or 24".into())),
             (Format::Wav, _) => Err(Error::BadParam("'bits' must be 16, 24 or 32".into())),
         }
@@ -201,11 +212,12 @@ impl RenderOptions {
 
     /// Writes `audio` to `path` in the format and depth of these options.
     fn write(&self, path: &str, mut audio: AudioBuffer) -> Result<()> {
-        if self.dither && self.bits == 16 {
+        if self.dither && self.bits == 16 && self.format != Format::Mp3 {
             dither(&mut audio, 16);
         }
         let bytes = match self.format {
             Format::Flac => encode_flac(&audio, self.bits),
+            Format::Mp3 => encode_mp3(&audio, self.bitrate),
             _ => encode_wav(&audio, WavFormat::from_bits(u64::from(self.bits)).unwrap_or_default()),
         };
         std::fs::write(path, bytes).map_err(|e| Error::Io(format!("{path}: {e}")))
@@ -248,7 +260,11 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
         project.mixer.iter().enumerate().map(|(i, insert)| (i, name(i, insert), routed(i))).collect()
     };
     std::fs::create_dir_all(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
-    let extension = if o.format == Format::Flac { "flac" } else { "wav" };
+    let extension = match o.format {
+        Format::Flac => "flac",
+        Format::Mp3 => "mp3",
+        _ => "wav",
+    };
     let mut files = Vec::new();
     for (number, name, channels) in parts {
         // Mute and solo as set: what is silent in the mix gets no file.
@@ -538,6 +554,39 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn mp3_export_decodes_to_the_song_at_every_bitrate() {
+        let (mut s, dir) = demo();
+        let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        let options = json!({"mode": "loop", "sample_rate": 32000, "tail_mode": "cut"});
+        let wav = read(export(&mut s, "file.export", &dir.join("l.wav"), &[options.clone(), json!({"bits": 32})])["path"].as_str().unwrap());
+        let delay = loopcraft_audiofile::MP3_DELAY;
+        let (mut size, mut last) = (0, 0.0);
+        // The depth and dither of the other formats are not MP3's: they are passed over, not refused.
+        for (kbps, extra) in
+            [(128, json!({"bitrate": 128, "bits": 16, "dither": true})), (192, json!({"bitrate": null})), (320, json!({"bitrate": 320, "bits": 12}))]
+        {
+            let name = at(&format!("{kbps}.mp3"));
+            let out = export(&mut s, "file.exportMp3", Path::new(&name), &[options.clone(), extra]);
+            assert!(out["frames"] == wav.frames() && out["peak"].as_f64().unwrap() > 0.05, "{out}");
+            let (bytes, mp3) = (std::fs::metadata(&name).unwrap().len(), read(&name));
+            // Whole frames of 1152 samples: as many as hold the song behind the decoder's delay.
+            assert_eq!((mp3.sample_rate, mp3.channels.len(), mp3.frames()), (32000, 2, (wav.frames() + delay).div_ceil(1152) * 1152));
+            assert_eq!(bytes, mp3.frames() as u64 / 1152 * 144 * kbps / 32, "the bitrate is the size of the file");
+            let pairs = wav.channels.iter().zip(&mp3.channels).flat_map(|(w, m)| w.iter().zip(&m[delay..]));
+            let (signal, error) = pairs.fold((0.0, 0.0), |(s, e), (w, m)| (s + w * w, e + (w - m) * (w - m)));
+            let ratio = 10.0 * (signal / error).log10();
+            println!("{kbps}: {ratio}");
+            assert!(bytes > size && ratio > last && ratio > 15.0, "{kbps} kbit/s: {ratio} dB in {bytes} bytes");
+            (size, last) = (bytes, ratio);
+        }
+        // Stems as MP3, through the one export command.
+        let stems = export(&mut s, "file.export", &dir.join("stems"), &[options, json!({"format": "mp3", "split": "channels", "bitrate": 128})]);
+        let files: Vec<&str> = stems["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+        assert!(!files.is_empty() && files.iter().all(|f| f.ends_with(".mp3") && read(f).frames() == read(&at("128.mp3")).frames()), "{stems}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The demo song at a low rate, with a loop region over its second bar.
     fn demo() -> (Session, std::path::PathBuf) {
         let mut s = Session::default();
@@ -710,7 +759,11 @@ mod tests {
             ("file.export", json!({"tail_mode": "fade"})),
             ("file.export", json!({"split": "stems"})),
             ("file.exportStems", json!({"split": "everything"})),
-            ("file.export", json!({"format": "mp3"})),
+            ("file.exportMp3", json!({"bitrate": 100})),
+            ("file.exportMp3", json!({"bitrate": 0})),
+            ("file.export", json!({"format": "mp3", "bitrate": -192})),
+            ("file.exportMp3", json!({"sample_rate": 96000})),
+            ("file.exportStems", json!({"format": "mp3", "sample_rate": 22050})),
             ("file.export", json!({"format": "ogg"})),
             ("file.export", json!({"normalize": 3})),
             ("file.export", json!({"normalize": -200})),
