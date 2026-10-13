@@ -83,9 +83,11 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
 - **Mix** on a master and twenty insert tracks: faders, pan, mute, solo, meters, ten effect slots each,
   sends from any track to any other, and sidechain compression keyed from another track.
 - **Seven instruments** (sampler with regions, loop points and tempo-synced time-stretch, three-oscillator synth, drum synth,
-  plucked string, FM synth, super saw, wavetable synth) and **fourteen effects** (reverb, delay,
-  equalizer, five-band parametric EQ with a draggable curve, compressor, filter, distortion, limiter,
-  chorus, flanger, phaser, bitcrusher, tremolo, stereo widener), each with factory presets.
+  plucked string, FM synth, super saw, wavetable synth) and **twenty effects** (reverb, ping-pong delay,
+  equalizer, five-band parametric EQ with a draggable curve, compressor, three-band multiband compressor,
+  noise gate, transient shaper, limiter, filter, distortion with soft, tube and hard curves, chorus, flanger,
+  phaser, vibrato, bitcrusher, ring modulator, tremolo, tempo-synced auto-pan, stereo widener), each with
+  factory presets.
 - **Browse your sounds:** add folders to the browser, click a file to hear it, double-click to load it,
   search everything with Ctrl+F and star your favourites.
   The sampler reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC and CAF.

@@ -1,7 +1,9 @@
 //! Mixer insert effects: per-slot state kept across blocks, rebuilt when the slot list changes.
 
-use loopcraft_dsp::{Biquad, BiquadKind, Compressor, DelayLine, Reverb, Svf, db_to_gain, svf_g};
-use loopcraft_project::{EffectSlot, PluginKind, parametric_eq as peq};
+use std::f32::consts::TAU;
+
+use loopcraft_dsp::{Biquad, BiquadKind, Compressor, Crossover, DelayLine, Reverb, Svf, db_to_gain, follow, gain_to_db, svf_g};
+use loopcraft_project::{EffectSlot, PluginKind, auto_pan, multiband as mb, parametric_eq as peq};
 
 use crate::cutoff_hz;
 
@@ -12,13 +14,21 @@ enum State {
     ParametricEq([[Biquad; peq::BANDS]; 2]),
     Dynamics(Compressor),
     Filter([Svf; 2]),
-    /// Chorus and flanger: a short modulated delay per side and the LFO phase.
+    /// Noise gate: the detector's peak follower, the gain and the hold time left, in samples.
+    Gate(f32, f32, f32),
+    /// Multiband compressor: three crossovers per side (see `three_bands`) and a compressor per band.
+    Multiband([[Crossover; 3]; 2], [Compressor; mb::BANDS]),
+    /// Transient shaper: the fast, slow and long followers.
+    Shaper([f32; 3]),
+    /// Distortion: the tone filter's memory per side.
+    Tone([f32; 2]),
+    /// Chorus, flanger and vibrato: a short modulated delay per side and the LFO phase.
     Modulated(Box<[DelayLine; 2]>, f32),
     /// Phaser: four first-order all-pass states per side, feedback memory and the LFO phase.
     Phaser([[f32; 4]; 2], [f32; 2], f32),
     /// Bitcrusher: the held sample per side and the hold counter.
     Crush([f32; 2], f32),
-    /// Tremolo: the LFO phase.
+    /// Tremolo, auto-pan and the ring modulator: the oscillator phase.
     Lfo(f32),
     Stateless,
 }
@@ -31,6 +41,45 @@ pub(crate) struct FxChain {
 
 /// Longest delay time kept in memory, in seconds.
 const MAX_DELAY_SECS: f32 = 8.0;
+
+/// The most a transient shaper moves the level either way, in dB.
+const SHAPER_DB: f32 = 12.0;
+
+/// What a dynamics effect listens to, frame by frame: the insert itself or, `keyed`, what the
+/// sidechain sends bring in.
+fn detector(keyed: bool, key: &[Vec<f32>; 2]) -> impl FnMut(f32, f32) -> (f32, f32) {
+    let mut key = keyed.then(|| key[0].iter().zip(&key[1]));
+    move |l, r| key.as_mut().map_or((l, r), |k| k.next().map_or((0.0, 0.0), |(a, b)| (*a, *b)))
+}
+
+/// Low, mid and high. The low band also goes through the upper crossover and is summed again, so
+/// it carries the same phase shift as the other two and the three add up flat.
+fn three_bands([low_mid, mid_high, align]: &mut [Crossover; 3], x: f32, g_low: f32, g_high: f32) -> [f32; mb::BANDS] {
+    let (low, rest) = low_mid.split(x, g_low);
+    let (mid, high) = mid_high.split(rest, g_high);
+    let (a, b) = align.split(low, g_high);
+    [a + b, mid, high]
+}
+
+/// An LFO shape (sine, triangle, square) as 0..1 at `phase` in cycles.
+fn lfo(shape: usize, phase: f32) -> f32 {
+    let t = phase.fract();
+    match shape {
+        1 => 1.0 - (2.0 * t - 1.0).abs(),
+        2 => f32::from(t < 0.5),
+        _ => 0.5 * (1.0 + (t * TAU).sin()),
+    }
+}
+
+/// The distortion curves: a symmetric soft clip, a tube-like one that rounds the negative half
+/// earlier (even harmonics), and a hard clip. All stay within ±1.
+fn saturate(curve: usize, x: f32) -> f32 {
+    match curve {
+        1 if x < 0.0 => x / (1.0 - x),
+        2 => x.clamp(-1.0, 1.0),
+        _ => x.tanh(),
+    }
+}
 
 impl FxChain {
     fn sync(&mut self, effects: &[EffectSlot], sr: f32) {
@@ -50,14 +99,18 @@ impl FxChain {
                     PluginKind::Eq => State::Eq(Default::default()),
                     PluginKind::ParametricEq => State::ParametricEq(Default::default()),
                     PluginKind::Compressor | PluginKind::Limiter => State::Dynamics(Compressor::default()),
+                    PluginKind::Gate => State::Gate(0.0, 0.0, 0.0),
+                    PluginKind::Multiband => State::Multiband(Default::default(), Default::default()),
+                    PluginKind::TransientShaper => State::Shaper([0.0; 3]),
+                    PluginKind::Distortion => State::Tone([0.0; 2]),
                     PluginKind::Filter => State::Filter(Default::default()),
-                    PluginKind::Chorus | PluginKind::Flanger => {
+                    PluginKind::Chorus | PluginKind::Flanger | PluginKind::Vibrato => {
                         let n = (sr * 0.05) as usize + 8;
                         State::Modulated(Box::new([DelayLine::new(n), DelayLine::new(n)]), 0.0)
                     }
                     PluginKind::Phaser => State::Phaser(Default::default(), [0.0; 2], 0.0),
                     PluginKind::Bitcrusher => State::Crush([0.0; 2], 0.0),
-                    PluginKind::Tremolo => State::Lfo(0.0),
+                    PluginKind::Tremolo | PluginKind::AutoPan | PluginKind::RingMod => State::Lfo(0.0),
                     _ => State::Stateless,
                 };
                 (e.plugin.kind, state)
@@ -127,11 +180,53 @@ impl FxChain {
                 }
                 (PluginKind::Compressor, State::Dynamics(c)) => {
                     let makeup = db_to_gain(p(4));
-                    // The detector hears the insert itself, or what the sidechain sends bring in.
-                    let mut keyed = (p(5) >= 0.5).then(|| key[0].iter().zip(&key[1]));
+                    let mut detect = detector(p(5) >= 0.5, key);
                     run(&mut |l, r| {
-                        let (a, b) = keyed.as_mut().map_or((l, r), |k| k.next().map_or((0.0, 0.0), |(a, b)| (*a, *b)));
+                        let (a, b) = detect(l, r);
                         let g = c.gain(a, b, p(0), p(1), p(2) / 1000.0, p(3) / 1000.0, sr) * makeup;
+                        (l * g, r * g)
+                    });
+                }
+                (PluginKind::Gate, State::Gate(env, gain, hold)) => {
+                    let (threshold, floor) = (db_to_gain(p(0)), db_to_gain(p(4)));
+                    let (attack, hold_len, release) = (p(1) / 1000.0, p(2) / 1000.0 * sr, p(3) / 1000.0);
+                    let mut detect = detector(p(5) >= 0.5, key);
+                    run(&mut |l, r| {
+                        let (a, b) = detect(l, r);
+                        // A short peak follower, so the gate doesn't chatter inside one cycle of a low note.
+                        *env = follow(*env, a.abs().max(b.abs()), 0.0, 0.01, sr);
+                        *hold = if *env > threshold { hold_len } else { (*hold - 1.0).max(0.0) };
+                        let open = *env > threshold || *hold > 0.0;
+                        *gain = follow(*gain, if open { 1.0 } else { floor }, attack, release, sr);
+                        (l * *gain, r * *gain)
+                    });
+                }
+                (PluginKind::Multiband, State::Multiband(splits, comps)) => {
+                    let (g_low, g_high) = (svf_g(p(mb::LOW_FREQ), sr), svf_g(p(mb::HIGH_FREQ), sr));
+                    let (attack, release) = (p(mb::ATTACK) / 1000.0, p(mb::RELEASE) / 1000.0);
+                    let [left, right] = splits;
+                    run(&mut |l, r| {
+                        let (bl, br) = (three_bands(left, l, g_low, g_high), three_bands(right, r, g_low, g_high));
+                        let mut out = (0.0, 0.0);
+                        for (n, (c, (a, b))) in comps.iter_mut().zip(bl.into_iter().zip(br)).enumerate() {
+                            let band = n * mb::BAND_STRIDE;
+                            let g = c.gain(a, b, p(band + mb::THRESHOLD), p(band + mb::RATIO), attack, release, sr) * db_to_gain(p(band + mb::GAIN));
+                            out = (out.0 + a * g, out.1 + b * g);
+                        }
+                        out
+                    });
+                }
+                (PluginKind::TransientShaper, State::Shaper([fast, slow, long])) => {
+                    let (attack, sustain, output) = (p(0), p(1), p(2));
+                    run(&mut |l, r| {
+                        // `slow` lags the level on an onset and `long` outlasts it on a tail: the
+                        // two gaps say which part of a hit this is. Both close on a steady signal.
+                        *fast = follow(*fast, l.abs().max(r.abs()), 0.0005, 0.03, sr);
+                        *slow = follow(*slow, *fast, 0.02, 0.03, sr);
+                        *long = follow(*long, *fast, 0.0, 0.3, sr);
+                        let level = gain_to_db(*fast);
+                        let (onset, tail) = ((level - gain_to_db(*slow)).max(0.0), (gain_to_db(*long) - level).max(0.0));
+                        let g = db_to_gain(output + (attack * onset + sustain * tail).clamp(-SHAPER_DB, SHAPER_DB));
                         (l * g, r * g)
                     });
                 }
@@ -149,16 +244,24 @@ impl FxChain {
                     let [left, right] = svfs;
                     run(&mut |l, r| (pick(left.process(l, g, k)), pick(right.process(r, g, k))));
                 }
-                (PluginKind::Chorus | PluginKind::Flanger, State::Modulated(lines, phase)) => {
-                    // Chorus sweeps around 18 ms with no feedback; the flanger around 3 ms with it.
-                    let flanger = kind == PluginKind::Flanger;
-                    let (rate, depth, feedback, wet) = if flanger { (p(0), p(1), p(2), p(3)) } else { (p(0), p(1), 0.0, p(2)) };
-                    let (centre, sweep) = if flanger { (0.003, 0.0025) } else { (0.018, 0.006) };
+                (PluginKind::Chorus | PluginKind::Flanger | PluginKind::Vibrato, State::Modulated(lines, phase)) => {
+                    let rate = p(0);
+                    // Chorus sweeps around 18 ms with no feedback and the flanger around 3 ms with it,
+                    // the two sides a quarter cycle apart. Vibrato is the delayed signal alone, swept
+                    // as far as bends the pitch by its depth in cents at this rate.
+                    let (centre, sweep, spread, feedback, wet) = match kind {
+                        PluginKind::Flanger => (0.003, 0.0025 * p(1), 0.25, p(2), p(3)),
+                        PluginKind::Chorus => (0.018, 0.006 * p(1), 0.25, 0.0, p(2)),
+                        _ => {
+                            let sweep = (2f32.powf(p(1) / 1200.0) - 1.0) / (TAU * rate);
+                            (sweep + 0.001, sweep, 0.0, 0.0, 1.0)
+                        }
+                    };
                     let [dl, dr] = lines.as_mut();
                     run(&mut |l, r| {
                         *phase = (*phase + rate / sr).fract();
-                        let lfo = |offset: f32| ((*phase + offset) * std::f32::consts::TAU).sin();
-                        let (a, b) = (dl.read((centre + sweep * depth * lfo(0.0)) * sr), dr.read((centre + sweep * depth * lfo(0.25)) * sr));
+                        let lfo = |offset: f32| ((*phase + offset) * TAU).sin();
+                        let (a, b) = (dl.read((centre + sweep * lfo(0.0)) * sr), dr.read((centre + sweep * lfo(spread)) * sr));
                         dl.write(l + a * feedback);
                         dr.write(r + b * feedback);
                         (l + (a - l) * wet, r + (b - r) * wet)
@@ -169,7 +272,7 @@ impl FxChain {
                     run(&mut |l, r| {
                         *phase = (*phase + rate / sr).fract();
                         // Sweep the all-pass corner between 300 Hz and 3 kHz.
-                        let hz = 300.0 * 10f32.powf(depth * 0.5 * (1.0 + (*phase * std::f32::consts::TAU).sin()));
+                        let hz = 300.0 * 10f32.powf(depth * 0.5 * (1.0 + (*phase * TAU).sin()));
                         let t = (std::f32::consts::PI * hz / sr).tan();
                         let a = (t - 1.0) / (t + 1.0);
                         let mut out = [l, r];
@@ -198,12 +301,27 @@ impl FxChain {
                         (held[0], held[1])
                     });
                 }
-                (PluginKind::Tremolo, State::Lfo(phase)) => {
-                    let (rate, depth, pan) = (p(0), p(1), p(2) >= 0.5);
+                (PluginKind::Tremolo | PluginKind::AutoPan, State::Lfo(phase)) => {
+                    // Both dip each side's level with an LFO; `offset` is how far the right side
+                    // trails the left, in cycles (half a cycle is a pan, none a tremolo).
+                    let (rate, depth, shape, offset) = if kind == PluginKind::AutoPan {
+                        let beats = auto_pan::SYNC_BEATS.get(p(auto_pan::SYNC) as usize).copied().unwrap_or(0.0);
+                        let rate = if beats > 0.0 { tempo.clamp(10.0, 999.0) / 60.0 / beats } else { p(auto_pan::RATE) };
+                        (rate, p(auto_pan::DEPTH), p(auto_pan::SHAPE) as usize, p(auto_pan::PHASE) / 360.0)
+                    } else {
+                        (p(0), p(1), 0, if p(2) >= 0.5 { 0.5 } else { 0.0 })
+                    };
                     run(&mut |l, r| {
                         *phase = (*phase + rate / sr).fract();
-                        let lfo = |offset: f32| 1.0 - depth * 0.5 * (1.0 + ((*phase + offset) * std::f32::consts::TAU).sin());
-                        (l * lfo(0.0), r * lfo(if pan { 0.5 } else { 0.0 }))
+                        (l * (1.0 - depth * lfo(shape, *phase)), r * (1.0 - depth * lfo(shape, *phase + offset)))
+                    });
+                }
+                (PluginKind::RingMod, State::Lfo(phase)) => {
+                    let (hz, wet) = (p(0), p(1));
+                    run(&mut |l, r| {
+                        *phase = (*phase + hz / sr).fract();
+                        let carrier = 1.0 + ((*phase * TAU).sin() - 1.0) * wet;
+                        (l * carrier, r * carrier)
                     });
                 }
                 (PluginKind::Widener, _) => {
@@ -213,9 +331,21 @@ impl FxChain {
                         (mid + side, mid - side)
                     });
                 }
-                (PluginKind::Distortion, _) => {
-                    let (drive, level) = (1.0 + p(0) * 24.0, p(1));
-                    run(&mut |l, r| ((l * drive).tanh() * level, (r * drive).tanh() * level));
+                (PluginKind::Distortion, State::Tone(memory)) => {
+                    let (drive, level, curve, wet) = (1.0 + p(0) * 24.0, p(1), p(2) as usize, p(4));
+                    // A one-pole low pass from 500 Hz up; fully open it is out of the path.
+                    let tone = (p(3) < 1.0).then(|| 1.0 - (-TAU * 500.0 * 40f32.powf(p(3)) / sr).exp());
+                    run(&mut |l, r| {
+                        let mut out = [l, r].map(|x| saturate(curve, x * drive));
+                        if let Some(k) = tone {
+                            for (x, z) in out.iter_mut().zip(memory.iter_mut()) {
+                                *z += (*x - *z) * k;
+                                *z = if z.is_finite() { *z } else { 0.0 };
+                                *x = *z;
+                            }
+                        }
+                        (l + (out[0] * level - l) * wet, r + (out[1] * level - r) * wet)
+                    });
                 }
                 _ => {}
             }

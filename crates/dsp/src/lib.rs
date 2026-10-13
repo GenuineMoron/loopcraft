@@ -1,10 +1,10 @@
 //! DSP primitives shared by LoopCraft's instruments and effects. Pure math, no allocation in
 //! per-sample paths, no dependencies. Every algorithm here is a textbook one (polyBLEP oscillators,
-//! TPT state-variable filter, RBJ biquads, Schroeder/Moorer reverb, feed-forward compressor, WSOLA
-//! time-stretching).
+//! TPT state-variable filter, Linkwitz-Riley crossover, RBJ biquads, Schroeder/Moorer reverb,
+//! feed-forward compressor, WSOLA time-stretching).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{PI, SQRT_2, TAU};
 
 mod stretch;
 
@@ -247,6 +247,20 @@ pub fn svf_g(cutoff_hz: f32, sample_rate: f32) -> f32 {
     (PI * (cutoff_hz.clamp(10.0, sample_rate * 0.49) / sample_rate)).tan()
 }
 
+/// Fourth-order Linkwitz-Riley crossover: each half is two Butterworth sections in a row, which
+/// leaves the halves in phase, so their sum is an all-pass (flat in level).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Crossover([Svf; 3]);
+
+impl Crossover {
+    /// Returns (low, high); `g = svf_g(crossover, sr)`.
+    pub fn split(&mut self, x: f32, g: f32) -> (f32, f32) {
+        let Crossover([first, low, high]) = self;
+        let (lo, _, hi) = first.process(x, g, SQRT_2);
+        (low.process(lo, g, SQRT_2).0, high.process(hi, g, SQRT_2).2)
+    }
+}
+
 /// RBJ cookbook biquad (transposed direct form II).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Biquad {
@@ -430,6 +444,14 @@ impl Reverb {
     }
 }
 
+/// One step of a one-pole follower: `env` moves towards `target`, over `rise_s` on the way up
+/// and `fall_s` on the way down.
+pub fn follow(env: f32, target: f32, rise_s: f32, fall_s: f32, sample_rate: f32) -> f32 {
+    let secs = if target > env { rise_s } else { fall_s };
+    let next = target + (env - target) * (-1.0 / (secs.max(0.0001) * sample_rate)).exp();
+    if next.is_finite() { next } else { 0.0 }
+}
+
 /// Feed-forward peak compressor with a shared (linked) stereo detector.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Compressor {
@@ -439,10 +461,7 @@ pub struct Compressor {
 impl Compressor {
     /// Returns the gain to apply to both channels.
     pub fn gain(&mut self, l: f32, r: f32, threshold_db: f32, ratio: f32, attack_s: f32, release_s: f32, sample_rate: f32) -> f32 {
-        let level = l.abs().max(r.abs());
-        let coef = |secs: f32| (-1.0 / (secs.max(0.0001) * sample_rate)).exp();
-        let k = if level > self.env { coef(attack_s) } else { coef(release_s) };
-        self.env = level + (self.env - level) * k;
+        self.env = follow(self.env, l.abs().max(r.abs()), attack_s, release_s, sample_rate);
         let over = gain_to_db(self.env) - threshold_db;
         if over <= 0.0 { 1.0 } else { db_to_gain(-over * (1.0 - 1.0 / ratio.max(1.0))) }
     }
