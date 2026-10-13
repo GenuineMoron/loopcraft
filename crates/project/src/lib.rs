@@ -336,12 +336,24 @@ pub struct Track {
     /// Locked to its content: the track takes only clips of the patterns, audio and automation
     /// it already holds.
     pub locked: bool,
+    /// How tall the playlist draws it.
+    pub height: TrackHeight,
 }
 
 impl Default for Track {
     fn default() -> Self {
-        Track { name: String::new(), color: [86, 98, 108], muted: false, locked: false }
+        Track { name: String::new(), color: [86, 98, 108], muted: false, locked: false, height: TrackHeight::Normal }
     }
+}
+
+/// The three heights of a playlist track.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackHeight {
+    Small,
+    #[default]
+    Normal,
+    Large,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

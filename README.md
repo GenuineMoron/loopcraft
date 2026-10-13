@@ -81,9 +81,14 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   the project, so your own files are never changed and undo brings the old sound back. Audio clips have
   their own gain, fades (drag the handles at their top corners) and reverse.
 - **Arrange a song** in the playlist: place patterns and audio clips (drawn with their waveforms), drag
-  them between tracks, Shift-drag a copy, Ctrl-click to slice, insert or delete space, and drop named
-  time markers on the ruler. Draw, paint, delete, mute, slice and select tools; select clips to move,
-  duplicate or mute them together; Ctrl-drag the ruler to loop a region.
+  them between tracks, resize them from either edge (Alt leaves the grid), Shift-drag a copy, Ctrl-click
+  to slice, insert or delete space, and drop named time markers on the ruler. Draw, paint, delete, mute,
+  slice and select tools; select clips to move, duplicate, mute, cut, copy and paste them together;
+  Ctrl-drag the ruler to loop a region. Shift-drag the ruler to select a stretch of time, then cut, copy,
+  paste or delete it (clips across its edges are cut there and the song closes up or opens), fill it
+  with silence or loop it. A track's menu renames, colours, mutes, solos, inserts, deletes and moves
+  it, and sets it to one of three heights; scroll bars, zoom to fit and zoom to selection keep a long
+  song in hand.
 - **Automate:** right-click a mixer fader, any knob of an instrument or effect, or the tempo for an
   automation clip, or make one for any channel or mixer volume, pan or effect mix. Place it in the
   playlist, click to add points, drag them, and playback follows the curve for as long as the clip lasts

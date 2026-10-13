@@ -504,6 +504,27 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
     picked
 }
 
+/// A thin scroll bar in `rail` (lying down when it is wider than tall): the thumb is the `page` on
+/// screen, `at` into the `total`. Returns where dragging the thumb or clicking the rail puts `at`.
+pub fn scrollbar(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rail: Rect, at: f32, page: f32, total: f32, hint: &str) -> Option<f32> {
+    let resp = hit(app, ui, id, rail, Sense::click_and_drag(), hint);
+    let flat = rail.width() > rail.height();
+    let (from, len) = if flat { (rail.left(), rail.width().max(1.0)) } else { (rail.top(), rail.height().max(1.0)) };
+    let total = total.max(page).max(1.0);
+    let along = |a: f32, b: f32| if flat { Rect::from_x_y_ranges(a..=b, rail.y_range()) } else { Rect::from_x_y_ranges(rail.x_range(), a..=b) };
+    p.rect_filled(rail, 0.0, t::INSET());
+    let thumb = along(from + len * at / total, from + len * (at + page) / total).shrink(1.5);
+    p.rect_filled(thumb, 3.0, t::TEXT_DIM().gamma_multiply(0.45 + 0.35 * hover(p, &resp)));
+    let moved = if resp.dragged() {
+        let delta = resp.drag_delta();
+        Some(at + if flat { delta.x } else { delta.y } / len * total)
+    } else {
+        // A click on the rail centres the page there.
+        resp.interact_pointer_pos().filter(|_| resp.clicked()).map(|pos| (if flat { pos.x } else { pos.y } - from) / len * total - page / 2.0)
+    };
+    moved.map(|to| to.clamp(0.0, total - page))
+}
+
 /// A padlock: a body with a shackle over it.
 pub fn padlock(p: &egui::Painter, rect: Rect, color: Color32) {
     let (c, s) = (rect.center(), rect.width().min(rect.height()) * 0.5);
