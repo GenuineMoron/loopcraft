@@ -444,14 +444,8 @@ impl Voice {
         let mut hat = None;
         let (src, env) = match p.kind {
             PluginKind::TripleOsc => {
-                let osc = |i: usize| {
-                    let base = i * osc3::OSC_STRIDE;
-                    let hz = note_hz(semis + p.get(base + osc3::COARSE) + p.get(base + osc3::FINE) / 100.0);
-                    (Osc::with_phase(i as f32 * 0.31), Wave::from_index(p.get(base + osc3::WAVE) as usize), hz / sr, p.get(base + osc3::LEVEL))
-                };
-                let cutoff = p.get(osc3::CUTOFF);
-                let filter = (cutoff < 0.995).then(|| (Svf::default(), svf_g(cutoff_hz(cutoff), sr), 2.0 - 1.9 * p.get(osc3::RESONANCE)));
-                (Source::Osc3 { oscs: [osc(0), osc(1), osc(2)], filter }, adsr(osc3::ATTACK, osc3::DECAY, osc3::SUSTAIN, osc3::RELEASE))
+                let oscs = std::array::from_fn(|i| (Osc::with_phase(i as f32 * 0.31), Wave::Saw, 0.0, 0.0));
+                (Source::Osc3 { oscs, filter: None }, adsr(osc3::ATTACK, osc3::DECAY, osc3::SUSTAIN, osc3::RELEASE))
             }
             PluginKind::DrumSynth => {
                 (hit(p.get(drum::KIND) as usize, semis - 60.0 + p.get(drum::TUNE), p.get(drum::DECAY), p.get(drum::TONE), 0.5, None), None)
@@ -474,23 +468,21 @@ impl Voice {
                 (hit(kind, ch.pitch + offset + tune, decay, tone, p.get(kit::SNARE_SNAP), Some(p.get(kit::DRIVE))), None)
             }
             PluginKind::BassLine => {
-                // How far over the accent's threshold the note was struck, by the accent's amount.
-                let accent = ((vel - bass::ACCENT_FROM) / (1.0 - bass::ACCENT_FROM)).clamp(0.0, 1.0) * p.get(bass::ACCENT);
+                let (osc, ladder) = (Osc::default(), Ladder::default());
                 let src = Source::Bass {
-                    osc: Osc::default(),
-                    wave: if p.get(bass::WAVE) >= 0.5 { Wave::Square } else { Wave::Saw },
-                    inc: note_hz(semis + p.get(bass::TUNE)) / sr,
-                    ladder: Ladder::default(),
+                    osc,
+                    wave: Wave::Saw,
+                    inc: 0.0,
+                    ladder,
                     g: 0.0,
                     tick: 0,
                     contour: 1.0,
-                    // An accented note opens the filter further and closes it sooner.
-                    fall: (-5.0 / (p.get(bass::DECAY) * (1.0 - 0.5 * accent) * sr)).exp(),
-                    base: BASS_CUTOFF.0 * (BASS_CUTOFF.1 / BASS_CUTOFF.0).powf(p.get(bass::CUTOFF)),
-                    sweep: p.get(bass::ENV_MOD) * BASS_SWEEP + accent * ACCENT_SWEEP,
-                    feedback: p.get(bass::RESONANCE) * 3.6 + accent * ACCENT_FEEDBACK,
-                    drive: 1.0 + p.get(bass::DRIVE) * 8.0,
-                    level: 0.6 * (1.0 + accent * ACCENT_LEVEL),
+                    fall: 0.0,
+                    base: 0.0,
+                    sweep: 0.0,
+                    feedback: 0.0,
+                    drive: 1.0,
+                    level: 0.0,
                 };
                 (src, Some(Env::new(Adsr { attack: 0.003, decay: 2.0, sustain: 0.6, release: 0.03 }, sr)))
             }
@@ -531,9 +523,7 @@ impl Voice {
                 (Source::Additive(partials), adsr(add::ATTACK, add::DECAY, add::SUSTAIN, add::RELEASE))
             }
             PluginKind::Wavetable => {
-                let cutoff = p.get(wt::CUTOFF);
-                let filter = (cutoff < 0.995).then(|| ([Svf::default(); 2], svf_g(cutoff_hz(cutoff), sr), 2.0 - 1.9 * p.get(wt::RESONANCE)));
-                (Source::Wavetable(Scanner::new(p, note_hz(semis) / sr, sr)?, filter), adsr(wt::ATTACK, wt::DECAY, wt::SUSTAIN, wt::RELEASE))
+                (Source::Wavetable(Scanner::new(p, note_hz(semis) / sr, sr)?, None), adsr(wt::ATTACK, wt::DECAY, wt::SUSTAIN, wt::RELEASE))
             }
             PluginKind::Pluck => {
                 // The loop is not the line's length long: averaging two neighbours takes half a
@@ -554,12 +544,10 @@ impl Voice {
                 let env = Env::new(Adsr { attack: 0.0, decay: 1.0, sustain: 1.0, release: 0.08 + p.get(0) * 1.5 }, sr);
                 (Source::Pluck { line, idx: 0, feedback: 0.985 + p.get(0) * 0.0145, damp, rate, last: 0.0, phase: 0.0, out: (0.0, 0.0) }, Some(env))
             }
-            PluginKind::Fm => (Source::Fm { carrier: 0.0, modulator: 0.0, inc: note_hz(semis) / sr, ratio: p.get(0), amount: p.get(1) }, adsr(2, 3, 4, 5)),
+            PluginKind::Fm => (Source::Fm { carrier: 0.0, modulator: 0.0, inc: 0.0, ratio: 0.0, amount: 0.0 }, adsr(2, 3, 4, 5)),
             PluginKind::SuperSaw => {
-                const SPREAD: [f32; 7] = [-0.11, -0.063, -0.02, 0.0, 0.02, 0.063, 0.11];
-                let base = note_hz(semis) / sr;
-                let oscs = std::array::from_fn(|i| (Osc::with_phase(i as f32 * 0.137), base * (1.0 + SPREAD[i] * p.get(0) * 0.5)));
-                (Source::SuperSaw { oscs, filter: (Svf::default(), svf_g(cutoff_hz(p.get(1)), sr), 2.0 - 1.9 * p.get(2)) }, adsr(3, 4, 5, 6))
+                let oscs = std::array::from_fn(|i| (Osc::with_phase(i as f32 * 0.137), 0.0));
+                (Source::SuperSaw { oscs, filter: (Svf::default(), 0.0, 0.0) }, adsr(3, 4, 5, 6))
             }
             PluginKind::Granular => {
                 let sample = bank.get(&p.sample).filter(|sample| sample.frames() > 0)?.clone();
@@ -578,7 +566,7 @@ impl Voice {
             }
             _ => return None,
         };
-        Some(Voice {
+        let mut voice = Voice {
             channel,
             key,
             vel: vel.clamp(0.0, 1.5),
@@ -596,7 +584,63 @@ impl Voice {
             sample_rate: sr,
             src,
             clip: None,
-        })
+        };
+        voice.follow(ch);
+        Some(voice)
+    }
+
+    /// Takes the note's tone from its channel as that is now: once as the note starts and once
+    /// a block from then on, so a parameter that is automated or turned by hand moves a held note.
+    /// Oscillators and filters keep their state: the tone moves, nothing restarts.
+    /// shortcut: the tone moves in steps of a block and only for the Triple Osc, Bass Line, FM,
+    /// SuperSaw and the Wavetable's position, LFO and filter (every other instrument still reads
+    /// its parameters as a note starts); ramp inside the block if a sweep is heard to step.
+    pub fn follow(&mut self, ch: &Channel) {
+        const SPREAD: [f32; 7] = [-0.11, -0.063, -0.02, 0.0, 0.02, 0.063, 0.11];
+        let (p, sr, vel) = (&ch.plugin, self.sample_rate, self.vel);
+        let semis = f32::from(self.key) + ch.pitch;
+        let low_pass = |cutoff: usize, resonance: usize| (svf_g(cutoff_hz(p.get(cutoff)), sr), 2.0 - 1.9 * p.get(resonance));
+        // A filter that is all the way open is left out.
+        let open = |cutoff: usize| p.get(cutoff) >= 0.995;
+        match (&mut self.src, p.kind) {
+            (Source::Osc3 { oscs, filter }, PluginKind::TripleOsc) => {
+                for (i, (_, wave, inc, level)) in oscs.iter_mut().enumerate() {
+                    let base = i * osc3::OSC_STRIDE;
+                    *wave = Wave::from_index(p.get(base + osc3::WAVE) as usize);
+                    *inc = note_hz(semis + p.get(base + osc3::COARSE) + p.get(base + osc3::FINE) / 100.0) / sr;
+                    *level = p.get(base + osc3::LEVEL);
+                }
+                let (g, k) = low_pass(osc3::CUTOFF, osc3::RESONANCE);
+                *filter = (!open(osc3::CUTOFF)).then(|| (filter.map_or_else(Svf::default, |f| f.0), g, k));
+            }
+            (Source::Bass { wave, inc, fall, base, sweep, feedback, drive, level, .. }, PluginKind::BassLine) => {
+                // How far over the accent's threshold the note was struck, by the accent's amount.
+                let accent = ((vel - bass::ACCENT_FROM) / (1.0 - bass::ACCENT_FROM)).clamp(0.0, 1.0) * p.get(bass::ACCENT);
+                *wave = if p.get(bass::WAVE) >= 0.5 { Wave::Square } else { Wave::Saw };
+                *inc = note_hz(semis + p.get(bass::TUNE)) / sr;
+                // An accented note opens the filter further and closes it sooner.
+                *fall = (-5.0 / (p.get(bass::DECAY) * (1.0 - 0.5 * accent) * sr)).exp();
+                *base = BASS_CUTOFF.0 * (BASS_CUTOFF.1 / BASS_CUTOFF.0).powf(p.get(bass::CUTOFF));
+                *sweep = p.get(bass::ENV_MOD) * BASS_SWEEP + accent * ACCENT_SWEEP;
+                *feedback = p.get(bass::RESONANCE) * 3.6 + accent * ACCENT_FEEDBACK;
+                *drive = 1.0 + p.get(bass::DRIVE) * 8.0;
+                *level = 0.6 * (1.0 + accent * ACCENT_LEVEL);
+            }
+            (Source::Wavetable(scanner, filter), PluginKind::Wavetable) => {
+                scanner.follow(p, sr);
+                let (g, k) = low_pass(wt::CUTOFF, wt::RESONANCE);
+                *filter = (!open(wt::CUTOFF)).then(|| (filter.map_or_else(Default::default, |f| f.0), g, k));
+            }
+            (Source::Fm { inc, ratio, amount, .. }, PluginKind::Fm) => (*inc, *ratio, *amount) = (note_hz(semis) / sr, p.get(0), p.get(1)),
+            (Source::SuperSaw { oscs, filter }, PluginKind::SuperSaw) => {
+                let base = note_hz(semis) / sr;
+                for ((_, inc), spread) in oscs.iter_mut().zip(SPREAD) {
+                    *inc = base * (1.0 + spread * p.get(0) * 0.5);
+                }
+                (filter.1, filter.2) = low_pass(1, 2);
+            }
+            _ => {}
+        }
     }
 
     /// Hands what the voice holds on the heap to `spare`, as it ends: it is silent from here on.

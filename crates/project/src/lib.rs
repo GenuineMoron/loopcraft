@@ -217,7 +217,8 @@ pub enum Target {
         slot: usize,
         param: usize,
     },
-    /// A parameter of a channel's instrument. Notes take the value as they start.
+    /// A parameter of a channel's instrument. The oscillator synths follow it inside a held note; the
+    /// other instruments' notes take the value as they start.
     ChannelParam {
         channel: u32,
         param: usize,
@@ -235,7 +236,7 @@ pub enum Target {
         insert: usize,
         slot: usize,
     },
-    /// A channel's pitch, [`PITCH_RANGE`] semitones either way. Notes take the value as they start.
+    /// A channel's pitch, [`PITCH_RANGE`] semitones either way. Followed like [`Target::ChannelParam`].
     ChannelPitch {
         channel: u32,
     },

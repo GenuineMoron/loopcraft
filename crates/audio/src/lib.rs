@@ -432,8 +432,6 @@ impl Renderer {
 
     /// Starts a voice on one of `channels` (the project's, with any automation applied) and hands
     /// it back; `None` when the channel has nothing to play it with.
-    /// shortcut: a voice reads its instrument's parameters as it starts, so an automated one moves
-    /// from note to note, not inside a held note; let voices follow the block's values if that is missed.
     fn spawn(&mut self, channels: &[Channel], channel: usize, key: u8, vel: f32, pan: f32, delay: usize, gate: f64, skip_secs: f64) -> Option<&mut Voice> {
         if self.voices.len() >= MAX_VOICES {
             // Steal the oldest voice rather than drop the new note.
@@ -711,6 +709,7 @@ impl Renderer {
         self.voices.retain_mut(|v| {
             let mut sound = || {
                 let ch = channels.get(v.channel)?;
+                v.follow(ch);
                 let (pl, pr) = pan_gains(ch.pan + v.pan);
                 let gain = ch.volume.clamp(0.0, 2.0) * v.vel;
                 let [l, r] = bufs.get_mut(if ch.insert < inserts { ch.insert } else { 0 })?;
@@ -1027,6 +1026,8 @@ mod tests_channel;
 mod tests_clipprops;
 #[cfg(test)]
 mod tests_fixes;
+#[cfg(test)]
+mod tests_follow;
 #[cfg(test)]
 mod tests_fuzz;
 #[cfg(test)]

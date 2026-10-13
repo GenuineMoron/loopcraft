@@ -142,5 +142,5 @@ song Rainy Window holds a note of pink noise under its beat for the hiss of a re
 - The Granular was opened and set for this manual without a file loaded.
 - A knob's value is shown as a plain number, in the unit its name gives.
 - The SoundFont Player was not tried with a file for this manual; it has no modulators or filters.
-- Instrument knobs under automation move from note to note, not inside a held note.
+- Under automation, or turned by hand, the knobs of the Triple Osc, Bass Line, FM and SuperSaw and the Wavetable's position, LFO and filter move inside a held note (once per audio block), as does the channel pitch for those instruments. The other instruments' knobs, and envelope times everywhere, move from note to note.
 - The instruments were checked by setting and reading their parameters, not by ear.

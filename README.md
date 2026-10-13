@@ -106,7 +106,7 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   level, an effect's switch, a channel's pitch or one of its note settings (the last tweaked parameter
   always has one in the Add menu). Place it in the playlist, click to add points, drag them, and
   playback follows the curve for as long as the clip lasts (a tempo curve moves the song and its export;
-  an instrument knob moves from note to note). Drag the handle in the middle of a stretch to bend it, and
+  an instrument knob moves inside a held note on the oscillator synths, from note to note on the others). Drag the handle in the middle of a stretch to bend it, and
   right-click a point for the stretch's shape (single curve, hold, smooth, half sine, stairs, pulse), to
   type its level in the target's own units, or to copy and paste it. Double-click a clip for the
   automation editor: the curve at full size with a pencil, a line tool and a selection that moves as one,

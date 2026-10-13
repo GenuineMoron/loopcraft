@@ -179,18 +179,14 @@ impl Scanner {
             ((i as f32 * 0.137).fract(), inc * (1.0 + offset * detune), l * amp, r * amp)
         });
         // The LFO is a triangle starting at its centre, going up.
-        Some(Scanner {
-            level,
-            table,
-            top,
-            bend: 1.0,
-            voices,
-            count,
-            position: p.get(wt::POSITION),
-            lfo: 0.25,
-            lfo_inc: p.get(wt::LFO_RATE) / sample_rate,
-            lfo_depth: p.get(wt::LFO_DEPTH),
-        })
+        let mut scanner = Scanner { level, table, top, bend: 1.0, voices, count, position: 0.0, lfo: 0.25, lfo_inc: 0.0, lfo_depth: 0.0 };
+        scanner.follow(p, sample_rate);
+        Some(scanner)
+    }
+
+    /// Takes from `p` what can move while a note is held: where the table is read and its LFO.
+    pub fn follow(&mut self, p: &Plugin, sample_rate: f32) {
+        (self.position, self.lfo_inc, self.lfo_depth) = (p.get(wt::POSITION), p.get(wt::LFO_RATE) / sample_rate, p.get(wt::LFO_DEPTH));
     }
 
     /// `bend` is the pitch ratio of a glide (1 = the note's own pitch).

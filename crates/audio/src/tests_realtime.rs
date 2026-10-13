@@ -88,9 +88,11 @@ fn played(r: &mut Renderer, block: usize, frames: usize) -> AudioBuffer {
 }
 
 /// Fingerprints of the offline render, then of four seconds of looping playback per block size.
-/// They held through the realtime rework and were last re-taken when the plucked string was tuned.
-const OFFLINE: u64 = 0x4f04_ecdb_3e0c_0079;
-const LOOPING: [(usize, u64); 3] = [(64, 0xbe7e_f2c9_f155_1a82), (256, 0xdf65_dfa4_4355_e7e3), (1024, 0xa1ae_e999_7d20_fd62)];
+/// They held through the realtime rework and were last re-taken when held notes began to follow their
+/// instrument (the song sweeps the Triple Osc's cutoff under its notes); with that one call left out
+/// the values before it still held.
+const OFFLINE: u64 = 0x5cd5_00f1_3bf1_b4b8;
+const LOOPING: [(usize, u64); 3] = [(64, 0xd790_5486_34b9_fea9), (256, 0x89d7_d067_5f42_af7b), (1024, 0x2462_ef14_6298_1110)];
 /// Sines, exponentials and powers come from the platform's maths library, so the last bit is
 /// only the same where the fingerprints were taken.
 const PINNED: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));
