@@ -146,7 +146,8 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   The sampler reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC and CAF.
 - **Files:** save and reopen projects, or pack one with its samples into a single zip. Export WAV,
   FLAC or MP3 (the same code as playback, so the file is what you heard), stems per mixer track or channel, or MIDI, from an export dialog with sample rate, bit depth or bitrate, dither,
-  tail and normalise options; import
+  tail and normalise options. Exports and bounces render in the background, with progress and Cancel, while you
+  go on working; a cancelled one leaves no file. Consolidate clips of the playlist to one audio clip in place; import
   MIDI and audio; drop files on the window. Render a pattern to an audio clip, and start new projects
   from six starter templates or your own. Four demo songs show how it is all used.
 - **Nothing lost:** undo everything, or jump to any step in the history list; unsaved work is kept in a recovery copy and offered back after a

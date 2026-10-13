@@ -620,6 +620,8 @@ fn start(from: Start, rng: &mut Rng) -> Session {
     };
     // Renders are short enough to fuzz with: a longer range is refused.
     s.render_limit = 200_000;
+    // Renders in the background move when the run says so, not when a worker gets to them.
+    s.jobs.sliced = true;
     s
 }
 
@@ -678,6 +680,10 @@ fn fuzz(from: Start, seed: u64, steps: usize) -> Vec<String> {
             strings(answer, &mut seen);
             let len = seen.len();
             seen.drain(..len.saturating_sub(64));
+        }
+        // The host carries the renders in the background on, and they place their audio in whatever the project is by then.
+        if rng.chance(15) && caught(|| s.poll_jobs()).is_err() {
+            found.push(format!("{from:?} seed {seed} step {step}: carrying the jobs on panicked"));
         }
         // The host writes the recovery copy every few seconds.
         if rng.chance(2) && caught(|| s.autosave()).is_err() {

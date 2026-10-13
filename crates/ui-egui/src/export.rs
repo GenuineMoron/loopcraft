@@ -1,7 +1,7 @@
 //! The export dialog: what File ▸ Export's WAV, FLAC, MP3, MIDI and stems items open instead of
 //! rendering at once. It edits the [`RenderOptions`] in `Session::view.export` (so `inspect` shows
-//! them), and Export asks the host where to write and then runs `file.export` with them: the
-//! dialog renders nothing itself.
+//! them), and Export asks the host where to write and then starts `file.export` with them in the
+//! background: the dialog closes, and the render strip (`jobs.rs`) shows the export from there.
 
 use egui::{Rect, Sense, Ui, pos2, vec2};
 use loopcraft_engine::package::{Format, Range, RenderOptions, Split, Tail};
@@ -47,10 +47,9 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     app.session.view.export = (open && !done).then_some(options);
 }
 
-/// Asks the host where to write and exports there. Returns whether the export was made: a
-/// cancelled file dialog or a failed export (its reason is in the hint bar) keeps the dialog open.
-/// shortcut: the render runs inside this call and holds the frame until it is done; render in
-/// slices across frames, with a progress bar, once songs are long enough for that to matter.
+/// Asks the host where to write and starts the export there. Returns whether it was started: a
+/// cancelled file dialog or an export that is refused (its reason is in the hint bar) keeps the
+/// dialog open.
 fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
     let dialog = match (options.format, options.split) {
         (Format::Midi, _) => FileDialog::ExportMidi,
@@ -62,6 +61,8 @@ fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
     let Some(path) = app.picker.as_mut().and_then(|pick| pick(dialog)) else { return false };
     let mut params = json!(options);
     params["path"] = json!(path);
+    // (A MIDI file is written at once: there is nothing to render.)
+    params["background"] = json!(true);
     app.exec("file.export", params).is_some()
 }
 
@@ -201,7 +202,15 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
     let (cancel, go) = Rect::from_min_max(pos2(foot.right() - 196.0, foot.top()), foot.max).split_left_right_at_fraction(0.5);
     let cancelled = widgets::text_button(app, ui, "export.cancel", cancel.shrink2(vec2(2.0, 0.0)), "Cancel", false, "Close without exporting");
     let ready = estimate.is_ok();
-    let clicked = widgets::text_button(app, when(ready), "export.go", go.shrink2(vec2(2.0, 0.0)), "Export…", ready, "Choose where to save, then export");
+    let clicked = widgets::text_button(
+        app,
+        when(ready),
+        "export.go",
+        go.shrink2(vec2(2.0, 0.0)),
+        "Export…",
+        ready,
+        "Choose where to save, then export in the background",
+    );
     // Enter is the Export button.
     let go = clicked || (ready && app.entered(ui.ctx(), window_id()));
     cancelled || (go && export(app, o))
@@ -226,6 +235,15 @@ mod tests {
             reply.borrow().clone()
         }));
         app.exec("channel.step", json!({"channel": 0, "step": 0}));
+        // An export is started, and done once the session has carried it on: here, not on a worker.
+        app.session.jobs.sliced = true;
+        let exported = |app: &mut LoopcraftApp, options: &RenderOptions| {
+            let started = export(app, options);
+            while app.session.jobs.busy() {
+                app.session.poll_jobs();
+            }
+            started && app.session.jobs.finished.last().is_none_or(|ended| ended.result.is_ok())
+        };
 
         // Nothing is asked and nothing rendered until Export: the items only open the dialog.
         app.invoke("file.exportFlac");
@@ -246,7 +264,11 @@ mod tests {
         assert!(!export(&mut app, &options) && *asked.borrow() == [FileDialog::ExportFolder]);
         *answer.borrow_mut() = Some(dir.join("stems").to_str().unwrap().to_string());
         assert!(!export(&mut app, &RenderOptions { mode: Range::Loop, ..options }) && app.status.contains("loop region") && !dir.join("stems").exists());
-        assert!(export(&mut app, &options) && app.status.is_empty() && dir.join("stems").join("01 Kick.wav").is_file());
+        assert!(export(&mut app, &options) && app.status.is_empty() && app.session.jobs.busy() && !dir.join("stems").exists(), "started, not yet made");
+        while app.session.jobs.busy() {
+            app.session.poll_jobs();
+        }
+        assert!(dir.join("stems").join("01 Kick.wav").is_file());
         // Each format asks for its own kind of file. An MP3 file's size is its bitrate's.
         let mp3 = RenderOptions { format: Format::Mp3, split: Split::Single, sample_rate: 44100, bitrate: 320, ..options };
         assert_eq!(
@@ -264,7 +286,7 @@ mod tests {
             *answer.borrow_mut() = Some(dir.join(name).to_str().unwrap().to_string());
             let options = if format == Format::Mp3 { mp3 } else { options };
             let single = RenderOptions { format, split: if format == Format::Midi { Split::Channels } else { Split::Single }, ..options };
-            assert!(export(&mut app, &single) && asked.borrow().last() == Some(&dialog) && dir.join(name).is_file(), "{name}");
+            assert!(exported(&mut app, &single) && asked.borrow().last() == Some(&dialog) && dir.join(name).is_file(), "{name}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

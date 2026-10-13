@@ -1303,3 +1303,24 @@ fn the_host_reports_how_long_a_block_took() {
     r.took(f64::INFINITY, 0);
     assert!(r.load.average.is_finite() && r.load.peak.is_finite());
 }
+
+#[test]
+fn a_render_made_a_slice_at_a_time_is_the_render_made_at_once() {
+    let (project, bank) = tests_realtime::busy();
+    let end = project.song_len();
+    for span in [None, Some((end / 3, end))] {
+        let whole = render_span(project.clone(), bank.clone(), 8000, PlayMode::Song, span, 0.3);
+        let mut sliced = Offline::span(project.clone(), bank.clone(), 8000, PlayMode::Song, span, 0.3);
+        let mut seen = 0;
+        while sliced.step(1500) {
+            assert!(sliced.rendered() >= seen && sliced.rendered() <= seen + 1500 + 1024, "a slice ends at the first block boundary past it");
+            seen = sliced.rendered();
+        }
+        let sliced = sliced.finish();
+        assert!(whole.0.frames() > 0 && sliced.0.channels == whole.0.channels && sliced.1 == whole.1);
+    }
+    let whole = render_offline(project.clone(), bank.clone(), 8000, PlayMode::Pattern(0), 0.3);
+    let mut sliced = Offline::whole(project, bank, 8000, PlayMode::Pattern(0), 0.3);
+    while sliced.step(1) {}
+    assert!(sliced.finish().0.channels == whole.channels);
+}

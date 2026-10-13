@@ -13,7 +13,7 @@
 //! | `ui.key` | `key` (egui key name), `action?` (press, down, up), modifiers | |
 //! | `ui.text` | `text` | |
 //! | `ui.screenshot` | `path` | writes a PNG of the window (needs a real window; the headless harness has `snap`) |
-//! | `harness.advance` | `seconds` (up to 60) | plays that much of the song into nothing: `tick`, `playing` |
+//! | `harness.advance` | `seconds` (up to 60) | plays that much of the song into nothing, and renders that much of each background job a frame is the clock of: `tick`, `playing` |
 //!
 //! `harness.advance` is the clock of a host without an audio device (the snapshot harness, tests):
 //! there nothing moves the playhead, so recording, automation and the meters stand still until it
@@ -238,6 +238,8 @@ impl LoopcraftApp {
             "harness.advance" => {
                 let seconds = p.get("seconds").and_then(Value::as_f64).filter(|s| s.is_finite() && *s >= 0.0).ok_or("'seconds' is required (0 or more)")?;
                 let mut frames = (seconds.min(MAX_ADVANCE_SECS) * f64::from(self.session.with_renderer(|r| r.sample_rate()))) as usize;
+                // Renders in the background that no thread has move with the clock.
+                self.session.advance_jobs(frames);
                 // A block at a time, as a device would ask for it; what is played is let go.
                 let mut block = [0.0f32; 2048];
                 while frames > 0 {

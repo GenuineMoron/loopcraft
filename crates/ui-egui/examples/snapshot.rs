@@ -12,7 +12,8 @@
 //! printed to stdout as JSON lines.
 //!
 //! Nothing plays the song here: `{"method":"harness.advance","params":{"seconds":0.5}}` is the
-//! clock, and moves the playhead of a song that plays by that much.
+//! clock, and moves the playhead of a song that plays by that much. It is the clock of exports and
+//! bounces started from the UI too: they render a slice a frame, and that much more per advance.
 
 use std::sync::mpsc;
 
@@ -68,6 +69,8 @@ fn run() -> Result<(), String> {
         }
     }
     let mut session = Session::default();
+    // An export or a bounce moves with the frames and `harness.advance`, so a script sees the same every run.
+    session.jobs.sliced = true;
     if demo {
         session.execute("file.openDemo", &json!({})).map_err(|e| e.to_string())?;
     }

@@ -19,6 +19,7 @@ mod composer;
 mod control;
 mod controllers;
 mod export;
+mod jobs;
 pub mod midi;
 mod mixer;
 mod patterns;
@@ -224,6 +225,9 @@ enum Confirm {
     Recover,
     /// The user has a preset of the name already: `preset.save` with these parameters replaces it.
     Replace(Value),
+    /// Renders still run in the background, and this command (with these parameters) closes the
+    /// project they came from.
+    Jobs(String, Value),
 }
 
 /// The one-line text prompt (renaming).
@@ -345,6 +349,8 @@ pub struct LoopcraftApp {
     pub(crate) heard: Snapshot,
     pub(crate) settings: settings::State,
     pub(crate) controllers: controllers::State,
+    /// The render strip: what it has told of and what waits for the renders to end.
+    pub(crate) jobs: jobs::State,
 }
 
 impl LoopcraftApp {
@@ -407,6 +413,7 @@ impl LoopcraftApp {
             heard: Snapshot::default(),
             settings: settings::State::new(),
             controllers: controllers::State::default(),
+            jobs: jobs::State::default(),
         }
     }
 
@@ -666,6 +673,11 @@ impl LoopcraftApp {
         let discards = matches!(id, "file.new" | "file.open" | "file.revert" | "file.exit" | "file.recent" | "file.restoreBackup")
             || id.starts_with("file.newFromTemplate")
             || id.starts_with("file.openDemo");
+        // So does anything that would leave a render in the background behind.
+        if discards && self.session.jobs.busy() {
+            self.confirm = Some(Confirm::Jobs(id.to_string(), params));
+            return;
+        }
         if discards {
             // A take in progress belongs to the project that is about to go.
             self.end_take();
@@ -704,6 +716,10 @@ impl LoopcraftApp {
         // Rendering asks how first: the export dialog picks the path once the options are set.
         if export::open(self, id) {
             return;
+        }
+        // A bounce asked for by hand renders in the background: the render strip shows it.
+        if matches!(id, "pattern.quickRender" | "pattern.render" | "pattern.renderAndReplace" | "playlist.consolidate") {
+            params["background"] = json!(true);
         }
         let dialog = match id {
             "file.open" => Some(FileDialog::Open),
@@ -816,8 +832,8 @@ impl LoopcraftApp {
         }
     }
 
-    /// The questions LoopCraft ever interrupts with: unsaved changes before they are lost, work
-    /// left behind by a session that ended badly, and a preset about to be saved over.
+    /// The questions LoopCraft ever interrupts with: unsaved changes before they are lost, renders
+    /// still running, work left behind by a session that ended badly, and a preset about to be saved over.
     fn show_confirm(&mut self, ctx: &egui::Context) {
         let Some(confirm) = self.confirm.take() else { return };
         let (title, text, buttons): (&str, String, &[&str]) = match &confirm {
@@ -825,6 +841,7 @@ impl LoopcraftApp {
             Confirm::Replace(params) => {
                 ("Replace preset?", format!("You already have a preset called \"{}\".", params["name"].as_str().unwrap_or_default()), &["Replace", "Cancel"])
             }
+            Confirm::Jobs(..) => ("Still rendering", "A render is still running in the background.".into(), &["Wait", "Cancel job", "Keep working"]),
             Confirm::Recover => {
                 ("Recover your work?", "LoopCraft did not close cleanly last time. The work that was not saved has been kept.".into(), &["Recover", "Discard"])
             }
@@ -854,7 +871,7 @@ impl LoopcraftApp {
         if picked.is_none() && pressed(egui::Key::Enter) {
             picked = Some(0);
         } else if picked.is_none() && pressed(egui::Key::Escape) {
-            picked = buttons.iter().position(|label| *label == "Cancel");
+            picked = buttons.iter().position(|label| matches!(*label, "Cancel" | "Keep working"));
         }
         match (confirm, picked) {
             (confirm, None) => self.confirm = Some(confirm),
@@ -878,7 +895,13 @@ impl LoopcraftApp {
             (Confirm::Recover, Some(_)) => {
                 self.exec("file.discardRecovery", json!({}));
             }
-            (Confirm::Unsaved(..) | Confirm::Replace(_), Some(_)) => {}
+            // The command runs once the renders have ended (`jobs::show` sees to it), or now without them.
+            (Confirm::Jobs(then, params), Some(0)) => self.jobs.after = Some((then, params)),
+            (Confirm::Jobs(then, params), Some(1)) => {
+                let _ = self.session.cancel_jobs(None);
+                self.invoke_with(&then, params);
+            }
+            (Confirm::Unsaved(..) | Confirm::Replace(_) | Confirm::Jobs(..), Some(_)) => {}
         }
     }
 
@@ -1894,6 +1917,7 @@ impl LoopcraftApp {
         audioedit::show(self, &ctx, ws, frame);
         autoedit::show(self, &ctx, ws, frame);
         welcome::show(self, &ctx, ws, frame);
+        jobs::show(self, &ctx, ws);
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
@@ -1929,7 +1953,7 @@ impl LoopcraftApp {
             self.autosave(&ctx);
         }
         // The system's own close button gets the same question as File > Exit.
-        if ctx.input(|i| i.viewport().close_requested()) && self.session.dirty && !self.quit {
+        if ctx.input(|i| i.viewport().close_requested()) && (self.session.dirty || self.session.jobs.busy()) && !self.quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.invoke("file.exit");
         }

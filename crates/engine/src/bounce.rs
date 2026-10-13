@@ -3,24 +3,43 @@
 
 use std::path::{Path, PathBuf};
 
-use loopcraft_audio::{PlayMode, render_offline};
+use loopcraft_audio::PlayMode;
 use loopcraft_audiofile::{WavFormat, encode_wav};
-use loopcraft_project::{ClipSource, Project};
+use loopcraft_project::{Clip, ClipSource, Project};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, fits_track, index, missing, no_history, num, text, tick};
+use crate::commands::{Command, cmd, fits_track, flag, index, missing, no_history, num, text, tick};
+use crate::jobs::{self, RenderJob, Source};
 use crate::{Error, PROJECT_EXTENSION, Result, Session, autosave};
 
 pub const COMMANDS: &[Command] = &[
-    cmd("pattern.quickRender", "Quick render as audio clip", "Patterns/Quick render as audio clip", "", "pattern?, tick? (where the clip goes; 0)", |s, p| {
-        render(s, p, false)
+    cmd(
+        "pattern.quickRender",
+        "Quick render as audio clip",
+        "Patterns/Quick render as audio clip",
+        "",
+        "pattern?, tick? (where the clip goes; 0), background?",
+        |s, p| render(s, p, "pattern.quickRender", false),
+    ),
+    cmd(
+        "pattern.render",
+        "Render as audio clip",
+        "Patterns/Render as audio clip",
+        "Ctrl+Alt+C",
+        "pattern?, tick?, sample_rate?, tail? (seconds), background? (true answers at once with {job}: see job.list)",
+        |s, p| render(s, p, "pattern.render", false),
+    ),
+    cmd("pattern.renderAndReplace", "Render and replace", "Patterns/Render and replace", "Ctrl+Alt+R", "pattern?, sample_rate?, tail?, background?", |s, p| {
+        render(s, p, "pattern.renderAndReplace", true)
     }),
-    cmd("pattern.render", "Render as audio clip", "Patterns/Render as audio clip", "Ctrl+Alt+C", "pattern?, tick?, sample_rate?, tail? (seconds)", |s, p| {
-        render(s, p, false)
-    }),
-    cmd("pattern.renderAndReplace", "Render and replace", "Patterns/Render and replace", "Ctrl+Alt+R", "pattern?, sample_rate?, tail?", |s, p| {
-        render(s, p, true)
-    }),
+    cmd(
+        "playlist.consolidate",
+        "Consolidate clips to audio",
+        "",
+        "",
+        "clips (indexes) or track, start, end (ticks: the track's clips in that time); effects? (false leaves the mixer tracks' effects out of the audio), sample_rate?, background?",
+        consolidate,
+    ),
     cmd("options.projectInfo", "Project info", "", "", "author?, genre?, comments?", project_info),
     cmd("file.saveAsTemplate", "Save as template…", "File/Save as template…", "", "name", save_template),
     cmd("file.exportData", "Project data files…", "File/Export/Project data files…", "", "path (folder the project's samples are copied into)", export_data),
@@ -62,14 +81,20 @@ fn renders_dir(s: &Session) -> Result<PathBuf> {
 
 /// Renders one pattern through the whole mix (so effects are in it), writes it as a WAV and
 /// places it as an audio clip. With `replace`, every playlist clip of the pattern becomes a clip
-/// of the audio instead.
-fn render(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
+/// of the audio instead. `id` is the command this runs as: a render in the background runs it
+/// again to place the audio.
+fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result<Value> {
     let pattern = index(p, "pattern", s.pattern)?;
     let name = s.project.patterns.get(pattern).ok_or_else(|| missing("pattern", pattern))?.name.clone();
-    let rate = num(p, "sample_rate").unwrap_or(44100.0).clamp(8000.0, 384_000.0) as u32;
-    let tail = num(p, "tail").unwrap_or(2.0).clamp(0.0, 60.0) as f32;
-    crate::package::check_length(s, loopcraft_audio::ticks_to_secs(&s.project, s.project.pattern_len(pattern)), rate)?;
-    let audio = render_offline(s.project.clone(), s.bank(), rate, PlayMode::Pattern(pattern), tail);
+    let made = jobs::run(s, p, format!("Render {name}"), Some(id), |s| {
+        let sample_rate = rate(p);
+        let tail = num(p, "tail").unwrap_or(2.0).clamp(0.0, 60.0) as f32;
+        let seconds = loopcraft_audio::ticks_to_secs(&s.project, s.project.pattern_len(pattern));
+        crate::package::check_length(s, seconds, sample_rate)?;
+        let project = (*s.project).clone();
+        Ok(RenderJob::audio(Source { project, bank: s.bank(), sample_rate, mode: PlayMode::Pattern(pattern), span: None, tail, seconds }))
+    })?;
+    let Some(audio) = made.audio else { return Ok(made.value) };
     if audio.peak() < 1e-5 {
         return Err(Error::BadParam(format!("pattern '{name}' is silent: there is nothing to render")));
     }
@@ -116,6 +141,98 @@ fn render(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
     // Written last: a render that is turned away leaves no file behind.
     std::fs::write(&file, wav).map_err(|e| io(&file, e))?;
     Ok(json!({"path": path, "channel": placed["channel"], "replaced": replaced}))
+}
+
+fn rate(p: &Value) -> u32 {
+    num(p, "sample_rate").unwrap_or(44100.0).clamp(8000.0, 384_000.0) as u32
+}
+
+/// Bounce in place: renders clips of the playlist (pattern and audio clips, through their
+/// channels and the mixer; the master track's effects and level are left out, since the audio
+/// plays through them again) to a file in the recordings folder and puts one audio clip in their
+/// place, as one undo step. With `effects` off the mixer tracks' effects and levels are left out
+/// too, and the audio is routed to the track its clips played through, so they still apply.
+///
+/// In the background the clips are replaced when the render is done. Were they moved, changed or
+/// removed in the meantime, the audio is kept and the playlist left as it is.
+fn consolidate(s: &mut Session, p: &Value) -> Result<Value> {
+    let sounds = |clip: &Clip| !matches!(clip.source, ClipSource::Automation { .. });
+    // The clips as they were when the render began, when this places what a job rendered.
+    let chosen: Vec<Clip> = match p.get("expect") {
+        Some(expect) => serde_json::from_value(expect.clone()).map_err(|e| Error::BadParam(format!("'expect': {e}")))?,
+        None if p.get("clips").is_some() => {
+            crate::arrange::clip_list(s, p)?.into_iter().filter_map(|i| s.project.clips.get(i)).filter(|c| sounds(c)).cloned().collect()
+        }
+        None => {
+            let (track, span) = (index(p, "track", 0)?, tick(p, "start").zip(tick(p, "end")).filter(|(start, end)| end > start));
+            let (start, end) = span.ok_or_else(|| Error::BadParam("give 'clips', or 'track' with 'start' and 'end' (ticks)".into()))?;
+            s.project.clips.iter().filter(|c| c.track == track && c.start < end && c.end() > start && sounds(c)).cloned().collect()
+        }
+    };
+    let span = chosen.iter().map(|c| c.start).min().zip(chosen.iter().map(Clip::end).max());
+    let (start, end) = span.ok_or_else(|| Error::BadParam("there are no pattern or audio clips there to consolidate".into()))?;
+    let track = chosen.iter().map(|c| c.track).min().unwrap_or(0);
+    let effects = flag(p, "effects").unwrap_or(true);
+    let mut params = p.clone();
+    params["expect"] = json!(chosen);
+    let label = format!("Consolidate {} clip{}", chosen.len(), if chosen.len() == 1 { "" } else { "s" });
+    let made = jobs::run(s, &params, label, Some("playlist.consolidate"), |s| {
+        let sample_rate = rate(p);
+        let seconds = loopcraft_audio::song_secs(&s.project, f64::from(end)) - loopcraft_audio::song_secs(&s.project, f64::from(start));
+        crate::package::check_length(s, seconds, sample_rate)?;
+        let mut project = (*s.project).clone();
+        // Only the chosen clips sound; automation plays on as it does in the song.
+        project.clips.retain(|clip| !sounds(clip) || chosen.contains(clip));
+        for (i, insert) in project.mixer.iter_mut().enumerate() {
+            if i == 0 || !effects {
+                insert.effects.clear();
+                (insert.volume, insert.pan) = (1.0, 0.0);
+            }
+        }
+        Ok(RenderJob::audio(Source { project, bank: s.bank(), sample_rate, mode: PlayMode::Song, span: Some(Some((start, end))), tail: 0.0, seconds }))
+    })?;
+    let Some(audio) = made.audio else { return Ok(made.value) };
+    if audio.peak() < 1e-5 {
+        return Err(Error::BadParam("the clips are silent: there is nothing to consolidate".into()));
+    }
+    // Where each chosen clip is now; `None` when one is no longer what and where it was.
+    let places = chosen.iter().map(|clip| s.project.clips.iter().position(|now| now == clip)).collect::<Option<Vec<usize>>>();
+    if places.is_some() {
+        fits_track(&s.project, track, &ClipSource::Audio { channel: u32::MAX })?;
+    }
+    let path = s.keep_wav(&audio, |n| format!("Consolidated {n}.wav"))?;
+    let Some(mut places) = places else {
+        let warning = format!("The clips changed while they were rendered: the playlist is left as it is, and the audio is kept in {path}");
+        return Ok(json!({"path": path, "replaced": 0, "warning": warning}));
+    };
+    // Dry audio goes back through the mixer track its clips played through, when that is one track.
+    let channels = |clip: &Clip| match &clip.source {
+        ClipSource::Pattern { index } => s.project.patterns.get(*index).map_or(Vec::new(), |pattern| pattern.notes.keys().copied().collect()),
+        ClipSource::Audio { channel } => vec![*channel],
+        ClipSource::Automation { .. } => Vec::new(),
+    };
+    let mut inserts: Vec<usize> = chosen.iter().flat_map(channels).filter_map(|id| s.project.channels.iter().find(|c| c.id == id)).map(|c| c.insert).collect();
+    inserts.sort_unstable();
+    inserts.dedup();
+    let route = inserts.first().copied().filter(|_| !effects && inserts.len() == 1);
+    s.add_sample(&path, audio);
+    let placed = sub(s, "record.import", &json!({"path": path, "tick": start, "track": track}))?;
+    let project = s.edit();
+    if let Some(clip) = placed["clip"].as_u64().and_then(|i| project.clips.get_mut(i as usize)) {
+        clip.len = (end - start).max(1);
+    }
+    if let Some((channel, insert)) = placed["channel"].as_u64().and_then(|i| project.channels.get_mut(i as usize)).zip(route) {
+        channel.insert = insert;
+    }
+    // The new clip is the last one, so the places of the old ones still hold.
+    places.sort_unstable();
+    places.dedup();
+    let mut place = 0;
+    project.clips.retain(|_| {
+        place += 1;
+        !places.contains(&(place - 1))
+    });
+    Ok(json!({"path": path, "channel": placed["channel"], "clip": project.clips.len().saturating_sub(1), "track": track, "replaced": places.len()}))
 }
 
 /// Copies every sample the project uses into `path`, for handing the project to someone else

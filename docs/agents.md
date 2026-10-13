@@ -50,6 +50,41 @@ wrap) and `tail` seconds, `normalize` (peak in dBFS), `split` (single, tracks, c
 then a folder) and `master_fx`. In the app, File ▸ Export opens a dialog over the same options
 (`view.export` in `inspect`; its controls are `export.*`).
 
+### Renders in the background
+
+A rendering command (`file.export` and its siblings, `pattern.quickRender`, `pattern.render`,
+`pattern.renderAndReplace`, `playlist.consolidate`) renders before it answers: the file is there,
+or the clip placed, when the result comes back. With `"background": true` it answers at once with
+`{"job": <id>, "label": …}` and the render goes on by itself, on a copy of the project as it was;
+this is what the app's own Export dialog and bounce items use.
+
+| | |
+|---|---|
+| `inspect` → `jobs` | The running jobs: `id`, `label`, `progress` (0 to 1, never back), `stage` (`Rendering`, `Encoding MP3`, `Writing`), `cancellable` |
+| `job.list` | `jobs` as above, and `finished`: the last sixteen that ended, each with `id`, `label` and `result`: `{"Ok": <what the command answers>}` or `{"Err": "<why>"}` |
+| `job.cancel {"id"}` | Stops a job (every job when `id` is left out). Nothing is written and the project is left alone; a cancelled job is not listed under `finished` |
+
+A job writes each file beside its place under a name ending `.tmp` and renames them all at the end,
+so a cancelled or failed job leaves nothing, and a file that was there stays whole until then. The
+files are the same to the byte as those the command writes without `background`. A bounce places
+its audio when the render is done, as one undo step under the command's label; were the clips of a
+`playlist.consolidate` changed meanwhile, the result has `"replaced": 0` and a `warning`, and the
+audio is kept. At most eight jobs run at once. Opening another project stops the bounces that were
+still rendering for the old one.
+
+`playlist.consolidate` takes `clips` (indexes), or `track` with `start` and `end` in ticks (the
+track's clips in that time), `effects` (false leaves the mixer tracks' effects and levels out of the
+audio and routes it to the track the clips shared) and `sample_rate`; it answers `path`, `channel`,
+`clip`, `track` and `replaced`.
+
+Jobs move on a worker thread in the desktop app and the headless MCP server. Where there are no
+threads (the web) and in the snapshot harness they move with the frames: a third of a second of
+sound a frame, and as much as `harness.advance` is given on top. In the app the render strip lists
+them: `jobs.<id>` and `jobs.<id>.cancel` while one runs, then `jobs.done.<id>`,
+`jobs.done.<id>.reveal` (Show in file manager: it opens a window on the user's desktop) and
+`jobs.done.<id>.dismiss`. The question asked when a project is closed under a render has
+`confirm.wait`, `confirm.canceljob` and `confirm.keepworking`.
+
 `loopcraft-cli` with no arguments prints every subcommand: `commands`, `info`, `run`, `render`,
 `convert`, `mcp`, `control`.
 

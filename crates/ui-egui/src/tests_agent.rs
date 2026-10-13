@@ -789,3 +789,90 @@ fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
     rig.click("about.diagnostics");
     assert_eq!(rig.app().notice, "Diagnostics copied");
 }
+
+#[test]
+fn an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels() {
+    let dir = sandbox("jobs");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut session = Session::default();
+    session.execute("file.openDemo", &json!({})).unwrap();
+    // The frames and `harness.advance` are the clock of the render, as in a scripted run.
+    session.jobs.sliced = true;
+    let (folder, mut asked) = (dir.clone(), 0);
+    let mut rig = Rig::hosted(session, PACE, move |app| {
+        app.with_file_picker(Box::new(move |_| {
+            asked += 1;
+            Some(folder.join(format!("song {asked}.wav")).to_str().unwrap().to_string())
+        }))
+    });
+    let file = |n: u32| dir.join(format!("song {n}.wav"));
+    let export = |rig: &mut Rig| {
+        rig.click("menu.file");
+        rig.click("menu.file.sub.export");
+        rig.click("menu.file.export");
+        rig.click("export.go");
+    };
+    let finish = |rig: &mut Rig| {
+        for _ in 0..40 {
+            if !rig.app().session.jobs.busy() {
+                break;
+            }
+            rig.send("harness.advance", json!({"seconds": 5}));
+        }
+    };
+
+    // Export closes the dialog and starts the job: the strip shows it, and so does `inspect`.
+    export(&mut rig);
+    assert!(rig.app().session.view.export.is_none() && rig.has("jobs.1") && rig.has("jobs.1.cancel") && !file(1).exists(), "{}", rig.app().status);
+    let jobs = rig.send("engine.inspect", json!({}))["jobs"].clone();
+    assert!(jobs[0]["label"] == "Export song 1.wav" && jobs[0]["progress"].as_f64().unwrap() < 1.0 && jobs[0]["stage"] == "Rendering", "{jobs}");
+    // The project is worked on meanwhile: the job has its own copy.
+    rig.run("channel.set", json!({"channel": 0, "muted": true}));
+    finish(&mut rig);
+    assert!(file(1).is_file() && !rig.has("jobs.1.cancel") && rig.has("jobs.done.1.reveal") && rig.has("jobs.done.1.dismiss"));
+    assert_eq!(rig.run("job.list", json!({}))["finished"][0]["result"]["Ok"]["path"], file(1).to_str().unwrap());
+    rig.click("jobs.done.1.dismiss");
+    assert!(!rig.has("jobs.done.1"));
+
+    // Cancel stops it: no file and nothing to tell.
+    export(&mut rig);
+    rig.click("jobs.2.cancel");
+    assert!(!rig.app().session.jobs.busy() && !rig.has("jobs.2") && !rig.has("jobs.done.2") && !file(2).exists());
+
+    // Leaving the project under a render asks first. Keep working leaves all as it is.
+    let demo = rig.app().session.project.clone();
+    export(&mut rig);
+    rig.h.state_mut().invoke("file.new");
+    rig.frames(3);
+    assert!(rig.has("confirm.wait") && rig.has("confirm.canceljob"));
+    rig.click("confirm.keepworking");
+    assert!(rig.app().session.jobs.busy() && rig.app().session.project == demo && !rig.has("confirm.wait"));
+    // Cancel job goes on without it, to the question about the unsaved change.
+    rig.h.state_mut().invoke("file.new");
+    rig.frames(3);
+    rig.click("confirm.canceljob");
+    assert!(!rig.app().session.jobs.busy() && !file(3).exists() && rig.has("confirm.dontsave"));
+    rig.click("confirm.cancel");
+    // Wait goes on once the render is done.
+    export(&mut rig);
+    rig.h.state_mut().invoke("file.new");
+    rig.frames(3);
+    rig.click("confirm.wait");
+    assert!(rig.app().session.jobs.busy() && rig.app().session.project == demo && !rig.has("confirm.dontsave"));
+    finish(&mut rig);
+    rig.frames(3);
+    assert!(file(4).is_file() && rig.has("confirm.dontsave") && rig.has("jobs.done.4"));
+    rig.click("confirm.dontsave");
+    assert!(rig.app().session.project != demo && !rig.app().session.dirty);
+
+    // A bounce from the clip menu: the clip is audio once the render is done.
+    rig.run("channel.step", json!({"channel": 0, "step": 0}));
+    rig.run("playlist.addClip", json!({"start": 0}));
+    let menu = rig.rect("playlist.clip0.menu").center();
+    rig.click_at(menu, json!({}));
+    rig.click("playlist.menu.consolidate");
+    finish(&mut rig);
+    let clips = rig.app().session.project.clips.clone();
+    assert!(clips.len() == 1 && matches!(clips[0].source, loopcraft_project::ClipSource::Audio { .. }), "{} {clips:?}", rig.app().status);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

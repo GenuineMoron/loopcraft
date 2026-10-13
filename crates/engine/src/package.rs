@@ -4,9 +4,8 @@
 //! those entries, so it opens on a machine that has none of the original files.
 
 use std::path::Path;
-use std::sync::Arc;
 
-use loopcraft_audio::{PlayMode, render_span, song_secs, ticks_to_secs};
+use loopcraft_audio::{PlayMode, song_secs, ticks_to_secs};
 use loopcraft_audiofile::{MP3_BITRATES, MP3_RATES, WavFormat, dither, encode_flac, encode_mp3, encode_wav, zip};
 use loopcraft_dsp::{AudioBuffer, db_to_gain};
 use loopcraft_project::{Plugin, Project};
@@ -14,12 +13,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, file_export_midi, flag, no_history, num, path_of};
+use crate::jobs::{self, Part, RenderJob, Source};
 use crate::{Error, Result, Session};
 
 /// The parameters of every export command: `path` and the fields of [`RenderOptions`].
 pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|mp3|midi), mode? (song|pattern|loop), sample_rate? (MP3 32000|44100|48000), \
      bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), split? (single|tracks|channels), \
-     master_fx? (false bypasses the master effects)";
+     master_fx? (false bypasses the master effects), background? (true answers at once with {job}: see job.list)";
 
 pub const COMMANDS: &[Command] = &[
     cmd("file.exportFlac", "FLAC file…", "File/Export/FLAC file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Flac, Split::Single)),
@@ -187,10 +187,14 @@ impl RenderOptions {
         })
     }
 
-    /// The range as audio, with the tail and level these options ask for.
-    fn render(&self, s: &Session, project: Project, (mode, span): (PlayMode, Option<(u32, u32)>)) -> AudioBuffer {
-        let tail = if self.tail_mode == Tail::Cut { 0.0 } else { self.tail };
-        let (mut audio, body) = render_span(Arc::new(project), s.bank(), self.sample_rate, mode, span, tail);
+    /// The longest tail a render under these options has, in seconds.
+    fn tail_secs(&self) -> f32 {
+        if self.tail_mode == Tail::Cut { 0.0 } else { self.tail }
+    }
+
+    /// A rendered range, of which `body` frames are the range itself, with the tail and level
+    /// these options ask for.
+    pub(crate) fn shape(&self, mut audio: AudioBuffer, body: usize) -> AudioBuffer {
         if self.tail_mode == Tail::Wrap && body > 0 {
             for channel in &mut audio.channels {
                 let rest = channel.split_off(body.min(channel.len()));
@@ -210,17 +214,16 @@ impl RenderOptions {
         audio
     }
 
-    /// Writes `audio` to `path` in the format and depth of these options.
-    fn write(&self, path: &str, mut audio: AudioBuffer) -> Result<()> {
+    /// `audio` as a file in the format and depth of these options.
+    pub(crate) fn encode(&self, mut audio: AudioBuffer) -> Vec<u8> {
         if self.dither && self.bits == 16 && self.format != Format::Mp3 {
             dither(&mut audio, 16);
         }
-        let bytes = match self.format {
+        match self.format {
             Format::Flac => encode_flac(&audio, self.bits),
             Format::Mp3 => encode_mp3(&audio, self.bitrate),
             _ => encode_wav(&audio, WavFormat::from_bits(u64::from(self.bits)).unwrap_or_default()),
-        };
-        std::fs::write(path, bytes).map_err(|e| Error::Io(format!("{path}: {e}")))
+        }
     }
 }
 
@@ -249,20 +252,30 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
         let mode = if o.mode == Range::Auto { Value::Null } else { json!(o.mode) };
         return file_export_midi(s, &json!({"path": path, "mode": mode}));
     }
-    let span = o.span(s)?;
-    check_length(s, o.seconds(s)?, o.sample_rate)?;
-    let mut project = (*s.project).clone();
-    if !o.master_fx
-        && let Some(master) = project.mixer.first_mut()
-    {
-        master.effects.clear();
-    }
-    if o.split == Split::Single {
-        let audio = o.render(s, project, span);
-        let (frames, peak) = (audio.frames(), audio.peak());
-        o.write(path, audio)?;
-        return Ok(json!({"path": path, "frames": frames, "seconds": frames as f64 / f64::from(o.sample_rate), "peak": peak}));
-    }
+    let (mode, span) = o.span(s)?;
+    let seconds = o.seconds(s)?;
+    check_length(s, seconds, o.sample_rate)?;
+    let label = format!("Export {}", Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path));
+    let made = jobs::run(s, p, label, None, |s| {
+        let mut project = (*s.project).clone();
+        if !o.master_fx
+            && let Some(master) = project.mixer.first_mut()
+        {
+            master.effects.clear();
+        }
+        let (parts, folder) = if o.split == Split::Single {
+            (vec![Part { file: path.to_string(), solo: None }], None)
+        } else {
+            (stems(&project, &o, path), Some(path.to_string()))
+        };
+        let source = Source { project, bank: s.bank(), sample_rate: o.sample_rate, mode, span: Some(span), tail: o.tail_secs(), seconds };
+        Ok(RenderJob::export(source, o, parts, folder))
+    })?;
+    Ok(made.value)
+}
+
+/// The files of a split export: one per channel, or per mixer insert, that sounds.
+fn stems(project: &Project, o: &RenderOptions, path: &str) -> Vec<Part> {
     // (number in the file name, name, the channels it holds)
     let parts: Vec<(usize, String, Vec<usize>)> = if o.split == Split::Channels {
         project.channels.iter().enumerate().map(|(i, c)| (i + 1, c.name.clone(), vec![i])).collect()
@@ -275,34 +288,19 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
         };
         project.mixer.iter().enumerate().map(|(i, insert)| (i, name(i, insert), routed(i))).collect()
     };
-    std::fs::create_dir_all(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     let extension = match o.format {
         Format::Flac => "flac",
         Format::Mp3 => "mp3",
         _ => "wav",
     };
-    let mut files = Vec::new();
-    for (number, name, channels) in parts {
+    let part = |(number, name, channels): (usize, String, Vec<usize>)| {
         // Mute and solo as set: what is silent in the mix gets no file.
         let sounding: Vec<usize> = channels.into_iter().filter(|i| project.channel_audible(*i)).collect();
-        if sounding.is_empty() {
-            continue;
-        }
-        let mut part = project.clone();
-        for (i, channel) in part.channels.iter_mut().enumerate() {
-            (channel.muted, channel.solo) = (!sounding.contains(&i), false);
-        }
-        let audio = o.render(s, part, span);
-        if audio.peak() < 1e-5 {
-            continue;
-        }
         // File names come from channel and insert names: keep only what every file system accepts.
         let name: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' }).collect();
-        let file = format!("{path}/{number:02} {}.{extension}", name.trim());
-        o.write(&file, audio)?;
-        files.push(file);
-    }
-    Ok(json!({"files": files}))
+        (!sounding.is_empty()).then(|| Part { file: format!("{path}/{number:02} {}.{extension}", name.trim()), solo: Some(sounding) })
+    };
+    parts.into_iter().filter_map(part).collect()
 }
 
 fn samplers(project: &mut Project) -> impl Iterator<Item = &mut Plugin> {
@@ -398,6 +396,9 @@ fn open_zip(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use loopcraft_audio::render_span;
     use loopcraft_project::PluginKind;
 
     use super::*;

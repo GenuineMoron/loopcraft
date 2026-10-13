@@ -129,6 +129,18 @@ dying away. The clock is for people: `cargo test --release -p loopcraft-audio be
 --nocapture --test-threads=1` (each instrument, each effect, the busy song and a stress project,
 at three rates and three block sizes) and the same in `loopcraft-engine` for the demo songs.
 
+### Render jobs
+
+An export or a bounce is a `RenderJob` (`crates/engine/src/jobs.rs`): it owns a copy of the project,
+the sample bank and the places its files go, and is advanced a slice at a time. Under it is
+`loopcraft_audio::Offline`, the offline render as a state that makes the same blocks in the same
+order however often it is put down, so a file is the same to the byte whether its command ran the
+job to the end before answering (the default), a worker thread did (`"background": true`), or
+`Session::poll_jobs` did a slice a frame (the web, which has no threads, and the snapshot harness).
+Files are written under temporary names and renamed in the job's last step; a job that is dropped
+before that removes them. A bounce hands its audio back to the session, which runs the command once
+more to place it: the undo step is made then, by `Session::execute`, like any other.
+
 ## UI and automation
 
 The UI reads the session and dispatches commands; it owns only view state (zoom, scroll, the drag in

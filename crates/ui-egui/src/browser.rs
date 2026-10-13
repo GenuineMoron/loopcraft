@@ -33,7 +33,7 @@ const PATTERNS: Color32 = Color32::from_rgb(150, 212, 160);
 const CHANNELS: Color32 = Color32::from_rgb(236, 196, 120);
 const PLUGINS: Color32 = Color32::from_rgb(196, 166, 232);
 const EFFECTS: Color32 = Color32::from_rgb(132, 190, 236);
-const REVEAL: &str = "Show in file manager";
+pub(crate) const REVEAL: &str = "Show in file manager";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Glyph {

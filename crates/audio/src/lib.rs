@@ -22,6 +22,7 @@ mod impulse;
 mod lofi;
 mod meter;
 mod more;
+mod offline;
 mod pdc;
 pub mod realtime;
 mod slicer;
@@ -34,6 +35,7 @@ mod wavetable;
 
 use fx::FxChain;
 pub use impulse::Impulses;
+pub use offline::Offline;
 use pdc::{Hold, Pdc};
 pub use realtime::{Basis, Callback, Snapshot, Staged};
 
@@ -887,39 +889,7 @@ pub const MAX_RENDER_FRAMES: usize = if cfg!(target_pointer_width = "64") { 1 <<
 /// Renders a pattern or the whole song once, plus the effect tail (until silence, at most
 /// `max_tail_secs`).
 pub fn render_offline(project: Arc<Project>, bank: Arc<SampleBank>, sample_rate: u32, mode: PlayMode, max_tail_secs: f32) -> AudioBuffer {
-    let mut r = Renderer::new(project, bank, sample_rate as f32);
-    r.mode = mode;
-    r.looping = false;
-    r.play();
-    let mut out = AudioBuffer { sample_rate, channels: vec![Vec::new(), Vec::new()] };
-    let mut block = [0.0f32; 2048];
-    let mut tail = (max_tail_secs.max(0.0) * sample_rate as f32) as usize;
-    // The mix is late by what its effects look ahead: that much is cut from the start, so the
-    // song begins where it does without them, and that much more is rendered once it has ended.
-    let (mut late, mut held) = (r.latency(), r.latency());
-    // An empty song has no end: render nothing rather than forever.
-    while r.end_tick().is_some() && out.frames() < MAX_RENDER_FRAMES {
-        r.render(&mut block);
-        let quiet = block.iter().all(|s| s.abs() < 1e-4);
-        let cut = late.min(block.len() / 2);
-        late -= cut;
-        for f in block.chunks_exact(2).skip(cut) {
-            for (c, s) in out.channels.iter_mut().zip(f) {
-                c.push(*s);
-            }
-        }
-        if !r.playing {
-            if held > 0 {
-                held = held.saturating_sub(block.len() / 2);
-                continue;
-            }
-            if tail == 0 || (quiet && r.voices.is_empty()) {
-                break;
-            }
-            tail = tail.saturating_sub(block.len() / 2);
-        }
-    }
-    out
+    Offline::whole(project, bank, sample_rate, mode, max_tail_secs).run().0
 }
 
 /// Renders `span` of the song (start and end tick) or, with `None`, the pattern or whole song of
@@ -933,62 +903,7 @@ pub fn render_span(
     span: Option<(Tick, Tick)>,
     max_tail_secs: f32,
 ) -> (AudioBuffer, usize) {
-    const BLOCK: usize = 1024;
-    let mut r = Renderer::new(project, bank, sample_rate as f32);
-    r.mode = mode;
-    // The span is the loop region, so notes past its end never start; blocks end on it below, so it never wraps.
-    r.looping = span.is_some();
-    r.set_loop(span);
-    r.seek(span.map_or(0.0, |(start, _)| f64::from(start)));
-    r.play();
-    let mut out = AudioBuffer { sample_rate, channels: vec![Vec::new(), Vec::new()] };
-    // As in [`render_offline`]: what the mix is late by is cut from the start and rendered after the span.
-    let mut late = r.latency();
-    // Renders `frames` more frames; whether they were silent.
-    let mut more = |r: &mut Renderer, frames: usize| {
-        let mut block = [0.0f32; BLOCK * 2];
-        let block = &mut block[..frames.min(BLOCK) * 2];
-        r.render(block);
-        let cut = late.min(block.len() / 2);
-        late -= cut;
-        for f in block.chunks_exact(2).skip(cut) {
-            for (c, s) in out.channels.iter_mut().zip(f) {
-                c.push(*s);
-            }
-        }
-        block.iter().all(|s| s.abs() < 1e-4)
-    };
-    let mut body = 0;
-    while let (_, Some(end)) = r.wrap() {
-        // Less a hair, so the rounding of the playhead never adds a frame.
-        let left = ((end - r.pos) / r.ticks_per_sample(r.block_tempo()) - 1e-6).ceil();
-        if left < 1.0 {
-            break;
-        }
-        let frames = (left as usize).min(BLOCK);
-        more(&mut r, frames);
-        body += frames;
-        if body >= MAX_RENDER_FRAMES {
-            break;
-        }
-    }
-    r.playing = false;
-    let mut held = if body == 0 { 0 } else { r.latency() };
-    while held > 0 {
-        let frames = held.min(BLOCK);
-        held -= frames;
-        more(&mut r, frames);
-    }
-    // Nothing played (an empty song): nothing rings out either.
-    let mut tail = if body == 0 { 0 } else { (max_tail_secs.max(0.0) * sample_rate as f32) as usize };
-    while tail > 0 {
-        let frames = tail.min(BLOCK);
-        tail -= frames;
-        if more(&mut r, frames) && r.voices.is_empty() {
-            break;
-        }
-    }
-    (out, body)
+    Offline::span(project, bank, sample_rate, mode, span, max_tail_secs).run()
 }
 
 /// Length of `ticks` in seconds at the project tempo (the stored one: see [`song_secs`] for where

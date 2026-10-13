@@ -25,6 +25,7 @@ mod commands;
 pub mod composer;
 pub mod controllers;
 pub mod demo;
+pub mod jobs;
 pub mod library;
 pub mod package;
 mod patterns;
@@ -82,6 +83,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         userpresets::COMMANDS,
         chanstate::COMMANDS,
         patterns::COMMANDS,
+        jobs::COMMANDS,
     ]
     .concat()
 });
@@ -324,6 +326,8 @@ pub struct Session {
     /// Projects opened and saved here go on the user's list of recent ones (File ▸ Recent). For
     /// hosts with a real user: a headless run leaves the list alone.
     pub keep_recent: bool,
+    /// Exports and bounces running in the background ([`Session::poll_jobs`] carries them on).
+    pub jobs: jobs::Jobs,
 }
 
 impl Default for Session {
@@ -370,6 +374,7 @@ impl Session {
             rack_held: Held::default(),
             render_limit: loopcraft_audio::MAX_RENDER_FRAMES,
             keep_recent: false,
+            jobs: jobs::Jobs::default(),
         };
         s.load_samples();
         s.sync();
@@ -521,6 +526,7 @@ impl Session {
         // Whatever the project came from, it is held to what the commands keep true of it.
         let mut warnings = project.sanitise();
         self.with_renderer(Renderer::stop);
+        self.cancel_placing_jobs();
         self.project = Arc::new(project);
         prune(&mut self.project);
         self.undo.clear();
@@ -596,6 +602,8 @@ impl Session {
     /// `engine.inspect`), shared by the running app and the headless MCP server. `None` when
     /// `method` isn't an engine method.
     pub fn control(&mut self, method: &str, p: &Value) -> Option<std::result::Result<Value, String>> {
+        // A host with no frames of its own (the headless MCP server) carries its jobs on here.
+        self.poll_jobs();
         Some(match method {
             "engine.execute" => match p.get("command").and_then(Value::as_str) {
                 Some(command) => self.execute(command, p.get("params").unwrap_or(&json!({}))).map_err(|e| e.to_string()),
@@ -625,6 +633,7 @@ impl Session {
             "view": &self.view,
             "file": {"path": &self.path, "dirty": self.dirty, "can_undo": self.can_undo(), "can_redo": self.can_redo(), "revision": self.revision},
             "meters": peaks,
+            "jobs": self.jobs(),
         })
     }
 }
@@ -633,5 +642,7 @@ impl Session {
 mod bench;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_jobs;
 #[cfg(test)]
 mod tests_realtime;

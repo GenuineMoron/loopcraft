@@ -49,7 +49,29 @@ Click the small triangle at a clip's top right corner, or <kbd>Alt</kbd>+right-c
 | Slice at the playhead | Cuts the clip where the playhead is, when it is inside the clip |
 | Make unique | Gives a pattern clip its own copy of the pattern, so editing it leaves the others alone |
 | Group, Ungroup | With two or more clips selected: they then move, mute and delete as one while **Options ▸ Enable groups** is on |
+| Consolidate selected clips to audio | Bounces the clip, or the selected clips, in place: see below |
 | Select all of this source | Selects every clip of the same pattern or sound |
+
+### Consolidating clips to audio
+
+**Consolidate selected clips to audio** renders the pattern and audio clips you selected, from the
+start of the first to the end of the last, into one WAV in the project's `recordings` folder
+(`Consolidated 1.wav`, `Consolidated 2.wav`…) and puts one audio clip in their place, on the
+topmost of their tracks. The sound goes through the channels and their mixer tracks, effects
+included, but not through the master's effects and level: the new clip plays through the master
+like everything else. It stops at the end of the last clip, so a reverb or a delay does not ring on
+past it.
+
+It renders in the background (the strip in the corner shows it; see
+[Files](files.md#renders-in-the-background)) and the clips are swapped, as one undo step, when it is
+done. If you move, change or delete one of them in the meantime, the playlist is left as it is and
+the audio is kept in the folder: the notice says so. Undo brings the clips back; the WAV stays on
+disk.
+
+The command `playlist.consolidate` also takes a `track` with a `start` and an `end` instead of
+clips, and `"effects": false`, which leaves the mixer tracks' effects and levels out of the audio
+and routes the new clip to the mixer track the clips played through (when they shared one), so the
+effects still apply and can still be changed.
 
 ## Audio clips
 
@@ -128,6 +150,9 @@ Right-click the selected stretch of the ruler.
 ## Known limits
 
 - No track grouping, and no folding of tracks.
+- No freezing of a track: consolidating its clips is the nearest thing, and undo is the only way
+  back to the clips.
+- Automation clips are not consolidated; the automation that plays over the stretch is in the audio.
 - Automation clips are covered in [Automation](automation.md).
 - A new marker is named "Marker 1", "Marker 2" and so on.
 - If the song wraps round by itself past its last loop marker, the first loop marker takes effect

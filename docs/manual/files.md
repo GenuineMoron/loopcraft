@@ -21,7 +21,7 @@ uses, which it refers to by path.
 | Revert to saved | | Throws away the changes since the last save |
 | Demo songs ▸ | | One of the four built-in [demo songs](#demo-songs) |
 | Save as template… | | Keeps the project as a named template |
-| Exit | <kbd>Alt</kbd>+<kbd>F4</kbd> | Asks first if there are unsaved changes |
+| Exit | <kbd>Alt</kbd>+<kbd>F4</kbd> | Asks first if there are unsaved changes or a render is still running |
 
 New, Open, Recent, Revert, the demo songs and the templates replace the open project. So do a
 project file dropped on the window (or opened from the [browser](browser.md)) and a backup opened
@@ -107,7 +107,8 @@ after it, ending `_unpacked`) and opens the project unsaved: save it where you w
 
 **File ▸ Export ▸ WAV file…** (<kbd>Ctrl</kbd>+<kbd>R</kbd>), **FLAC file…**, **MP3 file…**,
 **MIDI file…** and **All channels as WAV files…** open the export dialog set up for that kind of
-file. **Export…** then asks where to save.
+file. **Export…** then asks where to save, closes the dialog and renders in the background: you
+can go on working, and playing, while it does (see [Renders in the background](#renders-in-the-background)).
 
 ![The export dialog set to a 24 bit WAV of the full song](images/export-dialog.png)
 
@@ -127,6 +128,28 @@ file. **Export…** then asks where to save.
 The line at the bottom gives the length and an estimate of the size. Export uses the same code as
 playback, so the file is what you heard.
 
+### Renders in the background
+
+An export, a pattern render and a consolidation of clips (see [Playlist](playlist.md#the-clip-menu))
+do not hold the window. While one runs, a strip in the lower right corner of the workspace shows it:
+
+| In the strip | What it tells |
+|---|---|
+| The bar and the line above it | How far the render is, what it is at (**Rendering 42%**, **Encoding MP3**, **Writing**) and how long it has taken |
+| **Cancel** | Stops the render. Nothing is written, a file that was there before is as it was, and the project is left alone |
+| **… : done** | The render has ended: the folder it wrote to, with **Show in file manager** (not in the web app). It goes away after twenty seconds, or with **Dismiss** |
+| **… failed** | Why, until you dismiss it |
+
+A render works on the project as it was when it started: what you change meanwhile is not in the
+file. Several can run at once (eight at most). A file appears under its name only when the whole
+export is done (until then it is written beside its place under a name ending `.tmp`), so a stems
+folder is never half filled.
+
+New, Open and the other items that replace the project, and Exit, ask first while a render runs:
+**Wait** (go ahead when it is done), **Cancel job** (stop it and go ahead) or **Keep working**. A
+pattern render or a consolidation that is still running when its project is closed is stopped: its
+audio has nowhere to go. An export has what it needs and carries on.
+
 Two more ways to make audio from the project:
 
 - **Patterns ▸ Quick render as audio clip** and **Render as audio clip**
@@ -134,6 +157,8 @@ Two more ways to make audio from the project:
   the playlist as an audio clip.
 - **Patterns ▸ Render and replace** (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd>) also swaps the
   pattern's clips in the playlist for the audio.
+
+Both render in the background too: the clip arrives, as one undo step, when the render is done.
 
 **Tools ▸ Purge unused audio clips** removes sampler channels that were made for audio clips and no
 longer have any.
@@ -144,6 +169,10 @@ longer have any.
 - The demo songs and the starter templates were checked by rendering them and measuring the result
   (length, level, a hit on every downbeat, every note in key and on the grid), not by ear.
 - No Ogg Vorbis export.
+- A render that is cancelled while it encodes or writes a file stops when that file is done, not in
+  the middle of it. Closing LoopCraft waits that long.
+- The strip of background renders was looked at in the headless harness, where a frame is the clock;
+  renders on a worker thread are covered by tests, not watched in a window.
 - A MIDI export uses only the range (full song or pattern); the audio options do not apply to it.
 - SoundFonts and sliced loops are not yet packed into zipped packages.
 - A project refers to samples by path: move the files and the Sampler shows "not found — click to

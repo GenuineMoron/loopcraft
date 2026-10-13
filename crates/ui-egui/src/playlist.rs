@@ -926,7 +926,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     for (i, button) in menu_buttons {
         let id = format!("playlist.clip{i}.menu");
-        if widgets::hit(app, ui, &id, button, Sense::click(), "Clip menu: mute, duplicate, slice, make unique, group, select alike").clicked() {
+        if widgets::hit(app, ui, &id, button, Sense::click(), "Clip menu: mute, duplicate, slice, make unique, group, consolidate to audio, select alike")
+            .clicked()
+        {
             opened = Some((i, app.transport.tick as u32));
         }
     }
@@ -984,6 +986,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         if item(ui, "ungroup", "Ungroup", clip.group != 0) {
             action = Some(("playlist.ungroup", json!({"clips": [i]})));
+        }
+        if !matches!(clip.source, ClipSource::Automation { .. }) && item(ui, "consolidate", "Consolidate selected clips to audio", true) {
+            action = Some(("playlist.consolidate", json!({"clips": group, "background": true})));
         }
         if let ClipSource::Audio { channel } = clip.source {
             ui.separator();
