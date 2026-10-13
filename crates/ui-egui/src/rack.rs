@@ -157,6 +157,11 @@ fn text_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, text: &str
     resp
 }
 
+/// What the open graph editor adds to the height the rack wants.
+pub fn graph_height(ctx: &egui::Context) -> f32 {
+    if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("rack.graph"))).unwrap_or(false) { GRAPH_H } else { 0.0 }
+}
+
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let pattern = app.session.pattern;

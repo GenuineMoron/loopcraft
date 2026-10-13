@@ -1303,7 +1303,7 @@ impl LoopcraftApp {
             match (rack, mixer) {
                 (true, true) => {
                     // The rack takes the height its channels need, up to 55% of the column.
-                    let wanted = self.session.project.channels.len() as f32 * 28.0 + 42.0 + PANEL_HEADER;
+                    let wanted = self.session.project.channels.len() as f32 * 28.0 + 42.0 + PANEL_HEADER + rack::graph_height(ui.ctx());
                     let (top, bottom) = side.split_top_bottom_at_y(side.top() + wanted.min(side.height() * 0.55));
                     self.docked(ui, top, &[Panel::Rack], Panel::Rack);
                     self.docked(ui, Rect::from_min_max(bottom.min + vec2(0.0, GAP), bottom.max), &[Panel::Mixer], Panel::Mixer);
