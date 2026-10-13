@@ -81,8 +81,10 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   (a tempo curve moves the song and its export; an instrument knob moves from note to note).
 - **Mix** on a master and twenty insert tracks: faders, pan, mute, solo, meters, ten effect slots each,
   sends from any track to any other, and sidechain compression keyed from another track.
-- **Seven instruments** (sampler with regions, loop points and tempo-synced time-stretch, three-oscillator synth, drum synth,
-  plucked string, FM synth, super saw, wavetable synth) and **twenty effects** (reverb, ping-pong delay,
+- **Ten instruments** (sampler with regions, loop points and tempo-synced time-stretch, three-oscillator synth, drum synth,
+  plucked string, FM synth, super saw, wavetable synth, additive synth, SoundFont 2 player, and a slicer that
+  chops a loop at equal parts or at its hits and lays the slices out as notes)
+  and **twenty effects** (reverb, ping-pong delay,
   equalizer, five-band parametric EQ with a draggable curve, compressor, three-band multiband compressor,
   noise gate, transient shaper, limiter, filter, distortion with soft, tube and hard curves, chorus, flanger,
   phaser, vibrato, bitcrusher, ring modulator, tremolo, tempo-synced auto-pan, stereo widener), each with

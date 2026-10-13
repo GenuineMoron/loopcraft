@@ -55,7 +55,7 @@ fn song_mode_plays_clips_at_their_position_with_offset() {
 
 #[test]
 fn every_generator_and_effect_renders_finite_audio() {
-    for kind in PluginKind::ALL.iter().filter(|k| k.is_generator() && **k != PluginKind::Sampler) {
+    for kind in PluginKind::ALL.iter().filter(|k| k.is_generator() && !k.takes_sample()) {
         let mut p = Project::default();
         let ch = p.add_channel(Channel { plugin: Plugin::new(*kind), insert: 1, ..Channel::default() });
         let id = p.channels[ch].id;
@@ -612,7 +612,7 @@ fn a_slide_note_glides_the_held_note_to_its_key_without_a_click() {
 
 #[test]
 fn every_generator_survives_a_slide_and_a_bent_string_rings_in_tune() {
-    for kind in PluginKind::ALL.iter().filter(|k| k.is_generator() && **k != PluginKind::Sampler) {
+    for kind in PluginKind::ALL.iter().filter(|k| k.is_generator() && !k.takes_sample()) {
         let mut p = Project::default();
         let ch = p.add_channel(Channel { plugin: Plugin::new(*kind), ..Channel::default() });
         // To the top of the keyboard and back to the bottom: further than a voice may bend.
@@ -947,4 +947,254 @@ fn a_span_renders_to_the_frame_and_its_tail_is_counted_apart() {
     // A region past the end of the song is silence of its length; an empty one is nothing.
     assert_eq!(span(Some((PPQ * 100, PPQ * 101)), 0.0).0.peak(), 0.0);
     assert_eq!(render_span(Arc::new(Project::default()), bank(), 8000, PlayMode::Song, None, 1.0).0.frames(), 0);
+}
+
+use loopcraft_dsp::{Adsr, Onset, Preset, Region, SoundFont};
+use loopcraft_project::{additive as add, slicer, soundfont as sf};
+
+/// A bank whose "kit" is both a sample for the Slicer (a ramp from 0 to 1 over 16000 frames, with
+/// two transients marked by hand) and a SoundFont over two sines at 44.1 kHz: 441 frames of
+/// 100 Hz and 100 frames of 441 Hz. Preset 0 splits the keyboard: the first sine, looped, at key
+/// 60 up to key 63, the second, played once, at key 72 above. Preset 1 splits by velocity: soft
+/// notes are quiet and on the left, hard ones on the right with a long release.
+fn kit() -> SampleBank {
+    let sine = |frames: usize| (0..frames).map(move |i| 0.8 * (std::f32::consts::TAU * i as f32 / frames as f32).sin());
+    let pool: Vec<f32> = sine(441).chain([0.0; 46]).chain(sine(100)).chain([0.0; 46]).collect();
+    let region = Region {
+        keys: (0, 63),
+        velocities: (0, 127),
+        span: (0, 441),
+        looped: Some((0, 441)),
+        sample_rate: 44100,
+        root: 60.0,
+        pan: 0.0,
+        gain: 1.0,
+        envelope: Adsr { attack: 0.001, decay: 0.001, sustain: 1.0, release: 0.001 },
+    };
+    let split = vec![region.clone(), Region { keys: (64, 127), span: (487, 587), looped: None, root: 72.0, ..region.clone() }];
+    let long = Adsr { release: 2.0, ..region.envelope };
+    let layers = vec![
+        Region { keys: (0, 127), velocities: (0, 63), pan: -1.0, gain: 0.25, ..region.clone() },
+        Region { keys: (0, 127), velocities: (64, 127), pan: 1.0, envelope: long, ..region },
+    ];
+    let preset = |name: &str, program: u16, regions: Vec<Region>| Preset { name: name.into(), bank: 0, program, regions };
+    let font = SoundFont {
+        name: "Kit".into(),
+        pool: Arc::new(AudioBuffer { sample_rate: 44100, channels: vec![pool] }),
+        presets: vec![preset("Split", 0, split), preset("Velocity", 1, layers)],
+    };
+    let mut b = SampleBank::new();
+    b.insert("kit".into(), Arc::new(AudioBuffer { sample_rate: 44100, channels: vec![ramp(16000)] }));
+    b.fonts.insert("kit".into(), Arc::new(font));
+    b.onsets.insert("kit".into(), [Onset { frame: 4000, strength: 1.0 }, Onset { frame: 9000, strength: 0.3 }].into());
+    b
+}
+
+/// A voice of `kind` playing the kit at 44.1 kHz: `key` struck at `vel`, held for `gate` frames
+/// and bent by `bend` semitones, as frames (at most `max`).
+fn kit_voice(kind: PluginKind, set: &[(usize, f32)], (key, vel, bend): (u8, f32, f32), gate: f64, max: usize) -> Vec<(f32, f32)> {
+    let ch = Channel { plugin: Plugin { sample: "kit".into(), ..plugin_with(kind, set) }, ..Channel::default() };
+    let Some(mut v) = voice::Voice::new(0, &ch, &kit(), None, 44100.0, key, vel, 0.0, 0, gate, 0.0) else { return Vec::new() };
+    v.tune(bend);
+    std::iter::from_fn(|| v.next()).take(max).collect()
+}
+
+fn left(frames: &[(f32, f32)]) -> Vec<f32> {
+    frames.iter().map(|(l, _)| *l).collect()
+}
+
+/// The amplitude of the sine at `hz` in `x` (Hann window, one bin of a DFT).
+fn windowed_level_at(x: &[f32], hz: f32, sr: f32) -> f32 {
+    let n = x.len() as f64;
+    let (re, im) = x.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, s)| {
+        let windowed = f64::from(*s) * (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n).cos());
+        let (sin, cos) = (std::f64::consts::TAU * f64::from(hz) * i as f64 / f64::from(sr)).sin_cos();
+        (re + windowed * cos, im + windowed * sin)
+    });
+    (4.0 * (re * re + im * im).sqrt() / n) as f32
+}
+
+/// A held Additive note at 44.1 kHz once its envelope has settled, left side.
+fn additive_steady(set: &[(usize, f32)], note: (u8, f32, f32), frames: usize) -> Vec<f32> {
+    let held = [&[(add::ATTACK, 0.0), (add::DECAY, 0.01), (add::SUSTAIN, 1.0)], set].concat();
+    left(&kit_voice(PluginKind::Additive, &held, note, f64::INFINITY, 4410 + frames)[4410..])
+}
+
+#[test]
+fn additive_keeps_every_partial_under_nyquist() {
+    // The fullest spectrum there is: 32 partials, all as loud as the first. At key 108 (4186 Hz)
+    // five of them fit under half of 44.1 kHz, at key 127 (12.5 kHz) one; a partial let through
+    // above that would fold back to where no harmonic is.
+    let sr = 44100.0;
+    let full = [(add::HARMONICS, 32.0), (add::BRIGHTNESS, 1.0)];
+    for key in [96, 108, 115, 127] {
+        for extra in [&[][..], &[(add::FORMANT, 1.0), (add::FORMANT_AMOUNT, 1.0)], &[(add::ODD_EVEN, 1.0)], &[(add::ENV_AMOUNT, -1.0)]] {
+            let (off, _) = off_harmonic_share(&additive_steady(&[&full, extra].concat(), (key, 1.0, 0.0), 2048), note_hz(f32::from(key)), sr);
+            assert!(off < 1e-3, "key {key} with {extra:?}: {off} of the energy is off the harmonics");
+        }
+    }
+    // The partials that fit are all there…
+    let (_, second) = off_harmonic_share(&additive_steady(&full, (108, 1.0, 0.0), 2048), note_hz(108.0), sr);
+    assert!(second > 0.8, "second harmonic: {second}");
+    // …and a bend takes partials over the edge with it: an octave up, key 108 has two left.
+    let (off, second) = off_harmonic_share(&additive_steady(&full, (108, 1.0, 12.0), 2048), note_hz(120.0), sr);
+    assert!(off < 1e-3 && second > 0.8, "bent: {off} off the harmonics, second {second}");
+    // Off the harmonic series too: fully stretched, key 115 keeps its third partial (20.6 kHz),
+    // and nothing sounds where its fourth (29 kHz) would fold to.
+    let partial = |n: f32| note_hz(115.0) * n * ((1.0 + 0.01 * n * n) / 1.01).sqrt();
+    let stretched = additive_steady(&[&full[..], &[(add::STRETCH, 1.0)]].concat(), (115, 1.0, 0.0), 8192);
+    assert!(partial(3.0) < sr / 2.0 && partial(4.0) > sr / 2.0);
+    let (kept, folded) = (windowed_level_at(&stretched, partial(3.0), sr), windowed_level_at(&stretched, sr - partial(4.0), sr));
+    assert!(kept > 0.1 && folded < kept * 1e-3, "kept {kept}, folded {folded}");
+}
+
+#[test]
+fn additive_parameters_shape_the_spectrum() {
+    // A2, 110 Hz: every one of 32 partials is far below Nyquist.
+    let (sr, hz) = (44100.0, 110.0);
+    let levels = |set: &[(usize, f32)], at: &[f32]| -> Vec<f32> {
+        let x = additive_steady(set, (45, 1.0, 0.0), 22050);
+        at.iter().map(|ratio| windowed_level_at(&x, hz * ratio, sr)).collect()
+    };
+    let plain = levels(&[], &[1.0, 2.0, 3.0, 9.0, 16.0, 17.0]);
+    assert!(plain[0] > 0.1 && plain[1] < plain[0] && plain[2] < plain[1], "the spectrum tilts down: {plain:?}");
+    assert!(plain[4] > 1e-3 && plain[5] < plain[4] * 0.01, "sixteen harmonics by default: {plain:?}");
+    let one = levels(&[(add::HARMONICS, 1.0)], &[1.0, 2.0]);
+    assert!(one[1] < one[0] * 0.01, "one harmonic is a sine: {one:?}");
+
+    let odd = levels(&[(add::ODD_EVEN, 1.0)], &[1.0, 2.0, 3.0]);
+    let even = levels(&[(add::ODD_EVEN, -1.0)], &[1.0, 2.0, 3.0]);
+    assert!(odd[1] < odd[2] * 0.01 && odd[0] > 0.1, "odd only: {odd:?}");
+    assert!(even[0] < even[1] * 0.01 && even[2] < even[1] * 0.01, "even only: {even:?}");
+
+    let tilt = |brightness: f32| levels(&[(add::BRIGHTNESS, brightness)], &[1.0, 8.0]);
+    let (dark, bright) = (tilt(0.1), tilt(0.9));
+    assert!(dark[1] < dark[0] * 0.01 && bright[1] > bright[0] * 0.4, "dark {dark:?}, bright {bright:?}");
+
+    // The formant at half way sits at 1 kHz, where the ninth harmonic is.
+    let formant = levels(&[(add::FORMANT, 0.5), (add::FORMANT_AMOUNT, 1.0)], &[1.0, 9.0]);
+    assert!(formant[1] / formant[0] > 5.0 * plain[3] / plain[0], "formant {formant:?}, plain {plain:?}");
+
+    // Stretched, the eighth partial moves from 8 to 10.2 times the fundamental, which stays put.
+    let moved = 8.0 * (1.64f32 / 1.01).sqrt();
+    let stretched = levels(&[(add::STRETCH, 1.0)], &[1.0, 8.0, moved]);
+    assert!(stretched[0] > 0.1 && stretched[2] > stretched[1] * 20.0, "{stretched:?}");
+
+    // With the envelope down at a quarter, a full amount takes three quarters of the brightness
+    // away, and a negative one adds them (to no more than full brightness).
+    let follow = |amount: f32| {
+        let l = levels(&[(add::BRIGHTNESS, 0.9), (add::SUSTAIN, 0.25), (add::ENV_AMOUNT, amount)], &[1.0, 4.0]);
+        l[1] / l[0]
+    };
+    let (fixed, darker, brighter) = (follow(0.0), follow(1.0), follow(-1.0));
+    assert!(fixed > 0.5 && darker < 0.05 && brighter > fixed && brighter <= 1.01, "{fixed} {darker} {brighter}");
+}
+
+#[test]
+fn soundfont_plays_the_region_of_the_key_at_its_pitch_and_loops_while_held() {
+    let font = |set: &[(usize, f32)], note: (u8, f32, f32), gate: f64| kit_voice(PluginKind::SoundFont, set, note, gate, 44100);
+    let cycles = |x: &[(f32, f32)]| x.windows(2).filter(|w| w[0].0 < 0.0 && w[1].0 >= 0.0).count();
+    // Key 60 is the looped 100 Hz sine at its own pitch: 441 frames that last for as long as the note.
+    let held = font(&[], (60, 1.0, 0.0), f64::INFINITY);
+    assert!(held.len() == 44100 && (99..=101).contains(&cycles(&held)), "{} frames, {} cycles", held.len(), cycles(&held));
+    assert!(biggest_step(&left(&held)) < 0.02 && held.iter().all(|(l, r)| l == r && l.abs() <= 0.8), "the loop has no seam");
+    for (note, want) in [((48, 1.0, 0.0), 50), ((62, 1.0, 0.0), 112), ((63, 1.0, 0.0), 119), ((60, 1.0, 12.0), 200), ((60, 1.0, -12.0), 50)] {
+        assert!(cycles(&font(&[], note, f64::INFINITY)).abs_diff(want) <= 1, "{note:?}: {} cycles", cycles(&font(&[], note, f64::INFINITY)));
+    }
+    // Above the split the other sample plays: once, at 441 Hz on key 72, twice as fast an octave up.
+    let blip = font(&[], (72, 1.0, 0.0), f64::INFINITY);
+    assert!(blip.len() == 100 && blip[25].0 > 0.3 && blip[75].0 < -0.7 && font(&[], (84, 1.0, 0.0), f64::INFINITY).len() == 50, "{} frames", blip.len());
+    assert_eq!(font(&[], (64, 1.0, 0.0), f64::INFINITY).len(), (100.0 * 2f64.powf(8.0 / 12.0)).ceil() as usize, "key 64 is the second region, lower");
+
+    // A released note ends with the file's envelope (a millisecond here) unless the plugin's is on.
+    let custom = [(sf::RELEASE, 0.5)];
+    let ends = |set: &[(usize, f32)]| font(set, (60, 1.0, 0.0), 4410.0).len();
+    assert!(ends(&[]) < 4700 && ends(&custom) < 4700, "{} {}", ends(&[]), ends(&custom));
+    assert!(ends(&[&custom[..], &[(sf::ENVELOPE, 1.0)]].concat()) > 15000);
+
+    // The second preset splits by velocity: soft is quiet and left, hard is right and rings on.
+    let peak = |x: &[(f32, f32)], side: usize| x.iter().map(|f| [f.0, f.1][side].abs()).fold(0.0, f32::max);
+    let soft = font(&[(sf::PRESET, 1.0)], (60, 0.4, 0.0), 4410.0);
+    assert!((peak(&soft, 0) - 0.2).abs() < 0.01 && peak(&soft, 1) == 0.0 && soft.len() < 4700, "{} {}", peak(&soft, 0), peak(&soft, 1));
+    let hard = font(&[(sf::PRESET, 1.0)], (60, 1.0, 0.0), 4410.0);
+    assert!(peak(&hard, 0) == 0.0 && (peak(&hard, 1) - 0.8).abs() < 0.01 && hard.len() > 15000, "{} {}", peak(&hard, 0), peak(&hard, 1));
+    assert_eq!(font(&[(sf::PRESET, 255.0)], (60, 1.0, 0.0), 4410.0), hard, "a preset past the last is the last");
+
+    // No font, no voice.
+    let ch = Channel { plugin: Plugin { sample: "missing".into(), ..Plugin::new(PluginKind::SoundFont) }, ..Channel::default() };
+    assert!(voice::Voice::new(0, &ch, &kit(), None, 44100.0, 60, 1.0, 0.0, 0, 100.0, 0.0).is_none());
+}
+
+#[test]
+fn slicer_plays_the_slice_of_the_key() {
+    let slice = |set: &[(usize, f32)], note: (u8, f32, f32), gate: f64| {
+        left(&kit_voice(PluginKind::Slicer, &[&[(slicer::FADE, 0.0)], set].concat(), note, gate, 99999))
+    };
+    let one = |set: &[(usize, f32)], key: u8| slice(set, (key, 1.0, 0.0), 10.0);
+    // Sixteen equal slices of a 16000-frame ramp: key 60 + n plays frames n * 1000 onwards,
+    // whatever the note's length.
+    for n in [0u8, 3, 15] {
+        let out = one(&[], 60 + n);
+        assert_eq!((out.len(), out[0], out[999]), (1000, f32::from(n) / 16.0, (f32::from(n) * 1000.0 + 999.0) / 16000.0), "slice {n}");
+    }
+    assert!(one(&[], 59).is_empty() && one(&[], 76).is_empty() && one(&[], 127).is_empty(), "no slice, no sound");
+    assert_eq!(one(&[(slicer::SLICES, 4.0)], 63).len(), 4000);
+    assert_eq!(one(&[(slicer::SLICES, 1.0)], 60).len(), 16000);
+    // An octave up (by a bend here) a slice takes half the time.
+    assert_eq!(slice(&[], (61, 1.0, 12.0), 10.0).len(), 500);
+
+    // Held, a slice ends with its note; it still ends where the next one starts.
+    let held = [(slicer::PLAY, 1.0)];
+    assert!((100..400).contains(&slice(&held, (61, 1.0, 0.0), 100.0).len()));
+    assert_eq!(slice(&held, (61, 1.0, 0.0), f64::INFINITY).len(), 1000);
+
+    // The fade (5 ms is 220 frames) brings both ends of a slice to nothing and leaves the middle alone.
+    let faded = left(&kit_voice(PluginKind::Slicer, &[(slicer::FADE, 5.0)], (61, 1.0, 0.0), 10.0, 99999));
+    assert!(faded.len() == 1000 && faded[0] == 0.0 && faded[999].abs() < 0.001 && faded[500] == one(&[], 61)[500], "{} {}", faded[0], faded[999]);
+    assert!(biggest_step(&faded) < 0.001, "{}", biggest_step(&faded));
+
+    // At transients, the sensitivity says which of them count: here one at 4000 and a weaker one at 9000.
+    let cut = |sensitivity: f32, key: u8| {
+        let out = one(&[(slicer::MODE, 1.0), (slicer::SENSITIVITY, sensitivity)], key);
+        (out.len(), out.first().map(|s| (s * 16000.0).round() as usize))
+    };
+    assert_eq!([cut(1.0, 60), cut(1.0, 61), cut(1.0, 62), cut(1.0, 63)], [(4000, Some(0)), (5000, Some(4000)), (7000, Some(9000)), (0, None)]);
+    assert_eq!([cut(0.3, 60), cut(0.3, 61), cut(0.3, 62)], [(4000, Some(0)), (12000, Some(4000)), (0, None)]);
+    assert_eq!([cut(0.0, 60), cut(0.0, 61), cut(0.0, 62)], [(4000, Some(0)), (12000, Some(4000)), (0, None)]);
+}
+
+#[test]
+fn the_new_generators_are_finite_and_within_full_scale_at_every_extreme() {
+    let bank = kit();
+    for kind in [PluginKind::Additive, PluginKind::SoundFont, PluginKind::Slicer] {
+        let all = |pick: fn(&loopcraft_project::ParamDesc) -> f32| kind.params().iter().map(pick).enumerate().collect::<Vec<_>>();
+        // The defaults, everything at its lowest, everything at its highest, and each parameter
+        // alone at either end.
+        let (lowest, highest) = (all(|d| d.min), all(|d| d.max));
+        let mut settings = vec![Vec::new(), lowest.clone(), highest.clone()];
+        settings.extend(lowest.into_iter().chain(highest).map(|one| vec![one]));
+        let mut heard = false;
+        for set in &settings {
+            for (key, sr, bend) in [(0, 8000.0, 48.0), (60, 44100.0, 0.0), (72, 48000.0, -48.0), (127, 192_000.0, 48.0), (127, 8000.0, 0.0)] {
+                // A transposed channel, a note struck harder than hard, a glide as far as a voice
+                // bends, then the release.
+                let ch = Channel { plugin: Plugin { sample: "kit".into(), ..plugin_with(kind, set) }, pitch: bend / 4.0, ..Channel::default() };
+                let Some(mut v) = voice::Voice::new(0, &ch, &bank, None, sr, key, 1.5, 0.0, 0, 1500.0, 0.0) else { continue };
+                v.glide(200, bend, 600.0);
+                let out: Vec<(f32, f32)> = std::iter::from_fn(|| v.next()).take(3000).collect();
+                assert!(out.iter().all(|(l, r)| l.is_finite() && r.is_finite() && l.abs() <= 1.0 && r.abs() <= 1.0), "{kind:?} {set:?}: key {key} at {sr} Hz");
+                heard |= set.is_empty() && out.iter().any(|(l, _)| l.abs() > 0.05);
+            }
+        }
+        assert!(heard, "{kind:?} makes sound");
+        // In a project too, as two octaves at once through the mixer, with nothing loaded and with the kit.
+        for (sample, bank) in [("", SampleBank::new()), ("kit", kit())] {
+            let mut p = Project::default();
+            let ch = p.add_channel(Channel { plugin: Plugin { sample: sample.into(), ..Plugin::new(kind) }, volume: 1.0, ..Channel::default() });
+            p.patterns[0].notes = [(p.channels[ch].id, (0..24).map(|i| Note { key: 48 + i, vel: 1.0, len: PPQ, ..Note::default() }).collect())].into();
+            let out = render_offline(Arc::new(p), Arc::new(bank), 44100, PlayMode::Pattern(0), 1.0);
+            assert!(out.channels.iter().flatten().all(|s| s.is_finite()) && out.peak() <= 1.0, "{kind:?} with '{sample}'");
+            assert_eq!(out.peak() > 0.05, kind == PluginKind::Additive || sample == "kit", "{kind:?} with '{sample}' sounds only when it can");
+        }
+    }
 }

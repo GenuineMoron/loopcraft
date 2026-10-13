@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use loopcraft_audio::{PlayMode, Renderer, SampleBank};
-use loopcraft_dsp::AudioBuffer;
+use loopcraft_dsp::{AudioBuffer, SoundFont};
 use loopcraft_project::{PluginKind, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ pub mod prefs;
 pub mod presets;
 mod recording;
 mod routing;
+mod slicer;
 mod steps;
 mod stretch;
 
@@ -50,6 +51,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         steps::COMMANDS,
         prefs::COMMANDS,
         stretch::COMMANDS,
+        slicer::COMMANDS,
     ]
     .concat()
 });
@@ -254,20 +256,27 @@ impl Session {
         if self.song_mode { loopcraft_audio::song_secs(&self.project, tick) } else { tick * loopcraft_audio::ticks_to_secs(&self.project, 1) }
     }
 
-    /// Decodes every sampler file that isn't in the bank yet. Missing or unreadable files stay
-    /// silent and are reported, never fatal.
+    /// Decodes every file a channel plays (audio, or a SoundFont for its player) that isn't in the
+    /// bank yet. Missing or unreadable files stay silent and are reported, never fatal.
     pub(crate) fn load_samples(&mut self) -> Vec<String> {
         let mut problems = Vec::new();
         let project = self.project.clone();
-        for path in project.channels.iter().map(|c| &c.plugin).filter(|p| p.kind == PluginKind::Sampler && !p.sample.is_empty()).map(|p| &p.sample) {
-            if self.bank.contains_key(path) {
+        for plugin in project.channels.iter().map(|c| &c.plugin).filter(|p| p.kind.takes_sample() && !p.sample.is_empty()) {
+            let (path, font) = (&plugin.sample, plugin.kind == PluginKind::SoundFont);
+            if if font { self.bank.fonts.contains_key(path) } else { self.bank.contains_key(path) } {
                 continue;
             }
             let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-            match std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| loopcraft_audiofile::decode(bytes, ext.as_deref()).map_err(|e| e.to_string()))
-            {
-                Ok(buf) => self.add_sample(path, buf),
-                Err(e) => problems.push(format!("{path}: {e}")),
+            let loaded = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| {
+                if font {
+                    loopcraft_audiofile::parse_sf2(&bytes).map(|parsed| self.add_soundfont(path, parsed))
+                } else {
+                    loopcraft_audiofile::decode(bytes, ext.as_deref()).map(|buf| self.add_sample(path, buf))
+                }
+                .map_err(|e| e.to_string())
+            });
+            if let Err(e) = loaded {
+                problems.push(format!("{path}: {e}"));
             }
         }
         problems
@@ -275,11 +284,23 @@ impl Session {
 
     /// Registers decoded audio under `name` (the web app and tests have no file system).
     pub fn add_sample(&mut self, name: &str, buf: AudioBuffer) {
-        Arc::make_mut(&mut self.bank).insert(name.to_string(), Arc::new(buf));
+        let bank = Arc::make_mut(&mut self.bank);
+        // The Slicer cuts at the transients: they are found here, once, not while notes play.
+        bank.onsets.insert(name.to_string(), loopcraft_dsp::onsets(&buf).into());
+        bank.insert(name.to_string(), Arc::new(buf));
     }
 
     pub fn sample(&self, name: &str) -> Option<&Arc<AudioBuffer>> {
         self.bank.get(name)
+    }
+
+    /// Registers a parsed SoundFont under `name`, as [`Session::add_sample`] does audio.
+    pub fn add_soundfont(&mut self, name: &str, font: SoundFont) {
+        Arc::make_mut(&mut self.bank).fonts.insert(name.to_string(), Arc::new(font));
+    }
+
+    pub fn soundfont(&self, name: &str) -> Option<&Arc<SoundFont>> {
+        self.bank.fonts.get(name)
     }
 
     pub(crate) fn bank(&self) -> Arc<SampleBank> {

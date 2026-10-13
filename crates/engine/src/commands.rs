@@ -478,8 +478,8 @@ fn channel_param(s: &mut Session, p: &Value) -> Result<Value> {
 fn channel_sample(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?.to_string();
     let ch = channel_mut(s, p)?;
-    if ch.plugin.kind != PluginKind::Sampler {
-        return Err(Error::BadParam(format!("channel '{}' is not a sampler", ch.name)));
+    if !ch.plugin.kind.takes_sample() {
+        return Err(Error::BadParam(format!("channel '{}' does not play a sample", ch.name)));
     }
     ch.plugin.sample = path;
     Ok(json!({"warnings": s.load_samples()}))

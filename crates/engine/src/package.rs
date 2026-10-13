@@ -9,7 +9,7 @@ use std::sync::Arc;
 use loopcraft_audio::{PlayMode, render_span, ticks_to_secs};
 use loopcraft_audiofile::{WavFormat, dither, encode_flac, encode_wav, zip};
 use loopcraft_dsp::{AudioBuffer, db_to_gain};
-use loopcraft_project::{Plugin, PluginKind, Project};
+use loopcraft_project::{Plugin, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -274,7 +274,7 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
 }
 
 fn samplers(project: &mut Project) -> impl Iterator<Item = &mut Plugin> {
-    project.channels.iter_mut().map(|c| &mut c.plugin).filter(|p| p.kind == PluginKind::Sampler && !p.sample.is_empty())
+    project.channels.iter_mut().map(|c| &mut c.plugin).filter(|p| p.kind.takes_sample() && !p.sample.is_empty())
 }
 
 fn export_zip(s: &mut Session, p: &Value) -> Result<Value> {
@@ -366,6 +366,8 @@ fn open_zip(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    use loopcraft_project::PluginKind;
+
     use super::*;
     use loopcraft_project::Channel;
 

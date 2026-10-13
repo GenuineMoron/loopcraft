@@ -6,8 +6,12 @@
 
 use std::f32::consts::{PI, SQRT_2, TAU};
 
+mod slice;
+mod soundfont;
 mod stretch;
 
+pub use slice::{Onset, Slicing, onsets};
+pub use soundfont::{Preset, Region, SoundFont};
 pub use stretch::{MAX_RATIO, stretch};
 
 /// Decoded audio: one `Vec<f32>` per channel, all the same length.

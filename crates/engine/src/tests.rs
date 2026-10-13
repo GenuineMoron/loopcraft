@@ -410,3 +410,57 @@ fn history_is_labelled_and_can_be_walked() {
     assert_eq!(run(&mut s, "edit.step", json!({"steps": 99}))["moved"], 2);
     assert_eq!(s.project.patterns.len(), 2);
 }
+
+/// The SoundFont writer of `loopcraft-audiofile`'s tests, to load a real file through a session.
+#[path = "../../audiofile/src/sf2_fixture.rs"]
+mod sf2_fixture;
+
+#[test]
+fn a_soundfont_file_loads_and_plays_its_zones_in_tune() {
+    use sf2_fixture::{Sample, build, range};
+    let dir = std::env::temp_dir().join(format!("loopcraft-sf2-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    // Two key zones at 44.1 kHz: one cycle of 100 Hz, looped, recorded at key 60 and played up to
+    // key 63; half a second of 300 Hz recorded at key 72 above that.
+    let sine =
+        |period: usize, cycles: usize| (0..period * cycles).map(|i| ((std::f32::consts::TAU * i as f32 / period as f32).sin() * 20000.0) as i16).collect();
+    let low = Sample { data: sine(441, 1), rate: 44100, pitch: 60, gens: vec![(43, range(0, 63)), (54, 1)] };
+    let high = Sample { data: sine(147, 150), rate: 44100, pitch: 72, gens: vec![(43, range(64, 127))] };
+    let file = build(&[low, high], &[], 1);
+    std::fs::write(at("tiny.sf2"), &file).unwrap();
+    std::fs::write(at("cut.sf2"), &file[..file.len() - 9]).unwrap();
+    std::fs::write(at("noise.sf2"), [0xA5; 999]).unwrap();
+
+    let mut s = Session::default();
+    run(&mut s, "transport.tempo", json!({"bpm": 120}));
+    for broken in ["cut.sf2", "noise.sf2", "missing.sf2"] {
+        let added = run(&mut s, "channel.add", json!({"kind": "sound-font", "sample": at(broken)}));
+        let newest = added["warnings"].as_array().unwrap().last().unwrap().as_str().unwrap();
+        assert!(newest.contains(broken) && s.soundfont(&at(broken)).is_none(), "{added}");
+    }
+    // The file can be swapped on the channel, as a sampler's can; an effect or a synth takes none.
+    let swapped = run(&mut s, "channel.sample", json!({"path": at("tiny.sf2")}));
+    assert!(!swapped.to_string().contains("tiny.sf2"), "the sound file is not among the warnings: {swapped}");
+    assert!(s.execute("channel.sample", &json!({"channel": 0, "path": at("tiny.sf2")})).is_err());
+    let font = s.soundfont(&at("tiny.sf2")).unwrap();
+    assert_eq!((font.name.as_str(), font.presets[0].name.as_str(), font.presets[0].regions.len()), ("Tiny", "Test", 2));
+
+    // A note every second, each half a second long: the root and an octave below it in the low
+    // zone, the root and an octave above it in the high one.
+    for (beat, key) in [(0, 60), (2, 48), (4, 72), (6, 84)] {
+        run(&mut s, "note.add", json!({"start": beat * 96, "len": 96, "key": key}));
+    }
+    let audio = loopcraft_audio::render_offline(s.project.clone(), s.bank(), 44100, PlayMode::Pattern(0), 0.0);
+    let span = |from: f64, to: f64| &audio.channels[0][(from * 44100.0) as usize..(to * 44100.0) as usize];
+    let cycles = |from: f64| span(from, from + 0.2).windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+    for (from, hz) in [(0.1, 100), (1.1, 50), (2.1, 300), (3.02, 600)] {
+        assert!(cycles(from).abs_diff(hz / 5) <= 1, "at {from} s: {} cycles in a fifth of a second, not {hz} Hz", cycles(from));
+    }
+    // The looped cycle (10 ms of audio) lasts the whole note and ends with it; the sample without
+    // a loop is over after its quarter of a second at twice its speed.
+    let peak = |from: f64, to: f64| span(from, to).iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    assert!(peak(0.4, 0.49) > 0.2 && peak(0.6, 0.95) == 0.0 && peak(3.1, 3.2) > 0.2 && peak(3.3, 3.5) == 0.0);
+    assert!(audio.peak() <= 1.0 && audio.channels.iter().flatten().all(|x| x.is_finite()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

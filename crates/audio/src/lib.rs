@@ -6,20 +6,50 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use loopcraft_dsp::{AudioBuffer, note_hz, pan_gains};
+use loopcraft_dsp::{AudioBuffer, Onset, SoundFont, note_hz, pan_gains};
 use loopcraft_project::{Channel, ClipSource, PPQ, Project, Target, Tick};
 
+mod additive;
 mod fx;
+mod slicer;
 mod stretch;
 mod voice;
 mod wavetable;
 
 use fx::FxChain;
+pub use slicer::slices;
 pub use stretch::Stretched;
 use voice::Voice;
 
-/// Decoded samples by the path stored in [`loopcraft_project::Plugin::sample`].
-pub type SampleBank = HashMap<String, Arc<AudioBuffer>>;
+/// What the files named by [`loopcraft_project::Plugin::sample`] hold, by that path: decoded
+/// audio (the bank is used as that map), parsed SoundFonts, and the transients of the audio the
+/// Slicer cuts at.
+#[derive(Clone, Default)]
+pub struct SampleBank {
+    audio: HashMap<String, Arc<AudioBuffer>>,
+    pub fonts: HashMap<String, Arc<SoundFont>>,
+    pub onsets: HashMap<String, Arc<[Onset]>>,
+}
+
+impl SampleBank {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl std::ops::Deref for SampleBank {
+    type Target = HashMap<String, Arc<AudioBuffer>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.audio
+    }
+}
+
+impl std::ops::DerefMut for SampleBank {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.audio
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayMode {
