@@ -191,6 +191,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             11.0,
             if track.muted { t::TEXT_DIM() } else { t::TEXT() },
         );
+        let name_rect = Rect::from_min_max(head.min, pos2(head.right() - 22.0, head.bottom())).intersect(heads);
+        if name_rect.is_positive()
+            && widgets::hit(app, ui, &format!("playlist.track{i}.name"), name_rect, Sense::click(), "Track: double-click to rename").double_clicked()
+        {
+            app.ask("Rename track", &name, "playlist.track", json!({"track": i}));
+        }
         let led = Rect::from_center_size(pos2(head.right() - 10.0, head.bottom() - 10.0), vec2(11.0, 11.0));
         if heads.contains(led.center()) && widgets::led(app, ui, &format!("playlist.track{i}.mute"), led, !track.muted, "Mute / unmute this track").clicked() {
             app.exec("playlist.track", json!({"track": i, "muted": !track.muted}));
@@ -236,6 +242,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let notes: Vec<_> = pat.notes.values().flatten().cloned().collect();
             let inner = Rect::from_min_size(pos2(cr.left() - clip.offset as f32 * ppt, cr.top() + 12.0), vec2(len as f32 * ppt, cr.height() - 14.0));
             rack::mini_notes(&g.with_clip_rect(cr.intersect(grid)), inner, &notes, len, t::TEXT().gamma_multiply(0.85));
+        }
+        if let ClipSource::Audio { channel } = clip.source
+            && let Some(buf) = project.channels.iter().find(|c| c.id == channel).and_then(|c| app.session.sample(&c.plugin.sample))
+        {
+            // The sample at its real length in song time, shifted by the clip's trim.
+            let ticks = buf.frames() as f32 / buf.sample_rate.max(1) as f32 * project.tempo * loopcraft_project::PPQ as f32 / 60.0;
+            let inner = Rect::from_min_size(pos2(cr.left() - clip.offset as f32 * ppt, cr.top() + 11.0), vec2((ticks * ppt).max(1.0), cr.height() - 13.0));
+            crate::plugin::waveform(&g.with_clip_rect(cr.intersect(grid)), inner, buf.channels.first().map_or(&[][..], Vec::as_slice));
         }
         if let ClipSource::Automation { index } = clip.source
             && let Some(auto) = project.automation.get(index)

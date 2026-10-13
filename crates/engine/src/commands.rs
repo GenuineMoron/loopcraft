@@ -58,6 +58,16 @@ pub const COMMANDS: &[Command] = &[
     no_history(cmd("file.revert", "Revert to saved", "File/Revert to saved", "", "", file_revert)),
     cmd("file.importMidi", "MIDI file…", "File/Import/MIDI file…", "", "path", file_import_midi),
     cmd("file.exportMidi", "MIDI file…", "File/Export/MIDI file…", "", "path, mode? (song|pattern)", file_export_midi),
+    cmd(
+        "file.exportStems",
+        "All channels as WAV files…",
+        "File/Export/All channels as WAV files…",
+        "",
+        "path (folder), bits? (16|24|32), sample_rate?, tail? (seconds)",
+        file_export_stems,
+    ),
+    no_history(cmd("file.exit", "Exit", "File/Exit", "Alt+F4", "", |_, _| Ok(json!({"exit": true})))),
+    cmd("help.about", "About LoopCraft", "Help/About LoopCraft", "", "open?", |s, p| toggle(s, p, |v| &mut v.about)),
     cmd("file.importSample", "Audio file…", "File/Import/Audio file…", "", "path, name?", file_import_sample),
     no_history(cmd("file.openDemo", "Open demo project", "File/Open demo project", "", "", file_open_demo)),
     no_history(cmd("edit.undo", "Undo", "Edit/Undo", "Ctrl+Z", "", |s, _| Ok(json!({"changed": s.step_history(true)})))),
@@ -167,7 +177,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("view.playlist", "Playlist", "View/Playlist", "F5", "open?", |s, p| toggle(s, p, |v| &mut v.playlist)),
     cmd("view.mixer", "Mixer", "View/Mixer", "F9", "open?", |s, p| toggle(s, p, |v| &mut v.mixer)),
     cmd("view.closeAll", "Close all windows", "View/Close all windows", "F12", "", |s, _| {
-        s.view = View { browser: false, channel_rack: false, piano_roll: false, playlist: false, mixer: false, theme: s.view.theme };
+        s.view = View { browser: false, channel_rack: false, piano_roll: false, playlist: false, mixer: false, about: false, theme: s.view.theme };
         Ok(Value::Null)
     }),
     cmd("options.theme", "Next theme", "Options/Next theme", "", "theme? (slate|dark|light; cycles when omitted)", options_theme),
@@ -1196,4 +1206,39 @@ fn automation_remove(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     Ok(Value::Null)
+}
+
+/// One WAV per channel that sounds in the song (or, with no arrangement, in the selected
+/// pattern): the full mix with only that channel audible, so effects and levels are as heard.
+fn file_export_stems(s: &mut Session, p: &Value) -> Result<Value> {
+    let dir = path_of(p)?;
+    let format = match num(p, "bits") {
+        None => WavFormat::default(),
+        Some(b) => WavFormat::from_bits(b as u64).ok_or_else(|| Error::BadParam("'bits' must be 16, 24 or 32".into()))?,
+    };
+    let rate = num(p, "sample_rate").unwrap_or(44100.0).clamp(8000.0, 384_000.0) as u32;
+    let tail = num(p, "tail").unwrap_or(4.0).clamp(0.0, 60.0) as f32;
+    let mode = if s.project.clips.is_empty() { PlayMode::Pattern(s.pattern) } else { PlayMode::Song };
+    std::fs::create_dir_all(dir).map_err(|e| Error::Io(format!("{dir}: {e}")))?;
+    let mut files = Vec::new();
+    for i in 0..s.project.channels.len() {
+        let mut solo = (*s.project).clone();
+        for (j, ch) in solo.channels.iter_mut().enumerate() {
+            ch.solo = j == i;
+        }
+        let audio = render_offline(std::sync::Arc::new(solo), s.bank(), rate, mode, tail);
+        if audio.peak() < 1e-5 {
+            continue;
+        }
+        // File names come from channel names: keep only what every file system accepts.
+        let name: String = s
+            .project
+            .channels
+            .get(i)
+            .map_or(String::new(), |c| c.name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' }).collect());
+        let path = format!("{dir}/{:02} {}.wav", i + 1, name.trim());
+        std::fs::write(&path, encode_wav(&audio, format)).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+        files.push(path);
+    }
+    Ok(json!({"files": files}))
 }

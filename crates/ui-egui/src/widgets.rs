@@ -102,7 +102,8 @@ pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, d
     let resp = hit(app, ui, id, rect, Sense::click_and_drag(), hint);
     let p = ui.painter();
     let (c, r) = (rect.center(), rect.width().min(rect.height()) * 0.5 - 1.0);
-    let body = if resp.hovered() || resp.dragged() { tint(t::KNOB(), 0.14) } else { t::KNOB() };
+    let near = hover(p, &resp);
+    let body = tint(t::KNOB(), 0.16 * near);
     p.circle_filled(c + vec2(0.0, 2.0), r + 0.5, Color32::from_black_alpha(85));
     p.circle_filled(c, r, t::BORDER());
     // Bezel: bright where the light lands, dark underneath.
@@ -117,6 +118,12 @@ pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, d
     let dir = vec2(angle.cos(), angle.sin());
     p.line_segment([c + dir * (cap * 0.3) + vec2(0.0, 0.8), c + dir * (cap - 0.5) + vec2(0.0, 0.8)], Stroke::new(2.0, Color32::from_black_alpha(90)));
     p.line_segment([c + dir * (cap * 0.3), c + dir * (cap - 0.5)], Stroke::new(1.8, Color32::WHITE));
+    // While the pointer is on it, the knob shows its travel as a lit arc around the bezel.
+    if near > 0.02 {
+        let sweep = |v: f32| (-225.0 + v * 270.0).to_radians();
+        let arc: Vec<Pos2> = (0..=18).map(|i| sweep(value.clamp(0.0, 1.0) * i as f32 / 18.0)).map(|a| c + vec2(a.cos(), a.sin()) * (r + 1.5)).collect();
+        p.add(Shape::line(arc, Stroke::new(1.5, t::ACCENT().gamma_multiply(near))));
+    }
     if resp.double_clicked() {
         return Some(default);
     }
@@ -143,7 +150,14 @@ pub fn light(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, on: b
 /// A small round on/off light. Returns the click response.
 pub fn led(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, on: bool, hint: &str) -> Response {
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
-    light(ui.painter(), rect.center(), rect.width().min(rect.height()) * 0.5 - 2.5, t::LED(), on);
+    let p = ui.painter();
+    let radius = rect.width().min(rect.height()) * 0.5 - 2.5;
+    // A ring wakes around the lamp under the pointer; pressing dims it for an instant.
+    let near = hover(p, &resp);
+    if near > 0.02 {
+        p.circle_stroke(rect.center(), radius + 3.0, Stroke::new(1.0, t::TEXT().gamma_multiply(0.5 * near)));
+    }
+    light(p, rect.center(), if resp.is_pointer_button_down_on() { radius - 0.7 } else { radius }, t::LED(), on);
     resp
 }
 
@@ -238,11 +252,17 @@ pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
     }
 }
 
+/// How far the pointer's presence has eased in on a control, 0..1: hover lights up over a tenth
+/// of a second instead of snapping.
+pub fn hover(p: &egui::Painter, resp: &Response) -> f32 {
+    p.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered() || resp.dragged(), 0.1)
+}
+
 /// A push-button face: raised, brighter under the pointer, pushed in while held; amber when
 /// `active`.
 pub fn button_face(p: &egui::Painter, rect: Rect, resp: &Response, color: Color32, active: bool) {
     let color = if active { t::ACCENT() } else { color };
-    raised(p, rect, 3.0, if resp.hovered() { tint(color, 0.1) } else { color }, resp.is_pointer_button_down_on());
+    raised(p, rect, 3.0, tint(color, 0.14 * hover(p, resp)), resp.is_pointer_button_down_on());
 }
 
 /// A toolbar button with an icon: a dark key that lights amber when `active`.

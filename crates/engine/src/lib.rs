@@ -73,12 +73,13 @@ pub struct View {
     pub piano_roll: bool,
     pub playlist: bool,
     pub mixer: bool,
+    pub about: bool,
     pub theme: Theme,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { browser: true, channel_rack: true, piano_roll: false, playlist: true, mixer: true, theme: Theme::Slate }
+        View { browser: true, channel_rack: true, piano_roll: false, playlist: true, mixer: true, about: false, theme: Theme::Slate }
     }
 }
 

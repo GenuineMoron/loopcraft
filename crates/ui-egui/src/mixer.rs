@@ -65,8 +65,13 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     p.line_segment([rect.right_top(), rect.right_bottom()], line(t::BORDER()));
 
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), 86.0));
-    if widgets::hit(app, ui, &id("select"), head, Sense::click(), "Mixer track: click to select and see its effects").clicked() {
+    let head_resp = widgets::hit(app, ui, &id("select"), head, Sense::click(), "Mixer track: click to select and see its effects, double-click to rename");
+    if head_resp.clicked() {
         app.exec("mixer.select", json!({"insert": i}));
+    }
+    if head_resp.double_clicked() {
+        let name = insert_name(&app.session, i);
+        app.ask("Rename mixer track", &name, "mixer.set", json!({"insert": i}));
     }
     widgets::raised(
         &p,
@@ -136,13 +141,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     }
     let pos = gain_to_fader(ins.volume);
     let cap = Rect::from_center_size(pos2(slot.center().x, travel.bottom() - 5.0 - (travel.height() - 10.0) * pos), vec2(15.0, 13.0));
-    let cap_color = if i == 0 {
-        t::LED()
-    } else if resp.hovered() || resp.dragged() {
-        t::TEXT()
-    } else {
-        t::FADER_CAP()
-    };
+    let cap_color = widgets::tint(if i == 0 { t::LED() } else { t::FADER_CAP() }, 0.3 * widgets::hover(&p, &resp));
     p.rect_filled(cap.translate(vec2(0.0, 2.0)), 2.0, egui::Color32::from_black_alpha(80));
     widgets::raised(&p, cap, 2.0, cap_color, false);
     for dy in [-2.5, 0.0, 2.5] {

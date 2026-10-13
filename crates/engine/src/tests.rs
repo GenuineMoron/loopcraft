@@ -347,3 +347,21 @@ fn automation_commands() {
     }
     assert!(s.execute("playlist.addClip", &json!({"automation": 7, "start": 0})).is_err());
 }
+
+#[test]
+fn stems_export_one_file_per_sounding_channel() {
+    let dir = std::env::temp_dir().join(format!("loopcraft-stems-test-{}", std::process::id()));
+    let mut s = Session::default();
+    run(&mut s, "channel.step", json!({"channel": 0, "step": 0}));
+    run(&mut s, "channel.step", json!({"channel": 2, "step": 4}));
+    run(&mut s, "channel.set", json!({"channel": 2, "name": "Hi/Hat?"}));
+    let out = run(&mut s, "file.exportStems", json!({"path": dir.to_str().unwrap(), "sample_rate": 8000, "tail": 0.2, "bits": 16}));
+    let files: Vec<&str> = out["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+    assert_eq!(files.len(), 2);
+    assert!(files[0].ends_with("01 Kick.wav") && files[1].ends_with("03 Hi_Hat_.wav"), "{files:?}");
+    assert!(std::fs::metadata(files[1]).unwrap().len() > 1000);
+    assert!(!s.project.channels[0].solo, "the project itself is untouched");
+    assert_eq!(run(&mut s, "file.exit", json!({}))["exit"], true);
+    assert_eq!(run(&mut s, "help.about", json!({}))["open"], true);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

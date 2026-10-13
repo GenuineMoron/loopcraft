@@ -40,6 +40,8 @@ pub enum FileDialog {
     ImportAudio,
     ImportMidi,
     ExportMidi,
+    /// A folder to write several files into.
+    ExportFolder,
 }
 
 /// Supplied by the host (native dialogs on desktop); returns the chosen path.
@@ -163,6 +165,15 @@ impl Row {
     }
 }
 
+/// The one-line text prompt (renaming).
+struct Prompt {
+    title: String,
+    text: String,
+    command: &'static str,
+    params: Value,
+    focused: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Transport {
     pub playing: bool,
@@ -198,6 +209,11 @@ pub struct LoopcraftApp {
     pub(crate) playlist: playlist::View,
     pub(crate) dock: Dock,
     pub(crate) browser_tab: usize,
+    /// Browser folders the user has closed.
+    pub(crate) browser_closed: Vec<&'static str>,
+    prompt: Option<Prompt>,
+    /// File ▸ Exit was chosen: close the window on the next frame.
+    quit: bool,
     /// Record is armed: typing-keyboard notes are written into the playing pattern.
     recording: bool,
     /// Keys held on the typing keyboard: the key, its note, the channel and the tick it went down.
@@ -231,6 +247,9 @@ impl LoopcraftApp {
             playlist: playlist::View::default(),
             dock: Dock { side_width: rack::WIDTH + 12.0, top_tab: Panel::Playlist, floating: [false; 4], was_open: [false; 4] },
             browser_tab: 0,
+            browser_closed: Vec::new(),
+            prompt: None,
+            quit: false,
             recording: false,
             held: Vec::new(),
             snap: Snap::Auto,
@@ -296,6 +315,13 @@ impl LoopcraftApp {
 
     /// Menu-style invocation: commands that need a path ask the host's file dialog first.
     pub fn invoke(&mut self, id: &str) {
+        // Renaming asks for the name first.
+        if id == "pattern.set" {
+            let pattern = self.session.pattern;
+            let name = self.session.project.patterns.get(pattern).map_or(String::new(), |p| p.name.clone());
+            self.ask("Rename pattern", &name, "pattern.set", json!({"pattern": pattern}));
+            return;
+        }
         let dialog = match id {
             "file.open" => Some(FileDialog::Open),
             "file.saveAs" => Some(FileDialog::Save),
@@ -304,6 +330,7 @@ impl LoopcraftApp {
             "file.importSample" => Some(FileDialog::ImportAudio),
             "file.importMidi" => Some(FileDialog::ImportMidi),
             "file.exportMidi" => Some(FileDialog::ExportMidi),
+            "file.exportStems" => Some(FileDialog::ExportFolder),
             _ => None,
         };
         let mut params = match dialog {
@@ -320,6 +347,7 @@ impl LoopcraftApp {
         }
         let result = self.exec(id, params);
         match id {
+            "file.exit" => self.quit = true,
             "edit.cut" => self.piano.selected.clear(),
             "edit.paste" | "note.duplicate" => {
                 if let Some(indexes) = result.as_ref().and_then(|r| r["indexes"].as_array()) {
@@ -327,6 +355,94 @@ impl LoopcraftApp {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Opens the one-line prompt; on Enter `command` runs with `params` plus the typed `name`.
+    pub(crate) fn ask(&mut self, title: &str, text: &str, command: &'static str, params: Value) {
+        self.prompt = Some(Prompt { title: title.to_string(), text: text.to_string(), command, params, focused: false });
+    }
+
+    fn show_prompt(&mut self, ctx: &egui::Context) {
+        let Some(mut prompt) = self.prompt.take() else { return };
+        let mut done = None;
+        egui::Window::new(prompt.title.clone()).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, -60.0]).show(ctx, |ui| {
+            ui.add_space(6.0);
+            let edit = ui.add(egui::TextEdit::singleline(&mut prompt.text).desired_width(260.0).margin(egui::vec2(8.0, 6.0)));
+            self.register("prompt.text", edit.rect);
+            if !prompt.focused {
+                edit.request_focus();
+                prompt.focused = true;
+            }
+            ui.add_space(6.0);
+            let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                let ok = ui.button("   OK   ");
+                self.register("prompt.ok", ok.rect);
+                let cancel = ui.button(" Cancel ");
+                self.register("prompt.cancel", cancel.rect);
+                if ok.clicked() || enter {
+                    done = Some(true);
+                } else if cancel.clicked() || escape {
+                    done = Some(false);
+                }
+            });
+            ui.add_space(6.0);
+        });
+        match done {
+            Some(true) => {
+                prompt.params["name"] = json!(prompt.text.trim());
+                self.exec(prompt.command, prompt.params);
+            }
+            Some(false) => {}
+            None => self.prompt = Some(prompt),
+        }
+    }
+
+    fn show_about(&mut self, ctx: &egui::Context) {
+        let mut open = self.session.view.about;
+        if !open {
+            return;
+        }
+        egui::Window::new("About LoopCraft").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(
+            ctx,
+            |ui| {
+                ui.add_space(8.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new("LoopCraft").font(t::display(26.0)).color(t::ACCENT()));
+                    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                    ui.add_space(6.0);
+                    ui.label("Beats, patterns and songs. Free and open source,");
+                    ui.label("written from scratch in Rust by the ArtCraft team and community.");
+                    ui.add_space(8.0);
+                    for (id, label, url) in LINKS {
+                        let link = ui.link(*label);
+                        self.register(&format!("about.{id}"), link.rect);
+                        if link.clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("MIT OR Apache-2.0. The lettering is Roboto Condensed (SIL OFL 1.1).").color(t::TEXT_DIM()).small());
+                });
+                ui.add_space(8.0);
+            },
+        );
+        self.session.view.about = open;
+    }
+
+    /// Files dropped on the window: projects open, MIDI files import, audio becomes a sampler.
+    fn dropped_files(&mut self, ctx: &egui::Context) {
+        let paths: Vec<String> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_string_lossy().into_owned()).filter(|p| !p.is_empty()).collect());
+        for path in paths {
+            let ext = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            let command = match ext.as_str() {
+                e if e == loopcraft_engine::PROJECT_EXTENSION => "file.open",
+                "mid" | "midi" => "file.importMidi",
+                _ => "file.importSample",
+            };
+            self.exec(command, json!({"path": path}));
         }
     }
 
@@ -1013,8 +1129,14 @@ impl LoopcraftApp {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(side));
             browser::show(self, &mut child, side);
         }
+        self.dropped_files(&ctx);
+        if self.quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.toolbar(ui, bar);
         self.windows(ui, ws);
+        self.show_prompt(&ctx);
+        self.show_about(&ctx);
         self.resize_edges(&ctx, full);
     }
 }
