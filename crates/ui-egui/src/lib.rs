@@ -7,12 +7,13 @@
 use std::sync::mpsc::{Receiver, Sender};
 
 use egui::{Align2, Rect, Sense, pos2, vec2};
-use loopcraft_engine::{COMMANDS, LINKS, Session};
+use loopcraft_engine::{COMMANDS, LINKS, Session, prefs};
 use loopcraft_project::{PPQ, PluginKind, STEP};
 use serde_json::{Value, json};
 
 mod browser;
 mod control;
+pub mod midi;
 mod mixer;
 mod piano;
 mod playlist;
@@ -251,10 +252,15 @@ pub struct LoopcraftApp {
     last_autosave: f64,
     /// File ▸ Exit was chosen: close the window on the next frame.
     quit: bool,
-    /// Record is armed: typing-keyboard notes are written into the playing pattern.
+    /// Record is armed: notes played on the typing keyboard and on MIDI inputs are written into
+    /// the playing pattern.
     recording: bool,
-    /// Keys held on the typing keyboard: the key, its note, the channel and the tick it went down.
-    held: Vec<(egui::Key, u8, usize, f64)>,
+    /// Notes held on the typing keyboard and on MIDI inputs: the note, its channel, the tick it
+    /// went down and how hard (see [`LoopcraftApp::play`]).
+    held: Vec<(u8, usize, f64, Option<f32>)>,
+    /// The shortcuts as the preferences have them, most modifiers first, and the preferences
+    /// revision they were read at.
+    bound: (Option<u64>, Vec<(egui::KeyboardShortcut, &'static str)>),
     recorder: Option<Box<dyn AudioRecorder>>,
     /// Last frame's answer to "should the audio input be captured now?".
     capture_wanted: bool,
@@ -303,6 +309,7 @@ impl LoopcraftApp {
             quit: false,
             recording: false,
             held: Vec::new(),
+            bound: (None, Vec::new()),
             recorder: None,
             capture_wanted: false,
             take: None,
@@ -349,6 +356,13 @@ impl LoopcraftApp {
     pub fn with_audio_settings(mut self, host: Box<dyn AudioSettingsHost>) -> Self {
         self.session.apply_prefs(&loopcraft_engine::prefs::stored());
         self.settings.attach(host);
+        self
+    }
+
+    /// For hosts with MIDI input ports: the ones switched on in the settings play the selected
+    /// channel, as the typing keyboard does.
+    pub fn with_midi_input(mut self, host: Box<dyn midi::MidiInputHost>) -> Self {
+        self.settings.attach_midi(host);
         self
     }
 
@@ -690,10 +704,16 @@ impl LoopcraftApp {
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let typing = ctx.egui_wants_keyboard_input();
-        let mut bound: Vec<(egui::KeyboardShortcut, &str)> = COMMANDS.iter().filter_map(|c| Some((control::parse_shortcut(c.shortcut)?, c.id))).collect();
-        // Most modifiers first: Ctrl+Shift+Z must win over Ctrl+Z.
-        bound.sort_by_key(|(s, _)| std::cmp::Reverse(u8::from(s.modifiers.shift) + u8::from(s.modifiers.alt) + u8::from(s.modifiers.command)));
-        for (shortcut, id) in bound {
+        let revision = prefs::revision();
+        if self.bound.0 != Some(revision) {
+            let mut bound: Vec<_> = COMMANDS.iter().filter_map(|c| Some((control::parse_shortcut(&prefs::shortcut_of(c.id))?, c.id))).collect();
+            // Most modifiers first: Ctrl+Shift+Z must win over Ctrl+Z.
+            bound.sort_by_key(|(s, _)| std::cmp::Reverse(u8::from(s.modifiers.shift) + u8::from(s.modifiers.alt) + u8::from(s.modifiers.command)));
+            self.bound = (Some(revision), bound);
+        }
+        // Lent out while the commands run: they borrow the whole app.
+        let bound = std::mem::take(&mut self.bound.1);
+        for &(shortcut, id) in &bound {
             // Over the playlist with clips selected, duplicate is the playlist's.
             if id == "note.duplicate" && self.playlist.hovered && !self.playlist.selected.is_empty() {
                 continue;
@@ -703,11 +723,64 @@ impl LoopcraftApp {
             }
             self.invoke(id);
         }
+        self.bound.1 = bound;
+    }
+
+    /// A key of the typing keyboard or of a MIDI keyboard going down (`on`) or coming up, on the
+    /// selected channel. With Record armed and a pattern playing, what is played is written into
+    /// that pattern, snapped to the grid. `vel` (0–1) is how hard the key was struck; keys with
+    /// no touch leave it to the engine.
+    fn play(&mut self, note: u8, on: bool, vel: Option<f32>) {
+        let (tick, playing) = (self.transport.tick, self.transport.playing);
+        match (on, self.held.iter().position(|h| h.0 == note)) {
+            (true, None) => {
+                let channel = self.session.channel;
+                self.exec("channel.noteOn", json!({"channel": channel, "key": note, "vel": vel}));
+                self.held.push((note, channel, tick, vel));
+            }
+            (false, Some(at)) => {
+                let (note, channel, start, vel) = self.held.remove(at);
+                self.exec("channel.noteOff", json!({"channel": channel, "key": note}));
+                if self.recording && playing {
+                    if self.session.song_mode {
+                        self.status = "Recording writes into a pattern: switch to pattern mode (L)".into();
+                        return;
+                    }
+                    let project = self.session.project.clone();
+                    let grid = self.snap_grid(STEP, project.bar_ticks());
+                    // A note held across the loop point ends at the pattern's end.
+                    let end = if tick < start { f64::from(project.pattern_len(self.session.pattern)) } else { tick };
+                    let begin = snap(start as f32 + grid as f32 / 2.0, grid);
+                    let len = (snap((end - start) as f32 + grid as f32 / 2.0, grid)).max(grid);
+                    self.exec("note.add", json!({"channel": channel, "start": begin, "key": note, "len": len, "vel": vel}));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Notes from the MIDI inputs play and record as the typing keyboard's do, at their own
+    /// velocity, whether or not the typing keyboard is on.
+    fn midi_input(&mut self) {
+        // shortcut: notes are taken once a frame, so they sound up to a frame late; hand them to
+        // the renderer from the MIDI thread when that is too loose.
+        for note in self.settings.midi_notes() {
+            self.play(note.key, note.vel > 0, Some(f32::from(note.vel) / 127.0));
+        }
+    }
+
+    /// What the keyboards do this frame. A shortcut cell that is waiting for its combination
+    /// takes the computer keyboard whole.
+    fn keyboards(&mut self, ctx: &egui::Context) {
+        if !settings::capture(self, ctx) {
+            self.shortcuts(ctx);
+            self.typing_keyboard(ctx);
+        }
+        self.midi_input();
     }
 
     /// The computer keyboard as a two-octave piano for the selected channel: Z S X D C… from C5,
-    /// Q 2 W 3 E… from C6. With Record armed and a pattern playing, what is played is written
-    /// into that pattern, snapped to the grid.
+    /// Q 2 W 3 E… from C6 (see [`Self::play`]).
     fn typing_keyboard(&mut self, ctx: &egui::Context) {
         use egui::Key as K;
         const KEYS: [(K, u8); 25] = [
@@ -749,34 +822,9 @@ impl LoopcraftApp {
                 })
                 .collect()
         });
-        let (tick, playing) = (self.transport.tick, self.transport.playing);
         for (key, pressed) in events {
-            let Some(note) = KEYS.iter().find(|(k, _)| *k == key).map(|(_, offset)| loopcraft_project::ROOT_KEY + offset) else { continue };
-            let held = self.held.iter().position(|h| h.0 == key);
-            match (pressed, held) {
-                (true, None) => {
-                    let channel = self.session.channel;
-                    self.exec("channel.noteOn", json!({"channel": channel, "key": note}));
-                    self.held.push((key, note, channel, tick));
-                }
-                (false, Some(at)) => {
-                    let (_, note, channel, start) = self.held.remove(at);
-                    self.exec("channel.noteOff", json!({"channel": channel, "key": note}));
-                    if self.recording && playing {
-                        if self.session.song_mode {
-                            self.status = "Recording writes into a pattern: switch to pattern mode (L)".into();
-                            continue;
-                        }
-                        let project = self.session.project.clone();
-                        let grid = self.snap_grid(STEP, project.bar_ticks());
-                        // A note held across the loop point ends at the pattern's end.
-                        let end = if tick < start { f64::from(project.pattern_len(self.session.pattern)) } else { tick };
-                        let begin = snap(start as f32 + grid as f32 / 2.0, grid);
-                        let len = (snap((end - start) as f32 + grid as f32 / 2.0, grid)).max(grid);
-                        self.exec("note.add", json!({"channel": channel, "start": begin, "key": note, "len": len}));
-                    }
-                }
-                _ => {}
+            if let Some((_, offset)) = KEYS.iter().find(|(k, _)| *k == key) {
+                self.play(loopcraft_project::ROOT_KEY + offset, pressed, None);
             }
         }
     }
@@ -812,7 +860,7 @@ impl LoopcraftApp {
         let mut chosen: Option<&'static str> = None;
         let mut add_kind: Option<PluginKind> = None;
         let mut item = |ui: &mut egui::Ui, c: &'static loopcraft_engine::Command, label: &str| {
-            if ui.add(egui::Button::new(label).shortcut_text(c.shortcut)).clicked() {
+            if ui.add(egui::Button::new(label).shortcut_text(prefs::shortcut_of(c.id))).clicked() {
                 chosen = Some(c.id);
                 ui.close();
             }
@@ -1031,7 +1079,7 @@ impl LoopcraftApp {
             Icon::Record,
             recording,
             record_color,
-            "Record: typing-keyboard notes go into the playing pattern; with Options > Record audio input, the input is recorded into the playlist in song mode",
+            "Record: typing-keyboard and MIDI notes go into the playing pattern; with Options > Record audio input, the input is recorded into the playlist in song mode",
         )
         .clicked()
         {
@@ -1363,8 +1411,7 @@ impl LoopcraftApp {
 
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.shortcuts(&ctx);
-        self.typing_keyboard(&ctx);
+        self.keyboards(&ctx);
         self.record_audio();
         let full = ui.max_rect();
         let (bar, mut ws) = full.split_top_bottom_at_y(full.top() + t::TOOLBAR_H);

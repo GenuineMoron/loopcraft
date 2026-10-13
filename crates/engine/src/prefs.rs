@@ -1,10 +1,11 @@
-//! Preferences: what LoopCraft remembers between runs (theme, options, audio devices, UI scale),
-//! kept as JSON in the user's data folder, and the commands that read, change and reset them.
+//! Preferences: what LoopCraft remembers between runs (theme, options, audio and MIDI devices,
+//! keyboard shortcuts, UI scale), kept as JSON in the user's data folder, and the commands that read, change and reset them.
 //!
 //! The theme and the on/off options live in the [`Session`]; the rest has no place there (it
 //! belongs to the machine, not to a session), so it is kept here, process-wide, the way the
 //! browser's folder list is. Hosts watch [`revision`] to learn that something changed.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use loopcraft_project::Project;
@@ -12,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, text};
-use crate::{Error, Result, Session, Theme, autosave};
+use crate::{COMMANDS as ALL, Error, Result, Session, Theme, autosave};
 
 pub const COMMANDS: &[Command] = &[
     cmd("options.get", "Read the preferences", "", "", "", |s, _| Ok(json!(s.prefs()))),
@@ -22,10 +23,24 @@ pub const COMMANDS: &[Command] = &[
         "",
         "",
         "any of: theme (slate|dark|light), metronome, typing_keyboard, record_audio, output_device, input_device ('' = system default), \
-         buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5), autosave_secs (5–3600), default_tempo (10–522)",
+         buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5), autosave_secs (5–3600), default_tempo (10–522), \
+         midi_inputs (names of the MIDI input ports to listen to), shortcuts (see options.shortcut)",
         set,
     ),
     cmd("options.reset", "Reset preferences to defaults", "", "", "", |s, _| commit(s, Prefs::default())),
+    cmd(
+        "options.shortcut",
+        "Change a keyboard shortcut",
+        "",
+        "",
+        "command (its id), shortcut? (like Ctrl+Shift+K, keys by their egui names; '' = none; left out = the command's own)",
+        shortcut,
+    ),
+    cmd("options.resetShortcuts", "Reset keyboard shortcuts", "", "", "", |s, _| {
+        let prefs = Prefs { shortcuts: BTreeMap::new(), ..s.prefs() };
+        commit(s, prefs)
+    }),
+    cmd("options.midi", "MIDI settings", "Options/MIDI settings", "", "", |s, _| open(s, Tab::Midi)),
     cmd("options.audio", "Audio settings", "Options/Audio settings", "", "", |s, _| open(s, Tab::Audio)),
     cmd("options.general", "General settings", "Options/General settings", "", "", |s, _| open(s, Tab::General)),
     cmd("options.theme", "Theme settings", "Options/Theme settings", "", "theme? (slate|dark|light: also switches to it)", |s, p| {
@@ -34,6 +49,7 @@ pub const COMMANDS: &[Command] = &[
         }
         open(s, Tab::Theme)
     }),
+    cmd("options.keyboard", "Keyboard shortcuts", "Options/Keyboard shortcuts", "", "", |s, _| open(s, Tab::Keyboard)),
 ];
 
 /// A page of the settings window.
@@ -41,17 +57,21 @@ pub const COMMANDS: &[Command] = &[
 #[serde(rename_all = "lowercase")]
 pub enum Tab {
     Audio,
+    Midi,
     General,
+    Keyboard,
     Theme,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Audio, Tab::General, Tab::Theme];
+    pub const ALL: [Tab; 5] = [Tab::Audio, Tab::Midi, Tab::General, Tab::Keyboard, Tab::Theme];
 
     /// The tab's name in ids: `options.<id>` opens it.
     pub fn id(self) -> &'static str {
         match self {
             Tab::Audio => "audio",
+            Tab::Midi => "midi",
+            Tab::Keyboard => "keyboard",
             Tab::General => "general",
             Tab::Theme => "theme",
         }
@@ -85,6 +105,10 @@ pub struct Prefs {
     pub autosave_secs: u32,
     /// Tempo of new projects.
     pub default_tempo: f64,
+    /// The MIDI input ports that are listened to, by name. One that is not connected just waits.
+    pub midi_inputs: BTreeSet<String>,
+    /// Keyboard shortcuts that differ from the commands' own: command id to shortcut; empty is none.
+    pub shortcuts: BTreeMap<String, String>,
 }
 
 impl Default for Prefs {
@@ -101,12 +125,29 @@ impl Default for Prefs {
             ui_scale: 1.0,
             autosave_secs: 15,
             default_tempo: f64::from(Project::default().tempo),
+            midi_inputs: BTreeSet::new(),
+            shortcuts: BTreeMap::new(),
         }
     }
 }
 
 /// Longest device name kept.
 const MAX_NAME: usize = 256;
+/// Most MIDI input ports remembered.
+const MAX_PORTS: usize = 64;
+const MODIFIERS: [&str; 3] = ["Ctrl", "Shift", "Alt"];
+
+/// `shortcut` in its one spelling (`Ctrl+Shift+Alt+Key`), or `None` when it is not modifiers and
+/// a key. Whether the key exists is the frontend's to say: the engine knows no keyboards.
+fn spelled(shortcut: &str) -> Option<String> {
+    let mut held: Vec<&str> = shortcut.split('+').collect();
+    let key = held.pop().filter(|k| !k.is_empty() && k.len() <= 16 && k.chars().all(|c| c.is_ascii_alphanumeric()) && !MODIFIERS.contains(k))?;
+    held.iter().all(|m| MODIFIERS.contains(m)).then(|| MODIFIERS.into_iter().filter(|m| held.contains(m)).chain([key]).collect::<Vec<_>>().join("+"))
+}
+
+fn own_shortcut(id: &str) -> Option<&'static str> {
+    ALL.iter().find(|c| c.id == id).map(|c| c.shortcut)
+}
 
 impl Prefs {
     /// Every number brought into the range the app can honour: a hand-edited or hostile file (or
@@ -125,7 +166,18 @@ impl Prefs {
                 *name = name.chars().take(MAX_NAME).collect();
             }
         }
+        self.midi_inputs = std::mem::take(&mut self.midi_inputs).into_iter().take(MAX_PORTS).map(|name| name.chars().take(MAX_NAME).collect()).collect();
+        // Only real commands and well-formed shortcuts survive a hand-edited file.
+        self.shortcuts = std::mem::take(&mut self.shortcuts)
+            .into_iter()
+            .filter_map(|(id, keys)| Some((own_shortcut(&id).map(|_| id)?, if keys.is_empty() { keys } else { spelled(&keys)? })))
+            .collect();
         self
+    }
+
+    /// The shortcut of the command `id`: the user's, else the command's own. Empty is none.
+    pub fn shortcut_of(&self, id: &str) -> &str {
+        self.shortcuts.get(id).map(String::as_str).or_else(|| own_shortcut(id)).unwrap_or_default()
     }
 }
 
@@ -142,15 +194,22 @@ pub fn revision() -> u64 {
     REVISION.load(Ordering::Relaxed)
 }
 
-/// The saved preferences. A missing, unreadable or damaged file gives the defaults.
+/// Reads the saved preferences in place. A missing, unreadable or damaged file gives the defaults.
+fn with<T>(read: impl FnOnce(&Prefs) -> T) -> T {
+    read(STORE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| {
+        file().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice::<Prefs>(&bytes).ok()).unwrap_or_default().clamped()
+    }))
+}
+
+/// The saved preferences.
 pub fn stored() -> Prefs {
-    STORE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get_or_insert_with(|| {
-            file().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice::<Prefs>(&bytes).ok()).unwrap_or_default().clamped()
-        })
-        .clone()
+    with(Prefs::clone)
+}
+
+/// The shortcut that runs the command `id` (see [`Prefs::shortcut_of`]). The key dispatcher and
+/// the menus both ask here, so what a menu shows is what the keyboard does.
+pub fn shortcut_of(id: &str) -> String {
+    with(|prefs| prefs.shortcut_of(id).to_string())
 }
 
 fn store(prefs: Option<Prefs>) {
@@ -201,6 +260,30 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     commit(s, prefs.clamped())
 }
 
+/// Binds a combination to a command, taking it from whichever command had it.
+fn shortcut(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = text(p, "command").ok_or_else(|| Error::BadParam("'command' (a command id) is required".into()))?;
+    let own = own_shortcut(id).ok_or_else(|| Error::UnknownCommand(id.to_string()))?;
+    let wanted = match p.get("shortcut").map(Value::as_str) {
+        None => own.to_string(),
+        Some(Some("")) => String::new(),
+        Some(given) => given.and_then(spelled).ok_or_else(|| Error::BadParam(format!("{} is not a shortcut: write it like Ctrl+Shift+K", p["shortcut"])))?,
+    };
+    let mut prefs = s.prefs();
+    let unbound: Vec<&str> = ALL.iter().map(|c| c.id).filter(|other| !wanted.is_empty() && *other != id && prefs.shortcut_of(other) == wanted).collect();
+    for (id, keys) in unbound.iter().map(|other| (*other, String::new())).chain([(id, wanted)]) {
+        // Only what differs from the command's own is kept.
+        if own_shortcut(id) == Some(keys.as_str()) {
+            prefs.shortcuts.remove(id);
+        } else {
+            prefs.shortcuts.insert(id.to_string(), keys);
+        }
+    }
+    let mut out = commit(s, prefs)?;
+    out["unbound"] = json!(unbound);
+    Ok(out)
+}
+
 impl Session {
     /// The preferences as they stand: the saved ones, with this session's theme and options.
     pub fn prefs(&self) -> Prefs {
@@ -223,6 +306,46 @@ impl Session {
 mod tests {
     use super::*;
 
+    /// Part of the one test below.
+    fn shortcuts(s: &mut Session) {
+        s.execute("options.reset", &json!({})).unwrap();
+        let bind = |s: &mut Session, p: Value| s.execute("options.shortcut", &p);
+        assert_eq!((shortcut_of("file.save"), shortcut_of("options.get"), shortcut_of("no.such")), ("Ctrl+S".into(), String::new(), String::new()));
+
+        // An override is spelled one way, wins over the command's own, and a later run finds it on disk.
+        let out = bind(s, json!({"command": "options.get", "shortcut": "Shift+Ctrl+K"})).unwrap();
+        assert_eq!((&out["shortcuts"], &out["unbound"]), (&json!({"options.get": "Ctrl+Shift+K"}), &json!([])));
+        store(None);
+        assert_eq!(shortcut_of("options.get"), "Ctrl+Shift+K");
+
+        // A combination in use moves: the command that had it is left without one, and says so.
+        let out = bind(s, json!({"command": "file.open", "shortcut": "Ctrl+S"})).unwrap();
+        assert_eq!((&out["unbound"], shortcut_of("file.save"), shortcut_of("file.open")), (&json!(["file.save"]), String::new(), "Ctrl+S".into()));
+        let out = bind(s, json!({"command": "edit.undo", "shortcut": "Ctrl+Shift+K"})).unwrap();
+        assert_eq!((&out["unbound"], out["shortcuts"].get("options.get")), (&json!(["options.get"]), None), "back at its own: nothing to keep");
+
+        // '' unbinds; leaving the shortcut out gives the command its own back, taking it from its holder.
+        bind(s, json!({"command": "edit.undo", "shortcut": ""})).unwrap();
+        assert_eq!(shortcut_of("edit.undo"), "");
+        let out = bind(s, json!({"command": "file.save"})).unwrap();
+        assert_eq!((&out["unbound"], &out["shortcuts"]), (&json!(["file.open"]), &json!({"file.open": "", "edit.undo": ""})));
+
+        // A command that does not exist or a string that is no shortcut is an error, and changes nothing.
+        let kept = s.prefs();
+        assert!(matches!(bind(s, json!({"command": "no.such", "shortcut": "Ctrl+K"})), Err(Error::UnknownCommand(_))));
+        for bad in [json!("Ctrl+"), json!("Ctrl"), json!("Hyper+K"), json!("+"), json!("Ctrl+K+L"), json!("Ctrl+ K"), json!(7), json!("K".repeat(40))] {
+            let Err(Error::BadParam(why)) = bind(s, json!({"command": "file.save", "shortcut": bad})) else { panic!("{bad} was accepted") };
+            assert!(why.contains("not a shortcut"), "{why}");
+        }
+        assert!(bind(s, json!({"shortcut": "Ctrl+K"})).is_err());
+        assert_eq!(s.prefs(), kept);
+
+        assert_eq!(s.execute("options.resetShortcuts", &json!({})).unwrap()["shortcuts"], json!({}));
+        assert_eq!((shortcut_of("edit.undo"), shortcut_of("file.open")), ("Ctrl+Z".into(), "Ctrl+O".into()));
+        store(None);
+        assert!(stored().shortcuts.is_empty(), "the reset is on disk too");
+    }
+
     /// One test: the preferences are process-global state.
     #[test]
     fn preferences_round_trip_clamp_and_survive_bad_input() {
@@ -238,6 +361,7 @@ mod tests {
         let wanted = json!({
             "theme": "light", "metronome": true, "typing_keyboard": false, "record_audio": true, "output_device": "Speakers", "input_device": "Mic",
             "buffer_size": 256, "sample_rate": 44100, "ui_scale": 1.25, "autosave_secs": 60, "default_tempo": 96.0,
+            "midi_inputs": ["Keys", "Pads"], "shortcuts": {"file.save": "Ctrl+K"},
         });
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
         assert_eq!(s.execute("options.get", &json!({})).unwrap(), wanted);
@@ -284,7 +408,7 @@ mod tests {
         }
         assert!(next.execute("options.theme", &json!({"theme": "neon"})).is_err() && next.view.settings.is_none());
 
-        // The three settings commands open the window on their tab.
+        // The settings commands open the window on their tab.
         for tab in Tab::ALL {
             assert_eq!(next.execute(&format!("options.{}", tab.id()), &json!({})).unwrap()["settings"], tab.id());
             assert_eq!((next.view.settings, &next.inspect()["view"]["settings"]), (Some(tab), &json!(tab.id())));
@@ -296,12 +420,17 @@ mod tests {
         std::fs::write(&path, br#"{"theme": "light", "buffer_size": 1, "from_the_future": [1, 2]}"#).unwrap();
         store(None);
         assert_eq!(stored(), Prefs { theme: Theme::Light, buffer_size: 16, ..Prefs::default() });
+        // Shortcuts for commands that do not exist, and ones that are not shortcuts, are dropped.
+        std::fs::write(&path, br#"{"shortcuts": {"no.such": "Ctrl+K", "file.save": "Ctrl+", "file.open": "Shift+Ctrl+J", "edit.undo": ""}}"#).unwrap();
+        store(None);
+        assert_eq!(json!(stored().shortcuts), json!({"file.open": "Ctrl+Shift+J", "edit.undo": ""}));
         for damaged in [&b"{ damaged"[..], br#"{"theme": 7}"#, b""] {
             std::fs::write(&path, damaged).unwrap();
             store(None);
             assert_eq!(stored(), Prefs::default());
         }
 
+        shortcuts(&mut next);
         assert_eq!(next.execute("options.reset", &json!({})).unwrap(), json!(Prefs::default()));
         assert_eq!((next.view.theme, serde_json::from_slice::<Prefs>(&std::fs::read(&path).unwrap()).unwrap()), (Theme::Slate, Prefs::default()));
         std::fs::remove_file(&path).unwrap();

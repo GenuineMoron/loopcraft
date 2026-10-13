@@ -20,6 +20,7 @@ eframe = { workspace = true, features = ["default_fonts", "wgpu", "links", "wayl
 serde_json = { workspace = true }
 rfd = { workspace = true }
 cpal = { workspace = true }
+midir = { workspace = true }
 log = { workspace = true }
 
 [build-dependencies]

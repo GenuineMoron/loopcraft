@@ -332,9 +332,10 @@ impl Session {
                 Some(command) => self.execute(command, p.get("params").unwrap_or(&json!({}))).map_err(|e| e.to_string()),
                 None => Err("'command' is required".into()),
             },
-            "engine.commands" => {
-                Ok(COMMANDS.iter().map(|c| json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": c.shortcut, "params": c.params})).collect())
-            }
+            "engine.commands" => Ok(COMMANDS
+                .iter()
+                .map(|c| json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": prefs::shortcut_of(c.id), "params": c.params}))
+                .collect()),
             "engine.inspect" => Ok(self.inspect()),
             _ => return None,
         })

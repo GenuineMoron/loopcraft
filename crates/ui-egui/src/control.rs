@@ -41,6 +41,12 @@ pub(crate) fn parse_shortcut(text: &str) -> Option<egui::KeyboardShortcut> {
     Some(egui::KeyboardShortcut::new(modifiers, key?))
 }
 
+/// The other way: the one spelling the preferences keep (`Ctrl+Shift+Alt+Key`, keys by name).
+pub(crate) fn format_shortcut(modifiers: Modifiers, key: egui::Key) -> String {
+    let held = [(modifiers.command, "Ctrl"), (modifiers.shift, "Shift"), (modifiers.alt, "Alt")];
+    held.into_iter().filter_map(|(held, name)| held.then_some(name)).chain([key.name()]).collect::<Vec<_>>().join("+")
+}
+
 fn modifiers(p: &Value) -> Modifiers {
     let on = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(false);
     Modifiers { alt: on("alt"), ctrl: on("ctrl"), shift: on("shift"), mac_cmd: false, command: on("ctrl") }
