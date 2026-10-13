@@ -1,9 +1,12 @@
-//! The channel rack: one row per instrument with mute, pan, volume, mixer routing, the channel
-//! button and the step sequencer (or a miniature of the piano roll when the channel has melodic
-//! notes), and under the rows the graph editor: a bar per step of the selected channel.
+//! The channel rack: a header with the group filter, then one row per instrument with mute, pan,
+//! volume, mixer routing, the channel button (drag it to reorder), the selection light and the
+//! step sequencer (or a miniature of the piano roll when the channel has melodic notes), and
+//! under the rows the graph editor: a bar per step of the selected channel. Files and
+//! instruments dragged out of the browser land on a row or between two.
 
-use egui::{Align2, Pos2, Rect, Response, Sense, Ui, pos2, vec2};
-use loopcraft_project::{Note, Project, ROOT_KEY, STEP};
+use egui::{Align2, PointerButton, Pos2, Rect, Response, Sense, Ui, pos2, vec2};
+use loopcraft_engine::{Session, steps};
+use loopcraft_project::{ClipSource, Note, Project, ROOT_KEY, STEP};
 use serde_json::json;
 
 use crate::theme::{self as t, font};
@@ -12,6 +15,10 @@ use crate::{LoopcraftApp, PluginTarget, mixer};
 
 pub const WIDTH: f32 = 500.0;
 const ROW: f32 = 28.0;
+/// The header strip over the rows.
+const HEAD: f32 = 28.0;
+/// The lengths the footer's control steps through, in bars; 0 follows the notes.
+const LENGTHS: [u32; 5] = [0, 1, 2, 4, 8];
 const STEPS_X: f32 = 226.0;
 /// The most steps a row shows (four bars of 4/4); longer patterns are edited in the piano roll.
 const MAX_STEPS: u32 = 64;
@@ -162,14 +169,56 @@ fn text_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, text: &str
     resp
 }
 
-/// What the open graph editor adds to the height the rack wants.
-pub fn graph_height(ctx: &egui::Context) -> f32 {
-    if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("rack.graph"))).unwrap_or(false) { GRAPH_H } else { 0.0 }
+/// The channels the rack shows, by index: all of them, or the ones in the group its filter names
+/// (a group that is gone shows them all).
+fn shown(session: &Session) -> Vec<usize> {
+    let channels = &session.project.channels;
+    let filter = session.view.rack.filter.as_deref().filter(|group| group.is_empty() || channels.iter().any(|c| c.group == *group));
+    channels.iter().enumerate().filter(|(_, c)| filter.is_none_or(|group| c.group == group)).map(|(i, _)| i).collect()
+}
+
+/// The ids of the channels with a note under the playhead at `tick`. The row lights go by what is
+/// written, not by what is heard, so they show a channel playing however it is mixed.
+fn sounding(session: &Session, tick: f64) -> Vec<u32> {
+    let (project, tick) = (&session.project, tick.max(0.0) as u32);
+    let mut ids = Vec::new();
+    // A step lights for a whole sixteenth, however short its note.
+    let mut pattern = |index: usize, tick: u32| {
+        let notes = project.patterns.get(index).into_iter().flat_map(|p| &p.notes);
+        ids.extend(
+            notes.filter(|(_, notes)| notes.iter().any(|n| !n.muted && n.start <= tick && tick < n.start.saturating_add(n.len.max(STEP)))).map(|(id, _)| *id),
+        );
+    };
+    if !session.song_mode {
+        pattern(session.pattern, tick % project.pattern_len(session.pattern).max(1));
+        return ids;
+    }
+    let mut audio = Vec::new();
+    for clip in project.clips.iter().filter(|c| !c.muted && c.start <= tick && tick < c.end()) {
+        match clip.source {
+            ClipSource::Pattern { index } => pattern(index, (tick - clip.start).saturating_add(clip.offset)),
+            ClipSource::Audio { channel } => audio.push(channel),
+            ClipSource::Automation { .. } => {}
+        }
+    }
+    ids.extend(audio);
+    ids
+}
+
+/// The height the rack wants: its header, its rows, the graph editor when open, and the footer.
+pub fn height(session: &Session, ctx: &egui::Context) -> f32 {
+    let graph = if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("rack.graph"))).unwrap_or(false) { GRAPH_H } else { 0.0 };
+    HEAD + shown(session).len() as f32 * ROW + graph + 42.0
 }
 
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let pattern = app.session.pattern;
+    let rows = shown(&app.session);
+    let selected = steps::selection(&app.session);
+    // What a row's own controls work on: the selection when the row is part of it.
+    let targets = |i: usize| if selected.contains(&i) { selected.clone() } else { vec![i] };
+    let lit = if app.transport.playing { sounding(&app.session, app.transport.tick) } else { Vec::new() };
     let panel = ui.clip_rect();
     widgets::shade(ui.painter(), panel, widgets::tint(t::RACK(), 0.07), widgets::tint(t::RACK(), -0.1));
     // One button per sixteenth of the pattern's length, which is whole bars of the time signature;
@@ -184,8 +233,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (was_open, kind) = ui.data(|d| (d.get_temp::<bool>(graph_id).unwrap_or(false), d.get_temp::<Graph>(graph_id).unwrap_or_default()));
     let graph_open = was_open != ui.ctx().read_response(graph_id).is_some_and(|r| r.clicked());
     let mut graph_kind = kind;
-    let rows = project.channels.len() as f32 * ROW;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, rows + if graph_open { GRAPH_H } else { 0.0 } + 38.0), Sense::hover());
+    let rows_h = rows.len() as f32 * ROW;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, HEAD + rows_h + if graph_open { GRAPH_H } else { 0.0 } + 38.0), Sense::hover());
+    let top = rect.top() + HEAD;
     let p = ui.painter().clone();
     let no_notes = Vec::new();
     let notes_of = |id: u32| project.patterns.get(pattern).and_then(|pat| pat.notes.get(&id)).unwrap_or(&no_notes);
@@ -198,9 +248,42 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     }
 
-    for (i, ch) in project.channels.iter().enumerate() {
-        let cy = rect.top() + 6.0 + ROW * (i as f32 + 0.5);
-        if i > 0 {
+    // The header: which group of channels the rack shows.
+    let groups = steps::groups(&project);
+    let options: Vec<&str> = ["All", "Unsorted"].into_iter().chain(groups.iter().copied()).collect();
+    let current = match app.session.view.rack.filter.as_deref() {
+        None => 0,
+        Some("") => 1,
+        Some(group) => groups.iter().position(|name| *name == group).map_or(0, |n| n + 2),
+    };
+    let filter = Rect::from_min_size(rect.min + vec2(8.0, 5.0), vec2(150.0, 20.0));
+    let shown_as = options.get(current).copied().unwrap_or_default();
+    if let Some(n) = widgets::dropdown(app, ui, "rack.filter", filter, shown_as, &options, Some(current), "Channel group: the channels the rack shows") {
+        let group = match n {
+            0 => json!({}),
+            1 => json!({"group": ""}),
+            n => json!({"group": options.get(n)}),
+        };
+        app.exec("channel.filter", group);
+    }
+    if rows.len() < project.channels.len() {
+        let count = format!("{} of {} channels", rows.len(), project.channels.len());
+        p.text(filter.right_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, count, font(10.0), t::TEXT_DIM());
+    }
+
+    // The line between two rows where a dragged channel, or something out of the browser, would go.
+    let slot_y = |slot: usize| top + 6.0 + ROW * slot as f32;
+    let slot_at = |y: f32| (((y - slot_y(0)) / ROW).round().max(0.0) as usize).min(rows.len());
+    // The channel index a new row in `slot` takes.
+    let index_of = |slot: usize| rows.get(slot).copied().unwrap_or_else(|| rows.last().map_or(0, |last| last + 1));
+    let insertion = |slot: usize| {
+        p.line_segment([pos2(rect.left() + 6.0, slot_y(slot)), pos2(rect.left() + STEPS_X - 6.0, slot_y(slot))], egui::Stroke::new(2.0, t::ACCENT()));
+    };
+    let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+
+    for (row, (i, ch)) in rows.iter().filter_map(|&i| Some((i, project.channels.get(i)?))).enumerate() {
+        let cy = slot_y(row) + ROW / 2.0;
+        if row > 0 {
             let y = cy - ROW / 2.0;
             p.line_segment([pos2(rect.left() + 6.0, y), pos2(rect.right() - 6.0, y)], egui::Stroke::new(1.0, egui::Color32::from_black_alpha(34)));
             p.line_segment([pos2(rect.left() + 6.0, y + 1.0), pos2(rect.right() - 6.0, y + 1.0)], egui::Stroke::new(1.0, egui::Color32::from_white_alpha(16)));
@@ -210,10 +293,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
         let resp = widgets::led(app, ui, &id("mute"), cell(8.0, 14.0, 14.0), project.channel_audible(i), "Mute / solo: click to mute, right-click to solo");
         if resp.clicked() {
-            app.exec("channel.set", json!({"channel": i, "muted": !ch.muted}));
+            app.exec("channel.set", json!({"channels": targets(i), "muted": !ch.muted}));
         }
         if resp.secondary_clicked() {
-            app.exec("channel.set", json!({"channel": i, "solo": !ch.solo}));
+            app.exec("channel.set", json!({"channels": targets(i), "solo": !ch.solo}));
         }
         if let Some(v) = widgets::knob(app, ui, &id("pan"), cell(27.0, 20.0, 20.0), (ch.pan + 1.0) / 2.0, 0.5, "Channel panning") {
             let key = app.drag_key(&id("pan"));
@@ -227,59 +310,84 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         mixer::target_menu(app, ui, &id("volume"), json!({"type": "channel-volume", "channel": ch.id}));
 
         let route = cell(72.0, 24.0, 18.0);
-        let resp = widgets::hit(app, ui, &id("insert"), route, Sense::click_and_drag(), "Target mixer track: drag up or down");
+        let resp =
+            widgets::hit(app, ui, &id("insert"), route, Sense::click_and_drag(), "Target mixer track: drag up or down, or turn the wheel; — is the master");
         widgets::lcd(&p, route, &if ch.insert == 0 { "—".to_string() } else { ch.insert.to_string() }, 10.0, t::TEXT(), Align2::CENTER_CENTER);
-        if let Some(d) = widgets::drag_amount(ui, &resp, 8.0) {
-            // Accumulate sub-step drags in egui's per-widget memory so slow drags still move.
-            let acc = ui.data_mut(|data| {
+        // The wheel over the box moves a track a notch, and is kept from scrolling the rack.
+        let turned = |input: &mut egui::InputState| {
+            input.smooth_scroll_delta = egui::Vec2::ZERO;
+            let turns = input.events.iter().filter_map(|e| if let egui::Event::MouseWheel { delta, .. } = e { Some(delta.y) } else { None });
+            turns.sum::<f32>()
+        };
+        let wheel = if resp.hovered() { ui.input_mut(turned) } else { 0.0 };
+        let notch = f32::from(i8::from(wheel > 0.0) - i8::from(wheel < 0.0));
+        // Accumulate sub-step drags in egui's per-widget memory so slow drags still move.
+        let dragged = widgets::drag_amount(ui, &resp, 8.0).map_or(0.0, |d| {
+            ui.data_mut(|data| {
                 let acc = data.get_temp_mut_or_default::<f32>(resp.id);
                 *acc += d;
                 let whole = acc.trunc();
                 *acc -= whole;
                 whole
-            });
-            let target = (ch.insert as f32 + acc).clamp(0.0, project.mixer.len().saturating_sub(1) as f32) as usize;
-            if target != ch.insert {
-                let key = app.drag_key(&id("insert"));
-                app.exec("channel.set", json!({"channel": i, "insert": target, "drag": key}));
-            }
+            })
+        });
+        let target = (ch.insert as f32 + dragged + notch).clamp(0.0, project.mixer.len().saturating_sub(1) as f32) as usize;
+        if target != ch.insert {
+            let key = if notch == 0.0 { app.drag_key(&id("insert")) } else { id("insert.wheel") };
+            app.exec("channel.set", json!({"channel": i, "insert": target, "drag": key}));
         }
 
         let name = cell(100.0, 112.0, 22.0);
-        let resp = widgets::hit(app, ui, &id("name"), name, Sense::click(), "Channel: click to open the instrument, right-click for more");
+        let hint = "Channel: click to open the instrument, drag up or down to move it, right-click for more";
+        let resp = widgets::hit(app, ui, &id("name"), name, Sense::click_and_drag(), hint);
         widgets::button_face(&p, name, &resp, t::RACK_BUTTON(), false);
         p.rect_filled(Rect::from_min_size(name.min, vec2(4.0, name.height())), egui::CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 }, t::rgb_of(ch.color));
-        p.with_clip_rect(name.shrink(2.0)).text(
-            name.center() + vec2(2.0, 1.0),
-            Align2::CENTER_CENTER,
-            &ch.name,
-            font(11.0),
-            egui::Color32::from_black_alpha(110),
-        );
+        // The lettering leaves the right end to the light that shows the channel playing.
+        let lettering = p.with_clip_rect(Rect::from_min_max(name.min + vec2(2.0, 2.0), name.max - vec2(14.0, 2.0)));
+        let middle = name.center() - vec2(4.0, 0.0);
+        lettering.text(middle + vec2(0.0, 1.0), Align2::CENTER_CENTER, &ch.name, font(11.0), egui::Color32::from_black_alpha(110));
         let sink = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
-        p.with_clip_rect(name.shrink(2.0)).text(
-            name.center() + vec2(2.0, 1.0 + sink),
-            Align2::CENTER_CENTER,
-            &ch.name,
-            t::display(12.5),
-            egui::Color32::from_black_alpha(150),
-        );
-        p.with_clip_rect(name.shrink(2.0)).text(name.center() + vec2(2.0, sink), Align2::CENTER_CENTER, &ch.name, t::display(12.5), t::TEXT());
+        lettering.text(middle + vec2(0.0, 1.0 + sink), Align2::CENTER_CENTER, &ch.name, t::display(12.5), egui::Color32::from_black_alpha(150));
+        lettering.text(middle + vec2(0.0, sink), Align2::CENTER_CENTER, &ch.name, t::display(12.5), t::TEXT());
+        widgets::light(&p, pos2(name.right() - 8.0, cy + sink), 2.0, t::LED(), lit.contains(&ch.id) && project.channel_audible(i));
         if resp.clicked() {
             app.exec("channel.select", json!({"channel": i}));
             app.open_plugin(PluginTarget::Channel(i));
         }
+        // Dragged up or down, the row goes where the line is when it is let go.
+        if (resp.dragged_by(PointerButton::Primary) || resp.drag_stopped_by(PointerButton::Primary))
+            && let Some(pos) = ui.ctx().pointer_interact_pos()
+        {
+            let slot = slot_at(pos.y);
+            let to = index_of(slot);
+            let to = if to > i { to - 1 } else { to };
+            if resp.drag_stopped() && to != i {
+                app.exec("channel.move", json!({"channel": i, "to": to}));
+            } else if to != i {
+                insertion(slot);
+            }
+        }
         let mut action: Option<(&str, serde_json::Value)> = None;
-        let mut rename = false;
+        let (mut rename, mut new_group) = (false, false);
         resp.context_menu(|ui| {
             let menu = id("menu");
-            // The channels layered under this one, by index, and with the selected one added.
+            // The channels layered under this one, by index, and with the selected ones added.
             let layer: Vec<usize> = ch.settings.layer.iter().filter_map(|child| project.channels.iter().position(|c| c.id == *child)).collect();
-            let layered: Vec<usize> = layer.iter().copied().chain([app.session.channel]).collect();
+            let layered: Vec<usize> = layer.iter().chain(&selected).copied().filter(|child| *child != i).collect();
             rename = widgets::menu_item(app, ui, &menu, "rename", "Rename…", true);
             if let Some(color) = widgets::color_menu(app, ui, &menu, ch.color, "Channel colour") {
-                action = Some(("channel.set", json!({"channel": i, "color": color})));
+                action = Some(("channel.set", json!({"channels": targets(i), "color": color})));
             }
+            let entry = ui.menu_button("Move to group", |ui| {
+                for (n, group) in ["Unsorted"].into_iter().chain(groups.iter().copied()).enumerate() {
+                    if widgets::menu_item(app, ui, &menu, &format!("group{n}"), group, true) {
+                        action = Some(("channel.group", json!({"channels": targets(i), "group": if n == 0 { "" } else { group }})));
+                    }
+                }
+                ui.separator();
+                new_group = widgets::menu_item(app, ui, &menu, "newGroup", "New group…", true);
+            });
+            app.register(&format!("{menu}.group"), entry.response.rect);
             for (label, command, params) in [
                 ("", "", json!(null)),
                 ("Piano roll", "view.pianoRoll", json!({"open": true})),
@@ -295,14 +403,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 ("Clear steps", "step.clear", json!({"channel": i})),
                 ("Clear notes in this pattern", "note.clear", json!({"channel": i})),
                 ("", "", json!(null)),
-                ("Layer selected channel under this one", "channel.layer", json!({"channel": i, "children": layered})),
+                ("Layer selected channels under this one", "channel.layer", json!({"channel": i, "children": layered})),
                 ("Clear layer", "channel.layer", json!({"channel": i, "children": []})),
                 ("", "", json!(null)),
-                ("Route to free mixer track", "channel.routeToFree", json!({"channel": i})),
-                ("Move up", "channel.moveUp", json!({"channel": i})),
-                ("Move down", "channel.moveDown", json!({"channel": i})),
-                ("Clone", "channel.clone", json!({"channel": i})),
-                ("Delete", "channel.remove", json!({"channel": i})),
+                // With the row among several selected ones, these work on them all.
+                ("Route to free mixer track", "channel.routeToFree", json!({"channels": targets(i)})),
+                ("Move up", "channel.moveUp", json!({"channels": targets(i)})),
+                ("Move down", "channel.moveDown", json!({"channels": targets(i)})),
+                ("Clone", "channel.clone", json!({"channels": targets(i)})),
+                ("Delete", "channel.remove", json!({"channels": targets(i)})),
             ] {
                 if label.is_empty() {
                     ui.separator();
@@ -314,19 +423,40 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if rename {
             app.ask("Rename channel", &ch.name, "channel.set", json!({"channel": i}));
         }
+        if new_group {
+            app.ask("New channel group", "", "channel.group", json!({"channels": targets(i)}));
+        }
         if let Some((command, params)) = action {
             app.exec("channel.select", json!({"channel": i}));
             app.exec(command, params);
         }
 
-        let selected = app.session.channel == i;
         let select = cell(215.0, 6.0, 20.0);
-        if widgets::hit(app, ui, &id("select"), select, Sense::click(), "Channel selector").clicked() {
-            app.exec("channel.select", json!({"channel": i}));
+        let hint = "Channel selector: click to select, Ctrl+click to add or take away, Shift+click up to here, right-click for all";
+        let resp = widgets::hit(app, ui, &id("select"), select, Sense::click(), hint);
+        let picked: Option<Vec<usize>> = if resp.secondary_clicked() {
+            // All the rows on show; again, back to this one.
+            Some(if rows.iter().all(|row| selected.contains(row)) { vec![i] } else { rows.clone() })
+        } else if !resp.clicked() {
+            None
+        } else if shift {
+            let (from, to) = (app.session.channel.min(i), app.session.channel.max(i));
+            Some(rows.iter().copied().filter(|row| (from..=to).contains(row)).collect())
+        } else if ctrl {
+            let kept: Vec<usize> = selected.iter().copied().filter(|row| *row != i).collect();
+            Some(if selected.contains(&i) { kept } else { selected.iter().copied().chain([i]).collect() }).filter(|rows| !rows.is_empty())
+        } else {
+            Some(vec![i])
+        };
+        if let Some(picked) = picked {
+            // The row clicked takes the focus, unless the click took it out of the selection.
+            app.exec("channel.selectMany", json!({"channels": picked, "channel": picked.contains(&i).then_some(i)}));
         }
         widgets::sunken(&p, select, 2.0, t::INSET_DARK());
-        if selected {
-            p.rect_filled(select.expand(2.0), 3.0, t::LED().gamma_multiply(0.18));
+        if selected.contains(&i) {
+            if app.session.channel == i {
+                p.rect_filled(select.expand(2.0), 3.0, t::LED().gamma_multiply(0.18));
+            }
             p.rect_filled(select.shrink(1.0), 1.0, t::LED());
         }
 
@@ -373,7 +503,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     if graph_open {
-        let strip = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 10.0 + rows), pos2(rect.right() - 8.0, rect.top() + rows + GRAPH_H));
+        let strip = Rect::from_min_max(pos2(rect.left() + 8.0, top + 10.0 + rows_h), pos2(rect.right() - 8.0, top + rows_h + GRAPH_H));
         let (label, param) = graph_kind.names();
         let kind = Rect::from_min_size(pos2(rect.left() + 100.0, strip.top()), vec2(112.0, 22.0));
         let resp = text_button(app, ui, "rack.graph.kind", kind, label, false, "What the graph's bars edit");
@@ -434,9 +564,51 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if graph_kind != kind {
         ui.data_mut(|d| d.insert_temp(graph_id, graph_kind));
     }
+    // Something dragged out of the browser: onto the middle of a row that plays such a file, else
+    // between two rows as a new channel.
+    if app.drag.is_some()
+        && let Some(pos) = ui.ctx().pointer_latest_pos().filter(|pos| ui.clip_rect().contains(*pos) && ui.rect_contains_pointer(rect))
+    {
+        let at = (pos.y - slot_y(0)) / ROW;
+        let under = Some(at).filter(|at| *at >= 0.0 && (0.25..0.75).contains(&at.fract())).map(|at| at as usize);
+        let takes = |payload: &crate::DragPayload| {
+            let row = under.filter(|row| rows.get(*row).and_then(|i| project.channels.get(*i)).is_some_and(|ch| payload.loads_into(ch.plugin.kind)));
+            (row, row.and_then(|row| rows.get(row).copied()))
+        };
+        let (row, over) = app.drag.as_ref().map_or((None, None), |drag| takes(&drag.payload));
+        let slot = slot_at(pos.y);
+        if app.offer_drop(|payload| payload.on_rack(over, index_of(slot))) {
+            match row {
+                Some(row) => {
+                    let lane = Rect::from_min_max(pos2(rect.left() + 6.0, slot_y(row) + 2.0), pos2(rect.left() + STEPS_X - 6.0, slot_y(row + 1) - 2.0));
+                    p.rect_stroke(lane, 3.0, egui::Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);
+                }
+                None => insertion(slot),
+            }
+        }
+    }
+
     let bars = project.pattern_len(pattern) / project.bar_ticks().max(1);
-    let length = Rect::from_center_size(pos2(rect.left() + WIDTH / 2.0 + 62.0, rect.bottom() - 16.0), vec2(60.0, 18.0));
-    widgets::lcd(&p, length, &format!("{bars} bar{}", if bars == 1 { "" } else { "s" }), 10.0, t::TEXT_DIM(), Align2::CENTER_CENTER);
+    let set = project.patterns.get(pattern).map_or(0, |pat| pat.bars);
+    let bars_label = |bars: u32| format!("{bars} bar{}", if bars == 1 { "" } else { "s" });
+    let length = Rect::from_center_size(pos2(rect.left() + WIDTH / 2.0 + 64.0, rect.bottom() - 16.0), vec2(64.0, 18.0));
+    let hint = "Pattern length: click for the next of auto, 1, 2, 4 and 8 bars; right-click to choose. Auto follows the notes";
+    let resp = widgets::hit(app, ui, "rack.length", length, Sense::click(), hint);
+    let shown_as = if set == 0 { format!("Auto {bars}") } else { bars_label(bars) };
+    widgets::lcd(&p, length, &shown_as, 10.0, widgets::mix(t::TEXT_DIM(), t::TEXT(), widgets::hover(&p, &resp)), Align2::CENTER_CENTER);
+    // A length that is none of the steps (set by a command) goes back to auto.
+    let mut wanted = resp.clicked().then(|| LENGTHS.iter().position(|len| *len == set).and_then(|at| LENGTHS.get(at + 1)).copied().unwrap_or(0));
+    resp.context_menu(|ui| {
+        for len in LENGTHS {
+            let label = if len == 0 { "Auto: follow the notes".to_string() } else { bars_label(len) };
+            if widgets::menu_item(app, ui, "rack.length.menu", &len.to_string(), &label, len != set) {
+                wanted = Some(len);
+            }
+        }
+    });
+    if let Some(len) = wanted {
+        app.exec("pattern.length", json!({"pattern": pattern, "bars": len}));
+    }
     let add = Rect::from_center_size(pos2(rect.left() + WIDTH / 2.0, rect.bottom() - 16.0), vec2(40.0, 20.0));
     let resp = widgets::icon_button(app, ui, "rack.add", add, Icon::Plus, false, t::TEXT(), "Add a channel");
     let mut kind = None;
@@ -469,7 +641,87 @@ pub fn mini_notes(p: &egui::Painter, rect: Rect, notes: &[Note], len: u32, color
 #[cfg(test)]
 mod tests {
     use super::*;
-    use loopcraft_engine::Session;
+    use crate::ControlRequest;
+    use serde_json::Value;
+
+    #[test]
+    fn the_row_lights_follow_the_notes_under_the_playhead() {
+        let mut s = Session::default();
+        s.execute("channel.step", &json!({"channel": 0, "step": 4})).unwrap();
+        let muted = Note { start: 96, muted: true, ..Note::default() };
+        std::sync::Arc::make_mut(&mut s.project).patterns[0].notes.insert(3, vec![muted]);
+        assert_eq!(sounding(&s, 99.0), [1], "the step is lit for its sixteenth; a muted note lights nothing");
+        assert!(sounding(&s, 95.0).is_empty() && sounding(&s, 120.0).is_empty() && sounding(&s, -5.0).is_empty());
+        assert_eq!(sounding(&s, 384.0 + 100.0), [1], "the pattern loops");
+        // In song mode the clips decide: the pattern where its clip lies, an audio clip's own channel.
+        s.execute("playlist.addClip", &json!({"start": 768})).unwrap();
+        s.execute("transport.mode", &json!({"mode": "song"})).unwrap();
+        assert!(sounding(&s, 100.0).is_empty());
+        assert_eq!(sounding(&s, 768.0 + 100.0), [1]);
+    }
+
+    #[test]
+    fn rows_select_together_move_by_dragging_and_the_footer_sets_the_length() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session).with_control(rx));
+        // A control request, then the frames its pointer events take to play back.
+        let mut send = |method: &str, params: Value| {
+            let (reply, replies) = std::sync::mpsc::channel();
+            tx.send(ControlRequest { method: method.into(), params, reply }).unwrap();
+            for _ in 0..24 {
+                for event in h.state_mut().take_synthetic_input() {
+                    h.event(event);
+                }
+                h.step();
+            }
+            let reply = replies.try_recv().unwrap();
+            assert_eq!(reply["ok"], true, "{method}: {reply}");
+            let app = h.state();
+            let project = app.session.project.clone();
+            let rect = |id: &str| app.last_widgets.iter().rev().find(|(widget, _)| widget == id).map(|(_, rect)| *rect);
+            (project, steps::selection(&app.session), rect("rack.2.name"), rect("rack.0.step31").is_some(), rect("rack.1.name").is_some())
+        };
+        let names = |project: &Project| project.channels.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+
+        send("ui.click", json!({"id": "rack.0.select"}));
+        let (.., selected, _, _, _) = send("ui.click", json!({"id": "rack.2.select", "ctrl": true}));
+        assert_eq!(selected, [0, 2]);
+        // A row's mute light works on the selection the row is part of; another row's on its own.
+        let (project, ..) = send("ui.click", json!({"id": "rack.0.mute"}));
+        assert_eq!(project.channels.iter().map(|c| c.muted).collect::<Vec<_>>(), [true, false, true, false]);
+        let (project, ..) = send("ui.click", json!({"id": "rack.1.mute"}));
+        assert_eq!(project.channels.iter().map(|c| c.muted).collect::<Vec<_>>(), [true, true, true, false]);
+        let (.., selected, _, _, _) = send("ui.click", json!({"id": "rack.3.select", "shift": true}));
+        assert_eq!(selected, [2, 3], "Shift+click reaches from the focused row");
+        let (.., selected, _, _, _) = send("ui.click", json!({"id": "rack.1.select", "button": "secondary"}));
+        assert_eq!(selected, [0, 1, 2, 3]);
+        let (.., selected, third, _, _) = send("ui.click", json!({"id": "rack.1.select"}));
+        assert_eq!(selected, [1]);
+
+        // The first row dragged to under the third: one undo step.
+        let under = third.unwrap().center_bottom() + vec2(0.0, 3.0);
+        let (project, ..) = send("ui.drag", json!({"from": "rack.0.name", "to": [under.x, under.y]}));
+        assert_eq!(names(&project), ["Clap", "Hat", "Kick", "Snare"]);
+        let (project, ..) = send("engine.execute", json!({"command": "edit.undo"}));
+        assert_eq!(names(&project), ["Kick", "Clap", "Hat", "Snare"]);
+
+        // The length steps from auto to one bar to two, and the rows show the steps.
+        let (project, ..) = send("ui.click", json!({"id": "rack.length"}));
+        assert_eq!(project.patterns[0].bars, 1);
+        let (project, _, _, second_bar, _) = send("ui.click", json!({"id": "rack.length"}));
+        assert!(project.patterns[0].bars == 2 && second_bar);
+        // The wheel over the routing box moves the channel a mixer track on.
+        let (project, ..) = send("ui.scroll", json!({"id": "rack.1.insert", "dy": 40}));
+        assert_eq!(project.channels[1].insert, 3);
+
+        // The header's filter leaves only the rows of the group.
+        send("engine.execute", json!({"command": "channel.group", "params": {"channels": [0], "group": "Drums"}}));
+        send("ui.click", json!({"id": "rack.filter"}));
+        let (.., clap_shown) = send("ui.click", json!({"id": "rack.filter.2"}));
+        assert!(!clap_shown && h.state().session.view.rack.filter.as_deref() == Some("Drums"));
+    }
 
     #[test]
     fn steps_group_and_shade_by_the_beats_of_the_bar() {

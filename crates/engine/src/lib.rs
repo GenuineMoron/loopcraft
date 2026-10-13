@@ -31,7 +31,7 @@ pub mod recopts;
 mod recording;
 mod routing;
 mod slicer;
-mod steps;
+pub mod steps;
 mod stretch;
 pub mod views;
 pub mod workspace;
@@ -152,6 +152,8 @@ pub struct View {
     pub channel_settings: bool,
     /// The piano roll's switches, its time selection and its tool dialog.
     pub piano: pianoroll::State,
+    /// The channel rack's selected channels and the group it shows.
+    pub rack: steps::State,
 }
 
 impl Default for View {
@@ -175,6 +177,7 @@ impl Default for View {
             arrange: arrange::State::default(),
             channel_settings: false,
             piano: pianoroll::State::default(),
+            rack: steps::State::default(),
         }
     }
 }
@@ -398,6 +401,7 @@ impl Session {
         self.controllers.forget();
         (self.pattern, self.channel, self.insert, self.song_mode, self.loop_range) = (0, 0, 0, false, None);
         self.view.arrange = arrange::State::default();
+        self.view.rack = steps::State::default();
         self.load_samples()
     }
 

@@ -561,6 +561,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     }
 
+    // Something dragged out of the browser: the track and the grid line it would land on.
+    if app.drag.is_some()
+        && let Some(pos) = ui.ctx().pointer_latest_pos().filter(|pos| grid.contains(*pos) && ui.rect_contains_pointer(grid))
+    {
+        let (track, start) = (track_of(pos.y), snap(tick_of(pos.x), snap_to));
+        if app.offer_drop(|payload| payload.on_playlist(track, start)) {
+            let landing = Rect::from_min_size(pos2(x_of(start as f32), y_of(track)), vec2((bar as f32 * ppt).max(24.0), h_of(track)));
+            p.with_clip_rect(grid).rect_stroke(landing.shrink(1.0), 2.0, Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);
+        }
+    }
+
     // Playhead (the playlist follows song mode only).
     if app.session.song_mode {
         let x = x_of(app.transport.tick as f32);

@@ -63,7 +63,11 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
 
 - **Program drums** in the channel rack's step sequencer, up to four bars a row, with swing, per-channel
   mute, solo, volume, pan and mixer routing, step fills, a graph editor for each step's velocity,
-  pan, pitch and shift, drag-painting, rotate and randomise, and channels you can rename, reorder and clone.
+  pan, pitch and shift, drag-painting, rotate and randomise, and channels you can rename, clone and drag
+  into a new order. Select several channels (Ctrl+click and Shift+click the lights beside the names) to
+  mute, colour, route, move, clone, layer or delete them together, file channels into named groups and show
+  one group at a time, and set a pattern to 1, 2, 4 or 8 bars or let it follow its notes. A light on each
+  row shows the channel playing, and the wheel over the routing box moves it to the next mixer track.
   Every instrument's window opens on its channel's settings: cut groups (a closed hat chokes the open one),
   mono with portamento, a polyphony limit, an arpeggiator, note echoes, swing share, time shift, transpose,
   key range and velocity response; and a channel can layer others, playing them with every note it gets.
@@ -113,7 +117,10 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   flanger, phaser, vibrato, pitch shifter, frequency shifter, bitcrusher, ring modulator, tremolo, tempo-synced
   auto-pan, a stereo imager with width, pan, phase and mono bass, and a spectrum analyser), each with factory presets.
 - **Browse your sounds:** add folders to the browser, click a file to hear it, double-click to load it,
-  search everything with Ctrl+F and star your favourites.
+  search everything with Ctrl+F and star your favourites. Drag things out of it: an audio file or a
+  SoundFont onto the channel rack (onto a sampler's row to replace its sample, between two rows for a new
+  channel), an audio file onto the playlist for a clip where you let go, a pattern onto the playlist, an
+  instrument onto the rack and an effect onto a mixer track.
   The sampler reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC and CAF.
 - **Files:** save and reopen projects, or pack one with its samples into a single zip. Export WAV,
   FLAC or MP3 (the same code as playback, so the file is what you heard), stems per mixer track or channel, or MIDI, from an export dialog with sample rate, bit depth or bitrate, dither,

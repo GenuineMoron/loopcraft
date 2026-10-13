@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, fits_track, flag, index, missing, need, notes_mut, num, text, tick};
+use crate::steps::{MANY, each};
 use crate::{COMMANDS as ALL, Error, Result, Session};
 
 /// The playlist's time selection, and what the zoom commands ask of the playlist.
@@ -73,10 +74,10 @@ pub const COMMANDS: &[Command] = &[
     cmd("marker.set", "Change time marker", "", "", "marker, name?, tick?", marker_set),
     cmd("marker.remove", "Delete time marker", "", "", "marker", marker_remove),
     cmd("transport.toMarker", "Jump to marker", "", "", "delta (1 = next, -1 = previous)", to_marker),
-    cmd("channel.moveUp", "Move channel up", "", "Alt+Up", "channel?", |s, p| nudge_channel(s, p, true)),
-    cmd("channel.moveDown", "Move channel down", "", "Alt+Down", "channel?", |s, p| nudge_channel(s, p, false)),
+    cmd("channel.moveUp", "Move channel up", "", "Alt+Up", MANY, |s, p| each(s, p, false, |s, p| nudge_channel(s, p, true))),
+    cmd("channel.moveDown", "Move channel down", "", "Alt+Down", MANY, |s, p| each(s, p, true, |s, p| nudge_channel(s, p, false))),
     cmd("channel.fillSteps", "Fill steps", "", "", "channel?, pattern?, every (steps: 2, 4, 8…), offset? (steps)", fill_steps),
-    cmd("channel.routeToFree", "Route to free mixer track", "", "", "channel?", route_to_free),
+    cmd("channel.routeToFree", "Route to free mixer track", "", "", MANY, |s, p| each(s, p, false, route_to_free)),
     cmd("options.project", "Project settings", "", "", "title? (or name), beats_per_bar? (1–32)", project_settings),
     cmd("view.tempoTapper", "Tap tempo", "View/Tap tempo", "Ctrl+Shift+T", "seconds (a clock reading; tap again within two seconds)", tap_tempo),
     cmd("view.undoHistory", "Undo history", "View/Undo history", "", "", |s, _| {
@@ -597,8 +598,10 @@ fn select_unused(s: &mut Session, _: &Value) -> Result<Value> {
         })
         .map(|(i, _)| i)
         .collect();
+    // They become the rack's selection, so the next delete takes them all.
+    let ids = unused.iter().filter_map(|i| project.channels.get(*i).map(|c| c.id)).collect();
     if let Some(first) = unused.first() {
-        s.channel = *first;
+        (s.channel, s.view.rack.selected) = (*first, ids);
     }
     Ok(json!({"channels": unused}))
 }
@@ -996,5 +999,8 @@ mod tests {
         run(&mut s, "channel.step", json!({"channel": 1, "step": 0}));
         assert_eq!(run(&mut s, "channel.selectUnused", json!({}))["channels"], json!([0, 2, 3]));
         assert_eq!(s.channel, 0);
+        // They are the rack's selection: one delete leaves the channel in use.
+        run(&mut s, "channel.remove", json!({}));
+        assert_eq!(s.project.channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Clap"]);
     }
 }

@@ -3,15 +3,161 @@
 //! inside a sixteenth cell and is no longer than one; its key and how late it plays within the cell
 //! are free, so these commands and the piano roll still edit the same notes.
 
+//!
+//! The rack's own commands live here too: its selection of several channels (which the channel
+//! commands work on when they are given no channel), its groups and the filter that shows one, and
+//! the length a pattern is set to.
+
 use std::sync::{Mutex, PoisonError};
 
-use loopcraft_project::{Note, ROOT_KEY, STEP};
+use loopcraft_project::{MAX_PATTERN_BARS, Note, ROOT_KEY, STEP};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, index, missing, need, notes_mut, num, set_f32};
+use crate::commands::{Command, cmd, index, missing, need, no_history, notes_mut, num, pattern_mut, set_f32, text};
 use crate::{Error, Result, Session};
 
+/// The channel rack's own state.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    /// Ids of the selected channels. The selection counts while the focused channel
+    /// (`Session::channel`) is one of them: see [`selection`].
+    pub selected: Vec<u32>,
+    /// The group the rack shows: `None` is every channel, an empty name the unsorted ones.
+    pub filter: Option<String>,
+}
+
+/// The parameters of a command that works on several channels.
+pub(crate) const MANY: &str = "channel?, channels? (indexes; the rack's selection when neither is given)";
+
+/// The selected channels by index, ascending: the rack's selection while the focused channel is
+/// part of it, else the focused channel alone.
+pub fn selection(s: &Session) -> Vec<usize> {
+    let picked: Vec<usize> = s.project.channels.iter().enumerate().filter(|(_, c)| s.view.rack.selected.contains(&c.id)).map(|(i, _)| i).collect();
+    if picked.contains(&s.channel) { picked } else { vec![s.channel] }
+}
+
+/// The group names in use, sorted.
+pub fn groups(project: &loopcraft_project::Project) -> Vec<&str> {
+    let mut groups: Vec<&str> = project.channels.iter().map(|c| c.group.as_str()).filter(|g| !g.is_empty()).collect();
+    groups.sort_unstable();
+    groups.dedup();
+    groups
+}
+
+/// The channels a command works on, ascending and each once: `channels`, else `channel`, else the selection.
+fn targets(s: &Session, p: &Value) -> Result<Vec<usize>> {
+    let mut list = match p.get("channels") {
+        None | Some(Value::Null) if p.get("channel").is_some_and(|c| !c.is_null()) => vec![index(p, "channel", s.channel)?],
+        None | Some(Value::Null) => selection(s),
+        Some(Value::Array(list)) => list
+            .iter()
+            .map(|v| v.as_u64().map(|i| i as usize))
+            .collect::<Option<_>>()
+            .ok_or_else(|| Error::BadParam("'channels' must be channel indexes".into()))?,
+        Some(_) => return Err(Error::BadParam("'channels' must be a list of channel indexes".into())),
+    };
+    list.sort_unstable();
+    list.dedup();
+    Ok(list)
+}
+
+/// Runs a one-channel command on every channel `p` addresses, as one undo step: the last first
+/// when `descending`, for commands that renumber the channels after theirs. With several, the
+/// focus stays on the channel it was on.
+pub(crate) fn each(s: &mut Session, p: &Value, descending: bool, run: fn(&mut Session, &Value) -> Result<Value>) -> Result<Value> {
+    let mut list = targets(s, p)?;
+    let one = |i: usize| {
+        let mut q = p.as_object().cloned().unwrap_or_default();
+        q.remove("channels");
+        q.insert("channel".into(), json!(i));
+        Value::Object(q)
+    };
+    let focus = s.project.channels.get(s.channel).map(|c| c.id);
+    if descending {
+        list.reverse();
+    }
+    let mut last = Value::Null;
+    for &i in &list {
+        last = run(s, &one(i))?;
+    }
+    // A removed channel's id may be handed out again: it must not come back selected.
+    let project = s.project.clone();
+    s.view.rack.selected.retain(|id| project.channels.iter().any(|c| c.id == *id));
+    if list.len() == 1 {
+        return Ok(last);
+    }
+    if let Some(at) = project.channels.iter().position(|c| Some(c.id) == focus) {
+        s.channel = at;
+    }
+    Ok(json!({"channels": list.len()}))
+}
+
+fn select_many(s: &mut Session, p: &Value) -> Result<Value> {
+    let list =
+        targets(s, &json!({"channels": p.get("channels").ok_or_else(|| Error::BadParam("'channels' (a list of channel indexes) is required".into()))?}))?;
+    let channels = &s.project.channels;
+    let ids = list.iter().map(|&i| channels.get(i).map(|c| c.id).ok_or_else(|| missing("channel", i))).collect::<Result<Vec<u32>>>()?;
+    // The focus goes where it is asked to, else it stays if it is selected, else to the last one.
+    let focus = index(p, "channel", if list.contains(&s.channel) { s.channel } else { list.last().copied().unwrap_or(s.channel) })?;
+    if focus >= channels.len() {
+        return Err(missing("channel", focus));
+    }
+    (s.view.rack.selected, s.channel) = (ids, focus);
+    Ok(json!({"channels": selection(s), "channel": focus}))
+}
+
+fn group(s: &mut Session, p: &Value) -> Result<Value> {
+    // `name` is what the menu's prompt hands over.
+    let name = text(p, "group").or_else(|| text(p, "name")).ok_or_else(|| Error::BadParam("'group' (a name; empty is unsorted) is required".into()))?;
+    let name: String = name.trim().chars().take(32).collect();
+    let list = targets(s, p)?;
+    for &i in &list {
+        s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))?.group.clone_from(&name);
+    }
+    Ok(json!({"group": name, "channels": list}))
+}
+
+fn filter(s: &mut Session, p: &Value) -> Result<Value> {
+    let group = match p.get("group") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) if name.is_empty() || groups(&s.project).contains(&name.as_str()) => Some(name.clone()),
+        Some(other) => return Err(Error::NotFound(format!("channel group {other}"))),
+    };
+    s.view.rack.filter = group;
+    Ok(json!({"group": s.view.rack.filter}))
+}
+
+fn pattern_length(s: &mut Session, p: &Value) -> Result<Value> {
+    let bars = need(p, "bars")?;
+    if !(0.0..=f64::from(MAX_PATTERN_BARS)).contains(&bars) || bars.fract() != 0.0 {
+        return Err(Error::BadParam(format!("'bars' must be a whole number from 0 (follow the notes) to {MAX_PATTERN_BARS}, not {bars}")));
+    }
+    let pattern = index(p, "pattern", s.pattern)?;
+    pattern_mut(s, p)?.bars = bars as u32;
+    Ok(json!({"bars": bars as u32, "ticks": s.project.pattern_len(pattern)}))
+}
+
 pub const COMMANDS: &[Command] = &[
+    no_history(cmd(
+        "channel.selectMany",
+        "Select channels",
+        "",
+        "",
+        "channels (indexes; [] leaves only the focused one), channel? (the one to focus)",
+        select_many,
+    )),
+    cmd("channel.group", "Move channels to group", "", "", "channel?, channels?, group (a name; empty is unsorted; a new name makes the group)", group),
+    no_history(cmd(
+        "channel.filter",
+        "Show channel group",
+        "",
+        "",
+        "group? (a group's name, or empty for the unsorted channels; every channel when omitted)",
+        filter,
+    )),
+    cmd("pattern.length", "Set pattern length", "", "", "pattern?, bars (1–64; 0 follows the notes)", pattern_length),
     cmd(
         "step.set",
         "Set step values",
@@ -231,6 +377,105 @@ mod tests {
         assert_eq!(run(&mut s, "step.randomize", json!({"channel": 0, "density": -1}))["steps"], 0);
         for bad in [json!({"channel": 0}), json!({"channel": 0, "density": 0.5, "seed": -1}), json!({"pattern": 9, "density": 0.5})] {
             assert!(s.execute("step.randomize", &bad).is_err(), "{bad}");
+        }
+    }
+
+    fn names(s: &Session) -> Vec<&str> {
+        s.project.channels.iter().map(|c| c.name.as_str()).collect()
+    }
+
+    #[test]
+    fn channel_commands_take_the_selected_set() {
+        let mut s = Session::default();
+        assert_eq!(selection(&s), [0], "nothing selected is the focused channel");
+        assert_eq!(run(&mut s, "channel.selectMany", json!({"channels": [3, 1, 1]})), json!({"channels": [1, 3], "channel": 3}));
+        let before = s.revision;
+        run(&mut s, "channel.set", json!({"muted": true, "color": "#102030"}));
+        let muted = |s: &Session| s.project.channels.iter().map(|c| c.muted).collect::<Vec<_>>();
+        assert_eq!((muted(&s), s.project.channels[3].color, s.revision), (vec![false, true, false, true], [16, 32, 48], before + 1), "one undo step");
+        // A channel named outright wins over the selection, and so does a list.
+        run(&mut s, "channel.set", json!({"channel": 0, "solo": true}));
+        run(&mut s, "channel.set", json!({"channels": [2], "solo": true}));
+        assert_eq!(s.project.channels.iter().map(|c| c.solo).collect::<Vec<_>>(), [true, false, true, false]);
+        // The block moves as one and stays selected; at the top it cannot move, and nothing does.
+        run(&mut s, "channel.moveUp", json!({}));
+        assert_eq!((names(&s), selection(&s), s.channel), (vec!["Clap", "Kick", "Snare", "Hat"], vec![0, 2], 2));
+        assert!(s.execute("channel.moveUp", &json!({})).is_err());
+        assert_eq!(names(&s), ["Clap", "Kick", "Snare", "Hat"]);
+        run(&mut s, "channel.moveDown", json!({}));
+        assert_eq!((names(&s), selection(&s)), (vec!["Kick", "Clap", "Hat", "Snare"], vec![1, 3]));
+        // Each takes the next free mixer track; clones sit under their sources.
+        run(&mut s, "channel.set", json!({"insert": 0}));
+        run(&mut s, "channel.routeToFree", json!({}));
+        assert_eq!(s.project.channels.iter().map(|c| c.insert).collect::<Vec<_>>(), [1, 2, 3, 4]);
+        assert_eq!(run(&mut s, "channel.clone", json!({}))["channels"], 2);
+        assert_eq!(names(&s), ["Kick", "Clap", "Clap", "Hat", "Snare", "Snare"]);
+        run(&mut s, "edit.undo", json!({}));
+        // Focusing a channel outside the selection lets it go; inside keeps it.
+        run(&mut s, "channel.select", json!({"channel": 1}));
+        assert_eq!(selection(&s), [1, 3]);
+        run(&mut s, "channel.select", json!({"channel": 0}));
+        assert_eq!((selection(&s), s.view.rack.selected.len()), (vec![0], 0));
+        run(&mut s, "channel.selectMany", json!({"channels": [0, 1, 2], "channel": 1}));
+        run(&mut s, "channel.remove", json!({}));
+        assert_eq!((names(&s), s.view.rack.selected.len()), (vec!["Snare"], 0));
+        for bad in [json!({}), json!({"channels": [9]}), json!({"channels": 1}), json!({"channels": [-1]}), json!({"channels": [0], "channel": 9})] {
+            assert!(s.execute("channel.selectMany", &bad).is_err(), "{bad}");
+        }
+        assert!(s.execute("channel.set", &json!({"channels": [0, 9], "solo": true})).is_err() && !s.project.channels[0].solo);
+        // Arguments that are no object at all are an error or the selection, never a panic.
+        assert!(s.execute("channel.set", &json!([1])).is_ok());
+    }
+
+    #[test]
+    fn a_new_channel_takes_the_row_it_is_given() {
+        let mut s = Session::default();
+        assert_eq!(run(&mut s, "channel.add", json!({"kind": "pluck", "name": "Harp", "at": 1}))["channel"], 1);
+        assert_eq!((names(&s), s.channel), (vec!["Kick", "Harp", "Clap", "Hat", "Snare"], 1));
+        assert_eq!(run(&mut s, "channel.add", json!({"name": "End", "at": 99}))["channel"], 5);
+        assert!(s.execute("channel.add", &json!({"at": -1})).is_err());
+    }
+
+    #[test]
+    fn groups_file_channels_and_the_filter_shows_one() {
+        let mut s = Session::default();
+        run(&mut s, "channel.selectMany", json!({"channels": [0, 3]}));
+        assert_eq!(run(&mut s, "channel.group", json!({"group": "  Drums "})), json!({"group": "Drums", "channels": [0, 3]}));
+        // The prompt's `name` works too, on a channel named outright.
+        run(&mut s, "channel.group", json!({"channel": 1, "name": "Claps"}));
+        assert_eq!(groups(&s.project), ["Claps", "Drums"]);
+        assert_eq!(run(&mut s, "channel.filter", json!({"group": "Drums"}))["group"], "Drums");
+        // A channel made while a group is on show joins it.
+        let made = run(&mut s, "channel.add", json!({"name": "Tom"}))["channel"].as_u64().unwrap() as usize;
+        assert_eq!(s.project.channels[made].group, "Drums");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(run(&mut s, "channel.filter", json!({"group": ""}))["group"], "");
+        assert!(s.execute("channel.filter", &json!({"group": "Nope"})).is_err() && s.execute("channel.filter", &json!({"group": 3})).is_err());
+        assert_eq!(s.view.rack.filter.as_deref(), Some(""));
+        assert_eq!(run(&mut s, "channel.filter", json!({}))["group"], Value::Null);
+        // Back to unsorted empties the group, and it is gone.
+        run(&mut s, "channel.group", json!({"channel": 1, "group": ""}));
+        assert_eq!(groups(&s.project), ["Drums"]);
+        assert!(s.execute("channel.group", &json!({})).is_err() && s.execute("channel.group", &json!({"channel": 9, "group": "X"})).is_err());
+        // Groups are project data: they come back from the file.
+        let json = serde_json::to_string(&*s.project).unwrap();
+        assert_eq!(serde_json::from_str::<loopcraft_project::Project>(&json).unwrap().channels[3].group, "Drums");
+    }
+
+    #[test]
+    fn a_set_pattern_length_wins_over_the_notes() {
+        let mut s = Session::default();
+        run(&mut s, "note.add", json!({"channel": 0, "start": 500, "key": 64}));
+        assert_eq!(s.project.pattern_len(0), 768);
+        assert_eq!(run(&mut s, "pattern.length", json!({"bars": 1})), json!({"bars": 1, "ticks": 384}));
+        // The note past the end is kept, and a new playlist clip is as long as the pattern is set to.
+        assert_eq!(row(&s, 0), [(500, 64)]);
+        let clip = run(&mut s, "playlist.addClip", json!({"start": 0}))["clip"].as_u64().unwrap() as usize;
+        assert_eq!((s.project.clips[clip].len, s.inspect()["transport"]["pattern_ticks"].as_u64()), (384, Some(384)));
+        assert_eq!(run(&mut s, "pattern.length", json!({"bars": 8}))["ticks"], 8 * 384);
+        assert_eq!(run(&mut s, "pattern.length", json!({"bars": 0}))["ticks"], 768, "0 follows the notes again");
+        for bad in [json!({}), json!({"bars": -1}), json!({"bars": 1.5}), json!({"bars": 65}), json!({"bars": 1, "pattern": 9})] {
+            assert!(s.execute("pattern.length", &bad).is_err(), "{bad}");
         }
     }
 

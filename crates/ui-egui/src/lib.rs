@@ -241,8 +241,25 @@ pub(crate) struct Transport {
     pub tick: f64,
 }
 
+/// What is dragged out of the browser (`browser.rs` says what a drop of each does where).
+pub(crate) enum DragPayload {
+    /// A file on disk: its path and kind.
+    File(String, String),
+    Plugin(PluginKind),
+    Pattern(usize),
+}
+
+/// A drag out of the browser: what it carries, the lettering that follows the pointer, and the
+/// command letting go would run, which the panel under the pointer offers every frame.
+pub(crate) struct Drag {
+    pub payload: DragPayload,
+    label: String,
+    drop: Option<(&'static str, Value)>,
+}
+
 pub struct LoopcraftApp {
     pub session: Session,
+    pub(crate) drag: Option<Drag>,
     control: Option<Receiver<ControlRequest>>,
     synthetic: Vec<egui::Event>,
     synthetic_modifiers: Option<egui::Modifiers>,
@@ -317,6 +334,7 @@ impl LoopcraftApp {
     pub fn new(session: Session) -> Self {
         LoopcraftApp {
             session,
+            drag: None,
             control: None,
             synthetic: Vec::new(),
             synthetic_modifiers: None,
@@ -783,6 +801,56 @@ impl LoopcraftApp {
             };
             self.exec(command, json!({"path": path}));
         }
+    }
+
+    /// Starts a drag out of the browser.
+    pub(crate) fn start_drag(&mut self, payload: DragPayload, label: &str) {
+        self.drag = Some(Drag { payload, label: label.to_string(), drop: None });
+    }
+
+    /// A panel under a drag out of the browser says what letting go there would do. Returns whether
+    /// that is anything, for the panel to mark the place.
+    pub(crate) fn offer_drop(&mut self, offer: impl FnOnce(&DragPayload) -> Option<(&'static str, Value)>) -> bool {
+        let Some(drag) = &mut self.drag else { return false };
+        drag.drop = offer(&drag.payload);
+        drag.drop.is_some()
+    }
+
+    /// The drag out of the browser, once the panels have made their offers: its lettering follows
+    /// the pointer, letting go runs the offer and Esc lets it fall. The mixer makes no offer of
+    /// its own: an effect goes to the track whose controls are under the pointer.
+    fn finish_drag(&mut self, ctx: &egui::Context) {
+        let Some(mut drag) = self.drag.take() else { return };
+        let (pos, down, cancel) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.key_pressed(egui::Key::Escape)));
+        let Some(pos) = pos.filter(|_| !cancel) else { return };
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag")));
+        let mut drop = drag.drop.take();
+        if drop.is_none() {
+            let strips = self.widgets.iter().filter_map(|(id, rect)| Some((id.strip_prefix("mixer.")?.split('.').next()?.parse::<usize>().ok()?, *rect)));
+            let strip = strips.fold(std::collections::BTreeMap::new(), |mut all, (i, rect)| {
+                all.entry(i).and_modify(|strip: &mut Rect| *strip = strip.union(rect)).or_insert(rect);
+                all
+            });
+            if let Some((insert, rect)) = strip.into_iter().find(|(_, rect)| rect.contains(pos)) {
+                drop = drag.payload.on_mixer(insert);
+                if drop.is_some() {
+                    p.rect_stroke(rect, 3.0, egui::Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);
+                }
+            }
+        }
+        if !down {
+            if let Some((command, params)) = drop {
+                self.exec(command, params);
+            }
+            return;
+        }
+        ctx.set_cursor_icon(if drop.is_some() { egui::CursorIcon::Copy } else { egui::CursorIcon::NoDrop });
+        let galley = p.layout_no_wrap(drag.label.clone(), t::font(12.0), t::TEXT());
+        let tag = Rect::from_min_size(pos + vec2(14.0, 12.0), galley.size() + vec2(14.0, 8.0));
+        p.rect_filled(tag, 3.0, t::WINDOW_TITLE());
+        p.rect_stroke(tag, 3.0, t::line(if drop.is_some() { t::ACCENT() } else { t::BORDER() }), egui::StrokeKind::Inside);
+        p.galley(tag.min + vec2(7.0, 4.0), galley, t::TEXT());
+        self.drag = Some(drag);
     }
 
     pub(crate) fn open_plugin(&mut self, target: PluginTarget) {
@@ -1545,7 +1613,7 @@ impl LoopcraftApp {
             match (rack, mixer) {
                 (true, true) => {
                     // The rack takes the height its channels need, up to 55% of the column.
-                    let wanted = self.session.project.channels.len() as f32 * 28.0 + 42.0 + PANEL_HEADER + rack::graph_height(ui.ctx());
+                    let wanted = rack::height(&self.session, ui.ctx()) + PANEL_HEADER;
                     let (top, bottom) = side.split_top_bottom_at_y(side.top() + wanted.min(side.height() * 0.55));
                     self.docked(ui, top, &[Panel::Rack], Panel::Rack);
                     self.docked(ui, Rect::from_min_max(bottom.min + vec2(0.0, GAP), bottom.max), &[Panel::Mixer], Panel::Mixer);
@@ -1607,6 +1675,7 @@ impl LoopcraftApp {
         }
         self.toolbar(ui, bar);
         self.windows(ui, ws);
+        self.finish_drag(&ctx);
         self.show_prompt(&ctx);
         self.show_confirm(&ctx);
         if self.recovery {
