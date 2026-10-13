@@ -45,7 +45,7 @@ pub fn groups(project: &loopcraft_project::Project) -> Vec<&str> {
 }
 
 /// The channels a command works on, ascending and each once: `channels`, else `channel`, else the selection.
-fn targets(s: &Session, p: &Value) -> Result<Vec<usize>> {
+pub(crate) fn targets(s: &Session, p: &Value) -> Result<Vec<usize>> {
     let mut list = match p.get("channels") {
         None | Some(Value::Null) if p.get("channel").is_some_and(|c| !c.is_null()) => vec![index(p, "channel", s.channel)?],
         None | Some(Value::Null) => selection(s),

@@ -64,7 +64,7 @@ fn song_mode_plays_clips_at_their_position_with_offset() {
 
 #[test]
 fn every_generator_and_effect_renders_finite_audio() {
-    for kind in PluginKind::ALL.iter().filter(|k| k.is_generator() && !k.takes_sample()) {
+    for kind in PluginKind::ALL.iter().filter(|k| k.is_generator() && !k.plays_files()) {
         let mut p = Project::default();
         let ch = p.add_channel(Channel { plugin: Plugin::new(*kind), insert: 1, ..Channel::default() });
         let id = p.channels[ch].id;
@@ -666,7 +666,7 @@ fn a_slide_note_glides_the_held_note_to_its_key_without_a_click() {
 
 #[test]
 fn every_generator_survives_a_slide_and_a_bent_string_rings_in_tune() {
-    for kind in PluginKind::ALL.iter().filter(|k| k.is_generator() && !k.takes_sample()) {
+    for kind in PluginKind::ALL.iter().filter(|k| k.is_generator() && !k.plays_files()) {
         let mut p = Project::default();
         let ch = p.add_channel(Channel { plugin: Plugin::new(*kind), ..Channel::default() });
         // To the top of the keyboard and back to the bottom: further than a voice may bend.

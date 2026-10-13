@@ -28,6 +28,7 @@ pub mod demo;
 pub mod jobs;
 pub mod library;
 pub mod package;
+pub mod pads;
 mod patterns;
 pub mod pianoroll;
 pub mod prefs;
@@ -71,6 +72,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         prefs::COMMANDS,
         stretch::COMMANDS,
         slicer::COMMANDS,
+        pads::COMMANDS,
         views::COMMANDS,
         workspace::COMMANDS,
         controllers::COMMANDS,
@@ -447,11 +449,12 @@ impl Session {
     /// Decodes every file a channel plays (audio, or a SoundFont for its player) that isn't in the
     /// bank yet. Missing or unreadable files stay silent and are reported, never fatal.
     pub(crate) fn load_samples(&mut self) -> Vec<String> {
-        let mut problems = Vec::new();
+        let (mut problems, mut tried) = (Vec::new(), std::collections::BTreeSet::new());
         let project = self.project.clone();
-        for plugin in project.channels.iter().map(|c| &c.plugin).filter(|p| p.kind.takes_sample() && !p.sample.is_empty()) {
-            let (path, font) = (&plugin.sample, plugin.kind == PluginKind::SoundFont);
-            if if font { self.bank.fonts.contains_key(path) } else { self.bank.contains_key(path) } {
+        for (plugin, path) in project.channels.iter().flat_map(|c| c.plugin.files().map(move |path| (&c.plugin, path))) {
+            let font = plugin.kind == PluginKind::SoundFont;
+            // (A file that several pads or channels play is read, and reported, once.)
+            if if font { self.bank.fonts.contains_key(path) } else { self.bank.contains_key(path) } || !tried.insert((path, font)) {
                 continue;
             }
             let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);

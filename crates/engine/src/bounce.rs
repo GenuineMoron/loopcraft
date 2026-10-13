@@ -241,7 +241,7 @@ fn export_data(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = PathBuf::from(crate::commands::path_of(p)?);
     std::fs::create_dir_all(&dir).map_err(|e| Error::Io(format!("{}: {e}", dir.display())))?;
     let (mut copied, mut missing_files) = (Vec::new(), Vec::new());
-    let mut sources: Vec<&str> = s.project.channels.iter().map(|c| c.plugin.sample.as_str()).filter(|p| !p.is_empty()).collect();
+    let mut sources: Vec<&str> = s.project.channels.iter().flat_map(|c| c.plugin.files()).map(String::as_str).collect();
     sources.sort_unstable();
     sources.dedup();
     for source in sources {

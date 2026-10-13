@@ -5,7 +5,8 @@
 //! equalizer adds its response curve with a handle per band, the spectrum analyser what it measures,
 //! the loudness meter and the tuner what they read. A plugin with more parameters than fit one
 //! window names pages ([`PluginKind::pages`]): a row of tabs then picks which of them the knobs show,
-//! and the sampler draws its envelopes beside the knobs that shape them.
+//! and the sampler draws its envelopes beside the knobs that shape them. The Drum Pads show their
+//! pads and the knobs of one pad at a time ([`crate::pads`]).
 //! An instrument's window ends in a strip that opens on its channel's note settings (polyphony, cut
 //! groups, arpeggiator, echoes, timing, tuning and levels), laid out from their table the same way.
 
@@ -17,7 +18,7 @@ use loopcraft_project::{ChannelSettings, ParamDesc, Plugin, PluginKind, Project,
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
-use crate::{FileDialog, LoopcraftApp, PluginTarget, mixer, widgets};
+use crate::{FileDialog, LoopcraftApp, PluginTarget, mixer, pads, widgets};
 use loopcraft_engine::userpresets;
 
 const CELL: egui::Vec2 = vec2(74.0, 76.0);
@@ -182,10 +183,16 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     // The page in sight, of a plugin that has pages: which one is the window's own business.
     let (pages, turned) = (plugin.kind.pages(), egui::Id::new((&tag, "page")));
     let page = ui.data(|d| d.get_temp::<usize>(turned)).unwrap_or(0).min(pages.len().saturating_sub(1));
-    let shown: Vec<usize> = pages.get(page).map_or_else(|| (0..params.len()).collect(), |(_, on)| on.to_vec());
+    // A kit shows one pad's knobs, the pad that was last touched, and its own.
+    let kit = plugin.kind == PluginKind::DrumPads;
+    let shown: Vec<usize> = match pages.get(page) {
+        _ if kit => pads::shown(pads::selected(ui, &tag)),
+        Some((_, on)) => on.to_vec(),
+        None => (0..params.len()).collect(),
+    };
     let tabs = if pages.is_empty() { 0.0 } else { TAB_ROW };
     // The equalizer's table is a row per property, so each column of knobs is a band.
-    let cells = grid(plugin.kind.rows(), if eq { peq::BANDS } else { COLUMNS }, shown.len());
+    let cells = grid(if kit { pads::ROWS } else { plugin.kind.rows() }, if eq { peq::BANDS } else { COLUMNS }, shown.len());
     let (columns, rows) = cells.iter().fold((0, 0), |(columns, rows), (column, row)| (columns.max(column + 1), rows.max(row + 1)));
     // A page stands in the window its plugin's widest page makes.
     let columns = if pages.is_empty() { columns } else { COLUMNS };
@@ -204,6 +211,8 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
         EQ_H + 6.0
     } else if link.is_some() {
         PRESET_ROW
+    } else if kit {
+        pads::HEIGHT + 6.0
     } else {
         0.0
     };
@@ -340,6 +349,9 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
         }
     }
     let plot = Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, EQ_H));
+    if kit && let Place::Channel(i) = target {
+        pads::section(app, ui, Rect::from_min_size(plot.min, vec2(plot.width(), pads::HEIGHT)), i, plugin, &tag);
+    }
     if eq {
         equalizer(app, ui, plot, target, &tag, plugin);
     }
@@ -383,10 +395,10 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
 
     let cell_at = |column: usize, row: usize| Rect::from_min_size(pos2(rect.left() + 6.0 + CELL.x * column as f32, top + CELL.y * row as f32), CELL);
     for (i, (column, row)) in shown.iter().copied().zip(cells.iter().copied()) {
-        let Some(d) = params.get(i) else { continue };
-        let id = format!("{tag}.{}", d.id);
-        if let Some(v) = control(app, ui, cell_at(column, row), &id, d, plugin.get(i), false, Some(automation_target(project, target, i))) {
-            set_param(app, target, &id, d.id, v);
+        let Some(listed) = params.get(i) else { continue };
+        let (id, d) = if kit { pads::knob(&tag, i, listed) } else { (format!("{tag}.{}", listed.id), *listed) };
+        if let Some(v) = control(app, ui, cell_at(column, row), &id, &d, plugin.get(i), false, Some(automation_target(project, target, i))) {
+            set_param(app, target, &id, listed.id, v);
         }
     }
     // An envelope the page's knobs shape is drawn in what they leave of their last row.

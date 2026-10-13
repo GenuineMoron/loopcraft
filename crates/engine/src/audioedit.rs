@@ -1,6 +1,6 @@
 //! The audio editor and the properties of audio clips.
 //!
-//! The editor works on the sample of a sampler channel and never on the user's file: every edit
+//! The editor works on the sample of a sampler channel (or of one pad of a Drum Pads channel) and never on the user's file: every edit
 //! (`loopcraft_dsp::edit`) writes a new WAV into the recordings folder, `<name> edit <n>.wav`,
 //! and points the channel at it, as one undo step. Undo points the channel back; the files stay.
 //! A clip's own gain, fades and direction are part of the clip, played by the renderer.
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use loopcraft_audio::CLIP_GAIN_DB;
 use loopcraft_dsp::AudioBuffer;
 use loopcraft_dsp::edit::{self, Curve, Edit};
-use loopcraft_project::{ClipSource, PluginKind, sampler};
+use loopcraft_project::{ClipSource, Plugin, PluginKind, drum_pads, sampler};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -22,7 +22,14 @@ use crate::commands::{Command, cmd, flag, index, missing, need, no_history, num,
 use crate::{Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
-    no_history(cmd("audio.edit", "Edit sample", "", "", "channel? (a sampler channel with a sample), open? (false closes the editor)", open)),
+    no_history(cmd(
+        "audio.edit",
+        "Edit sample",
+        "",
+        "",
+        "channel? (a sampler channel with a sample, or a Drum Pads channel), pad? (of the Drum Pads, 0–15), open? (false closes the editor)",
+        open,
+    )),
     no_history(cmd("audio.select", "Select audio", "", "", "channel?, from?, to? (frames; neither clears the selection)", select)),
     no_history(cmd(
         "audio.preview",
@@ -37,7 +44,7 @@ pub const COMMANDS: &[Command] = &[
         "Edit audio",
         "",
         "",
-        "channel?, op (trim|delete|silence|fadeIn|fadeOut|reverse|normalize|gain|removeDc|crossfadeLoop|mono), from?, to? (frames; the editor's selection, else the whole file), curve? (linear|equalPower), db? (normalize: the peak in dBFS, 0; gain: decibels), fade? (crossfadeLoop: frames crossed over, a tenth of the range); writes a new file and points the channel at it",
+        "channel?, pad?, op (trim|delete|silence|fadeIn|fadeOut|reverse|normalize|gain|removeDc|crossfadeLoop|mono), from?, to? (frames; the editor's selection, else the whole file), curve? (linear|equalPower), db? (normalize: the peak in dBFS, 0; gain: decibels), fade? (crossfadeLoop: frames crossed over, a tenth of the range); writes a new file and points the channel at it",
         apply,
     ),
     cmd("playlist.clipProps", "Audio clip properties", "", "", "clip (an audio clip), gain? (dB, -48–24), fade_in?, fade_out? (ticks), reversed?", clip_props),
@@ -67,6 +74,8 @@ const MAX_DB: f32 = 60.0;
 pub struct State {
     /// The id of the sampler channel the editor is open on; closed without one.
     pub channel: Option<u32>,
+    /// The pad whose file it is open on, of a Drum Pads channel.
+    pub pad: usize,
     /// The selected frames, start before end.
     pub selection: Option<(usize, usize)>,
     /// Frames to a pixel (0 fits the whole file into the window), and the first frame shown.
@@ -83,18 +92,29 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { channel: None, selection: None, zoom: 0.0, scroll: 0.0, equal_power: false, normalize_db: 0.0, gain_db: -3.0, preview_from: 0 }
+        State { channel: None, pad: 0, selection: None, zoom: 0.0, scroll: 0.0, equal_power: false, normalize_db: 0.0, gain_db: -3.0, preview_from: 0 }
     }
 }
 
-/// The sampler channel a command means, with its audio: `channel`, else the one the editor is
-/// open on, else the selected one.
-fn target(s: &Session, p: &Value) -> Result<(usize, Arc<AudioBuffer>)> {
-    let open = s.view.audio_editor.channel.and_then(|id| s.project.channels.iter().position(|c| c.id == id));
+/// The file of `plugin` the editor works on: a sampler's sample, or that of pad `pad` of the Drum Pads.
+pub fn file_of(plugin: &Plugin, pad: usize) -> Option<&str> {
+    match plugin.kind {
+        PluginKind::Sampler => Some(plugin.sample.as_str()),
+        PluginKind::DrumPads => plugin.samples.get(pad).map(String::as_str),
+        _ => None,
+    }
+}
+
+/// The channel a command means, the pad of it (of the Drum Pads) and its audio: `channel` and
+/// `pad`, else what the editor is open on, else the selected channel.
+fn target(s: &Session, p: &Value) -> Result<(usize, usize, Arc<AudioBuffer>)> {
+    let editor = &s.view.audio_editor;
+    let open = editor.channel.and_then(|id| s.project.channels.iter().position(|c| c.id == id));
     let i = index(p, "channel", open.unwrap_or(s.channel))?;
-    let ch = s.project.channels.get(i).filter(|c| c.plugin.kind == PluginKind::Sampler).ok_or_else(|| Error::NotFound(format!("sampler channel {i}")))?;
-    let buf = s.sample(&ch.plugin.sample).ok_or_else(|| Error::NotFound(format!("channel {i} has no sample loaded")))?;
-    Ok((i, buf.clone()))
+    let pad = index(p, "pad", if open == Some(i) { editor.pad } else { 0 })?;
+    let file = s.project.channels.get(i).and_then(|c| file_of(&c.plugin, pad)).ok_or_else(|| Error::NotFound(format!("sampler channel {i}")))?;
+    let buf = s.sample(file).ok_or_else(|| Error::NotFound(format!("channel {i} has no sample loaded")))?;
+    Ok((i, pad, buf.clone()))
 }
 
 /// The frames a command means: `from` and `to`, else the editor's selection when it is open on
@@ -113,18 +133,18 @@ fn open(s: &mut Session, p: &Value) -> Result<Value> {
         s.with_renderer(|r| r.preview(None));
         return Ok(json!({"open": false}));
     }
-    let (i, _) = target(s, p)?;
+    let (i, pad, _) = target(s, p)?;
     let id = s.project.channels.get(i).map(|c| c.id);
     let editor = &mut s.view.audio_editor;
-    if editor.channel != id {
+    if (editor.channel, editor.pad) != (id, pad) {
         // Another sample: its own selection and view, the same settings.
-        *editor = State { channel: id, selection: None, zoom: 0.0, scroll: 0.0, ..editor.clone() };
+        *editor = State { channel: id, pad, selection: None, zoom: 0.0, scroll: 0.0, ..editor.clone() };
     }
-    Ok(json!({"open": true, "channel": i}))
+    Ok(json!({"open": true, "channel": i, "pad": pad}))
 }
 
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
-    let (i, buf) = target(s, p)?;
+    let (i, _, buf) = target(s, p)?;
     let (from, to) = range(s, p, i, buf.frames());
     let chosen = (p.get("from").is_some() || p.get("to").is_some()) && from < to;
     s.view.audio_editor.selection = chosen.then_some((from, to));
@@ -136,7 +156,7 @@ fn preview(s: &mut Session, p: &Value) -> Result<Value> {
         s.with_renderer(|r| r.preview(None));
         return Ok(json!({"playing": false}));
     }
-    let (i, buf) = target(s, p)?;
+    let (i, _, buf) = target(s, p)?;
     let frames = buf.frames();
     let (from, to) = range(s, p, i, frames);
     let to = if to == from { frames } else { to };
@@ -157,7 +177,7 @@ fn edit_stem(sample: &str) -> &str {
 }
 
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
-    let (i, buf) = target(s, p)?;
+    let (i, pad, buf) = target(s, p)?;
     let frames = buf.frames();
     let (from, to) = range(s, p, i, frames);
     let op = text(p, "op").ok_or_else(|| Error::BadParam("'op' is required".into()))?;
@@ -192,14 +212,21 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     if left == 0 {
         return Err(Error::BadParam("that would leave no audio at all".into()));
     }
-    let stem = edit_stem(s.project.channels.get(i).map_or("", |c| c.plugin.sample.as_str())).to_string();
+    let stem = edit_stem(s.project.channels.get(i).and_then(|c| file_of(&c.plugin, pad)).unwrap_or("")).to_string();
     let path = s.keep_wav(&out, |n| format!("{stem} edit {n}.wav"))?;
     s.add_sample(&path, out);
     let plugin = &mut s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))?.plugin;
-    plugin.sample.clone_from(&path);
+    let base = pad * drum_pads::STRIDE;
+    let kit = plugin.set_pad(pad, &path);
+    if !kit {
+        plugin.sample.clone_from(&path);
+    }
     let fraction = |frame: usize| frame as f32 / left as f32;
     let regions: &[(usize, f32)] = match what {
         // Where the regions were is not where they would be now: back to the whole file.
+        _ if what.changes_length() && kit => &[(base + drum_pads::START, 0.0), (base + drum_pads::END, 1.0)],
+        // (A pad plays its region once: there is no loop to set.)
+        _ if kit => &[],
         _ if what.changes_length() => &[(sampler::START, 0.0), (sampler::END, 1.0), (sampler::LOOP_START, 0.0), (sampler::LOOP_END, 1.0)],
         Edit::CrossfadeLoop(want) => {
             &[(sampler::LOOP, 1.0), (sampler::LOOP_START, fraction(from + edit::loop_fade(from, to, want))), (sampler::LOOP_END, fraction(to))]
@@ -214,7 +241,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         // What was selected is the whole file now, or gone.
         (editor.selection, editor.zoom, editor.scroll) = (None, 0.0, 0.0);
     }
-    Ok(json!({"channel": i, "path": path, "frames": left, "from": from, "to": to}))
+    Ok(json!({"channel": i, "pad": pad, "path": path, "frames": left, "from": from, "to": to}))
 }
 
 fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {

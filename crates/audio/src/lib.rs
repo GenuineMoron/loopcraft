@@ -478,6 +478,22 @@ impl Renderer {
             }
             None => {}
         }
+        // A pad of a choke group cuts off what rings of its group as it starts, itself included,
+        // and is cut off by the next hit of the group that waits for its time in this block.
+        if v.group() > 0 {
+            let group = v.group();
+            let mut next = None::<usize>;
+            for o in self.voices.iter_mut().filter(|o| o.channel == channel && o.group() == group) {
+                if o.delay <= delay {
+                    o.fade_out(delay - o.delay);
+                } else {
+                    next = Some(next.map_or(o.delay, |at| at.min(o.delay)));
+                }
+            }
+            if let Some(at) = next {
+                v.fade_out(at - delay);
+            }
+        }
         self.voices.push(v);
         self.voices.last_mut()
     }
@@ -1016,6 +1032,8 @@ mod tests_follow;
 mod tests_fuzz;
 #[cfg(test)]
 mod tests_more;
+#[cfg(test)]
+mod tests_pads;
 #[cfg(test)]
 mod tests_pdc;
 #[cfg(test)]

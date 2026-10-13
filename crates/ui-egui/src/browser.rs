@@ -298,11 +298,11 @@ impl LoopcraftApp {
 impl DragPayload {
     /// Whether this is a file a channel playing a `kind` instrument can load in place of its own.
     pub(crate) fn loads_into(&self, kind: PluginKind) -> bool {
-        matches!(self, DragPayload::File(_, file) if kind.takes_sample() && (file == "soundfont") == (kind == PluginKind::SoundFont))
+        matches!(self, DragPayload::File(_, file) if kind.plays_files() && (file == "soundfont") == (kind == PluginKind::SoundFont))
     }
 
     /// On the channel rack: a file goes into the channel `over` (one that [`Self::loads_into`]
-    /// it), else it or an instrument becomes a new channel in row `at`.
+    /// it: a kit takes it on its first free pad), else it or an instrument becomes a new channel in row `at`.
     pub(crate) fn on_rack(&self, over: Option<usize>, at: usize) -> Option<(&'static str, Value)> {
         let mut added = match (self, over) {
             (DragPayload::File(path, _), Some(channel)) => return Some(("channel.sample", json!({"channel": channel, "path": path}))),
@@ -312,6 +312,14 @@ impl DragPayload {
         };
         added["at"] = json!(at);
         Some(("channel.add", added))
+    }
+
+    /// On pad `pad` of the Drum Pads kit on `channel`: a file the kit can play becomes the pad's.
+    pub(crate) fn on_pad(&self, channel: usize, pad: usize) -> Option<(&'static str, Value)> {
+        match self {
+            DragPayload::File(path, _) if self.loads_into(PluginKind::DrumPads) => Some(("pads.load", json!({"channel": channel, "pad": pad, "path": path}))),
+            _ => None,
+        }
     }
 
     /// On the playlist grid: an audio file becomes a channel and its clip, a pattern a clip of it.

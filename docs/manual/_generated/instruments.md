@@ -295,3 +295,27 @@ Plugin id `tone-gen`.
 | Sweep | `sweep` | 0.1 to 20 | s | 5 |
 
 Factory presets: White Noise, Pink Noise, Brown Noise, Reference Tone, Ten Second Sweep.
+
+## Drum Pads
+
+Plugin id `drum-pads`.
+
+| Parameter | Id | Range | Unit | Default |
+|---|---|---|---|---|
+| Pad 1 Level | `pad1_level` | 0 to 2 |  | 1 |
+| Pad 1 Pan | `pad1_pan` | -1 to 1 |  | 0 |
+| Pad 1 Tune | `pad1_tune` | -24 to 24 | semis | 0 |
+| Pad 1 Fine | `pad1_fine` | -100 to 100 | cents | 0 |
+| Pad 1 Start | `pad1_start` | 0 to 1 |  | 0 |
+| Pad 1 End | `pad1_end` | 0 to 1 |  | 1 |
+| Pad 1 Attack | `pad1_attack` | 0 to 0.5 | s | 0 |
+| Pad 1 Decay | `pad1_decay` | 0.01 to 10 | s | 10 |
+| Pad 1 Reverse | `pad1_reverse` | Off, On |  | Off |
+| Pad 1 Choke | `pad1_choke` | None, 1, 2, 3, 4, 5, 6, 7, 8 |  | None |
+| Pad 1 Mute | `pad1_mute` | Off, On |  | Off |
+| Kit level | `level` | 0 to 2 |  | 1 |
+| Velocity | `velocity` | 0 to 1 |  | 1 |
+
+Pads 2 to 16 have the settings of pad 1, under `pad2_` to `pad16_`.
+
+Factory presets: Hats Choke, Tight Kit, Wide Kit.

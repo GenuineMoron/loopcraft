@@ -362,6 +362,37 @@ pub const FACTORY: &[Preset] = &[
     preset(K::DrumMachine, "Punchy Kit", &[("kick_tune", 2.0), ("kick_decay", 0.7), ("snare_snap", 0.7), ("hat_decay", 0.7), ("drive", 0.25)]),
     preset(K::DrumMachine, "Boomy Kit", &[("kick_tune", -4.0), ("kick_decay", 2.2), ("snare_tone", 0.3), ("hat_decay", 1.2)]),
     preset(K::DrumMachine, "Crunch Kit", &[("kick_decay", 0.9), ("snare_tone", 0.7), ("snare_snap", 0.8), ("drive", 0.8)]),
+    // Kits without files (a preset names none): which pads cut each other off, and how loud each is.
+    // Pads 3 and 4 are where the closed and the open hat go, as on the Drum Machine.
+    preset(K::DrumPads, "Hats Choke", &[("pad3_choke", 1.0), ("pad4_choke", 1.0)]),
+    preset(
+        K::DrumPads,
+        "Tight Kit",
+        &[
+            ("pad3_choke", 1.0),
+            ("pad4_choke", 1.0),
+            ("pad4_decay", 0.4),
+            ("pad1_level", 1.2),
+            ("pad2_level", 0.9),
+            ("pad3_level", 0.6),
+            ("pad4_level", 0.6),
+            ("velocity", 0.7),
+        ],
+    ),
+    preset(
+        K::DrumPads,
+        "Wide Kit",
+        &[
+            ("pad3_choke", 1.0),
+            ("pad4_choke", 1.0),
+            ("pad3_pan", -0.3),
+            ("pad4_pan", 0.3),
+            ("pad6_pan", -0.5),
+            ("pad7_pan", 0.0),
+            ("pad8_pan", 0.5),
+            ("pad11_pan", 0.4),
+        ],
+    ),
     preset(K::Convolution, "Tight Room", &[("impulse", 0.0), ("size", 0.25), ("decay", 0.4), ("mix", 0.2)]),
     preset(K::Convolution, "Concert Hall", &[("impulse", 1.0), ("size", 0.8), ("decay", 2.8), ("pre_delay", 25.0)]),
     preset(K::Convolution, "Vocal Plate", &[("impulse", 2.0), ("decay", 1.6), ("pre_delay", 40.0), ("low_cut", 200.0), ("mix", 0.25)]),
@@ -595,13 +626,11 @@ fn list(_: &mut Session, p: &Value) -> Result<Value> {
     Ok(factory.chain(userpresets::all().iter().filter(|(kind, _)| wanted(*kind)).map(|(kind, name)| entry(*kind, name, true))).collect())
 }
 
-/// Resets the plugin to its defaults (keeping a sampler's sample), then applies the preset: the
+/// Resets the plugin to its defaults (keeping the files it plays), then applies the preset: the
 /// factory one of that name, else the user's.
 fn load(plugin: &mut Plugin, name: &str) -> Result<()> {
     let Some(preset) = of(plugin.kind).find(|pr| pr.name.eq_ignore_ascii_case(name)) else { return userpresets::load(plugin, name) };
-    let sample = std::mem::take(&mut plugin.sample);
-    *plugin = Plugin::new(plugin.kind);
-    plugin.sample = sample;
+    plugin.reset();
     for (id, value) in preset.params {
         plugin.set_by_id(id, *value);
     }

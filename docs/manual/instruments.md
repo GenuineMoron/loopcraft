@@ -1,6 +1,6 @@
 # Instruments
 
-What you can do here: add any of the fifteen built-in instruments to the channel rack, shape its
+What you can do here: add any of the sixteen built-in instruments to the channel rack, shape its
 sound with its knobs, load a factory preset, and automate any knob.
 
 Add one with **+** in the [channel rack](channel-rack.md), from the **Add** menu, from the plugin
@@ -157,6 +157,51 @@ cymbal; the same again every eleven keys above and below. Write a beat in the
 tune the kick, set its decay and that of the hats, shape the snare and add drive.
 [Parameters](_generated/instruments.md#drum-machine).
 
+## Drum Pads
+
+A kit of sixteen pads, each with a sample and settings of its own, played from the sixteen keys
+from C5 up (pad 1 on C5, pad 16 on D#6; the other keys play nothing). A hit plays the pad's sample
+once, whatever the note's length.
+
+![The Drum Pads window: the presets bar, sixteen pads numbered from the bottom left with eight of them loaded, the selected pad's waveform with its start and end, and its knobs](images/instrument-drum-pads.png)
+
+- **Load a sample**: drag an audio file from the [browser](browser.md) onto a pad, or right-click
+  the pad and choose **Load…**, or click the empty display beside the pads. A file dropped on the
+  kit's row in the channel rack goes to the first pad without one. *Kit from folder*
+  (`pads.fromFolder`) fills the pads with the first sixteen audio files of a folder, by name.
+- **Play a pad**: press it. The higher on the pad you press, the harder the hit. It plays like a
+  key of the typing keyboard, so with Record armed and a pattern playing the hit is recorded. A
+  pad lights while a note of it plays.
+- **The selected pad** is the one you touched last: the display beside the pads shows its sample
+  and the knobs under them are its settings. Drag the **S** and **E** lines on the display to set
+  where the pad starts and ends; **Edit** opens the sample in the [audio editor](audio-editor.md),
+  and an edit there becomes that pad's sample.
+- **A pad's settings**: **Level**, **Pan**, **Tune** in semitones and **Fine** in cents,
+  **Start** and **End**, **Attack** and **Decay** in seconds (with the decay all the way up the
+  sample rings to its end), **Reverse**, **Choke** and **Mute**.
+- **Choke groups**: a hit cuts off whatever still rings of the pads in its choke group (1 to 8),
+  itself included, over five milliseconds. Put a closed and an open hat in one group and the
+  closed hat stops the open one.
+- **The kit's own knobs**: **Kit level**, and **Velocity**, which says how much of a note's
+  velocity its level takes (at 0 every hit is as loud as the hardest).
+- **Right-click a pad** for **Load…**, **Clear**, **Edit sample…**, **Copy pad**, **Paste pad**
+  and **Swap with**. Copying and swapping take the sample and the settings; the notes stay on
+  their keys.
+
+In the [piano roll](piano-roll.md) the sixteen keys carry the pads' names (the names of their
+files) instead of note names. A note's own pan and fine pitch, and slides, work as on any
+instrument; the channel's pitch tunes the whole kit.
+
+Two commands move between a kit and separate channels, each as one undo step. *Split kit into
+channels* (`pads.toChannels`) makes a Sampler channel for every loaded pad, under the kit, and
+moves that pad's notes to it. *Collect channels into a kit* (`pads.fromChannels`) turns the
+selected Sampler channels (sixteen at most) into the pads of one new kit, and their notes into
+its hits. Neither is in a menu yet: run them from the [command line or an agent](agents.md).
+
+The three factory presets set no samples: they are kits to load your own into, with the third
+and fourth pads (where the hats go) in one choke group.
+[Parameters](_generated/instruments.md#drum-pads).
+
 ## Granular
 
 Plays a cloud of short grains taken from an audio file. Click the bar under the presets to load the
@@ -212,6 +257,10 @@ does not know are passed over.
 
 - No third-party plugins.
 - The Sampler has no factory presets.
+- The Drum Pads have no samples of their own: LoopCraft ships none. A pad's attack and decay are
+  left behind when a kit is split into Sampler channels, and every pad plays through the kit's
+  mixer track. Splitting and collecting kits have no menu entry or button yet.
+- The Drum Pads were checked by tests and on screen, with samples made for the purpose; not by ear.
 - A preset keeps the path of its sample, not the audio: move the file and the preset loads without it.
 - Pluck plays sharp, and more so the higher the note: measured at 48 kHz, 7 cents at C5, 10 to 20
   around the octave above it and nearly half a semitone at C7. The [Tuner](effects.md#loudness-meter-and-tuner)
