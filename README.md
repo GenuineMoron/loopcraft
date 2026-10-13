@@ -1,9 +1,7 @@
 <p align="center">
   <a href="https://getartcraft.com/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/brand/artcraft-logo-white.svg">
-      <img alt="ArtCraft" src="docs/brand/artcraft-logo.svg" width="200">
-    </picture>
+    <img alt="ArtCraft" src="docs/brand/artcraft-logo.svg#gh-light-mode-only" width="200">
+    <img alt="ArtCraft" src="docs/brand/artcraft-logo-white.svg#gh-dark-mode-only" width="200">
   </a>
 </p>
 
