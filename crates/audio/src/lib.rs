@@ -73,6 +73,8 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(project: Arc<Project>, bank: Arc<SampleBank>, sample_rate: f32) -> Self {
+        // Build the wavetables here, on the caller's thread, rather than on the first note in the audio callback.
+        let _ = wavetable::level(0, 0.0);
         Renderer {
             project,
             bank,
