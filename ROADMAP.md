@@ -12,16 +12,16 @@ and most of the breadth is still ahead.
 | M3 | Built for agents: MCP server, command-line tool, control channel with pointer, keyboard and screenshots | Done |
 | M4 | Piano roll depth: selection, copy/paste, tools (paint, slice, mute), quantise, chords, scales, slides, note properties | Mostly done: tools (draw, paint, delete, mute, select, slice), selection and clipboard, quantise, legato, chords, arpeggio, strum, flip, transpose, scale snap and highlight, slide notes, and per-note pan, fine pitch and mute with an event lane for velocity, pan and pitch. No per-note filter or release properties, no portamento |
 | M5 | Playlist depth: audio clips with waveforms, automation clips, tools, markers, time selection, loop regions, track grouping | Audio clips with waveforms, automation clips, copy-drag, slicing, space, markers. Tool strip, clip selection and loop regions. No track grouping or time selection |
-| M6 | Mixer depth: routing and sends, sidechain, more effects (parametric EQ, chorus, flanger, phaser, multiband, convolution reverb), presets | Routing and sends, fourteen effects including a parametric EQ, factory presets. No sidechain, multiband or convolution |
+| M6 | Mixer depth: routing and sends, sidechain, more effects (parametric EQ, chorus, flanger, phaser, multiband, convolution reverb), presets | Routing and sends, fourteen effects including a parametric EQ, factory presets. Sidechain compression. No multiband or convolution |
 | M7 | Instruments: sampler depth (loop points, time-stretch, slicing), FM, subtractive, wavetable and additive synths, multisample player (SoundFont 2), drum pads | Sampler with regions and loop points, Triple Osc, Drum Synth, Pluck, FM Synth, Super Saw, Wavetable. Tempo-synced time-stretch and pitch-shift (no transient handling); no slicing, additive synth or SoundFont player |
 | M8 | Files: project package with samples, MIDI import/export, FLAC/MP3/Ogg export, stems, templates, backups and crash recovery | WAV, FLAC, MIDI and per-channel export, zipped project packages, templates, pattern render to audio, crash recovery, audio and MIDI import. No MP3/Ogg export |
-| M9 | Recording: audio and MIDI input, metronome, count-in, loop recording, typing keyboard, controller linking | Metronome, typing keyboard, note recording into the playing pattern, audio input recording to playlist takes (no latency compensation); no MIDI-device input, count-in or loop recording yet |
+| M9 | Recording: audio and MIDI input, metronome, count-in, loop recording, typing keyboard, controller linking | Metronome, typing keyboard, note recording into the playing pattern, audio input recording to playlist takes (no latency compensation); MIDI keyboards play and record notes (note on/off only); no count-in or loop recording yet |
 | M10 | Automation: automation clips, LFO and envelope controllers, link any parameter, event editor | Automation clips for channel and mixer volume and pan, effect mix and effect parameters, with point editing in the playlist; no controllers, tempo or instrument-parameter automation yet |
-| M11 | Browser depth: file tree, sample preview, drag and drop, search, presets, plugin database | File tree with preview and load, project and plugin lists, presets in plugin windows. No search or drag into the playlist |
+| M11 | Browser depth: file tree, sample preview, drag and drop, search, presets, plugin database | File tree with preview and load, project and plugin lists, presets in plugin windows. Search, favourites and row menus. No drag into the playlist |
 | M12 | Third-party plugins: CLAP hosting first (open standard), then VST3 | Not started |
 | M13 | The web app (WebAssembly, Web Audio) | A web shell builds and runs with audio; not yet hosted |
 | M14 | Releases: signed installers for Windows, macOS, Linux, FreeBSD and the web build | Workflows and packaging written; never run, signing not set up |
-| M15 | Settings, themes, keyboard shortcut editor, localisation, accessibility | Settings window (audio devices, general, theme) with saved preferences. Shortcut editor in progress; no localisation |
+| M15 | Settings, themes, keyboard shortcut editor, localisation, accessibility | Settings window (audio devices, general, theme) with saved preferences. Keyboard shortcut editor. No localisation |
 
 ## How far from full parity
 
@@ -36,7 +36,7 @@ Measured where we can, estimated honestly where we can't.
   with effects and export it, by hand or through an agent. That is the first few percent of the
   surface, and the part everything else stands on.
 - **Real use: not yet.** A producer could write and arrange a simple track; they could not finish a record. The first
-  blockers are MIDI devices, third-party plugins and breadth of instruments.
+  blockers are third-party plugins and breadth of instruments.
 
 ### What's thin in what exists
 
