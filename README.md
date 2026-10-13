@@ -61,30 +61,32 @@
 
 LoopCraft is young. Here is what you can actually do with it right now, and nothing we hope to do later.
 
-- **Program drums** in the channel rack's step sequencer: click steps on, right-click them off, with
-  per-channel mute, solo, volume, pan and mixer routing.
-- **Write melodies and chords** in the piano roll: click to add notes, drag to move or resize them,
-  shape velocities in the lane underneath, hear each note as you place it, and see the other
-  instruments' notes ghosted behind.
-- **Arrange a song** in the playlist: pick a pattern, click it into place, drag clips between tracks,
-  stretch or trim them, mute tracks. Audio files can be placed as clips too.
-- **Automate:** right-click a mixer fader for an automation clip, or make one for any channel or
-  mixer volume, pan, effect mix or effect knob through a command. Place it in the playlist, click to
-  add points, drag them, and playback follows the curve for as long as the clip lasts.
- with a master and twenty insert tracks: faders, pan, mute, solo, peak meters, and
-  up to ten effects per track.
-- **Six instruments:** a sampler (WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC, CAF), a
-  three-oscillator synth with a resonant filter, a drum synthesiser (kick, snare, clap, hats, tom), a
-  plucked-string synth, a two-operator FM synth and a seven-voice super saw.
-- **Thirteen effects:** reverb, delay (with ping-pong), three-band equalizer, compressor, filter,
-  distortion, limiter, chorus, flanger, phaser, bitcrusher, tremolo / auto-pan and stereo widener.
-- **Play it in:** the computer keyboard is a two-octave piano for the selected channel; arm Record and
-  what you play lands in the looping pattern, snapped to the grid. Swing and a metronome are a knob and
-  a button away.
-- **Undo everything**, save and reopen projects, and **export to WAV** (16, 24 or 32-bit float). The
-  export runs the same code as playback, so the file is what you heard.
-- **MIDI in and out:** import a Standard MIDI File as channels and a pattern, or export a pattern or
-  the whole arrangement to one. A metronome keeps you company while you play along.
+- **Program drums** in the channel rack's step sequencer, up to four bars a row, with swing, per-channel
+  mute, solo, volume, pan and mixer routing, step fills, and channels you can rename, reorder and clone.
+- **Write melodies and chords** in the piano roll: draw, paint, delete, select and slice tools;
+  rubber-band selection with cut, copy, paste and duplicate; quantise, legato, chords, arpeggios, strum,
+  flip and snap-to-scale, with the scale tinted on the keys; velocities in the lane underneath.
+- **Play it in:** the computer keyboard is a two-octave piano for the selected channel. Arm Record and
+  what you play lands in the looping pattern, on the grid. A metronome and tap tempo keep time.
+- **Arrange a song** in the playlist: place patterns and audio clips (drawn with their waveforms), drag
+  them between tracks, Shift-drag a copy, Ctrl-click to slice, insert or delete space, and drop named
+  time markers on the ruler.
+- **Automate:** right-click a mixer fader for an automation clip, or make one for any channel or mixer
+  volume, pan, effect mix or effect knob. Place it in the playlist, click to add points, drag them, and
+  playback follows the curve for as long as the clip lasts.
+- **Mix** on a master and twenty insert tracks: faders, pan, mute, solo, meters, ten effect slots each,
+  and sends from any track to any other.
+- **Six instruments** (sampler, three-oscillator synth, drum synth, plucked string, FM synth, super
+  saw) and **thirteen effects** (reverb, delay, equalizer, compressor, filter, distortion, limiter,
+  chorus, flanger, phaser, bitcrusher, tremolo, stereo widener), each with factory presets.
+- **Browse your sounds:** add folders to the browser, click a file to hear it, double-click to load it.
+  The sampler reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC and CAF.
+- **Files:** save and reopen projects, or pack one with its samples into a single zip. Export WAV or
+  FLAC (the same code as playback, so the file is what you heard), one WAV per channel, or MIDI; import
+  MIDI and audio; drop files on the window.
+- **Nothing lost:** undo everything; unsaved work is kept in a recovery copy and offered back after a
+  crash; closing asks before discarding changes.
+- **Three themes**, and windows that dock to the desk and follow the app window or float free.
 - **Drive it without touching it:** a command-line tool, an MCP server and a control channel that can
   press any button in the window.
 
@@ -146,10 +148,10 @@ it, checks its own work and exports it, using nothing but MCP. The details are i
 
 ## Roadmap
 
-The honest version: LoopCraft covers the core loop of making a track, which is a small part of what a
-mature workstation does. Still ahead are audio recording, MIDI devices, deeper automation and piano roll,
-many more instruments and effects, compressed-audio export, third-party plugin hosting, the
-web app and installers. [ROADMAP.md](ROADMAP.md) has the milestones and our estimate of the distance;
+The honest version: LoopCraft covers the core loop of making a track and a fair amount around it,
+which is still a modest part of what a mature workstation does. Still ahead are audio recording, MIDI
+devices, tempo and instrument automation, time-stretching, many more instruments and effects, MP3 and
+Ogg export, third-party plugin hosting, and published installers and a hosted web app. [ROADMAP.md](ROADMAP.md) has the milestones and our estimate of the distance;
 [docs/parity.md](docs/parity.md) is a generated list of which menu actions exist.
 
 If something on that list matters to you, [tell us](https://discord.gg/artcraft). It changes what we

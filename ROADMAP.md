@@ -10,37 +10,36 @@ and most of the breadth is still ahead.
 | M1 | Audio engine: voices, mixer, insert effects, real-time output and offline render sharing one code path | Done |
 | M2 | The shell: toolbar, browser, channel rack with step sequencer, piano roll, playlist, mixer, plugin editors | Done (first pass; see "What's thin" below) |
 | M3 | Built for agents: MCP server, command-line tool, control channel with pointer, keyboard and screenshots | Done |
-| M4 | Piano roll depth: selection, copy/paste, tools (paint, slice, mute), quantise, chords, scales, slides, note properties | Not started |
-| M5 | Playlist depth: audio clips with waveforms, automation clips, tools, markers, time selection, loop regions, track grouping | Audio clips play; the rest not started |
-| M6 | Mixer depth: routing and sends, sidechain, more effects (parametric EQ, chorus, flanger, phaser, multiband, convolution reverb), presets | Not started |
+| M4 | Piano roll depth: selection, copy/paste, tools (paint, slice, mute), quantise, chords, scales, slides, note properties | Mostly done: tools, selection and clipboard, quantise, legato, chords, arpeggio, strum, flip, scale snap and highlight. No slides, note mute or per-note properties |
+| M5 | Playlist depth: audio clips with waveforms, automation clips, tools, markers, time selection, loop regions, track grouping | Audio clips with waveforms, automation clips, copy-drag, slicing, space, markers. Tool strip, clip selection and loop regions in progress |
+| M6 | Mixer depth: routing and sends, sidechain, more effects (parametric EQ, chorus, flanger, phaser, multiband, convolution reverb), presets | Routing and sends, thirteen effects, factory presets. No sidechain, multiband or convolution |
 | M7 | Instruments: sampler depth (loop points, time-stretch, slicing), FM, subtractive, wavetable and additive synths, multisample player (SoundFont 2), drum pads | Sampler, Triple Osc, Drum Synth, Pluck, FM Synth, Super Saw |
-| M8 | Files: project package with samples, MIDI import/export, FLAC/MP3/Ogg export, stems, templates, backups and crash recovery | WAV and MIDI export; import of MIDI and of WAV, AIFF, FLAC, MP3, Ogg, AAC, ALAC, CAF |
+| M8 | Files: project package with samples, MIDI import/export, FLAC/MP3/Ogg export, stems, templates, backups and crash recovery | WAV, FLAC, MIDI and per-channel export, zipped project packages, crash recovery, audio and MIDI import. No MP3/Ogg export or templates |
 | M9 | Recording: audio and MIDI input, metronome, count-in, loop recording, typing keyboard, controller linking | Metronome, typing keyboard, note recording into the playing pattern; no audio or MIDI-device input yet |
 | M10 | Automation: automation clips, LFO and envelope controllers, link any parameter, event editor | Automation clips for channel and mixer volume and pan, effect mix and effect parameters, with point editing in the playlist; no controllers, tempo or instrument-parameter automation yet |
-| M11 | Browser depth: file tree, sample preview, drag and drop, search, presets, plugin database | Project and plugin lists only |
+| M11 | Browser depth: file tree, sample preview, drag and drop, search, presets, plugin database | File tree with preview and load, project and plugin lists, presets in plugin windows. No search or drag into the playlist |
 | M12 | Third-party plugins: CLAP hosting first (open standard), then VST3 | Not started |
-| M13 | The web app (WebAssembly, Web Audio) | Core crates build for wasm32; no web shell yet |
-| M14 | Releases: signed installers for Windows, macOS, Linux, FreeBSD and the web build | Not started |
-| M15 | Settings, themes, keyboard shortcut editor, localisation, accessibility | Not started |
+| M13 | The web app (WebAssembly, Web Audio) | A web shell builds and runs with audio; not yet hosted |
+| M14 | Releases: signed installers for Windows, macOS, Linux, FreeBSD and the web build | Workflows and packaging written; never run, signing not set up |
+| M15 | Settings, themes, keyboard shortcut editor, localisation, accessibility | Three themes, project settings. No settings window or shortcut editor |
 
 ## How far from full parity
 
 Measured where we can, estimated honestly where we can't.
 
-- **Menu breadth: see [docs/parity.md](docs/parity.md)** (about one in three catalogued menu actions is
-  live). `cargo xtask parity` regenerates it; a test keeps it from going down.
-- **Overall: roughly 6% (estimate).** FL Studio is one of the largest creative applications there is:
+- **Menu breadth: see [docs/parity.md](docs/parity.md)** (a little under half of the catalogued menu actions
+  are live). `cargo xtask parity` regenerates it; a test keeps it from going down.
+- **Overall: roughly 12% (estimate).** FL Studio is one of the largest creative applications there is:
   over a hundred instruments and effects, a deep piano roll, audio recording and editing, automation
   everywhere, time-stretching, third-party plugin hosting, and twenty-five years of workflow detail.
   LoopCraft today is a working core: you can program drums, write melodies, arrange a song, mix it
   with effects and export it, by hand or through an agent. That is the first few percent of the
   surface, and the part everything else stands on.
-- **Real use: not yet.** A producer could sketch a beat; they could not finish a record. The first
-  blockers are audio recording, automation, sample handling in the browser, and plugin hosting.
+- **Real use: not yet.** A producer could write and arrange a simple track; they could not finish a record. The first
+  blockers are audio recording, time-stretching, third-party plugins and breadth of instruments.
 
 ### What's thin in what exists
 
-- The channel rack shows one bar of steps; the piano roll has no selection, clipboard or tools yet.
 - The real-time engine takes a lock on the audio thread and allocates when notes start; fine on a
   desktop, not yet hard real-time.
 - Fidelity against the incumbent is unmeasured: no test compares our output with theirs.
@@ -48,7 +47,7 @@ Measured where we can, estimated honestly where we can't.
 
 ## Effort estimate
 
-Roughly **450 to 650 wall-clock hours of Claude Opus 5.5 agent work** to reach broad feature parity
+Roughly **400 to 600 more wall-clock hours of Claude Opus 5.5 agent work** to reach broad feature parity
 (every catalogued menu action live, every instrument and effect family covered, recording,
 automation, plugin hosting, all release targets), based on what the sibling Crafting Apps needed
 for comparable breadth. Reaching *professional* parity (fidelity measured against the incumbent,
