@@ -72,7 +72,10 @@ impl Impulse {
 }
 
 /// One channel's memory of a convolution. It belongs to no response: the one to convolve with is
-/// named sample by sample, and may change from one to the next (the tail then steps to the new one).
+/// named sample by sample. Changed from one sample to the next, the tail steps to the new one; to
+/// get there without a step, both are played for a while and the output goes over from the one to
+/// the other ([`Convolver::fade_in`], [`Convolver::process_fading`], [`Convolver::faded`]), which
+/// costs the direct part and the tail's sum twice while it lasts and no memory.
 pub struct Convolver {
     fft: Fft,
     /// The last [`BLOCK`] inputs, newest first from `newest`, each written twice a block apart so
@@ -82,8 +85,9 @@ pub struct Convolver {
     /// The block of input before this one and this one, as far as it has come (`at`).
     window: Vec<f32>,
     at: usize,
-    /// What the tail adds to the block now playing.
+    /// What the tail adds to the block now playing, and what that of a response being faded in does.
     due: Vec<f32>,
+    rising: Vec<f32>,
     /// The spectra of the past input blocks, newest in `slot`, [`BINS`] each.
     past: [Vec<f32>; 2],
     slot: usize,
@@ -105,6 +109,7 @@ impl Convolver {
             window: zeros(2 * BLOCK),
             at: 0,
             due: zeros(BLOCK),
+            rising: zeros(BLOCK),
             past: [zeros(slots * BINS), zeros(slots * BINS)],
             slot: 0,
             slots,
@@ -115,6 +120,39 @@ impl Convolver {
 
     /// The next sample of `x` convolved with `ir`.
     pub fn process(&mut self, ir: &Impulse, x: f32) -> f32 {
+        self.take(x);
+        let y = self.direct(ir) + self.due.get(self.at).copied().unwrap_or(0.0);
+        if self.step() {
+            self.tail(ir, false);
+        }
+        y
+    }
+
+    /// Starts a fade to `to`: works out what its tail adds to the block now playing.
+    pub fn fade_in(&mut self, to: &Impulse) {
+        self.tail(to, true);
+    }
+
+    /// The next sample of `x` convolved with `from` and with `to`, `mix` (0..1) of the way from
+    /// the one to the other, after [`Convolver::fade_in`] and until [`Convolver::faded`].
+    pub fn process_fading(&mut self, from: &Impulse, to: &Impulse, mix: f32, x: f32) -> f32 {
+        self.take(x);
+        let tail = |due: &[f32]| due.get(self.at).copied().unwrap_or(0.0);
+        let (old, new) = (self.direct(from) + tail(&self.due), self.direct(to) + tail(&self.rising));
+        if self.step() {
+            self.tail(from, false);
+            self.tail(to, true);
+        }
+        old + (new - old) * mix
+    }
+
+    /// Ends a fade: the response faded to is the one [`Convolver::process`] is given from here on.
+    pub fn faded(&mut self) {
+        std::mem::swap(&mut self.due, &mut self.rising);
+    }
+
+    /// Takes `x` in as the newest input.
+    fn take(&mut self, x: f32) {
         let x = finite(x);
         self.newest = (self.newest + BLOCK - 1) % BLOCK;
         for at in [self.newest, self.newest + BLOCK] {
@@ -122,22 +160,25 @@ impl Convolver {
                 *s = x;
             }
         }
-        let direct = self.recent.get(self.newest..self.newest + BLOCK).map_or(0.0, |recent| dot(recent, &ir.head));
-        let y = direct + self.due.get(self.at).copied().unwrap_or(0.0);
         if let Some(s) = self.window.get_mut(BLOCK + self.at) {
             *s = x;
         }
-        self.at += 1;
-        if self.at >= BLOCK {
-            self.at = 0;
-            self.tail(ir);
-        }
-        y
     }
 
-    /// A block of input is complete: works out what the tail adds to the next one.
-    fn tail(&mut self, ir: &Impulse) {
-        let Convolver { fft, window, due, past: [past_re, past_im], slot, slots, work: [re, im], sum: [sum_re, sum_im], .. } = self;
+    /// What the first [`BLOCK`] taps of `ir` make of the newest inputs.
+    fn direct(&self, ir: &Impulse) -> f32 {
+        self.recent.get(self.newest..self.newest + BLOCK).map_or(0.0, |recent| dot(recent, &ir.head))
+    }
+
+    /// Moves on a sample. Answers whether a block of input is complete: its spectrum then joins
+    /// the past ones, and the tails for the next block are due.
+    fn step(&mut self) -> bool {
+        self.at += 1;
+        if self.at < BLOCK {
+            return false;
+        }
+        self.at = 0;
+        let Convolver { fft, window, past: [past_re, past_im], slot, slots, work: [re, im], .. } = self;
         re.clone_from(window);
         im.fill(0.0);
         fft.forward(re, im);
@@ -147,6 +188,14 @@ impl Convolver {
                 *kept = *bin;
             }
         }
+        window.copy_within(BLOCK.., 0);
+        true
+    }
+
+    /// Works out what the tail of `ir` adds to the block now playing: of the response played, or
+    /// of the one being faded in (`rising`).
+    fn tail(&mut self, ir: &Impulse, rising: bool) {
+        let Convolver { fft, past: [past_re, past_im], slot, slots, work: [re, im], sum: [sum_re, sum_im], .. } = self;
         sum_re.fill(0.0);
         sum_im.fill(0.0);
         // Partition `n` of the response meets the input of `n` blocks ago.
@@ -168,10 +217,10 @@ impl Convolver {
         }
         fft.inverse(re, im);
         // The second half of the circular result is the part no wrap-around has touched.
-        for (due, y) in due.iter_mut().zip(re.iter().skip(BLOCK)) {
+        let due = if rising { &mut self.rising } else { &mut self.due };
+        for (due, y) in due.iter_mut().zip(self.work[0].iter().skip(BLOCK)) {
             *due = finite(*y);
         }
-        window.copy_within(BLOCK.., 0);
     }
 }
 
@@ -206,6 +255,32 @@ mod tests {
             assert!(apart(&y, &naive(&x, &h)) < 2e-3, "{taps} taps: {}", apart(&y, &naive(&x, &h)));
             assert!(ir.taps() >= taps && ir.taps() < taps + 2 * BLOCK);
         }
+    }
+
+    #[test]
+    fn a_fade_goes_from_one_response_to_another_as_if_both_had_played_all_along() {
+        let x = noise(11, 6000);
+        let (h, g): (Vec<f32>, Vec<f32>) = (noise(1, 2600).iter().map(|tap| tap * 0.1).collect(), noise(2, 1900).iter().map(|tap| tap * 0.1).collect());
+        let (from, to, mut c) = (Impulse::new(&h), Impulse::new(&g), Convolver::new(4000));
+        // The fade starts in the middle of a block and takes 1000 samples; then `to` plays alone.
+        let (start, len) = (2 * BLOCK + 300, 1000);
+        let y: Vec<f32> = (0..x.len())
+            .map(|n| {
+                if n == start {
+                    c.fade_in(&to);
+                } else if n == start + len {
+                    c.faded();
+                }
+                match n {
+                    n if n < start => c.process(&from, x[n]),
+                    n if n < start + len => c.process_fading(&from, &to, (n - start) as f32 / len as f32, x[n]),
+                    n => c.process(&to, x[n]),
+                }
+            })
+            .collect();
+        let (old, new) = (naive(&x, &h), naive(&x, &g));
+        let want: Vec<f32> = (0..x.len()).map(|n| old[n] + (new[n] - old[n]) * ((n as f32 - start as f32) / len as f32).clamp(0.0, 1.0)).collect();
+        assert!(apart(&y, &want) < 2e-3, "{}", apart(&y, &want));
     }
 
     #[test]

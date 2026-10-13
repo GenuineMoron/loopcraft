@@ -172,7 +172,7 @@ pub const CORE: &[Command] = &[
         "New automation clip",
         "",
         "",
-        "target ({type: channel-volume|channel-pan|channel-param|insert-volume|insert-pan|effect-mix|effect-param|tempo, channel (id) | insert, slot?, param? (index)}; tempo spans 10–522 BPM and leaves stretched samples at the stored tempo), name?, points? ([[tick, value 0–1], …]; else flat, a new target at its present value), place? (also put it on the first free playlist track)",
+        "target ({type: channel-volume|channel-pan|channel-param|insert-volume|insert-pan|effect-mix|effect-param|tempo, channel (id) | insert, slot?, param? (index)}; tempo spans 10–522 BPM; a stretched audio clip under it follows the curve), name?, points? ([[tick, value 0–1], …]; else flat, a new target at its present value), place? (also put it on the first free playlist track)",
         automation_add,
     ),
     cmd("automation.points", "Set automation points", "", "", "automation, points ([[tick, value 0–1], …])", automation_points),

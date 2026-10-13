@@ -10,6 +10,10 @@
 //! render before its first block) and hands them over, and until they arrive a reverb plays the
 //! nearest response there is, or nothing but the dry signal.
 //!
+//! A reverb goes over to a new response in a short fade, and lets go of the old one as it ends:
+//! the last few responses replaced are kept here for that long, so that the audio thread is not
+//! the one to free them.
+//!
 //! The responses follow what the project stores. An automation clip on the space, size or decay
 //! cannot have them remade block by block: while one plays, the stored values are heard.
 
@@ -139,11 +143,16 @@ struct Entry {
     sides: Arc<[Impulse; 2]>,
 }
 
+/// How many replaced responses are kept: more than are made while one fade lasts.
+const KEPT: usize = 8;
+
 /// The impulse responses of a project's convolution reverbs, made for one sample rate.
 #[derive(Default)]
 pub struct Impulses {
     rate: f32,
     made: Vec<Entry>,
+    /// The responses last replaced, newest first: a reverb may still be fading out of one.
+    replaced: Vec<Entry>,
 }
 
 impl Impulses {
@@ -168,14 +177,16 @@ impl Impulses {
             let kept = old.made.iter().find(|e| old.rate == rate && e.key == key).cloned();
             made.push(kept.unwrap_or_else(|| Entry { key, sides: Arc::new([0, 1].map(|side| Impulse::new(&taps(key, rate, side)))) }));
         }
-        Impulses { rate, made }
+        let gone = old.made.iter().chain(&old.replaced).filter(|e| old.rate == rate && !made.iter().any(|kept| kept.key == e.key));
+        let replaced = gone.take(KEPT).cloned().collect();
+        Impulses { rate, made, replaced }
     }
 
     /// The response `plugin` plays: while that one is still being made, the nearest there is, of
     /// its own space if any.
-    pub(crate) fn get(&self, plugin: &Plugin) -> Option<&[Impulse; 2]> {
+    pub(crate) fn get(&self, plugin: &Plugin) -> Option<&Arc<[Impulse; 2]>> {
         let (space, size, decay) = key(plugin)?;
         let off = |e: &Entry| (e.key.1 - size).abs() + (e.key.2 - decay).abs() + if e.key.0 == space { 0.0 } else { 100.0 };
-        self.made.iter().min_by(|a, b| off(a).total_cmp(&off(b))).map(|e| &*e.sides)
+        self.made.iter().min_by(|a, b| off(a).total_cmp(&off(b))).map(|e| &e.sides)
     }
 }

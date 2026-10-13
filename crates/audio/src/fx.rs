@@ -1,8 +1,9 @@
 //! Mixer insert effects: per-slot state kept across blocks, rebuilt when the slot list changes.
 
 use std::f32::consts::{FRAC_PI_4, PI, SQRT_2, TAU};
+use std::sync::Arc;
 
-use loopcraft_dsp::{Biquad, BiquadKind, Compressor, Convolver, Crossover, DelayLine, Hilbert, Reverb, Svf, db_to_gain, follow, gain_to_db, svf_g};
+use loopcraft_dsp::{Biquad, BiquadKind, Compressor, Convolver, Crossover, DelayLine, Hilbert, Impulse, Reverb, Svf, db_to_gain, follow, gain_to_db, svf_g};
 use loopcraft_project::{
     EffectSlot, PluginKind, analyser as an, auto_pan, convolution as cv, freq_shifter as fs, imager as im, multiband as mb, parametric_eq as peq,
     pitch_shifter as ps,
@@ -28,11 +29,14 @@ enum State {
     Shaper([f32; 3]),
     /// Distortion: the tone filter's memory per side.
     Tone([f32; 2]),
-    /// Chorus, flanger, vibrato and the pitch shifter: a short modulated delay per side and the
-    /// phase of its sweep.
+    /// Chorus, flanger and vibrato: a short modulated delay per side and the phase of its sweep.
     Modulated(Box<[DelayLine; 2]>, f32),
-    /// Convolution reverb, per side: the convolution's memory, the pre-delay and the low and high cut.
-    Convolve(Box<[(Convolver, DelayLine, [Svf; 2]); 2]>),
+    /// Pitch shifter: the delay per side, the phase of its sweep and how much further back each
+    /// of its two taps reads to stay in step with the other.
+    Shift(Box<[DelayLine; 2]>, f32, [f32; 2]),
+    /// Convolution reverb, per side: the convolution's memory, the pre-delay and the low and high
+    /// cut; and the responses it plays.
+    Convolve(Box<[(Convolver, DelayLine, [Svf; 2]); 2]>, Box<Fade>),
     /// Frequency shifter: the quadrature pair per side and the carrier's phase.
     Sideband([Hilbert; 2], f32),
     /// Stereo imager: the crossover per side under which the sound is made mono.
@@ -74,6 +78,45 @@ const SHAPER_DB: f32 = 12.0;
 
 /// The longest grain of the pitch shifter, in seconds: the range of its window.
 const MAX_GRAIN_SECS: f32 = 0.1;
+/// How far back a grain of the pitch shifter may start to fall in step with the other one, and
+/// how much sound the two are compared over, in seconds and at most in samples: a period of 80 Hz.
+const ALIGN_SECS: (f32, f32) = (0.0125, 0.008);
+const ALIGN_MAX: (usize, usize) = (2048, 1024);
+/// The first pass of that search looks at every `ALIGN_COARSE`th lag and sample.
+const ALIGN_COARSE: usize = 4;
+/// How long the convolution reverb takes to go over from one response to another, in seconds.
+const FADE_SECS: f32 = 0.05;
+
+/// The responses a convolution reverb plays: the one it has, and while its space, size or decay
+/// has just changed the one it is going over to and how far it has come (0..1).
+/// shortcut: the response left behind is let go here, on the audio thread; [`Impulses`] holds on
+/// to the last few it replaced so that this frees nothing, which a reverb asleep through more
+/// changes than that outlasts. Hand them back to the owner if that free is ever measured.
+#[derive(Default)]
+pub(crate) struct Fade {
+    now: Option<Arc<[Impulse; 2]>>,
+    next: Option<Arc<[Impulse; 2]>>,
+    gone: f32,
+}
+
+/// How many samples further back than `base` the pitch shifter's lines sound most like they do
+/// `like` samples back: the lag that keeps a grain starting there in step with the one playing.
+/// Its cost is bounded by [`ALIGN_MAX`] and it allocates nothing.
+fn aligned(lines: &[DelayLine; 2], like: usize, base: usize, sr: f32) -> usize {
+    let (reach, span) = (((sr * ALIGN_SECS.0) as usize).min(ALIGN_MAX.0), ((sr * ALIGN_SECS.1) as usize).min(ALIGN_MAX.1));
+    let heard = |delay: usize| lines.iter().map(|line| line.tap(delay)).sum::<f32>();
+    let mut playing = [0.0f32; ALIGN_MAX.1];
+    for (k, s) in playing.iter_mut().enumerate().take(span) {
+        *s = heard(like + k);
+    }
+    let unlike = |lag: usize, every: usize| playing.iter().take(span).enumerate().step_by(every).map(|(k, s)| (s - heard(base + lag + k)).powi(2)).sum::<f32>();
+    // The lag in `lags` that sounds most alike; the smallest of equals.
+    let best = |lags: std::ops::RangeInclusive<usize>, every: usize| {
+        lags.step_by(every).map(|lag| (unlike(lag, every), lag)).min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))).map_or(0, |(_, lag)| lag)
+    };
+    let near = best(0..=reach, ALIGN_COARSE);
+    best(near.saturating_sub(ALIGN_COARSE - 1)..=(near + ALIGN_COARSE - 1).min(reach), 1)
+}
 /// The longest response and pre-delay of the convolution reverb, in seconds.
 const MAX_IMPULSE_SECS: f32 = cv::MAX_DECAY;
 const MAX_PRE_DELAY_SECS: f32 = cv::MAX_PRE_DELAY_MS / 1000.0;
@@ -163,13 +206,17 @@ impl FxChain {
                     PluginKind::Bitcrusher => State::Crush([0.0; 2], 0.0),
                     PluginKind::Tremolo | PluginKind::AutoPan | PluginKind::RingMod => State::Lfo(0.0),
                     PluginKind::PitchShifter => {
-                        let n = (sr * MAX_GRAIN_SECS) as usize + 8;
-                        State::Modulated(Box::new([DelayLine::new(n), DelayLine::new(n)]), 0.0)
+                        // Room for the longest grain, the search behind it and what the search compares.
+                        let n = (sr * MAX_GRAIN_SECS) as usize
+                            + ((sr * ALIGN_SECS.0) as usize).min(ALIGN_MAX.0)
+                            + ((sr * ALIGN_SECS.1) as usize).min(ALIGN_MAX.1)
+                            + 8;
+                        State::Shift(Box::new([DelayLine::new(n), DelayLine::new(n)]), 0.0, [0.0; 2])
                     }
                     PluginKind::Convolution => {
                         let side =
                             || (Convolver::new((sr * MAX_IMPULSE_SECS) as usize), DelayLine::new((sr * MAX_PRE_DELAY_SECS) as usize + 8), Default::default());
-                        State::Convolve(Box::new([side(), side()]))
+                        State::Convolve(Box::new([side(), side()]), Box::default())
                     }
                     PluginKind::FreqShifter => State::Sideband(Default::default(), 0.0),
                     PluginKind::Widener => State::Imager(Default::default()),
@@ -454,20 +501,32 @@ impl FxChain {
                         (l * pan_l * gain, r * pan_r * gain)
                     });
                 }
-                (PluginKind::PitchShifter, State::Modulated(lines, phase)) => {
+                (PluginKind::PitchShifter, State::Shift(lines, phase, lags)) => {
                     let (ratio, grain, wet) = (key_ratio(p(ps::SEMITONES) + p(ps::CENTS) / 100.0), p(ps::WINDOW) / 1000.0 * sr, p(ps::MIX));
-                    let [dl, dr] = lines.as_mut();
+                    let step = (1.0 - ratio) / grain;
                     run(&mut |l, r| {
                         // Two taps half a grain apart, their delay sweeping at the rate that reads the
                         // line `ratio` times as fast; each is faded out while it jumps back to the start.
-                        // shortcut: the grains are not lined up with the sound's period, so a steady tone
-                        // warbles and sits up to half a grain rate off; align them by correlation if it grates.
-                        *phase = (*phase + (1.0 - ratio) / grain).rem_euclid(1.0);
-                        dl.write(l);
-                        dr.write(r);
+                        let was = *phase;
+                        *phase = (was + step).rem_euclid(1.0);
+                        for (line, x) in lines.iter_mut().zip([l, r]) {
+                            line.write(x);
+                        }
                         let mut out = (0.0, 0.0);
-                        for tap in [*phase, (*phase + 0.5).fract()] {
-                            let (delay, gain) = (1.0 + tap * grain, (tap * PI).sin().powi(2));
+                        for (tap, half) in [0.0, 0.5].into_iter().enumerate() {
+                            let (at, other) = ((*phase + half).fract(), (*phase + 0.5 - half).fract());
+                            let base = 1.0 + at * grain;
+                            // A tap that has just jumped starts where the sound is in step with what the
+                            // other one, now at its loudest, is playing: a steady tone stays whole and on pitch.
+                            if !(0.0..1.0).contains(&((was + half).fract() + step)) {
+                                let like = 1.0 + other * grain + lags.get(1 - tap).copied().unwrap_or(0.0);
+                                let lag = aligned(lines, like.round() as usize, base.round() as usize, sr);
+                                if let Some(kept) = lags.get_mut(tap) {
+                                    *kept = like - like.round() + base.round() + lag as f32 - base;
+                                }
+                            }
+                            let (delay, gain) = (base + lags.get(tap).copied().unwrap_or(0.0), (at * PI).sin().powi(2));
+                            let [dl, dr] = lines.as_ref();
                             out = (out.0 + dl.read(delay) * gain, out.1 + dr.read(delay) * gain);
                         }
                         (l + (out.0 - l) * wet, r + (out.1 - r) * wet)
@@ -486,29 +545,52 @@ impl FxChain {
                         (l + (a - l) * wet, r + (b - r) * wet)
                     });
                 }
-                (PluginKind::Convolution, State::Convolve(sides)) => {
+                (PluginKind::Convolution, State::Convolve(sides, fade)) => {
                     // Until its response has been made, the reverb passes the dry signal on.
-                    if let Some(responses) = impulses.get(&slot.plugin) {
-                        let (delay, wet) = (p(cv::PRE_DELAY) / 1000.0 * sr, p(cv::MIX));
+                    if let Some(wanted) = impulses.get(&slot.plugin) {
+                        // Another response than the one playing is gone over to, not switched to: one at a time.
+                        match &fade.now {
+                            None => fade.now = Some(wanted.clone()),
+                            Some(now) if fade.next.is_none() && !Arc::ptr_eq(now, wanted) => {
+                                for ((convolver, ..), to) in sides.iter_mut().zip(wanted.iter()) {
+                                    convolver.fade_in(to);
+                                }
+                                (fade.next, fade.gone) = (Some(wanted.clone()), 0.0);
+                            }
+                            Some(_) => {}
+                        }
+                        let (delay, wet, faster) = (p(cv::PRE_DELAY) / 1000.0 * sr, p(cv::MIX), 1.0 / (FADE_SECS * sr));
                         // A cut at the end of its range is out of the path.
                         let low = (p(cv::LOW_CUT) > 20.5).then(|| svf_g(p(cv::LOW_CUT), sr));
                         let high = (p(cv::HIGH_CUT) < 19999.0).then(|| svf_g(p(cv::HIGH_CUT), sr));
+                        let Fade { now, next, gone } = &mut **fade;
+                        let (playing, rising) = (now.as_deref().map_or(&[][..], |now| &now[..]), |side: usize| next.as_ref().and_then(|next| next.get(side)));
                         run(&mut |l, r| {
                             let mut out = [l, r];
-                            for ((x, (convolver, line, [rumble, hiss])), response) in out.iter_mut().zip(sides.iter_mut()).zip(responses) {
-                                let fed = if delay >= 1.0 { line.read(delay) } else { *x };
-                                line.write(*x);
-                                let mut y = convolver.process(response, fed);
+                            for (side, ((x, (convolver, line, [rumble, hiss])), response)) in out.iter_mut().zip(sides.iter_mut()).zip(playing).enumerate() {
+                                // The mix is how much is sent in, so turning it down leaves the tail to ring out.
+                                let sent = *x * wet;
+                                let fed = if delay >= 1.0 { line.read(delay) } else { sent };
+                                line.write(sent);
+                                let mut y = match rising(side) {
+                                    Some(to) => convolver.process_fading(response, to, *gone, fed),
+                                    None => convolver.process(response, fed),
+                                };
                                 if let Some(g) = low {
                                     y = rumble.process(y, g, SQRT_2).2;
                                 }
                                 if let Some(g) = high {
                                     y = hiss.process(y, g, SQRT_2).0;
                                 }
-                                *x += (y - *x) * wet;
+                                *x = *x * (1.0 - wet) + y;
                             }
+                            *gone = (*gone + faster).min(1.0);
                             (out[0], out[1])
                         });
+                        if fade.next.is_some() && fade.gone >= 1.0 {
+                            fade.now = fade.next.take();
+                            sides.iter_mut().for_each(|(convolver, ..)| convolver.faded());
+                        }
                     }
                 }
                 (PluginKind::Analyser, State::Analyser(analyser)) => {

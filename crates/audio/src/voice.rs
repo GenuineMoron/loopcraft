@@ -150,6 +150,15 @@ impl Playhead {
         self.step = -self.step;
     }
 
+    /// Plays all of `buf` instead, once and forwards from `secs` in, at the pitch and level it had.
+    fn swap(&mut self, buf: Arc<AudioBuffer>, secs: f64) {
+        let rate = f64::from(buf.sample_rate);
+        self.step = self.step.abs() * rate / f64::from(self.buf.sample_rate.max(1));
+        (self.span, self.pos, self.looped) = ((0.0, buf.frames() as f64), secs.max(0.0) * rate, None);
+        self.fade_out = if self.step > 0.0 { f64::from(self.fade) / self.step } else { 0.0 };
+        self.buf = buf;
+    }
+
     /// `ratio` is the pitch as a speed (1 = the audio as recorded).
     fn new(buf: Arc<AudioBuffer>, cut: Cut, ratio: f32, sr: f32, skip_secs: f64) -> Self {
         let Cut { span, reverse, rate, .. } = cut;
@@ -670,6 +679,14 @@ impl Voice {
             head.flip(age, left);
         }
         self.clip = Some(ClipShape { gain, age, fade_in: fades.0, left, fade_out: fades.1 });
+    }
+
+    /// An audio clip under a tempo curve: the voice plays `copy`, the clip's own audio made along
+    /// the curve, from `secs` into it.
+    pub fn play_copy(&mut self, copy: Arc<AudioBuffer>, secs: f64) {
+        if let Source::Sample(head) = &mut self.src {
+            head.swap(copy, secs);
+        }
     }
 
     /// A tempo change: what the voice counts in frames (its length, its clip's fades) takes `by` times as many.

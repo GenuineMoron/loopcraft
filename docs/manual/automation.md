@@ -110,7 +110,8 @@ Links are saved with the project. Controller moves are not undo steps.
 - Instrument knobs, channel pitch and channel note settings under automation change from note to
   note, not inside a held note.
 - Automation is read once per audio block.
-- A tempo curve moves the song and its export; samples stretched to tempo keep the stored tempo.
+- A tempo curve moves the song and its export. An audio clip of a sampler stretched to tempo follows
+  the curve; notes that play a stretched sampler, and a looping or reversed one, keep the stored tempo.
 - No envelope or peak controllers.
 - Recording automation was checked with a standing playhead only; controller links were checked
   with simulated controller messages, not hardware.

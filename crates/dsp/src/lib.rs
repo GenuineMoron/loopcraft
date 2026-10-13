@@ -18,7 +18,7 @@ pub use convolve::{BLOCK, Convolver, Impulse};
 pub use fft::Fft;
 pub use slice::{Onset, Slicing, onsets};
 pub use soundfont::{Preset, Region, SoundFont};
-pub use stretch::{MAX_RATIO, stretch};
+pub use stretch::{MAX_RATIO, Quality, stretch, warp};
 
 /// Decoded audio: one `Vec<f32>` per channel, all the same length.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -438,6 +438,13 @@ impl DelayLine {
         let a = self.buf.get(i).copied().unwrap_or(0.0);
         let b = self.buf.get((i + 1) % n).copied().unwrap_or(0.0);
         a + (b - a) * f
+    }
+
+    /// What was written a whole number of samples ago: [`DelayLine::read`] without the arithmetic
+    /// in between, for a caller that reads many.
+    pub fn tap(&self, delay: usize) -> f32 {
+        let n = self.buf.len();
+        self.buf.get((self.write + n - delay.clamp(1, n - 1)) % n).copied().unwrap_or(0.0)
     }
 
     pub fn write(&mut self, x: f32) {
