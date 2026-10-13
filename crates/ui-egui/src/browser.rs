@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 use crate::theme::{self as t, font, line};
 use crate::{LoopcraftApp, widgets};
 
-const TABS: [&str; 3] = ["ALL", "PROJECT", "PLUGINS"];
+const TABS: [&str; 4] = ["ALL", "PROJECT", "PLUGINS", "FILES"];
+const FILES: Color32 = Color32::from_rgb(170, 200, 214);
+/// How deep the file tree goes before a folder has to be added on its own.
+const MAX_DEPTH: usize = 8;
 const ROW: f32 = 23.0;
 const INDENT: f32 = 15.0;
 /// Section tints: each kind of content keeps its colour down the tree.
@@ -26,6 +29,8 @@ enum Glyph {
     Channel,
     Generator,
     Effect,
+    Audio,
+    Add,
 }
 
 /// A small original pictogram at `c`, about 12 px across.
@@ -56,6 +61,16 @@ fn glyph(p: &egui::Painter, kind: Glyph, c: Pos2, color: Color32) {
                 p.line_segment([c + vec2(x, -1.5), c + vec2(x, 2.0)], Stroke::new(1.0, color));
             }
         }
+        Glyph::Audio => {
+            for (i, h) in [3.0, 8.0, 5.0, 10.0, 4.0].into_iter().enumerate() {
+                let x = c.x - 5.0 + i as f32 * 2.5;
+                p.line_segment([pos2(x, c.y - h / 2.0), pos2(x, c.y + h / 2.0)], Stroke::new(1.4, color));
+            }
+        }
+        Glyph::Add => {
+            p.line_segment([c - vec2(4.5, 0.0), c + vec2(4.5, 0.0)], stroke);
+            p.line_segment([c - vec2(0.0, 4.5), c + vec2(0.0, 4.5)], stroke);
+        }
         Glyph::Effect => {
             let points: Vec<Pos2> =
                 [(-6.0, 0.0), (-3.5, -4.0), (-1.0, 4.0), (1.5, -4.0), (4.0, 4.0), (6.0, 0.0)].into_iter().map(|(x, y)| c + vec2(x, y)).collect();
@@ -66,7 +81,7 @@ fn glyph(p: &egui::Painter, kind: Glyph, c: Pos2, color: Color32) {
 
 /// One row of the tree. The lettering and icon ease towards white under the pointer and step
 /// down a pixel while pressed.
-fn row(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, depth: usize, kind: Glyph, text: &str, tint: Color32, selected: bool, bold: bool) -> bool {
+fn row(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, depth: usize, kind: Glyph, text: &str, tint: Color32, selected: bool, bold: bool) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let resp = widgets::hit(app, ui, id, rect, Sense::click(), "");
     let p = ui.painter();
@@ -81,13 +96,13 @@ fn row(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, depth: usize, kind: Glyph,
     glyph(p, kind, pos2(x + 7.0, rect.center().y + down), color);
     let face = if bold { t::display(13.5) } else { font(13.0) };
     p.with_clip_rect(rect).text(pos2(x + 20.0, rect.center().y + down), egui::Align2::LEFT_CENTER, text, face, color);
-    resp.clicked()
+    resp
 }
 
 /// A folder row: returns whether it is open, toggling on click.
 fn folder(app: &mut LoopcraftApp, ui: &mut Ui, key: &'static str, depth: usize, title: &str, tint: Color32) -> bool {
     let open = !app.browser_closed.contains(&key);
-    if row(app, ui, &format!("browser.folder.{key}"), depth, Glyph::Folder { open }, title, tint, false, true) {
+    if row(app, ui, &format!("browser.folder.{key}"), depth, Glyph::Folder { open }, title, tint, false, true).clicked() {
         if open {
             app.browser_closed.push(key);
         } else {
@@ -132,38 +147,112 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(body));
     egui::ScrollArea::vertical().id_salt("browser").auto_shrink(false).show(&mut inner, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        if tab != 2 && folder(app, ui, "project", 0, "Current project", PROJECT) {
+        if (tab == 0 || tab == 1) && folder(app, ui, "project", 0, "Current project", PROJECT) {
             if folder(app, ui, "patterns", 1, "Patterns", PATTERNS) {
                 for (i, pat) in project.patterns.iter().enumerate() {
-                    if row(app, ui, &format!("browser.pattern{i}"), 2, Glyph::Pattern, &pat.name, PATTERNS, app.session.pattern == i, false) {
+                    if row(app, ui, &format!("browser.pattern{i}"), 2, Glyph::Pattern, &pat.name, PATTERNS, app.session.pattern == i, false).clicked() {
                         action = Some(("pattern.select", json!({"pattern": i})));
                     }
                 }
             }
             if folder(app, ui, "channels", 1, "Channels", CHANNELS) {
                 for (i, ch) in project.channels.iter().enumerate() {
-                    if row(app, ui, &format!("browser.channel{i}"), 2, Glyph::Channel, &ch.name, CHANNELS, app.session.channel == i, false) {
+                    if row(app, ui, &format!("browser.channel{i}"), 2, Glyph::Channel, &ch.name, CHANNELS, app.session.channel == i, false).clicked() {
                         action = Some(("channel.select", json!({"channel": i})));
                     }
                 }
             }
         }
-        if tab != 1 && folder(app, ui, "plugins", 0, "Plugin database", PLUGINS) {
+        if (tab == 0 || tab == 2) && folder(app, ui, "plugins", 0, "Plugin database", PLUGINS) {
             for (key, title, tint, generators, icon, command) in [
                 ("generators", "Generators", PLUGINS, true, Glyph::Generator, "channel.add"),
                 ("effects", "Effects", EFFECTS, false, Glyph::Effect, "mixer.addEffect"),
             ] {
                 if folder(app, ui, key, 1, title, tint) {
                     for kind in PluginKind::ALL.iter().filter(|k| k.is_generator() == generators) {
-                        if row(app, ui, &format!("browser.plugin.{}", kind.id()), 2, icon, kind.label(), tint, false, false) {
+                        if row(app, ui, &format!("browser.plugin.{}", kind.id()), 2, icon, kind.label(), tint, false, false).clicked() {
                             action = Some((command, json!({"kind": kind.id()})));
                         }
                     }
                 }
             }
         }
+        if (tab == 0 || tab == 3) && folder(app, ui, "files", 0, "Files", FILES) {
+            files(app, ui);
+        }
     });
     if let Some((command, params)) = action {
         app.exec(command, params);
+    }
+}
+
+/// The folders the user has added, as a tree read from disk as it is opened. Audio files
+/// audition on a click and load into a new sampler channel on a double-click.
+fn files(app: &mut LoopcraftApp, ui: &mut Ui) {
+    let roots = loopcraft_engine::library::folders();
+    for root in &roots {
+        let name = std::path::Path::new(root).file_name().and_then(|n| n.to_str()).unwrap_or(root).to_string();
+        directory(app, ui, root, &name, 1, true);
+    }
+    if row(app, ui, "browser.addFolder", 1, Glyph::Add, "Add a folder…", t::TEXT_DIM(), false, false).clicked()
+        && let Some(path) = app.pick(crate::FileDialog::ExportFolder)
+    {
+        app.exec("browser.addFolder", json!({"path": path}));
+    }
+}
+
+fn directory(app: &mut LoopcraftApp, ui: &mut Ui, path: &str, name: &str, depth: usize, root: bool) {
+    let open = app.browser_listing.contains_key(path);
+    let resp = row(app, ui, &format!("browser.dir.{path}"), depth, Glyph::Folder { open }, name, FILES, false, true);
+    if resp.clicked() {
+        if open {
+            app.browser_listing.remove(path);
+        } else if let Some(listed) = app.exec("browser.list", json!({"path": path})) {
+            let entries = listed["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| Some((e["name"].as_str()?.to_string(), e["path"].as_str()?.to_string(), e["kind"].as_str()?.to_string())))
+                .collect();
+            app.browser_listing.insert(path.to_string(), entries);
+        }
+    }
+    if root && resp.secondary_clicked() {
+        app.exec("browser.removeFolder", json!({"path": path}));
+        app.browser_listing.remove(path);
+        return;
+    }
+    let Some(entries) = app.browser_listing.get(path).cloned() else { return };
+    for (name, full, kind) in entries {
+        if kind == "folder" {
+            if depth < MAX_DEPTH {
+                directory(app, ui, &full, &name, depth + 1, false);
+            }
+            continue;
+        }
+        let (icon, tint) = match kind.as_str() {
+            "audio" => (Glyph::Audio, FILES),
+            "midi" => (Glyph::Pattern, PATTERNS),
+            _ => (Glyph::Generator, PROJECT),
+        };
+        let resp = row(app, ui, &format!("browser.file.{full}"), depth + 1, icon, &name, tint, false, false);
+        if resp.double_clicked() {
+            match kind.as_str() {
+                "audio" => {
+                    app.exec("browser.stopPreview", json!({}));
+                    app.exec("file.importSample", json!({"path": full}));
+                }
+                "midi" => {
+                    app.exec("file.importMidi", json!({"path": full}));
+                }
+                // Opening replaces the project: never over unsaved work from a stray double-click.
+                _ if app.session.dirty => app.status = "Save or discard your changes before opening another project".into(),
+                _ => {
+                    app.exec("file.open", json!({"path": full}));
+                }
+            }
+        } else if resp.clicked() && kind == "audio" {
+            app.exec("browser.preview", json!({"path": full}));
+        }
     }
 }

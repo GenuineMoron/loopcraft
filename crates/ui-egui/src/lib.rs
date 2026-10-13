@@ -219,6 +219,8 @@ pub struct LoopcraftApp {
     pub(crate) browser_tab: usize,
     /// Browser folders the user has closed.
     pub(crate) browser_closed: Vec<&'static str>,
+    /// Listings of the browser folders that are open: name, path and kind of each entry.
+    pub(crate) browser_listing: std::collections::HashMap<String, Vec<(String, String, String)>>,
     prompt: Option<Prompt>,
     confirm: Option<Confirm>,
     /// The user already answered the unsaved-changes question for the next command.
@@ -263,6 +265,7 @@ impl LoopcraftApp {
             dock: Dock { side_width: rack::WIDTH + 12.0, top_tab: Panel::Playlist, floating: [false; 4], was_open: [false; 4] },
             browser_tab: 0,
             browser_closed: Vec::new(),
+            browser_listing: std::collections::HashMap::new(),
             prompt: None,
             confirm: None,
             confirmed: false,

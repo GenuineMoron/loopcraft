@@ -34,9 +34,10 @@ pub fn set_data_dir(dir: PathBuf) {
 
 /// Where the recovery copy lives: the folder given to [`set_data_dir`], else the platform's
 /// per-user data folder.
-fn path() -> Option<PathBuf> {
+/// LoopCraft's per-user data folder.
+pub(crate) fn data_dir() -> Option<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let dir = DATA_DIR
+    DATA_DIR
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
@@ -46,8 +47,11 @@ fn path() -> Option<PathBuf> {
         .or_else(|| var("XDG_DATA_HOME").map(|d| d.join("loopcraft")))
         .or_else(|| {
             var("HOME").map(|h| if cfg!(target_os = "macos") { h.join("Library/Application Support/LoopCraft") } else { h.join(".local/share/loopcraft") })
-        })?;
-    Some(dir.join("autosave.loopproj"))
+        })
+}
+
+fn path() -> Option<PathBuf> {
+    Some(data_dir()?.join("autosave.loopproj"))
 }
 
 /// The project left behind by a session that did not end cleanly, if any.
@@ -97,8 +101,9 @@ mod tests {
     /// One test: the data folder is process-global state.
     #[test]
     fn unsaved_work_survives_and_clean_ends_leave_nothing() {
-        let dir = std::env::temp_dir().join(format!("loopcraft-autosave-test-{}", std::process::id()));
-        set_data_dir(dir.clone());
+        // The crate's tests share one per-process data folder; this test owns the recovery copy in it.
+        let dir = data_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
         clear();
         let mut s = Session::default();
         assert!(!s.autosave().unwrap(), "nothing to save for a clean project");
@@ -127,6 +132,7 @@ mod tests {
 
         std::fs::write(dir.join("autosave.loopproj"), b"{ damaged").unwrap();
         assert!(recovery().is_none(), "a damaged copy is ignored, not fatal");
-        std::fs::remove_dir_all(&dir).unwrap();
+        clear();
+        std::fs::remove_file(saved.with_extension("loopproj")).unwrap();
     }
 }

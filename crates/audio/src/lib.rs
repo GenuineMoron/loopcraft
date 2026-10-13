@@ -66,6 +66,8 @@ pub struct Renderer {
     pub metronome: bool,
     /// Sounding clicks: frames until it starts, seconds elapsed, pitch.
     clicks: Vec<(usize, f32, f32)>,
+    /// A file being auditioned from the browser, and how far into it we are (in its frames).
+    preview: Option<(Arc<AudioBuffer>, f64)>,
 }
 
 impl Renderer {
@@ -88,6 +90,7 @@ impl Renderer {
             scope: Vec::new(),
             metronome: false,
             clicks: Vec::new(),
+            preview: None,
         }
     }
 
@@ -142,6 +145,11 @@ impl Renderer {
     }
 
     /// Starts a held note (keyboard, piano-roll preview); ends with [`Renderer::note_off`].
+    /// Auditions `audio` from its start, straight to the output; `None` stops it.
+    pub fn preview(&mut self, audio: Option<Arc<AudioBuffer>>) {
+        self.preview = audio.map(|a| (a, 0.0));
+    }
+
     pub fn note_on(&mut self, channel: usize, key: u8, vel: f32) {
         self.spawn(channel, key, vel, 0.0, 0, f64::INFINITY, 0.0);
     }
@@ -417,6 +425,19 @@ impl Renderer {
             }
             *t < 0.08
         });
+        // So does a browser preview.
+        if let Some((audio, at)) = &mut self.preview {
+            let step = f64::from(audio.sample_rate) / f64::from(self.sample_rate);
+            for (l, r) in l.iter_mut().zip(r.iter_mut()) {
+                let (a, b) = audio.frame_at(*at);
+                *l += a * 0.8;
+                *r += b * 0.8;
+                *at += step;
+            }
+            if *at >= audio.frames() as f64 {
+                self.preview = None;
+            }
+        }
         self.scope.clear();
         self.scope.extend(l.iter().zip(r.iter()).step_by((frames / 128).max(1)).take(128).map(|(a, b)| (a + b) * 0.5));
         for ((o, l), r) in out.chunks_exact_mut(2).zip(l.iter()).zip(r.iter()) {
