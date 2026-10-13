@@ -146,7 +146,7 @@ pub const CORE: &[Command] = &[
     cmd("playlist.addClip", "Add clip", "", "", "track? (0), start (ticks), pattern? | audio (channel index), len? (ticks)", playlist_add_clip),
     cmd("playlist.setClip", "Change clip", "", "", "clip, track?, start?, len?, offset?, muted?", playlist_set_clip),
     cmd("playlist.removeClip", "Delete clip", "", "", "clip", playlist_remove_clip),
-    cmd("playlist.track", "Track settings", "", "", "track, name?, muted?, color? (#rrggbb)", playlist_track),
+    cmd("playlist.track", "Track settings", "", "", "track, name?, muted?, color? (#rrggbb), locked? (to the content it holds)", playlist_track),
     cmd("playlist.resetEmptyTracks", "Reset empty playlist tracks", "Tools/Reset empty playlist tracks", "", "", playlist_reset_empty),
     cmd(
         "automation.add",
@@ -171,7 +171,7 @@ pub const CORE: &[Command] = &[
     cmd("mixer.select", "Select mixer track", "", "", "insert", mixer_select),
     cmd("mixer.addEffect", "Add effect", "", "", "insert?, kind (plugin id)", mixer_add_effect),
     cmd("mixer.removeEffect", "Remove effect", "", "", "insert?, slot", mixer_remove_effect),
-    cmd("mixer.effect", "Effect settings", "", "", "insert?, slot, enabled?, mix? (0–1), param? (id or index) + value?", mixer_effect),
+    cmd("mixer.effect", "Effect settings", "", "", "insert?, slot, enabled?, mix? (0–1), smart_disable?, param? (id or index) + value?", mixer_effect),
     cmd("view.browser", "Browser", "View/Browser", "Alt+F8", "open?", |s, p| toggle(s, p, |v| &mut v.browser)),
     cmd("view.channelRack", "Channel rack", "View/Channel rack", "F6", "open?", |s, p| toggle(s, p, |v| &mut v.channel_rack)),
     cmd("view.pianoRoll", "Piano roll", "View/Piano roll", "F7", "open?", |s, p| toggle(s, p, |v| &mut v.piano_roll)),
@@ -636,6 +636,17 @@ fn note_clear(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---- playlist ----
 
+/// Whether `track` takes a clip of `source`: a locked track takes only what it already holds.
+pub(crate) fn fits_track(project: &Project, track: usize, source: &ClipSource) -> Result<()> {
+    let locked = project.tracks.get(track).is_some_and(|t| t.locked);
+    if locked && !project.clips.iter().any(|c| c.track == track && c.source == *source) {
+        return Err(Error::BadParam(format!(
+            "track {track} is locked to its content: unlock it (playlist.track, playlist.unlockTracks) to put something else on it"
+        )));
+    }
+    Ok(())
+}
+
 fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let track = index(p, "track", 0)?;
     if track >= s.project.tracks.len() {
@@ -659,6 +670,7 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
         }
         (ClipSource::Pattern { index: i }, s.project.pattern_len(i))
     };
+    fits_track(&s.project, track, &source)?;
     let clips = &mut s.edit().clips;
     clips.push(Clip { track, start, len: tick(p, "len").unwrap_or(natural).max(1), offset: 0, source, muted: false, group: 0 });
     Ok(json!({"clip": clips.len() - 1}))
@@ -667,12 +679,17 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
 fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "clip")? as usize;
     let tracks = s.project.tracks.len();
-    let clip = s.edit().clips.get_mut(i).ok_or_else(|| missing("clip", i))?;
-    if p.get("track").is_some() {
-        let t = index(p, "track", 0)?;
+    let to = p.get("track").map(|_| index(p, "track", 0)).transpose()?;
+    if let (Some(t), Some(clip)) = (to, s.project.clips.get(i)) {
         if t >= tracks {
             return Err(missing("track", t));
         }
+        if t != clip.track {
+            fits_track(&s.project, t, &clip.source)?;
+        }
+    }
+    let clip = s.edit().clips.get_mut(i).ok_or_else(|| missing("clip", i))?;
+    if let Some(t) = to {
         clip.track = t;
     }
     if let Some(v) = tick(p, "start") {
@@ -702,8 +719,11 @@ fn playlist_remove_clip(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn playlist_track(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "track")? as usize;
-    let Track { name, color, muted } = s.edit().tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
+    let Track { name, color, muted, locked } = s.edit().tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
     set_common(p, name, color, muted)?;
+    if let Some(lock) = flag(p, "locked") {
+        *locked = lock;
+    }
     Ok(Value::Null)
 }
 
@@ -761,6 +781,9 @@ fn mixer_effect(s: &mut Session, p: &Value) -> Result<Value> {
         slot.enabled = e;
     }
     set_f32(p, "mix", &mut slot.mix, 0.0, 1.0);
+    if let Some(smart) = flag(p, "smart_disable") {
+        slot.smart_disable = smart;
+    }
     if p.get("param").is_some() {
         set_plugin_param(&mut slot.plugin, p)?;
     }

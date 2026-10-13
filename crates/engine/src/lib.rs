@@ -17,6 +17,7 @@ pub mod autosave;
 pub mod bounce;
 pub mod catalog;
 mod commands;
+pub mod composer;
 pub mod controllers;
 pub mod demo;
 pub mod library;
@@ -60,6 +61,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         views::COMMANDS,
         workspace::COMMANDS,
         controllers::COMMANDS,
+        composer::COMMANDS,
     ]
     .concat()
 });
@@ -135,6 +137,9 @@ pub struct View {
     pub tools: views::Tools,
     /// The file settings, the plugin manager or the background options: closed, or the one that is open.
     pub workspace: Option<workspace::Window>,
+    /// The riff machine and the chord progression tool, and what the Patterns menu asks of the
+    /// playlist and the browser.
+    pub composer: composer::State,
 }
 
 impl Default for View {
@@ -153,6 +158,7 @@ impl Default for View {
             touch_controller: false,
             tools: views::Tools::default(),
             workspace: None,
+            composer: composer::State::default(),
         }
     }
 }

@@ -587,6 +587,13 @@ fn search(app: &mut LoopcraftApp, ui: &mut Ui, bar: Rect, st: &mut State, hovere
         app.browser_closed.retain(|key| !open.contains(key) && !closed.contains(key));
         app.browser_closed.extend(closed);
     }
+    // Patterns ▸ Open in project browser: the project tab, with the pattern's row marked.
+    if let Some(pattern) = app.session.view.composer.browse.take() {
+        app.browser_tab = 1;
+        st.query.clear();
+        app.browser_closed.retain(|key| !["project", "patterns"].contains(key));
+        st.selected = format!("browser.pattern{pattern}");
+    }
     let focused = ui.memory(|m| m.has_focus(id));
     let field = Rect::from_min_max(pos2(well.left() + 22.0, well.top()), pos2(well.right() - 20.0, well.bottom()));
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(egui::Layout::left_to_right(egui::Align::Center)));

@@ -313,6 +313,38 @@ pub fn text_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, captio
     resp.clicked()
 }
 
+/// A drop-down showing `shown`: a click lists `options` with the `current` one marked, and the
+/// one picked is returned. Each entry registers as `<id>.<n>`.
+pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &str, options: &[&str], current: Option<usize>, hint: &str) -> Option<usize> {
+    let resp = hit(app, ui, id, rect, Sense::click(), hint);
+    let p = ui.painter();
+    button_face(p, rect, &resp, t::BUTTON(), false);
+    label(p, Rect::from_min_max(rect.min + vec2(8.0, 0.0), rect.max - vec2(20.0, 0.0)), shown, 12.0, t::TEXT());
+    let tip = rect.right_center() - vec2(12.0, -2.5);
+    p.add(Shape::convex_polygon(vec![tip - vec2(4.0, 5.0), tip + vec2(4.0, -5.0), tip], t::TEXT_DIM(), Stroke::NONE));
+    let mut picked = None;
+    egui::Popup::menu(&resp).show(|ui| {
+        for (n, name) in options.iter().enumerate() {
+            let item = ui.selectable_label(current == Some(n), *name);
+            app.register(&format!("{id}.{n}"), item.rect);
+            if item.clicked() {
+                picked = Some(n);
+                ui.close();
+            }
+        }
+    });
+    picked
+}
+
+/// A padlock: a body with a shackle over it.
+pub fn padlock(p: &egui::Painter, rect: Rect, color: Color32) {
+    let (c, s) = (rect.center(), rect.width().min(rect.height()) * 0.5);
+    p.rect_filled(Rect::from_min_max(pos2(c.x - s * 0.75, c.y - s * 0.1), pos2(c.x + s * 0.75, c.y + s)), 1.5, color);
+    let shackle: Vec<Pos2> =
+        (0..=8).map(|i| std::f32::consts::PI * (1.0 + i as f32 / 8.0)).map(|a| c + vec2(a.cos() * s * 0.45, -s * 0.1 + a.sin() * s * 0.8)).collect();
+    p.add(Shape::line(shackle, Stroke::new(1.5, color)));
+}
+
 /// Height of a line in the scrolling lists.
 pub const LINE: f32 = 24.0;
 

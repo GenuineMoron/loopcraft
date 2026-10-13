@@ -12,6 +12,7 @@ use loopcraft_project::{PluginKind, STEP};
 use serde_json::{Value, json};
 
 mod browser;
+mod composer;
 mod control;
 mod controllers;
 mod export;
@@ -1552,6 +1553,7 @@ impl LoopcraftApp {
         pickers::show(self, &ctx, ws, frame);
         workspace::show(self, &ctx, ws, frame);
         controllers::show(self, &ctx, ws, frame);
+        composer::show(self, &ctx, ws, frame);
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
