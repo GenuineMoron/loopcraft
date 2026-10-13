@@ -255,14 +255,17 @@ pub(crate) fn plugin_kind(p: &Value, generator: bool) -> Result<PluginKind> {
     })
 }
 
+/// The parameter of a `kind` plugin that `param` (its id or its index) names.
+pub(crate) fn param_index(kind: PluginKind, p: &Value) -> Option<usize> {
+    match p.get("param")? {
+        Value::String(id) => kind.param_index(id),
+        v => v.as_u64().map(|i| i as usize),
+    }
+}
+
 pub(crate) fn set_plugin_param(plugin: &mut Plugin, p: &Value) -> Result<()> {
     let value = need(p, "value")? as f32;
-    let i = match p.get("param") {
-        Some(Value::String(id)) => plugin.kind.param_index(id),
-        Some(v) => v.as_u64().map(|i| i as usize),
-        None => None,
-    };
-    match i {
+    match param_index(plugin.kind, p) {
         Some(i) if plugin.set(i, value) => Ok(()),
         _ => Err(Error::BadParam(format!("'param' must be one of: {}", plugin.kind.params().iter().map(|d| d.id).collect::<Vec<_>>().join(", ")))),
     }
@@ -1086,9 +1089,9 @@ fn automation_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Automatio
     s.edit().automation.get_mut(i).ok_or_else(|| missing("automation clip", i))
 }
 
-fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
-    let target: Target = serde_json::from_value(p.get("target").cloned().unwrap_or(Value::Null)).map_err(|e| Error::BadParam(format!("'target': {e}")))?;
-    let project = &s.project;
+/// What `target` is called, and where it stands on its curve scale (0–1) when that can be read
+/// back (the tempo, an instrument parameter); an error when the project has no such thing.
+pub(crate) fn describe_target(project: &Project, target: &Target) -> Result<(String, Option<f32>)> {
     let channel = |id: u32| project.channels.iter().find(|c| c.id == id).ok_or_else(|| Error::NotFound(format!("channel id {id}")));
     let param_of = |kind: PluginKind, param: usize| kind.params().get(param).ok_or_else(|| missing("parameter", param));
     let insert_name = |i: usize| {
@@ -1099,25 +1102,32 @@ fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
             .ok_or_else(|| missing("mixer track", i))
     };
     let slot = |i: usize, sl: usize| project.mixer.get(i).and_then(|m| m.effects.get(sl)).ok_or_else(|| missing("effect slot", sl));
-    // The clip's name, and the level a new one lies at: where a tempo or an instrument parameter
-    // stands now (so that making the clip changes nothing yet), else 0.8.
-    let (described, level) = match &target {
-        Target::ChannelVolume { channel: id } => (format!("{} volume", channel(*id)?.name), 0.8),
-        Target::ChannelPan { channel: id } => (format!("{} pan", channel(*id)?.name), 0.8),
-        Target::InsertVolume { insert } => (format!("{} volume", insert_name(*insert)?), 0.8),
-        Target::InsertPan { insert } => (format!("{} pan", insert_name(*insert)?), 0.8),
-        Target::EffectMix { insert, slot: sl } => (format!("{} mix", slot(*insert, *sl)?.plugin.kind.label()), 0.8),
+    Ok(match target {
+        Target::ChannelVolume { channel: id } => (format!("{} volume", channel(*id)?.name), None),
+        Target::ChannelPan { channel: id } => (format!("{} pan", channel(*id)?.name), None),
+        Target::InsertVolume { insert } => (format!("{} volume", insert_name(*insert)?), None),
+        Target::InsertPan { insert } => (format!("{} pan", insert_name(*insert)?), None),
+        Target::EffectMix { insert, slot: sl } => (format!("{} mix", slot(*insert, *sl)?.plugin.kind.label()), None),
         Target::EffectParam { insert, slot: sl, param } => {
             let kind = slot(*insert, *sl)?.plugin.kind;
-            (format!("{} {}", kind.label(), param_of(kind, *param)?.name), 0.8)
+            (format!("{} {}", kind.label(), param_of(kind, *param)?.name), None)
         }
         Target::ChannelParam { channel: id, param } => {
             let ch = channel(*id)?;
             let d = param_of(ch.plugin.kind, *param)?;
-            (format!("{} {}", ch.name, d.name), (ch.plugin.get(*param) - d.min) / (d.max - d.min).max(1e-9))
+            (format!("{} {}", ch.name, d.name), Some((ch.plugin.get(*param) - d.min) / (d.max - d.min).max(1e-9)))
         }
-        Target::Tempo => ("Tempo".to_string(), (project.tempo - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0)),
-    };
+        Target::Tempo => ("Tempo".to_string(), Some((project.tempo - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0))),
+    })
+}
+
+pub(crate) fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
+    let target: Target = serde_json::from_value(p.get("target").cloned().unwrap_or(Value::Null)).map_err(|e| Error::BadParam(format!("'target': {e}")))?;
+    let project = &s.project;
+    // The clip's name, and the level a new one lies at: where a tempo or an instrument parameter
+    // stands now (so that making the clip changes nothing yet), else 0.8.
+    let (described, level) = describe_target(project, &target)?;
+    let level = level.unwrap_or(0.8);
     let bars = project.song_len().div_ceil(project.bar_ticks()).max(4) * project.bar_ticks();
     let points = if p.get("points").is_some() { points_of(p)? } else { [0, bars].map(|tick| AutoPoint { tick, value: level.clamp(0.0, 1.0) }).to_vec() };
     let name = text(p, "name").map_or(described, |n| n.chars().take(64).collect());

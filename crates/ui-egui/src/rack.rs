@@ -8,7 +8,7 @@ use serde_json::json;
 
 use crate::theme::{self as t, font};
 use crate::widgets::{self, Icon};
-use crate::{LoopcraftApp, PluginTarget};
+use crate::{LoopcraftApp, PluginTarget, mixer};
 
 pub const WIDTH: f32 = 500.0;
 const ROW: f32 = 28.0;
@@ -212,10 +212,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let key = app.drag_key(&id("pan"));
             app.exec("channel.set", json!({"channel": i, "pan": v * 2.0 - 1.0, "drag": key}));
         }
+        mixer::target_menu(app, ui, &id("pan"), json!({"type": "channel-pan", "channel": ch.id}));
         if let Some(v) = widgets::knob(app, ui, &id("volume"), cell(49.0, 20.0, 20.0), ch.volume, 0.78, "Channel volume") {
             let key = app.drag_key(&id("volume"));
             app.exec("channel.set", json!({"channel": i, "volume": v, "drag": key}));
         }
+        mixer::target_menu(app, ui, &id("volume"), json!({"type": "channel-volume", "channel": ch.id}));
 
         let route = cell(72.0, 24.0, 18.0);
         let resp = widgets::hit(app, ui, &id("insert"), route, Sense::click_and_drag(), "Target mixer track: drag up or down");

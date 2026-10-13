@@ -180,12 +180,18 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
             let octaves = if d.min > 0.0 && d.max / d.min >= 500.0 { (d.max / d.min).log2() } else { 0.0 };
             let norm = |v: f32| if octaves > 0.0 { (v / d.min).log2() / octaves } else { (v - d.min) / (d.max - d.min).max(1e-9) };
             let knob = Rect::from_center_size(pos2(cell.center().x, cell.top() + 22.0), vec2(34.0, 34.0));
-            new = widgets::knob(app, ui, &id, knob, norm(value), norm(d.default), &format!("{}: drag, double-click to reset, right-click to automate", d.name))
-                .map(|n| if octaves > 0.0 { d.min * 2f32.powf(n * octaves) } else { d.min + n * (d.max - d.min) });
-            let tools = || [("Create automation clip", "automation.add", json!({"target": automation_target(app, target, i), "place": true}))];
-            if let Some((command, params)) = ui.ctx().read_response(egui::Id::new(id.as_str())).and_then(|resp| mixer::menu(&resp, tools)) {
-                app.exec(command, params);
-            }
+            new = widgets::knob(
+                app,
+                ui,
+                &id,
+                knob,
+                norm(value),
+                norm(d.default),
+                &format!("{}: drag, double-click to reset, right-click to automate or link a controller", d.name),
+            )
+            .map(|n| if octaves > 0.0 { d.min * 2f32.powf(n * octaves) } else { d.min + n * (d.max - d.min) });
+            let driven = automation_target(app, target, i);
+            mixer::target_menu(app, ui, &id, driven);
             if value.abs() >= 100.0 { format!("{value:.0}") } else { format!("{value:.2}") }
         } else {
             let selector = Rect::from_center_size(pos2(cell.center().x, cell.top() + 22.0), vec2(CELL.x - 8.0, 22.0));

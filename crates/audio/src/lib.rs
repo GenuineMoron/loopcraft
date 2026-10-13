@@ -497,6 +497,7 @@ impl Renderer {
                 markers: Vec::new(),
                 info: Default::default(),
                 title: String::new(),
+                controllers: Vec::new(),
                 ..*project
             });
             scratch.apply_automation(target, value);

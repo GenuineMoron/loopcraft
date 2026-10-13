@@ -13,7 +13,7 @@ use loopcraft_engine::prefs::{self, Tab};
 use loopcraft_engine::{COMMANDS, Theme};
 use serde_json::{Value, json};
 
-use crate::midi::{MidiInputHost, MidiNote};
+use crate::midi::{MidiEvent, MidiInputHost, MidiOutputHost};
 use crate::theme as t;
 use crate::widgets::{self, Icon};
 use crate::{AudioSettingsHost, LoopcraftApp, control};
@@ -37,8 +37,11 @@ pub(crate) struct State {
     midi: Option<Box<dyn MidiInputHost>>,
     /// The MIDI input ports last handed to the host to open.
     midi_applied: Option<BTreeSet<String>>,
-    /// Audio output, audio input and MIDI input names, listed when a device tab opens and on Rescan.
-    devices: Option<[Vec<String>; 3]>,
+    midi_out: Option<Box<dyn MidiOutputHost>>,
+    /// The MIDI output port last handed to the host to open.
+    midi_out_applied: Option<String>,
+    /// Audio output, audio input, MIDI input and MIDI output names, listed when a device tab opens and on Rescan.
+    devices: Option<[Vec<String>; 4]>,
     /// The command whose shortcut cell is waiting for a key combination.
     capture: Option<&'static str>,
     /// What the Keyboard tab's list is narrowed to.
@@ -62,6 +65,8 @@ impl State {
             opened: None,
             midi: None,
             midi_applied: None,
+            midi_out: None,
+            midi_out_applied: None,
             devices: None,
             capture: None,
             search: String::new(),
@@ -83,18 +88,31 @@ impl State {
         self.seen = None;
     }
 
+    /// The MIDI output port the saved preferences name opens from the first frame.
+    pub fn attach_midi_output(&mut self, host: Box<dyn MidiOutputHost>) {
+        self.midi_out = Some(host);
+        self.seen = None;
+    }
+
     pub fn persistent(&self) -> bool {
         self.host.is_some()
     }
 
-    /// The notes that arrived on the MIDI inputs since the last frame.
-    pub fn midi_notes(&mut self) -> Vec<MidiNote> {
+    /// What arrived on the MIDI inputs since the last frame.
+    pub fn midi_events(&mut self) -> Vec<MidiEvent> {
         self.midi.as_mut().map(|host| host.poll()).unwrap_or_default()
+    }
+
+    /// Sends one message to the MIDI output port, where there is one.
+    pub fn midi_send(&mut self, message: &[u8]) {
+        if let Some(host) = self.midi_out.as_mut() {
+            host.send(message);
+        }
     }
 
     /// Lists the audio and MIDI devices again and reopens them.
     fn rescan(&mut self) {
-        (self.devices, self.applied, self.midi_applied, self.seen) = (None, None, None, None);
+        (self.devices, self.applied, self.midi_applied, self.midi_out_applied, self.seen) = (None, None, None, None, None);
     }
 }
 
@@ -154,6 +172,14 @@ fn sync(app: &mut LoopcraftApp, ctx: &egui::Context) {
             app.status = format!("MIDI input: {e}");
         }
         app.settings.midi_applied = Some(prefs.midi_inputs.clone());
+    }
+    if app.settings.midi_out_applied.as_ref() != Some(&prefs.midi_output_port)
+        && let Some(midi) = app.settings.midi_out.as_mut()
+    {
+        if let Err(e) = midi.open(&prefs.midi_output_port) {
+            app.status = format!("MIDI output: {e}");
+        }
+        app.settings.midi_out_applied = Some(prefs.midi_output_port.clone());
     }
     let audio = json!([prefs.output_device, prefs.input_device, prefs.buffer_size, prefs.sample_rate]);
     if app.settings.applied.as_ref() == Some(&audio) {
@@ -258,16 +284,19 @@ fn numbers(values: &[u32], default: &str, unit: &str) -> Vec<(String, Value)> {
     values.iter().map(|v| (if *v == 0 { default.to_string() } else { format!("{v} {unit}") }, json!(v))).collect()
 }
 
-fn devices(names: &[String]) -> Vec<(String, Value)> {
-    std::iter::once(("System default".to_string(), json!(""))).chain(names.iter().map(|n| (n.clone(), json!(n)))).collect()
+/// The choices of a device drop-down: `none` (what an empty name means), then the devices.
+fn devices(none: &str, names: &[String]) -> Vec<(String, Value)> {
+    std::iter::once((none.to_string(), json!(""))).chain(names.iter().map(|n| (n.clone(), json!(n)))).collect()
 }
 
-/// The device names (audio outputs, audio inputs, MIDI inputs), asked of the hosts when a device
-/// tab opens and on Rescan.
-fn listed(state: &mut State) -> &[Vec<String>; 3] {
+/// The device names (audio outputs, audio inputs, MIDI inputs, MIDI outputs), asked of the hosts
+/// when a device tab opens and on Rescan.
+fn listed(state: &mut State) -> &[Vec<String>; 4] {
     state.devices.get_or_insert_with(|| {
         let [outputs, inputs] = state.host.as_ref().map(|h| [h.outputs(), h.inputs()]).unwrap_or_default();
-        [outputs, inputs, state.midi.as_ref().map(|m| m.ports()).unwrap_or_default()]
+        let midi = [state.midi.as_ref().map(|m| m.ports()), state.midi_out.as_ref().map(|m| m.ports())].map(Option::unwrap_or_default);
+        let [midi_inputs, midi_outputs] = midi;
+        [outputs, inputs, midi_inputs, midi_outputs]
     })
 }
 
@@ -295,7 +324,7 @@ fn list(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, area: Rect, count: usize,
 
 fn audio(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     let listed = listed(&mut app.settings);
-    let (outputs, inputs) = (devices(&listed[0]), devices(&listed[1]));
+    let (outputs, inputs) = (devices("System default", &listed[0]), devices("System default", &listed[1]));
     choice(app, ui, "settings.audio.output", rows.next(ui, "Output device"), "output_device", current, &outputs, "The device LoopCraft plays through");
     choice(app, ui, "settings.audio.input", rows.next(ui, "Input device"), "input_device", current, &inputs, "The device audio is recorded from");
     let sizes = numbers(&[0, 64, 128, 256, 512, 1024, 2048, 4096], "Device default", "frames");
@@ -351,10 +380,11 @@ fn audio(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
 }
 
 /// The MIDI input ports, each with its on/off light. A port that is switched on but not connected
-/// stays listed, so that it can be switched off.
+/// stays listed, so that it can be switched off. Below them, the output port that notes and clock
+/// are sent to (Options ▸ Enable MIDI output and Enable MIDI master sync).
 fn midi(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, current: &Value) {
     let enabled: BTreeSet<&str> = current["midi_inputs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let connected = listed(&mut app.settings)[2].clone();
+    let [_, _, connected, outputs] = listed(&mut app.settings).clone();
     let ports: Vec<(&str, bool)> = connected
         .iter()
         .map(|name| (name.as_str(), true))
@@ -380,7 +410,9 @@ fn midi(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, current: &Value) {
         let (caption, color) = if connected { (name.to_string(), t::TEXT()) } else { (format!("{name} (not connected)"), t::TEXT_DIM()) };
         widgets::label(ui.painter(), text, &caption, 12.0, color);
     });
-    let at = Rect::from_min_size(pos2(foot.center().x, foot.bottom() - 24.0), vec2(foot.width() / 2.0, 24.0));
+    let (output, at) = foot.with_min_y(foot.bottom() - 24.0).split_left_right_at_fraction(0.5);
+    let hint = "The MIDI output port: notes and clock go there when Options > Enable MIDI output and Enable MIDI master sync are on";
+    choice(app, ui, "settings.midi.output", output.shrink2(vec2(3.0, 0.0)), "midi_output_port", current, &devices("No MIDI output", &outputs), hint);
     rescan(app, ui, "settings.midi.rescan", at.shrink2(vec2(3.0, 0.0)));
 }
 
@@ -651,9 +683,9 @@ mod tests {
             if ports.contains("Busy") { Err("Busy: in use".into()) } else { Ok(()) }
         }
 
-        fn poll(&mut self) -> Vec<MidiNote> {
+        fn poll(&mut self) -> Vec<MidiEvent> {
             let open = self.open.borrow();
-            self.sent.borrow_mut().drain(..).filter(|(port, _)| open.contains(*port)).filter_map(|(_, message)| MidiNote::parse(&message)).collect()
+            self.sent.borrow_mut().drain(..).filter(|(port, _)| open.contains(*port)).filter_map(|(_, message)| MidiEvent::parse(&message)).collect()
         }
     }
 

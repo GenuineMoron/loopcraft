@@ -1,8 +1,11 @@
-//! MIDI input: the seam a host with MIDI ports fills in, and the one message LoopCraft takes from
-//! a port. Notes are parsed from the MIDI 1.0 channel-voice messages; everything else a keyboard
-//! sends (controllers, pitch bend, clock) is ignored for now.
+//! MIDI input and output: the seams a host with MIDI ports fills in, and the messages LoopCraft
+//! takes from a port. Notes, control changes and the pitch wheel are parsed from the MIDI 1.0
+//! channel-voice messages; everything else a keyboard sends (aftertouch, program changes, clock)
+//! is ignored.
 
 use std::collections::BTreeSet;
+
+use loopcraft_project::PITCH_BEND;
 
 /// A key going down or up on a MIDI keyboard, whatever its MIDI channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +33,49 @@ impl MidiNote {
     }
 }
 
+/// A controller that moved: a knob, a slider, a pedal or the pitch wheel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MidiControl {
+    /// The MIDI channel, 0..=15.
+    pub channel: u8,
+    /// The controller number, 0..=119; [`PITCH_BEND`] for the pitch wheel.
+    pub cc: u8,
+    /// Where it stands, 0..1.
+    pub value: f32,
+}
+
+impl MidiControl {
+    /// As [`MidiNote::parse`], for a control change or a pitch bend. Controllers 120..=127 are
+    /// channel mode messages (all notes off and the like), not controls.
+    pub fn parse(message: &[u8]) -> Option<MidiControl> {
+        let (&status, &a, &b) = (message.first()?, message.get(1)?, message.get(2)?);
+        if a > 127 || b > 127 {
+            return None;
+        }
+        let (cc, value) = match status & 0xF0 {
+            0xB0 if a < 120 => (a, f32::from(b) / 127.0),
+            // Fourteen bits, the low seven first.
+            0xE0 => (PITCH_BEND, f32::from(u16::from(b) << 7 | u16::from(a)) / 16383.0),
+            _ => return None,
+        };
+        Some(MidiControl { channel: status & 0x0F, cc, value })
+    }
+}
+
+/// What LoopCraft takes from a MIDI input port.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MidiEvent {
+    Note(MidiNote),
+    Control(MidiControl),
+}
+
+impl MidiEvent {
+    /// One complete message as a port delivers it; `None` for everything that is not taken.
+    pub fn parse(message: &[u8]) -> Option<MidiEvent> {
+        MidiNote::parse(message).map(MidiEvent::Note).or_else(|| MidiControl::parse(message).map(MidiEvent::Control))
+    }
+}
+
 /// The system's MIDI input ports, supplied by hosts that have them.
 pub trait MidiInputHost {
     /// The names of the ports that are connected.
@@ -37,8 +83,19 @@ pub trait MidiInputHost {
     /// Closes what is open, then opens the named ports. A name that is not connected is skipped;
     /// a port that is there but will not open is the error.
     fn open(&mut self, ports: &BTreeSet<String>) -> Result<(), String>;
-    /// The notes that arrived on the open ports since the last call, in order.
-    fn poll(&mut self) -> Vec<MidiNote>;
+    /// What arrived on the open ports since the last call, in order.
+    fn poll(&mut self) -> Vec<MidiEvent>;
+}
+
+/// The system's MIDI output ports, supplied by hosts that have them.
+pub trait MidiOutputHost {
+    /// The names of the ports that are connected.
+    fn ports(&self) -> Vec<String>;
+    /// Closes what is open, then opens the named port; an empty name leaves the output closed. A
+    /// name that is not connected is skipped; a port that is there but will not open is the error.
+    fn open(&mut self, port: &str) -> Result<(), String>;
+    /// Sends one complete message (status byte first) to the open port; nothing when none is open.
+    fn send(&mut self, message: &[u8]);
 }
 
 #[cfg(test)]
@@ -56,6 +113,19 @@ mod tests {
             [&[][..], &[0x90], &[0x90, 60], &[0xB0, 7, 100], &[0xE0, 0, 64], &[0xF8], &[0xF0, 1, 2, 0xF7], &[60, 100, 0], &[0x90, 200, 100], &[0x90, 60, 128]]
         {
             assert_eq!(MidiNote::parse(ignored), None, "{ignored:?}");
+        }
+    }
+
+    #[test]
+    fn controllers_and_the_pitch_wheel_are_taken_with_their_channel() {
+        let control = |channel, cc, value| Some(MidiEvent::Control(MidiControl { channel, cc, value }));
+        assert_eq!(MidiEvent::parse(&[0xB0, 7, 127]), control(0, 7, 1.0));
+        assert_eq!(MidiEvent::parse(&[0xB3, 74, 0]), control(3, 74, 0.0));
+        assert_eq!(MidiEvent::parse(&[0xE1, 0x7F, 0x7F]), control(1, PITCH_BEND, 1.0));
+        assert_eq!(MidiEvent::parse(&[0xE0, 0, 0]), control(0, PITCH_BEND, 0.0));
+        assert_eq!(MidiEvent::parse(&[0x90, 60, 100]), Some(MidiEvent::Note(MidiNote { key: 60, vel: 100 })));
+        for ignored in [&[0xB0, 123, 0][..], &[0xB0, 7], &[0xB0, 7, 200], &[0xE0, 200, 0], &[0xC0, 5, 0], &[0xD0, 64, 0], &[0xF8]] {
+            assert_eq!(MidiEvent::parse(ignored), None, "{ignored:?}");
         }
     }
 }

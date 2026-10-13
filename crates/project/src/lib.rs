@@ -195,6 +195,18 @@ impl Target {
     }
 }
 
+/// The controller number a [`ControllerLink`] uses for the pitch-bend wheel (above the 0..=127 of control changes).
+pub const PITCH_BEND: u8 = 128;
+
+/// A hardware controller driving a parameter: the control change `cc` (or [`PITCH_BEND`]) on MIDI
+/// channel `channel` (0..=15) moves `target` across its range.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ControllerLink {
+    pub channel: u8,
+    pub cc: u8,
+    pub target: Target,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AutoPoint {
     pub tick: Tick,
@@ -385,6 +397,9 @@ pub struct Project {
     pub info: ProjectInfo,
     /// Insert 0 is the master.
     pub mixer: Vec<Insert>,
+    /// MIDI remote control: which controller moves which parameter. Kept with the project, as the
+    /// targets are its channels and mixer tracks.
+    pub controllers: Vec<ControllerLink>,
 }
 
 /// The note values a beat can be: whole, half, quarter, eighth, sixteenth.
@@ -409,6 +424,7 @@ impl Default for Project {
             markers: Vec::new(),
             info: ProjectInfo::default(),
             mixer: vec![Insert::default(); DEFAULT_INSERTS],
+            controllers: Vec::new(),
         };
         for (i, (name, kind)) in [("Kick", 0.0), ("Clap", 2.0), ("Hat", 3.0), ("Snare", 1.0)].into_iter().enumerate() {
             let mut plugin = Plugin::new(PluginKind::DrumSynth);
