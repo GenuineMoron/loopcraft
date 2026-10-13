@@ -33,7 +33,8 @@ jobs:
           release: "14.3"
           usesh: true
           cpu: 4
-          mem: 12288
+          # The hosted runner has about 7 GB to give: more and the VM never boots.
+          mem: 6144
           # Nothing to bring back; copying the target dir out of the VM fails on large builds.
           copyback: false
           prepare: |

@@ -268,7 +268,8 @@ jobs:
           release: "14.3"
           usesh: true
           cpu: 4
-          mem: 12288
+          # The hosted runner has about 7 GB to give: more and the VM never boots.
+          mem: 6144
           # Passed into the VM by name; never templated into the script below.
           envs: "LOOPCRAFT_VERSION LOOPCRAFT_BUILD_DATE LOOPCRAFT_BUILD_SHA INPUT_VERSION"
           # The FreeBSD CI packages (alsa-lib for cpal), plus bash for the packaging script.
@@ -280,8 +281,8 @@ jobs:
             . "$HOME/.cargo/env"
             git config --global --add safe.directory "$PWD"
             # Build outside the checkout so only dist/ is copied back out of the VM (copying the
-            # target dir back fails on large builds). 4 jobs: more runs the VM out of memory.
-            export CARGO_TARGET_DIR=/var/tmp/loopcraft-target CARGO_BUILD_JOBS=4
+            # target dir back fails on large builds). 2 jobs: more runs the VM out of memory.
+            export CARGO_TARGET_DIR=/var/tmp/loopcraft-target CARGO_BUILD_JOBS=2
             if [ -n "$INPUT_VERSION" ]; then cargo xtask version "$LOOPCRAFT_VERSION"; fi
             bash packaging/freebsd/package.sh
             tar -tzf dist/release/loopcraft-*-freebsd-x86_64.tar.gz \
