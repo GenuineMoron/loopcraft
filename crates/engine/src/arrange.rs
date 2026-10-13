@@ -22,6 +22,15 @@ pub const COMMANDS: &[Command] = &[
     cmd("channel.routeToFree", "Route to free mixer track", "", "", "channel?", route_to_free),
     cmd("options.project", "Project settings", "", "", "title?, beats_per_bar? (1–32)", project_settings),
     cmd("view.tempoTapper", "Tap tempo", "View/Tap tempo", "Ctrl+Shift+T", "seconds (a clock reading; tap again within two seconds)", tap_tempo),
+    cmd("view.undoHistory", "Undo history", "View/Undo history", "", "", |s, _| {
+        // The history is a folder of the browser's project tree.
+        s.view.browser = true;
+        Ok(Value::Null)
+    }),
+    cmd("edit.history", "Undo history", "", "", "", |s, _| {
+        let (undo, redo) = s.history();
+        Ok(json!({"undo": undo, "redo": redo}))
+    }),
     cmd("channel.selectUnused", "Select unused channels", "Tools/Select unused channels", "", "", select_unused),
 ];
 

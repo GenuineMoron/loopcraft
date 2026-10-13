@@ -365,3 +365,17 @@ fn stems_export_one_file_per_sounding_channel() {
     assert_eq!(run(&mut s, "help.about", json!({}))["open"], true);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn history_is_labelled_and_can_be_walked() {
+    let mut s = Session::default();
+    run(&mut s, "transport.tempo", json!({"bpm": 100}));
+    run(&mut s, "channel.step", json!({"step": 1}));
+    run(&mut s, "pattern.add", json!({}));
+    assert_eq!(s.history(), (vec!["Set tempo", "Toggle step", "New pattern"], vec![]));
+    assert_eq!(run(&mut s, "edit.step", json!({"steps": -2}))["moved"], 2);
+    assert_eq!(run(&mut s, "edit.history", json!({})), json!({"undo": ["Set tempo"], "redo": ["Toggle step", "New pattern"]}));
+    assert_eq!(s.project.patterns.len(), 1);
+    assert_eq!(run(&mut s, "edit.step", json!({"steps": 99}))["moved"], 2);
+    assert_eq!(s.project.patterns.len(), 2);
+}

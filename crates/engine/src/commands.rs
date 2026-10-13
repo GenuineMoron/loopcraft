@@ -72,6 +72,11 @@ pub const CORE: &[Command] = &[
     cmd("file.importSample", "Audio file…", "File/Import/Audio file…", "", "path, name?", file_import_sample),
     no_history(cmd("file.openDemo", "Open demo project", "File/Open demo project", "", "", file_open_demo)),
     no_history(cmd("edit.undo", "Undo", "Edit/Undo", "Ctrl+Z", "", |s, _| Ok(json!({"changed": s.step_history(true)})))),
+    no_history(cmd("edit.step", "Step through history", "", "", "steps (negative undoes, positive redoes)", |s, p| {
+        let steps = need(p, "steps")? as i64;
+        let done = (0..steps.unsigned_abs().min(1000)).take_while(|_| s.step_history(steps < 0)).count();
+        Ok(json!({"moved": done}))
+    })),
     no_history(cmd("edit.redo", "Redo", "Edit/Redo", "Ctrl+Shift+Z", "", |s, _| Ok(json!({"changed": s.step_history(false)})))),
     cmd("transport.play", "Play", "", "", "", |s, _| transport(s, Some(true))),
     cmd("transport.stop", "Stop", "", "", "", |s, _| transport(s, Some(false))),

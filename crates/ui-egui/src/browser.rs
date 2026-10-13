@@ -10,6 +10,7 @@ use crate::theme::{self as t, font, line};
 use crate::{LoopcraftApp, widgets};
 
 const TABS: [&str; 4] = ["ALL", "PROJECT", "PLUGINS", "FILES"];
+const HISTORY: Color32 = Color32::from_rgb(214, 170, 200);
 const FILES: Color32 = Color32::from_rgb(170, 200, 214);
 /// How deep the file tree goes before a folder has to be added on its own.
 const MAX_DEPTH: usize = 8;
@@ -31,6 +32,7 @@ enum Glyph {
     Effect,
     Audio,
     Add,
+    History,
 }
 
 /// A small original pictogram at `c`, about 12 px across.
@@ -66,6 +68,11 @@ fn glyph(p: &egui::Painter, kind: Glyph, c: Pos2, color: Color32) {
                 let x = c.x - 5.0 + i as f32 * 2.5;
                 p.line_segment([pos2(x, c.y - h / 2.0), pos2(x, c.y + h / 2.0)], Stroke::new(1.4, color));
             }
+        }
+        Glyph::History => {
+            p.circle_stroke(c, 4.5, stroke);
+            p.line_segment([c, c + vec2(0.0, -3.0)], Stroke::new(1.0, color));
+            p.line_segment([c, c + vec2(2.5, 0.0)], Stroke::new(1.0, color));
         }
         Glyph::Add => {
             p.line_segment([c - vec2(4.5, 0.0), c + vec2(4.5, 0.0)], stroke);
@@ -152,6 +159,24 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
                 for (i, pat) in project.patterns.iter().enumerate() {
                     if row(app, ui, &format!("browser.pattern{i}"), 2, Glyph::Pattern, &pat.name, PATTERNS, app.session.pattern == i, false).clicked() {
                         action = Some(("pattern.select", json!({"pattern": i})));
+                    }
+                }
+            }
+            // Undo history: every step by name. Click one to return to just after it.
+            if folder(app, ui, "history", 1, "History", HISTORY) {
+                let (undo, redo) = app.session.history();
+                let done = undo.len();
+                if row(app, ui, "browser.history.start", 2, Glyph::History, "Project as opened", HISTORY, done == 0, false).clicked() && done > 0 {
+                    action = Some(("edit.step", json!({"steps": -(done as i64)})));
+                }
+                for (i, label) in undo.iter().enumerate() {
+                    if row(app, ui, &format!("browser.history.{i}"), 2, Glyph::History, label, HISTORY, i + 1 == done, false).clicked() && i + 1 != done {
+                        action = Some(("edit.step", json!({"steps": -((done - 1 - i) as i64)})));
+                    }
+                }
+                for (j, label) in redo.iter().enumerate() {
+                    if row(app, ui, &format!("browser.history.redo{j}"), 2, Glyph::History, label, t::TEXT_DIM().gamma_multiply(0.6), false, false).clicked() {
+                        action = Some(("edit.step", json!({"steps": j as i64 + 1})));
                     }
                 }
             }

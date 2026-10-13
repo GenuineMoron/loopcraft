@@ -116,8 +116,9 @@ pub const DEFAULT_SAMPLE_RATE: f32 = 48000.0;
 
 pub struct Session {
     pub project: Arc<Project>,
-    undo: Vec<Arc<Project>>,
-    redo: Vec<Arc<Project>>,
+    /// Earlier states, oldest first, each with the label of the command that left it.
+    undo: Vec<(Arc<Project>, &'static str)>,
+    redo: Vec<(Arc<Project>, &'static str)>,
     /// Shared with the audio callback.
     pub renderer: Arc<Mutex<Renderer>>,
     bank: Arc<SampleBank>,
@@ -248,14 +249,19 @@ impl Session {
         !self.undo.is_empty()
     }
 
+    /// What can be undone (oldest first) and redone (next first), by command label.
+    pub fn history(&self) -> (Vec<&'static str>, Vec<&'static str>) {
+        (self.undo.iter().map(|e| e.1).collect(), self.redo.iter().rev().map(|e| e.1).collect())
+    }
+
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
 
     pub(crate) fn step_history(&mut self, back: bool) -> bool {
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
-        let Some(p) = from.pop() else { return false };
-        to.push(std::mem::replace(&mut self.project, p));
+        let Some((p, label)) = from.pop() else { return false };
+        to.push((std::mem::replace(&mut self.project, p), label));
         self.dirty = true;
         true
     }
@@ -286,7 +292,7 @@ impl Session {
             if cmd.history {
                 let drag = params.get("drag").and_then(Value::as_str).map(|d| format!("{id}:{d}"));
                 if drag.is_none() || drag != self.last_drag {
-                    self.undo.push(before);
+                    self.undo.push((before, cmd.label));
                     if self.undo.len() > UNDO_LIMIT {
                         self.undo.remove(0);
                     }
