@@ -5,7 +5,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{BEAT_UNITS, Channel, ChannelSettings, ClipSource, LFO_BEAT_RANGE, LFO_HZ_RANGE, MAX_PATTERN_BARS, MAX_STEPS, PITCH_BEND, PITCH_RANGE};
+use crate::{
+    BEAT_UNITS, CLIP_FINE, CLIP_STRETCH, CLIP_TRANSPOSE, Channel, ChannelSettings, ClipSource, LFO_BEAT_RANGE, LFO_HZ_RANGE, MAX_PATTERN_BARS, MAX_STEPS,
+    PITCH_BEND, PITCH_RANGE,
+};
 use crate::{Insert, Pattern, Plugin, PluginKind, Project, TEMPO_RANGE, Target, Tick};
 
 /// The file format this build writes. A file from a later one loads with a warning: what this
@@ -287,6 +290,10 @@ impl Project {
                 r.tick(tick, min, "a playlist clip's position or length out of its range was brought into it");
             }
             r.float(&mut clip.audio.gain, CLIP_GAIN_DB, 0.0, "a clip gain out of its range was brought into it");
+            let pitch = "a clip's stretch or pitch out of its range was brought into it";
+            r.float(&mut clip.audio.stretch, CLIP_STRETCH, 1.0, pitch);
+            r.float(&mut clip.audio.transpose, (-CLIP_TRANSPOSE, CLIP_TRANSPOSE), 0.0, pitch);
+            r.float(&mut clip.audio.fine, (-CLIP_FINE, CLIP_FINE), 0.0, pitch);
         }
         for marker in &mut self.markers {
             r.tick(&mut marker.tick, 0, "a marker past the end of time was moved to it");

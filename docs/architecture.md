@@ -61,6 +61,22 @@ An effect that keeps time with the song (the volume shaper, the stutter) is told
 is as the block starts and how fast it moves, and has no clock of its own: a bar is the same on every
 pass and in every render.
 
+### Audio clips
+
+An audio clip starts a sampler voice on its channel and shapes it (`Voice::shape`): a gain, and a
+fade at each end along one of three curves (`FadeCurve`; the straight one is the ramp it always
+was, to the bit). A clip with a pitch of its own is resampled by its voice. One with a stretch of
+its own plays a stretched copy of the sample, which is slow to make, so the renderer never makes
+it: `Stretched` (`crates/audio/src/stretch.rs`) holds the copies a project asks for, by sample,
+length, pitch and quality, so clips stretched alike share one; whoever owns the renderer builds
+them (the session on a worker, an offline render before its first block) and a block only looks
+one up. A clip that has none of this starts the voice any note would, and renders as it did before
+clips had any of it.
+
+A frozen track (`playlist.freezeTrack`) is serde data like the rest: the rendered audio's clip and
+the clips it stands for carry the id of the channel that plays it (`AudioProps::frozen`), the
+latter muted, so unfreezing needs no undo history.
+
 ### Plugin delay compensation
 
 An effect that looks ahead delays what passes through it, and says by how much for the settings it

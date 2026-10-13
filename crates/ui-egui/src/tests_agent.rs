@@ -871,6 +871,9 @@ fn an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels() {
     let menu = rig.rect("playlist.clip0.menu").center();
     rig.click_at(menu, json!({}));
     rig.click("playlist.menu.consolidate");
+    // The dialog asks for a tail and whether the effects are in it; as it opens, none and yes.
+    assert!(rig.has("piano.dialog.tail") && rig.has("piano.dialog.effects"));
+    rig.click("piano.dialog.go");
     finish(&mut rig);
     let clips = rig.app().session.project.clips.clone();
     assert!(clips.len() == 1 && matches!(clips[0].source, loopcraft_project::ClipSource::Audio { .. }), "{} {clips:?}", rig.app().status);

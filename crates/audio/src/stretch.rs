@@ -12,11 +12,18 @@
 //! as it stands and found again by it: it is kept while the curve and the clip stay as they are.
 //! shortcut: a looping or reversed sampler and a reversed clip keep the stored tempo's copy under
 //! a tempo curve; unroll the loop (or mirror the curve) into the clip's copy if that is missed.
+//!
+//! An audio clip with a stretch of its own (`AudioProps::stretch`) plays a copy as well, whatever
+//! its sampler's stretch is set to: the sample made that many times as long (on top of what the
+//! sampler's own stretch makes of it), with the clip's own pitch in it, so the length holds. Such
+//! a copy is found by what it was made as, so clips stretched alike share one.
+//! shortcut: a clip with a stretch of its own does not follow a tempo curve (it keeps the stored
+//! tempo's length); bend its copy along the curve too if that is missed.
 
 use std::sync::Arc;
 
 use loopcraft_dsp::{AudioBuffer, MAX_RATIO, Quality};
-use loopcraft_project::{Clip, ClipSource, PPQ, Plugin, PluginKind, Project, Tick, sampler};
+use loopcraft_project::{AudioProps, CLIP_STRETCH, Clip, ClipSource, PPQ, Plugin, PluginKind, Project, Tick, sampler};
 
 use crate::{SampleBank, key_ratio, sane_tempo, span_time};
 
@@ -85,11 +92,26 @@ impl Recipe {
     }
 }
 
+/// The quality the sampler stretches at.
+fn quality(p: &Plugin) -> Quality {
+    if p.get(sampler::QUALITY) >= 0.5 { Quality::Rhythmic } else { Quality::Tonal }
+}
+
 /// The sampler's own tempo (0 when unknown), its pitch as a factor and its quality, while its stretch is on.
 fn stretching(p: &Plugin) -> Option<(f64, f64, Quality)> {
-    let quality = if p.get(sampler::QUALITY) >= 0.5 { Quality::Rhythmic } else { Quality::Tonal };
     let on = p.kind == PluginKind::Sampler && p.get(sampler::STRETCH) >= 0.5;
-    on.then(|| (f64::from(p.get(sampler::TEMPO)), f64::from(key_ratio(p.get(sampler::PITCH))), quality))
+    on.then(|| (f64::from(p.get(sampler::TEMPO)), f64::from(key_ratio(p.get(sampler::PITCH))), quality(p)))
+}
+
+/// How a clip with a stretch of its own plays the plugin's sample at `tempo`: what the sampler
+/// makes of it, as many times as long again and at the clip's pitch. `None` for a clip without one.
+fn own(p: &Plugin, audio: &AudioProps, tempo: f32) -> Option<Recipe> {
+    if p.kind != PluginKind::Sampler || !audio.stretched() {
+        return None;
+    }
+    let (time, pitch) = factors(p, tempo).map_or((1.0, 1.0), |whole| (whole.time, whole.pitch));
+    let stretch = f64::from(audio.stretch.clamp(CLIP_STRETCH.0, CLIP_STRETCH.1));
+    Some(Recipe { time: time * stretch, pitch: pitch * audio.pitch(), quality: quality(p), bend: None })
 }
 
 /// How the plugin's sample is to play at `tempo`; `None` when it plays as it is.
@@ -104,7 +126,7 @@ fn factors(p: &Plugin, tempo: f32) -> Option<Recipe> {
 fn bent(project: &Project, clip: &Clip, channel: u32, p: &Plugin, source: &AudioBuffer) -> Option<Recipe> {
     let (own, pitch, quality) = stretching(p).filter(|(own, ..)| *own > 0.0)?;
     let knots = clip.len.div_ceil(KNOT);
-    if p.get(sampler::LOOP) >= 0.5 || p.get(sampler::REVERSE) >= 0.5 || clip.audio.reversed || knots > MAX_KNOTS {
+    if p.get(sampler::LOOP) >= 0.5 || p.get(sampler::REVERSE) >= 0.5 || clip.audio.reversed || clip.audio.stretched() || knots > MAX_KNOTS {
         return None;
     }
     let (start, stored) = (f64::from(clip.start), f64::from(sane_tempo(project.tempo)));
@@ -131,7 +153,7 @@ fn wanted<'a>(project: &'a Project, bank: &'a SampleBank) -> impl Iterator<Item 
         let ClipSource::Audio { channel } = clip.source else { return None };
         let plugin = &project.channels.iter().find(|ch| ch.id == channel)?.plugin;
         let source = bank.get(&plugin.sample)?;
-        Some((source, bent(project, clip, channel, plugin, source)?))
+        Some((source, bent(project, clip, channel, plugin, source).or_else(|| own(plugin, &clip.audio, tempo))?))
     });
     whole.chain(clips)
 }
@@ -149,8 +171,9 @@ impl Entry {
     }
 }
 
-/// The stretched copies of a project's samples: by sample, length, pitch and quality, and for an
-/// audio clip under a tempo curve by the clip and the curve.
+/// The stretched copies of a project's samples: by sample, length, pitch and quality (a sampler
+/// that follows the tempo, and an audio clip with a stretch of its own), and for an audio clip
+/// under a tempo curve by the clip and the curve.
 #[derive(Default)]
 pub struct Stretched(Vec<Entry>);
 
@@ -179,7 +202,16 @@ impl Stretched {
     /// The copy `plugin` plays at `tempo`: while that one is still being made, the nearest in
     /// length and pitch made from the same sample; `None` when the sample plays as it is.
     pub(crate) fn get(&self, plugin: &Plugin, bank: &SampleBank, tempo: f32) -> Option<&Arc<AudioBuffer>> {
-        let (wanted, source) = factors(plugin, tempo).zip(bank.get(&plugin.sample))?;
+        self.nearest(factors(plugin, tempo)?, bank.get(&plugin.sample)?)
+    }
+
+    /// The copy a clip with the stretch and pitch of `audio` plays of `plugin`'s sample, as
+    /// [`Stretched::get`] finds the sampler's; `None` for a clip with no stretch of its own.
+    pub(crate) fn own(&self, plugin: &Plugin, bank: &SampleBank, audio: &AudioProps, tempo: f32) -> Option<&Arc<AudioBuffer>> {
+        self.nearest(own(plugin, audio, tempo)?, bank.get(&plugin.sample)?)
+    }
+
+    fn nearest(&self, wanted: Recipe, source: &Arc<AudioBuffer>) -> Option<&Arc<AudioBuffer>> {
         let other = |e: &Entry| f64::from(u8::from(e.recipe.quality != wanted.quality));
         let off = |e: &Entry| (e.recipe.time - wanted.time).abs() + (e.recipe.pitch - wanted.pitch).abs() + other(e);
         let whole = self.0.iter().filter(|e| e.recipe.bend.is_none() && Arc::ptr_eq(&e.source, source));

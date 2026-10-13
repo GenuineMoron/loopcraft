@@ -38,6 +38,9 @@ With any tool:
 - <kbd>Alt</kbd> while dragging leaves the grid.
 - <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>C</kbd>, <kbd>V</kbd> cut, copy and paste the selected clips;
   <kbd>Ctrl</kbd>+<kbd>B</kbd> duplicates them to the right; <kbd>Delete</kbd> removes them.
+- <kbd>Ctrl</kbd>+<kbd>E</kbd> splits the selected clips at the playhead; <kbd>Ctrl</kbd>+<kbd>F</kbd>
+  crossfades the selected audio clips (see [Crossfades](#crossfades)). Both work while the pointer is
+  over the playlist and clips are selected.
 
 ## The clip menu
 
@@ -47,20 +50,26 @@ Click the small triangle at a clip's top right corner, or <kbd>Alt</kbd>+right-c
 |---|---|
 | Mute, Duplicate | |
 | Slice at the playhead | Cuts the clip where the playhead is, when it is inside the clip |
+| Split selected at the playhead | Cuts every selected clip the playhead lies inside (<kbd>Ctrl</kbd>+<kbd>E</kbd>) |
 | Make unique | Gives a pattern clip its own copy of the pattern, so editing it leaves the others alone |
 | Group, Ungroup | With two or more clips selected: they then move, mute and delete as one while **Options ▸ Enable groups** is on |
-| Consolidate selected clips to audio | Bounces the clip, or the selected clips, in place: see below |
+| Consolidate selected clips to audio… | Bounces the clip, or the selected clips, in place: see below |
 | Select all of this source | Selects every clip of the same pattern or sound |
 
 ### Consolidating clips to audio
 
-**Consolidate selected clips to audio** renders the pattern and audio clips you selected, from the
-start of the first to the end of the last, into one WAV in the project's `recordings` folder
-(`Consolidated 1.wav`, `Consolidated 2.wav`…) and puts one audio clip in their place, on the
-topmost of their tracks. The sound goes through the channels and their mixer tracks, effects
-included, but not through the master's effects and level: the new clip plays through the master
-like everything else. It stops at the end of the last clip, so a reverb or a delay does not ring on
-past it.
+**Consolidate selected clips to audio…** opens a small dialog, then renders the pattern and audio
+clips you selected, from the start of the first to the end of the last, into one WAV in the
+project's `recordings` folder (`Consolidated 1.wav`, `Consolidated 2.wav`…) and puts one audio clip
+in their place, on the topmost of their tracks.
+
+| Setting | What it does |
+|---|---|
+| Tail (seconds) | How long the render goes on past the last clip while something still rings (a reverb, a delay). 0 stops at the end of the last clip. The new clip is as much longer as the tail turned out to be |
+| Through effects | On: the sound goes through the channels and their mixer tracks, effects included. Off: the mixer tracks' effects and levels are left out, and the new clip is routed to the mixer track the clips played through (when they shared one), so the effects still apply and can still be changed |
+
+The master's effects and level are never in the audio: the new clip plays through the master like
+everything else.
 
 It renders in the background (the strip in the corner shows it; see
 [Files](files.md#renders-in-the-background)) and the clips are swapped, as one undo step, when it is
@@ -69,9 +78,7 @@ the audio is kept in the folder: the notice says so. Undo brings the clips back;
 disk.
 
 The command `playlist.consolidate` also takes a `track` with a `start` and an `end` instead of
-clips, and `"effects": false`, which leaves the mixer tracks' effects and levels out of the audio
-and routes the new clip to the mixer track the clips played through (when they shared one), so the
-effects still apply and can still be changed.
+clips; `effects` and `tail` are the dialog's two settings.
 
 ## Audio clips
 
@@ -84,12 +91,54 @@ Each one plays a sampler channel that is added to the rack.
 
 Its menu adds:
 
-- **Edit sample…**: opens the [audio editor](audio-editor.md).
-- **Reverse** / **Play forwards**.
-- **Gain**: the clip's own level.
-- **Remove fades**.
+| Item | What it does |
+|---|---|
+| Edit sample… | Opens the [audio editor](audio-editor.md) |
+| Reverse / Play forwards | |
+| Gain | The clip's own level |
+| Remove fades | |
+| Fade curve | Straight, equal power or S-curve, for both fades |
+| Crossfade | Fades the clip into its neighbours: see [Crossfades](#crossfades) |
+| Pitch and stretch… | The clip's own transpose (±24 semitones), fine pitch (±100 cents) and stretch (0.25 to 4 times as long) |
+| Fit to bars… | Stretches the clip to last that many bars |
+| Reset stretch | Back to the sample's own length |
+| Chop at transients… | Cuts the clip at the hits of its sample. Sensitivity sets how faint a hit still cuts |
+| Strip silence… | Takes the silent stretches out and leaves what sounds as clips of its own. Threshold is the level below which it counts as silence; the shortest silence is in milliseconds |
 
-Drag the handles at the clip's top corners along the clip to set a fade in and a fade out.
+Chopping and stripping silence are each one undo step, and need a clip that plays forwards.
+
+### Handles on an audio clip
+
+| Handle | What it does |
+|---|---|
+| White square at each top corner | Drag along the clip to set the fade in and the fade out. <kbd>Alt</kbd>+drag up bends the fade to equal power, down to an S-curve, back level to a straight line |
+| Orange square in the middle | The clip's gain: drag down for quieter, up for louder. The level shows over the handle and in the clip's name; a line across the clip shows a gain that is not 0 dB. Double-click for 0 dB |
+| The clip's end, with <kbd>Shift</kbd> | Stretches the clip: it plays what it played, slower or faster, at the same pitch. Without <kbd>Shift</kbd> the end uncovers more of the sample, as for any clip |
+| Inside the clip, with <kbd>Ctrl</kbd>+<kbd>Alt</kbd> | Slides what the clip plays under it, without moving the clip. It stops where the sample starts and ends |
+
+The fade and gain handles sit in the upper half of the clip: take hold of an edge below them.
+
+### Crossfades
+
+When two audio clips of the same sound overlap on a track, **Crossfade** (or
+<kbd>Ctrl</kbd>+<kbd>F</kbd> with one or both selected) sets the fade out of the first and the fade
+in of the second to the length of the overlap. The two fades show as an X over the overlap.
+
+- Two clips that only meet are first made to overlap by a sixteenth: the first plays on and the
+  second starts earlier, each as far as its sample has audio there. If neither has any, nothing is
+  crossed over.
+- The crossfade is equal power, which keeps two different sounds as loud across it. For two clips
+  that play the very same audio, choose **Fade curve ▸ Straight** or **S-curve** afterwards: those
+  add up to the sound as it was.
+
+### Stretch and pitch
+
+- A clip's **stretch** makes it longer or shorter at the same pitch. The stretched audio is made in
+  the background the first time; until it is ready the clip plays unstretched. The quality is the
+  sampler's **Stretch quality** (Tonal or Rhythmic).
+- A clip's **pitch** on an unstretched clip plays the sample faster or slower, so what the clip
+  plays gets shorter or longer. On a stretched clip the pitch changes and the length stays. To
+  repitch without changing the length, set the stretch to something other than 1 (1.01 will do).
 
 ## Tracks
 
@@ -100,8 +149,24 @@ Double-click a track's name to rename it. Right-click it for its menu.
 | Rename…, Color… | |
 | Mute, Solo | Solo mutes every other track; again brings them back. The light beside the name does the same: click to mute, right-click to solo |
 | Lock to content | The track then takes only clips of what it already holds; a padlock shows on it |
+| Freeze to audio / Unfreeze | Plays the track's clips as one rendered audio clip, and brings them back: see below |
 | Insert track above, Delete track, Move up, Move down | Clips move with their track |
 | Height | Small, normal or large |
+
+### Freezing a track
+
+**Freeze to audio** renders the track's pattern and audio clips through their channels and mixer
+effects (not the master's) into `Frozen 1.wav` in the `recordings` folder and plays that file in
+their place, as one audio clip named "(frozen)". It renders in the background, like a consolidate.
+Use it to save processor load on a finished track.
+
+- The original clips stay in the project, muted and hidden behind the frozen clip. They are saved
+  with the project, so **Unfreeze** brings them back after a save and reload too, not only by undo.
+- **Unfreeze** removes the frozen clip and its channel and unmutes the originals. The WAV stays on
+  disk.
+- Clips that were muted when you froze the track are left alone.
+- While a track is frozen, edits to its channels and effects are not heard on it until you unfreeze
+  and freeze again.
 
 ## The ruler
 
@@ -150,8 +215,14 @@ Right-click the selected stretch of the ruler.
 ## Known limits
 
 - No track grouping, and no folding of tracks.
-- No freezing of a track: consolidating its clips is the nearest thing, and undo is the only way
-  back to the clips.
+- A frozen clip stops at the end of the track's last clip unless the command is given a `tail`
+  (`playlist.freezeTrack`); the track menu freezes without one.
+- Moving or deleting a frozen clip does not move or delete the hidden clips behind it.
+- A stretched clip does not follow a tempo automation clip: it keeps the length it has at the
+  project tempo.
+- Each change of a clip's stretch rounds its start in the sample and its fades to a tick.
+- Chop and Strip silence do not count in the sampler's own pitch or tempo-following stretch.
+- Crossfades, stretch and pitch were checked by measuring rendered audio, not by ear.
 - Automation clips are not consolidated; the automation that plays over the stretch is in the audio.
 - Automation clips are covered in [Automation](automation.md).
 - A new marker is named "Marker 1", "Marker 2" and so on.

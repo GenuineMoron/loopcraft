@@ -162,8 +162,43 @@ pub struct Clip {
     pub audio: AudioProps,
 }
 
-/// What an audio clip does to the sample it plays; a pattern or automation clip keeps the defaults.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// How the level of a fade moves from nothing to full.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FadeCurve {
+    /// A straight line: two clips of the same sound crossed over stay level.
+    #[default]
+    Linear,
+    /// A quarter of a sine: two different sounds crossed over stay as loud.
+    EqualPower,
+    /// Slow at both ends, level like the straight line where two fades cross.
+    SCurve,
+}
+
+impl FadeCurve {
+    pub const ALL: [FadeCurve; 3] = [FadeCurve::Linear, FadeCurve::EqualPower, FadeCurve::SCurve];
+
+    /// The level `x` (0..1) of the way into a fade in; a fade out is its mirror image.
+    #[inline]
+    pub fn level(self, x: f64) -> f64 {
+        match self {
+            FadeCurve::Linear => x,
+            _ if x >= 1.0 => 1.0,
+            FadeCurve::EqualPower => (x * std::f64::consts::FRAC_PI_2).sin(),
+            FadeCurve::SCurve => x * x * (3.0 - 2.0 * x),
+        }
+    }
+}
+
+/// The range of an audio clip's own stretch, as a factor of its length.
+pub const CLIP_STRETCH: (f32, f32) = (0.25, 4.0);
+/// The semitones an audio clip's own pitch goes either way, and the cents of its fine pitch.
+pub const CLIP_TRANSPOSE: f32 = 24.0;
+pub const CLIP_FINE: f32 = 100.0;
+
+/// What an audio clip does to the sample it plays; a pattern or automation clip keeps the
+/// defaults, but for `frozen`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioProps {
     /// Decibels on top of the channel's level.
@@ -173,6 +208,46 @@ pub struct AudioProps {
     pub fade_out: Tick,
     /// Plays the sample backwards.
     pub reversed: bool,
+    /// The shape of each fade.
+    pub curve_in: FadeCurve,
+    pub curve_out: FadeCurve,
+    /// How many times as long the clip plays its sample, at the pitch it has (1 = as it is).
+    pub stretch: f32,
+    /// The clip's own pitch, in semitones and cents. An unstretched clip is repitched by playing
+    /// its sample faster or slower, so what it plays gets shorter or longer; a stretched one
+    /// keeps its length.
+    pub transpose: f32,
+    pub fine: f32,
+    /// A frozen track: the id of the channel that plays the track's rendered audio (0 = not
+    /// frozen). The clip of that channel carries it, and so do the clips it stands for, which
+    /// stay in the project muted until the track is unfrozen ([`Clip::frozen_original`]).
+    pub frozen: u32,
+}
+
+impl Default for AudioProps {
+    fn default() -> Self {
+        let (curve_in, curve_out) = Default::default();
+        AudioProps { gain: 0.0, fade_in: 0, fade_out: 0, reversed: false, curve_in, curve_out, stretch: 1.0, transpose: 0.0, fine: 0.0, frozen: 0 }
+    }
+}
+
+impl AudioProps {
+    /// Whether the clip plays a stretched copy of its sample.
+    pub fn stretched(&self) -> bool {
+        self.stretch.is_finite() && self.stretch > 0.0 && self.stretch != 1.0
+    }
+
+    /// The clip's own pitch as a factor (1 = the sample's).
+    pub fn pitch(&self) -> f64 {
+        let semis = f64::from(self.transpose.clamp(-CLIP_TRANSPOSE, CLIP_TRANSPOSE)) + f64::from(self.fine.clamp(-CLIP_FINE, CLIP_FINE)) / 100.0;
+        if semis.is_finite() { (semis / 12.0).exp2() } else { 1.0 }
+    }
+
+    /// How fast the clip runs through its sample (1 = as recorded): a stretched clip by its
+    /// stretch alone, an unstretched one by its pitch.
+    pub fn speed(&self) -> f64 {
+        if self.stretched() { 1.0 / f64::from(self.stretch.clamp(CLIP_STRETCH.0, CLIP_STRETCH.1)) } else { self.pitch() }
+    }
 }
 
 /// Who made the project and what they want remembered about it.
@@ -422,6 +497,11 @@ impl Clip {
     pub fn end(&self) -> Tick {
         self.start.saturating_add(self.len)
     }
+
+    /// A clip a frozen track's audio stands for: muted and out of sight until the track is unfrozen.
+    pub fn frozen_original(&self) -> bool {
+        self.audio.frozen != 0 && self.source != ClipSource::Audio { channel: self.audio.frozen }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -654,6 +734,23 @@ mod tests {
         assert_eq!(p.tempo, 90.0);
         assert_eq!(p.channels[0].volume, 0.78);
         assert_eq!(p.mixer.len(), DEFAULT_INSERTS);
+    }
+
+    #[test]
+    fn an_audio_clip_from_before_loads_neutral_and_what_is_out_of_range_is_brought_in() {
+        let clip: Clip = serde_json::from_str(r#"{"track": 0, "start": 0, "len": 96, "source": {"type": "audio", "channel": 1}, "fade_in": 4}"#).unwrap();
+        assert_eq!(clip.audio, AudioProps { fade_in: 4, ..AudioProps::default() });
+        assert!(clip.audio.stretch == 1.0 && !clip.audio.stretched() && clip.audio.speed() == 1.0 && !clip.frozen_original());
+        // Repitched alone a clip runs through its sample faster; stretched, only the stretch says how fast.
+        let up = AudioProps { transpose: 12.0, ..AudioProps::default() };
+        assert_eq!((up.speed(), AudioProps { stretch: 2.0, ..up }.speed(), AudioProps { fine: 50.0, transpose: 11.5, ..up }.pitch()), (2.0, 0.5, 2.0));
+        let mut p = Project::default();
+        p.clips.push(Clip { audio: AudioProps { stretch: f32::NAN, transpose: 99.0, fine: -1e9, frozen: 3, ..clip.audio }, ..clip });
+        assert_eq!(p.sanitise().len(), 1, "one line for the three");
+        let audio = p.clips[0].audio;
+        assert_eq!((audio.stretch, audio.transpose, audio.fine, p.clips[0].frozen_original()), (1.0, 24.0, -100.0, true));
+        let json = serde_json::to_string(&AudioProps { curve_out: FadeCurve::SCurve, curve_in: FadeCurve::EqualPower, ..audio }).unwrap();
+        assert!(json.contains(r#""curve_in":"equalPower","curve_out":"sCurve""#), "{json}");
     }
 
     #[test]

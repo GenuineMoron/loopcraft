@@ -14,7 +14,7 @@ use std::sync::Arc;
 use loopcraft_audio::CLIP_GAIN_DB;
 use loopcraft_dsp::AudioBuffer;
 use loopcraft_dsp::edit::{self, Curve, Edit};
-use loopcraft_project::{ClipSource, PluginKind, sampler};
+use loopcraft_project::{CLIP_FINE, CLIP_STRETCH, CLIP_TRANSPOSE, ClipSource, MAX_TICK, PluginKind, Tick, sampler};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -40,7 +40,14 @@ pub const COMMANDS: &[Command] = &[
         "channel?, op (trim|delete|silence|fadeIn|fadeOut|reverse|normalize|gain|removeDc|crossfadeLoop|mono), from?, to? (frames; the editor's selection, else the whole file), curve? (linear|equalPower), db? (normalize: the peak in dBFS, 0; gain: decibels), fade? (crossfadeLoop: frames crossed over, a tenth of the range); writes a new file and points the channel at it",
         apply,
     ),
-    cmd("playlist.clipProps", "Audio clip properties", "", "", "clip (an audio clip), gain? (dB, -48–24), fade_in?, fade_out? (ticks), reversed?", clip_props),
+    cmd(
+        "playlist.clipProps",
+        "Audio clip properties",
+        "",
+        "",
+        "clip (an audio clip), gain? (dB, -48–24), fade_in?, fade_out? (ticks), curve_in?, curve_out? (linear|equalPower|sCurve), reversed?, transpose? (semitones, -24–24), fine? (cents, -100–100), stretch? (0.25–4 times as long at the same pitch; 1 = none) | len? (ticks the clip is stretched to last) | bars? (likewise, in bars)",
+        clip_props,
+    ),
 ];
 
 /// The edits by the name `audio.apply` takes, each with its caption and what it does.
@@ -223,21 +230,34 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
     if !matches!(clip.source, ClipSource::Audio { .. }) {
         return Err(Error::BadParam(format!("clip {i} is not an audio clip")));
     }
-    let (mut audio, len) = (clip.audio, clip.len);
+    let (mut audio, mut len, mut offset) = (clip.audio, clip.len, clip.offset);
     set_f32(p, "gain", &mut audio.gain, CLIP_GAIN_DB.0, CLIP_GAIN_DB.1);
+    set_f32(p, "transpose", &mut audio.transpose, -CLIP_TRANSPOSE, CLIP_TRANSPOSE);
+    set_f32(p, "fine", &mut audio.fine, -CLIP_FINE, CLIP_FINE);
+    // A stretch is asked for as a factor, or as the length the clip is to have (`name`: what the Fit to bars prompt hands over).
+    let bars = num(p, "bars").or_else(|| text(p, "name").and_then(|bars| bars.trim().parse().ok())).filter(|bars| *bars > 0.0);
+    let fit = tick(p, "len").map(f64::from).or(bars.map(|bars| bars * f64::from(s.project.bar_ticks())));
+    if let Some(stretch) = num(p, "stretch").or(fit.map(|fit| f64::from(audio.stretch) * fit / f64::from(len.max(1)))).filter(|stretch| stretch.is_finite()) {
+        let was = f64::from(audio.stretch);
+        audio.stretch = (stretch as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
+        // The clip plays what it played, that much slower or faster: its length, where it starts in the sample and its fades go along.
+        let by = |ticks: Tick| (f64::from(ticks) * f64::from(audio.stretch) / was).round().min(f64::from(MAX_TICK)) as Tick;
+        (len, offset, audio.fade_in, audio.fade_out) = (by(len).max(1), by(offset), by(audio.fade_in), by(audio.fade_out));
+    }
     for (key, fade) in [("fade_in", &mut audio.fade_in), ("fade_out", &mut audio.fade_out)] {
-        if let Some(ticks) = tick(p, key) {
-            *fade = ticks.min(len);
-        }
+        *fade = tick(p, key).unwrap_or(*fade).min(len);
+    }
+    for (key, shape) in [("curve_in", &mut audio.curve_in), ("curve_out", &mut audio.curve_out)] {
+        *shape = crate::clips::curve(p, key)?.unwrap_or(*shape);
     }
     audio.reversed = flag(p, "reversed").unwrap_or(audio.reversed);
     // Nothing new is no step to undo.
-    if audio != clip.audio
+    if (audio, len, offset) != (clip.audio, clip.len, clip.offset)
         && let Some(clip) = s.edit().clips.get_mut(i)
     {
-        clip.audio = audio;
+        (clip.audio, clip.len, clip.offset) = (audio, len, offset);
     }
-    Ok(json!({"clip": i, "audio": audio}))
+    Ok(json!({"clip": i, "audio": audio, "len": len}))
 }
 
 #[cfg(test)]
@@ -375,6 +395,36 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_is_stretched_by_a_factor_or_to_a_length_and_repitched() {
+        let (mut s, _, i) = session("stretch");
+        s.execute("playlist.addClip", &json!({"audio": i, "track": 0, "start": 96, "len": 100})).unwrap();
+        s.execute("playlist.setClip", &json!({"clip": 0, "offset": 10})).unwrap();
+        let mut set = |p: Value| {
+            let mut params = json!({"clip": 0});
+            params.as_object_mut().unwrap().extend(p.as_object().unwrap().clone());
+            let out = s.execute("playlist.clipProps", &params).unwrap();
+            let clip = &s.project.clips[0];
+            assert_eq!(out["len"], clip.len);
+            (clip.start, clip.len, clip.offset, clip.audio)
+        };
+        // Twice as long: it plays what it played, so where it starts in the sample and its fades go along.
+        let (start, len, offset, audio) = set(json!({"stretch": 2, "fade_in": 20}));
+        assert_eq!((start, len, offset, audio.stretch, audio.fade_in), (96, 200, 20, 2.0, 20));
+        let (_, len, offset, audio) = set(json!({"len": 50}));
+        assert_eq!((len, offset, audio.stretch, audio.fade_in), (50, 5, 0.5, 5));
+        // To a number of bars, as a number or as the prompt hands it over; no further than the range.
+        assert_eq!(set(json!({"bars": 0.25})).1, 96);
+        let (_, len, _, audio) = set(json!({"name": " 2 "}));
+        assert_eq!((len, audio.stretch), (400, 4.0), "four times is the most");
+        let (_, len, offset, audio) = set(json!({"stretch": 1, "transpose": 99, "fine": -7, "curve_in": "equalPower", "curve_out": "sCurve"}));
+        // (Each change rounds where the clip starts in its sample to a tick: here 10 has become 11.)
+        assert_eq!((len, offset, audio.stretch, audio.transpose, audio.fine), (100, 11, 1.0, 24.0, -7.0));
+        assert_eq!((audio.curve_in, audio.curve_out), (loopcraft_project::FadeCurve::EqualPower, loopcraft_project::FadeCurve::SCurve));
+        assert_eq!(s.inspect()["project"]["clips"][0]["curve_out"], "sCurve");
+        assert!(s.execute("playlist.clipProps", &json!({"clip": 0, "curve_in": "bent"})).is_err());
+    }
+
+    #[test]
     fn clip_properties_are_set_held_to_their_ranges_and_undone() {
         let (mut s, _, i) = session("clips");
         s.execute("playlist.addClip", &json!({"audio": i, "track": 0, "start": 0, "len": 384})).unwrap();
@@ -382,7 +432,7 @@ mod tests {
         let steps = s.history().0.len();
 
         let out = s.execute("playlist.clipProps", &json!({"clip": 0, "gain": -6, "fade_in": 48, "fade_out": 9999, "reversed": true})).unwrap();
-        let set = AudioProps { gain: -6.0, fade_in: 48, fade_out: 384, reversed: true };
+        let set = AudioProps { gain: -6.0, fade_in: 48, fade_out: 384, reversed: true, ..AudioProps::default() };
         assert_eq!((s.project.clips[0].audio, &out["audio"]), (set, &json!(set)));
         assert_eq!(s.inspect()["project"]["clips"][0]["fade_in"], 48, "the properties are the clip's own fields");
         // What is left out stays; a gain out of range is held to it; the same again is no undo step.

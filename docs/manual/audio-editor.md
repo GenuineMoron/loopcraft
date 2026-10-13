@@ -45,6 +45,8 @@ before.
 ## Known limits
 
 - It edits Sampler channels only, one sample at a time.
-- No drawing of samples, no markers, no time-stretching here (the Sampler stretches to tempo).
+- No drawing of samples, no markers, no time-stretching here. The Sampler stretches to tempo, and
+  an audio clip can be stretched, repitched, chopped at its transients and stripped of silence on
+  its own in the [playlist](playlist.md#audio-clips), without changing the sample.
 - The files of undone edits stay on disk until you remove them.
 - Edits were checked by the files they wrote, not by ear.
