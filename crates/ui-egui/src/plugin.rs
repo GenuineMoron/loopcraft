@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
 use crate::{FileDialog, LoopcraftApp, PluginTarget, mixer, widgets};
+use loopcraft_engine::userpresets;
 
 const CELL: egui::Vec2 = vec2(74.0, 76.0);
 const COLUMNS: usize = 6;
@@ -204,29 +205,64 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     let tag = format!("plugin.{target:?}");
     let mut top = rect.top() + 6.0;
 
-    // Preset row: a menu of the factory presets for this kind of plugin.
-    let presets: Vec<&'static str> = loopcraft_engine::presets::of(plugin.kind).map(|pr| pr.name).collect();
+    // Preset row: a menu of the factory presets for this kind of plugin, then the user's own
+    // (each a submenu: load, rename, delete), then the entry that saves the settings as one.
+    let (kind, menu) = (plugin.kind, format!("{tag}.presets.menu"));
+    let presets: Vec<&'static str> = loopcraft_engine::presets::of(kind).map(|pr| pr.name).collect();
+    // Listed when they change, not every frame.
+    let own = widgets::cached(ui.ctx(), "plugin.presets", (kind, userpresets::revision()), || Arc::new(userpresets::of(kind)));
     let button = Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, PRESET_ROW - 6.0));
-    let resp = widgets::hit(app, ui, &format!("{tag}.presets"), button, Sense::click(), "Presets: click to choose one");
+    let resp = widgets::hit(app, ui, &format!("{tag}.presets"), button, Sense::click(), "Presets: click to choose one, or to save these settings as your own");
     widgets::button_face(&p, button, &resp, t::BUTTON(), false);
     p.text(button.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, "PRESETS", t::display(10.5), t::TEXT_DIM());
-    p.text(button.right_center() - vec2(24.0, 0.0), Align2::RIGHT_CENTER, format!("{} to choose from", presets.len()), font(10.5), t::TEXT());
+    let count = format!("{} to choose from", presets.len() + own.len());
+    p.text(button.right_center() - vec2(24.0, 0.0), Align2::RIGHT_CENTER, count, font(10.5), t::TEXT());
     widgets::caret(&p, button.right_center() - vec2(12.0, 0.0), t::TEXT());
-    let mut chosen = None;
+    // What was picked: a preset to load, or one of the user's to rename or delete, or to save one.
+    let (mut chosen, mut renamed, mut deleted, mut save) = (None, None, None, false);
     egui::Popup::menu(&resp).show(|ui| {
         for name in &presets {
-            if widgets::menu_item(app, ui, &format!("{tag}.presets.menu"), &widgets::menu_id(name), name, true) {
+            if widgets::menu_item(app, ui, &menu, &widgets::menu_id(name), name, true) {
                 chosen = Some(*name);
             }
         }
-        if presets.is_empty() {
-            ui.label("No presets for this plugin yet");
+        if !presets.is_empty() {
+            ui.separator();
         }
+        for (n, name) in own.iter().enumerate() {
+            let item = format!("own{n}");
+            let entry = ui.menu_button(name.as_str(), |ui| {
+                if widgets::menu_item(app, ui, &menu, &format!("{item}.load"), "Load", true) {
+                    chosen = Some(name.as_str());
+                }
+                if widgets::menu_item(app, ui, &menu, &format!("{item}.rename"), "Rename…", true) {
+                    renamed = Some(name.as_str());
+                }
+                if widgets::menu_item(app, ui, &menu, &format!("{item}.delete"), "Delete", true) {
+                    deleted = Some(name.as_str());
+                }
+            });
+            app.register_in(ui, &format!("{menu}.{item}"), entry.response.rect);
+        }
+        if !own.is_empty() {
+            ui.separator();
+        }
+        save = widgets::menu_item(app, ui, &menu, "save", "Save preset…", true);
     });
+    let (_, here) = param_command(target);
     if let Some(name) = chosen {
-        let (_, mut params) = param_command(target);
+        let mut params = here.clone();
         params["name"] = json!(name);
         app.exec("preset.apply", params);
+    }
+    if let Some(name) = renamed {
+        app.ask("Rename preset", name, "preset.rename", json!({"kind": kind.id(), "from": name}));
+    }
+    if let Some(name) = deleted {
+        app.exec("preset.delete", json!({"kind": kind.id(), "name": name}));
+    }
+    if save {
+        app.ask("Save preset", "", "preset.save", here);
     }
     top += PRESET_ROW;
 

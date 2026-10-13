@@ -12,10 +12,10 @@ use loopcraft_project::Project;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, text};
+use crate::commands::{Command, cmd, flag, index, missing, no_history, text};
 use crate::controllers::Switches;
 use crate::recopts::RecordOptions;
-use crate::{COMMANDS as ALL, Error, Result, Session, Theme, autosave, views, workspace};
+use crate::{COMMANDS as ALL, Error, Result, Session, Theme, autosave, bounce, views, workspace};
 
 pub const COMMANDS: &[Command] = &[
     cmd("options.get", "Read the preferences", "", "", "", |s, _| Ok(json!(s.prefs()))),
@@ -27,10 +27,19 @@ pub const COMMANDS: &[Command] = &[
         "any of: theme (slate|dark|light), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, step_edit, \
          auto_scroll, record_automation, output_device, input_device ('' = system default), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5), autosave_secs (5–3600), default_tempo (10–522), \
-         midi_inputs (names of the MIDI input ports to listen to), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups",
+         midi_inputs (names of the MIDI input ports to listen to), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start)",
         set,
     ),
-    cmd("options.reset", "Reset preferences to defaults", "", "", "", |s, _| commit(s, Prefs::default())),
+    no_history(cmd(
+        "file.recent",
+        "Recent projects",
+        "",
+        "",
+        "index? (opens that one; one whose file is gone is taken off the list), clear? (empties the list); with neither, lists them newest first",
+        recent,
+    )),
+    // The projects worked on are no setting: the list of recent ones stays.
+    cmd("options.reset", "Reset preferences to defaults", "", "", "", |s, _| commit(s, Prefs { recent_projects: recent_projects(), ..Prefs::default() })),
     cmd(
         "options.shortcut",
         "Change a keyboard shortcut",
@@ -125,6 +134,10 @@ pub struct Prefs {
     /// Backups, the plugins on offer, the desk and clip groups.
     #[serde(flatten)]
     pub workspace: workspace::Options,
+    /// The projects last opened or saved, newest first (File ▸ Recent).
+    pub recent_projects: Vec<String>,
+    /// The newest of them opens when LoopCraft starts.
+    pub reopen_last: bool,
 }
 
 impl Default for Prefs {
@@ -148,10 +161,15 @@ impl Default for Prefs {
             shortcuts: BTreeMap::new(),
             hidden_toolbars: BTreeSet::new(),
             workspace: workspace::Options::default(),
+            recent_projects: Vec::new(),
+            reopen_last: false,
         }
     }
 }
 
+/// Most projects File ▸ Recent remembers, and the longest path it keeps.
+pub const MAX_RECENT: usize = 10;
+const MAX_PATH: usize = 1024;
 /// Longest device name kept.
 const MAX_NAME: usize = 256;
 /// Most MIDI input ports remembered.
@@ -195,6 +213,10 @@ impl Prefs {
             .collect();
         self.hidden_toolbars.retain(|id| views::TOOLBARS.iter().any(|group| group.0 == id));
         self.workspace = self.workspace.clamped();
+        // Each project once, where it was first named.
+        let mut seen = BTreeSet::new();
+        self.recent_projects.retain(|path| !path.is_empty() && path.chars().count() <= MAX_PATH && seen.insert(path.clone()));
+        self.recent_projects.truncate(MAX_RECENT);
         self
     }
 
@@ -255,6 +277,53 @@ fn save(prefs: &Prefs) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
     let json = serde_json::to_vec_pretty(prefs).map_err(|e| Error::Io(e.to_string()))?;
     std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path)).map_err(io)
+}
+
+/// Puts the project at `path` first on the list of recent ones, in sessions that keep it. A list
+/// that cannot be written is still good for this run.
+pub(crate) fn remember(s: &Session, path: &str) {
+    if !s.keep_recent {
+        return;
+    }
+    // In full, so that it opens from wherever LoopCraft is started next.
+    let path = std::path::absolute(path).map_or_else(|_| path.to_string(), |full| full.to_string_lossy().into_owned());
+    let mut prefs = stored();
+    prefs.recent_projects.insert(0, path);
+    let prefs = prefs.clamped();
+    let _ = save(&prefs);
+    store(Some(prefs));
+}
+
+/// The projects last opened or saved, newest first.
+pub fn recent_projects() -> Vec<String> {
+    with(|prefs| prefs.recent_projects.clone())
+}
+
+/// The project the app starts on when it is given none: the last one opened or saved, for a user
+/// who asked for that (Settings ▸ General) and still has the file.
+pub fn reopen() -> Option<String> {
+    with(|prefs| prefs.recent_projects.first().filter(|path| prefs.reopen_last && std::path::Path::new(path).is_file()).cloned())
+}
+
+fn recent(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut prefs = s.prefs();
+    if flag(p, "clear") == Some(true) {
+        prefs.recent_projects.clear();
+        commit(s, prefs)?;
+        return Ok(json!({"recent": []}));
+    }
+    if p.get("index").is_none() {
+        let listed = |path: &String| json!({"path": path, "exists": std::path::Path::new(path).is_file()});
+        return Ok(json!({"recent": prefs.recent_projects.iter().map(listed).collect::<Vec<_>>()}));
+    }
+    let i = index(p, "index", 0)?;
+    let path = prefs.recent_projects.get(i).cloned().ok_or_else(|| missing("recent project", i))?;
+    if !std::path::Path::new(&path).is_file() {
+        prefs.recent_projects.remove(i);
+        commit(s, prefs)?;
+        return Err(Error::Io(format!("{path} is no longer there: it was taken off the list of recent projects")));
+    }
+    bounce::sub(s, "file.open", &json!({"path": path}))
 }
 
 /// A new project as the user wants them to start.
@@ -341,8 +410,15 @@ impl Session {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The preferences are one per process: a test that goes by what they hold (the tempo of a
+    /// new project) takes its turn with the one here that changes them.
+    pub(crate) fn turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     /// Part of the one test below.
     fn shortcuts(s: &mut Session) {
@@ -401,9 +477,60 @@ mod tests {
         assert_eq!(s.execute("options.set", &json!({"hidden_toolbars": ["nope", "length"]})).unwrap()["hidden_toolbars"], json!(["length"]));
     }
 
+    /// Part of the one test below.
+    fn recents(s: &mut Session) {
+        s.execute("options.reset", &json!({})).unwrap();
+        let dir = std::env::temp_dir().join(format!("loopcraft-recent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let listed = |s: &mut Session| -> Vec<String> {
+            let list = s.execute("file.recent", &json!({})).unwrap();
+            list["recent"].as_array().unwrap().iter().map(|entry| entry["path"].as_str().unwrap().to_string()).collect()
+        };
+        // A session that does not keep the list (a headless run, every other test) leaves it alone.
+        s.execute("file.save", &json!({"path": path("quiet")})).unwrap();
+        assert!(listed(s).is_empty() && reopen().is_none());
+
+        // Saved and opened projects go first, each once, and a later run finds them on disk.
+        s.keep_recent = true;
+        for name in ["one", "two", "one"] {
+            s.execute("file.save", &json!({"path": path(name)})).unwrap();
+        }
+        s.execute("file.open", &json!({"path": path("quiet.loopproj")})).unwrap();
+        let all = [path("quiet.loopproj"), path("one.loopproj"), path("two.loopproj")];
+        assert_eq!(listed(s), all);
+        store(None);
+        assert_eq!(stored().recent_projects, all);
+        assert!(reopen().is_none(), "only when asked for");
+        s.execute("options.set", &json!({"reopen_last": true})).unwrap();
+        assert_eq!(reopen(), Some(path("quiet.loopproj")));
+
+        // By index it opens; one that is gone is taken off the list, with an error that says so.
+        s.execute("file.recent", &json!({"index": 2})).unwrap();
+        assert_eq!((s.path.clone(), listed(s).first().cloned()), (Some(path("two.loopproj")), Some(path("two.loopproj"))));
+        std::fs::remove_file(path("quiet.loopproj")).unwrap();
+        s.execute("transport.tempo", &json!({"bpm": 77})).unwrap();
+        let Err(Error::Io(why)) = s.execute("file.recent", &json!({"index": 1})) else { panic!("a missing project opened") };
+        assert!(why.contains("taken off the list") && s.project.tempo == 77.0, "{why}");
+        assert_eq!(listed(s), [path("two.loopproj"), path("one.loopproj")]);
+        // The list holds so many: the oldest go.
+        for n in 0..MAX_RECENT + 2 {
+            s.execute("file.save", &json!({"path": path(&format!("v{n}"))})).unwrap();
+        }
+        assert_eq!((listed(s).len(), listed(s).first().cloned()), (MAX_RECENT, Some(path(&format!("v{}.loopproj", MAX_RECENT + 1)))));
+        assert!(s.execute("file.recent", &json!({"index": 99})).is_err());
+        // Resetting the preferences leaves the list alone; clearing it is its own command.
+        s.execute("options.reset", &json!({})).unwrap();
+        assert_eq!(listed(s).len(), MAX_RECENT);
+        assert_eq!(s.execute("file.recent", &json!({"clear": true})).unwrap(), json!({"recent": []}));
+        s.keep_recent = false;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// One test: the preferences are process-global state.
     #[test]
     fn preferences_round_trip_clamp_and_survive_bad_input() {
+        let _turn = turn();
         let path = file().unwrap();
         assert!(path.starts_with(std::env::temp_dir()), "tests never touch the real user folder");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -421,6 +548,7 @@ mod tests {
             "backups_keep": 3, "backup_folder": "", "favorite_plugins": ["pluck"], "hidden_plugins": ["delay"],
             "background": "grid", "background_tone": "mint", "groups": true,
             "midi_output_port": "Synth", "midi_remote": true, "midi_output": true, "midi_sync": false,
+            "recent_projects": ["a.loopproj", "b.loopproj"], "reopen_last": true,
         });
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
         assert_eq!(s.execute("options.get", &json!({})).unwrap(), wanted);
@@ -492,6 +620,7 @@ mod tests {
 
         shortcuts(&mut next);
         toolbars(&mut next);
+        recents(&mut next);
         workspace::tests::preferences(&mut next);
         assert_eq!(next.execute("options.reset", &json!({})).unwrap(), json!(Prefs::default()));
         assert_eq!((next.view.theme, serde_json::from_slice::<Prefs>(&std::fs::read(&path).unwrap()).unwrap()), (Theme::Slate, Prefs::default()));

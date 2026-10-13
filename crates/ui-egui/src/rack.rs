@@ -7,13 +7,14 @@
 use std::sync::Arc;
 
 use egui::{Align2, PointerButton, Pos2, Rect, Response, Sense, Ui, pos2, vec2};
+use loopcraft_audio::channel::{MAX_EVENTS, Played, expand};
 use loopcraft_engine::{Session, steps};
 use loopcraft_project::{ClipSource, Note, Project, ROOT_KEY, STEP};
 use serde_json::json;
 
 use crate::theme::{self as t, font};
 use crate::widgets::{self, Icon};
-use crate::{LoopcraftApp, PluginTarget, mixer};
+use crate::{FileDialog, LoopcraftApp, PluginTarget, mixer};
 
 pub const WIDTH: f32 = 500.0;
 const ROW: f32 = 28.0;
@@ -169,32 +170,86 @@ fn shown(session: &Session) -> Vec<usize> {
     channels.iter().enumerate().filter(|(_, c)| filter.is_none_or(|group| c.group == group)).map(|(i, _)| i).collect()
 }
 
-/// The ids of the channels with a note under the playhead at `tick`. The row lights go by what is
-/// written, not by what is heard, so they show a channel playing however it is mixed.
+/// The most keys of a chord one arpeggio runs over, as the renderer has it.
+const MAX_CHORD: usize = 16;
+
+/// The ids of the channels that play a note at `tick`: the ones with a note written under the
+/// playhead, and the ones a written note reaches as the renderer plays it ([`expand`]: the
+/// channels layered under its own, the steps of its arpeggio, its echoes). The row lights go by
+/// the notes, not by what is heard, so they show a channel playing however it is mixed.
+/// shortcut: swing and a channel's time offset are left out (a light is at most a fraction of a
+/// step early), and an echo that outlasts its pattern or clip is not followed past the end.
 fn sounding(session: &Session, tick: f64) -> Vec<u32> {
-    let (project, tick) = (&session.project, tick.max(0.0) as u32);
-    let mut ids = Vec::new();
-    // A step lights for a whole sixteenth, however short its note.
-    let mut pattern = |index: usize, tick: u32| {
-        let notes = project.patterns.get(index).into_iter().flat_map(|p| &p.notes);
-        ids.extend(
-            notes.filter(|(_, notes)| notes.iter().any(|n| !n.muted && n.start <= tick && tick < n.start.saturating_add(n.len.max(STEP)))).map(|(id, _)| *id),
-        );
+    let (project, tick) = (&session.project, tick.max(0.0));
+    let channels = &project.channels;
+    let (mut ids, mut events, mut chord) = (Vec::new(), Vec::with_capacity(MAX_EVENTS), Vec::with_capacity(MAX_CHORD));
+    // The notes of a pattern written from `from` on, with the playhead `at` ticks into it.
+    let mut pattern = |index: usize, from: u32, at: f64| {
+        for (id, notes) in project.patterns.get(index).into_iter().flat_map(|p| &p.notes) {
+            // A channel that is muted (or not the soloed one) plays none of its notes, layers and all.
+            let Some((row, channel)) = channels.iter().enumerate().find(|(i, c)| c.id == *id && project.channel_audible(*i)) else { continue };
+            let sounds = |n: &&Note| !n.muted && !n.slide;
+            for n in notes.iter().filter(sounds).filter(|n| n.start >= from && f64::from(n.start) <= at) {
+                chord.clear();
+                if channel.settings.arp() != 0 {
+                    // A chord is one arpeggio: its first note plays it, over the keys that start with it.
+                    let mut together = notes.iter().filter(sounds).filter(|m| m.start == n.start);
+                    if together.next().is_some_and(|first| !std::ptr::eq(first, n)) {
+                        continue;
+                    }
+                    chord.extend(std::iter::once(n).chain(together).take(MAX_CHORD).map(|m| m.key));
+                    chord.sort_unstable();
+                    chord.dedup();
+                }
+                let seed = n.start.wrapping_mul(131).wrapping_add(*id);
+                let played = Played { key: n.key, vel: n.vel, pan: n.pan, fine: n.fine.clamp(-100.0, 100.0) / 100.0, len: f64::from(n.len.max(1)), seed };
+                events.clear();
+                expand(channels, row, &played, &chord, &mut events);
+                // A step lights for a whole sixteenth, however short its note.
+                let lit = events.iter().filter(|e| {
+                    let start = f64::from(n.start) + e.at;
+                    start <= at && at < start + e.len.max(f64::from(STEP))
+                });
+                for id in lit.filter_map(|e| channels.get(e.channel)).map(|c| c.id) {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
     };
     if !session.song_mode {
-        pattern(session.pattern, tick % project.pattern_len(session.pattern).max(1));
+        pattern(session.pattern, 0, tick % f64::from(project.pattern_len(session.pattern).max(1)));
         return ids;
     }
     let mut audio = Vec::new();
-    for clip in project.clips.iter().filter(|c| !c.muted && c.start <= tick && tick < c.end()) {
+    for clip in project.clips.iter().filter(|c| !c.muted && f64::from(c.start) <= tick && tick < f64::from(c.end())) {
         match clip.source {
-            ClipSource::Pattern { index } => pattern(index, (tick - clip.start).saturating_add(clip.offset)),
+            ClipSource::Pattern { index } => pattern(index, clip.offset, tick - f64::from(clip.start) + f64::from(clip.offset)),
             ClipSource::Audio { channel } => audio.push(channel),
             ClipSource::Automation { .. } => {}
         }
     }
-    ids.extend(audio);
+    ids.extend(audio.into_iter().filter(|id| channels.iter().position(|c| c.id == *id).is_some_and(|i| project.channel_audible(i))));
     ids
+}
+
+/// How bright the light of channel `id` is: full while the channel plays (`lit`), then fading
+/// out over a fraction of a second rather than snapping off between notes.
+fn glow(ui: &Ui, id: u32, lit: bool) -> f32 {
+    let fade = (-ui.input(|i| i.stable_dt).min(0.1) / 0.09).exp();
+    let level = ui.data_mut(|data| {
+        let level = data.get_temp_mut_or_default::<f32>(egui::Id::new(("rack.light", id)));
+        *level = if lit { 1.0 } else { *level * fade };
+        if *level < 0.03 {
+            *level = 0.0;
+        }
+        *level
+    });
+    if level > 0.0 && !lit {
+        ui.ctx().request_repaint();
+    }
+    level
 }
 
 /// The height the rack wants: its header, its rows, the graph editor when open, and the footer.
@@ -348,7 +403,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let sink = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
         lettering.text(middle + vec2(0.0, 1.0 + sink), Align2::CENTER_CENTER, &ch.name, t::display(12.5), egui::Color32::from_black_alpha(150));
         lettering.text(middle + vec2(0.0, sink), Align2::CENTER_CENTER, &ch.name, t::display(12.5), t::TEXT());
-        widgets::light(&p, pos2(name.right() - 8.0, cy + sink), 2.0, t::LED(), lit.contains(&ch.id) && project.channel_audible(i));
+        widgets::lamp(&p, pos2(name.right() - 8.0, cy + sink), 2.0, t::LED(), glow(ui, ch.id, lit.contains(&ch.id)));
         if resp.clicked() {
             app.exec("channel.select", json!({"channel": i}));
             app.open_plugin(PluginTarget::Channel(ch.id));
@@ -411,6 +466,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 ("Move down", "channel.moveDown", json!({"channels": targets(i)})),
                 ("Clone", "channel.clone", json!({"channels": targets(i)})),
                 ("Delete", "channel.remove", json!({"channels": targets(i)})),
+                ("", "", json!(null)),
+                ("Save state…", "channel.saveState", json!({"channel": i})),
+                ("Load state…", "channel.loadState", json!({"channel": i})),
             ] {
                 if label.is_empty() {
                     ui.separator();
@@ -425,9 +483,19 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if new_group {
             app.ask("New channel group", "", "channel.group", json!({"channels": targets(i)}));
         }
-        if let Some((command, params)) = action {
+        if let Some((command, mut params)) = action {
             app.exec("channel.select", json!({"channel": i}));
-            app.exec(command, params);
+            // The state files are picked in the host's dialog.
+            match FileDialog::of_state(command).map(|dialog| app.pick(dialog)) {
+                // The dialog was cancelled.
+                Some(None) => {}
+                picked => {
+                    if let Some(path) = picked.flatten() {
+                        params["path"] = json!(path);
+                    }
+                    app.exec(command, params);
+                }
+            }
         }
 
         let select = cell(215.0, 6.0, 20.0);
@@ -691,6 +759,35 @@ mod tests {
         s.execute("transport.mode", &json!({"mode": "song"})).unwrap();
         assert!(sounding(&s, 100.0).is_empty());
         assert_eq!(sounding(&s, 768.0 + 100.0), [1]);
+        // A muted channel plays nothing, whatever is written for it.
+        s.execute("transport.mode", &json!({"mode": "pattern"})).unwrap();
+        s.execute("channel.set", &json!({"channel": 0, "muted": true})).unwrap();
+        assert!(sounding(&s, 99.0).is_empty());
+    }
+
+    #[test]
+    fn the_row_lights_follow_layers_arpeggios_and_echoes_as_the_renderer_plays_them() {
+        let mut s = Session::default();
+        let ids: Vec<u32> = s.project.channels.iter().map(|c| c.id).collect();
+        // One long note on the first channel, which also plays the second and the third.
+        s.execute("note.add", &json!({"channel": 0, "start": 0, "len": 96, "key": 60})).unwrap();
+        s.execute("channel.layer", &json!({"channel": 0, "children": [1, 2]})).unwrap();
+        assert_eq!(sounding(&s, 10.0), ids[..3], "the parent and what is layered under it");
+        s.execute("channel.set", &json!({"channel": 1, "muted": true})).unwrap();
+        assert_eq!(sounding(&s, 10.0), [ids[0], ids[2]], "a muted child stays dark");
+        assert!(sounding(&s, 200.0).is_empty());
+
+        // Echoes: the note is over, and comes back after each echo time.
+        s.execute("channel.layer", &json!({"channel": 0, "children": []})).unwrap();
+        s.execute("note.set", &json!({"channel": 0, "index": 0, "len": 12})).unwrap();
+        s.execute("channel.settings", &json!({"channel": 0, "echoes": 2, "echo_time": "2 steps"})).unwrap();
+        let lit: Vec<bool> = [0.0, 30.0, 50.0, 80.0, 100.0, 130.0, 150.0].into_iter().map(|tick| sounding(&s, tick) == [ids[0]]).collect();
+        assert_eq!(lit, [true, false, true, false, true, false, false], "the note, then its two echoes two steps apart");
+
+        // An arpeggio: a step at a time for as long as the note is held, and dark between a short gate's steps.
+        s.execute("channel.settings", &json!({"channel": 0, "echoes": 0, "arp": "up", "arp_rate": "2 steps", "arp_gate": 0.25})).unwrap();
+        s.execute("note.set", &json!({"channel": 0, "index": 0, "len": 96})).unwrap();
+        assert!(sounding(&s, 2.0) == [ids[0]] && sounding(&s, 50.0) == [ids[0]] && sounding(&s, 97.0).is_empty());
     }
 
     #[test]

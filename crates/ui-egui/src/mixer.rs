@@ -6,7 +6,7 @@
 use std::f32::consts::FRAC_PI_2;
 
 use egui::{Align2, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_engine::{MixerLayout, Session, presets};
+use loopcraft_engine::{MixerLayout, Session, presets, userpresets};
 use loopcraft_project::EffectSlot;
 use serde_json::{Value, json};
 
@@ -209,14 +209,11 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect, m: &Metrics) {
         app.exec("mixer.select", json!({"insert": i}));
     }
     head_menu(app, &head_resp, i);
-    widgets::raised(
-        &p,
-        Rect::from_min_size(rect.min, vec2(rect.width(), 16.0)).shrink(1.0),
-        2.0,
-        if selected { t::LED().gamma_multiply(0.8) } else { t::rgb_of(ins.color).gamma_multiply(0.8) },
-        false,
-    );
-    p.text(pos2(rect.center().x, rect.top() + 8.0), Align2::CENTER_CENTER, if i == 0 { "M".to_string() } else { i.to_string() }, font(10.0), t::TEXT());
+    // The track's number on its colour: lettered to read on whatever colour that is.
+    let cap = if selected { t::LED() } else { t::rgb_of(ins.color) };
+    widgets::raised(&p, Rect::from_min_size(rect.min, vec2(rect.width(), 16.0)).shrink(1.0), 2.0, cap.gamma_multiply(0.8), false);
+    let number = if i == 0 { "M".to_string() } else { i.to_string() };
+    p.text(pos2(rect.center().x, rect.top() + 8.0), Align2::CENTER_CENTER, number, font(10.0), widgets::ink(cap));
     let name_color = if project.insert_audible(i) { t::TEXT() } else { t::TEXT_DIM() };
     if m.large {
         widgets::label(&p, Rect::from_min_max(head.min + vec2(4.0, 17.0), head.max - vec2(3.0, 0.0)), &insert_name(&app.session, i), 11.0, name_color);
@@ -387,12 +384,7 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
     }
     let Some((command, mut params)) = picked else { return };
     // The state files are picked in the host's dialog; a programmatic call names its path.
-    let dialog = match command {
-        "mixer.saveState" => Some(FileDialog::SaveMixerState),
-        "mixer.loadState" => Some(FileDialog::OpenMixerState),
-        _ => None,
-    };
-    if let Some(dialog) = dialog {
+    if let Some(dialog) = FileDialog::of_state(command) {
         let Some(path) = app.pick(dialog) else { return };
         params["path"] = json!(path);
     }
@@ -569,7 +561,7 @@ fn slot(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, (insert, s, count): 
         params[key] = value;
         params
     };
-    let mut picked = None;
+    let (mut picked, mut save) = (None, false);
     // A drag lands on the slot under the pointer.
     let over = resp.interact_pointer_pos().map(|ptr| (s as f32 + ((ptr.y - row.top()) / SLOT_H).floor()).clamp(0.0, count.saturating_sub(1) as f32) as usize);
     let landing = over.filter(|to| *to != s);
@@ -588,16 +580,26 @@ fn slot(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, (insert, s, count): 
             });
         });
         app.register(&format!("{menu}.replace"), entry.response.rect);
-        if presets::of(fx.plugin.kind).next().is_some() {
-            let entry = ui.menu_button("Presets", |ui| {
-                for preset in presets::of(fx.plugin.kind) {
-                    if widgets::menu_item(app, ui, &menu, &format!("preset.{}", widgets::menu_id(preset.name)), preset.name, true) {
-                        picked = Some(("preset.apply", with("name", json!(preset.name))));
-                    }
+        let entry = ui.menu_button("Presets", |ui| {
+            for preset in presets::of(fx.plugin.kind) {
+                if widgets::menu_item(app, ui, &menu, &format!("preset.{}", widgets::menu_id(preset.name)), preset.name, true) {
+                    picked = Some(("preset.apply", with("name", json!(preset.name))));
                 }
-            });
-            app.register(&format!("{menu}.presets"), entry.response.rect);
-        }
+            }
+            // The user's own, under the factory ones (renamed and deleted in the effect's window).
+            let own = userpresets::of(fx.plugin.kind);
+            if !own.is_empty() {
+                ui.separator();
+            }
+            for (n, name) in own.iter().enumerate() {
+                if widgets::menu_item(app, ui, &menu, &format!("preset.own{n}"), name, true) {
+                    picked = Some(("preset.apply", with("name", json!(name))));
+                }
+            }
+            ui.separator();
+            save = widgets::menu_item(app, ui, &menu, "preset.save", "Save preset…", true);
+        });
+        app.register(&format!("{menu}.presets"), entry.response.rect);
         ui.separator();
         for (item, label, command, params, enabled) in [
             ("moveUp", "Move up", "mixer.moveEffect", with("to", json!(s.saturating_sub(1))), s > 0),
@@ -621,6 +623,9 @@ fn slot(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, (insert, s, count): 
     });
     if let Some((command, params)) = picked {
         app.exec(command, params);
+    }
+    if save {
+        app.ask("Save preset", "", "preset.save", here);
     }
     landing.filter(|_| resp.dragged()).map(|to| row.top() - 1.0 + SLOT_H * (to as f32 - s as f32 + if to > s { 1.0 } else { 0.0 }))
 }

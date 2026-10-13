@@ -197,10 +197,11 @@ pub const CORE: &[Command] = &[
     cmd("view.playlist", "Playlist", "View/Playlist", "F5", "open?", |s, p| toggle(s, p, |v| &mut v.playlist)),
     cmd("view.mixer", "Mixer", "View/Mixer", "F9", "open?", |s, p| toggle(s, p, |v| &mut v.mixer)),
     cmd("view.closeAll", "Close all windows", "View/Close all windows", "F12", "", |s, _| {
-        // Everything else is closed by default. The piano roll's switches are not windows: they stay.
+        // Everything else is closed by default. The editors' switches and tools are not windows: they stay.
         let piano = crate::pianoroll::State { dialog: None, ..s.view.piano.clone() };
+        let arrange = crate::arrange::State { tool: s.view.arrange.tool, ..Default::default() };
         let (theme, floating, snap) = (s.view.theme, s.view.floating, s.view.snap);
-        s.view = View { browser: false, channel_rack: false, playlist: false, mixer: false, theme, piano, floating, snap, ..View::default() };
+        s.view = View { browser: false, channel_rack: false, playlist: false, mixer: false, theme, piano, arrange, floating, snap, ..View::default() };
         Ok(Value::Null)
     }),
 ];
@@ -342,6 +343,7 @@ fn file_open(s: &mut Session, p: &Value) -> Result<Value> {
     let bytes = crate::read_file(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     let project: Project = serde_json::from_slice(&bytes).map_err(|e| Error::Io(format!("{path} is not a LoopCraft project: {e}")))?;
     let warnings = s.replace_project(project, Some(path.to_string()));
+    prefs::remember(s, path);
     Ok(json!({"warnings": warnings}))
 }
 
@@ -362,6 +364,7 @@ fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     s.path = Some(path.clone());
     s.dirty = false;
     s.clear_autosave();
+    prefs::remember(s, &path);
     out["path"] = json!(path);
     Ok(out)
 }

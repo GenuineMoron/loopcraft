@@ -7,7 +7,7 @@ use loopcraft_engine::Session;
 use loopcraft_project::STEP;
 use serde_json::json;
 
-use crate::rig::Rig;
+use crate::rig::{Rig, sandbox};
 use crate::{LoopcraftApp, PluginTarget, mixer};
 
 /// The harness's own pace: a quarter of a second from one frame to the next.
@@ -262,6 +262,14 @@ fn inspect_shows_the_snap_the_floating_windows_and_the_piano_rolls_switches() {
     rig.run("view.arrange", json!({}));
     let docked = view(&mut rig);
     assert_eq!((&docked["floating"]["mixer"], &docked["snap"], &docked["piano"]["tool"]), (&json!(false), &json!("step"), &json!("select")));
+
+    // The playlist's tool is view state as well, and a new project leaves it in hand.
+    assert_eq!(docked["arrange"]["tool"], "draw");
+    rig.click("panel.playlist.tab");
+    rig.click("playlist.tool.slice");
+    assert_eq!(view(&mut rig)["arrange"]["tool"], "slice");
+    rig.run("file.new", json!({}));
+    assert_eq!(view(&mut rig)["arrange"]["tool"], "slice");
 }
 
 #[test]
@@ -373,4 +381,280 @@ fn step_entry_writes_typed_notes_at_the_cursor_while_the_song_stands() {
     }
     assert_eq!(notes(&rig), [(0, 60, 96), (96, 64, 96), (192, 67, 96)]);
     assert_eq!((rig.app().session.live.step, transport(&rig).0), (288, false));
+}
+
+/// Clicks through a menu: the control that opens it, then each entry on the way to the last.
+fn choose(rig: &mut Rig, path: &[&str]) {
+    for id in path {
+        rig.click(id);
+    }
+}
+
+#[test]
+fn presets_of_ones_own_are_saved_asked_about_loaded_renamed_and_deleted_in_the_plugin_window() {
+    use loopcraft_engine::userpresets;
+    use loopcraft_project::PluginKind;
+    let (_turn, dir) = sandbox("presets");
+    let mut session = bare();
+    session.execute("channel.add", &json!({"kind": "pluck"})).unwrap();
+    let (row, id) = (session.channel, session.project.channels[session.channel].id);
+    let mut rig = rig(session);
+    rig.h.state_mut().open_plugin(PluginTarget::Channel(id));
+    rig.frames(3);
+    let (bar, own) = (format!("plugin.Channel({row}).presets"), || userpresets::of(PluginKind::Pluck));
+    let item = |item: &str| format!("plugin.Channel({row}).presets.menu.{item}");
+    let decay = |rig: &Rig| rig.app().session.project.channels[row].plugin.get(PluginKind::Pluck.param_index("decay").unwrap());
+    let set = |rig: &mut Rig, value: f32| rig.run("channel.param", json!({"channel": row, "param": "decay", "value": value}));
+    // Save preset… asks for the name, and the preset is on disk under it.
+    let save = |rig: &mut Rig, name: &str| {
+        choose(rig, &[&bar, &item("save")]);
+        assert_eq!(rig.app().prompt.as_ref().map(|prompt| prompt.title.as_str()), Some("Save preset"));
+        rig.text(name);
+        rig.key("Enter");
+    };
+    set(&mut rig, 0.25);
+    save(&mut rig, "Mine");
+    assert_eq!((own(), rig.has("confirm.replace")), (vec!["Mine".to_string()], false), "{}", rig.app().status);
+
+    // The name again: the question comes first. Cancel keeps the old one, Replace writes the new.
+    set(&mut rig, 0.5);
+    save(&mut rig, "mine");
+    assert!(rig.has("confirm.replace") && rig.has("confirm.cancel"));
+    rig.key("Escape");
+    set(&mut rig, 0.9);
+    choose(&mut rig, &[&bar, &item("own0"), &item("own0.load")]);
+    assert_eq!((decay(&rig), own()), (0.25, vec!["Mine".to_string()]), "Cancel kept the first");
+    set(&mut rig, 0.5);
+    save(&mut rig, "mine");
+    rig.click("confirm.replace");
+    set(&mut rig, 0.9);
+    choose(&mut rig, &[&bar, &item("own0"), &item("own0.load")]);
+    assert_eq!((decay(&rig), own()), (0.5, vec!["mine".to_string()]));
+
+    // The effect slot's menu lists it too, and saves from there; the browser shows both.
+    rig.run("mixer.addEffect", json!({"insert": 1, "kind": "tuner"}));
+    rig.run("mixer.select", json!({"insert": 1}));
+    let slot = rig.rect("mixer.slot0").center();
+    rig.click_at(slot, json!({"button": "secondary"}));
+    choose(&mut rig, &["mixer.slot0.menu.presets", "mixer.slot0.menu.preset.save"]);
+    rig.text("Baroque");
+    rig.key("Enter");
+    assert_eq!(userpresets::of(PluginKind::Tuner), ["Baroque"], "{}", rig.app().status);
+    rig.run("mixer.effect", json!({"insert": 1, "slot": 0, "param": "reference", "value": 415}));
+    rig.click_at(slot, json!({"button": "secondary"}));
+    choose(&mut rig, &["mixer.slot0.menu.presets", "mixer.slot0.menu.preset.own0"]);
+    assert_eq!(rig.app().session.project.mixer[1].effects[0].plugin.get(0), 440.0, "{}", rig.app().status);
+    // (The search field is clicked into: what Tools > Browser find asks for is one per process.)
+    rig.run("view.browser", json!({"open": true}));
+    rig.click("browser.search");
+    rig.text("yours");
+    assert!(rig.has("browser.preset.pluck.mine") && rig.has("browser.preset.tuner.Baroque"), "{}", rig.app().status);
+
+    // Renamed and deleted from its row's menu.
+    choose(&mut rig, &[&bar, &item("own0"), &item("own0.rename")]);
+    rig.text("Other");
+    rig.key("Enter");
+    assert_eq!(own(), ["Other"]);
+    choose(&mut rig, &[&bar, &item("own0"), &item("own0.delete")]);
+    assert!(own().is_empty() && !rig.has(&item("own0")));
+    rig.frames(3);
+    assert!(!rig.has("browser.preset.pluck.Other"), "and the browser follows");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_dropped_project_a_backup_and_a_recent_project_ask_about_unsaved_work_first() {
+    let (_turn, dir) = sandbox("unsaved");
+    let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut session = bare();
+    session.keep_recent = true;
+    // Two projects on disk, the second saved twice: the save that replaced it left a backup.
+    session.execute("transport.tempo", &json!({"bpm": 100})).unwrap();
+    session.execute("file.save", &json!({"path": at("first")})).unwrap();
+    session.execute("file.save", &json!({"path": at("second")})).unwrap();
+    session.execute("transport.tempo", &json!({"bpm": 111})).unwrap();
+    session.execute("file.save", &json!({})).unwrap();
+    let mut rig = rig(session);
+    let tempo = |rig: &Rig| rig.app().session.project.tempo;
+    let dirty = |rig: &mut Rig| {
+        rig.run("transport.tempo", json!({"bpm": 77}));
+    };
+
+    // A project dropped on the window: Cancel leaves everything, Don't save opens it.
+    dirty(&mut rig);
+    rig.h.state_mut().open_file(&at("first.loopproj"), "project");
+    rig.frames(3);
+    assert!(rig.has("confirm.save") && rig.has("confirm.dontsave") && tempo(&rig) == 77.0);
+    rig.key("Escape");
+    assert!(!rig.has("confirm.cancel") && tempo(&rig) == 77.0 && rig.app().session.dirty);
+    rig.h.state_mut().open_file(&at("first.loopproj"), "project");
+    rig.frames(3);
+    rig.click("confirm.dontsave");
+    assert_eq!((tempo(&rig), rig.app().session.path.clone(), rig.app().session.dirty), (100.0, Some(at("first.loopproj")), false), "{}", rig.app().status);
+    // With nothing to lose it opens at once.
+    rig.h.state_mut().open_file(&at("second.loopproj"), "project");
+    rig.frames(3);
+    assert!(!rig.has("confirm.cancel") && tempo(&rig) == 111.0);
+
+    // File > Recent lists them, newest first; choosing one asks, then opens.
+    dirty(&mut rig);
+    choose(&mut rig, &["menu.file", "menu.file.sub.recent"]);
+    assert!(rig.has("menu.file.recent.0") && rig.has("menu.file.recent.1") && !rig.has("menu.file.recent.2") && rig.has("menu.file.recent.clear"));
+    rig.click("menu.file.recent.1");
+    assert!(rig.has("confirm.dontsave") && tempo(&rig) == 77.0);
+    rig.click("confirm.dontsave");
+    assert_eq!((tempo(&rig), loopcraft_engine::prefs::recent_projects()), (100.0, vec![at("first.loopproj"), at("second.loopproj")]));
+    // Save writes the open project first: the one chosen opens over saved work.
+    dirty(&mut rig);
+    choose(&mut rig, &["menu.file", "menu.file.sub.recent", "menu.file.recent.1"]);
+    rig.click("confirm.save");
+    assert!(tempo(&rig) == 111.0 && !rig.app().session.dirty, "{}", rig.app().status);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(at("first.loopproj")).unwrap()).unwrap();
+    assert_eq!(saved["tempo"], 77.0);
+
+    // A backup, from Options > File settings: the same question. It opens untitled.
+    dirty(&mut rig);
+    rig.run("options.files", json!({"open": true}));
+    rig.click("files.backup0");
+    assert!(rig.has("confirm.dontsave") && tempo(&rig) == 77.0, "{}", rig.app().status);
+    rig.click("confirm.dontsave");
+    assert!(tempo(&rig) != 77.0 && rig.app().session.path.is_none() && rig.app().session.dirty, "{}", rig.app().status);
+    rig.run("options.files", json!({"open": false}));
+
+    // A recent project whose file is gone is taken off the list, and the hint bar says so.
+    std::fs::remove_file(at("first.loopproj")).unwrap();
+    choose(&mut rig, &["menu.file", "menu.file.sub.recent", "menu.file.recent.1"]);
+    assert!(rig.app().status.contains("taken off the list") && !rig.has("confirm.cancel"), "{}", rig.app().status);
+    assert_eq!(loopcraft_engine::prefs::recent_projects(), [at("second.loopproj")]);
+
+    // Settings > General has the switch that reopens the newest on start.
+    assert_eq!(loopcraft_engine::prefs::reopen(), None);
+    rig.run("options.general", json!({}));
+    rig.click("settings.general.reopen");
+    assert_eq!(loopcraft_engine::prefs::reopen(), Some(at("second.loopproj")));
+    rig.run("options.reset", json!({}));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Shows what `open` sets up, and adds to `gaps` the painted controls on screen that say nothing
+/// in the hint bar.
+fn hints(rig: &mut Rig, gaps: &mut Vec<String>, what: &str, open: impl FnOnce(&mut LoopcraftApp)) {
+    open(rig.h.state_mut());
+    rig.frames(3);
+    let widgets = rig.send("ui.widgets", json!({}));
+    let widgets = widgets.as_array().unwrap();
+    assert!(!widgets.is_empty(), "{what}");
+    gaps.extend(widgets.iter().filter(|widget| widget["hint"] == false).map(|widget| format!("{what}: {}", widget["id"])));
+}
+
+#[test]
+fn every_painted_control_in_every_panel_and_tool_window_has_a_hint() {
+    use loopcraft_engine::{prefs, views, workspace};
+    crate::rig::scratch_data();
+    let mut session = Session::default();
+    session.execute("file.openDemo", &json!({})).unwrap();
+    session.add_sample("tone.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![(0..4000).map(|i| (i as f32 * 0.3).sin() * 0.5).collect()] });
+    for kind in ["sampler", "slicer", "granular", "sound-font", "triple-osc", "wavetable"] {
+        session.execute("channel.add", &json!({"kind": kind, "sample": if kind == "sound-font" { "none.sf2" } else { "tone.wav" }})).unwrap();
+    }
+    let channels = session.project.channels.clone();
+    let sampler = channels.iter().position(|c| c.plugin.kind == loopcraft_project::PluginKind::Sampler && c.plugin.sample == "tone.wav").unwrap();
+    for kind in ["parametric-eq", "analyser", "loudness", "tuner", "reverb", "compressor"] {
+        session.execute("mixer.addEffect", &json!({"insert": 1, "kind": kind})).unwrap();
+    }
+    session.execute("automation.add", &json!({"target": {"type": "tempo"}, "place": true, "points": [[0, 0.2], [384, 0.8]]})).unwrap();
+    session.execute("playlist.addClip", &json!({"track": 9, "start": 0, "audio": sampler})).unwrap();
+    session.execute("marker.add", &json!({"tick": 384, "name": "Drop"})).unwrap();
+    session.execute("mixer.select", &json!({"insert": 1})).unwrap();
+    let mut rig = Rig::hosted(session, PACE, LoopcraftApp::with_custom_chrome);
+    let mut gaps = Vec::new();
+    let run = |app: &mut LoopcraftApp, id: &str, p: serde_json::Value| drop(app.session.execute(id, &p).unwrap());
+
+    // The main view: every browser tab, both modes, the piano roll, each mixer layout.
+    for tab in 0..4 {
+        hints(&mut rig, &mut gaps, &format!("browser tab {tab}"), |app| app.browser_tab = tab);
+    }
+    hints(&mut rig, &mut gaps, "song mode", |app| run(app, "transport.mode", json!({"mode": "song"})));
+    hints(&mut rig, &mut gaps, "playing", |app| run(app, "transport.play", json!({})));
+    hints(&mut rig, &mut gaps, "piano roll", |app| {
+        run(app, "transport.stop", json!({}));
+        run(app, "view.pianoRoll", json!({"open": true}));
+    });
+    for layout in [loopcraft_engine::MixerLayout::Compact, loopcraft_engine::MixerLayout::Wide, loopcraft_engine::MixerLayout::Large] {
+        hints(&mut rig, &mut gaps, &format!("mixer {layout:?}"), |app| app.session.view.mixer_layout = layout);
+    }
+    hints(&mut rig, &mut gaps, "floating windows", |app| {
+        for panel in crate::Panel::ALL {
+            *app.floating(panel) = true;
+        }
+    });
+    hints(&mut rig, &mut gaps, "docked again", |app| run(app, "view.arrange", json!({})));
+
+    // Every kind of plugin window, with the channel settings shown.
+    hints(&mut rig, &mut gaps, "plugin windows", |app| {
+        run(app, "view.channelSettings", json!({"open": true}));
+        for channel in &channels {
+            app.open_plugin(PluginTarget::Channel(channel.id));
+        }
+        for slot in 0..6 {
+            app.open_plugin(PluginTarget::Effect(1, slot));
+        }
+    });
+    hints(&mut rig, &mut gaps, "no plugin windows", |app| app.plugin_windows.clear());
+
+    // The settings, tab by tab, and the other dialogs and tool windows, one at a time.
+    for tab in prefs::Tab::ALL {
+        hints(&mut rig, &mut gaps, &format!("settings {}", tab.id()), |app| app.session.view.settings = Some(tab));
+    }
+    hints(&mut rig, &mut gaps, "export", |app| {
+        app.session.view.settings = None;
+        app.invoke("file.export");
+    });
+    for picker in [views::Picker::Plugin, views::Picker::Project] {
+        hints(&mut rig, &mut gaps, &format!("{picker:?} picker"), |app| {
+            app.session.view.export = None;
+            app.session.view.tools.picker = Some(picker);
+        });
+    }
+    hints(&mut rig, &mut gaps, "tool windows", |app| {
+        let tools = &mut app.session.view.tools;
+        (tools.picker, tools.generators, tools.effects, tools.performance, tools.toolbars, tools.log) = (None, true, true, true, true, true);
+    });
+    for window in [workspace::Window::Files, workspace::Window::Plugins, workspace::Window::Background] {
+        hints(&mut rig, &mut gaps, &format!("{window:?}"), |app| {
+            app.session.view.tools = views::Tools::default();
+            app.session.view.workspace = Some(window);
+        });
+    }
+    hints(&mut rig, &mut gaps, "controllers", |app| {
+        let view = &mut app.session.view;
+        (view.workspace, view.remote_control, view.touch_controller) = (None, true, true);
+        run(app, "controller.link", json!({"target": {"type": "tempo"}, "channel": 0, "cc": 7}));
+    });
+    hints(&mut rig, &mut gaps, "riff machine and chords", |app| {
+        (app.session.view.remote_control, app.session.view.touch_controller) = (false, false);
+        run(app, "tools.riffMachine", json!({}));
+        run(app, "tools.chordProgression", json!({}));
+    });
+    for tool in crate::pianotools::TOOLS {
+        hints(&mut rig, &mut gaps, &format!("piano tool {}", tool.id), |app| {
+            app.session.view.composer = Default::default();
+            crate::pianotools::open(app, tool.id, &json!({}));
+        });
+    }
+    hints(&mut rig, &mut gaps, "audio editor", |app| {
+        app.session.view.piano.dialog = None;
+        run(app, "audio.edit", json!({"channel": sampler}));
+    });
+    hints(&mut rig, &mut gaps, "automation editor and properties", |app| {
+        app.session.view.audio_editor = Default::default();
+        run(app, "automation.edit", json!({"automation": 0}));
+        run(app, "automation.props", json!({"automation": 0}));
+    });
+    hints(&mut rig, &mut gaps, "about", |app| {
+        app.session.view.automation = Default::default();
+        app.session.view.about = true;
+    });
+    assert!(gaps.is_empty(), "controls without a hint (the `hint` of `widgets::hit`):\n{}", gaps.join("\n"));
 }

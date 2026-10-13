@@ -6,7 +6,7 @@
 //! | `engine.execute` | `command`, `params?` | the command's result |
 //! | `engine.commands` | | every command: id, label, menu, shortcut, params |
 //! | `engine.inspect` | | project, selection, transport, view, file state, meters |
-//! | `ui.widgets` | `prefix?` | automation id and rect of every control on screen |
+//! | `ui.widgets` | `prefix?` | automation id and rect of every control on screen; `hint: false` on a painted control that shows nothing in the hint bar |
 //! | `ui.click` | `id` or `x`,`y`; `button?` (primary, secondary, middle), `double?`, modifiers | |
 //! | `ui.drag` | `from`, `to` (each an id or `[x, y]`), `steps?`, `button?`, modifiers | |
 //! | `ui.scroll` | `id` or `x`,`y`; `dx?`, `dy?`, modifiers | |
@@ -173,12 +173,15 @@ impl LoopcraftApp {
         match method {
             "ui.widgets" => {
                 let prefix = p.get("prefix").and_then(Value::as_str).unwrap_or("");
-                Ok(self
-                    .last_widgets
-                    .iter()
-                    .filter(|(id, _)| id.starts_with(prefix))
-                    .map(|(id, r)| json!({"id": id, "x": r.left(), "y": r.top(), "w": r.width(), "h": r.height()}))
-                    .collect())
+                let listed = self.last_widgets.iter().enumerate().filter(|(_, (id, _))| id.starts_with(prefix)).map(|(n, (id, r))| {
+                    let mut widget = json!({"id": id, "x": r.left(), "y": r.top(), "w": r.width(), "h": r.height()});
+                    // Listed in the order they were painted, so this is a search in a sorted list.
+                    if self.last_unhinted.binary_search(&n).is_ok() {
+                        widget["hint"] = json!(false);
+                    }
+                    widget
+                });
+                Ok(listed.collect())
             }
             "ui.click" => {
                 let (pos, button, modifiers) = (self.target(p)?, button(p)?, modifiers(p));

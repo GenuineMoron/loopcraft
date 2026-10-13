@@ -12,7 +12,7 @@ Show or hide it with <kbd>Alt</kbd>+<kbd>F8</kbd>.
 |---|---|
 | ALL | Everything below, in one tree |
 | PROJECT | The project's patterns, its undo history and its channels |
-| PLUGINS | The built-in instruments (Generators) and effects |
+| PLUGINS | The built-in instruments (Generators) and effects, and their presets: the factory ones, then [your own](instruments.md#your-own-presets) |
 | FILES | Your favourites and the folders you added |
 
 Click a folder to open or close it.

@@ -30,7 +30,20 @@ Checked for this manual, in the headless harness:
 - A click by id on a menu row that is scrolled out of sight scrolls to it first.
 - `harness.advance` moves the playhead where no sound card does, so recording can be scripted.
 - `file.exit` run as a command asks about unsaved changes, then closes the window.
+- The tools in hand are view state: `view.arrange.tool` (the playlist) and `view.piano.tool` in
+  `engine.inspect`.
+- `ui.widgets` marks a painted control that shows nothing in the hint bar with `"hint": false`.
+  A test walks every panel and tool window and fails on one.
+- `preset.save`, `preset.rename` and `preset.delete` keep your own presets; `preset.list` marks
+  them `"user": true` and `preset.apply` takes either kind. `channel.saveState` and
+  `channel.loadState` write and read `.loopchan` files as `mixer.saveState` and `mixer.loadState`
+  do `.loopmix` ones. `file.recent` lists the recent projects, or opens one by `index`.
+- A command never asks a question: `preset.save` replaces a preset of the same name, and
+  `file.open` replaces the open project. The questions are the interface's.
 
 ## Known limits
 
-- The playlist's tool is not in `engine.inspect`; the piano roll's is (`view.piano.tool`).
+- `ui.widgets` marks painted controls only: the rows of an open menu and the typed-in fields
+  carry no `hint` mark, with or without a hint.
+- The list of recent projects is kept by the desktop app: a session driven without it
+  (`loopcraft-cli`, the MCP server) opens and saves without adding to it.

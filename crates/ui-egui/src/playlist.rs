@@ -79,7 +79,6 @@ pub(crate) struct View {
     /// their places ([`LoopcraftApp::clip_command`]), so that anything else that changes the
     /// clips (a delete, an undo, a command from elsewhere) lets the selection go.
     held: Held,
-    pub tool: Tool,
     /// The tick a Ctrl+drag (the loop region) or a Shift+drag (the time selection) on the ruler
     /// began at, and the command that sets the range.
     ruler_from: Option<(u32, &'static str)>,
@@ -99,7 +98,6 @@ impl Default for View {
             hovered: false,
             seen: 0,
             held: Held::default(),
-            tool: Tool::default(),
             ruler_from: None,
             menu: None,
         }
@@ -179,15 +177,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.playlist.selected = clips;
     }
 
-    // Tool strip: the tools, then the follow toggle.
+    // Tool strip: the tools (the one in hand is view state: `inspect` shows it), then the follow toggle.
     let strip = Rect::from_min_max(full.min, pos2(full.right(), full.top() + TOOLS_H));
     let rect = Rect::from_min_max(strip.left_bottom(), full.max);
     p.line_segment([strip.left_bottom(), strip.right_bottom()], line(t::BORDER()));
     let key_at = |slot: f32| Rect::from_min_size(pos2(strip.left() + 6.0 + 26.0 * slot, strip.top() + 3.0), vec2(24.0, TOOLS_H - 6.0));
     for (slot, (tool, name, hint)) in TOOLS.into_iter().enumerate() {
-        let active = app.playlist.tool == tool;
+        let active = app.session.view.arrange.tool == tool;
         if widgets::strip_button(app, ui, &p, &format!("playlist.tool.{name}"), key_at(slot as f32), Some(widgets::tool_icon(tool)), active, hint).clicked() {
-            app.playlist.tool = tool;
+            app.session.view.arrange.tool = tool;
         }
     }
     let follow = app.session.record.auto_scroll;
@@ -205,7 +203,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.exec(command, json!({"clips": app.playlist.selected}));
         }
     }
-    let tool = app.playlist.tool;
+    let tool = app.session.view.arrange.tool;
     let (ctrl, shift, alt) = ui.input(|i| (i.modifiers.command, i.modifiers.shift, i.modifiers.alt));
 
     // Pattern picker.

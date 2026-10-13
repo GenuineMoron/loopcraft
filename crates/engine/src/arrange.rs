@@ -11,7 +11,7 @@ use crate::commands::{Command, cmd, fits_track, flag, index, missing, need, note
 use crate::steps::{MANY, each};
 use crate::{COMMANDS as ALL, Error, Result, Session};
 
-/// The playlist's time selection, and what the zoom commands ask of the playlist.
+/// The playlist's time selection and tool, and what the zoom commands ask of the playlist.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -20,6 +20,8 @@ pub struct State {
     /// The stretch of the song a zoom command wants on screen, until the playlist takes it.
     #[serde(skip)]
     pub show: Option<(Tick, Tick)>,
+    /// What the pointer does on the grid.
+    pub tool: crate::views::Tool,
 }
 
 /// Clips cut or copied in the playlist, their starts counted from the start of what was copied,

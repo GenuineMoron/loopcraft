@@ -1961,6 +1961,7 @@ dependencies = [
  "egui",
  "egui_kittest",
  "image",
+ "loopcraft-audio",
  "loopcraft-dsp",
  "loopcraft-engine",
  "loopcraft-project",

@@ -479,6 +479,8 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
         "The computer keyboard plays the selected channel",
     );
     toggle(app, ui, "settings.general.metronome", rows.next(ui, "Metronome"), "metronome", current, "A click on every beat while playing");
+    let hint = "When LoopCraft starts: open the project you last opened or saved, instead of a new one";
+    toggle(app, ui, "settings.general.reopen", rows.next(ui, "Reopen last project"), "reopen_last", current, hint);
 }
 
 fn themes(app: &mut LoopcraftApp, ui: &Ui, area: Rect) {
@@ -562,22 +564,11 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, tab: Tab) {
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::sync::{Mutex, MutexGuard, PoisonError};
 
     use egui::{Event, Key, Modifiers};
 
     use super::*;
-
-    /// The preferences are one per process: the tests that change them take turns, each in a
-    /// folder of its own (never the real user folder), starting from the defaults.
-    fn sandbox(name: &str) -> (MutexGuard<'static, ()>, std::path::PathBuf) {
-        static TURN: Mutex<()> = Mutex::new(());
-        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-        let dir = std::env::temp_dir().join(format!("loopcraft-ui-{name}-{}", std::process::id()));
-        loopcraft_engine::autosave::set_data_dir(dir.clone());
-        loopcraft_engine::Session::default().execute("options.reset", &json!({})).unwrap();
-        (turn, dir)
-    }
+    use crate::rig::sandbox;
 
     /// One frame of the keyboards in which `key` goes down.
     fn press(app: &mut LoopcraftApp, ctx: &egui::Context, key: Key, modifiers: Modifiers) {
@@ -753,7 +744,9 @@ mod tests {
 
         // Without a host nothing saved is applied, but a change still is.
         sync(&mut app, &ctx);
-        app.exec("options.set", json!({"ui_scale": 1.25, "autosave_secs": 60, "theme": "dark"}));
+        // (Not the interface scale: every app of the process follows the preferences, and the
+        // other tests click where they measured.)
+        app.exec("options.set", json!({"autosave_secs": 60, "theme": "dark"}));
         sync(&mut app, &ctx);
         assert_eq!((app.settings.autosave_secs, &app.settings.opened), (60.0, &None));
 

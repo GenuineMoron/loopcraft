@@ -11,7 +11,8 @@ opens as it is added; click a channel's name to open it again. <kbd>Esc</kbd> cl
 
 ## The instrument window
 
-- **PRESETS** bar: click it for the factory presets of this instrument.
+- **PRESETS** bar: click it for the factory presets of this instrument, and under them
+  [your own](#your-own-presets).
 - **Knobs**: drag up or down; double-click for the default. The value is shown underneath.
 - **Boxes** (a wave shape, a switch): click for the next choice, right-click for the previous one.
 - **Right-click a knob** for **Create automation clip** and **Link to controller…**
@@ -132,10 +133,32 @@ to check speakers, a room or a chain of effects (put a
 song Rainy Window holds a note of pink noise under its beat for the hiss of a record.
 [Parameters](_generated/instruments.md#noise--tone).
 
+## Your own presets
+
+**Save preset…** at the bottom of the PRESETS menu asks for a name and keeps the instrument's (or
+the effect's) settings under it. A Sampler, Slicer, Granular or SoundFont Player preset keeps the
+file it plays too. Your presets are listed under the factory ones; each opens a small menu:
+
+| Item | What it does |
+|---|---|
+| Load | Sets the plugin to the preset |
+| Rename… | Asks for the new name |
+| Delete | Removes the preset from disk |
+
+Saving under a name you have already used asks first (**Replace** or **Cancel**). A name cannot be
+that of a factory preset of the same plugin. They also show in the [browser](browser.md)'s
+**Presets** folder, marked "(yours)", and in the **Presets** menu of a mixer slot.
+
+Each preset is a small file, `presets/<plugin id>/<name>.json` in the
+[user data folder](troubleshooting.md), so they can be copied to another machine. One written by
+an older or newer LoopCraft still loads: values are brought into range and settings this version
+does not know are passed over.
+
 ## Known limits
 
 - No third-party plugins.
-- The Sampler has no presets.
+- The Sampler has no factory presets.
+- A preset keeps the path of its sample, not the audio: move the file and the preset loads without it.
 - Pluck plays sharp, and more so the higher the note: measured at 48 kHz, 7 cents at C5, 10 to 20
   around the octave above it and nearly half a semitone at C7. The [Tuner](effects.md#loudness-meter-and-tuner)
   shows it. The demo songs written after First Light use other instruments for their melodies.

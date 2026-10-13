@@ -14,6 +14,7 @@ uses, which it refers to by path.
 | New | <kbd>Ctrl</kbd>+<kbd>N</kbd> | An empty project with four drum channels |
 | New from template ▸ | | An empty project or one of the [starter templates](#templates) |
 | Open… | <kbd>Ctrl</kbd>+<kbd>O</kbd> | |
+| Recent ▸ | | The ten projects last opened or saved, newest first. One whose file is gone is dimmed: choosing it takes it off the list. **Clear list** empties it |
 | Save | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Asks for a place the first time |
 | Save as… | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | |
 | Save new version | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd> | Saves beside the project under the next number: `song.loopproj`, then `song_2.loopproj` |
@@ -21,6 +22,15 @@ uses, which it refers to by path.
 | Demo songs ▸ | | One of the four built-in [demo songs](#demo-songs) |
 | Save as template… | | Keeps the project as a named template |
 | Exit | <kbd>Alt</kbd>+<kbd>F4</kbd> | Asks first if there are unsaved changes |
+
+New, Open, Recent, Revert, the demo songs and the templates replace the open project. So do a
+project file dropped on the window (or opened from the [browser](browser.md)) and a backup opened
+from File settings. With unsaved changes each of them asks first: **Save** (and then goes ahead,
+unless the save was cancelled), **Don't save** or **Cancel**.
+
+**Options ▸ General settings ▸ Reopen last project** starts LoopCraft on the project you last
+opened or saved instead of a new one (off unless you switch it on; a project given on the command
+line still wins).
 
 Audio that LoopCraft itself makes for a project (recorded takes, rendered patterns, audio edits)
 goes into a `recordings` folder beside the project file. Until the project has been saved once, it
@@ -138,5 +148,7 @@ longer have any.
 - SoundFonts and sliced loops are not yet packed into zipped packages.
 - A project refers to samples by path: move the files and the Sampler shows "not found — click to
   replace".
-- The file pickers and dropping files on the window were not exercised for this manual: saving,
-  opening, importing and exporting were run with paths given directly.
+- The file pickers were not exercised for this manual: saving, opening, importing and exporting
+  were run with paths given directly.
+- The list of recent projects is kept by the desktop app only: a headless run (the CLI, the MCP
+  server) leaves it alone.
