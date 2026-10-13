@@ -22,6 +22,7 @@ mod package;
 pub mod pianoroll;
 pub mod presets;
 mod routing;
+mod steps;
 
 pub use commands::Command;
 
@@ -40,6 +41,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         library::COMMANDS,
         package::COMMANDS,
         pianoroll::COMMANDS,
+        steps::COMMANDS,
     ]
     .concat()
 });
