@@ -10,6 +10,7 @@ use crate::{FileDialog, LoopcraftApp, PluginTarget, mixer, widgets};
 
 const CELL: egui::Vec2 = vec2(74.0, 76.0);
 const COLUMNS: usize = 6;
+const PRESET_ROW: f32 = 28.0;
 
 pub fn show_windows(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let project = app.session.project.clone();
@@ -56,13 +57,39 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
     let rows = params.len().div_ceil(COLUMNS);
     let sampler = plugin.kind == PluginKind::Sampler;
     let (rect, _) = ui.allocate_exact_size(
-        vec2(CELL.x * COLUMNS.min(params.len()).max(4) as f32 + 12.0, CELL.y * rows as f32 + if sampler { 84.0 } else { 12.0 }),
+        vec2(CELL.x * COLUMNS.min(params.len()).max(4) as f32 + 12.0, CELL.y * rows as f32 + PRESET_ROW + if sampler { 84.0 } else { 12.0 }),
         Sense::hover(),
     );
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
     let tag = format!("plugin.{target:?}");
     let mut top = rect.top() + 6.0;
+
+    // Preset row: a menu of the factory presets for this kind of plugin.
+    let presets: Vec<&'static str> = loopcraft_engine::presets::of(plugin.kind).map(|pr| pr.name).collect();
+    let button = Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, PRESET_ROW - 6.0));
+    let resp = widgets::hit(app, ui, &format!("{tag}.presets"), button, Sense::click(), "Presets: click to choose one");
+    widgets::button_face(&p, button, &resp, t::BUTTON(), false);
+    p.text(button.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, "PRESETS", t::display(10.5), t::TEXT_DIM());
+    p.text(button.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, format!("{} to choose from  ▾", presets.len()), font(10.5), t::TEXT());
+    let mut chosen = None;
+    egui::Popup::menu(&resp).show(|ui| {
+        for name in &presets {
+            if ui.button(*name).clicked() {
+                chosen = Some(*name);
+                ui.close();
+            }
+        }
+        if presets.is_empty() {
+            ui.label("No presets for this plugin yet");
+        }
+    });
+    if let Some(name) = chosen {
+        let (_, mut params) = param_command(target);
+        params["name"] = json!(name);
+        app.exec("preset.apply", params);
+    }
+    top += PRESET_ROW;
 
     if sampler {
         let wave = Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, 66.0));

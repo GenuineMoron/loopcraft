@@ -17,13 +17,15 @@ pub mod autosave;
 pub mod catalog;
 mod commands;
 pub mod demo;
+pub mod presets;
 
 pub use commands::Command;
 
 /// Every command, assembled once from the modules that define them. To add a group of commands,
 /// write a module with its own `pub const COMMANDS: &[Command]` (using the `pub(crate)` helpers in
 /// `commands.rs`) and list it here.
-pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::new(|| [commands::CORE, autosave::COMMANDS, arrange::COMMANDS].concat());
+pub static COMMANDS: std::sync::LazyLock<Vec<Command>> =
+    std::sync::LazyLock::new(|| [commands::CORE, autosave::COMMANDS, arrange::COMMANDS, presets::COMMANDS].concat());
 
 /// Native project file extension (JSON inside).
 pub const PROJECT_EXTENSION: &str = "loopproj";
