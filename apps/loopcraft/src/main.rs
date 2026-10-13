@@ -12,7 +12,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
-use loopcraft_engine::{PROJECT_EXTENSION, Session};
+use loopcraft_engine::{MIXER_STATE_EXTENSION, PROJECT_EXTENSION, Session};
 use loopcraft_ui_egui::{ControlRequest, FileDialog, LoopcraftApp};
 use serde_json::{Value, json};
 
@@ -41,6 +41,10 @@ fn pick_file(dialog: FileDialog) -> Option<String> {
         FileDialog::ExportMp3 => rfd::FileDialog::new().add_filter("MP3 audio", &["mp3"]).set_file_name("song.mp3").save_file(),
         FileDialog::ExportZip => rfd::FileDialog::new().add_filter("Zipped loop package", &["zip"]).set_file_name("song.zip").save_file(),
         FileDialog::OpenZip => rfd::FileDialog::new().add_filter("Zipped loop package", &["zip"]).pick_file(),
+        FileDialog::SaveMixerState => {
+            rfd::FileDialog::new().add_filter("Mixer track state", &[MIXER_STATE_EXTENSION]).set_file_name(format!("track.{MIXER_STATE_EXTENSION}")).save_file()
+        }
+        FileDialog::OpenMixerState => rfd::FileDialog::new().add_filter("Mixer track state", &[MIXER_STATE_EXTENSION]).pick_file(),
     };
     picked.map(|p| p.to_string_lossy().into_owned())
 }

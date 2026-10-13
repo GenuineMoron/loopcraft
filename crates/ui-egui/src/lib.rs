@@ -54,6 +54,9 @@ pub enum FileDialog {
     ExportMp3,
     ExportZip,
     OpenZip,
+    /// A mixer track state (`.loopmix`) to write, and one to read.
+    SaveMixerState,
+    OpenMixerState,
 }
 
 /// Supplied by the host (native dialogs on desktop); returns the chosen path.
@@ -264,6 +267,7 @@ pub struct LoopcraftApp {
     pub(crate) transport: Transport,
     /// Smoothed mixer meters.
     pub(crate) meters: Vec<[f32; 2]>,
+    pub(crate) mixer: mixer::State,
     /// Bumped at the start of every drag: the undo-merge key of continuous edits.
     pub(crate) gesture: u64,
     pub(crate) plugin_windows: Vec<PluginTarget>,
@@ -332,6 +336,7 @@ impl LoopcraftApp {
             status: String::new(),
             transport: Transport::default(),
             meters: Vec::new(),
+            mixer: mixer::State::default(),
             gesture: 0,
             plugin_windows: Vec::new(),
             piano: piano::View::default(),
@@ -971,6 +976,7 @@ impl LoopcraftApp {
                 *m = if playing { p.max(*m * 0.86) } else { *m * 0.86 };
             }
         }
+        self.mixer.hold(&self.meters);
         if playing || self.meters.iter().flatten().any(|m| *m > 1e-3) {
             ctx.request_repaint();
         }
