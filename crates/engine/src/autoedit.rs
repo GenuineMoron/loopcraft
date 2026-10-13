@@ -871,8 +871,8 @@ mod tests {
         run(&mut s, "mixer.send", json!({"insert": 1, "to": 3, "level": 0.5}));
         run(&mut s, "mixer.sidechain", json!({"insert": 2, "to": 3}));
         for (target, name, level) in [
-            (json!({"type": "send-level", "insert": 1, "send": 0}), "Insert 1 send to Insert 3", 0.5),
-            (json!({"type": "send-level", "insert": 2, "send": 0}), "Insert 2 sidechain to Insert 3", 1.0),
+            (json!({"type": "send-level", "insert": 1, "to": 3}), "Insert 1 send to Insert 3", 0.5),
+            (json!({"type": "send-level", "insert": 2, "to": 3}), "Insert 2 sidechain to Insert 3", 1.0),
             (json!({"type": "effect-enabled", "insert": 1, "slot": 0}), "Delay on/off", 1.0),
             (json!({"type": "channel-pitch", "channel": 1}), "Kick pitch", 0.5),
             (json!({"type": "channel-setting", "channel": 1, "setting": "echo_feedback"}), "Kick Echo feed", 0.6),
@@ -883,7 +883,7 @@ mod tests {
             assert!(clip.name == name && clip.points.iter().all(|pt| close(pt.value, level)), "{} {:?}", clip.name, clip.points);
         }
         for gone in [
-            json!({"type": "send-level", "insert": 1, "send": 3}),
+            json!({"type": "send-level", "insert": 1, "to": 4}),
             json!({"type": "effect-enabled", "insert": 1, "slot": 2}),
             json!({"type": "channel-setting", "channel": 1, "setting": "arp"}),
             json!({"type": "channel-setting", "channel": 1, "setting": "nope"}),
@@ -898,7 +898,7 @@ mod tests {
         let setting = ChannelSettings::FIELDS.iter().position(|f| f.desc.id == "porta").unwrap();
         assert_eq!(tweaked(&mut s, "channel.set", json!({"channel": 1, "pitch": 3})), Some(Target::ChannelPitch { channel: 2 }));
         assert_eq!(tweaked(&mut s, "channel.settings", json!({"channel": 0, "mono": true, "porta": 40})), Some(Target::ChannelSetting { channel: 1, setting }));
-        assert_eq!(tweaked(&mut s, "mixer.send", json!({"insert": 1, "to": 3, "level": 0.2})), Some(Target::SendLevel { insert: 1, send: 0 }));
+        assert_eq!(tweaked(&mut s, "mixer.send", json!({"insert": 1, "to": 3, "level": 0.2})), Some(Target::SendLevel { insert: 1, to: 3 }));
         // A moved effect takes the clip of its switch with it.
         run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "filter"}));
         run(&mut s, "mixer.moveEffect", json!({"insert": 1, "slot": 0, "to": 1}));

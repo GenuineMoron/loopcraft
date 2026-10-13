@@ -6,11 +6,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{BEAT_UNITS, Channel, ChannelSettings, ClipSource, LFO_BEAT_RANGE, LFO_HZ_RANGE, MAX_PATTERN_BARS, MAX_STEPS, PITCH_BEND, PITCH_RANGE};
-use crate::{Insert, Pattern, Plugin, PluginKind, Project, TEMPO_RANGE, Tick};
+use crate::{Insert, Pattern, Plugin, PluginKind, Project, TEMPO_RANGE, Target, Tick};
 
 /// The file format this build writes. A file from a later one loads with a warning: what this
 /// build does not know of it is left out.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The last tick anything lies at or lasts for: half the range, so a start plus a length never overflows.
 pub const MAX_TICK: Tick = u32::MAX / 2;
 /// Playlist tracks a project holds at most.
@@ -202,6 +202,18 @@ impl Project {
         let newer = (self.version > VERSION).then(|| {
             format!("the file was written by a newer LoopCraft (format {}, this one writes {VERSION}): what this one does not know was left out", self.version)
         });
+        if self.version < 2 {
+            // Format 1 named a send by its place among its track's sends: before any send is
+            // dropped below, that becomes the track the send goes to (nowhere, for no send).
+            let mixer = &self.mixer;
+            let by_place = |target: &mut Target| {
+                let Target::SendLevel { insert, to } = target else { return 0 };
+                let goes = mixer.get(*insert).and_then(|insert| insert.sends.get(*to)).map_or(usize::MAX, |send| send.to);
+                usize::from(std::mem::replace(to, goes) != goes)
+            };
+            let moved = self.automation.iter_mut().map(|clip| &mut clip.target).chain(self.controllers.iter_mut().map(|link| &mut link.target)).map(by_place);
+            r.say("what drove a send by its place among the sends now names the track the send goes to", moved.sum());
+        }
         self.version = VERSION;
         r.float(&mut self.tempo, TEMPO_RANGE, 130.0, "the tempo was out of its range and was brought into it");
         r.float(&mut self.swing, (0.0, 1.0), 0.0, "the swing was out of its range and was brought into it");
@@ -246,6 +258,14 @@ impl Project {
         let mut kept = links.iter();
         r.keep(&mut self.controllers, "a controller link to nothing the project has was dropped", |_| kept.next() == Some(&true));
         r.cap(&mut self.controllers, MAX_LINKS, "a controller link past the most a project holds was dropped");
+        // A link is a Peak Controller's, and to something the project has.
+        let linked =
+            |slot: &crate::EffectSlot| slot.plugin.kind == PluginKind::PeakController && slot.link.as_ref().is_some_and(|target| self.can_link(target));
+        let dead: Vec<bool> = self.mixer.iter().flat_map(|insert| &insert.effects).map(|slot| slot.link.is_some() && !linked(slot)).collect();
+        for (slot, _) in self.mixer.iter_mut().flat_map(|insert| &mut insert.effects).zip(&dead).filter(|(_, dead)| **dead) {
+            slot.link = None;
+            r.say("a peak controller's link to nothing the project has was cleared", 1);
+        }
 
         let (tracks, patterns) = (self.tracks.len(), self.patterns.len());
         for clip in &mut self.clips {
@@ -331,5 +351,42 @@ mod tests {
         let saved = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&saved).unwrap(), p);
         assert_eq!(p.sanitise(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_file_that_named_sends_by_their_place_names_them_by_where_they_go() {
+        let old = r#"{"version": 1,
+            "mixer": [{}, {"sends": [{"to": 9, "level": 1}, {"to": 3, "level": 0.5}, {"to": 2, "level": 0.5}]}, {}, {}],
+            "automation": [{"target": {"type": "send-level", "insert": 1, "send": 1}}, {"target": {"type": "send-level", "insert": 1, "send": 2}},
+                           {"target": {"type": "send-level", "insert": 1, "send": 0}}, {"target": {"type": "send-level", "insert": 1, "send": 7}}],
+            "controllers": [{"channel": 0, "cc": 1, "target": {"type": "send-level", "insert": 1, "send": 2}}]}"#;
+        let mut p: Project = serde_json::from_str(old).unwrap();
+        let said = p.sanitise();
+        // The send to nowhere goes, and with it what drove it and what drove no send at all: the rest keep their own.
+        let send = |to| Target::SendLevel { insert: 1, to };
+        assert_eq!(p.automation.iter().map(|clip| clip.target.clone()).collect::<Vec<_>>(), [send(3), send(2)], "{said:?}");
+        assert_eq!((p.controllers[0].target.clone(), p.version), (send(2), VERSION));
+        assert!(said.iter().any(|what| what.contains("names the track the send goes to")), "{said:?}");
+        // Written in this format it is read as it is: nothing moves twice.
+        let saved = serde_json::to_string(&p).unwrap();
+        assert!(saved.contains(r#"{"type":"send-level","insert":1,"to":3}"#) && !saved.contains(r#""send":"#), "{saved}");
+        let mut again: Project = serde_json::from_str(&saved).unwrap();
+        assert_eq!((again.sanitise(), &again), (Vec::new(), &p));
+    }
+
+    #[test]
+    fn a_link_stays_with_a_peak_controller_that_has_something_to_drive() {
+        let mut p = Project::default();
+        let slot = |kind, link| EffectSlot { plugin: Plugin::new(kind), link: Some(link), ..EffectSlot::default() };
+        let volume = |insert| Target::InsertVolume { insert };
+        p.mixer[1].effects =
+            vec![slot(PluginKind::PeakController, volume(2)), slot(PluginKind::PeakController, volume(999)), slot(PluginKind::PeakController, Target::Tempo)];
+        p.mixer[2].effects = vec![slot(PluginKind::Reverb, volume(2))];
+        assert_eq!(p.sanitise(), ["a peak controller's link to nothing the project has was cleared (3 times)"]);
+        let links: Vec<_> = p.mixer.iter().flat_map(|insert| &insert.effects).map(|slot| slot.link.clone()).collect();
+        assert_eq!(links, [Some(volume(2)), None, None, None]);
+        // The link is part of the file, and a slot without one writes nothing of it.
+        let saved = serde_json::to_string(&p).unwrap();
+        assert_eq!((saved.matches(r#""link":"#).count(), serde_json::from_str::<Project>(&saved).unwrap() == p), (1, true));
     }
 }

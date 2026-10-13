@@ -59,7 +59,32 @@ block (sample-accurately, wrapping at the loop point), renders voices into their
 runs each insert's effect chain, and sums into the master. Meters are per-insert block peaks.
 An effect that keeps time with the song (the volume shaper, the stutter) is told where the playhead
 is as the block starts and how fast it moves, and has no clock of its own: a bar is the same on every
-pass and in every render. Inserts report no delay, so nothing looks ahead.
+pass and in every render.
+
+### Plugin delay compensation
+
+An effect that looks ahead delays what passes through it, and says by how much for the settings it
+has (`fx::latency`; today only the Maximizer's look-ahead does). A mixer track's delay is the sum
+over its enabled effects. Where tracks meet (in the master, in the track a send goes to, on a
+sidechain bus) the shorter ways there are held back until the longest has arrived
+(`crates/audio/src/pdc.rs`): each track gets the delay of what reaches its input, the longest way
+there over the sends, and from that follow the delays of what is played straight into it, of each
+of its sends and of its route to the master. The plan is worked out and its delay lines are made
+when a project is staged, like the effect chains; a block only passes its sound through them, and a
+project in which nothing delays has no plan and renders bit for bit as it did before there was one.
+The lines keep what they hold while the delays stay the same, and are made anew, empty, when an
+edit changes one. The master's own delay is what an offline render cuts from its start (and renders
+on for at its end), so an export begins where the song does, and what the metronome and a browser
+preview wait before they sound. The playhead on screen is not held back: it runs ahead of what is
+heard by that delay. The delays are those of the stored project: automation that switches a
+looking-ahead effect, or turns its look-ahead, moves that track against the others while it does.
+A sidechain key is lined up with what enters the track it keys, so a looking-ahead effect placed
+before the keyed one on that same track makes the key early by its delay.
+
+A Peak Controller is the other thing a block hands on: as a block starts, the level each one
+followed up to the end of the block before is written onto its link in the kept copy, the way
+automation is (below). So its target moves one block after the sound that moved it, whatever
+order the two tracks render in.
 
 The callback and the interface share the renderer behind one lock, and `crates/audio/src/realtime.rs`
 keeps that from being heard. The callback never waits: when the renderer is held it plays a fade to
@@ -75,7 +100,10 @@ Automation is read once where a block starts: every automation clip playing ther
 function of the position inside the clip and nothing else, so a bounce and the live output agree and
 the random LFO is the same on every pass) and `Project::apply_automation` writes it onto its target in
 that kept copy, after what the block before wrote has been put back. A new target is one more arm
-there, in `Project::automation_scale` (how 0..1 maps onto it) and in `Live::restore`.
+there, in `Project::automation_scale` (how 0..1 maps onto it) and in `Live::restore`. A target names
+a channel by its id and a mixer track, an effect slot or a send by its place (a send by the two
+tracks it joins): what moves or removes one of those renumbers every target through
+`routing::retarget`, which automation clips, controller links and Peak Controller links all pass.
 
 ## UI and automation
 

@@ -111,6 +111,7 @@ Links are saved with the project. Controller moves are not undo steps.
   note, not inside a held note.
 - Automation is read once per audio block.
 - A tempo curve moves the song and its export; samples stretched to tempo keep the stored tempo.
-- No envelope or peak controllers.
+- No envelope controllers. A [Peak Controller](effects.md#peak-controller) is an effect: it drives one
+  control from the level of its mixer track.
 - Recording automation was checked with a standing playhead only; controller links were checked
   with simulated controller messages, not hardware.

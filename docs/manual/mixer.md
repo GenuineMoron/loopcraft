@@ -42,6 +42,13 @@ the bottom draw its routes.
   - **Sidechain to this track**: the send is not heard; it keys the Compressor or Noise Gate on
     that track when their **Detector** is set to sidechain.
 
+Tracks stay in time with each other whatever is on them: when an effect delays its track (a
+[Maximizer that looks ahead](effects.md#look-ahead)), the mixer delays the other tracks, sends and
+sidechain keys by as much.
+
+To duck one track under another without a compressor, put a
+[Peak Controller](effects.md#peak-controller) on the loud one and link it to the other's fader.
+
 ## Effects
 
 The rack at the right belongs to the selected track and has ten slots.
@@ -77,7 +84,9 @@ stays), **Move left**, **Move right**, **Add track after**, **Save state…** an
 (a `.loopmix` file), **Reset**, **Delete track**.
 
 Deleting a track sends its channels to the master and removes the sends to it, its automation clips
-and its controller links. Moving a track keeps everything that points at it pointing at it.
+and its controller links. Moving a track keeps everything that points at it pointing at it. An
+automation clip or a controller that drives a send stays with that send when other sends are added
+or removed around it.
 
 ## Layouts
 

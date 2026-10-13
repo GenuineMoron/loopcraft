@@ -6,7 +6,7 @@
 use loopcraft_project::{PPQ, Plugin, PluginKind};
 
 use crate::lofi::LoFi;
-use crate::meter::{Loudness, Maximizer, Tuner};
+use crate::meter::{Loudness, Maximizer, Peak, Tuner};
 use crate::timefx::{Shaper, Stutter};
 use crate::vocoder::{Vocoder, Vowel};
 
@@ -67,6 +67,7 @@ pub(crate) enum More {
     Maximizer(Box<Maximizer>),
     Loudness(Box<Loudness>),
     Tuner(Box<Tuner>),
+    Peak(Peak),
 }
 
 impl More {
@@ -78,9 +79,10 @@ impl More {
             PluginKind::Vocoder => More::Vocoder(Box::default()),
             PluginKind::Formant => More::Vowel(Box::default()),
             PluginKind::LoFi => More::LoFi(Box::new(LoFi::new(sr))),
-            PluginKind::Maximizer => More::Maximizer(Box::default()),
+            PluginKind::Maximizer => More::Maximizer(Box::new(Maximizer::new(sr))),
             PluginKind::Loudness => More::Loudness(Box::new(Loudness::new(sr))),
             PluginKind::Tuner => More::Tuner(Box::new(Tuner::new(sr))),
+            PluginKind::PeakController => More::Peak(Peak::default()),
             _ => return None,
         })
     }
@@ -95,6 +97,7 @@ impl More {
             More::Maximizer(fx) => fx.process(p, l, r, ctx),
             More::Loudness(fx) => fx.process(l, r, ctx),
             More::Tuner(fx) => fx.process(p, l, r),
+            More::Peak(fx) => fx.process(p, l, r, ctx),
         }
     }
 
@@ -104,6 +107,14 @@ impl More {
         match self {
             More::Loudness(fx) => Some(fx.readings()),
             More::Tuner(fx) => Some(fx.readings()),
+            _ => None,
+        }
+    }
+
+    /// The level a Peak Controller has followed its input to; `None` for any other effect.
+    pub fn level(&self) -> Option<f32> {
+        match self {
+            More::Peak(fx) => Some(fx.level()),
             _ => None,
         }
     }

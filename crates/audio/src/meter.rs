@@ -1,5 +1,5 @@
-//! The Maximizer, the Loudness Meter and the Tuner: what measures the sound, and the limiter
-//! that acts on a measurement.
+//! The Maximizer, the Peak Controller, the Loudness Meter and the Tuner: what measures the sound,
+//! and the limiter and the controller that act on a measurement.
 //!
 //! Loudness is measured as ITU-R BS.1770-4 says: both sides through the K-weighting (a high
 //! shelf and a high-pass), their mean squares summed over blocks of 400 ms that start every
@@ -11,10 +11,11 @@
 //! fundamental frequency estimator for speech and music", JASA 111, 2002) on a copy thinned to
 //! about 11 kHz, a few lags a frame so that no block pays for a whole measurement.
 
+use std::collections::VecDeque;
 use std::f32::consts::PI;
 
 use loopcraft_dsp::{db_to_gain, gain_to_db};
-use loopcraft_project::{Plugin, loudness as ld, maximizer as mx, tuner as tn};
+use loopcraft_project::{Plugin, loudness as ld, maximizer as mx, peak_controller as pk, tuner as tn};
 
 use crate::more::Ctx;
 
@@ -60,33 +61,174 @@ impl TruePeak {
     }
 }
 
-/// The Maximizer: gain into a limiter that lets nothing over its ceiling. The engine does not
-/// make up for an effect's delay, so it does not look ahead: its gain comes down the moment a
-/// sample is over (which no sample then is), and for a peak between the samples as soon as the
-/// interpolator has seen it, six samples later.
-/// shortcut: without look-ahead the gain steps down on a peak instead of gliding to it, and a true
-/// peak may pass the ceiling for those six samples; look ahead once inserts report their delay.
-#[derive(Default)]
+/// The longest the Maximizer looks ahead, in seconds (the top of its parameter), and the fewest
+/// samples when it does at all: the interpolator's six, and a few to glide over.
+const MAX_AHEAD_SECS: f32 = 0.02;
+const MIN_AHEAD: usize = 8;
+/// The samples the gain's glide is shorter than the look-ahead: a peak between the samples is seen
+/// that much after the sample before it.
+const SEEN_LATE: usize = TAPS / 2 - 1;
+
+/// The samples a Maximizer set as `p` looks ahead at `sr`, which is the delay it reports
+/// ([`crate::fx::latency`]); 0 when it does not.
+pub(crate) fn lookahead(p: &Plugin, sr: f32) -> usize {
+    let ms = p.get(mx::LOOKAHEAD);
+    if ms > 0.0 { ((ms / 1000.0 * sr).round() as usize).clamp(MIN_AHEAD, longest_ahead(sr)) } else { 0 }
+}
+
+fn longest_ahead(sr: f32) -> usize {
+    (MAX_AHEAD_SECS * sr) as usize + MIN_AHEAD
+}
+
+/// What the Maximizer keeps to look ahead, made for the longest look-ahead when the chain is.
+struct Ahead {
+    /// The samples it looks ahead now; the memory below is laid out for that many.
+    frames: usize,
+    /// The sound on its way out, per side: a ring of `frames`.
+    line: [Vec<f32>; 2],
+    at: usize,
+    /// The lowest gains asked for over the last `frames` samples, each with when: rising, so the
+    /// first is the lowest of them all (a sliding minimum).
+    lows: VecDeque<(u64, f32)>,
+    clock: u64,
+    /// The last of those minima, a ring, and their sum: the gain is their mean, a straight glide
+    /// down to a peak that is there when the peak is.
+    glide: Vec<f32>,
+    glide_at: usize,
+    sum: f64,
+}
+
+impl Ahead {
+    fn new(sr: f32) -> Self {
+        let longest = longest_ahead(sr);
+        let line = || vec![0.0; longest];
+        Ahead { frames: 0, line: [line(), line()], at: 0, lows: VecDeque::with_capacity(longest + 2), clock: 0, glide: line(), glide_at: 0, sum: 0.0 }
+    }
+
+    /// Looks `frames` ahead from here on: what it held was laid out for another length and goes.
+    fn set(&mut self, frames: usize) {
+        let frames = frames.min(self.glide.len());
+        if std::mem::replace(&mut self.frames, frames) == frames {
+            return;
+        }
+        self.line.iter_mut().for_each(|side| side.fill(0.0));
+        self.glide.fill(1.0);
+        self.lows.clear();
+        (self.at, self.glide_at, self.clock, self.sum) = (0, 0, 0, self.glided() as f64);
+    }
+
+    /// The samples the gain glides over.
+    fn glided(&self) -> usize {
+        self.frames.saturating_sub(SEEN_LATE).max(1)
+    }
+
+    /// Takes in a frame and the gain it asks for, and answers with the frame of `frames` ago and
+    /// the gain for it: no higher than that frame asked for, nor any since.
+    fn push(&mut self, frame: [f32; 2], down: f32) -> ([f32; 2], f32) {
+        while self.lows.back().is_some_and(|(_, low)| *low >= down) {
+            self.lows.pop_back();
+        }
+        // (Never more than the room made for them: one a sample of the window.)
+        if self.lows.len() < self.lows.capacity() {
+            self.lows.push_back((self.clock, down));
+        }
+        while self.lows.front().is_some_and(|(at, _)| at + (self.frames as u64) < self.clock) {
+            self.lows.pop_front();
+        }
+        self.clock += 1;
+        let low = self.lows.front().map_or(down, |(_, low)| *low);
+        let glided = self.glided();
+        if let Some(old) = self.glide.get_mut(self.glide_at) {
+            self.sum += f64::from(low) - f64::from(std::mem::replace(old, low));
+        }
+        self.glide_at = (self.glide_at + 1) % glided;
+        let mut out = frame;
+        for (side, x) in self.line.iter_mut().zip(&mut out) {
+            if let Some(held) = side.get_mut(self.at) {
+                std::mem::swap(held, x);
+            }
+        }
+        self.at = (self.at + 1) % self.frames.max(1);
+        (out, ((self.sum / glided as f64) as f32).clamp(0.0, 1.0))
+    }
+}
+
+/// The Maximizer: gain into a limiter that lets nothing over its ceiling. Without look-ahead its
+/// gain comes down the moment a sample is over (which no sample then is), and for a peak between
+/// the samples as soon as the interpolator has seen it, six samples later: the gain steps down on
+/// a peak, and a true peak may pass the ceiling for those six samples. With look-ahead it delays
+/// the sound by that long (the mixer makes up for it: [`crate::pdc`]) and has the gain glide down
+/// ahead of every peak, the ones between the samples included.
 pub(crate) struct Maximizer {
     peaks: [TruePeak; 2],
     /// The peak the gain is set by: up at once, down over the release.
     held: f32,
+    ahead: Ahead,
 }
 
 impl Maximizer {
+    pub fn new(sr: f32) -> Self {
+        Maximizer { peaks: Default::default(), held: 0.0, ahead: Ahead::new(sr) }
+    }
+
     pub fn process(&mut self, p: &Plugin, l: &mut [f32], r: &mut [f32], ctx: &Ctx) {
         let (gain, ceiling) = (db_to_gain(p.get(mx::GAIN)), db_to_gain(p.get(mx::CEILING)));
         let fall = (-1.0 / (p.get(mx::RELEASE) / 1000.0 * ctx.sr).max(1.0)).exp();
-        ctx.run(l, r, |_, a, b| {
-            let [a, b] = [a, b].map(|x| if x.is_finite() { x * gain } else { 0.0 });
+        // The gain a frame at this level asks for, once the frame has been heard.
+        let mut heard = |[a, b]: [f32; 2]| {
             let peak = a.abs().max(b.abs()).max(self.peaks[0].push(a)).max(self.peaks[1].push(b));
             self.held = peak.max(self.held * fall);
             if !self.held.is_finite() {
                 self.held = 0.0;
             }
-            let down = if self.held > ceiling { ceiling / self.held } else { 1.0 };
-            ((a * down).clamp(-ceiling, ceiling), (b * down).clamp(-ceiling, ceiling))
-        });
+            if self.held > ceiling { ceiling / self.held } else { 1.0 }
+        };
+        self.ahead.set(lookahead(p, ctx.sr));
+        if self.ahead.frames == 0 {
+            return ctx.run(l, r, |_, a, b| {
+                let [a, b] = [a, b].map(|x| if x.is_finite() { x * gain } else { 0.0 });
+                let down = heard([a, b]);
+                ((a * down).clamp(-ceiling, ceiling), (b * down).clamp(-ceiling, ceiling))
+            });
+        }
+        // Delayed, the dry sound too: mixed with what is not, it would comb.
+        for (l, r) in l.iter_mut().zip(r.iter_mut()) {
+            let dry = [*l, *r].map(|x| if x.is_finite() { x } else { 0.0 });
+            let down = heard(dry.map(|x| x * gain));
+            let (dry, down) = self.ahead.push(dry, down);
+            let wet = dry.map(|x| (x * gain * down).clamp(-ceiling, ceiling));
+            (*l, *r) = (dry[0] + (wet[0] - dry[0]) * ctx.mix, dry[1] + (wet[1] - dry[1]) * ctx.mix);
+        }
+    }
+}
+
+/// The Peak Controller: a follower of its input's level, read once a block by the renderer, which
+/// writes it to the slot's link (`Live::automate`). The sound passes as it is, or not at all.
+#[derive(Default)]
+pub(crate) struct Peak {
+    level: f32,
+}
+
+impl Peak {
+    /// The level as the last block left it, 0..1.
+    pub fn level(&self) -> f32 {
+        self.level
+    }
+
+    pub fn process(&mut self, p: &Plugin, l: &mut [f32], r: &mut [f32], ctx: &Ctx) {
+        let toward = |ms: f32| 1.0 - (-1.0 / (ms / 1000.0 * ctx.sr).max(1e-3)).exp();
+        let (attack, release) = (toward(p.get(pk::ATTACK)), toward(p.get(pk::RELEASE)));
+        for (a, b) in l.iter().zip(r.iter()) {
+            let peak = a.abs().max(b.abs());
+            let peak = if peak.is_finite() { peak.min(1.0) } else { 0.0 };
+            self.level += (peak - self.level) * if peak > self.level { attack } else { release };
+        }
+        if !self.level.is_finite() {
+            self.level = 0.0;
+        }
+        if p.get(pk::MUTE) >= 0.5 {
+            ctx.run(l, r, |_, _, _| (0.0, 0.0));
+        }
     }
 }
 

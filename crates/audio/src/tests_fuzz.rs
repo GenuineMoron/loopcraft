@@ -59,7 +59,7 @@ fn everything() -> (Project, Arc<SampleBank>) {
         Target::EffectMix { insert: 1, slot: 0 },
         Target::EffectEnabled { insert: 2, slot: 0 },
         Target::EffectParam { insert: 0, slot: 0, param: 0 },
-        Target::SendLevel { insert: 1, send: 0 },
+        Target::SendLevel { insert: 1, to: 2 },
         Target::EffectParam { insert: 77, slot: 77, param: 77 },
         Target::ChannelVolume { channel: 4242 },
     ];

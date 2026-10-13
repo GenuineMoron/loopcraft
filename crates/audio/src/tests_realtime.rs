@@ -134,7 +134,7 @@ fn automation_written_in_place_reads_as_a_copy_of_the_project_per_block_did() {
             copy.apply_automation(target, value);
             playing += 1;
         }
-        assert_eq!((playing, live.automate(&project, pos)), (if pos < 384.0 { 6 } else { 0 }, pos < 384.0), "at {pos}");
+        assert_eq!((playing, live.automate(&project, Some(pos), &[])), (if pos < 384.0 { 6 } else { 0 }, pos < 384.0), "at {pos}");
         assert_eq!(written(&live.project), written(&copy), "at {pos}");
     }
     assert_eq!(room(&live), before, "nothing was allocated to write it");

@@ -1227,9 +1227,11 @@ pub(crate) fn describe_target(project: &Project, target: &Target) -> Result<(Str
             (format!("{} {}", ch.name, param_of(ch.plugin.kind, *param)?.name), standing)
         }
         Target::Tempo => ("Tempo".to_string(), standing),
-        Target::SendLevel { insert, send } => {
-            let to = project.mixer.get(*insert).and_then(|m| m.sends.get(*send)).ok_or_else(|| missing("send", *send))?;
-            (format!("{} {} to {}", insert_name(*insert)?, if to.sidechain { "sidechain" } else { "send" }, insert_name(to.to)?), standing)
+        Target::SendLevel { insert, to } => {
+            let from = insert_name(*insert)?;
+            let send =
+                project.mixer.get(*insert).and_then(|m| m.sends.iter().find(|send| send.to == *to)).ok_or_else(|| missing("send to mixer track", *to))?;
+            (format!("{from} {} to {}", if send.sidechain { "sidechain" } else { "send" }, insert_name(*to)?), standing)
         }
         Target::EffectEnabled { insert, slot: sl } => (format!("{} on/off", slot(*insert, *sl)?.plugin.kind.label()), standing),
         Target::ChannelPitch { channel: id } => (format!("{} pitch", channel(*id)?.name), standing),
@@ -1250,6 +1252,10 @@ pub(crate) fn parse_target(p: &Value) -> Result<Target> {
         && let Some(index) = ChannelSettings::FIELDS.iter().position(|f| f.desc.id == id)
     {
         target["setting"] = json!(index);
+    }
+    // (A file from before sends were named by where they go is read by `Project::sanitise`; a command is told.)
+    if target.get("send").is_some() && target.get("to").is_none() {
+        return Err(Error::BadParam("'target': a send is named by the mixer track it goes to ('to'), not by its place ('send')".into()));
     }
     serde_json::from_value(target).map_err(|e| Error::BadParam(format!("'target': {e}")))
 }

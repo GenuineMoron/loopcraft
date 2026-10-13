@@ -15,8 +15,8 @@ mod settings;
 pub use curve::{AutoPoint, AutomationClip, CurveMode, DEFAULT_STEPS, LFO_BEAT_RANGE, LFO_BEATS, LFO_HZ_RANGE, Lfo, LfoShape, MAX_STEPS, simplify};
 pub use plugins::{
     ParamDesc, Plugin, PluginKind, additive, analyser, auto_pan, bass_line, convolution, drum, drum_machine, formant, freq_shifter, granular, imager, lofi,
-    loudness, maximizer, multiband, osc3, parametric_eq, pitch_shifter, sampler, shaper, slicer, soundfont, strings, stutter, tone_gen, tuner, vocoder,
-    wavetable,
+    loudness, maximizer, multiband, osc3, parametric_eq, peak_controller, pitch_shifter, sampler, shaper, slicer, soundfont, strings, stutter, tone_gen, tuner,
+    vocoder, wavetable,
 };
 pub use sanitise::{CLIP_GAIN_DB, MAX_EFFECTS, MAX_INSERTS, MAX_LINKS, MAX_POINTS, MAX_TICK, MAX_TRACKS, VERSION};
 pub use settings::{ARPS, ChannelSettings, DIVISIONS, Setting, division};
@@ -225,11 +225,15 @@ pub enum Target {
     },
     /// The project tempo, across [`TEMPO_RANGE`]. Stretched sampler audio keeps to the stored tempo.
     Tempo,
-    /// The level of a send of a mixer track (`send` is its place among the track's sends). A
-    /// sidechain send's level is how much of the track reaches the key.
+    /// The level of the send of mixer track `insert` to mixer track `to` (a track has one send to
+    /// another at most, so the two name it whatever is done to the sends around it). A sidechain
+    /// send's level is how much of the track reaches the key. Before format 2 a file named the
+    /// send by its place among the track's sends, as `send`: [`Project::sanitise`] turns that
+    /// into the track it goes to.
     SendLevel {
         insert: usize,
-        send: usize,
+        #[serde(alias = "send")]
+        to: usize,
     },
     /// The switch of an effect slot: on from the middle of the curve up.
     EffectEnabled {
@@ -319,6 +323,16 @@ impl Project {
         self.mixer.get_mut(insert)?.effects.get_mut(slot)
     }
 
+    fn send(&self, insert: usize, to: usize) -> Option<&Send> {
+        self.mixer.get(insert)?.sends.iter().find(|send| send.to == to)
+    }
+
+    /// Whether a Peak Controller can drive `target`: anything the project has that a curve can,
+    /// but the tempo, which the length of the song goes by.
+    pub fn can_link(&self, target: &Target) -> bool {
+        *target != Target::Tempo && self.automation_scale(target).is_some()
+    }
+
     /// How curve levels map onto `target`; `None` when the project has no such thing to drive.
     pub fn automation_scale(&self, target: &Target) -> Option<Scale> {
         let param = |plugin: &Plugin, param: usize| plugin.kind.params().get(param).map(|d| Scale::linear(d.min, d.max));
@@ -333,7 +347,7 @@ impl Project {
             }
             Target::InsertVolume { insert } => self.mixer.get(insert).map(|_| Scale { fader: true, ..UNIT }),
             Target::InsertPan { insert } => self.mixer.get(insert).map(|_| PAN),
-            Target::SendLevel { insert, send } => self.mixer.get(insert)?.sends.get(send).map(|_| UNIT),
+            Target::SendLevel { insert, to } => self.send(insert, to).map(|_| UNIT),
             Target::EffectMix { insert, slot } | Target::EffectEnabled { insert, slot } => self.slot(insert, slot).map(|_| UNIT),
             Target::EffectParam { insert, slot, param: i } => param(&self.slot(insert, slot)?.plugin, i),
             Target::Tempo => Some(TEMPO),
@@ -350,7 +364,7 @@ impl Project {
             Target::ChannelSetting { channel, setting } => (ChannelSettings::FIELDS.get(setting)?.get)(&self.channel(channel)?.settings),
             Target::InsertVolume { insert } => self.mixer.get(insert)?.volume,
             Target::InsertPan { insert } => self.mixer.get(insert)?.pan,
-            Target::SendLevel { insert, send } => self.mixer.get(insert)?.sends.get(send)?.level,
+            Target::SendLevel { insert, to } => self.send(insert, to)?.level,
             Target::EffectMix { insert, slot } => self.slot(insert, slot)?.mix,
             Target::EffectEnabled { insert, slot } => f32::from(u8::from(self.slot(insert, slot)?.enabled)),
             Target::EffectParam { insert, slot, param } => self.slot(insert, slot)?.plugin.get(param),
@@ -381,7 +395,7 @@ impl Project {
             Target::ChannelSetting { channel: id, setting } => put(self.channel_mut(id), |c| c.settings.set_at(setting, units)),
             Target::InsertVolume { insert } => put(self.mixer.get_mut(insert), |i| i.volume = units),
             Target::InsertPan { insert } => put(self.mixer.get_mut(insert), |i| i.pan = units),
-            Target::SendLevel { insert, send } => put(self.mixer.get_mut(insert).and_then(|i| i.sends.get_mut(send)), |s| s.level = units),
+            Target::SendLevel { insert, to } => put(self.mixer.get_mut(insert).and_then(|i| i.sends.iter_mut().find(|s| s.to == to)), |s| s.level = units),
             Target::EffectMix { insert, slot: at } => put(self.slot_mut(insert, at), |fx| fx.mix = units),
             Target::EffectEnabled { insert, slot: at } => put(self.slot_mut(insert, at), |fx| fx.enabled = units >= 0.5),
             Target::EffectParam { insert, slot: at, param } => put(self.slot_mut(insert, at), |fx| fx.plugin.set(param, units)),
@@ -435,11 +449,14 @@ pub struct EffectSlot {
     /// Smart disable: the effect is left out of the render while it has nothing to work on and
     /// its tail has rung out, and is back with the first sound that reaches it.
     pub smart_disable: bool,
+    /// A Peak Controller only: what the level of its input drives ([`Project::can_link`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<Target>,
 }
 
 impl Default for EffectSlot {
     fn default() -> Self {
-        EffectSlot { plugin: Plugin::new(PluginKind::Reverb), enabled: true, mix: 1.0, smart_disable: false }
+        EffectSlot { plugin: Plugin::new(PluginKind::Reverb), enabled: true, mix: 1.0, smart_disable: false, link: None }
     }
 }
 
@@ -640,7 +657,7 @@ mod tests {
         p.mixer[1].effects.push(EffectSlot::default());
         let setting = |id: &str| ChannelSettings::FIELDS.iter().position(|f| f.desc.id == id).unwrap();
         let targets = [
-            (Target::SendLevel { insert: 1, send: 0 }, 0.25, 0.25),
+            (Target::SendLevel { insert: 1, to: 2 }, 0.25, 0.25),
             (Target::EffectEnabled { insert: 1, slot: 0 }, 0.4, 0.0),
             (Target::ChannelPitch { channel: 1 }, 0.75, 24.0),
             (Target::ChannelSetting { channel: 1, setting: setting("porta") }, 0.5, 1000.0),
@@ -663,7 +680,7 @@ mod tests {
         // What is not there, and a setting that is a count or a choice, is not driven.
         let before = p.clone();
         for gone in [
-            Target::SendLevel { insert: 1, send: 4 },
+            Target::SendLevel { insert: 1, to: 4 },
             Target::EffectEnabled { insert: 9, slot: 0 },
             Target::ChannelPitch { channel: 99 },
             Target::ChannelSetting { channel: 1, setting: setting("arp") },

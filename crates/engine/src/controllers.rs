@@ -93,6 +93,9 @@ pub struct Controllers {
     /// does not take the next parameter in line.
     #[serde(skip)]
     learned: Option<(u8, u8)>,
+    /// The Peak Controller (mixer track, slot) that waits to be linked: the next parameter that
+    /// is tweaked is what it drives (`mixer.linkEffect`).
+    pub linking: Option<(usize, usize)>,
 }
 
 impl Controllers {
@@ -109,7 +112,7 @@ impl Controllers {
 
     /// Another project: what was tweaked and what waited were the old one's.
     pub(crate) fn forget(&mut self) {
-        (self.last_tweaked, self.learned) = (None, None);
+        (self.last_tweaked, self.learned, self.linking) = (None, None, None);
         self.learning.clear();
     }
 
@@ -148,7 +151,7 @@ pub(crate) fn target_of(s: &Session, id: &str, p: &Value) -> Option<Target> {
         }
         "mixer.send" => {
             let (insert, to) = (insert()?, num(p, "to")? as usize);
-            Target::SendLevel { insert, send: s.project.mixer.get(insert)?.sends.iter().position(|send| send.to == to)? }
+            s.project.mixer.get(insert)?.sends.iter().find(|send| send.to == to).map(|_| Target::SendLevel { insert, to })?
         }
         "channel.param" => {
             let channel = channel()?;
@@ -176,10 +179,17 @@ pub(crate) fn tweaked(s: &mut Session, id: &str, p: &Value) {
     if s.controllers.multilink {
         s.controllers.wait_for(target.clone());
     }
-    s.controllers.last_tweaked = Some(Tweak { target, label });
+    s.controllers.last_tweaked = Some(Tweak { target: target.clone(), label });
+    // A Peak Controller that waits takes it, unless it is a knob of its own or nothing it can drive.
+    let own = |at: (usize, usize)| matches!(target, Target::EffectMix { insert, slot } | Target::EffectParam { insert, slot, .. } if (insert, slot) == at);
+    if let Some((insert, slot)) = s.controllers.linking.filter(|at| !own(*at) && s.project.can_link(&target)) {
+        s.controllers.linking = None;
+        // Its own command: an undo step, and at the renderer. What waited may be gone by now: then nothing is linked.
+        let _gone = s.execute("mixer.linkEffect", &json!({"insert": insert, "slot": slot, "target": target}));
+    }
 }
 
-fn last_tweaked(s: &Session) -> Result<Target> {
+pub(crate) fn last_tweaked(s: &Session) -> Result<Target> {
     s.controllers.last_tweaked.as_ref().map(|tweak| tweak.target.clone()).ok_or_else(|| Error::NotFound("no parameter has been tweaked yet".into()))
 }
 

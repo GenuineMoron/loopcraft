@@ -1,6 +1,6 @@
 # Effects
 
-What you can do here: load any of the thirty-two built-in effects into a slot of a
+What you can do here: load any of the thirty-three built-in effects into a slot of a
 [mixer](mixer.md) track, set it with its knobs or a factory preset, and automate it.
 
 Click an empty slot of the selected mixer track and pick the effect, or drag one from the
@@ -43,6 +43,40 @@ for Q.
 | [Transient Shaper](_generated/effects.md#transient-shaper) | More or less attack and sustain |
 | [Limiter](_generated/effects.md#limiter) | Gain into a ceiling |
 | [Maximizer](_generated/effects.md#maximizer) | Gain into a ceiling with a release time: the last effect on the master, to bring a mix up to its loudness |
+| [Peak Controller](_generated/effects.md#peak-controller) | Follows the level of its track and moves a knob or fader of your choice with it |
+
+### Look-ahead
+
+With **Look-ahead** at 0 the Maximizer acts on a peak as it arrives: nothing is delayed, the gain
+steps down, and a peak between two samples can pass the ceiling for a few samples. Turn it up
+(5 ms is a good start; the presets **Clean Look-Ahead** and **Loud Look-Ahead** use it) and the
+Maximizer delays the sound by that long and has its gain glide down before the peak arrives:
+less distortion, and true peaks stay at the ceiling to within a few hundredths of a dB.
+
+The mixer makes up for the delay. Every other track, send and sidechain key is held back by the same
+amount, so everything still sounds together, and an exported file starts where the song starts.
+While you play, you hear the song that much later than the playhead shows it.
+
+### Peak Controller
+
+The Peak Controller changes nothing about the sound of its track. It follows the track's level and
+moves one control somewhere else with it, for example the fader of a pad, down on every kick.
+
+1. Load it on the track to listen to (the kick's).
+2. Click **Link to…** in its window. The row reads **Move a knob or fader**.
+3. Move the control it should drive: a mixer fader or pan, a send knob, a channel's volume or pan,
+   or any knob of an instrument or effect. The row now names it.
+
+**Base** is where the linked control stands while the track is silent, and **Amount** how far a
+full-level sound moves it from there: negative moves it down (ducking), positive up. Both are on
+the control's own scale from 0 to 1, where 0.8 is 0 dB on a mixer fader. **Attack** and **Release**
+set how fast it follows the level up and down. **Mute** silences the track's own sound after the
+controller has heard it, for a track that is only there to drive something.
+
+Click **Link to…** again to stop waiting; right-click it to remove the link. While a controller is
+linked, it sets that control: moving the control by hand changes the stored value, which you hear
+again when the controller is switched off or unlinked. The link follows the controller and its
+target when effects or mixer tracks are moved, and is cleared when the target is deleted.
 
 ## Colour
 
@@ -139,8 +173,16 @@ you change it.
 
 ## Known limits
 
+- A Peak Controller drives one control, and not the tempo. Its target follows the level one audio
+  block late (a few milliseconds).
+- A saved mixer track state (`.loopmix`) and a copy of a track to another do not keep a Peak
+  Controller's link.
+- Automating a Maximizer's look-ahead or its on/off switch moves its track out of time with the
+  others while the automation plays. A Maximizer with look-ahead placed before a sidechained
+  Compressor on the same track makes the compressor react early by the look-ahead.
 - No third-party effects.
 - The Convolution Reverb does not load impulse responses from files.
 - The Stutter was given its automation clip for this manual but not played under it, and the
   Vocoder was not tried with a carrier from a sidechain send.
-- The effects were checked by loading them and setting their parameters, not by ear.
+- The effects were checked by loading them and setting their parameters, not by ear. The look-ahead,
+  the delay compensation and the Peak Controller were checked by measuring rendered audio.

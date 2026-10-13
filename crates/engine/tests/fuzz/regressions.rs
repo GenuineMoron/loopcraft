@@ -113,22 +113,24 @@ fn what_drives_a_channel_an_effect_or_a_send_goes_or_follows_when_that_does() {
     );
     sound(&s).unwrap();
 
-    // A send keeps its place when its level changes, so what drives the other send still drives that one.
+    // A send is named by the track it goes to, so what drives one drives it whatever is done to the other.
     for to in [2, 3] {
         run(&mut s, "mixer.send", json!({"insert": 1, "to": to, "level": 0.5}));
     }
-    run(&mut s, "automation.add", json!({"target": {"type": "send-level", "insert": 1, "send": 1}}));
+    run(&mut s, "automation.add", json!({"target": {"type": "send-level", "insert": 1, "to": 3}}));
     run(&mut s, "mixer.send", json!({"insert": 1, "to": 2, "level": 0.25}));
     assert_eq!(s.project.mixer[1].sends.iter().map(|send| send.to).collect::<Vec<_>>(), [2, 3]);
-    // The first send goes: the automation follows the second one up to its place.
+    // The first send goes: the automation stays with the second, which is now the first.
     run(&mut s, "mixer.send", json!({"insert": 1, "to": 2, "level": 0}));
-    assert_eq!(driven(&s), json!({"type": "send-level", "insert": 1, "send": 0}));
+    assert_eq!(driven(&s), json!({"type": "send-level", "insert": 1, "to": 3}));
+    // A send named the old way, by its place, is turned away rather than taken for another.
+    assert!(s.execute("automation.add", &json!({"target": {"type": "send-level", "insert": 1, "send": 0}})).is_err());
     // The track it goes to is deleted, or the track is reset: the send goes, and the automation with it.
     run(&mut s, "mixer.removeInsert", json!({"insert": 3}));
     assert!(s.project.automation.is_empty() && s.project.mixer[1].sends.is_empty());
     run(&mut s, "mixer.send", json!({"insert": 1, "to": 2, "level": 1}));
     run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "delay"}));
-    for target in [json!({"type": "send-level", "insert": 1, "send": 0}), json!({"type": "effect-mix", "insert": 1, "slot": 0})] {
+    for target in [json!({"type": "send-level", "insert": 1, "to": 2}), json!({"type": "effect-mix", "insert": 1, "slot": 0})] {
         run(&mut s, "automation.add", json!({"target": target}));
     }
     run(&mut s, "mixer.reset", json!({"insert": 1}));

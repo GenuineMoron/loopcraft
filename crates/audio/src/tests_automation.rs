@@ -32,7 +32,7 @@ fn song() -> Project {
     let fine = ChannelSettings::FIELDS.iter().position(|f| f.desc.id == "fine").unwrap();
     let lfo = |shape, sync, multiply| Lfo { on: true, shape, sync, multiply, beats: 0.5, hz: 5.0, depth: 0.8, phase: 0.1 };
     let curves = [
-        (Target::SendLevel { insert: 2, send: 0 }, shaped(CurveMode::Stairs, 0.3, 0.0, 1.0), Lfo::default()),
+        (Target::SendLevel { insert: 2, to: 3 }, shaped(CurveMode::Stairs, 0.3, 0.0, 1.0), Lfo::default()),
         (Target::EffectEnabled { insert: 2, slot: 0 }, shaped(CurveMode::Pulse, 0.0, 0.0, 1.0), Lfo::default()),
         (Target::ChannelPitch { channel: bass }, shaped(CurveMode::Smooth, -0.5, 0.5, 0.6), Lfo::default()),
         (Target::ChannelSetting { channel: bass, setting: fine }, shaped(CurveMode::HalfSine, 0.4, 0.2, 0.9), Lfo::default()),
@@ -104,7 +104,7 @@ fn a_switch_curve_is_the_switch_and_a_send_curve_the_send() {
     assert_eq!((fingerprint(&bounce(level(switch.clone(), 0.2))), fingerprint(&bounce(level(switch.clone(), 0.5)))), (stored(false), stored(true)));
     assert_ne!(stored(false), stored(true));
     // The send's curve is its level: the delay on the track it feeds is heard as far as the curve is up.
-    let send = Target::SendLevel { insert: 2, send: 0 };
+    let send = Target::SendLevel { insert: 2, to: 3 };
     let energy = |p: Project| bounce(p).channels.iter().flatten().map(|s| f64::from(*s).powi(2)).sum::<f64>();
     let (shut, half, open) = (energy(level(send.clone(), 0.0)), energy(level(send.clone(), 0.5)), energy(level(send, 1.0)));
     assert!(shut < half && half < open, "{shut} {half} {open}");
@@ -118,7 +118,7 @@ fn the_newer_targets_are_written_in_place_and_put_back() {
         let mut copy = (*project).clone();
         let playing = automation_at(&project, pos).map(|(target, value)| copy.apply_automation(target, value)).count();
         let inside = (96.0..480.0).contains(&pos);
-        assert_eq!((playing, live.automate(&project, pos)), (if inside { 7 } else { 0 }, inside), "at {pos}");
+        assert_eq!((playing, live.automate(&project, Some(pos), &[])), (if inside { 7 } else { 0 }, inside), "at {pos}");
         assert!(live.project.channels == copy.channels && live.project.mixer == copy.mixer && live.project.tempo == copy.tempo, "at {pos}");
         assert_eq!(inside, copy != *project, "at {pos}");
     }

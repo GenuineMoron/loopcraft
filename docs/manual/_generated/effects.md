@@ -421,8 +421,9 @@ Plugin id `maximizer`.
 | Gain | `gain` | 0 to 24 | dB | 3 |
 | Ceiling | `ceiling` | -12 to 0 | dB | -0.3 |
 | Release | `release` | 1 to 1000 | ms | 80 |
+| Look-ahead | `lookahead` | 0 to 20 | ms | 0 |
 
-Factory presets: Gentle Lift, Loud, Streaming Safe, Just The Ceiling.
+Factory presets: Gentle Lift, Loud, Streaming Safe, Just The Ceiling, Clean Look-Ahead, Loud Look-Ahead.
 
 ## Loudness Meter
 
@@ -443,3 +444,17 @@ Plugin id `tuner`.
 | A | `reference` | 415 to 466 | Hz | 440 |
 
 Factory presets: Concert Pitch, A at 432, Orchestra.
+
+## Peak Controller
+
+Plugin id `peak-controller`.
+
+| Parameter | Id | Range | Unit | Default |
+|---|---|---|---|---|
+| Attack | `attack` | 0 to 200 | ms | 2 |
+| Release | `release` | 1 to 2000 | ms | 150 |
+| Base | `base` | 0 to 1 |  | 0.8 |
+| Amount | `amount` | -1 to 1 |  | -0.8 |
+| Mute | `mute` | Off, On |  | Off |
+
+Factory presets: Duck, Pump, Silent Key, Open Up.

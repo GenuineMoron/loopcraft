@@ -177,11 +177,20 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     let cells = grid(plugin.kind.rows(), if eq { peq::BANDS } else { COLUMNS }, params.len());
     let (columns, rows) = cells.iter().fold((0, 0), |(columns, rows), (column, row)| (columns.max(column + 1), rows.max(row + 1)));
     let metered = matches!(plugin.kind, PluginKind::Loudness | PluginKind::Tuner);
+    // A Peak Controller, where it is, and what it drives.
+    let link = match target {
+        Place::Effect(insert, slot) if plugin.kind == PluginKind::PeakController => {
+            Some(((insert, slot), project.mixer.get(insert).and_then(|m| m.effects.get(slot)?.link.as_ref())))
+        }
+        _ => None,
+    };
     // What sits between the preset row and the knobs.
     let display = if filed || metered {
         WAVE_H + 6.0
     } else if eq || measured {
         EQ_H + 6.0
+    } else if link.is_some() {
+        PRESET_ROW
     } else {
         0.0
     };
@@ -292,6 +301,26 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     }
     if metered && let Place::Effect(insert, slot) = target {
         readings(app, ui, Rect::from_min_size(plot.min, vec2(plot.width(), WAVE_H)), (insert, slot), plugin);
+    }
+    if let Some(((insert, slot), driven)) = link {
+        // Like linking a hardware controller, the other way round: it waits, and takes the next knob that moves.
+        let row = Rect::from_min_size(plot.min, vec2(plot.width(), PRESET_ROW - 6.0));
+        let waiting = app.session.controllers.linking == Some((insert, slot));
+        let hint = "Link to…: click, then move a knob or fader. Right-click unlinks";
+        let resp = widgets::hit(app, ui, &format!("{tag}.link"), row, Sense::click(), hint);
+        widgets::button_face(&p, row, &resp, t::BUTTON(), false);
+        p.text(row.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, "LINK TO…", t::display(10.5), t::TEXT_DIM());
+        let (what, color) = match driven {
+            _ if waiting => ("Move a knob or fader".to_string(), t::ACCENT()),
+            Some(driven) => (loopcraft_engine::controllers::target_name(&app.session, driven), t::TEXT()),
+            None => ("Nothing yet".to_string(), t::TEXT_DIM()),
+        };
+        p.with_clip_rect(row).text(row.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, what, font(10.5), color);
+        if resp.clicked() {
+            app.exec("mixer.linkEffect", json!({"insert": insert, "slot": slot, "learn": !waiting}));
+        } else if resp.secondary_clicked() {
+            app.exec("mixer.linkEffect", json!({"insert": insert, "slot": slot, "clear": true}));
+        }
     }
     top += display;
 

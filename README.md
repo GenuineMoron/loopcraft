@@ -116,7 +116,8 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   moving a fader or knob writes its curve, thinned to a point a sixteenth, as one step to undo.
 - **Mix** on a master and as many insert tracks as the song needs (twenty to start with; add, delete and move
   them): faders with fine steps, pan, mute, solo, meters with a peak-hold readout that stays red after a clip,
-  ten effect slots each, sends from any track to any other, and sidechain compression keyed from another track.
+  ten effect slots each, sends from any track to any other, sidechain compression keyed from another track, and
+  delay compensation that keeps the tracks in time when an effect looks ahead.
   Cables along the foot of the mixer show where the selected track goes. Drag an effect up or down its rack,
   set its dry/wet mix on the slot, replace it, load a preset or copy it to another slot; copy a whole track's
   state to another, or save it to a `.loopmix` file. Strips come compact, wide, or large with tall meters, and
@@ -126,13 +127,13 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   pieces across the keys, plucked string, FM synth, super saw, wavetable synth, additive synth, SoundFont 2 player,
   a slicer that chops a loop at equal parts or at its hits and lays the slices out as notes, a granular synth that
   plays clouds of grains from a sample, a string ensemble, and a noise and tone generator for testing)
-  and **thirty-two effects** (reverb, a convolution reverb with synthesised rooms, halls, plates and springs,
+  and **thirty-three effects** (reverb, a convolution reverb with synthesised rooms, halls, plates and springs,
   ping-pong delay, equalizer, five-band parametric EQ with a draggable curve, compressor, three-band multiband
   compressor, noise gate, transient shaper, limiter, filter, distortion with soft, tube and hard curves, chorus,
   flanger, phaser, vibrato, pitch shifter, frequency shifter, bitcrusher, ring modulator, tremolo, tempo-synced
   auto-pan, a stereo imager with width, pan, phase and mono bass, a volume shaper that ducks, gates and pumps in time
   with the song, a stutter with beat repeat, tape stop and reverse, a vocoder, a vowel filter, lo-fi with wow, flutter,
-  hiss and crackle, a maximizer, a spectrum analyser, a loudness meter (LUFS and true peak) and a tuner), each with
+  hiss and crackle, a maximizer with look-ahead, a peak controller that lets one track's level move any knob, a spectrum analyser, a loudness meter (LUFS and true peak) and a tuner), each with
   factory presets.
 - **Browse your sounds:** add folders to the browser, click a file to hear it, double-click to load it,
   search everything with Ctrl+F and star your favourites. Drag things out of it: an audio file or a

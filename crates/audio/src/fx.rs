@@ -204,6 +204,14 @@ impl FxChain {
         }
     }
 
+    /// The level the Peak Controller in `slot` has followed its input to, as of the last block.
+    pub fn level(&self, slot: usize) -> Option<f32> {
+        match self.slots.get(slot) {
+            Some((_, State::More(more))) => more.level(),
+            _ => None,
+        }
+    }
+
     /// Runs the insert's effects over `l` and `r`; `key` is its sidechain bus, `impulses` what the
     /// convolution reverbs convolve with, `song` where the song is as the block starts, for the
     /// effects that go by it. Answers whether the chain had to be made first (see
@@ -555,4 +563,13 @@ fn sleep_after(slot: &EffectSlot, sr: f32) -> usize {
         _ => 0.0,
     };
     ((SLEEP_SECS + memory) * sr) as usize
+}
+
+/// The frames by which `slot` delays what passes through it, as it is set: what the mixer makes
+/// up for on the paths beside it ([`crate::pdc`]). Only an effect that looks ahead has any.
+pub(crate) fn latency(slot: &EffectSlot, sr: f32) -> usize {
+    match slot.plugin.kind {
+        PluginKind::Maximizer if slot.enabled => crate::meter::lookahead(&slot.plugin, sr),
+        _ => 0,
+    }
 }

@@ -19,9 +19,10 @@
 
 use std::sync::{Arc, Mutex, TryLockError};
 
-use loopcraft_project::{ClipSource, EffectSlot, Plugin, Project};
+use loopcraft_project::{ClipSource, EffectSlot, Plugin, PluginKind, Project, Target, peak_controller as pk};
 
 use crate::fx::{FxChain, kinds};
+use crate::pdc::{Pdc, Plan};
 use crate::{Impulses, LeadIn, Load, Renderer, automation_at, sane_rate};
 
 /// The frames per block the scratch is made for at least: what the offline renders and most
@@ -83,8 +84,17 @@ fn bounds(project: &Project) -> (usize, usize) {
     (round(spans), round(spans.saturating_mul(slides)))
 }
 
-/// The channels, mixer and tempo of a project with the automation under the playhead written in
-/// (the rest is left empty). It is a copy made when the project is staged and kept warm: a block
+/// The Peak Controllers of `project` that drive something: each with its mixer track, its slot
+/// and what it drives.
+fn controllers(project: &Project) -> impl Iterator<Item = (usize, usize, &EffectSlot, &Target)> {
+    let slots = project.mixer.iter().enumerate().flat_map(|(i, insert)| insert.effects.iter().enumerate().map(move |(n, slot)| (i, n, slot)));
+    slots
+        .filter(|(_, _, slot)| slot.enabled && slot.plugin.kind == PluginKind::PeakController)
+        .filter_map(|(i, n, slot)| Some((i, n, slot, slot.link.as_ref()?)))
+}
+
+/// The channels, mixer and tempo of a project with the automation under the playhead and what
+/// its Peak Controllers drive written in (the rest is left empty). It is a copy made when the project is staged and kept warm: a block
 /// that plays automation puts the stored values back where the block before wrote, and writes its
 /// own over them. That is a pass over the parameters and no allocation, where a copy per block
 /// was one per channel and effect.
@@ -95,9 +105,10 @@ pub(crate) struct Live {
 }
 
 impl Live {
-    /// `None` for a project without automation clips: it plays as it is stored.
+    /// `None` for a project without automation clips or linked Peak Controllers: it plays as it is stored.
     pub fn of(project: &Project) -> Option<Live> {
-        project.clips.iter().any(|c| matches!(c.source, ClipSource::Automation { .. })).then(|| {
+        let automated = project.clips.iter().any(|c| matches!(c.source, ClipSource::Automation { .. }));
+        (automated || controllers(project).next().is_some()).then(|| {
             let mut copy = Project {
                 channels: project.channels.clone(),
                 mixer: project.mixer.clone(),
@@ -148,14 +159,24 @@ impl Live {
         }
     }
 
-    /// Writes the automation of `stored` (the project this is the copy of) at song position `pos`
-    /// into the copy. Whether there is any: without, the block reads `stored` itself.
-    pub fn automate(&mut self, stored: &Project, pos: f64) -> bool {
+    /// Writes into the copy what drives `stored` (the project this is the copy of) as a block
+    /// starts: its automation at song position `pos` (`None` while no song plays), then what each
+    /// Peak Controller makes of the level its chain in `fx` followed up to the end of the block
+    /// before. So a controller moves its target one block after the sound that moved it: the
+    /// block is what it takes for a level to get from one mixer track to another, whatever the
+    /// order they render in. Whether anything was written: without, the block reads `stored` itself.
+    pub fn automate(&mut self, stored: &Project, pos: Option<f64>, fx: &[FxChain]) -> bool {
         if std::mem::take(&mut self.moved) {
             self.restore(stored);
         }
-        for (target, value) in automation_at(stored, pos) {
+        for (target, value) in pos.into_iter().flat_map(|pos| automation_at(stored, pos)) {
             self.project.apply_automation(target, value);
+            self.moved = true;
+        }
+        for (insert, slot, effect, target) in controllers(stored) {
+            let Some(level) = fx.get(insert).and_then(|chain| chain.level(slot)) else { continue };
+            let value = effect.plugin.get(pk::BASE) + effect.plugin.get(pk::AMOUNT) * level;
+            self.project.apply_automation(target, value.clamp(0.0, 1.0));
             self.moved = true;
         }
         self.moved
@@ -181,6 +202,8 @@ pub struct Staged {
     project: Option<(Arc<Project>, Option<Live>)>,
     /// Per insert: its new effect chain, or one not built where the renderer keeps its own.
     fx: Vec<FxChain>,
+    /// The delays that make up for the effects that look ahead, when they are not the ones before.
+    pdc: Option<Pdc>,
     scratch: Option<Scratch>,
     /// The sample rate and the impulse responses made for it.
     rate: Option<(f32, Arc<Impulses>)>,
@@ -191,20 +214,20 @@ impl Basis {
     /// ones before, the scratch if it needs other sizes, the copy automation writes to. This
     /// allocates and takes its time, so call it while not holding the renderer.
     pub fn stage(&self, project: Arc<Project>) -> Staged {
-        let (fx, scratch) = self.fit(&project, self.rate);
-        Staged { fx, scratch, rate: None, project: Some((project.clone(), Live::of(&project))) }
+        let (fx, pdc, scratch) = self.fit(&project, self.rate);
+        Staged { fx, pdc, scratch, rate: None, project: Some((project.clone(), Live::of(&project))) }
     }
 
     /// Makes the renderer ready for an output at `rate`: every effect chain and the impulse
     /// responses again if the rate is another. As slow as [`Basis::stage`], and more so.
     pub fn retune(&self, rate: f32) -> Staged {
         let rate = sane_rate(rate);
-        let (fx, scratch) = self.fit(&self.project, rate);
+        let (fx, pdc, scratch) = self.fit(&self.project, rate);
         let impulses = if self.impulses.rate() == rate { self.impulses.clone() } else { Arc::new(Impulses::build(&self.project, rate, &self.impulses)) };
-        Staged { fx, scratch, rate: Some((rate, impulses)), project: None }
+        Staged { fx, pdc, scratch, rate: Some((rate, impulses)), project: None }
     }
 
-    fn fit(&self, project: &Project, rate: f32) -> (Vec<FxChain>, Option<Scratch>) {
+    fn fit(&self, project: &Project, rate: f32) -> (Vec<FxChain>, Option<Pdc>, Option<Scratch>) {
         let inserts = project.mixer.len().max(1);
         fn effects(project: &Project, insert: usize) -> &[EffectSlot] {
             project.mixer.get(insert).map_or(&[], |insert| &insert.effects)
@@ -217,7 +240,11 @@ impl Basis {
         };
         let bounds = bounds(project);
         let grown = inserts != self.inserts || bounds.0 > self.bounds.0 || bounds.1 > self.bounds.1;
-        ((0..inserts).map(chain).collect(), grown.then(|| Scratch::new(inserts, self.block, bounds)))
+        // The delays keep what they hold while they are the same ones: a change of any effect's
+        // delay, of the routing between delayed tracks or of the rate makes them anew, empty.
+        let plan = Plan::of(project, rate);
+        let delays = (self.inserts == 0 || rate != self.rate || plan != Plan::of(&self.project, self.rate)).then(|| Pdc::new(&plan));
+        ((0..inserts).map(chain).collect(), delays, grown.then(|| Scratch::new(inserts, self.block, bounds)))
     }
 }
 
@@ -272,6 +299,9 @@ impl Renderer {
             std::mem::swap(new, own);
         }
         std::mem::swap(&mut self.fx, &mut staged.fx);
+        if let Some(pdc) = &mut staged.pdc {
+            std::mem::swap(&mut self.pdc, pdc);
+        }
         if let Some(scratch) = &mut staged.scratch {
             std::mem::swap(&mut self.mix, scratch);
             // The meters move over with what they read.

@@ -14,7 +14,7 @@ limits.
 | [Playlist](playlist.md) | Clips, tracks, time selection, loop region, markers, audio clips |
 | [Mixer](mixer.md) | Strips, routing, sends, sidechain, effect slots |
 | [Instruments](instruments.md) | The fifteen built-in instruments and their parameters |
-| [Effects](effects.md) | The thirty-two built-in effects and their parameters |
+| [Effects](effects.md) | The thirty-three built-in effects and their parameters |
 | [Automation](automation.md) | Automation clips, curve shapes, the editor, LFO, controller links |
 | [Recording](recording.md) | Typing keyboard, step entry, MIDI, audio input, score log |
 | [Audio editor](audio-editor.md) | Trimming, fading and reversing a sampler's sample |

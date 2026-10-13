@@ -365,6 +365,21 @@ pub mod maximizer {
     pub const GAIN: usize = 0;
     pub const CEILING: usize = 1;
     pub const RELEASE: usize = 2;
+    /// How far the limiter looks ahead, in ms: it delays the sound by that much and has its gain
+    /// down before a peak arrives. 0 looks no further than the sample at hand, and delays nothing.
+    pub const LOOKAHEAD: usize = 3;
+}
+
+/// Peak Controller parameter indexes.
+pub mod peak_controller {
+    pub const ATTACK: usize = 0;
+    pub const RELEASE: usize = 1;
+    /// Where the linked parameter stands while the input is silent, on its 0..1 scale.
+    pub const BASE: usize = 2;
+    /// How far a full-scale input moves it from there: down when negative.
+    pub const AMOUNT: usize = 3;
+    /// Whether the effect silences what passes through it (a track that is only there to be listened to).
+    pub const MUTE: usize = 4;
 }
 
 /// Loudness Meter parameter indexes, and what it reports.
@@ -760,8 +775,20 @@ const LOFI: &[ParamDesc] = &[
     MIX,
 ];
 
-const MAXIMIZER: &[ParamDesc] =
-    &[p("gain", "Gain (dB)", 0.0, 24.0, 3.0), p("ceiling", "Ceiling (dB)", -12.0, 0.0, -0.3), p("release", "Release (ms)", 1.0, 1000.0, 80.0)];
+const MAXIMIZER: &[ParamDesc] = &[
+    p("gain", "Gain (dB)", 0.0, 24.0, 3.0),
+    p("ceiling", "Ceiling (dB)", -12.0, 0.0, -0.3),
+    p("release", "Release (ms)", 1.0, 1000.0, 80.0),
+    p("lookahead", "Look-ahead (ms)", 0.0, 20.0, 0.0),
+];
+
+const PEAK_CONTROLLER: &[ParamDesc] = &[
+    p("attack", "Attack (ms)", 0.0, 200.0, 2.0),
+    p("release", "Release (ms)", 1.0, 2000.0, 150.0),
+    p("base", "Base", 0.0, 1.0, 0.8),
+    p("amount", "Amount", -1.0, 1.0, -0.8),
+    choice("mute", "Mute", OFF_ON, 0.0),
+];
 
 const LOUDNESS: &[ParamDesc] = &[p("target", "Target (LUFS)", -36.0, 0.0, -14.0)];
 
@@ -881,6 +908,7 @@ pub enum PluginKind {
     Granular,
     Strings,
     ToneGen,
+    PeakController,
 }
 
 impl PluginKind {
@@ -932,6 +960,7 @@ impl PluginKind {
         PluginKind::Granular,
         PluginKind::Strings,
         PluginKind::ToneGen,
+        PluginKind::PeakController,
     ];
 
     pub fn is_generator(self) -> bool {
@@ -1010,6 +1039,7 @@ impl PluginKind {
             PluginKind::Granular => "Granular",
             PluginKind::Strings => "String Ensemble",
             PluginKind::ToneGen => "Noise & Tone",
+            PluginKind::PeakController => "Peak Controller",
         }
     }
 
@@ -1063,6 +1093,7 @@ impl PluginKind {
             PluginKind::Granular => "granular",
             PluginKind::Strings => "strings",
             PluginKind::ToneGen => "tone-gen",
+            PluginKind::PeakController => "peak-controller",
         }
     }
 
@@ -1119,6 +1150,7 @@ impl PluginKind {
             PluginKind::Granular => GRANULAR,
             PluginKind::Strings => STRINGS,
             PluginKind::ToneGen => TONE_GEN,
+            PluginKind::PeakController => PEAK_CONTROLLER,
         }
     }
 

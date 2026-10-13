@@ -334,7 +334,7 @@ impl Maker<'_> {
         let place = |rng: &mut Rng, n: usize| json!(rng.below(n + 1));
         json!({
             "type": *self.rng.pick(TARGETS), "channel": channel, "insert": place(self.rng, p.mixer.len().min(6)), "slot": place(self.rng, 2),
-            "param": place(self.rng, 12), "send": place(self.rng, 1), "setting": setting,
+            "param": place(self.rng, 12), "to": place(self.rng, p.mixer.len().min(6)), "setting": setting,
         })
     }
 
@@ -566,6 +566,15 @@ fn large(rng: &mut Rng) -> Session {
     }
     run(&mut s, "mixer.send", json!({"insert": 1, "to": 2, "level": 1}));
     run(&mut s, "mixer.sidechain", json!({"insert": 3, "to": 2, "on": true}));
+    // The Peak Controller drives a send, and the one Maximizer looks ahead (it was set to an end of its range).
+    let peak = s
+        .project
+        .mixer
+        .iter()
+        .enumerate()
+        .find_map(|(i, insert)| Some((i, insert.effects.iter().position(|fx| fx.plugin.kind == PluginKind::PeakController)?)));
+    let (insert, slot) = peak.expect("every effect has a slot");
+    run(&mut s, "mixer.linkEffect", json!({"insert": insert, "slot": slot, "target": {"type": "send-level", "insert": 1, "to": 2}}));
     for target in [
         json!({"type": "tempo"}),
         json!({"type": "insert-volume", "insert": 0}),
@@ -573,7 +582,7 @@ fn large(rng: &mut Rng) -> Session {
         json!({"type": "effect-mix", "insert": 1, "slot": 0}),
         json!({"type": "effect-enabled", "insert": 1, "slot": 1}),
         json!({"type": "effect-param", "insert": 2, "slot": 0, "param": 0}),
-        json!({"type": "send-level", "insert": 1, "send": 0}),
+        json!({"type": "send-level", "insert": 1, "to": 2}),
     ] {
         run(&mut s, "automation.add", json!({"target": target, "points": [[0, 0], [24, 1], [48, 0], [1000, 1]], "place": true}));
     }

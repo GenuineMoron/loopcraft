@@ -429,6 +429,13 @@ pub const FACTORY: &[Preset] = &[
     preset(K::ToneGen, "Brown Noise", &[("signal", 2.0), ("level", -6.0)]),
     preset(K::ToneGen, "Reference Tone", &[("signal", 3.0), ("level", -18.0)]),
     preset(K::ToneGen, "Ten Second Sweep", &[("signal", 4.0), ("level", -18.0), ("sweep", 10.0)]),
+    // Look-ahead and the Peak Controller: set by the numbers, not yet by ear.
+    preset(K::Maximizer, "Clean Look-Ahead", &[("gain", 3.0), ("ceiling", -1.0), ("release", 120.0), ("lookahead", 5.0)]),
+    preset(K::Maximizer, "Loud Look-Ahead", &[("gain", 9.0), ("ceiling", -0.3), ("release", 60.0), ("lookahead", 5.0)]),
+    preset(K::PeakController, "Duck", &[("attack", 2.0), ("release", 150.0), ("base", 0.8), ("amount", -0.8)]),
+    preset(K::PeakController, "Pump", &[("attack", 1.0), ("release", 300.0), ("base", 0.8), ("amount", -1.0)]),
+    preset(K::PeakController, "Silent Key", &[("attack", 1.0), ("release", 200.0), ("base", 0.8), ("amount", -1.0), ("mute", 1.0)]),
+    preset(K::PeakController, "Open Up", &[("attack", 10.0), ("release", 250.0), ("base", 0.2), ("amount", 0.8)]),
 ];
 
 /// The factory presets of one plugin kind.
