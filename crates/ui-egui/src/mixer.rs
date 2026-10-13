@@ -5,7 +5,6 @@ use std::f32::consts::FRAC_PI_2;
 
 use egui::{Align2, Pos2, Rect, Response, Sense, Ui, pos2, vec2};
 use loopcraft_engine::Session;
-use loopcraft_project::PluginKind;
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
@@ -298,7 +297,7 @@ fn effects(app: &mut LoopcraftApp, ui: &Ui, rect: Rect) {
                 widgets::label(&p, name.shrink2(vec2(4.0, 0.0)), &format!("Slot {}", s + 1), 11.0, t::TEXT_DIM().gamma_multiply(0.7));
                 let mut kind = None;
                 egui::Popup::menu(&resp).show(|ui| {
-                    for k in PluginKind::ALL.iter().filter(|k| !k.is_generator()) {
+                    for k in loopcraft_engine::workspace::visible_kinds().iter().filter(|k| !k.is_generator()) {
                         if ui.button(k.label()).clicked() {
                             kind = Some(*k);
                             ui.close();

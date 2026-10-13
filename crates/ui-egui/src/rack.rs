@@ -3,7 +3,7 @@
 //! notes), and under the rows the graph editor: a bar per step of the selected channel.
 
 use egui::{Align2, Pos2, Rect, Response, Sense, Ui, pos2, vec2};
-use loopcraft_project::{Note, PluginKind, ROOT_KEY, Rgb, STEP};
+use loopcraft_project::{Note, ROOT_KEY, Rgb, STEP};
 use serde_json::json;
 
 use crate::theme::{self as t, font};
@@ -442,7 +442,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let resp = widgets::icon_button(app, ui, "rack.add", add, Icon::Plus, false, t::TEXT(), "Add a channel");
     let mut kind = None;
     egui::Popup::menu(&resp).show(|ui| {
-        for k in PluginKind::ALL.iter().filter(|k| k.is_generator()) {
+        for k in loopcraft_engine::workspace::visible_kinds().iter().filter(|k| k.is_generator()) {
             if ui.button(k.label()).clicked() {
                 kind = Some(*k);
                 ui.close();
