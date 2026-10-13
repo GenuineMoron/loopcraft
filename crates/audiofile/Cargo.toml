@@ -1,6 +1,6 @@
 [package]
 name = "loopcraft-audiofile"
-description = "LoopCraft audio file I/O: decode WAV/AIFF/FLAC/MP3/Ogg/AAC, encode WAV"
+description = "LoopCraft audio file I/O: decode WAV/AIFF/FLAC/MP3/Ogg/AAC, encode WAV/FLAC/MP3"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -10,15 +10,15 @@ const BLOCK: usize = 4096;
 
 /// MSB-first bit writer.
 #[derive(Default)]
-struct Bits {
-    out: Vec<u8>,
+pub(crate) struct Bits {
+    pub(crate) out: Vec<u8>,
     acc: u64,
     pending: u32,
 }
 
 impl Bits {
     /// Appends the low `bits` (at most 56) of `value`.
-    fn put(&mut self, value: u64, bits: u32) {
+    pub(crate) fn put(&mut self, value: u64, bits: u32) {
         self.acc = (self.acc << bits) | (value & ((1 << bits) - 1));
         self.pending += bits;
         while self.pending >= 8 {
@@ -28,8 +28,13 @@ impl Bits {
     }
 
     /// Zero-pads to the next byte boundary.
-    fn align(&mut self) {
+    pub(crate) fn align(&mut self) {
         self.put(0, (8 - self.pending) % 8);
+    }
+
+    /// How many bits were written.
+    pub(crate) fn len(&self) -> usize {
+        self.out.len() * 8 + self.pending as usize
     }
 }
 

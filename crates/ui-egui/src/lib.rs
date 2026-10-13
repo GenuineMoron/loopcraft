@@ -50,6 +50,7 @@ pub enum FileDialog {
     /// A folder to write several files into.
     ExportFolder,
     ExportFlac,
+    ExportMp3,
     ExportZip,
     OpenZip,
 }

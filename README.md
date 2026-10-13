@@ -96,8 +96,8 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
 - **Browse your sounds:** add folders to the browser, click a file to hear it, double-click to load it,
   search everything with Ctrl+F and star your favourites.
   The sampler reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC and CAF.
-- **Files:** save and reopen projects, or pack one with its samples into a single zip. Export WAV or
-  FLAC (the same code as playback, so the file is what you heard), stems per mixer track or channel, or MIDI, from an export dialog with sample rate, bit depth, dither,
+- **Files:** save and reopen projects, or pack one with its samples into a single zip. Export WAV,
+  FLAC or MP3 (the same code as playback, so the file is what you heard), stems per mixer track or channel, or MIDI, from an export dialog with sample rate, bit depth or bitrate, dither,
   tail and normalise options; import
   MIDI and audio; drop files on the window. Render a pattern to an audio clip, and start new projects
   from your own templates.
@@ -169,7 +169,7 @@ it, checks its own work and exports it, using nothing but MCP. The details are i
 ## Roadmap
 
 The honest version: LoopCraft covers the core loop of making a track and a fair amount around it,
-which is still a modest part of what a mature workstation does. Still ahead are many more instruments and effects, MP3 and
+which is still a modest part of what a mature workstation does. Still ahead are many more instruments and effects,
 Ogg export, third-party plugin hosting, and published installers and a hosted web app. [ROADMAP.md](ROADMAP.md) has the milestones and our estimate of the distance;
 [docs/parity.md](docs/parity.md) is a generated list of which menu actions exist.
 

@@ -19,9 +19,10 @@ usage:
   loopcraft-cli run [project | --demo] [-c '<command> [json params]']... [--script file] [--save [path]]
       Run commands on a project (a new one when none is given). A script holds one
       '<command> [json params]' per line. Results are printed as JSON lines.
-  loopcraft-cli render <project | --demo> <-o out.wav | -o out.flac | --stems folder> [--pattern | --mode song|pattern]
-                       [--rate hz] [--bits 16|24|32] [--tail seconds|cut|wrap] [--normalize dBFS]
-      Render to a WAV file, or to a lossless FLAC file (16 or 24 bits) when the output ends in .flac.
+  loopcraft-cli render <project | --demo> <-o out.wav | -o out.flac | -o out.mp3 | --stems folder> [--pattern | --mode song|pattern]
+                       [--rate hz] [--bits 16|24|32] [--kbps 128|160|192|256|320] [--tail seconds|cut|wrap] [--normalize dBFS]
+      Render to a WAV file, to a lossless FLAC file (16 or 24 bits) when the output ends in .flac,
+      or to an MP3 file (--kbps kbit/s, 192 unless given; at 32000, 44100 or 48000 Hz) when it ends in .mp3.
       --stems writes one WAV per mixer track into the folder instead. The song is rendered when
       the project has an arrangement, else (or with --pattern) its first pattern. --tail is how
       many seconds effects may ring on after the end (4), or `cut` to end on the last bar, or
@@ -139,17 +140,22 @@ fn run(mut argv: impl Iterator<Item = String>) -> Result<(), String> {
             }
         }
         "render" => {
-            let args = Args::parse(argv, &["-o", "--stems", "--bits", "--rate", "--mode", "--tail", "--normalize"])?;
+            let args = Args::parse(argv, &["-o", "--stems", "--bits", "--kbps", "--rate", "--mode", "--tail", "--normalize"])?;
             let stems = args.value("--stems");
-            let path = stems.or(args.value("-o")).ok_or("render needs -o <out.wav | out.flac> or --stems <folder>")?;
+            let path = stems.or(args.value("-o")).ok_or("render needs -o <out.wav | out.flac | out.mp3> or --stems <folder>")?;
             let defaults = RenderOptions::default();
             let (tail_mode, tail) = match args.value("--tail") {
                 Some("cut") => (Tail::Cut, defaults.tail),
                 Some("wrap") => (Tail::Wrap, defaults.tail),
                 _ => (Tail::Leave, args.number("--tail")?.map_or(defaults.tail, |t| t as f32)),
             };
+            let extension = path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
             let options = RenderOptions {
-                format: if stems.is_none() && path.to_ascii_lowercase().ends_with(".flac") { Format::Flac } else { Format::Wav },
+                format: match extension.as_str() {
+                    "flac" if stems.is_none() => Format::Flac,
+                    "mp3" if stems.is_none() => Format::Mp3,
+                    _ => Format::Wav,
+                },
                 mode: match args.value("--mode") {
                     _ if args.has("--pattern") => Range::Pattern,
                     Some(mode) => serde_json::from_value(json!(mode)).map_err(|_| format!("--mode is song or pattern, not '{mode}'"))?,
@@ -157,6 +163,7 @@ fn run(mut argv: impl Iterator<Item = String>) -> Result<(), String> {
                 },
                 sample_rate: args.number("--rate")?.map_or(defaults.sample_rate, |r| r as u32),
                 bits: args.number("--bits")?.map_or(defaults.bits, |b| b as u8),
+                bitrate: args.number("--kbps")?.map_or(defaults.bitrate, |b| b as u32),
                 tail_mode,
                 tail,
                 normalize: args.number("--normalize")?.map(|n| n as f32),
