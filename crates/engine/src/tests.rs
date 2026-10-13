@@ -273,6 +273,10 @@ fn versions_revert_metronome_and_view() {
     assert_eq!(s.project.tracks[3].name, "");
     run(&mut s, "view.closeAll", json!({}));
     assert!(!s.view.playlist && !s.view.mixer);
+    assert_eq!(run(&mut s, "options.theme", json!({}))["theme"], "dark");
+    assert_eq!(run(&mut s, "options.theme", json!({}))["theme"], "light");
+    assert_eq!(run(&mut s, "options.theme", json!({"theme": "slate"}))["theme"], "slate");
+    assert!(s.execute("options.theme", &json!({"theme": "neon"})).is_err());
     run(&mut s, "transport.panic", json!({}));
     std::fs::remove_dir_all(&dir).unwrap();
 }

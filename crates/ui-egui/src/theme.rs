@@ -1,31 +1,40 @@
-//! Design tokens: every colour and metric the panels use, in two themes. LoopCraft's look is its
-//! own and follows the ArtCraft house style: flat neutral-grey surfaces (near-black in the dark
-//! theme), hairline borders, generous corner radii, ArtCraft blue as the accent with a warm orange
-//! second voice, ring knobs. It is deliberately not modelled on any other workstation's skin
-//! (AGENTS.md §2).
+//! Design tokens: every colour and metric the panels use, in three themes. LoopCraft's look is its
+//! own and aims to be quiet: flat surfaces, hairline borders, round corners, a dark application
+//! bar over a calmer toolbar, borderless line icons and one restrained blue. Slate (a blue-grey) is
+//! the default; Dark is near-black in the ArtCraft house style; Light is for bright rooms. It is
+//! deliberately not modelled on any other workstation's skin (AGENTS.md §2).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use egui::{Color32, Stroke};
+use loopcraft_engine::Theme;
 
-static DARK: AtomicBool = AtomicBool::new(false);
+static THEME: AtomicU8 = AtomicU8::new(0);
 
-/// Switches every token between the slate (default) and dark themes.
-pub fn set_dark(dark: bool) {
-    DARK.store(dark, Ordering::Relaxed);
+/// Switches every token to `theme`.
+pub fn set(theme: Theme) {
+    THEME.store(theme as u8, Ordering::Relaxed);
 }
 
-pub fn is_dark() -> bool {
-    DARK.load(Ordering::Relaxed)
+pub fn current() -> Theme {
+    match THEME.load(Ordering::Relaxed) {
+        1 => Theme::Dark,
+        2 => Theme::Light,
+        _ => Theme::Slate,
+    }
 }
 
-/// Each token is a function returning its colour in the active theme: `NAME: slate, dark;`.
+/// Each token is a function returning its colour in the active theme: `NAME: slate, dark, light;`.
 macro_rules! tokens {
-    ($($name:ident: $slate:expr, $dark:expr;)*) => {
+    ($($name:ident: $slate:expr, $dark:expr, $light:expr;)*) => {
         $(
             #[allow(non_snake_case)]
             pub fn $name() -> Color32 {
-                let (r, g, b) = if is_dark() { $dark } else { $slate };
+                let (r, g, b) = match current() {
+                    Theme::Slate => $slate,
+                    Theme::Dark => $dark,
+                    Theme::Light => $light,
+                };
                 Color32::from_rgb(r, g, b)
             }
         )*
@@ -33,45 +42,47 @@ macro_rules! tokens {
 }
 
 tokens! {
-    TOOLBAR: (60, 62, 69), (24, 24, 28);
-    INSET: (38, 40, 45), (20, 20, 23);
-    INSET_DARK: (28, 29, 33), (13, 13, 16);
-    WORKSPACE: (52, 54, 60), (16, 16, 20);
-    WINDOW: (44, 46, 52), (22, 22, 25);
-    WINDOW_TITLE: (58, 60, 68), (34, 34, 38);
-    BORDER: (31, 32, 36), (44, 44, 49);
-    TEXT: (242, 243, 246), (250, 250, 250);
-    TEXT_DIM: (166, 169, 178), (150, 150, 156);
-    TEXT_DARK: (12, 13, 16), (10, 10, 12);
-    ACCENT: (26, 160, 255), (0, 149, 224);
-    LED: (64, 214, 150), (64, 214, 150);
-    LED_OFF: (70, 73, 82), (44, 44, 49);
-    RECORD: (255, 92, 80), (255, 92, 80);
-    RACK: (58, 60, 68), (24, 24, 28);
-    RACK_BUTTON: (78, 81, 92), (40, 40, 46);
-    BUTTON: (72, 75, 85), (36, 36, 41);
-    KNOB: (88, 91, 103), (52, 52, 59);
-    STEP_A: (72, 75, 85), (36, 36, 41);
-    STEP_B: (90, 93, 105), (52, 52, 59);
-    STEP_A_ON: (26, 160, 255), (0, 149, 224);
-    STEP_B_ON: (255, 140, 50), (255, 133, 41);
-    GRID: (40, 42, 47), (18, 18, 21);
-    GRID_ALT: (44, 46, 52), (22, 22, 25);
-    GRID_BLACK_KEY: (35, 36, 41), (14, 14, 17);
-    GRID_LINE: (52, 54, 61), (30, 30, 34);
-    GRID_BAR: (28, 29, 33), (50, 50, 56);
-    TRACK_HEADER: (66, 69, 78), (30, 30, 34);
-    RULER: (48, 50, 56), (22, 22, 25);
-    PLAYHEAD: (255, 140, 50), (255, 133, 41);
-    MIXER: (44, 46, 52), (22, 22, 25);
-    MIXER_SELECTED: (62, 65, 75), (36, 36, 41);
-    FADER_SLOT: (24, 25, 28), (10, 10, 12);
-    FADER_CAP: (228, 230, 236), (228, 230, 236);
-    METER_LOW: (64, 214, 150), (64, 214, 150);
-    METER_HIGH: (255, 176, 64), (255, 176, 64);
+    APP_BAR: (36, 40, 50), (10, 10, 13), (52, 56, 64);
+    APP_BAR_TEXT: (226, 230, 238), (226, 230, 238), (236, 239, 244);
+    TOOLBAR: (59, 66, 82), (24, 24, 28), (246, 247, 249);
+    INSET: (52, 59, 73), (20, 20, 23), (236, 238, 242);
+    INSET_DARK: (40, 45, 56), (13, 13, 16), (228, 231, 237);
+    WORKSPACE: (46, 52, 64), (16, 16, 20), (222, 226, 233);
+    WINDOW: (59, 66, 82), (22, 22, 25), (250, 251, 252);
+    WINDOW_TITLE: (72, 81, 100), (34, 34, 38), (232, 236, 242);
+    BORDER: (36, 40, 50), (44, 44, 49), (204, 209, 218);
+    TEXT: (236, 239, 244), (250, 250, 250), (38, 42, 50);
+    TEXT_DIM: (164, 174, 192), (150, 150, 156), (110, 116, 128);
+    TEXT_DARK: (26, 30, 38), (10, 10, 12), (26, 30, 38);
+    ACCENT: (88, 156, 240), (0, 149, 224), (38, 120, 218);
+    LED: (120, 208, 150), (64, 214, 150), (40, 168, 108);
+    LED_OFF: (82, 92, 112), (44, 44, 49), (200, 206, 216);
+    RECORD: (228, 96, 104), (255, 92, 80), (214, 54, 54);
+    RACK: (59, 66, 82), (24, 24, 28), (246, 247, 249);
+    RACK_BUTTON: (78, 88, 108), (40, 40, 46), (228, 232, 239);
+    BUTTON: (70, 79, 97), (36, 36, 41), (234, 237, 242);
+    KNOB: (90, 100, 122), (52, 52, 59), (206, 212, 222);
+    STEP_A: (70, 79, 97), (36, 36, 41), (222, 226, 233);
+    STEP_B: (88, 98, 120), (52, 52, 59), (204, 210, 220);
+    STEP_A_ON: (88, 156, 240), (0, 149, 224), (38, 120, 218);
+    STEP_B_ON: (150, 198, 250), (96, 190, 255), (110, 170, 238);
+    GRID: (46, 52, 64), (18, 18, 21), (252, 252, 253);
+    GRID_ALT: (50, 57, 70), (22, 22, 25), (245, 246, 249);
+    GRID_BLACK_KEY: (41, 46, 57), (14, 14, 17), (238, 240, 244);
+    GRID_LINE: (59, 66, 82), (30, 30, 34), (228, 231, 236);
+    GRID_BAR: (32, 36, 45), (50, 50, 56), (186, 192, 203);
+    TRACK_HEADER: (70, 79, 97), (30, 30, 34), (236, 238, 242);
+    RULER: (52, 59, 73), (22, 22, 25), (240, 242, 245);
+    PLAYHEAD: (236, 152, 84), (255, 133, 41), (226, 112, 36);
+    MIXER: (59, 66, 82), (22, 22, 25), (250, 251, 252);
+    MIXER_SELECTED: (78, 88, 108), (36, 36, 41), (222, 232, 246);
+    FADER_SLOT: (32, 36, 45), (10, 10, 12), (206, 212, 222);
+    FADER_CAP: (220, 226, 236), (228, 230, 236), (84, 92, 108);
+    METER_LOW: (120, 208, 150), (64, 214, 150), (40, 168, 108);
+    METER_HIGH: (236, 190, 110), (255, 176, 64), (226, 150, 40);
 }
 
-pub const TOOLBAR_H: f32 = 68.0;
+pub const TOOLBAR_H: f32 = 70.0;
 pub const BROWSER_W: f32 = 220.0;
 
 pub fn line(color: Color32) -> Stroke {
@@ -98,7 +109,7 @@ pub fn install_fonts(ctx: &egui::Context) {
 
 /// Applies the active theme to egui's own widgets (menus, windows, scroll bars).
 pub fn install(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
+    let mut v = if current() == Theme::Light { egui::Visuals::light() } else { egui::Visuals::dark() };
     v.panel_fill = WORKSPACE();
     v.window_fill = WINDOW();
     v.window_stroke = line(BORDER());
@@ -107,7 +118,8 @@ pub fn install(ctx: &egui::Context) {
     v.override_text_color = Some(TEXT());
     v.extreme_bg_color = INSET_DARK();
     v.selection.bg_fill = ACCENT().gamma_multiply(0.6);
-    v.window_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(70) };
+    v.window_shadow =
+        egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(if current() == Theme::Light { 36 } else { 70 }) };
     v.popup_shadow = v.window_shadow;
     v.widgets.noninteractive.bg_fill = WINDOW();
     v.widgets.noninteractive.bg_stroke = line(BORDER());

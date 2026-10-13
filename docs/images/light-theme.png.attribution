@@ -1,5 +1,5 @@
-asset:        dark-theme.png
-title:        LoopCraft in its dark theme with the demo song open
+asset:        light-theme.png
+title:        LoopCraft in its light theme with the demo song open
 author:       LoopCraft contributors
 source:       original work (headless render of LoopCraft's own UI: cargo run -p loopcraft-ui-egui --example snapshot)
 license:      MIT OR Apache-2.0

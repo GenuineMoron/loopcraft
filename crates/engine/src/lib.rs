@@ -54,6 +54,16 @@ impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// The colour theme. Serde data like the rest of the view, so agents can read and set it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Slate,
+    Dark,
+    Light,
+}
+
 /// Which windows are open. Serde data so agents can read and drive it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -63,13 +73,12 @@ pub struct View {
     pub piano_roll: bool,
     pub playlist: bool,
     pub mixer: bool,
-    /// The dark theme instead of the default slate one.
-    pub dark: bool,
+    pub theme: Theme,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { browser: true, channel_rack: true, piano_roll: false, playlist: true, mixer: true, dark: false }
+        View { browser: true, channel_rack: true, piano_roll: false, playlist: true, mixer: true, theme: Theme::Slate }
     }
 }
 

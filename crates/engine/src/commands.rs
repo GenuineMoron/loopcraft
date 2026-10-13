@@ -6,7 +6,7 @@ use loopcraft_audiofile::{WavFormat, encode_wav};
 use loopcraft_project::{Channel, Clip, ClipSource, EffectSlot, Insert, Note, PPQ, Pattern, Plugin, PluginKind, Project, ROOT_KEY, Rgb, STEP, Track};
 use serde_json::{Value, json};
 
-use crate::{Error, PROJECT_EXTENSION, Result, Session, View, demo};
+use crate::{Error, PROJECT_EXTENSION, Result, Session, Theme, View, demo};
 
 pub struct Command {
     pub id: &'static str,
@@ -137,12 +137,10 @@ pub const COMMANDS: &[Command] = &[
     cmd("view.playlist", "Playlist", "View/Playlist", "F5", "open?", |s, p| toggle(s, p, |v| &mut v.playlist)),
     cmd("view.mixer", "Mixer", "View/Mixer", "F9", "open?", |s, p| toggle(s, p, |v| &mut v.mixer)),
     cmd("view.closeAll", "Close all windows", "View/Close all windows", "F12", "", |s, _| {
-        s.view = View { browser: false, channel_rack: false, piano_roll: false, playlist: false, mixer: false, dark: s.view.dark };
+        s.view = View { browser: false, channel_rack: false, piano_roll: false, playlist: false, mixer: false, theme: s.view.theme };
         Ok(Value::Null)
     }),
-    cmd("options.theme", "Dark theme", "Options/Dark theme", "", "open? (true = dark, false = slate; toggles when omitted)", |s, p| {
-        toggle(s, p, |v| &mut v.dark)
-    }),
+    cmd("options.theme", "Next theme", "Options/Next theme", "", "theme? (slate|dark|light; cycles when omitted)", options_theme),
 ];
 
 // ---- parameter helpers ----
@@ -1035,4 +1033,14 @@ fn paste_notes(s: &mut Session, p: &Value) -> Result<Value> {
     let from = notes.len();
     notes.extend(clip.into_iter().map(|n| Note { start: n.start - first + at, ..n }));
     Ok(json!({"indexes": (from..notes.len()).collect::<Vec<_>>()}))
+}
+
+fn options_theme(s: &mut Session, p: &Value) -> Result<Value> {
+    s.view.theme = match (text(p, "theme"), s.view.theme) {
+        (Some("slate"), _) | (None, Theme::Light) => Theme::Slate,
+        (Some("dark"), _) | (None, Theme::Slate) => Theme::Dark,
+        (Some("light"), _) | (None, Theme::Dark) => Theme::Light,
+        (Some(other), _) => return Err(Error::BadParam(format!("theme '{other}' is not slate, dark or light"))),
+    };
+    Ok(json!({"theme": s.view.theme}))
 }

@@ -197,7 +197,12 @@ pub fn button_face(p: &egui::Painter, rect: Rect, resp: &Response, color: Color3
 pub fn icon_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph: Icon, active: bool, color: Color32, hint: &str) -> Response {
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
-    button_face(p, rect, &resp, t::BUTTON(), active);
+    // Borderless: only the pointer or the on state gives the glyph a backing.
+    if active {
+        p.rect_filled(rect, 6.0, t::ACCENT());
+    } else if resp.hovered() {
+        p.rect_filled(rect, 6.0, tint(t::TOOLBAR(), if resp.is_pointer_button_down_on() { -0.12 } else { 0.1 }));
+    }
     let glyph_rect = rect.shrink(rect.height() * 0.24).translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
     icon(p, glyph, glyph_rect, if active { Color32::WHITE } else { color });
     resp

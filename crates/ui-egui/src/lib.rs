@@ -211,12 +211,12 @@ impl LoopcraftApp {
     }
 
     fn begin_frame(&mut self, ctx: &egui::Context) {
-        let dark = self.session.view.dark;
-        if !self.styled || dark != theme::is_dark() {
+        let wanted = self.session.view.theme;
+        if !self.styled || wanted != theme::current() {
             if !self.styled {
                 theme::install_fonts(ctx);
             }
-            theme::set_dark(dark);
+            theme::set(wanted);
             theme::install(ctx);
             self.styled = true;
         }
@@ -313,11 +313,19 @@ impl LoopcraftApp {
             }
         }
         p.circle_filled(pos2(rect.left() + 16.0, rect.center().y), 5.0, t::ACCENT());
-        p.circle_filled(pos2(rect.left() + 16.0, rect.center().y), 2.0, t::TOOLBAR());
-        p.text(pos2(rect.left() + 28.0, rect.center().y), Align2::LEFT_CENTER, "LoopCraft", t::font(12.5), t::TEXT());
+        p.circle_filled(pos2(rect.left() + 16.0, rect.center().y), 2.0, t::APP_BAR());
+        p.text(pos2(rect.left() + 28.0, rect.center().y), Align2::LEFT_CENTER, "LoopCraft", t::font(12.5), t::APP_BAR_TEXT());
         let mut menu_ui = ui.new_child(
             egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(rect.left() + 100.0, rect.top() + 4.0), pos2(rect.left() + 620.0, rect.bottom() - 2.0))),
         );
+        // The bar is dark in every theme: its menus keep light text.
+        let bar_hover = widgets::tint(t::APP_BAR(), 0.14);
+        let visuals = menu_ui.visuals_mut();
+        visuals.override_text_color = Some(t::APP_BAR_TEXT());
+        for w in [&mut visuals.widgets.hovered, &mut visuals.widgets.open, &mut visuals.widgets.active] {
+            w.weak_bg_fill = bar_hover;
+            w.bg_fill = bar_hover;
+        }
         self.menus(&mut menu_ui);
 
         let project = &self.session.project;
@@ -328,7 +336,7 @@ impl LoopcraftApp {
         };
         let title = format!("{name}{}", if self.session.dirty { " •" } else { "" });
         if rect.width() > 1100.0 {
-            p.text(rect.center(), Align2::CENTER_CENTER, title, t::font(12.0), t::TEXT_DIM());
+            p.text(rect.center(), Align2::CENTER_CENTER, title, t::font(12.0), t::APP_BAR_TEXT().gamma_multiply(0.7));
         }
 
         if !self.chrome {
@@ -340,9 +348,9 @@ impl LoopcraftApp {
             let resp = widgets::hit(self, ui, id, r, Sense::click(), hint);
             let close = i == 2;
             if resp.hovered() {
-                p.rect_filled(r, 0.0, if close { t::RECORD() } else { t::WINDOW_TITLE() });
+                p.rect_filled(r, 0.0, if close { t::RECORD() } else { bar_hover });
             }
-            let stroke = egui::Stroke::new(1.2, if resp.hovered() && close { egui::Color32::WHITE } else { t::TEXT() });
+            let stroke = egui::Stroke::new(1.2, if resp.hovered() && close { egui::Color32::WHITE } else { t::APP_BAR_TEXT() });
             let (c, s) = (r.center(), 5.0);
             match i {
                 0 => {
@@ -400,11 +408,12 @@ impl LoopcraftApp {
         p.rect_filled(rect, 0.0, t::TOOLBAR());
         p.line_segment([rect.left_bottom(), rect.right_bottom()], t::line(t::BORDER()));
         let (title, tools) = rect.split_top_bottom_at_y(rect.top() + 30.0);
+        p.rect_filled(title, 0.0, t::APP_BAR());
         self.title_bar(ui, title);
         let project = self.session.project.clone();
 
         // One row of controls, laid out left to right; `gap` opens a group.
-        let (top, height) = (tools.top() + 3.0, 30.0);
+        let (top, height) = (tools.top() + 5.0, 30.0);
         let mut x = tools.left() + 8.0;
         let mut slot = |w: f32, gap: f32| {
             x += gap;
