@@ -44,6 +44,10 @@ pub struct Renderer {
     bufs: Vec<[Vec<f32>; 2]>,
     /// Post-fader block peak per mixer insert (left, right).
     pub peaks: Vec<[f32; 2]>,
+    /// Click on every beat while playing (higher on the bar).
+    pub metronome: bool,
+    /// Sounding clicks: frames until it starts, seconds elapsed, pitch.
+    clicks: Vec<(usize, f32, f32)>,
 }
 
 impl Renderer {
@@ -61,6 +65,8 @@ impl Renderer {
             fx: Vec::new(),
             bufs: Vec::new(),
             peaks: Vec::new(),
+            metronome: false,
+            clicks: Vec::new(),
         }
     }
 
@@ -220,6 +226,14 @@ impl Renderer {
             let left = end.map_or(usize::MAX, |e| (((e - self.pos) / tps).ceil() as usize).max(1));
             let n = (frames - frame).min(left);
             let t1 = self.pos + n as f64 * tps;
+            if self.metronome {
+                let (beat, bar) = (f64::from(PPQ), f64::from(self.project.bar_ticks()));
+                let mut at = (self.pos / beat).ceil() * beat;
+                while at < t1 {
+                    self.clicks.push((frame + ((at - self.pos) / tps) as usize, 0.0, if at % bar == 0.0 { 1760.0 } else { 880.0 }));
+                    at += beat;
+                }
+            }
             self.trigger(self.pos, end.map_or(t1, |e| t1.min(e)), frame, tps);
             self.pos = t1;
             frame += n;
@@ -290,6 +304,19 @@ impl Renderer {
             strip(0, master, fx, peak);
         }
         let [l, r] = master;
+        // The metronome goes straight to the output: it is never part of the mix or its meters.
+        let dt = 1.0 / self.sample_rate;
+        self.clicks.retain_mut(|(delay, t, hz)| {
+            let start = (*delay).min(frames);
+            *delay -= start;
+            for (l, r) in l.iter_mut().zip(r.iter_mut()).skip(start) {
+                let s = (*t * *hz * std::f32::consts::TAU).sin() * (-*t * 90.0).exp() * 0.35;
+                *l += s;
+                *r += s;
+                *t += dt;
+            }
+            *t < 0.08
+        });
         for ((o, l), r) in out.chunks_exact_mut(2).zip(l.iter()).zip(r.iter()) {
             o[0] = l.clamp(-1.0, 1.0);
             o[1] = r.clamp(-1.0, 1.0);

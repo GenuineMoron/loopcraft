@@ -77,6 +77,8 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   distortion and limiter.
 - **Undo everything**, save and reopen projects, and **export to WAV** (16, 24 or 32-bit float). The
   export runs the same code as playback, so the file is what you heard.
+- **MIDI in and out:** import a Standard MIDI File as channels and a pattern, or export a pattern or
+  the whole arrangement to one. A metronome keeps you company while you play along.
 - **Drive it without touching it:** a command-line tool, an MCP server and a control channel that can
   press any button in the window.
 
@@ -140,7 +142,7 @@ it, checks its own work and exports it, using nothing but MCP. The details are i
 
 The honest version: LoopCraft covers the core loop of making a track, which is a small part of what a
 mature workstation does. Still ahead are audio and MIDI recording, automation, a deeper piano roll,
-many more instruments and effects, MIDI and compressed-audio export, third-party plugin hosting, the
+many more instruments and effects, compressed-audio export, third-party plugin hosting, the
 web app and installers. [ROADMAP.md](ROADMAP.md) has the milestones and our estimate of the distance;
 [docs/parity.md](docs/parity.md) is a generated list of which menu actions exist.
 

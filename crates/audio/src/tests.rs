@@ -125,3 +125,17 @@ fn pattern_mode_loops() {
     }
     assert!(r.playing && r.pos_ticks() < 384.0);
 }
+
+#[test]
+fn metronome_clicks_on_beats_but_stays_out_of_the_meters() {
+    let p = Project { tempo: 120.0, ..Project::default() };
+    let mut r = Renderer::new(Arc::new(p), bank(), 8000.0);
+    r.metronome = true;
+    r.play();
+    let mut block = vec![0.0f32; 16000];
+    r.render(&mut block);
+    let energy = |from: usize, to: usize| block[from * 2..to * 2].iter().map(|s| s * s).sum::<f32>();
+    assert!(energy(0, 200) > 0.5 && energy(4000, 4200) > 0.5, "clicks at 0 s and 0.5 s");
+    assert!(energy(2000, 3900) < 1e-6, "silence between beats");
+    assert_eq!(r.peaks[0], [0.0, 0.0]);
+}

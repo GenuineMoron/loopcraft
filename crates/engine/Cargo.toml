@@ -14,5 +14,6 @@ loopcraft-dsp = { workspace = true }
 loopcraft-project = { workspace = true }
 loopcraft-audio = { workspace = true }
 loopcraft-audiofile = { workspace = true }
+loopcraft-midi = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -77,6 +77,8 @@ fn pick_file(dialog: FileDialog) -> Option<String> {
         }
         FileDialog::ExportWav => rfd::FileDialog::new().add_filter("WAV audio", &["wav"]).set_file_name("song.wav").save_file(),
         FileDialog::ImportAudio => rfd::FileDialog::new().add_filter("Audio", audio).pick_file(),
+        FileDialog::ImportMidi => rfd::FileDialog::new().add_filter("MIDI file", &["mid", "midi"]).pick_file(),
+        FileDialog::ExportMidi => rfd::FileDialog::new().add_filter("MIDI file", &["mid"]).set_file_name("song.mid").save_file(),
     };
     picked.map(|p| p.to_string_lossy().into_owned())
 }

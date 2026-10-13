@@ -186,3 +186,93 @@ fn transport_and_inspect() {
     run(&mut s, "channel.noteOn", json!({"key": 64}));
     run(&mut s, "channel.noteOff", json!({"key": 64}));
 }
+
+#[test]
+fn pattern_reordering_keeps_clips_on_their_patterns() {
+    let mut s = Session::default();
+    run(&mut s, "file.openDemo", json!({}));
+    let named = |s: &Session| {
+        s.project
+            .clips
+            .iter()
+            .map(|c| if let ClipSource::Pattern { index } = c.source { s.project.patterns[index].name.clone() } else { String::new() })
+            .collect::<Vec<_>>()
+    };
+    let before = named(&s);
+    assert_eq!(run(&mut s, "pattern.moveDown", json!({"pattern": 0}))["pattern"], 1);
+    assert_eq!(s.project.patterns[1].name, "Drums");
+    run(&mut s, "pattern.insert", json!({"pattern": 0}));
+    assert_eq!(run(&mut s, "pattern.moveUp", json!({"pattern": 3}))["pattern"], 2);
+    assert_eq!(named(&s), before);
+    assert!(s.execute("pattern.moveUp", &json!({"pattern": 0})).is_err());
+    assert!(s.execute("pattern.moveDown", &json!({"pattern": 99})).is_err());
+    assert_eq!(run(&mut s, "pattern.firstEmpty", json!({}))["pattern"], 0);
+
+    let lead = s.project.patterns.iter().position(|p| p.name == "Lead").unwrap();
+    let key = s.project.patterns[lead].notes.values().next().unwrap()[0].key;
+    run(&mut s, "pattern.transpose", json!({"pattern": lead, "semitones": 12}));
+    run(&mut s, "pattern.transpose", json!({"pattern": lead, "semitones": 500}));
+    assert_eq!(s.project.patterns[lead].notes.values().next().unwrap()[0].key, 127);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.project.patterns[lead].notes.values().next().unwrap()[0].key, key + 12);
+
+    let color = s.project.patterns[lead].color;
+    run(&mut s, "pattern.randomColor", json!({"pattern": lead}));
+    assert_ne!(s.project.patterns[lead].color, color);
+    let drums = s.project.patterns.iter().position(|p| p.name == "Drums").unwrap();
+    let count = s.project.patterns.len();
+    assert_eq!(run(&mut s, "pattern.splitByChannel", json!({"pattern": drums}))["patterns"].as_array().unwrap().len(), 4);
+    assert_eq!(s.project.patterns.len(), count + 4);
+    assert_eq!(s.project.patterns[count].name, "Drums - Kick");
+}
+
+#[test]
+fn midi_export_and_import_round_trip() {
+    let dir = std::env::temp_dir().join(format!("loopcraft-midi-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mid = dir.join("song.mid");
+    let mut s = Session::default();
+    run(&mut s, "file.openDemo", json!({}));
+    let out = run(&mut s, "file.exportMidi", json!({"path": mid.to_str().unwrap()}));
+    assert_eq!(out["tracks"], 9, "every channel with notes in the arrangement");
+    let smf = loopcraft_midi::read(&std::fs::read(&mid).unwrap()).unwrap();
+    assert_eq!(smf.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Kick", "Clap", "Hat", "Open Hat", "Snare", "Bass", "Chords", "Lead", "Arp"]);
+    let kick = &smf.tracks[0].notes;
+    assert_eq!(kick[0].start, 4 * 384, "drums enter at bar 5");
+    assert_eq!(kick.len() as u64, 12 * 4 + 3, "twelve bars of four, plus the extra kick in each of three fills");
+
+    let mut fresh = Session::default();
+    run(&mut fresh, "file.newFromTemplate", json!({}));
+    assert!(fresh.project.channels.is_empty());
+    let imported = run(&mut fresh, "file.importMidi", json!({"path": mid.to_str().unwrap()}));
+    assert_eq!(imported["bpm"], 126.0);
+    assert_eq!(fresh.project.channels.len(), smf.tracks.len());
+    let total: usize = fresh.project.patterns[fresh.pattern].notes.values().map(Vec::len).sum();
+    assert_eq!(total as u64, out["notes"].as_u64().unwrap());
+    std::fs::write(&mid, b"MThd junk").unwrap();
+    assert!(fresh.execute("file.importMidi", &json!({"path": mid.to_str().unwrap()})).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn versions_revert_metronome_and_view() {
+    let dir = std::env::temp_dir().join(format!("loopcraft-version-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::default();
+    assert!(s.execute("file.saveNewVersion", &json!({})).is_err() && s.execute("file.revert", &json!({})).is_err());
+    run(&mut s, "file.save", json!({"path": dir.join("beat").to_str().unwrap()}));
+    assert!(run(&mut s, "file.saveNewVersion", json!({}))["path"].as_str().unwrap().ends_with("beat_2.loopproj"));
+    assert!(run(&mut s, "file.saveNewVersion", json!({}))["path"].as_str().unwrap().ends_with("beat_3.loopproj"));
+    run(&mut s, "transport.tempo", json!({"bpm": 77}));
+    run(&mut s, "file.revert", json!({}));
+    assert_eq!(s.project.tempo, 130.0);
+    assert_eq!(run(&mut s, "options.metronome", json!({}))["on"], true);
+    assert!(s.with_renderer(|r| r.metronome) && s.inspect()["transport"]["metronome"] == true);
+    run(&mut s, "playlist.track", json!({"track": 3, "name": "Unused"}));
+    run(&mut s, "playlist.resetEmptyTracks", json!({}));
+    assert_eq!(s.project.tracks[3].name, "");
+    run(&mut s, "view.closeAll", json!({}));
+    assert!(!s.view.playlist && !s.view.mixer);
+    run(&mut s, "transport.panic", json!({}));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

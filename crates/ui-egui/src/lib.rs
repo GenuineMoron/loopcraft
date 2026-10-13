@@ -38,6 +38,8 @@ pub enum FileDialog {
     Save,
     ExportWav,
     ImportAudio,
+    ImportMidi,
+    ExportMidi,
 }
 
 /// Supplied by the host (native dialogs on desktop); returns the chosen path.
@@ -152,6 +154,8 @@ impl LoopcraftApp {
             "file.save" if self.session.path.is_none() => Some(FileDialog::Save),
             "file.export" => Some(FileDialog::ExportWav),
             "file.importSample" => Some(FileDialog::ImportAudio),
+            "file.importMidi" => Some(FileDialog::ImportMidi),
+            "file.exportMidi" => Some(FileDialog::ExportMidi),
             _ => None,
         };
         let params = match dialog {
@@ -218,7 +222,7 @@ impl LoopcraftApp {
             }
         };
         egui::MenuBar::new().ui(ui, |ui| {
-            for top in ["File", "Edit", "Add", "Patterns", "View", "Options", "Help"] {
+            for top in ["File", "Edit", "Add", "Patterns", "View", "Options", "Tools", "Help"] {
                 ui.menu_button(top.to_uppercase(), |ui| {
                     let mut subs: Vec<&str> = Vec::new();
                     for c in COMMANDS {

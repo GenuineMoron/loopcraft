@@ -13,6 +13,7 @@ repository = "https://github.com/storytold/loopcraft"
 [workspace.dependencies]
 # internal (layer order: dsp < project < audio, audiofile < engine < automation < ui-egui)
 loopcraft-dsp = { path = "crates/dsp" }
+loopcraft-midi = { path = "crates/midi" }
 loopcraft-project = { path = "crates/project" }
 loopcraft-audio = { path = "crates/audio" }
 loopcraft-audiofile = { path = "crates/audiofile" }

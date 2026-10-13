@@ -88,6 +88,7 @@ pub struct Session {
     pub channel: usize,
     pub insert: usize,
     pub song_mode: bool,
+    pub metronome: bool,
     pub view: View,
     pub path: Option<String>,
     pub dirty: bool,
@@ -116,6 +117,7 @@ impl Session {
             channel: 0,
             insert: 0,
             song_mode: false,
+            metronome: false,
             view: View::default(),
             path: None,
             dirty: false,
@@ -148,8 +150,9 @@ impl Session {
         self.pattern = self.pattern.min(last(self.project.patterns.len()));
         self.channel = self.channel.min(last(self.project.channels.len()));
         self.insert = self.insert.min(last(self.project.mixer.len()));
-        let (project, bank, mode) = (self.project.clone(), self.bank.clone(), self.play_mode());
+        let (project, bank, mode, metronome) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome);
         self.with_renderer(|r| {
+            r.metronome = metronome;
             r.set_project(project);
             r.set_bank(bank);
             r.mode = mode;
@@ -268,7 +271,7 @@ impl Session {
         json!({
             "project": &*self.project,
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert},
-            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "song_ticks": self.project.song_len(), "pattern_ticks": self.project.pattern_len(self.pattern)},
+            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "metronome": self.metronome, "song_ticks": self.project.song_len(), "pattern_ticks": self.project.pattern_len(self.pattern)},
             "view": &self.view,
             "file": {"path": &self.path, "dirty": self.dirty, "can_undo": self.can_undo(), "can_redo": self.can_redo(), "revision": self.revision},
             "meters": peaks,

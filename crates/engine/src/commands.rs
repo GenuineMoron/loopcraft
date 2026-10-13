@@ -3,7 +3,7 @@
 
 use loopcraft_audio::{PlayMode, render_offline, ticks_to_secs};
 use loopcraft_audiofile::{WavFormat, encode_wav};
-use loopcraft_project::{Channel, Clip, ClipSource, EffectSlot, Insert, Note, Pattern, Plugin, PluginKind, Project, ROOT_KEY, Rgb, STEP, Track};
+use loopcraft_project::{Channel, Clip, ClipSource, EffectSlot, Insert, Note, PPQ, Pattern, Plugin, PluginKind, Project, ROOT_KEY, Rgb, STEP, Track};
 use serde_json::{Value, json};
 
 use crate::{Error, PROJECT_EXTENSION, Result, Session, View, demo};
@@ -39,6 +39,7 @@ const fn no_history(mut c: Command) -> Command {
 
 pub const COMMANDS: &[Command] = &[
     no_history(cmd("file.new", "New", "File/New", "Ctrl+N", "", file_new)),
+    no_history(cmd("file.newFromTemplate", "Empty project", "File/New from template/Empty", "", "template? (basic|empty)", file_new_from_template)),
     no_history(cmd("file.open", "Open…", "File/Open…", "Ctrl+O", "path", file_open)),
     cmd("file.save", "Save", "File/Save", "Ctrl+S", "path?", file_save),
     cmd("file.saveAs", "Save as…", "File/Save as…", "Ctrl+Shift+S", "path", file_save),
@@ -50,6 +51,10 @@ pub const COMMANDS: &[Command] = &[
         "path, bits? (16|24|32), sample_rate?, mode? (song|pattern), tail? (seconds)",
         file_export,
     ),
+    cmd("file.saveNewVersion", "Save new version", "File/Save new version", "Ctrl+Alt+S", "", file_save_new_version),
+    no_history(cmd("file.revert", "Revert to saved", "File/Revert to saved", "", "", file_revert)),
+    cmd("file.importMidi", "MIDI file…", "File/Import/MIDI file…", "", "path", file_import_midi),
+    cmd("file.exportMidi", "MIDI file…", "File/Export/MIDI file…", "", "path, mode? (song|pattern)", file_export_midi),
     cmd("file.importSample", "Audio file…", "File/Import/Audio file…", "", "path, name?", file_import_sample),
     no_history(cmd("file.openDemo", "Open demo project", "File/Open demo project", "", "", file_open_demo)),
     no_history(cmd("edit.undo", "Undo", "Edit/Undo", "Ctrl+Z", "", |s, _| Ok(json!({"changed": s.step_history(true)})))),
@@ -57,6 +62,14 @@ pub const COMMANDS: &[Command] = &[
     cmd("transport.play", "Play", "", "", "", |s, _| transport(s, Some(true))),
     cmd("transport.stop", "Stop", "", "", "", |s, _| transport(s, Some(false))),
     cmd("transport.toggle", "Play / stop", "", "Space", "", |s, _| transport(s, None)),
+    cmd("transport.panic", "Stop sound", "Tools/Stop sound", "Ctrl+H", "", |s, _| {
+        s.with_renderer(|r| r.seek(r.pos_ticks()));
+        Ok(Value::Null)
+    }),
+    cmd("options.metronome", "Metronome", "Options/Metronome", "Ctrl+M", "on? (toggles when omitted)", |s, p| {
+        s.metronome = flag(p, "on").unwrap_or(!s.metronome);
+        Ok(json!({"on": s.metronome}))
+    }),
     cmd("transport.seek", "Set song position", "", "", "tick", transport_seek),
     cmd("transport.tempo", "Set tempo", "", "", "bpm (10–522)", transport_tempo),
     cmd("transport.mode", "Pattern / song mode", "", "L", "mode? (song|pattern; toggles when omitted)", transport_mode),
@@ -79,6 +92,13 @@ pub const COMMANDS: &[Command] = &[
     cmd("channel.noteOn", "Preview note on", "", "", "channel?, key? (60), vel? (0.8)", |s, p| preview(s, p, true)),
     cmd("channel.noteOff", "Preview note off", "", "", "channel?, key? (60)", |s, p| preview(s, p, false)),
     cmd("pattern.add", "New pattern", "Patterns/New pattern", "F4", "name?", pattern_add),
+    cmd("pattern.firstEmpty", "Find first empty", "Patterns/Find first empty", "Shift+F4", "", pattern_first_empty),
+    cmd("pattern.insert", "Insert one", "Patterns/Insert one", "", "pattern?", pattern_insert),
+    cmd("pattern.moveUp", "Move up", "Patterns/Move up", "", "pattern?", |s, p| pattern_move(s, p, true)),
+    cmd("pattern.moveDown", "Move down", "Patterns/Move down", "", "pattern?", |s, p| pattern_move(s, p, false)),
+    cmd("pattern.transpose", "Transpose", "", "", "pattern?, semitones", pattern_transpose),
+    cmd("pattern.randomColor", "Random color", "Patterns/Random color", "", "pattern?", pattern_random_color),
+    cmd("pattern.splitByChannel", "Split by channel", "Patterns/Split by channel", "", "pattern?", pattern_split),
     cmd("pattern.clone", "Clone", "Patterns/Clone", "Ctrl+B", "pattern?", pattern_clone),
     cmd("pattern.remove", "Delete", "Patterns/Delete", "", "pattern?", pattern_remove),
     cmd("pattern.clear", "Clear", "Patterns/Clear", "", "pattern?", pattern_clear),
@@ -92,6 +112,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("playlist.setClip", "Change clip", "", "", "clip, track?, start?, len?, offset?, muted?", playlist_set_clip),
     cmd("playlist.removeClip", "Delete clip", "", "", "clip", playlist_remove_clip),
     cmd("playlist.track", "Track settings", "", "", "track, name?, muted?, color? (#rrggbb)", playlist_track),
+    cmd("playlist.resetEmptyTracks", "Reset empty playlist tracks", "Tools/Reset empty playlist tracks", "", "", playlist_reset_empty),
     cmd("mixer.set", "Mixer track settings", "", "", "insert?, name?, volume? (0–2, 1 = 0 dB), pan?, muted?, solo?, color?", mixer_set),
     cmd("mixer.select", "Select mixer track", "", "", "insert", mixer_select),
     cmd("mixer.addEffect", "Add effect", "", "", "insert?, kind (plugin id)", mixer_add_effect),
@@ -102,6 +123,10 @@ pub const COMMANDS: &[Command] = &[
     cmd("view.pianoRoll", "Piano roll", "View/Piano roll", "F7", "open?", |s, p| toggle(s, p, |v| &mut v.piano_roll)),
     cmd("view.playlist", "Playlist", "View/Playlist", "F5", "open?", |s, p| toggle(s, p, |v| &mut v.playlist)),
     cmd("view.mixer", "Mixer", "View/Mixer", "F9", "open?", |s, p| toggle(s, p, |v| &mut v.mixer)),
+    cmd("view.closeAll", "Close all windows", "View/Close all windows", "F12", "", |s, _| {
+        s.view = View { browser: false, channel_rack: false, piano_roll: false, playlist: false, mixer: false, dark: s.view.dark };
+        Ok(Value::Null)
+    }),
     cmd("options.theme", "Dark theme", "Options/Dark theme", "", "open? (true = dark, false = slate; toggles when omitted)", |s, p| {
         toggle(s, p, |v| &mut v.dark)
     }),
@@ -704,4 +729,219 @@ fn toggle(s: &mut Session, p: &Value, pick: fn(&mut View) -> &mut bool) -> Resul
     let open = pick(&mut s.view);
     *open = flag(p, "open").unwrap_or(!*open);
     Ok(json!({"open": *open}))
+}
+
+// ---- more file commands ----
+
+fn file_new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
+    let project = match text(p, "template").unwrap_or("empty") {
+        "basic" => Project::default(),
+        "empty" => Project { channels: Vec::new(), ..Project::default() },
+        other => return Err(Error::BadParam(format!("template '{other}' is not basic or empty"))),
+    };
+    s.replace_project(project, None);
+    Ok(Value::Null)
+}
+
+/// `song.loopproj` → `song_2.loopproj` → `song_3.loopproj`.
+fn file_save_new_version(s: &mut Session, _: &Value) -> Result<Value> {
+    let path = s.path.clone().ok_or_else(|| Error::BadParam("save the project once before saving a new version".into()))?;
+    let (stem, ext) = path.rsplit_once('.').unwrap_or((&path, crate::PROJECT_EXTENSION));
+    let (base, version) = match stem.rsplit_once('_') {
+        Some((base, n)) if n.parse::<u32>().is_ok() => (base, n.parse::<u32>().unwrap_or(1)),
+        _ => (stem, 1),
+    };
+    file_save(s, &json!({"path": format!("{base}_{}.{ext}", version.saturating_add(1))}))
+}
+
+fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
+    let path = s.path.clone().ok_or_else(|| Error::BadParam("the project was never saved".into()))?;
+    file_open(s, &json!({"path": path}))
+}
+
+fn file_export_midi(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = path_of(p)?;
+    let project = &s.project;
+    let song = match text(p, "mode") {
+        Some("song") => true,
+        Some("pattern") => false,
+        None => !project.clips.is_empty(),
+        Some(m) => return Err(Error::BadParam(format!("mode '{m}' is not song or pattern"))),
+    };
+    // (pattern, first tick taken, one past the last tick taken, shift into song time)
+    let spans: Vec<(usize, u32, u32, i64)> = if song {
+        project
+            .clips
+            .iter()
+            .filter(|c| !c.muted)
+            .filter_map(|c| {
+                if let ClipSource::Pattern { index } = c.source {
+                    Some((index, c.offset, c.offset.saturating_add(c.len), i64::from(c.start) - i64::from(c.offset)))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    } else {
+        vec![(s.pattern, 0, u32::MAX, 0)]
+    };
+    let tracks = project
+        .channels
+        .iter()
+        .enumerate()
+        .map(|(i, ch)| loopcraft_midi::Track {
+            name: ch.name.clone(),
+            notes: spans
+                .iter()
+                .filter_map(|&(pattern, from, to, shift)| Some((project.patterns.get(pattern)?.notes.get(&ch.id)?, from, to, shift)))
+                .flat_map(|(notes, from, to, shift)| notes.iter().filter(move |n| n.start >= from && n.start < to).map(move |n| (n, shift)))
+                .map(|(n, shift)| loopcraft_midi::Note {
+                    start: (i64::from(n.start) + shift).max(0) as u32,
+                    len: n.len,
+                    key: n.key,
+                    vel: (n.vel * 127.0).round().clamp(1.0, 127.0) as u8,
+                    channel: (i % 16) as u8,
+                })
+                .collect(),
+        })
+        .filter(|t| !t.notes.is_empty())
+        .collect::<Vec<_>>();
+    let notes: usize = tracks.iter().map(|t| t.notes.len()).sum();
+    let smf = loopcraft_midi::Smf { ppq: PPQ as u16, tempo: project.tempo, tracks };
+    std::fs::write(path, loopcraft_midi::write(&smf)).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    Ok(json!({"path": path, "tracks": smf.tracks.len(), "notes": notes}))
+}
+
+/// Each MIDI track becomes a Triple Osc channel; all notes land in one new pattern.
+fn file_import_midi(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = path_of(p)?;
+    let bytes = std::fs::read(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    let smf = loopcraft_midi::read(&bytes).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    let scale = |tick: u32| (u64::from(tick) * u64::from(PPQ) / u64::from(smf.ppq.max(1))).min(u64::from(u32::MAX / 2)) as u32;
+    let project = s.edit();
+    // Tempo is stored in whole microseconds per beat: round the conversion noise away.
+    project.tempo = ((smf.tempo * 1000.0).round() / 1000.0).clamp(10.0, 522.0);
+    let mut pattern =
+        Pattern { name: std::path::Path::new(path).file_stem().and_then(|n| n.to_str()).unwrap_or("MIDI").chars().take(64).collect(), ..Pattern::default() };
+    let mut channels = Vec::new();
+    for (i, track) in smf.tracks.iter().enumerate() {
+        let name = if track.name.trim().is_empty() { format!("MIDI {}", i + 1) } else { track.name.chars().take(64).collect() };
+        let index = project.add_channel(Channel { name, plugin: Plugin::new(PluginKind::TripleOsc), ..Channel::default() });
+        let id = project.channels.get(index).map_or(0, |c| c.id);
+        pattern.notes.insert(
+            id,
+            track
+                .notes
+                .iter()
+                .map(|n| Note { start: scale(n.start), len: scale(n.len).max(1), key: n.key.min(127), vel: f32::from(n.vel) / 127.0, pan: 0.0 })
+                .collect(),
+        );
+        channels.push(index);
+    }
+    project.patterns.push(pattern);
+    s.pattern = s.project.patterns.len() - 1;
+    Ok(json!({"pattern": s.pattern, "channels": channels, "bpm": s.project.tempo}))
+}
+
+// ---- more pattern commands ----
+
+/// Rewrites pattern clips after patterns moved: `map(old index) -> new index`.
+fn remap_clips(project: &mut Project, map: impl Fn(usize) -> usize) {
+    for clip in &mut project.clips {
+        if let ClipSource::Pattern { index } = &mut clip.source {
+            *index = map(*index);
+        }
+    }
+}
+
+fn pattern_first_empty(s: &mut Session, p: &Value) -> Result<Value> {
+    match s.project.patterns.iter().position(|pat| pat.notes.values().all(Vec::is_empty)) {
+        Some(i) => {
+            s.pattern = i;
+            Ok(json!({"pattern": i}))
+        }
+        None => pattern_add(s, p),
+    }
+}
+
+fn pattern_insert(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = index(p, "pattern", s.pattern)?;
+    let project = s.edit();
+    if i > project.patterns.len() {
+        return Err(missing("pattern", i));
+    }
+    project.patterns.insert(i, Pattern { name: format!("Pattern {}", project.patterns.len() + 1), ..Pattern::default() });
+    remap_clips(project, |old| if old >= i { old + 1 } else { old });
+    s.pattern = i;
+    Ok(json!({"pattern": i}))
+}
+
+fn pattern_move(s: &mut Session, p: &Value, up: bool) -> Result<Value> {
+    let i = index(p, "pattern", s.pattern)?;
+    let project = s.edit();
+    let j = if up { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < project.patterns.len()) };
+    let Some(j) = j.filter(|_| i < project.patterns.len()) else { return Err(Error::BadParam("the pattern is already at that end of the list".into())) };
+    project.patterns.swap(i, j);
+    remap_clips(project, |old| {
+        if old == i {
+            j
+        } else if old == j {
+            i
+        } else {
+            old
+        }
+    });
+    s.pattern = j;
+    Ok(json!({"pattern": j}))
+}
+
+fn pattern_transpose(s: &mut Session, p: &Value) -> Result<Value> {
+    let semitones = need(p, "semitones")?.clamp(-127.0, 127.0) as i32;
+    for n in pattern_mut(s, p)?.notes.values_mut().flatten() {
+        n.key = (i32::from(n.key) + semitones).clamp(0, 127) as u8;
+    }
+    Ok(Value::Null)
+}
+
+fn pattern_random_color(s: &mut Session, p: &Value) -> Result<Value> {
+    const PALETTE: [Rgb; 10] = [
+        [88, 150, 118],
+        [84, 132, 178],
+        [142, 108, 170],
+        [190, 128, 78],
+        [176, 92, 104],
+        [72, 148, 156],
+        [170, 160, 84],
+        [120, 120, 190],
+        [186, 110, 150],
+        [110, 160, 90],
+    ];
+    // No random source needed: the revision counter differs on every call.
+    let pick = (s.revision.wrapping_mul(2_654_435_761) >> 7) as usize % PALETTE.len();
+    let pat = pattern_mut(s, p)?;
+    pat.color = PALETTE.iter().copied().cycle().skip(pick).find(|c| *c != pat.color).unwrap_or(pat.color);
+    Ok(Value::Null)
+}
+
+/// One new pattern per channel that has notes; playlist clips of the original are left alone.
+fn pattern_split(s: &mut Session, p: &Value) -> Result<Value> {
+    let source = pattern_mut(s, p)?.clone();
+    let project = s.edit();
+    let mut made = Vec::new();
+    for (id, notes) in source.notes.iter().filter(|(_, notes)| !notes.is_empty()) {
+        let name = project.channels.iter().find(|c| c.id == *id).map_or_else(|| source.name.clone(), |c| format!("{} - {}", source.name, c.name));
+        project.patterns.push(Pattern { name, color: source.color, notes: [(*id, notes.clone())].into_iter().collect() });
+        made.push(project.patterns.len() - 1);
+    }
+    Ok(json!({"patterns": made}))
+}
+
+fn playlist_reset_empty(s: &mut Session, _: &Value) -> Result<Value> {
+    let used: Vec<usize> = s.project.clips.iter().map(|c| c.track).collect();
+    for (i, track) in s.edit().tracks.iter_mut().enumerate() {
+        if !used.contains(&i) {
+            *track = Track::default();
+        }
+    }
+    Ok(Value::Null)
 }
