@@ -27,57 +27,122 @@ const EQ_DB: f32 = 18.0;
 /// The sample rate the curve is drawn for: across the audible band it looks alike at any real one.
 const EQ_RATE: f32 = 48000.0;
 
+/// Where a window's plugin is in the project as it is now: a channel by its row, an effect by its
+/// mixer track and slot. The commands and the controls' automation ids go by this.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Channel(usize),
+    Effect(usize, usize),
+}
+
+/// The plugin an open window showed in the project `then`, in the project as it is `now`; `None`
+/// when it is gone or the plugin there is of another kind, and the window closes. A channel is
+/// known by its id. An effect is the one in its slot if that is unchanged, else the one that has
+/// turned up as it was in a slot that did not hold it (it was moved, or its mixer track was),
+/// else the one in its slot, edited, as long as the track's effects are of the kinds they were.
+/// shortcut: two tracks with the same effects at the same settings cannot be told apart when
+/// one of them is moved; give mixer tracks ids if a window is ever seen on the wrong one.
+fn follow(then: &Project, now: &Project, target: PluginTarget) -> Option<PluginTarget> {
+    fn slots(project: &Project, insert: usize) -> &[loopcraft_project::EffectSlot] {
+        project.mixer.get(insert).map_or(&[], |track| &track.effects)
+    }
+    let (i, s) = match target {
+        PluginTarget::Channel(id) => {
+            let kind = |project: &Project| project.channels.iter().find(|c| c.id == id).map(|c| c.plugin.kind);
+            return kind(then).filter(|was| kind(now) == Some(*was)).map(|_| target);
+        }
+        PluginTarget::Effect(i, s) => (i, s),
+    };
+    let was = slots(then, i).get(s)?;
+    if slots(now, i).get(s) == Some(was) {
+        return Some(target);
+    }
+    let places = (0..now.mixer.len()).flat_map(|i| (0..slots(now, i).len()).map(move |s| (i, s)));
+    let mut moved = places.filter(|&(i, s)| slots(now, i).get(s) == Some(was) && slots(then, i).get(s) != Some(was));
+    let kinds = |project: &Project| slots(project, i).iter().map(|fx| fx.plugin.kind).collect::<Vec<_>>();
+    match (moved.next(), moved.next()) {
+        (Some((i, s)), None) => Some(PluginTarget::Effect(i, s)),
+        (None, _) if then.mixer.len() == now.mixer.len() && kinds(then) == kinds(now) => Some(target),
+        _ => None,
+    }
+}
+
 pub fn show_windows(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let project = app.session.project.clone();
+    // The project changed, by whatever path: every window follows its plugin or closes with it.
+    // One that follows an effect to another slot stays where it stood.
+    let mut stood = Vec::new();
+    if let Some(then) = app.plugins_held.changed(&project) {
+        app.plugin_windows.retain_mut(|window| {
+            let Some(now) = follow(&then, &project, *window) else { return false };
+            if let Some(rect) = ctx.memory(|m| m.area_rect(window_id(*window))).filter(|_| now != *window) {
+                stood.push((now, rect.min));
+            }
+            *window = now;
+            true
+        });
+    }
     for (n, target) in app.plugin_windows.clone().into_iter().enumerate() {
-        let (plugin, title) = match target {
-            PluginTarget::Channel(i) => project.channels.get(i).map(|c| (&c.plugin, format!("{} ({})", c.name, c.plugin.kind.label()))),
+        let shown = match target {
+            PluginTarget::Channel(id) => project
+                .channels
+                .iter()
+                .enumerate()
+                .find(|(_, c)| c.id == id)
+                .map(|(i, c)| (Place::Channel(i), &c.plugin, format!("{} ({})", c.name, c.plugin.kind.label()))),
             PluginTarget::Effect(i, s) => project
                 .mixer
                 .get(i)
                 .and_then(|ins| ins.effects.get(s))
-                .map(|fx| (&fx.plugin, format!("{} ({})", fx.plugin.kind.label(), mixer::insert_name(&app.session, i)))),
-        }
-        .unzip();
-        let (Some(plugin), Some(title)) = (plugin, title) else {
+                .map(|fx| (Place::Effect(i, s), &fx.plugin, format!("{} ({})", fx.plugin.kind.label(), mixer::insert_name(&app.session, i)))),
+        };
+        let Some((place, plugin, title)) = shown else {
             app.plugin_windows.retain(|w| *w != target);
             continue;
         };
         let mut open = true;
-        egui::Window::new(title)
-            .id(egui::Id::new(("plugin", format!("{target:?}"))))
+        let mut window = egui::Window::new(title)
+            .id(window_id(target))
             .open(&mut open)
             .default_pos(workspace.center() - vec2(220.0, 150.0) + vec2(24.0, 24.0) * n as f32)
             .constrain_to(workspace)
             .collapsible(false)
             .resizable(false)
-            .frame(frame)
-            .show(ctx, |ui| editor(app, ui, &project, target, plugin));
+            .frame(frame);
+        if let Some((_, at)) = stood.iter().find(|(moved, _)| *moved == target) {
+            window = window.current_pos(*at);
+        }
+        window.show(ctx, |ui| editor(app, ui, &project, place, plugin));
         if !open {
             app.plugin_windows.retain(|w| *w != target);
         }
     }
 }
 
+/// The egui id of a plugin's editor window.
+pub(crate) fn window_id(target: PluginTarget) -> egui::Id {
+    egui::Id::new(("plugin", format!("{target:?}")))
+}
+
 /// The command that sets a parameter of `target`, without the `param`/`value` fields.
-fn param_command(target: PluginTarget) -> (&'static str, Value) {
+fn param_command(target: Place) -> (&'static str, Value) {
     match target {
-        PluginTarget::Channel(i) => ("channel.param", json!({"channel": i})),
-        PluginTarget::Effect(i, s) => ("mixer.effect", json!({"insert": i, "slot": s})),
+        Place::Channel(i) => ("channel.param", json!({"channel": i})),
+        Place::Effect(i, s) => ("mixer.effect", json!({"insert": i, "slot": s})),
     }
 }
 
 /// What an automation clip of parameter `param` (its index) of `target` drives.
-fn automation_target(project: &Project, target: PluginTarget, param: usize) -> Value {
+fn automation_target(project: &Project, target: Place, param: usize) -> Value {
     match target {
-        PluginTarget::Channel(i) => json!({"type": "channel-param", "channel": project.channels.get(i).map(|c| c.id), "param": param}),
-        PluginTarget::Effect(i, s) => json!({"type": "effect-param", "insert": i, "slot": s, "param": param}),
+        Place::Channel(i) => json!({"type": "channel-param", "channel": project.channels.get(i).map(|c| c.id), "param": param}),
+        Place::Effect(i, s) => json!({"type": "effect-param", "insert": i, "slot": s, "param": param}),
     }
 }
 
 /// Sets one parameter of `target` through its command; `id` names the control, so a drag on it
 /// is one undo step.
-fn set_param(app: &mut LoopcraftApp, target: PluginTarget, id: &str, param: &str, value: f32) {
+fn set_param(app: &mut LoopcraftApp, target: Place, id: &str, param: &str, value: f32) {
     let (command, mut params) = param_command(target);
     params["param"] = json!(param);
     params["value"] = json!(value);
@@ -97,7 +162,7 @@ fn grid(shape: &[usize], columns: usize, count: usize) -> Vec<(usize, usize)> {
     cells
 }
 
-fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: PluginTarget, plugin: &Plugin) {
+fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place, plugin: &Plugin) {
     let params = plugin.kind.params();
     let (filed, eq, measured) = (plugin.kind.takes_sample(), plugin.kind == PluginKind::ParametricEq, plugin.kind == PluginKind::Analyser);
     // The equalizer's table is a row per property, so each column of knobs is a band.
@@ -113,8 +178,8 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Plugin
     };
     // An instrument's window ends in its channel's settings: a bar, and under it, when open, their knobs.
     let channel = match target {
-        PluginTarget::Channel(i) => project.channels.get(i).map(|ch| (i, &ch.settings)),
-        PluginTarget::Effect(..) => None,
+        Place::Channel(i) => project.channels.get(i).map(|ch| (i, &ch.settings)),
+        Place::Effect(..) => None,
     };
     let open = channel.is_some() && app.session.view.channel_settings;
     let settings = ChannelSettings::FIELDS;
@@ -140,9 +205,8 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Plugin
     let mut chosen = None;
     egui::Popup::menu(&resp).show(|ui| {
         for name in &presets {
-            if ui.button(*name).clicked() {
+            if widgets::menu_item(app, ui, &format!("{tag}.presets.menu"), &widgets::menu_id(name), name, true) {
                 chosen = Some(*name);
-                ui.close();
             }
         }
         if presets.is_empty() {
@@ -188,14 +252,14 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Plugin
         let file = std::path::Path::new(&plugin.sample).file_name().and_then(|f| f.to_str()).unwrap_or("");
         p.text(wave.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, file, font(10.0), t::ACCENT());
         if resp.clicked()
-            && let PluginTarget::Channel(i) = target
+            && let Place::Channel(i) = target
             && let Some(path) = app.pick(FileDialog::ImportAudio)
         {
             app.exec("channel.sample", json!({"channel": i, "path": path}));
         }
         // A sampler's sample opens in the audio editor.
         let edit = Rect::from_min_size(wave.right_top() + vec2(-46.0, 4.0), vec2(42.0, 18.0));
-        if let (PluginKind::Sampler, PluginTarget::Channel(i), Some(())) = (plugin.kind, target, shown)
+        if let (PluginKind::Sampler, Place::Channel(i), Some(())) = (plugin.kind, target, shown)
             && widgets::text_button(
                 app,
                 ui,
@@ -213,7 +277,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Plugin
     if eq {
         equalizer(app, ui, plot, target, &tag, plugin);
     }
-    if measured && let PluginTarget::Effect(insert, slot) = target {
+    if measured && let Place::Effect(insert, slot) = target {
         spectrum(app, ui, plot, (insert, slot), plugin);
     }
     top += display;
@@ -347,7 +411,8 @@ fn hz_axis(p: &egui::Painter, rect: Rect) -> (Rect, impl Fn(f32) -> f32) {
 
 /// The spectrum analyser's display: the level by frequency of what passes through the effect,
 /// as the renderer last measured it, from full scale at the top down over the effect's range.
-fn spectrum(app: &LoopcraftApp, ui: &Ui, rect: Rect, (insert, slot): (usize, usize), plugin: &Plugin) {
+/// The levels come with the frame's [`loopcraft_engine::Snapshot`], for as long as this asks.
+fn spectrum(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, (insert, slot): (usize, usize), plugin: &Plugin) {
     let p = ui.painter().clone();
     let (plot, x_of) = hz_axis(&p, rect);
     let range = plugin.get(analyser::RANGE);
@@ -356,9 +421,14 @@ fn spectrum(app: &LoopcraftApp, ui: &Ui, rect: Rect, (insert, slot): (usize, usi
         p.hline(plot.x_range(), y_of(db), grid_line(0.22));
         p.text(pos2(rect.left() + 3.0, y_of(db) - 1.0), Align2::LEFT_BOTTOM, format!("{db:.0}"), font(8.5), t::TEXT_DIM());
     }
-    let (levels, rate) = app.session.with_renderer(|r| (r.spectrum(insert, slot).map(<[f32]>::to_vec), r.sample_rate()));
-    let Some(levels) = levels else { return };
-    let bin_hz = rate / 2.0 / levels.len().max(1) as f32;
+    let Some((.., levels)) = app.heard.spectra.iter().find(|(i, s, _)| (*i, *s) == (insert, slot)) else {
+        // Asked for from the next frame on, for as long as this window is open: no hold of the
+        // renderer of its own, and room for the levels made here, once, not while it is held.
+        app.heard.spectra.push((insert, slot, Vec::with_capacity(loopcraft_engine::SPECTRUM_BINS)));
+        ui.ctx().request_repaint();
+        return;
+    };
+    let bin_hz = app.heard.sample_rate / 2.0 / levels.len().max(1) as f32;
     // A point per bin where the bins are sparse; where they crowd, the loudest of each pixel.
     let mut trace: Vec<Pos2> = Vec::new();
     for (bin, level) in levels.iter().enumerate().skip(1) {
@@ -378,7 +448,7 @@ fn spectrum(app: &LoopcraftApp, ui: &Ui, rect: Rect, (insert, slot): (usize, usi
 
 /// The parametric equalizer's display: the summed response of its bands, and a handle per band
 /// to drag (frequency across, gain up and down; the wheel or Shift+drag sets Q).
-fn equalizer(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, target: PluginTarget, tag: &str, plugin: &Plugin) {
+fn equalizer(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, target: Place, tag: &str, plugin: &Plugin) {
     let p = ui.painter().clone();
     let (plot, x_of) = hz_axis(&p, rect);
     let octaves = (EQ_HZ.1 / EQ_HZ.0).log2();
@@ -465,6 +535,45 @@ impl LoopcraftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_follows_its_plugin_through_the_project_or_closes_with_it() {
+        let mut s = loopcraft_engine::Session::default();
+        // Runs a command and hands back the project as it was before.
+        let run = |s: &mut loopcraft_engine::Session, id: &str, p: Value| {
+            let then = s.project.clone();
+            s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+            then
+        };
+        for kind in ["reverb", "delay"] {
+            run(&mut s, "mixer.addEffect", json!({"insert": 2, "kind": kind}));
+        }
+        let (first, second) = (PluginTarget::Effect(2, 0), PluginTarget::Effect(2, 1));
+        // A knob of its own turned: it is still the effect in that slot.
+        let then = run(&mut s, "mixer.effect", json!({"insert": 2, "slot": 0, "param": "size", "value": 0.9}));
+        assert_eq!(follow(&then, &s.project, first), Some(first));
+        // Moved down its track, and back up by an undo.
+        let then = run(&mut s, "mixer.moveEffect", json!({"insert": 2, "slot": 0, "to": 1}));
+        assert_eq!((follow(&then, &s.project, first), follow(&then, &s.project, second)), (Some(second), Some(first)));
+        let then = run(&mut s, "edit.undo", json!({}));
+        assert_eq!(follow(&then, &s.project, second), Some(first));
+        // Its track moves, and it with it.
+        let then = run(&mut s, "mixer.moveInsert", json!({"insert": 2, "to": 4}));
+        assert_eq!(follow(&then, &s.project, second), Some(PluginTarget::Effect(4, 1)));
+        run(&mut s, "edit.undo", json!({}));
+        // Another kind of effect takes its slot, or it is removed: its window closes, and the
+        // window of the one after it moves up with that.
+        let then = run(&mut s, "mixer.replaceEffect", json!({"insert": 2, "slot": 0, "kind": "chorus"}));
+        assert_eq!((follow(&then, &s.project, first), follow(&then, &s.project, second)), (None, Some(second)));
+        let then = run(&mut s, "mixer.removeEffect", json!({"insert": 2, "slot": 0}));
+        assert_eq!((follow(&then, &s.project, first), follow(&then, &s.project, second)), (None, Some(first)));
+        // A channel is known by its id wherever its row is, and its window closes when it goes.
+        let clap = PluginTarget::Channel(2);
+        let then = run(&mut s, "channel.move", json!({"channel": 1, "to": 3}));
+        assert_eq!(follow(&then, &s.project, clap), Some(clap));
+        let then = run(&mut s, "channel.remove", json!({"channel": 3}));
+        assert_eq!(follow(&then, &s.project, clap), None);
+    }
 
     #[test]
     fn knobs_fill_rows_of_six_unless_the_table_has_its_own_shape() {

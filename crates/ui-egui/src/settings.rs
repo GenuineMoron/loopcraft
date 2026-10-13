@@ -143,7 +143,7 @@ pub fn capture(app: &mut LoopcraftApp, ctx: &egui::Context) -> bool {
     let labels: Vec<&str> =
         taken.iter().filter_map(Value::as_array).flatten().filter_map(|id| COMMANDS.iter().find(|c| Some(c.id) == id.as_str())).map(|c| c.label).collect();
     if !labels.is_empty() {
-        app.status = format!("{keys} was the shortcut of {}: it has none now", labels.join(", "));
+        app.notice = format!("{keys} was the shortcut of {}: it has none now", labels.join(", "));
     }
     true
 }
@@ -617,7 +617,7 @@ mod tests {
         press(&mut app, &ctx, Key::T, ctrl);
         assert_eq!((prefs::shortcut_of("options.metronome"), prefs::shortcut_of("options.typingKeyboard")), ("Ctrl+T".into(), String::new()));
         assert!(app.settings.capture.is_none() && app.session.typing_keyboard && !app.session.metronome);
-        assert!(app.status.contains("Ctrl+T was the shortcut of Typing keyboard"), "{}", app.status);
+        assert!(app.notice.contains("Ctrl+T was the shortcut of Typing keyboard"), "{}", app.notice);
         // From then on the dispatcher follows it, and the old combination does nothing.
         press(&mut app, &ctx, Key::T, ctrl);
         assert!(app.session.typing_keyboard && app.session.metronome);

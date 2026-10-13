@@ -26,6 +26,9 @@ mod wavetable;
 use fx::FxChain;
 pub use impulse::Impulses;
 pub use realtime::{Basis, Callback, Snapshot, Staged};
+
+/// How many levels a spectrum analyser reports ([`Renderer::spectrum`], [`Snapshot::spectra`]).
+pub const SPECTRUM_BINS: usize = analyser::SIZE / 2;
 use realtime::{Live, Scratch};
 pub use slicer::slices;
 pub use stretch::Stretched;
@@ -989,6 +992,8 @@ mod tests;
 mod tests_channel;
 #[cfg(test)]
 mod tests_clipprops;
+#[cfg(test)]
+mod tests_fixes;
 #[cfg(test)]
 mod tests_more;
 #[cfg(test)]

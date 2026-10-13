@@ -86,6 +86,60 @@ fn drags_merge_into_one_undo_step() {
 }
 
 #[test]
+fn a_command_that_changes_nothing_is_no_undo_step() {
+    let mut s = Session::default();
+    run(&mut s, "channel.step", json!({"step": 4}));
+    s.dirty = false;
+    let (revision, level) = (s.revision, s.project.mixer[1].volume);
+    // A fader let go where it was, a note set to what it is, tools with nothing to do.
+    for (id, p) in [
+        ("mixer.set", json!({"insert": 1, "volume": level})),
+        ("note.set", json!({"index": 0, "start": 4 * STEP, "key": 60})),
+        ("note.edit", json!({"dstart": 0})),
+        ("pattern.transpose", json!({"semitones": 0})),
+        ("playlist.resetEmptyTracks", json!({})),
+    ] {
+        run(&mut s, id, p.clone());
+        assert!(s.history().0 == ["Toggle step"] && !s.dirty && s.revision == revision, "{id} {p}");
+    }
+    // A drag that ends where it began leaves no step either; one that ends elsewhere leaves one.
+    for volume in [0.1, 0.4, 0.78] {
+        run(&mut s, "channel.set", json!({"volume": volume, "drag": "fader"}));
+    }
+    assert_eq!(s.history().0, ["Toggle step"]);
+    for volume in [0.1, 0.78, 0.3] {
+        run(&mut s, "channel.set", json!({"volume": volume, "drag": "fader"}));
+    }
+    assert_eq!(s.history().0, ["Toggle step", "Channel settings"]);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.project.channels[0].volume, 0.78);
+    // The same commands with something to do are steps as ever.
+    run(&mut s, "mixer.set", json!({"insert": 1, "volume": 0.5}));
+    assert!(s.dirty && s.history().0 == ["Toggle step", "Mixer track settings"]);
+}
+
+#[test]
+fn undo_and_redo_keep_the_rack_selection_on_its_channels() {
+    let mut s = Session::default();
+    let added = run(&mut s, "channel.add", json!({"kind": "pluck"}));
+    let (index, id) = (added["channel"].as_u64().unwrap() as usize, added["id"].as_u64().unwrap() as u32);
+    run(&mut s, "channel.selectMany", json!({"channels": [1, index]}));
+    assert_eq!(s.view.rack.selected, [2, id]);
+    // The new channel goes: its id is no longer selected, so the next channel to be given it is not.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.view.rack.selected, [2]);
+    run(&mut s, "channel.add", json!({"kind": "pluck"}));
+    assert_eq!((s.project.channels[index].id, &s.view.rack.selected), (id, &vec![2]));
+    // The focus follows its channel through a step that moves it.
+    run(&mut s, "channel.select", json!({"channel": 3}));
+    run(&mut s, "channel.move", json!({"channel": 0, "to": 3}));
+    run(&mut s, "channel.select", json!({"channel": 2}));
+    let focused = s.project.channels[2].id;
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!((s.channel, s.project.channels[3].id), (3, focused));
+}
+
+#[test]
 fn removing_channels_and_patterns_keeps_references_valid() {
     let mut s = Session::default();
     run(&mut s, "channel.step", json!({"channel": 1, "step": 0}));

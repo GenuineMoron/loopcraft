@@ -130,10 +130,9 @@ pub(crate) fn target_menu(app: &mut LoopcraftApp, ui: &Ui, id: &str, target: Val
     }
 }
 
-/// Mixer tracks were renumbered, or one took another's effects: the open effect editors would show
-/// the wrong effect, and the peaks held were other tracks'.
+/// Mixer tracks were renumbered, or one took another's effects: the peaks held were other tracks'.
+/// (The open effect editors see to themselves: `plugin::show_windows`.)
 fn renumbered(app: &mut LoopcraftApp) {
-    app.plugin_windows.retain(|w| !matches!(w, PluginTarget::Effect(..)));
     app.mixer.held.clear();
 }
 
@@ -621,10 +620,6 @@ fn slot(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, (insert, s, count): 
         }
     });
     if let Some((command, params)) = picked {
-        if matches!(command, "mixer.moveEffect" | "mixer.removeEffect" | "mixer.replaceEffect" | "mixer.pasteEffect") {
-            // Slot numbers shift, or the slot holds another plugin: editors open on this track would show the wrong effect.
-            app.plugin_windows.retain(|w| !matches!(w, PluginTarget::Effect(i, _) if *i == insert));
-        }
         app.exec(command, params);
     }
     landing.filter(|_| resp.dragged()).map(|to| row.top() - 1.0 + SLOT_H * (to as f32 - s as f32 + if to > s { 1.0 } else { 0.0 }))
@@ -824,5 +819,19 @@ mod tests {
         assert!((mix - 0.5).abs() < 0.05, "{mix}");
         click(&mut h, "mixer.slot1", Modifiers::NONE);
         assert_eq!(h.state().plugin_windows, [PluginTarget::Effect(2, 1)]);
+
+        // The editor's presets are a menu like the others: every entry goes by its id.
+        click(&mut h, "plugin.Effect(2, 1).presets", Modifiers::NONE);
+        click(&mut h, "plugin.Effect(2, 1).presets.menu.pingPong", Modifiers::NONE);
+        let delay = &h.state().session.project.mixer[2].effects[1].plugin;
+        assert_eq!(delay.kind.param_index("ping_pong").map(|bounce| delay.get(bounce)), Some(1.0));
+        // The editor stays on its effect as the rack changes under it, by whatever path (here as
+        // the control channel runs a command), and closes with it.
+        run(&mut h, "mixer.moveEffect", json!({"insert": 2, "slot": 1, "to": 0}));
+        assert_eq!(h.state().plugin_windows, [PluginTarget::Effect(2, 0)]);
+        run(&mut h, "edit.undo", json!({}));
+        assert_eq!(h.state().plugin_windows, [PluginTarget::Effect(2, 1)]);
+        run(&mut h, "mixer.removeEffect", json!({"insert": 2, "slot": 1}));
+        assert!(h.state().plugin_windows.is_empty());
     }
 }

@@ -6,8 +6,8 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-pub use loopcraft_audio::Snapshot;
 use loopcraft_audio::{PlayMode, Renderer, SampleBank};
+pub use loopcraft_audio::{SPECTRUM_BINS, Snapshot};
 use loopcraft_dsp::{AudioBuffer, SoundFont};
 use loopcraft_project::{PluginKind, Project};
 use serde::{Deserialize, Serialize};
@@ -187,6 +187,33 @@ impl Default for View {
     }
 }
 
+/// Guards a selection that names things by their place in the project (clips, notes, effect slots)
+/// or by ids the project hands out again: it keeps the project the selection was made or last
+/// brought in line with, so that its holder can tell when what it points into was changed behind
+/// its back (an undo, a redo, a command from elsewhere) and let go rather than act on what took
+/// those places.
+#[derive(Clone, Default)]
+pub struct Held(Option<Arc<Project>>);
+
+impl Held {
+    /// The project as it was when the selection was last kept, when it is another one by now.
+    /// The selection counts as kept for the project as it is now.
+    pub fn changed(&mut self, now: &Arc<Project>) -> Option<Arc<Project>> {
+        self.0.replace(now.clone()).filter(|then| !Arc::ptr_eq(then, now))
+    }
+
+    /// Whether the part of the project the selection points into is no longer what it was when the
+    /// selection was last kept: `same` compares that part of the project then and now.
+    pub fn stale(&mut self, now: &Arc<Project>, same: impl FnOnce(&Project, &Project) -> bool) -> bool {
+        self.changed(now).is_some_and(|then| !same(&then, now))
+    }
+
+    /// The holder has brought the selection in line with the project as it is now.
+    pub fn keep(&mut self, now: &Arc<Project>) {
+        self.0 = Some(now.clone());
+    }
+}
+
 const UNDO_LIMIT: usize = 200;
 pub const DEFAULT_SAMPLE_RATE: f32 = 48000.0;
 
@@ -235,6 +262,8 @@ pub struct Session {
     pub(crate) effect_clip: Option<loopcraft_project::EffectSlot>,
     /// The commands that ran last, oldest first (Options ▸ Debugging log).
     pub(crate) log: std::collections::VecDeque<views::LogEntry>,
+    /// The project the rack's selection (channel ids) was last checked against.
+    rack_held: Held,
 }
 
 impl Default for Session {
@@ -276,6 +305,7 @@ impl Session {
             clips: arrange::Clipboard::default(),
             effect_clip: None,
             log: std::collections::VecDeque::new(),
+            rack_held: Held::default(),
         };
         s.load_samples();
         s.sync();
@@ -308,6 +338,13 @@ impl Session {
         self.pattern = self.pattern.min(last(self.project.patterns.len()));
         self.channel = self.channel.min(last(self.project.channels.len()));
         self.insert = self.insert.min(last(self.project.mixer.len()));
+        // Channels came or went, by whatever path: the id of one that is gone may be handed out
+        // again, and must not come back selected.
+        let ids = |project: &Project| project.channels.iter().map(|c| c.id).collect::<Vec<_>>();
+        if self.rack_held.stale(&self.project, |then, now| ids(then) == ids(now)) {
+            let now = ids(&self.project);
+            self.view.rack.selected.retain(|id| now.contains(id));
+        }
         let (project, bank, mode, metronome, loop_range) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome, self.loop_range);
         let lead_in = self.lead_in();
         let staged = self.with_renderer(|r| r.basis()).stage(project.clone());
@@ -395,6 +432,9 @@ impl Session {
     pub(crate) fn step_history(&mut self, back: bool) -> bool {
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
         let Some((p, label)) = from.pop() else { return false };
+        // The focus is an index: it follows its channel to where the step leaves it.
+        let focus = self.project.channels.get(self.channel).map(|c| c.id);
+        self.channel = p.channels.iter().position(|c| Some(c.id) == focus).unwrap_or(self.channel);
         to.push((std::mem::replace(&mut self.project, p), label));
         self.dirty = true;
         true
@@ -434,6 +474,12 @@ impl Session {
             self.project = before;
             return result;
         }
+        // A command that took the project to edit and left it as it was has changed nothing: no
+        // undo step, no unsaved work. (The whole project is compared, but only after the copy the
+        // edit made of it anyway, and only as far as the first difference.)
+        if !Arc::ptr_eq(&before, &self.project) && *before == *self.project {
+            self.project = before.clone();
+        }
         if !Arc::ptr_eq(&before, &self.project) {
             if cmd.history {
                 let drag = params.get("drag").and_then(Value::as_str).map(|d| format!("{id}:{d}"));
@@ -442,8 +488,13 @@ impl Session {
                     if self.undo.len() > UNDO_LIMIT {
                         self.undo.remove(0);
                     }
+                    self.last_drag = drag;
+                } else if self.undo.last().is_some_and(|(began, _)| **began == *self.project) {
+                    // The gesture is back where it began: its step would undo nothing. What it
+                    // does next starts a step again.
+                    self.undo.pop();
+                    self.last_drag = None;
                 }
-                self.last_drag = drag;
                 self.redo.clear();
                 self.dirty = true;
             }

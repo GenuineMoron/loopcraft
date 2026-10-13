@@ -14,7 +14,7 @@ use loopcraft_dsp::AudioBuffer;
 use loopcraft_project::sampler;
 use serde_json::{Value, json};
 
-use crate::commands::{CORE, Command, cmd, flag, index, path_of, tick};
+use crate::commands::{CORE, Command, cmd, flag, free_track, index, path_of, tick};
 use crate::{Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
@@ -48,9 +48,8 @@ fn record_import(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(ch) = s.edit().channels.get_mut(channel) {
         ch.plugin.set(sampler::ONE_SHOT, 0.0);
     }
-    // With every track in use the take shares the first one.
-    let used: Vec<usize> = s.project.clips.iter().map(|c| c.track).collect();
-    let track = index(p, "track", (0..s.project.tracks.len()).find(|t| !used.contains(t)).unwrap_or(0))?;
+    // With every track in use the take shares the first one that is not locked.
+    let track = index(p, "track", free_track(&s.project))?;
     let clip = core(s, "playlist.addClip", &json!({"audio": channel, "track": track, "start": tick(p, "tick").unwrap_or(0)}))?;
     Ok(json!({"channel": channel, "clip": clip["clip"], "track": track, "path": path}))
 }
@@ -183,6 +182,13 @@ mod tests {
         assert_eq!(out["channel"], channels);
         s.execute("edit.undo", &json!({})).unwrap();
         assert!(s.project.channels.len() == channels && s.project.clips.is_empty());
+        // A take that is given no track passes over a locked one, and one named is turned away.
+        s.execute("playlist.track", &json!({"track": 0, "locked": true})).unwrap();
+        assert_eq!(s.execute("record.import", &json!({"path": path})).unwrap()["track"], 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.execute("record.import", &json!({"path": path, "track": 0})).unwrap_err().to_string().contains("locked to its content"));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(s.project.channels.len() == channels && s.project.clips.is_empty() && !s.project.tracks[0].locked);
 
         std::fs::write(dir.join("noise.wav"), b"not audio").unwrap();
         for bad in [json!({}), json!({"path": dir.join("missing.wav")}), json!({"path": dir.join("noise.wav")}), json!({"path": path, "track": 9999})] {

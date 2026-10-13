@@ -8,7 +8,7 @@ use loopcraft_audiofile::{WavFormat, encode_wav};
 use loopcraft_project::{ClipSource, Project};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, index, missing, no_history, num, text, tick};
+use crate::commands::{Command, cmd, fits_track, index, missing, no_history, num, text, tick};
 use crate::{Error, PROJECT_EXTENSION, Result, Session, autosave};
 
 pub const COMMANDS: &[Command] = &[
@@ -78,7 +78,7 @@ fn render(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
         .find(|f| !f.exists())
         .ok_or_else(|| Error::Io(format!("{}: no free file name", dir.display())))?;
     let path = file.to_str().ok_or_else(|| Error::Io(format!("{}: the path is not valid Unicode", file.display())))?.to_string();
-    std::fs::write(&file, encode_wav(&audio, WavFormat::Pcm24)).map_err(|e| io(&file, e))?;
+    let wav = encode_wav(&audio, WavFormat::Pcm24);
     s.add_sample(&path, audio);
 
     let placed = sub(s, "record.import", &json!({"path": path, "tick": tick(p, "tick").unwrap_or(0)}))?;
@@ -90,10 +90,15 @@ fn render(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
             .map(|c| c.id)
             .ok_or_else(|| Error::Io("the rendered channel went missing".into()))?;
         let extra = placed["clip"].as_u64().map(|i| i as usize);
+        let (was, audio) = (ClipSource::Pattern { index: pattern }, ClipSource::Audio { channel });
+        // The clips become audio where they lie, which a track locked to the pattern does not take.
+        for clip in s.project.clips.iter().filter(|c| c.source == was) {
+            fits_track(&s.project, clip.track, &audio)?;
+        }
         let project = s.edit();
         for clip in &mut project.clips {
-            if clip.source == (ClipSource::Pattern { index: pattern }) {
-                clip.source = ClipSource::Audio { channel };
+            if clip.source == was {
+                clip.source = audio.clone();
                 replaced += 1;
             }
         }
@@ -104,6 +109,8 @@ fn render(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
             project.clips.remove(extra);
         }
     }
+    // Written last: a render that is turned away leaves no file behind.
+    std::fs::write(&file, wav).map_err(|e| io(&file, e))?;
     Ok(json!({"path": path, "channel": placed["channel"], "replaced": replaced}))
 }
 
@@ -232,6 +239,12 @@ mod tests {
         assert_eq!(s.project.clips.len(), 3);
         assert_eq!(s.project.clips[2].start, 768);
         assert_eq!(s.history().0.len(), undo_before + 1, "one undo step for channel and clip together");
+
+        // A track locked to the pattern does not take the audio in its place; nothing is written.
+        s.execute("playlist.track", &json!({"track": 0, "locked": true})).unwrap();
+        let refused = s.execute("pattern.renderAndReplace", &json!({"sample_rate": 8000, "tail": 0.1})).unwrap_err();
+        assert!(refused.to_string().contains("locked to its content") && s.project.clips.len() == 3, "{refused}");
+        s.execute("playlist.track", &json!({"track": 0, "locked": false})).unwrap();
 
         let out = s.execute("pattern.renderAndReplace", &json!({"sample_rate": 8000, "tail": 0.1})).unwrap();
         assert_eq!(out["replaced"], 2);

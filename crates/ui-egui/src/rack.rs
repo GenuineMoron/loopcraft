@@ -159,16 +159,6 @@ impl Press {
     }
 }
 
-/// A small key with a caption; lit when `active`.
-fn text_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, text: &str, active: bool, hint: &str) -> Response {
-    let resp = widgets::hit(app, ui, id, rect, Sense::click(), hint);
-    let p = ui.painter();
-    widgets::button_face(p, rect, &resp, t::BUTTON(), active);
-    let sink = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
-    p.text(rect.center() + vec2(0.0, sink), Align2::CENTER_CENTER, text, t::display(11.5), if active { t::TEXT_DARK() } else { t::TEXT() });
-    resp
-}
-
 /// The channels the rack shows, by index: all of them, or the ones in the group its filter names
 /// (a group that is gone shows them all).
 fn shown(session: &Session) -> Vec<usize> {
@@ -352,7 +342,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         widgets::light(&p, pos2(name.right() - 8.0, cy + sink), 2.0, t::LED(), lit.contains(&ch.id) && project.channel_audible(i));
         if resp.clicked() {
             app.exec("channel.select", json!({"channel": i}));
-            app.open_plugin(PluginTarget::Channel(i));
+            app.open_plugin(PluginTarget::Channel(ch.id));
         }
         // Dragged up or down, the row goes where the line is when it is let go.
         if (resp.dragged_by(PointerButton::Primary) || resp.drag_stopped_by(PointerButton::Primary))
@@ -506,15 +496,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let strip = Rect::from_min_max(pos2(rect.left() + 8.0, top + 10.0 + rows_h), pos2(rect.right() - 8.0, top + rows_h + GRAPH_H));
         let (label, param) = graph_kind.names();
         let kind = Rect::from_min_size(pos2(rect.left() + 100.0, strip.top()), vec2(112.0, 22.0));
-        let resp = text_button(app, ui, "rack.graph.kind", kind, label, false, "What the graph's bars edit");
-        egui::Popup::menu(&resp).show(|ui| {
-            for g in Graph::ALL {
-                let (label, param) = g.names();
-                if widgets::menu_item(app, ui, "rack.graph.kind.menu", param, label, true) {
-                    graph_kind = g;
+        widgets::text_button(app, ui, "rack.graph.kind", kind, label, false, "What the graph's bars edit");
+        if let Some(resp) = ui.ctx().read_response(egui::Id::new("rack.graph.kind")) {
+            egui::Popup::menu(&resp).show(|ui| {
+                for g in Graph::ALL {
+                    let (label, param) = g.names();
+                    if widgets::menu_item(app, ui, "rack.graph.kind.menu", param, label, true) {
+                        graph_kind = g;
+                    }
                 }
-            }
-        });
+            });
+        }
         let channel = app.session.channel;
         let ch = project.channels.get(channel);
         if let Some(ch) = ch {
@@ -560,7 +552,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     p.text(swing.right_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, "Swing", font(10.0), t::TEXT_DIM());
     let toggle = Rect::from_center_size(pos2(rect.left() + 156.0, rect.bottom() - 16.0), vec2(112.0, 20.0));
-    text_button(app, ui, "rack.graph", toggle, "Graph editor", graph_open, "Graph editor: velocity, pan, pitch and shift of the selected channel's steps");
+    widgets::text_button(
+        app,
+        ui,
+        "rack.graph",
+        toggle,
+        "Graph editor",
+        graph_open,
+        "Graph editor: velocity, pan, pitch and shift of the selected channel's steps",
+    );
     if graph_kind != kind {
         ui.data_mut(|d| d.insert_temp(graph_id, graph_kind));
     }

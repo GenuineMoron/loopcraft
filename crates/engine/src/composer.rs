@@ -842,17 +842,26 @@ mod tests {
             ("playlist.setClip", json!({"clip": 1, "track": 0})),
             ("playlist.moveClips", json!({"clips": [1], "dtrack": -1})),
             ("playlist.moveClips", json!({"clips": [0, 1], "dtrack": 1})),
-            ("automation.add", json!({"target": {"type": "tempo"}, "place": true})),
+            // Its own copy of its pattern is a pattern the clip's track does not hold.
+            ("playlist.makeUnique", json!({"clip": 0})),
         ] {
-            // The first free track is the third, which now holds a clip: automation goes to the fourth.
-            if id == "automation.add" {
-                run(&mut s, "playlist.track", json!({"track": 3, "locked": true}));
-            }
             let failure = s.execute(id, &p).expect_err(&format!("{id} {p} should fail"));
             assert!(failure.to_string().contains("locked to its content"), "{id} {p}: {failure}");
         }
-        run(&mut s, "playlist.track", json!({"track": 3, "locked": false}));
-        assert_eq!(s.project.clips, before.clips);
+        assert_eq!(s.project, before);
+        // What finds its own track passes the locked ones over: the fourth is free, and now locked.
+        run(&mut s, "playlist.track", json!({"track": 3, "locked": true}));
+        let placed = run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "place": true}));
+        assert_eq!(s.project.clips[placed["clip"].as_u64().unwrap() as usize].track, 4);
+        // With every track locked there is none to find, and nothing is made.
+        for track in 0..s.project.tracks.len() {
+            run(&mut s, "playlist.track", json!({"track": track, "locked": true}));
+        }
+        assert!(s.execute("automation.add", &json!({"target": {"type": "tempo"}, "place": true})).is_err());
+        while s.can_undo() && s.project != before {
+            run(&mut s, "edit.undo", json!({}));
+        }
+        assert_eq!(s.project, before);
         // Within its track, onto a track holding the same pattern, or onto a free one, a clip moves as ever.
         run(&mut s, "playlist.setClip", json!({"clip": 1, "track": 1, "start": 96}));
         run(&mut s, "playlist.moveClips", json!({"clips": [0], "dstart": 96}));

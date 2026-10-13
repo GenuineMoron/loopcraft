@@ -7,6 +7,7 @@
 //! a track's header has its menu on right-click.
 
 use egui::{Align2, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use loopcraft_engine::Held;
 use loopcraft_project::{ClipSource, Project, TrackHeight};
 use serde_json::{Value, json};
 
@@ -68,13 +69,16 @@ pub(crate) struct View {
     drag: Option<Drag>,
     /// The automation clip a click on the grid places, instead of the selected pattern.
     pub source: Option<usize>,
-    /// Selected clip indexes, valid while the project has `clip_count` clips.
+    /// Selected clip indexes, valid for the clips of the project `held` keeps.
     pub selected: Vec<usize>,
     /// The pointer was over the playlist last frame: its keys win over the app's shortcuts.
     pub hovered: bool,
     /// The frame the playlist was last shown in: `hovered` is stale after it.
     seen: u64,
-    clip_count: usize,
+    /// The project whose clips the selection names: kept by the commands that leave the clips in
+    /// their places ([`LoopcraftApp::clip_command`]), so that anything else that changes the
+    /// clips (a delete, an undo, a command from elsewhere) lets the selection go.
+    held: Held,
     pub tool: Tool,
     /// The tick a Ctrl+drag (the loop region) or a Shift+drag (the time selection) on the ruler
     /// began at, and the command that sets the range.
@@ -94,7 +98,7 @@ impl Default for View {
             selected: Vec::new(),
             hovered: false,
             seen: 0,
-            clip_count: 0,
+            held: Held::default(),
             tool: Tool::default(),
             ruler_from: None,
             menu: None,
@@ -121,7 +125,7 @@ impl LoopcraftApp {
     fn clip_command(&mut self, command: &str, params: Value) -> Option<Value> {
         let result = self.exec(command, params)?;
         // New clips go to the end of the list, so the selected indexes still hold.
-        self.playlist.clip_count = self.playlist.clip_count.max(self.session.project.clips.len());
+        self.playlist.held.keep(&self.session.project);
         if let Some(made) = result["clips"].as_array() {
             self.playlist.selected = made.iter().filter_map(Value::as_u64).map(|i| i as usize).collect();
         }
@@ -166,10 +170,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     p.rect_filled(full, 0.0, t::WINDOW());
     // The selection names clips by index: it holds only while no clip left or changed place.
     let view = &mut app.playlist;
-    if view.clip_count != project.clips.len() {
+    if view.held.stale(&project, |then, now| then.clips == now.clips) {
         view.selected.clear();
         view.menu = None;
-        view.clip_count = project.clips.len();
     }
     // Patterns ▸ Select in playlist: the engine names the clips, the selection is kept here.
     if let Some(clips) = app.session.view.composer.select.take() {
@@ -521,7 +524,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         {
             // The sample at its real length in song time, shifted by the clip's trim.
             let ticks = buf.frames() as f32 / buf.sample_rate.max(1) as f32 * project.tempo * loopcraft_project::PPQ as f32 / 60.0;
-            let inner = Rect::from_min_size(pos2(cr.left() - clip.offset as f32 * ppt, cr.top() + 11.0), vec2((ticks * ppt).max(1.0), cr.height() - 13.0));
+            // Reversed, it plays what it shows forwards from the far end back: the mirrored sample
+            // lies so that the end of that part is at the clip's start.
+            let lead = if clip.audio.reversed { ticks - ((clip.offset + clip.len) as f32).min(ticks) } else { clip.offset as f32 };
+            let inner = Rect::from_min_size(pos2(cr.left() - lead * ppt, cr.top() + 11.0), vec2((ticks * ppt).max(1.0), cr.height() - 13.0));
             let c = g.with_clip_rect(cr.intersect(grid));
             crate::plugin::waveform_from(&c, inner, buf.channels.first().map_or(&[][..], Vec::as_slice), clip.audio.reversed);
             // The fades: what each takes away is shaded, under the ramp the level follows, with a
@@ -744,7 +750,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 } else if shift {
                     // Shift-drag leaves the clip where it is and carries off a copy.
                     let copy = app.clip_command("playlist.duplicateClip", json!({"clip": i})).and_then(|v| v["clip"].as_u64()).map_or(i, |n| n as usize);
-                    app.exec("playlist.setClip", json!({"clip": copy, "start": c.start}));
+                    app.clip_command("playlist.setClip", json!({"clip": copy, "start": c.start}));
                     app.playlist.selected = vec![copy];
                     Drag::Move { clip: copy, grab }
                 } else {
@@ -776,11 +782,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                         let (dstart, dtrack) = (i64::from(start) - i64::from(c.start), track as i64 - c.track as i64);
                         if dstart != 0 || dtrack != 0 {
                             let params = json!({"clips": group, "dstart": dstart, "dtrack": dtrack, "drag": key});
-                            app.exec("playlist.moveClips", params);
+                            app.clip_command("playlist.moveClips", params);
                         }
                     }
                     _ => {
-                        app.exec("playlist.setClip", json!({"clip": clip, "start": start, "track": track, "drag": key}));
+                        app.clip_command("playlist.setClip", json!({"clip": clip, "start": start, "track": track, "drag": key}));
                     }
                 }
             }
@@ -793,7 +799,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     let len = if left { c.end().saturating_sub(start) } else { at.saturating_sub(start).max(snap_to) };
                     if (start, len) != (c.start, c.len) {
                         let offset = c.offset.saturating_add(start).saturating_sub(c.start);
-                        app.exec("playlist.setClip", json!({"clip": clip, "start": start, "len": len, "offset": offset, "drag": key}));
+                        app.clip_command("playlist.setClip", json!({"clip": clip, "start": start, "len": len, "offset": offset, "drag": key}));
                     }
                 }
             }
@@ -909,7 +915,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let at = tick_of(pos.x - if out { -HANDLE } else { HANDLE } / 2.0).clamp(c.start as f32, c.end() as f32);
             let mut params = json!({"clip": i, "drag": app.drag_key(name)});
             params[param] = json!(if out { c.end() as f32 - at } else { at - c.start as f32 });
-            app.exec("playlist.clipProps", params);
+            app.clip_command("playlist.clipProps", params);
         }
     }
     let open = if opened.is_some() {
@@ -1112,5 +1118,20 @@ mod tests {
         assert_eq!((clips.len(), clips[2], selected), (3, (0, 384, 384, 0), vec![2]), "Ctrl+B duplicates to the right");
         let (clips, ..) = send("ui.key", json!({"key": "X", "ctrl": true}));
         assert_eq!(clips.len(), 2);
+
+        // The selection names clips by their place: it rides out a drag of its own clip and an
+        // edit of something else.
+        let (_, _, selected, clip, _) = send("ui.click", json!({"id": "playlist.clip0"}));
+        let at = clip.unwrap().center();
+        let (clips, _, dragged, ..) = send("ui.drag", json!({"from": [at.x, at.y], "to": [at.x + beat, at.y]}));
+        let (_, _, kept, ..) = send("engine.execute", json!({"command": "mixer.set", "params": {"insert": 1, "volume": 0.5}}));
+        assert_eq!((selected, dragged, kept, clips[0].1), (vec![0], vec![0], vec![0], 480));
+        // When the clips change behind the playlist (here one goes and another comes, which
+        // leaves as many as before) it lets go of them.
+        let app = h.state_mut();
+        app.exec("playlist.removeClip", json!({"clip": 0}));
+        app.exec("playlist.addClip", json!({"start": 1536}));
+        h.step();
+        assert!(h.state().session.project.clips.len() == 2 && h.state().playlist.selected.is_empty());
     }
 }

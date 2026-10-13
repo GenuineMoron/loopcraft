@@ -4,7 +4,7 @@
 //! its slots. Inserts are addressed by index, so whatever moves them renumbers everything that
 //! names one ([`renumber`]).
 
-use loopcraft_project::{ClipSource, EffectSlot, Insert, Plugin, Send, Target};
+use loopcraft_project::{ClipSource, EffectSlot, Insert, Plugin, PluginKind, Send, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -192,16 +192,28 @@ fn move_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let mut order: Vec<usize> = (0..effects.len()).collect();
     order.remove(from);
     order.insert(to, from);
-    let project = s.edit();
-    for target in project.automation.iter_mut().map(|a| &mut a.target).chain(project.controllers.iter_mut().map(|link| &mut link.target)) {
-        if let Target::EffectMix { insert, slot } | Target::EffectParam { insert, slot, .. } = target
-            && *insert == at
-            && let Some(new) = order.iter().position(|old| old == slot)
-        {
-            *slot = new;
-        }
-    }
+    reslot(s, at, |slot| order.iter().position(|old| *old == slot));
     Ok(serde_json::json!({"slot": to}))
+}
+
+/// Renumbers the effect slots of insert `at` in everything that names one: `to` says where a slot
+/// went, `None` that its effect is gone, and what named it with it.
+pub(crate) fn reslot(s: &mut Session, at: usize, to: impl Fn(usize) -> Option<usize>) {
+    retarget(s, |target| match target {
+        Target::EffectMix { insert, slot } | Target::EffectParam { insert, slot, .. } if *insert == at => to(*slot).map(|new| *slot = new).is_some(),
+        _ => true,
+    });
+}
+
+/// The effect in `slot` of insert `at` is of kind `now` where it was of kind `was`: what drove a
+/// parameter of the old one drives the parameter of that id of the new one, or goes.
+fn rekind(s: &mut Session, at: (usize, usize), was: PluginKind, now: PluginKind) {
+    retarget(s, |target| match target {
+        Target::EffectParam { insert, slot, param } if (*insert, *slot) == at => {
+            was.params().get(*param).and_then(|d| now.param_index(d.id)).map(|new| *param = new).is_some()
+        }
+        _ => true,
+    });
 }
 
 /// The effect slot `slot` of the addressed insert.
@@ -210,9 +222,15 @@ fn slot_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut EffectSlot> {
     insert_mut(s, p)?.effects.get_mut(i).ok_or_else(|| missing("effect slot", i))
 }
 
+/// The addressed slot, as (insert, slot).
+fn slot_at(s: &Session, p: &Value) -> Result<(usize, usize)> {
+    Ok((index(p, "insert", s.insert)?, need(p, "slot")? as usize))
+}
+
 fn replace_effect(s: &mut Session, p: &Value) -> Result<Value> {
-    let kind = plugin_kind(p, false)?;
-    slot_mut(s, p)?.plugin = Plugin::new(kind);
+    let (kind, at) = (plugin_kind(p, false)?, slot_at(s, p)?);
+    let was = std::mem::replace(&mut slot_mut(s, p)?.plugin, Plugin::new(kind)).kind;
+    rekind(s, at, was, kind);
     Ok(Value::Null)
 }
 
@@ -227,8 +245,10 @@ fn copy_effect(s: &mut Session, p: &Value) -> Result<Value> {
 fn paste_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let fx = s.effect_clip.clone().ok_or_else(|| Error::BadParam("no effect has been copied (mixer.copyEffect)".into()))?;
     if p.get("slot").is_some_and(|slot| !slot.is_null()) {
-        *slot_mut(s, p)? = fx;
-        return Ok(json!({"slot": need(p, "slot")? as usize}));
+        let (at, kind) = (slot_at(s, p)?, fx.plugin.kind);
+        let was = std::mem::replace(slot_mut(s, p)?, fx).plugin.kind;
+        rekind(s, at, was, kind);
+        return Ok(json!({"slot": at.1}));
     }
     let effects = &mut insert_mut(s, p)?.effects;
     if effects.len() >= MAX_EFFECTS {
@@ -271,7 +291,6 @@ fn target_insert(target: &mut Target) -> Option<&mut usize> {
 /// insert that is gone goes with it, except channels, which fall back to the master.
 fn renumber(s: &mut Session, order: &[Option<usize>]) {
     let to = |old: usize| order.iter().position(|o| *o == Some(old));
-    let keep = |target: &mut Target| target_insert(target).is_none_or(|i| to(*i).map(|new| *i = new).is_some());
     let project = s.edit();
     let old = std::mem::take(&mut project.mixer);
     project.mixer = order.iter().map(|o| o.and_then(|i| old.get(i).cloned()).unwrap_or_default()).collect();
@@ -281,6 +300,15 @@ fn renumber(s: &mut Session, order: &[Option<usize>]) {
     for ch in &mut project.channels {
         ch.insert = to(ch.insert).unwrap_or(0);
     }
+    retarget(s, |target| target_insert(target).is_none_or(|i| to(*i).map(|new| *i = new).is_some()));
+    s.insert = to(s.insert).unwrap_or(s.insert);
+}
+
+/// Passes everything that names an automation target through `keep`, which renumbers the target
+/// in place or says that what it named is gone: then the controller link goes, the automation
+/// clip with its playlist clips, and what the session remembered of it.
+pub(crate) fn retarget(s: &mut Session, mut keep: impl FnMut(&mut Target) -> bool) {
+    let project = s.edit();
     project.controllers.retain_mut(|link| keep(&mut link.target));
     // Automation clips are addressed by index too: the playlist follows the ones that stay.
     let mut kept = 0;
@@ -296,8 +324,7 @@ fn renumber(s: &mut Session, order: &[Option<usize>]) {
         ClipSource::Automation { index } => places.get(*index).is_none_or(|place| place.map(|new| *index = new).is_some()),
         ClipSource::Pattern { .. } | ClipSource::Audio { .. } => true,
     });
-    s.insert = to(s.insert).unwrap_or(s.insert);
-    s.controllers.learning.retain_mut(keep);
+    s.controllers.learning.retain_mut(&mut keep);
     s.controllers.last_tweaked = s.controllers.last_tweaked.take().and_then(|mut tweak| keep(&mut tweak.target).then_some(tweak));
 }
 
@@ -354,6 +381,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("mixer track {from} is the one being copied")));
     }
     adopt(s.edit().mixer.get_mut(to).ok_or_else(|| missing("mixer track", to))?, src);
+    reslot(s, to, |_| None);
     Ok(json!({"to": to}))
 }
 
@@ -384,6 +412,7 @@ fn load_state(s: &mut Session, p: &Value) -> Result<Value> {
     let state: Insert = serde_json::from_value(json).map_err(|e| not_a_state(e.to_string()))?;
     let effects = state.effects.len().min(MAX_EFFECTS);
     adopt(insert_mut(s, p)?, state);
+    reslot(s, index(p, "insert", s.insert)?, |_| None);
     Ok(json!({"effects": effects}))
 }
 
@@ -402,6 +431,7 @@ fn layout(s: &mut Session, p: &Value) -> Result<Value> {
 /// Back to a blank strip: unity gain, centred, unmuted, no effects, routed to the master.
 fn reset_track(s: &mut Session, p: &Value) -> Result<Value> {
     *insert_mut(s, p)? = Default::default();
+    reslot(s, index(p, "insert", s.insert)?, |_| None);
     Ok(Value::Null)
 }
 
@@ -697,6 +727,61 @@ mod tests {
             run(&mut s, "mixer.pasteEffect", json!({"insert": 3}));
         }
         assert!(s.execute("mixer.pasteEffect", &json!({"insert": 3})).is_err(), "the track is full");
+    }
+
+    #[test]
+    fn what_names_an_effect_or_a_channel_follows_it_or_goes_with_it() {
+        use loopcraft_project::{ClipSource, ControllerLink, Target};
+        let mut s = Session::default();
+        let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+        for kind in ["reverb", "chorus", "filter"] {
+            run(&mut s, "mixer.addEffect", json!({"insert": 2, "kind": kind}));
+        }
+        let mix = |slot: usize| Target::EffectMix { insert: 2, slot };
+        let param = |slot: usize, param: usize| Target::EffectParam { insert: 2, slot, param };
+        // The reverb's mix, the chorus's mix parameter (its third) and a parameter of the clap, each on the playlist.
+        for target in [json!({"type": "effect-mix", "insert": 2, "slot": 0}), json!({"type": "effect-param", "insert": 2, "slot": 1, "param": 2})] {
+            run(&mut s, "automation.add", json!({"target": target, "place": true}));
+        }
+        run(&mut s, "automation.add", json!({"target": {"type": "channel-param", "channel": 2, "param": 0}, "place": true}));
+        let links = [param(0, 0), param(1, 0), mix(2), Target::EffectMix { insert: 3, slot: 1 }, Target::ChannelVolume { channel: 2 }];
+        s.edit().controllers = links.into_iter().zip(1..).map(|(target, cc)| ControllerLink { channel: 0, cc, target }).collect();
+        let automated = |s: &Session| s.project.automation.iter().map(|a| a.target.clone()).collect::<Vec<_>>();
+        let linked = |s: &Session| s.project.controllers.iter().map(|link| (link.cc, link.target.clone())).collect::<Vec<_>>();
+        let placed = |s: &Session| s.project.clips.iter().map(|c| c.source.clone()).collect::<Vec<_>>();
+        let clap = Target::ChannelParam { channel: 2, param: 0 };
+
+        // The reverb goes: what named it goes with it (and its clip), what named the two after it moves up.
+        run(&mut s, "mixer.removeEffect", json!({"insert": 2, "slot": 0}));
+        assert_eq!(automated(&s), [param(0, 2), clap.clone()]);
+        assert_eq!(placed(&s), [ClipSource::Automation { index: 0 }, ClipSource::Automation { index: 1 }]);
+        let elsewhere = (4, Target::EffectMix { insert: 3, slot: 1 });
+        assert_eq!(linked(&s), [(2, param(0, 0)), (3, mix(1)), elsewhere.clone(), (5, Target::ChannelVolume { channel: 2 })]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((automated(&s).len(), placed(&s).len(), linked(&s).len()), (3, 3, 5), "one undo step");
+        run(&mut s, "edit.redo", json!({}));
+
+        // A flanger for the chorus: its mix is the fourth parameter, its rate still the first.
+        run(&mut s, "mixer.replaceEffect", json!({"insert": 2, "slot": 0, "kind": "flanger"}));
+        assert_eq!((automated(&s)[0].clone(), linked(&s)[0].clone()), (param(0, 3), (2, param(0, 0))));
+        // A reverb has neither: what drove them goes, and the link to the next slot's mix stays.
+        run(&mut s, "mixer.copyEffect", json!({"insert": 2, "slot": 1}));
+        run(&mut s, "mixer.replaceEffect", json!({"insert": 2, "slot": 0, "kind": "reverb"}));
+        assert_eq!((automated(&s), placed(&s)), (vec![clap], vec![ClipSource::Automation { index: 0 }]));
+        assert_eq!(linked(&s).len(), 3);
+        // Pasting over a slot is replacing its plugin; resetting the track leaves none to name.
+        s.edit().controllers.push(ControllerLink { channel: 0, cc: 9, target: param(0, 3) });
+        run(&mut s, "mixer.pasteEffect", json!({"insert": 2, "slot": 0}));
+        assert_eq!(linked(&s).len(), 3, "a filter has no dry level");
+        run(&mut s, "mixer.reset", json!({"insert": 2}));
+        assert_eq!(linked(&s), [elsewhere.clone(), (5, Target::ChannelVolume { channel: 2 })]);
+
+        // The clap goes: its automation clip, that clip's place on the playlist and its controller link go too.
+        run(&mut s, "channel.remove", json!({"channel": 1}));
+        assert!(automated(&s).is_empty() && placed(&s).is_empty());
+        assert_eq!(linked(&s), [elsewhere]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((automated(&s).len(), placed(&s).len(), linked(&s).len()), (1, 1, 2), "one undo step");
     }
 
     #[test]

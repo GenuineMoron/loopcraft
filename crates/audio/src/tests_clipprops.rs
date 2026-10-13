@@ -4,7 +4,7 @@ use loopcraft_project::{AudioProps, Channel, Clip, Plugin, PluginKind};
 const RATE: usize = 8000;
 
 /// A four-second audio clip of `sample` at 60 BPM (a beat is a second), played as `audio` asks.
-fn song(sample: Vec<f32>, audio: AudioProps) -> (Arc<Project>, Arc<SampleBank>) {
+pub(super) fn song(sample: Vec<f32>, audio: AudioProps) -> (Arc<Project>, Arc<SampleBank>) {
     let mut p = Project { tempo: 60.0, ..Project::default() };
     let mut plugin = Plugin::new(PluginKind::Sampler);
     plugin.sample = "take".into();

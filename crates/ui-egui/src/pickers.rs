@@ -153,7 +153,7 @@ pub(crate) fn pair(p: &egui::Painter, rect: Rect, name: &str, detail: &str) {
 fn in_use(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: Tool) {
     let project = app.session.project.clone();
     let lines: Vec<(PluginTarget, String, PluginKind)> = if tool == Tool::Generators {
-        project.channels.iter().enumerate().map(|(i, ch)| (PluginTarget::Channel(i), ch.name.clone(), ch.plugin.kind)).collect()
+        project.channels.iter().map(|ch| (PluginTarget::Channel(ch.id), ch.name.clone(), ch.plugin.kind)).collect()
     } else {
         let slots = |i: usize, insert: &loopcraft_project::Insert| -> Vec<(PluginTarget, String, PluginKind)> {
             let name = mixer::insert_name(&app.session, i);
@@ -414,10 +414,7 @@ enum Floating {
     Workspace,
 }
 
-/// The egui id of a plugin's editor window, as `plugin::show_windows` makes it.
-fn editor_id(target: PluginTarget) -> egui::Id {
-    egui::Id::new(("plugin", format!("{target:?}")))
-}
+use crate::plugin::window_id as editor_id;
 
 /// View ▸ Close all unfocused windows: every floating window goes but the one in front. Docked
 /// panels are part of the desk and stay.
@@ -560,7 +557,8 @@ mod tests {
         click(&mut h, "generators.2");
         run(&mut h, "view.effectsInUse", json!({}));
         click(&mut h, "effects.0");
-        let editors = [PluginTarget::Channel(0), PluginTarget::Channel(2), PluginTarget::Effect(1, 0)];
+        // (Channels by id: the first and the third of the new project are 1 and 3.)
+        let editors = [PluginTarget::Channel(1), PluginTarget::Channel(3), PluginTarget::Effect(1, 0)];
         assert_eq!(h.state().plugin_windows, editors);
 
         // Aligned, the editors stand side by side from the workspace's corner, none over another.

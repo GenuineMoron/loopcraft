@@ -191,11 +191,11 @@ fn announce(app: &mut LoopcraftApp) {
     if waiting > before
         && let Some(next) = session.controllers.learning.front()
     {
-        app.status = format!("Move a knob or slider on your controller to link it to {}", target_name(session, next));
+        app.notice = format!("Move a knob or slider on your controller to link it to {}", target_name(session, next));
     } else if waiting < before
         && let Some(link) = session.project.controllers.last()
     {
-        app.status = format!("{} now moves {}", source_name(link), target_name(session, &link.target));
+        app.notice = format!("{} now moves {}", source_name(link), target_name(session, &link.target));
     }
 }
 
@@ -455,13 +455,13 @@ mod tests {
         // parameter ends where the controller did.
         app.exec("controller.learn", json!({"target": {"type": "channel-volume", "channel": 1}}));
         announce(&mut app);
-        assert!(app.status.contains("link it to Kick volume"), "{}", app.status);
+        assert!(app.notice.contains("link it to Kick volume") && app.status.is_empty(), "a notice, not an error: {}", app.notice);
         let revision = app.session.revision;
         turn(&mut app, &[[0xB0, 7, 10], [0xB0, 7, 64], [0xB0, 7, 127]]);
         assert_eq!(app.session.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 } }]);
         assert_eq!((volume(&app), app.session.revision), (1.0, revision + 1), "one command for the frame's sweep");
         announce(&mut app);
-        assert_eq!(app.status, "CC 7 (ch 1) now moves Kick volume");
+        assert_eq!(app.notice, "CC 7 (ch 1) now moves Kick volume");
         turn(&mut app, &[[0xB0, 7, 0]]);
         assert_eq!(volume(&app), 0.0);
         assert!(!app.session.can_undo(), "controller moves are not undo steps");

@@ -11,8 +11,9 @@
 //! it); the tools that take numbers open the dialog in [`crate::pianotools`].
 
 use egui::{Align2, Color32, Key, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
+use loopcraft_engine::Held;
 use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale, stamped};
-use loopcraft_project::{Note, STEP};
+use loopcraft_project::{Note, Project, STEP};
 use serde_json::{Value, json};
 
 use crate::pianotools::{self, PROPS, PROPS_MANY};
@@ -144,6 +145,8 @@ pub(crate) struct View {
     /// Selected note indexes, valid for `selected_in` (channel, pattern).
     pub selected: Vec<usize>,
     selected_in: (usize, usize),
+    /// The project the selection was made or kept in: see [`Held`].
+    pub held: Held,
     pub tool: Tool,
     /// The highlighted scale: 0 is off, otherwise one more than its place in `SCALES`.
     pub scale: usize,
@@ -166,6 +169,7 @@ impl Default for View {
             on_note: false,
             selected: Vec::new(),
             selected_in: (0, 0),
+            held: Held::default(),
             tool: Tool::default(),
             scale: 0,
             root: 0,
@@ -184,6 +188,13 @@ impl View {
     /// The selection when note `i` is part of it, that note alone otherwise.
     fn group(&self, i: usize) -> Vec<usize> {
         if self.selected.contains(&i) { self.selected.clone() } else { vec![i] }
+    }
+
+    /// Selects `notes` of `project`, the project as a command run from outside the roll (a
+    /// shortcut, a tool's dialog) left it and reported them in.
+    pub(crate) fn select(&mut self, notes: Vec<usize>, project: &std::sync::Arc<Project>) {
+        self.selected = notes;
+        self.held.keep(project);
     }
 }
 
@@ -375,6 +386,8 @@ impl LoopcraftApp {
         if chosen {
             self.piano.selected.extend(indexes_of(&result));
         }
+        // Run from the tools' dialog as well as from the roll: the selection is in line either way.
+        self.piano.held.keep(&self.session.project);
         true
     }
 }
@@ -393,6 +406,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let no_notes = Vec::new();
     let pat = project.patterns.get(pattern);
     let notes: &Vec<Note> = pat.and_then(|pat| pat.notes.get(&ch.id)).unwrap_or(&no_notes);
+    // The selection names notes by their place: it holds while the notes are as the roll left
+    // them, and goes when something else (an undo, a command from elsewhere) has changed them.
+    fn shown(project: &Project, pattern: usize, channel: u32) -> Option<&Vec<Note>> {
+        project.patterns.get(pattern)?.notes.get(&channel)
+    }
+    if app.piano.held.stale(&project, |then, now| shown(then, pattern, ch.id) == shown(now, pattern, ch.id)) {
+        app.piano.selected.clear();
+    }
     let set = app.session.view.piano.clone();
     let key_h = set.key_height.clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
 
@@ -1199,6 +1220,16 @@ mod tests {
         click(&mut h, "piano.menu.dialog.thin");
         click(&mut h, "piano.dialog.go");
         assert_eq!((notes(&h).len(), h.state().session.view.piano.dialog.is_none()), (3, true));
+
+        // The selection names notes by their place. When the notes change behind the roll (here
+        // one goes and another comes, which leaves as many as before) it lets go of them.
+        h.state_mut().piano.selected = vec![0, 1];
+        h.run_steps(1);
+        assert_eq!(h.state().piano.selected, [0, 1]);
+        h.state_mut().exec("note.remove", json!({"index": 0}));
+        h.state_mut().exec("note.add", json!({"start": 960, "key": 72}));
+        h.run_steps(1);
+        assert!(notes(&h).len() == 3 && h.state().piano.selected.is_empty());
     }
 
     #[test]

@@ -133,9 +133,17 @@ struct Playhead {
 }
 
 impl Playhead {
-    /// Turns the read head around: it plays from the other end of its region, the other way.
-    fn flip(&mut self) {
-        self.pos = self.span.0 + self.span.1 - 1.0 - self.pos;
+    /// Turns the read head around for a clip that is `age` output frames in and has `left` to go:
+    /// it plays what the clip would have played of the region, from where that would have ended
+    /// (the clip's end or the region's, whichever comes first) back to where it began, and no
+    /// further. A clip that begins outside the region stays as silent as it was.
+    fn flip(&mut self, age: f64, left: f64) {
+        let begun = self.pos - age * self.step;
+        if (self.span.0..self.span.1).contains(&begun) {
+            let end = (self.pos + left * self.step).clamp(self.span.0 - 1.0, self.span.1);
+            self.span = if self.step > 0.0 { (begun, end) } else { (end + 1.0, begun + 1.0) };
+            self.pos = end - self.step.signum() - age * self.step;
+        }
         self.step = -self.step;
     }
 
@@ -573,11 +581,11 @@ impl Voice {
     }
 
     /// Plays as the audio clip asks: at `gain` (linear), with fades of `fades` (in, out) frames at
-    /// the ends of a clip that is `age` frames in and has `left` to go, and `reversed` from the
-    /// other end of the sample.
+    /// the ends of a clip that is `age` frames in and has `left` to go, and `reversed` what it
+    /// would have played of the sample, backwards: the mirror image of the clip played forwards.
     pub fn shape(&mut self, gain: f32, fades: (f64, f64), age: f64, left: f64, reversed: bool) {
         if reversed && let Source::Sample(head) = &mut self.src {
-            head.flip();
+            head.flip(age, left);
         }
         self.clip = Some(ClipShape { gain, age, fade_in: fades.0, left, fade_out: fades.1 });
     }

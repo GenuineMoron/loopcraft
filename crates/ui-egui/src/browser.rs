@@ -208,6 +208,26 @@ fn channel_for(path: &str, kind: &str) -> Value {
     json!({"kind": plugin.id(), "sample": path, "name": Path::new(path).file_stem().and_then(|stem| stem.to_str())})
 }
 
+impl LoopcraftApp {
+    /// Takes the file at `path` into the project by its kind (`library::kind_of`), opened in the
+    /// browser or dropped on the window: a project opens, a MIDI file is imported, a SoundFont
+    /// gets a player channel and audio a sampler.
+    pub(crate) fn open_file(&mut self, path: &str, kind: &str) {
+        let (command, params) = match kind {
+            // Opening replaces the project: never over unsaved work from a stray double-click or drop.
+            "project" if self.session.dirty => {
+                self.status = "Save or discard your changes before opening another project".into();
+                return;
+            }
+            "project" => ("file.open", json!({"path": path})),
+            "midi" => ("file.importMidi", json!({"path": path})),
+            "soundfont" => ("channel.add", channel_for(path, kind)),
+            _ => ("file.importSample", json!({"path": path})),
+        };
+        self.exec(command, params);
+    }
+}
+
 /// What letting go of a drag does, by where: the command and its parameters, or nothing.
 impl DragPayload {
     /// Whether this is a file a channel playing a `kind` instrument can load in place of its own.
@@ -551,23 +571,12 @@ fn preview(app: &mut LoopcraftApp, st: &mut State, path: &str) {
 
 fn file(app: &mut LoopcraftApp, st: &mut State, path: &str, kind: &str, act: Act) {
     match act {
-        Act::Open | Act::Menu("Add as new channel" | "Import" | "Open") => match kind {
-            "audio" => {
+        Act::Open | Act::Menu("Add as new channel" | "Import" | "Open") => {
+            if kind == "audio" {
                 app.exec("browser.stopPreview", json!({}));
-                app.exec("file.importSample", json!({"path": path}));
             }
-            "midi" => {
-                app.exec("file.importMidi", json!({"path": path}));
-            }
-            "soundfont" => {
-                app.exec("channel.add", channel_for(path, kind));
-            }
-            // Opening replaces the project: never over unsaved work from a stray double-click.
-            _ if app.session.dirty => app.status = "Save or discard your changes before opening another project".into(),
-            _ => {
-                app.exec("file.open", json!({"path": path}));
-            }
-        },
+            app.open_file(path, kind);
+        }
         Act::Menu("Load into selected channel") => {
             app.exec("channel.sample", json!({"path": path}));
         }

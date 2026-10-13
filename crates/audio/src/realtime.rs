@@ -231,6 +231,10 @@ pub struct Snapshot {
     pub load: Load,
     pub voices: usize,
     pub sample_rate: f32,
+    /// The spectrum analysers the interface shows, as (insert, slot, levels): it lists the ones it
+    /// wants, and each is given what [`Renderer::spectrum`] has for it (nothing when the slot
+    /// holds no analyser).
+    pub spectra: Vec<(usize, usize, Vec<f32>)>,
 }
 
 impl Renderer {
@@ -288,13 +292,17 @@ impl Renderer {
         scratch + notes + self.fx.capacity() + self.peaks.capacity() + self.scope.capacity()
     }
 
-    /// Copies what the interface shows into `into`, which allocates nothing once its meters and
-    /// scope have their size: keep one and pass it every frame.
+    /// Copies what the interface shows into `into`, which allocates nothing once its meters, its
+    /// scope and the spectra it asks for have their size: keep one and pass it every frame.
     pub fn snapshot(&self, into: &mut Snapshot) {
         (into.playing, into.tick, into.lead) = (self.playing, self.pos, self.leading());
         (into.load, into.voices, into.sample_rate) = (self.load, self.voices.len(), self.sample_rate);
         into.peaks.clone_from(&self.peaks);
         into.scope.clone_from(&self.scope);
+        for (insert, slot, levels) in &mut into.spectra {
+            levels.clear();
+            levels.extend_from_slice(self.spectrum(*insert, *slot).unwrap_or(&[]));
+        }
     }
 }
 

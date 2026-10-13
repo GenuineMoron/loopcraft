@@ -431,6 +431,12 @@ fn channel_remove(s: &mut Session, p: &Value) -> Result<Value> {
         ch.settings.layer.retain(|child| *child != id);
     }
     project.clips.retain(|c| c.source != ClipSource::Audio { channel: id });
+    // What drove the channel goes with it: its automation clips and its controller links.
+    let named = |target: &Target| match target {
+        Target::ChannelVolume { channel } | Target::ChannelPan { channel } | Target::ChannelParam { channel, .. } => Some(*channel),
+        _ => None,
+    };
+    crate::routing::retarget(s, |target| named(target) != Some(id));
     Ok(Value::Null)
 }
 
@@ -668,6 +674,13 @@ pub(crate) fn fits_track(project: &Project, track: usize, source: &ClipSource) -
     Ok(())
 }
 
+/// The track a clip that names none goes on: the first that is not locked and holds nothing, else
+/// the first that is not locked (with every track locked the first, and [`fits_track`] says no).
+pub(crate) fn free_track(project: &Project) -> usize {
+    let open = || (0..project.tracks.len()).filter(|t| !project.tracks.get(*t).is_some_and(|track| track.locked));
+    open().find(|t| !project.clips.iter().any(|c| c.track == *t)).or_else(|| open().next()).unwrap_or(0)
+}
+
 fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let track = index(p, "track", 0)?;
     if track >= s.project.tracks.len() {
@@ -793,7 +806,14 @@ fn slot_index(p: &Value, len: usize) -> Result<usize> {
 
 fn mixer_remove_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let effects = &mut insert_mut(s, p)?.effects;
-    effects.remove(slot_index(p, effects.len())?);
+    let gone = slot_index(p, effects.len())?;
+    effects.remove(gone);
+    // What named the effect goes with it; what named a later one follows that one up.
+    crate::routing::reslot(s, index(p, "insert", s.insert)?, |slot| match slot.cmp(&gone) {
+        std::cmp::Ordering::Less => Some(slot),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(slot - 1),
+    });
     Ok(Value::Null)
 }
 
@@ -1186,8 +1206,7 @@ pub(crate) fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
     let i = project.automation.len() - 1;
     let mut out = json!({"automation": i});
     if flag(p, "place") == Some(true) {
-        let used: Vec<usize> = project.clips.iter().map(|c| c.track).collect();
-        let track = (0..project.tracks.len()).find(|t| !used.contains(t)).unwrap_or(0);
+        let track = free_track(project);
         out["clip"] = playlist_add_clip(s, &json!({"automation": i, "track": track, "start": 0}))?["clip"].clone();
     }
     Ok(out)

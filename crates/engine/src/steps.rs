@@ -82,13 +82,10 @@ pub(crate) fn each(s: &mut Session, p: &Value, descending: bool, run: fn(&mut Se
     for &i in &list {
         last = run(s, &one(i))?;
     }
-    // A removed channel's id may be handed out again: it must not come back selected.
-    let project = s.project.clone();
-    s.view.rack.selected.retain(|id| project.channels.iter().any(|c| c.id == *id));
     if list.len() == 1 {
         return Ok(last);
     }
-    if let Some(at) = project.channels.iter().position(|c| Some(c.id) == focus) {
+    if let Some(at) = s.project.channels.iter().position(|c| Some(c.id) == focus) {
         s.channel = at;
     }
     Ok(json!({"channels": list.len()}))

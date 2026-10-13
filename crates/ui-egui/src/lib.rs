@@ -7,7 +7,7 @@
 use std::sync::mpsc::{Receiver, Sender};
 
 use egui::{Align2, Rect, Sense, pos2, vec2};
-use loopcraft_engine::{COMMANDS, LINKS, Session, Snapshot, prefs, recopts::LeadIn};
+use loopcraft_engine::{COMMANDS, Held, LINKS, Session, Snapshot, prefs, recopts::LeadIn};
 use loopcraft_project::{PluginKind, STEP};
 use serde_json::{Value, json};
 
@@ -100,10 +100,12 @@ pub trait AudioSettingsHost {
     fn apply(&mut self, prefs: &loopcraft_engine::prefs::Prefs) -> Result<String, String>;
 }
 
-/// A plugin whose editor window is open.
+/// A plugin whose editor window is open, named so that the window stays on it: a channel's
+/// instrument by the channel's id, an effect by its mixer track and slot, which
+/// `plugin::show_windows` follows as the project changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PluginTarget {
-    Channel(usize),
+    Channel(u32),
     Effect(usize, usize),
 }
 
@@ -282,6 +284,9 @@ pub struct LoopcraftApp {
     hint_shown: String,
     /// Last command error, shown in the hint bar until the next hint.
     pub(crate) status: String,
+    /// Something to tell that is no error (what a controller is waited for, what was last
+    /// tweaked): shown in the hint bar as plain lettering, until the next command.
+    pub(crate) notice: String,
     pub(crate) transport: Transport,
     /// Smoothed mixer meters.
     pub(crate) meters: Vec<[f32; 2]>,
@@ -289,6 +294,8 @@ pub struct LoopcraftApp {
     /// Bumped at the start of every drag: the undo-merge key of continuous edits.
     pub(crate) gesture: u64,
     pub(crate) plugin_windows: Vec<PluginTarget>,
+    /// The project the open plugin windows were last checked against.
+    pub(crate) plugins_held: Held,
     pub(crate) piano: piano::View,
     pub(crate) playlist: playlist::View,
     pub(crate) dock: Dock,
@@ -354,11 +361,13 @@ impl LoopcraftApp {
             hint: String::new(),
             hint_shown: String::new(),
             status: String::new(),
+            notice: String::new(),
             transport: Transport::default(),
             meters: Vec::new(),
             mixer: mixer::State::default(),
             gesture: 0,
             plugin_windows: Vec::new(),
+            plugins_held: Held::default(),
             piano: piano::View::default(),
             playlist: playlist::View::default(),
             dock: Dock { side_width: rack::WIDTH + 12.0, top_tab: Panel::Playlist, floating: [false; 4], was_open: [false; 4] },
@@ -530,6 +539,7 @@ impl LoopcraftApp {
 
     /// Runs a command; an error lands in the hint bar instead of interrupting the user.
     pub(crate) fn exec(&mut self, id: &str, params: Value) -> Option<Value> {
+        self.notice.clear();
         match self.session.execute(id, &params) {
             Ok(v) => {
                 self.status.clear();
@@ -638,13 +648,13 @@ impl LoopcraftApp {
             "edit.cut" => self.piano.selected.clear(),
             "tools.lastTweaked" => {
                 let label = result.as_ref().and_then(|tweak| tweak["label"].as_str());
-                self.status = label.map_or("Nothing has been tweaked yet".into(), |l| {
+                self.notice = label.map_or("Nothing has been tweaked yet".into(), |l| {
                     format!("Last tweaked: {l} (right-click a control to automate it or link a controller)")
                 });
             }
             "edit.paste" | "note.duplicate" => {
                 if let Some(result) = result.as_ref().filter(|r| r["indexes"].is_array()) {
-                    self.piano.selected = piano::indexes_of(result);
+                    self.piano.select(piano::indexes_of(result), &self.session.project);
                 }
             }
             _ => {}
@@ -794,18 +804,17 @@ impl LoopcraftApp {
         self.session.view.about = open;
     }
 
-    /// Files dropped on the window: projects and packages open, MIDI files import, audio becomes a sampler.
+    /// Files dropped on the window: packages open, and the rest does what it does out of the
+    /// browser (a project opens, a MIDI file is imported, a SoundFont gets its player, audio a sampler).
     fn dropped_files(&mut self, ctx: &egui::Context) {
         let paths: Vec<String> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_string_lossy().into_owned()).filter(|p| !p.is_empty()).collect());
         for path in paths {
-            let ext = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            let command = match ext.as_str() {
-                e if e == loopcraft_engine::PROJECT_EXTENSION => "file.open",
-                "zip" => "file.openZip",
-                "mid" | "midi" => "file.importMidi",
-                _ => "file.importSample",
-            };
-            self.exec(command, json!({"path": path}));
+            let file = std::path::Path::new(&path);
+            if file.extension().and_then(|e| e.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
+                self.exec("file.openZip", json!({"path": path}));
+            } else {
+                self.open_file(&path, loopcraft_engine::library::kind_of(file));
+            }
         }
     }
 
@@ -1036,6 +1045,9 @@ impl LoopcraftApp {
         }
         self.last_widgets = std::mem::take(&mut self.widgets);
         self.hint_shown = std::mem::take(&mut self.hint);
+        // The spectra are asked for by the analyser editors that are open (`plugin::spectrum`).
+        let windows = &self.plugin_windows;
+        self.heard.spectra.retain(|(insert, slot, _)| windows.contains(&PluginTarget::Effect(*insert, *slot)));
         self.session.with_renderer(|r| r.snapshot(&mut self.heard));
         let playing = self.heard.playing;
         self.transport = Transport { playing, tick: self.heard.tick };
@@ -1235,6 +1247,8 @@ impl LoopcraftApp {
         };
         if !self.status.is_empty() {
             widgets::label(&p, inner, &self.status, 11.0, t::RECORD());
+        } else if !self.notice.is_empty() {
+            widgets::label(&p, inner, &self.notice, 11.0, t::TEXT());
         } else if !lead.is_empty() {
             widgets::label(&p, inner, lead, 11.0, t::ACCENT());
         } else if !self.hint_shown.is_empty() {
@@ -1491,7 +1505,11 @@ impl LoopcraftApp {
     fn show_panel(&mut self, panel: Panel, ui: &mut egui::Ui) {
         match panel {
             Panel::Playlist => playlist::show(self, ui),
-            Panel::PianoRoll => piano::show(self, ui),
+            Panel::PianoRoll => {
+                piano::show(self, ui);
+                // What the roll did to the notes itself, it has brought its selection in line with.
+                self.piano.held.keep(&self.session.project);
+            }
             Panel::Mixer => mixer::show(self, ui),
             Panel::Rack => {
                 let rect = ui.available_rect_before_wrap();
@@ -1982,5 +2000,39 @@ mod tests {
         app.record_audio();
         assert_eq!(app.session.project.channels.len(), channels + 2);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_dropped_soundfont_gets_its_player_and_a_dropped_project_spares_unsaved_work() {
+        /// A file as the windowing backend hands it over: only its path is asked for.
+        #[derive(Debug)]
+        struct Dropped(std::path::PathBuf);
+
+        impl egui::DroppedFile for Dropped {
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                Err("not read".into())
+            }
+        }
+
+        let mut app = LoopcraftApp::new(Session::default());
+        let ctx = egui::Context::default();
+        let drop = |app: &mut LoopcraftApp, path: &str| {
+            let file: egui::DroppedFileHandle = std::sync::Arc::new(Dropped(path.into()));
+            ctx.begin_pass(egui::RawInput { dropped_files: vec![file], ..Default::default() });
+            app.dropped_files(&ctx);
+            // No renderer to hand the font atlas to.
+            ctx.end_pass().textures_delta.clear();
+        };
+        // As out of the browser: a SoundFont is no sample to decode. (The file is not there: the channel waits for it.)
+        drop(&mut app, "Grand Piano.SF2");
+        let added = app.session.project.channels.last().unwrap();
+        assert_eq!((added.plugin.kind, added.name.as_str(), added.plugin.sample.as_str()), (PluginKind::SoundFont, "Grand Piano", "Grand Piano.SF2"));
+        let project = app.session.project.clone();
+        drop(&mut app, "another song.loopproj");
+        assert!(app.status.contains("Save or discard") && app.session.project == project, "{}", app.status);
     }
 }
