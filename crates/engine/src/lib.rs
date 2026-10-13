@@ -23,6 +23,7 @@ pub mod package;
 pub mod pianoroll;
 pub mod prefs;
 pub mod presets;
+pub mod recopts;
 mod recording;
 mod routing;
 mod slicer;
@@ -44,6 +45,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         arrange::COMMANDS,
         presets::COMMANDS,
         recording::COMMANDS,
+        recopts::COMMANDS,
         routing::COMMANDS,
         library::COMMANDS,
         bounce::COMMANDS,
@@ -168,6 +170,9 @@ pub struct Session {
     pub typing_keyboard: bool,
     /// With Record armed, Play also captures the audio input into the playlist.
     pub record_audio: bool,
+    /// How recording behaves (the Options menu's switches), and the recording in progress.
+    pub record: recopts::RecordOptions,
+    pub live: recopts::Live,
     pub view: View,
     pub path: Option<String>,
     pub dirty: bool,
@@ -209,6 +214,8 @@ impl Session {
             loop_range: None,
             typing_keyboard: true,
             record_audio: false,
+            record: recopts::RecordOptions::default(),
+            live: recopts::Live::default(),
             view: View::default(),
             path: None,
             dirty: false,
@@ -247,8 +254,10 @@ impl Session {
         self.channel = self.channel.min(last(self.project.channels.len()));
         self.insert = self.insert.min(last(self.project.mixer.len()));
         let (project, bank, mode, metronome, loop_range) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome, self.loop_range);
+        let lead_in = self.lead_in();
         let stretched = self.with_renderer(|r| {
             r.metronome = metronome;
+            r.lead_in = lead_in;
             r.set_loop(loop_range);
             r.set_project(project.clone());
             r.set_bank(bank.clone());
@@ -409,7 +418,7 @@ impl Session {
             "project": &*self.project,
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert},
             "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.loop_range.map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": loopcraft_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
-            "options": {"record_audio": self.record_audio},
+            "options": self.options(),
             "view": &self.view,
             "file": {"path": &self.path, "dirty": self.dirty, "can_undo": self.can_undo(), "can_redo": self.can_redo(), "revision": self.revision},
             "meters": peaks,

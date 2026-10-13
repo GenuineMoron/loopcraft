@@ -10,6 +10,7 @@
 //! Latency: nothing is compensated here. The take is what the device delivered from the moment the
 //! stream ran; see `loopcraft_engine`'s `recording` module for how it is placed.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -33,9 +34,12 @@ pub struct CpalIn {
     device: Arc<Mutex<String>>,
     /// The take in progress: how to stop it, and the thread that hands back what it captured.
     running: Option<(Sender<Msg>, JoinHandle<AudioBuffer>)>,
+    /// The loudest sample since it was last asked for, as the bits of an `f32` (which, for levels,
+    /// order as the levels do).
+    peak: Arc<AtomicU32>,
 }
 
-fn stream<T: SizedSample>(device: &cpal::Device, config: &cpal::StreamConfig, tx: Sender<Msg>) -> Result<cpal::Stream, String>
+fn stream<T: SizedSample>(device: &cpal::Device, config: &cpal::StreamConfig, tx: Sender<Msg>, peak: Arc<AtomicU32>) -> Result<cpal::Stream, String>
 where
     f32: FromSample<T>,
 {
@@ -43,8 +47,10 @@ where
         .build_input_stream(
             config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
+                let block: Vec<f32> = data.iter().map(|s| f32::from_sample(*s)).collect();
+                peak.fetch_max(block.iter().fold(0.0f32, |peak, s| peak.max(s.abs())).to_bits(), Ordering::Relaxed);
                 // The receiver is gone once the take has ended: nothing left to do with the block.
-                let _ = tx.send(Msg::Data(data.iter().map(|s| f32::from_sample(*s)).collect()));
+                let _ = tx.send(Msg::Data(block));
             },
             |e| log::error!("audio input: {e}"),
             None,
@@ -54,7 +60,7 @@ where
 
 /// Opens the input device called `name` (the default one when it is empty or not connected) at
 /// its own rate and channel count and starts it.
-fn open(tx: Sender<Msg>, name: &str) -> Result<(cpal::Stream, cpal::StreamConfig), String> {
+fn open(tx: Sender<Msg>, name: &str, peak: &Arc<AtomicU32>) -> Result<(cpal::Stream, cpal::StreamConfig), String> {
     use cpal::SampleFormat as F;
     let host = cpal::default_host();
     let device = crate::audio_out::named(host.input_devices().ok().into_iter().flatten(), name)
@@ -63,17 +69,17 @@ fn open(tx: Sender<Msg>, name: &str) -> Result<(cpal::Stream, cpal::StreamConfig
     let supported = device.default_input_config().map_err(|e| e.to_string())?;
     let config: cpal::StreamConfig = supported.config();
     let stream = match supported.sample_format() {
-        F::F32 => stream::<f32>(&device, &config, tx),
-        F::F64 => stream::<f64>(&device, &config, tx),
-        F::I8 => stream::<i8>(&device, &config, tx),
-        F::I16 => stream::<i16>(&device, &config, tx),
-        F::I24 => stream::<cpal::I24>(&device, &config, tx),
-        F::I32 => stream::<i32>(&device, &config, tx),
-        F::I64 => stream::<i64>(&device, &config, tx),
-        F::U8 => stream::<u8>(&device, &config, tx),
-        F::U16 => stream::<u16>(&device, &config, tx),
-        F::U32 => stream::<u32>(&device, &config, tx),
-        F::U64 => stream::<u64>(&device, &config, tx),
+        F::F32 => stream::<f32>(&device, &config, tx, peak.clone()),
+        F::F64 => stream::<f64>(&device, &config, tx, peak.clone()),
+        F::I8 => stream::<i8>(&device, &config, tx, peak.clone()),
+        F::I16 => stream::<i16>(&device, &config, tx, peak.clone()),
+        F::I24 => stream::<cpal::I24>(&device, &config, tx, peak.clone()),
+        F::I32 => stream::<i32>(&device, &config, tx, peak.clone()),
+        F::I64 => stream::<i64>(&device, &config, tx, peak.clone()),
+        F::U8 => stream::<u8>(&device, &config, tx, peak.clone()),
+        F::U16 => stream::<u16>(&device, &config, tx, peak.clone()),
+        F::U32 => stream::<u32>(&device, &config, tx, peak.clone()),
+        F::U64 => stream::<u64>(&device, &config, tx, peak.clone()),
         other => Err(format!("unsupported sample format {other:?}")),
     }?;
     stream.play().map_err(|e| e.to_string())?;
@@ -81,8 +87,8 @@ fn open(tx: Sender<Msg>, name: &str) -> Result<(cpal::Stream, cpal::StreamConfig
 }
 
 /// The capture thread: owns the stream, collects what it delivers until told to stop.
-fn capture(tx: Sender<Msg>, rx: &Receiver<Msg>, ready: &Sender<Result<(), String>>, device: &str) -> AudioBuffer {
-    let (stream, config) = match open(tx, device) {
+fn capture(tx: Sender<Msg>, rx: &Receiver<Msg>, ready: &Sender<Result<(), String>>, device: &str, peak: &Arc<AtomicU32>) -> AudioBuffer {
+    let (stream, config) = match open(tx, device, peak) {
         Ok(opened) => opened,
         Err(e) => {
             let _ = ready.send(Err(e));
@@ -117,7 +123,7 @@ fn capture(tx: Sender<Msg>, rx: &Receiver<Msg>, ready: &Sender<Result<(), String
 
 impl CpalIn {
     pub fn new(device: Arc<Mutex<String>>) -> Self {
-        CpalIn { device, running: None }
+        CpalIn { device, running: None, peak: Arc::default() }
     }
 }
 
@@ -130,8 +136,13 @@ impl AudioRecorder for CpalIn {
         let (ready_tx, ready_rx) = mpsc::channel();
         let data_tx = tx.clone();
         let device = self.device.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let thread =
-            std::thread::Builder::new().name("lc-audio-in".into()).spawn(move || capture(data_tx, &rx, &ready_tx, &device)).map_err(|e| e.to_string())?;
+        // Each take is heard afresh.
+        self.peak = Arc::default();
+        let peak = self.peak.clone();
+        let thread = std::thread::Builder::new()
+            .name("lc-audio-in".into())
+            .spawn(move || capture(data_tx, &rx, &ready_tx, &device, &peak))
+            .map_err(|e| e.to_string())?;
         // A thread that ended without answering failed to open the device.
         ready_rx.recv().map_err(|_| "the audio input could not be opened".to_string())??;
         self.running = Some((tx, thread));
@@ -142,6 +153,10 @@ impl AudioRecorder for CpalIn {
         let (tx, thread) = self.running.take().ok_or("no take is being recorded")?;
         let _ = tx.send(Msg::Stop);
         thread.join().map_err(|_| "the audio input stopped unexpectedly".to_string())
+    }
+
+    fn level(&mut self) -> f32 {
+        f32::from_bits(self.peak.swap(0, Ordering::Relaxed))
     }
 }
 

@@ -72,7 +72,8 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   keyboards play it too. Arm Record and
   what you play lands in the looping pattern, on the grid. A metronome and tap tempo keep time.
 - **Record audio:** turn on audio input and Record captures a take from your input device, saved as a
-  WAV beside the project and placed in the playlist where the song was.
+  WAV beside the project and placed in the playlist where the song was. A count-in, start on the first
+  note, loop recording, step entry, and a score log that remembers what you just played.
 - **Arrange a song** in the playlist: place patterns and audio clips (drawn with their waveforms), drag
   them between tracks, Shift-drag a copy, Ctrl-click to slice, insert or delete space, and drop named
   time markers on the ruler. Draw, paint, delete, mute, slice and select tools; select clips to move,
@@ -95,11 +96,14 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   search everything with Ctrl+F and star your favourites.
   The sampler reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC and CAF.
 - **Files:** save and reopen projects, or pack one with its samples into a single zip. Export WAV or
-  FLAC (the same code as playback, so the file is what you heard), one WAV per channel, or MIDI; import
+  FLAC (the same code as playback, so the file is what you heard), stems per mixer track or channel, or MIDI, from an export dialog with sample rate, bit depth, dither,
+  tail and normalise options; import
   MIDI and audio; drop files on the window. Render a pattern to an audio clip, and start new projects
   from your own templates.
 - **Nothing lost:** undo everything, or jump to any step in the history list; unsaved work is kept in a recovery copy and offered back after a
   crash; closing asks before discarding changes.
+- **Find anything:** a plugin picker (F8), a project picker, time signatures, a performance monitor,
+  and toolbars you can trim.
 - **Settings** for audio devices, buffer size and sample rate, autosave, interface scale, MIDI inputs and your own keyboard shortcuts, remembered
   between runs. **Three themes**, and windows that dock to the desk and follow the app window or float free.
 - **Drive it without touching it:** a command-line tool, an MCP server and a control channel that can
@@ -164,7 +168,7 @@ it, checks its own work and exports it, using nothing but MCP. The details are i
 ## Roadmap
 
 The honest version: LoopCraft covers the core loop of making a track and a fair amount around it,
-which is still a modest part of what a mature workstation does. Still ahead are tempo and instrument automation, many more instruments and effects, MP3 and
+which is still a modest part of what a mature workstation does. Still ahead are many more instruments and effects, MP3 and
 Ogg export, third-party plugin hosting, and published installers and a hosted web app. [ROADMAP.md](ROADMAP.md) has the milestones and our estimate of the distance;
 [docs/parity.md](docs/parity.md) is a generated list of which menu actions exist.
 

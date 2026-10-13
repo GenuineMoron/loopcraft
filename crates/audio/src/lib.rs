@@ -59,6 +59,17 @@ pub enum PlayMode {
     Song,
 }
 
+/// What stands between Play and the song moving (recording's count-in and start on input).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LeadIn {
+    #[default]
+    None,
+    /// One bar of metronome clicks at the tempo.
+    Count,
+    /// Whatever the player does first: see [`Renderer::go`].
+    Input,
+}
+
 const MAX_VOICES: usize = 256;
 /// `Renderer::waiting` mark of an insert that already has its place in the render order.
 const ROUTED: usize = usize::MAX;
@@ -111,6 +122,11 @@ pub struct Renderer {
     pub metronome: bool,
     /// Sounding clicks: frames until it starts, seconds elapsed, pitch.
     clicks: Vec<(usize, f32, f32)>,
+    /// The lead-in [`Renderer::play`] starts with.
+    pub lead_in: LeadIn,
+    /// The lead-in in progress: the ticks of the count bar still to come, infinite while waiting
+    /// for [`Renderer::go`].
+    lead: Option<f64>,
     /// A file being auditioned from the browser, and how far into it we are (in its frames).
     preview: Option<(Arc<AudioBuffer>, f64)>,
     /// How busy the audio thread is, as the host reports it (see [`Renderer::took`]).
@@ -156,6 +172,8 @@ impl Renderer {
             scope: Vec::new(),
             metronome: false,
             clicks: Vec::new(),
+            lead_in: LeadIn::None,
+            lead: None,
             preview: None,
             load: Load::default(),
         }
@@ -211,6 +229,27 @@ impl Renderer {
     pub fn play(&mut self) {
         self.playing = true;
         self.seeked = true;
+        self.lead = match self.lead_in {
+            LeadIn::None => None,
+            LeadIn::Count => Some(f64::from(self.project.bar_ticks())),
+            LeadIn::Input => Some(f64::INFINITY),
+        };
+    }
+
+    /// The lead-in the song is in: playing, but not moving yet.
+    pub fn leading(&self) -> LeadIn {
+        match self.lead.filter(|_| self.playing) {
+            None => LeadIn::None,
+            Some(left) if left.is_infinite() => LeadIn::Input,
+            Some(_) => LeadIn::Count,
+        }
+    }
+
+    /// The input a waiting song waits for has come: it moves from the next block on.
+    pub fn go(&mut self) {
+        if self.leading() == LeadIn::Input {
+            self.lead = None;
+        }
     }
 
     /// Stops and rewinds.
@@ -376,6 +415,32 @@ impl Renderer {
         self.seeked = false;
     }
 
+    /// Schedules the metronome's clicks on the beats in `[t0, t1)` (higher on the bar); `frame` is
+    /// the block frame of `t0`.
+    fn click(&mut self, t0: f64, t1: f64, frame: usize, tps: f64) {
+        let (beat, bar) = (f64::from(self.project.beat_ticks()), f64::from(self.project.bar_ticks()));
+        let mut at = (t0 / beat).ceil() * beat;
+        while at < t1 {
+            self.clicks.push((frame + ((at - t0) / tps) as usize, 0.0, if at % bar == 0.0 { 1760.0 } else { 880.0 }));
+            at += beat;
+        }
+    }
+
+    /// Plays the lead-in into a block of `frames` and answers with the frame the song moves from
+    /// (`frames` while the lead-in lasts). The playhead stays where it is.
+    fn lead_frames(&mut self, frames: usize, tps: f64) -> usize {
+        let Some(left) = self.lead else { return 0 };
+        if left.is_infinite() {
+            return frames;
+        }
+        // The count is a bar like any other, clicked from its first beat.
+        let (n, at) = (((left / tps).ceil() as usize).min(frames), f64::from(self.project.bar_ticks()) - left);
+        self.click(at, at + left.min(n as f64 * tps), 0, tps);
+        let left = left - n as f64 * tps;
+        self.lead = (left > 0.0).then_some(left);
+        n
+    }
+
     fn advance(&mut self, channels: &[Channel], frames: usize, tps: f64) {
         // A tempo change keeps held notes and audio clips their length in ticks.
         if self.tps > 0.0 && self.tps != tps {
@@ -384,7 +449,7 @@ impl Renderer {
             }
         }
         self.tps = tps;
-        let mut frame = 0;
+        let mut frame = self.lead_frames(frames, tps);
         while self.playing && frame < frames {
             let (start, end) = self.wrap();
             if let Some(end) = end
@@ -402,12 +467,7 @@ impl Renderer {
             let n = (frames - frame).min(left);
             let t1 = self.pos + n as f64 * tps;
             if self.metronome {
-                let (beat, bar) = (f64::from(self.project.beat_ticks()), f64::from(self.project.bar_ticks()));
-                let mut at = (self.pos / beat).ceil() * beat;
-                while at < t1 {
-                    self.clicks.push((frame + ((at - self.pos) / tps) as usize, 0.0, if at % bar == 0.0 { 1760.0 } else { 880.0 }));
-                    at += beat;
-                }
+                self.click(self.pos, t1, frame, tps);
             }
             self.trigger(channels, self.pos, end.map_or(t1, |e| t1.min(e)), frame, tps);
             self.pos = t1;
@@ -731,3 +791,5 @@ pub(crate) fn cutoff_hz(norm: f32) -> f32 {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_preroll;
