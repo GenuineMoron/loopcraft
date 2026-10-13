@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use loopcraft_dsp::{AudioBuffer, note_hz, pan_gains};
-use loopcraft_project::{ClipSource, PPQ, Project, Tick};
+use loopcraft_project::{Channel, ClipSource, PPQ, Project, Target, Tick};
 
 mod fx;
 mod stretch;
@@ -15,7 +15,7 @@ mod voice;
 mod wavetable;
 
 use fx::FxChain;
-use stretch::Stretched;
+pub use stretch::Stretched;
 use voice::Voice;
 
 /// Decoded samples by the path stored in [`loopcraft_project::Plugin::sample`].
@@ -51,13 +51,15 @@ fn mix_into(bufs: &mut [[Vec<f32>; 2]], from: usize, to: usize, gain: f32) {
 pub struct Renderer {
     project: Arc<Project>,
     bank: Arc<SampleBank>,
-    stretched: Stretched,
+    stretched: Arc<Stretched>,
     sample_rate: f32,
     pub playing: bool,
     pub looping: bool,
     pub mode: PlayMode,
     /// Playhead in ticks.
     pos: f64,
+    /// Ticks per frame of the last block played (0 before the first).
+    tps: f64,
     /// The playhead jumped: audio clips under it must start mid-way.
     seeked: bool,
     /// The song-mode loop region (start, end) in ticks.
@@ -87,8 +89,7 @@ impl Renderer {
     pub fn new(project: Arc<Project>, bank: Arc<SampleBank>, sample_rate: f32) -> Self {
         // Build the wavetables here, on the caller's thread, rather than on the first note in the audio callback.
         let _ = wavetable::level(0, 0.0);
-        let mut stretched = Stretched::default();
-        stretched.rebuild(&project, &bank);
+        let stretched = Arc::new(Stretched::build(&project, &bank, &Stretched::default()));
         Renderer {
             project,
             bank,
@@ -98,6 +99,7 @@ impl Renderer {
             looping: true,
             mode: PlayMode::Pattern(0),
             pos: 0.0,
+            tps: 0.0,
             seeked: true,
             loop_range: None,
             voices: Vec::new(),
@@ -124,14 +126,25 @@ impl Renderer {
         self.voices.clear();
     }
 
+    /// Neither this nor [`Renderer::set_bank`] stretches anything: when the project then asks for
+    /// other stretched copies than [`Renderer::stretched`] holds, the caller makes them
+    /// ([`Stretched::build`]) without holding the renderer and hands them to [`Renderer::set_stretched`].
     pub fn set_project(&mut self, project: Arc<Project>) {
         self.project = project;
-        self.stretched.rebuild(&self.project, &self.bank);
     }
 
     pub fn set_bank(&mut self, bank: Arc<SampleBank>) {
         self.bank = bank;
-        self.stretched.rebuild(&self.project, &self.bank);
+    }
+
+    pub fn stretched(&self) -> Arc<Stretched> {
+        self.stretched.clone()
+    }
+
+    /// Swaps in the stretched copies and returns the old ones, for the caller to drop after it
+    /// has let go of the renderer.
+    pub fn set_stretched(&mut self, stretched: Arc<Stretched>) -> Arc<Stretched> {
+        std::mem::replace(&mut self.stretched, stretched)
     }
 
     /// The region song-mode playback loops over while `looping`; `None` (or an empty range) loops
@@ -179,7 +192,8 @@ impl Renderer {
     }
 
     pub fn note_on(&mut self, channel: usize, key: u8, vel: f32) {
-        self.spawn(channel, key, vel, 0.0, 0, f64::INFINITY, 0.0);
+        let project = self.project.clone();
+        self.spawn(&project.channels, channel, key, vel, 0.0, 0, f64::INFINITY, 0.0);
     }
 
     pub fn note_off(&mut self, channel: usize, key: u8) {
@@ -192,8 +206,8 @@ impl Renderer {
         self.voices.len()
     }
 
-    fn ticks_per_sample(&self) -> f64 {
-        f64::from(stretch::tempo(&self.project)) * f64::from(PPQ) / (60.0 * f64::from(self.sample_rate))
+    fn ticks_per_sample(&self, tempo: f32) -> f64 {
+        f64::from(tempo) * f64::from(PPQ) / (60.0 * f64::from(self.sample_rate))
     }
 
     /// Where playback wraps or ends; `None` plays on (an empty song).
@@ -213,20 +227,24 @@ impl Renderer {
         }
     }
 
-    /// Starts a voice and hands it back; `None` when the channel has nothing to play it with.
-    fn spawn(&mut self, channel: usize, key: u8, vel: f32, pan: f32, delay: usize, gate: f64, skip_secs: f64) -> Option<&mut Voice> {
+    /// Starts a voice on one of `channels` (the project's, with any automation applied) and hands
+    /// it back; `None` when the channel has nothing to play it with.
+    /// shortcut: a voice reads its instrument's parameters as it starts, so an automated one moves
+    /// from note to note, not inside a held note; let voices follow the block's values if that is missed.
+    fn spawn(&mut self, channels: &[Channel], channel: usize, key: u8, vel: f32, pan: f32, delay: usize, gate: f64, skip_secs: f64) -> Option<&mut Voice> {
         if self.voices.len() >= MAX_VOICES {
             // Steal the oldest voice rather than drop the new note.
             self.voices.remove(0);
         }
-        let ch = self.project.channels.get(channel)?;
-        let v = Voice::new(channel, ch, &self.bank, self.stretched.get(channel), self.sample_rate, key, vel, pan, delay, gate, skip_secs)?;
+        // Stretched copies go by what the project stores, never by automation.
+        let stretched = self.stretched.get(&self.project.channels.get(channel)?.plugin, &self.bank, sane_tempo(self.project.tempo));
+        let v = Voice::new(channel, channels.get(channel)?, &self.bank, stretched, self.sample_rate, key, vel, pan, delay, gate, skip_secs)?;
         self.voices.push(v);
         self.voices.last_mut()
     }
 
     /// Starts every note whose start lies in `[t0, t1)`. `frame0` is the block frame of `t0`.
-    fn trigger(&mut self, t0: f64, t1: f64, frame0: usize, tps: f64) {
+    fn trigger(&mut self, channels: &[Channel], t0: f64, t1: f64, frame0: usize, tps: f64) {
         let project = self.project.clone();
         let channel_index = |id: u32| project.channels.iter().position(|c| c.id == id);
         let delay = |tick: f64| frame0 + ((tick - t0) / tps).max(0.0) as usize;
@@ -253,8 +271,17 @@ impl Renderer {
                                 && project.channel_audible(ch)
                             {
                                 let from = if starts_now { start } else { t0 };
-                                let root = project.channels.get(ch).map_or(60.0, |c| c.plugin.get(loopcraft_project::sampler::ROOT)) as u8;
-                                self.spawn(ch, root, 1.0, 0.0, delay(from), (end - from) / tps, (from - start + offset) / tps / f64::from(self.sample_rate));
+                                let root = channels.get(ch).map_or(60.0, |c| c.plugin.get(loopcraft_project::sampler::ROOT)) as u8;
+                                self.spawn(
+                                    channels,
+                                    ch,
+                                    root,
+                                    1.0,
+                                    0.0,
+                                    delay(from),
+                                    (end - from) / tps,
+                                    (from - start + offset) / tps / f64::from(self.sample_rate),
+                                );
                             }
                         }
                     }
@@ -277,7 +304,7 @@ impl Renderer {
                     let (at, frames, fine) = (delay(swung(n) + shift), f64::from(n.len.max(1)) / tps, n.fine.clamp(-100.0, 100.0) / 100.0);
                     if n.slide {
                         slides.push((ch, at, f32::from(n.key) + fine, frames));
-                    } else if let Some(v) = self.spawn(ch, n.key, n.vel, n.pan, at, frames, 0.0) {
+                    } else if let Some(v) = self.spawn(channels, ch, n.key, n.vel, n.pan, at, frames, 0.0) {
                         v.tune(fine);
                     }
                 }
@@ -292,8 +319,14 @@ impl Renderer {
         self.seeked = false;
     }
 
-    fn advance(&mut self, frames: usize) {
-        let tps = self.ticks_per_sample();
+    fn advance(&mut self, channels: &[Channel], frames: usize, tps: f64) {
+        // A tempo change keeps held notes and audio clips their length in ticks.
+        if self.tps > 0.0 && self.tps != tps {
+            for v in self.voices.iter_mut().filter(|v| v.gate.is_finite()) {
+                v.gate *= self.tps / tps;
+            }
+        }
+        self.tps = tps;
         let mut frame = 0;
         while self.playing && frame < frames {
             let (start, end) = self.wrap();
@@ -319,29 +352,23 @@ impl Renderer {
                     at += beat;
                 }
             }
-            self.trigger(self.pos, end.map_or(t1, |e| t1.min(e)), frame, tps);
+            self.trigger(channels, self.pos, end.map_or(t1, |e| t1.min(e)), frame, tps);
             self.pos = t1;
             frame += n;
         }
     }
 
-    /// The channels and mixer with the automation clips under the playhead applied, or `None`
-    /// when nothing is automated here (the usual case, which then costs nothing).
+    /// The tempo, channels and mixer (the rest is left empty) with the automation clips under the
+    /// playhead applied, or `None` when nothing is automated here (the usual case, which then
+    /// costs nothing).
     /// shortcut: clones channels and mixer once per block while automation plays; give targets
     /// their own smoothed values if that shows up in profiles.
-    fn automated(&self, project: &Project) -> Option<(Vec<loopcraft_project::Channel>, Vec<loopcraft_project::Insert>)> {
+    fn automated(&self, project: &Project) -> Option<Project> {
         if self.mode != PlayMode::Song {
             return None;
         }
         let mut changed: Option<Project> = None;
-        for clip in project.clips.iter().filter(|c| !c.muted && !project.tracks.get(c.track).is_some_and(|t| t.muted)) {
-            let ClipSource::Automation { index } = clip.source else { continue };
-            let (start, end) = (f64::from(clip.start), f64::from(clip.end()));
-            if self.pos < start || self.pos >= end {
-                continue;
-            }
-            let Some(auto) = project.automation.get(index) else { continue };
-            let Some(value) = auto.value_at(self.pos - start + f64::from(clip.offset)) else { continue };
+        for (target, value) in automation_at(project, self.pos) {
             // Only what automation can touch is copied.
             let scratch = changed.get_or_insert_with(|| Project {
                 channels: project.channels.clone(),
@@ -355,9 +382,9 @@ impl Renderer {
                 title: String::new(),
                 ..*project
             });
-            scratch.apply_automation(&auto.target, value);
+            scratch.apply_automation(target, value);
         }
-        changed.map(|p| (p.channels, p.mixer))
+        changed
     }
 
     /// Renders the next block into interleaved stereo `out` (`out.len() / 2` frames).
@@ -373,13 +400,15 @@ impl Renderer {
             }
         }
         self.peaks.resize(inserts, [0.0; 2]);
-        if self.playing {
-            self.advance(frames);
-        }
 
+        // Automation is read where the block starts, so the notes the block starts play its values.
         let project = self.project.clone();
         let automated = self.automated(&project);
-        let (channels, mixer) = automated.as_ref().map_or((&project.channels[..], &project.mixer[..]), |a| (&a.0[..], &a.1[..]));
+        let live = automated.as_ref().unwrap_or(&project);
+        let (channels, mixer, tempo) = (&live.channels[..], &live.mixer[..], sane_tempo(live.tempo));
+        if self.playing {
+            self.advance(channels, frames, self.ticks_per_sample(tempo));
+        }
         let bufs = &mut self.bufs;
         self.voices.retain_mut(|v| {
             let Some(ch) = channels.get(v.channel) else { return false };
@@ -397,7 +426,6 @@ impl Renderer {
         });
 
         self.fx.resize_with(inserts, FxChain::default);
-        let tempo = project.tempo;
         let strip = |index: usize, buf: &mut [Vec<f32>; 2], key: &[Vec<f32>; 2], fx: &mut FxChain, peak: &mut [f32; 2]| {
             let Some(ins) = mixer.get(index) else { return };
             let [l, r] = buf;
@@ -531,9 +559,53 @@ pub fn render_offline(project: Arc<Project>, bank: Arc<SampleBank>, sample_rate:
     out
 }
 
-/// Length of `ticks` in seconds at the project tempo.
+/// Length of `ticks` in seconds at the project tempo (the stored one: see [`song_secs`] for where
+/// a tick of the song falls in time).
 pub fn ticks_to_secs(project: &Project, ticks: Tick) -> f64 {
     f64::from(ticks) * 60.0 / (f64::from(project.tempo.max(1.0)) * f64::from(PPQ))
+}
+
+/// A tempo in a range that playback survives.
+pub(crate) fn sane_tempo(tempo: f32) -> f32 {
+    if tempo.is_finite() { tempo.clamp(10.0, 999.0) } else { 130.0 }
+}
+
+/// The automation playing at song position `pos`: each target with its curve's value there.
+fn automation_at(project: &Project, pos: f64) -> impl Iterator<Item = (&Target, f32)> {
+    project.clips.iter().filter(|c| !c.muted && !project.tracks.get(c.track).is_some_and(|t| t.muted)).filter_map(move |clip| {
+        let ClipSource::Automation { index } = clip.source else { return None };
+        let (start, end) = (f64::from(clip.start), f64::from(clip.end()));
+        let auto = project.automation.get(index).filter(|_| pos >= start && pos < end)?;
+        Some((&auto.target, auto.value_at(pos - start + f64::from(clip.offset))?))
+    })
+}
+
+/// Seconds from the start of the song to `tick` in song mode: the project tempo, and under a
+/// tempo automation clip the tempo of its curve.
+pub fn song_secs(project: &Project, tick: f64) -> f64 {
+    let tempo_at = |at: f64| {
+        let automated = automation_at(project, at).filter(|(target, _)| **target == Target::Tempo).last();
+        f64::from(sane_tempo(automated.map_or(project.tempo, |(_, value)| Target::tempo(value))))
+    };
+    // Between these ticks the tempo is a straight line: where clips start and end and where their curves bend.
+    let mut edges = vec![0.0, tick.max(0.0)];
+    for clip in &project.clips {
+        let ClipSource::Automation { index } = clip.source else { continue };
+        let (start, offset) = (f64::from(clip.start), f64::from(clip.offset));
+        edges.extend([start, f64::from(clip.end())]);
+        edges.extend(project.automation.get(index).into_iter().flat_map(|a| &a.points).map(|pt| start + f64::from(pt.tick) - offset));
+    }
+    edges.retain(|e| (0.0..=tick).contains(e));
+    edges.sort_by(f64::total_cmp);
+    let secs = edges.windows(2).map(|w| {
+        let (a, b) = (w[0], w[1]);
+        // The tempo at the far end read off the line, not at `b` itself: a clip may end there.
+        let from = tempo_at(a);
+        let to = (2.0 * tempo_at((a + b) / 2.0) - from).max(1.0);
+        // Time is the integral of 1 / tempo: a logarithm along a ramp.
+        (b - a) * if (to - from).abs() < 1e-9 { 1.0 / from } else { (to / from).ln() / (to - from) }
+    });
+    secs.sum::<f64>() * 60.0 / f64::from(PPQ)
 }
 
 pub(crate) fn key_ratio(semitones: f32) -> f32 {

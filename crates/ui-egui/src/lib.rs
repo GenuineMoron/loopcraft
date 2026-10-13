@@ -1034,7 +1034,7 @@ impl LoopcraftApp {
                 (None, false) => project.title.clone(),
                 (None, true) => "Untitled".to_string(),
             };
-            let secs = self.transport.tick * 60.0 / (f64::from(project.tempo.max(1.0)) * f64::from(PPQ));
+            let secs = self.session.secs_at(self.transport.tick);
             let elapsed = format!("{}:{:02}:{:02}", (secs / 60.0) as u32, (secs % 60.0) as u32, (secs.fract() * 100.0) as u32);
             p.with_clip_rect(inner).text(
                 inner.left_top() + vec2(0.0, 4.0),
@@ -1088,10 +1088,16 @@ impl LoopcraftApp {
 
         row.group(&p);
         let tempo = row.slot(78.0, 0.0);
-        let resp = widgets::hit(self, ui, "transport.tempo", tempo, Sense::click_and_drag(), "Tempo: drag up or down, right-click to tap it in");
+        let resp = widgets::hit(self, ui, "transport.tempo", tempo, Sense::click_and_drag(), "Tempo: drag up or down, right-click to tap it in or automate it");
         widgets::lcd(&p, tempo, &format!("{:.3}", project.tempo), 16.0, t::TEXT(), Align2::RIGHT_CENTER);
-        if resp.secondary_clicked() {
-            self.invoke("view.tempoTapper");
+        let tools = || {
+            [("Tap tempo", "view.tempoTapper", json!({})), ("Create automation clip", "automation.add", json!({"target": {"type": "tempo"}, "place": true}))]
+        };
+        match mixer::menu(&resp, tools) {
+            // The tap is timed by `invoke`.
+            Some(("view.tempoTapper", _)) => self.invoke("view.tempoTapper"),
+            Some((command, params)) => drop(self.exec(command, params)),
+            None => {}
         }
         if let Some(d) = widgets::drag_amount(ui, &resp, 1.0) {
             let key = self.drag_key("tempo");

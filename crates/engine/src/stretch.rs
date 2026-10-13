@@ -1,8 +1,12 @@
 //! Fitting sampler audio to the project tempo: a sample's own tempo is worked out from its length
 //! and the number of bars it holds, and the sampler's stretch then makes it follow the project's.
+//! The stretched audio itself is made here too, on a worker, so that neither the audio callback
+//! nor the UI waits for it.
 
-use loopcraft_audio::ticks_to_secs;
-use loopcraft_project::{PPQ, PluginKind, sampler};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use loopcraft_audio::{Renderer, SampleBank, Stretched, ticks_to_secs};
+use loopcraft_project::{PPQ, PluginKind, Project, sampler};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, channel_mut, cmd, index, missing, num};
@@ -12,6 +16,50 @@ pub const COMMANDS: &[Command] = &[
     cmd("sampler.fitToTempo", "Fit sample to tempo", "", "", "channel? (selected), bars? (the nearest power of two)", |s, p| set_tempo(s, p, true)),
     cmd("sampler.detectTempo", "Detect sample tempo", "", "", "channel? (selected), bars? (the nearest power of two)", |s, p| set_tempo(s, p, false)),
 ];
+
+/// What the stretch worker makes next (only the newest request counts: a tempo drag asks once per
+/// step), and whether one is running.
+#[derive(Default)]
+pub(crate) struct Restretch {
+    wanted: Option<(Arc<Project>, Arc<SampleBank>)>,
+    busy: bool,
+}
+
+/// Has the stretched copies `project` plays made and handed to `renderer`. Returns at once: the
+/// work is done by a thread, or right here where there are none (the web).
+pub(crate) fn restretch(queue: &Arc<Mutex<Restretch>>, renderer: &Arc<Mutex<Renderer>>, project: Arc<Project>, bank: Arc<SampleBank>) {
+    {
+        let mut q = queue.lock().unwrap_or_else(PoisonError::into_inner);
+        q.wanted = Some((project, bank));
+        if std::mem::replace(&mut q.busy, true) {
+            return;
+        }
+    }
+    let (theirs, their_renderer) = (queue.clone(), renderer.clone());
+    if std::thread::Builder::new().name("stretch".into()).spawn(move || work(&theirs, &their_renderer)).is_err() {
+        work(queue, renderer);
+    }
+}
+
+/// Makes what is asked for until nothing is. The renderer is held only to read and to swap the
+/// copies, never while one is made or freed.
+fn work(queue: &Mutex<Restretch>, renderer: &Mutex<Renderer>) {
+    loop {
+        let (project, bank) = {
+            let mut q = queue.lock().unwrap_or_else(PoisonError::into_inner);
+            match q.wanted.take() {
+                Some(wanted) => wanted,
+                None => {
+                    q.busy = false;
+                    return;
+                }
+            }
+        };
+        let old = renderer.lock().unwrap_or_else(PoisonError::into_inner).stretched();
+        let made = Arc::new(Stretched::build(&project, &bank, &old));
+        let _replaced = renderer.lock().unwrap_or_else(PoisonError::into_inner).set_stretched(made);
+    }
+}
 
 /// The slowest tempo a sample is given: the slowest a project plays at.
 const MIN_TEMPO: f64 = 10.0;
@@ -86,6 +134,32 @@ mod tests {
         // Three-four time has three beats to the bar.
         std::sync::Arc::make_mut(&mut s.project).beats_per_bar = 3;
         assert_eq!(s.execute("sampler.fitToTempo", &json!({"bars": 2})).unwrap()["bpm"], 180.0);
+    }
+
+    #[test]
+    fn a_tempo_change_restretches_off_the_renderer_and_the_newest_tempo_wins() {
+        let mut s = session(4.0);
+        s.execute("sampler.fitToTempo", &json!({})).unwrap();
+        // The copy the renderer plays for the selected channel, once the worker has caught up with the project.
+        let settled = |s: &Session| {
+            for _ in 0..2000 {
+                let stretched = s.with_renderer(|r| r.stretched());
+                if stretched.fits(&s.project, &s.bank()) {
+                    return stretched;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the stretched audio never arrived");
+        };
+        assert!(!settled(&s).fits(&Project::default(), &s.bank()), "130 BPM asks for a copy of the 120 BPM loop");
+        // A drag: every step asks, none waits, and what is left at the end is the last tempo's copy alone.
+        for bpm in [100, 90, 80, 70, 60] {
+            s.execute("transport.tempo", &json!({"bpm": bpm, "drag": "tempo"})).unwrap();
+        }
+        let project = s.project.clone();
+        assert!(settled(&s).fits(&project, &s.bank()));
+        s.execute("transport.tempo", &json!({"bpm": 120})).unwrap();
+        assert!(settled(&s).fits(&Project::default(), &s.bank()), "at its own tempo the sample plays as it is");
     }
 
     #[test]

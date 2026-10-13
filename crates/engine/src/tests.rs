@@ -345,6 +345,41 @@ fn automation_commands() {
 }
 
 #[test]
+fn automation_reaches_the_tempo_and_instrument_parameters() {
+    let mut s = Session::default();
+    let decay = PluginKind::DrumSynth.param_index("decay").unwrap();
+    let d = PluginKind::DrumSynth.params()[decay];
+    let a = run(&mut s, "automation.add", json!({"target": {"type": "channel-param", "channel": 1, "param": decay}, "place": true}));
+    run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "place": true}));
+    // A new clip lies flat where its target stands, so making it changes nothing yet.
+    let clips: Vec<_> = s.project.automation.iter().map(|a| (a.name.as_str(), a.points.iter().map(|p| (p.tick, p.value)).collect::<Vec<_>>())).collect();
+    let (level, tempo) = ((d.default - d.min) / (d.max - d.min), 120.0 / 512.0);
+    assert_eq!(clips, [("Kick Decay", vec![(0, level), (1536, level)]), ("Tempo", vec![(0, tempo), (1536, tempo)])]);
+    assert_eq!((a["automation"].as_u64(), a["clip"].as_u64(), s.project.clips.len()), (Some(0), Some(0), 2));
+    // The clips are part of the project and of what `inspect` shows; the song's length in seconds follows the tempo curve.
+    let seen = s.inspect();
+    assert_eq!(seen["project"]["automation"][0]["target"], json!({"type": "channel-param", "channel": 1, "param": decay}));
+    assert_eq!(seen["project"]["automation"][1]["target"], json!({"type": "tempo"}));
+    let secs = |s: &Session| s.inspect()["transport"]["song_secs"].as_f64().unwrap();
+    assert!((secs(&s) - 16.0 * 60.0 / 130.0).abs() < 1e-3, "{}", secs(&s));
+    run(&mut s, "automation.points", json!({"automation": 1, "points": [[0, 50.0 / 512.0]]}));
+    assert!((secs(&s) - 16.0).abs() < 1e-3, "sixteen beats at 60 BPM: {}", secs(&s));
+    run(&mut s, "transport.mode", json!({}));
+    assert!((s.secs_at(96.0) - 1.0).abs() < 1e-3 && (s.secs_at(1536.0 + 96.0) - 16.0 - 60.0 / 130.0).abs() < 1e-3);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.project.automation[1].points.len(), 2, "one undo step");
+    for bad in [
+        json!({"target": {"type": "channel-param", "channel": 99, "param": 0}}),
+        json!({"target": {"type": "channel-param", "channel": 1, "param": 99}}),
+        json!({"target": {"type": "channel-param", "channel": 1, "param": -1}}),
+        json!({"target": {"type": "channel-param", "channel": 1}}),
+    ] {
+        assert!(s.execute("automation.add", &bad).is_err(), "{bad}");
+    }
+    assert_eq!(s.project.automation.len(), 2);
+}
+
+#[test]
 fn stems_export_one_file_per_sounding_channel() {
     let dir = std::env::temp_dir().join(format!("loopcraft-stems-test-{}", std::process::id()));
     let mut s = Session::default();

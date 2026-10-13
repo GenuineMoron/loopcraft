@@ -36,7 +36,7 @@ pub fn insert_name(session: &Session, i: usize) -> String {
 }
 
 /// A right-click menu of commands on `resp` (label, command, parameters): the one picked, if any.
-fn menu<const N: usize>(resp: &Response, items: impl FnOnce() -> [(&'static str, &'static str, Value); N]) -> Option<(&'static str, Value)> {
+pub(crate) fn menu<const N: usize>(resp: &Response, items: impl FnOnce() -> [(&'static str, &'static str, Value); N]) -> Option<(&'static str, Value)> {
     let mut picked = None;
     resp.context_menu(|ui| {
         for (label, command, params) in items() {

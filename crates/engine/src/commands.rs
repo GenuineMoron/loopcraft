@@ -4,8 +4,8 @@
 use loopcraft_audio::{PlayMode, render_offline, ticks_to_secs};
 use loopcraft_audiofile::{WavFormat, encode_wav};
 use loopcraft_project::{
-    AutoPoint, AutomationClip, Channel, Clip, ClipSource, EffectSlot, Insert, Note, PPQ, Pattern, Plugin, PluginKind, Project, ROOT_KEY, Rgb, STEP, Target,
-    Track,
+    AutoPoint, AutomationClip, Channel, Clip, ClipSource, EffectSlot, Insert, Note, PPQ, Pattern, Plugin, PluginKind, Project, ROOT_KEY, Rgb, STEP,
+    TEMPO_RANGE, Target, Track,
 };
 use serde_json::{Value, json};
 
@@ -165,7 +165,7 @@ pub const CORE: &[Command] = &[
         "New automation clip",
         "",
         "",
-        "target ({type: channel-volume|channel-pan|insert-volume|insert-pan|effect-mix|effect-param, channel (id) | insert, slot?, param?}), name?, points? ([[tick, value 0–1], …]), place? (also put it on the first free playlist track)",
+        "target ({type: channel-volume|channel-pan|channel-param|insert-volume|insert-pan|effect-mix|effect-param|tempo, channel (id) | insert, slot?, param? (index)}; tempo spans 10–522 BPM and leaves stretched samples at the stored tempo), name?, points? ([[tick, value 0–1], …]; else flat, a new target at its present value), place? (also put it on the first free playlist track)",
         automation_add,
     ),
     cmd("automation.points", "Set automation points", "", "", "automation, points ([[tick, value 0–1], …])", automation_points),
@@ -396,7 +396,7 @@ fn transport_seek(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn transport_tempo(s: &mut Session, p: &Value) -> Result<Value> {
-    s.edit().tempo = (need(p, "bpm")? as f32).clamp(10.0, 522.0);
+    s.edit().tempo = (need(p, "bpm")? as f32).clamp(TEMPO_RANGE.0, TEMPO_RANGE.1);
     Ok(json!({"bpm": s.project.tempo}))
 }
 
@@ -891,7 +891,7 @@ fn file_import_midi(s: &mut Session, p: &Value) -> Result<Value> {
     let scale = |tick: u32| (u64::from(tick) * u64::from(PPQ) / u64::from(smf.ppq.max(1))).min(u64::from(u32::MAX / 2)) as u32;
     let project = s.edit();
     // Tempo is stored in whole microseconds per beat: round the conversion noise away.
-    project.tempo = ((smf.tempo * 1000.0).round() / 1000.0).clamp(10.0, 522.0);
+    project.tempo = ((smf.tempo * 1000.0).round() / 1000.0).clamp(TEMPO_RANGE.0, TEMPO_RANGE.1);
     let mut pattern =
         Pattern { name: std::path::Path::new(path).file_stem().and_then(|n| n.to_str()).unwrap_or("MIDI").chars().take(64).collect(), ..Pattern::default() };
     let mut channels = Vec::new();
@@ -1121,8 +1121,8 @@ fn automation_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Automatio
 fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
     let target: Target = serde_json::from_value(p.get("target").cloned().unwrap_or(Value::Null)).map_err(|e| Error::BadParam(format!("'target': {e}")))?;
     let project = &s.project;
-    let channel_name =
-        |id: u32| project.channels.iter().find(|c| c.id == id).map(|c| c.name.clone()).ok_or_else(|| Error::NotFound(format!("channel id {id}")));
+    let channel = |id: u32| project.channels.iter().find(|c| c.id == id).ok_or_else(|| Error::NotFound(format!("channel id {id}")));
+    let param_of = |kind: PluginKind, param: usize| kind.params().get(param).ok_or_else(|| missing("parameter", param));
     let insert_name = |i: usize| {
         project
             .mixer
@@ -1131,19 +1131,27 @@ fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
             .ok_or_else(|| missing("mixer track", i))
     };
     let slot = |i: usize, sl: usize| project.mixer.get(i).and_then(|m| m.effects.get(sl)).ok_or_else(|| missing("effect slot", sl));
-    let described = match &target {
-        Target::ChannelVolume { channel } => format!("{} volume", channel_name(*channel)?),
-        Target::ChannelPan { channel } => format!("{} pan", channel_name(*channel)?),
-        Target::InsertVolume { insert } => format!("{} volume", insert_name(*insert)?),
-        Target::InsertPan { insert } => format!("{} pan", insert_name(*insert)?),
-        Target::EffectMix { insert, slot: sl } => format!("{} mix", slot(*insert, *sl)?.plugin.kind.label()),
+    // The clip's name, and the level a new one lies at: where a tempo or an instrument parameter
+    // stands now (so that making the clip changes nothing yet), else 0.8.
+    let (described, level) = match &target {
+        Target::ChannelVolume { channel: id } => (format!("{} volume", channel(*id)?.name), 0.8),
+        Target::ChannelPan { channel: id } => (format!("{} pan", channel(*id)?.name), 0.8),
+        Target::InsertVolume { insert } => (format!("{} volume", insert_name(*insert)?), 0.8),
+        Target::InsertPan { insert } => (format!("{} pan", insert_name(*insert)?), 0.8),
+        Target::EffectMix { insert, slot: sl } => (format!("{} mix", slot(*insert, *sl)?.plugin.kind.label()), 0.8),
         Target::EffectParam { insert, slot: sl, param } => {
             let kind = slot(*insert, *sl)?.plugin.kind;
-            format!("{} {}", kind.label(), kind.params().get(*param).ok_or_else(|| missing("parameter", *param))?.name)
+            (format!("{} {}", kind.label(), param_of(kind, *param)?.name), 0.8)
         }
+        Target::ChannelParam { channel: id, param } => {
+            let ch = channel(*id)?;
+            let d = param_of(ch.plugin.kind, *param)?;
+            (format!("{} {}", ch.name, d.name), (ch.plugin.get(*param) - d.min) / (d.max - d.min).max(1e-9))
+        }
+        Target::Tempo => ("Tempo".to_string(), (project.tempo - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0)),
     };
     let bars = project.song_len().div_ceil(project.bar_ticks()).max(4) * project.bar_ticks();
-    let points = if p.get("points").is_some() { points_of(p)? } else { vec![AutoPoint { tick: 0, value: 0.8 }, AutoPoint { tick: bars, value: 0.8 }] };
+    let points = if p.get("points").is_some() { points_of(p)? } else { [0, bars].map(|tick| AutoPoint { tick, value: level.clamp(0.0, 1.0) }).to_vec() };
     let name = text(p, "name").map_or(described, |n| n.chars().take(64).collect());
     let project = s.edit();
     project.automation.push(AutomationClip { name, target, points, ..AutomationClip::default() });
