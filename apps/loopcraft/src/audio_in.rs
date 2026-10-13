@@ -1,4 +1,5 @@
-//! Audio capture from the system's default input device through cpal, for recording takes.
+//! Audio capture through cpal, for recording takes: from the input device chosen in the settings
+//! window, or the system's default one.
 //!
 //! The device is opened only when a take starts: asking for the microphone is the user's act, not
 //! something the app does at start-up. cpal streams are not `Send` on every platform, so each take
@@ -10,6 +11,7 @@
 //! stream ran; see `loopcraft_engine`'s `recording` module for how it is placed.
 
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -26,8 +28,9 @@ enum Msg {
     Stop,
 }
 
-#[derive(Default)]
 pub struct CpalIn {
+    /// The chosen device's name, kept current by the audio settings; empty is the system default.
+    device: Arc<Mutex<String>>,
     /// The take in progress: how to stop it, and the thread that hands back what it captured.
     running: Option<(Sender<Msg>, JoinHandle<AudioBuffer>)>,
 }
@@ -49,10 +52,14 @@ where
         .map_err(|e| e.to_string())
 }
 
-/// Opens the default input device at its own rate and channel count and starts it.
-fn open(tx: Sender<Msg>) -> Result<(cpal::Stream, cpal::StreamConfig), String> {
+/// Opens the input device called `name` (the default one when it is empty or not connected) at
+/// its own rate and channel count and starts it.
+fn open(tx: Sender<Msg>, name: &str) -> Result<(cpal::Stream, cpal::StreamConfig), String> {
     use cpal::SampleFormat as F;
-    let device = cpal::default_host().default_input_device().ok_or("no audio input device")?;
+    let host = cpal::default_host();
+    let device = crate::audio_out::named(host.input_devices().ok().into_iter().flatten(), name)
+        .or_else(|| host.default_input_device())
+        .ok_or("no audio input device")?;
     let supported = device.default_input_config().map_err(|e| e.to_string())?;
     let config: cpal::StreamConfig = supported.config();
     let stream = match supported.sample_format() {
@@ -74,8 +81,8 @@ fn open(tx: Sender<Msg>) -> Result<(cpal::Stream, cpal::StreamConfig), String> {
 }
 
 /// The capture thread: owns the stream, collects what it delivers until told to stop.
-fn capture(tx: Sender<Msg>, rx: &Receiver<Msg>, ready: &Sender<Result<(), String>>) -> AudioBuffer {
-    let (stream, config) = match open(tx) {
+fn capture(tx: Sender<Msg>, rx: &Receiver<Msg>, ready: &Sender<Result<(), String>>, device: &str) -> AudioBuffer {
+    let (stream, config) = match open(tx, device) {
         Ok(opened) => opened,
         Err(e) => {
             let _ = ready.send(Err(e));
@@ -108,6 +115,12 @@ fn capture(tx: Sender<Msg>, rx: &Receiver<Msg>, ready: &Sender<Result<(), String
     }
 }
 
+impl CpalIn {
+    pub fn new(device: Arc<Mutex<String>>) -> Self {
+        CpalIn { device, running: None }
+    }
+}
+
 impl AudioRecorder for CpalIn {
     fn start(&mut self) -> Result<(), String> {
         if self.running.is_some() {
@@ -116,7 +129,9 @@ impl AudioRecorder for CpalIn {
         let (tx, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         let data_tx = tx.clone();
-        let thread = std::thread::Builder::new().name("lc-audio-in".into()).spawn(move || capture(data_tx, &rx, &ready_tx)).map_err(|e| e.to_string())?;
+        let device = self.device.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let thread =
+            std::thread::Builder::new().name("lc-audio-in".into()).spawn(move || capture(data_tx, &rx, &ready_tx, &device)).map_err(|e| e.to_string())?;
         // A thread that ended without answering failed to open the device.
         ready_rx.recv().map_err(|_| "the audio input could not be opened".to_string())??;
         self.running = Some((tx, thread));

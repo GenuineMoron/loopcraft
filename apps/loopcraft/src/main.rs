@@ -10,65 +10,14 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SizedSample};
-use loopcraft_audio::Renderer;
 use loopcraft_engine::{PROJECT_EXTENSION, Session};
 use loopcraft_ui_egui::{ControlRequest, FileDialog, LoopcraftApp};
 use serde_json::{Value, json};
 
 mod audio_in;
-
-fn stream<T: SizedSample + FromSample<f32>>(
-    device: &cpal::Device,
-    config: &cpal::StreamConfig,
-    renderer: Arc<Mutex<Renderer>>,
-) -> Result<cpal::Stream, String> {
-    let channels = usize::from(config.channels).max(1);
-    let mut stereo: Vec<f32> = Vec::new();
-    device
-        .build_output_stream(
-            config,
-            move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
-                stereo.resize(out.len() / channels * 2, 0.0);
-                renderer.lock().unwrap_or_else(PoisonError::into_inner).render(&mut stereo);
-                for (frame, s) in out.chunks_mut(channels).zip(stereo.chunks_exact(2)) {
-                    for (c, o) in frame.iter_mut().enumerate() {
-                        let v = match (channels, c) {
-                            (1, _) => (s[0] + s[1]) * 0.5,
-                            (_, 0) => s[0],
-                            (_, 1) => s[1],
-                            _ => 0.0,
-                        };
-                        *o = T::from_sample(v);
-                    }
-                }
-            },
-            |e| log::error!("audio output: {e}"),
-            None,
-        )
-        .map_err(|e| e.to_string())
-}
-
-/// Opens the default output device and starts pulling from the renderer. The app runs silent
-/// (and says why) when there is no usable device.
-fn start_audio(renderer: &Arc<Mutex<Renderer>>) -> Result<cpal::Stream, String> {
-    let device = cpal::default_host().default_output_device().ok_or("no audio output device")?;
-    let supported = device.default_output_config().map_err(|e| e.to_string())?;
-    let config: cpal::StreamConfig = supported.config();
-    renderer.lock().unwrap_or_else(PoisonError::into_inner).set_sample_rate(config.sample_rate.0 as f32);
-    let stream = match supported.sample_format() {
-        cpal::SampleFormat::F32 => stream::<f32>(&device, &config, renderer.clone()),
-        cpal::SampleFormat::I16 => stream::<i16>(&device, &config, renderer.clone()),
-        cpal::SampleFormat::U16 => stream::<u16>(&device, &config, renderer.clone()),
-        cpal::SampleFormat::I32 => stream::<i32>(&device, &config, renderer.clone()),
-        other => Err(format!("unsupported sample format {other:?}")),
-    }?;
-    stream.play().map_err(|e| e.to_string())?;
-    Ok(stream)
-}
+mod audio_out;
 
 /// LoopCraft draws its own title bar and window buttons, except on macOS, where the system's
 /// traffic lights and title bar stay.
@@ -179,13 +128,15 @@ fn main() -> eframe::Result {
     let opened = match project {
         Some(path) => session.execute("file.open", &json!({"path": path})),
         None if demo => session.execute("file.openDemo", &json!({})),
-        None => Ok(Value::Null),
+        // A new project as the preferences say (its tempo).
+        None => session.execute("file.new", &json!({})),
     };
     if let Err(e) = opened {
         eprintln!("loopcraft: {e}");
     }
-    // Kept alive for the life of the window.
-    let _audio = start_audio(&session.renderer).map_err(|e| eprintln!("loopcraft: no audio: {e}")).ok();
+    // The output opens with the first frame, from the saved audio settings; the input when a take starts.
+    let input = Arc::new(Mutex::new(String::new()));
+    let audio = audio_out::AudioHost::new(session.renderer.clone(), input.clone());
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -202,8 +153,11 @@ fn main() -> eframe::Result {
         "LoopCraft",
         options,
         Box::new(move |cc| {
-            let mut app =
-                LoopcraftApp::new(session).with_file_picker(Box::new(pick_file)).with_audio_recorder(Box::new(audio_in::CpalIn::default())).with_recovery();
+            let mut app = LoopcraftApp::new(session)
+                .with_file_picker(Box::new(pick_file))
+                .with_audio_recorder(Box::new(audio_in::CpalIn::new(input)))
+                .with_audio_settings(Box::new(audio))
+                .with_recovery();
             if CUSTOM_CHROME {
                 app = app.with_custom_chrome();
             }

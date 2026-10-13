@@ -20,6 +20,7 @@ pub mod demo;
 pub mod library;
 mod package;
 pub mod pianoroll;
+pub mod prefs;
 pub mod presets;
 mod recording;
 mod routing;
@@ -42,6 +43,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         library::COMMANDS,
         package::COMMANDS,
         pianoroll::COMMANDS,
+        prefs::COMMANDS,
     ]
     .concat()
 });
@@ -103,11 +105,13 @@ pub struct View {
     pub mixer: bool,
     pub about: bool,
     pub theme: Theme,
+    /// The settings window: closed, or open on this tab.
+    pub settings: Option<prefs::Tab>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { browser: true, channel_rack: true, piano_roll: false, playlist: true, mixer: true, about: false, theme: Theme::Slate }
+        View { browser: true, channel_rack: true, piano_roll: false, playlist: true, mixer: true, about: false, theme: Theme::Slate, settings: None }
     }
 }
 

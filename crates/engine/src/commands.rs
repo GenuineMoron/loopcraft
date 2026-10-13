@@ -9,7 +9,7 @@ use loopcraft_project::{
 };
 use serde_json::{Value, json};
 
-use crate::{Error, PROJECT_EXTENSION, Result, Session, Theme, View, demo};
+use crate::{Error, PROJECT_EXTENSION, Result, Session, View, demo, prefs};
 
 #[derive(Clone, Copy)]
 pub struct Command {
@@ -178,10 +178,10 @@ pub const CORE: &[Command] = &[
     cmd("view.playlist", "Playlist", "View/Playlist", "F5", "open?", |s, p| toggle(s, p, |v| &mut v.playlist)),
     cmd("view.mixer", "Mixer", "View/Mixer", "F9", "open?", |s, p| toggle(s, p, |v| &mut v.mixer)),
     cmd("view.closeAll", "Close all windows", "View/Close all windows", "F12", "", |s, _| {
-        s.view = View { browser: false, channel_rack: false, piano_roll: false, playlist: false, mixer: false, about: false, theme: s.view.theme };
+        s.view =
+            View { browser: false, channel_rack: false, piano_roll: false, playlist: false, mixer: false, about: false, theme: s.view.theme, settings: None };
         Ok(Value::Null)
     }),
-    cmd("options.theme", "Next theme", "Options/Next theme", "", "theme? (slate|dark|light; cycles when omitted)", options_theme),
 ];
 
 // ---- parameter helpers ----
@@ -293,7 +293,7 @@ pub(crate) fn insert_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut In
 // ---- file ----
 
 fn file_new(s: &mut Session, _: &Value) -> Result<Value> {
-    s.replace_project(Project::default(), None);
+    s.replace_project(prefs::new_project(), None);
     Ok(Value::Null)
 }
 
@@ -792,8 +792,8 @@ pub(crate) fn toggle(s: &mut Session, p: &Value, pick: fn(&mut View) -> &mut boo
 
 fn file_new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     let project = match text(p, "template").unwrap_or("empty") {
-        "basic" => Project::default(),
-        "empty" => Project { channels: Vec::new(), ..Project::default() },
+        "basic" => prefs::new_project(),
+        "empty" => Project { channels: Vec::new(), ..prefs::new_project() },
         other => return Err(Error::BadParam(format!("template '{other}' is not basic or empty"))),
     };
     s.replace_project(project, None);
@@ -1079,16 +1079,6 @@ fn paste_notes(s: &mut Session, p: &Value) -> Result<Value> {
     let from = notes.len();
     notes.extend(clip.into_iter().map(|n| Note { start: n.start - first + at, ..n }));
     Ok(json!({"indexes": (from..notes.len()).collect::<Vec<_>>()}))
-}
-
-fn options_theme(s: &mut Session, p: &Value) -> Result<Value> {
-    s.view.theme = match (text(p, "theme"), s.view.theme) {
-        (Some("slate"), _) | (None, Theme::Light) => Theme::Slate,
-        (Some("dark"), _) | (None, Theme::Slate) => Theme::Dark,
-        (Some("light"), _) | (None, Theme::Dark) => Theme::Light,
-        (Some(other), _) => return Err(Error::BadParam(format!("theme '{other}' is not slate, dark or light"))),
-    };
-    Ok(json!({"theme": s.view.theme}))
 }
 
 // ---- automation ----

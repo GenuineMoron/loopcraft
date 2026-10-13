@@ -18,6 +18,7 @@ mod piano;
 mod playlist;
 mod plugin;
 mod rack;
+mod settings;
 pub mod theme;
 mod widgets;
 
@@ -55,6 +56,15 @@ pub type FilePicker = Box<dyn FnMut(FileDialog) -> Option<String>>;
 pub trait AudioRecorder {
     fn start(&mut self) -> Result<(), String>;
     fn stop(&mut self) -> Result<loopcraft_dsp::AudioBuffer, String>;
+}
+
+/// The system's audio devices, supplied by hosts that can choose among them. `apply` opens the
+/// output as the preferences ask (falling back where the device will not) and answers with what
+/// was actually opened, for display; an error leaves the app running silent.
+pub trait AudioSettingsHost {
+    fn outputs(&self) -> Vec<String>;
+    fn inputs(&self) -> Vec<String>;
+    fn apply(&mut self, prefs: &loopcraft_engine::prefs::Prefs) -> Result<String, String>;
 }
 
 /// A plugin whose editor window is open.
@@ -253,6 +263,7 @@ pub struct LoopcraftApp {
     /// Snap setting for the editors.
     pub(crate) snap: Snap,
     scope: Vec<f32>,
+    pub(crate) settings: settings::State,
 }
 
 impl LoopcraftApp {
@@ -297,6 +308,7 @@ impl LoopcraftApp {
             take: None,
             snap: Snap::Auto,
             scope: Vec::new(),
+            settings: settings::State::new(),
         }
     }
 
@@ -329,6 +341,14 @@ impl LoopcraftApp {
     /// For hosts with an audio input: Options ▸ Record audio input captures it into the playlist.
     pub fn with_audio_recorder(mut self, recorder: Box<dyn AudioRecorder>) -> Self {
         self.recorder = Some(recorder);
+        self
+    }
+
+    /// For hosts with a real user and audio devices: the saved preferences apply from the start
+    /// (theme and options here, the audio settings through `host`) and are kept on exit.
+    pub fn with_audio_settings(mut self, host: Box<dyn AudioSettingsHost>) -> Self {
+        self.session.apply_prefs(&loopcraft_engine::prefs::stored());
+        self.settings.attach(host);
         self
     }
 
@@ -596,16 +616,16 @@ impl LoopcraftApp {
 
     /// Keeps the recovery copy fresh while there is unsaved work.
     fn autosave(&mut self, ctx: &egui::Context) {
-        const EVERY: f64 = 15.0;
+        let every = self.settings.autosave_secs;
         let now = ctx.input(|i| i.time);
-        if now - self.last_autosave >= EVERY {
+        if now - self.last_autosave >= every {
             self.last_autosave = now;
             if let Err(e) = self.session.autosave() {
                 self.status = e.to_string();
             }
         }
         if self.session.dirty {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(EVERY));
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(every));
         }
     }
 
@@ -1328,6 +1348,7 @@ impl LoopcraftApp {
                 });
         }
         plugin::show_windows(self, &ctx, ws, frame);
+        settings::show(self, &ctx, ws, frame);
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
@@ -1369,6 +1390,10 @@ impl eframe::App for LoopcraftApp {
     fn on_exit(&mut self) {
         // The window closed mid-take: the recording is still written to disk.
         self.end_take();
+        // Options switched from the toolbar and the menus are remembered too.
+        if self.settings.persistent() {
+            self.exec("options.set", json!({}));
+        }
         // A clean exit: whatever was unsaved was let go on purpose.
         if self.recovery {
             loopcraft_engine::autosave::clear();
