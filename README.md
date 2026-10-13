@@ -166,7 +166,7 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
 <p align="center">
   <img alt="LoopCraft in its light theme: the same windows on white panels with a dark application bar" src="docs/images/light-theme.png" width="80%">
   <br>
-  <sub><b>Three themes.</b> Slate by default, Dark for late nights, Light for bright rooms: Options ▸ Next theme. Windows dock to the desk and follow the app window; float any of them from its header.</sub>
+  <sub><b>Three themes.</b> Slate by default, Dark for late nights, Light for bright rooms: Options ▸ Theme settings. Windows dock to the desk and follow the app window; float any of them from its header.</sub>
 </p>
 
 ## Build and run
