@@ -43,7 +43,14 @@ pub(crate) const fn no_history(mut c: Command) -> Command {
 
 pub const CORE: &[Command] = &[
     no_history(cmd("file.new", "New", "File/New", "Ctrl+N", "", file_new)),
-    no_history(cmd("file.newFromTemplate", "Empty project", "File/New from template/Empty", "", "template? (basic|empty)", file_new_from_template)),
+    no_history(cmd(
+        "file.newFromTemplate",
+        "Empty project",
+        "File/New from template/Empty",
+        "",
+        "template? (basic, empty, or one of yours: see file.templates)",
+        file_new_from_template,
+    )),
     no_history(cmd("file.open", "Open…", "File/Open…", "Ctrl+O", "path", file_open)),
     cmd("file.save", "Save", "File/Save", "Ctrl+S", "path?", file_save),
     cmd("file.saveAs", "Save as…", "File/Save as…", "Ctrl+Shift+S", "path", file_save),
@@ -799,7 +806,8 @@ fn file_new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     let project = match text(p, "template").unwrap_or("empty") {
         "basic" => Project::default(),
         "empty" => Project { channels: Vec::new(), ..Project::default() },
-        other => return Err(Error::BadParam(format!("template '{other}' is not basic or empty"))),
+        other => crate::bounce::template(other)
+            .ok_or_else(|| Error::NotFound(format!("template '{other}' (built in: basic, empty; yours: {})", crate::bounce::templates().join(", "))))?,
     };
     s.replace_project(project, None);
     Ok(Value::Null)

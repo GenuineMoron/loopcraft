@@ -302,6 +302,7 @@ impl Renderer {
                 clips: Vec::new(),
                 automation: Vec::new(),
                 markers: Vec::new(),
+                info: Default::default(),
                 title: String::new(),
                 ..*project
             });

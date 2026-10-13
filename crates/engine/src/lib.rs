@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 pub mod arrange;
 pub mod autosave;
+pub mod bounce;
 pub mod catalog;
 mod commands;
 pub mod demo;
@@ -40,6 +41,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         recording::COMMANDS,
         routing::COMMANDS,
         library::COMMANDS,
+        bounce::COMMANDS,
         package::COMMANDS,
         pianoroll::COMMANDS,
     ]

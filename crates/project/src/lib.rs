@@ -129,6 +129,15 @@ pub struct Clip {
     pub muted: bool,
 }
 
+/// Who made the project and what they want remembered about it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectInfo {
+    pub author: String,
+    pub genre: String,
+    pub comments: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Marker {
     pub tick: Tick,
@@ -337,6 +346,7 @@ pub struct Project {
     pub automation: Vec<AutomationClip>,
     /// Named positions on the song's time line, sorted by tick.
     pub markers: Vec<Marker>,
+    pub info: ProjectInfo,
     /// Insert 0 is the master.
     pub mixer: Vec<Insert>,
 }
@@ -358,6 +368,7 @@ impl Default for Project {
             clips: Vec::new(),
             automation: Vec::new(),
             markers: Vec::new(),
+            info: ProjectInfo::default(),
             mixer: vec![Insert::default(); DEFAULT_INSERTS],
         };
         for (i, (name, kind)) in [("Kick", 0.0), ("Clap", 2.0), ("Hat", 3.0), ("Snare", 1.0)].into_iter().enumerate() {

@@ -453,6 +453,10 @@ impl LoopcraftApp {
             self.ask("Project title", &title, "options.project", json!({}));
             return;
         }
+        if id == "file.saveAsTemplate" {
+            self.ask("Template name", "", "file.saveAsTemplate", json!({}));
+            return;
+        }
         if id == "pattern.set" {
             let pattern = self.session.pattern;
             let name = self.session.project.patterns.get(pattern).map_or(String::new(), |p| p.name.clone());
