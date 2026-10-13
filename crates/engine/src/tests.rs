@@ -316,3 +316,34 @@ fn editing_several_notes_at_once() {
 fn notes_in(s: &Session, pattern: usize) -> Vec<(u32, u8, u32)> {
     s.project.patterns[pattern].notes[&1].iter().map(|n| (n.start, n.key, n.len)).collect()
 }
+
+#[test]
+fn automation_commands() {
+    let mut s = Session::default();
+    run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "filter"}));
+    let a = run(&mut s, "automation.add", json!({"target": {"type": "effect-param", "insert": 1, "slot": 0, "param": 1}, "place": true}));
+    assert_eq!((a["automation"].as_u64(), a["clip"].as_u64()), (Some(0), Some(0)));
+    assert_eq!(s.project.automation[0].name, "Filter Cutoff");
+    assert_eq!(s.project.clips[0].len, 4 * 384);
+    run(&mut s, "automation.points", json!({"automation": 0, "points": [[384, 1.0], [0, 0.0]]}));
+    assert_eq!(run(&mut s, "automation.point", json!({"automation": 0, "tick": 192, "value": 9}))["index"], 1);
+    run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": 9999, "value": 0.25}));
+    let pts: Vec<_> = s.project.automation[0].points.iter().map(|p| (p.tick, p.value)).collect();
+    assert_eq!(pts, [(0, 0.0), (384, 0.25), (384, 1.0)], "a moved point stops at its neighbour");
+    assert_eq!(s.project.automation[0].value_at(96.0), Some(0.0625));
+    run(&mut s, "automation.removePoint", json!({"automation": 0, "index": 1}));
+    run(&mut s, "automation.add", json!({"target": {"type": "channel-pan", "channel": 1}, "points": [[0, 0.5]]}));
+    run(&mut s, "playlist.addClip", json!({"automation": 1, "track": 3, "start": 0}));
+    run(&mut s, "automation.remove", json!({"automation": 0}));
+    assert_eq!(s.project.clips.len(), 1);
+    assert_eq!(s.project.clips[0].source, ClipSource::Automation { index: 0 });
+    for bad in [
+        json!({"target": {"type": "warp"}}),
+        json!({"target": {"type": "channel-volume", "channel": 99}}),
+        json!({"target": {"type": "effect-mix", "insert": 1, "slot": 5}}),
+        json!({}),
+    ] {
+        assert!(s.execute("automation.add", &bad).is_err(), "{bad}");
+    }
+    assert!(s.execute("playlist.addClip", &json!({"automation": 7, "start": 0})).is_err());
+}

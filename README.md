@@ -68,7 +68,10 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   instruments' notes ghosted behind.
 - **Arrange a song** in the playlist: pick a pattern, click it into place, drag clips between tracks,
   stretch or trim them, mute tracks. Audio files can be placed as clips too.
-- **Mix** on a mixer with a master and twenty insert tracks: faders, pan, mute, solo, peak meters, and
+- **Automate:** right-click a mixer fader for an automation clip, or make one for any channel or
+  mixer volume, pan, effect mix or effect knob through a command. Place it in the playlist, click to
+  add points, drag them, and playback follows the curve for as long as the clip lasts.
+ with a master and twenty insert tracks: faders, pan, mute, solo, peak meters, and
   up to ten effects per track.
 - **Six instruments:** a sampler (WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC, CAF), a
   three-oscillator synth with a resonant filter, a drum synthesiser (kick, snare, clap, hats, tom), a
@@ -144,7 +147,7 @@ it, checks its own work and exports it, using nothing but MCP. The details are i
 ## Roadmap
 
 The honest version: LoopCraft covers the core loop of making a track, which is a small part of what a
-mature workstation does. Still ahead are audio and MIDI recording, automation, a deeper piano roll,
+mature workstation does. Still ahead are audio recording, MIDI devices, deeper automation and piano roll,
 many more instruments and effects, compressed-audio export, third-party plugin hosting, the
 web app and installers. [ROADMAP.md](ROADMAP.md) has the milestones and our estimate of the distance;
 [docs/parity.md](docs/parity.md) is a generated list of which menu actions exist.

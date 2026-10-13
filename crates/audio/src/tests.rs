@@ -153,3 +153,26 @@ fn swing_delays_the_off_beat_sixteenths() {
     assert!((onset(0.0) as i64 - 1000).abs() < 12, "{}", onset(0.0));
     assert!((onset(1.0) as i64 - 1333).abs() < 12, "{}", onset(1.0));
 }
+
+#[test]
+fn automation_clips_drive_their_target_only_while_they_last() {
+    use loopcraft_project::{AutoPoint, AutomationClip, Target};
+    let mut p = Project { tempo: 120.0, ..Project::default() };
+    let ch = p.add_channel(Channel { plugin: Plugin::new(PluginKind::TripleOsc), insert: 1, volume: 1.0, ..Channel::default() });
+    let id = p.channels[ch].id;
+    p.patterns[0].notes.insert(id, vec![Note { len: 384 * 3, ..Note::default() }]);
+    p.clips.push(Clip { track: 0, start: 0, len: 384 * 3, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false });
+    // Bar 2 only: the insert fades from unity to silence across it.
+    p.automation.push(AutomationClip {
+        target: Target::InsertVolume { insert: 1 },
+        points: vec![AutoPoint { tick: 0, value: 0.8 }, AutoPoint { tick: 384, value: 0.0 }],
+        ..AutomationClip::default()
+    });
+    p.clips.push(Clip { track: 1, start: 384, len: 384, offset: 0, source: ClipSource::Automation { index: 0 }, muted: false });
+    let out = render_offline(Arc::new(p), bank(), 8000, PlayMode::Song, 0.0);
+    let level = |secs: f64| energy(&out, secs, secs + 0.2);
+    assert!(level(1.0) > 1.0, "bar 1 plays at the stored volume");
+    assert!(level(2.1) > level(3.0) * 4.0, "bar 2 fades");
+    assert!(level(3.7) < level(1.0) * 0.01, "nearly silent at the end of the fade: {} vs {}", level(3.7), level(1.0));
+    assert!(level(4.5) > level(1.0) * 0.5, "bar 3: the clip is over and the stored volume is back");
+}

@@ -3,7 +3,10 @@
 
 use loopcraft_audio::{PlayMode, render_offline, ticks_to_secs};
 use loopcraft_audiofile::{WavFormat, encode_wav};
-use loopcraft_project::{Channel, Clip, ClipSource, EffectSlot, Insert, Note, PPQ, Pattern, Plugin, PluginKind, Project, ROOT_KEY, Rgb, STEP, Track};
+use loopcraft_project::{
+    AutoPoint, AutomationClip, Channel, Clip, ClipSource, EffectSlot, Insert, Note, PPQ, Pattern, Plugin, PluginKind, Project, ROOT_KEY, Rgb, STEP, Target,
+    Track,
+};
 use serde_json::{Value, json};
 
 use crate::{Error, PROJECT_EXTENSION, Result, Session, Theme, View, demo};
@@ -134,6 +137,25 @@ pub const COMMANDS: &[Command] = &[
     cmd("playlist.removeClip", "Delete clip", "", "", "clip", playlist_remove_clip),
     cmd("playlist.track", "Track settings", "", "", "track, name?, muted?, color? (#rrggbb)", playlist_track),
     cmd("playlist.resetEmptyTracks", "Reset empty playlist tracks", "Tools/Reset empty playlist tracks", "", "", playlist_reset_empty),
+    cmd(
+        "automation.add",
+        "New automation clip",
+        "",
+        "",
+        "target ({type: channel-volume|channel-pan|insert-volume|insert-pan|effect-mix|effect-param, channel (id) | insert, slot?, param?}), name?, points? ([[tick, value 0–1], …]), place? (also put it on the first free playlist track)",
+        automation_add,
+    ),
+    cmd("automation.points", "Set automation points", "", "", "automation, points ([[tick, value 0–1], …])", automation_points),
+    cmd(
+        "automation.point",
+        "Add or move an automation point",
+        "",
+        "",
+        "automation, tick, value (0–1), index? (moves that point, kept between its neighbours; adds one when omitted)",
+        automation_point,
+    ),
+    cmd("automation.removePoint", "Delete automation point", "", "", "automation, index", automation_remove_point),
+    cmd("automation.remove", "Delete automation clip", "", "", "automation", automation_remove),
     cmd("mixer.set", "Mixer track settings", "", "", "insert?, name?, volume? (0–2, 1 = 0 dB), pan?, muted?, solo?, color?", mixer_set),
     cmd("mixer.select", "Select mixer track", "", "", "insert", mixer_select),
     cmd("mixer.addEffect", "Add effect", "", "", "insert?, kind (plugin id)", mixer_add_effect),
@@ -621,7 +643,11 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(missing("track", track));
     }
     let start = tick(p, "start").ok_or_else(|| Error::BadParam("'start' (ticks) is required".into()))?;
-    let (source, natural) = if p.get("audio").is_some() {
+    let (source, natural) = if p.get("automation").is_some() {
+        let i = index(p, "automation", 0)?;
+        let auto = s.project.automation.get(i).ok_or_else(|| missing("automation clip", i))?;
+        (ClipSource::Automation { index: i }, auto.end().max(s.project.bar_ticks()))
+    } else if p.get("audio").is_some() {
         let i = index(p, "audio", 0)?;
         let ch = s.project.channels.get(i).filter(|c| c.plugin.kind == PluginKind::Sampler).ok_or_else(|| Error::NotFound(format!("sampler channel {i}")))?;
         let secs = s.sample(&ch.plugin.sample).map_or(0.0, |b| b.frames() as f64 / f64::from(b.sample_rate.max(1)));
@@ -1051,4 +1077,123 @@ fn options_theme(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(other), _) => return Err(Error::BadParam(format!("theme '{other}' is not slate, dark or light"))),
     };
     Ok(json!({"theme": s.view.theme}))
+}
+
+// ---- automation ----
+
+fn points_of(p: &Value) -> Result<Vec<AutoPoint>> {
+    let bad = || Error::BadParam("'points' must be a list of [tick, value] pairs".into());
+    let mut points = p
+        .get("points")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?
+        .iter()
+        .map(|pair| match (pair.get(0).and_then(Value::as_f64), pair.get(1).and_then(Value::as_f64)) {
+            (Some(tick), Some(value)) => Ok(AutoPoint { tick: tick.clamp(0.0, f64::from(u32::MAX / 2)) as u32, value: (value as f32).clamp(0.0, 1.0) }),
+            _ => Err(bad()),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    points.sort_by_key(|pt| pt.tick);
+    Ok(points)
+}
+
+fn automation_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut AutomationClip> {
+    let i = need(p, "automation")? as usize;
+    s.edit().automation.get_mut(i).ok_or_else(|| missing("automation clip", i))
+}
+
+fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
+    let target: Target = serde_json::from_value(p.get("target").cloned().unwrap_or(Value::Null)).map_err(|e| Error::BadParam(format!("'target': {e}")))?;
+    let project = &s.project;
+    let channel_name =
+        |id: u32| project.channels.iter().find(|c| c.id == id).map(|c| c.name.clone()).ok_or_else(|| Error::NotFound(format!("channel id {id}")));
+    let insert_name = |i: usize| {
+        project
+            .mixer
+            .get(i)
+            .map(|m| if m.name.is_empty() { if i == 0 { "Master".to_string() } else { format!("Insert {i}") } } else { m.name.clone() })
+            .ok_or_else(|| missing("mixer track", i))
+    };
+    let slot = |i: usize, sl: usize| project.mixer.get(i).and_then(|m| m.effects.get(sl)).ok_or_else(|| missing("effect slot", sl));
+    let described = match &target {
+        Target::ChannelVolume { channel } => format!("{} volume", channel_name(*channel)?),
+        Target::ChannelPan { channel } => format!("{} pan", channel_name(*channel)?),
+        Target::InsertVolume { insert } => format!("{} volume", insert_name(*insert)?),
+        Target::InsertPan { insert } => format!("{} pan", insert_name(*insert)?),
+        Target::EffectMix { insert, slot: sl } => format!("{} mix", slot(*insert, *sl)?.plugin.kind.label()),
+        Target::EffectParam { insert, slot: sl, param } => {
+            let kind = slot(*insert, *sl)?.plugin.kind;
+            format!("{} {}", kind.label(), kind.params().get(*param).ok_or_else(|| missing("parameter", *param))?.name)
+        }
+    };
+    let bars = project.song_len().div_ceil(project.bar_ticks()).max(4) * project.bar_ticks();
+    let points = if p.get("points").is_some() { points_of(p)? } else { vec![AutoPoint { tick: 0, value: 0.8 }, AutoPoint { tick: bars, value: 0.8 }] };
+    let name = text(p, "name").map_or(described, |n| n.chars().take(64).collect());
+    let project = s.edit();
+    project.automation.push(AutomationClip { name, target, points, ..AutomationClip::default() });
+    let i = project.automation.len() - 1;
+    let mut out = json!({"automation": i});
+    if flag(p, "place") == Some(true) {
+        let used: Vec<usize> = project.clips.iter().map(|c| c.track).collect();
+        let track = (0..project.tracks.len()).find(|t| !used.contains(t)).unwrap_or(0);
+        out["clip"] = playlist_add_clip(s, &json!({"automation": i, "track": track, "start": 0}))?["clip"].clone();
+    }
+    Ok(out)
+}
+
+fn automation_points(s: &mut Session, p: &Value) -> Result<Value> {
+    let points = points_of(p)?;
+    automation_mut(s, p)?.points = points;
+    Ok(Value::Null)
+}
+
+fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
+    let (tick, value) = (need(p, "tick")?.clamp(0.0, f64::from(u32::MAX / 2)) as u32, (need(p, "value")? as f32).clamp(0.0, 1.0));
+    let points = &mut automation_mut(s, p)?.points;
+    let i = match p.get("index").filter(|v| !v.is_null()) {
+        Some(v) => {
+            let i = v.as_u64().map(|i| i as usize).filter(|i| *i < points.len()).ok_or_else(|| Error::NotFound(format!("point {v}")))?;
+            // A moved point stays between its neighbours, so indexes stay put during a drag.
+            let lo = i.checked_sub(1).and_then(|j| points.get(j)).map_or(0, |n| n.tick);
+            let hi = points.get(i + 1).map_or(u32::MAX / 2, |n| n.tick);
+            if let Some(pt) = points.get_mut(i) {
+                *pt = AutoPoint { tick: tick.clamp(lo, hi), value };
+            }
+            i
+        }
+        None => {
+            let at = points.iter().position(|n| n.tick > tick).unwrap_or(points.len());
+            points.insert(at, AutoPoint { tick, value });
+            at
+        }
+    };
+    Ok(json!({"index": i}))
+}
+
+fn automation_remove_point(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = need(p, "index")? as usize;
+    let points = &mut automation_mut(s, p)?.points;
+    if i >= points.len() {
+        return Err(missing("point", i));
+    }
+    points.remove(i);
+    Ok(Value::Null)
+}
+
+fn automation_remove(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = need(p, "automation")? as usize;
+    let project = s.edit();
+    if i >= project.automation.len() {
+        return Err(missing("automation clip", i));
+    }
+    project.automation.remove(i);
+    project.clips.retain(|c| c.source != ClipSource::Automation { index: i });
+    for clip in &mut project.clips {
+        if let ClipSource::Automation { index } = &mut clip.source
+            && *index > i
+        {
+            *index -= 1;
+        }
+    }
+    Ok(Value::Null)
 }

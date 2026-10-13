@@ -25,6 +25,12 @@ enum Drag {
     Resize {
         clip: usize,
     },
+    /// Dragging a point of an automation clip.
+    Point {
+        clip: usize,
+        automation: usize,
+        index: usize,
+    },
 }
 
 pub(crate) struct View {
@@ -33,11 +39,13 @@ pub(crate) struct View {
     pub scroll: f32,
     pub scroll_y: f32,
     drag: Option<Drag>,
+    /// The automation clip a click on the grid places, instead of the selected pattern.
+    pub source: Option<usize>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { px_per_tick: 0.165, scroll: 0.0, scroll_y: 0.0, drag: None }
+        View { px_per_tick: 0.165, scroll: 0.0, scroll_y: 0.0, drag: None, source: None }
     }
 }
 
@@ -45,6 +53,7 @@ fn clip_name(project: &Project, source: &ClipSource) -> (String, [u8; 3]) {
     match source {
         ClipSource::Pattern { index } => project.patterns.get(*index).map_or(("?".into(), [90, 90, 90]), |p| (p.name.clone(), p.color)),
         ClipSource::Audio { channel } => project.channels.iter().find(|c| c.id == *channel).map_or(("?".into(), [90, 90, 90]), |c| (c.name.clone(), c.color)),
+        ClipSource::Automation { index } => project.automation.get(*index).map_or(("?".into(), [90, 90, 90]), |a| (a.name.clone(), a.color)),
     }
 }
 
@@ -64,7 +73,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             break;
         }
         let resp = widgets::hit(app, ui, &format!("playlist.pattern{i}"), row, Sense::click(), "Pattern: click to select it, then click the grid to place it");
-        let selected = app.session.pattern == i;
+        let selected = app.session.pattern == i && app.playlist.source.is_none();
         p.rect_filled(
             row,
             2.0,
@@ -79,7 +88,46 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         p.rect_filled(Rect::from_min_size(row.min, vec2(4.0, row.height())), 1.0, t::rgb_of(pat.color));
         widgets::label(&p, row.shrink2(vec2(9.0, 0.0)), &pat.name, 11.0, if selected { t::TEXT() } else { t::TEXT_DIM() });
         if resp.clicked() {
+            app.playlist.source = None;
             app.exec("pattern.select", json!({"pattern": i}));
+        }
+    }
+    // Automation clips follow the patterns in the picker.
+    app.playlist.source = app.playlist.source.filter(|i| *i < project.automation.len());
+    for (i, auto) in project.automation.iter().enumerate() {
+        let row = Rect::from_min_size(picker.min + vec2(4.0, 12.0 + 21.0 * (project.patterns.len() + i) as f32), vec2(PICK_W - 8.0, 19.0));
+        if row.bottom() > picker.bottom() {
+            break;
+        }
+        let resp = widgets::hit(
+            app,
+            ui,
+            &format!("playlist.automation{i}"),
+            row,
+            Sense::click(),
+            "Automation clip: click to select it, then click the grid to place it; right-click to delete",
+        );
+        let selected = app.playlist.source == Some(i);
+        p.rect_filled(
+            row,
+            2.0,
+            if selected {
+                t::WINDOW_TITLE()
+            } else if resp.hovered() {
+                t::WINDOW()
+            } else {
+                t::INSET()
+            },
+        );
+        let mark = Rect::from_min_size(row.min, vec2(4.0, row.height()));
+        p.rect_filled(mark, 1.0, t::rgb_of(auto.color));
+        p.line_segment([mark.right_bottom() + vec2(4.0, -5.0), mark.right_top() + vec2(12.0, 5.0)], Stroke::new(1.3, t::rgb_of(auto.color)));
+        widgets::label(&p, Rect::from_min_max(row.min + vec2(22.0, 0.0), row.max), &auto.name, 11.0, if selected { t::TEXT() } else { t::TEXT_DIM() });
+        if resp.clicked() {
+            app.playlist.source = Some(i);
+        }
+        if resp.secondary_clicked() {
+            app.exec("automation.remove", json!({"automation": i}));
         }
     }
 
@@ -154,6 +202,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let clip_rect = |c: &loopcraft_project::Clip| {
         Rect::from_min_max(pos2(x_of(c.start as f32), y_of(c.track) + 1.0), pos2(x_of(c.end() as f32) - 1.0, y_of(c.track) + TRACK_H - 1.0))
     };
+    // Where an automation point sits inside its clip, and the value a height stands for.
+    let point_pos = |c: &loopcraft_project::Clip, cr: Rect, pt: &loopcraft_project::AutoPoint| {
+        pos2(x_of(c.start as f32 + pt.tick as f32 - c.offset as f32), cr.bottom() - 3.0 - (cr.height() - 16.0) * pt.value)
+    };
+    let value_at = |cr: Rect, y: f32| ((cr.bottom() - 3.0 - y) / (cr.height() - 16.0)).clamp(0.0, 1.0);
     for (i, clip) in project.clips.iter().enumerate() {
         let cr = clip_rect(clip);
         if !cr.intersects(grid) {
@@ -184,6 +237,23 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let inner = Rect::from_min_size(pos2(cr.left() - clip.offset as f32 * ppt, cr.top() + 12.0), vec2(len as f32 * ppt, cr.height() - 14.0));
             rack::mini_notes(&g.with_clip_rect(cr.intersect(grid)), inner, &notes, len, t::TEXT().gamma_multiply(0.85));
         }
+        if let ClipSource::Automation { index } = clip.source
+            && let Some(auto) = project.automation.get(index)
+        {
+            // The curve, held flat beyond its first and last points, with a handle on each point.
+            let c = g.with_clip_rect(cr.intersect(grid));
+            let handles: Vec<Pos2> = auto.points.iter().map(|pt| point_pos(clip, cr, pt)).collect();
+            let mut curve = handles.clone();
+            if let (Some(first), Some(last)) = (handles.first(), handles.last()) {
+                curve.insert(0, pos2(cr.left(), first.y));
+                curve.push(pos2(cr.right(), last.y));
+            }
+            c.add(Shape::line(curve, Stroke::new(1.5, t::TEXT())));
+            for h in handles {
+                c.circle_filled(h, 3.5, t::BORDER());
+                c.circle_filled(h, 2.5, t::TEXT());
+            }
+        }
     }
 
     // Playhead (the playlist follows song mode only).
@@ -211,7 +281,18 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         "Playlist: click to place the selected pattern, drag clips to move or resize, right-click to delete",
     );
     let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
+    // The automation point under a position: (clip, automation clip, point).
+    let point_at = |pos: Pos2| {
+        let (i, cr, c) = clip_at(pos)?;
+        let ClipSource::Automation { index } = c.source else { return None };
+        let near = project.automation.get(index)?.points.iter().position(|pt| point_pos(c, cr, pt).distance(pos) < 7.0)?;
+        Some((i, index, near))
+    };
     if resp.drag_started_by(egui::PointerButton::Primary)
+        && let Some((clip, automation, index)) = ui.input(|i| i.pointer.press_origin()).and_then(point_at)
+    {
+        app.playlist.drag = Some(Drag::Point { clip, automation, index });
+    } else if resp.drag_started_by(egui::PointerButton::Primary)
         && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         && let Some((i, cr, c)) = clip_at(origin)
     {
@@ -221,6 +302,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let (Some(drag), Some(pos)) = (app.playlist.drag, resp.interact_pointer_pos().filter(|_| resp.dragged())) {
         let key = app.drag_key("clip");
         match drag {
+            Drag::Point { clip, automation, index } => match project.clips.get(clip) {
+                Some(c) => {
+                    let tick = (tick_of(pos.x) - c.start as f32 + c.offset as f32).max(0.0);
+                    app.exec(
+                        "automation.point",
+                        json!({"automation": automation, "index": index, "tick": tick, "value": value_at(clip_rect(c), pos.y), "drag": key}),
+                    )
+                }
+                None => None,
+            },
             Drag::Move { clip, grab } => app.exec(
                 "playlist.setClip",
                 json!({"clip": clip, "start": snap(tick_of(pos.x) - grab + snap_to as f32 / 2.0, snap_to), "track": track_of(pos.y), "drag": key}),
@@ -240,20 +331,34 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let Some(pos) = resp.interact_pointer_pos() {
         if resp.clicked() {
             match clip_at(pos) {
-                Some((_, _, c)) => {
-                    if let ClipSource::Pattern { index } = c.source {
+                Some((_, cr, c)) => match c.source {
+                    ClipSource::Pattern { index } => {
+                        app.playlist.source = None;
                         app.exec("pattern.select", json!({"pattern": index}));
                     }
-                }
+                    // A click on an automation clip adds a point there.
+                    ClipSource::Automation { index } if point_at(pos).is_none() => {
+                        let tick = (tick_of(pos.x) - c.start as f32 + c.offset as f32).max(0.0);
+                        app.exec("automation.point", json!({"automation": index, "tick": tick, "value": value_at(cr, pos.y)}));
+                    }
+                    _ => {}
+                },
                 None => {
-                    app.exec("playlist.addClip", json!({"track": track_of(pos.y), "start": snap(tick_of(pos.x), snap_to)}));
+                    let mut params = json!({"track": track_of(pos.y), "start": snap(tick_of(pos.x), snap_to)});
+                    if let Some(automation) = app.playlist.source {
+                        params["automation"] = json!(automation);
+                    }
+                    app.exec("playlist.addClip", params);
                 }
             }
         }
-        if resp.secondary_clicked()
-            && let Some((i, _, _)) = clip_at(pos)
-        {
-            app.exec("playlist.removeClip", json!({"clip": i}));
+        if resp.secondary_clicked() {
+            // Right-click deletes the point under the pointer, else the clip.
+            if let Some((_, automation, index)) = point_at(pos) {
+                app.exec("automation.removePoint", json!({"automation": automation, "index": index}));
+            } else if let Some((i, _, _)) = clip_at(pos) {
+                app.exec("playlist.removeClip", json!({"clip": i}));
+            }
         }
     }
     if resp.hovered() {

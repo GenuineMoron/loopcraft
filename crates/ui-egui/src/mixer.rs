@@ -124,6 +124,16 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     widgets::meter(&p, Rect::from_min_max(pos2(travel.right() - 9.0, travel.top()), travel.right_bottom()), app.meters.get(i).copied().unwrap_or_default());
     let fader = Rect::from_min_max(travel.min, pos2(travel.right() - 11.0, travel.bottom()));
     let resp = widgets::hit(app, ui, &id("volume"), fader, Sense::click_and_drag(), "Mixer track volume: drag, double-click to reset");
+    let mut automate = false;
+    resp.context_menu(|ui| {
+        if ui.button("Create automation clip").clicked() {
+            automate = true;
+            ui.close();
+        }
+    });
+    if automate {
+        app.exec("automation.add", json!({"target": {"type": "insert-volume", "insert": i}, "place": true}));
+    }
     let pos = gain_to_fader(ins.volume);
     let cap = Rect::from_center_size(pos2(slot.center().x, travel.bottom() - 5.0 - (travel.height() - 10.0) * pos), vec2(15.0, 13.0));
     let cap_color = if i == 0 {

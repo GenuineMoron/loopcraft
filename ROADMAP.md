@@ -16,7 +16,7 @@ and most of the breadth is still ahead.
 | M7 | Instruments: sampler depth (loop points, time-stretch, slicing), FM, subtractive, wavetable and additive synths, multisample player (SoundFont 2), drum pads | Sampler, Triple Osc, Drum Synth, Pluck, FM Synth, Super Saw |
 | M8 | Files: project package with samples, MIDI import/export, FLAC/MP3/Ogg export, stems, templates, backups and crash recovery | WAV and MIDI export; import of MIDI and of WAV, AIFF, FLAC, MP3, Ogg, AAC, ALAC, CAF |
 | M9 | Recording: audio and MIDI input, metronome, count-in, loop recording, typing keyboard, controller linking | Metronome, typing keyboard, note recording into the playing pattern; no audio or MIDI-device input yet |
-| M10 | Automation: automation clips, LFO and envelope controllers, link any parameter, event editor | Not started |
+| M10 | Automation: automation clips, LFO and envelope controllers, link any parameter, event editor | Automation clips for channel and mixer volume and pan, effect mix and effect parameters, with point editing in the playlist; no controllers, tempo or instrument-parameter automation yet |
 | M11 | Browser depth: file tree, sample preview, drag and drop, search, presets, plugin database | Project and plugin lists only |
 | M12 | Third-party plugins: CLAP hosting first (open standard), then VST3 | Not started |
 | M13 | The web app (WebAssembly, Web Audio) | Core crates build for wasm32; no web shell yet |

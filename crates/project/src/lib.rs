@@ -110,6 +110,10 @@ pub enum ClipSource {
     Audio {
         channel: u32,
     },
+    /// Plays an automation clip: its curve drives its target while the clip lasts.
+    Automation {
+        index: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -123,6 +127,117 @@ pub struct Clip {
     pub source: ClipSource,
     #[serde(default)]
     pub muted: bool,
+}
+
+/// What an automation clip drives. Curve values are 0..1 and map onto the target's own range.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Target {
+    ChannelVolume {
+        channel: u32,
+    },
+    ChannelPan {
+        channel: u32,
+    },
+    InsertVolume {
+        insert: usize,
+    },
+    InsertPan {
+        insert: usize,
+    },
+    /// The dry/wet mix of an effect slot.
+    EffectMix {
+        insert: usize,
+        slot: usize,
+    },
+    EffectParam {
+        insert: usize,
+        slot: usize,
+        param: usize,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AutoPoint {
+    pub tick: Tick,
+    /// 0..1
+    pub value: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutomationClip {
+    pub name: String,
+    pub color: Rgb,
+    pub target: Target,
+    /// Sorted by tick; straight lines between points, flat before the first and after the last.
+    pub points: Vec<AutoPoint>,
+}
+
+impl Default for AutomationClip {
+    fn default() -> Self {
+        AutomationClip { name: "Automation".into(), color: [206, 150, 84], target: Target::InsertVolume { insert: 0 }, points: Vec::new() }
+    }
+}
+
+impl AutomationClip {
+    /// The curve's value at `tick`; `None` for a clip without points.
+    pub fn value_at(&self, tick: f64) -> Option<f32> {
+        let after = self.points.iter().position(|p| f64::from(p.tick) > tick);
+        let (a, b) = match after {
+            Some(0) => return self.points.first().map(|p| p.value),
+            None => return self.points.last().map(|p| p.value),
+            Some(i) => (self.points.get(i - 1)?, self.points.get(i)?),
+        };
+        let span = f64::from(b.tick - a.tick).max(1.0);
+        Some(a.value + (b.value - a.value) * ((tick - f64::from(a.tick)) / span) as f32)
+    }
+
+    pub fn end(&self) -> Tick {
+        self.points.last().map_or(0, |p| p.tick)
+    }
+}
+
+impl Project {
+    /// Writes an automation value (0..1) onto its target, in the target's own units.
+    pub fn apply_automation(&mut self, target: &Target, value: f32) {
+        let v = value.clamp(0.0, 1.0);
+        match *target {
+            Target::ChannelVolume { channel } => {
+                if let Some(c) = self.channels.iter_mut().find(|c| c.id == channel) {
+                    c.volume = v;
+                }
+            }
+            Target::ChannelPan { channel } => {
+                if let Some(c) = self.channels.iter_mut().find(|c| c.id == channel) {
+                    c.pan = v * 2.0 - 1.0;
+                }
+            }
+            Target::InsertVolume { insert } => {
+                // The fader law: 0.8 of the travel is unity.
+                if let Some(i) = self.mixer.get_mut(insert) {
+                    i.volume = (v / 0.8).powi(2);
+                }
+            }
+            Target::InsertPan { insert } => {
+                if let Some(i) = self.mixer.get_mut(insert) {
+                    i.pan = v * 2.0 - 1.0;
+                }
+            }
+            Target::EffectMix { insert, slot } => {
+                if let Some(fx) = self.mixer.get_mut(insert).and_then(|i| i.effects.get_mut(slot)) {
+                    fx.mix = v;
+                }
+            }
+            Target::EffectParam { insert, slot, param } => {
+                if let Some(fx) = self.mixer.get_mut(insert).and_then(|i| i.effects.get_mut(slot))
+                    && let Some(d) = fx.plugin.kind.params().get(param)
+                {
+                    fx.plugin.set(param, d.min + v * (d.max - d.min));
+                }
+            }
+        }
+    }
 }
 
 impl Clip {
@@ -191,6 +306,7 @@ pub struct Project {
     pub patterns: Vec<Pattern>,
     pub tracks: Vec<Track>,
     pub clips: Vec<Clip>,
+    pub automation: Vec<AutomationClip>,
     /// Insert 0 is the master.
     pub mixer: Vec<Insert>,
 }
@@ -210,6 +326,7 @@ impl Default for Project {
             patterns: vec![Pattern::default()],
             tracks: vec![Track::default(); DEFAULT_TRACKS],
             clips: Vec::new(),
+            automation: Vec::new(),
             mixer: vec![Insert::default(); DEFAULT_INSERTS],
         };
         for (i, (name, kind)) in [("Kick", 0.0), ("Clap", 2.0), ("Hat", 3.0), ("Snare", 1.0)].into_iter().enumerate() {

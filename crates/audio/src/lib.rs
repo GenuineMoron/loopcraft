@@ -182,6 +182,7 @@ impl Renderer {
                                 spans.push((index, a - start + offset, b - start + offset, start - offset));
                             }
                         }
+                        ClipSource::Automation { .. } => {}
                         ClipSource::Audio { channel } => {
                             let starts_now = start >= t0 && start < t1;
                             let resumes = self.seeked && start < t0 && end > t0;
@@ -249,6 +250,39 @@ impl Renderer {
         }
     }
 
+    /// The channels and mixer with the automation clips under the playhead applied, or `None`
+    /// when nothing is automated here (the usual case, which then costs nothing).
+    /// shortcut: clones channels and mixer once per block while automation plays; give targets
+    /// their own smoothed values if that shows up in profiles.
+    fn automated(&self, project: &Project) -> Option<(Vec<loopcraft_project::Channel>, Vec<loopcraft_project::Insert>)> {
+        if self.mode != PlayMode::Song {
+            return None;
+        }
+        let mut changed: Option<Project> = None;
+        for clip in project.clips.iter().filter(|c| !c.muted && !project.tracks.get(c.track).is_some_and(|t| t.muted)) {
+            let ClipSource::Automation { index } = clip.source else { continue };
+            let (start, end) = (f64::from(clip.start), f64::from(clip.end()));
+            if self.pos < start || self.pos >= end {
+                continue;
+            }
+            let Some(auto) = project.automation.get(index) else { continue };
+            let Some(value) = auto.value_at(self.pos - start + f64::from(clip.offset)) else { continue };
+            // Only what automation can touch is copied.
+            let scratch = changed.get_or_insert_with(|| Project {
+                channels: project.channels.clone(),
+                mixer: project.mixer.clone(),
+                patterns: Vec::new(),
+                tracks: Vec::new(),
+                clips: Vec::new(),
+                automation: Vec::new(),
+                title: String::new(),
+                ..*project
+            });
+            scratch.apply_automation(&auto.target, value);
+        }
+        changed.map(|p| (p.channels, p.mixer))
+    }
+
     /// Renders the next block into interleaved stereo `out` (`out.len() / 2` frames).
     pub fn render(&mut self, out: &mut [f32]) {
         let frames = out.len() / 2;
@@ -266,9 +300,11 @@ impl Renderer {
         }
 
         let project = self.project.clone();
+        let automated = self.automated(&project);
+        let (channels, mixer) = automated.as_ref().map_or((&project.channels[..], &project.mixer[..]), |a| (&a.0[..], &a.1[..]));
         let bufs = &mut self.bufs;
         self.voices.retain_mut(|v| {
-            let Some(ch) = project.channels.get(v.channel) else { return false };
+            let Some(ch) = channels.get(v.channel) else { return false };
             let (pl, pr) = pan_gains(ch.pan + v.pan);
             let gain = ch.volume.clamp(0.0, 2.0) * v.vel;
             let Some([l, r]) = bufs.get_mut(if ch.insert < inserts { ch.insert } else { 0 }) else { return false };
@@ -286,7 +322,7 @@ impl Renderer {
         let tempo = project.tempo;
         let Some((master, rest)) = self.bufs.split_first_mut() else { return };
         let strip = |index: usize, buf: &mut [Vec<f32>; 2], fx: &mut FxChain, peak: &mut [f32; 2]| {
-            let Some(ins) = project.mixer.get(index) else { return };
+            let Some(ins) = mixer.get(index) else { return };
             let [l, r] = buf;
             fx.process(&ins.effects, l, r, self.sample_rate, tempo);
             let (pl, pr) = pan_gains(ins.pan);
