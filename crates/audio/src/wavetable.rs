@@ -150,6 +150,10 @@ pub(crate) fn level(table: usize, inc: f32) -> Option<&'static Level> {
 /// Up to seven detuned, panned readers of one table level, with an LFO on the table position.
 pub(crate) struct Scanner {
     level: &'static Level,
+    /// The table, the fastest reader's increment and the pitch bend the level was picked for.
+    table: usize,
+    top: f32,
+    bend: f32,
     /// Phase, increment, left gain, right gain.
     voices: [(f32, f32, f32, f32); MAX_UNISON],
     count: usize,
@@ -165,7 +169,8 @@ impl Scanner {
         let inc = inc.clamp(0.0, 0.5);
         let count = (p.get(wt::UNISON) as usize + 1).min(MAX_UNISON);
         let (detune, spread) = (p.get(wt::DETUNE) * DETUNE, p.get(wt::SPREAD));
-        let level = level(p.get(wt::TABLE) as usize, inc * (1.0 + detune))?;
+        let (table, top) = (p.get(wt::TABLE) as usize, inc * (1.0 + detune));
+        let level = level(table, top)?;
         let amp = 0.35 / (count as f32).sqrt();
         let voices = std::array::from_fn(|i| {
             // -1..1 across the voices: the flattest is the leftmost.
@@ -176,6 +181,9 @@ impl Scanner {
         // The LFO is a triangle starting at its centre, going up.
         Some(Scanner {
             level,
+            table,
+            top,
+            bend: 1.0,
             voices,
             count,
             position: p.get(wt::POSITION),
@@ -185,7 +193,13 @@ impl Scanner {
         })
     }
 
-    pub fn next(&mut self) -> (f32, f32) {
+    /// `bend` is the pitch ratio of a glide (1 = the note's own pitch).
+    pub fn next(&mut self, bend: f32) -> (f32, f32) {
+        // A bent note moves to the level whose harmonics fit under Nyquist at its new pitch.
+        if bend != self.bend {
+            self.bend = bend;
+            self.level = level(self.table, self.top * bend).unwrap_or(self.level);
+        }
         self.lfo = (self.lfo + self.lfo_inc).fract();
         let sweep = 1.0 - 4.0 * (self.lfo - 0.5).abs();
         let scan = (self.position + self.lfo_depth * sweep * 0.5).clamp(0.0, 1.0) * (FRAMES - 1) as f32;
@@ -206,7 +220,7 @@ impl Scanner {
             let s = lower + (upper - lower) * blend;
             l += s * *left;
             r += s * *right;
-            *phase = (*phase + *inc).fract();
+            *phase = (*phase + *inc * bend).fract();
         }
         (l, r)
     }

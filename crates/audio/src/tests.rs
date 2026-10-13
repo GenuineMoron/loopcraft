@@ -545,3 +545,86 @@ fn stretched_audio_is_made_once_and_remade_when_the_tempo_changes() {
     r.set_bank(b);
     assert!(r.stretched.get(ch).is_none());
 }
+
+// ---- per-note pan, fine pitch, mute and slide ----
+
+/// One bar at 120 bpm of a pure tone (FM with no modulation) playing `notes`.
+fn tone(notes: Vec<Note>) -> AudioBuffer {
+    let mut p = Project { tempo: 120.0, ..Project::default() };
+    let ch = p.add_channel(Channel { plugin: plugin_with(PluginKind::Fm, &[(1, 0.0)]), ..Channel::default() });
+    p.patterns[0].notes = [(p.channels[ch].id, notes)].into();
+    render_offline(Arc::new(p), bank(), 44100, PlayMode::Pattern(0), 0.0)
+}
+
+fn held(key: u8) -> Note {
+    Note { key, len: PPQ * 4, ..Note::default() }
+}
+
+fn near(hz: f64, want: f64) -> bool {
+    (hz / want - 1.0).abs() < 0.01
+}
+
+#[test]
+fn a_note_pans_tunes_by_cents_and_is_silent_when_muted() {
+    let plain = tone(vec![held(69)]);
+    assert!(near(hz(&plain, 0.5, 1.5), 440.0) && plain.channels[0] == plain.channels[1], "{}", hz(&plain, 0.5, 1.5));
+
+    let right = tone(vec![Note { pan: 1.0, ..held(69) }]);
+    assert!(energy(&right, 0.5, 1.5) == 0.0 && right.channels[1] == plain.channels[1], "panned hard right, the left side is silent");
+
+    // Cents beyond a semitone (a hand-edited file) count as one.
+    for (fine, want) in [(100.0, 466.16), (-50.0, 427.47), (1e9, 466.16)] {
+        let out = tone(vec![Note { fine, ..held(69) }]);
+        assert!(near(hz(&out, 0.5, 1.5), want), "{fine} cents: {}", hz(&out, 0.5, 1.5));
+    }
+
+    assert_eq!(tone(vec![Note { muted: true, ..held(69) }]).peak(), 0.0);
+    assert_eq!(tone(vec![held(69), Note { muted: true, ..held(81) }]), plain, "a muted note leaves the others as they were");
+}
+
+#[test]
+fn a_slide_note_glides_the_held_note_to_its_key_without_a_click() {
+    // A3 held for the bar; from beat 2 a slide takes one beat to reach A4.
+    let slide = Note { start: PPQ, len: PPQ, slide: true, ..held(69) };
+    let out = tone(vec![held(57), slide.clone()]);
+    assert!(near(hz(&out, 0.1, 0.45), 220.0), "its own pitch first: {}", hz(&out, 0.1, 0.45));
+    let rising = [hz(&out, 0.5, 0.75), hz(&out, 0.75, 1.0)];
+    assert!(220.0 < rising[0] && rising[0] < rising[1] && rising[1] < 440.0, "then it rises: {rising:?}");
+    assert!(near(hz(&out, 1.1, 1.9), 440.0), "and stays on the slide's key: {}", hz(&out, 1.1, 1.9));
+    // No step is steeper than the final tone's, and no second voice started: the level is one note's.
+    let sr = 44100;
+    let step = |from: usize, to: usize| biggest_step(&out.channels[0][from..to]);
+    assert!(step(sr / 2, sr) <= step(sr, sr * 3 / 2) * 1.01, "{} vs {}", step(sr / 2, sr), step(sr, sr * 3 / 2));
+    assert!((energy(&out, 1.0, 1.5) / energy(&tone(vec![held(69)]), 1.0, 1.5) - 1.0).abs() < 0.05);
+
+    assert_eq!(tone(vec![slide.clone()]).peak(), 0.0, "a slide with nothing to bend is silent");
+    // A note that ended before the slide, and one that starts after it began, keep their pitch.
+    let apart = tone(vec![Note { len: PPQ / 2, ..held(57) }, slide.clone(), Note { start: PPQ * 2, len: PPQ * 2, ..held(57) }]);
+    assert!(near(hz(&apart, 1.1, 1.9), 220.0), "{}", hz(&apart, 1.1, 1.9));
+    // Sliding back to the note's own key lands on it.
+    let back = tone(vec![held(57), Note { len: PPQ / 2, ..slide }, Note { start: PPQ * 2, len: PPQ / 2, slide: true, ..held(57) }]);
+    assert!(near(hz(&back, 1.4, 1.9), 220.0), "{}", hz(&back, 1.4, 1.9));
+}
+
+#[test]
+fn every_generator_survives_a_slide_and_a_bent_string_rings_in_tune() {
+    for kind in PluginKind::ALL.iter().filter(|k| k.is_generator() && **k != PluginKind::Sampler) {
+        let mut p = Project::default();
+        let ch = p.add_channel(Channel { plugin: Plugin::new(*kind), ..Channel::default() });
+        // To the top of the keyboard and back to the bottom: further than a voice may bend.
+        let slides = [(PPQ, 127), (PPQ * 2, 0)].map(|(start, key)| Note { start, key, len: PPQ / 2, slide: true, ..Note::default() });
+        p.patterns[0].notes = [(p.channels[ch].id, [held(60)].into_iter().chain(slides).collect())].into();
+        let out = render_offline(Arc::new(p), bank(), 22050, PlayMode::Pattern(0), 0.5);
+        assert!(out.channels.iter().flatten().all(|s| s.is_finite()) && out.peak() <= 1.0 && energy(&out, 0.6, 0.9) > 0.0, "{kind:?}");
+    }
+    // A plucked A3 at 44.1 kHz repeats every 200 frames; an octave up, every 100.
+    let alike = |semis: f32| {
+        let ch = Channel { plugin: Plugin::new(PluginKind::Pluck), ..Channel::default() };
+        let mut v = voice::Voice::new(0, &ch, &bank(), None, 44100.0, 57, 1.0, 0.0, 0, f64::INFINITY, 0.0).unwrap();
+        v.tune(semis);
+        let x: Vec<f32> = std::iter::from_fn(|| v.next()).take(8000).map(|(l, _)| l).skip(2000).collect();
+        [100, 200].map(|lag| x.iter().zip(&x[lag..]).map(|(a, b)| a * b).sum::<f32>() / x.iter().map(|a| a * a).sum::<f32>())
+    };
+    let (plain, bent) = (alike(0.0), alike(12.0));
+    assert!(plain[1] > 0.8 && plain[0] < 0.5 && bent[0] > 0.8, "{plain:?} {bent:?}");
+}

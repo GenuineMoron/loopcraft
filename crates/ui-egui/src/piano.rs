@@ -1,8 +1,9 @@
 //! The piano roll for the selected channel in the selected pattern. The strip along the top picks
-//! the tool (draw, paint, delete, select, slice) and the scale to highlight; with the draw tool,
-//! click to add a note, drag to move, drag the right edge to resize. Right-click deletes a note,
-//! or opens the note tools on empty space; the lane at the bottom edits velocity. Other channels'
-//! notes show through as ghosts.
+//! the tool (draw, paint, delete, mute, select, slice), the scale to highlight and whether the
+//! other channels' notes show through as ghosts; with the draw tool, click to add a note, drag to
+//! move, drag the right edge to resize. Right-click deletes a note, or opens the note tools on
+//! empty space; the lane at the bottom edits velocity, pan or fine pitch. Muted notes are hollow,
+//! slide notes carry a ramp.
 
 use egui::{Align2, Color32, Key, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
 use loopcraft_engine::pianoroll::{CHORDS, SCALES, in_scale};
@@ -31,18 +32,73 @@ pub(crate) enum Tool {
     Draw,
     Paint,
     Delete,
+    Mute,
     Select,
     Slice,
 }
 
 /// Each tool with its automation name and hint.
-const TOOLS: [(Tool, &str, &str); 5] = [
+const TOOLS: [(Tool, &str, &str); 6] = [
     (Tool::Draw, "draw", "Draw: click to add a note, drag to move it or its right edge to resize"),
     (Tool::Paint, "paint", "Paint: drag to lay down a run of notes on the snap grid"),
     (Tool::Delete, "delete", "Delete: click or drag over notes to remove them"),
+    (Tool::Mute, "mute", "Mute: click a note to silence it or bring it back"),
     (Tool::Select, "select", "Select: drag a box around notes, click one to pick it"),
     (Tool::Slice, "slice", "Slice: click a note to cut it in two"),
 ];
+
+/// Semitone moves of the selection: shortcut, automation name and menu label.
+const TRANSPOSE: [(Modifiers, Key, i32, &str, &str); 4] = [
+    (Modifiers::COMMAND, Key::ArrowUp, 12, "octaveUp", "Octave up (Ctrl+Up)"),
+    (Modifiers::COMMAND, Key::ArrowDown, -12, "octaveDown", "Octave down (Ctrl+Down)"),
+    (Modifiers::SHIFT, Key::ArrowUp, 1, "semitoneUp", "Semitone up (Shift+Up)"),
+    (Modifiers::SHIFT, Key::ArrowDown, -1, "semitoneDown", "Semitone down (Shift+Down)"),
+];
+
+/// What the lane under the grid edits.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Lane {
+    #[default]
+    Velocity,
+    Pan,
+    Fine,
+}
+
+impl Lane {
+    const ALL: [Lane; 3] = [Lane::Velocity, Lane::Pan, Lane::Fine];
+
+    /// The label and the automation name.
+    fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Lane::Velocity => ("Velocity", "velocity"),
+            Lane::Pan => ("Pan", "pan"),
+            Lane::Fine => ("Fine pitch", "fine"),
+        }
+    }
+
+    /// Pan and pitch rest in the middle of the lane.
+    fn bipolar(self) -> bool {
+        self != Lane::Velocity
+    }
+
+    /// The note's value as a height in the lane, 0..1.
+    fn frac(self, n: &Note) -> f32 {
+        match self {
+            Lane::Velocity => n.vel,
+            Lane::Pan => (n.pan + 1.0) / 2.0,
+            Lane::Fine => (n.fine + 100.0) / 200.0,
+        }
+    }
+
+    /// The command that gives note `index` the value at height `frac`.
+    fn set(self, index: usize, frac: f32) -> (&'static str, Value) {
+        match self {
+            Lane::Velocity => ("note.set", json!({"index": index, "vel": frac})),
+            Lane::Pan => ("note.set", json!({"index": index, "pan": frac * 2.0 - 1.0})),
+            Lane::Fine => ("note.fine", json!({"indexes": [index], "cents": (frac * 200.0 - 100.0).round()})),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Drag {
@@ -83,6 +139,9 @@ pub(crate) struct View {
     pub scale: usize,
     /// The highlighted scale's root, 0 (C) to 11 (B).
     pub root: u8,
+    pub lane: Lane,
+    /// Whether the pattern's other channels show behind the grid.
+    pub ghosts: bool,
 }
 
 impl Default for View {
@@ -99,6 +158,8 @@ impl Default for View {
             tool: Tool::default(),
             scale: 0,
             root: 0,
+            lane: Lane::default(),
+            ghosts: true,
         }
     }
 }
@@ -107,6 +168,11 @@ impl View {
     /// The highlighted scale as its command name and tones; `None` when off.
     fn highlighted(&self) -> Option<(&'static str, &'static [u8])> {
         SCALES.get(self.scale.checked_sub(1)?).copied()
+    }
+
+    /// The selection when note `i` is part of it, that note alone otherwise.
+    fn group(&self, i: usize) -> Vec<usize> {
+        if self.selected.contains(&i) { self.selected.clone() } else { vec![i] }
     }
 }
 
@@ -147,6 +213,11 @@ fn tool_glyph(p: &egui::Painter, tool: Tool, rect: Rect, color: Color32) {
             seg(at(-0.6, -0.6), at(0.6, 0.6));
             seg(at(-0.6, 0.6), at(0.6, -0.6));
         }
+        // A note struck through.
+        Tool::Mute => {
+            p.rect_stroke(Rect::from_min_max(at(-0.8, -0.3), at(0.8, 0.3)), 1.0, stroke, egui::StrokeKind::Inside);
+            seg(at(-0.6, 0.8), at(0.6, -0.8));
+        }
         // The corners of a selection box.
         Tool::Select => {
             for (x, y) in [(-0.75, -0.6), (0.75, -0.6), (0.75, 0.6), (-0.75, 0.6)] {
@@ -169,6 +240,16 @@ fn strip_button(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, re
     let resp = widgets::hit(app, ui, id, rect, Sense::click(), hint);
     widgets::button_face(p, rect, &resp, t::BUTTON(), active);
     resp
+}
+
+/// A menu entry agents can click as `piano.menu.<id>`; choosing it closes the menu.
+fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, label: &str) -> bool {
+    let button = ui.button(label);
+    app.register(&format!("piano.menu.{id}"), button.rect);
+    if button.clicked() {
+        ui.close();
+    }
+    button.clicked()
 }
 
 /// Where a click (forwards) or right-click (back) takes position `at` of `len` choices.
@@ -253,9 +334,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     // Corner: which channel is being edited.
     widgets::label(&p, Rect::from_min_max(pos2(rect.left() + 6.0, ruler.top()), pos2(keys.right(), ruler.bottom())), &ch.name, 11.0, t::ACCENT());
-    widgets::label(&p, Rect::from_min_max(pos2(rect.left() + 6.0, lane.top()), pos2(keys.right(), lane.top() + 18.0)), "Velocity", 10.0, t::TEXT_DIM());
 
-    // Tool strip: the tools, then the scale to highlight.
+    // Tool strip: the tools, the scale to highlight, the ghost notes.
     p.line_segment([strip.left_bottom(), strip.right_bottom()], line(t::BORDER()));
     let mut x = strip.left() + 6.0;
     let mut cell = |w: f32| {
@@ -298,6 +378,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     if let Some(next) = cycled(&scale_keys[1], app.piano.scale, SCALES.len() + 1) {
         app.piano.scale = next;
+    }
+    cell(8.0);
+    let (r, ghosts) = (cell(54.0), app.piano.ghosts);
+    let resp = strip_button(app, ui, &p, "piano.ghosts", r, ghosts, "Ghost notes: show the pattern's other channels faintly behind the grid");
+    p.text(r.center(), Align2::CENTER_CENTER, "Ghosts", font(11.0), if ghosts { t::TEXT_DARK() } else { t::TEXT() });
+    if resp.clicked() {
+        app.piano.ghosts = !ghosts;
     }
     let tool = app.piano.tool;
 
@@ -372,7 +459,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     // Ghost notes, then this channel's notes.
-    if let Some(pat) = pat {
+    if let Some(pat) = pat.filter(|_| app.piano.ghosts) {
         for n in pat.notes.iter().filter(|(id, _)| **id != ch.id).flat_map(|(_, ns)| ns) {
             g.rect_filled(note_rect(n), 2.0, t::TEXT_DIM().gamma_multiply(0.22));
         }
@@ -386,20 +473,40 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let v = p.with_clip_rect(lane);
     v.rect_filled(lane, 0.0, t::INSET());
     v.line_segment([lane.left_top(), lane.right_top()], line(t::BORDER()));
+    // The lane shows one value per note as a stem: from the bottom, or from the centre line.
+    let kind = app.piano.lane;
+    let lane_y = |frac: f32| lane.bottom() - (lane.height() - 6.0) * frac;
+    let rest = lane_y(if kind.bipolar() { 0.5 } else { 0.0 });
+    if kind.bipolar() {
+        v.line_segment([pos2(lane.left(), rest), pos2(lane.right(), rest)], line(t::GRID_LINE()));
+    }
     for (i, n) in notes.iter().enumerate() {
         let nr = note_rect(n);
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
-        widgets::raised(&g, nr, 3.0, color.gamma_multiply(0.55 + 0.45 * n.vel), false);
+        let fill = color.gamma_multiply(0.55 + 0.45 * n.vel);
+        // A muted note is hollow and dim, in the grid and in the lane.
+        let (ink, stem) = if n.muted { (fill, color.gamma_multiply(0.4)) } else { (t::TEXT_DARK(), color) };
+        if n.muted {
+            g.rect_filled(nr, 3.0, fill.gamma_multiply(0.12));
+            g.rect_stroke(nr, 3.0, line(fill.gamma_multiply(0.7)), egui::StrokeKind::Inside);
+        } else {
+            widgets::raised(&g, nr, 3.0, fill, false);
+        }
         if app.piano.selected.contains(&i) {
             g.rect_stroke(nr, 3.0, Stroke::new(1.5, egui::Color32::WHITE), egui::StrokeKind::Inside);
         }
+        let inside = g.with_clip_rect(nr.intersect(grid));
         if nr.width() > 26.0 {
-            g.with_clip_rect(nr.intersect(grid)).text(nr.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, key_name(n.key), font(9.0), t::TEXT_DARK());
+            inside.text(nr.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, key_name(n.key), font(9.0), ink);
         }
-        let x = x_of(n.start as f32);
-        let top = lane.bottom() - (lane.height() - 6.0) * n.vel;
-        v.line_segment([pos2(x, lane.bottom()), pos2(x, top)], Stroke::new(2.0, color));
-        v.circle_filled(pos2(x, top), 3.0, color);
+        if n.slide {
+            // A ramp at the note's end: this one bends the notes it meets.
+            let (right, mid, s) = (nr.right() - 3.0, nr.center().y, 3.5);
+            inside.add(Shape::convex_polygon(vec![pos2(right - 2.0 * s, mid + s), pos2(right, mid - s), pos2(right, mid + s)], ink, Stroke::NONE));
+        }
+        let (x, top) = (x_of(n.start as f32), lane_y(kind.frac(n).clamp(0.0, 1.0)));
+        v.line_segment([pos2(x, rest), pos2(x, top)], Stroke::new(2.0, stem));
+        v.circle_filled(pos2(x, top), 3.0, stem);
     }
 
     // Playhead (pattern mode: the pattern is what plays).
@@ -423,7 +530,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         grid,
         Sense::click_and_drag(),
         &format!(
-            "{hint}. Right-click a note to delete it, empty space for the note tools. Ctrl+drag selects, Shift+click adds to the selection, Alt ignores snap"
+            "{hint}. Right-click a note to delete it, empty space for the note tools. Ctrl+drag selects, Shift+click adds to the selection, Alt ignores snap. \
+             Ctrl+Up/Down moves the selection an octave, Shift+Up/Down a semitone"
         ),
     );
     let note_at = |pos: Pos2| notes.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(pos));
@@ -448,7 +556,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 }
             }
             // Handled with the drag below: every note the pointer crosses goes.
-            (Tool::Delete, _) | (Tool::Slice, None) => {}
+            (Tool::Delete, _) | (Tool::Slice | Tool::Mute, None) => {}
+            // A selected note takes the selection with it.
+            (Tool::Mute, Some((i, _))) => {
+                app.exec("note.mute", json!({"channel": channel, "indexes": app.piano.group(i)}));
+            }
             (Tool::Slice, Some((i, n))) => {
                 // On the grid when that falls inside the note, where the pointer is otherwise.
                 let (exact, snapped) = (tick_of(origin.x) as u32, snap(tick_of(origin.x) + snap_to as f32 / 2.0, snap_to));
@@ -570,8 +682,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let on_note = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked()).and_then(note_at).map(|(i, _)| i);
     if let Some(i) = on_note {
         // Right-clicking one of several selected notes deletes them all.
-        let group = std::mem::take(&mut app.piano.selected);
-        app.exec("note.removeMany", json!({"channel": channel, "indexes": if group.contains(&i) { group } else { vec![i] }}));
+        let group = app.piano.group(i);
+        app.piano.selected.clear();
+        app.exec("note.removeMany", json!({"channel": channel, "indexes": group}));
     }
 
     // Note tools: a right-click on empty space opens them; they act on the selection.
@@ -583,16 +696,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         None
     };
     let mut action: Option<(&str, Value)> = None;
-    let mut select_all = false;
+    let (mut select_all, mut invert) = (false, false);
     egui::Popup::context_menu(&resp).open_memory(open).show(|ui| {
-        let mut item = |ui: &mut Ui, id: &str, label: &str| {
-            let button = ui.button(label);
-            app.register(&format!("piano.menu.{id}"), button.rect);
-            if button.clicked() {
-                ui.close();
-            }
-            button.clicked()
-        };
+        let mut item = |ui: &mut Ui, id: &str, label: &str| menu_item(app, ui, id, label);
         if item(ui, "quantize", "Quantize") {
             action = Some(("note.quantize", json!({"grid": tool_grid})));
         }
@@ -628,7 +734,24 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             None => drop(ui.add_enabled(false, egui::Button::new("Snap to scale (pick a scale above)"))),
         }
         ui.separator();
+        for (id, label, command) in [("mute", "Mute or unmute", "note.mute"), ("slide", "Slide on or off", "note.slide")] {
+            if item(ui, id, label) {
+                action = Some((command, json!({})));
+            }
+        }
+        if item(ui, "length", "Length to grid") {
+            action = Some(("note.setLength", json!({"len": tool_grid})));
+        }
+        ui.menu_button("Transpose", |ui| {
+            for (.., semitones, id, label) in TRANSPOSE {
+                if item(ui, &format!("transpose.{id}"), label) {
+                    action = Some(("note.transpose", json!({"semitones": semitones})));
+                }
+            }
+        });
+        ui.separator();
         select_all = item(ui, "selectAll", "Select all");
+        invert = item(ui, "invertSelection", "Invert selection");
     });
     if let Some((command, params)) = action {
         app.note_tool(command, params);
@@ -637,6 +760,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if ui.rect_contains_pointer(rect) && !ui.ctx().egui_wants_keyboard_input() {
         let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
         select_all |= pressed(Modifiers::COMMAND, Key::A);
+        invert |= pressed(Modifiers::COMMAND, Key::I);
         if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
             let group = std::mem::take(&mut app.piano.selected);
             if !group.is_empty() {
@@ -650,30 +774,44 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.note_tool("note.legato", json!({}));
         }
         // Ctrl moves by an octave, Shift by a semitone.
-        for (modifiers, key, dkey) in [
-            (Modifiers::COMMAND, Key::ArrowUp, 12),
-            (Modifiers::COMMAND, Key::ArrowDown, -12),
-            (Modifiers::SHIFT, Key::ArrowUp, 1),
-            (Modifiers::SHIFT, Key::ArrowDown, -1),
-        ] {
+        for (modifiers, key, semitones, ..) in TRANSPOSE {
             if pressed(modifiers, key) {
-                app.note_tool("note.edit", json!({"dkey": dkey}));
+                app.note_tool("note.transpose", json!({"semitones": semitones}));
             }
         }
     }
     if select_all {
         app.piano.selected = (0..notes.len()).collect();
+    } else if invert {
+        app.piano.selected = (0..notes.len()).filter(|i| !app.piano.selected.contains(i)).collect();
     }
     app.preview(held_key.or(held_note));
 
-    // Velocity lane: drag near a note's stem.
-    let resp = widgets::hit(app, ui, "piano.velocity", lane, Sense::click_and_drag(), "Velocity: drag a note's handle up or down");
+    // Lane: its corner key picks what it edits; drag near a note's stem to set that.
+    let (label, name) = kind.names();
+    let corner = Rect::from_min_size(pos2(rect.left() + 4.0, lane.top() + 4.0), vec2(KEYS_W - 8.0, 18.0));
+    let resp = strip_button(app, ui, &p, "piano.lane.kind", corner, false, "What the lane's stems edit");
+    p.text(corner.center(), Align2::CENTER_CENTER, label, font(10.5), t::TEXT());
+    egui::Popup::menu(&resp).show(|ui| {
+        for l in Lane::ALL {
+            let (label, name) = l.names();
+            if menu_item(app, ui, &format!("lane.{name}"), label) {
+                app.piano.lane = l;
+            }
+        }
+    });
+    let resp = widgets::hit(app, ui, "piano.lane", lane, Sense::click_and_drag(), &format!("{label}: drag a note's handle up or down"));
     if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged())
         && let Some((i, _)) =
             notes.iter().enumerate().map(|(i, n)| (i, (x_of(n.start as f32) - pos.x).abs())).filter(|(_, d)| *d < 10.0).min_by(|a, b| a.1.total_cmp(&b.1))
     {
-        let key = app.drag_key("velocity");
-        app.exec("note.set", json!({"channel": channel, "index": i, "vel": (lane.bottom() - pos.y) / (lane.height() - 6.0), "drag": key}));
+        let frac = ((lane.bottom() - pos.y) / (lane.height() - 6.0)).clamp(0.0, 1.0);
+        // Near the centre line, pan and pitch settle on it.
+        let (command, mut params) = kind.set(i, if kind.bipolar() && (frac - 0.5).abs() < 0.05 { 0.5 } else { frac });
+        params["channel"] = json!(channel);
+        // One undo step per drag.
+        params["drag"] = json!(app.drag_key(name));
+        app.exec(command, params);
     }
 
     if rect.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::ZERO)) && ui.rect_contains_pointer(rect) {

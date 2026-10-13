@@ -30,11 +30,18 @@ pub struct Note {
     pub vel: f32,
     /// -1..1
     pub pan: f32,
+    /// Fine pitch in cents, -100..100.
+    pub fine: f32,
+    /// A muted note stays in the pattern but makes no sound.
+    pub muted: bool,
+    /// A slide note starts no sound of its own: it glides the notes its channel is holding to
+    /// its key over its length.
+    pub slide: bool,
 }
 
 impl Default for Note {
     fn default() -> Self {
-        Note { start: 0, len: STEP, key: ROOT_KEY, vel: 0.78, pan: 0.0 }
+        Note { start: 0, len: STEP, key: ROOT_KEY, vel: 0.78, pan: 0.0, fine: 0.0, muted: false, slide: false }
     }
 }
 

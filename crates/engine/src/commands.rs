@@ -904,7 +904,7 @@ fn file_import_midi(s: &mut Session, p: &Value) -> Result<Value> {
             track
                 .notes
                 .iter()
-                .map(|n| Note { start: scale(n.start), len: scale(n.len).max(1), key: n.key.min(127), vel: f32::from(n.vel) / 127.0, pan: 0.0 })
+                .map(|n| Note { start: scale(n.start), len: scale(n.len).max(1), key: n.key.min(127), vel: f32::from(n.vel) / 127.0, ..Note::default() })
                 .collect(),
         );
         channels.push(index);

@@ -9,6 +9,8 @@ use loopcraft_project::{Channel, Plugin, PluginKind, drum, osc3, sampler, waveta
 use crate::wavetable::Scanner;
 use crate::{SampleBank, cutoff_hz, key_ratio};
 
+/// The furthest a glide bends a voice from its own key, in semitones.
+const MAX_BEND: f32 = 48.0;
 /// How long the step at a loop seam takes to fade out, in seconds.
 const SEAM_SECS: f32 = 0.005;
 
@@ -67,7 +69,7 @@ impl Playhead {
         }
     }
 
-    fn next(&mut self) -> Option<(f32, f32)> {
+    fn next(&mut self, bend: f32) -> Option<(f32, f32)> {
         if let Some((a, b, bounce)) = self.looped {
             let (over, under) = (self.step > 0.0 && self.pos >= b, self.step < 0.0 && self.pos < a);
             if over || under {
@@ -103,7 +105,7 @@ impl Playhead {
             gain *= (self.age * self.fade).min(out).min(1.0);
             self.age += 1.0;
         }
-        self.pos += self.step;
+        self.pos += self.step * f64::from(bend);
         Some((l * gain, r * gain))
     }
 }
@@ -130,6 +132,9 @@ enum Source {
         feedback: f32,
         damp: f32,
         last: f32,
+        /// How far the output is between the string's last two steps (0..1), and those steps.
+        phase: f32,
+        out: (f32, f32),
     },
     /// Two-operator FM: phases and increments of carrier and modulator.
     Fm {
@@ -160,6 +165,11 @@ pub(crate) struct Voice {
     env: Option<Env>,
     /// Fast fade-out (transport stop): current gain and its per-sample decrement.
     fade: Option<(f32, f32)>,
+    /// Pitch bend: semitones from the note's own key and the ratio that makes.
+    bend: f32,
+    ratio: f32,
+    /// The glide under way: frames until it starts, where it ends and semitones per frame (0 = none).
+    glide: (usize, f32, f32),
     sample_rate: f32,
     src: Source,
 }
@@ -226,7 +236,10 @@ impl Voice {
                 let mut noise = Noise(u32::from(key) * 7919 + 1);
                 let line = (0..len).map(|_| noise.next()).collect();
                 let env = Env::new(Adsr { attack: 0.0, decay: 1.0, sustain: 1.0, release: 0.08 + p.get(0) * 1.5 }, sr);
-                (Source::Pluck { line, idx: 0, feedback: 0.985 + p.get(0) * 0.0145, damp: 0.1 + p.get(1) * 0.8, last: 0.0 }, Some(env))
+                (
+                    Source::Pluck { line, idx: 0, feedback: 0.985 + p.get(0) * 0.0145, damp: 0.1 + p.get(1) * 0.8, last: 0.0, phase: 0.0, out: (0.0, 0.0) },
+                    Some(env),
+                )
             }
             PluginKind::Fm => (Source::Fm { carrier: 0.0, modulator: 0.0, inc: note_hz(semis) / sr, ratio: p.get(0), amount: p.get(1) }, adsr(2, 3, 4, 5)),
             PluginKind::SuperSaw => {
@@ -237,7 +250,21 @@ impl Voice {
             }
             _ => return None,
         };
-        Some(Voice { channel, key, vel: vel.clamp(0.0, 1.5), pan, delay, gate, env, fade: None, sample_rate: sr, src })
+        Some(Voice {
+            channel,
+            key,
+            vel: vel.clamp(0.0, 1.5),
+            pan,
+            delay,
+            gate,
+            env,
+            fade: None,
+            bend: 0.0,
+            ratio: 1.0,
+            glide: (0, 0.0, 0.0),
+            sample_rate: sr,
+            src,
+        })
     }
 
     /// Note-off. `fast` also fades sources that ignore the gate (drums, one-shots) within 5 ms.
@@ -248,8 +275,37 @@ impl Voice {
         }
     }
 
+    /// Whether the note has started and is still held at block frame `at`.
+    pub fn held_at(&self, at: usize) -> bool {
+        self.fade.is_none() && self.delay <= at && self.delay as f64 + self.gate > at as f64
+    }
+
+    /// Sets the pitch `semis` semitones from the note's own key.
+    pub fn tune(&mut self, semis: f32) {
+        self.bend = semis.clamp(-MAX_BEND, MAX_BEND);
+        self.ratio = key_ratio(self.bend);
+    }
+
+    /// Glides the pitch to `semis` semitones from the note's own key over `frames`, starting at
+    /// block frame `at`. The pitch moves, the phase never jumps: no click.
+    pub fn glide(&mut self, at: usize, semis: f32, frames: f64) {
+        let to = semis.clamp(-MAX_BEND, MAX_BEND);
+        self.glide = (at.saturating_sub(self.delay), to, (to - self.bend) / frames.max(1.0) as f32);
+    }
+
     pub fn next(&mut self) -> Option<(f32, f32)> {
-        let (mut l, mut r) = self.src.next(self.sample_rate)?;
+        let (wait, to, step) = &mut self.glide;
+        if *wait > 0 {
+            *wait -= 1;
+        } else if *step != 0.0 {
+            let arrived = (*to - self.bend).abs() <= step.abs();
+            let bend = if arrived { *to } else { self.bend + *step };
+            if arrived {
+                *step = 0.0;
+            }
+            self.tune(bend);
+        }
+        let (mut l, mut r) = self.src.next(self.sample_rate, self.ratio)?;
         if let Some(env) = &mut self.env {
             if self.gate <= 0.0 {
                 env.release();
@@ -275,20 +331,21 @@ impl Voice {
 }
 
 impl Source {
-    fn next(&mut self, sr: f32) -> Option<(f32, f32)> {
+    /// `bend` is the pitch ratio of a glide (1 = the note's own pitch).
+    fn next(&mut self, sr: f32, bend: f32) -> Option<(f32, f32)> {
         let mono = match self {
             Source::Osc3 { oscs, filter } => {
-                let mut x = oscs.iter_mut().map(|(osc, wave, inc, level)| osc.next(*wave, *inc) * *level).sum::<f32>() * 0.4;
+                let mut x = oscs.iter_mut().map(|(osc, wave, inc, level)| osc.next(*wave, *inc * bend) * *level).sum::<f32>() * 0.4;
                 if let Some((svf, g, k)) = filter {
                     x = svf.process(x, *g, *k).0;
                 }
                 x
             }
             Source::Drum { kind, t, phase, noise, svf, ratio, decay, tone } => {
-                let (time, d) = (*t, *decay);
+                let (time, d, ratio) = (*t, *decay, *ratio * bend);
                 *t += 1.0 / sr;
                 let mut sine = |hz: f32| {
-                    *phase = (*phase + hz * *ratio / sr).fract();
+                    *phase = (*phase + hz * ratio / sr).fract();
                     (*phase * TAU).sin()
                 };
                 // (sample, amplitude-envelope rate): the voice ends once the envelope is inaudible.
@@ -301,11 +358,11 @@ impl Source {
                     }
                     2 => {
                         let env = if time < 0.03 { (-(time % 0.011) * 300.0).exp() } else { (-(time - 0.03) * 28.0 / d).exp() };
-                        (svf.process(noise.next(), svf_g((900.0 + *tone * 600.0) * *ratio, sr), 0.7).1 * env * 0.9, 28.0)
+                        (svf.process(noise.next(), svf_g((900.0 + *tone * 600.0) * ratio, sr), 0.7).1 * env * 0.9, 28.0)
                     }
                     3 | 4 => {
                         let rate = if *kind == 3 { 70.0 } else { 9.0 };
-                        (svf.process(noise.next(), svf_g((6000.0 + *tone * 4000.0) * *ratio, sr), 1.0).2 * (-time * rate / d).exp() * 0.5, rate)
+                        (svf.process(noise.next(), svf_g((6000.0 + *tone * 4000.0) * ratio, sr), 1.0).2 * (-time * rate / d).exp() * 0.5, rate)
                     }
                     _ => (sine(110.0 + 90.0 * (-time * 20.0).exp()) * (-time * 7.0 / d).exp(), 7.0),
                 };
@@ -314,33 +371,40 @@ impl Source {
                 }
                 x
             }
-            Source::Sample(head) => return head.next(),
+            Source::Sample(head) => return head.next(bend),
             Source::Wavetable(scanner, filter) => {
-                let (l, r) = scanner.next();
+                let (l, r) = scanner.next(bend);
                 return Some(match filter {
                     Some(([left, right], g, k)) => (left.process(l, *g, *k).0, right.process(r, *g, *k).0),
                     None => (l, r),
                 });
             }
             Source::Fm { carrier, modulator, inc, ratio, amount } => {
-                *modulator = (*modulator + *inc * *ratio).fract();
-                *carrier = (*carrier + *inc).fract();
+                *modulator = (*modulator + *inc * bend * *ratio).fract();
+                *carrier = (*carrier + *inc * bend).fract();
                 ((*carrier * TAU + *amount * (*modulator * TAU).sin()).sin()) * 0.5
             }
             Source::SuperSaw { oscs, filter } => {
-                let x = oscs.iter_mut().map(|(osc, inc)| osc.next(Wave::Saw, *inc)).sum::<f32>() * 0.16;
+                let x = oscs.iter_mut().map(|(osc, inc)| osc.next(Wave::Saw, *inc * bend)).sum::<f32>() * 0.16;
                 filter.0.process(x, filter.1, filter.2).0
             }
-            Source::Pluck { line, idx, feedback, damp, last } => {
+            Source::Pluck { line, idx, feedback, damp, last, phase, out } => {
+                // The string takes `bend` steps a frame (at most 2^(MAX_BEND/12)); the output is
+                // read between its last two.
                 let n = line.len();
-                let cur = line.get(*idx).copied().unwrap_or(0.0);
-                let next = line.get((*idx + 1) % n).copied().unwrap_or(0.0);
-                *last = ((cur + next) * 0.5) * (1.0 - *damp * 0.5) + *last * (*damp * 0.5);
-                if let Some(s) = line.get_mut(*idx) {
-                    *s = *last * *feedback;
+                *phase += bend;
+                while *phase >= 1.0 {
+                    *phase -= 1.0;
+                    let cur = line.get(*idx).copied().unwrap_or(0.0);
+                    let next = line.get((*idx + 1) % n).copied().unwrap_or(0.0);
+                    *last = ((cur + next) * 0.5) * (1.0 - *damp * 0.5) + *last * (*damp * 0.5);
+                    if let Some(s) = line.get_mut(*idx) {
+                        *s = *last * *feedback;
+                    }
+                    *idx = (*idx + 1) % n;
+                    *out = (out.1, cur);
                 }
-                *idx = (*idx + 1) % n;
-                cur
+                out.0 + (out.1 - out.0) * *phase
             }
         };
         Some((mono, mono))

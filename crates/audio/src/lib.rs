@@ -213,16 +213,16 @@ impl Renderer {
         }
     }
 
-    fn spawn(&mut self, channel: usize, key: u8, vel: f32, pan: f32, delay: usize, gate: f64, skip_secs: f64) {
+    /// Starts a voice and hands it back; `None` when the channel has nothing to play it with.
+    fn spawn(&mut self, channel: usize, key: u8, vel: f32, pan: f32, delay: usize, gate: f64, skip_secs: f64) -> Option<&mut Voice> {
         if self.voices.len() >= MAX_VOICES {
             // Steal the oldest voice rather than drop the new note.
             self.voices.remove(0);
         }
-        if let Some(ch) = self.project.channels.get(channel)
-            && let Some(v) = Voice::new(channel, ch, &self.bank, self.stretched.get(channel), self.sample_rate, key, vel, pan, delay, gate, skip_secs)
-        {
-            self.voices.push(v);
-        }
+        let ch = self.project.channels.get(channel)?;
+        let v = Voice::new(channel, ch, &self.bank, self.stretched.get(channel), self.sample_rate, key, vel, pan, delay, gate, skip_secs)?;
+        self.voices.push(v);
+        self.voices.last_mut()
     }
 
     /// Starts every note whose start lies in `[t0, t1)`. `frame0` is the block frame of `t0`.
@@ -262,6 +262,8 @@ impl Renderer {
             }
         }
         let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(loopcraft_project::STEP) / 3.0;
+        // (channel, block frame, key to reach, frames it takes)
+        let mut slides: Vec<(usize, usize, f32, f64)> = Vec::new();
         for (pattern, a, b, shift) in spans {
             let Some(pat) = project.patterns.get(pattern) else { continue };
             for (&id, notes) in &pat.notes {
@@ -271,9 +273,20 @@ impl Renderer {
                     f64::from(n.start)
                         + if (n.start / loopcraft_project::STEP) % 2 == 1 && n.start.is_multiple_of(loopcraft_project::STEP) { swing } else { 0.0 }
                 };
-                for n in notes.iter().filter(|n| swung(n) >= a && swung(n) < b) {
-                    self.spawn(ch, n.key, n.vel, n.pan, delay(swung(n) + shift), f64::from(n.len.max(1)) / tps, 0.0);
+                for n in notes.iter().filter(|n| !n.muted && swung(n) >= a && swung(n) < b) {
+                    let (at, frames, fine) = (delay(swung(n) + shift), f64::from(n.len.max(1)) / tps, n.fine.clamp(-100.0, 100.0) / 100.0);
+                    if n.slide {
+                        slides.push((ch, at, f32::from(n.key) + fine, frames));
+                    } else if let Some(v) = self.spawn(ch, n.key, n.vel, n.pan, at, frames, 0.0) {
+                        v.tune(fine);
+                    }
                 }
+            }
+        }
+        // Once every note of this stretch has its voice, so a slide also bends the ones it starts with.
+        for (ch, at, key, frames) in slides {
+            for v in self.voices.iter_mut().filter(|v| v.channel == ch && v.held_at(at)) {
+                v.glide(at, key - f32::from(v.key), frames);
             }
         }
         self.seeked = false;
