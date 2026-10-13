@@ -515,13 +515,18 @@ fn run(s: &mut Session, id: &str, p: Value) -> Value {
 fn large(rng: &mut Rng) -> Session {
     let mut s = Session::default();
     let mut fx = 0;
+    // Its own copy of the tone: the runs beside this one may write over the shared seed files.
+    let tone = root().join("large-tone.wav");
+    if let Some((_, bytes)) = seeds().into_iter().find(|(name, _)| *name == "tone.wav") {
+        std::fs::write(&tone, bytes).unwrap();
+    }
     for kind in PluginKind::ALL {
         let ends = |rng: &mut Rng, i: usize| {
             let d = kind.params()[i];
             *rng.pick(&[d.min, d.max, d.default, (d.min + d.max) / 2.0])
         };
         if kind.is_generator() {
-            let channel = run(&mut s, "channel.add", json!({"kind": kind.id(), "sample": root().join("seeds/tone.wav").to_string_lossy()}))["channel"].clone();
+            let channel = run(&mut s, "channel.add", json!({"kind": kind.id(), "sample": tone.to_string_lossy()}))["channel"].clone();
             for i in 0..kind.params().len() {
                 run(&mut s, "channel.param", json!({"channel": channel, "param": i, "value": ends(rng, i)}));
             }
