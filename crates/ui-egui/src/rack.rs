@@ -4,6 +4,8 @@
 //! under the rows the graph editor: a bar per step of the selected channel. Files and
 //! instruments dragged out of the browser land on a row or between two.
 
+use std::sync::Arc;
+
 use egui::{Align2, PointerButton, Pos2, Rect, Response, Sense, Ui, pos2, vec2};
 use loopcraft_engine::{Session, steps};
 use loopcraft_project::{ClipSource, Note, Project, ROOT_KEY, STEP};
@@ -271,8 +273,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
     let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
 
+    // Rows and steps scrolled out of the panel are neither painted nor registered. A drag or an
+    // open menu belongs to a control that has to stay, wherever it is scrolled to: then all are kept.
+    let cull = ui.ctx().dragged_id().is_none() && !egui::Popup::is_any_open(ui.ctx());
+    let hidden = |r: Rect| cull && !panel.intersects(r);
     for (row, (i, ch)) in rows.iter().filter_map(|&i| Some((i, project.channels.get(i)?))).enumerate() {
         let cy = slot_y(row) + ROW / 2.0;
+        if hidden(Rect::from_x_y_ranges(rect.x_range(), cy - ROW..=cy + ROW)) {
+            continue;
+        }
         if row > 0 {
             let y = cy - ROW / 2.0;
             p.line_segment([pos2(rect.left() + 6.0, y), pos2(rect.right() - 6.0, y)], egui::Stroke::new(1.0, egui::Color32::from_black_alpha(34)));
@@ -454,6 +463,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if let Some(mask) = step_mask(notes) {
             for step in 0..steps {
                 let r = cell(beats.x(step), 13.0, 20.0);
+                if hidden(r.expand(3.0)) {
+                    continue;
+                }
                 let on = mask >> step & 1 == 1;
                 let resp = widgets::hit(
                     app,
@@ -484,7 +496,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let r = Rect::from_min_max(cell(STEPS_X, 0.0, 22.0).min, pos2(rect.right() - 8.0, cy + 11.0));
             let resp = widgets::hit(app, ui, &id("notes"), r, Sense::click(), "Click to edit these notes in the piano roll");
             widgets::sunken(&p, r, 2.0, t::INSET());
-            mini_notes(&p, r.shrink(2.0), notes, project.pattern_len(pattern), t::rgb_of(ch.color).gamma_multiply(1.4));
+            mini_notes(&p, r.shrink(2.0), &project, pattern, Some(ch.id), t::rgb_of(ch.color).gamma_multiply(1.4));
             if resp.clicked() {
                 app.exec("channel.select", json!({"channel": i}));
                 app.exec("view.pianoRoll", json!({"open": true}));
@@ -624,17 +636,38 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 }
 
-/// Notes drawn to fit `rect`: time across, pitch (over the notes' own range) up.
-pub fn mini_notes(p: &egui::Painter, rect: Rect, notes: &[Note], len: u32, color: egui::Color32) {
-    let (lo, hi) = notes.iter().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.key), hi.max(n.key)));
-    let span = f32::from(hi.saturating_sub(lo)).max(1.0) + 1.0;
-    let h = (rect.height() / span).clamp(1.0, 4.0);
+/// The notes of a pattern (every channel's, or only `channel`'s) drawn to fit `rect`: time across,
+/// pitch (over the notes' own range) up. A miniature is turned into triangles once for a project
+/// and a place on screen, and painted from that for as long as both stay.
+pub fn mini_notes(p: &egui::Painter, rect: Rect, project: &Arc<Project>, pattern: usize, channel: Option<u32>, color: egui::Color32) {
     let p = p.with_clip_rect(rect);
-    for n in notes {
-        let x = rect.left() + rect.width() * n.start as f32 / len.max(1) as f32;
-        let w = (rect.width() * n.len as f32 / len.max(1) as f32 - 1.0).max(1.5);
-        let y = rect.bottom() - (f32::from(n.key.saturating_sub(lo)) + 1.0) / span * rect.height();
-        p.rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), 0.0, color);
+    let (ctx, clip) = (p.ctx(), p.clip_rect());
+    let place = [rect.min, rect.max, clip.min, clip.max].map(|at| (at.x.to_bits(), at.y.to_bits()));
+    let made = || {
+        let notes = project.patterns.get(pattern).into_iter().flat_map(|pat| &pat.notes).filter(|(id, _)| channel.is_none_or(|only| only == **id));
+        let notes = notes.flat_map(|(_, notes)| notes);
+        let len = project.pattern_len(pattern).max(1) as f32;
+        let (lo, hi) = notes.clone().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.key), hi.max(n.key)));
+        let span = f32::from(hi.saturating_sub(lo)).max(1.0) + 1.0;
+        let h = (rect.height() / span).clamp(1.0, 4.0);
+        let shape = |n: &Note| {
+            let x = rect.left() + rect.width() * n.start as f32 / len;
+            let w = (rect.width() * n.len as f32 / len - 1.0).max(1.5);
+            let y = rect.bottom() - (f32::from(n.key.saturating_sub(lo)) + 1.0) / span * rect.height();
+            egui::epaint::ClippedShape { clip_rect: clip, shape: egui::Shape::rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), 0.0, color) }
+        };
+        let meshes = ctx.tessellate(notes.map(shape).collect(), ctx.pixels_per_point()).into_iter().filter_map(|made| match made.primitive {
+            egui::epaint::Primitive::Mesh(mesh) => Some(mesh),
+            egui::epaint::Primitive::Callback(_) => None,
+        });
+        let mesh = meshes.reduce(|mut all, more| {
+            all.append(more);
+            all
+        });
+        (Arc::clone(project), mesh.map(Arc::new))
+    };
+    if let (_, Some(mesh)) = widgets::cached(ctx, "rack.miniature", (Arc::as_ptr(project) as usize, pattern, channel, place, color), made) {
+        p.add(egui::Shape::Mesh(mesh));
     }
 }
 
@@ -711,7 +744,10 @@ mod tests {
         let (project, ..) = send("ui.click", json!({"id": "rack.length"}));
         assert_eq!(project.patterns[0].bars, 1);
         let (project, _, _, second_bar, _) = send("ui.click", json!({"id": "rack.length"}));
-        assert!(project.patterns[0].bars == 2 && second_bar);
+        assert!(project.patterns[0].bars == 2 && !second_bar, "the second bar is past the panel's edge: no control of it is on screen");
+        let (_, _, _, second_bar, _) = send("ui.scroll", json!({"id": "rack.0.step15", "dx": -300}));
+        assert!(second_bar, "scrolled to, its steps are there");
+        send("ui.scroll", json!({"id": "rack.0.step31", "dx": 300}));
         // The wheel over the routing box moves the channel a mixer track on.
         let (project, ..) = send("ui.scroll", json!({"id": "rack.1.insert", "dy": 40}));
         assert_eq!(project.channels[1].insert, 3);

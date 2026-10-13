@@ -686,7 +686,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 .flat_map(|(i, c)| pat.notes.get(&c.id).into_iter().flatten().map(move |n| (i, n)))
         })
         .collect();
-    for (_, n) in &ghosts {
+    // Notes scrolled out of the grid (by more than the shadow they cast) are neither painted nor
+    // registered; their stems in the lane stay for as long as their starts are in sight.
+    let in_sight = |n: &Note| note_rect(n).expand(2.0).intersects(grid);
+    for (_, n) in ghosts.iter().filter(|(_, n)| in_sight(n)) {
         g.rect_filled(note_rect(n), 2.0, t::TEXT_DIM().gamma_multiply(0.22));
     }
     if app.piano.selected_in != (channel, pattern) {
@@ -705,13 +708,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if kind.bipolar() {
         v.line_segment([pos2(lane.left(), rest), pos2(lane.right(), rest)], line(t::GRID_LINE()));
     }
-    for (i, n) in notes.iter().enumerate() {
+    for (i, n) in notes.iter().enumerate().filter(|(_, n)| in_sight(n)) {
         let nr = note_rect(n);
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
         // Shaded, a note is as bright as it is loud.
         let fill = color.gamma_multiply(if set.velocity_shade { 0.4 + 0.6 * n.vel.clamp(0.0, 1.0) } else { 1.0 });
         // A muted note is hollow and dim, in the grid and in the lane.
-        let (ink, stem) = if n.muted { (fill, color.gamma_multiply(0.4)) } else { (t::TEXT_DARK(), color) };
+        let ink = if n.muted { fill } else { t::TEXT_DARK() };
         if n.muted {
             g.rect_filled(nr, 3.0, fill.gamma_multiply(0.12));
             g.rect_stroke(nr, 3.0, line(fill.gamma_multiply(0.7)), egui::StrokeKind::Inside);
@@ -731,10 +734,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let (right, mid, s) = (nr.right() - 3.0, nr.center().y, 3.5);
             inside.add(Shape::convex_polygon(vec![pos2(right - 2.0 * s, mid + s), pos2(right, mid - s), pos2(right, mid + s)], ink, Stroke::NONE));
         }
-        let (x, top) = (x_of(n.start as f32), lane_y(kind.frac(n).clamp(0.0, 1.0)));
-        v.line_segment([pos2(x, rest), pos2(x, top)], Stroke::new(2.0, stem));
-        v.circle_filled(pos2(x, top), 3.0, stem);
     }
+    let reach = lane.x_range().expand(4.0);
+    v.extend(notes.iter().map(|n| (n, x_of(n.start as f32))).filter(|(_, x)| reach.contains(*x)).flat_map(|(n, x)| {
+        let (top, stem) = (lane_y(kind.frac(n).clamp(0.0, 1.0)), color.gamma_multiply(if n.muted { 0.4 } else { 1.0 }));
+        [Shape::line_segment([pos2(x, rest), pos2(x, top)], Stroke::new(2.0, stem)), Shape::circle_filled(pos2(x, top), 3.0, stem)]
+    }));
 
     // Playhead (pattern mode: the pattern is what plays).
     if !app.session.song_mode && app.transport.playing {
