@@ -6,6 +6,7 @@
 
 use std::f32::consts::{PI, SQRT_2, TAU};
 
+pub mod edit;
 mod slice;
 mod soundfont;
 mod stretch;

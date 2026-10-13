@@ -672,7 +672,7 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
     };
     fits_track(&s.project, track, &source)?;
     let clips = &mut s.edit().clips;
-    clips.push(Clip { track, start, len: tick(p, "len").unwrap_or(natural).max(1), offset: 0, source, muted: false, group: 0 });
+    clips.push(Clip { track, start, len: tick(p, "len").unwrap_or(natural).max(1), offset: 0, source, muted: false, group: 0, audio: Default::default() });
     Ok(json!({"clip": clips.len() - 1}))
 }
 

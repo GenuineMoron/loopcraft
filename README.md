@@ -75,6 +75,11 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
 - **Record audio:** turn on audio input and Record captures a take from your input device, saved as a
   WAV beside the project and placed in the playlist where the song was. A count-in, start on the first
   note, loop recording, step entry, and a score log that remembers what you just played.
+- **Edit audio:** open a sampler's sample in the audio editor (the Edit key on its waveform, or an audio
+  clip's menu) to select part of it, audition it, and trim, delete, silence, fade, reverse, normalise,
+  change gain, remove DC offset, crossfade a seamless loop or mix to mono. Every edit is a new WAV beside
+  the project, so your own files are never changed and undo brings the old sound back. Audio clips have
+  their own gain, fades (drag the handles at their top corners) and reverse.
 - **Arrange a song** in the playlist: place patterns and audio clips (drawn with their waveforms), drag
   them between tracks, Shift-drag a copy, Ctrl-click to slice, insert or delete space, and drop named
   time markers on the ruler. Draw, paint, delete, mute, slice and select tools; select clips to move,

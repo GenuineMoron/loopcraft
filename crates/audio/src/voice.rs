@@ -88,6 +88,12 @@ struct Playhead {
 }
 
 impl Playhead {
+    /// Turns the read head around: it plays from the other end of its region, the other way.
+    fn flip(&mut self) {
+        self.pos = self.span.0 + self.span.1 - 1.0 - self.pos;
+        self.step = -self.step;
+    }
+
     /// `ratio` is the pitch as a speed (1 = the audio as recorded).
     fn new(buf: Arc<AudioBuffer>, cut: Cut, ratio: f32, sr: f32, skip_secs: f64) -> Self {
         let Cut { span, reverse, rate, .. } = cut;
@@ -202,6 +208,26 @@ enum Source {
     Font(Box<[Option<(Playhead, f32, f32)>; MAX_LAYERS]>),
 }
 
+/// What an audio clip asks of its voice: a gain, and a fade at each end of the clip. Counted in
+/// output frames: how far into the clip the voice is and how much of it is left.
+struct ClipShape {
+    gain: f32,
+    age: f64,
+    fade_in: f64,
+    left: f64,
+    fade_out: f64,
+}
+
+impl ClipShape {
+    fn next(&mut self) -> f32 {
+        let ramp = |at: f64, fade: f64| if fade > 0.0 { at / fade } else { 1.0 };
+        let level = ramp(self.age, self.fade_in).min(ramp(self.left, self.fade_out)).clamp(0.0, 1.0);
+        self.age += 1.0;
+        self.left -= 1.0;
+        self.gain * level as f32
+    }
+}
+
 pub(crate) struct Voice {
     pub channel: usize,
     pub key: u8,
@@ -221,6 +247,7 @@ pub(crate) struct Voice {
     glide: (usize, f32, f32),
     sample_rate: f32,
     src: Source,
+    clip: Option<ClipShape>,
 }
 
 impl Voice {
@@ -338,7 +365,28 @@ impl Voice {
             glide: (0, 0.0, 0.0),
             sample_rate: sr,
             src,
+            clip: None,
         })
+    }
+
+    /// Plays as the audio clip asks: at `gain` (linear), with fades of `fades` (in, out) frames at
+    /// the ends of a clip that is `age` frames in and has `left` to go, and `reversed` from the
+    /// other end of the sample.
+    pub fn shape(&mut self, gain: f32, fades: (f64, f64), age: f64, left: f64, reversed: bool) {
+        if reversed && let Source::Sample(head) = &mut self.src {
+            head.flip();
+        }
+        self.clip = Some(ClipShape { gain, age, fade_in: fades.0, left, fade_out: fades.1 });
+    }
+
+    /// A tempo change: what the voice counts in frames (its length, its clip's fades) takes `by` times as many.
+    pub fn stretch(&mut self, by: f64) {
+        self.gate *= by;
+        if let Some(c) = &mut self.clip {
+            for frames in [&mut c.age, &mut c.fade_in, &mut c.left, &mut c.fade_out] {
+                *frames *= by;
+            }
+        }
     }
 
     /// Note-off. `fast` also fades sources that ignore the gate (drums, one-shots) within 5 ms.
@@ -393,6 +441,11 @@ impl Voice {
         let (mut l, mut r) = self.src.next(self.sample_rate, self.ratio, level)?;
         l *= level;
         r *= level;
+        if let Some(clip) = &mut self.clip {
+            let gain = clip.next();
+            l *= gain;
+            r *= gain;
+        }
         if let Some((gain, dec)) = &mut self.fade {
             *gain -= *dec;
             if *gain <= 0.0 {

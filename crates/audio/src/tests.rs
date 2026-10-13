@@ -47,7 +47,16 @@ fn song_mode_plays_clips_at_their_position_with_offset() {
     let mut p = kick_pattern();
     p.tempo = 120.0;
     // Second half of the pattern (beats 3 and 4), placed at bar 2.
-    p.clips.push(Clip { track: 0, start: 384, len: 192, offset: 192, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0 });
+    p.clips.push(Clip {
+        track: 0,
+        start: 384,
+        len: 192,
+        offset: 192,
+        source: ClipSource::Pattern { index: 0 },
+        muted: false,
+        group: 0,
+        audio: Default::default(),
+    });
     let out = render_offline(Arc::new(p), bank(), 44100, PlayMode::Song, 0.5);
     assert!(energy(&out, 0.0, 1.9) == 0.0, "nothing before the clip");
     assert!(energy(&out, 2.0, 2.05) > 1.0 && energy(&out, 2.5, 2.55) > 1.0);
@@ -76,7 +85,16 @@ fn sampler_plays_audio_clips_and_resumes_mid_clip() {
     let ch = p.add_channel(Channel { plugin, volume: 1.0, ..Channel::default() });
     let id = p.channels[ch].id;
     p.tempo = 60.0;
-    p.clips.push(Clip { track: 0, start: 0, len: 96 * 4, offset: 0, source: ClipSource::Audio { channel: id }, muted: false, group: 0 });
+    p.clips.push(Clip {
+        track: 0,
+        start: 0,
+        len: 96 * 4,
+        offset: 0,
+        source: ClipSource::Audio { channel: id },
+        muted: false,
+        group: 0,
+        audio: Default::default(),
+    });
     let mut b = SampleBank::new();
     b.insert("ramp".into(), Arc::new(AudioBuffer { sample_rate: 8000, channels: vec![(0..32000).map(|i| i as f32 / 64000.0).collect()] }));
     let b = Arc::new(b);
@@ -161,14 +179,32 @@ fn automation_clips_drive_their_target_only_while_they_last() {
     let ch = p.add_channel(Channel { plugin: Plugin::new(PluginKind::TripleOsc), insert: 1, volume: 1.0, ..Channel::default() });
     let id = p.channels[ch].id;
     p.patterns[0].notes.insert(id, vec![Note { len: 384 * 3, ..Note::default() }]);
-    p.clips.push(Clip { track: 0, start: 0, len: 384 * 3, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0 });
+    p.clips.push(Clip {
+        track: 0,
+        start: 0,
+        len: 384 * 3,
+        offset: 0,
+        source: ClipSource::Pattern { index: 0 },
+        muted: false,
+        group: 0,
+        audio: Default::default(),
+    });
     // Bar 2 only: the insert fades from unity to silence across it.
     p.automation.push(AutomationClip {
         target: Target::InsertVolume { insert: 1 },
         points: vec![AutoPoint { tick: 0, value: 0.8 }, AutoPoint { tick: 384, value: 0.0 }],
         ..AutomationClip::default()
     });
-    p.clips.push(Clip { track: 1, start: 384, len: 384, offset: 0, source: ClipSource::Automation { index: 0 }, muted: false, group: 0 });
+    p.clips.push(Clip {
+        track: 1,
+        start: 384,
+        len: 384,
+        offset: 0,
+        source: ClipSource::Automation { index: 0 },
+        muted: false,
+        group: 0,
+        audio: Default::default(),
+    });
     let out = render_offline(Arc::new(p), bank(), 8000, PlayMode::Song, 0.0);
     let level = |secs: f64| energy(&out, secs, secs + 0.2);
     assert!(level(1.0) > 1.0, "bar 1 plays at the stored volume");
@@ -450,7 +486,16 @@ fn a_loop_region_wraps_the_playhead_and_retriggers_its_start() {
     p.tempo = 120.0;
     // Kicks in bar 2 and bar 4 only: silence at 4 s can only be bar 3, a kick there only bar 2 again.
     for start in [384, 1152] {
-        p.clips.push(Clip { track: 0, start, len: 384, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0 });
+        p.clips.push(Clip {
+            track: 0,
+            start,
+            len: 384,
+            offset: 0,
+            source: ClipSource::Pattern { index: 0 },
+            muted: false,
+            group: 0,
+            audio: Default::default(),
+        });
     }
     let project = Arc::new(p);
     let mut r = Renderer::new(project.clone(), bank(), 44100.0);
@@ -486,7 +531,16 @@ fn stretched_clip(set: &[(usize, f32)], tempo: f32) -> (Project, Arc<SampleBank>
     let mut p = Project { tempo, ..Project::default() };
     let plugin = Plugin { sample: "tone".into(), ..plugin_with(PluginKind::Sampler, set) };
     let ch = p.add_channel(Channel { plugin, volume: 1.0, ..Channel::default() });
-    p.clips.push(Clip { track: 0, start: 0, len: PPQ * 8, offset: 0, source: ClipSource::Audio { channel: p.channels[ch].id }, muted: false, group: 0 });
+    p.clips.push(Clip {
+        track: 0,
+        start: 0,
+        len: PPQ * 8,
+        offset: 0,
+        source: ClipSource::Audio { channel: p.channels[ch].id },
+        muted: false,
+        group: 0,
+        audio: Default::default(),
+    });
     let tone = (0..16000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 8000.0).sin() * 0.5).collect();
     let mut b = SampleBank::new();
     b.insert("tone".into(), Arc::new(AudioBuffer { sample_rate: 8000, channels: vec![tone] }));
@@ -836,7 +890,16 @@ fn every_effect_is_finite_at_default_and_extreme_settings_and_the_master_stays_w
             let mut p = Project::default();
             let sampler = Plugin { sample: "noise".into(), ..Plugin::new(PluginKind::Sampler) };
             let ch = p.add_channel(Channel { plugin: sampler, insert: 1, volume: 1.0, ..Channel::default() });
-            p.clips.push(Clip { track: 0, start: 0, len: PPQ, offset: 0, source: ClipSource::Audio { channel: p.channels[ch].id }, muted: false, group: 0 });
+            p.clips.push(Clip {
+                track: 0,
+                start: 0,
+                len: PPQ,
+                offset: 0,
+                source: ClipSource::Audio { channel: p.channels[ch].id },
+                muted: false,
+                group: 0,
+                audio: Default::default(),
+            });
             p.mixer[1].effects = vec![EffectSlot { plugin: plugin.clone(), ..EffectSlot::default() }];
             let out = render_offline(Arc::new(p), b.clone(), 44100, PlayMode::Song, 0.0);
             assert!(out.channels.iter().flatten().all(|s| s.is_finite() && s.abs() <= 1.0), "{kind:?} at {:?}", plugin.params);
@@ -861,7 +924,7 @@ fn automated_bar(mut p: Project, target: Target, from: f32, to: f32) -> Arc<Proj
         ..AutomationClip::default()
     });
     for (track, source) in [ClipSource::Pattern { index: 0 }, ClipSource::Automation { index: 0 }].into_iter().enumerate() {
-        p.clips.push(Clip { track, start: 0, len: 384, offset: 0, source, muted: false, group: 0 });
+        p.clips.push(Clip { track, start: 0, len: 384, offset: 0, source, muted: false, group: 0, audio: Default::default() });
     }
     Arc::new(p)
 }
@@ -902,7 +965,7 @@ fn a_tempo_change_keeps_an_audio_clip_its_length_in_ticks() {
             .into_iter()
             .enumerate()
     {
-        p.clips.push(Clip { track, start: PPQ * start, len: PPQ * len, offset: 0, source, muted: false, group: 0 });
+        p.clips.push(Clip { track, start: PPQ * start, len: PPQ * len, offset: 0, source, muted: false, group: 0, audio: Default::default() });
     }
     let mut b = SampleBank::new();
     b.insert("tone".into(), Arc::new(AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 800]] }));
@@ -932,7 +995,16 @@ fn a_span_renders_to_the_frame_and_its_tail_is_counted_apart() {
     // A beat per clip: four kicks, 0.5 s apart at 120 BPM.
     let mut p = kick_pattern();
     p.tempo = 120.0;
-    p.clips.push(Clip { track: 0, start: 0, len: p.pattern_len(0), offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0 });
+    p.clips.push(Clip {
+        track: 0,
+        start: 0,
+        len: p.pattern_len(0),
+        offset: 0,
+        source: ClipSource::Pattern { index: 0 },
+        muted: false,
+        group: 0,
+        audio: Default::default(),
+    });
     let (project, beat) = (Arc::new(p.clone()), 4000);
     let span = |span, tail| render_span(project.clone(), bank(), 8000, PlayMode::Song, span, tail);
     let (whole, body) = span(None, 0.0);

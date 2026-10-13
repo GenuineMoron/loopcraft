@@ -19,6 +19,9 @@ const EDGE: f32 = 6.0;
 const TOOLS_H: f32 = 26.0;
 /// Side of the menu button on a clip's title bar.
 const MENU: f32 = 10.0;
+/// Side of the fade handles at the top corners of an audio clip, and the gains its menu offers (dB).
+const HANDLE: f32 = 7.0;
+const CLIP_GAINS: [f32; 6] = [-12.0, -6.0, -3.0, 0.0, 3.0, 6.0];
 /// The most clips the paint tool lays down in one frame, however far the pointer jumped.
 const PAINT_BURST: usize = 64;
 
@@ -428,13 +431,18 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let value_at = |cr: Rect, y: f32| ((cr.bottom() - 3.0 - y) / (cr.height() - 16.0)).clamp(0.0, 1.0);
     // The menu buttons on the clips' title bars; they take the pointer after the grid, so on top of it.
     let mut menu_buttons: Vec<(usize, Rect)> = Vec::new();
+    // The fade handles of the audio clips, likewise: clip, whether it is the fade out, and where.
+    let mut fade_handles: Vec<(usize, bool, Rect)> = Vec::new();
     for (i, clip) in project.clips.iter().enumerate() {
         let cr = clip_rect(clip);
         if !cr.intersects(grid) {
             continue;
         }
         app.register(&format!("playlist.clip{i}"), cr.intersect(grid));
-        let (name, rgb) = clip_name(&project, &clip.source);
+        let (mut name, rgb) = clip_name(&project, &clip.source);
+        if clip.audio.gain != 0.0 {
+            name = format!("{name}  {:+} dB", clip.audio.gain);
+        }
         let color = t::rgb_of(rgb);
         let muted = clip.muted || project.tracks.get(clip.track).is_some_and(|tr| tr.muted);
         let body = if muted { color.gamma_multiply(0.3) } else { color.gamma_multiply(0.55) };
@@ -479,7 +487,25 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             // The sample at its real length in song time, shifted by the clip's trim.
             let ticks = buf.frames() as f32 / buf.sample_rate.max(1) as f32 * project.tempo * loopcraft_project::PPQ as f32 / 60.0;
             let inner = Rect::from_min_size(pos2(cr.left() - clip.offset as f32 * ppt, cr.top() + 11.0), vec2((ticks * ppt).max(1.0), cr.height() - 13.0));
-            crate::plugin::waveform(&g.with_clip_rect(cr.intersect(grid)), inner, buf.channels.first().map_or(&[][..], Vec::as_slice));
+            let c = g.with_clip_rect(cr.intersect(grid));
+            crate::plugin::waveform_from(&c, inner, buf.channels.first().map_or(&[][..], Vec::as_slice), clip.audio.reversed);
+            // The fades: what each takes away is shaded, under the ramp the level follows, with a
+            // handle where the ramp reaches full level.
+            let top = cr.top() + 11.0;
+            for (out, corner, reach) in [(false, cr.left(), clip.audio.fade_in as f32 * ppt), (true, cr.right(), -(clip.audio.fade_out as f32) * ppt)] {
+                let full = pos2(corner + reach, top);
+                if reach != 0.0 {
+                    c.add(Shape::convex_polygon(vec![pos2(corner, top), full, pos2(corner, cr.bottom())], Color32::from_black_alpha(96), Stroke::NONE));
+                    c.line_segment([pos2(corner, cr.bottom()), full], Stroke::new(1.2, t::TEXT()));
+                }
+                let handle = Rect::from_center_size(full + vec2(0.0, HANDLE / 2.0), egui::Vec2::splat(HANDLE))
+                    .translate(vec2(if out { -HANDLE } else { HANDLE } / 2.0, 0.0));
+                if cr.width() > 44.0 && grid.contains_rect(handle) {
+                    c.rect_filled(handle, 1.0, t::BORDER());
+                    c.rect_filled(handle.shrink(1.0), 1.0, t::TEXT());
+                    fade_handles.push((i, out, handle));
+                }
+            }
         }
         if let ClipSource::Automation { index } = clip.source
             && let Some(auto) = project.automation.get(index)
@@ -777,6 +803,19 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             opened = Some((i, app.transport.tick as u32));
         }
     }
+    for (i, out, handle) in fade_handles {
+        let (name, param) = if out { ("fadeOut", "fade_out") } else { ("fadeIn", "fade_in") };
+        let resp = widgets::hit(app, ui, &format!("playlist.clip{i}.{name}"), handle, Sense::drag(), "Fade: drag along the clip to set how long it takes");
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if let (Some(pos), Some(c)) = (resp.interact_pointer_pos().filter(|_| resp.dragged()), project.clips.get(i)) {
+            let at = tick_of(pos.x - if out { -HANDLE } else { HANDLE } / 2.0).clamp(c.start as f32, c.end() as f32);
+            let mut params = json!({"clip": i, "drag": app.drag_key(name)});
+            params[param] = json!(if out { c.end() as f32 - at } else { at - c.start as f32 });
+            app.exec("playlist.clipProps", params);
+        }
+    }
     let open = if opened.is_some() {
         app.playlist.menu = opened;
         Some(egui::SetOpenCommand::Bool(true))
@@ -821,6 +860,26 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         if item(ui, "ungroup", "Ungroup", clip.group != 0) {
             action = Some(("playlist.ungroup", json!({"clips": [i]})));
+        }
+        if let ClipSource::Audio { channel } = clip.source {
+            ui.separator();
+            let audio = clip.audio;
+            if item(ui, "edit", "Edit sample…", true) {
+                action = Some(("audio.edit", json!({"channel": project.channels.iter().position(|c| c.id == channel)})));
+            }
+            if item(ui, "reverse", if audio.reversed { "Play forwards" } else { "Reverse" }, true) {
+                action = Some(("playlist.clipProps", json!({"clip": i, "reversed": !audio.reversed})));
+            }
+            ui.menu_button("Gain", |ui| {
+                for db in CLIP_GAINS {
+                    if item(ui, &format!("gain{db}"), &format!("{db:+} dB"), audio.gain != db) {
+                        action = Some(("playlist.clipProps", json!({"clip": i, "gain": db})));
+                    }
+                }
+            });
+            if item(ui, "removeFades", "Remove fades", audio.fade_in > 0 || audio.fade_out > 0) {
+                action = Some(("playlist.clipProps", json!({"clip": i, "fade_in": 0, "fade_out": 0})));
+            }
         }
         ui.separator();
         if item(ui, "selectSource", "Select all of this source", true) {
