@@ -315,6 +315,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let lane = Rect::from_min_max(pos2(ruler.left(), rect.bottom() - VEL_H), rect.max);
     let grid = Rect::from_min_max(ruler.left_bottom(), lane.right_top());
     let keys = Rect::from_min_max(pos2(rect.left(), grid.top()), grid.left_bottom());
+    if app.session.record.auto_scroll && !app.session.song_mode && app.transport.playing {
+        crate::follow(&mut app.piano.scroll, app.transport.tick as f32, grid.width() / app.piano.px_per_tick, project.bar_ticks());
+    }
     let (ppt, scroll, top_key) = (app.piano.px_per_tick, app.piano.scroll, app.piano.top_key);
     // The grid the note tools work on: the snap grid, or steps when snap is off.
     let tool_grid = match app.snap_grid(STEP, project.bar_ticks()) {
@@ -515,6 +518,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if x >= grid.left() {
             p.line_segment([pos2(x, ruler.top()), pos2(x, lane.bottom())], Stroke::new(1.0, t::PLAYHEAD()));
         }
+    }
+
+    // The step cursor: where step edit writes the next played note. A click on the ruler places it.
+    let ruler_resp = widgets::hit(app, ui, "piano.ruler", ruler, Sense::click(), "Ruler: click to place the step-edit cursor");
+    if let Some(pos) = ruler_resp.interact_pointer_pos().filter(|_| ruler_resp.clicked()) {
+        app.exec("options.stepEdit", json!({"at": snap(tick_of(pos.x) + snap_to as f32 / 2.0, snap_to)}));
+    }
+    let step_x = x_of(app.session.live.step as f32);
+    if app.session.record.step_edit && step_x >= grid.left() {
+        p.line_segment([pos2(step_x, ruler.top()), pos2(step_x, grid.bottom())], Stroke::new(2.0, t::RECORD()));
     }
 
     // Keyboard: press to audition.

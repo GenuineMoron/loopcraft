@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, text};
+use crate::recopts::RecordOptions;
 use crate::{COMMANDS as ALL, Error, Result, Session, Theme, autosave};
 
 pub const COMMANDS: &[Command] = &[
@@ -22,7 +23,8 @@ pub const COMMANDS: &[Command] = &[
         "Change preferences",
         "",
         "",
-        "any of: theme (slate|dark|light), metronome, typing_keyboard, record_audio, output_device, input_device ('' = system default), \
+        "any of: theme (slate|dark|light), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, step_edit, \
+         auto_scroll, output_device, input_device ('' = system default), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5), autosave_secs (5–3600), default_tempo (10–522), \
          midi_inputs (names of the MIDI input ports to listen to), shortcuts (see options.shortcut)",
         set,
@@ -93,6 +95,9 @@ pub struct Prefs {
     pub typing_keyboard: bool,
     /// With Record armed, Play also captures the audio input.
     pub record_audio: bool,
+    /// The recording switches of the Options menu.
+    #[serde(flatten)]
+    pub record: RecordOptions,
     /// Device names as the system reports them; empty is the system default.
     pub output_device: String,
     pub input_device: String,
@@ -118,6 +123,7 @@ impl Default for Prefs {
             metronome: false,
             typing_keyboard: true,
             record_audio: false,
+            record: RecordOptions::default(),
             output_device: String::new(),
             input_device: String::new(),
             buffer_size: 0,
@@ -287,7 +293,14 @@ fn shortcut(s: &mut Session, p: &Value) -> Result<Value> {
 impl Session {
     /// The preferences as they stand: the saved ones, with this session's theme and options.
     pub fn prefs(&self) -> Prefs {
-        Prefs { theme: self.view.theme, metronome: self.metronome, typing_keyboard: self.typing_keyboard, record_audio: self.record_audio, ..stored() }
+        Prefs {
+            theme: self.view.theme,
+            metronome: self.metronome,
+            typing_keyboard: self.typing_keyboard,
+            record_audio: self.record_audio,
+            record: self.record,
+            ..stored()
+        }
     }
 
     /// Makes `prefs` current: the theme and options in this session, the rest for the host to
@@ -297,6 +310,7 @@ impl Session {
         self.metronome = prefs.metronome;
         self.typing_keyboard = prefs.typing_keyboard;
         self.record_audio = prefs.record_audio;
+        self.record = prefs.record;
         store(Some(prefs.clone().clamped()));
         self.sync();
     }
@@ -360,12 +374,14 @@ mod tests {
         // Round trip: set, read back, and a later run finds it on disk.
         let wanted = json!({
             "theme": "light", "metronome": true, "typing_keyboard": false, "record_audio": true, "output_device": "Speakers", "input_device": "Mic",
+            "precount": true, "start_on_input": true, "blend_notes": false, "loop_record": false, "step_edit": true, "auto_scroll": false,
             "buffer_size": 256, "sample_rate": 44100, "ui_scale": 1.25, "autosave_secs": 60, "default_tempo": 96.0,
             "midi_inputs": ["Keys", "Pads"], "shortcuts": {"file.save": "Ctrl+K"},
         });
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
         assert_eq!(s.execute("options.get", &json!({})).unwrap(), wanted);
         assert!(s.metronome && !s.typing_keyboard && s.record_audio && s.view.theme == Theme::Light && s.with_renderer(|r| r.metronome));
+        assert!(s.record.precount && s.record.step_edit && !s.record.blend_notes && !s.record.auto_scroll);
         assert!(!s.can_undo() && !s.dirty, "preferences are not project edits");
         store(None);
         let mut next = Session::default();

@@ -89,8 +89,6 @@ pub(crate) struct View {
     pub hovered: bool,
     clip_count: usize,
     pub tool: Tool,
-    /// Scroll with the playhead while the song plays.
-    pub follow: bool,
     /// The tick a Ctrl+drag on the ruler began at: the other end of the loop region being set.
     loop_from: Option<u32>,
     /// The clip the open clip menu is for, and the song position it was opened at.
@@ -109,7 +107,6 @@ impl Default for View {
             hovered: false,
             clip_count: 0,
             tool: Tool::default(),
-            follow: true,
             loop_from: None,
             menu: None,
         }
@@ -238,9 +235,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.playlist.tool = tool;
         }
     }
-    let follow = app.playlist.follow;
+    let follow = app.session.record.auto_scroll;
     if strip_button(app, ui, &p, "playlist.follow", key_at(TOOLS.len() as f32 + 0.4), follow, "Follow the playhead: scroll along while the song plays", None) {
-        app.playlist.follow = !follow;
+        app.exec("options.autoScroll", json!({}));
     }
     let tool = app.playlist.tool;
     let (ctrl, shift, alt) = ui.input(|i| (i.modifiers.command, i.modifiers.shift, i.modifiers.alt));
@@ -316,14 +313,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let grid = Rect::from_min_max(ruler.left_bottom(), rect.max);
     let heads = Rect::from_min_max(pos2(picker.right(), grid.top()), grid.left_bottom());
     let bar = project.bar_ticks();
-    // Following turns the page when the playhead leaves it, rather than creeping every frame.
-    if app.playlist.follow && app.session.song_mode && app.transport.playing {
-        let view = &mut app.playlist;
-        let (tick, page) = (app.transport.tick as f32, grid.width() / view.px_per_tick);
-        if tick < view.scroll || tick >= view.scroll + page {
-            let bar_start = (tick / bar as f32).floor() * bar as f32;
-            view.scroll = if tick - bar_start < page { bar_start } else { tick };
-        }
+    if app.session.record.auto_scroll && app.session.song_mode && app.transport.playing {
+        crate::follow(&mut app.playlist.scroll, app.transport.tick as f32, grid.width() / app.playlist.px_per_tick, bar);
     }
     let (ppt, scroll, scroll_y) = (app.playlist.px_per_tick, app.playlist.scroll, app.playlist.scroll_y);
     let x_of = |tick: f32| grid.left() + (tick - scroll) * ppt;

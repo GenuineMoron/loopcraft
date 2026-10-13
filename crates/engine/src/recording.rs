@@ -29,7 +29,7 @@ pub const COMMANDS: &[Command] = &[
 const MAX_TAKES: u32 = 9999;
 
 /// Runs a core command as part of this one, inside its undo step.
-fn core(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
+pub(crate) fn core(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     let command = CORE.iter().find(|c| c.id == id).ok_or_else(|| Error::UnknownCommand(id.to_string()))?;
     (command.run)(s, p)
 }

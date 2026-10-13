@@ -7,7 +7,7 @@
 use std::sync::mpsc::{Receiver, Sender};
 
 use egui::{Align2, Rect, Sense, pos2, vec2};
-use loopcraft_engine::{COMMANDS, LINKS, Session, prefs};
+use loopcraft_engine::{COMMANDS, LINKS, Session, prefs, recopts::LeadIn};
 use loopcraft_project::{PPQ, PluginKind, STEP};
 use serde_json::{Value, json};
 
@@ -57,6 +57,27 @@ pub type FilePicker = Box<dyn FnMut(FileDialog) -> Option<String>>;
 pub trait AudioRecorder {
     fn start(&mut self) -> Result<(), String>;
     fn stop(&mut self) -> Result<loopcraft_dsp::AudioBuffer, String>;
+    /// The loudest sample (0–1) heard since the last call while started, from hosts that can
+    /// say: Options ▸ Start on input lets the song wait for it.
+    fn level(&mut self) -> f32 {
+        0.0
+    }
+}
+
+/// How loud the audio input has to get to start a song that waits for it.
+const INPUT_THRESHOLD: f32 = 0.05;
+
+/// A take that began while the song waited for its input, from where the input was first heard:
+/// the wait is not part of the take.
+/// shortcut: a take whose song a key started (the input stayed quiet) keeps the wait at its head;
+/// time the wait if recording audio is ever begun that way.
+fn heard(mut audio: loopcraft_dsp::AudioBuffer) -> loopcraft_dsp::AudioBuffer {
+    let loud = |i: usize| audio.channels.iter().any(|c| c.get(i).is_some_and(|s| s.abs() > INPUT_THRESHOLD));
+    let first = (0..audio.frames()).find(|&i| loud(i)).unwrap_or(0);
+    for channel in &mut audio.channels {
+        channel.drain(..first.min(channel.len()));
+    }
+    audio
 }
 
 /// The system's audio devices, supplied by hosts that can choose among them. `apply` opens the
@@ -252,9 +273,13 @@ pub struct LoopcraftApp {
     last_autosave: f64,
     /// File ▸ Exit was chosen: close the window on the next frame.
     quit: bool,
-    /// Record is armed: notes played on the typing keyboard and on MIDI inputs are written into
-    /// the playing pattern.
+    /// Record is armed (as the session had it when the frame began): notes played on the typing
+    /// keyboard and on MIDI inputs are written into the playing pattern.
     recording: bool,
+    /// The lead-in the transport was in when the frame began: playing, but counting in or waiting.
+    lead: LeadIn,
+    /// The note-recording pass as the last frame saw it: whether one ran, and where the playhead was.
+    pass: (bool, f64),
     /// Notes held on the typing keyboard and on MIDI inputs: the note, its channel, the tick it
     /// went down and how hard (see [`LoopcraftApp::play`]).
     held: Vec<(u8, usize, f64, Option<f32>)>,
@@ -266,6 +291,8 @@ pub struct LoopcraftApp {
     capture_wanted: bool,
     /// The audio take being captured: the song position it started at.
     take: Option<u32>,
+    /// The take began while the song waited for input: its head is the wait.
+    waited: bool,
     /// Snap setting for the editors.
     pub(crate) snap: Snap,
     scope: Vec<f32>,
@@ -308,11 +335,14 @@ impl LoopcraftApp {
             last_autosave: 0.0,
             quit: false,
             recording: false,
+            lead: LeadIn::None,
+            pass: (false, 0.0),
             held: Vec::new(),
             bound: (None, Vec::new()),
             recorder: None,
             capture_wanted: false,
             take: None,
+            waited: false,
             snap: Snap::Auto,
             scope: Vec::new(),
             settings: settings::State::new(),
@@ -369,21 +399,39 @@ impl LoopcraftApp {
     /// Closes the audio input and keeps what it captured as a take in the playlist.
     fn end_take(&mut self) {
         let (Some(tick), Some(recorder)) = (self.take.take(), self.recorder.as_mut()) else { return };
-        match recorder.stop().and_then(|audio| self.session.commit_take(audio, tick).map_err(|e| e.to_string())) {
+        let waited = std::mem::take(&mut self.waited);
+        let take = recorder.stop().map(|audio| if waited { heard(audio) } else { audio });
+        match take.and_then(|audio| self.session.commit_take(audio, tick).map_err(|e| e.to_string())) {
             Ok(_) => self.status.clear(),
             Err(e) => self.status = format!("Audio recording: {e}"),
         }
     }
 
+    /// The song moves: it plays, and is past any count-in or wait for input.
+    fn rolling(&self) -> bool {
+        self.transport.playing && self.lead == LeadIn::None
+    }
+
     /// Audio recording: with Record armed and Options ▸ Record audio input on, capture runs for
     /// as long as the song plays, and the take lands where the song was when capture began (the
-    /// engine's `recording` module says what is not compensated).
+    /// engine's `recording` module says what is not compensated). A count-in is not captured; a
+    /// wait for input is, as the input may be what ends it.
     fn record_audio(&mut self) {
         if self.session.record_audio && self.recorder.is_none() {
             self.exec("options.recordAudio", json!({"on": false}));
             self.status = "Recording audio needs an audio input: it is not available in this version of LoopCraft".into();
         }
-        let want = self.recording && self.session.record_audio && self.transport.playing;
+        // A cancelled recording lets its take go: nothing is written.
+        if std::mem::take(&mut self.session.live.cancelled)
+            && let (Some(_), Some(recorder)) = (self.take.take(), self.recorder.as_mut())
+        {
+            let _ = recorder.stop();
+        }
+        let waiting = self.lead == LeadIn::Input;
+        if waiting && self.take.is_some() && self.recorder.as_mut().is_some_and(|r| r.level() > INPUT_THRESHOLD) {
+            self.session.with_renderer(|r| r.go());
+        }
+        let want = self.recording && self.session.record_audio && self.transport.playing && self.lead != LeadIn::Count;
         if want == std::mem::replace(&mut self.capture_wanted, want) {
             return;
         }
@@ -394,7 +442,7 @@ impl LoopcraftApp {
         } else if let Some(recorder) = self.recorder.as_mut() {
             match recorder.start() {
                 // Read once the device is open: opening it takes a moment, and the song plays on.
-                Ok(()) => self.take = Some(self.session.with_renderer(|r| r.pos_ticks()) as u32),
+                Ok(()) => (self.take, self.waited) = (Some(self.session.with_renderer(|r| r.pos_ticks()) as u32), waiting),
                 Err(e) => self.status = format!("Audio input: {e}"),
             }
         }
@@ -522,6 +570,10 @@ impl LoopcraftApp {
         let on_selection = matches!(id, "edit.copy" | "edit.cut" | "note.duplicate");
         if on_selection && !self.piano.selected.is_empty() {
             params["indexes"] = json!(self.piano.selected);
+        }
+        // These go by the snap setting, which is kept here.
+        if matches!(id, "record.rest" | "tools.dumpScoreLog") {
+            params["grid"] = json!(self.snap_grid(STEP, self.session.project.bar_ticks()));
         }
         let result = self.exec(id, params);
         match id {
@@ -726,33 +778,55 @@ impl LoopcraftApp {
         self.bound.1 = bound;
     }
 
+    /// One event of the note-recording pass (the engine's `recopts` module): everything a take
+    /// records is one undo step.
+    fn record(&mut self, mut event: Value) {
+        event["drag"] = json!("take");
+        self.exec("record.pass", event);
+    }
+
+    /// Follows the pass of note recording over the playing pattern, so the session knows where
+    /// it begins, wraps and ends: what Blend and Loop record make of that is its business. A
+    /// playhead that went back is taken for a wrap.
+    fn record_pass(&mut self) {
+        let (tick, on) = (self.transport.tick, self.recording && self.rolling() && !self.session.song_mode);
+        let (was, last) = std::mem::replace(&mut self.pass, (on, tick));
+        self.record(match (was, on) {
+            (false, true) => json!({"from": tick}),
+            (true, true) if tick < last => json!({"to": self.session.project.pattern_len(self.session.pattern), "from": 0}),
+            (true, false) => json!({"to": last}),
+            _ => return,
+        });
+    }
+
     /// A key of the typing keyboard or of a MIDI keyboard going down (`on`) or coming up, on the
     /// selected channel. With Record armed and a pattern playing, what is played is written into
-    /// that pattern, snapped to the grid. `vel` (0–1) is how hard the key was struck; keys with
-    /// no touch leave it to the engine.
+    /// that pattern, snapped to the grid; what else a key does while recording (starting a song
+    /// that waits for input, step edit) is the engine's `record.key`. `vel` (0–1) is how hard the
+    /// key was struck; keys with no touch leave it to the engine.
     fn play(&mut self, note: u8, on: bool, vel: Option<f32>) {
-        let (tick, playing) = (self.transport.tick, self.transport.playing);
+        let (tick, rolling, now) = (self.transport.tick, self.rolling(), self.now);
+        let grid = self.snap_grid(STEP, self.session.project.bar_ticks());
+        let key = |channel: usize| json!({"channel": channel, "key": note, "on": on, "vel": vel, "seconds": now, "grid": grid});
         match (on, self.held.iter().position(|h| h.0 == note)) {
             (true, None) => {
                 let channel = self.session.channel;
-                self.exec("channel.noteOn", json!({"channel": channel, "key": note, "vel": vel}));
+                self.exec("record.key", key(channel));
                 self.held.push((note, channel, tick, vel));
             }
             (false, Some(at)) => {
                 let (note, channel, start, vel) = self.held.remove(at);
-                self.exec("channel.noteOff", json!({"channel": channel, "key": note}));
-                if self.recording && playing {
+                self.exec("record.key", key(channel));
+                if self.recording && rolling {
                     if self.session.song_mode {
                         self.status = "Recording writes into a pattern: switch to pattern mode (L)".into();
                         return;
                     }
-                    let project = self.session.project.clone();
-                    let grid = self.snap_grid(STEP, project.bar_ticks());
                     // A note held across the loop point ends at the pattern's end.
-                    let end = if tick < start { f64::from(project.pattern_len(self.session.pattern)) } else { tick };
+                    let end = if tick < start { f64::from(self.session.project.pattern_len(self.session.pattern)) } else { tick };
                     let begin = snap(start as f32 + grid as f32 / 2.0, grid);
                     let len = (snap((end - start) as f32 + grid as f32 / 2.0, grid)).max(grid);
-                    self.exec("note.add", json!({"channel": channel, "start": begin, "key": note, "len": len, "vel": vel}));
+                    self.record(json!({"channel": channel, "start": begin, "key": note, "len": len, "vel": vel}));
                 }
             }
             _ => {}
@@ -842,9 +916,10 @@ impl LoopcraftApp {
         }
         self.last_widgets = std::mem::take(&mut self.widgets);
         self.hint_shown = std::mem::take(&mut self.hint);
-        let (playing, tick, peaks, scope) = self.session.with_renderer(|r| (r.playing, r.pos_ticks(), r.peaks.clone(), r.scope.clone()));
+        let (playing, tick, lead, peaks, scope) = self.session.with_renderer(|r| (r.playing, r.pos_ticks(), r.leading(), r.peaks.clone(), r.scope.clone()));
         self.scope = scope;
         self.transport = Transport { playing, tick };
+        (self.lead, self.recording) = (lead, self.session.live.armed);
         self.meters.resize(peaks.len(), [0.0; 2]);
         for (m, p) in self.meters.iter_mut().zip(&peaks) {
             for (m, p) in m.iter_mut().zip(p) {
@@ -859,8 +934,10 @@ impl LoopcraftApp {
     fn menus(&mut self, ui: &mut egui::Ui) {
         let mut chosen: Option<&'static str> = None;
         let mut add_kind: Option<PluginKind> = None;
+        let session = &self.session;
         let mut item = |ui: &mut egui::Ui, c: &'static loopcraft_engine::Command, label: &str| {
-            if ui.add(egui::Button::new(label).shortcut_text(prefs::shortcut_of(c.id))).clicked() {
+            // A switch that is on shows it.
+            if ui.add(egui::Button::new(label).shortcut_text(prefs::shortcut_of(c.id)).selected(session.checked(c.id) == Some(true))).clicked() {
                 chosen = Some(c.id);
                 ui.close();
             }
@@ -1024,8 +1101,15 @@ impl LoopcraftApp {
         let hint = panel(y2);
         widgets::sunken(&p, hint, 5.0, t::INSET_DARK());
         let inner = hint.shrink2(vec2(8.0, 0.0));
+        let lead = match self.lead {
+            LeadIn::None => "",
+            LeadIn::Count => "Counting in: recording starts after one bar",
+            LeadIn::Input => "Waiting for input: the first note or sound starts recording",
+        };
         if !self.status.is_empty() {
             widgets::label(&p, inner, &self.status, 11.0, t::RECORD());
+        } else if !lead.is_empty() {
+            widgets::label(&p, inner, lead, 11.0, t::ACCENT());
         } else if !self.hint_shown.is_empty() {
             widgets::label(&p, inner, &self.hint_shown, 11.0, t::TEXT());
         } else {
@@ -1083,7 +1167,7 @@ impl LoopcraftApp {
         )
         .clicked()
         {
-            self.recording = !recording;
+            self.exec("transport.record", json!({}));
         }
 
         row.group(&p);
@@ -1417,6 +1501,7 @@ impl LoopcraftApp {
 
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        self.record_pass();
         self.keyboards(&ctx);
         self.record_audio();
         let full = ui.max_rect();
@@ -1495,12 +1580,21 @@ pub(crate) fn snap(tick: f32, grid: u32) -> u32 {
 
 pub(crate) const BEAT: u32 = PPQ;
 
+/// Auto scrolling: turns an editor's page (`scroll`, in ticks, `page` of them wide) when the
+/// playhead leaves it, rather than creeping every frame.
+pub(crate) fn follow(scroll: &mut f32, tick: f32, page: f32, bar: u32) {
+    if tick < *scroll || tick >= *scroll + page {
+        let bar_start = (tick / bar as f32).floor() * bar as f32;
+        *scroll = if tick - bar_start < page { bar_start } else { tick };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// An input that "hears" a short ramp, or cannot be opened.
-    struct Input(bool);
+    /// An input that "hears" a short ramp at this level, or cannot be opened.
+    struct Input(bool, f32);
 
     impl AudioRecorder for Input {
         fn start(&mut self) -> Result<(), String> {
@@ -1510,6 +1604,164 @@ mod tests {
         fn stop(&mut self) -> Result<loopcraft_dsp::AudioBuffer, String> {
             Ok(loopcraft_dsp::AudioBuffer { sample_rate: 48000, channels: vec![(0..480).map(|i| i as f32 / 480.0).collect()] })
         }
+
+        fn level(&mut self) -> f32 {
+            self.1
+        }
+    }
+
+    /// An app whose project is "saved" in its own temporary folder, at 120 BPM: 250 frames a tick.
+    fn app(name: &str) -> (LoopcraftApp, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("loopcraft-ui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = LoopcraftApp::new(Session::default());
+        app.session.path = Some(dir.join("song.loopproj").to_string_lossy().into_owned());
+        app.exec("transport.tempo", json!({"bpm": 120}));
+        (app, dir)
+    }
+
+    /// The audio device plays `frames`, and the next frame of the app begins: it sees the
+    /// transport and Record as the session has them, and follows the recording pass.
+    fn advance(app: &mut LoopcraftApp, frames: usize) {
+        let (playing, tick, lead) = app.session.with_renderer(|r| {
+            r.render(&mut vec![0.0; frames * 2]);
+            (r.playing, r.pos_ticks(), r.leading())
+        });
+        (app.transport, app.lead, app.recording) = (Transport { playing, tick }, lead, app.session.live.armed);
+        app.record_pass();
+    }
+
+    /// (start, key, len) of the first channel's notes in the first pattern, in order.
+    fn notes(app: &LoopcraftApp) -> Vec<(u32, u8, u32)> {
+        let project = &app.session.project;
+        let mut notes: Vec<_> = project.patterns[0].notes.get(&project.channels[0].id).into_iter().flatten().map(|n| (n.start, n.key, n.len)).collect();
+        notes.sort_unstable();
+        notes
+    }
+
+    #[test]
+    fn start_on_input_waits_for_the_first_note_or_sound() {
+        let (mut app, dir) = app("start-on-input");
+        app.exec("options.startOnInput", json!({}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 48000);
+        assert!(app.transport.playing && app.transport.tick == 0.0 && app.lead == LeadIn::Input && !app.rolling(), "Play waits");
+
+        // The first note starts the song and is recorded where the song started.
+        app.play(60, true, None);
+        advance(&mut app, 12000);
+        assert!(app.rolling() && app.transport.tick == 48.0);
+        app.play(60, false, None);
+        assert_eq!(notes(&app), [(0, 60, 48)]);
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+
+        // So does a sound on the audio input; the take starts where it was heard, not where the wait began.
+        app = app.with_audio_recorder(Box::new(Input(true, 0.0)));
+        let channels = app.session.project.channels.len();
+        app.exec("tools.recordAudio", json!({}));
+        for _ in 0..3 {
+            advance(&mut app, 4800);
+            app.record_audio();
+            assert!(app.lead == LeadIn::Input && app.take == Some(0) && app.waited, "listening, and the song waits in the quiet");
+        }
+        app.recorder = Some(Box::new(Input(true, 0.5)));
+        app.record_audio();
+        advance(&mut app, 24000);
+        assert!(app.rolling() && app.transport.tick == 96.0);
+        app.record_audio();
+        app.exec("transport.stop", json!({}));
+        advance(&mut app, 0);
+        app.record_audio();
+        let project = app.session.project.clone();
+        let (take, clip) = (project.channels.last().unwrap(), project.clips.last().unwrap());
+        assert_eq!((project.channels.len(), take.name.as_str(), clip.start), (channels + 1, "Take 1", 0));
+        // The ramp reaches the threshold at its 25th frame.
+        assert_eq!(app.session.sample(&take.plugin.sample).unwrap().frames(), 480 - 25);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn step_edit_writes_played_chords_at_the_cursor_on_the_snap_grid() {
+        let (mut app, _) = app("step-edit");
+        app.exec("options.stepEdit", json!({}));
+        app.snap = Snap::Beat;
+        app.play(60, true, None);
+        app.play(60, false, None);
+        assert!(notes(&app).is_empty(), "only with Record armed");
+
+        app.exec("transport.record", json!({}));
+        advance(&mut app, 0);
+        for (key, on) in [(60, true), (64, true), (60, false), (64, false), (67, true), (67, false)] {
+            app.play(key, on, Some(0.5));
+        }
+        assert_eq!(notes(&app), [(0, 60, BEAT), (0, 64, BEAT), (BEAT, 67, BEAT)]);
+        assert!(app.held.is_empty() && app.session.live.step == 2 * BEAT);
+        // The rest key moves on by the same grid.
+        app.invoke("record.rest");
+        app.play(72, true, None);
+        app.play(72, false, None);
+        assert_eq!(notes(&app).last(), Some(&(3 * BEAT, 72, BEAT)));
+    }
+
+    #[test]
+    fn a_recording_pass_follows_blend_and_loop_record_and_can_be_cancelled() {
+        let (mut app, dir) = app("pass");
+        app.exec("note.add", json!({"start": 0, "key": 59}));
+        app.exec("options.blendNotes", json!({"on": false}));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        let steps = app.session.history().0.len();
+        // One bar is 96000 frames. Lap one: a note over the first two steps.
+        advance(&mut app, 0);
+        app.play(62, true, None);
+        advance(&mut app, 12000);
+        app.play(62, false, None);
+        assert_eq!(notes(&app), [(0, 59, STEP), (0, 62, 48)], "what was there stays until the pass is over it");
+        // Lap two replaces lap one with the note played in it.
+        advance(&mut app, 90000);
+        assert!(app.transport.tick == 24.0 && notes(&app) == [(0, 62, 48)], "the wrap closed the first lap");
+        app.play(64, true, None);
+        advance(&mut app, 6000);
+        app.play(64, false, None);
+        advance(&mut app, 90000);
+        assert_eq!(notes(&app), [(24, 64, STEP)]);
+        assert_eq!(app.session.history().0.len(), steps + 1, "the take is one undo step");
+
+        // Cancelling stops and takes all of it back.
+        app.invoke("transport.cancelRecording");
+        advance(&mut app, 0);
+        assert!(notes(&app) == [(0, 59, STEP)] && !app.transport.playing && app.recording);
+
+        // Loop record off: the first wrap ends the recording, and the song plays on.
+        app.exec("options.blendNotes", json!({"on": true}));
+        app.exec("options.loopRecord", json!({"on": false}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        app.play(65, true, None);
+        advance(&mut app, 6000);
+        app.play(65, false, None);
+        advance(&mut app, 93000);
+        advance(&mut app, 0);
+        assert!(!app.recording && app.transport.playing);
+        app.play(67, true, None);
+        advance(&mut app, 6000);
+        app.play(67, false, None);
+        assert_eq!(notes(&app), [(0, 59, STEP), (0, 65, STEP)], "nothing more is written");
+
+        // A cancelled audio take is let go: no channel, no clip, no file.
+        app = app.with_audio_recorder(Box::new(Input(true, 0.0)));
+        let channels = app.session.project.channels.len();
+        app.exec("tools.recordAudio", json!({}));
+        advance(&mut app, 4800);
+        app.record_audio();
+        assert!(app.recording && app.take.is_some());
+        app.invoke("transport.cancelRecording");
+        app.record_audio();
+        advance(&mut app, 0);
+        app.record_audio();
+        assert!(app.take.is_none() && app.session.project.channels.len() == channels && app.session.project.clips.is_empty() && !dir.exists());
     }
 
     /// Record armed, the option on, and the transport as given: one frame of the recording logic.
@@ -1534,7 +1786,7 @@ mod tests {
         frame(&mut app, false);
 
         // An input that cannot be opened is a message, and nothing is recorded.
-        app = app.with_audio_recorder(Box::new(Input(false)));
+        app = app.with_audio_recorder(Box::new(Input(false, 0.0)));
         app.session.execute("transport.mode", &json!({"mode": "song"})).unwrap();
         app.session.record_audio = true;
         frame(&mut app, true);
@@ -1543,7 +1795,7 @@ mod tests {
         assert_eq!(app.session.project.channels.len(), channels);
 
         // Pattern mode has no playlist position to record at.
-        app = app.with_audio_recorder(Box::new(Input(true)));
+        app = app.with_audio_recorder(Box::new(Input(true, 0.0)));
         app.session.song_mode = false;
         frame(&mut app, true);
         assert!(app.status.contains("song mode") && app.take.is_none());
