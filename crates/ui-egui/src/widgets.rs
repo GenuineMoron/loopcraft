@@ -181,10 +181,25 @@ pub enum Icon {
 }
 
 /// Original line-art glyphs, drawn from primitives.
+/// Where the bristles of [`brush`] end, in its -1..1 square.
+pub const BRUSH_TIP: egui::Vec2 = vec2(-0.57, 0.57);
+
+/// A flat paintbrush, bristles down and to the left: the paint tool.
+pub fn brush(p: &egui::Painter, rect: Rect, color: Color32) {
+    let (c, s) = (rect.center(), rect.width().min(rect.height()) * 0.5);
+    // Drawn upright, then turned an eighth of a turn.
+    let turn = s * std::f32::consts::FRAC_1_SQRT_2;
+    let at = |x: f32, y: f32| pos2(c.x + (x - y) * turn, c.y + (x + y) * turn);
+    let quad = |x: f32, top: f32, foot: f32, bottom: f32| vec![at(-x, top), at(x, top), at(foot, bottom), at(-foot, bottom)];
+    p.add(Shape::convex_polygon(quad(0.13, -1.0, 0.13, -0.2), color, Stroke::NONE));
+    p.add(Shape::closed_line(quad(0.5, -0.2, 0.5, 0.08), Stroke::new(1.5, color)));
+    p.add(Shape::convex_polygon(quad(0.5, 0.16, 0.42, 0.8), color, Stroke::NONE));
+}
+
 /// The pointer as the tool in hand: hides the system cursor and paints `glyph` with its `tip`
 /// (a point in the glyph's -1..1 square) on the pointer.
 pub fn tool_cursor(ui: &Ui, pos: Pos2, tip: egui::Vec2, glyph: impl Fn(&egui::Painter, Rect, Color32)) {
-    const HALF: f32 = 8.0;
+    const HALF: f32 = 12.0;
     ui.ctx().set_cursor_icon(egui::CursorIcon::None);
     let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("tool-cursor")));
     let rect = Rect::from_center_size(pos - tip * HALF, egui::Vec2::splat(HALF * 2.0));

@@ -129,10 +129,8 @@ fn strip_glyph(p: &egui::Painter, tool: Option<Tool>, rect: Rect, color: Color32
             p.add(Shape::closed_line(vec![at(0.35, -0.85), at(0.85, -0.35), at(-0.3, 0.6), at(-0.85, 0.85), at(-0.6, 0.3)], stroke));
             seg(at(0.05, -0.55), at(0.55, -0.05));
         }
-        // A brush: a handle and a head of bristles.
         Some(Tool::Paint) => {
-            seg(at(0.8, -0.8), at(0.0, 0.0));
-            p.add(Shape::convex_polygon(vec![at(-0.2, -0.2), at(0.2, 0.2), at(-0.45, 0.8), at(-0.8, 0.45)], color, Stroke::NONE));
+            widgets::brush(p, rect, color);
         }
         Some(Tool::Delete) => {
             seg(at(-0.6, -0.6), at(0.6, 0.6));
@@ -849,7 +847,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             Some((_, cr, _)) => ui.ctx().set_cursor_icon(if pos.x > cr.right() - EDGE { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::Grab }),
             None if tool == Tool::Select => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
             None => {
-                let tip = if matches!(tool, Tool::Draw | Tool::Paint) { vec2(-0.8, 0.8) } else { egui::Vec2::ZERO };
+                let tip = match tool {
+                    Tool::Draw => vec2(-0.85, 0.85),
+                    Tool::Paint => widgets::BRUSH_TIP,
+                    _ => egui::Vec2::ZERO,
+                };
                 widgets::tool_cursor(ui, pos, tip, |p, rect, color| strip_glyph(p, Some(tool), rect, color));
             }
         }
