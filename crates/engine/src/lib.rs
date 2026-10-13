@@ -129,6 +129,8 @@ pub struct Session {
     /// Bumped on every project change; UIs cache against it.
     pub revision: u64,
     last_drag: Option<String>,
+    /// Clock readings of the current run of tempo taps.
+    pub(crate) taps: Vec<f64>,
     /// The revision the recovery copy holds.
     pub(crate) autosaved: Option<u64>,
     /// Notes cut or copied in the piano roll.
@@ -162,6 +164,7 @@ impl Session {
             dirty: false,
             revision: 0,
             last_drag: None,
+            taps: Vec::new(),
             autosaved: None,
             clipboard: Vec::new(),
         };

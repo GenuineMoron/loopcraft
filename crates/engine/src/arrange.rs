@@ -20,6 +20,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("channel.moveDown", "Move channel down", "", "Alt+ArrowDown", "channel?", |s, p| nudge_channel(s, p, false)),
     cmd("channel.fillSteps", "Fill steps", "", "", "channel?, pattern?, every (steps: 2, 4, 8…), offset? (steps)", fill_steps),
     cmd("channel.routeToFree", "Route to free mixer track", "", "", "channel?", route_to_free),
+    cmd("options.project", "Project settings", "", "", "title?, beats_per_bar? (1–32)", project_settings),
+    cmd("view.tempoTapper", "Tap tempo", "View/Tap tempo", "Ctrl+Shift+T", "seconds (a clock reading; tap again within two seconds)", tap_tempo),
     cmd("channel.selectUnused", "Select unused channels", "Tools/Select unused channels", "", "", select_unused),
 ];
 
@@ -150,6 +152,36 @@ fn route_to_free(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"insert": free}))
 }
 
+fn project_settings(s: &mut Session, p: &Value) -> Result<Value> {
+    let project = s.edit();
+    if let Some(title) = text(p, "title") {
+        project.title = title.chars().take(120).collect();
+    }
+    if let Some(beats) = num(p, "beats_per_bar") {
+        project.beats_per_bar = beats.clamp(1.0, 32.0) as u32;
+    }
+    Ok(json!({"title": project.title, "beats_per_bar": project.beats_per_bar}))
+}
+
+/// One tap. From the second tap of a run on, the tempo follows the average gap between taps.
+fn tap_tempo(s: &mut Session, p: &Value) -> Result<Value> {
+    let now = need(p, "seconds")?;
+    if s.taps.last().is_some_and(|last| now - last > 2.0 || now < *last) {
+        s.taps.clear();
+    }
+    s.taps.push(now);
+    // The last eight taps: enough to steady the hand, few enough to follow a change.
+    let keep = s.taps.len().saturating_sub(8);
+    s.taps.drain(..keep);
+    let (Some(first), Some(last)) = (s.taps.first(), s.taps.last()) else { return Ok(Value::Null) };
+    if s.taps.len() < 2 || last <= first {
+        return Ok(json!({"taps": s.taps.len()}));
+    }
+    let bpm = (60.0 * (s.taps.len() - 1) as f64 / (last - first)).clamp(10.0, 522.0);
+    s.edit().tempo = (bpm * 10.0).round() as f32 / 10.0;
+    Ok(json!({"taps": s.taps.len(), "bpm": s.project.tempo}))
+}
+
 /// Channels with no notes in any pattern and no audio clip: selects the first and lists them all.
 fn select_unused(s: &mut Session, _: &Value) -> Result<Value> {
     let project = &s.project;
@@ -230,6 +262,23 @@ mod tests {
         let extra = run(&mut s, "channel.add", json!({"kind": "pluck", "name": "Harp"}))["channel"].as_u64().unwrap();
         assert_eq!(run(&mut s, "channel.routeToFree", json!({"channel": extra}))["insert"], 5);
         assert_eq!((s.project.mixer[5].name.as_str(), s.insert), ("Harp", 5));
+    }
+
+    #[test]
+    fn tapping_sets_the_tempo_and_project_settings_clamp() {
+        let mut s = Session::default();
+        assert_eq!(run(&mut s, "view.tempoTapper", json!({"seconds": 10.0}))["taps"], 1);
+        for t in [10.5, 11.0, 11.5] {
+            run(&mut s, "view.tempoTapper", json!({"seconds": t}));
+        }
+        assert_eq!(s.project.tempo, 120.0);
+        assert_eq!(run(&mut s, "view.tempoTapper", json!({"seconds": 30.0}))["taps"], 1, "a long pause starts a new run");
+        assert_eq!(s.project.tempo, 120.0);
+        assert!(s.execute("view.tempoTapper", &json!({})).is_err());
+        let out = run(&mut s, "options.project", json!({"title": "Night Drive", "beats_per_bar": 99}));
+        assert_eq!((out["title"].as_str(), out["beats_per_bar"].as_u64()), (Some("Night Drive"), Some(32)));
+        run(&mut s, "options.project", json!({"beats_per_bar": 3}));
+        assert_eq!(s.project.bar_ticks(), 288);
     }
 
     #[test]

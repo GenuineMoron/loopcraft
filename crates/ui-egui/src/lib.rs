@@ -217,6 +217,8 @@ pub struct LoopcraftApp {
     pub(crate) playlist: playlist::View,
     pub(crate) dock: Dock,
     pub(crate) browser_tab: usize,
+    /// This frame's clock reading, in seconds.
+    now: f64,
     /// Browser folders the user has closed.
     pub(crate) browser_closed: Vec<&'static str>,
     /// Listings of the browser folders that are open: name, path and kind of each entry.
@@ -264,6 +266,7 @@ impl LoopcraftApp {
             playlist: playlist::View::default(),
             dock: Dock { side_width: rack::WIDTH + 12.0, top_tab: Panel::Playlist, floating: [false; 4], was_open: [false; 4] },
             browser_tab: 0,
+            now: 0.0,
             browser_closed: Vec::new(),
             browser_listing: std::collections::HashMap::new(),
             prompt: None,
@@ -378,6 +381,16 @@ impl LoopcraftApp {
             return;
         }
         // Renaming asks for the name first.
+        if id == "view.tempoTapper" {
+            // The tap is timed here, where the clock is.
+            self.exec(id, json!({"seconds": self.now}));
+            return;
+        }
+        if id == "options.project" {
+            let title = self.session.project.title.clone();
+            self.ask("Project title", &title, "options.project", json!({}));
+            return;
+        }
         if id == "pattern.set" {
             let pattern = self.session.pattern;
             let name = self.session.project.patterns.get(pattern).map_or(String::new(), |p| p.name.clone());
@@ -673,6 +686,7 @@ impl LoopcraftApp {
     }
 
     fn begin_frame(&mut self, ctx: &egui::Context) {
+        self.now = ctx.input(|i| i.time);
         let wanted = self.session.view.theme;
         if !self.styled || wanted != theme::current() {
             if !self.styled {
@@ -930,8 +944,11 @@ impl LoopcraftApp {
 
         row.group(&p);
         let tempo = row.slot(78.0, 0.0);
-        let resp = widgets::hit(self, ui, "transport.tempo", tempo, Sense::click_and_drag(), "Tempo: drag up or down");
+        let resp = widgets::hit(self, ui, "transport.tempo", tempo, Sense::click_and_drag(), "Tempo: drag up or down, right-click to tap it in");
         widgets::lcd(&p, tempo, &format!("{:.3}", project.tempo), 16.0, t::TEXT(), Align2::RIGHT_CENTER);
+        if resp.secondary_clicked() {
+            self.invoke("view.tempoTapper");
+        }
         if let Some(d) = widgets::drag_amount(ui, &resp, 1.0) {
             let key = self.drag_key("tempo");
             self.exec("transport.tempo", json!({"bpm": project.tempo + d * 0.5, "drag": key}));
