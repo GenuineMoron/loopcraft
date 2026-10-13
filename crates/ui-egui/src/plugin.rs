@@ -3,7 +3,9 @@
 //! file adds a display of it to click on: the sampler its waveform with the play and loop regions,
 //! the slicer its waveform with the cuts, the SoundFont player the preset it plays. The parametric
 //! equalizer adds its response curve with a handle per band, the spectrum analyser what it measures,
-//! the loudness meter and the tuner what they read.
+//! the loudness meter and the tuner what they read. A plugin with more parameters than fit one
+//! window names pages ([`PluginKind::pages`]): a row of tabs then picks which of them the knobs show,
+//! and the sampler draws its envelopes beside the knobs that shape them.
 //! An instrument's window ends in a strip that opens on its channel's note settings (polyphony, cut
 //! groups, arpeggiator, echoes, timing, tuning and levels), laid out from their table the same way.
 
@@ -21,6 +23,8 @@ use loopcraft_engine::userpresets;
 const CELL: egui::Vec2 = vec2(74.0, 76.0);
 const COLUMNS: usize = 6;
 const PRESET_ROW: f32 = 28.0;
+/// The row of tabs of a plugin with pages.
+const TAB_ROW: f32 = 26.0;
 /// The bar that opens and closes a channel's settings.
 const STRIP_ROW: f32 = 28.0;
 const WAVE_H: f32 = 66.0;
@@ -174,9 +178,17 @@ fn grid(shape: &[usize], columns: usize, count: usize) -> Vec<(usize, usize)> {
 fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place, plugin: &Plugin) {
     let params = plugin.kind.params();
     let (filed, eq, measured) = (plugin.kind.takes_sample(), plugin.kind == PluginKind::ParametricEq, plugin.kind == PluginKind::Analyser);
+    let tag = format!("plugin.{target:?}");
+    // The page in sight, of a plugin that has pages: which one is the window's own business.
+    let (pages, turned) = (plugin.kind.pages(), egui::Id::new((&tag, "page")));
+    let page = ui.data(|d| d.get_temp::<usize>(turned)).unwrap_or(0).min(pages.len().saturating_sub(1));
+    let shown: Vec<usize> = pages.get(page).map_or_else(|| (0..params.len()).collect(), |(_, on)| on.to_vec());
+    let tabs = if pages.is_empty() { 0.0 } else { TAB_ROW };
     // The equalizer's table is a row per property, so each column of knobs is a band.
-    let cells = grid(plugin.kind.rows(), if eq { peq::BANDS } else { COLUMNS }, params.len());
+    let cells = grid(plugin.kind.rows(), if eq { peq::BANDS } else { COLUMNS }, shown.len());
     let (columns, rows) = cells.iter().fold((0, 0), |(columns, rows), (column, row)| (columns.max(column + 1), rows.max(row + 1)));
+    // A page stands in the window its plugin's widest page makes.
+    let columns = if pages.is_empty() { columns } else { COLUMNS };
     let metered = matches!(plugin.kind, PluginKind::Loudness | PluginKind::Tuner);
     // A Peak Controller, where it is, and what it drives.
     let link = match target {
@@ -208,10 +220,9 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
         None => 0.0,
     };
     let width = CELL.x * if open { columns.max(COLUMNS) } else { columns.max(4) } as f32 + 12.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, CELL.y * rows as f32 + PRESET_ROW + display + strip + 12.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, CELL.y * rows as f32 + PRESET_ROW + display + tabs + strip + 12.0), Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
-    let tag = format!("plugin.{target:?}");
     let mut top = rect.top() + 6.0;
 
     // Preset row: a menu of the factory presets for this kind of plugin, then the user's own
@@ -295,7 +306,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
             app.session.sample(&plugin.sample).map(|buf| {
                 waveform(&p, inner, buf);
                 match plugin.kind {
-                    PluginKind::Sampler => sample_regions(&p, inner, plugin),
+                    PluginKind::Sampler => sample_regions(&p, inner, plugin, buf.frames() as f32 / buf.sample_rate.max(1) as f32),
                     _ => slice_marks(&p, inner, &app.session.slice_frames(plugin), buf.frames()),
                 }
             })
@@ -360,12 +371,31 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     }
     top += display;
 
-    for (i, (d, (column, row))) in params.iter().zip(cells).enumerate() {
-        let cell = Rect::from_min_size(pos2(rect.left() + 6.0 + CELL.x * column as f32, top + CELL.y * row as f32), CELL);
+    let span = (rect.width() - 12.0) / pages.len().max(1) as f32;
+    for (n, (name, _)) in pages.iter().enumerate() {
+        let tab = Rect::from_min_size(pos2(rect.left() + 6.0 + span * n as f32, top), vec2(span - 2.0, TAB_ROW - 6.0));
+        let id = format!("{tag}.page.{}", name.to_lowercase());
+        if widgets::text_button(app, ui, &id, tab, name, n == page, &format!("{name}: show these settings")) {
+            ui.data_mut(|d| d.insert_temp(turned, n));
+        }
+    }
+    top += tabs;
+
+    let cell_at = |column: usize, row: usize| Rect::from_min_size(pos2(rect.left() + 6.0 + CELL.x * column as f32, top + CELL.y * row as f32), CELL);
+    for (i, (column, row)) in shown.iter().copied().zip(cells.iter().copied()) {
+        let Some(d) = params.get(i) else { continue };
         let id = format!("{tag}.{}", d.id);
-        if let Some(v) = control(app, ui, cell, &id, d, plugin.get(i), false, Some(automation_target(project, target, i))) {
+        if let Some(v) = control(app, ui, cell_at(column, row), &id, d, plugin.get(i), false, Some(automation_target(project, target, i))) {
             set_param(app, target, &id, d.id, v);
         }
+    }
+    // An envelope the page's knobs shape is drawn in what they leave of their last row.
+    if let (Some((name, _)), Some((column, row))) = (pages.get(page), cells.last().copied())
+        && let Some(stages) = envelope_of(plugin, name)
+        && column + 1 < COLUMNS
+    {
+        let room = Rect::from_min_max(cell_at(column + 1, row).min + vec2(4.0, 6.0), pos2(rect.right() - 10.0, top + CELL.y * (row + 1) as f32 - 8.0));
+        envelope_curve(&p, room, stages);
     }
 
     let Some((index, channel)) = channel else { return };
@@ -437,9 +467,60 @@ fn control(app: &mut LoopcraftApp, ui: &mut Ui, cell: Rect, id: &str, d: &ParamD
     new
 }
 
-/// The sampler's regions over its waveform: what lies outside start–end is dimmed, the loop is a
-/// tinted band.
-fn sample_regions(p: &egui::Painter, rect: Rect, plugin: &Plugin) {
+/// The sampler's regions over its waveform (`secs` long): what lies outside start–end is dimmed,
+/// the loop is a tinted band, and its crossfade a cross at its end.
+/// The envelope the knobs of the sampler's page `page` shape, if they shape one.
+fn envelope_of(plugin: &Plugin, page: &str) -> Option<Stages> {
+    let g = |index: usize| plugin.get(index);
+    match (plugin.kind, page) {
+        (PluginKind::Sampler, "Amp") => Some(Stages {
+            times: [g(sampler::ENV_DELAY), g(sampler::ATTACK), g(sampler::HOLD), g(sampler::DECAY), g(sampler::RELEASE)],
+            sustain: g(sampler::SUSTAIN),
+            linear: g(sampler::CURVE) >= 0.5,
+        }),
+        (PluginKind::Sampler, "Filter") => Some(Stages {
+            times: [0.0, g(sampler::FILTER_ATTACK), 0.0, g(sampler::FILTER_DECAY), g(sampler::FILTER_RELEASE)],
+            sustain: g(sampler::FILTER_SUSTAIN),
+            linear: false,
+        }),
+        _ => None,
+    }
+}
+
+/// An envelope to draw: its delay, attack, hold, decay and release in seconds, its sustain level
+/// (0..1), and whether the decay and the release are straight lines rather than exponential.
+struct Stages {
+    times: [f32; 5],
+    sustain: f32,
+    linear: bool,
+}
+
+/// Draws an envelope across `rect`: time runs to the right, each stage as wide as it is long,
+/// with the note held for a quarter of the picture between the decay and the release.
+fn envelope_curve(p: &egui::Painter, rect: Rect, Stages { times: [delay, attack, hold, decay, release], sustain, linear }: Stages) {
+    widgets::lcd(p, rect, "", 10.0, t::TEXT(), Align2::LEFT_TOP);
+    let plot = rect.shrink2(vec2(6.0, 7.0));
+    let held = (delay + attack + hold + decay + release).max(0.05) / 3.0;
+    let total = delay + attack + hold + decay + held + release;
+    let at = |secs: f32, level: f32| pos2(plot.left() + plot.width() * secs / total, plot.bottom() - plot.height() * level.clamp(0.0, 1.0));
+    // A fall from `from` to `to` over `secs` from `start`, as the envelope's curve has it.
+    let fall = |start: f32, secs: f32, from: f32, to: f32| {
+        (1..=12)
+            .map(move |n| n as f32 / 12.0)
+            .map(move |u| at(start + secs * u, if linear { from + (to - from) * u } else { to + (from - to) * (-5.0 * u).exp() }))
+    };
+    let (peak, rest) = (delay + attack, delay + attack + hold + decay);
+    let mut curve = vec![at(0.0, 0.0), at(delay, 0.0), at(peak, 1.0), at(peak + hold, 1.0)];
+    curve.extend(fall(peak + hold, decay, 1.0, sustain));
+    curve.push(at(rest + held, sustain));
+    curve.extend(fall(rest + held, release, sustain, 0.0));
+    // Where the note is let go.
+    p.vline(at(rest + held, 0.0).x, plot.y_range(), grid_line(0.3));
+    p.hline(plot.x_range(), plot.bottom(), grid_line(0.3));
+    p.add(Shape::line(curve, Stroke::new(1.5, t::ACCENT())));
+}
+
+fn sample_regions(p: &egui::Painter, rect: Rect, plugin: &Plugin, secs: f32) {
     let ((start, end), (from, to)) = sampler::regions(plugin);
     let x = |fraction: f32| rect.left() + rect.width() * fraction;
     let band = |a: f32, b: f32| Rect::from_min_max(pos2(x(a), rect.top()), pos2(x(b), rect.bottom()));
@@ -452,6 +533,16 @@ fn sample_regions(p: &egui::Painter, rect: Rect, plugin: &Plugin) {
         p.rect_filled(looped, 0.0, t::ACCENT().gamma_multiply(0.2));
         for edge in [looped.left(), looped.right()] {
             p.vline(edge, rect.y_range(), line(t::ACCENT()));
+        }
+        // The crossfade: the end of the loop going out over the start of it coming in.
+        let cross = (plugin.get(sampler::CROSSFADE) / 1000.0 / secs.max(1e-6)).min((to - from) / 2.0);
+        if mode == 1 && cross > 0.0 {
+            let (out, into) = (band(to - cross, to), band(from, from + cross));
+            p.rect_filled(out, 0.0, t::ACCENT().gamma_multiply(0.25));
+            p.line_segment([out.left_top(), out.right_bottom()], line(t::ACCENT()));
+            for coming in [out, into] {
+                p.line_segment([coming.left_bottom(), coming.right_top()], line(t::ACCENT()));
+            }
         }
         let label = if mode == 2 { "PING-PONG" } else { "LOOP" };
         p.with_clip_rect(rect).text(looped.center_bottom() - vec2(0.0, 1.0), Align2::CENTER_BOTTOM, label, font(8.5), t::ACCENT());
@@ -775,6 +866,11 @@ mod tests {
         for kind in PluginKind::ALL {
             let (shape, count) = (kind.rows(), kind.params().len());
             assert!(shape.is_empty() || shape.iter().sum::<usize>() == count, "{kind:?}: the rows cover the table");
+            // Pages, where there are any, show every parameter once, and none has more rows than the tallest window has room for.
+            let mut paged: Vec<usize> = kind.pages().iter().flat_map(|(_, on)| on.iter().copied()).collect();
+            paged.sort_unstable();
+            assert!(kind.pages().is_empty() || paged == (0..count).collect::<Vec<_>>(), "{kind:?}: the pages cover the table");
+            assert!(kind.pages().iter().all(|(name, on)| !name.is_empty() && on.len() <= 3 * COLUMNS), "{kind:?}");
             let cells = grid(shape, COLUMNS, count);
             assert_eq!(cells.len(), count, "{kind:?}");
             if shape.is_empty() {

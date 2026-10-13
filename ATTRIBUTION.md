@@ -39,7 +39,8 @@ cover every asset in the repository.
 | `docs/manual/images/floating-window.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The mixer floating over the docked windows) | MIT OR Apache-2.0 |
 | `docs/manual/images/hint-bar.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The toolbar's hint bar explaining the tempo display) | MIT OR Apache-2.0 |
 | `docs/manual/images/instrument-granular.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Granular window before a sample is loaded) | MIT OR Apache-2.0 |
-| `docs/manual/images/instrument-sampler.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Sampler window with a drum loop loaded) | MIT OR Apache-2.0 |
+| `docs/manual/images/instrument-sampler-amp.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Sampler window on its Amp page, with the envelope drawn) | MIT OR Apache-2.0 |
+| `docs/manual/images/instrument-sampler.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Sampler window on its Sample page, with a crossfaded loop) | MIT OR Apache-2.0 |
 | `docs/manual/images/instrument-string-ensemble.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The String Ensemble window) | MIT OR Apache-2.0 |
 | `docs/manual/images/instrument-triple-osc.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Triple Osc window) | MIT OR Apache-2.0 |
 | `docs/manual/images/mixer.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The mixer in its compact layout) | MIT OR Apache-2.0 |

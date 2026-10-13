@@ -27,6 +27,40 @@ Plugin id `sampler`.
 | Tempo | `tempo` | 0 to 522 | BPM | 0 |
 | Pitch | `pitch` | -24 to 24 | semis | 0 |
 | Stretch quality | `quality` | Tonal, Rhythmic |  | Tonal |
+| Delay | `env_delay` | 0 to 2 |  | 0 |
+| Hold | `hold` | 0 to 2 |  | 0 |
+| Curve | `curve` | Exponential, Linear |  | Exponential |
+| Filter | `filter` | Off, Low 12, Low 24, High, Band, Notch |  | Off |
+| Cutoff | `cutoff` | 0 to 1 |  | 1 |
+| Resonance | `resonance` | 0 to 1 |  | 0 |
+| Key track | `key_track` | 0 to 1 |  | 0 |
+| Vel > cutoff | `vel_cutoff` | 0 to 1 |  | 0 |
+| Attack | `filter_attack` | 0 to 2 |  | 0 |
+| Decay | `filter_decay` | 0 to 4 |  | 0.3 |
+| Sustain | `filter_sustain` | 0 to 1 |  | 0 |
+| Release | `filter_release` | 0 to 4 |  | 0.1 |
+| Env | `filter_env` | -8 to 8 | oct | 0 |
+| LFO shape | `lfo_shape` | Sine, Triangle, Saw, Square, Random |  | Sine |
+| Rate | `lfo_rate` | 0.05 to 30 | Hz | 4 |
+| Sync | `lfo_sync` | Hz, 4 bars, 2 bars, 1 bar, 1/2, 1/4, 1/8, 1/16 |  | Hz |
+| Delay | `lfo_delay` | 0 to 4 |  | 0 |
+| Fade in | `lfo_fade` | 0 to 4 |  | 0 |
+| > Pitch | `lfo_pitch` | 0 to 12 | semis | 0 |
+| > Cutoff | `lfo_cutoff` | 0 to 4 | oct | 0 |
+| > Volume | `lfo_volume` | 0 to 1 |  | 0 |
+| > Pan | `lfo_pan` | 0 to 1 |  | 0 |
+| Start | `lfo_run` | Per note, With song |  | Per note |
+| Env | `pitch_env` | -48 to 48 | semis | 0 |
+| Env time | `pitch_decay` | 0.005 to 2 |  | 0.1 |
+| Random | `detune` | 0 to 100 | cents | 0 |
+| Vel > pitch | `vel_pitch` | 0 to 24 |  | 0 |
+| Vel > start | `vel_start` | 0 to 1 |  | 0 |
+| Random start | `random_start` | 0 to 1 |  | 0 |
+| Crossfade | `crossfade` | 0 to 500 | ms | 0 |
+| Vel > volume | `vel_volume` | 0 to 1 |  | 1 |
+| Interpolation | `interpolation` | Linear, Cubic |  | Linear |
+
+Factory presets: Tight One-Shot, Pad Swell, Plucky, Low-Pass Sweep, Wobble, Pitch Drop, Reverse Swell, Vibrato Lead, Humanised Hits, Gated Stab.
 
 ## Triple Osc
 

@@ -27,21 +27,70 @@ The exact parameters, ranges and defaults of each instrument are in the generate
 
 ## Sampler
 
-Plays an audio file across the keys. The bar under the presets shows the sample's waveform; click it
-to load a file, and click **Edit** on it to open the [audio editor](audio-editor.md).
+Plays an audio file across the keys and shapes each note: an envelope, a filter, an LFO and a pitch
+envelope. The bar under the presets shows the sample's waveform; click it to load a file, and click
+**Edit** on it to open the [audio editor](audio-editor.md).
 
-![The Sampler window with a drum loop loaded](images/instrument-sampler.png)
+![The Sampler window on its Sample page: the waveform with the play region and a crossfaded loop, the row of pages, and the knobs of the page](images/instrument-sampler.png)
 
-It has a volume envelope, a root key, start and end points, a loop (forward or ping-pong) with its
-own start and end, reverse, gain, tuning, a declick fade, and **Stretch: To tempo**, which
-time-stretches the sample so that a loop recorded at **Tempo** follows the project's tempo.
-**Pitch** then shifts it without changing its length. **Stretch quality** says what the stretch
-keeps best: **Tonal** uses long grains, for chords and held notes; **Rhythmic** passes every hit
-through as it is and stretches what lies between the hits, for drum loops (low held notes may
-flutter). An audio clip of a stretched sampler that lies under a tempo automation clip follows the
-curve, so its beats stay on the grid; with a loop, with reverse or as a reversed clip it keeps the
-project's stored tempo, as notes played from a pattern do. It reads WAV, AIFF, FLAC, MP3, Ogg Vorbis,
-AAC/M4A, ALAC and CAF. [Parameters](_generated/instruments.md#sampler).
+It has more knobs than fit one window, so they are on five pages; the keys under the waveform turn
+them. Every knob can be automated wherever it is. As a sampler comes, everything on the Filter, LFO
+and Pitch pages is off and it simply plays its sample.
+
+**Sample** is what is played: the root key, **One shot** (a short note plays the sample to its end;
+off, a note lasts as long as it is held), start and end points, reverse, gain, a loop (forward or
+ping-pong) with its own start and end, and a declick fade. **Crossfade** lets the end of a forward
+loop cross over into its start, at equal power and for at most half the loop, so a loop cut anywhere
+goes round without a step; the loop is shorter by what crossed over, and the waveform shows it as a
+cross at the loop's end. **Interpolation** is how the sampler reads between two samples when it
+plays off the sample's own pitch: **Linear** is cheap, **Cubic** costs a little more and keeps a
+sample played far below its pitch cleaner. **Vel > start** makes a soft note start further into the
+region (past the hardest of the attack) and **Random start** starts every note at a place of its
+own, up to that share of the region.
+
+**Stretch: To tempo** time-stretches the sample so that a loop recorded at **Tempo** follows the
+project's tempo. **Pitch** (on the Pitch page) then shifts it without changing its length.
+**Stretch quality** says what the stretch keeps best: **Tonal** uses long grains, for chords and
+held notes; **Rhythmic** passes every hit through as it is and stretches what lies between the
+hits, for drum loops (low held notes may flutter). An audio clip of a stretched sampler that lies
+under a tempo automation clip follows the curve, so its beats stay on the grid; with a loop, with
+reverse or as a reversed clip it keeps the project's stored tempo, as notes played from a pattern
+do.
+
+![The Amp page: six knobs for the envelope's times and level, the curve and velocity settings, and a drawing of the envelope](images/instrument-sampler-amp.png)
+
+**Amp** is the note's level over time, drawn beside its knobs: **Delay** (the note waits that long
+before anything of it plays), attack, **Hold** (how long it stays at its peak), decay, sustain and
+release. **Curve** makes the decay and the release exponential (fast at first, then dying away) or
+straight lines that arrive exactly on time. A one-shot plays to its end whatever the envelope says.
+**Vel > volume** is how much of its velocity a note's level takes: at 0 every note is as loud as the
+loudest.
+
+**Filter** is off as it comes. Its kinds are a low-pass at 12 dB an octave, a steeper one at 24 dB
+that rounds loud sound off a little, a high-pass, a band-pass and a notch, with a cutoff and a
+resonance. **Key track** moves the cutoff with the key (at 1, an octave per octave from the root
+key), **Vel > cutoff** makes soft notes darker (up to four octaves), and the filter has an
+envelope of its own (attack, decay, sustain, release) that moves the cutoff by up to **Env (oct)**
+octaves either way. A held note follows the cutoff and the resonance as you turn or automate them.
+
+**LFO** is one slow wave (sine, triangle, saw, square, or a random level every cycle) that can move
+the pitch, the cutoff, the level and the pan at once, each by its own amount. Its rate is in Hz or,
+with **Sync**, a length in bars and beats that follows the tempo. **Delay** and **Fade in** let a
+note start still and the movement grow. **Start: Per note** begins a cycle with every note;
+**With song** takes the place in the cycle from where the song is when the note starts, so every
+note of a chord moves together and a bar sounds the same every time it is played or exported.
+
+**Pitch** has the fine tuning in cents, the pitch in semitones, and three things that move a note:
+**Env (semis)** starts it that far off its pitch and lets it fall (or rise) into place within
+**Env time**, which is what gives a drum hit its drop; **Random (cents)** puts every note a little
+off, by its own amount, the same each time the song is played; **Vel > pitch** plays soft notes
+lower.
+
+The factory presets (Tight One-Shot, Pad Swell, Plucky, Low-Pass Sweep, Wobble, Pitch Drop, Reverse
+Swell, Vibrato Lead, Humanised Hits, Gated Stab) set these pages and leave the sample you have
+loaded. Polyphony, portamento, the arpeggiator and echoes are the channel's, in the strip at the
+bottom of the window. It reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC and CAF.
+[Parameters](_generated/instruments.md#sampler).
 
 ## Triple Osc
 
