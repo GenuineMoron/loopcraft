@@ -1,0 +1,572 @@
+//! Piano-roll tools: quantize, legato, chords, arpeggios, strumming, humanising, flipping, scale
+//! snapping, slicing and gluing. Each addresses `channel?`, `pattern?` and `indexes?` (every note
+//! when omitted) like `note.edit`. Chord and scale spellings are the textbook interval tables; the
+//! random source is SplitMix64 (Steele, Lea & Flood, "Fast Splittable Pseudorandom Number
+//! Generators", 2014), so a given `seed` always gives the same result.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use loopcraft_project::{Note, STEP};
+use serde_json::{Value, json};
+
+use crate::commands::{Command, cmd, flag, notes_mut, text};
+use crate::{Error, Result, Session};
+
+macro_rules! addressed {
+    ($rest:literal) => {
+        concat!("channel?, pattern?, indexes? (all when omitted)", $rest)
+    };
+}
+
+pub const COMMANDS: &[Command] = &[
+    cmd(
+        "note.quantize",
+        "Quantize notes",
+        "",
+        "",
+        addressed!(", grid? (ticks, default 24), strength? (0–1, default 1), ends? (also quantize lengths)"),
+        quantize,
+    ),
+    cmd("note.legato", "Legato", "", "", addressed!(""), legato),
+    cmd("note.staccato", "Staccato", "", "", addressed!(", factor? (0–1, default 0.5)"), staccato),
+    cmd("note.chord", "Build chords", "", "", addressed!(", kind (major|minor|dim|aug|sus2|sus4|maj7|min7|dom7|power)"), chord),
+    cmd("note.arpeggiate", "Arpeggiate", "", "", addressed!(", grid? (ticks, default 24), direction? (up|down|updown)"), arpeggiate),
+    cmd("note.strum", "Strum", "", "", addressed!(", amount (ticks between chord tones; negative strums downwards)"), strum),
+    cmd("note.randomize", "Randomize notes", "", "", addressed!(", velocity? (0–1 amount), timing? (ticks), seed? (integer, for reproducibility)"), randomize),
+    cmd("note.flip", "Flip notes", "", "", addressed!(", axis (time|pitch)"), flip),
+    cmd(
+        "note.scale",
+        "Snap to scale",
+        "",
+        "",
+        addressed!(", root (0–11), kind (major|minor|dorian|phrygian|lydian|mixolydian|harmonic-minor|pentatonic-major|pentatonic-minor|blues)"),
+        scale,
+    ),
+    cmd("note.slice", "Slice notes", "", "", addressed!(", tick"), slice),
+    cmd("note.glue", "Glue notes", "", "", addressed!(""), glue),
+];
+
+/// Chord kinds and the semitones their other tones sit above the root.
+pub const CHORDS: &[(&str, &[u8])] = &[
+    ("major", &[4, 7]),
+    ("minor", &[3, 7]),
+    ("dim", &[3, 6]),
+    ("aug", &[4, 8]),
+    ("sus2", &[2, 7]),
+    ("sus4", &[5, 7]),
+    ("maj7", &[4, 7, 11]),
+    ("min7", &[3, 7, 10]),
+    ("dom7", &[4, 7, 10]),
+    ("power", &[7]),
+];
+
+/// Scale kinds and their tones as semitones above the root.
+pub const SCALES: &[(&str, &[u8])] = &[
+    ("major", &[0, 2, 4, 5, 7, 9, 11]),
+    ("minor", &[0, 2, 3, 5, 7, 8, 10]),
+    ("dorian", &[0, 2, 3, 5, 7, 9, 10]),
+    ("phrygian", &[0, 1, 3, 5, 7, 8, 10]),
+    ("lydian", &[0, 2, 4, 6, 7, 9, 11]),
+    ("mixolydian", &[0, 2, 4, 5, 7, 9, 10]),
+    ("harmonic-minor", &[0, 2, 3, 5, 7, 8, 11]),
+    ("pentatonic-major", &[0, 2, 4, 7, 9]),
+    ("pentatonic-minor", &[0, 3, 5, 7, 10]),
+    ("blues", &[0, 3, 5, 6, 7, 10]),
+];
+
+/// Whether `key` is one of `tones` (semitones above `root`, as in [`SCALES`]).
+pub fn in_scale(key: u8, root: u8, tones: &[u8]) -> bool {
+    tones.contains(&((key % 12 + 12 - root % 12) % 12))
+}
+
+const MAX_TICK: i64 = (u32::MAX / 2) as i64;
+/// The coarsest grid or offset a tool takes: 64 quarter notes.
+const MAX_GRID: f64 = 96.0 * 64.0;
+/// The most notes one command may create.
+const MAX_NEW: usize = 16_384;
+
+#[derive(Clone, Copy)]
+enum Direction {
+    Up,
+    Down,
+    UpDown,
+}
+
+fn bad(message: String) -> Error {
+    Error::BadParam(message)
+}
+
+/// A number in `min..=max`; `default` when left out.
+fn ranged(p: &Value, key: &str, min: f64, max: f64, default: Option<f64>) -> Result<f64> {
+    let value = match p.get(key).filter(|v| !v.is_null()) {
+        None => default,
+        Some(v) => v.as_f64(),
+    };
+    value.filter(|v| (min..=max).contains(v)).ok_or_else(|| bad(format!("'{key}' must be a number from {min} to {max}")))
+}
+
+/// A named option out of `table`; `default` when left out.
+fn choice<T: Copy>(p: &Value, key: &str, table: &[(&str, T)], default: Option<T>) -> Result<T> {
+    let found = match p.get(key).filter(|v| !v.is_null()) {
+        None => default,
+        Some(_) => text(p, key).and_then(|name| table.iter().find(|(n, _)| *n == name)).map(|(_, v)| *v),
+    };
+    found.ok_or_else(|| bad(format!("'{key}' must be one of: {}", table.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", "))))
+}
+
+/// The addressed notes and `indexes` as sorted, distinct positions in them (every note when omitted).
+fn picked<'a>(s: &'a mut Session, p: &Value) -> Result<(&'a mut Vec<Note>, Vec<usize>)> {
+    let notes = notes_mut(s, p)?;
+    let len = notes.len();
+    let Some(list) = p.get("indexes").filter(|v| !v.is_null()) else { return Ok((notes, (0..len).collect())) };
+    let mut out = list
+        .as_array()
+        .ok_or_else(|| bad("'indexes' must be a list of note indexes".into()))?
+        .iter()
+        .map(|v| v.as_u64().map(|i| i as usize).filter(|i| *i < len).ok_or_else(|| Error::NotFound(format!("note {v}"))))
+        .collect::<Result<Vec<_>>>()?;
+    out.sort_unstable();
+    out.dedup();
+    Ok((notes, out))
+}
+
+/// Applies `f` to each picked note and reports how many it changed.
+fn change(notes: &mut [Note], indexes: &[usize], mut f: impl FnMut(&mut Note)) -> Value {
+    let mut changed = 0;
+    for i in indexes {
+        let Some(n) = notes.get_mut(*i) else { continue };
+        let before = n.clone();
+        f(n);
+        changed += usize::from(*n != before);
+    }
+    json!({"changed": changed})
+}
+
+/// Drops the notes at `gone` (sorted).
+fn remove(notes: &mut Vec<Note>, gone: &[usize]) {
+    let mut i = 0;
+    notes.retain(|_| {
+        i += 1;
+        gone.binary_search(&(i - 1)).is_err()
+    });
+}
+
+/// The picked notes that start together, by start tick.
+fn chords(notes: &[Note], indexes: &[usize]) -> BTreeMap<u32, Vec<usize>> {
+    let mut groups: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (i, n) in indexes.iter().filter_map(|i| Some((*i, notes.get(*i)?))) {
+        groups.entry(n.start).or_default().push(i);
+    }
+    groups
+}
+
+fn end(n: &Note) -> i64 {
+    i64::from(n.start) + i64::from(n.len)
+}
+
+fn to_tick(v: i64) -> u32 {
+    v.clamp(0, MAX_TICK) as u32
+}
+
+fn to_len(v: i64) -> u32 {
+    v.clamp(1, MAX_TICK) as u32
+}
+
+fn new_indexes(from: usize, notes: &[Note]) -> Vec<usize> {
+    (from..notes.len()).collect()
+}
+
+fn quantize(s: &mut Session, p: &Value) -> Result<Value> {
+    let grid = ranged(p, "grid", 1.0, MAX_GRID, Some(f64::from(STEP)))? as i64;
+    let strength = ranged(p, "strength", 0.0, 1.0, Some(1.0))?;
+    let ends = flag(p, "ends").unwrap_or(false);
+    let snap = |v: i64| (v + grid / 2) / grid * grid;
+    let pull = |v: i64, to: i64| v + ((to - v) as f64 * strength).round() as i64;
+    let (notes, indexes) = picked(s, p)?;
+    Ok(change(notes, &indexes, |n| {
+        let (start, stop) = (i64::from(n.start), end(n));
+        let to = snap(start);
+        n.start = to_tick(pull(start, to));
+        if ends {
+            // A quantized note keeps at least one grid step of length.
+            n.len = to_len(pull(stop, snap(stop).max(to + grid)) - i64::from(n.start));
+        }
+    }))
+}
+
+fn legato(s: &mut Session, p: &Value) -> Result<Value> {
+    let (notes, indexes) = picked(s, p)?;
+    let starts: BTreeSet<u32> = indexes.iter().filter_map(|i| notes.get(*i)).map(|n| n.start).collect();
+    Ok(change(notes, &indexes, |n| {
+        if let Some(next) = starts.range(n.start.saturating_add(1)..).next() {
+            n.len = next.saturating_sub(n.start).max(1);
+        }
+    }))
+}
+
+fn staccato(s: &mut Session, p: &Value) -> Result<Value> {
+    let factor = ranged(p, "factor", 0.0, 1.0, Some(0.5))?;
+    let (notes, indexes) = picked(s, p)?;
+    Ok(change(notes, &indexes, |n| n.len = to_len((f64::from(n.len) * factor).round() as i64)))
+}
+
+fn chord(s: &mut Session, p: &Value) -> Result<Value> {
+    let tones = choice(p, "kind", CHORDS, None)?;
+    let (notes, indexes) = picked(s, p)?;
+    let from = notes.len();
+    for root in indexes.iter().filter_map(|i| notes.get(*i).cloned()).collect::<Vec<_>>() {
+        for tone in tones {
+            let key = root.key.saturating_add(*tone).min(127);
+            if !notes.iter().any(|n| n.key == key && n.start == root.start) {
+                notes.push(Note { key, ..root.clone() });
+            }
+        }
+    }
+    Ok(json!({"indexes": new_indexes(from, notes)}))
+}
+
+fn arpeggiate(s: &mut Session, p: &Value) -> Result<Value> {
+    let grid = ranged(p, "grid", 1.0, MAX_GRID, Some(f64::from(STEP)))? as u32;
+    let direction = choice(p, "direction", &[("up", Direction::Up), ("down", Direction::Down), ("updown", Direction::UpDown)], Some(Direction::Up))?;
+    let (notes, indexes) = picked(s, p)?;
+    let (mut run, mut gone) = (Vec::new(), Vec::new());
+    for (start, group) in chords(notes, &indexes) {
+        let mut tones: Vec<Note> = group.iter().filter_map(|i| notes.get(*i).cloned()).collect();
+        tones.sort_by_key(|n| n.key);
+        tones.dedup_by_key(|n| n.key);
+        if tones.len() < 2 {
+            continue;
+        }
+        match direction {
+            Direction::Up => {}
+            Direction::Down => tones.reverse(),
+            // Up, then back down without repeating the top or bottom tone.
+            Direction::UpDown => {
+                let back: Vec<Note> = tones.iter().rev().skip(1).take(tones.len() - 2).cloned().collect();
+                tones.extend(back);
+            }
+        }
+        let span = group.iter().filter_map(|i| notes.get(*i)).map(|n| n.len).max().unwrap_or(grid).max(1);
+        let steps = span.div_ceil(grid);
+        if run.len().saturating_add(steps as usize) > MAX_NEW {
+            return Err(bad(format!("'grid' {grid} would make more than {MAX_NEW} notes; use a coarser grid")));
+        }
+        for (step, tone) in (0..steps).zip(tones.iter().cycle()) {
+            let at = step * grid;
+            run.push(Note { start: start.saturating_add(at), len: grid.min(span.saturating_sub(at)).max(1), ..tone.clone() });
+        }
+        gone.extend(group);
+    }
+    gone.sort_unstable();
+    remove(notes, &gone);
+    let from = notes.len();
+    notes.extend(run);
+    Ok(json!({"indexes": new_indexes(from, notes), "removed": gone.len()}))
+}
+
+fn strum(s: &mut Session, p: &Value) -> Result<Value> {
+    let amount = ranged(p, "amount", -MAX_GRID, MAX_GRID, None)? as i64;
+    let (notes, indexes) = picked(s, p)?;
+    let mut changed = 0;
+    for mut group in chords(notes, &indexes).into_values() {
+        group.sort_by_key(|i| notes.get(*i).map(|n| n.key));
+        if amount < 0 {
+            group.reverse();
+        }
+        for (step, i) in (0i64..).zip(group) {
+            let Some(n) = notes.get_mut(i) else { continue };
+            // Later tones start later but end where they did, so none can pass its own end.
+            let shift = (step * amount.abs()).clamp(0, (i64::from(n.len) - 1).max(0)) as u32;
+            n.start = n.start.saturating_add(shift);
+            n.len = n.len.saturating_sub(shift).max(1);
+            changed += usize::from(shift > 0);
+        }
+    }
+    Ok(json!({"changed": changed}))
+}
+
+fn randomize(s: &mut Session, p: &Value) -> Result<Value> {
+    let velocity = ranged(p, "velocity", 0.0, 1.0, Some(0.0))? as f32;
+    let timing = ranged(p, "timing", 0.0, MAX_GRID, Some(0.0))?;
+    // Without a seed each call differs, yet a replayed session still gives the same notes.
+    let mut state = match p.get("seed").filter(|v| !v.is_null()) {
+        None => s.revision,
+        Some(v) => v.as_u64().or_else(|| v.as_i64().map(|v| v as u64)).ok_or_else(|| bad("'seed' must be an integer".into()))?,
+    };
+    // SplitMix64, mapped to -1..1.
+    let mut random = move || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+    };
+    let (notes, indexes) = picked(s, p)?;
+    Ok(change(notes, &indexes, |n| {
+        n.vel = (n.vel + random() as f32 * velocity).clamp(0.0, 1.0);
+        n.start = to_tick(i64::from(n.start) + (random() * timing).round() as i64);
+    }))
+}
+
+fn flip(s: &mut Session, p: &Value) -> Result<Value> {
+    let in_time = choice(p, "axis", &[("time", true), ("pitch", false)], None)?;
+    let (notes, indexes) = picked(s, p)?;
+    let of = |f: fn(&Note) -> i64, max: bool| {
+        let values = indexes.iter().filter_map(|i| notes.get(*i)).map(f);
+        if max { values.max() } else { values.min() }.unwrap_or(0)
+    };
+    let sum = if in_time { of(|n| i64::from(n.start), false) + of(end, true) } else { of(|n| i64::from(n.key), false) + of(|n| i64::from(n.key), true) };
+    Ok(change(notes, &indexes, |n| {
+        if in_time {
+            n.start = to_tick(sum - end(n));
+        } else {
+            n.key = (sum - i64::from(n.key)).clamp(0, 127) as u8;
+        }
+    }))
+}
+
+fn scale(s: &mut Session, p: &Value) -> Result<Value> {
+    let root = ranged(p, "root", 0.0, 11.0, None)? as u8;
+    let tones = choice(p, "kind", SCALES, None)?;
+    let (notes, indexes) = picked(s, p)?;
+    Ok(change(notes, &indexes, |n| {
+        // The nearest scale tone; the lower one when two are equally near.
+        let key = i16::from(n.key);
+        let fits = |k: &i16| u8::try_from(*k).is_ok_and(|k| k <= 127 && in_scale(k, root, tones));
+        if let Some(k) = (0..=6).flat_map(|d| [key - d, key + d]).find(fits) {
+            n.key = k as u8;
+        }
+    }))
+}
+
+fn slice(s: &mut Session, p: &Value) -> Result<Value> {
+    let at = ranged(p, "tick", 0.0, MAX_TICK as f64, None)? as u32;
+    let (notes, indexes) = picked(s, p)?;
+    let from = notes.len();
+    for i in indexes {
+        let Some(n) = notes.get_mut(i) else { continue };
+        let stop = n.start.saturating_add(n.len);
+        if n.start < at && at < stop {
+            n.len = at - n.start;
+            let tail = Note { start: at, len: stop - at, ..n.clone() };
+            notes.push(tail);
+        }
+    }
+    Ok(json!({"indexes": new_indexes(from, notes)}))
+}
+
+fn glue(s: &mut Session, p: &Value) -> Result<Value> {
+    let (notes, mut indexes) = picked(s, p)?;
+    indexes.sort_by_key(|i| notes.get(*i).map(|n| (n.key, n.start)));
+    let (mut gone, mut head) = (Vec::new(), None::<usize>);
+    for i in indexes {
+        let Some(n) = notes.get(i).cloned() else { continue };
+        match head.and_then(|h| notes.get_mut(h)) {
+            Some(h) if h.key == n.key && i64::from(n.start) <= end(h) => {
+                h.len = to_len(end(h).max(end(&n)) - i64::from(h.start));
+                gone.push(i);
+            }
+            _ => head = Some(i),
+        }
+    }
+    gone.sort_unstable();
+    remove(notes, &gone);
+    Ok(json!({"removed": gone.len()}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session whose selected channel holds `notes` as (start, len, key).
+    fn session(notes: &[(u32, u32, u8)]) -> Session {
+        let mut s = Session::default();
+        for (start, len, key) in notes {
+            s.execute("note.add", &json!({"start": start, "len": len, "key": key})).unwrap();
+        }
+        s
+    }
+
+    fn run(s: &mut Session, id: &str, p: Value) -> Value {
+        s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+    }
+
+    /// The notes as (start, len, key), in stored order.
+    fn notes(s: &Session) -> Vec<(u32, u32, u8)> {
+        let id = s.project.channels[s.channel].id;
+        s.project.patterns[s.pattern].notes.get(&id).map(|ns| ns.iter().map(|n| (n.start, n.len, n.key)).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn quantize_moves_starts_by_strength_and_can_fix_ends() {
+        let mut s = session(&[(10, 20, 60), (40, 5, 62)]);
+        assert_eq!(run(&mut s, "note.quantize", json!({"strength": 0.5}))["changed"], 2);
+        assert_eq!(notes(&s), [(5, 20, 60), (44, 5, 62)]);
+        run(&mut s, "note.quantize", json!({"indexes": [1], "ends": true}));
+        assert_eq!(notes(&s), [(5, 20, 60), (48, 24, 62)]);
+        run(&mut s, "note.quantize", json!({"grid": 96}));
+        assert_eq!(notes(&s), [(0, 20, 60), (96, 24, 62)]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(notes(&s), [(5, 20, 60), (48, 24, 62)]);
+    }
+
+    #[test]
+    fn legato_reaches_the_next_start_and_staccato_shortens() {
+        let mut s = session(&[(0, 10, 60), (0, 10, 64), (48, 10, 62), (96, 10, 60)]);
+        assert_eq!(run(&mut s, "note.legato", json!({}))["changed"], 3);
+        assert_eq!(notes(&s), [(0, 48, 60), (0, 48, 64), (48, 48, 62), (96, 10, 60)]);
+        run(&mut s, "note.staccato", json!({"indexes": [0]}));
+        run(&mut s, "note.staccato", json!({"indexes": [3], "factor": 0}));
+        assert_eq!(notes(&s), [(0, 24, 60), (0, 48, 64), (48, 48, 62), (96, 1, 60)]);
+    }
+
+    #[test]
+    fn chord_adds_tones_once_and_stays_in_range() {
+        let mut s = session(&[(0, 24, 60), (48, 24, 125)]);
+        assert_eq!(run(&mut s, "note.chord", json!({"kind": "min7", "indexes": [0]}))["indexes"], json!([2, 3, 4]));
+        assert_eq!(notes(&s)[2..], [(0, 24, 63), (0, 24, 67), (0, 24, 70)]);
+        // The tones are there already: nothing is added twice.
+        assert_eq!(run(&mut s, "note.chord", json!({"kind": "min7", "indexes": [0]}))["indexes"], json!([]));
+        // 125 + 4 and 125 + 7 both clamp to 127: one note.
+        assert_eq!(run(&mut s, "note.chord", json!({"kind": "major", "indexes": [1]}))["indexes"], json!([5]));
+        assert_eq!(notes(&s)[5], (48, 24, 127));
+    }
+
+    #[test]
+    fn arpeggiate_runs_across_the_chord() {
+        let chord = [(0, 96, 60), (0, 96, 64), (0, 96, 67), (200, 24, 50)];
+        let mut s = session(&chord);
+        let r = run(&mut s, "note.arpeggiate", json!({}));
+        assert_eq!((r["removed"].clone(), r["indexes"].clone()), (json!(3), json!([1, 2, 3, 4])));
+        assert_eq!(notes(&s), [(200, 24, 50), (0, 24, 60), (24, 24, 64), (48, 24, 67), (72, 24, 60)]);
+        let mut s = session(&chord);
+        run(&mut s, "note.arpeggiate", json!({"direction": "updown", "grid": 20}));
+        assert_eq!(notes(&s)[1..], [(0, 20, 60), (20, 20, 64), (40, 20, 67), (60, 20, 64), (80, 16, 60)]);
+        let mut s = session(&chord);
+        run(&mut s, "note.arpeggiate", json!({"direction": "down", "grid": 48}));
+        assert_eq!(notes(&s)[1..], [(0, 48, 67), (48, 48, 64)]);
+    }
+
+    #[test]
+    fn strum_staggers_a_chord_and_keeps_its_end() {
+        let mut s = session(&[(0, 96, 67), (0, 96, 60), (0, 4, 64)]);
+        assert_eq!(run(&mut s, "note.strum", json!({"amount": 6}))["changed"], 2);
+        assert_eq!(notes(&s), [(12, 84, 67), (0, 96, 60), (3, 1, 64)]);
+        let mut s = session(&[(0, 96, 67), (0, 96, 60)]);
+        run(&mut s, "note.strum", json!({"amount": -10}));
+        assert_eq!(notes(&s), [(0, 96, 67), (10, 86, 60)]);
+    }
+
+    #[test]
+    fn randomize_is_reproducible_and_bounded() {
+        let source = [(96, 24, 60), (192, 24, 62), (288, 24, 64)];
+        let (mut a, mut b, mut c) = (session(&source), session(&source), session(&source));
+        let p = json!({"velocity": 0.5, "timing": 10, "seed": 7});
+        assert_eq!(run(&mut a, "note.randomize", p.clone())["changed"], 3);
+        run(&mut b, "note.randomize", p);
+        run(&mut c, "note.randomize", json!({"velocity": 0.5, "timing": 10, "seed": -8}));
+        assert_eq!(a.project, b.project);
+        assert_ne!(a.project, c.project);
+        let id = a.project.channels[a.channel].id;
+        for (n, (start, ..)) in a.project.patterns[0].notes[&id].iter().zip(source) {
+            assert!(n.start.abs_diff(start) <= 10 && (0.0..=1.0).contains(&n.vel));
+        }
+        // No amounts: nothing moves.
+        assert_eq!(run(&mut a, "note.randomize", json!({}))["changed"], 0);
+    }
+
+    #[test]
+    fn flip_mirrors_in_time_and_pitch() {
+        let mut s = session(&[(0, 24, 60), (48, 48, 64), (96, 24, 67)]);
+        run(&mut s, "note.flip", json!({"axis": "time"}));
+        assert_eq!(notes(&s), [(96, 24, 60), (24, 48, 64), (0, 24, 67)]);
+        run(&mut s, "note.flip", json!({"axis": "pitch"}));
+        assert_eq!(notes(&s), [(96, 24, 67), (24, 48, 63), (0, 24, 60)]);
+    }
+
+    #[test]
+    fn scale_snaps_to_the_nearest_tone() {
+        let mut s = session(&[(0, 24, 61), (0, 24, 64), (0, 24, 66), (0, 24, 127), (0, 24, 0)]);
+        // C major: C#→C, E stays, F#→F (the lower of two equally near), 127 (G) stays.
+        assert_eq!(run(&mut s, "note.scale", json!({"root": 0, "kind": "major"}))["changed"], 2);
+        assert_eq!(notes(&s).iter().map(|n| n.2).collect::<Vec<_>>(), [60, 64, 65, 127, 0]);
+        // D pentatonic minor (D F G A C): the bottom C stays, and nothing leaves 0..=127.
+        run(&mut s, "note.scale", json!({"root": 2, "kind": "pentatonic-minor"}));
+        assert_eq!(notes(&s).iter().map(|n| n.2).collect::<Vec<_>>(), [60, 65, 65, 127, 0]);
+        assert!(in_scale(62, 2, SCALES[8].1) && !in_scale(61, 2, SCALES[8].1));
+    }
+
+    #[test]
+    fn slice_cuts_spanning_notes_and_glue_joins_them_again() {
+        let source = [(0, 96, 60), (48, 96, 64), (96, 24, 60), (200, 24, 60)];
+        let mut s = session(&source);
+        assert_eq!(run(&mut s, "note.slice", json!({"tick": 72}))["indexes"], json!([4, 5]));
+        assert_eq!(notes(&s), [(0, 72, 60), (48, 24, 64), (96, 24, 60), (200, 24, 60), (72, 24, 60), (72, 72, 64)]);
+        // On an edge or outside: nothing to cut.
+        assert_eq!(run(&mut s, "note.slice", json!({"tick": 72}))["indexes"], json!([]));
+        assert_eq!(run(&mut s, "note.glue", json!({}))["removed"], 3);
+        assert_eq!(notes(&s), [(0, 120, 60), (48, 96, 64), (200, 24, 60)]);
+    }
+
+    #[test]
+    fn empty_selections_and_empty_patterns_change_nothing() {
+        let params = |extra: Value| {
+            let mut p = json!({"kind": "major", "amount": 6, "axis": "time", "root": 0, "tick": 10, "velocity": 1, "timing": 9});
+            p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            p
+        };
+        for c in COMMANDS {
+            let mut empty = Session::default();
+            run(&mut empty, c.id, params(json!({})));
+            assert!(notes(&empty).is_empty(), "{}", c.id);
+            let mut s = session(&[(5, 30, 61), (5, 30, 66)]);
+            let before = s.project.clone();
+            run(&mut s, c.id, params(json!({"indexes": []})));
+            assert_eq!(s.project, before, "{}", c.id);
+        }
+    }
+
+    #[test]
+    fn bad_input_is_refused_and_changes_nothing() {
+        let mut s = session(&[(0, 24, 60), (0, 24, 64)]);
+        let before = s.project.clone();
+        for (id, p) in [
+            ("note.quantize", json!({"grid": 0})),
+            ("note.quantize", json!({"grid": "wide"})),
+            ("note.quantize", json!({"strength": 1.5})),
+            ("note.quantize", json!({"indexes": [2]})),
+            ("note.quantize", json!({"indexes": 0})),
+            ("note.quantize", json!({"channel": 99})),
+            ("note.legato", json!({"pattern": 99})),
+            ("note.legato", json!({"indexes": [-1]})),
+            ("note.staccato", json!({"factor": 2})),
+            ("note.chord", json!({})),
+            ("note.chord", json!({"kind": "jazz"})),
+            ("note.arpeggiate", json!({"direction": "sideways"})),
+            ("note.arpeggiate", json!({"grid": 1e9})),
+            ("note.strum", json!({})),
+            ("note.strum", json!({"amount": 1e9})),
+            ("note.randomize", json!({"velocity": -1})),
+            ("note.randomize", json!({"seed": 1.5})),
+            ("note.flip", json!({})),
+            ("note.flip", json!({"axis": "diagonal"})),
+            ("note.scale", json!({"root": 12, "kind": "major"})),
+            ("note.scale", json!({"root": 0})),
+            ("note.scale", json!({"root": 0, "kind": 3})),
+            ("note.slice", json!({})),
+            ("note.slice", json!({"tick": -1})),
+            ("note.glue", json!({"indexes": ["a"]})),
+        ] {
+            let failure = s.execute(id, &p).expect_err(&format!("{id} {p} should fail"));
+            assert!(matches!(failure, Error::BadParam(_) | Error::NotFound(_)), "{id} {p}: {failure}");
+            assert_eq!(s.project, before, "{id} {p}");
+        }
+    }
+
+    #[test]
+    fn arpeggiate_refuses_to_flood_the_pattern() {
+        let mut s = session(&[(0, u32::MAX / 2, 60), (0, 24, 64)]);
+        assert!(matches!(s.execute("note.arpeggiate", &json!({"grid": 1})), Err(Error::BadParam(_))));
+        assert_eq!(notes(&s).len(), 2);
+    }
+}
