@@ -42,6 +42,12 @@ pub mod sampler {
     pub const GAIN: usize = 12;
     pub const TUNE: usize = 13;
     pub const DECLICK: usize = 14;
+    /// 0 off, 1 time-stretched to follow the project tempo.
+    pub const STRETCH: usize = 15;
+    /// The sample's own tempo in BPM; 0 when it is not known (nothing is stretched then).
+    pub const TEMPO: usize = 16;
+    /// Semitones. With `STRETCH` on the length stays; otherwise the sample is repitched, as by `TUNE`.
+    pub const PITCH: usize = 17;
 
     /// The playable region and the loop region inside it, as ordered fractions of the sample
     /// (a start after the end swaps the two; loop points outside the region move to its edge).
@@ -121,6 +127,9 @@ const SAMPLER: &[ParamDesc] = &[
     p("gain", "Gain (dB)", -24.0, 24.0, 0.0),
     p("tune", "Tune (cents)", -100.0, 100.0, 0.0),
     p("declick", "Declick (ms)", 0.0, 20.0, 0.0),
+    choice("stretch", "Stretch", &["Off", "To tempo"], 0.0),
+    p("tempo", "Tempo (BPM)", 0.0, 522.0, 0.0),
+    p("pitch", "Pitch (semis)", -24.0, 24.0, 0.0),
 ];
 
 const TRIPLE_OSC: &[ParamDesc] = &[

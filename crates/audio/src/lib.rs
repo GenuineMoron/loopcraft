@@ -10,10 +10,12 @@ use loopcraft_dsp::{AudioBuffer, note_hz, pan_gains};
 use loopcraft_project::{ClipSource, PPQ, Project, Tick};
 
 mod fx;
+mod stretch;
 mod voice;
 mod wavetable;
 
 use fx::FxChain;
+use stretch::Stretched;
 use voice::Voice;
 
 /// Decoded samples by the path stored in [`loopcraft_project::Plugin::sample`].
@@ -44,6 +46,7 @@ fn mix_into(bufs: &mut [[Vec<f32>; 2]], from: usize, to: usize, gain: f32) {
 pub struct Renderer {
     project: Arc<Project>,
     bank: Arc<SampleBank>,
+    stretched: Stretched,
     sample_rate: f32,
     pub playing: bool,
     pub looping: bool,
@@ -75,9 +78,12 @@ impl Renderer {
     pub fn new(project: Arc<Project>, bank: Arc<SampleBank>, sample_rate: f32) -> Self {
         // Build the wavetables here, on the caller's thread, rather than on the first note in the audio callback.
         let _ = wavetable::level(0, 0.0);
+        let mut stretched = Stretched::default();
+        stretched.rebuild(&project, &bank);
         Renderer {
             project,
             bank,
+            stretched,
             sample_rate: sample_rate.clamp(8000.0, 384_000.0),
             playing: false,
             looping: true,
@@ -109,10 +115,12 @@ impl Renderer {
 
     pub fn set_project(&mut self, project: Arc<Project>) {
         self.project = project;
+        self.stretched.rebuild(&self.project, &self.bank);
     }
 
     pub fn set_bank(&mut self, bank: Arc<SampleBank>) {
         self.bank = bank;
+        self.stretched.rebuild(&self.project, &self.bank);
     }
 
     pub fn pos_ticks(&self) -> f64 {
@@ -168,8 +176,7 @@ impl Renderer {
     }
 
     fn ticks_per_sample(&self) -> f64 {
-        let tempo = if self.project.tempo.is_finite() { self.project.tempo.clamp(10.0, 999.0) } else { 130.0 };
-        f64::from(tempo) * f64::from(PPQ) / (60.0 * f64::from(self.sample_rate))
+        f64::from(stretch::tempo(&self.project)) * f64::from(PPQ) / (60.0 * f64::from(self.sample_rate))
     }
 
     /// Where playback wraps or ends; `None` plays on (an empty song).
@@ -186,7 +193,7 @@ impl Renderer {
             self.voices.remove(0);
         }
         if let Some(ch) = self.project.channels.get(channel)
-            && let Some(v) = Voice::new(channel, ch, &self.bank, self.sample_rate, key, vel, pan, delay, gate, skip_secs)
+            && let Some(v) = Voice::new(channel, ch, &self.bank, self.stretched.get(channel), self.sample_rate, key, vel, pan, delay, gate, skip_secs)
         {
             self.voices.push(v);
         }

@@ -169,6 +169,7 @@ impl Voice {
         channel: usize,
         ch: &Channel,
         bank: &SampleBank,
+        stretched: Option<&Arc<AudioBuffer>>,
         sr: f32,
         key: u8,
         vel: f32,
@@ -206,8 +207,10 @@ impl Voice {
                 None,
             ),
             PluginKind::Sampler => {
-                let buf = bank.get(&p.sample)?.clone();
-                let ratio = key_ratio(semis - p.get(sampler::ROOT) + p.get(sampler::TUNE) / 100.0);
+                let buf = stretched.or_else(|| bank.get(&p.sample))?.clone();
+                // With stretch on the pitch shift is in the stretched audio, where it costs no length.
+                let shift = if p.get(sampler::STRETCH) < 0.5 { p.get(sampler::PITCH) } else { 0.0 };
+                let ratio = key_ratio(semis - p.get(sampler::ROOT) + p.get(sampler::TUNE) / 100.0 + shift);
                 // One-shots ignore note length; audio clips, held notes and loops follow the gate.
                 let one_shot = p.get(sampler::ONE_SHOT) >= 0.5 && gate.is_finite() && gate < f64::from(sr) && skip_secs == 0.0 && p.get(sampler::LOOP) < 0.5;
                 let env = if one_shot { None } else { adsr(sampler::ATTACK, sampler::DECAY, sampler::SUSTAIN, sampler::RELEASE) };

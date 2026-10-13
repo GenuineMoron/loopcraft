@@ -24,6 +24,7 @@ pub mod pianoroll;
 pub mod presets;
 mod recording;
 mod routing;
+mod stretch;
 
 pub use commands::Command;
 
@@ -44,6 +45,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         bounce::COMMANDS,
         package::COMMANDS,
         pianoroll::COMMANDS,
+        stretch::COMMANDS,
     ]
     .concat()
 });
