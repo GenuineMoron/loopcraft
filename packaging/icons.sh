@@ -35,9 +35,10 @@ for s in 16 24 32 48 64 128 256 512; do
   render "$SVG" "$s" "$DIR/hicolor/${s}x${s}/apps/$ID.png"
 done
 mkdir -p "$DIR/hicolor/scalable/apps"
-cp "$SVG" "$DIR/hicolor/scalable/apps/$ID.svg"
+# The lighter 1024 px trace: the master is too heavy for a scalable icon or a favicon.
+cp "$DIR/loopcraft-small.svg" "$DIR/hicolor/scalable/apps/$ID.svg"
 # The web app's favicon (trunk copies it into the site).
-cp "$SVG" "$ROOT/apps/loopcraft-web/favicon.svg"
+cp "$DIR/loopcraft-small.svg" "$ROOT/apps/loopcraft-web/favicon.svg"
 
 # Windows .ico (edge to edge) and macOS .icns (Apple grid).
 ICO_PNGS=()

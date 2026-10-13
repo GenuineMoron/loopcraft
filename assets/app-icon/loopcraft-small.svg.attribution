@@ -1,0 +1,8 @@
+asset:        loopcraft-small.svg
+title:        LoopCraft app icon (lighter vector)
+author:       LoopCraft contributors (drawing by the project owner)
+source:       original work
+license:      MIT OR Apache-2.0
+license-file: assets/app-icon/LICENSE.txt
+added:        2026-10-13 by Claude (agent) for the ArtCraft Team
+notes:        The same drawing as loopcraft.svg traced at 1024 px with fewer nodes, for the Linux scalable icon and the web favicon.
