@@ -38,6 +38,9 @@ macro_rules! tokens {
                 Color32::from_rgb(r, g, b)
             }
         )*
+        /// Every token by name, with its colour in each theme (Slate, Dark, Light).
+        #[cfg(test)]
+        const TOKENS: &[(&str, [(u8, u8, u8); 3])] = &[$((stringify!($name), [$slate, $dark, $light])),*];
     };
 }
 
@@ -57,12 +60,13 @@ tokens! {
     TEXT_DARK: (26, 32, 36), (10, 10, 12), (26, 30, 38);
     ACCENT: (250, 176, 64), (0, 149, 224), (38, 120, 218);
     LED: (110, 226, 170), (64, 214, 150), (40, 168, 108);
-    LED_OFF: (52, 66, 62), (44, 44, 49), (200, 206, 216);
+    LED_OFF: (52, 66, 62), (62, 62, 70), (200, 206, 216);
     RECORD: (236, 88, 96), (255, 92, 80), (214, 54, 54);
     RACK: (90, 98, 117), (24, 24, 28), (246, 247, 249);
     RACK_BUTTON: (122, 130, 150), (40, 40, 46), (228, 232, 239);
     BUTTON: (66, 74, 92), (36, 36, 41), (234, 237, 242);
     KNOB: (48, 54, 68), (52, 52, 59), (206, 212, 222);
+    KNOB_MARK: (255, 255, 255), (255, 255, 255), (48, 54, 66);
     STEP_A: (66, 73, 90), (36, 36, 41), (222, 226, 233);
     STEP_B: (96, 74, 98), (52, 52, 59), (204, 210, 220);
     STEP_A_ON: (220, 226, 238), (0, 149, 224), (38, 120, 218);
@@ -185,5 +189,35 @@ mod tests {
             assert!(missing.is_empty(), "no glyph for {:?} in {face:?}", missing.escape_unicode().to_string());
         }
         assert!(!ctx.fonts_mut(|fonts| fonts.has_glyph(&font(12.0), '\u{25be}')), "the caret is drawn because no font has it");
+    }
+
+    /// How far apart two colours are in brightness, as WCAG 2 counts it: 1 (not at all) to 21.
+    fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
+        let linear = |c: u8| {
+            let c = f32::from(c) / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        let light = |(r, g, b): (u8, u8, u8)| 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+        let (a, b) = (light(a), light(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn lettering_and_marks_stand_out_from_what_they_are_on_in_every_theme() {
+        let of = |name: &str| TOKENS.iter().find(|token| token.0 == name).unwrap_or_else(|| panic!("no token {name}")).1;
+        for (mark, on, least) in [
+            ("KNOB_MARK", "KNOB", 4.5),
+            ("TEXT", "WINDOW", 7.0),
+            ("TEXT", "BUTTON", 7.0),
+            ("TEXT", "INSET_DARK", 7.0),
+            ("TEXT_DIM", "WINDOW", 3.0),
+            ("TEXT_DARK", "ACCENT", 3.0),
+            ("APP_BAR_TEXT", "TEXT_DARK", 7.0),
+        ] {
+            for (theme, name) in ["Slate", "Dark", "Light"].into_iter().enumerate() {
+                let got = contrast(of(mark)[theme], of(on)[theme]);
+                assert!(got >= least, "{name}: {mark} on {on} has a contrast of {got:.1}, under {least}");
+            }
+        }
     }
 }

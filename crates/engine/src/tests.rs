@@ -518,3 +518,48 @@ fn a_soundfont_file_loads_and_plays_its_zones_in_tune() {
     assert!(audio.peak() <= 1.0 && audio.channels.iter().flatten().all(|x| x.is_finite()));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn note_commands_that_change_nothing_leave_no_undo_step_and_no_unsaved_work() {
+    let mut s = Session::default();
+    let fresh = s.project.clone();
+    // Each addresses a channel that has no notes in the pattern: there is nothing for it to do.
+    for (id, p) in [
+        ("note.clear", json!({})),
+        ("note.removeMany", json!({})),
+        ("note.edit", json!({"dkey": 3, "dstart": 24})),
+        ("note.duplicate", json!({})),
+        ("edit.copy", json!({})),
+        ("edit.cut", json!({})),
+        ("edit.paste", json!({})),
+        ("channel.step", json!({"step": 2, "on": false})),
+        ("step.clear", json!({})),
+        ("step.rotate", json!({"by": 1})),
+        ("pattern.transpose", json!({"semitones": 2})),
+    ] {
+        run(&mut s, id, p.clone());
+        assert!(!s.can_undo() && !s.dirty && s.revision == 0 && Arc::ptr_eq(&s.project, &fresh), "{id} {p} changed an empty channel");
+    }
+    // Asking for a note that is not there fails, and leaves as little.
+    assert!(s.execute("note.remove", &json!({"index": 0})).is_err() && s.execute("note.set", &json!({"index": 0, "key": 60})).is_err());
+    assert!(!s.can_undo() && !s.dirty && s.project.patterns[0].notes.is_empty());
+
+    // The list comes with the first note and goes with the last: the project is as it was before.
+    let id = s.project.channels[0].id;
+    run(&mut s, "note.add", json!({"start": 0, "key": 60}));
+    assert_eq!(s.project.patterns[0].notes.get(&id).map(Vec::len), Some(1));
+    for (take, p) in
+        [("note.remove", json!({"index": 0})), ("note.clear", json!({})), ("channel.step", json!({"step": 0, "on": false})), ("edit.cut", json!({}))]
+    {
+        run(&mut s, take, p);
+        assert!(*s.project == *fresh && !s.project.patterns[0].notes.contains_key(&id), "{take} left an empty list behind");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project.patterns[0].notes[&id].len(), 1);
+    }
+    // A project that comes with empty lists (an older file) is held to the same.
+    let mut old = (*fresh).clone();
+    old.patterns[0].notes.insert(id, Vec::new());
+    assert!(Session::new(old.clone()).project.patterns[0].notes.is_empty());
+    s.replace_project(old, None);
+    assert!(s.project.patterns[0].notes.is_empty());
+}

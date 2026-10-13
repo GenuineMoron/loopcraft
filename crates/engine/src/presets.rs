@@ -7,11 +7,11 @@ use loopcraft_project::{Plugin, PluginKind, parametric_eq as peq};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, index, missing, text};
-use crate::{Error, Result, Session};
+use crate::{Error, Result, Session, userpresets};
 
 pub const COMMANDS: &[Command] = &[
-    cmd("preset.list", "List presets", "", "", "kind? (plugin id; every kind when omitted)", list),
-    cmd("preset.apply", "Load preset", "", "", "name, channel? — or — insert?, slot (an effect)", apply),
+    cmd("preset.list", "List presets", "", "", "kind? (plugin id; every kind when omitted): the factory presets, then yours (user: true)", list),
+    cmd("preset.apply", "Load preset", "", "", "name (a factory preset or one of yours), channel? — or — insert?, slot (an effect)", apply),
 ];
 
 pub struct Preset {
@@ -459,15 +459,16 @@ fn list(_: &mut Session, p: &Value) -> Result<Value> {
         None => None,
         Some(id) => Some(PluginKind::from_id(id).ok_or_else(|| Error::BadParam(format!("unknown plugin kind '{id}'")))?),
     };
-    Ok(FACTORY.iter().filter(|pr| kind.is_none_or(|k| k == pr.kind)).map(|pr| json!({"kind": pr.kind.id(), "name": pr.name})).collect())
+    let wanted = |k: PluginKind| kind.is_none_or(|kind| kind == k);
+    let entry = |kind: PluginKind, name: &str, user: bool| json!({"kind": kind.id(), "name": name, "user": user});
+    let factory = FACTORY.iter().filter(|pr| wanted(pr.kind)).map(|pr| entry(pr.kind, pr.name, false));
+    Ok(factory.chain(userpresets::all().iter().filter(|(kind, _)| wanted(*kind)).map(|(kind, name)| entry(*kind, name, true))).collect())
 }
 
-/// Resets the plugin to its defaults (keeping a sampler's sample), then applies the preset.
+/// Resets the plugin to its defaults (keeping a sampler's sample), then applies the preset: the
+/// factory one of that name, else the user's.
 fn load(plugin: &mut Plugin, name: &str) -> Result<()> {
-    let preset = of(plugin.kind).find(|pr| pr.name.eq_ignore_ascii_case(name)).ok_or_else(|| {
-        let known: Vec<_> = of(plugin.kind).map(|pr| pr.name).collect();
-        Error::NotFound(format!("{} has no preset '{name}' (it has: {})", plugin.kind.label(), known.join(", ")))
-    })?;
+    let Some(preset) = of(plugin.kind).find(|pr| pr.name.eq_ignore_ascii_case(name)) else { return userpresets::load(plugin, name) };
     let sample = std::mem::take(&mut plugin.sample);
     *plugin = Plugin::new(plugin.kind);
     plugin.sample = sample;
@@ -488,7 +489,8 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         let channel = index(p, "channel", s.channel)?;
         load(&mut s.edit().channels.get_mut(channel).ok_or_else(|| missing("channel", channel))?.plugin, name)?;
     }
-    Ok(Value::Null)
+    // One of the user's may name a sample the bank does not hold yet.
+    Ok(json!({"warnings": s.load_samples()}))
 }
 
 #[cfg(test)]

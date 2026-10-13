@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use egui::{Color32, Key, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
-use loopcraft_engine::{library, presets};
+use loopcraft_engine::{library, presets, userpresets};
 use loopcraft_project::{PluginKind, Project};
 use serde_json::{Value, json};
 
@@ -151,6 +151,8 @@ struct Basis {
     prefs: u64,
     favorites: Vec<String>,
     folders: Vec<String>,
+    /// The user's presets, by the count of changes to them.
+    presets: u64,
     listed: u64,
     tab: usize,
     closed: Vec<&'static str>,
@@ -234,6 +236,27 @@ enum Act {
 }
 
 impl Node {
+    /// What the hint bar says of the row. (A file says where it is instead, or what it holds.)
+    fn hint(&self) -> &str {
+        match &self.kind {
+            Kind::Folder(_) => "Click to open or close this section",
+            Kind::Dir { root: true, .. } => "One of your folders: click to open or close it, right-click to rescan or remove it",
+            Kind::Dir { .. } => "Folder: click to open or close it, right-click to rescan it",
+            Kind::File(path, _) => path,
+            Kind::Run { command, .. } => match *command {
+                "pattern.select" => "Pattern: click to select it, or drag it onto the playlist",
+                "channel.select" => "Channel: click to select it",
+                "edit.step" => "History: click to go back or forward to this step",
+                "channel.add" => "Instrument: click to add it as a channel, or drag it onto the channel rack",
+                "mixer.addEffect" => "Effect: click to add it to the selected mixer track, or drag it onto a track",
+                _ => "Preset: click to load it into the selected channel or mixer track; right-click for the same",
+            },
+            Kind::AddFolder => "Add a folder of yours: its audio, MIDI and project files are listed and searched here",
+            // Lettering only: it says what it says.
+            Kind::Note => &self.text,
+        }
+    }
+
     /// What dragging the row out of the browser carries: an audio file or a SoundFont, a plugin
     /// or a pattern. The other rows stay where they are.
     fn payload(&self) -> Option<DragPayload> {
@@ -261,12 +284,8 @@ impl LoopcraftApp {
     /// gets a player channel and audio a sampler.
     pub(crate) fn open_file(&mut self, path: &str, kind: &str) {
         let (command, params) = match kind {
-            // Opening replaces the project: never over unsaved work from a stray double-click or drop.
-            "project" if self.session.dirty => {
-                self.status = "Save or discard your changes before opening another project".into();
-                return;
-            }
-            "project" => ("file.open", json!({"path": path})),
+            // Opening replaces the project: unsaved work is asked about first, as File ▸ Open does.
+            "project" => return self.invoke_with("file.open", json!({"path": path})),
             "midi" => ("file.importMidi", json!({"path": path})),
             "soundfont" => ("channel.add", channel_for(path, kind)),
             _ => ("file.importSample", json!({"path": path})),
@@ -402,6 +421,7 @@ fn tree(app: &mut LoopcraftApp, st: &mut State, favorites: &[String]) -> Arc<Vec
         prefs: loopcraft_engine::prefs::revision(),
         favorites: favorites.to_vec(),
         folders: roots.clone(),
+        presets: userpresets::revision(),
         listed: app.browser_listing.changed,
         tab: app.browser_tab,
         closed: app.browser_closed.clone(),
@@ -480,19 +500,23 @@ fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Ve
             }
         }
         if tree.folder("presets", 1, "Presets", PLUGINS) {
-            for preset in presets::FACTORY {
+            // The factory presets, then the user's own (marked: they are saved, renamed and
+            // deleted in the plugin's window).
+            let own = userpresets::all();
+            let factory = presets::FACTORY.iter().map(|preset| (preset.kind, preset.name, ""));
+            for (kind, name, mark) in factory.chain(own.iter().map(|(kind, name)| (*kind, name.as_str(), "  (yours)"))) {
                 // An instrument's preset goes to the selected channel, an effect's to the first
                 // such effect on the selected mixer track.
-                let (params, menu) = if preset.kind.is_generator() {
-                    (json!({"name": preset.name}), "Load into selected channel")
+                let (params, menu) = if kind.is_generator() {
+                    (json!({"name": name}), "Load into selected channel")
                 } else {
                     let effects = project.mixer.get(app.session.insert).map(|insert| &insert.effects);
-                    let slot = effects.and_then(|fx| fx.iter().position(|slot| slot.plugin.kind == preset.kind)).unwrap_or(0);
-                    (json!({"name": preset.name, "slot": slot}), "Load into selected mixer track")
+                    let slot = effects.and_then(|fx| fx.iter().position(|slot| slot.plugin.kind == kind)).unwrap_or(0);
+                    (json!({"name": name, "slot": slot}), "Load into selected mixer track")
                 };
-                let (icon, tint) = look(preset.kind.is_generator());
-                let text = format!("{}: {}", preset.kind.label(), preset.name);
-                let id = format!("browser.preset.{}.{}", preset.kind.id(), preset.name);
+                let (icon, tint) = look(kind.is_generator());
+                let text = format!("{}: {name}{mark}", kind.label());
+                let id = format!("browser.preset.{}.{name}", kind.id());
                 tree.leaf(id, 2, icon, &text, tint, false, Kind::Run { command: "preset.apply", params, menu });
             }
         }
@@ -551,7 +575,8 @@ fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: boo
     let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered(), 0.1);
     let down = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
     if node.current {
-        p.rect_filled(rect.shrink2(vec2(0.0, 1.0)), 3.0, Color32::from_white_alpha(16));
+        // A wash of the lettering's own colour: lighter on a dark theme, darker on a light one.
+        p.rect_filled(rect.shrink2(vec2(0.0, 1.0)), 3.0, t::TEXT().gamma_multiply(0.07));
         p.rect_filled(Rect::from_min_size(rect.left_top() + vec2(0.0, 3.0), vec2(2.5, rect.height() - 6.0)), 1.0, node.tint);
     }
     if cursor {
@@ -871,7 +896,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
             let path = if let Kind::File(path, _) = &node.kind { path.as_str() } else { "" };
             let favorite = !path.is_empty() && favorites.iter().any(|f| f == path);
             // A file says where it is; the one just auditioned, what it holds.
-            let hint = st.info.as_ref().filter(|(of, _)| of == path).map_or(path, |(_, info)| info);
+            let hint = st.info.as_ref().filter(|(of, _)| of == path).map_or(node.hint(), |(_, info)| info);
             let resp = row(app, ui, node, node.id == st.selected, favorite, hint);
             if let Some(item) = menu(app, &resp, &node.id, &node.kind, favorite) {
                 act = Some((i, Act::Menu(item)));
@@ -924,7 +949,7 @@ mod tests {
 
     #[test]
     fn search_takes_the_keyboard_and_the_arrows_walk_the_rows() {
-        loopcraft_engine::autosave::set_data_dir(std::env::temp_dir().join(format!("loopcraft-ui-browser-{}", std::process::id())));
+        crate::rig::scratch_data();
         let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 800.0)).build_eframe(|_| LoopcraftApp::new(loopcraft_engine::Session::default()));
         let state = |h: &egui_kittest::Harness<'_, LoopcraftApp>| h.ctx.data(|d| d.get_temp::<State>(State::id())).unwrap_or_default();
         h.run_steps(3);

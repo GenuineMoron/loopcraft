@@ -19,7 +19,8 @@ Each row is a channel: one instrument. From left to right:
 | Second knob | Volume |
 | Number box | The mixer track the channel plays into. Drag up or down, or turn the wheel over it. **—** is the master |
 | Name | Click to open the instrument's window. Drag up or down to move the row. Right-click for the menu |
-| Thin bar | Selects the channel. A small light beside the steps shows the channel playing |
+| Thin bar | Selects the channel |
+| Small light in the name | Lit while the channel plays: its own notes, the steps of its arpeggio, its echoes, and the notes of a channel it is [layered](#layers) under. It fades out rather than snapping off |
 | Steps | Sixteen steps a bar in 4/4 |
 
 ## Steps
@@ -64,6 +65,7 @@ Right-click a channel's name.
 | Layer selected channels under this one, Clear layer | See [Layers](#layers) |
 | Route to free mixer track | Gives the channel a mixer track nothing else uses |
 | Move up, Move down, Clone, Delete | Act on the channel, or on the selection |
+| Save state…, Load state… | Writes the channel's sound to a `.loopchan` file, or takes one over: the instrument, the [channel settings](#channel-settings), level, pan, pitch, name and colour. The channel keeps its notes, its mixer track, its group and its layer |
 
 ## Selecting several channels
 

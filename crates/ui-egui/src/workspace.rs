@@ -220,12 +220,8 @@ fn files(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
     listing(app, ui, "files.backups", list, saved.len(), "None yet: each save keeps the version it replaces.", |app, ui, n, line| {
         let Some(backup) = saved.get(n) else { return };
         if pickers::row(app, ui, &format!("files.backup{n}"), line, false, "Open this backup as a new, unsaved project").clicked() {
-            if app.session.dirty {
-                // Opening one throws the open project away.
-                app.status = "The project has unsaved changes: save it before opening a backup".into();
-            } else {
-                app.exec("file.restoreBackup", json!({"name": backup.name}));
-            }
+            // Opening one throws the open project away: unsaved work is asked about first.
+            app.invoke_with("file.restoreBackup", json!({"name": backup.name}));
         }
         let when = backup.saved.split_once(' ').map_or_else(|| backup.saved.clone(), |(date, time)| format!("{date}  {} UTC", time.replace('-', ":")));
         pickers::pair(ui.painter(), line, &backup.project, &when);
@@ -326,7 +322,7 @@ mod tests {
 
         // A click on one clip of a group selects the group.
         h.state_mut().session.view.workspace = None;
-        h.state_mut().playlist.tool = crate::playlist::Tool::Select;
+        h.state_mut().session.view.arrange.tool = crate::playlist::Tool::Select;
         h.run_steps(2);
         let at = h.state().last_widgets.iter().rev().find(|(id, _)| id == "playlist.clip0").unwrap().1.center() + vec2(0.0, 6.0);
         h.event(egui::Event::PointerMoved(at));

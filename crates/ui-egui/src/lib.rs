@@ -66,6 +66,23 @@ pub enum FileDialog {
     /// A mixer track state (`.loopmix`) to write, and one to read.
     SaveMixerState,
     OpenMixerState,
+    /// A channel state (`.loopchan`) to write, and one to read.
+    SaveChannelState,
+    OpenChannelState,
+}
+
+impl FileDialog {
+    /// The dialog for the state file `command` reads or writes, when a menu runs it: a
+    /// programmatic call names its path.
+    pub(crate) fn of_state(command: &str) -> Option<FileDialog> {
+        Some(match command {
+            "mixer.saveState" => FileDialog::SaveMixerState,
+            "mixer.loadState" => FileDialog::OpenMixerState,
+            "channel.saveState" => FileDialog::SaveChannelState,
+            "channel.loadState" => FileDialog::OpenChannelState,
+            _ => return None,
+        })
+    }
 }
 
 /// Supplied by the host (native dialogs on desktop); returns the chosen path.
@@ -200,9 +217,11 @@ impl Row {
 }
 
 enum Confirm {
-    /// Unsaved changes stand in the way of this command.
-    Unsaved(String),
+    /// Unsaved changes stand in the way of this command, which runs with these parameters.
+    Unsaved(String, Value),
     Recover,
+    /// The user has a preset of the name already: `preset.save` with these parameters replaces it.
+    Replace(Value),
 }
 
 /// The one-line text prompt (renaming).
@@ -253,6 +272,9 @@ pub struct LoopcraftApp {
     /// Which of `widgets` / `last_widgets` (by place) a scroll area has scrolled out of sight.
     clipped: Vec<usize>,
     last_clipped: Vec<usize>,
+    /// Which of them (by place) are painted controls that show nothing in the hint bar.
+    unhinted: Vec<usize>,
+    last_unhinted: Vec<usize>,
     /// The `ui.click` that waits for its control to be scrolled into sight.
     reveal: Option<control::Reveal>,
     picker: Option<FilePicker>,
@@ -338,6 +360,8 @@ impl LoopcraftApp {
             spare_ids: Vec::new(),
             clipped: Vec::new(),
             last_clipped: Vec::new(),
+            unhinted: Vec::new(),
+            last_unhinted: Vec::new(),
             reveal: None,
             picker: None,
             chrome: false,
@@ -627,16 +651,23 @@ impl LoopcraftApp {
 
     /// Menu-style invocation: commands that need a path ask the host's file dialog first.
     pub fn invoke(&mut self, id: &str) {
+        self.invoke_with(id, json!({}));
+    }
+
+    /// [`Self::invoke`] with parameters (an object) that are known already: a path among them is
+    /// not asked for.
+    pub(crate) fn invoke_with(&mut self, id: &str, mut params: Value) {
         // Anything that throws the open project away asks first when there is unsaved work.
         // (Every demo song and starter template has a command of its own under these two ids.)
-        let discards =
-            matches!(id, "file.new" | "file.open" | "file.revert" | "file.exit") || id.starts_with("file.newFromTemplate") || id.starts_with("file.openDemo");
+        let discards = matches!(id, "file.new" | "file.open" | "file.revert" | "file.exit" | "file.recent" | "file.restoreBackup")
+            || id.starts_with("file.newFromTemplate")
+            || id.starts_with("file.openDemo");
         if discards {
             // A take in progress belongs to the project that is about to go.
             self.end_take();
         }
         if discards && self.session.dirty && !std::mem::take(&mut self.confirmed) {
-            self.confirm = Some(Confirm::Unsaved(id.to_string()));
+            self.confirm = Some(Confirm::Unsaved(id.to_string(), params));
             return;
         }
         // Renaming asks for the name first.
@@ -680,13 +711,10 @@ impl LoopcraftApp {
             "file.openZip" => Some(FileDialog::OpenZip),
             _ => None,
         };
-        let mut params = match dialog {
-            None => json!({}),
-            Some(d) => match self.picker.as_mut().and_then(|pick| pick(d)) {
-                Some(path) => json!({"path": path}),
-                None => return,
-            },
-        };
+        if let Some(dialog) = dialog.filter(|_| params.get("path").is_none()) {
+            let Some(path) = self.pick(dialog) else { return };
+            params["path"] = json!(path);
+        }
         // Clipboard commands act on the piano roll's selection (every note when nothing is selected).
         let on_selection = matches!(id, "edit.copy" | "edit.cut" | "note.duplicate");
         if on_selection && !self.piano.selected.is_empty() {
@@ -724,6 +752,18 @@ impl LoopcraftApp {
         self.prompt = Some(Prompt { title: title.to_string(), text: text.to_string(), command, params, focused: false });
     }
 
+    /// Whether `preset.save` with these parameters would replace a preset the user has.
+    fn replaces_preset(&self, p: &Value) -> bool {
+        let (project, session) = (&self.session.project, &self.session);
+        let at = |key: &str, selected: usize| p[key].as_u64().map_or(selected, |i| i as usize);
+        let plugin = if p.get("slot").is_some() {
+            project.mixer.get(at("insert", session.insert)).and_then(|track| track.effects.get(at("slot", 0))).map(|fx| &fx.plugin)
+        } else {
+            project.channels.get(at("channel", session.channel)).map(|channel| &channel.plugin)
+        };
+        plugin.zip(p["name"].as_str()).is_some_and(|(plugin, name)| loopcraft_engine::userpresets::find(plugin.kind, name).is_some())
+    }
+
     fn show_prompt(&mut self, ctx: &egui::Context) {
         let Some(mut prompt) = self.prompt.take() else { return };
         let mut done = None;
@@ -741,7 +781,8 @@ impl LoopcraftApp {
                 prompt.focused = true;
             }
             ui.add_space(6.0);
-            let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+            // Used up here: the answer to the prompt is not also the answer to a question it raises.
+            let (enter, escape) = ui.input_mut(|i| [egui::Key::Enter, egui::Key::Escape].map(|key| i.consume_key(egui::Modifiers::NONE, key)).into());
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
                 let ok = ui.button("   OK   ");
@@ -759,19 +800,27 @@ impl LoopcraftApp {
         match done {
             Some(true) => {
                 prompt.params["name"] = json!(prompt.text.trim());
-                self.exec(prompt.command, prompt.params);
+                // Saving over a preset of one's own is asked about first.
+                if prompt.command == "preset.save" && self.replaces_preset(&prompt.params) {
+                    self.confirm = Some(Confirm::Replace(prompt.params));
+                } else {
+                    self.exec(prompt.command, prompt.params);
+                }
             }
             Some(false) => {}
             None => self.prompt = Some(prompt),
         }
     }
 
-    /// The two questions LoopCraft ever interrupts with: unsaved changes before they are lost,
-    /// and work left behind by a session that ended badly.
+    /// The questions LoopCraft ever interrupts with: unsaved changes before they are lost, work
+    /// left behind by a session that ended badly, and a preset about to be saved over.
     fn show_confirm(&mut self, ctx: &egui::Context) {
         let Some(confirm) = self.confirm.take() else { return };
         let (title, text, buttons): (&str, String, &[&str]) = match &confirm {
-            Confirm::Unsaved(_) => ("Unsaved changes", "This project has changes that are not saved.".into(), &["Save", "Don't save", "Cancel"]),
+            Confirm::Unsaved(..) => ("Unsaved changes", "This project has changes that are not saved.".into(), &["Save", "Don't save", "Cancel"]),
+            Confirm::Replace(params) => {
+                ("Replace preset?", format!("You already have a preset called \"{}\".", params["name"].as_str().unwrap_or_default()), &["Replace", "Cancel"])
+            }
             Confirm::Recover => {
                 ("Recover your work?", "LoopCraft did not close cleanly last time. The work that was not saved has been kept.".into(), &["Recover", "Discard"])
             }
@@ -805,16 +854,19 @@ impl LoopcraftApp {
         }
         match (confirm, picked) {
             (confirm, None) => self.confirm = Some(confirm),
-            (Confirm::Unsaved(then), Some(0)) => {
+            (Confirm::Unsaved(then, params), Some(0)) => {
                 self.invoke("file.save");
                 // A cancelled save dialog or a failed save leaves the project dirty: stay put.
                 if !self.session.dirty {
-                    self.invoke(&then);
+                    self.invoke_with(&then, params);
                 }
             }
-            (Confirm::Unsaved(then), Some(1)) => {
+            (Confirm::Unsaved(then, params), Some(1)) => {
                 self.confirmed = true;
-                self.invoke(&then);
+                self.invoke_with(&then, params);
+            }
+            (Confirm::Replace(params), Some(0)) => {
+                self.exec("preset.save", params);
             }
             (Confirm::Recover, Some(0)) => {
                 self.exec("file.recover", json!({}));
@@ -822,7 +874,7 @@ impl LoopcraftApp {
             (Confirm::Recover, Some(_)) => {
                 self.exec("file.discardRecovery", json!({}));
             }
-            (Confirm::Unsaved(_), Some(_)) => {}
+            (Confirm::Unsaved(..) | Confirm::Replace(_), Some(_)) => {}
         }
     }
 
@@ -1117,6 +1169,8 @@ impl LoopcraftApp {
         std::mem::swap(&mut self.last_widgets, &mut self.widgets);
         self.last_clipped.clear();
         std::mem::swap(&mut self.last_clipped, &mut self.clipped);
+        self.last_unhinted.clear();
+        std::mem::swap(&mut self.last_unhinted, &mut self.unhinted);
         self.hint_shown = std::mem::take(&mut self.hint);
         // The spectra are asked for by the analyser editors that are open (`plugin::spectrum`).
         let windows = &self.plugin_windows;
@@ -1147,6 +1201,38 @@ impl LoopcraftApp {
         widgets::menu_entry(self, ui, "menu", c.id, button, true)
     }
 
+    /// File ▸ Recent (`menu.file.sub.recent`): the projects last opened or saved, newest first
+    /// (`menu.file.recent.<n>`), one whose file is gone dimmed, and Clear list
+    /// (`menu.file.recent.clear`). Returns what `file.recent` is to be run with for the entry
+    /// chosen, and whether that opens a project.
+    fn recent_menu(&mut self, ui: &mut egui::Ui) -> Option<(Value, bool)> {
+        let mut chosen = None;
+        let entry = ui.menu_button("Recent", |ui| {
+            let recent = prefs::recent_projects();
+            for (n, path) in recent.iter().enumerate() {
+                let (file, there) = (std::path::Path::new(path), std::path::Path::new(path).is_file());
+                let name = file.file_name().map_or(path.as_str().into(), |name| name.to_string_lossy());
+                let folder = file.parent().map_or_else(Default::default, |folder| folder.to_string_lossy());
+                let mut label = egui::text::LayoutJob::default();
+                let lettering = |color| egui::TextFormat { font_id: t::font(13.0), color, ..Default::default() };
+                label.append(&name, 0.0, lettering(if there { t::TEXT() } else { t::TEXT_DIM() }));
+                label.append(if there { folder.as_ref() } else { "no longer there" }, 12.0, lettering(t::TEXT_DIM()));
+                if widgets::menu_entry(self, ui, "menu.file.recent", &n.to_string(), egui::Button::new(label), true) {
+                    chosen = Some((json!({"index": n}), there));
+                }
+            }
+            if !recent.is_empty() {
+                ui.separator();
+            }
+            let clear = if recent.is_empty() { "No recent projects" } else { "Clear list" };
+            if widgets::menu_item(self, ui, "menu.file.recent", "clear", clear, !recent.is_empty()) {
+                chosen = Some((json!({"clear": true}), false));
+            }
+        });
+        self.register("menu.file.sub.recent", entry.response.rect);
+        chosen
+    }
+
     /// The main menu: each bar entry is `menu.<name>`, a command in it `menu.<command id>`, a
     /// submenu `menu.<name>.sub.<submenu>`, an instrument of the Add menu `menu.add.<kind>` and a
     /// link of the Help menu `menu.<link id>`.
@@ -1163,6 +1249,7 @@ impl LoopcraftApp {
         ];
         let mut chosen: Option<&'static str> = None;
         let mut add_kind: Option<PluginKind> = None;
+        let mut recent = None;
         egui::MenuBar::new().ui(ui, |ui| {
             for (top, title, id) in MENUS {
                 let bar = ui.menu_button(title, |ui| {
@@ -1173,6 +1260,10 @@ impl LoopcraftApp {
                             None => {
                                 if self.menu_command(ui, c, rest) {
                                     chosen = Some(c.id);
+                                }
+                                // What was open before sits right under Open.
+                                if c.id == "file.open" {
+                                    recent = self.recent_menu(ui).or(recent.take());
                                 }
                             }
                             Some((sub, _)) if !subs.contains(&sub) => {
@@ -1225,6 +1316,13 @@ impl LoopcraftApp {
         }
         if let Some(kind) = add_kind {
             self.exec("channel.add", json!({"kind": kind.id()}));
+        }
+        match recent {
+            // Opening one throws the open project away: unsaved work is asked about first.
+            Some((params, true)) => self.invoke_with("file.recent", params),
+            // One that is gone is taken off the list, and the hint bar says so.
+            Some((params, false)) => drop(self.exec("file.recent", params)),
+            None => {}
         }
     }
 
@@ -1311,7 +1409,9 @@ impl LoopcraftApp {
         p.line_segment([rect.left_bottom(), rect.right_bottom()], t::line(t::BORDER()));
         if self.chrome {
             let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-            let drag = widgets::hit(self, ui, "window.titlebar", rect, Sense::click_and_drag(), "");
+            // It says nothing of its own: the hint bar under the pointer keeps naming the project.
+            self.register_in(ui, "window.titlebar", rect);
+            let drag = ui.interact(rect, egui::Id::new("window.titlebar"), Sense::click_and_drag());
             if drag.double_clicked() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
             } else if drag.drag_started_by(egui::PointerButton::Primary) {
@@ -1646,7 +1746,12 @@ impl LoopcraftApp {
         for &tab in tabs {
             let galley = p.layout_no_wrap(tab.title().to_string(), t::display(13.0), if tab == active { t::TEXT() } else { t::TEXT_DIM() });
             let r = Rect::from_min_size(pos2(x - 4.0, rect.top()), vec2(galley.size().x + 8.0, rect.height()));
-            let resp = widgets::hit(self, ui, &format!("panel.{}.tab", tab.id()), r, Sense::click(), "");
+            let hint = if tabs.len() > 1 {
+                "Show this window in front of the others docked with it"
+            } else {
+                "Drag the window's edges to resize it; float or close it at the right"
+            };
+            let resp = widgets::hit(self, ui, &format!("panel.{}.tab", tab.id()), r, Sense::click(), hint);
             if tabs.len() > 1 && tab == active {
                 p.line_segment([r.left_bottom() + vec2(3.0, -1.5), r.right_bottom() + vec2(-3.0, -1.5)], egui::Stroke::new(2.0, t::ACCENT()));
             }
@@ -2116,7 +2221,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_soundfont_gets_its_player_and_a_dropped_project_spares_unsaved_work() {
+    fn a_dropped_soundfont_gets_its_player_and_a_dropped_project_asks_about_unsaved_work() {
         /// A file as the windowing backend hands it over: only its path is asked for.
         #[derive(Debug)]
         struct Dropped(std::path::PathBuf);
@@ -2144,8 +2249,10 @@ mod tests {
         drop(&mut app, "Grand Piano.SF2");
         let added = app.session.project.channels.last().unwrap();
         assert_eq!((added.plugin.kind, added.name.as_str(), added.plugin.sample.as_str()), (PluginKind::SoundFont, "Grand Piano", "Grand Piano.SF2"));
+        // A project is asked about first: the question holds the command that would open it.
         let project = app.session.project.clone();
         drop(&mut app, "another song.loopproj");
-        assert!(app.status.contains("Save or discard") && app.session.project == project, "{}", app.status);
+        let asked = matches!(&app.confirm, Some(Confirm::Unsaved(then, params)) if then == "file.open" && params["path"] == "another song.loopproj");
+        assert!(asked && app.session.project == project && app.session.dirty, "{}", app.status);
     }
 }

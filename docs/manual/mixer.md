@@ -67,7 +67,7 @@ The rack at the right belongs to the selected track and has ten slots.
   | Item | What it does |
   |---|---|
   | Replace with | Swaps the effect; the slot keeps its mix and switches |
-  | Presets | The effect's factory presets |
+  | Presets | The effect's factory presets, [your own](instruments.md#your-own-presets), and **Save preset…** |
   | Move up, Move down | |
   | Bypass / Switch on | |
   | Smart disable | When on, the effect stops working while it has nothing to process |

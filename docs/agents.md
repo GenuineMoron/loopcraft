@@ -23,7 +23,8 @@ loopcraft-cli mcp --bridge 9878
 ```
 
 The bridge adds the UI tools: `ui_widgets`, `ui_click`, `ui_drag`, `ui_scroll`, `ui_key`, `ui_text`
-and `ui_screenshot`. The repository's `.mcp.json` registers both servers for Claude Code.
+and `ui_screenshot`. (`ui_widgets` marks a painted control that shows nothing in the hint bar with
+`"hint": false`.) The repository's `.mcp.json` registers both servers for Claude Code.
 
 A first session usually goes: `commands` → a few `execute` calls → `inspect` to check →
 `execute file.export` to hear it.

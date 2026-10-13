@@ -14,7 +14,9 @@ use crate::theme::{self as t, font, line};
 pub fn hit(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, sense: Sense, hint: &str) -> Response {
     app.register_in(ui, id, rect);
     let resp = ui.interact(rect, egui::Id::new(id), sense);
-    if resp.hovered() && !hint.is_empty() {
+    if hint.is_empty() {
+        app.unhinted.push(app.widgets.len().saturating_sub(1));
+    } else if resp.hovered() {
         app.hint = hint.to_string();
     }
     if resp.drag_started() {
@@ -168,6 +170,13 @@ pub fn mix(a: Color32, b: Color32, amount: f32) -> Color32 {
     Color32::from_rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
 }
 
+/// Lettering that reads on `fill` in any theme: dark on a light fill, light on a dark one. For
+/// what is written on a colour the user or the project chose, not on a token of the theme.
+pub fn ink(fill: Color32) -> Color32 {
+    let luma = 0.299 * f32::from(fill.r()) + 0.587 * f32::from(fill.g()) + 0.114 * f32::from(fill.b());
+    if luma > 150.0 { t::TEXT_DARK() } else { t::APP_BAR_TEXT() }
+}
+
 /// `color` moved towards white (`amount` > 0) or black (`amount` < 0); -1..1.
 pub fn tint(color: Color32, amount: f32) -> Color32 {
     mix(color, if amount >= 0.0 { Color32::WHITE } else { Color32::BLACK }, amount.abs())
@@ -251,7 +260,7 @@ pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, d
     let angle = (-225.0 + value.clamp(0.0, 1.0) * 270.0).to_radians();
     let dir = vec2(angle.cos(), angle.sin());
     p.line_segment([c + dir * (cap * 0.3) + vec2(0.0, 0.8), c + dir * (cap - 0.5) + vec2(0.0, 0.8)], Stroke::new(2.0, Color32::from_black_alpha(90)));
-    p.line_segment([c + dir * (cap * 0.3), c + dir * (cap - 0.5)], Stroke::new(1.8, Color32::WHITE));
+    p.line_segment([c + dir * (cap * 0.3), c + dir * (cap - 0.5)], Stroke::new(1.8, t::KNOB_MARK()));
     // While the pointer is on it, the knob shows its travel as a lit arc around the bezel.
     if near > 0.02 {
         let sweep = |v: f32| (-225.0 + v * 270.0).to_radians();
@@ -267,14 +276,20 @@ pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, d
 /// Paints an indicator lamp set into the panel: a socket whose lower lip catches the light, and
 /// a lens that glows and shows a highlight when lit.
 pub fn light(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, on: bool) {
+    lamp(p, center, radius, color, f32::from(on));
+}
+
+/// [`light`] at any brightness: `level` is 0 (off) to 1 (lit), for a lamp that fades.
+pub fn lamp(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, level: f32) {
     p.circle_filled(center + vec2(0.0, 0.9), radius + 2.0, Color32::from_white_alpha(36));
     p.circle_filled(center, radius + 1.8, tint(t::BORDER(), -0.3));
-    if on {
-        p.circle_filled(center, radius + 4.5, color.gamma_multiply(0.1));
-        p.circle_filled(center, radius + 3.0, color.gamma_multiply(0.14));
-        p.circle_filled(center, radius, tint(color, -0.18));
-        p.circle_filled(center - vec2(0.0, radius * 0.1), radius * 0.86, color);
-        p.circle_filled(center - vec2(radius * 0.22, radius * 0.34), radius * 0.36, tint(color, 0.65));
+    if level > 0.0 {
+        let lens = mix(t::LED_OFF(), color, level);
+        p.circle_filled(center, radius + 4.5, color.gamma_multiply(0.1 * level));
+        p.circle_filled(center, radius + 3.0, color.gamma_multiply(0.14 * level));
+        p.circle_filled(center, radius, tint(lens, -0.18));
+        p.circle_filled(center - vec2(0.0, radius * 0.1), radius * 0.86, lens);
+        p.circle_filled(center - vec2(radius * 0.22, radius * 0.34), radius * 0.36, tint(lens, 0.65 * level));
     } else {
         p.circle_filled(center, radius, t::LED_OFF());
         p.circle_filled(center - vec2(radius * 0.22, radius * 0.34), radius * 0.3, tint(t::LED_OFF(), 0.16));
@@ -678,6 +693,11 @@ mod tests {
         assert_eq!(shortcut_hint("Stop", "no.such"), "Stop", "nothing bound: the label alone");
         for (label, id) in [("Rename…", "rename"), ("Fill each 2 steps", "fillEach2Steps"), ("Route to this track only", "routeToThisTrackOnly"), ("", "")] {
             assert_eq!(menu_id(label), id);
+        }
+        // On every colour a channel or a mixer track can be given, the lettering is the other way bright.
+        let bright = |c: Color32| u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b());
+        for fill in SWATCHES.map(t::rgb_of).into_iter().chain([Color32::BLACK, Color32::WHITE]) {
+            assert!(bright(ink(fill)).abs_diff(bright(fill)) > 250, "{fill:?}");
         }
     }
 }

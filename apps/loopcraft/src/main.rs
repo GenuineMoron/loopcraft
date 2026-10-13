@@ -12,7 +12,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
-use loopcraft_engine::{MIXER_STATE_EXTENSION, PROJECT_EXTENSION, Session};
+use loopcraft_engine::{CHANNEL_STATE_EXTENSION, MIXER_STATE_EXTENSION, PROJECT_EXTENSION, Session};
 use loopcraft_ui_egui::{ControlRequest, FileDialog, LoopcraftApp};
 use serde_json::{Value, json};
 
@@ -47,6 +47,11 @@ fn pick_file(dialog: FileDialog) -> Option<String> {
             rfd::FileDialog::new().add_filter("Mixer track state", &[MIXER_STATE_EXTENSION]).set_file_name(format!("track.{MIXER_STATE_EXTENSION}")).save_file()
         }
         FileDialog::OpenMixerState => rfd::FileDialog::new().add_filter("Mixer track state", &[MIXER_STATE_EXTENSION]).pick_file(),
+        FileDialog::SaveChannelState => rfd::FileDialog::new()
+            .add_filter("Channel state", &[CHANNEL_STATE_EXTENSION])
+            .set_file_name(format!("channel.{CHANNEL_STATE_EXTENSION}"))
+            .save_file(),
+        FileDialog::OpenChannelState => rfd::FileDialog::new().add_filter("Channel state", &[CHANNEL_STATE_EXTENSION]).pick_file(),
     };
     picked.map(|p| p.to_string_lossy().into_owned())
 }
@@ -135,6 +140,10 @@ fn main() -> eframe::Result {
         }
     }
     let mut session = Session::default();
+    // A person works here: what is opened and saved goes on the list of recent projects.
+    session.keep_recent = true;
+    // Started on nothing in particular: the last project, for a user who asked for that.
+    let project = project.or_else(|| demo.is_none().then(loopcraft_engine::prefs::reopen).flatten());
     let opened = match project {
         Some(path) => session.execute("file.open", &json!({"path": path})),
         None => match demo {

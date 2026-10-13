@@ -63,6 +63,7 @@ reports it too.
 | `autosave.loopproj` | The recovery copy, present only while there is unsaved work |
 | `backups` | Earlier saves of each project (the folder can be changed in File settings) |
 | `templates` | Your templates |
+| `presets` | [Your presets](instruments.md#your-own-presets), a folder per plugin |
 | `recordings` | Takes, rendered patterns and audio edits of projects that were never saved |
 
 Beside each saved project file: a `recordings` folder with that project's takes, rendered patterns

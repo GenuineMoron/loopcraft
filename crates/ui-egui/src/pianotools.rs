@@ -210,13 +210,13 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &m
         let Some(value) = params.get_mut(*key) else { continue };
         match *input {
             Input::Number(min, max, _, step) => {
-                if let Some(to) = number(app, ui, &id, rect, value.as_f64().unwrap_or(min), (min, max, step)) {
+                if let Some(to) = number(app, ui, (&id, caption), rect, value.as_f64().unwrap_or(min), (min, max, step)) {
                     *value = stored(to, step);
                 }
             }
             Input::Choice(names) => {
                 let choices: Vec<(Value, String)> = names.iter().map(|name| (json!(name), piano::title(name))).collect();
-                pick(app, ui, &id, rect, value, &choices);
+                pick(app, ui, (&id, caption), rect, value, &choices);
             }
             Input::Switch => {
                 let lamp = Rect::from_min_size(rect.min, vec2(rect.height(), rect.height()));
@@ -224,7 +224,9 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &m
                     *value = json!(value.as_bool() != Some(true));
                 }
             }
-            Input::Maybe => pick(app, ui, &id, rect, value, &[(Value::Null, "Keep".into()), (json!(true), "On".into()), (json!(false), "Off".into())]),
+            Input::Maybe => {
+                pick(app, ui, (&id, caption), rect, value, &[(Value::Null, "Keep".into()), (json!(true), "On".into()), (json!(false), "Off".into())]);
+            }
             Input::Fixed => {}
         }
     }
@@ -245,12 +247,12 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &m
 }
 
 /// A row of buttons, one per choice (value, caption), the one `value` is on lit: a click sets
-/// it. Each registers as `<id>.<n>`.
-fn pick(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: &mut Value, choices: &[(Value, String)]) {
+/// it. Each registers as `<id>.<n>` and says in the hint bar what it sets `caption` to.
+fn pick(app: &mut LoopcraftApp, ui: &Ui, (id, caption): (&str, &str), rect: Rect, value: &mut Value, choices: &[(Value, String)]) {
     let pitch = (rect.width() + 4.0) / choices.len().max(1) as f32;
     for (n, (choice, name)) in choices.iter().enumerate() {
         let at = Rect::from_min_size(rect.min + vec2(pitch * n as f32, 0.0), vec2(pitch - 4.0, rect.height()));
-        if widgets::text_button(app, ui, &format!("{id}.{n}"), at, name, choice == value, "") {
+        if widgets::text_button(app, ui, &format!("{id}.{n}"), at, name, choice == value, &format!("{caption}: {name}")) {
             *value = choice.clone();
         }
     }
@@ -258,7 +260,7 @@ fn pick(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: &mut Value
 
 /// A number set into the dialog, to drag or to type (`<id>`), between a key that lowers it by a
 /// step and one that raises it (`<id>.less`, `<id>.more`). Returns what it was changed to.
-fn number(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, rect: Rect, value: f64, (min, max, step): (f64, f64, f64)) -> Option<f64> {
+fn number(app: &mut LoopcraftApp, ui: &mut Ui, (id, caption): (&str, &str), rect: Rect, value: f64, (min, max, step): (f64, f64, f64)) -> Option<f64> {
     let well = rect.shrink2(vec2(KEY + 6.0, 0.0));
     widgets::sunken(ui.painter(), well, 3.0, t::INSET_DARK());
     let mut typed = value;
@@ -273,9 +275,9 @@ fn number(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, rect: Rect, value: f64,
         app.hint = "Drag to change, click to type a value".into();
     }
     let mut to = (typed != value).then_some(typed);
-    for (name, caption, x, by) in [("less", "−", rect.left(), -step), ("more", "+", rect.right() - KEY, step)] {
+    for (name, sign, x, by) in [("less", "−", rect.left(), -step), ("more", "+", rect.right() - KEY, step)] {
         let key = Rect::from_min_size(pos2(x, rect.top()), vec2(KEY, rect.height()));
-        if widgets::text_button(app, ui, &format!("{id}.{name}"), key, caption, false, "") {
+        if widgets::text_button(app, ui, &format!("{id}.{name}"), key, sign, false, &format!("{caption}: one step {name}")) {
             // Steps of a tenth must not drift: kept to the hundredths the field shows.
             to = Some(((value + by) * 100.0).round() / 100.0);
         }

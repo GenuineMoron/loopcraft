@@ -216,6 +216,8 @@ mod tests {
 
     #[test]
     fn every_starter_template_is_sound_routed_and_renders() {
+        // A template starts at the tempo the preferences give new projects.
+        let _turn = crate::prefs::tests::turn();
         let dir = std::env::temp_dir().join(format!("loopcraft-starters-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Session::default();

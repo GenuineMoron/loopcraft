@@ -75,11 +75,11 @@ The Options menu opens the settings window on one of five tabs.
 |---|---|
 | Audio | Output device, input device, buffer size, sample rate, **Test tone**, **Rescan devices** |
 | MIDI | Input ports to listen to, the output port, **Rescan devices** |
-| General | Interface scale, how often the recovery copy is written, tempo of new projects, typing keyboard, metronome |
+| General | Interface scale, how often the recovery copy is written, tempo of new projects, typing keyboard, metronome, reopen the last project on start |
 | Keyboard | Every command with its shortcut |
 | Theme | Slate, Dark, Light |
 
-**Reset to defaults** at the bottom puts every setting back. Settings are kept between runs in
+**Reset to defaults** at the bottom puts every setting back (the list of recent projects stays). Settings are kept between runs in
 `prefs.json` in the user data folder (see [Troubleshooting](troubleshooting.md)).
 
 **Options ▸ File settings** shows the user data and backup folders, how many backups are kept, the

@@ -20,6 +20,7 @@ pub mod autosave;
 pub mod bounce;
 pub mod catalog;
 mod chansettings;
+mod chanstate;
 mod commands;
 pub mod composer;
 pub mod controllers;
@@ -37,9 +38,11 @@ pub mod songs;
 pub mod steps;
 mod stretch;
 pub mod templates;
+pub mod userpresets;
 pub mod views;
 pub mod workspace;
 
+pub use chanstate::CHANNEL_STATE_EXTENSION;
 pub use commands::Command;
 pub use routing::{MAX_INSERTS, MIXER_STATE_EXTENSION, MixerLayout};
 
@@ -74,6 +77,8 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         autoedit::COMMANDS,
         songs::COMMANDS,
         templates::COMMANDS,
+        userpresets::COMMANDS,
+        chanstate::COMMANDS,
     ]
     .concat()
 });
@@ -169,7 +174,7 @@ pub struct View {
     pub composer: composer::State,
     /// The audio editor: the sampler channel it is open on, its selection and its settings.
     pub audio_editor: audioedit::State,
-    /// The playlist's time selection, and what its commands ask of the playlist.
+    /// The playlist's time selection and tool, and what its commands ask of the playlist.
     pub arrange: arrange::State,
     /// Instrument windows show the channel's note settings under the instrument's own.
     pub channel_settings: bool,
@@ -243,6 +248,18 @@ impl Held {
     }
 }
 
+/// Drops the note lists that hold nothing: a channel without notes in a pattern is one the
+/// pattern does not list. Kept true of every project a session holds, so that a command which
+/// only looked at a channel's notes, or took the last of them away, leaves the project as one
+/// that never had them.
+fn prune(project: &mut Arc<Project>) {
+    if project.patterns.iter().any(|pattern| pattern.notes.values().any(Vec::is_empty)) {
+        for pattern in &mut Arc::make_mut(project).patterns {
+            pattern.notes.retain(|_, notes| !notes.is_empty());
+        }
+    }
+}
+
 const UNDO_LIMIT: usize = 200;
 pub const DEFAULT_SAMPLE_RATE: f32 = 48000.0;
 
@@ -296,6 +313,9 @@ pub struct Session {
     /// The most frames an export or a render to audio makes at once: a longer range is refused
     /// with an error rather than rendered for hours into memory the machine may not have.
     pub render_limit: usize,
+    /// Projects opened and saved here go on the user's list of recent ones (File ▸ Recent). For
+    /// hosts with a real user: a headless run leaves the list alone.
+    pub keep_recent: bool,
 }
 
 impl Default for Session {
@@ -306,7 +326,8 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Self {
-        let project = Arc::new(project);
+        let mut project = Arc::new(project);
+        prune(&mut project);
         let bank = Arc::new(SampleBank::new());
         let mut s = Session {
             renderer: Arc::new(Mutex::new(Renderer::new(project.clone(), bank.clone(), DEFAULT_SAMPLE_RATE))),
@@ -339,6 +360,7 @@ impl Session {
             log: std::collections::VecDeque::new(),
             rack_held: Held::default(),
             render_limit: loopcraft_audio::MAX_RENDER_FRAMES,
+            keep_recent: false,
         };
         s.load_samples();
         s.sync();
@@ -481,13 +503,15 @@ impl Session {
         let mut warnings = project.sanitise();
         self.with_renderer(Renderer::stop);
         self.project = Arc::new(project);
+        prune(&mut self.project);
         self.undo.clear();
         self.redo.clear();
         self.path = path;
         self.dirty = false;
         self.controllers.forget();
         (self.pattern, self.channel, self.insert, self.song_mode, self.loop_range) = (0, 0, 0, false, None);
-        self.view.arrange = arrange::State::default();
+        // The tool in hand is the user's, not the project's.
+        self.view.arrange = arrange::State { tool: self.view.arrange.tool, ..arrange::State::default() };
         self.view.rack = steps::State::default();
         autoedit::forget(self);
         warnings.extend(self.load_samples());
@@ -516,6 +540,9 @@ impl Session {
         }
         // A parameter moved while automation is recorded writes its curve too: the whole pass is one step.
         let pass = autoedit::follow(self, id, params, &before);
+        if !Arc::ptr_eq(&before, &self.project) {
+            prune(&mut self.project);
+        }
         // A command that took the project to edit and left it as it was has changed nothing: no
         // undo step, no unsaved work. (The whole project is compared, but only after the copy the
         // edit made of it anyway, and only as far as the first difference.)
