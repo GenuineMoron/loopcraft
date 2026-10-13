@@ -110,6 +110,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             for (label, command, params) in [
                 ("Piano roll", "view.pianoRoll", json!({"open": true})),
+                ("Fill each 2 steps", "channel.fillSteps", json!({"channel": i, "every": 2})),
+                ("Fill each 4 steps", "channel.fillSteps", json!({"channel": i, "every": 4})),
+                ("Route to free mixer track", "channel.routeToFree", json!({"channel": i})),
+                ("Move up", "channel.moveUp", json!({"channel": i})),
+                ("Move down", "channel.moveDown", json!({"channel": i})),
                 ("Clone", "channel.clone", json!({"channel": i})),
                 ("Delete", "channel.remove", json!({"channel": i})),
                 ("Clear notes in this pattern", "note.clear", json!({"channel": i})),

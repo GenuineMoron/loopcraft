@@ -4,7 +4,7 @@
 use loopcraft_project::{Clip, ClipSource, Marker};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, missing, need, text, tick};
+use crate::commands::{Command, cmd, index, missing, need, notes_mut, num, text, tick};
 use crate::{Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
@@ -16,6 +16,10 @@ pub const COMMANDS: &[Command] = &[
     cmd("marker.set", "Change time marker", "", "", "marker, name?, tick?", marker_set),
     cmd("marker.remove", "Delete time marker", "", "", "marker", marker_remove),
     cmd("transport.toMarker", "Jump to marker", "", "", "delta (1 = next, -1 = previous)", to_marker),
+    cmd("channel.moveUp", "Move channel up", "", "Alt+ArrowUp", "channel?", |s, p| nudge_channel(s, p, true)),
+    cmd("channel.moveDown", "Move channel down", "", "Alt+ArrowDown", "channel?", |s, p| nudge_channel(s, p, false)),
+    cmd("channel.fillSteps", "Fill steps", "", "", "channel?, pattern?, every (steps: 2, 4, 8…), offset? (steps)", fill_steps),
+    cmd("channel.routeToFree", "Route to free mixer track", "", "", "channel?", route_to_free),
     cmd("channel.selectUnused", "Select unused channels", "Tools/Select unused channels", "", "", select_unused),
 ];
 
@@ -108,6 +112,44 @@ fn to_marker(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"tick": target}))
 }
 
+fn nudge_channel(s: &mut Session, p: &Value, up: bool) -> Result<Value> {
+    let i = index(p, "channel", s.channel)?;
+    let len = s.project.channels.len();
+    let to = if up { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < len) };
+    let Some(to) = to.filter(|_| i < len) else { return Err(Error::BadParam("the channel is already at that end of the rack".into())) };
+    s.edit().channels.swap(i, to);
+    s.channel = to;
+    Ok(json!({"channel": to}))
+}
+
+/// Replaces the channel's steps in the first bar with one every `every` steps.
+fn fill_steps(s: &mut Session, p: &Value) -> Result<Value> {
+    let every = need(p, "every")?.clamp(1.0, 64.0) as u32;
+    let offset = num(p, "offset").unwrap_or(0.0).clamp(0.0, 63.0) as u32;
+    let steps = s.project.bar_ticks() / loopcraft_project::STEP;
+    let notes = notes_mut(s, p)?;
+    notes.retain(|n| n.start >= steps * loopcraft_project::STEP);
+    notes.extend((offset..steps).step_by(every as usize).map(|step| loopcraft_project::Note { start: step * loopcraft_project::STEP, ..Default::default() }));
+    Ok(json!({"steps": (offset..steps).step_by(every as usize).count()}))
+}
+
+/// Sends the channel to the first mixer track nothing else feeds and names the track after it.
+fn route_to_free(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = index(p, "channel", s.channel)?;
+    let project = s.edit();
+    let used: Vec<usize> = project.channels.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, c)| c.insert).collect();
+    let free = (1..project.mixer.len()).find(|m| !used.contains(m)).ok_or_else(|| Error::BadParam("every mixer track is in use".into()))?;
+    let channel = project.channels.get_mut(i).ok_or_else(|| missing("channel", i))?;
+    channel.insert = free;
+    let (name, color) = (channel.name.clone(), channel.color);
+    if let Some(track) = project.mixer.get_mut(free) {
+        track.name = name;
+        track.color = color;
+    }
+    s.insert = free;
+    Ok(json!({"insert": free}))
+}
+
 /// Channels with no notes in any pattern and no audio clip: selects the first and lists them all.
 fn select_unused(s: &mut Session, _: &Value) -> Result<Value> {
     let project = &s.project;
@@ -171,6 +213,23 @@ mod tests {
         run(&mut s, "marker.remove", json!({"marker": 0}));
         assert!(s.execute("marker.remove", &json!({"marker": 5})).is_err());
         assert_eq!(s.project.markers.len(), 1);
+    }
+
+    #[test]
+    fn rack_housekeeping() {
+        let mut s = Session::default();
+        assert_eq!(run(&mut s, "channel.moveDown", json!({"channel": 0}))["channel"], 1);
+        assert_eq!(s.project.channels[1].name, "Kick");
+        assert!(s.execute("channel.moveDown", &json!({"channel": 3})).is_err() && s.execute("channel.moveUp", &json!({"channel": 0})).is_err());
+        run(&mut s, "channel.moveUp", json!({}));
+        run(&mut s, "note.add", json!({"channel": 0, "start": 500, "key": 60}));
+        assert_eq!(run(&mut s, "channel.fillSteps", json!({"channel": 0, "every": 4}))["steps"], 4);
+        let starts: Vec<u32> = s.project.patterns[0].notes[&1].iter().map(|n| n.start).collect();
+        assert_eq!(starts, [500, 0, 96, 192, 288], "notes beyond the first bar are kept");
+        assert_eq!(run(&mut s, "channel.fillSteps", json!({"channel": 0, "every": 8, "offset": 2}))["steps"], 2);
+        let extra = run(&mut s, "channel.add", json!({"kind": "pluck", "name": "Harp"}))["channel"].as_u64().unwrap();
+        assert_eq!(run(&mut s, "channel.routeToFree", json!({"channel": extra}))["insert"], 5);
+        assert_eq!((s.project.mixer[5].name.as_str(), s.insert), ("Harp", 5));
     }
 
     #[test]
