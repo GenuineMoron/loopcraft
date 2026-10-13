@@ -36,7 +36,7 @@ Measured where we can, estimated honestly where we can't.
   with effects and export it, by hand or through an agent. That is the first few percent of the
   surface, and the part everything else stands on.
 - **Real use: not yet.** A producer could write and arrange a simple track; they could not finish a record. The first
-  blockers are audio recording, time-stretching, third-party plugins and breadth of instruments.
+  blockers are time-stretching, MIDI devices, third-party plugins and breadth of instruments.
 
 ### What's thin in what exists
 
