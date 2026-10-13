@@ -1,0 +1,8 @@
+asset:        favicon.svg
+title:        LoopCraft web app icon (favicon)
+author:       LoopCraft contributors
+source:       original work
+license:      MIT OR Apache-2.0
+license-file: assets/app-icon/LICENSE.txt
+added:        2026-10-13 by Claude (agent) for the ArtCraft Team
+notes:        Copy of assets/app-icon/loopcraft.svg (packaging/icons.sh).

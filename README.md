@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img alt="Status: early alpha" src="https://img.shields.io/badge/status-early%20alpha-589cf0">
+  <img alt="Status: early alpha" src="https://img.shields.io/badge/status-early%20alpha-f69838">
   <img alt="Pure Rust" src="https://img.shields.io/badge/pure-Rust-b7410e">
   <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue">
 </p>
@@ -98,7 +98,7 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
 <p align="center">
   <img alt="LoopCraft in its light theme: the same windows on white panels with a dark application bar" src="docs/images/light-theme.png" width="80%">
   <br>
-  <sub><b>Three themes.</b> Slate by default, Dark for late nights, Light for bright rooms: Options ▸ Next theme.</sub>
+  <sub><b>Three themes.</b> Slate by default, Dark for late nights, Light for bright rooms: Options ▸ Next theme. Windows dock to the desk and follow the app window; float any of them from its header.</sub>
 </p>
 
 ## Build and run

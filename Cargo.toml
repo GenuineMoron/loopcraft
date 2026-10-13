@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
-default-members = ["crates/*", "apps/*", "xtask"]
+# Not apps/loopcraft-web: it is built for wasm32 with trunk (docs/web.md).
+default-members = ["crates/*", "apps/loopcraft", "apps/loopcraft-cli", "xtask"]
 
 [workspace.package]
 version = "0.1.0"

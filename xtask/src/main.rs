@@ -1,4 +1,6 @@
-//! Developer tasks: `cargo xtask <ci | layers | assets | wasm | parity [--check] | version [x.y.z]>`.
+//! Developer tasks: `cargo xtask <ci | layers | assets | wasm | parity [--check] | version [x.y.z] | ico | icns>`.
+
+mod icons;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,7 +13,7 @@ const LAYERS: &[(&str, u8)] = &[("dsp", 0), ("midi", 0), ("project", 1), ("audio
 const UI_ONLY: &[&str] = &["egui", "eframe", "winit", "rfd", "cpal", "wgpu"];
 const UI_LAYER: u8 = 5;
 /// Crates that must build for the web.
-const WASM_CRATES: &[&str] = &["dsp", "midi", "project", "audio", "audiofile", "engine", "ui-egui"];
+const WASM_CRATES: &[&str] = &["dsp", "midi", "project", "audio", "audiofile", "engine", "ui-egui", "web"];
 /// Directories holding bundled or published assets; each asset needs a `.attribution` sidecar and
 /// a line in ATTRIBUTION.md.
 const ASSET_DIRS: &[&str] = &["assets", "docs/brand", "docs/images"];
@@ -151,11 +153,16 @@ fn version(new: Option<&str>) -> Outcome {
         None => println!("{}", &manifest[value_start..value_end]),
         Some(v) => {
             let v = v.trim_start_matches('v');
-            if v.split('.').count() != 3 || !v.split('.').all(|part| part.split('-').next().is_some_and(|n| n.parse::<u32>().is_ok())) {
-                return Err(format!("'{v}' is not a version like 0.2.0"));
+            // MAJOR.MINOR.PATCH plus an optional pre-release tag (0.2.0-rc.1), as the release workflow passes.
+            let (core, pre) = v.split_once('-').map_or((v, None), |(core, pre)| (core, Some(pre)));
+            let core_ok = core.split('.').count() == 3 && core.split('.').all(|n| n.parse::<u32>().is_ok());
+            let pre_ok = pre.is_none_or(|p| p.split('.').all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')));
+            if !(core_ok && pre_ok) {
+                return Err(format!("'{v}' is not a version like 0.2.0 or 0.2.0-rc.1"));
             }
             std::fs::write(&path, format!("{}{v}{}", &manifest[..value_start], &manifest[value_end..])).map_err(|e| e.to_string())?;
-            run("cargo", &["update", "--workspace", "--offline"])?;
+            // Offline first (no dependency upgrades, no network); a fresh CI checkout has no registry cache.
+            run("cargo", &["update", "--workspace", "--offline"]).or_else(|_| run("cargo", &["update", "--workspace"]))?;
             println!("version set to {v}");
         }
     }
@@ -181,7 +188,8 @@ fn main() {
         Some("wasm") => wasm(),
         Some("parity") => parity(args.get(1).is_some_and(|a| a == "--check")),
         Some("version") => version(args.get(1).map(String::as_str)),
-        _ => Err("usage: cargo xtask <ci | layers | assets | wasm | parity [--check] | version [x.y.z]>".into()),
+        Some(format @ ("ico" | "icns")) => icons::run(format, args.get(1..).unwrap_or_default()),
+        _ => Err("usage: cargo xtask <ci | layers | assets | wasm | parity [--check] | version [x.y.z] | ico|icns <out> <in.png>…>".into()),
     };
     if let Err(e) = result {
         eprintln!("{e}");

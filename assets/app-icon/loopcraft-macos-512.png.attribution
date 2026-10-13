@@ -1,0 +1,8 @@
+asset:        loopcraft-macos-512.png
+title:        LoopCraft macOS runtime Dock icon, 512 px
+author:       LoopCraft contributors
+source:       original work
+license:      MIT OR Apache-2.0
+license-file: assets/app-icon/LICENSE.txt
+added:        2026-10-13 by Claude (agent) for the ArtCraft Team
+notes:        Rendered from loopcraft.svg on Apple's icon grid (824 px body on a 1024 canvas) with resvg (packaging/icons.sh). Embedded in the macOS binary by apps/loopcraft/src/main.rs.

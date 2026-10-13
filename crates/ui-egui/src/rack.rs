@@ -26,7 +26,6 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let pattern = app.session.pattern;
     let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, project.channels.len() as f32 * ROW + 38.0), Sense::hover());
     let p = ui.painter().clone();
-    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 }, t::RACK());
     let no_notes = Vec::new();
 
     for (i, ch) in project.channels.iter().enumerate() {
@@ -80,7 +79,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             font(11.0),
             egui::Color32::from_black_alpha(110),
         );
-        p.with_clip_rect(name.shrink(2.0)).text(name.center() + vec2(2.0, 0.0), Align2::CENTER_CENTER, &ch.name, font(11.0), t::TEXT());
+        p.with_clip_rect(name.shrink(2.0)).text(name.center() + vec2(2.0, 0.0), Align2::CENTER_CENTER, &ch.name, font(11.0), egui::Color32::WHITE);
         if resp.clicked() {
             app.exec("channel.select", json!({"channel": i}));
             app.open_plugin(PluginTarget::Channel(i));
@@ -131,7 +130,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 if on {
                     p.rect_filled(r.expand(2.0), 4.0, color.gamma_multiply(0.14));
                 }
-                widgets::raised(&p, r, 4.0, if resp.hovered() { widgets::tint(color, 0.12) } else { color }, resp.is_pointer_button_down_on());
+                widgets::raised(&p, r, 2.5, if resp.hovered() { widgets::tint(color, 0.12) } else { color }, resp.is_pointer_button_down_on());
                 if resp.clicked() || resp.secondary_clicked() {
                     app.exec("channel.step", json!({"channel": i, "step": step, "on": resp.clicked()}));
                 }

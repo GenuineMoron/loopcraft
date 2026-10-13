@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>LoopCraft</title>
+  <rect width="512" height="512" rx="112" fill="#141a21"/>
+  <path d="M387.6 180A152 152 0 1 1 295.3 109.2" fill="none" stroke="#2ec8e0" stroke-width="40"/>
+  <path d="M306.7 66.7 355.2 125.3 283.9 151.7Z" fill="#2ec8e0"/>
+  <g fill="#efe9dc">
+    <rect x="162" y="226" width="28" height="60" rx="14"/>
+    <rect x="202" y="191" width="28" height="130" rx="14"/>
+    <rect x="242" y="161" width="28" height="190" rx="14"/>
+    <rect x="282" y="201" width="28" height="110" rx="14"/>
+    <rect x="322" y="221" width="28" height="70" rx="14"/>
+  </g>
+</svg>

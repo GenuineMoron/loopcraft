@@ -52,6 +52,84 @@ pub(crate) enum PluginTarget {
     Effect(usize, usize),
 }
 
+/// Height of a panel's header strip.
+const PANEL_HEADER: f32 = 24.0;
+
+/// The four workspace windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Panel {
+    Playlist,
+    PianoRoll,
+    Rack,
+    Mixer,
+}
+
+impl Panel {
+    const ALL: [Panel; 4] = [Panel::Playlist, Panel::PianoRoll, Panel::Rack, Panel::Mixer];
+
+    fn title(self) -> &'static str {
+        match self {
+            Panel::Playlist => "Playlist",
+            Panel::PianoRoll => "Piano roll",
+            Panel::Rack => "Channel rack",
+            Panel::Mixer => "Mixer",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Panel::Playlist => "playlist",
+            Panel::PianoRoll => "pianoRoll",
+            Panel::Rack => "channelRack",
+            Panel::Mixer => "mixer",
+        }
+    }
+}
+
+/// Where the workspace windows sit. Docked panels are laid out from the app window's size every
+/// frame; floating ones are free windows.
+pub(crate) struct Dock {
+    /// Width of the rack-and-mixer column.
+    pub side_width: f32,
+    /// Which of playlist / piano roll shows when both are docked.
+    pub top_tab: Panel,
+    pub floating: [bool; 4],
+    was_open: [bool; 4],
+}
+
+/// The toolbar's layout cursor: slots flow left to right, in recessed groups.
+struct Row {
+    x: f32,
+    top: f32,
+    height: f32,
+    /// The open group: its reserved background shape and where it started.
+    open: Option<(egui::layers::ShapeIdx, f32)>,
+}
+
+impl Row {
+    fn slot(&mut self, w: f32, gap: f32) -> Rect {
+        self.x += gap;
+        let r = Rect::from_min_size(pos2(self.x, self.top), vec2(w, self.height));
+        self.x += w + 3.0;
+        r
+    }
+
+    fn close(&mut self, p: &egui::Painter) {
+        if let Some((idx, start)) = self.open.take() {
+            let r = Rect::from_min_max(pos2(start - 4.0, self.top - 4.0), pos2(self.x + 1.0, self.top + self.height + 4.0));
+            p.set(idx, egui::epaint::RectShape::new(r, 5.0, t::INSET(), t::line(t::BORDER()), egui::StrokeKind::Inside));
+            self.x += 2.0;
+        }
+    }
+
+    /// Ends the open group and starts the next.
+    fn group(&mut self, p: &egui::Painter) {
+        self.close(p);
+        self.x += 8.0;
+        self.open = Some((p.add(egui::Shape::Noop), self.x));
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Transport {
     pub playing: bool,
@@ -84,6 +162,8 @@ pub struct LoopcraftApp {
     pub(crate) plugin_windows: Vec<PluginTarget>,
     pub(crate) piano: piano::View,
     pub(crate) playlist: playlist::View,
+    pub(crate) dock: Dock,
+    pub(crate) browser_tab: usize,
 }
 
 impl LoopcraftApp {
@@ -107,6 +187,8 @@ impl LoopcraftApp {
             plugin_windows: Vec::new(),
             piano: piano::View::default(),
             playlist: playlist::View::default(),
+            dock: Dock { side_width: rack::WIDTH + 12.0, top_tab: Panel::Playlist, floating: [false; 4], was_open: [false; 4] },
+            browser_tab: 0,
         }
     }
 
@@ -408,47 +490,44 @@ impl LoopcraftApp {
         p.rect_filled(rect, 0.0, t::TOOLBAR());
         p.line_segment([rect.left_bottom(), rect.right_bottom()], t::line(t::BORDER()));
         let (title, tools) = rect.split_top_bottom_at_y(rect.top() + 30.0);
+        widgets::shade(&p, rect, widgets::tint(t::TOOLBAR(), 0.05), widgets::tint(t::TOOLBAR(), -0.06));
         p.rect_filled(title, 0.0, t::APP_BAR());
         self.title_bar(ui, title);
         let project = self.session.project.clone();
 
-        // One row of controls, laid out left to right; `gap` opens a group.
-        let (top, height) = (tools.top() + 5.0, 30.0);
-        let mut x = tools.left() + 8.0;
-        let mut slot = |w: f32, gap: f32| {
-            x += gap;
-            let r = Rect::from_min_size(pos2(x, top), vec2(w, height));
-            x += w + 4.0;
-            r
-        };
+        // One row of controls, laid out left to right in recessed groups.
+        let mut row = Row { x: tools.left() + 2.0, top: tools.top() + 7.0, height: 30.0, open: None };
+        let (top, height) = (row.top, row.height);
 
-        let mode = slot(52.0, 0.0);
+        row.group(&p);
+        let mode = row.slot(52.0, 0.0);
         let resp = widgets::hit(self, ui, "transport.mode", mode, Sense::click(), "Pattern / song mode (L)");
-        widgets::sunken(&p, mode, 6.0, t::INSET_DARK());
+        widgets::sunken(&p, mode, 3.0, t::INSET_DARK());
         for (i, (text, on)) in [("PAT", !self.session.song_mode), ("SONG", self.session.song_mode)].into_iter().enumerate() {
             let half = Rect::from_min_size(pos2(mode.left(), mode.top() + 15.0 * i as f32), vec2(mode.width(), 15.0)).shrink(2.0);
             if on {
-                p.rect_filled(half, 4.0, t::ACCENT());
+                widgets::raised(&p, half, 3.0, t::ACCENT(), false);
             }
-            p.text(half.center(), Align2::CENTER_CENTER, text, t::font(9.0), if on { egui::Color32::WHITE } else { t::TEXT_DIM() });
+            p.text(half.center(), Align2::CENTER_CENTER, text, t::font(9.0), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
         }
         if resp.clicked() {
             self.exec("transport.mode", json!({}));
         }
         let playing = self.transport.playing;
-        if widgets::icon_button(self, ui, "transport.play", slot(34.0, 0.0), Icon::Play, playing, t::LED(), "Play (Space)").clicked() {
+        if widgets::icon_button(self, ui, "transport.play", row.slot(34.0, 0.0), Icon::Play, playing, t::LED(), "Play (Space)").clicked() {
             self.exec("transport.play", json!({}));
         }
-        if widgets::icon_button(self, ui, "transport.stop", slot(34.0, 0.0), Icon::Stop, false, t::TEXT(), "Stop").clicked() {
+        if widgets::icon_button(self, ui, "transport.stop", row.slot(34.0, 0.0), Icon::Stop, false, t::TEXT(), "Stop").clicked() {
             self.exec("transport.stop", json!({}));
         }
-        widgets::icon_button(self, ui, "transport.record", slot(34.0, 0.0), Icon::Record, false, t::RECORD(), "Record");
+        widgets::icon_button(self, ui, "transport.record", row.slot(34.0, 0.0), Icon::Record, false, t::RECORD(), "Record");
         let metronome = self.session.metronome;
-        if widgets::icon_button(self, ui, "options.metronome", slot(34.0, 0.0), Icon::Metronome, metronome, t::TEXT(), "Metronome (Ctrl+M)").clicked() {
+        if widgets::icon_button(self, ui, "options.metronome", row.slot(34.0, 0.0), Icon::Metronome, metronome, t::TEXT(), "Metronome (Ctrl+M)").clicked() {
             self.exec("options.metronome", json!({}));
         }
 
-        let tempo = slot(84.0, 8.0);
+        row.group(&p);
+        let tempo = row.slot(84.0, 0.0);
         let resp = widgets::hit(self, ui, "transport.tempo", tempo, Sense::click_and_drag(), "Tempo: drag up or down");
         widgets::lcd(&p, tempo, &format!("{:.3}", project.tempo), 14.0, t::ACCENT(), Align2::RIGHT_CENTER);
         if let Some(d) = widgets::drag_amount(ui, &resp, 1.0) {
@@ -457,28 +536,27 @@ impl LoopcraftApp {
         }
         let (bar_ticks, tick) = (f64::from(project.bar_ticks()), self.transport.tick);
         let time = format!("{}:{:02}:{:02}", (tick / bar_ticks) as u32 + 1, ((tick % bar_ticks) / f64::from(STEP)) as u32 + 1, (tick % f64::from(STEP)) as u32);
-        widgets::lcd(&p, slot(112.0, 0.0), &time, 19.0, t::TEXT(), Align2::RIGHT_CENTER);
+        widgets::lcd(&p, row.slot(112.0, 0.0), &time, 19.0, t::TEXT(), Align2::RIGHT_CENTER);
 
+        row.group(&p);
         let v = self.session.view.clone();
-        for (i, (id, glyph, open, hint)) in [
+        for (id, glyph, open, hint) in [
             ("view.playlist", Icon::Playlist, v.playlist, "View playlist (F5)"),
             ("view.pianoRoll", Icon::PianoRoll, v.piano_roll, "View piano roll (F7)"),
             ("view.channelRack", Icon::Rack, v.channel_rack, "View channel rack (F6)"),
             ("view.mixer", Icon::Mixer, v.mixer, "View mixer (F9)"),
             ("view.browser", Icon::Browser, v.browser, "View browser (Alt+F8)"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if widgets::icon_button(self, ui, id, slot(34.0, if i == 0 { 8.0 } else { 0.0 }), glyph, open, t::TEXT(), hint).clicked() {
+        ] {
+            if widgets::icon_button(self, ui, id, row.slot(34.0, 0.0), glyph, open, t::TEXT(), hint).clicked() {
                 self.exec(id, json!({}));
             }
         }
 
-        if widgets::icon_button(self, ui, "pattern.prev", slot(20.0, 8.0), Icon::Left, false, t::TEXT(), "Previous pattern").clicked() {
+        row.group(&p);
+        if widgets::icon_button(self, ui, "pattern.prev", row.slot(20.0, 0.0), Icon::Left, false, t::TEXT(), "Previous pattern").clicked() {
             self.exec("pattern.select", json!({"delta": -1}));
         }
-        let name = slot(180.0, 0.0);
+        let name = row.slot(180.0, 0.0);
         let resp = widgets::hit(self, ui, "pattern.picker", name, Sense::click(), "Pattern selector: click to pick, F4 for a new pattern");
         widgets::lcd(&p, name, project.patterns.get(self.session.pattern).map_or("", |pat| pat.name.as_str()), 12.0, t::TEXT(), Align2::LEFT_CENTER);
         let mut pick = None;
@@ -493,13 +571,15 @@ impl LoopcraftApp {
         if let Some(i) = pick {
             self.exec("pattern.select", json!({"pattern": i}));
         }
-        if widgets::icon_button(self, ui, "pattern.next", slot(20.0, 0.0), Icon::Right, false, t::TEXT(), "Next pattern").clicked() {
+        if widgets::icon_button(self, ui, "pattern.next", row.slot(20.0, 0.0), Icon::Right, false, t::TEXT(), "Next pattern").clicked() {
             self.exec("pattern.select", json!({"delta": 1}));
         }
-        if widgets::icon_button(self, ui, "pattern.add", slot(28.0, 0.0), Icon::Plus, false, t::TEXT(), "New pattern (F4)").clicked() {
+        if widgets::icon_button(self, ui, "pattern.add", row.slot(28.0, 0.0), Icon::Plus, false, t::TEXT(), "New pattern (F4)").clicked() {
             self.exec("pattern.add", json!({}));
         }
 
+        row.close(&p);
+        let x = row.x;
         // The right end: output meter and engine read-out; the hint bar takes what is left between.
         let master = Rect::from_min_max(pos2(tools.right() - 178.0, top), pos2(tools.right() - 8.0, top + height));
         widgets::lcd(&p, master, "", 10.0, t::TEXT(), Align2::LEFT_CENTER);
@@ -517,35 +597,167 @@ impl LoopcraftApp {
         }
     }
 
-    fn windows(&mut self, ctx: &egui::Context, ws: Rect) {
-        let frame = egui::Frame::new().fill(t::WINDOW()).stroke(t::line(t::BORDER())).corner_radius(10).shadow(ctx.global_style().visuals.window_shadow);
-        let split = ws.top() + (ws.height() * 0.56).round();
-        let window = |title: &'static str, default: Rect| egui::Window::new(title).default_rect(default).constrain_to(ws).collapsible(false).frame(frame);
+    fn show_panel(&mut self, panel: Panel, ui: &mut egui::Ui) {
+        match panel {
+            Panel::Playlist => playlist::show(self, ui),
+            Panel::PianoRoll => piano::show(self, ui),
+            Panel::Mixer => mixer::show(self, ui),
+            Panel::Rack => {
+                let rect = ui.available_rect_before_wrap();
+                ui.painter().rect_filled(rect, 0.0, t::RACK());
+                egui::ScrollArea::both().id_salt("rack.scroll").auto_shrink(false).show(ui, |ui| rack::show(self, ui));
+            }
+        }
+    }
+
+    fn panel_open(&mut self, panel: Panel) -> &mut bool {
+        let v = &mut self.session.view;
+        match panel {
+            Panel::Playlist => &mut v.playlist,
+            Panel::PianoRoll => &mut v.piano_roll,
+            Panel::Rack => &mut v.channel_rack,
+            Panel::Mixer => &mut v.mixer,
+        }
+    }
+
+    /// A panel's header strip: its tabs on the left; float/dock and close on the right.
+    fn panel_header(&mut self, ui: &egui::Ui, rect: Rect, tabs: &[Panel], active: Panel) {
+        let p = ui.painter().with_clip_rect(rect);
+        widgets::shade(&p, rect, widgets::tint(t::WINDOW_TITLE(), 0.06), widgets::tint(t::WINDOW_TITLE(), -0.06));
+        p.line_segment([rect.left_bottom(), rect.right_bottom()], t::line(t::BORDER()));
+        let mut x = rect.left() + 8.0;
+        for &tab in tabs {
+            let galley = p.layout_no_wrap(tab.title().to_string(), t::font(11.5), if tab == active { t::TEXT() } else { t::TEXT_DIM() });
+            let r = Rect::from_min_size(pos2(x - 4.0, rect.top()), vec2(galley.size().x + 8.0, rect.height()));
+            let resp = widgets::hit(self, ui, &format!("panel.{}.tab", tab.id()), r, Sense::click(), "");
+            if tabs.len() > 1 && tab == active {
+                p.line_segment([r.left_bottom() + vec2(3.0, -1.5), r.right_bottom() + vec2(-3.0, -1.5)], egui::Stroke::new(2.0, t::ACCENT()));
+            }
+            p.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, t::TEXT());
+            if resp.clicked() {
+                self.dock.top_tab = tab;
+            }
+            x = r.right() + 8.0;
+        }
+        let floating = self.dock.floating[active as usize];
+        for (i, (what, hint)) in
+            [("close", "Close this window"), ("float", if floating { "Dock this window" } else { "Float this window" })].into_iter().enumerate()
+        {
+            let r = Rect::from_center_size(pos2(rect.right() - 13.0 - 20.0 * i as f32, rect.center().y), vec2(18.0, 16.0));
+            let resp = widgets::hit(self, ui, &format!("panel.{}.{what}", active.id()), r, Sense::click(), hint);
+            let stroke = egui::Stroke::new(1.3, if resp.hovered() { t::TEXT() } else { t::TEXT_DIM() });
+            let c = r.center();
+            if i == 0 {
+                p.line_segment([c + vec2(-4.0, -4.0), c + vec2(4.0, 4.0)], stroke);
+                p.line_segment([c + vec2(-4.0, 4.0), c + vec2(4.0, -4.0)], stroke);
+                if resp.clicked() {
+                    *self.panel_open(active) = false;
+                }
+            } else {
+                p.rect_stroke(Rect::from_center_size(c + vec2(1.5, -1.5), vec2(7.0, 7.0)), 1.0, stroke, egui::StrokeKind::Middle);
+                p.rect_stroke(Rect::from_center_size(c + vec2(-1.5, 1.5), vec2(7.0, 7.0)), 1.0, stroke, egui::StrokeKind::Middle);
+                if resp.clicked() {
+                    self.dock.floating[active as usize] = !floating;
+                }
+            }
+        }
+    }
+
+    /// A docked panel: frame, header and body laid into `rect`, so it follows the window size.
+    fn docked(&mut self, ui: &mut egui::Ui, rect: Rect, tabs: &[Panel], active: Panel) {
+        ui.painter().rect_filled(rect.translate(vec2(0.0, 2.0)), 4.0, egui::Color32::from_black_alpha(50));
+        ui.painter().rect_filled(rect, 4.0, t::WINDOW());
+        let (header, body) = rect.shrink(1.0).split_top_bottom_at_y(rect.top() + 1.0 + PANEL_HEADER);
+        self.panel_header(ui, header, tabs, active);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt(("dock", active.id())));
+        child.set_clip_rect(body);
+        self.show_panel(active, &mut child);
+        ui.painter().rect_stroke(rect, 4.0, t::line(t::BORDER()), egui::StrokeKind::Inside);
+    }
+
+    /// Lays the open windows out like a workstation desk: the channel rack over the mixer on the
+    /// left, the playlist (and piano roll, as tabs) filling the right. Everything follows the app
+    /// window as it resizes; a panel can be floated and docked again from its header.
+    fn windows(&mut self, ui: &mut egui::Ui, ws: Rect) {
+        let ctx = ui.ctx().clone();
         let view = self.session.view.clone();
-        let mut open = view.clone();
-        if view.playlist {
-            window("Playlist", Rect::from_min_max(ws.min + vec2(8.0, 8.0), pos2(ws.right() - 8.0, split)))
-                .open(&mut open.playlist)
-                .min_size([320.0, 160.0])
-                .show(ctx, |ui| playlist::show(self, ui));
+        // A window that was just opened comes to the front of its tab group.
+        if view.piano_roll && !self.dock.was_open[Panel::PianoRoll as usize] {
+            self.dock.top_tab = Panel::PianoRoll;
+        } else if view.playlist && !self.dock.was_open[Panel::Playlist as usize] {
+            self.dock.top_tab = Panel::Playlist;
         }
-        if view.channel_rack {
-            window("Channel rack", Rect::from_min_size(pos2(ws.left() + 8.0, split + 8.0), vec2(rack::WIDTH, 100.0)))
-                .open(&mut open.channel_rack)
-                .resizable(false)
-                .show(ctx, |ui| rack::show(self, ui));
+        let open = |p: Panel| match p {
+            Panel::Playlist => view.playlist,
+            Panel::PianoRoll => view.piano_roll,
+            Panel::Rack => view.channel_rack,
+            Panel::Mixer => view.mixer,
+        };
+        for p in Panel::ALL {
+            self.dock.was_open[p as usize] = open(p);
         }
-        if view.mixer {
-            window("Mixer", Rect::from_min_max(pos2(ws.left() + rack::WIDTH + 24.0, split + 8.0), ws.max - vec2(8.0, 8.0)))
-                .open(&mut open.mixer)
-                .min_size([320.0, 220.0])
-                .show(ctx, |ui| mixer::show(self, ui));
+        let floating = self.dock.floating;
+        let docked = |p: Panel| open(p) && !floating[p as usize];
+        let (rack, mixer) = (docked(Panel::Rack), docked(Panel::Mixer));
+        let main: Vec<Panel> = [Panel::Playlist, Panel::PianoRoll].into_iter().filter(|p| docked(*p)).collect();
+
+        const GAP: f32 = 5.0;
+        let area = ws.shrink(GAP);
+        let (mut side, mut rest) = (None, None);
+        match (rack || mixer, !main.is_empty()) {
+            (true, true) => {
+                let width = self.dock.side_width.clamp(260.0, (area.width() - 320.0).max(260.0));
+                let (l, _) = area.split_left_right_at_x(area.left() + width);
+                let handle = Rect::from_min_max(pos2(l.right(), area.top()), pos2(l.right() + GAP, area.bottom()));
+                let resp = widgets::hit(self, ui, "dock.split", handle, Sense::drag(), "Drag to resize the panels");
+                if resp.hovered() || resp.dragged() {
+                    ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    ui.painter().rect_filled(handle.shrink2(vec2(1.5, 0.0)), 1.0, t::ACCENT().gamma_multiply(0.6));
+                }
+                if resp.dragged() {
+                    self.dock.side_width = width + resp.drag_delta().x;
+                }
+                (side, rest) = (Some(l), Some(Rect::from_min_max(pos2(handle.right(), area.top()), area.max)));
+            }
+            (true, false) => side = Some(area),
+            (false, true) => rest = Some(area),
+            (false, false) => {}
         }
-        if view.piano_roll {
-            window("Piano roll", ws.shrink2(vec2(70.0, 50.0))).open(&mut open.piano_roll).min_size([320.0, 200.0]).show(ctx, |ui| piano::show(self, ui));
+        if let Some(side) = side {
+            match (rack, mixer) {
+                (true, true) => {
+                    // The rack takes the height its channels need, up to 55% of the column.
+                    let wanted = self.session.project.channels.len() as f32 * 28.0 + 42.0 + PANEL_HEADER;
+                    let (top, bottom) = side.split_top_bottom_at_y(side.top() + wanted.min(side.height() * 0.55));
+                    self.docked(ui, top, &[Panel::Rack], Panel::Rack);
+                    self.docked(ui, Rect::from_min_max(bottom.min + vec2(0.0, GAP), bottom.max), &[Panel::Mixer], Panel::Mixer);
+                }
+                (true, false) => self.docked(ui, side, &[Panel::Rack], Panel::Rack),
+                _ => self.docked(ui, side, &[Panel::Mixer], Panel::Mixer),
+            }
         }
-        self.session.view = open;
-        plugin::show_windows(self, ctx, ws, frame);
+        if let Some(rest) = rest {
+            let active = if main.contains(&self.dock.top_tab) { self.dock.top_tab } else { main.first().copied().unwrap_or(Panel::Playlist) };
+            self.docked(ui, rest, &main, active);
+        }
+
+        let frame = egui::Frame::new().fill(t::WINDOW()).stroke(t::line(t::BORDER())).corner_radius(4).shadow(ctx.global_style().visuals.window_shadow);
+        for panel in Panel::ALL.into_iter().filter(|p| open(*p) && floating[*p as usize]) {
+            egui::Window::new(panel.title())
+                .id(egui::Id::new(("float", panel.id())))
+                .title_bar(false)
+                .default_rect(Rect::from_center_size(ws.center(), vec2((ws.width() * 0.6).max(420.0), (ws.height() * 0.6).max(280.0))))
+                // Like any desk, windows may hang off the edge of the workspace.
+                .constrain(false)
+                .min_size([320.0, 180.0])
+                .frame(frame)
+                .show(&ctx, |ui| {
+                    let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_HEADER), Sense::hover());
+                    self.panel_header(ui, header, &[panel], panel);
+                    self.show_panel(panel, ui);
+                });
+        }
+        plugin::show_windows(self, &ctx, ws, frame);
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
@@ -561,7 +773,7 @@ impl LoopcraftApp {
             browser::show(self, &mut child, side);
         }
         self.toolbar(ui, bar);
-        self.windows(&ctx, ws);
+        self.windows(ui, ws);
         self.resize_edges(&ctx, full);
     }
 }

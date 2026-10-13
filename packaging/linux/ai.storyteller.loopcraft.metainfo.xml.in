@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata (software centres, Flathub). Template: package.sh and the Flatpak
+     manifest substitute @VERSION@ and @DATE@ from Cargo.toml and the build date. -->
+<component type="desktop-application">
+  <id>ai.storyteller.loopcraft</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>LoopCraft</name>
+  <summary>Make beats, patterns and songs</summary>
+  <developer id="ai.storyteller">
+    <name>Learning Machines LLC</name>
+  </developer>
+  <description>
+    <p>
+      LoopCraft is an open-source pattern-based music workstation: a step sequencer and piano
+      roll for writing parts, a playlist for arranging them and a mixer with effects for
+      finishing them, with built-in synthesisers, a sampler, MIDI import and export and WAV
+      export.
+    </p>
+  </description>
+  <launchable type="desktop-id">ai.storyteller.loopcraft.desktop</launchable>
+  <icon type="stock">ai.storyteller.loopcraft</icon>
+  <!-- Only url types known to appstream 0.15 (Ubuntu 22.04, where CI validates): no vcs-browser. -->
+  <url type="homepage">https://getartcraft.com/apps/loopcraft</url>
+  <url type="bugtracker">https://github.com/storytold/loopcraft/issues</url>
+  <url type="help">https://github.com/storytold/loopcraft</url>
+  <url type="contact">https://discord.gg/artcraft</url>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Music</category>
+    <category>Sequencer</category>
+  </categories>
+  <keywords>
+    <keyword>music</keyword>
+    <keyword>beat</keyword>
+    <keyword>sequencer</keyword>
+    <keyword>piano roll</keyword>
+    <keyword>midi</keyword>
+  </keywords>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The demo song in the playlist, channel rack and mixer</caption>
+      <image>https://raw.githubusercontent.com/storytold/loopcraft/main/docs/images/loopcraft-hero.png</image>
+    </screenshot>
+  </screenshots>
+  <branding>
+    <color type="primary" scheme_preference="light">#9fe6f1</color>
+    <color type="primary" scheme_preference="dark">#17616d</color>
+  </branding>
+  <requires>
+    <display_length compare="ge">900</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <provides>
+    <binary>loopcraft</binary>
+    <binary>loopcraft-cli</binary>
+    <mediatype>application/x-loopcraft</mediatype>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

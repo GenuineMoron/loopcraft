@@ -1,8 +1,8 @@
-//! Design tokens: every colour and metric the panels use, in three themes. LoopCraft's look is its
-//! own and aims to be quiet: flat surfaces, hairline borders, round corners, a dark application
-//! bar over a calmer toolbar, borderless line icons and one restrained blue. Slate (a blue-grey) is
-//! the default; Dark is near-black in the ArtCraft house style; Light is for bright rooms. It is
-//! deliberately not modelled on any other workstation's skin (AGENTS.md §2).
+//! Design tokens: every colour and metric the panels use, in three themes. Slate, the default, is
+//! the grey-blue desk a pattern-based workstation is expected to be: recessed toolbar groups, dark
+//! tactile keys, an amber accent and green lights. Dark is near-black in the ArtCraft house style;
+//! Light is for bright rooms. Every value here was chosen by eye; nothing is sampled from another
+//! product (AGENTS.md §2).
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -42,48 +42,49 @@ macro_rules! tokens {
 }
 
 tokens! {
-    APP_BAR: (36, 40, 50), (10, 10, 13), (52, 56, 64);
-    APP_BAR_TEXT: (226, 230, 238), (226, 230, 238), (236, 239, 244);
-    TOOLBAR: (59, 66, 82), (24, 24, 28), (246, 247, 249);
-    INSET: (52, 59, 73), (20, 20, 23), (236, 238, 242);
-    INSET_DARK: (40, 45, 56), (13, 13, 16), (228, 231, 237);
-    WORKSPACE: (46, 52, 64), (16, 16, 20), (222, 226, 233);
-    WINDOW: (59, 66, 82), (22, 22, 25), (250, 251, 252);
-    WINDOW_TITLE: (72, 81, 100), (34, 34, 38), (232, 236, 242);
-    BORDER: (36, 40, 50), (44, 44, 49), (204, 209, 218);
-    TEXT: (236, 239, 244), (250, 250, 250), (38, 42, 50);
-    TEXT_DIM: (164, 174, 192), (150, 150, 156), (110, 116, 128);
-    TEXT_DARK: (26, 30, 38), (10, 10, 12), (26, 30, 38);
-    ACCENT: (88, 156, 240), (0, 149, 224), (38, 120, 218);
-    LED: (120, 208, 150), (64, 214, 150), (40, 168, 108);
-    LED_OFF: (82, 92, 112), (44, 44, 49), (200, 206, 216);
-    RECORD: (228, 96, 104), (255, 92, 80), (214, 54, 54);
-    RACK: (59, 66, 82), (24, 24, 28), (246, 247, 249);
-    RACK_BUTTON: (78, 88, 108), (40, 40, 46), (228, 232, 239);
-    BUTTON: (70, 79, 97), (36, 36, 41), (234, 237, 242);
-    KNOB: (90, 100, 122), (52, 52, 59), (206, 212, 222);
-    STEP_A: (70, 79, 97), (36, 36, 41), (222, 226, 233);
-    STEP_B: (88, 98, 120), (52, 52, 59), (204, 210, 220);
-    STEP_A_ON: (88, 156, 240), (0, 149, 224), (38, 120, 218);
-    STEP_B_ON: (150, 198, 250), (96, 190, 255), (110, 170, 238);
-    GRID: (46, 52, 64), (18, 18, 21), (252, 252, 253);
-    GRID_ALT: (50, 57, 70), (22, 22, 25), (245, 246, 249);
-    GRID_BLACK_KEY: (41, 46, 57), (14, 14, 17), (238, 240, 244);
-    GRID_LINE: (59, 66, 82), (30, 30, 34), (228, 231, 236);
-    GRID_BAR: (32, 36, 45), (50, 50, 56), (186, 192, 203);
-    TRACK_HEADER: (70, 79, 97), (30, 30, 34), (236, 238, 242);
-    RULER: (52, 59, 73), (22, 22, 25), (240, 242, 245);
-    PLAYHEAD: (236, 152, 84), (255, 133, 41), (226, 112, 36);
-    MIXER: (59, 66, 82), (22, 22, 25), (250, 251, 252);
-    MIXER_SELECTED: (78, 88, 108), (36, 36, 41), (222, 232, 246);
-    FADER_SLOT: (32, 36, 45), (10, 10, 12), (206, 212, 222);
-    FADER_CAP: (220, 226, 236), (228, 230, 236), (84, 92, 108);
-    METER_LOW: (120, 208, 150), (64, 214, 150), (40, 168, 108);
-    METER_HIGH: (236, 190, 110), (255, 176, 64), (226, 150, 40);
+    APP_BAR: (78, 88, 96), (10, 10, 13), (52, 56, 64);
+    APP_BAR_TEXT: (226, 231, 235), (226, 230, 238), (236, 239, 244);
+    BROWSER: (36, 44, 50), (14, 14, 17), (240, 242, 245);
+    TOOLBAR: (88, 98, 106), (24, 24, 28), (246, 247, 249);
+    INSET: (54, 63, 70), (20, 20, 23), (236, 238, 242);
+    INSET_DARK: (41, 49, 55), (13, 13, 16), (228, 231, 237);
+    WORKSPACE: (84, 93, 104), (16, 16, 20), (222, 226, 233);
+    WINDOW: (62, 71, 78), (22, 22, 25), (250, 251, 252);
+    WINDOW_TITLE: (72, 82, 90), (34, 34, 38), (232, 236, 242);
+    BORDER: (34, 41, 46), (44, 44, 49), (204, 209, 218);
+    TEXT: (224, 230, 234), (250, 250, 250), (38, 42, 50);
+    TEXT_DIM: (152, 163, 171), (150, 150, 156), (110, 116, 128);
+    TEXT_DARK: (26, 32, 36), (10, 10, 12), (26, 30, 38);
+    ACCENT: (246, 152, 56), (0, 149, 224), (38, 120, 218);
+    LED: (160, 234, 76), (64, 214, 150), (40, 168, 108);
+    LED_OFF: (56, 68, 60), (44, 44, 49), (200, 206, 216);
+    RECORD: (228, 84, 76), (255, 92, 80), (214, 54, 54);
+    RACK: (95, 104, 113), (24, 24, 28), (246, 247, 249);
+    RACK_BUTTON: (126, 136, 145), (40, 40, 46), (228, 232, 239);
+    BUTTON: (70, 80, 88), (36, 36, 41), (234, 237, 242);
+    KNOB: (50, 58, 64), (52, 52, 59), (206, 212, 222);
+    STEP_A: (70, 78, 85), (36, 36, 41), (222, 226, 233);
+    STEP_B: (104, 75, 77), (52, 52, 59), (204, 210, 220);
+    STEP_A_ON: (216, 224, 230), (0, 149, 224), (38, 120, 218);
+    STEP_B_ON: (238, 198, 198), (96, 190, 255), (110, 170, 238);
+    GRID: (44, 60, 68), (18, 18, 21), (252, 252, 253);
+    GRID_ALT: (48, 65, 74), (22, 22, 25), (245, 246, 249);
+    GRID_BLACK_KEY: (38, 52, 60), (14, 14, 17), (238, 240, 244);
+    GRID_LINE: (37, 50, 57), (30, 30, 34), (228, 231, 236);
+    GRID_BAR: (25, 34, 39), (50, 50, 56), (186, 192, 203);
+    TRACK_HEADER: (93, 103, 112), (30, 30, 34), (236, 238, 242);
+    RULER: (40, 52, 60), (22, 22, 25), (240, 242, 245);
+    PLAYHEAD: (150, 232, 90), (255, 133, 41), (226, 112, 36);
+    MIXER: (56, 65, 72), (22, 22, 25), (250, 251, 252);
+    MIXER_SELECTED: (74, 85, 94), (36, 36, 41), (222, 232, 246);
+    FADER_SLOT: (26, 32, 36), (10, 10, 12), (206, 212, 222);
+    FADER_CAP: (214, 220, 224), (228, 230, 236), (84, 92, 108);
+    METER_LOW: (130, 220, 70), (64, 214, 150), (40, 168, 108);
+    METER_HIGH: (246, 152, 56), (255, 176, 64), (226, 150, 40);
 }
 
-pub const TOOLBAR_H: f32 = 70.0;
-pub const BROWSER_W: f32 = 220.0;
+pub const TOOLBAR_H: f32 = 74.0;
+pub const BROWSER_W: f32 = 236.0;
 
 pub fn line(color: Color32) -> Stroke {
     Stroke::new(1.0, color)
@@ -113,8 +114,8 @@ pub fn install(ctx: &egui::Context) {
     v.panel_fill = WORKSPACE();
     v.window_fill = WINDOW();
     v.window_stroke = line(BORDER());
-    v.window_corner_radius = egui::CornerRadius::same(10);
-    v.menu_corner_radius = egui::CornerRadius::same(8);
+    v.window_corner_radius = egui::CornerRadius::same(4);
+    v.menu_corner_radius = egui::CornerRadius::same(3);
     v.override_text_color = Some(TEXT());
     v.extreme_bg_color = INSET_DARK();
     v.selection.bg_fill = ACCENT().gamma_multiply(0.6);

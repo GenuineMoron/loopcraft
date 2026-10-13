@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  LoopCraft MSI (WiX Toolset v5: `dotnet tool install -g wix`). Built by package.ps1:
+
+    wix build loopcraft.wxs -arch x64 -d Version=1.2.3 -d BinDir=... -d IconPath=... -o out.msi
+
+  Per-machine install into Program Files, a Start Menu shortcut, and `.loopproj` (LoopCraft's
+  project format) opened by LoopCraft.
+
+  UpgradeCode and the component Guid were generated for LoopCraft and must never change: Windows
+  uses them to recognise an installed LoopCraft and upgrade it in place.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="LoopCraft"
+      Manufacturer="Learning Machines LLC"
+      Version="$(var.Version)"
+      UpgradeCode="8AA55CAA-D26A-4C9C-8DF5-B94124B455E1"
+      Scope="perMachine"
+      Compressed="yes"
+      Language="1033">
+    <SummaryInformation Description="LoopCraft music workstation" Manufacturer="Learning Machines LLC" />
+    <!-- Same-version upgrades let successive pre-releases of one X.Y.Z replace each other
+         (MSI versions are numeric, so 1.2.3-rc.1 and 1.2.3-rc.2 are both 1.2.3). -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+        DowngradeErrorMessage="A newer version of LoopCraft is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="LoopcraftIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="LoopcraftIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://getartcraft.com/apps/loopcraft" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://getartcraft.com/apps/loopcraft" />
+    <Property Id="ARPHELPLINK" Value="https://discord.gg/artcraft" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="LoopCraft" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Main" Title="LoopCraft" Level="1">
+      <ComponentGroupRef Id="LoopcraftFiles" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="LoopcraftFiles" Directory="INSTALLFOLDER">
+      <Component Id="LoopcraftApp" Guid="8787A53D-E2CA-472D-A770-AA0120488EAB">
+        <File Id="LoopcraftExe" Source="$(var.BinDir)\loopcraft.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="LoopCraft"
+              Description="LoopCraft music workstation" WorkingDirectory="INSTALLFOLDER" Advertise="yes"
+              Icon="LoopcraftIcon.ico" IconIndex="0" />
+        </File>
+
+        <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\loopcraft.exe" Value="[#LoopcraftExe]" Type="string" />
+
+        <!-- .loopproj: LoopCraft's own format; LoopCraft is its default app. -->
+        <ProgId Id="Loopcraft.Project" Description="LoopCraft Project" Icon="LoopcraftExe" IconIndex="0">
+          <Extension Id="loopproj" ContentType="application/x-loopcraft">
+            <Verb Id="open" Command="Open" TargetFile="LoopcraftExe" Argument="&quot;%1&quot;" />
+          </Extension>
+        </ProgId>
+      </Component>
+
+      <Component Id="LoopcraftCli">
+        <File Id="LoopcraftCliExe" Source="$(var.BinDir)\loopcraft-cli.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

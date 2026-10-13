@@ -60,7 +60,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     let selected = app.session.insert == i;
     let id = |what: &str| format!("mixer.{i}.{what}");
     let base = if selected { t::MIXER_SELECTED() } else { t::MIXER() };
-    p.rect_filled(rect.shrink2(vec2(0.5, 0.0)), 0.0, base);
+    widgets::shade(&p, rect.shrink2(vec2(0.5, 0.0)), widgets::tint(base, 0.05), widgets::tint(base, -0.1));
     p.line_segment([rect.right_top(), rect.right_bottom()], line(t::BORDER()));
 
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), 86.0));
@@ -71,7 +71,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
         &p,
         Rect::from_min_size(rect.min, vec2(rect.width(), 16.0)).shrink(1.0),
         2.0,
-        if selected { t::ACCENT() } else { t::rgb_of(ins.color).gamma_multiply(0.8) },
+        if selected { t::LED().gamma_multiply(0.8) } else { t::rgb_of(ins.color).gamma_multiply(0.8) },
         false,
     );
     p.text(pos2(rect.center().x, rect.top() + 8.0), Align2::CENTER_CENTER, if i == 0 { "M".to_string() } else { i.to_string() }, font(10.0), t::TEXT());
@@ -126,7 +126,8 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     } else {
         t::FADER_CAP()
     };
-    widgets::raised(&p, cap, 4.0, cap_color, false);
+    p.rect_filled(cap.translate(vec2(0.0, 2.0)), 2.0, egui::Color32::from_black_alpha(80));
+    widgets::raised(&p, cap, 2.0, cap_color, false);
     p.line_segment([cap.left_center() + vec2(2.0, 0.0), cap.right_center() - vec2(2.0, 0.0)], line(t::BORDER()));
     let new = if resp.double_clicked() {
         Some(0.8)

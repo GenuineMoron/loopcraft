@@ -50,54 +50,58 @@ pub fn shade(p: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
     p.add(Shape::mesh(mesh));
 }
 
-/// A surface that stands out of the panel. Flat, with a hairline of its own colour for an edge
-/// and the faintest top-to-bottom falloff; darker while `pressed`.
+/// A surface that stands out of the panel: lit from above, with a highlight along its upper
+/// edge and a dark outline; pushed in while `pressed`.
 pub fn raised(p: &egui::Painter, rect: Rect, radius: f32, color: Color32, pressed: bool) {
-    let color = if pressed { tint(color, -0.18) } else { color };
     p.rect_filled(rect, radius, color);
-    if !pressed && rect.height() > 8.0 {
-        shade(p, rect.shrink2(vec2(radius, 1.0)), tint(color, 0.05), tint(color, -0.04));
+    let inner = rect.shrink(1.0);
+    let (top, bottom) = if pressed { (tint(color, -0.2), tint(color, 0.02)) } else { (tint(color, 0.13), tint(color, -0.13)) };
+    if inner.height() > 3.0 {
+        shade(p, inner.shrink2(vec2(radius * 0.3, 0.0)), top, bottom);
     }
-    p.rect_stroke(rect, radius, line(tint(color, if pressed { -0.2 } else { 0.14 })), StrokeKind::Inside);
+    if !pressed && inner.height() > 6.0 {
+        p.line_segment([inner.left_top() + vec2(radius * 0.6, 0.5), inner.right_top() + vec2(-radius * 0.6, 0.5)], line(tint(color, 0.3)));
+    }
+    p.rect_stroke(rect, radius, line(t::BORDER()), StrokeKind::Inside);
 }
 
-/// A recess in the panel: a darker well with a hairline edge.
+/// A recess in the panel: darker, with a shadow under its upper lip and a lit lower lip.
 pub fn sunken(p: &egui::Painter, rect: Rect, radius: f32, color: Color32) {
     p.rect_filled(rect, radius, color);
-    p.rect_stroke(rect, radius, line(tint(color, 0.1)), StrokeKind::Inside);
+    let inner = rect.shrink(1.0);
+    shade(p, Rect::from_min_size(inner.min, vec2(inner.width(), 4.0f32.min(inner.height()))), Color32::from_black_alpha(70), Color32::TRANSPARENT);
+    p.rect_stroke(rect, radius, line(t::BORDER()), StrokeKind::Inside);
+    p.line_segment([rect.left_bottom() + vec2(radius, 0.5), rect.right_bottom() + vec2(-radius, 0.5)], line(Color32::from_white_alpha(20)));
 }
 
-/// A rotary knob over a normalised value. Returns the new value while dragged; double-click resets.
+/// A rotary knob over a normalised value: a dark cap with a light pointer, sitting in a rim.
+/// Returns the new value while dragged; double-click resets.
 pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, default: f32, hint: &str) -> Option<f32> {
     let resp = hit(app, ui, id, rect, Sense::click_and_drag(), hint);
     let p = ui.painter();
     let (c, r) = (rect.center(), rect.width().min(rect.height()) * 0.5 - 1.0);
-    // A ring knob: a dark track all the way round, the value as a lit arc from the 7 o'clock stop,
-    // and a soft-shaded cap with a pointer.
-    let angle = |v: f32| (-225.0 + v.clamp(0.0, 1.0) * 270.0).to_radians();
-    let ring = (r * 0.2).clamp(1.5, 3.0);
-    let arc = |to: f32, color: Color32| {
-        let points: Vec<Pos2> = (0..=20).map(|i| angle(to * i as f32 / 20.0)).map(|a| c + vec2(a.cos(), a.sin()) * (r - ring / 2.0)).collect();
-        p.add(Shape::line(points, Stroke::new(ring, color)));
-    };
-    arc(1.0, t::INSET_DARK());
-    arc(value, t::ACCENT());
-    let cap = r - ring - 1.5;
-    let body = if resp.hovered() || resp.dragged() { tint(t::KNOB(), 0.14) } else { t::KNOB() };
-    p.circle_filled(c, cap, body);
-    let dir = vec2(angle(value).cos(), angle(value).sin());
-    p.line_segment([c + dir * (cap * 0.35), c + dir * (cap - 1.0)], Stroke::new(1.6, t::TEXT()));
+    let body = if resp.hovered() || resp.dragged() { tint(t::KNOB(), 0.12) } else { t::KNOB() };
+    p.circle_filled(c + vec2(0.0, 1.5), r, Color32::from_black_alpha(80));
+    p.circle_filled(c, r, t::BORDER());
+    p.circle_filled(c, r - 1.0, tint(body, -0.2));
+    p.circle_filled(c - vec2(0.0, r * 0.1), r - 1.8, body);
+    p.circle_filled(c - vec2(r * 0.15, r * 0.28), r * 0.45, tint(body, 0.1));
+    let angle = (-225.0 + value.clamp(0.0, 1.0) * 270.0).to_radians();
+    let dir = vec2(angle.cos(), angle.sin());
+    p.line_segment([c + dir * (r * 0.25), c + dir * (r - 2.0)], Stroke::new(1.8, t::TEXT()));
     if resp.double_clicked() {
         return Some(default);
     }
     drag_amount(ui, &resp, 140.0).map(|d| (value + d).clamp(0.0, 1.0))
 }
 
-/// Paints a round light: a dim dot, or a lit one with a soft halo.
+/// Paints a round light in a dark socket; lit, it glows and catches a highlight.
 pub fn light(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, on: bool) {
+    p.circle_filled(center, radius + 1.5, t::BORDER());
     if on {
-        p.circle_filled(center, radius + 3.0, color.gamma_multiply(0.18));
+        p.circle_filled(center, radius + 3.5, color.gamma_multiply(0.15));
         p.circle_filled(center, radius, color);
+        p.circle_filled(center - vec2(radius * 0.25, radius * 0.3), radius * 0.4, tint(color, 0.5));
     } else {
         p.circle_filled(center, radius, t::LED_OFF());
     }
@@ -190,27 +194,22 @@ pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
 /// `active`.
 pub fn button_face(p: &egui::Painter, rect: Rect, resp: &Response, color: Color32, active: bool) {
     let color = if active { t::ACCENT() } else { color };
-    raised(p, rect, 6.0, if resp.hovered() { tint(color, 0.1) } else { color }, resp.is_pointer_button_down_on());
+    raised(p, rect, 3.0, if resp.hovered() { tint(color, 0.1) } else { color }, resp.is_pointer_button_down_on());
 }
 
-/// A toolbar button with an icon; lit when `active`.
+/// A toolbar button with an icon: a dark key that lights amber when `active`.
 pub fn icon_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph: Icon, active: bool, color: Color32, hint: &str) -> Response {
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
-    // Borderless: only the pointer or the on state gives the glyph a backing.
-    if active {
-        p.rect_filled(rect, 6.0, t::ACCENT());
-    } else if resp.hovered() {
-        p.rect_filled(rect, 6.0, tint(t::TOOLBAR(), if resp.is_pointer_button_down_on() { -0.12 } else { 0.1 }));
-    }
-    let glyph_rect = rect.shrink(rect.height() * 0.24).translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
-    icon(p, glyph, glyph_rect, if active { Color32::WHITE } else { color });
+    button_face(p, rect, &resp, t::BUTTON(), active);
+    let glyph_rect = rect.shrink(rect.height() * 0.25).translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
+    icon(p, glyph, glyph_rect, if active { t::TEXT_DARK() } else { color });
     resp
 }
 
 /// A recessed display showing `text` (tempo, song position, pattern name).
 pub fn lcd(p: &egui::Painter, rect: Rect, text: &str, size: f32, color: Color32, align: Align2) {
-    sunken(p, rect, 6.0, t::INSET_DARK());
+    sunken(p, rect, 3.0, t::INSET_DARK());
     let inner = rect.shrink2(vec2(6.0, 0.0));
     p.with_clip_rect(rect).text(align.pos_in_rect(&inner), align, text, font(size), color);
 }

@@ -12,7 +12,7 @@ use crate::{BEAT, LoopcraftApp, rack, snap, widgets};
 const PICK_W: f32 = 124.0;
 const HEAD_W: f32 = 112.0;
 const RULER_H: f32 = 18.0;
-const TRACK_H: f32 = 28.0;
+const TRACK_H: f32 = 36.0;
 const EDGE: f32 = 6.0;
 
 #[derive(Clone, Copy)]
@@ -130,17 +130,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             continue;
         }
         let head = Rect::from_min_size(pos2(heads.left(), y), vec2(HEAD_W, TRACK_H));
-        h.rect_filled(head.shrink2(vec2(0.0, 0.5)), 0.0, t::TRACK_HEADER());
+        widgets::shade(&h, head.shrink2(vec2(0.0, 0.5)), widgets::tint(t::TRACK_HEADER(), 0.05), widgets::tint(t::TRACK_HEADER(), -0.07));
         h.rect_filled(Rect::from_min_size(head.min, vec2(4.0, TRACK_H)), 0.0, t::rgb_of(track.color));
         let name = if track.name.is_empty() { format!("Track {}", i + 1) } else { track.name.clone() };
         widgets::label(
             &h,
-            Rect::from_min_max(head.min + vec2(9.0, 0.0), head.max - vec2(20.0, 0.0)),
+            Rect::from_min_max(head.min + vec2(9.0, 2.0), pos2(head.right() - 6.0, head.top() + 18.0)),
             &name,
             11.0,
             if track.muted { t::TEXT_DIM() } else { t::TEXT() },
         );
-        let led = Rect::from_center_size(pos2(head.right() - 10.0, head.center().y), vec2(11.0, 11.0));
+        let led = Rect::from_center_size(pos2(head.right() - 10.0, head.bottom() - 10.0), vec2(11.0, 11.0));
         if heads.contains(led.center()) && widgets::led(app, ui, &format!("playlist.track{i}.mute"), led, !track.muted, "Mute / unmute this track").clicked() {
             app.exec("playlist.track", json!({"track": i, "muted": !track.muted}));
         }
@@ -161,13 +161,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let color = t::rgb_of(rgb);
         let muted = clip.muted || project.tracks.get(clip.track).is_some_and(|tr| tr.muted);
         let body = if muted { color.gamma_multiply(0.3) } else { color.gamma_multiply(0.55) };
-        g.rect_filled(cr, 5.0, body);
+        g.rect_filled(cr, 3.0, body);
+        widgets::shade(&g, cr.shrink(1.0), widgets::tint(body, 0.08), widgets::tint(body, -0.14));
         g.rect_filled(
             Rect::from_min_size(cr.min, vec2(cr.width(), 10.0)),
-            egui::CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 },
+            egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 },
             if muted { color.gamma_multiply(0.5) } else { color },
         );
-        g.rect_stroke(cr, 5.0, line(color.gamma_multiply(if muted { 0.5 } else { 0.9 })), StrokeKind::Inside);
+        g.rect_stroke(cr, 3.0, line(t::BORDER()), StrokeKind::Inside);
         g.with_clip_rect(cr.intersect(grid)).text(cr.min + vec2(4.0, 5.0), Align2::LEFT_CENTER, name, font(9.0), t::TEXT_DARK());
         if let ClipSource::Pattern { index } = clip.source
             && let Some(pat) = project.patterns.get(index)

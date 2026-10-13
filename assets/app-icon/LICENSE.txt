@@ -1,0 +1,13 @@
+LoopCraft app icon (loopcraft.svg and every file derived from it in this directory:
+loopcraft-1024.png, loopcraft-macos-512.png, loopcraft.icns, loopcraft.ico, hicolor/), and the web
+favicon apps/loopcraft-web/favicon.svg.
+
+Original artwork drawn from scratch for this project by the LoopCraft contributors (no third-party
+material). Licensed like the rest of LoopCraft, under either of
+
+  * Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+  * MIT license (https://opensource.org/licenses/MIT)
+
+at your option.
+
+Regenerate the derived files with packaging/icons.sh.

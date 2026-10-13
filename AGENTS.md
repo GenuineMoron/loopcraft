@@ -100,10 +100,12 @@ copied from someone else's synth, note data transcribed from someone else's demo
 - Never read, disassemble, decompile or copy anything inside the incumbent's install folder or its
   plugins; file names and listings only. Observe behaviour by using the app; never capture its account,
   store or cloud screens, or the user's own projects.
-- **Match the workflow, not the skin.** LoopCraft offers the same kinds of windows and the same way of
-  working, because musicians' hands know them, but its visual design is its own: its palette, control
-  shapes, icons and typography come from `crates/ui-egui/src/theme.rs` and `widgets.rs` and must not be
-  made to imitate the incumbent's look. Never restyle a control "to look like" theirs.
+- **Familiar layout, our own pixels.** The owner wants LoopCraft to feel like the incumbent to the hands and
+  the eye: the same arrangement of toolbar, browser, channel rack, mixer and playlist, a similar tone and
+  density. That is layout and convention, which we may follow. What we never do is take their artwork:
+  every icon, control, colour token and font is drawn or chosen by us in `crates/ui-egui/src/theme.rs` and
+  `widgets.rs`, nothing is traced or sampled from their screens, and their product and plugin names, logos
+  and screenshots stay out (§1).
 - The plugin names of the incumbent are its trademarks: our instruments and effects carry our own names
   (Triple Osc, Drum Synth, Pluck…), described by what they do.
 - Never copy GPL/LGPL/AGPL code (LMMS, Ardour, Audacity, ZynAddSubFX, Hydrogen, Rubber Band, FluidSynth,

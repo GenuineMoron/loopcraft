@@ -27,6 +27,8 @@ usage:
       app started with `loopcraft --control <port>` (adds the UI tools).
   loopcraft-cli control <port> <method> [json params]
       Send one control-channel request to a running app and print the reply.
+  loopcraft-cli --version
+      Print the version.
 ";
 
 /// Positional arguments and `--flag [value]` options, in order.
@@ -167,6 +169,7 @@ fn run(mut argv: impl Iterator<Item = String>) -> Result<(), String> {
             println!("{result}");
         }
         "" | "help" | "-h" | "--help" => print!("{USAGE}"),
+        "-V" | "--version" => println!("loopcraft-cli {}", env!("CARGO_PKG_VERSION")),
         other => return Err(format!("unknown subcommand '{other}'\n\n{USAGE}")),
     }
     Ok(())
