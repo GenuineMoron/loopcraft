@@ -535,6 +535,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         ),
     );
     let note_at = |pos: Pos2| notes.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(pos));
+    // The pointer is the tool in hand.
+    if let Some(pos) = resp.hover_pos() {
+        if tool == Tool::Select {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        } else {
+            let tip = if matches!(tool, Tool::Draw | Tool::Paint) { vec2(-0.8, 0.8) } else { egui::Vec2::ZERO };
+            widgets::tool_cursor(ui, pos, tip, |p, rect, color| tool_glyph(p, tool, rect, color));
+        }
+    }
     let origin = ui.input(|i| i.pointer.press_origin());
     // A click that closes the menu does nothing else.
     let menu_open = resp.context_menu_opened();

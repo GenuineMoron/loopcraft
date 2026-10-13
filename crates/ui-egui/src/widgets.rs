@@ -181,6 +181,18 @@ pub enum Icon {
 }
 
 /// Original line-art glyphs, drawn from primitives.
+/// The pointer as the tool in hand: hides the system cursor and paints `glyph` with its `tip`
+/// (a point in the glyph's -1..1 square) on the pointer.
+pub fn tool_cursor(ui: &Ui, pos: Pos2, tip: egui::Vec2, glyph: impl Fn(&egui::Painter, Rect, Color32)) {
+    const HALF: f32 = 8.0;
+    ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+    let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("tool-cursor")));
+    let rect = Rect::from_center_size(pos - tip * HALF, egui::Vec2::splat(HALF * 2.0));
+    // A shadow under it, so it reads on clips of any colour.
+    glyph(&p, rect.translate(vec2(1.0, 1.0)), t::TEXT_DARK());
+    glyph(&p, rect, t::TEXT());
+}
+
 pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
     let (c, s) = (rect.center(), rect.width().min(rect.height()) * 0.5);
     let at = |x: f32, y: f32| pos2(c.x + x * s, c.y + y * s);

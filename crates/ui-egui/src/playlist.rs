@@ -64,14 +64,12 @@ enum Drag {
     Band {
         origin: Pos2,
     },
-    /// A run of clips `step` ticks apart from the tick `origin`, laid so far over the steps
-    /// `lo..=hi` from it.
+    /// Clips `step` ticks apart from the tick `origin`, laid wherever the pointer goes; `last` is
+    /// the track and step it was on.
     Paint {
-        track: usize,
         origin: u32,
         step: u32,
-        lo: i64,
-        hi: i64,
+        last: (usize, i64),
     },
 }
 
@@ -131,10 +129,10 @@ fn strip_glyph(p: &egui::Painter, tool: Option<Tool>, rect: Rect, color: Color32
             p.add(Shape::closed_line(vec![at(0.35, -0.85), at(0.85, -0.35), at(-0.3, 0.6), at(-0.85, 0.85), at(-0.6, 0.3)], stroke));
             seg(at(0.05, -0.55), at(0.55, -0.05));
         }
-        // A roller: the head, and the handle cranked under it.
+        // A brush: a handle and a head of bristles.
         Some(Tool::Paint) => {
-            p.rect_filled(Rect::from_min_max(at(-0.85, -0.8), at(0.55, -0.25)), 1.0, color);
-            p.add(Shape::line(vec![at(0.55, -0.5), at(0.85, -0.5), at(0.85, 0.1), at(-0.1, 0.1), at(-0.1, 0.85)], stroke));
+            seg(at(0.8, -0.8), at(0.0, 0.0));
+            p.add(Shape::convex_polygon(vec![at(-0.2, -0.2), at(0.2, 0.2), at(-0.45, 0.8), at(-0.8, 0.45)], color, Stroke::NONE));
         }
         Some(Tool::Delete) => {
             seg(at(-0.6, -0.6), at(0.6, 0.6));
@@ -604,7 +602,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 let (track, start) = (track_of(origin.y), snap(tick_of(origin.x), snap_to));
                 let laid = app.place_clip(track, start, Some(&key));
                 let step = laid.and_then(|clip| app.session.project.clips.get(clip)).map(|c| c.len.max(1));
-                step.map(|step| Drag::Paint { track, origin: start, step, lo: 0, hi: 0 })
+                step.map(|step| Drag::Paint { origin: start, step, last: (track, 0) })
+            }
+            // The pencil on empty space places a clip and keeps hold of it.
+            (Tool::Draw, None) if !ctrl => {
+                app.playlist.selected.clear();
+                let clip = app.place_clip(track_of(origin.y), snap(tick_of(origin.x), snap_to), Some(&key));
+                clip.map(|clip| Drag::Move { clip, grab: tick_of(origin.x) - snap(tick_of(origin.x), snap_to) as f32 })
             }
             (Tool::Draw | Tool::Select, Some((i, cr, c))) => {
                 let grab = tick_of(origin.x) - c.start as f32;
@@ -666,24 +670,25 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 g.rect_stroke(band, 2.0, line(t::ACCENT()), StrokeKind::Inside);
                 app.playlist.selected = project.clips.iter().enumerate().filter(|(_, c)| clip_rect(c).intersects(band)).map(|(i, _)| i).collect();
             }
-            Drag::Paint { track, origin, step, mut lo, mut hi } => {
-                // One clip per clip length, towards wherever the pointer went.
-                let reached = ((tick_of(pos.x) - origin as f32) / step as f32).floor() as i64;
+            Drag::Paint { origin, step, last } => {
+                // One clip per clip length on the pointer's track, for every step it crossed.
+                let (track, reached) = (track_of(pos.y), ((tick_of(pos.x) - origin as f32) / step as f32).floor() as i64);
+                let (mut at, mut moved) = (last.1, track != last.0);
                 for _ in 0..PAINT_BURST {
-                    let at = if reached > hi {
-                        hi += 1;
-                        hi
-                    } else if reached < lo {
-                        lo -= 1;
-                        lo
-                    } else {
+                    if at != reached {
+                        at += (reached - at).signum();
+                    } else if !moved {
                         break;
-                    };
-                    if let Ok(start) = u32::try_from(i64::from(origin).saturating_add(at.saturating_mul(i64::from(step)))) {
+                    }
+                    moved = false;
+                    // Back over what is already laid adds nothing.
+                    if let Ok(start) = u32::try_from(i64::from(origin).saturating_add(at.saturating_mul(i64::from(step))))
+                        && !app.session.project.clips.iter().any(|c| c.track == track && c.start == start)
+                    {
                         app.place_clip(track, start, Some(&key));
                     }
                 }
-                app.playlist.drag = Some(Drag::Paint { track, origin, step, lo, hi });
+                app.playlist.drag = Some(Drag::Paint { origin, step, last: (track, at) });
             }
         }
     }
@@ -838,11 +843,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         view.scroll = (view.scroll - delta.x / ppt).max(0.0);
         view.scroll_y = (view.scroll_y - delta.y).clamp(0.0, (project.tracks.len() as f32 * TRACK_H - grid.height()).max(0.0));
     }
-    if resp.hovered()
-        && matches!(tool, Tool::Draw | Tool::Select)
-        && let Some((_, cr, _)) = resp.hover_pos().and_then(clip_at)
-    {
-        let edge = resp.hover_pos().is_some_and(|h| h.x > cr.right() - EDGE);
-        ui.ctx().set_cursor_icon(if edge { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::Grab });
+    // The pointer shows what a press would do: take hold of a clip, or use the tool in hand.
+    if let Some(pos) = resp.hover_pos() {
+        match clip_at(pos).filter(|_| matches!(tool, Tool::Draw | Tool::Select)) {
+            Some((_, cr, _)) => ui.ctx().set_cursor_icon(if pos.x > cr.right() - EDGE { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::Grab }),
+            None if tool == Tool::Select => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
+            None => {
+                let tip = if matches!(tool, Tool::Draw | Tool::Paint) { vec2(-0.8, 0.8) } else { egui::Vec2::ZERO };
+                widgets::tool_cursor(ui, pos, tip, |p, rect, color| strip_glyph(p, Some(tool), rect, color));
+            }
+        }
     }
 }
