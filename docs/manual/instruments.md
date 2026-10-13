@@ -34,7 +34,12 @@ to load a file, and click **Edit** on it to open the [audio editor](audio-editor
 It has a volume envelope, a root key, start and end points, a loop (forward or ping-pong) with its
 own start and end, reverse, gain, tuning, a declick fade, and **Stretch: To tempo**, which
 time-stretches the sample so that a loop recorded at **Tempo** follows the project's tempo.
-**Pitch** then shifts it without changing its length. It reads WAV, AIFF, FLAC, MP3, Ogg Vorbis,
+**Pitch** then shifts it without changing its length. **Stretch quality** says what the stretch
+keeps best: **Tonal** uses long grains, for chords and held notes; **Rhythmic** passes every hit
+through as it is and stretches what lies between the hits, for drum loops (low held notes may
+flutter). An audio clip of a stretched sampler that lies under a tempo automation clip follows the
+curve, so its beats stay on the grid; with a loop, with reverse or as a reversed clip it keeps the
+project's stored tempo, as notes played from a pattern do. It reads WAV, AIFF, FLAC, MP3, Ogg Vorbis,
 AAC/M4A, ALAC and CAF. [Parameters](_generated/instruments.md#sampler).
 
 ## Triple Osc

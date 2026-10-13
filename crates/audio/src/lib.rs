@@ -570,8 +570,13 @@ impl Renderer {
                                 let from = if starts_now { start } else { t0 };
                                 let root = channels.get(ch).map_or(60.0, |c| c.plugin.get(loopcraft_project::sampler::ROOT)) as u8;
                                 let (left, props) = ((end - from) / tps, clip.audio);
-                                let voice =
+                                // Under a tempo curve the clip has a copy of its own, made along the curve.
+                                let own = self.stretched.clip(channel, clip, from - start).map(|(copy, secs)| (copy.clone(), secs));
+                                let mut voice =
                                     self.spawn(channels, ch, root, 1.0, 0.0, delay(from), left, (from - start + offset) / tps / f64::from(self.sample_rate));
+                                if let (Some(v), Some((copy, secs))) = (voice.as_deref_mut(), own) {
+                                    v.play_copy(copy, secs);
+                                }
                                 // A plain clip leaves its voice as any note's.
                                 if let Some(v) = voice.filter(|_| props != Default::default()) {
                                     let fades = (f64::from(props.fade_in) / tps, f64::from(props.fade_out) / tps);
@@ -1024,7 +1029,6 @@ const MAX_TEMPO_STEPS: usize = 4096;
 /// Seconds from the start of the song to `tick` in song mode: the project tempo, and under a
 /// tempo automation clip the tempo of its curve.
 pub fn song_secs(project: &Project, tick: f64) -> f64 {
-    let tempo_at = |at: f64| f64::from(tempo_at(project, at));
     // Between these ticks the tempo is a straight line: where clips start and end and where their curves bend.
     let mut edges = vec![0.0, tick.max(0.0)];
     for clip in &project.clips {
@@ -1040,15 +1044,17 @@ pub fn song_secs(project: &Project, tick: f64) -> f64 {
     }
     edges.retain(|e| (0.0..=tick).contains(e));
     edges.sort_by(f64::total_cmp);
-    let secs = edges.windows(2).map(|w| {
-        let (a, b) = (w[0], w[1]);
-        // The tempo at the far end read off the line, not at `b` itself: a clip may end there.
-        let from = tempo_at(a);
-        let to = (2.0 * tempo_at((a + b) / 2.0) - from).max(1.0);
-        // Time is the integral of 1 / tempo: a logarithm along a ramp.
-        (b - a) * if (to - from).abs() < 1e-9 { 1.0 / from } else { (to / from).ln() / (to - from) }
-    });
-    secs.sum::<f64>() * 60.0 / f64::from(PPQ)
+    edges.windows(2).map(|w| span_time(project, w[0], w[1])).sum::<f64>() * 60.0 / f64::from(PPQ)
+}
+
+/// The time the song takes from tick `a` to tick `b` where the tempo is a straight line between
+/// them, in minutes times [`PPQ`].
+fn span_time(project: &Project, a: f64, b: f64) -> f64 {
+    // The tempo at the far end read off the line, not at `b` itself: a clip may end there.
+    let from = f64::from(tempo_at(project, a));
+    let to = (2.0 * f64::from(tempo_at(project, (a + b) / 2.0)) - from).max(1.0);
+    // Time is the integral of 1 / tempo: a logarithm along a ramp.
+    (b - a) * if (to - from).abs() < 1e-9 { 1.0 / from } else { (to / from).ln() / (to - from) }
 }
 
 /// A fingerprint of rendered audio (FNV-1a over the bits of every sample): equal exactly when the
@@ -1091,3 +1097,5 @@ mod tests_preroll;
 mod tests_realtime;
 #[cfg(test)]
 mod tests_smart;
+#[cfg(test)]
+mod tests_stretch2;

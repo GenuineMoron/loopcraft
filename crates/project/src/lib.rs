@@ -223,7 +223,7 @@ pub enum Target {
         channel: u32,
         param: usize,
     },
-    /// The project tempo, across [`TEMPO_RANGE`]. Stretched sampler audio keeps to the stored tempo.
+    /// The project tempo, across [`TEMPO_RANGE`]. An audio clip of a sampler stretched to tempo follows the curve; its notes keep the stored tempo.
     Tempo,
     /// The level of the send of mixer track `insert` to mixer track `to` (a track has one send to
     /// another at most, so the two name it whatever is done to the sends around it). A sidechain

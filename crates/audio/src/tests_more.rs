@@ -279,10 +279,10 @@ fn impulse_responses_are_made_ahead_of_the_audio_and_follow_the_project_and_the_
     let more = Impulses::build(&long, 44100.0, &made);
     assert!(more.fits(&long) && !more.fits(&hall));
     let (kept, again) = (more.get(&hall.mixer[1].effects[0].plugin).unwrap(), made.get(&hall.mixer[1].effects[0].plugin).unwrap());
-    assert!(std::ptr::eq(kept, again), "the response both projects play is the same one");
+    assert!(Arc::ptr_eq(kept, again), "the response both projects play is the same one");
     // Until a response has arrived the nearest there is plays, and with none at all the dry signal.
     let wanted = &long.mixer[1].effects[0].plugin;
-    assert!(std::ptr::eq(made.get(wanted).unwrap(), again) && !std::ptr::eq(more.get(wanted).unwrap(), kept));
+    assert!(Arc::ptr_eq(made.get(wanted).unwrap(), again) && !Arc::ptr_eq(more.get(wanted).unwrap(), kept));
     assert!(Impulses::default().get(wanted).is_none() && made.get(&Plugin::new(PluginKind::Reverb)).is_none());
     r.set_project(long.clone());
     assert!(Arc::ptr_eq(&r.set_impulses(Arc::new(more)), &made) && r.impulses().fits(&long));
@@ -378,28 +378,45 @@ fn spectrum_around(x: &[f32], hz: f32, width: f32) -> (f32, f32) {
     (bins().map(|(at, power)| at * power).sum::<f32>() / total, bins().filter(|(at, _)| (at - hz).abs() <= width).map(|(_, power)| power).sum::<f32>() / total)
 }
 
+/// How far a steady tone is from `want` Hz, in cents: by its first and last rising zero crossing,
+/// each read between the two samples it falls between.
+fn cents_off(x: &[f32], want: f32) -> f32 {
+    let rising = x.windows(2).enumerate().filter(|(_, w)| w[0] < 0.0 && w[1] >= 0.0);
+    let at: Vec<f64> = rising.map(|(i, w)| i as f64 + f64::from(w[0]) / f64::from(w[0] - w[1])).collect();
+    let hz = (at.len() - 1) as f64 * f64::from(SR) / (at[at.len() - 1] - at[0]);
+    (1200.0 * (hz / f64::from(want)).log2()) as f32
+}
+
+/// The loudest peak of a tone over its quietest, in dB, each taken over 20 ms.
+fn ripple_db(x: &[f32]) -> f32 {
+    let peaks = || x.chunks_exact(882).map(|part| part.iter().fold(0.0f32, |m, s| m.max(s.abs())));
+    20.0 * (peaks().fold(0.0, f32::max) / peaks().fold(f32::MAX, f32::min)).log10()
+}
+
 #[test]
 fn pitch_shifter_moves_a_sine_by_its_interval() {
     let shifted = |semitones: f32, cents: f32, window: f32| {
-        through(plugin_with(PluginKind::PitchShifter, &[(ps::SEMITONES, semitones), (ps::CENTS, cents), (ps::WINDOW, window)]), &sine(440.0, 0.5, 44100))
+        through(plugin_with(PluginKind::PitchShifter, &[(ps::SEMITONES, semitones), (ps::CENTS, cents), (ps::WINDOW, window)]), &sine(440.0, 0.5, 52920))
             [8820..]
             .to_vec()
     };
-    for (semitones, cents, want) in [(12.0, 0.0, 880.0), (-12.0, 0.0, 220.0), (7.0, 0.0, 659.26), (0.0, 100.0, 466.16), (-5.0, -100.0, 311.13)] {
+    let (mut worst_cents, mut worst_ripple) = (0.0f32, 0.0f32);
+    for (semitones, cents) in [(12.0, 0.0), (-12.0, 0.0), (7.0, 0.0), (-7.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 100.0), (-5.0, -100.0), (3.0, 37.0)] {
+        let want = 440.0 * 2f32.powf((semitones + cents / 100.0) / 12.0);
         for window in [20.0, 50.0, 100.0] {
-            // The grains are not lined up with the tone, so it comes out as lines a grain rate
-            // apart around where it belongs: its energy lies within half of that of the pitch
-            // asked for, at about the level it had.
+            // Every grain starts in step with the one before it, so the tone comes out whole: on
+            // its pitch, at the level it had, and all of it in one line of the spectrum.
             let out = shifted(semitones, cents, window);
-            let lines = 2000.0 * f32::abs(1.0 - want / 440.0) / window;
-            let (centre, share) = spectrum_around(&out, want, 2.0 * lines);
+            let (off, ripple, (_, share)) = (cents_off(&out, want), ripple_db(&out), spectrum_around(&out, want, 4.0));
+            (worst_cents, worst_ripple) = (worst_cents.max(off.abs()), worst_ripple.max(ripple));
             assert!(
-                (centre - want).abs() < lines / 2.0 + 1.0 && share > 0.9,
-                "{semitones} {cents} at {window} ms: around {centre} Hz, {share} of it near {want}"
+                off.abs() < 3.0 && ripple < 1.0 && share > 0.99,
+                "{semitones} {cents} at {window} ms: {off} cents off, {ripple} dB of ripple, {share} in its line"
             );
-            assert!(rms(&out) > 0.2 && rms(&out) < 0.4, "{semitones} {cents} at {window} ms: {}", rms(&out));
+            assert!((rms(&out) - 0.5 / 2f32.sqrt()).abs() < 0.02, "{semitones} {cents} at {window} ms: {}", rms(&out));
         }
     }
+    println!("pitch shifter: at worst {worst_cents} cents off and {worst_ripple} dB of ripple");
     // With no shift the sine passes as it is, half a grain late; the mix brings the dry sound back.
     let still = shifted(0.0, 0.0, 50.0);
     assert!((level_at(&still, 440.0) - 0.5).abs() < 0.01 && (rms(&still) - 0.5 / 2f32.sqrt()).abs() < 0.01);

@@ -26,6 +26,7 @@ Plugin id `sampler`.
 | Stretch | `stretch` | Off, To tempo |  | Off |
 | Tempo | `tempo` | 0 to 522 | BPM | 0 |
 | Pitch | `pitch` | -24 to 24 | semis | 0 |
+| Stretch quality | `quality` | Tonal, Rhythmic |  | Tonal |
 
 ## Triple Osc
 

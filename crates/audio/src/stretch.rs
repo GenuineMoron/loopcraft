@@ -5,78 +5,173 @@
 //! the session does it on a worker, an offline render before its first block) and hands them over,
 //! and until they arrive the renderer plays the nearest copy it has.
 //!
-//! The copies follow the tempo stored in the project. A tempo automation clip changes how fast the
-//! song runs, not the copies (they cannot be remade block by block), so stretched audio keeps the
-//! stored tempo's length while one plays.
+//! The copies follow the tempo stored in the project, which is the tempo notes play at. An audio
+//! clip that lies under a tempo automation clip gets a copy of its own: the part of the sample it
+//! plays, stretched along the curve (each stretch of the clip takes the time the song takes
+//! there), so its beats stay on the grid while the tempo moves. Such a copy is made from the curve
+//! as it stands and found again by it: it is kept while the curve and the clip stay as they are.
+//! shortcut: a looping or reversed sampler and a reversed clip keep the stored tempo's copy under
+//! a tempo curve; unroll the loop (or mirror the curve) into the clip's copy if that is missed.
 
 use std::sync::Arc;
 
-use loopcraft_dsp::AudioBuffer;
-use loopcraft_project::{Plugin, PluginKind, Project, sampler};
+use loopcraft_dsp::{AudioBuffer, MAX_RATIO, Quality};
+use loopcraft_project::{Clip, ClipSource, PPQ, Plugin, PluginKind, Project, Tick, sampler};
 
-use crate::{SampleBank, key_ratio, sane_tempo};
+use crate::{SampleBank, key_ratio, sane_tempo, span_time};
 
-/// How much longer and how much higher the plugin's sample is to play at `tempo`; `None` when it
-/// plays as it is.
-fn factors(p: &Plugin, tempo: f32) -> Option<(f64, f64)> {
-    if p.kind != PluginKind::Sampler || p.get(sampler::STRETCH) < 0.5 {
-        return None;
-    }
-    let own = p.get(sampler::TEMPO);
-    let time = if own > 0.0 { f64::from(own) / f64::from(tempo) } else { 1.0 };
-    let pitch = f64::from(key_ratio(p.get(sampler::PITCH)));
-    (time != 1.0 || pitch != 1.0).then_some((time, pitch))
+/// The ticks between two readings of the tempo along a clip, and the most a clip is read at.
+const KNOT: Tick = 12;
+const MAX_KNOTS: Tick = 1 << 16;
+
+/// An audio clip under a tempo curve: which one, the frames of the sample it plays from and to,
+/// the frames a tick of it holds, and the seconds of the song from its start to every [`KNOT`]
+/// and to its end.
+#[derive(Clone, PartialEq)]
+struct Bend {
+    clip: (u32, Tick, Tick, Tick),
+    from: f64,
+    to: f64,
+    per_tick: f64,
+    secs: Vec<f64>,
 }
 
-/// The copies `project` plays: the sample each is made from and its time and pitch factors.
-fn wanted<'a>(project: &'a Project, bank: &'a SampleBank) -> impl Iterator<Item = (&'a Arc<AudioBuffer>, f64, f64)> {
+impl Bend {
+    /// The tick of the clip at knot `i`.
+    fn tick(&self, i: usize) -> f64 {
+        f64::from(self.clip.2.min((i as Tick).saturating_mul(KNOT)))
+    }
+
+    /// The seconds of the song from the clip's start to `tick` of it.
+    fn secs_at(&self, tick: f64) -> f64 {
+        let i = ((tick.max(0.0) / f64::from(KNOT)) as usize).min(self.secs.len().saturating_sub(2));
+        let (Some(a), Some(b)) = (self.secs.get(i), self.secs.get(i + 1)) else { return 0.0 };
+        let within = (self.tick(i + 1) - self.tick(i)).max(1.0);
+        a + (b - a) * ((tick - self.tick(i)) / within).clamp(0.0, 1.0)
+    }
+
+    /// The tick of the clip that plays `secs` after its start.
+    fn tick_at(&self, secs: f64) -> f64 {
+        let i = self.secs.partition_point(|at| *at <= secs).clamp(1, self.secs.len().max(2) - 1);
+        let (Some(a), Some(b)) = (self.secs.get(i - 1), self.secs.get(i)) else { return 0.0 };
+        self.tick(i - 1) + (self.tick(i) - self.tick(i - 1)) * if b > a { ((secs - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 }
+    }
+}
+
+/// What a copy is made as: `time` times as long and `pitch` times as high, or along a tempo curve.
+#[derive(Clone, PartialEq)]
+struct Recipe {
+    time: f64,
+    pitch: f64,
+    quality: Quality,
+    bend: Option<Bend>,
+}
+
+impl Recipe {
+    fn make(&self, source: &AudioBuffer) -> AudioBuffer {
+        let mut audio = match &self.bend {
+            None => loopcraft_dsp::stretch(source, self.time * self.pitch, self.quality),
+            Some(bend) => {
+                // The clip ends where the sample's region does, if that comes first.
+                let ticks = f64::from(bend.clip.2).min((bend.to - bend.from) / bend.per_tick).max(0.0);
+                let rate = f64::from(source.sample_rate) * self.pitch;
+                let len = ((bend.secs_at(ticks) * rate) as usize).min(source.frames().saturating_mul(MAX_RATIO as usize));
+                loopcraft_dsp::warp(source, len, self.quality, |frame| bend.from + bend.tick_at(frame / rate) * bend.per_tick)
+            }
+        };
+        // Read `pitch` times as fast: that is the resampling, done by the voice as it plays.
+        audio.sample_rate = (f64::from(audio.sample_rate) * self.pitch).round() as u32;
+        audio
+    }
+}
+
+/// The sampler's own tempo (0 when unknown), its pitch as a factor and its quality, while its stretch is on.
+fn stretching(p: &Plugin) -> Option<(f64, f64, Quality)> {
+    let quality = if p.get(sampler::QUALITY) >= 0.5 { Quality::Rhythmic } else { Quality::Tonal };
+    let on = p.kind == PluginKind::Sampler && p.get(sampler::STRETCH) >= 0.5;
+    on.then(|| (f64::from(p.get(sampler::TEMPO)), f64::from(key_ratio(p.get(sampler::PITCH))), quality))
+}
+
+/// How the plugin's sample is to play at `tempo`; `None` when it plays as it is.
+fn factors(p: &Plugin, tempo: f32) -> Option<Recipe> {
+    let (own, pitch, quality) = stretching(p)?;
+    let time = if own > 0.0 { own / f64::from(tempo) } else { 1.0 };
+    (time != 1.0 || pitch != 1.0).then_some(Recipe { time, pitch, quality, bend: None })
+}
+
+/// How `clip` of a channel playing `p` is to play its sample; `None` where the tempo is the stored
+/// one from end to end, or the sampler does not follow it.
+fn bent(project: &Project, clip: &Clip, channel: u32, p: &Plugin, source: &AudioBuffer) -> Option<Recipe> {
+    let (own, pitch, quality) = stretching(p).filter(|(own, ..)| *own > 0.0)?;
+    let knots = clip.len.div_ceil(KNOT);
+    if p.get(sampler::LOOP) >= 0.5 || p.get(sampler::REVERSE) >= 0.5 || clip.audio.reversed || knots > MAX_KNOTS {
+        return None;
+    }
+    let (start, stored) = (f64::from(clip.start), f64::from(sane_tempo(project.tempo)));
+    let (mut secs, mut moved) = (Vec::with_capacity(knots as usize + 1), false);
+    secs.push(0.0);
+    for knot in 0..knots {
+        let (a, b) = (f64::from(knot * KNOT), f64::from(clip.len.min((knot + 1) * KNOT)));
+        let time = span_time(project, start + a, start + b);
+        moved |= (time * stored / (b - a) - 1.0).abs() > 1e-9;
+        secs.push(secs.last().copied().unwrap_or(0.0) + time * 60.0 / f64::from(PPQ));
+    }
+    let ((lo, hi), _) = sampler::regions(p);
+    let (frames, per_tick) = (source.frames() as f64, f64::from(source.sample_rate) * 60.0 / (own * f64::from(PPQ)));
+    let (from, to) = (f64::from(lo) * frames + f64::from(clip.offset) * per_tick, f64::from(hi) * frames);
+    let bend = Bend { clip: (channel, clip.start, clip.len, clip.offset), from, to, per_tick, secs };
+    moved.then_some(Recipe { time: 1.0, pitch, quality, bend: Some(bend) })
+}
+
+/// The copies `project` plays: the sample each is made from and how.
+fn wanted<'a>(project: &'a Project, bank: &'a SampleBank) -> impl Iterator<Item = (&'a Arc<AudioBuffer>, Recipe)> {
     let tempo = sane_tempo(project.tempo);
-    project
-        .channels
-        .iter()
-        .filter_map(move |ch| factors(&ch.plugin, tempo).zip(bank.get(&ch.plugin.sample)).map(|((time, pitch), source)| (source, time, pitch)))
+    let whole = project.channels.iter().filter_map(move |ch| Some((bank.get(&ch.plugin.sample)?, factors(&ch.plugin, tempo)?)));
+    let clips = project.clips.iter().filter_map(move |clip| {
+        let ClipSource::Audio { channel } = clip.source else { return None };
+        let plugin = &project.channels.iter().find(|ch| ch.id == channel)?.plugin;
+        let source = bank.get(&plugin.sample)?;
+        Some((source, bent(project, clip, channel, plugin, source)?))
+    });
+    whole.chain(clips)
 }
 
 #[derive(Clone)]
 struct Entry {
     source: Arc<AudioBuffer>,
-    time: f64,
-    pitch: f64,
+    recipe: Recipe,
     audio: Arc<AudioBuffer>,
 }
 
 impl Entry {
-    fn is(&self, source: &Arc<AudioBuffer>, time: f64, pitch: f64) -> bool {
-        Arc::ptr_eq(&self.source, source) && self.time == time && self.pitch == pitch
+    fn is(&self, (source, recipe): &(&Arc<AudioBuffer>, Recipe)) -> bool {
+        Arc::ptr_eq(&self.source, source) && self.recipe == *recipe
     }
 }
 
-/// The stretched copies of a project's samples, by sample, length and pitch.
+/// The stretched copies of a project's samples: by sample, length, pitch and quality, and for an
+/// audio clip under a tempo curve by the clip and the curve.
 #[derive(Default)]
 pub struct Stretched(Vec<Entry>);
 
 impl Stretched {
     /// Whether these are exactly the copies `project` plays: nothing to make and nothing to drop.
     pub fn fits(&self, project: &Project, bank: &SampleBank) -> bool {
-        wanted(project, bank).all(|(source, time, pitch)| self.0.iter().any(|e| e.is(source, time, pitch)))
-            && self.0.iter().all(|e| wanted(project, bank).any(|(source, time, pitch)| e.is(source, time, pitch)))
+        let wanted: Vec<_> = wanted(project, bank).collect();
+        wanted.iter().all(|w| self.0.iter().any(|e| e.is(w))) && self.0.iter().all(|e| wanted.iter().any(|w| e.is(w)))
     }
 
     /// The copies `project` plays: those of `old` that still serve, the others made here. This is
     /// the slow part (seconds for a long sample), so never call it holding the renderer lock.
     pub fn build(project: &Project, bank: &SampleBank, old: &Stretched) -> Stretched {
         let mut made = Stretched::default();
-        for (source, time, pitch) in wanted(project, bank) {
-            if made.0.iter().any(|e| e.is(source, time, pitch)) {
+        for wanted in wanted(project, bank) {
+            if made.0.iter().any(|e| e.is(&wanted)) {
                 continue;
             }
-            let entry = old.0.iter().find(|e| e.is(source, time, pitch)).cloned().unwrap_or_else(|| {
-                let mut audio = loopcraft_dsp::stretch(source, time * pitch);
-                // Read `pitch` times as fast: that is the resampling, done by the voice as it plays.
-                audio.sample_rate = (f64::from(audio.sample_rate) * pitch).round() as u32;
-                Entry { source: source.clone(), time, pitch, audio: Arc::new(audio) }
-            });
-            made.0.push(entry);
+            let kept = old.0.iter().find(|e| e.is(&wanted)).cloned();
+            let (source, recipe) = wanted;
+            made.0.push(kept.unwrap_or_else(|| Entry { source: source.clone(), audio: Arc::new(recipe.make(source)), recipe }));
         }
         made
     }
@@ -84,8 +179,19 @@ impl Stretched {
     /// The copy `plugin` plays at `tempo`: while that one is still being made, the nearest in
     /// length and pitch made from the same sample; `None` when the sample plays as it is.
     pub(crate) fn get(&self, plugin: &Plugin, bank: &SampleBank, tempo: f32) -> Option<&Arc<AudioBuffer>> {
-        let ((time, pitch), source) = factors(plugin, tempo).zip(bank.get(&plugin.sample))?;
-        let off = |e: &Entry| (e.time - time).abs() + (e.pitch - pitch).abs();
-        self.0.iter().filter(|e| Arc::ptr_eq(&e.source, source)).min_by(|a, b| off(a).total_cmp(&off(b))).map(|e| &e.audio)
+        let (wanted, source) = factors(plugin, tempo).zip(bank.get(&plugin.sample))?;
+        let other = |e: &Entry| f64::from(u8::from(e.recipe.quality != wanted.quality));
+        let off = |e: &Entry| (e.recipe.time - wanted.time).abs() + (e.recipe.pitch - wanted.pitch).abs() + other(e);
+        let whole = self.0.iter().filter(|e| e.recipe.bend.is_none() && Arc::ptr_eq(&e.source, source));
+        whole.min_by(|a, b| off(a).total_cmp(&off(b))).map(|e| &e.audio)
+    }
+
+    /// The copy `clip` of `channel` plays under its tempo curve, and the seconds of it that have
+    /// gone by at `tick` of the clip; `None` when the clip plays what any note of its channel does.
+    /// While the copy for a curve just changed is still being made, this is the old curve's.
+    pub(crate) fn clip(&self, channel: u32, clip: &Clip, tick: f64) -> Option<(&Arc<AudioBuffer>, f64)> {
+        let bends = self.0.iter().filter_map(|e| Some((&e.audio, e.recipe.bend.as_ref()?)));
+        let (audio, bend) = bends.into_iter().find(|(_, bend)| bend.clip == (channel, clip.start, clip.len, clip.offset))?;
+        Some((audio, bend.secs_at(tick)))
     }
 }

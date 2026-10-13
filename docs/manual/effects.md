@@ -17,7 +17,7 @@ The exact parameters, ranges and defaults of each effect are in the generated
 | Effect | What it is |
 |---|---|
 | [Reverb](_generated/effects.md#reverb) | Room size, damping, wet and dry levels |
-| [Convolution Reverb](_generated/effects.md#convolution-reverb) | Synthesised rooms, halls, plates and springs, with size, decay, pre-delay and low and high cuts |
+| [Convolution Reverb](_generated/effects.md#convolution-reverb) | Synthesised rooms, halls, plates and springs, with size, decay, pre-delay and low and high cuts. A change of space, size or decay fades to the new response in a twentieth of a second; the mix is how much goes in, so turning it down lets the tail ring out |
 | [Delay](_generated/effects.md#delay) | Echo with feedback, optionally ping-pong between the sides |
 
 ## Tone
@@ -144,7 +144,7 @@ The Vowel Filter's **Vowel** knob goes from A to U; its LFO or the level of the 
 
 | Effect | What it is |
 |---|---|
-| [Pitch Shifter](_generated/effects.md#pitch-shifter) | Semitones and cents, with a mix for harmonies |
+| [Pitch Shifter](_generated/effects.md#pitch-shifter) | Semitones and cents, with a mix for harmonies. Its grains start in step with the sound, so a steady note stays whole and on pitch |
 | [Frequency Shifter](_generated/effects.md#frequency-shifter) | Moves every frequency by the same number of hertz |
 
 ## Stereo and metering
