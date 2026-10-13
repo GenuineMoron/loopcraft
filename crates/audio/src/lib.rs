@@ -27,6 +27,18 @@ pub enum PlayMode {
 }
 
 const MAX_VOICES: usize = 256;
+/// `Renderer::waiting` mark of an insert that already has its place in the render order.
+const ROUTED: usize = usize::MAX;
+
+/// Adds insert `from`'s block into insert `to`'s; stale or equal indexes do nothing.
+fn mix_into(bufs: &mut [[Vec<f32>; 2]], from: usize, to: usize, gain: f32) {
+    let Ok([src, dst]) = bufs.get_disjoint_mut([from, to]) else { return };
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        for (d, s) in d.iter_mut().zip(s) {
+            *d += s * gain;
+        }
+    }
+}
 
 pub struct Renderer {
     project: Arc<Project>,
@@ -42,6 +54,10 @@ pub struct Renderer {
     voices: Vec<Voice>,
     fx: Vec<FxChain>,
     bufs: Vec<[Vec<f32>; 2]>,
+    /// Routing scratch: the inserts in the order they render, and how many sends each still
+    /// waits for ([`ROUTED`] once it is in the order).
+    order: Vec<usize>,
+    waiting: Vec<usize>,
     /// Post-fader block peak per mixer insert (left, right).
     pub peaks: Vec<[f32; 2]>,
     /// The last block of the master output, mono, thinned to about 128 points (for a scope).
@@ -66,6 +82,8 @@ impl Renderer {
             voices: Vec::new(),
             fx: Vec::new(),
             bufs: Vec::new(),
+            order: Vec::new(),
+            waiting: Vec::new(),
             peaks: Vec::new(),
             scope: Vec::new(),
             metronome: false,
@@ -320,7 +338,6 @@ impl Renderer {
 
         self.fx.resize_with(inserts, FxChain::default);
         let tempo = project.tempo;
-        let Some((master, rest)) = self.bufs.split_first_mut() else { return };
         let strip = |index: usize, buf: &mut [Vec<f32>; 2], fx: &mut FxChain, peak: &mut [f32; 2]| {
             let Some(ins) = mixer.get(index) else { return };
             let [l, r] = buf;
@@ -335,16 +352,53 @@ impl Renderer {
                 }
             }
         };
-        for (i, buf) in rest.iter_mut().enumerate() {
-            if let (Some(fx), Some(peak)) = (self.fx.get_mut(i + 1), self.peaks.get_mut(i + 1)) {
-                strip(i + 1, buf, fx, peak);
-            }
-            for (m, s) in master.iter_mut().zip(buf.iter()) {
-                for (m, s) in m.iter_mut().zip(s) {
-                    *m += s;
-                }
+        // An insert renders after everything that sends to it (a topological order).
+        let sends =
+            |i: usize| mixer.get(i).into_iter().flat_map(move |ins| ins.sends.iter().filter(move |s| s.to != i && s.to > 0 && s.to < inserts && s.level > 0.0));
+        let (order, waiting) = (&mut self.order, &mut self.waiting);
+        waiting.clear();
+        waiting.resize(inserts, 0);
+        for s in (1..inserts).flat_map(sends) {
+            if let Some(n) = waiting.get_mut(s.to) {
+                *n = n.saturating_add(1).min(ROUTED - 1);
             }
         }
+        order.clear();
+        for (i, n) in waiting.iter_mut().enumerate().skip(1).filter(|(_, n)| **n == 0) {
+            *n = ROUTED;
+            order.push(i);
+        }
+        let (mut at, mut stuck) = (0, 1);
+        loop {
+            let Some(&i) = order.get(at) else {
+                // What is left sits in or behind a feedback loop (only a hand-edited file has one):
+                // start with its lowest insert; the sends that would close the loop are dropped below.
+                let Some(i) = (stuck..inserts).find(|&i| waiting.get(i).is_some_and(|n| *n != ROUTED)) else { break };
+                stuck = i + 1;
+                if let Some(n) = waiting.get_mut(i) {
+                    *n = ROUTED;
+                }
+                order.push(i);
+                continue;
+            };
+            at += 1;
+            if let (Some(buf), Some(fx), Some(peak)) = (self.bufs.get_mut(i), self.fx.get_mut(i), self.peaks.get_mut(i)) {
+                strip(i, buf, fx, peak);
+            }
+            for s in sends(i) {
+                let Some(n) = waiting.get_mut(s.to).filter(|n| **n != ROUTED) else { continue };
+                mix_into(&mut self.bufs, i, s.to, s.level.min(1.0));
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    *n = ROUTED;
+                    order.push(s.to);
+                }
+            }
+            if mixer.get(i).is_some_and(|ins| ins.to_master) {
+                mix_into(&mut self.bufs, i, 0, 1.0);
+            }
+        }
+        let Some(master) = self.bufs.first_mut() else { return };
         if let (Some(fx), Some(peak)) = (self.fx.get_mut(0), self.peaks.get_mut(0)) {
             strip(0, master, fx, peak);
         }
