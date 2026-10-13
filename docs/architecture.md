@@ -1,0 +1,56 @@
+# Architecture
+
+Engine first, thin UI. Nothing below the UI crate depends on a UI toolkit, a window, a file dialog
+or an audio device, so the frontend can be swapped and everything can run headless.
+
+## Layers
+
+`cargo xtask layers` enforces that a crate depends only on lower layers.
+
+| Layer | Crate | What it is |
+|---|---|---|
+| 0 | `loopcraft-dsp` | Oscillators, envelopes, filters, delay, reverb, dynamics, `AudioBuffer`. No dependencies |
+| 1 | `loopcraft-project` | The document as serde data, and the plugin parameter tables |
+| 2 | `loopcraft-audio` | Voices, instruments, insert effects, the mixer, the renderer (real-time and offline) |
+| 2 | `loopcraft-audiofile` | Decoding (WAV, AIFF, FLAC, MP3, Ogg, AAC, ALAC, CAF) and WAV encoding, on bytes |
+| 3 | `loopcraft-engine` | `Session`: project, undo history, command registry, parity catalog, demo song |
+| 4 | `loopcraft-automation` | The MCP server; headless or bridged to the running app |
+| 5 | `loopcraft-ui-egui` | The egui frontend and the control channel |
+| apps | `loopcraft`, `loopcraft-cli` | Desktop app (window, audio device, dialogs, control server) and the headless CLI |
+
+## The document
+
+`Project` holds channels (an instrument `Plugin` plus volume, pan, pitch and mixer routing),
+patterns (notes per channel id), playlist tracks and clips, and the mixer (inserts with effect
+slots; insert 0 is the master). Time is in ticks, 96 per quarter note. A step-sequencer step is just
+a note at a sixteenth position on the root key, so the rack and the piano roll edit the same data.
+
+Instruments and effects are `Plugin { kind, params }`. Each kind has a static table of parameter
+descriptors (id, name, range, default, choices). The generic editor window, the commands, the CLI
+and MCP all address parameters through that table, so adding a parameter is one line.
+
+## Commands and undo
+
+Every user-visible action is a `Command` in `crates/engine/src/commands.rs`. `Session::execute`:
+
+1. keeps the current `Arc<Project>`;
+2. runs the command, which edits through `Arc::make_mut` (copy-on-write);
+3. on error, restores the kept project, so a failed command changes nothing;
+4. on success, if the project changed, pushes the kept project as an undo step. Passing
+   `"drag": "<key>"` merges a continuous gesture into one step;
+5. hands the new project to the renderer.
+
+## Audio
+
+One `Renderer` serves the audio callback and offline export, so what you hear is what you export.
+Per block it advances the playhead in ticks, starts a voice for every note whose start falls in the
+block (sample-accurately, wrapping at the loop point), renders voices into their insert's buffer,
+runs each insert's effect chain, and sums into the master. Meters are per-insert block peaks.
+
+## UI and automation
+
+The UI reads the session and dispatches commands; it owns only view state (zoom, scroll, the drag in
+progress). Every control is painted and hit-tested through `widgets::hit`, which registers an
+automation id and rectangle each frame. The control channel exposes commands, state, that id list,
+and synthetic pointer and keyboard input, so an agent can do anything a person can, and verify it
+with `engine.inspect` or a screenshot. See [agents.md](agents.md).

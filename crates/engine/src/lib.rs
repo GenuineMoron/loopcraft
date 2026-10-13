@@ -12,6 +12,7 @@ use loopcraft_project::{PluginKind, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub mod catalog;
 mod commands;
 pub mod demo;
 

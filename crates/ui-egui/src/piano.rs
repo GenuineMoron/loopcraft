@@ -2,7 +2,7 @@
 //! move, drag the right edge to resize, right-click to delete; the lane at the bottom edits
 //! velocity. Other channels' notes show through as ghosts.
 
-use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use loopcraft_project::{Note, STEP};
 use serde_json::json;
 
@@ -116,17 +116,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         let key_rect = Rect::from_min_size(pos2(keys.left(), y), vec2(KEYS_W, KEY_H));
         let sounding = app.piano.previewing == Some((channel, key as u8));
-        k.rect_filled(
-            key_rect.shrink2(vec2(0.0, 0.5)),
-            0.0,
-            if sounding {
-                t::ACCENT
-            } else if is_black(key) {
-                BLACK_KEY
-            } else {
-                WHITE_KEY
-            },
-        );
+        // White rows span the keyboard; black keys are shorter and sit on top, like the real thing.
+        let white = key_rect.shrink2(vec2(0.0, 0.5));
+        k.rect_filled(white, 0.0, if sounding && !is_black(key) { t::ACCENT } else { WHITE_KEY });
+        k.rect_filled(Rect::from_min_max(pos2(white.right() - 3.0, white.top()), white.max), 0.0, egui::Color32::from_black_alpha(40));
+        if is_black(key) {
+            let black = Rect::from_min_size(white.min, vec2(KEYS_W * 0.62, white.height()));
+            widgets::raised(&k, black, 1.0, if sounding { t::ACCENT } else { BLACK_KEY }, false);
+        }
         if key % 12 == 0 {
             k.text(key_rect.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, key_name(key as u8), font(9.0), t::TEXT_DARK);
         }
@@ -134,7 +131,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     // Time lines and ruler.
     let r = p.with_clip_rect(ruler);
-    r.rect_filled(ruler, 0.0, t::RULER);
+    widgets::shade(&r, ruler, widgets::tint(t::RULER, 0.08), widgets::tint(t::RULER, -0.1));
     let bar = project.bar_ticks();
     let first = (scroll / STEP as f32).floor().max(0.0) as u32;
     for step in first..first + (grid.width() / (STEP as f32 * ppt)).ceil() as u32 + 1 {
@@ -168,8 +165,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     for (i, n) in notes.iter().enumerate() {
         let nr = note_rect(n);
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
-        g.rect_filled(nr, 2.0, color.gamma_multiply(0.55 + 0.45 * n.vel));
-        g.rect_stroke(nr, 2.0, line(t::BORDER), StrokeKind::Inside);
+        widgets::raised(&g, nr, 2.0, color.gamma_multiply(0.55 + 0.45 * n.vel), false);
         if nr.width() > 26.0 {
             g.with_clip_rect(nr.intersect(grid)).text(nr.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, key_name(n.key), font(9.0), t::TEXT_DARK);
         }

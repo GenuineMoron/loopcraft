@@ -60,7 +60,8 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
         Sense::hover(),
     );
     let p = ui.painter().clone();
-    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK);
+    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, widgets::tint(t::RACK, -0.1));
+    widgets::shade(&p, rect.shrink2(vec2(0.0, 4.0)), widgets::tint(t::RACK, 0.06), widgets::tint(t::RACK, -0.1));
     let tag = format!("plugin.{target:?}");
     let mut top = rect.top() + 6.0;
 
@@ -116,7 +117,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
             String::new()
         };
         p.text(pos2(cell.center().x, cell.top() + 48.0), Align2::CENTER_CENTER, d.name, font(10.0), t::TEXT);
-        p.text(pos2(cell.center().x, cell.top() + 61.0), Align2::CENTER_CENTER, shown, font(9.0), t::TEXT_DARK);
+        p.text(pos2(cell.center().x, cell.top() + 61.0), Align2::CENTER_CENTER, shown, font(9.0), t::TEXT_DIM);
         if let Some(v) = new {
             let (command, mut params) = param_command(target);
             params["param"] = json!(d.id);

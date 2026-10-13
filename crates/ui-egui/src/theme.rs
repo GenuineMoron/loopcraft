@@ -1,5 +1,6 @@
-//! Design tokens: every colour and metric the panels use. The palette is our own slate-and-amber
-//! scheme, chosen by eye for a dense, dark music workstation.
+//! Design tokens: every colour and metric the panels use. LoopCraft's look is its own: neutral
+//! near-black surfaces, a cyan accent with a violet second voice, soft depth. It is deliberately not
+//! modelled on any other workstation's skin (AGENTS.md §2).
 
 use egui::{Color32, Stroke};
 
@@ -7,43 +8,45 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-pub const TOOLBAR: Color32 = rgb(84, 94, 103);
-pub const INSET: Color32 = rgb(52, 60, 67);
-pub const INSET_DARK: Color32 = rgb(38, 45, 51);
-pub const WORKSPACE: Color32 = rgb(72, 82, 91);
-pub const WINDOW: Color32 = rgb(46, 55, 62);
-pub const WINDOW_TITLE: Color32 = rgb(58, 68, 76);
-pub const BORDER: Color32 = rgb(28, 34, 39);
-pub const TEXT: Color32 = rgb(214, 221, 226);
-pub const TEXT_DIM: Color32 = rgb(146, 158, 167);
-pub const TEXT_DARK: Color32 = rgb(30, 36, 41);
-pub const ACCENT: Color32 = rgb(246, 160, 62);
-pub const LED: Color32 = rgb(150, 226, 66);
-pub const LED_OFF: Color32 = rgb(58, 70, 62);
-pub const RECORD: Color32 = rgb(226, 78, 70);
+pub const TOOLBAR: Color32 = rgb(31, 34, 42);
+pub const INSET: Color32 = rgb(22, 24, 30);
+pub const INSET_DARK: Color32 = rgb(14, 16, 20);
+pub const WORKSPACE: Color32 = rgb(17, 19, 24);
+pub const WINDOW: Color32 = rgb(27, 30, 37);
+pub const WINDOW_TITLE: Color32 = rgb(39, 43, 53);
+pub const BORDER: Color32 = rgb(9, 10, 13);
+pub const TEXT: Color32 = rgb(228, 232, 240);
+pub const TEXT_DIM: Color32 = rgb(128, 137, 152);
+pub const TEXT_DARK: Color32 = rgb(10, 13, 17);
+pub const ACCENT: Color32 = rgb(46, 200, 224);
+pub const LED: Color32 = rgb(84, 230, 196);
+pub const LED_OFF: Color32 = rgb(34, 42, 48);
+pub const RECORD: Color32 = rgb(255, 92, 96);
 
-pub const RACK: Color32 = rgb(92, 103, 113);
-pub const RACK_BUTTON: Color32 = rgb(122, 134, 144);
-pub const STEP_A: Color32 = rgb(78, 88, 96);
-pub const STEP_B: Color32 = rgb(108, 76, 78);
-pub const STEP_A_ON: Color32 = rgb(222, 229, 233);
-pub const STEP_B_ON: Color32 = rgb(240, 204, 204);
+pub const RACK: Color32 = rgb(33, 36, 45);
+pub const RACK_BUTTON: Color32 = rgb(56, 62, 76);
+pub const BUTTON: Color32 = rgb(46, 51, 62);
+pub const KNOB: Color32 = rgb(60, 66, 80);
+pub const STEP_A: Color32 = rgb(46, 51, 62);
+pub const STEP_B: Color32 = rgb(62, 68, 83);
+pub const STEP_A_ON: Color32 = rgb(46, 200, 224);
+pub const STEP_B_ON: Color32 = rgb(150, 132, 255);
 
-pub const GRID: Color32 = rgb(44, 58, 66);
-pub const GRID_ALT: Color32 = rgb(49, 64, 72);
-pub const GRID_BLACK_KEY: Color32 = rgb(38, 50, 57);
-pub const GRID_LINE: Color32 = rgb(36, 47, 54);
-pub const GRID_BAR: Color32 = rgb(24, 32, 37);
-pub const TRACK_HEADER: Color32 = rgb(98, 110, 121);
-pub const RULER: Color32 = rgb(40, 50, 57);
-pub const PLAYHEAD: Color32 = rgb(140, 232, 96);
+pub const GRID: Color32 = rgb(21, 23, 29);
+pub const GRID_ALT: Color32 = rgb(25, 28, 35);
+pub const GRID_BLACK_KEY: Color32 = rgb(16, 18, 23);
+pub const GRID_LINE: Color32 = rgb(32, 35, 44);
+pub const GRID_BAR: Color32 = rgb(52, 57, 70);
+pub const TRACK_HEADER: Color32 = rgb(39, 43, 53);
+pub const RULER: Color32 = rgb(27, 30, 37);
+pub const PLAYHEAD: Color32 = rgb(46, 200, 224);
 
-pub const MIXER: Color32 = rgb(46, 55, 62);
-pub const MIXER_SELECTED: Color32 = rgb(62, 74, 83);
-pub const FADER_SLOT: Color32 = rgb(24, 30, 34);
-pub const FADER_CAP: Color32 = rgb(206, 213, 218);
-pub const METER_LOW: Color32 = rgb(120, 214, 72);
-pub const METER_HIGH: Color32 = rgb(240, 150, 60);
+pub const MIXER: Color32 = rgb(27, 30, 37);
+pub const MIXER_SELECTED: Color32 = rgb(41, 46, 58);
+pub const FADER_SLOT: Color32 = rgb(11, 12, 15);
+pub const FADER_CAP: Color32 = rgb(204, 210, 220);
+pub const METER_LOW: Color32 = rgb(84, 230, 196);
+pub const METER_HIGH: Color32 = rgb(255, 196, 84);
 
 pub const TOOLBAR_H: f32 = 62.0;
 pub const BROWSER_W: f32 = 220.0;
@@ -60,13 +63,26 @@ pub fn font(size: f32) -> egui::FontId {
     egui::FontId::proportional(size)
 }
 
+/// The operating system's own UI typeface, read from the system at run time. It is never bundled:
+/// these fonts are proprietary (AGENTS.md §1), so platforms without one use egui's default.
+fn system_ui_font() -> Option<Vec<u8>> {
+    let windows = std::env::var("WINDIR").unwrap_or_else(|_| "C:/Windows".into());
+    [format!("{windows}/Fonts/segoeui.ttf"), "/System/Library/Fonts/SFNS.ttf".into()].iter().find_map(|path| std::fs::read(path).ok())
+}
+
 pub fn install(ctx: &egui::Context) {
+    if let Some(bytes) = system_ui_font() {
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert("system-ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "system-ui".into());
+        ctx.set_fonts(fonts);
+    }
     let mut v = egui::Visuals::dark();
     v.panel_fill = WORKSPACE;
     v.window_fill = WINDOW;
     v.window_stroke = line(BORDER);
-    v.window_corner_radius = egui::CornerRadius::same(4);
-    v.menu_corner_radius = egui::CornerRadius::same(3);
+    v.window_corner_radius = egui::CornerRadius::same(8);
+    v.menu_corner_radius = egui::CornerRadius::same(6);
     v.override_text_color = Some(TEXT);
     v.extreme_bg_color = INSET_DARK;
     v.selection.bg_fill = ACCENT.gamma_multiply(0.6);

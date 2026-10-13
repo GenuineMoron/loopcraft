@@ -268,7 +268,8 @@ impl LoopcraftApp {
 
     fn toolbar(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(rect, 0.0, t::TOOLBAR);
+        widgets::shade(&p, rect, widgets::tint(t::TOOLBAR, 0.07), widgets::tint(t::TOOLBAR, -0.1));
+        p.line_segment([rect.left_top() + vec2(0.0, 0.5), rect.right_top() + vec2(0.0, 0.5)], t::line(widgets::tint(t::TOOLBAR, 0.2)));
         p.line_segment([rect.left_bottom(), rect.right_bottom()], t::line(t::BORDER));
         let row = |i: usize| Rect::from_min_size(pos2(rect.left() + 6.0, rect.top() + 4.0 + 29.0 * i as f32), vec2(rect.width() - 12.0, 26.0));
         let (top, bottom) = (row(0), row(1));
@@ -286,11 +287,11 @@ impl LoopcraftApp {
         };
         let mode = slot(46.0);
         let resp = widgets::hit(self, ui, "transport.mode", mode, Sense::click(), "Pattern / song mode (L)");
-        p.rect_filled(mode, 3.0, t::INSET_DARK);
+        widgets::sunken(&p, mode, 3.0, t::INSET_DARK);
         for (i, (text, on)) in [("PAT", !self.session.song_mode), ("SONG", self.session.song_mode)].into_iter().enumerate() {
             let half = Rect::from_min_size(pos2(mode.left(), mode.top() + 13.0 * i as f32), vec2(mode.width(), 13.0)).shrink(1.0);
             if on {
-                p.rect_filled(half, 2.0, t::ACCENT);
+                widgets::raised(&p, half, 2.0, t::ACCENT, false);
             }
             p.text(half.center(), Align2::CENTER_CENTER, text, t::font(9.0), if on { t::TEXT_DARK } else { t::TEXT_DIM });
         }
@@ -425,7 +426,7 @@ impl LoopcraftApp {
         self.shortcuts(&ctx);
         let full = ui.max_rect();
         let (bar, mut ws) = full.split_top_bottom_at_y(full.top() + t::TOOLBAR_H);
-        ui.painter().rect_filled(ws, 0.0, t::WORKSPACE);
+        widgets::shade(ui.painter(), ws, t::WORKSPACE, widgets::tint(t::WORKSPACE, -0.12));
         if self.session.view.browser {
             let (side, rest) = ws.split_left_right_at_x(ws.left() + t::BROWSER_W);
             ws = rest;

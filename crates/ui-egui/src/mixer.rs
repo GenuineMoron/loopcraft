@@ -3,7 +3,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use egui::{Align2, Rect, Sense, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use loopcraft_engine::Session;
 use loopcraft_project::PluginKind;
 use serde_json::json;
@@ -59,17 +59,21 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     let p = ui.painter().clone();
     let selected = app.session.insert == i;
     let id = |what: &str| format!("mixer.{i}.{what}");
-    p.rect_filled(rect.shrink2(vec2(0.5, 0.0)), 0.0, if selected { t::MIXER_SELECTED } else { t::MIXER });
+    let base = if selected { t::MIXER_SELECTED } else { t::MIXER };
+    widgets::shade(&p, rect.shrink2(vec2(0.5, 0.0)), widgets::tint(base, 0.07), widgets::tint(base, -0.12));
+    p.line_segment([rect.left_top() + vec2(1.0, 0.0), rect.left_bottom() + vec2(1.0, 0.0)], line(egui::Color32::from_white_alpha(14)));
     p.line_segment([rect.right_top(), rect.right_bottom()], line(t::BORDER));
 
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), 86.0));
     if widgets::hit(app, ui, &id("select"), head, Sense::click(), "Mixer track: click to select and see its effects").clicked() {
         app.exec("mixer.select", json!({"insert": i}));
     }
-    p.rect_filled(
+    widgets::raised(
+        &p,
         Rect::from_min_size(rect.min, vec2(rect.width(), 16.0)).shrink(1.0),
         2.0,
         if selected { t::LED.gamma_multiply(0.75) } else { t::rgb_of(ins.color).gamma_multiply(0.8) },
+        false,
     );
     p.text(
         pos2(rect.center().x, rect.top() + 8.0),
@@ -116,24 +120,21 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
         return;
     }
     let slot = Rect::from_min_max(pos2(travel.left() + 6.0, travel.top()), pos2(travel.left() + 9.0, travel.bottom()));
-    p.rect_filled(slot, 1.0, t::FADER_SLOT);
+    widgets::sunken(&p, slot.expand2(vec2(1.0, 0.0)), 1.0, t::FADER_SLOT);
     widgets::meter(&p, Rect::from_min_max(pos2(travel.right() - 9.0, travel.top()), travel.right_bottom()), app.meters.get(i).copied().unwrap_or_default());
     let fader = Rect::from_min_max(travel.min, pos2(travel.right() - 11.0, travel.bottom()));
     let resp = widgets::hit(app, ui, &id("volume"), fader, Sense::click_and_drag(), "Mixer track volume: drag, double-click to reset");
     let pos = gain_to_fader(ins.volume);
     let cap = Rect::from_center_size(pos2(slot.center().x, travel.bottom() - 5.0 - (travel.height() - 10.0) * pos), vec2(15.0, 10.0));
-    p.rect_filled(
-        cap,
-        2.0,
-        if i == 0 {
-            t::LED
-        } else if resp.hovered() || resp.dragged() {
-            t::TEXT
-        } else {
-            t::FADER_CAP
-        },
-    );
-    p.rect_stroke(cap, 2.0, line(t::BORDER), StrokeKind::Inside);
+    p.rect_filled(cap.translate(vec2(0.0, 2.0)), 2.0, egui::Color32::from_black_alpha(80));
+    let cap_color = if i == 0 {
+        t::LED
+    } else if resp.hovered() || resp.dragged() {
+        t::TEXT
+    } else {
+        t::FADER_CAP
+    };
+    widgets::raised(&p, cap, 2.0, cap_color, false);
     p.line_segment([cap.left_center() + vec2(2.0, 0.0), cap.right_center() - vec2(2.0, 0.0)], line(t::BORDER));
     let new = if resp.double_clicked() {
         Some(0.8)
@@ -176,8 +177,11 @@ fn effects(app: &mut LoopcraftApp, ui: &Ui, rect: Rect) {
             Sense::click(),
             if slot.is_some() { "Effect: click to open, right-click to remove" } else { "Empty slot: click to add an effect" },
         );
-        p.rect_filled(row, 2.0, if resp.hovered() { t::WINDOW_TITLE } else { t::WINDOW });
-        p.rect_stroke(row, 2.0, line(t::BORDER), StrokeKind::Inside);
+        if slot.is_some() {
+            widgets::button_face(&p, row, &resp, t::BUTTON, false);
+        } else {
+            widgets::sunken(&p, row, 2.0, if resp.hovered() { t::WINDOW } else { t::INSET_DARK });
+        }
         match slot {
             Some(fx) => {
                 let led = Rect::from_center_size(pos2(row.left() + 10.0, row.center().y), vec2(11.0, 11.0));

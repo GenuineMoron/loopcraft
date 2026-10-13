@@ -9,8 +9,5 @@ docs/brand/LICENSE-brand.txt.
 
 Third-party material
 
-This product bundles third-party material under its own licenses, listed below. The per-file
-list (author, source, license) is in <ATTRIBUTION FILE>.
-
-<- one line per bundled third-party asset family: name (path) — license. See <license file>.>
-<- or, if nothing third-party is bundled: "None: every bundled asset is original to LoopCraft.">
+None: every bundled asset is original to LoopCraft. The per-file list (author, source, license)
+is in ATTRIBUTION.md.

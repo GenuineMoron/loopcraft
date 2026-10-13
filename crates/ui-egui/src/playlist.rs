@@ -99,7 +99,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let first_bar = (scroll / bar as f32).floor().max(0.0) as u32;
     let bars_visible = (grid.width() / (bar as f32 * ppt)).ceil() as u32 + 1;
     let r = p.with_clip_rect(ruler);
-    r.rect_filled(ruler, 0.0, t::RULER);
+    widgets::shade(&r, ruler, widgets::tint(t::RULER, 0.08), widgets::tint(t::RULER, -0.1));
     // Thin the bar numbers out when zoomed far out.
     let label_every = ((36.0 / (bar as f32 * ppt)).ceil() as u32).max(1);
     for b in first_bar..first_bar + bars_visible {
@@ -130,7 +130,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             continue;
         }
         let head = Rect::from_min_size(pos2(heads.left(), y), vec2(HEAD_W, TRACK_H));
-        h.rect_filled(head.shrink2(vec2(0.0, 0.5)), 0.0, t::TRACK_HEADER);
+        widgets::shade(&h, head.shrink2(vec2(0.0, 0.5)), widgets::tint(t::TRACK_HEADER, 0.08), widgets::tint(t::TRACK_HEADER, -0.1));
+        h.line_segment([head.left_top() + vec2(0.0, 1.0), head.right_top() + vec2(0.0, 1.0)], line(widgets::tint(t::TRACK_HEADER, 0.2)));
         h.rect_filled(Rect::from_min_size(head.min, vec2(4.0, TRACK_H)), 0.0, t::rgb_of(track.color));
         let name = if track.name.is_empty() { format!("Track {}", i + 1) } else { track.name.clone() };
         widgets::label(
@@ -162,11 +163,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let muted = clip.muted || project.tracks.get(clip.track).is_some_and(|tr| tr.muted);
         let body = if muted { color.gamma_multiply(0.3) } else { color.gamma_multiply(0.55) };
         g.rect_filled(cr, 3.0, body);
+        widgets::shade(&g, cr.shrink(1.0), widgets::tint(body, 0.1), widgets::tint(body, -0.18));
         g.rect_filled(
             Rect::from_min_size(cr.min, vec2(cr.width(), 10.0)),
             egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 },
             if muted { color.gamma_multiply(0.5) } else { color },
         );
+        g.line_segment([cr.left_top() + vec2(2.0, 1.5), cr.right_top() + vec2(-2.0, 1.5)], line(egui::Color32::from_white_alpha(if muted { 20 } else { 70 })));
         g.rect_stroke(cr, 3.0, line(t::BORDER), StrokeKind::Inside);
         g.with_clip_rect(cr.intersect(grid)).text(cr.min + vec2(4.0, 5.0), Align2::LEFT_CENTER, name, font(9.0), t::TEXT_DARK);
         if let ClipSource::Pattern { index } = clip.source
