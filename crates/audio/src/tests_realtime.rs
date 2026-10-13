@@ -87,11 +87,10 @@ fn played(r: &mut Renderer, block: usize, frames: usize) -> AudioBuffer {
     out
 }
 
-/// Fingerprints taken from the engine as it was before the realtime path stopped allocating and
-/// waiting (it cloned the project per automated block, made scratch per block and effect chains in
-/// the callback): the offline render, then four seconds of looping playback per block size.
-const OFFLINE: u64 = 0xc8d4_3db2_18c1_3a61;
-const LOOPING: [(usize, u64); 3] = [(64, 0x64b0_60e8_aa74_f622), (256, 0x49c7_3dd3_2a2f_d4a7), (1024, 0x0262_55e6_a3d3_389c)];
+/// Fingerprints of the offline render, then of four seconds of looping playback per block size.
+/// They held through the realtime rework and were last re-taken when the plucked string was tuned.
+const OFFLINE: u64 = 0x4f04_ecdb_3e0c_0079;
+const LOOPING: [(usize, u64); 3] = [(64, 0xbe7e_f2c9_f155_1a82), (256, 0xdf65_dfa4_4355_e7e3), (1024, 0xa1ae_e999_7d20_fd62)];
 /// Sines, exponentials and powers come from the platform's maths library, so the last bit is
 /// only the same where the fingerprints were taken.
 const PINNED: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));

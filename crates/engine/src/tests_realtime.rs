@@ -8,10 +8,10 @@ use serde_json::json;
 
 use crate::Session;
 
-/// The fingerprint of the demo song's offline render before the realtime path stopped allocating
-/// and waiting. Sines and exponentials come from the platform's maths library, so the last bit
+/// The fingerprint of the demo song's offline render, last re-taken when the plucked string was
+/// tuned. Sines and exponentials come from the platform's maths library, so the last bit
 /// is only the same where it was taken.
-const DEMO: u64 = 0xb30f_7c79_1d2d_4857;
+const DEMO: u64 = 0xa271_bac9_253a_b8d2;
 const PINNED: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));
 
 #[test]

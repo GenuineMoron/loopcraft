@@ -35,3 +35,29 @@ fn a_trimmed_reversed_clip_plays_what_it_shows_backwards() {
     }
     assert!(forwards[RATE + 400..].iter().chain(&backwards[RATE + 400..]).all(|s| s.abs() < 1e-3), "nothing plays past what the clip shows");
 }
+
+/// The pitch of a signal by its strongest autocorrelation lag near `expect` Hz, in cents off it.
+fn cents_off(x: &[f32], rate: f32, expect: f32) -> f32 {
+    let score = |lag: usize| x.iter().zip(&x[lag..]).map(|(a, b)| f64::from(a * b)).sum::<f64>();
+    let centre = (rate / expect).round() as usize;
+    let best = (centre - 3..=centre + 3).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(centre);
+    // A parabola through the peak and its neighbours finds the lag between samples.
+    let (l, m, r) = (score(best - 1), score(best), score(best + 1));
+    let lag = best as f64 + 0.5 * (l - r) / (l - 2.0 * m + r);
+    (1200.0 * (f64::from(rate) / lag / f64::from(expect)).log2()) as f32
+}
+
+#[test]
+fn the_plucked_string_plays_in_tune() {
+    for (key, damp) in [(48, 0.3), (60, 0.3), (72, 0.3), (84, 0.3), (72, 0.0), (72, 1.0)] {
+        let mut p = Project::default();
+        let plugin = loopcraft_project::Plugin::new(loopcraft_project::PluginKind::Pluck);
+        let ch = p.add_channel(loopcraft_project::Channel { plugin, ..Default::default() });
+        p.channels[ch].plugin.set(1, damp);
+        let id = p.channels[ch].id;
+        p.patterns[0].notes = [(id, vec![loopcraft_project::Note { key, len: PPQ * 4, ..Default::default() }])].into();
+        let out = render_offline(Arc::new(p), Arc::new(SampleBank::new()), 48000, PlayMode::Pattern(0), 0.0);
+        let cents = cents_off(&out.channels[0][4800..28800], 48000.0, loopcraft_dsp::note_hz(f32::from(key) - 60.0));
+        assert!(cents.abs() < 4.0, "key {key} at damping {damp}: {cents} cents off");
+    }
+}

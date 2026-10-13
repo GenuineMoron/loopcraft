@@ -261,6 +261,8 @@ enum Source {
         idx: usize,
         feedback: f32,
         damp: f32,
+        /// Steps of the string per frame at the note's own pitch (near 1): what tunes the loop.
+        rate: f32,
         last: f32,
         /// How far the output is between the string's last two steps (0..1), and those steps.
         phase: f32,
@@ -534,7 +536,14 @@ impl Voice {
                 (Source::Wavetable(Scanner::new(p, note_hz(semis) / sr, sr)?, filter), adsr(wt::ATTACK, wt::DECAY, wt::SUSTAIN, wt::RELEASE))
             }
             PluginKind::Pluck => {
-                let len = ((sr / note_hz(semis).max(20.0)) as usize).clamp(2, MAX_LINE);
+                // The loop is not the line's length long: averaging two neighbours takes half a
+                // step off it and the damping filter adds its own delay. The line is cut to the
+                // nearest whole length and stepped at the rate that makes up the rest.
+                let (period, damp) = (sr / note_hz(semis).max(20.0), 0.1 + p.get(1) * 0.8);
+                let lag = damp * 0.5 / (1.0 - damp * 0.5) - 0.5;
+                let len = ((period - lag).round() as usize).clamp(2, MAX_LINE);
+                // A pitch out of all range leaves no period to divide by: the string then runs as cut.
+                let rate = Some((len as f32 + lag) / period).filter(|r| r.is_finite()).map_or(1.0, |r| r.clamp(0.5, 2.0));
                 let mut noise = Noise(u32::from(key) * 7919 + 1);
                 let mut line = spare.lines.pop().unwrap_or_else(|| {
                     spare.made += 1;
@@ -543,10 +552,7 @@ impl Voice {
                 line.clear();
                 line.extend((0..len).map(|_| noise.next()));
                 let env = Env::new(Adsr { attack: 0.0, decay: 1.0, sustain: 1.0, release: 0.08 + p.get(0) * 1.5 }, sr);
-                (
-                    Source::Pluck { line, idx: 0, feedback: 0.985 + p.get(0) * 0.0145, damp: 0.1 + p.get(1) * 0.8, last: 0.0, phase: 0.0, out: (0.0, 0.0) },
-                    Some(env),
-                )
+                (Source::Pluck { line, idx: 0, feedback: 0.985 + p.get(0) * 0.0145, damp, rate, last: 0.0, phase: 0.0, out: (0.0, 0.0) }, Some(env))
             }
             PluginKind::Fm => (Source::Fm { carrier: 0.0, modulator: 0.0, inc: note_hz(semis) / sr, ratio: p.get(0), amount: p.get(1) }, adsr(2, 3, 4, 5)),
             PluginKind::SuperSaw => {
@@ -864,11 +870,11 @@ impl Source {
                 let x = oscs.iter_mut().map(|(osc, inc)| osc.next(Wave::Saw, *inc * bend)).sum::<f32>() * 0.16;
                 filter.0.process(x, filter.1, filter.2).0
             }
-            Source::Pluck { line, idx, feedback, damp, last, phase, out } => {
+            Source::Pluck { line, idx, feedback, damp, rate, last, phase, out } => {
                 // The string takes `bend` steps a frame (at most 2^(MAX_BEND/12)); the output is
                 // read between its last two.
                 let n = line.len();
-                *phase += bend;
+                *phase += bend * *rate;
                 while *phase >= 1.0 {
                     *phase -= 1.0;
                     let cur = line.get(*idx).copied().unwrap_or(0.0);
