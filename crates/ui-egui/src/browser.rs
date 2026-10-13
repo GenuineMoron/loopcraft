@@ -1,8 +1,13 @@
-//! The browser: tabs over a tree of the current project and the plugin database. Rows are bare
-//! lettering with a small icon; the row under the pointer lights up. Clicking a folder opens or
-//! closes it, an instrument adds a channel, an effect goes onto the selected mixer track.
+//! The browser: tabs and a search field over a tree of the current project, the plugin database
+//! and the user's folders. Rows are bare lettering with a small icon; the row under the pointer
+//! lights up. Clicking a folder opens or closes it, an instrument adds a channel, an effect goes
+//! onto the selected mixer track, an audio file is auditioned (and loaded on a double-click).
+//! With the pointer over the browser the arrow keys walk the rows and Enter loads.
 
-use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use std::path::Path;
+
+use egui::{Color32, Key, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use loopcraft_engine::{library, presets};
 use loopcraft_project::PluginKind;
 use serde_json::{Value, json};
 
@@ -14,6 +19,8 @@ const HISTORY: Color32 = Color32::from_rgb(214, 170, 200);
 const FILES: Color32 = Color32::from_rgb(170, 200, 214);
 /// How deep the file tree goes before a folder has to be added on its own.
 const MAX_DEPTH: usize = 8;
+/// File matches one search shows; past that it asks for a narrower one.
+const MAX_FOUND: usize = 300;
 const ROW: f32 = 23.0;
 const INDENT: f32 = 15.0;
 /// Section tints: each kind of content keeps its colour down the tree.
@@ -22,6 +29,7 @@ const PATTERNS: Color32 = Color32::from_rgb(150, 212, 160);
 const CHANNELS: Color32 = Color32::from_rgb(236, 196, 120);
 const PLUGINS: Color32 = Color32::from_rgb(196, 166, 232);
 const EFFECTS: Color32 = Color32::from_rgb(132, 190, 236);
+const REVEAL: &str = "Show in file manager";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Glyph {
@@ -33,6 +41,8 @@ enum Glyph {
     Audio,
     Add,
     History,
+    None,
+    Star,
 }
 
 /// A small original pictogram at `c`, about 12 px across.
@@ -78,6 +88,11 @@ fn glyph(p: &egui::Painter, kind: Glyph, c: Pos2, color: Color32) {
             p.line_segment([c - vec2(4.5, 0.0), c + vec2(4.5, 0.0)], stroke);
             p.line_segment([c - vec2(0.0, 4.5), c + vec2(0.0, 4.5)], stroke);
         }
+        Glyph::None => {}
+        Glyph::Star => {
+            let point = |i: usize| c + egui::Vec2::angled((i as f32 * 36.0 - 90.0).to_radians()) * if i.is_multiple_of(2) { 5.0 } else { 2.2 };
+            p.add(egui::Shape::closed_line((0..10).map(point).collect(), stroke));
+        }
         Glyph::Effect => {
             let points: Vec<Pos2> =
                 [(-6.0, 0.0), (-3.5, -4.0), (-1.0, 4.0), (1.5, -4.0), (4.0, 4.0), (6.0, 0.0)].into_iter().map(|(x, y)| c + vec2(x, y)).collect();
@@ -86,37 +101,537 @@ fn glyph(p: &egui::Painter, kind: Glyph, c: Pos2, color: Color32) {
     }
 }
 
+/// A folder entry: name, path and kind ("folder", "audio", "midi" or "project").
+type Entry = (String, String, String);
+
+/// The entries in a `browser.list` or `browser.search` reply that are on disk.
+fn entries(list: &Value) -> Vec<Entry> {
+    let field = |e: &Value, key: &str| Some(e[key].as_str()?.to_string());
+    list.as_array().into_iter().flatten().filter_map(|e| Some((field(e, "name")?, field(e, "path")?, field(e, "kind")?))).collect()
+}
+
+/// The files one search found. The walk through the folders is made once, when the query or the
+/// folders change, never per frame.
+#[derive(Clone, Default)]
+struct Found {
+    query: String,
+    roots: Vec<String>,
+    files: Vec<Entry>,
+    truncated: bool,
+}
+
+/// What the browser keeps between frames, in egui's memory under [`State::id`].
+#[derive(Clone, Default)]
+struct State {
+    query: String,
+    /// The automation id of the row the keyboard is on.
+    selected: String,
+    found: Option<Found>,
+    /// The file last auditioned and what its decode said about it, for the hint bar.
+    info: Option<(String, String)>,
+}
+
+impl State {
+    fn id() -> egui::Id {
+        egui::Id::new("browser.state")
+    }
+}
+
+/// What a row is, which decides what clicks, keys and its right-click menu do.
+enum Kind {
+    /// A section of the tree, by its key in `browser_closed`.
+    Folder(&'static str),
+    /// A folder on disk; the ones the user added (`root`) can be removed.
+    Dir {
+        path: String,
+        root: bool,
+    },
+    /// A file on disk: its path and kind.
+    File(String, String),
+    /// Runs a command; `menu` is what its right-click menu calls that (no menu when empty).
+    Run {
+        command: &'static str,
+        params: Value,
+        menu: &'static str,
+    },
+    AddFolder,
+    /// Lettering only.
+    Note,
+}
+
+struct Node {
+    id: String,
+    depth: usize,
+    glyph: Glyph,
+    text: String,
+    tint: Color32,
+    /// The selected pattern or channel, or where the project stands in its history.
+    current: bool,
+    kind: Kind,
+}
+
+/// What was done to a row.
+#[derive(Clone, Copy)]
+enum Act {
+    /// The keyboard selection moved onto it.
+    Arrive,
+    Click,
+    /// A double-click or Enter.
+    Open,
+    Expand,
+    Collapse,
+    /// An item of its right-click menu, by label.
+    Menu(&'static str),
+}
+
+/// The rows of the tree, top to bottom, as this frame shows them.
+struct Tree {
+    nodes: Vec<Node>,
+    /// What is searched for, trimmed and in lower case; empty shows everything.
+    query: String,
+    closed: Vec<&'static str>,
+}
+
+impl Tree {
+    /// Adds a row, unless a search is on and its lettering does not match.
+    fn leaf(&mut self, id: String, depth: usize, glyph: Glyph, text: &str, tint: Color32, current: bool, kind: Kind) {
+        if self.query.is_empty() || text.to_lowercase().contains(&self.query) {
+            self.nodes.push(Node { id, depth, glyph, text: text.to_string(), tint, current, kind });
+        }
+    }
+
+    /// Adds a row that is there whatever is searched for.
+    fn fixed(&mut self, id: String, depth: usize, glyph: Glyph, text: &str, tint: Color32, kind: Kind) {
+        self.nodes.push(Node { id, depth, glyph, text: text.to_string(), tint, current: false, kind });
+    }
+
+    /// Adds a section and says whether it is open; a search opens them all.
+    fn folder(&mut self, key: &'static str, depth: usize, title: &str, tint: Color32) -> bool {
+        let open = !self.query.is_empty() || !self.closed.contains(&key);
+        self.fixed(format!("browser.folder.{key}"), depth, Glyph::Folder { open }, title, tint, Kind::Folder(key));
+        open
+    }
+
+    /// Adds a file; `list` tells the places one file can show up in apart (the folder tree, the
+    /// favourites, the search results).
+    fn file(&mut self, list: &str, depth: usize, name: &str, path: &str, kind: &str) {
+        let (glyph, tint) = match kind {
+            "audio" => (Glyph::Audio, FILES),
+            "midi" => (Glyph::Pattern, PATTERNS),
+            _ => (Glyph::Generator, PROJECT),
+        };
+        self.leaf(format!("browser.{list}.{path}"), depth, glyph, name, tint, false, Kind::File(path.to_string(), kind.to_string()));
+    }
+
+    /// Adds a folder on disk and, when it is open, what was listed in it.
+    fn directory(&mut self, listing: &std::collections::HashMap<String, Vec<Entry>>, path: &str, name: &str, depth: usize, root: bool) {
+        let listed = listing.get(path);
+        self.fixed(format!("browser.dir.{path}"), depth, Glyph::Folder { open: listed.is_some() }, name, FILES, Kind::Dir { path: path.to_string(), root });
+        for (name, full, kind) in listed.into_iter().flatten() {
+            if kind != "folder" {
+                self.file("file", depth + 1, name, full, kind);
+            } else if depth < MAX_DEPTH {
+                self.directory(listing, full, name, depth + 1, false);
+            }
+        }
+    }
+
+    /// Drops the sections a search left empty: the ones with no deeper row kept after them.
+    fn prune(&mut self) {
+        let mut below = 0;
+        let mut keep: Vec<bool> = (self.nodes.iter().rev())
+            .map(|node| {
+                let kept = !matches!(node.kind, Kind::Folder(_)) || below > node.depth;
+                if kept {
+                    below = node.depth;
+                }
+                kept
+            })
+            .collect();
+        self.nodes.retain(|_| keep.pop().unwrap_or(true));
+    }
+}
+
+fn file_name(path: &str) -> &str {
+    Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path)
+}
+
+/// Builds the tree for the open tab; with a search on, only what matches it.
+fn tree(app: &mut LoopcraftApp, st: &mut State, favorites: &[String]) -> Vec<Node> {
+    let project = app.session.project.clone();
+    let tab = app.browser_tab;
+    let mut tree = Tree { nodes: Vec::new(), query: st.query.trim().to_lowercase(), closed: app.browser_closed.clone() };
+    let searching = !tree.query.is_empty();
+    let run = |command, params| Kind::Run { command, params, menu: "" };
+    if (tab == 0 || tab == 1) && tree.folder("project", 0, "Current project", PROJECT) {
+        if tree.folder("patterns", 1, "Patterns", PATTERNS) {
+            for (i, pat) in project.patterns.iter().enumerate() {
+                tree.leaf(
+                    format!("browser.pattern{i}"),
+                    2,
+                    Glyph::Pattern,
+                    &pat.name,
+                    PATTERNS,
+                    app.session.pattern == i,
+                    run("pattern.select", json!({"pattern": i})),
+                );
+            }
+        }
+        // Undo history: every step by name. Click one to return to just after it. A search is
+        // for things, not for what was done to them.
+        if !searching && tree.folder("history", 1, "History", HISTORY) {
+            let (undo, redo) = app.session.history();
+            let done = undo.len();
+            let step = |steps: i64| if steps == 0 { Kind::Note } else { run("edit.step", json!({"steps": steps})) };
+            tree.leaf("browser.history.start".into(), 2, Glyph::History, "Project as opened", HISTORY, done == 0, step(-(done as i64)));
+            for (i, label) in undo.iter().enumerate() {
+                tree.leaf(format!("browser.history.{i}"), 2, Glyph::History, label, HISTORY, i + 1 == done, step(-((done - 1 - i) as i64)));
+            }
+            for (j, label) in redo.iter().enumerate() {
+                tree.leaf(format!("browser.history.redo{j}"), 2, Glyph::History, label, t::TEXT_DIM().gamma_multiply(0.6), false, step(j as i64 + 1));
+            }
+        }
+        if tree.folder("channels", 1, "Channels", CHANNELS) {
+            for (i, ch) in project.channels.iter().enumerate() {
+                tree.leaf(
+                    format!("browser.channel{i}"),
+                    2,
+                    Glyph::Channel,
+                    &ch.name,
+                    CHANNELS,
+                    app.session.channel == i,
+                    run("channel.select", json!({"channel": i})),
+                );
+            }
+        }
+    }
+    if (tab == 0 || tab == 2) && tree.folder("plugins", 0, "Plugin database", PLUGINS) {
+        let look = |generator| if generator { (Glyph::Generator, PLUGINS) } else { (Glyph::Effect, EFFECTS) };
+        for (key, title, generators, command, menu) in [
+            ("generators", "Generators", true, "channel.add", "Add as channel"),
+            ("effects", "Effects", false, "mixer.addEffect", "Add to selected mixer track"),
+        ] {
+            let (icon, tint) = look(generators);
+            if tree.folder(key, 1, title, tint) {
+                for kind in PluginKind::ALL.iter().filter(|k| k.is_generator() == generators) {
+                    let params = json!({"kind": kind.id()});
+                    tree.leaf(format!("browser.plugin.{}", kind.id()), 2, icon, kind.label(), tint, false, Kind::Run { command, params, menu });
+                }
+            }
+        }
+        if tree.folder("presets", 1, "Presets", PLUGINS) {
+            for preset in presets::FACTORY {
+                // An instrument's preset goes to the selected channel, an effect's to the first
+                // such effect on the selected mixer track.
+                let (params, menu) = if preset.kind.is_generator() {
+                    (json!({"name": preset.name}), "Load into selected channel")
+                } else {
+                    let effects = project.mixer.get(app.session.insert).map(|insert| &insert.effects);
+                    let slot = effects.and_then(|fx| fx.iter().position(|slot| slot.plugin.kind == preset.kind)).unwrap_or(0);
+                    (json!({"name": preset.name, "slot": slot}), "Load into selected mixer track")
+                };
+                let (icon, tint) = look(preset.kind.is_generator());
+                let text = format!("{}: {}", preset.kind.label(), preset.name);
+                let id = format!("browser.preset.{}.{}", preset.kind.id(), preset.name);
+                tree.leaf(id, 2, icon, &text, tint, false, Kind::Run { command: "preset.apply", params, menu });
+            }
+        }
+    }
+    if (tab == 0 || tab == 3) && tree.folder("files", 0, "Files", FILES) {
+        if tree.folder("favorites", 1, "Favourites", t::ACCENT()) {
+            for path in favorites {
+                tree.file("favorite", 2, file_name(path), path, library::kind_of(Path::new(path)));
+            }
+        }
+        let roots = library::folders();
+        if searching {
+            if st.found.as_ref().is_none_or(|f| f.query != tree.query || f.roots != roots) {
+                let reply = app.exec("browser.search", json!({"query": tree.query, "limit": MAX_FOUND})).unwrap_or_default();
+                let (files, truncated) = (entries(&reply["matches"]), reply["truncated"] == true);
+                st.found = Some(Found { query: tree.query.clone(), roots, files, truncated });
+            }
+            let found = st.found.as_ref();
+            for (name, path, kind) in found.into_iter().flat_map(|f| &f.files) {
+                tree.file("found", 1, name, path, kind);
+            }
+            if found.is_some_and(|f| f.truncated) {
+                tree.fixed("browser.found.more".into(), 1, Glyph::None, "More in your folders: narrow the search", t::TEXT_DIM(), Kind::Note);
+            }
+        } else {
+            for root in &roots {
+                tree.directory(&app.browser_listing, root, file_name(root), 1, true);
+            }
+            tree.fixed("browser.addFolder".into(), 1, Glyph::Add, "Add a folder…", t::TEXT_DIM(), Kind::AddFolder);
+        }
+    }
+    if searching {
+        tree.prune();
+        if tree.nodes.is_empty() {
+            tree.fixed("browser.found.none".into(), 0, Glyph::None, "Nothing matches", t::TEXT_DIM(), Kind::Note);
+        }
+    }
+    tree.nodes
+}
+
 /// One row of the tree. The lettering and icon ease towards white under the pointer and step
-/// down a pixel while pressed.
-fn row(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, depth: usize, kind: Glyph, text: &str, tint: Color32, selected: bool, bold: bool) -> egui::Response {
+/// down a pixel while pressed; `cursor` rings the row the keyboard is on and `star` marks a
+/// favourite.
+fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: bool, hint: &str) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-    let resp = widgets::hit(app, ui, id, rect, Sense::click(), "");
+    let resp = widgets::hit(app, ui, &node.id, rect, if matches!(node.kind, Kind::Note) { Sense::hover() } else { Sense::click() }, hint);
     let p = ui.painter();
     let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered(), 0.1);
     let down = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
-    if selected {
+    if node.current {
         p.rect_filled(rect.shrink2(vec2(0.0, 1.0)), 3.0, Color32::from_white_alpha(16));
-        p.rect_filled(Rect::from_min_size(rect.left_top() + vec2(0.0, 3.0), vec2(2.5, rect.height() - 6.0)), 1.0, tint);
+        p.rect_filled(Rect::from_min_size(rect.left_top() + vec2(0.0, 3.0), vec2(2.5, rect.height() - 6.0)), 1.0, node.tint);
     }
-    let color = widgets::mix(tint, Color32::WHITE, if selected { 0.75 } else { lit * 0.8 });
-    let x = rect.left() + 8.0 + depth as f32 * INDENT;
-    glyph(p, kind, pos2(x + 7.0, rect.center().y + down), color);
-    let face = if bold { t::display(13.5) } else { font(13.0) };
-    p.with_clip_rect(rect).text(pos2(x + 20.0, rect.center().y + down), egui::Align2::LEFT_CENTER, text, face, color);
+    if cursor {
+        p.rect_stroke(rect.shrink2(vec2(1.0, 1.0)), 3.0, Stroke::new(1.0, t::ACCENT().gamma_multiply(0.75)), egui::StrokeKind::Inside);
+    }
+    let color = widgets::mix(node.tint, Color32::WHITE, if node.current { 0.75 } else { lit * 0.8 });
+    let x = rect.left() + 8.0 + node.depth as f32 * INDENT;
+    glyph(p, node.glyph, pos2(x + 7.0, rect.center().y + down), color);
+    let folder = matches!(node.kind, Kind::Folder(_) | Kind::Dir { .. });
+    let face = if folder { t::display(13.5) } else { font(13.0) };
+    let mut lettering = rect;
+    if star {
+        lettering.set_right(rect.right() - 20.0);
+        glyph(p, Glyph::Star, pos2(rect.right() - 11.0, rect.center().y), t::ACCENT());
+    }
+    p.with_clip_rect(lettering).text(pos2(x + 20.0, rect.center().y + down), egui::Align2::LEFT_CENTER, &node.text, face, color);
     resp
 }
 
-/// A folder row: returns whether it is open, toggling on click.
-fn folder(app: &mut LoopcraftApp, ui: &mut Ui, key: &'static str, depth: usize, title: &str, tint: Color32) -> bool {
-    let open = !app.browser_closed.contains(&key);
-    if row(app, ui, &format!("browser.folder.{key}"), depth, Glyph::Folder { open }, title, tint, false, true).clicked() {
-        if open {
-            app.browser_closed.push(key);
-        } else {
-            app.browser_closed.retain(|k| *k != key);
+/// A row's right-click menu: the item chosen, if one was.
+fn menu(resp: &egui::Response, kind: &Kind, favorite: bool) -> Option<&'static str> {
+    let items = match kind {
+        Kind::File(_, kind) => {
+            let own: &[&str] = match kind.as_str() {
+                "audio" => &["Preview", "Load into selected channel", "Add as new channel"],
+                "midi" => &["Import"],
+                _ => &["Open"],
+            };
+            let star = if favorite { "Remove from favourites" } else { "Add to favourites" };
+            // The web build has no file manager to show anything in.
+            [own, &[star], if cfg!(target_arch = "wasm32") { &[] } else { &[REVEAL] }].concat()
+        }
+        Kind::Dir { root: true, .. } => vec!["Rescan", "Remove folder"],
+        Kind::Dir { .. } => vec!["Rescan"],
+        Kind::Run { menu, .. } if !menu.is_empty() => vec![*menu],
+        _ => return None,
+    };
+    let mut chosen = None;
+    resp.context_menu(|ui| {
+        for item in items {
+            if ui.button(item).clicked() {
+                chosen = Some(item);
+                ui.close();
+            }
+        }
+    });
+    chosen
+}
+
+/// Opens the system file manager on a file, selected where the platform can do that.
+fn reveal(path: &str) -> std::io::Result<()> {
+    let (program, args) = if cfg!(windows) {
+        // The file manager there only follows backslashes.
+        ("explorer", vec!["/select,".to_string(), path.replace('/', "\\")])
+    } else if cfg!(target_os = "macos") {
+        ("open", vec!["-R".to_string(), path.to_string()])
+    } else {
+        ("xdg-open", vec![Path::new(path).parent().map_or_else(|| path.to_string(), |dir| dir.to_string_lossy().into_owned())])
+    };
+    let mut child = std::process::Command::new(program).args(args).spawn()?;
+    // Nobody waits for the file manager, but a child that has exited still has to be collected.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// Reads a folder on disk into the tree; one that cannot be read closes.
+fn list(app: &mut LoopcraftApp, path: &str) {
+    match app.exec("browser.list", json!({"path": path})) {
+        Some(listed) => app.browser_listing.insert(path.to_string(), entries(&listed["entries"])),
+        None => app.browser_listing.remove(path),
+    };
+}
+
+/// Auditions an audio file and keeps what its decode said about it for the hint bar.
+fn preview(app: &mut LoopcraftApp, st: &mut State, path: &str) {
+    st.info = app.exec("browser.preview", json!({"path": path})).map(|info| {
+        let channels = match info["channels"].as_u64() {
+            Some(1) => "mono".to_string(),
+            Some(2) => "stereo".to_string(),
+            n => format!("{} channels", n.unwrap_or(0)),
+        };
+        (path.to_string(), format!("{} · {:.2} s · {} Hz · {channels}", file_name(path), info["seconds"].as_f64().unwrap_or(0.0), info["sample_rate"]))
+    });
+}
+
+fn file(app: &mut LoopcraftApp, st: &mut State, path: &str, kind: &str, act: Act) {
+    match act {
+        Act::Open | Act::Menu("Add as new channel" | "Import" | "Open") => match kind {
+            "audio" => {
+                app.exec("browser.stopPreview", json!({}));
+                app.exec("file.importSample", json!({"path": path}));
+            }
+            "midi" => {
+                app.exec("file.importMidi", json!({"path": path}));
+            }
+            // Opening replaces the project: never over unsaved work from a stray double-click.
+            _ if app.session.dirty => app.status = "Save or discard your changes before opening another project".into(),
+            _ => {
+                app.exec("file.open", json!({"path": path}));
+            }
+        },
+        Act::Menu("Load into selected channel") => {
+            app.exec("channel.sample", json!({"path": path}));
+        }
+        Act::Menu("Add to favourites" | "Remove from favourites") => {
+            app.exec("browser.favorite", json!({"path": path}));
+        }
+        Act::Menu(REVEAL) => {
+            if let Err(e) = reveal(path) {
+                app.status = format!("{REVEAL}: {e}");
+            }
+        }
+        Act::Arrive | Act::Click | Act::Menu(_) if kind == "audio" => preview(app, st, path),
+        _ => {}
+    }
+}
+
+/// Does to a row what a click, a key or its menu asked for.
+fn apply(app: &mut LoopcraftApp, st: &mut State, node: &Node, act: Act) {
+    // Whether a folder that is `open` should be after `act`.
+    let wanted = |open: bool| match act {
+        Act::Expand => true,
+        Act::Collapse => false,
+        _ => !open,
+    };
+    let under = |dir: &String, path: &str| Path::new(dir).starts_with(path);
+    match (&node.kind, act) {
+        (Kind::File(path, kind), _) => file(app, st, path, kind, act),
+        (Kind::Run { command, params, .. }, Act::Click | Act::Open | Act::Menu(_)) => {
+            app.exec(command, params.clone());
+        }
+        (Kind::Dir { path, .. }, Act::Menu("Remove folder")) => {
+            app.exec("browser.removeFolder", json!({"path": path}));
+            app.browser_listing.retain(|dir, _| !under(dir, path));
+        }
+        // Rescan: everything open under it is read again, and so is the search.
+        (Kind::Dir { path, .. }, Act::Menu(_)) => {
+            let open: Vec<String> = app.browser_listing.keys().filter(|dir| under(dir, path)).cloned().collect();
+            for dir in open {
+                list(app, &dir);
+            }
+            st.found = None;
+        }
+        (Kind::Dir { path, .. }, Act::Click | Act::Open | Act::Expand | Act::Collapse) => {
+            let open = app.browser_listing.contains_key(path);
+            if wanted(open) == open {
+            } else if open {
+                app.browser_listing.remove(path);
+            } else {
+                list(app, path);
+            }
+        }
+        (Kind::Folder(key), Act::Click | Act::Open | Act::Expand | Act::Collapse) => {
+            let open = !app.browser_closed.contains(key);
+            if wanted(open) == open {
+            } else if open {
+                app.browser_closed.push(key);
+            } else {
+                app.browser_closed.retain(|k| k != key);
+            }
+        }
+        (Kind::AddFolder, Act::Click | Act::Open) => {
+            if let Some(path) = app.pick(crate::FileDialog::ExportFolder) {
+                app.exec("browser.addFolder", json!({"path": path}));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The search field under the tabs: typing narrows the tree, Esc or the cross clears it. Returns
+/// whether it has the keyboard.
+fn search(app: &mut LoopcraftApp, ui: &mut Ui, bar: Rect, st: &mut State, hovered: bool) -> bool {
+    let id = egui::Id::new("browser.search");
+    let p = ui.painter().clone();
+    p.rect_filled(bar, 0.0, t::INSET());
+    let well = bar.shrink2(vec2(6.0, 3.0));
+    widgets::sunken(&p, well, 3.0, t::INSET_DARK());
+    let lens = pos2(well.left() + 11.0, well.center().y - 1.0);
+    p.circle_stroke(lens, 3.5, Stroke::new(1.3, t::TEXT_DIM()));
+    p.line_segment([lens + vec2(2.6, 2.6), lens + vec2(5.5, 5.5)], Stroke::new(1.3, t::TEXT_DIM()));
+
+    // Tools ▸ Browser find puts the caret here, over everything, with what it was asked to look for.
+    let find = library::take_find();
+    if let Some(query) = &find {
+        app.browser_tab = 0;
+        if !query.is_empty() {
+            st.query.clone_from(query);
         }
     }
-    open
+    let focused = ui.memory(|m| m.has_focus(id));
+    let field = Rect::from_min_max(pos2(well.left() + 22.0, well.top()), pos2(well.right() - 20.0, well.bottom()));
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let edit =
+        egui::TextEdit::singleline(&mut st.query).id(id).frame(egui::Frame::NONE).margin(0.0).hint_text("Search…").font(font(13.0)).text_color(t::TEXT());
+    let edit = inner.add(edit.desired_width(field.width()));
+    app.register("browser.search", edit.rect);
+    if edit.hovered() {
+        app.hint = "Search the project, the plugins and your folders (Ctrl+F)".into();
+    }
+    if find.is_some() {
+        edit.request_focus();
+    }
+    // Esc clears the search: from the field (egui has just taken the caret out of it), or over
+    // the browser when nothing else is being typed into.
+    if (edit.lost_focus() || (hovered && !ui.ctx().egui_wants_keyboard_input())) && ui.input(|i| i.key_pressed(Key::Escape)) {
+        st.query.clear();
+    }
+    if !st.query.is_empty() {
+        let r = Rect::from_center_size(pos2(well.right() - 11.0, well.center().y), vec2(16.0, 16.0));
+        let resp = widgets::hit(app, ui, "browser.search.clear", r, Sense::click(), "Clear the search (Esc)");
+        let stroke = Stroke::new(1.3, widgets::mix(t::TEXT_DIM(), t::TEXT(), widgets::hover(&p, &resp)));
+        for side in [-1.0, 1.0] {
+            p.line_segment([r.center() - vec2(3.5, 3.5 * side), r.center() + vec2(3.5, 3.5 * side)], stroke);
+        }
+        if resp.clicked() {
+            st.query.clear();
+        }
+    }
+    focused
+}
+
+/// The keyboard over the browser: Up and Down walk the rows, Right and Left open and close a
+/// folder, Enter loads. Returns the row acted on and what was done to it.
+fn keys(ui: &Ui, st: &State, nodes: &[Node], hovered: bool, typing: bool) -> Option<(usize, Act)> {
+    // Keys go to whatever is being typed into; from the search field (`typing`) only the ones it has no use for.
+    if !hovered || (ui.ctx().egui_wants_keyboard_input() && !typing) {
+        return None;
+    }
+    let pressed = |key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+    let at = nodes.iter().position(|n| n.id == st.selected);
+    let step = isize::from(pressed(Key::ArrowDown)) - isize::from(pressed(Key::ArrowUp));
+    if step != 0 {
+        let to = at.map_or(0, |i| i.saturating_add_signed(step)).min(nodes.len().checked_sub(1)?);
+        return Some((to, Act::Arrive));
+    }
+    let act = if pressed(Key::Enter) {
+        Act::Open
+    } else if !typing && pressed(Key::ArrowRight) {
+        Act::Expand
+    } else if !typing && pressed(Key::ArrowLeft) {
+        Act::Collapse
+    } else {
+        return None;
+    };
+    Some((at?, act))
 }
 
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
@@ -147,137 +662,95 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
         x = r.right() + 4.0;
     }
 
-    let project = app.session.project.clone();
-    let tab = app.browser_tab;
-    let mut action: Option<(&str, Value)> = None;
-    let body = Rect::from_min_max(tabs.left_bottom() + vec2(0.0, 4.0), rect.max - vec2(1.0, 4.0));
+    let mut st: State = ui.data_mut(|d| d.remove_temp(State::id())).unwrap_or_default();
+    // Keys and the hint bar are the browser's while the pointer is on it and no menu is open.
+    let hovered = ui.rect_contains_pointer(rect) && !egui::Popup::is_any_open(ui.ctx());
+    // What the last audition said about the file stays in the hint bar while the pointer is here.
+    if hovered && let Some((_, info)) = &st.info {
+        app.hint.clone_from(info);
+    }
+    let bar = Rect::from_min_size(tabs.left_bottom(), vec2(rect.width(), 28.0));
+    let typing = search(app, ui, bar, &mut st, hovered);
+    let favorites = library::favorites();
+    let nodes = tree(app, &mut st, &favorites);
+    let key = keys(ui, &st, &nodes, hovered, typing);
+    let mut act = key;
+
+    let body = Rect::from_min_max(bar.left_bottom() + vec2(0.0, 4.0), rect.max - vec2(1.0, 4.0));
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(body));
-    egui::ScrollArea::vertical().id_salt("browser").auto_shrink(false).show(&mut inner, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        if (tab == 0 || tab == 1) && folder(app, ui, "project", 0, "Current project", PROJECT) {
-            if folder(app, ui, "patterns", 1, "Patterns", PATTERNS) {
-                for (i, pat) in project.patterns.iter().enumerate() {
-                    if row(app, ui, &format!("browser.pattern{i}"), 2, Glyph::Pattern, &pat.name, PATTERNS, app.session.pattern == i, false).clicked() {
-                        action = Some(("pattern.select", json!({"pattern": i})));
-                    }
-                }
-            }
-            // Undo history: every step by name. Click one to return to just after it.
-            if folder(app, ui, "history", 1, "History", HISTORY) {
-                let (undo, redo) = app.session.history();
-                let done = undo.len();
-                if row(app, ui, "browser.history.start", 2, Glyph::History, "Project as opened", HISTORY, done == 0, false).clicked() && done > 0 {
-                    action = Some(("edit.step", json!({"steps": -(done as i64)})));
-                }
-                for (i, label) in undo.iter().enumerate() {
-                    if row(app, ui, &format!("browser.history.{i}"), 2, Glyph::History, label, HISTORY, i + 1 == done, false).clicked() && i + 1 != done {
-                        action = Some(("edit.step", json!({"steps": -((done - 1 - i) as i64)})));
-                    }
-                }
-                for (j, label) in redo.iter().enumerate() {
-                    if row(app, ui, &format!("browser.history.redo{j}"), 2, Glyph::History, label, t::TEXT_DIM().gamma_multiply(0.6), false, false).clicked() {
-                        action = Some(("edit.step", json!({"steps": j as i64 + 1})));
-                    }
-                }
-            }
-            if folder(app, ui, "channels", 1, "Channels", CHANNELS) {
-                for (i, ch) in project.channels.iter().enumerate() {
-                    if row(app, ui, &format!("browser.channel{i}"), 2, Glyph::Channel, &ch.name, CHANNELS, app.session.channel == i, false).clicked() {
-                        action = Some(("channel.select", json!({"channel": i})));
-                    }
-                }
-            }
+    inner.spacing_mut().item_spacing.y = 0.0;
+    egui::ScrollArea::vertical().id_salt("browser").auto_shrink(false).show_rows(&mut inner, ROW, nodes.len(), |ui, rows| {
+        // The row the keyboard moved to is brought into view, drawn yet or not.
+        if let Some((to, Act::Arrive)) = key {
+            let top = ui.max_rect().top() + (to as f32 - rows.start as f32) * ROW;
+            ui.scroll_to_rect(Rect::from_min_size(pos2(ui.max_rect().left(), top), vec2(1.0, ROW)), None);
         }
-        if (tab == 0 || tab == 2) && folder(app, ui, "plugins", 0, "Plugin database", PLUGINS) {
-            for (key, title, tint, generators, icon, command) in [
-                ("generators", "Generators", PLUGINS, true, Glyph::Generator, "channel.add"),
-                ("effects", "Effects", EFFECTS, false, Glyph::Effect, "mixer.addEffect"),
-            ] {
-                if folder(app, ui, key, 1, title, tint) {
-                    for kind in PluginKind::ALL.iter().filter(|k| k.is_generator() == generators) {
-                        if row(app, ui, &format!("browser.plugin.{}", kind.id()), 2, icon, kind.label(), tint, false, false).clicked() {
-                            action = Some((command, json!({"kind": kind.id()})));
-                        }
-                    }
-                }
+        for (i, node) in nodes.iter().enumerate().take(rows.end).skip(rows.start) {
+            let path = if let Kind::File(path, _) = &node.kind { path.as_str() } else { "" };
+            let favorite = !path.is_empty() && favorites.iter().any(|f| f == path);
+            // A file says where it is; the one just auditioned, what it holds.
+            let hint = st.info.as_ref().filter(|(of, _)| of == path).map_or(path, |(_, info)| info);
+            let resp = row(app, ui, node, node.id == st.selected, favorite, hint);
+            if let Some(item) = menu(&resp, &node.kind, favorite) {
+                act = Some((i, Act::Menu(item)));
+            } else if resp.double_clicked() {
+                act = Some((i, Act::Open));
+            } else if resp.clicked() {
+                act = Some((i, Act::Click));
             }
-        }
-        if (tab == 0 || tab == 3) && folder(app, ui, "files", 0, "Files", FILES) {
-            files(app, ui);
         }
     });
-    if let Some((command, params)) = action {
-        app.exec(command, params);
-    }
-}
-
-/// The folders the user has added, as a tree read from disk as it is opened. Audio files
-/// audition on a click and load into a new sampler channel on a double-click.
-fn files(app: &mut LoopcraftApp, ui: &mut Ui) {
-    let roots = loopcraft_engine::library::folders();
-    for root in &roots {
-        let name = std::path::Path::new(root).file_name().and_then(|n| n.to_str()).unwrap_or(root).to_string();
-        directory(app, ui, root, &name, 1, true);
-    }
-    if row(app, ui, "browser.addFolder", 1, Glyph::Add, "Add a folder…", t::TEXT_DIM(), false, false).clicked()
-        && let Some(path) = app.pick(crate::FileDialog::ExportFolder)
+    if let Some((i, act)) = act
+        && let Some(node) = nodes.get(i)
     {
-        app.exec("browser.addFolder", json!({"path": path}));
+        st.selected.clone_from(&node.id);
+        apply(app, &mut st, node, act);
     }
+    ui.data_mut(|d| d.insert_temp(State::id(), st));
 }
 
-fn directory(app: &mut LoopcraftApp, ui: &mut Ui, path: &str, name: &str, depth: usize, root: bool) {
-    let open = app.browser_listing.contains_key(path);
-    let resp = row(app, ui, &format!("browser.dir.{path}"), depth, Glyph::Folder { open }, name, FILES, false, true);
-    if resp.clicked() {
-        if open {
-            app.browser_listing.remove(path);
-        } else if let Some(listed) = app.exec("browser.list", json!({"path": path})) {
-            let entries = listed["entries"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|e| Some((e["name"].as_str()?.to_string(), e["path"].as_str()?.to_string(), e["kind"].as_str()?.to_string())))
-                .collect();
-            app.browser_listing.insert(path.to_string(), entries);
-        }
-    }
-    if root && resp.secondary_clicked() {
-        app.exec("browser.removeFolder", json!({"path": path}));
-        app.browser_listing.remove(path);
-        return;
-    }
-    let Some(entries) = app.browser_listing.get(path).cloned() else { return };
-    for (name, full, kind) in entries {
-        if kind == "folder" {
-            if depth < MAX_DEPTH {
-                directory(app, ui, &full, &name, depth + 1, false);
-            }
-            continue;
-        }
-        let (icon, tint) = match kind.as_str() {
-            "audio" => (Glyph::Audio, FILES),
-            "midi" => (Glyph::Pattern, PATTERNS),
-            _ => (Glyph::Generator, PROJECT),
-        };
-        let resp = row(app, ui, &format!("browser.file.{full}"), depth + 1, icon, &name, tint, false, false);
-        if resp.double_clicked() {
-            match kind.as_str() {
-                "audio" => {
-                    app.exec("browser.stopPreview", json!({}));
-                    app.exec("file.importSample", json!({"path": full}));
-                }
-                "midi" => {
-                    app.exec("file.importMidi", json!({"path": full}));
-                }
-                // Opening replaces the project: never over unsaved work from a stray double-click.
-                _ if app.session.dirty => app.status = "Save or discard your changes before opening another project".into(),
-                _ => {
-                    app.exec("file.open", json!({"path": full}));
-                }
-            }
-        } else if resp.clicked() && kind == "audio" {
-            app.exec("browser.preview", json!({"path": full}));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_takes_the_keyboard_and_the_arrows_walk_the_rows() {
+        loopcraft_engine::autosave::set_data_dir(std::env::temp_dir().join(format!("loopcraft-ui-browser-{}", std::process::id())));
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 800.0)).build_eframe(|_| LoopcraftApp::new(loopcraft_engine::Session::default()));
+        let state = |h: &egui_kittest::Harness<'_, LoopcraftApp>| h.ctx.data(|d| d.get_temp::<State>(State::id())).unwrap_or_default();
+        h.run_steps(3);
+
+        // Typing in the search field narrows the tree and plays nothing on the typing keyboard.
+        h.state_mut().session.execute("tools.browserFind", &json!({})).unwrap();
+        h.run_steps(3);
+        h.event(egui::Event::Text("zzzz".into()));
+        h.key_down(Key::Z);
+        h.run_steps(3);
+        assert_eq!(state(&h).query, "zzzz");
+        assert!(h.state().held.is_empty(), "no note while the search field has the caret");
+        assert!(h.state().last_widgets.iter().any(|(id, _)| id == "browser.found.none"));
+        h.key_up(Key::Z);
+        // Esc clears the search and hands the keyboard back.
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert_eq!(state(&h).query, "");
+        h.key_down(Key::X);
+        h.run_steps(3);
+        assert_eq!(h.state().held.len(), 1, "and the typing keyboard plays again");
+        h.key_up(Key::X);
+
+        // With the pointer over the browser, Up and Down walk the rows; Left and Right close and open a folder.
+        h.hover_at(pos2(100.0, 400.0));
+        for (key, selected, closed) in [
+            (Key::ArrowDown, "browser.folder.project", false),
+            (Key::ArrowDown, "browser.folder.patterns", false),
+            (Key::ArrowLeft, "browser.folder.patterns", true),
+            (Key::ArrowRight, "browser.folder.patterns", false),
+            (Key::ArrowUp, "browser.folder.project", false),
+        ] {
+            h.key_press(key);
+            h.run_steps(3);
+            assert_eq!((state(&h).selected.as_str(), h.state().browser_closed.contains(&"patterns")), (selected, closed), "{key:?}");
         }
     }
 }

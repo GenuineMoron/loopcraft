@@ -1,55 +1,100 @@
-//! The file library behind the browser: folders the user has added, listed on demand, with
-//! audio files auditioned straight to the output (never through the mix).
+//! The file library behind the browser: folders the user has added, listed and searched on
+//! demand, the files they marked as favourites, and audio files auditioned straight to the output
+//! (never through the mix).
 
-use std::path::Path;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
+use loopcraft_project::PluginKind;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, path_of};
-use crate::{Error, Result, Session, autosave};
+use crate::commands::{Command, cmd, flag, index, path_of, text};
+use crate::{Error, Result, Session, autosave, presets};
 
 pub const COMMANDS: &[Command] = &[
     cmd("browser.addFolder", "Add folder to browser", "", "", "path", add_folder),
     cmd("browser.removeFolder", "Remove folder from browser", "", "", "path", remove_folder),
     cmd("browser.folders", "List browser folders", "", "", "", |_, _| Ok(json!(folders()))),
     cmd("browser.list", "List a folder", "", "", "path", list),
+    cmd("browser.search", "Search the browser", "", "", "query, limit? (200)", search),
+    cmd("browser.favorite", "Favourite a file", "", "", "path, on? (toggles when omitted)", favorite),
+    cmd("browser.favorites", "List favourite files", "", "", "", |_, _| Ok(json!(favorites()))),
     cmd("browser.preview", "Preview audio file", "", "", "path", preview),
     cmd("browser.stopPreview", "Stop preview", "", "", "", |s, _| {
         s.with_renderer(|r| r.preview(None));
         Ok(Value::Null)
     }),
+    cmd("tools.browserFind", "Browser find", "Tools/Browser find", "Ctrl+F", "query?", find),
 ];
 
 /// Entries returned for one folder; a bigger folder is cut off there and says so.
 const MAX_ENTRIES: usize = 2000;
 /// Longest file auditioned whole (decoded size is what costs, not seconds).
 const MAX_PREVIEW_BYTES: u64 = 200 * 1024 * 1024;
+/// Entries one search looks at before it gives up, so a huge folder cannot stall the caller.
+const MAX_WALK: usize = 20_000;
+/// How far below an added folder a search goes.
+const MAX_DEPTH: usize = 8;
 
-fn store() -> Option<std::path::PathBuf> {
+/// What the user keeps in the browser, each list in the order they added to it.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Library {
+    folders: Vec<String>,
+    favorites: Vec<String>,
+}
+
+fn store() -> Option<PathBuf> {
     Some(autosave::data_dir()?.join("library.json"))
 }
 
-/// The list as last read or written, so asking for it every frame costs a clone, not a file read.
-static FOLDERS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+/// The stored library; a file from before favourites is the bare folder list.
+fn parse(bytes: &[u8]) -> Option<Library> {
+    serde_json::from_slice(bytes).ok().or_else(|| Some(Library { folders: serde_json::from_slice(bytes).ok()?, ..Library::default() }))
+}
+
+/// The library as last read or written, so asking for it every frame costs a clone, not a file read.
+static LIBRARY: Mutex<Option<Library>> = Mutex::new(None);
+
+fn with<T>(f: impl FnOnce(&mut Library) -> T) -> T {
+    let mut library = LIBRARY.lock().unwrap_or_else(PoisonError::into_inner);
+    f(library.get_or_insert_with(|| store().and_then(|p| std::fs::read(p).ok()).and_then(|bytes| parse(&bytes)).unwrap_or_default()))
+}
 
 /// The folders the user added, in the order they added them.
 pub fn folders() -> Vec<String> {
-    FOLDERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get_or_insert_with(|| store().and_then(|p| std::fs::read(p).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default())
-        .clone()
+    with(|l| l.folders.clone())
 }
 
-fn save(list: &[String]) -> Result<()> {
-    let path = store().ok_or_else(|| Error::Io("no user data folder to remember browser folders in".into()))?;
-    let io = |e: std::io::Error| Error::Io(format!("{}: {e}", path.display()));
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(io)?;
+/// The files the user marked as favourites, in the order they marked them.
+pub fn favorites() -> Vec<String> {
+    with(|l| l.favorites.clone())
+}
+
+/// Changes the library and writes it down; when it cannot be written it stays as it was.
+fn edit(change: impl FnOnce(&mut Library)) -> Result<()> {
+    with(|library| {
+        let mut next = library.clone();
+        change(&mut next);
+        let path = store().ok_or_else(|| Error::Io("no user data folder to remember the browser's folders and favourites in".into()))?;
+        let io = |e: std::io::Error| Error::Io(format!("{}: {e}", path.display()));
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(io)?;
+        }
+        std::fs::write(&path, serde_json::to_vec_pretty(&next).map_err(|e| Error::Io(e.to_string()))?).map_err(io)?;
+        *library = next;
+        Ok(())
+    })
+}
+
+/// Puts `path` on `list` (once) or takes it off.
+fn keep(list: &mut Vec<String>, path: &str, on: bool) {
+    list.retain(|f| f != path);
+    if on {
+        list.push(path.to_string());
     }
-    std::fs::write(&path, serde_json::to_vec_pretty(list).map_err(|e| Error::Io(e.to_string()))?).map_err(io)?;
-    *FOLDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(list.to_vec());
-    Ok(())
 }
 
 fn add_folder(_: &mut Session, p: &Value) -> Result<Value> {
@@ -57,20 +102,44 @@ fn add_folder(_: &mut Session, p: &Value) -> Result<Value> {
     if !Path::new(path).is_dir() {
         return Err(Error::NotFound(format!("folder {path}")));
     }
-    let mut list = folders();
-    if !list.iter().any(|f| f == path) {
-        list.push(path.to_string());
-        save(&list)?;
+    if !folders().iter().any(|f| f == path) {
+        edit(|l| keep(&mut l.folders, path, true))?;
     }
-    Ok(json!(list))
+    Ok(json!(folders()))
 }
 
 fn remove_folder(_: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
-    let mut list = folders();
-    list.retain(|f| f != path);
-    save(&list)?;
-    Ok(json!(list))
+    edit(|l| keep(&mut l.folders, path, false))?;
+    Ok(json!(folders()))
+}
+
+fn favorite(_: &mut Session, p: &Value) -> Result<Value> {
+    let path = path_of(p)?;
+    let marked = favorites().iter().any(|f| f == path);
+    let on = flag(p, "on").unwrap_or(!marked);
+    // A favourite that has since gone missing can still be taken off the list.
+    if on && !Path::new(path).is_file() {
+        return Err(Error::NotFound(format!("file {path}")));
+    }
+    if on != marked {
+        edit(|l| keep(&mut l.favorites, path, on))?;
+    }
+    Ok(json!(favorites()))
+}
+
+/// A search the browser was asked to show (`tools.browserFind`), until the UI takes it.
+static FIND: Mutex<Option<String>> = Mutex::new(None);
+
+/// The search the browser should show and put the caret in, if one was asked for since the last call.
+pub fn take_find() -> Option<String> {
+    FIND.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+fn find(s: &mut Session, p: &Value) -> Result<Value> {
+    s.view.browser = true;
+    *FIND.lock().unwrap_or_else(PoisonError::into_inner) = Some(text(p, "query").unwrap_or("").to_string());
+    Ok(Value::Null)
 }
 
 /// What a file is to LoopCraft, by extension.
@@ -84,27 +153,77 @@ pub fn kind_of(path: &Path) -> &'static str {
     }
 }
 
+/// One entry of a folder: whether it is a folder itself, its name, full path and kind. Hidden
+/// entries and files LoopCraft can do nothing with stay out of the way.
+fn usable(entry: &std::fs::DirEntry) -> Option<(bool, String, String, &'static str)> {
+    let name = entry.file_name().to_string_lossy().into_owned();
+    let full = entry.path();
+    let dir = full.is_dir();
+    let kind = if dir { "folder" } else { kind_of(&full) };
+    (!name.starts_with('.') && kind != "other").then(|| (dir, name, full.to_string_lossy().into_owned(), kind))
+}
+
+fn describe((_, name, path, kind): (bool, String, String, &'static str)) -> Value {
+    json!({"name": name, "path": path, "kind": kind})
+}
+
 fn list(_: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
-    let mut entries: Vec<(bool, String, String, &'static str)> = std::fs::read_dir(path)
-        .map_err(|e| Error::Io(format!("{path}: {e}")))?
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let full = entry.path();
-            let dir = full.is_dir();
-            // Hidden entries and files LoopCraft can do nothing with stay out of the way.
-            let kind = if dir { "folder" } else { kind_of(&full) };
-            (!name.starts_with('.') && kind != "other").then(|| (dir, name, full.to_string_lossy().into_owned(), kind))
-        })
-        .collect();
+    let mut entries: Vec<_> = std::fs::read_dir(path).map_err(|e| Error::Io(format!("{path}: {e}")))?.flatten().filter_map(|e| usable(&e)).collect();
     entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
     let truncated = entries.len() > MAX_ENTRIES;
     entries.truncate(MAX_ENTRIES);
-    Ok(json!({
-        "entries": entries.into_iter().map(|(_, name, path, kind)| json!({"name": name, "path": path, "kind": kind})).collect::<Vec<_>>(),
-        "truncated": truncated,
-    }))
+    Ok(json!({"entries": entries.into_iter().map(describe).collect::<Vec<_>>(), "truncated": truncated}))
+}
+
+/// Up to `limit` files under the added folders whose name contains `query` (lower case), nearest
+/// the top first, and whether the walk stopped before it had seen everything.
+fn find_files(query: &str, limit: usize) -> (Vec<Value>, bool) {
+    let mut queue: VecDeque<(PathBuf, usize)> = folders().into_iter().map(|f| (PathBuf::from(f), 0)).collect();
+    let (mut found, mut budget) = (Vec::new(), MAX_WALK);
+    while let Some((dir, depth)) = queue.pop_front() {
+        // A folder that cannot be read (gone, or not ours to read) has nothing to offer.
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            if budget == 0 || found.len() >= limit {
+                return (found, true);
+            }
+            budget -= 1;
+            match usable(&entry) {
+                Some((true, ..)) if depth < MAX_DEPTH => queue.push_back((entry.path(), depth + 1)),
+                Some(file) if !file.0 && file.1.to_lowercase().contains(query) => found.push(describe(file)),
+                _ => {}
+            }
+        }
+    }
+    (found, false)
+}
+
+/// Everything the browser shows whose name contains the query, whatever the case: patterns,
+/// channels, plugins, presets, then files in the added folders.
+fn search(s: &mut Session, p: &Value) -> Result<Value> {
+    let query = text(p, "query").map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
+    let query = query.ok_or_else(|| Error::BadParam("'query' (the text to look for) is required".into()))?;
+    let limit = index(p, "limit", 200)?.clamp(1, MAX_ENTRIES);
+    let hit = |name: &str| name.to_lowercase().contains(&query);
+    let named = |name: &str, kind: &str, key: &str, value: Value| json!({"name": name, "kind": kind, key: value});
+    let project = &s.project;
+    let mut matches: Vec<Value> =
+        (project.patterns.iter().enumerate().filter(|(_, pat)| hit(&pat.name)).map(|(i, pat)| named(&pat.name, "pattern", "pattern", json!(i))))
+            .chain(project.channels.iter().enumerate().filter(|(_, ch)| hit(&ch.name)).map(|(i, ch)| named(&ch.name, "channel", "channel", json!(i))))
+            .chain(
+                PluginKind::ALL
+                    .iter()
+                    .filter(|k| hit(k.label()))
+                    .map(|k| named(k.label(), if k.is_generator() { "generator" } else { "effect" }, "plugin", json!(k.id()))),
+            )
+            .chain(presets::FACTORY.iter().filter(|pr| hit(pr.name)).map(|pr| named(pr.name, "preset", "plugin", json!(pr.kind.id()))))
+            .collect();
+    let (files, cut) = find_files(&query, limit.saturating_sub(matches.len()));
+    let truncated = cut || matches.len() > limit;
+    matches.extend(files);
+    matches.truncate(limit);
+    Ok(json!({"matches": matches, "truncated": truncated}))
 }
 
 fn preview(s: &mut Session, p: &Value) -> Result<Value> {
@@ -165,6 +284,55 @@ mod tests {
             assert!(s.execute(id, &bad).is_err(), "{id} {bad}");
         }
         assert!(!s.can_undo(), "browsing is not an edit");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn search_favorites_and_find() {
+        let dir = std::env::temp_dir().join(format!("loopcraft-library-search-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Deep/Deeper")).unwrap();
+        for file in ["Zebra 808.wav", "Deep/Deeper/soft ZEBRA.WAV", "zebra notes.txt", "snare.wav"] {
+            std::fs::write(dir.join(file), b"x").unwrap();
+        }
+        let (path, wav) = (dir.to_str().unwrap(), dir.join("Zebra 808.wav").to_string_lossy().into_owned());
+
+        let mut s = Session::default();
+        s.execute("browser.addFolder", &json!({"path": path})).unwrap();
+        let found = s.execute("browser.search", &json!({"query": " zebra "})).unwrap();
+        let names: Vec<_> = found["matches"].as_array().unwrap().iter().filter(|m| m["kind"] == "audio").map(|m| m["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Zebra 808.wav", "soft ZEBRA.WAV"], "any case, any depth, nearest first, only files LoopCraft can use");
+        assert_eq!(found["truncated"], false);
+        assert!(found["matches"].as_array().unwrap().iter().any(|m| m["path"] == wav.as_str()));
+        let one = s.execute("browser.search", &json!({"query": "zebra", "limit": 1})).unwrap();
+        assert!(one["matches"].as_array().unwrap().len() == 1 && one["truncated"] == true);
+        // Plugins and presets are found by name too.
+        let saw = s.execute("browser.search", &json!({"query": "saw bass"})).unwrap();
+        assert!(saw["matches"].as_array().unwrap().iter().any(|m| m["kind"] == "preset" && m["plugin"] == PluginKind::TripleOsc.id()));
+        let osc = s.execute("browser.search", &json!({"query": PluginKind::TripleOsc.label()})).unwrap();
+        assert!(osc["matches"].as_array().unwrap().iter().any(|m| m["kind"] == "generator"));
+
+        let count = |list: Value| list.as_array().unwrap().iter().filter(|f| *f == wav.as_str()).count();
+        assert_eq!(count(s.execute("browser.favorite", &json!({"path": wav})).unwrap()), 1);
+        assert_eq!(count(s.execute("browser.favorite", &json!({"path": wav, "on": true})).unwrap()), 1, "marked once");
+        assert_eq!(count(s.execute("browser.favorites", &json!({})).unwrap()), 1);
+        assert!(parse(&std::fs::read(store().unwrap()).unwrap()).unwrap().favorites.contains(&wav), "and written down");
+        assert_eq!(count(s.execute("browser.favorite", &json!({"path": wav})).unwrap()), 0, "toggles off");
+        assert_eq!(parse(br#"["C:/Samples"]"#).unwrap().folders, ["C:/Samples"], "a list from before favourites still loads");
+
+        s.view.browser = false;
+        s.execute("tools.browserFind", &json!({"query": "zebra"})).unwrap();
+        assert!(s.view.browser && take_find().as_deref() == Some("zebra") && take_find().is_none());
+
+        for (id, bad) in [
+            ("browser.search", json!({})),
+            ("browser.search", json!({"query": "  "})),
+            ("browser.favorite", json!({})),
+            ("browser.favorite", json!({"path": dir.join("nope.wav").to_str().unwrap(), "on": true})),
+        ] {
+            assert!(s.execute(id, &bad).is_err(), "{id} {bad}");
+        }
+        s.execute("browser.removeFolder", &json!({"path": path})).unwrap();
+        assert!(!s.can_undo(), "searching and starring are not edits");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
