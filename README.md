@@ -121,15 +121,19 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   set its dry/wet mix on the slot, replace it, load a preset or copy it to another slot; copy a whole track's
   state to another, or save it to a `.loopmix` file. Strips come compact, wide, or large with tall meters, and
   the master stays in view while the rest scroll.
-- **Twelve instruments** (sampler with regions, loop points and tempo-synced time-stretch, three-oscillator synth, drum synth,
+- **Fifteen instruments** (sampler with regions, loop points and tempo-synced time-stretch, three-oscillator synth, drum synth,
   a bass line synth with a resonant ladder filter, accents and slides, an analog-style drum machine with eleven
   pieces across the keys, plucked string, FM synth, super saw, wavetable synth, additive synth, SoundFont 2 player,
-  and a slicer that chops a loop at equal parts or at its hits and lays the slices out as notes)
-  and **twenty-four effects** (reverb, a convolution reverb with synthesised rooms, halls, plates and springs,
+  a slicer that chops a loop at equal parts or at its hits and lays the slices out as notes, a granular synth that
+  plays clouds of grains from a sample, a string ensemble, and a noise and tone generator for testing)
+  and **thirty-two effects** (reverb, a convolution reverb with synthesised rooms, halls, plates and springs,
   ping-pong delay, equalizer, five-band parametric EQ with a draggable curve, compressor, three-band multiband
   compressor, noise gate, transient shaper, limiter, filter, distortion with soft, tube and hard curves, chorus,
   flanger, phaser, vibrato, pitch shifter, frequency shifter, bitcrusher, ring modulator, tremolo, tempo-synced
-  auto-pan, a stereo imager with width, pan, phase and mono bass, and a spectrum analyser), each with factory presets.
+  auto-pan, a stereo imager with width, pan, phase and mono bass, a volume shaper that ducks, gates and pumps in time
+  with the song, a stutter with beat repeat, tape stop and reverse, a vocoder, a vowel filter, lo-fi with wow, flutter,
+  hiss and crackle, a maximizer, a spectrum analyser, a loudness meter (LUFS and true peak) and a tuner), each with
+  factory presets.
 - **Browse your sounds:** add folders to the browser, click a file to hear it, double-click to load it,
   search everything with Ctrl+F and star your favourites. Drag things out of it: an audio file or a
   SoundFont onto the channel rack (onto a sampler's row to replace its sample, between two rows for a new

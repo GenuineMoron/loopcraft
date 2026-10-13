@@ -7,9 +7,9 @@ use loopcraft_project::{
     freq_shifter as fs, imager as im, pitch_shifter as ps,
 };
 
-const SR: f32 = 44100.0;
+pub(super) const SR: f32 = 44100.0;
 
-fn plugin_with(kind: PluginKind, set: &[(usize, f32)]) -> Plugin {
+pub(super) fn plugin_with(kind: PluginKind, set: &[(usize, f32)]) -> Plugin {
     let mut plugin = Plugin::new(kind);
     for &(i, v) in set {
         assert!(plugin.set(i, v));
@@ -18,7 +18,7 @@ fn plugin_with(kind: PluginKind, set: &[(usize, f32)]) -> Plugin {
 }
 
 /// A voice of `plugin` at 44.1 kHz: `key` struck at `vel` and held, as left-side samples.
-fn voice_of(plugin: Plugin, key: u8, vel: f32, frames: usize) -> Vec<f32> {
+pub(super) fn voice_of(plugin: Plugin, key: u8, vel: f32, frames: usize) -> Vec<f32> {
     let ch = Channel { plugin, ..Channel::default() };
     let Some(mut v) = voice::Voice::new(0, &ch, &SampleBank::new(), None, SR, key, vel, 0.0, 0, f64::INFINITY, 0.0) else { return Vec::new() };
     std::iter::from_fn(|| v.next()).take(frames).map(|(l, _)| l).collect()
@@ -38,11 +38,11 @@ fn span(buf: &AudioBuffer, from: f64, to: f64) -> &[f32] {
     &buf.channels[0][at(from)..at(to)]
 }
 
-fn energy(x: &[f32]) -> f32 {
+pub(super) fn energy(x: &[f32]) -> f32 {
     x.iter().map(|s| s * s).sum()
 }
 
-fn rms(x: &[f32]) -> f32 {
+pub(super) fn rms(x: &[f32]) -> f32 {
     (energy(x) / x.len().max(1) as f32).sqrt()
 }
 
@@ -51,12 +51,12 @@ fn hz(x: &[f32]) -> f32 {
     x.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32 * SR / x.len() as f32
 }
 
-fn sine(hz: f32, amp: f32, frames: usize) -> Vec<f32> {
+pub(super) fn sine(hz: f32, amp: f32, frames: usize) -> Vec<f32> {
     (0..frames).map(|i| amp * (std::f32::consts::TAU * hz * i as f32 / SR).sin()).collect()
 }
 
 /// The amplitude of the sine at `hz` in `x` (Hann window, one bin of a DFT).
-fn level_at(x: &[f32], hz: f32) -> f32 {
+pub(super) fn level_at(x: &[f32], hz: f32) -> f32 {
     let n = x.len() as f64;
     let (re, im) = x.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, s)| {
         let windowed = f64::from(*s) * (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n).cos());
@@ -81,7 +81,7 @@ fn through_sides(slot: EffectSlot, left: &[f32], right: &[f32]) -> ([Vec<f32>; 2
 }
 
 /// `input` on both sides through `plugin`; the left side of what comes out.
-fn through(plugin: Plugin, input: &[f32]) -> Vec<f32> {
+pub(super) fn through(plugin: Plugin, input: &[f32]) -> Vec<f32> {
     let ([left, _], _) = through_sides(EffectSlot { plugin, ..EffectSlot::default() }, input, input);
     left
 }

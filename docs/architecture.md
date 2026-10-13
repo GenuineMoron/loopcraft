@@ -46,6 +46,9 @@ One `Renderer` serves the audio callback and offline export, so what you hear is
 Per block it advances the playhead in ticks, starts a voice for every note whose start falls in the
 block (sample-accurately, wrapping at the loop point), renders voices into their insert's buffer,
 runs each insert's effect chain, and sums into the master. Meters are per-insert block peaks.
+An effect that keeps time with the song (the volume shaper, the stutter) is told where the playhead
+is as the block starts and how fast it moves, and has no clock of its own: a bar is the same on every
+pass and in every render. Inserts report no delay, so nothing looks ahead.
 
 The callback and the interface share the renderer behind one lock, and `crates/audio/src/realtime.rs`
 keeps that from being heard. The callback never waits: when the renderer is held it plays a fade to

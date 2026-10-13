@@ -1,0 +1,110 @@
+//! The effects with a module of their own ([`crate::timefx`], [`crate::vocoder`], [`crate::lofi`],
+//! [`crate::meter`]): what an effect chain keeps of each, what a block tells them, and the one
+//! place that hands a block to the right one. Like every effect's memory, theirs is made with the
+//! chain ([`More::new`], off the audio thread) and nothing is allocated as they run.
+
+use loopcraft_project::{PPQ, Plugin, PluginKind};
+
+use crate::lofi::LoFi;
+use crate::meter::{Loudness, Maximizer, Tuner};
+use crate::timefx::{Shaper, Stutter};
+use crate::vocoder::{Vocoder, Vowel};
+
+/// Where the song is as a block starts, for the effects that follow it rather than a clock of
+/// their own: a bounce and the live output then agree, and so do two passes over the same bar.
+/// shortcut: a block is taken to run straight on from its first frame, so the one block in which
+/// the playhead wraps or a count-in ends is off until its end; hand the effects the block's
+/// stretches (as `Renderer::advance` walks them) if that is ever heard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Song {
+    /// The playhead at the block's first frame, in ticks.
+    pub pos: f64,
+    /// Ticks a frame; 0 while the song stands still.
+    pub tps: f64,
+    /// Ticks a bar.
+    pub bar: f64,
+}
+
+impl Default for Song {
+    fn default() -> Self {
+        Song { pos: 0.0, tps: 0.0, bar: f64::from(PPQ * 4) }
+    }
+}
+
+/// What a block brings an effect besides its sound.
+pub(crate) struct Ctx<'a> {
+    /// The insert's sidechain bus.
+    pub key: &'a [Vec<f32>; 2],
+    pub sr: f32,
+    pub tempo: f32,
+    pub song: Song,
+    /// The slot's own dry/wet.
+    pub mix: f32,
+}
+
+impl Ctx<'_> {
+    /// Maps every frame of the block (its index, left, right) to its processed frame, at the slot's mix.
+    pub fn run(&self, l: &mut [f32], r: &mut [f32], mut f: impl FnMut(usize, f32, f32) -> (f32, f32)) {
+        for (i, (l, r)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
+            let (a, b) = f(i, *l, *r);
+            *l += (a - *l) * self.mix;
+            *r += (b - *r) * self.mix;
+        }
+    }
+
+    /// Seconds a bar takes at the block's tempo.
+    pub fn bar_secs(&self) -> f32 {
+        (self.song.bar / f64::from(PPQ)) as f32 * 60.0 / self.tempo.clamp(10.0, 999.0)
+    }
+}
+
+pub(crate) enum More {
+    Shaper(Shaper),
+    Stutter(Box<Stutter>),
+    Vocoder(Box<Vocoder>),
+    Vowel(Box<Vowel>),
+    LoFi(Box<LoFi>),
+    Maximizer(Box<Maximizer>),
+    Loudness(Box<Loudness>),
+    Tuner(Box<Tuner>),
+}
+
+impl More {
+    /// The memory of an effect of `kind` at `sr`; `None` for a kind that is not one of these.
+    pub fn new(kind: PluginKind, sr: f32) -> Option<More> {
+        Some(match kind {
+            PluginKind::VolumeShaper => More::Shaper(Shaper::default()),
+            PluginKind::Stutter => More::Stutter(Box::new(Stutter::new(sr))),
+            PluginKind::Vocoder => More::Vocoder(Box::default()),
+            PluginKind::Formant => More::Vowel(Box::default()),
+            PluginKind::LoFi => More::LoFi(Box::new(LoFi::new(sr))),
+            PluginKind::Maximizer => More::Maximizer(Box::default()),
+            PluginKind::Loudness => More::Loudness(Box::new(Loudness::new(sr))),
+            PluginKind::Tuner => More::Tuner(Box::new(Tuner::new(sr))),
+            _ => return None,
+        })
+    }
+
+    pub fn process(&mut self, p: &Plugin, l: &mut [f32], r: &mut [f32], ctx: &Ctx) {
+        match self {
+            More::Shaper(fx) => fx.process(p, l, r, ctx),
+            More::Stutter(fx) => fx.process(p, l, r, ctx),
+            More::Vocoder(fx) => fx.process(p, l, r, ctx),
+            More::Vowel(fx) => fx.process(p, l, r, ctx),
+            More::LoFi(fx) => fx.process(p, l, r, ctx),
+            More::Maximizer(fx) => fx.process(p, l, r, ctx),
+            More::Loudness(fx) => fx.process(l, r, ctx),
+            More::Tuner(fx) => fx.process(p, l, r),
+        }
+    }
+
+    /// What a meter has measured up to the last block (see `loopcraft_project::loudness` and
+    /// `tuner` for what the numbers are); `None` for an effect that measures nothing.
+    pub fn readings(&self) -> Option<&[f32]> {
+        match self {
+            More::Loudness(fx) => Some(fx.readings()),
+            More::Tuner(fx) => Some(fx.readings()),
+            _ => None,
+        }
+    }
+}
