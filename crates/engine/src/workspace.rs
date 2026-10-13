@@ -280,7 +280,7 @@ fn restore(s: &mut Session, p: &Value) -> Result<Value> {
     let name = text(p, "name").filter(|name| parse(name).is_some() && Path::new(name).file_name().is_some_and(|file| file == *name));
     let name = name.ok_or_else(|| Error::BadParam("'name' (a backup's file name: see file.backups) is required".into()))?;
     let path = backup_folder().map(|dir| dir.join(name)).filter(|path| path.is_file()).ok_or_else(|| Error::NotFound(format!("backup '{name}'")))?;
-    let bytes = std::fs::read(&path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
+    let bytes = crate::read_file(&path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
     let project: Project = serde_json::from_slice(&bytes).map_err(|e| Error::Io(format!("{name} is not a LoopCraft project: {e}")))?;
     let warnings = s.replace_project(project, None);
     // Untitled and unsaved: saving asks where to, so it cannot silently replace the file it is a copy of.

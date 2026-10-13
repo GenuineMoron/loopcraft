@@ -65,6 +65,7 @@ fn render(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
     let name = s.project.patterns.get(pattern).ok_or_else(|| missing("pattern", pattern))?.name.clone();
     let rate = num(p, "sample_rate").unwrap_or(44100.0).clamp(8000.0, 384_000.0) as u32;
     let tail = num(p, "tail").unwrap_or(2.0).clamp(0.0, 60.0) as f32;
+    crate::package::check_length(s, loopcraft_audio::ticks_to_secs(&s.project, s.project.pattern_len(pattern)), rate)?;
     let audio = render_offline(s.project.clone(), s.bank(), rate, PlayMode::Pattern(pattern), tail);
     if audio.peak() < 1e-5 {
         return Err(Error::BadParam(format!("pattern '{name}' is silent: there is nothing to render")));
@@ -126,7 +127,8 @@ fn export_data(s: &mut Session, p: &Value) -> Result<Value> {
     for source in sources {
         let name = Path::new(source).file_name().and_then(|n| n.to_str()).unwrap_or("sample.wav");
         let target = (1..1000).map(|n| if n == 1 { dir.join(name) } else { dir.join(format!("{n}_{name}")) }).find(|t| !t.exists());
-        match target.map(|t| std::fs::copy(source, &t).map(|_| t)) {
+        // (Only a file is copied: a device of that name would never end.)
+        match target.filter(|_| Path::new(source).is_file()).map(|t| std::fs::copy(source, &t).map(|_| t)) {
             Some(Ok(t)) => copied.push(t.to_string_lossy().into_owned()),
             _ => missing_files.push(source.to_string()),
         }
@@ -136,7 +138,7 @@ fn export_data(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Removes sampler channels that nothing plays: no notes in any pattern and no audio clip.
 fn purge_audio(s: &mut Session, _: &Value) -> Result<Value> {
-    let project = s.edit();
+    let project = &s.project;
     let unused: Vec<u32> = project
         .channels
         .iter()
@@ -145,10 +147,7 @@ fn purge_audio(s: &mut Session, _: &Value) -> Result<Value> {
         .filter(|c| !project.clips.iter().any(|clip| clip.source == ClipSource::Audio { channel: c.id }))
         .map(|c| c.id)
         .collect();
-    project.channels.retain(|c| !unused.contains(&c.id));
-    for pat in &mut project.patterns {
-        pat.notes.retain(|id, _| !unused.contains(id));
-    }
+    crate::commands::remove_channels(s, &unused);
     Ok(json!({"removed": unused.len()}))
 }
 
@@ -200,7 +199,7 @@ pub fn templates() -> Vec<String> {
 
 /// A user template by name, if there is one.
 pub fn template(name: &str) -> Option<Project> {
-    serde_json::from_slice(&std::fs::read(templates_dir()?.join(format!("{}.{PROJECT_EXTENSION}", safe_name(name)))).ok()?).ok()
+    serde_json::from_slice(&crate::read_file(templates_dir()?.join(format!("{}.{PROJECT_EXTENSION}", safe_name(name)))).ok()?).ok()
 }
 
 fn save_template(s: &mut Session, p: &Value) -> Result<Value> {

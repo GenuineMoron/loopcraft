@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use loopcraft_project::{AudioProps, Clip, ClipSource, Marker, Project, Tick, Track};
+use loopcraft_project::{AudioProps, Clip, ClipSource, MAX_TICK, Marker, Project, Tick, Track};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -59,8 +59,7 @@ fn relocate(then: &Project, now: &Project, source: &ClipSource) -> Option<ClipSo
     })
 }
 
-/// The most tracks a playlist holds.
-pub const MAX_TRACKS: usize = 500;
+pub use loopcraft_project::MAX_TRACKS;
 const TIME: &str = "start?, end? (ticks; the time selection when omitted)";
 
 pub const COMMANDS: &[Command] = &[
@@ -140,7 +139,7 @@ fn clip_at(s: &Session, p: &Value) -> Result<(usize, Clip)> {
 fn duplicate_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let (_, clip) = clip_at(s, p)?;
     let clips = &mut s.edit().clips;
-    clips.push(Clip { start: clip.end(), group: 0, ..clip });
+    clips.push(Clip { start: clip.end().min(MAX_TICK), group: 0, ..clip });
     Ok(json!({"clip": clips.len() - 1}))
 }
 
@@ -164,14 +163,15 @@ fn piece(clip: &Clip, from: Tick, to: Tick) -> Option<Clip> {
     let (start, end) = (clip.start.max(from), clip.end().min(to));
     let fade = |len: Tick, whole: bool| if whole { len } else { 0 };
     let audio = AudioProps { fade_in: fade(clip.audio.fade_in, start == clip.start), fade_out: fade(clip.audio.fade_out, end == clip.end()), ..clip.audio };
-    (end > start).then(|| Clip { start, len: end - start, offset: clip.offset.saturating_add(start - clip.start), audio, ..clip.clone() })
+    (end > start).then(|| Clip { start, len: end - start, offset: clip.offset.saturating_add(start - clip.start).min(MAX_TICK), audio, ..clip.clone() })
 }
 
 /// Replaces the song from `from` to `to` with `gap` ticks of silence: what lies in the range goes,
 /// clips across its edges are cut there, and everything after it (markers too) follows the change
 /// in length. With `from` equal to `to` nothing goes: the song opens up at that point.
 fn ripple(project: &mut Project, from: Tick, to: Tick, gap: Tick) {
-    let land = |at: Tick| at.saturating_sub(to).saturating_add(from).saturating_add(gap);
+    // (What is pushed past the end of time stops there.)
+    let land = |at: Tick| at.saturating_sub(to).saturating_add(from).saturating_add(gap).min(MAX_TICK);
     // A clip that reaches across the whole range leaves two parts: the later ones join the end of
     // the list, so the clips before them keep their indexes.
     let mut tails = Vec::new();
@@ -236,7 +236,12 @@ fn place(s: &mut Session, at: Tick, top: Option<usize>) -> Result<Vec<usize>> {
     let then = s.clips.from.as_ref().unwrap_or(&s.project);
     let landed = |c: &Clip| {
         let source = relocate(then, &s.project, &c.source)?;
-        Some(Clip { source, start: c.start.saturating_add(at), track: (c.track - first).saturating_add(top.unwrap_or(first)).min(last), ..c.clone() })
+        Some(Clip {
+            source,
+            start: c.start.saturating_add(at).min(MAX_TICK),
+            track: (c.track - first).saturating_add(top.unwrap_or(first)).min(last),
+            ..c.clone()
+        })
     };
     let copies: Vec<Clip> = s.clips.clips.iter().filter_map(landed).collect();
     if copies.is_empty() && !s.clips.clips.is_empty() {
@@ -253,7 +258,7 @@ fn place(s: &mut Session, at: Tick, top: Option<usize>) -> Result<Vec<usize>> {
 }
 
 fn playhead(s: &Session) -> Tick {
-    s.with_renderer(|r| r.pos_ticks()).clamp(0.0, f64::from(Tick::MAX / 2)) as Tick
+    s.with_renderer(|r| r.pos_ticks()).clamp(0.0, f64::from(MAX_TICK)) as Tick
 }
 
 /// Opens the song up at `at` by the length that was copied and puts the copy there.
@@ -265,7 +270,7 @@ fn paste_time(s: &mut Session, p: &Value) -> Result<Value> {
     let at = tick(p, "at").or(s.view.arrange.time.map(|time| time.0)).unwrap_or_else(|| playhead(s));
     ripple(s.edit(), at, at, len);
     let clips = place(s, at, None)?;
-    let end = at.saturating_add(len);
+    let end = at.saturating_add(len).min(MAX_TICK);
     s.view.arrange.time = Some((at, end));
     Ok(json!({"start": at, "end": end, "clips": clips}))
 }
@@ -397,7 +402,7 @@ pub(crate) fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
     let mut clips = list
         .iter()
         .map(|v| {
-            let i = v.as_u64().ok_or_else(|| Error::BadParam(format!("'clips' holds clip indexes, not {v}")))? as usize;
+            let i = crate::commands::whole(v).ok_or_else(|| Error::BadParam(format!("'clips' holds clip indexes, not {v}")))?;
             if i < s.project.clips.len() { Ok(i) } else { Err(missing("clip", i)) }
         })
         .collect::<Result<Vec<_>>>()?;
@@ -410,7 +415,7 @@ pub(crate) fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
 /// whole at the start of the song and at the first and last track.
 fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let list = clip_list(s, p)?;
-    let delta = |key: &str| num(p, key).unwrap_or(0.0) as i64;
+    let delta = |key: &str| crate::commands::delta(p, key);
     let last = i64::try_from(s.project.tracks.len().saturating_sub(1)).unwrap_or(i64::MAX);
     let track = |c: &Clip| i64::try_from(c.track).unwrap_or(i64::MAX);
     let chosen = || list.iter().filter_map(|i| s.project.clips.get(*i));
@@ -451,7 +456,7 @@ fn duplicate_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let span = chosen.iter().map(Clip::end).max().unwrap_or(0).saturating_sub(from);
     let clips = &mut s.edit().clips;
     let first = clips.len();
-    clips.extend(chosen.into_iter().map(|c| Clip { start: c.start.saturating_add(span), ..c }));
+    clips.extend(chosen.into_iter().map(|c| Clip { start: c.start.saturating_add(span).min(MAX_TICK), ..c }));
     crate::workspace::fresh_groups(clips, first);
     Ok(json!({"clips": (first..clips.len()).collect::<Vec<_>>()}))
 }
@@ -514,7 +519,7 @@ fn shift(s: &mut Session, p: &Value, insert: bool) -> Result<Value> {
 }
 
 fn marker_add(s: &mut Session, p: &Value) -> Result<Value> {
-    let at = tick(p, "tick").unwrap_or_else(|| s.with_renderer(|r| r.pos_ticks()) as u32);
+    let at = tick(p, "tick").unwrap_or_else(|| playhead(s));
     let markers = &mut s.edit().markers;
     let name = text(p, "name").map_or_else(|| format!("Marker {}", markers.len() + 1), |n| n.chars().take(64).collect());
     markers.push(Marker { tick: at, name });

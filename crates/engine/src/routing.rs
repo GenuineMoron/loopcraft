@@ -11,8 +11,7 @@ use serde_json::{Value, json};
 use crate::commands::{Command, MAX_EFFECTS, cmd, flag, index, insert_mut, missing, need, no_history, path_of, plugin_kind};
 use crate::{Error, Result, Session};
 
-/// Mixer tracks a project holds at most, the master included.
-pub const MAX_INSERTS: usize = 126;
+pub use loopcraft_project::MAX_INSERTS;
 /// File extension of a saved mixer track state (JSON inside).
 pub const MIXER_STATE_EXTENSION: &str = "loopmix";
 
@@ -124,12 +123,32 @@ fn set_send(s: &mut Session, from: usize, to: usize, change: impl FnOnce(&mut Se
         return Err(Error::BadParam(format!("sending mixer track {from} to {to} would make a feedback loop: {}", names.join(" → "))));
     }
     let sends = &mut s.edit().mixer.get_mut(from).ok_or_else(|| missing("mixer track", from))?.sends;
-    sends.retain(|send| send.to != to);
     let set = json!({"level": send.level, "sidechain": send.sidechain});
-    if send.level > 0.0 {
-        sends.push(send);
+    // A send keeps its place among the others: what drives a send's level names it by that place.
+    match sends.iter_mut().find(|old| old.to == to) {
+        Some(old) => *old = send,
+        None => sends.push(send),
     }
+    keep_sends(s, from, |send| send.level > 0.0);
     Ok(set)
+}
+
+/// Drops the sends of insert `at` that `keep` turns away (it may change the ones it keeps). What
+/// drove the level of a send that goes, goes with it; what drove a later one follows it up.
+fn keep_sends(s: &mut Session, at: usize, mut keep: impl FnMut(&mut Send) -> bool) {
+    let Some(sends) = s.project.mixer.get(at).map(|ins| ins.sends.clone()).filter(|sends| !sends.is_empty()) else { return };
+    let mut kept = Vec::with_capacity(sends.len());
+    let places: Vec<Option<usize>> = sends.into_iter().map(|mut send| keep(&mut send).then(|| (kept.len(), kept.push(send)).0)).collect();
+    if s.project.mixer.get(at).is_some_and(|ins| ins.sends == kept) {
+        return;
+    }
+    if let Some(ins) = s.edit().mixer.get_mut(at) {
+        ins.sends = kept;
+    }
+    retarget(s, |target| match target {
+        Target::SendLevel { insert, send } if *insert == at => places.get(*send).copied().flatten().map(|new| *send = new).is_some(),
+        _ => true,
+    });
 }
 
 fn mixer_send(s: &mut Session, p: &Value) -> Result<Value> {
@@ -152,9 +171,8 @@ fn route_to(s: &mut Session, p: &Value) -> Result<Value> {
     if to > 0 {
         set_send(s, from, to, |send| *send = Send { to, level: 1.0, sidechain: false })?;
     }
-    let ins = insert_mut(s, p)?;
-    ins.to_master = to == 0;
-    ins.sends.retain(|send| send.to == to);
+    insert_mut(s, p)?.to_master = to == 0;
+    keep_sends(s, from, |send| send.to == to);
     Ok(json!({"to": to}))
 }
 
@@ -306,13 +324,14 @@ fn renumber(s: &mut Session, order: &[Option<usize>]) {
     let project = s.edit();
     let old = std::mem::take(&mut project.mixer);
     project.mixer = order.iter().map(|o| o.and_then(|i| old.get(i).cloned()).unwrap_or_default()).collect();
-    for ins in &mut project.mixer {
-        ins.sends.retain_mut(|send| to(send.to).map(|new| send.to = new).is_some());
-    }
     for ch in &mut project.channels {
         ch.insert = to(ch.insert).unwrap_or(0);
     }
     retarget(s, |target| target_insert(target).is_none_or(|i| to(*i).map(|new| *i = new).is_some()));
+    // Sends to a track that is gone go, once what drives the sends names the tracks by their new places.
+    for at in 0..order.len() {
+        keep_sends(s, at, |send| to(send.to).map(|new| send.to = new).is_some());
+    }
     s.insert = to(s.insert).unwrap_or(s.insert);
 }
 
@@ -415,7 +434,7 @@ fn save_state(s: &mut Session, p: &Value) -> Result<Value> {
 fn load_state(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
     let not_a_state = |why: String| Error::Io(format!("{path} is not a mixer track state: {why}"));
-    let bytes = std::fs::read(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    let bytes = crate::read_file(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     let json: Value = serde_json::from_slice(&bytes).map_err(|e| not_a_state(e.to_string()))?;
     // Every field has a default, so any JSON object would load: a state is known by its effects.
     if !json.get("effects").is_some_and(Value::is_array) {
@@ -442,8 +461,10 @@ fn layout(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Back to a blank strip: unity gain, centred, unmuted, no effects, routed to the master.
 fn reset_track(s: &mut Session, p: &Value) -> Result<Value> {
+    let at = index(p, "insert", s.insert)?;
+    keep_sends(s, at, |_| false);
     *insert_mut(s, p)? = Default::default();
-    reslot(s, index(p, "insert", s.insert)?, |_| None);
+    reslot(s, at, |_| None);
     Ok(Value::Null)
 }
 

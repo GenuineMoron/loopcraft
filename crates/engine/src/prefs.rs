@@ -220,7 +220,7 @@ pub fn revision() -> u64 {
 /// Reads the saved preferences in place. A missing, unreadable or damaged file gives the defaults.
 pub(crate) fn with<T>(read: impl FnOnce(&Prefs) -> T) -> T {
     read(STORE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| {
-        file().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice::<Prefs>(&bytes).ok()).unwrap_or_default().clamped()
+        file().and_then(|path| crate::read_file(path).ok()).and_then(|bytes| serde_json::from_slice::<Prefs>(&bytes).ok()).unwrap_or_default().clamped()
     }))
 }
 

@@ -56,7 +56,7 @@ fn path() -> Option<PathBuf> {
 
 /// The project left behind by a session that did not end cleanly, if any.
 pub fn recovery() -> Option<Project> {
-    serde_json::from_slice(&std::fs::read(path()?).ok()?).ok()
+    serde_json::from_slice(&crate::read_file(path()?).ok()?).ok()
 }
 
 /// Removes the recovery copy (after a save, on a clean exit, or when the user declines it).

@@ -25,7 +25,7 @@ use crate::{Error, Result, Session};
 const ON: &str = "on? (toggles when omitted)";
 const OPEN: &str = "open? (toggles when omitted)";
 /// Most links a project keeps, and most parameters that wait for a controller.
-pub const MAX_LINKS: usize = 256;
+pub use loopcraft_project::MAX_LINKS;
 
 pub const COMMANDS: &[Command] = &[
     cmd("tools.lastTweaked", "Last tweaked", "Tools/Last tweaked", "", "", |s, _| Ok(json!(s.controllers.last_tweaked))),
@@ -267,7 +267,10 @@ fn input(s: &mut Session, p: &Value) -> Result<Value> {
         && let Some(target) = c.learning.pop_front()
     {
         c.learned = Some((channel, cc));
-        connect(s, ControllerLink { channel, cc, target })?;
+        // What waited may have left the project since: then nothing is linked.
+        if s.project.automation_scale(&target).is_some() {
+            connect(s, ControllerLink { channel, cc, target })?;
+        }
     }
     let Some(target) = s.project.controllers.iter().find(|l| (l.channel, l.cc) == (channel, cc)).map(|l| l.target.clone()) else {
         return Ok(json!({"linked": false}));

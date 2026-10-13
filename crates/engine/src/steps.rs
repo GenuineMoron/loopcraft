@@ -51,11 +51,9 @@ fn targets(s: &Session, p: &Value) -> Result<Vec<usize>> {
     let mut list = match p.get("channels") {
         None | Some(Value::Null) if p.get("channel").is_some_and(|c| !c.is_null()) => vec![index(p, "channel", s.channel)?],
         None | Some(Value::Null) => selection(s),
-        Some(Value::Array(list)) => list
-            .iter()
-            .map(|v| v.as_u64().map(|i| i as usize))
-            .collect::<Option<_>>()
-            .ok_or_else(|| Error::BadParam("'channels' must be channel indexes".into()))?,
+        Some(Value::Array(list)) => {
+            list.iter().map(crate::commands::whole).collect::<Option<_>>().ok_or_else(|| Error::BadParam("'channels' must be channel indexes".into()))?
+        }
         Some(_) => return Err(Error::BadParam("'channels' must be a list of channel indexes".into())),
     };
     list.sort_unstable();

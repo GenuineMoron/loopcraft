@@ -60,7 +60,7 @@ static LIBRARY: Mutex<Option<Library>> = Mutex::new(None);
 
 fn with<T>(f: impl FnOnce(&mut Library) -> T) -> T {
     let mut library = LIBRARY.lock().unwrap_or_else(PoisonError::into_inner);
-    f(library.get_or_insert_with(|| store().and_then(|p| std::fs::read(p).ok()).and_then(|bytes| parse(&bytes)).unwrap_or_default()))
+    f(library.get_or_insert_with(|| store().and_then(|p| crate::read_file(p).ok()).and_then(|bytes| parse(&bytes)).unwrap_or_default()))
 }
 
 /// The folders the user added, in the order they added them.
@@ -256,7 +256,7 @@ fn preview(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("{path} is too large to preview ({} MB)", size / (1024 * 1024))));
     }
     let ext = Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    let bytes = std::fs::read(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    let bytes = crate::read_file(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     let audio = loopcraft_audiofile::decode(bytes, ext.as_deref()).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     let seconds = audio.frames() as f64 / f64::from(audio.sample_rate.max(1));
     let info = json!({"seconds": seconds, "sample_rate": audio.sample_rate, "channels": audio.channels.len()});

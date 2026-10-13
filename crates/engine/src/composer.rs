@@ -293,7 +293,10 @@ impl Chords<'_> {
 pub fn chords(h: &Harmony, bar: Tick) -> Result<Vec<Note>> {
     let c = Chords::of(h, bar, None)?;
     let note = |start: Tick, step: &i32| Note { start, len: c.len, key: c.key(*step), vel: c.velocity, ..Note::default() };
-    Ok((0u32..).zip(&c.chords).flat_map(|(n, chord)| chord.iter().map(move |step| note(n.saturating_mul(c.len), step))).collect())
+    Ok((0u32..)
+        .zip(&c.chords)
+        .flat_map(|(n, chord)| chord.iter().map(move |step| note(n.saturating_mul(c.len).min(loopcraft_project::MAX_TICK), step)))
+        .collect())
 }
 
 /// The riff `p` describes, in a project whose bars are `bar` ticks: its chords, arpeggiated,

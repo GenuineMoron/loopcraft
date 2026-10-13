@@ -3,8 +3,8 @@
 
 use loopcraft_audio::ticks_to_secs;
 use loopcraft_project::{
-    AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, Note, PPQ, Pattern, Plugin, PluginKind, Project, ROOT_KEY, Rgb,
-    STEP, TEMPO_RANGE, Target, Track,
+    AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MAX_TICK, Note, PPQ, Pattern, Plugin, PluginKind, Project,
+    ROOT_KEY, Rgb, STEP, TEMPO_RANGE, Target, Track,
 };
 use serde_json::{Value, json};
 
@@ -211,16 +211,28 @@ pub(crate) fn flag(p: &Value, key: &str) -> Option<bool> {
     p.get(key).and_then(Value::as_bool)
 }
 
+/// A JSON value as an index or a count: a whole number of zero or more that fits one here (on
+/// the web a `usize` is 32 bits: a larger number is no index, not another one's alias).
+pub(crate) fn whole(v: &Value) -> Option<usize> {
+    v.as_u64().and_then(|n| usize::try_from(n).ok())
+}
+
 /// An index parameter; the selection when omitted.
 pub(crate) fn index(p: &Value, key: &str, default: usize) -> Result<usize> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(default),
-        Some(v) => v.as_u64().map(|v| v as usize).ok_or_else(|| Error::BadParam(format!("'{key}' must be a non-negative integer"))),
+        Some(v) => whole(v).ok_or_else(|| Error::BadParam(format!("'{key}' must be a non-negative integer"))),
     }
 }
 
+/// A signed change (in ticks, keys, tracks or steps); nothing when omitted. Held to what a tick
+/// can be either way, so that adding it to any position, length or index cannot overflow.
+pub(crate) fn delta(p: &Value, key: &str) -> i64 {
+    num(p, key).unwrap_or(0.0).clamp(-f64::from(u32::MAX), f64::from(u32::MAX)) as i64
+}
+
 pub(crate) fn tick(p: &Value, key: &str) -> Option<u32> {
-    num(p, key).map(|v| v.clamp(0.0, f64::from(u32::MAX / 2)) as u32)
+    num(p, key).map(|v| v.clamp(0.0, f64::from(MAX_TICK)) as u32)
 }
 
 pub(crate) fn color(p: &Value) -> Result<Option<Rgb>> {
@@ -268,7 +280,7 @@ pub(crate) fn plugin_kind(p: &Value, generator: bool) -> Result<PluginKind> {
 pub(crate) fn param_index(kind: PluginKind, p: &Value) -> Option<usize> {
     match p.get("param")? {
         Value::String(id) => kind.param_index(id),
-        v => v.as_u64().map(|i| i as usize),
+        v => whole(v),
     }
 }
 
@@ -323,7 +335,7 @@ pub(crate) fn path_of(p: &Value) -> Result<&str> {
 
 fn file_open(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
-    let bytes = std::fs::read(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    let bytes = crate::read_file(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     let project: Project = serde_json::from_slice(&bytes).map_err(|e| Error::Io(format!("{path} is not a LoopCraft project: {e}")))?;
     let warnings = s.replace_project(project, Some(path.to_string()));
     Ok(json!({"warnings": warnings}))
@@ -373,7 +385,7 @@ fn transport(s: &mut Session, play: Option<bool>) -> Result<Value> {
 }
 
 fn transport_seek(s: &mut Session, p: &Value) -> Result<Value> {
-    let tick = need(p, "tick")?.max(0.0);
+    let tick = need(p, "tick")?.clamp(0.0, f64::from(MAX_TICK));
     s.with_renderer(|r| r.seek(tick));
     Ok(Value::Null)
 }
@@ -419,19 +431,24 @@ fn channel_add(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn channel_remove(s: &mut Session, p: &Value) -> Result<Value> {
     let i = index(p, "channel", s.channel)?;
+    let id = s.project.channels.get(i).ok_or_else(|| missing("channel", i))?.id;
+    remove_channels(s, &[id]);
+    Ok(Value::Null)
+}
+
+/// Takes the channels with the ids `gone` out of the project, and with them all that is theirs:
+/// their notes, their places in layers, their audio clips, and what drove them (automation clips
+/// and controller links).
+pub(crate) fn remove_channels(s: &mut Session, gone: &[u32]) {
     let project = s.edit();
-    if i >= project.channels.len() {
-        return Err(missing("channel", i));
-    }
-    let id = project.channels.remove(i).id;
+    project.channels.retain(|c| !gone.contains(&c.id));
     for pat in &mut project.patterns {
-        pat.notes.remove(&id);
+        pat.notes.retain(|id, _| !gone.contains(id));
     }
     for ch in &mut project.channels {
-        ch.settings.layer.retain(|child| *child != id);
+        ch.settings.layer.retain(|child| !gone.contains(child));
     }
-    project.clips.retain(|c| c.source != ClipSource::Audio { channel: id });
-    // What drove the channel goes with it: its automation clips and its controller links.
+    project.clips.retain(|c| !matches!(c.source, ClipSource::Audio { channel } if gone.contains(&channel)));
     let named = |target: &Target| match target {
         Target::ChannelVolume { channel }
         | Target::ChannelPan { channel }
@@ -440,8 +457,7 @@ fn channel_remove(s: &mut Session, p: &Value) -> Result<Value> {
         | Target::ChannelSetting { channel, .. } => Some(*channel),
         _ => None,
     };
-    crate::routing::retarget(s, |target| named(target) != Some(id));
-    Ok(Value::Null)
+    crate::routing::retarget(s, |target| named(target).is_none_or(|id| !gone.contains(&id)));
 }
 
 fn channel_clone(s: &mut Session, p: &Value) -> Result<Value> {
@@ -710,7 +726,16 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
     };
     fits_track(&s.project, track, &source)?;
     let clips = &mut s.edit().clips;
-    clips.push(Clip { track, start, len: tick(p, "len").unwrap_or(natural).max(1), offset: 0, source, muted: false, group: 0, audio: Default::default() });
+    clips.push(Clip {
+        track,
+        start,
+        len: tick(p, "len").unwrap_or(natural).clamp(1, MAX_TICK),
+        offset: 0,
+        source,
+        muted: false,
+        group: 0,
+        audio: Default::default(),
+    });
     Ok(json!({"clip": clips.len() - 1}))
 }
 
@@ -790,8 +815,7 @@ fn mixer_select(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// Effect slots per mixer track.
-pub const MAX_EFFECTS: usize = 10;
+pub use loopcraft_project::MAX_EFFECTS;
 
 fn mixer_add_effect(s: &mut Session, p: &Value) -> Result<Value> {
     let kind = plugin_kind(p, false)?;
@@ -931,7 +955,7 @@ pub(crate) fn file_export_midi(s: &mut Session, p: &Value) -> Result<Value> {
 /// Each MIDI track becomes a Triple Osc channel; all notes land in one new pattern.
 fn file_import_midi(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
-    let bytes = std::fs::read(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    let bytes = crate::read_file(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     let smf = loopcraft_midi::read(&bytes).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     let scale = |tick: u32| (u64::from(tick) * u64::from(PPQ) / u64::from(smf.ppq.max(1))).min(u64::from(u32::MAX / 2)) as u32;
     let project = s.edit();
@@ -1071,7 +1095,7 @@ fn note_indexes(p: &Value, len: usize) -> Result<Vec<usize>> {
         .as_array()
         .ok_or_else(|| Error::BadParam("'indexes' must be a list of note indexes".into()))?
         .iter()
-        .map(|v| v.as_u64().map(|i| i as usize).filter(|i| *i < len).ok_or_else(|| Error::NotFound(format!("note {v}"))))
+        .map(|v| whole(v).filter(|i| *i < len).ok_or_else(|| Error::NotFound(format!("note {v}"))))
         .collect::<Result<Vec<_>>>()?;
     out.sort_unstable();
     out.dedup();
@@ -1079,8 +1103,7 @@ fn note_indexes(p: &Value, len: usize) -> Result<Vec<usize>> {
 }
 
 fn note_edit(s: &mut Session, p: &Value) -> Result<Value> {
-    let delta = |key: &str| num(p, key).unwrap_or(0.0) as i64;
-    let (dstart, dkey, dlen) = (delta("dstart"), delta("dkey"), delta("dlen"));
+    let (dstart, dkey, dlen) = (delta(p, "dstart"), delta(p, "dkey"), delta(p, "dlen"));
     let grid = num(p, "quantize").map(|g| g.clamp(1.0, 96.0 * 64.0) as i64);
     let notes = notes_mut(s, p)?;
     for i in note_indexes(p, notes.len())? {
@@ -1115,7 +1138,7 @@ fn note_duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     // By default the copy follows the original, on the step grid.
     let offset = tick(p, "offset").unwrap_or_else(|| last.saturating_sub(first).div_ceil(STEP).max(1) * STEP);
     let from = notes.len();
-    notes.extend(picked.into_iter().map(|n| Note { start: n.start.saturating_add(offset), ..n }));
+    notes.extend(picked.into_iter().map(|n| Note { start: n.start.saturating_add(offset).min(MAX_TICK), ..n }));
     Ok(json!({"indexes": (from..notes.len()).collect::<Vec<_>>()}))
 }
 
@@ -1136,7 +1159,7 @@ fn paste_notes(s: &mut Session, p: &Value) -> Result<Value> {
     let at = tick(p, "start").unwrap_or(first);
     let notes = notes_mut(s, p)?;
     let from = notes.len();
-    notes.extend(clip.into_iter().map(|n| Note { start: n.start - first + at, ..n }));
+    notes.extend(clip.into_iter().map(|n| Note { start: (n.start - first).saturating_add(at).min(MAX_TICK), ..n }));
     Ok(json!({"indexes": (from..notes.len()).collect::<Vec<_>>()}))
 }
 
@@ -1227,7 +1250,7 @@ pub(crate) fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
     // stands now (so that making the clip changes nothing yet), else 0.8.
     let (described, level) = describe_target(project, &target)?;
     let level = level.unwrap_or(0.8);
-    let bars = project.song_len().div_ceil(project.bar_ticks()).max(4) * project.bar_ticks();
+    let bars = (project.song_len().div_ceil(project.bar_ticks()).max(4).saturating_mul(project.bar_ticks())).min(MAX_TICK);
     let points = if p.get("points").is_some() { points_of(p)? } else { [0, bars].map(|tick| AutoPoint::at(tick, level.clamp(0.0, 1.0))).to_vec() };
     let name = text(p, "name").map_or(described, |n| n.chars().take(64).collect());
     let project = s.edit();
@@ -1252,7 +1275,7 @@ fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
     let points = &mut automation_mut(s, p)?.points;
     let i = match p.get("index").filter(|v| !v.is_null()) {
         Some(v) => {
-            let i = v.as_u64().map(|i| i as usize).filter(|i| *i < points.len()).ok_or_else(|| Error::NotFound(format!("point {v}")))?;
+            let i = whole(v).filter(|i| *i < points.len()).ok_or_else(|| Error::NotFound(format!("point {v}")))?;
             // A moved point stays between its neighbours, so indexes stay put during a drag.
             let lo = i.checked_sub(1).and_then(|j| points.get(j)).map_or(0, |n| n.tick);
             let hi = points.get(i + 1).map_or(u32::MAX / 2, |n| n.tick);

@@ -172,7 +172,7 @@ pub fn in_scale(key: u8, root: u8, tones: &[u8]) -> bool {
     tones.contains(&((key % 12 + 12 - root % 12) % 12))
 }
 
-const MAX_TICK: i64 = (u32::MAX / 2) as i64;
+const MAX_TICK: i64 = loopcraft_project::MAX_TICK as i64;
 /// The coarsest grid or offset a tool takes: 64 quarter notes.
 const MAX_GRID: f64 = 96.0 * 64.0;
 /// The most notes one command may create.
@@ -251,7 +251,7 @@ fn picked<'a>(s: &'a mut Session, p: &Value) -> Result<(&'a mut Vec<Note>, Vec<u
         .as_array()
         .ok_or_else(|| bad("'indexes' must be a list of note indexes".into()))?
         .iter()
-        .map(|v| v.as_u64().map(|i| i as usize).filter(|i| *i < len).ok_or_else(|| Error::NotFound(format!("note {v}"))))
+        .map(|v| crate::commands::whole(v).filter(|i| *i < len).ok_or_else(|| Error::NotFound(format!("note {v}"))))
         .collect::<Result<Vec<_>>>()?;
     out.sort_unstable();
     out.dedup();
@@ -347,7 +347,7 @@ pub const STAMP_RUN: &str = "scale";
 pub fn stamped(kind: &str, scale: &str, root: &Note) -> Option<Vec<Note>> {
     let tone = |above: u8, nth: u32| Note {
         key: root.key.saturating_add(above).min(127),
-        start: root.start.saturating_add(nth.saturating_mul(root.len)),
+        start: root.start.saturating_add(nth.saturating_mul(root.len)).min(loopcraft_project::MAX_TICK),
         ..root.clone()
     };
     let mut made: Vec<Note> = if kind == STAMP_RUN {
@@ -415,7 +415,7 @@ fn arpeggiate(s: &mut Session, p: &Value) -> Result<Value> {
         }
         for (step, tone) in (0..steps).zip(tones.iter().cycle()) {
             let at = step * grid;
-            run.push(Note { start: start.saturating_add(at), len: grid.min(span.saturating_sub(at)).max(1), ..tone.clone() });
+            run.push(Note { start: start.saturating_add(at).min(loopcraft_project::MAX_TICK), len: grid.min(span.saturating_sub(at)).max(1), ..tone.clone() });
         }
         gone.extend(group);
     }
@@ -439,7 +439,7 @@ fn strum(s: &mut Session, p: &Value) -> Result<Value> {
             let Some(n) = notes.get_mut(i) else { continue };
             // Later tones start later but end where they did, so none can pass its own end.
             let shift = (step * amount.abs()).clamp(0, (i64::from(n.len) - 1).max(0)) as u32;
-            n.start = n.start.saturating_add(shift);
+            n.start = n.start.saturating_add(shift).min(loopcraft_project::MAX_TICK);
             n.len = n.len.saturating_sub(shift).max(1);
             changed += usize::from(shift > 0);
         }
@@ -589,7 +589,11 @@ fn chop(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(format!("'grid' {grid} would make more than {MAX_NEW} notes; use a coarser grid")));
         }
         // The first piece is the note itself, so it keeps its place among the others.
-        let piece = |nth: u32| Note { start: whole.start.saturating_add(nth * grid), len: sounding(grid.min(whole.len - nth * grid)), ..whole.clone() };
+        let piece = |nth: u32| Note {
+            start: whole.start.saturating_add(nth * grid).min(loopcraft_project::MAX_TICK),
+            len: sounding(grid.min(whole.len - nth * grid)),
+            ..whole.clone()
+        };
         if let Some(n) = notes.get_mut(i) {
             *n = piece(0);
         }

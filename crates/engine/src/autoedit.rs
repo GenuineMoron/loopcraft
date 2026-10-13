@@ -24,8 +24,7 @@ use serde_json::{Value, json};
 use crate::commands::{Command, automation_add, cmd, describe_target, flag, index, missing, no_history, num, parse_target, points_of, set_f32, text, tick};
 use crate::{Error, Result, Session, controllers};
 
-/// The most points a curve holds: what a drawn or pasted run may bring it to.
-pub const MAX_POINTS: usize = 1 << 14;
+pub use loopcraft_project::MAX_POINTS;
 /// How far a recorded parameter has to move from the last point written for it to get another.
 pub const EPSILON: f32 = 0.004;
 /// The most parameters one pass keeps track of.
@@ -184,7 +183,7 @@ impl Take {
 
 fn index_list(p: &Value, key: &str) -> Result<Option<Vec<usize>>> {
     let Some(list) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
-    let indexes = list.as_array().and_then(|list| list.iter().map(|v| v.as_u64().map(|i| i as usize)).collect::<Option<Vec<_>>>());
+    let indexes = list.as_array().and_then(|list| list.iter().map(crate::commands::whole).collect::<Option<Vec<_>>>());
     indexes.map(Some).ok_or_else(|| Error::BadParam(format!("'{key}' must be a list of point indexes")))
 }
 
@@ -484,7 +483,7 @@ fn flip(s: &mut Session, p: &Value) -> Result<Value> {
                 let (shape, turn) =
                     old.len().checked_sub(i + 2).and_then(|before| old.get(before)).map_or((old.last().unwrap_or(from), 1.0), |shape| (shape, -1.0));
                 *pt = AutoPoint {
-                    tick: start.saturating_add(end.saturating_sub(from.tick)),
+                    tick: start.saturating_add(end.saturating_sub(from.tick)).min(loopcraft_project::MAX_TICK),
                     value: from.value,
                     tension: turn * shape.tension,
                     mode: shape.mode,
@@ -557,9 +556,12 @@ fn playhead(s: &Session) -> Option<f64> {
 fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song: f64) -> Result<bool> {
     let level = level.clamp(0.0, 1.0);
     if !s.project.automation.iter().any(|a| a.target == *target) {
-        let (project, flat) = (&s.project, before.unwrap_or(level).clamp(0.0, 1.0));
-        let end = project.song_len().div_ceil(project.bar_ticks()).max(4).saturating_mul(project.bar_ticks());
-        automation_add(s, &json!({"target": target, "place": true, "points": [[0, flat], [end, flat]]}))?;
+        let flat = before.unwrap_or(level).clamp(0.0, 1.0);
+        // (Flat, and as long as `automation.add` makes a new clip.)
+        automation_add(s, &json!({"target": target, "place": true}))?;
+        if let Some(points) = s.edit().automation.last_mut().map(|clip| &mut clip.points) {
+            points.iter_mut().for_each(|point| point.value = flat);
+        }
     }
     let placed = s.project.clips.iter().filter(|c| !c.muted && f64::from(c.start) <= song && song < f64::from(c.end())).find_map(|c| {
         let ClipSource::Automation { index } = c.source else { return None };

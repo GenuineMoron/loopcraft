@@ -88,6 +88,21 @@ pub const LINKS: &[(&str, &str, &str)] = &[
     ("help.tutorials", "Tutorials", "https://github.com/storytold/loopcraft/tree/main/docs"),
 ];
 
+/// The most bytes read from one file: more is no project, sample or SoundFont, and may not fit in memory.
+const MAX_FILE_BYTES: u64 = 1 << 31;
+
+/// Reads a whole file a user, an agent or a project named. Only a regular file of a size that
+/// fits is read: a device (`CON`, `/dev/zero`), a pipe or a folder is an error, never a read
+/// that does not end or a buffer that does not fit.
+pub(crate) fn read_file(path: impl AsRef<std::path::Path>) -> std::io::Result<Vec<u8>> {
+    let refuse = |why: &str| Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, why));
+    match std::fs::metadata(&path)? {
+        meta if !meta.is_file() => refuse("not a file"),
+        meta if meta.len() > MAX_FILE_BYTES => refuse("the file is too large to load"),
+        _ => std::fs::read(path),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
     UnknownCommand(String),
@@ -269,6 +284,9 @@ pub struct Session {
     pub(crate) log: std::collections::VecDeque<views::LogEntry>,
     /// The project the rack's selection (channel ids) was last checked against.
     rack_held: Held,
+    /// The most frames an export or a render to audio makes at once: a longer range is refused
+    /// with an error rather than rendered for hours into memory the machine may not have.
+    pub render_limit: usize,
 }
 
 impl Default for Session {
@@ -311,6 +329,7 @@ impl Session {
             effect_clip: None,
             log: std::collections::VecDeque::new(),
             rack_held: Held::default(),
+            render_limit: loopcraft_audio::MAX_RENDER_FRAMES,
         };
         s.load_samples();
         s.sync();
@@ -381,7 +400,7 @@ impl Session {
                 continue;
             }
             let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-            let loaded = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| {
+            let loaded = crate::read_file(path).map_err(|e| e.to_string()).and_then(|bytes| {
                 if font {
                     loopcraft_audiofile::parse_sf2(&bytes).map(|parsed| self.add_soundfont(path, parsed))
                 } else {
@@ -417,7 +436,8 @@ impl Session {
         self.bank.fonts.get(name)
     }
 
-    pub(crate) fn bank(&self) -> Arc<SampleBank> {
+    /// The decoded audio and SoundFonts the project plays, as the renderer has them.
+    pub fn bank(&self) -> Arc<SampleBank> {
         self.bank.clone()
     }
 
@@ -445,8 +465,11 @@ impl Session {
         true
     }
 
-    /// Replaces the project (new, open): clears history and stops playback.
-    pub(crate) fn replace_project(&mut self, project: Project, path: Option<String>) -> Vec<String> {
+    /// Replaces the project (new, open): clears history and stops playback. Returns what had to be
+    /// repaired in it and which of its samples did not load.
+    pub(crate) fn replace_project(&mut self, mut project: Project, path: Option<String>) -> Vec<String> {
+        // Whatever the project came from, it is held to what the commands keep true of it.
+        let mut warnings = project.sanitise();
         self.with_renderer(Renderer::stop);
         self.project = Arc::new(project);
         self.undo.clear();
@@ -458,7 +481,8 @@ impl Session {
         self.view.arrange = arrange::State::default();
         self.view.rack = steps::State::default();
         autoedit::forget(self);
-        self.load_samples()
+        warnings.extend(self.load_samples());
+        warnings
     }
 
     /// Runs a command by id. A failed command leaves the project untouched. Pass `"drag": "<key>"`
@@ -474,10 +498,11 @@ impl Session {
 
     fn run(&mut self, id: &str, params: &Value) -> Result<Value> {
         let cmd = COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| Error::UnknownCommand(id.to_string()))?;
-        let before = self.project.clone();
+        let (before, selected) = (self.project.clone(), (self.pattern, self.channel, self.insert));
         let result = (cmd.run)(self, params);
         if result.is_err() {
-            self.project = before;
+            // The selection goes back with the project: it may name what the command made before it failed.
+            (self.project, (self.pattern, self.channel, self.insert)) = (before, selected);
             return result;
         }
         // A parameter moved while automation is recorded writes its curve too: the whole pass is one step.

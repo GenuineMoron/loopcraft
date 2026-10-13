@@ -29,6 +29,17 @@ Instruments and effects are `Plugin { kind, params }`. Each kind has a static ta
 descriptors (id, name, range, default, choices). The generic editor window, the commands, the CLI
 and MCP all address parameters through that table, so adding a parameter is one line.
 
+A saved project carries the `version` of the format it was written in (`loopcraft_project::VERSION`;
+a file from a later one loads with a warning). Every project that enters a session, from a file, a
+package, a template or the recovery copy, passes `Project::sanitise`: numbers are brought into
+their ranges (one that is no number becomes the default), lists into their limits, and what names a
+channel, pattern, track, mixer track, effect or automation clip that is not there is dropped. It
+returns what it repaired, which the load commands hand on as warnings. The same pass defines what
+every command must leave behind: `crates/engine/tests/fuzz` runs random sequences of every command
+with hostile parameters, and damaged files of every format, and after each step holds the session to
+it (and to saving and loading as itself, undo and redo meeting, and a render that is finite, inside
+full scale and repeatable). `cargo test -p loopcraft-engine --test fuzz -- --ignored` is the long run.
+
 ## Commands and undo
 
 Every user-visible action is a `Command` in `crates/engine/src/commands.rs`. `Session::execute`:

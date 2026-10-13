@@ -185,14 +185,18 @@ pub fn handle_message(backend: &mut dyn Backend, message: &Value) -> Option<Valu
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
-/// Serves MCP until `input` ends. Malformed lines get a JSON-RPC parse error, never a crash.
-pub fn serve(backend: &mut dyn Backend, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
-    for line in input.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
+/// Serves MCP until `input` ends. Malformed lines get a JSON-RPC parse error, never a crash, and
+/// never the end of the session: a line that is not UTF-8 is a parse error like any other.
+pub fn serve(backend: &mut dyn Backend, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+    let mut line = Vec::new();
+    while input.read_until(b'\n', &mut line)? > 0 {
+        let message = serde_json::from_slice::<Value>(&line);
+        let blank = line.iter().all(u8::is_ascii_whitespace);
+        line.clear();
+        if blank {
             continue;
         }
-        let reply = match serde_json::from_str::<Value>(&line) {
+        let reply = match message {
             Ok(message) => handle_message(backend, &message),
             Err(e) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": format!("parse error: {e}")}})),
         };
@@ -206,3 +210,5 @@ pub fn serve(backend: &mut dyn Backend, input: impl BufRead, mut output: impl Wr
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_fuzz;
