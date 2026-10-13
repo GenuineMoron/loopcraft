@@ -56,6 +56,13 @@ interface reads transport, meters and scope with one `Renderer::snapshot` a fram
 allocates nothing per block; what still allocates on the render path is counted, and the performance
 monitor shows both counts.
 
+Automation is read once where a block starts: every automation clip playing there gives its value
+(`AutomationClip::value_at`: the drawn curve, shaped stretch by stretch, with the clip's LFO on it; a
+function of the position inside the clip and nothing else, so a bounce and the live output agree and
+the random LFO is the same on every pass) and `Project::apply_automation` writes it onto its target in
+that kept copy, after what the block before wrote has been put back. A new target is one more arm
+there, in `Project::automation_scale` (how 0..1 maps onto it) and in `Live::restore`.
+
 ## UI and automation
 
 The UI reads the session and dispatches commands; it owns only view state (zoom, scroll, the drag in

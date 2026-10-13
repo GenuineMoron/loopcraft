@@ -132,13 +132,17 @@ impl Live {
         };
         self.project.tempo = stored.tempo;
         for (live, stored) in self.project.channels.iter_mut().zip(&stored.channels) {
-            (live.volume, live.pan) = (stored.volume, stored.pan);
+            (live.volume, live.pan, live.pitch) = (stored.volume, stored.pan, stored.pitch);
+            live.settings.copy_numbers(&stored.settings);
             params(&mut live.plugin, &stored.plugin);
         }
         for (live, stored) in self.project.mixer.iter_mut().zip(&stored.mixer) {
             (live.volume, live.pan) = (stored.volume, stored.pan);
+            for (live, stored) in live.sends.iter_mut().zip(&stored.sends) {
+                live.level = stored.level;
+            }
             for (live, stored) in live.effects.iter_mut().zip(&stored.effects) {
-                live.mix = stored.mix;
+                (live.mix, live.enabled) = (stored.mix, stored.enabled);
                 params(&mut live.plugin, &stored.plugin);
             }
         }

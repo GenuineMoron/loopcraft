@@ -12,6 +12,8 @@ use loopcraft_project::{PluginKind, STEP};
 use serde_json::{Value, json};
 
 mod audioedit;
+mod autocurve;
+mod autoedit;
 mod browser;
 mod composer;
 mod control;
@@ -291,6 +293,8 @@ pub struct LoopcraftApp {
     pub(crate) plugin_windows: Vec<PluginTarget>,
     pub(crate) piano: piano::View,
     pub(crate) playlist: playlist::View,
+    /// The automation point the playlist's point menu is for, and the one its last click added.
+    pub(crate) curves: autocurve::Picked,
     pub(crate) dock: Dock,
     pub(crate) browser_tab: usize,
     /// This frame's clock reading, in seconds.
@@ -361,6 +365,7 @@ impl LoopcraftApp {
             plugin_windows: Vec::new(),
             piano: piano::View::default(),
             playlist: playlist::View::default(),
+            curves: autocurve::Picked::default(),
             dock: Dock { side_width: rack::WIDTH + 12.0, top_tab: Panel::Playlist, floating: [false; 4], was_open: [false; 4] },
             browser_tab: 0,
             now: 0.0,
@@ -1660,6 +1665,7 @@ impl LoopcraftApp {
         composer::show(self, &ctx, ws, frame);
         pianotools::show(self, &ctx, ws, frame);
         audioedit::show(self, &ctx, ws, frame);
+        autoedit::show(self, &ctx, ws, frame);
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {

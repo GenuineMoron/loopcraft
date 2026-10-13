@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use loopcraft_dsp::{AudioBuffer, Onset, SoundFont, db_to_gain, note_hz, pan_gains};
-use loopcraft_project::{Channel, ClipSource, PPQ, Project, Target, Tick};
+use loopcraft_project::{Channel, ClipSource, PPQ, Project, STEP, Target, Tick};
 
 use channel::{Event, MAX_EVENTS, Played};
 
@@ -940,9 +940,12 @@ fn automation_at(project: &Project, pos: f64) -> impl Iterator<Item = (&Target, 
         let ClipSource::Automation { index } = clip.source else { return None };
         let (start, end) = (f64::from(clip.start), f64::from(clip.end()));
         let auto = project.automation.get(index).filter(|_| pos >= start && pos < end)?;
-        Some((&auto.target, auto.value_at(pos - start + f64::from(clip.offset))?))
+        Some((&auto.target, auto.value_at(pos - start + f64::from(clip.offset), project.tempo)?))
     })
 }
+
+/// The most steps a bent tempo curve is cut into for [`song_secs`] (some 250 bars).
+const MAX_TEMPO_STEPS: usize = 4096;
 
 /// Seconds from the start of the song to `tick` in song mode: the project tempo, and under a
 /// tempo automation clip the tempo of its curve.
@@ -954,7 +957,12 @@ pub fn song_secs(project: &Project, tick: f64) -> f64 {
         let ClipSource::Automation { index } = clip.source else { continue };
         let (start, offset) = (f64::from(clip.start), f64::from(clip.offset));
         edges.extend([start, f64::from(clip.end())]);
-        edges.extend(project.automation.get(index).into_iter().flat_map(|a| &a.points).map(|pt| start + f64::from(pt.tick) - offset));
+        let Some(auto) = project.automation.get(index) else { continue };
+        edges.extend(auto.points.iter().map(|pt| start + f64::from(pt.tick) - offset));
+        // A tempo curve that bends between its points (a shape, an LFO) is cut into steps, each close to a straight line.
+        if auto.target == Target::Tempo && !auto.straight() {
+            edges.extend((clip.start..clip.end()).step_by(STEP as usize).take(MAX_TEMPO_STEPS).map(f64::from));
+        }
     }
     edges.retain(|e| (0.0..=tick).contains(e));
     edges.sort_by(f64::total_cmp);
@@ -985,6 +993,8 @@ pub(crate) fn cutoff_hz(norm: f32) -> f32 {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_automation;
 #[cfg(test)]
 mod tests_channel;
 #[cfg(test)]

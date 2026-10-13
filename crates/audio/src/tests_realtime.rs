@@ -52,7 +52,7 @@ fn busy() -> (Arc<Project>, Arc<SampleBank>) {
     p.clips.push(clip(0, 0, 768, ClipSource::Pattern { index: 0 }));
     p.clips.push(clip(1, 96, 480, ClipSource::Audio { channel: p.channels[audio].id }));
     for (index, target) in targets.into_iter().enumerate() {
-        let points = vec![AutoPoint { tick: 0, value: 0.2 }, AutoPoint { tick: 384, value: 0.7 }];
+        let points = vec![AutoPoint::at(0, 0.2), AutoPoint::at(384, 0.7)];
         p.automation.push(AutomationClip { target, points, ..AutomationClip::default() });
         p.clips.push(clip(2 + index, 0, 384, ClipSource::Automation { index }));
     }

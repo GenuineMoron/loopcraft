@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 pub mod arrange;
 pub mod audioedit;
+pub mod autoedit;
 pub mod autosave;
 pub mod bounce;
 pub mod catalog;
@@ -68,6 +69,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         composer::COMMANDS,
         audioedit::COMMANDS,
         chansettings::COMMANDS,
+        autoedit::COMMANDS,
     ]
     .concat()
 });
@@ -158,6 +160,8 @@ pub struct View {
     pub mixer_layout: MixerLayout,
     /// The channel rack's selected channels and the group it shows.
     pub rack: steps::State,
+    /// The automation editor and the automation clip properties.
+    pub automation: autoedit::State,
 }
 
 impl Default for View {
@@ -183,6 +187,7 @@ impl Default for View {
             piano: pianoroll::State::default(),
             mixer_layout: MixerLayout::default(),
             rack: steps::State::default(),
+            automation: autoedit::State::default(),
         }
     }
 }
@@ -412,6 +417,7 @@ impl Session {
         (self.pattern, self.channel, self.insert, self.song_mode, self.loop_range) = (0, 0, 0, false, None);
         self.view.arrange = arrange::State::default();
         self.view.rack = steps::State::default();
+        autoedit::forget(self);
         self.load_samples()
     }
 
@@ -434,9 +440,11 @@ impl Session {
             self.project = before;
             return result;
         }
+        // A parameter moved while automation is recorded writes its curve too: the whole pass is one step.
+        let pass = autoedit::follow(self, id, params, &before);
         if !Arc::ptr_eq(&before, &self.project) {
             if cmd.history {
-                let drag = params.get("drag").and_then(Value::as_str).map(|d| format!("{id}:{d}"));
+                let drag = pass.or_else(|| params.get("drag").and_then(Value::as_str).map(|d| format!("{id}:{d}")));
                 if drag.is_none() || drag != self.last_drag {
                     self.undo.push((before, cmd.label));
                     if self.undo.len() > UNDO_LIMIT {

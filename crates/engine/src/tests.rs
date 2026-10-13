@@ -326,7 +326,7 @@ fn automation_commands() {
     run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": 9999, "value": 0.25}));
     let pts: Vec<_> = s.project.automation[0].points.iter().map(|p| (p.tick, p.value)).collect();
     assert_eq!(pts, [(0, 0.0), (384, 0.25), (384, 1.0)], "a moved point stops at its neighbour");
-    assert_eq!(s.project.automation[0].value_at(96.0), Some(0.0625));
+    assert_eq!(s.project.automation[0].value_at(96.0, 130.0), Some(0.0625));
     run(&mut s, "automation.removePoint", json!({"automation": 0, "index": 1}));
     run(&mut s, "automation.add", json!({"target": {"type": "channel-pan", "channel": 1}, "points": [[0, 0.5]]}));
     run(&mut s, "playlist.addClip", json!({"automation": 1, "track": 3, "start": 0}));

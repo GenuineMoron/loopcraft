@@ -146,9 +146,21 @@ settings! {
 impl ChannelSettings {
     /// Sets the setting `id` names, inside its range; `false` when there is none or `value` is no number.
     pub fn set(&mut self, id: &str, value: f32) -> bool {
-        let Some(field) = Self::FIELDS.iter().find(|f| f.desc.id == id).filter(|_| value.is_finite()) else { return false };
+        Self::FIELDS.iter().position(|f| f.desc.id == id).is_some_and(|index| self.set_at(index, value))
+    }
+
+    /// As [`ChannelSettings::set`], for the setting at `index` of [`ChannelSettings::FIELDS`].
+    pub fn set_at(&mut self, index: usize, value: f32) -> bool {
+        let Some(field) = Self::FIELDS.get(index).filter(|_| value.is_finite()) else { return false };
         (field.set)(self, value.clamp(field.desc.min, field.desc.max));
         true
+    }
+
+    /// Takes every number of `other` as it is stored, and leaves the layer alone: nothing is allocated.
+    pub fn copy_numbers(&mut self, other: &ChannelSettings) {
+        for field in Self::FIELDS {
+            (field.set)(self, (field.get)(other));
+        }
     }
 }
 

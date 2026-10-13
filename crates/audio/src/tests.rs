@@ -192,7 +192,7 @@ fn automation_clips_drive_their_target_only_while_they_last() {
     // Bar 2 only: the insert fades from unity to silence across it.
     p.automation.push(AutomationClip {
         target: Target::InsertVolume { insert: 1 },
-        points: vec![AutoPoint { tick: 0, value: 0.8 }, AutoPoint { tick: 384, value: 0.0 }],
+        points: vec![AutoPoint::at(0, 0.8), AutoPoint::at(384, 0.0)],
         ..AutomationClip::default()
     });
     p.clips.push(Clip {
@@ -918,11 +918,7 @@ fn tempo_value(bpm: f32) -> f32 {
 
 /// `p` with pattern 0 as a one-bar song and an automation clip across it taking `target` from `from` to `to`.
 fn automated_bar(mut p: Project, target: Target, from: f32, to: f32) -> Arc<Project> {
-    p.automation.push(AutomationClip {
-        target,
-        points: vec![AutoPoint { tick: 0, value: from }, AutoPoint { tick: 384, value: to }],
-        ..AutomationClip::default()
-    });
+    p.automation.push(AutomationClip { target, points: vec![AutoPoint::at(0, from), AutoPoint::at(384, to)], ..AutomationClip::default() });
     for (track, source) in [ClipSource::Pattern { index: 0 }, ClipSource::Automation { index: 0 }].into_iter().enumerate() {
         p.clips.push(Clip { track, start: 0, len: 384, offset: 0, source, muted: false, group: 0, audio: Default::default() });
     }
@@ -959,7 +955,7 @@ fn a_tempo_change_keeps_an_audio_clip_its_length_in_ticks() {
     let mut p = Project { tempo: 60.0, ..Project::default() };
     let plugin = Plugin { sample: "tone".into(), ..plugin_with(PluginKind::Sampler, &[(sampler::LOOP, 1.0)]) };
     let ch = p.add_channel(Channel { plugin, volume: 1.0, ..Channel::default() });
-    p.automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint { tick: 0, value: tempo_value(120.0) }], ..AutomationClip::default() });
+    p.automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, tempo_value(120.0))], ..AutomationClip::default() });
     for (track, (start, len, source)) in
         [(0, 2, ClipSource::Audio { channel: p.channels[ch].id }), (0, 4, ClipSource::Pattern { index: 0 }), (1, 3, ClipSource::Automation { index: 0 })]
             .into_iter()

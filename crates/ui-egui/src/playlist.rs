@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
 use crate::widgets::{self, Icon};
-use crate::{LoopcraftApp, rack, snap};
+use crate::{LoopcraftApp, autocurve, rack, snap};
 
 const PICK_W: f32 = 124.0;
 const HEAD_W: f32 = 112.0;
@@ -51,8 +51,8 @@ enum Drag {
     Move { clip: usize, grab: f32 },
     /// Resizing from the start (`left`: what the clip plays stays where it is) or from the end.
     Resize { clip: usize, left: bool },
-    /// Dragging a point of an automation clip.
-    Point { clip: usize, automation: usize, index: usize },
+    /// Dragging a point of an automation clip, or the handle that bends the stretch after one.
+    Curve { clip: usize, automation: usize, hit: autocurve::Hit },
     /// Rubber-band selection from this corner.
     Band { origin: Pos2 },
     /// Clips `step` ticks apart from the tick `origin`, laid wherever the pointer goes; `last` is
@@ -458,11 +458,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let edge_at = |x: f32, cr: Rect| {
         if x > cr.right() - EDGE { Some(false) } else { (x < cr.left() + EDGE && cr.width() > 3.0 * EDGE).then_some(true) }
     };
-    // Where an automation point sits inside its clip, and the value a height stands for.
-    let point_pos = |c: &loopcraft_project::Clip, cr: Rect, pt: &loopcraft_project::AutoPoint| {
-        pos2(x_of(c.start as f32 + pt.tick as f32 - c.offset as f32), cr.bottom() - 3.0 - (cr.height() - 16.0) * pt.value)
+    // Where the curve of an automation clip lies inside it: under the title bar, down to the foot.
+    let curve_of = |c: &loopcraft_project::Clip, cr: Rect| autocurve::Frame {
+        origin: x_of(c.start as f32 - c.offset as f32),
+        ppt,
+        floor: cr.bottom() - 3.0,
+        ceiling: cr.top() + 13.0,
     };
-    let value_at = |cr: Rect, y: f32| ((cr.bottom() - 3.0 - y) / (cr.height() - 16.0)).clamp(0.0, 1.0);
     // The menu buttons on the clips' title bars; they take the pointer after the grid, so on top of it.
     let mut menu_buttons: Vec<(usize, Rect)> = Vec::new();
     // The fade handles of the audio clips, likewise: clip, whether it is the fade out, and where.
@@ -545,19 +547,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if let ClipSource::Automation { index } = clip.source
             && let Some(auto) = project.automation.get(index)
         {
-            // The curve, held flat beyond its first and last points, with a handle on each point.
-            let c = g.with_clip_rect(cr.intersect(grid));
-            let handles: Vec<Pos2> = auto.points.iter().map(|pt| point_pos(clip, cr, pt)).collect();
-            let mut curve = handles.clone();
-            if let (Some(first), Some(last)) = (handles.first(), handles.last()) {
-                curve.insert(0, pos2(cr.left(), first.y));
-                curve.push(pos2(cr.right(), last.y));
-            }
-            c.add(Shape::line(curve, Stroke::new(1.5, t::TEXT())));
-            for h in handles {
-                c.circle_filled(h, 3.5, t::BORDER());
-                c.circle_filled(h, 2.5, t::TEXT());
-            }
+            // The curve as the song hears it, held flat beyond its first and last points, with its handles.
+            let seen = cr.intersect(grid);
+            autocurve::paint(&g.with_clip_rect(seen), &curve_of(clip, cr), auto, seen.x_range(), project.tempo, &[], t::TEXT());
         }
     }
 
@@ -705,12 +697,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
     // Picking a clip picks the group it is in.
     let with_group = |clips: Vec<usize>| loopcraft_engine::workspace::grouped(&project, clips);
-    // The automation point under a position: (clip, automation clip, point).
+    // What of an automation curve is under a position: (clip, automation clip, the point or handle).
     let point_at = |pos: Pos2| {
         let (i, cr, c) = clip_at(pos)?;
         let ClipSource::Automation { index } = c.source else { return None };
-        let near = project.automation.get(index)?.points.iter().position(|pt| point_pos(c, cr, pt).distance(pos) < 7.0)?;
-        Some((i, index, near))
+        Some((i, index, autocurve::hit(&curve_of(c, cr), project.automation.get(index)?, pos)?))
     };
     // A click that closes the menu does nothing else.
     let menu_open = resp.context_menu_opened();
@@ -719,7 +710,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let Some(origin) = pressed_at {
         let point = point_at(origin).filter(|_| tool == Tool::Draw && !ctrl);
         app.playlist.drag = match (tool, clip_at(origin)) {
-            _ if point.is_some() => point.map(|(clip, automation, index)| Drag::Point { clip, automation, index }),
+            _ if point.is_some() => point.map(|(clip, automation, hit)| Drag::Curve { clip, automation, hit }),
             (Tool::Paint, _) if !ctrl => {
                 // The whole run is one undo step.
                 app.playlist.selected.clear();
@@ -758,13 +749,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     if let (Some(drag), Some(pos)) = (app.playlist.drag, resp.interact_pointer_pos().filter(|_| resp.dragged())) {
         match drag {
-            Drag::Point { clip, automation, index } => {
+            Drag::Curve { clip, automation, hit } => {
                 if let Some(c) = project.clips.get(clip) {
-                    let tick = (tick_of(pos.x) - c.start as f32 + c.offset as f32).max(0.0);
-                    app.exec(
-                        "automation.point",
-                        json!({"automation": automation, "index": index, "tick": tick, "value": value_at(clip_rect(c), pos.y), "drag": key}),
-                    );
+                    autocurve::drag(app, &curve_of(c, clip_rect(c)), automation, hit, pos, 1, &key);
                 }
             }
             Drag::Move { clip, grab } => {
@@ -839,6 +826,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.exec("playlist.removeClips", params);
     }
     if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() && !menu_open) {
+        // A second click in quick succession (a third counts the click before the pair with it). Only
+        // the click before it can have added the point it takes back.
+        let twice = resp.double_clicked() || resp.triple_clicked();
+        if !twice {
+            app.curves.added = None;
+        }
         match (tool, clip_at(pos)) {
             // Ctrl-click (or the slice tool) cuts the clip at the grid line nearest the pointer.
             (_, Some((i, ..))) if ctrl || tool == Tool::Slice => {
@@ -864,10 +857,18 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                         app.playlist.source = None;
                         app.exec("pattern.select", json!({"pattern": index}));
                     }
+                    // A double-click opens the curve in the automation editor; the point its first click added goes again.
+                    ClipSource::Automation { index } if twice => {
+                        if let Some((automation, point)) = app.curves.added.take() {
+                            app.exec("automation.removePoint", json!({"automation": automation, "index": point}));
+                        }
+                        app.exec("automation.edit", json!({"automation": index}));
+                    }
                     // A click on an automation clip adds a point there.
                     ClipSource::Automation { index } if point_at(pos).is_none() => {
-                        let tick = (tick_of(pos.x) - c.start as f32 + c.offset as f32).max(0.0);
-                        app.exec("automation.point", json!({"automation": index, "tick": tick, "value": value_at(cr, pos.y)}));
+                        let curve = curve_of(c, cr);
+                        let added = app.exec("automation.point", json!({"automation": index, "tick": curve.tick(pos.x), "value": curve.level(pos.y)}));
+                        app.curves.added = added.and_then(|out| Some((index, out["index"].as_u64()? as usize)));
                     }
                     _ => {}
                 }
@@ -880,13 +881,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     }
     // The clip menu opens from a clip's menu button or with Alt+right-click.
-    let mut opened = None;
+    let (mut opened, mut point_menu) = (None, None);
     if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked()) {
         if alt {
             opened = clip_at(pos).map(|(i, ..)| (i, nearest(pos.x)));
-        } else if let Some((_, automation, index)) = point_at(pos) {
-            // Right-click deletes the point under the pointer, else the clip.
-            app.exec("automation.removePoint", json!({"automation": automation, "index": index}));
+        } else if let Some((_, automation, hit)) = point_at(pos) {
+            // Right-click opens the menu of the point under the pointer, straightens the stretch whose
+            // handle is there, and else deletes the clip.
+            match hit {
+                autocurve::Hit::Point(index) => point_menu = Some((automation, index)),
+                autocurve::Hit::Handle(index) => drop(app.exec("automation.shape", json!({"automation": automation, "index": index, "tension": 0}))),
+            }
         } else if let Some((i, ..)) = clip_at(pos) {
             // Right-clicking one of several selected clips deletes them all.
             let group = std::mem::take(&mut app.playlist.selected);
@@ -912,14 +917,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.exec("playlist.clipProps", params);
         }
     }
-    let open = if opened.is_some() {
-        app.playlist.menu = opened;
+    let open = if opened.is_some() || point_menu.is_some() {
+        (app.playlist.menu, app.curves.menu) = (opened, point_menu);
         Some(egui::SetOpenCommand::Bool(true))
     } else if resp.clicked() || resp.secondary_clicked() {
         Some(egui::SetOpenCommand::Bool(false))
     } else {
         None
     };
+    let point_menu = app.curves.menu;
     let menu = app.playlist.menu.and_then(|(i, tick)| Some((i, tick, project.clips.get(i)?)));
     // Mute and duplicate take the whole selection when the clip is part of it.
     let group = menu.map_or(Vec::new(), |(i, ..)| if app.playlist.selected.contains(&i) { app.playlist.selected.clone() } else { vec![i] });
@@ -927,6 +933,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut action: Option<(&str, Value)> = None;
     let mut alike = None;
     egui::Popup::context_menu(&resp).open_memory(open).show(|ui| {
+        if let Some((automation, index)) = point_menu {
+            return autocurve::point_menu(app, ui, "playlist.point", automation, index);
+        }
         let Some((i, tick, clip)) = menu else { return ui.close() };
         let mut item = |ui: &mut Ui, id: &str, label: &str, enabled: bool| widgets::menu_item(app, ui, "playlist.menu", id, label, enabled);
         if item(ui, "mute", if clip.muted { "Unmute" } else { "Mute" }, true) {
@@ -968,6 +977,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             });
             if item(ui, "removeFades", "Remove fades", audio.fade_in > 0 || audio.fade_out > 0) {
                 action = Some(("playlist.clipProps", json!({"clip": i, "fade_in": 0, "fade_out": 0})));
+            }
+        }
+        if let ClipSource::Automation { index } = clip.source {
+            ui.separator();
+            if item(ui, "editCurve", "Edit curve…", true) {
+                action = Some(("automation.edit", json!({"automation": index})));
+            }
+            if item(ui, "properties", "Properties and LFO…", true) {
+                action = Some(("automation.props", json!({"automation": index})));
             }
         }
         ui.separator();

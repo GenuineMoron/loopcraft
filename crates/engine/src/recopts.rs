@@ -29,6 +29,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("options.stepEdit", "Step edit", "Options/Step edit", "", "on? (toggles when omitted), at? (moves the step cursor to this tick instead)", step_edit),
     cmd("options.loopRecord", "Loop record", "Options/Loop record", "", ON, |s, p| option(s, p, |o| &mut o.loop_record)),
     cmd("options.autoScroll", "Auto scrolling", "Options/Auto scrolling", "", ON, |s, p| option(s, p, |o| &mut o.auto_scroll)),
+    cmd("options.recordAutomation", "Record automation", "Options/Record automation", "", ON, |s, p| option(s, p, |o| &mut o.record_automation)),
     cmd("transport.record", "Record", "", "", ON, |s, p| {
         s.live.armed = flag(p, "on").unwrap_or(!s.live.armed);
         Ok(json!({"on": s.live.armed}))
@@ -87,11 +88,22 @@ pub struct RecordOptions {
     pub step_edit: bool,
     /// The playlist and the piano roll follow the playhead.
     pub auto_scroll: bool,
+    /// With Record armed and the song playing, a parameter that is moved writes its automation clip
+    /// (see [`crate::autoedit`]).
+    pub record_automation: bool,
 }
 
 impl Default for RecordOptions {
     fn default() -> Self {
-        RecordOptions { precount: false, start_on_input: false, blend_notes: true, loop_record: true, step_edit: false, auto_scroll: true }
+        RecordOptions {
+            precount: false,
+            start_on_input: false,
+            blend_notes: true,
+            loop_record: true,
+            step_edit: false,
+            auto_scroll: true,
+            record_automation: false,
+        }
     }
 }
 
@@ -109,6 +121,8 @@ pub struct Live {
     /// The grid of the chord written at the step cursor: the cursor moves on when its keys are up.
     stepped: Option<Tick>,
     pass: Option<Pass>,
+    /// The pass of automation recording in progress.
+    pub(crate) automation: crate::autoedit::Take,
     /// The score log, oldest first.
     log: VecDeque<Played>,
 }
@@ -342,6 +356,7 @@ impl Session {
             "options.stepEdit" => o.step_edit,
             "options.loopRecord" => o.loop_record,
             "options.autoScroll" => o.auto_scroll,
+            "options.recordAutomation" => o.record_automation,
             "options.metronome" => self.metronome,
             "options.typingKeyboard" => self.typing_keyboard,
             "options.recordAudio" => self.record_audio,

@@ -3,8 +3,8 @@
 
 use loopcraft_audio::ticks_to_secs;
 use loopcraft_project::{
-    AutoPoint, AutomationClip, Channel, Clip, ClipSource, EffectSlot, Insert, Note, PPQ, Pattern, Plugin, PluginKind, Project, ROOT_KEY, Rgb, STEP,
-    TEMPO_RANGE, Target, Track,
+    AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, Note, PPQ, Pattern, Plugin, PluginKind, Project, ROOT_KEY, Rgb,
+    STEP, TEMPO_RANGE, Target, Track,
 };
 use serde_json::{Value, json};
 
@@ -1118,7 +1118,7 @@ fn paste_notes(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---- automation ----
 
-fn points_of(p: &Value) -> Result<Vec<AutoPoint>> {
+pub(crate) fn points_of(p: &Value) -> Result<Vec<AutoPoint>> {
     let bad = || Error::BadParam("'points' must be a list of [tick, value] pairs".into());
     let mut points = p
         .get("points")
@@ -1126,7 +1126,7 @@ fn points_of(p: &Value) -> Result<Vec<AutoPoint>> {
         .ok_or_else(bad)?
         .iter()
         .map(|pair| match (pair.get(0).and_then(Value::as_f64), pair.get(1).and_then(Value::as_f64)) {
-            (Some(tick), Some(value)) => Ok(AutoPoint { tick: tick.clamp(0.0, f64::from(u32::MAX / 2)) as u32, value: (value as f32).clamp(0.0, 1.0) }),
+            (Some(tick), Some(value)) => Ok(AutoPoint::at(tick.clamp(0.0, f64::from(u32::MAX / 2)) as u32, (value as f32).clamp(0.0, 1.0))),
             _ => Err(bad()),
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1139,8 +1139,9 @@ fn automation_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut Automatio
     s.edit().automation.get_mut(i).ok_or_else(|| missing("automation clip", i))
 }
 
-/// What `target` is called, and where it stands on its curve scale (0–1) when that can be read
-/// back (the tempo, an instrument parameter); an error when the project has no such thing.
+/// What `target` is called, and where it stands on its curve scale (0–1) for the targets a new
+/// clip starts at the standing of (the levels and pans of channels and mixer tracks and the effect
+/// settings start at 0.8 instead, as they always did); an error when the project has no such thing.
 pub(crate) fn describe_target(project: &Project, target: &Target) -> Result<(String, Option<f32>)> {
     let channel = |id: u32| project.channels.iter().find(|c| c.id == id).ok_or_else(|| Error::NotFound(format!("channel id {id}")));
     let param_of = |kind: PluginKind, param: usize| kind.params().get(param).ok_or_else(|| missing("parameter", param));
@@ -1152,6 +1153,7 @@ pub(crate) fn describe_target(project: &Project, target: &Target) -> Result<(Str
             .ok_or_else(|| missing("mixer track", i))
     };
     let slot = |i: usize, sl: usize| project.mixer.get(i).and_then(|m| m.effects.get(sl)).ok_or_else(|| missing("effect slot", sl));
+    let standing = project.automation_level(target);
     Ok(match target {
         Target::ChannelVolume { channel: id } => (format!("{} volume", channel(*id)?.name), None),
         Target::ChannelPan { channel: id } => (format!("{} pan", channel(*id)?.name), None),
@@ -1164,22 +1166,45 @@ pub(crate) fn describe_target(project: &Project, target: &Target) -> Result<(Str
         }
         Target::ChannelParam { channel: id, param } => {
             let ch = channel(*id)?;
-            let d = param_of(ch.plugin.kind, *param)?;
-            (format!("{} {}", ch.name, d.name), Some((ch.plugin.get(*param) - d.min) / (d.max - d.min).max(1e-9)))
+            (format!("{} {}", ch.name, param_of(ch.plugin.kind, *param)?.name), standing)
         }
-        Target::Tempo => ("Tempo".to_string(), Some((project.tempo - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0))),
+        Target::Tempo => ("Tempo".to_string(), standing),
+        Target::SendLevel { insert, send } => {
+            let to = project.mixer.get(*insert).and_then(|m| m.sends.get(*send)).ok_or_else(|| missing("send", *send))?;
+            (format!("{} {} to {}", insert_name(*insert)?, if to.sidechain { "sidechain" } else { "send" }, insert_name(to.to)?), standing)
+        }
+        Target::EffectEnabled { insert, slot: sl } => (format!("{} on/off", slot(*insert, *sl)?.plugin.kind.label()), standing),
+        Target::ChannelPitch { channel: id } => (format!("{} pitch", channel(*id)?.name), standing),
+        Target::ChannelSetting { channel: id, setting } => {
+            let field = ChannelSettings::FIELDS.get(*setting).ok_or_else(|| missing("channel setting", *setting))?;
+            if field.whole {
+                return Err(Error::BadParam(format!("'{}' is a count or a choice: only the settings that are an amount can be driven", field.desc.id)));
+            }
+            (format!("{} {}", channel(*id)?.name, field.desc.name), standing)
+        }
     })
 }
 
+/// The target a command names in `target`. A channel setting may go by its id (`porta`).
+pub(crate) fn parse_target(p: &Value) -> Result<Target> {
+    let mut target = p.get("target").cloned().unwrap_or(Value::Null);
+    if let Some(id) = target.get("setting").and_then(Value::as_str)
+        && let Some(index) = ChannelSettings::FIELDS.iter().position(|f| f.desc.id == id)
+    {
+        target["setting"] = json!(index);
+    }
+    serde_json::from_value(target).map_err(|e| Error::BadParam(format!("'target': {e}")))
+}
+
 pub(crate) fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
-    let target: Target = serde_json::from_value(p.get("target").cloned().unwrap_or(Value::Null)).map_err(|e| Error::BadParam(format!("'target': {e}")))?;
+    let target = parse_target(p)?;
     let project = &s.project;
     // The clip's name, and the level a new one lies at: where a tempo or an instrument parameter
     // stands now (so that making the clip changes nothing yet), else 0.8.
     let (described, level) = describe_target(project, &target)?;
     let level = level.unwrap_or(0.8);
     let bars = project.song_len().div_ceil(project.bar_ticks()).max(4) * project.bar_ticks();
-    let points = if p.get("points").is_some() { points_of(p)? } else { [0, bars].map(|tick| AutoPoint { tick, value: level.clamp(0.0, 1.0) }).to_vec() };
+    let points = if p.get("points").is_some() { points_of(p)? } else { [0, bars].map(|tick| AutoPoint::at(tick, level.clamp(0.0, 1.0))).to_vec() };
     let name = text(p, "name").map_or(described, |n| n.chars().take(64).collect());
     let project = s.edit();
     project.automation.push(AutomationClip { name, target, points, ..AutomationClip::default() });
@@ -1208,14 +1233,15 @@ fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
             // A moved point stays between its neighbours, so indexes stay put during a drag.
             let lo = i.checked_sub(1).and_then(|j| points.get(j)).map_or(0, |n| n.tick);
             let hi = points.get(i + 1).map_or(u32::MAX / 2, |n| n.tick);
+            // It keeps the shape of the stretch after it.
             if let Some(pt) = points.get_mut(i) {
-                *pt = AutoPoint { tick: tick.clamp(lo, hi), value };
+                (pt.tick, pt.value) = (tick.clamp(lo, hi), value);
             }
             i
         }
         None => {
             let at = points.iter().position(|n| n.tick > tick).unwrap_or(points.len());
-            points.insert(at, AutoPoint { tick, value });
+            points.insert(at, AutoPoint::at(tick, value));
             at
         }
     };
