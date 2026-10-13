@@ -1,6 +1,6 @@
 # LoopCraft app icon
 
-**Creature:** an engraved woodpecker facing left, on a branch.
+**Creature:** an engraved, crested woodpecker facing right, clinging to a trunk at the lower right.
 
 **Tile:** 512 × 512 viewBox, rounded square `rx=112`, no border.
 
