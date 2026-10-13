@@ -322,7 +322,7 @@ fn ramp(frames: usize) -> Vec<f32> {
     (0..frames).map(|i| i as f32 / frames as f32).collect()
 }
 
-fn biggest_step(x: &[f32]) -> f32 {
+pub(super) fn biggest_step(x: &[f32]) -> f32 {
     x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
 }
 

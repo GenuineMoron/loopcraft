@@ -4,9 +4,9 @@
 //! Browsers keep an `AudioContext` suspended until the user interacts with the page, so it is
 //! resumed on the first pointer or key event.
 
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use loopcraft_audio::Renderer;
+use loopcraft_audio::{Callback, Renderer};
 use wasm_bindgen::prelude::*;
 use web_sys::{AudioContext, AudioProcessingEvent, Document};
 
@@ -16,35 +16,27 @@ const BLOCK: u32 = 2048;
 /// Starts pulling stereo audio from `renderer`. The nodes and callbacks live as long as the page.
 pub fn start(document: &Document, renderer: Arc<Mutex<Renderer>>) -> Result<(), JsValue> {
     let context = AudioContext::new()?;
-    match renderer.try_lock() {
-        Ok(mut r) => r.set_sample_rate(context.sample_rate()),
-        Err(TryLockError::Poisoned(p)) => p.into_inner().set_sample_rate(context.sample_rate()),
-        Err(TryLockError::WouldBlock) => {}
-    }
+    // Nothing else holds the renderer as the page starts: the one thread there is is here.
+    let held = || renderer.lock().unwrap_or_else(PoisonError::into_inner);
+    let basis = held().basis();
+    let staged = basis.retune(context.sample_rate());
+    let replaced = held().install(staged);
+    drop(replaced);
     // shortcut: ScriptProcessorNode runs on the page's thread, so a slow UI frame can click.
     // Upgrade to an AudioWorklet when wasm can run in one without hand-written JavaScript.
     let node = context.create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(BLOCK, 0, 2)?;
-    let mut stereo: Vec<f32> = Vec::new();
-    let mut channel: Vec<f32> = Vec::new();
+    let mut stereo: Vec<f32> = Vec::with_capacity(BLOCK as usize * 2);
+    let mut channel: Vec<f32> = Vec::with_capacity(BLOCK as usize);
+    let mut callback = Callback::default();
     // The page's clock, in milliseconds: how the renderer learns its load (`std::time` has no clock here).
     let clock = web_sys::window().and_then(|w| w.performance());
     let on_audio = Closure::<dyn FnMut(AudioProcessingEvent)>::new(move |event: AudioProcessingEvent| {
         let Ok(out) = event.output_buffer() else { return };
         stereo.clear();
         stereo.resize(out.length() as usize * 2, 0.0);
-        // The UI and this callback share the browser's one thread, so the lock is free; if it
-        // ever isn't, play silence rather than wait.
-        let now = || clock.as_ref().map_or(0.0, web_sys::Performance::now);
-        let started = now();
-        let mut render = |r: &mut Renderer| {
-            r.render(&mut stereo);
-            r.took((now() - started) / 1000.0, stereo.len() / 2);
-        };
-        match renderer.try_lock() {
-            Ok(mut r) => render(&mut r),
-            Err(TryLockError::Poisoned(p)) => render(&mut p.into_inner()),
-            Err(TryLockError::WouldBlock) => {}
-        }
+        // The UI and this callback share the browser's one thread, so the renderer is free; if it
+        // ever isn't, the block is a fade to silence rather than a wait.
+        callback.fill(&renderer, &mut stereo, || clock.as_ref().map_or(0.0, web_sys::Performance::now) / 1000.0);
         for c in 0..2 {
             channel.clear();
             channel.extend(stereo.iter().skip(c).step_by(2));

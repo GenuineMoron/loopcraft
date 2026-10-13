@@ -106,7 +106,7 @@ fn performance(s: &mut Session, p: &Value) -> Result<Value> {
     let (load, voices, sample_rate) = s.with_renderer(|r| (r.load, r.voice_count(), r.sample_rate()));
     let effects: Vec<Value> =
         s.project.mixer.iter().enumerate().filter(|(_, m)| !m.effects.is_empty()).map(|(i, m)| json!({"insert": i, "effects": m.effects.len()})).collect();
-    out["audio"] = json!({"load": load.average, "peak": load.peak, "block": load.block, "voices": voices, "sample_rate": sample_rate});
+    out["audio"] = json!({"load": load.average, "peak": load.peak, "block": load.block, "voices": voices, "sample_rate": sample_rate, "contended": load.contended, "allocations": load.allocations});
     out["effects"] = json!(effects);
     Ok(out)
 }

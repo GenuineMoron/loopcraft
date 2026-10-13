@@ -111,14 +111,31 @@ fn saturate(curve: usize, x: f32) -> f32 {
     }
 }
 
+/// What each of `effects` is: a chain keeps its memory for as long as these stay the same.
+pub(crate) fn kinds(effects: &[EffectSlot]) -> impl Iterator<Item = PluginKind> {
+    effects.iter().map(|e| e.plugin.kind)
+}
+
 impl FxChain {
-    fn sync(&mut self, effects: &[EffectSlot], sr: f32) {
-        if self.sample_rate == sr && self.slots.len() == effects.len() && self.slots.iter().zip(effects).all(|(s, e)| s.0 == e.plugin.kind) {
-            return;
+    /// Whether the chain was made for some effects ([`FxChain::new`]) and is not just a place for one.
+    pub fn built(&self) -> bool {
+        self.sample_rate != 0.0
+    }
+
+    /// Makes the chain again when it is not the one `effects` need at `sr`, and says so. That
+    /// allocates, so whoever changes the effects or the rate has it made ahead ([`FxChain::new`]).
+    fn sync(&mut self, effects: &[EffectSlot], sr: f32) -> bool {
+        let fits = self.sample_rate == sr && self.slots.iter().map(|s| s.0).eq(kinds(effects));
+        if !fits {
+            *self = FxChain::new(effects, sr);
         }
-        self.sample_rate = sr;
-        self.quiet = vec![0; effects.len()];
-        self.slots = effects
+        !fits
+    }
+
+    /// The chain for `effects` at `sr`, its memory empty. This is where the delay lines and
+    /// convolution buffers are allocated: never call it from the audio callback.
+    pub fn new(effects: &[EffectSlot], sr: f32) -> Self {
+        let slots = effects
             .iter()
             .map(|e| {
                 let state = match e.plugin.kind {
@@ -159,6 +176,7 @@ impl FxChain {
                 (e.plugin.kind, state)
             })
             .collect();
+        FxChain { slots, quiet: vec![0; effects.len()], sample_rate: sr }
     }
 
     /// How many of `effects` smart disable has asleep: left out of the render until sound reaches them.
@@ -176,9 +194,10 @@ impl FxChain {
     }
 
     /// Runs the insert's effects over `l` and `r`; `key` is its sidechain bus, `impulses` what the
-    /// convolution reverbs convolve with.
-    pub fn process(&mut self, effects: &[EffectSlot], l: &mut [f32], r: &mut [f32], key: &[Vec<f32>; 2], impulses: &Impulses, sr: f32, tempo: f32) {
-        self.sync(effects, sr);
+    /// convolution reverbs convolve with. Answers whether the chain had to be made first (see
+    /// [`FxChain::new`]): an allocation on the caller's thread.
+    pub fn process(&mut self, effects: &[EffectSlot], l: &mut [f32], r: &mut [f32], key: &[Vec<f32>; 2], impulses: &Impulses, sr: f32, tempo: f32) -> bool {
+        let made = self.sync(effects, sr);
         for (((kind, state), quiet), slot) in self.slots.iter_mut().zip(&mut self.quiet).zip(effects) {
             let kind = *kind;
             if !slot.enabled {
@@ -497,6 +516,7 @@ impl FxChain {
             }
             *quiet = if slot.smart_disable && silent(l, r) { quiet.saturating_add(l.len()) } else { 0 };
         }
+        made
     }
 }
 

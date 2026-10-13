@@ -1,0 +1,360 @@
+//! What keeps the audio callback from waiting and from allocating.
+//!
+//! **The callback never waits.** [`Callback::fill`] takes the renderer only when it is free, or
+//! comes free within the moment a short hold lasts. While something else keeps holding it, the
+//! callback fades what it last played to silence and counts the block ([`Load::contended`]); the
+//! song picks up where it was, faded back in. So everything else keeps its hold short: no work is
+//! done under the lock that can be done before or after it.
+//!
+//! **A change is made ready before the renderer is held.** Whoever changes the project or the
+//! sample rate reads a [`Basis`] (one short hold), has it make what the change needs (no hold:
+//! effect chains with their delay lines, scratch buffers, the copy automation writes to, impulse
+//! responses), and hands the [`Staged`] result to [`Renderer::install`] (one short hold), which only
+//! swaps and gives back what it replaced, to be freed after the renderer is let go.
+//!
+//! **A warm renderer allocates nothing.** Block scratch is sized when a project is staged, voices
+//! reuse the heap of the voices before them, and automation is written into a kept copy of the
+//! project. What still gets allocated on the render path is counted ([`Load::allocations`]):
+//! scratch that had to grow, an effect chain that was not staged, a note with nothing to reuse.
+
+use std::sync::{Arc, Mutex, TryLockError};
+
+use loopcraft_project::{ClipSource, EffectSlot, Plugin, Project};
+
+use crate::fx::{FxChain, kinds};
+use crate::{Impulses, LeadIn, Load, Renderer, automation_at, sane_rate};
+
+/// The frames per block the scratch is made for at least: what the offline renders and most
+/// devices ask for. A device that asks for more has it grow once (and counted).
+const MIN_BLOCK: usize = 2048;
+/// The most inserts whose scratch is made ahead, and the most spans or slides room is kept for:
+/// beyond these (no project a person makes) the scratch grows as it is used, as it always did.
+const MAX_READY_INSERTS: usize = 1024;
+const MAX_READY: usize = 1 << 16;
+/// The frames over which the callback's output fades out when it cannot render, and back in.
+const FADE: usize = 64;
+/// How often the callback asks again for a renderer that is held before it gives the block up:
+/// some tens of microseconds, which outlasts every hold that only reads, sets or swaps. Without
+/// it each of those, however short, would cost a block whenever it fell on the callback's start.
+const SPINS: usize = 2000;
+
+/// (pattern, local range start and end, local→song shift): a stretch of a pattern a block plays.
+pub(crate) type Span = (usize, f64, f64, f64);
+/// (channel, block frame, key to reach, frames it takes): a slide note a block starts.
+pub(crate) type Slide = (usize, usize, f32, f64);
+
+/// The block scratch whose size follows the project: made when a project is staged.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    /// The block of each mixer insert, and its sidechain bus: the sum of the sidechain-only sends into it.
+    pub bufs: Vec<[Vec<f32>; 2]>,
+    pub keys: Vec<[Vec<f32>; 2]>,
+    /// Routing: the inserts in the order they render, and how many sends each still waits for.
+    pub order: Vec<usize>,
+    pub waiting: Vec<usize>,
+    pub spans: Vec<Span>,
+    pub slides: Vec<Slide>,
+    /// Where the meters go ([`Renderer::peaks`]).
+    peaks: Vec<[f32; 2]>,
+}
+
+impl Scratch {
+    fn new(inserts: usize, block: usize, (spans, slides): (usize, usize)) -> Self {
+        let block = if inserts <= MAX_READY_INSERTS { block } else { 0 };
+        let sides = || (0..inserts).map(|_| [Vec::with_capacity(block), Vec::with_capacity(block)]).collect();
+        Scratch {
+            bufs: sides(),
+            keys: sides(),
+            order: Vec::with_capacity(inserts),
+            waiting: Vec::with_capacity(inserts),
+            spans: Vec::with_capacity(spans),
+            slides: Vec::with_capacity(slides),
+            peaks: Vec::with_capacity(inserts),
+        }
+    }
+}
+
+/// The most spans and slides one stretch of playback finds in `project`: a span per clip, and in
+/// each the slide notes of its pattern. Rounded up, so that not every new clip asks for new scratch.
+fn bounds(project: &Project) -> (usize, usize) {
+    let round = |n: usize| n.min(MAX_READY).next_power_of_two();
+    let spans = project.clips.len().max(1);
+    let slides = project.patterns.iter().map(|p| p.notes.values().flatten().filter(|n| n.slide).count()).max().unwrap_or(0);
+    (round(spans), round(spans.saturating_mul(slides)))
+}
+
+/// The channels, mixer and tempo of a project with the automation under the playhead written in
+/// (the rest is left empty). It is a copy made when the project is staged and kept warm: a block
+/// that plays automation puts the stored values back where the block before wrote, and writes its
+/// own over them. That is a pass over the parameters and no allocation, where a copy per block
+/// was one per channel and effect.
+pub(crate) struct Live {
+    pub project: Project,
+    /// The copy holds values of the last block's automation.
+    moved: bool,
+}
+
+impl Live {
+    /// `None` for a project without automation clips: it plays as it is stored.
+    pub fn of(project: &Project) -> Option<Live> {
+        project.clips.iter().any(|c| matches!(c.source, ClipSource::Automation { .. })).then(|| {
+            let mut copy = Project {
+                channels: project.channels.clone(),
+                mixer: project.mixer.clone(),
+                patterns: Vec::new(),
+                tracks: Vec::new(),
+                clips: Vec::new(),
+                automation: Vec::new(),
+                markers: Vec::new(),
+                info: Default::default(),
+                title: String::new(),
+                controllers: Vec::new(),
+                ..*project
+            };
+            // A plugin from a file may hold fewer parameters than its kind has, and writing one of
+            // the missing allocates the list: every list is made whole here instead.
+            let effects = copy.mixer.iter_mut().flat_map(|insert| &mut insert.effects).map(|slot| &mut slot.plugin);
+            for plugin in copy.channels.iter_mut().map(|ch| &mut ch.plugin).chain(effects) {
+                for missing in plugin.params.len()..plugin.kind.params().len() {
+                    plugin.params.push(plugin.get(missing));
+                }
+            }
+            Live { project: copy, moved: false }
+        })
+    }
+
+    /// Puts back everything automation can write ([`Project::apply_automation`]) as `stored` has it.
+    fn restore(&mut self, stored: &Project) {
+        let params = |live: &mut Plugin, stored: &Plugin| {
+            for (i, value) in live.params.iter_mut().enumerate() {
+                *value = stored.params.get(i).copied().unwrap_or_else(|| stored.get(i));
+            }
+        };
+        self.project.tempo = stored.tempo;
+        for (live, stored) in self.project.channels.iter_mut().zip(&stored.channels) {
+            (live.volume, live.pan) = (stored.volume, stored.pan);
+            params(&mut live.plugin, &stored.plugin);
+        }
+        for (live, stored) in self.project.mixer.iter_mut().zip(&stored.mixer) {
+            (live.volume, live.pan) = (stored.volume, stored.pan);
+            for (live, stored) in live.effects.iter_mut().zip(&stored.effects) {
+                live.mix = stored.mix;
+                params(&mut live.plugin, &stored.plugin);
+            }
+        }
+    }
+
+    /// Writes the automation of `stored` (the project this is the copy of) at song position `pos`
+    /// into the copy. Whether there is any: without, the block reads `stored` itself.
+    pub fn automate(&mut self, stored: &Project, pos: f64) -> bool {
+        if std::mem::take(&mut self.moved) {
+            self.restore(stored);
+        }
+        for (target, value) in automation_at(stored, pos) {
+            self.project.apply_automation(target, value);
+            self.moved = true;
+        }
+        self.moved
+    }
+}
+
+/// What staging a change needs to know of the renderer: read in no time while it is held
+/// ([`Renderer::basis`]), used after it is let go.
+pub struct Basis {
+    project: Arc<Project>,
+    impulses: Arc<Impulses>,
+    rate: f32,
+    /// How many inserts the renderer has scratch and effect chains for, the frames per block its
+    /// scratch holds, and the spans and slides it has room for.
+    inserts: usize,
+    block: usize,
+    bounds: (usize, usize),
+}
+
+/// A change made ready for [`Renderer::install`], and afterwards what it replaced.
+pub struct Staged {
+    /// The project and its copy for automation.
+    project: Option<(Arc<Project>, Option<Live>)>,
+    /// Per insert: its new effect chain, or one not built where the renderer keeps its own.
+    fx: Vec<FxChain>,
+    scratch: Option<Scratch>,
+    /// The sample rate and the impulse responses made for it.
+    rate: Option<(f32, Arc<Impulses>)>,
+}
+
+impl Basis {
+    /// Makes `project` ready to play: the effect chains of the inserts whose effects are not the
+    /// ones before, the scratch if it needs other sizes, the copy automation writes to. This
+    /// allocates and takes its time, so call it while not holding the renderer.
+    pub fn stage(&self, project: Arc<Project>) -> Staged {
+        let (fx, scratch) = self.fit(&project, self.rate);
+        Staged { fx, scratch, rate: None, project: Some((project.clone(), Live::of(&project))) }
+    }
+
+    /// Makes the renderer ready for an output at `rate`: every effect chain and the impulse
+    /// responses again if the rate is another. As slow as [`Basis::stage`], and more so.
+    pub fn retune(&self, rate: f32) -> Staged {
+        let rate = sane_rate(rate);
+        let (fx, scratch) = self.fit(&self.project, rate);
+        let impulses = if self.impulses.rate() == rate { self.impulses.clone() } else { Arc::new(Impulses::build(&self.project, rate, &self.impulses)) };
+        Staged { fx, scratch, rate: Some((rate, impulses)), project: None }
+    }
+
+    fn fit(&self, project: &Project, rate: f32) -> (Vec<FxChain>, Option<Scratch>) {
+        let inserts = project.mixer.len().max(1);
+        fn effects(project: &Project, insert: usize) -> &[EffectSlot] {
+            project.mixer.get(insert).map_or(&[], |insert| &insert.effects)
+        }
+        let chain = |i: usize| {
+            let (now, before) = (effects(project, i), effects(&self.project, i));
+            // The renderer's chain keeps its memory while it is still the right one.
+            let kept = rate == self.rate && i < self.inserts && kinds(now).eq(kinds(before));
+            if kept { FxChain::default() } else { FxChain::new(now, rate) }
+        };
+        let bounds = bounds(project);
+        let grown = inserts != self.inserts || bounds.0 > self.bounds.0 || bounds.1 > self.bounds.1;
+        ((0..inserts).map(chain).collect(), grown.then(|| Scratch::new(inserts, self.block, bounds)))
+    }
+}
+
+/// What the interface shows of the renderer, copied out in one short hold ([`Renderer::snapshot`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    pub playing: bool,
+    /// The playhead in ticks.
+    pub tick: f64,
+    pub lead: LeadIn,
+    /// Post-fader block peak per mixer insert (left, right).
+    pub peaks: Vec<[f32; 2]>,
+    /// The last block of the master output, mono, thinned to about 128 points.
+    pub scope: Vec<f32>,
+    pub load: Load,
+    pub voices: usize,
+    pub sample_rate: f32,
+}
+
+impl Renderer {
+    /// See [`Basis`].
+    pub fn basis(&self) -> Basis {
+        Basis {
+            project: self.project.clone(),
+            impulses: self.impulses.clone(),
+            rate: self.sample_rate,
+            inserts: self.mix.bufs.len(),
+            block: self.mix.bufs.first().map_or(0, |sides| sides[0].capacity()).max(MIN_BLOCK),
+            bounds: (self.mix.spans.capacity(), self.mix.slides.capacity()),
+        }
+    }
+
+    /// Swaps `staged` in and answers with what it replaced, for the caller to drop after it has
+    /// let go of the renderer. Nothing is allocated or freed here. Setting the sample rate ends
+    /// the sounding notes: their pitch is bound to the old one.
+    #[must_use = "drop what was replaced after letting go of the renderer"]
+    pub fn install(&mut self, mut staged: Staged) -> Staged {
+        if let Some((rate, impulses)) = &mut staged.rate {
+            self.sample_rate = *rate;
+            std::mem::swap(&mut self.impulses, impulses);
+            self.retain_voices(|_| false);
+        }
+        if let Some((project, live)) = &mut staged.project {
+            std::mem::swap(&mut self.project, project);
+            std::mem::swap(&mut self.live, live);
+        }
+        for (new, own) in staged.fx.iter_mut().zip(&mut self.fx).filter(|(new, _)| !new.built()) {
+            std::mem::swap(new, own);
+        }
+        std::mem::swap(&mut self.fx, &mut staged.fx);
+        if let Some(scratch) = &mut staged.scratch {
+            std::mem::swap(&mut self.mix, scratch);
+            // The meters move over with what they read.
+            std::mem::swap(&mut self.peaks, &mut self.mix.peaks);
+            let inserts = self.mix.bufs.len();
+            self.peaks.extend(self.mix.peaks.iter().take(inserts));
+            self.peaks.resize(inserts, [0.0; 2]);
+        }
+        staged
+    }
+
+    /// The capacity of everything a block writes to: it stands still while nothing is allocated.
+    pub(crate) fn held(&self) -> usize {
+        let sides = |bufs: &[[Vec<f32>; 2]]| bufs.iter().flatten().map(Vec::capacity).sum::<usize>();
+        let mix = &self.mix;
+        let scratch = [&mix.bufs, &mix.keys].map(|bufs| sides(bufs) + bufs.capacity()).iter().sum::<usize>()
+            + mix.order.capacity()
+            + mix.waiting.capacity()
+            + mix.spans.capacity()
+            + mix.slides.capacity();
+        let notes = self.voices.capacity() + self.events.capacity() + self.chord.capacity() + self.clicks.capacity();
+        scratch + notes + self.fx.capacity() + self.peaks.capacity() + self.scope.capacity()
+    }
+
+    /// Copies what the interface shows into `into`, which allocates nothing once its meters and
+    /// scope have their size: keep one and pass it every frame.
+    pub fn snapshot(&self, into: &mut Snapshot) {
+        (into.playing, into.tick, into.lead) = (self.playing, self.pos, self.leading());
+        (into.load, into.voices, into.sample_rate) = (self.load, self.voices.len(), self.sample_rate);
+        into.peaks.clone_from(&self.peaks);
+        into.scope.clone_from(&self.scope);
+    }
+}
+
+/// What an audio callback plays: the renderer's next block or, while something else holds the
+/// renderer, a fade from the last frame it played down to silence. Each output keeps one.
+#[derive(Default)]
+pub struct Callback {
+    last: [f32; 2],
+    /// The block before was not rendered: the next one that is fades in.
+    missed: bool,
+    /// Blocks not rendered that the renderer has not been told of yet.
+    contended: u32,
+}
+
+impl Callback {
+    /// Fills interleaved stereo `out` and never waits longer than [`SPINS`] tries. `clock` reads the host's clock in seconds
+    /// (the engine has none), for the load the renderer reports.
+    pub fn fill(&mut self, renderer: &Mutex<Renderer>, out: &mut [f32], mut clock: impl FnMut() -> f64) {
+        let started = clock();
+        let mut spins = 0;
+        let free = loop {
+            match renderer.try_lock() {
+                Ok(renderer) => break Some(renderer),
+                // A panic elsewhere costs at most a glitched block: the renderer has no invariants to break.
+                Err(TryLockError::Poisoned(poisoned)) => break Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) if spins < SPINS => {
+                    spins += 1;
+                    std::hint::spin_loop();
+                }
+                Err(TryLockError::WouldBlock) => break None,
+            }
+        };
+        let frames = out.len() / 2;
+        // A block shorter than the fade is all the fade there is: it still ends where it should.
+        let ramp = |i: usize| (i as f32 / FADE.min(frames).max(1) as f32).min(1.0);
+        match free {
+            Some(mut renderer) => {
+                renderer.render(out);
+                renderer.load.contended = renderer.load.contended.saturating_add(std::mem::take(&mut self.contended));
+                renderer.took(clock() - started, frames);
+                drop(renderer);
+                if std::mem::take(&mut self.missed) {
+                    for (i, frame) in out.chunks_exact_mut(2).take(FADE).enumerate() {
+                        frame.iter_mut().for_each(|s| *s *= ramp(i));
+                    }
+                }
+            }
+            None => {
+                self.contended = self.contended.saturating_add(1);
+                self.missed = true;
+                // A straight line down from the last frame played: no step to click on.
+                for (i, frame) in out.chunks_exact_mut(2).enumerate() {
+                    for (s, last) in frame.iter_mut().zip(self.last) {
+                        *s = last * (1.0 - ramp(i + 1));
+                    }
+                }
+            }
+        }
+        if let Some(frame) = out.chunks_exact(2).last() {
+            self.last = [frame[0], frame[1]].map(|s| if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 });
+        }
+    }
+}

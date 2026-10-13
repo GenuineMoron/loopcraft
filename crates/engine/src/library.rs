@@ -260,7 +260,8 @@ fn preview(s: &mut Session, p: &Value) -> Result<Value> {
     let audio = loopcraft_audiofile::decode(bytes, ext.as_deref()).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     let seconds = audio.frames() as f64 / f64::from(audio.sample_rate.max(1));
     let info = json!({"seconds": seconds, "sample_rate": audio.sample_rate, "channels": audio.channels.len()});
-    s.with_renderer(|r| r.preview(Some(std::sync::Arc::new(audio))));
+    let audio = std::sync::Arc::new(audio);
+    s.with_renderer(|r| r.preview(Some(audio)));
     Ok(info)
 }
 

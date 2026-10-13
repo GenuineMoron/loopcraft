@@ -178,7 +178,7 @@ fn in_use(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: Tool) {
 
 /// How busy the audio thread is, what it is playing through, and where the effects are.
 fn performance(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
-    let (load, voices, rate) = app.session.with_renderer(|r| (r.load, r.voice_count(), r.sample_rate()));
+    let (load, voices, rate) = (app.heard.load, app.heard.voices, app.heard.sample_rate);
     let p = ui.painter().clone();
     let mut y = area.top();
     let mut next = |caption: &str| {
@@ -201,7 +201,11 @@ fn performance(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
 
     let block_ms = load.block as f32 * 1000.0 / rate.max(1.0);
     let output = if load.block == 0 { format!("{rate:.0} Hz") } else { format!("{rate:.0} Hz, {} frames ({block_ms:.1} ms)", load.block) };
-    for (caption, value) in [("Peak load", format!("{:.0}%", load.peak * 100.0)), ("Voices", voices.to_string()), ("Output", output)] {
+    // The last two stand still on a healthy engine once it is warm: a block the callback could not
+    // render because the renderer was held, and memory asked for on the render path, can each be heard.
+    let counts = [("Contended blocks", load.contended), ("Allocation events", load.allocations)].map(|(caption, count)| (caption, count.to_string()));
+    for (caption, value) in [("Peak load", format!("{:.0}%", load.peak * 100.0)), ("Voices", voices.to_string()), ("Output", output)].into_iter().chain(counts)
+    {
         widgets::lcd(&p, next(caption), &value, 12.0, t::TEXT(), Align2::LEFT_CENTER);
     }
 
