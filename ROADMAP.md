@@ -27,9 +27,9 @@ and most of the breadth is still ahead.
 
 Measured where we can, estimated honestly where we can't.
 
-- **Menu breadth: see [docs/parity.md](docs/parity.md)** (nearly eight in ten of the catalogued menu actions
+- **Menu breadth: see [docs/parity.md](docs/parity.md)** (all but five of the catalogued menu actions
   are live). `cargo xtask parity` regenerates it; a test keeps it from going down.
-- **Overall: roughly 20% (estimate).** FL Studio is one of the largest creative applications there is:
+- **Overall: roughly 35% (estimate).** FL Studio is one of the largest creative applications there is:
   over a hundred instruments and effects, a deep piano roll, audio recording and editing, automation
   everywhere, time-stretching, third-party plugin hosting, and twenty-five years of workflow detail.
   LoopCraft today is a working core: you can program drums, write melodies, arrange a song, mix it
