@@ -62,7 +62,8 @@
 LoopCraft is young. Here is what you can actually do with it right now, and nothing we hope to do later.
 
 - **Program drums** in the channel rack's step sequencer, up to four bars a row, with swing, per-channel
-  mute, solo, volume, pan and mixer routing, step fills, and channels you can rename, reorder and clone.
+  mute, solo, volume, pan and mixer routing, step fills, a graph editor for each step's velocity,
+  pan, pitch and shift, drag-painting, rotate and randomise, and channels you can rename, reorder and clone.
 - **Write melodies and chords** in the piano roll: draw, paint, delete, select and slice tools;
   rubber-band selection with cut, copy, paste and duplicate; quantise, legato, chords, arpeggios, strum,
   flip and snap-to-scale, with the scale tinted on the keys; velocities in the lane underneath.
@@ -72,13 +73,14 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   WAV beside the project and placed in the playlist where the song was.
 - **Arrange a song** in the playlist: place patterns and audio clips (drawn with their waveforms), drag
   them between tracks, Shift-drag a copy, Ctrl-click to slice, insert or delete space, and drop named
-  time markers on the ruler.
+  time markers on the ruler. Draw, paint, delete, mute, slice and select tools; select clips to move,
+  duplicate or mute them together; Ctrl-drag the ruler to loop a region.
 - **Automate:** right-click a mixer fader for an automation clip, or make one for any channel or mixer
   volume, pan, effect mix or effect knob. Place it in the playlist, click to add points, drag them, and
   playback follows the curve for as long as the clip lasts.
 - **Mix** on a master and twenty insert tracks: faders, pan, mute, solo, meters, ten effect slots each,
   and sends from any track to any other.
-- **Seven instruments** (sampler with regions and loop points, three-oscillator synth, drum synth,
+- **Seven instruments** (sampler with regions, loop points and tempo-synced time-stretch, three-oscillator synth, drum synth,
   plucked string, FM synth, super saw, wavetable synth) and **fourteen effects** (reverb, delay,
   equalizer, five-band parametric EQ with a draggable curve, compressor, filter, distortion, limiter,
   chorus, flanger, phaser, bitcrusher, tremolo, stereo widener), each with factory presets.
@@ -90,7 +92,8 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   from your own templates.
 - **Nothing lost:** undo everything, or jump to any step in the history list; unsaved work is kept in a recovery copy and offered back after a
   crash; closing asks before discarding changes.
-- **Three themes**, and windows that dock to the desk and follow the app window or float free.
+- **Settings** for audio devices, buffer size and sample rate, autosave and interface scale, remembered
+  between runs. **Three themes**, and windows that dock to the desk and follow the app window or float free.
 - **Drive it without touching it:** a command-line tool, an MCP server and a control channel that can
   press any button in the window.
 
@@ -154,7 +157,7 @@ it, checks its own work and exports it, using nothing but MCP. The details are i
 
 The honest version: LoopCraft covers the core loop of making a track and a fair amount around it,
 which is still a modest part of what a mature workstation does. Still ahead are MIDI
-devices, tempo and instrument automation, time-stretching, many more instruments and effects, MP3 and
+devices, tempo and instrument automation, many more instruments and effects, MP3 and
 Ogg export, third-party plugin hosting, and published installers and a hosted web app. [ROADMAP.md](ROADMAP.md) has the milestones and our estimate of the distance;
 [docs/parity.md](docs/parity.md) is a generated list of which menu actions exist.
 

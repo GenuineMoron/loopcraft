@@ -250,7 +250,7 @@ fn sampler_voice(set: &[(usize, f32)], sample: Vec<f32>, gate: f64, max: usize) 
     let mut b = SampleBank::new();
     b.insert("s".into(), Arc::new(AudioBuffer { sample_rate: 8000, channels: vec![sample] }));
     let ch = Channel { plugin: Plugin { sample: "s".into(), ..plugin_with(PluginKind::Sampler, set) }, ..Channel::default() };
-    let Some(mut v) = voice::Voice::new(0, &ch, &b, 8000.0, 60, 1.0, 0.0, 0, gate, 0.0) else { return Vec::new() };
+    let Some(mut v) = voice::Voice::new(0, &ch, &b, None, 8000.0, 60, 1.0, 0.0, 0, gate, 0.0) else { return Vec::new() };
     std::iter::from_fn(|| v.next()).take(max).map(|(l, _)| l).collect()
 }
 
@@ -314,7 +314,7 @@ fn sampler_loops_keep_sounding_past_the_end_without_a_click() {
 
 fn wavetable_voice(set: &[(usize, f32)], key: u8, frames: usize) -> Vec<(f32, f32)> {
     let ch = Channel { plugin: plugin_with(PluginKind::Wavetable, set), ..Channel::default() };
-    let mut v = voice::Voice::new(0, &ch, &SampleBank::new(), 44100.0, key, 1.0, 0.0, 0, f64::INFINITY, 0.0).unwrap();
+    let mut v = voice::Voice::new(0, &ch, &SampleBank::new(), None, 44100.0, key, 1.0, 0.0, 0, f64::INFINITY, 0.0).unwrap();
     (0..frames).map(|_| v.next().unwrap()).collect()
 }
 
@@ -448,4 +448,72 @@ fn a_loop_region_wraps_the_playhead_and_retriggers_its_start() {
     assert_eq!(r.wrap(), (0.0, Some(384.0)));
     let whole = render_offline(project, bank(), 8000, PlayMode::Song, 0.0).frames();
     assert!((64000..64000 + 1024).contains(&whole), "export plays the four bars through once: {whole}");
+}
+
+// ---- tempo-synced stretching ----
+
+/// A two-second 440 Hz sampler clip (four beats at its own 120 BPM) with eight beats of playlist
+/// to sound in, rendered at 8 kHz at `tempo`.
+fn stretched_clip(set: &[(usize, f32)], tempo: f32) -> (Project, Arc<SampleBank>, AudioBuffer) {
+    let mut p = Project { tempo, ..Project::default() };
+    let plugin = Plugin { sample: "tone".into(), ..plugin_with(PluginKind::Sampler, set) };
+    let ch = p.add_channel(Channel { plugin, volume: 1.0, ..Channel::default() });
+    p.clips.push(Clip { track: 0, start: 0, len: PPQ * 8, offset: 0, source: ClipSource::Audio { channel: p.channels[ch].id }, muted: false });
+    let tone = (0..16000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 8000.0).sin() * 0.5).collect();
+    let mut b = SampleBank::new();
+    b.insert("tone".into(), Arc::new(AudioBuffer { sample_rate: 8000, channels: vec![tone] }));
+    let b = Arc::new(b);
+    let out = render_offline(Arc::new(p.clone()), b.clone(), 8000, PlayMode::Song, 0.0);
+    (p, b, out)
+}
+
+/// Rising zero crossings per second between two times.
+fn hz(buf: &AudioBuffer, from: f64, to: f64) -> f64 {
+    let sr = f64::from(buf.sample_rate);
+    buf.channels[0][(from * sr) as usize..(to * sr) as usize].windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64 / (to - from)
+}
+
+#[test]
+fn a_stretched_clip_follows_the_tempo_and_keeps_its_pitch() {
+    let fit = [(sampler::STRETCH, 1.0), (sampler::TEMPO, 120.0)];
+    let near = |hz: f64, want: f64| (hz / want - 1.0).abs() < 0.02;
+
+    let (.., plain) = stretched_clip(&[(sampler::TEMPO, 120.0)], 240.0);
+    assert!(energy(&plain, 1.1, 1.9) > 100.0 && near(hz(&plain, 0.2, 0.8), 440.0), "without stretch the clip takes its two seconds");
+    let (.., fast) = stretched_clip(&fit, 240.0);
+    assert!(energy(&fast, 0.1, 0.9) > 100.0 && energy(&fast, 1.1, 1.9) < 1e-3, "at double tempo it lasts half as long");
+    assert!(near(hz(&fast, 0.2, 0.8), 440.0), "at the same pitch: {}", hz(&fast, 0.2, 0.8));
+    let (.., slow) = stretched_clip(&fit, 60.0);
+    assert!(energy(&slow, 2.2, 3.8) > 200.0 && near(hz(&slow, 1.0, 3.0), 440.0), "at half tempo twice as long: {}", hz(&slow, 1.0, 3.0));
+
+    // An octave up: the same length when stretched, half of it when not.
+    let (.., high) = stretched_clip(&[(sampler::STRETCH, 1.0), (sampler::TEMPO, 120.0), (sampler::PITCH, 12.0)], 120.0);
+    assert!(energy(&high, 1.1, 1.9) > 100.0 && energy(&high, 2.1, 3.9) < 1e-3 && near(hz(&high, 0.5, 1.5), 880.0), "{}", hz(&high, 0.5, 1.5));
+    let (.., short) = stretched_clip(&[(sampler::PITCH, 12.0)], 120.0);
+    assert!(energy(&short, 1.1, 1.9) < 1e-3 && near(hz(&short, 0.2, 0.8), 880.0), "{}", hz(&short, 0.2, 0.8));
+    let (.., unknown) = stretched_clip(&[(sampler::STRETCH, 1.0)], 240.0);
+    assert_eq!(unknown, stretched_clip(&[], 240.0).2, "a sample of unknown tempo is left alone");
+}
+
+#[test]
+fn stretched_audio_is_made_once_and_remade_when_the_tempo_changes() {
+    let (mut p, b, _) = stretched_clip(&[(sampler::STRETCH, 1.0), (sampler::TEMPO, 120.0)], 240.0);
+    let ch = p.channels.len() - 1;
+    let mut r = Renderer::new(Arc::new(p.clone()), b.clone(), 8000.0);
+    let made = r.stretched.get(ch).unwrap().clone();
+    assert_eq!((made.frames(), r.stretched.get(0).is_none()), (8000, true));
+    r.set_project(Arc::new(p.clone()));
+    r.set_bank(b.clone());
+    assert!(Arc::ptr_eq(&made, r.stretched.get(ch).unwrap()), "the same request reuses the audio");
+    p.tempo = 80.0;
+    r.set_project(Arc::new(p.clone()));
+    assert_eq!(r.stretched.get(ch).unwrap().frames(), 24000);
+    // A missing sample, a channel that went away and a tempo that is not a number are survived.
+    r.set_bank(bank());
+    assert!(r.stretched.get(ch).is_none());
+    p.tempo = f32::NAN;
+    p.channels.truncate(1);
+    r.set_project(Arc::new(p));
+    r.set_bank(b);
+    assert!(r.stretched.get(ch).is_none());
 }

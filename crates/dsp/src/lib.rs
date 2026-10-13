@@ -1,9 +1,14 @@
 //! DSP primitives shared by LoopCraft's instruments and effects. Pure math, no allocation in
 //! per-sample paths, no dependencies. Every algorithm here is a textbook one (polyBLEP oscillators,
-//! TPT state-variable filter, RBJ biquads, Schroeder/Moorer reverb, feed-forward compressor).
+//! TPT state-variable filter, RBJ biquads, Schroeder/Moorer reverb, feed-forward compressor, WSOLA
+//! time-stretching).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::f32::consts::{PI, TAU};
+
+mod stretch;
+
+pub use stretch::{MAX_RATIO, stretch};
 
 /// Decoded audio: one `Vec<f32>` per channel, all the same length.
 #[derive(Clone, Debug, Default, PartialEq)]
