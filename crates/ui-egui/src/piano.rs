@@ -1,22 +1,27 @@
 //! The piano roll for the selected channel in the selected pattern. The strip along the top picks
-//! the tool (draw, paint, delete, mute, select, slice), the scale to highlight and whether the
-//! other channels' notes show through as ghosts; with the draw tool, click to add a note, drag to
-//! move, drag the right edge to resize. Right-click deletes a note, or opens the note tools on
-//! empty space; the lane at the bottom edits velocity, pan or fine pitch. Muted notes are hollow,
-//! slide notes carry a ramp.
+//! the tool (draw, paint, delete, mute, select, slice), the channel being edited, the scale to
+//! highlight (and to snap to), whether the other channels' notes show through as ghosts (and can
+//! be grabbed), the chord or scale run the draw tool stamps, the view and the note tools. With the
+//! draw tool, click to add a note, drag to move, drag the right edge to resize; double-click or
+//! Alt+click a note for its properties. Right-click deletes a note, or opens the note tools on empty space;
+//! drag on the ruler selects a stretch of time for them. The lane at the bottom edits velocity,
+//! pan or fine pitch. Muted notes are hollow, slide notes carry a ramp.
+//!
+//! What is switched on here beyond the tool in hand is `Session::view.piano` (so `inspect` shows
+//! it); the tools that take numbers open the dialog in [`crate::pianotools`].
 
 use egui::{Align2, Color32, Key, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_engine::pianoroll::{CHORDS, SCALES, in_scale};
+use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale, stamped};
 use loopcraft_project::{Note, STEP};
 use serde_json::{Value, json};
 
+use crate::pianotools::{self, PROPS, PROPS_MANY};
 use crate::theme::{self as t, font, line};
 use crate::{LoopcraftApp, snap, widgets};
 
 const KEYS_W: f32 = 64.0;
 const TOOLS_H: f32 = 26.0;
 const RULER_H: f32 = 18.0;
-const KEY_H: f32 = 13.0;
 const VEL_H: f32 = 64.0;
 const EDGE: f32 = 5.0;
 const WHITE_KEY: Color32 = Color32::from_rgb(214, 220, 224);
@@ -24,12 +29,14 @@ const BLACK_KEY: Color32 = Color32::from_rgb(40, 48, 54);
 pub(crate) const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 /// The most notes the paint tool lays down in one frame, however far the pointer jumped.
 const PAINT_BURST: usize = 64;
+/// How far a press of the View menu's key-height entries goes.
+const KEY_ZOOM: f32 = 1.25;
 
 pub(crate) use crate::widgets::Tool;
 
 /// Each tool with its automation name and hint.
 const TOOLS: [(Tool, &str, &str); 6] = [
-    (Tool::Draw, "draw", "Draw: click to add a note, drag to move it or its right edge to resize"),
+    (Tool::Draw, "draw", "Draw: click to add a note (or the stamp), drag to move it or its right edge to resize"),
     (Tool::Paint, "paint", "Paint: drag to lay down a run of notes on the snap grid"),
     (Tool::Delete, "delete", "Delete: click or drag over notes to remove them"),
     (Tool::Mute, "mute", "Mute: click a note to silence it or bring it back"),
@@ -57,7 +64,7 @@ pub(crate) enum Lane {
 impl Lane {
     const ALL: [Lane; 3] = [Lane::Velocity, Lane::Pan, Lane::Fine];
 
-    /// The label and the automation name.
+    /// The label and the automation name, which is also the level's name in the note tools.
     fn names(self) -> (&'static str, &'static str) {
         match self {
             Lane::Velocity => ("Velocity", "velocity"),
@@ -111,6 +118,17 @@ enum Drag {
     },
 }
 
+/// What was picked from the note tools, by menu or by key.
+enum Pick {
+    /// A command to run on the notes the tools act on.
+    Run(&'static str, Value),
+    /// A tool of [`pianotools::TOOLS`] whose dialog to open.
+    Dialog(&'static str),
+    Props,
+    SelectAll,
+    Invert,
+}
+
 pub(crate) struct View {
     pub px_per_tick: f32,
     pub scroll: f32,
@@ -121,6 +139,8 @@ pub(crate) struct View {
     drag: Option<Drag>,
     /// The note sounding while the pointer is held (channel, key).
     previewing: Option<(usize, u8)>,
+    /// Whether the last press on the grid landed on a note.
+    on_note: bool,
     /// Selected note indexes, valid for `selected_in` (channel, pattern).
     pub selected: Vec<usize>,
     selected_in: (usize, usize),
@@ -143,6 +163,7 @@ impl Default for View {
             note_len: STEP * 2,
             drag: None,
             previewing: None,
+            on_note: false,
             selected: Vec::new(),
             selected_in: (0, 0),
             tool: Tool::default(),
@@ -180,6 +201,16 @@ pub(crate) fn title(name: &str) -> String {
     chars.next().map(|first| first.to_uppercase().chain(chars.map(|c| if c == '-' { ' ' } else { c })).collect()).unwrap_or_default()
 }
 
+/// The note indexes a command answered with.
+pub(crate) fn indexes_of(result: &Value) -> Vec<usize> {
+    result["indexes"].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|i| i as usize).collect()
+}
+
+/// The notes that start in `from..to`, by index.
+fn in_range(notes: &[Note], (from, to): (u32, u32)) -> Vec<usize> {
+    notes.iter().enumerate().filter(|(_, n)| (from..to).contains(&n.start)).map(|(i, _)| i).collect()
+}
+
 /// Where a click (forwards) or right-click (back) takes position `at` of `len` choices.
 fn cycled(resp: &Response, at: usize, len: usize) -> Option<usize> {
     let step = if resp.clicked() {
@@ -192,8 +223,120 @@ fn cycled(resp: &Response, at: usize, len: usize) -> Option<usize> {
     Some((at + step) % len.max(1))
 }
 
+/// A key of the tool strip with a caption, lit while `on`.
+fn caption_key(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rect: Rect, caption: &str, on: bool, hint: &str) -> Response {
+    let resp = widgets::strip_button(app, ui, p, id, rect, None, on, hint);
+    p.text(rect.center(), Align2::CENTER_CENTER, caption, font(11.0), if on { t::TEXT_DARK() } else { t::TEXT() });
+    resp
+}
+
+/// The menu entry that opens the dialog of the tool `id`; `keys` names its shortcut, if it has one.
+fn dialog_item(item: &mut impl FnMut(&mut Ui, &str, &str) -> bool, ui: &mut Ui, id: &str, keys: &str) -> Option<Pick> {
+    let tool = pianotools::tool(id)?;
+    item(ui, &format!("dialog.{id}"), &format!("{}…{keys}", tool.label)).then_some(Pick::Dialog(tool.id))
+}
+
+/// The note tools: what a right-click on empty space and the strip's Tools key open. The quick
+/// ones work on `grid`; `scale` is the highlighted scale, as its root and name.
+fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick> {
+    let mut pick = None;
+    let mut item = |ui: &mut Ui, id: &str, label: &str| widgets::menu_item(app, ui, "piano.menu", id, label, true);
+    let on_grid = json!({"grid": grid});
+    for (id, label, command, params) in [
+        ("quantize", "Quantize (Ctrl+Q)", "note.quantize", on_grid.clone()),
+        ("legato", "Legato (Ctrl+L)", "note.legato", json!({})),
+        ("chop", "Chop (Ctrl+U)", "note.chop", on_grid),
+        ("glue", "Glue", "note.glue", json!({})),
+    ] {
+        if item(ui, id, label) {
+            pick = Some(Pick::Run(command, params));
+        }
+    }
+    ui.menu_button("Chord", |ui| {
+        for (kind, _) in CHORDS {
+            if item(ui, &format!("chord.{kind}"), &title(kind)) {
+                pick = Some(Pick::Run("note.chord", json!({"kind": kind})));
+            }
+        }
+    });
+    ui.menu_button("Flip", |ui| {
+        for (axis, label) in [("time", "In time"), ("pitch", "In pitch")] {
+            if item(ui, &format!("flip.{axis}"), label) {
+                pick = Some(Pick::Run("note.flip", json!({"axis": axis})));
+            }
+        }
+    });
+    match scale {
+        Some((root, kind)) => {
+            if item(ui, "scale", &format!("Limit to {} {}", NOTE_NAMES.get(usize::from(root)).copied().unwrap_or_default(), title(kind).to_lowercase())) {
+                pick = Some(Pick::Run("note.limit", json!({"key": root, "scale": kind})));
+            }
+        }
+        None => drop(ui.add_enabled(false, egui::Button::new("Limit to scale (pick a scale above)"))),
+    }
+    ui.separator();
+    for (id, keys) in [
+        ("quantize", ""),
+        ("staccato", ""),
+        ("arpeggiate", ""),
+        ("strum", ""),
+        ("chop", ""),
+        ("thin", ""),
+        ("randomize", " (Alt+R)"),
+        ("humanize", ""),
+        ("scaleLevels", ""),
+        ("lfo", ""),
+    ] {
+        pick = dialog_item(&mut item, ui, id, keys).or(pick);
+    }
+    ui.separator();
+    for (id, label, command) in [("mute", "Mute or unmute", "note.mute"), ("slide", "Slide on or off", "note.slide")] {
+        if item(ui, id, label) {
+            pick = Some(Pick::Run(command, json!({})));
+        }
+    }
+    ui.menu_button("Transpose", |ui| {
+        for (.., semitones, id, label) in TRANSPOSE {
+            if item(ui, &format!("transpose.{id}"), label) {
+                pick = Some(Pick::Run("note.transpose", json!({"semitones": semitones})));
+            }
+        }
+        pick = dialog_item(&mut item, ui, "transpose", "").or(pick.take());
+    });
+    for id in ["length", "fine"] {
+        pick = dialog_item(&mut item, ui, id, "").or(pick);
+    }
+    if item(ui, "props", "Properties… (Alt+click a note)") {
+        pick = Some(Pick::Props);
+    }
+    ui.separator();
+    for (id, label, picked) in [("selectAll", "Select all (Ctrl+A)", Pick::SelectAll), ("invertSelection", "Invert selection (Ctrl+I)", Pick::Invert)] {
+        if item(ui, id, label) {
+            pick = Some(picked);
+        }
+    }
+    pick
+}
+
+/// Opens the properties of the selection: one note's own values to set, or the amounts to change
+/// several notes (every note, when none is selected) by.
+fn open_props(app: &mut LoopcraftApp, notes: &[Note]) {
+    let one = match *app.piano.selected {
+        [i] => notes.get(i),
+        _ => None,
+    };
+    match one {
+        Some(n) => {
+            let own = json!({"velocity": n.vel, "pan": n.pan, "fine": n.fine, "start": n.start, "len": n.len, "muted": n.muted, "slide": n.slide});
+            pianotools::open(app, PROPS, &own);
+        }
+        None => pianotools::open(app, PROPS_MANY, &Value::Null),
+    }
+}
+
 impl LoopcraftApp {
-    fn preview(&mut self, note: Option<(usize, u8)>) {
+    /// Sounds `note` (channel, key) at `vel` (the channel's own when left out) until another, or none, is asked for.
+    fn preview(&mut self, note: Option<(usize, u8)>, vel: Option<f32>) {
         if self.piano.previewing == note {
             return;
         }
@@ -201,25 +344,38 @@ impl LoopcraftApp {
             self.exec("channel.noteOff", json!({"channel": channel, "key": key}));
         }
         if let Some((channel, key)) = note {
-            self.exec("channel.noteOn", json!({"channel": channel, "key": key}));
+            self.exec("channel.noteOn", json!({"channel": channel, "key": key, "vel": vel}));
             self.piano.previewing = note;
         }
     }
 
-    /// Runs a note command on the selection (every note when nothing is selected) and keeps the
-    /// selection on what it made.
-    fn note_tool(&mut self, command: &str, mut params: Value) {
-        let chosen = !self.piano.selected.is_empty();
-        if chosen {
-            params["indexes"] = json!(self.piano.selected);
+    /// What the note tools act on: the selection, else the notes that start in the time
+    /// selection, else (`None`) every note.
+    pub(crate) fn note_targets(&self) -> Option<Vec<usize>> {
+        if !self.piano.selected.is_empty() {
+            return Some(self.piano.selected.clone());
         }
-        let Some(result) = self.exec(command, params).filter(|_| chosen) else { return };
-        let Some(made) = result["indexes"].as_array() else { return };
+        let (session, range) = (&self.session, self.session.view.piano.range?);
+        let id = session.project.channels.get(session.channel)?.id;
+        Some(in_range(session.project.patterns.get(session.pattern)?.notes.get(&id)?, range))
+    }
+
+    /// Runs a note command on [`Self::note_targets`] and keeps the selection on what it made.
+    /// Returns whether the command went through.
+    pub(crate) fn note_tool(&mut self, command: &str, mut params: Value) -> bool {
+        let chosen = !self.piano.selected.is_empty();
+        if let Some(targets) = self.note_targets() {
+            params["indexes"] = json!(targets);
+        }
+        let Some(result) = self.exec(command, params) else { return false };
         // A command that removed notes renumbered the rest: only what it made is still known.
         if result["removed"].as_u64().unwrap_or(0) > 0 {
             self.piano.selected.clear();
         }
-        self.piano.selected.extend(made.iter().filter_map(Value::as_u64).map(|i| i as usize));
+        if chosen {
+            self.piano.selected.extend(indexes_of(&result));
+        }
+        true
     }
 }
 
@@ -237,6 +393,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let no_notes = Vec::new();
     let pat = project.patterns.get(pattern);
     let notes: &Vec<Note> = pat.and_then(|pat| pat.notes.get(&ch.id)).unwrap_or(&no_notes);
+    let set = app.session.view.piano.clone();
+    let key_h = set.key_height.clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
 
     let strip = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + TOOLS_H));
     let ruler = Rect::from_min_max(pos2(rect.left() + KEYS_W, strip.bottom()), pos2(rect.right(), strip.bottom() + RULER_H));
@@ -257,16 +415,18 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let snap_to = if alt { 1 } else { app.snap_grid(STEP, project.bar_ticks()) };
     let x_of = |tick: f32| grid.left() + (tick - scroll) * ppt;
     let tick_of = |x: f32| scroll + (x - grid.left()) / ppt;
-    let y_of = |key: f32| grid.top() + (top_key - key) * KEY_H;
-    let key_of = |y: f32| (top_key - ((y - grid.top()) / KEY_H).floor()).clamp(0.0, 127.0) as u8;
+    // The grid line nearest to `x`.
+    let nearest = |x: f32| snap(tick_of(x) + snap_to as f32 / 2.0, snap_to);
+    let y_of = |key: f32| grid.top() + (top_key - key) * key_h;
+    let key_of = |y: f32| (top_key - ((y - grid.top()) / key_h).floor()).clamp(0.0, 127.0) as u8;
+    // The top row the keyboard can be scrolled to, with rows of this height.
+    let top_row = |top: f32| top.clamp((grid.height() / key_h).min(127.0), 127.0);
     let note_rect = |n: &Note| {
-        Rect::from_min_max(pos2(x_of(n.start as f32), y_of(f32::from(n.key)) + 1.0), pos2(x_of((n.start + n.len) as f32) - 1.0, y_of(f32::from(n.key)) + KEY_H))
+        let (top, end) = (y_of(f32::from(n.key)), n.start.saturating_add(n.len));
+        Rect::from_min_max(pos2(x_of(n.start as f32), top + 1.0), pos2(x_of(end as f32) - 1.0, top + key_h))
     };
 
-    // Corner: which channel is being edited.
-    widgets::label(&p, Rect::from_min_max(pos2(rect.left() + 6.0, ruler.top()), pos2(keys.right(), ruler.bottom())), &ch.name, 11.0, t::ACCENT());
-
-    // Tool strip: the tools, the scale to highlight, the ghost notes.
+    // Tool strip: the tools, the channel, the scale, the ghost notes, the stamp, the view and the note tools.
     p.line_segment([strip.left_bottom(), strip.right_bottom()], line(t::BORDER()));
     let mut x = strip.left() + 6.0;
     let mut cell = |w: f32| {
@@ -279,6 +439,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if widgets::strip_button(app, ui, &p, &format!("piano.tool.{name}"), r, Some(tool.icon()), active, hint).clicked() {
             app.piano.tool = tool;
         }
+    }
+    cell(8.0);
+    let names: Vec<&str> = project.channels.iter().map(|c| c.name.as_str()).collect();
+    let hint = "The channel being edited: pick another to edit its notes without leaving the piano roll";
+    if let Some(other) = widgets::dropdown(app, ui, "piano.channel", cell(112.0), &ch.name, &names, Some(channel), hint) {
+        app.exec("channel.select", json!({"channel": other}));
     }
     cell(8.0);
     let (root, highlighted) = (app.piano.root, app.piano.highlighted());
@@ -308,20 +474,101 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let Some(next) = cycled(&scale_keys[1], app.piano.scale, SCALES.len() + 1) {
         app.piano.scale = next;
     }
-    cell(8.0);
-    let (r, ghosts) = (cell(54.0), app.piano.ghosts);
-    let resp = widgets::strip_button(app, ui, &p, "piano.ghosts", r, None, ghosts, "Ghost notes: show the pattern's other channels faintly behind the grid");
-    p.text(r.center(), Align2::CENTER_CENTER, "Ghosts", font(11.0), if ghosts { t::TEXT_DARK() } else { t::TEXT() });
-    if resp.clicked() {
-        app.piano.ghosts = !ghosts;
+    let hint = "Scale snap: notes drawn and moved land on the highlighted scale";
+    if caption_key(app, ui, &p, "piano.scale.snap", cell(38.0), "Snap", set.snap_to_scale, hint).clicked() {
+        app.session.view.piano.snap_to_scale = !set.snap_to_scale;
     }
+    cell(8.0);
+    let ghosts_on = app.piano.ghosts;
+    if caption_key(app, ui, &p, "piano.ghosts", cell(54.0), "Ghosts", ghosts_on, "Ghost notes: show the pattern's other channels faintly behind the grid")
+        .clicked()
+    {
+        app.piano.ghosts = !ghosts_on;
+    }
+    let r = cell(22.0);
+    let hint = "Ghost lock: ghost notes cannot be grabbed. Unlocked, a click on one edits its channel";
+    if widgets::strip_button(app, ui, &p, "piano.ghosts.lock", r, None, set.ghost_lock, hint).clicked() {
+        app.session.view.piano.ghost_lock = !set.ghost_lock;
+    }
+    widgets::padlock(&p, Rect::from_center_size(r.center(), vec2(10.0, 10.0)), if set.ghost_lock { t::TEXT_DARK() } else { t::TEXT() });
+    cell(8.0);
+    let stamps: Vec<&str> = [""].into_iter().chain(CHORDS.iter().map(|c| c.0)).chain([STAMP_RUN]).collect();
+    let stamp_name = |kind: &str| match kind {
+        "" => "Off".to_string(),
+        STAMP_RUN => "Scale run".to_string(),
+        chord => title(chord),
+    };
+    let labels: Vec<String> = stamps.iter().map(|kind| stamp_name(kind)).collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let shown = format!("Stamp: {}", stamp_name(&set.stamp));
+    let hint = "Stamp: the draw tool lays down this chord, or a run up the highlighted scale, from the key you click";
+    let stamp = widgets::dropdown(app, ui, "piano.stamp", cell(124.0), &shown, &labels, stamps.iter().position(|kind| *kind == set.stamp), hint);
+    if let Some(kind) = stamp.and_then(|n| stamps.get(n)) {
+        app.session.view.piano.stamp = kind.to_string();
+    }
+    cell(8.0);
+    // The view: what the pattern, or the notes the tools act on, take up; the key rows; the shading.
+    let resp = caption_key(app, ui, &p, "piano.view", cell(42.0), "View", false, "View: zoom to the pattern or the selection, key height, velocity shading");
+    let (mut zoom, mut taller, mut shade, mut whole) = (None, None, false, false);
+    egui::Popup::menu(&resp).show(|ui| {
+        let mut item = |ui: &mut Ui, id: &str, label: &str| widgets::menu_item(app, ui, "piano.view", id, label, true);
+        for (id, label, fit) in [("fit", "Zoom to pattern", true), ("selection", "Zoom to selection", false)] {
+            if item(ui, id, label) {
+                zoom = Some(fit);
+            }
+        }
+        for (id, label, by) in [("taller", "Taller keys (Ctrl+Alt+scroll)", KEY_ZOOM), ("shorter", "Shorter keys", 1.0 / KEY_ZOOM)] {
+            if item(ui, id, label) {
+                taller = Some(by);
+            }
+        }
+        shade = item(ui, "shade", if set.velocity_shade { "Velocity shading: on" } else { "Velocity shading: off" });
+        whole = set.range.is_some() && item(ui, "clearRange", "Clear the time selection");
+    });
+    if let Some(fit) = zoom {
+        // The selection is the notes the tools act on: its span in time, and in keys.
+        let picked: Vec<&Note> = app.note_targets().map_or_else(|| notes.iter().collect(), |targets| targets.iter().filter_map(|i| notes.get(*i)).collect());
+        let ticks = |of: fn(&Note) -> u32| picked.iter().map(move |n| of(n));
+        let (from, to) = match (fit, set.range.filter(|_| app.piano.selected.is_empty())) {
+            (true, _) => (0, project.pattern_len(pattern)),
+            (false, Some(range)) => range,
+            (false, None) => {
+                (ticks(|n| n.start).min().unwrap_or(0), ticks(|n| n.start.saturating_add(n.len)).max().unwrap_or_else(|| project.pattern_len(pattern)))
+            }
+        };
+        let view = &mut app.piano;
+        view.px_per_tick = ((grid.width() - 24.0) / to.saturating_sub(from).max(STEP) as f32).clamp(0.05, 8.0);
+        view.scroll = (from as f32 - 12.0 / view.px_per_tick).max(0.0);
+        let pitches = picked.iter().map(|n| f32::from(n.key));
+        if let (false, Some(low), Some(high)) = (fit, pitches.clone().reduce(f32::min), pitches.reduce(f32::max)) {
+            view.top_key = top_row(((low + high + grid.height() / key_h) / 2.0).round());
+        }
+    }
+    let piano = &mut app.session.view.piano;
+    if let Some(by) = taller {
+        piano.key_height = (key_h * by).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
+    }
+    piano.velocity_shade ^= shade;
+    if whole {
+        piano.range = None;
+    }
+    let resp =
+        caption_key(app, ui, &p, "piano.tools", cell(46.0), "Tools", false, "Note tools: they act on the selection, else the time selection, else every note");
+    let scale = highlighted.map(|(kind, _)| (root, kind));
+    let mut pick = None;
+    egui::Popup::menu(&resp).show(|ui| pick = tools_menu(app, ui, tool_grid, scale));
     let tool = app.piano.tool;
+    // A key drawn or dragged to: on the highlighted scale, when notes snap to it.
+    let in_key = |key: u8| match highlighted.filter(|_| set.snap_to_scale) {
+        Some((_, tones)) => nearest_in_scale(key, root, tones),
+        None => key,
+    };
 
     // Rows and keyboard.
     let g = p.with_clip_rect(grid);
     let k = p.with_clip_rect(keys);
     g.rect_filled(grid, 0.0, t::GRID());
-    let rows = (grid.height() / KEY_H).ceil() as i32 + 1;
+    let rows = (grid.height() / key_h).ceil() as i32 + 1;
     for row in 0..rows {
         let key = top_key as i32 - row;
         if !(0..=127).contains(&key) {
@@ -329,13 +576,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         let y = y_of(key as f32);
         if is_black(key) {
-            g.rect_filled(Rect::from_min_max(pos2(grid.left(), y), pos2(grid.right(), y + KEY_H)), 0.0, t::GRID_BLACK_KEY());
+            g.rect_filled(Rect::from_min_max(pos2(grid.left(), y), pos2(grid.right(), y + key_h)), 0.0, t::GRID_BLACK_KEY());
         }
         // The highlighted scale tints its rows, the root's most.
         let in_key = highlighted.is_some_and(|(_, tones)| in_scale(key as u8, root, tones));
         if in_key {
             let strength = if key % 12 == i32::from(root) { 0.24 } else { 0.12 };
-            g.rect_filled(Rect::from_min_max(pos2(grid.left(), y), pos2(grid.right(), y + KEY_H)), 0.0, t::ACCENT().gamma_multiply(strength));
+            g.rect_filled(Rect::from_min_max(pos2(grid.left(), y), pos2(grid.right(), y + key_h)), 0.0, t::ACCENT().gamma_multiply(strength));
         }
         let key_color = |sounding: bool, plain: Color32| {
             if sounding {
@@ -347,9 +594,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
         };
         if key % 12 == 0 {
-            g.line_segment([pos2(grid.left(), y + KEY_H), pos2(grid.right(), y + KEY_H)], line(t::GRID_BAR()));
+            g.line_segment([pos2(grid.left(), y + key_h), pos2(grid.right(), y + key_h)], line(t::GRID_BAR()));
         }
-        let key_rect = Rect::from_min_size(pos2(keys.left(), y), vec2(KEYS_W, KEY_H));
+        let key_rect = Rect::from_min_size(pos2(keys.left(), y), vec2(KEYS_W, key_h));
         let sounding = app.piano.previewing == Some((channel, key as u8));
         // White rows span the keyboard; black keys are shorter and sit on top, like the real thing.
         let white = key_rect.shrink2(vec2(0.0, 0.5));
@@ -359,8 +606,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let black = Rect::from_min_size(white.min, vec2(KEYS_W * 0.62, white.height()));
             widgets::raised(&k, black, 1.0, key_color(sounding, BLACK_KEY), false);
         }
-        if key % 12 == 0 {
-            k.text(key_rect.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, key_name(key as u8), font(9.0), t::TEXT_DARK());
+        // Every octave is named; with rows tall enough to read, every white key is.
+        if key % 12 == 0 || (key_h >= 16.0 && !is_black(key)) {
+            k.text(key_rect.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, key_name(key as u8), font((key_h - 4.0).clamp(8.0, 11.0)), t::TEXT_DARK());
         }
     }
 
@@ -386,12 +634,39 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             r.text(pos2(x + 3.0, ruler.center().y), Align2::LEFT_CENTER, (tick / bar + 1).to_string(), font(10.0), t::TEXT());
         }
     }
-
-    // Ghost notes, then this channel's notes.
-    if let Some(pat) = pat.filter(|_| app.piano.ghosts) {
-        for n in pat.notes.iter().filter(|(id, _)| **id != ch.id).flat_map(|(_, ns)| ns) {
-            g.rect_filled(note_rect(n), 2.0, t::TEXT_DIM().gamma_multiply(0.22));
+    // The time selection, over the ruler and the rows.
+    if let Some((from, to)) = set.range {
+        let band = Rect::from_min_max(pos2(x_of(from as f32), ruler.top()), pos2(x_of(to as f32), grid.bottom())).intersect(ruler.union(grid));
+        if band.is_positive() {
+            p.rect_filled(band, 0.0, t::ACCENT().gamma_multiply(0.1));
+            r.rect_filled(band, 0.0, t::ACCENT().gamma_multiply(0.3));
         }
+    }
+    // Where the pattern ends: its notes, rounded up to whole bars.
+    let end = x_of(project.pattern_len(pattern) as f32);
+    g.line_segment([pos2(end, grid.top()), pos2(end, grid.bottom())], Stroke::new(1.5, t::TEXT_DIM()));
+    r.add(Shape::convex_polygon(
+        vec![pos2(end, ruler.top() + 2.0), pos2(end - 8.0, ruler.top() + 6.5), pos2(end, ruler.top() + 11.0)],
+        t::TEXT_DIM(),
+        Stroke::NONE,
+    ));
+    r.line_segment([pos2(end, ruler.top() + 2.0), pos2(end, ruler.bottom())], Stroke::new(1.5, t::TEXT_DIM()));
+
+    // Ghost notes (each with the channel it belongs to), then this channel's notes.
+    let ghosts: Vec<(usize, &Note)> = pat
+        .filter(|_| app.piano.ghosts)
+        .into_iter()
+        .flat_map(|pat| {
+            project
+                .channels
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != channel)
+                .flat_map(|(i, c)| pat.notes.get(&c.id).into_iter().flatten().map(move |n| (i, n)))
+        })
+        .collect();
+    for (_, n) in &ghosts {
+        g.rect_filled(note_rect(n), 2.0, t::TEXT_DIM().gamma_multiply(0.22));
     }
     if app.piano.selected_in != (channel, pattern) {
         app.piano.selected.clear();
@@ -412,7 +687,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     for (i, n) in notes.iter().enumerate() {
         let nr = note_rect(n);
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
-        let fill = color.gamma_multiply(0.55 + 0.45 * n.vel);
+        // Shaded, a note is as bright as it is loud.
+        let fill = color.gamma_multiply(if set.velocity_shade { 0.4 + 0.6 * n.vel.clamp(0.0, 1.0) } else { 1.0 });
         // A muted note is hollow and dim, in the grid and in the lane.
         let (ink, stem) = if n.muted { (fill, color.gamma_multiply(0.4)) } else { (t::TEXT_DARK(), color) };
         if n.muted {
@@ -425,8 +701,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             g.rect_stroke(nr, 3.0, Stroke::new(1.5, egui::Color32::WHITE), egui::StrokeKind::Inside);
         }
         let inside = g.with_clip_rect(nr.intersect(grid));
-        if nr.width() > 26.0 {
-            inside.text(nr.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, key_name(n.key), font(9.0), ink);
+        // Named where there is room for the name.
+        if nr.width() > 26.0 && key_h >= 10.0 {
+            inside.text(nr.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, key_name(n.key), font((key_h - 4.0).clamp(8.0, 11.0)), ink);
         }
         if n.slide {
             // A ramp at the note's end: this one bends the notes it meets.
@@ -446,10 +723,20 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     }
 
-    // The step cursor: where step edit writes the next played note. A click on the ruler places it.
-    let ruler_resp = widgets::hit(app, ui, "piano.ruler", ruler, Sense::click(), "Ruler: click to place the step-edit cursor");
-    if let Some(pos) = ruler_resp.interact_pointer_pos().filter(|_| ruler_resp.clicked()) {
-        app.exec("options.stepEdit", json!({"at": snap(tick_of(pos.x) + snap_to as f32 / 2.0, snap_to)}));
+    // The ruler: a click places the step cursor (where step edit writes the next played note), a
+    // drag selects a stretch of time.
+    let hint =
+        "Ruler: click to place the step-edit cursor, drag to select a stretch of time for the note tools and Select all. The flag marks the pattern's end";
+    let ruler_resp = widgets::hit(app, ui, "piano.ruler", ruler, Sense::click_and_drag(), hint);
+    let origin = ui.input(|i| i.pointer.press_origin());
+    if let Some(pos) = ruler_resp.interact_pointer_pos() {
+        if ruler_resp.clicked() {
+            app.exec("options.stepEdit", json!({"at": nearest(pos.x)}));
+            app.session.view.piano.range = None;
+        } else if let Some(from) = origin.filter(|_| ruler_resp.dragged()) {
+            let (a, b) = (nearest(from.x), nearest(pos.x));
+            app.session.view.piano.range = (a != b).then_some((a.min(b), a.max(b)));
+        }
     }
     let step_x = x_of(app.session.live.step as f32);
     if app.session.record.step_edit && step_x >= grid.left() {
@@ -458,7 +745,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     // Keyboard: press to audition.
     let key_resp = widgets::hit(app, ui, "piano.keys", keys, Sense::drag(), "Keyboard: press to hear a note");
-    let held_key = key_resp.interact_pointer_pos().filter(|_| key_resp.is_pointer_button_down_on()).map(|pos| (channel, key_of(pos.y)));
+    let held_key = key_resp.interact_pointer_pos().filter(|_| key_resp.is_pointer_button_down_on()).map(|pos| ((channel, key_of(pos.y)), None));
 
     // Grid: what the pointer does depends on the tool; Ctrl+drag always selects.
     let hint = TOOLS.iter().find(|(t, ..)| *t == tool).map_or("", |(.., hint)| hint);
@@ -469,32 +756,57 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         grid,
         Sense::click_and_drag(),
         &format!(
-            "{hint}. Right-click a note to delete it, empty space for the note tools. Ctrl+drag selects, Shift+click adds to the selection, Alt ignores snap. \
-             Ctrl+Up/Down moves the selection an octave, Shift+Up/Down a semitone"
+            "{hint}. Double-click or Alt+click a note for its properties, right-click it to delete it, right-click empty space for the note tools. Ctrl+drag selects, \
+             Shift+click adds to the selection, Alt ignores snap. Ctrl+Up/Down moves the selection an octave, Shift+Up/Down a semitone, Shift+Left/Right a grid \
+             step, Ctrl+Left/Right a bar"
         ),
     );
     let note_at = |pos: Pos2| notes.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(pos));
+    // A ghost note that can be grabbed: unlocked, and with none of this channel's notes over it.
+    let ghost_at = |pos: Pos2| ghosts.iter().rev().find(|(_, n)| !set.ghost_lock && note_at(pos).is_none() && note_rect(n).contains(pos)).map(|(i, _)| *i);
+    let stamping = tool == Tool::Draw && !set.stamp.is_empty();
+    let run_scale = highlighted.map_or("major", |(name, _)| name);
     // The pointer is the tool in hand.
     if let Some(pos) = resp.hover_pos() {
-        if tool == Tool::Select {
+        if ghost_at(pos).is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        } else if tool == Tool::Select {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         } else {
             widgets::tool_cursor(ui, pos, tool);
         }
+        // What the stamp would lay down here, as ghosts under the pointer.
+        if stamping && !ctrl && app.piano.drag.is_none() && note_at(pos).is_none() && ghost_at(pos).is_none() {
+            let root = Note { start: snap(tick_of(pos.x), snap_to), len: app.piano.note_len, key: in_key(key_of(pos.y)), ..Note::default() };
+            for n in stamped(&set.stamp, run_scale, &root).unwrap_or_default() {
+                g.rect_filled(note_rect(&n), 3.0, color.gamma_multiply(0.25));
+                g.rect_stroke(note_rect(&n), 3.0, line(color.gamma_multiply(0.8)), egui::StrokeKind::Inside);
+            }
+        }
     }
-    let origin = ui.input(|i| i.pointer.press_origin());
     // A click that closes the menu does nothing else.
     let menu_open = resp.context_menu_opened();
     let primary_press = !menu_open && (resp.drag_started_by(PointerButton::Primary) || resp.clicked());
     let pressed_at = origin.or(resp.interact_pointer_pos()).filter(|_| primary_press);
     let key = app.drag_key("note");
     if let Some(origin) = pressed_at {
-        match (tool, note_at(origin)) {
+        let on_note = note_at(origin);
+        // Alt+click, or the second click of a double-click, on a note opens its properties. The first
+        // click of a double-click on empty space drew the note the second lands on: that one is not
+        // asked about.
+        let twice = std::mem::replace(&mut app.piano.on_note, on_note.is_some()) && resp.double_clicked();
+        let asked = !ctrl && !shift && (twice || alt && resp.clicked());
+        match (tool, on_note) {
             _ if ctrl => {
                 if resp.drag_started() {
                     app.piano.drag = Some(Drag::Select { origin });
                 }
             }
+            (Tool::Draw | Tool::Paint | Tool::Select, Some((i, _))) if asked => {
+                app.piano.selected = app.piano.group(i);
+                pick = Some(Pick::Props);
+            }
+            _ if ghost_at(origin).is_some() => drop(app.exec("channel.select", json!({"channel": ghost_at(origin)}))),
             (Tool::Select, None) => {
                 if resp.drag_started() {
                     app.piano.drag = Some(Drag::Select { origin });
@@ -510,7 +822,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             (Tool::Slice, Some((i, n))) => {
                 // On the grid when that falls inside the note, where the pointer is otherwise.
-                let (exact, snapped) = (tick_of(origin.x) as u32, snap(tick_of(origin.x) + snap_to as f32 / 2.0, snap_to));
+                let (exact, snapped) = (tick_of(origin.x) as u32, nearest(origin.x));
                 let tick = if snapped > n.start && snapped < n.start.saturating_add(n.len) { snapped } else { exact };
                 app.exec("note.slice", json!({"channel": channel, "indexes": [i], "tick": tick}));
             }
@@ -528,15 +840,22 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 }
             }
             (_, None) => {
-                app.piano.selected.clear();
-                let (start, pitch) = (snap(tick_of(origin.x), snap_to), key_of(origin.y));
+                let (start, pitch) = (snap(tick_of(origin.x), snap_to), in_key(key_of(origin.y)));
                 let painting = tool == Tool::Paint && resp.drag_started();
                 let mut params = json!({"channel": channel, "start": start, "key": pitch, "len": app.piano.note_len});
                 if painting {
                     // The whole run is one undo step.
                     params["drag"] = json!(key);
                 }
-                let added = app.exec("note.add", params).and_then(|v| v["index"].as_u64()).map(|i| i as usize);
+                // A stamp is one undo step too, and stays selected so a drag moves all of it.
+                let added = if stamping {
+                    (params["kind"], params["scale"]) = (json!(set.stamp), json!(run_scale));
+                    app.piano.selected = app.exec("note.stamp", params).map(|made| indexes_of(&made)).unwrap_or_default();
+                    app.piano.selected.first().copied()
+                } else {
+                    app.piano.selected.clear();
+                    app.exec("note.add", params).and_then(|v| v["index"].as_u64()).map(|i| i as usize)
+                };
                 if resp.drag_started() {
                     app.piano.drag = if painting {
                         Some(Drag::Paint { origin: start, lo: 0, hi: 0 })
@@ -559,12 +878,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         app.exec("note.remove", params);
     }
+    // The note that sounds while the pointer is held, and how hard: a note's own velocity.
     let mut held_note = None;
     if let (Some(drag), Some(pos)) = (app.piano.drag, resp.interact_pointer_pos().filter(|_| resp.dragged())) {
         match drag {
             Drag::Move { index, grab } => {
-                let (start, pitch) = (snap(tick_of(pos.x) - grab + snap_to as f32 / 2.0, snap_to), key_of(pos.y));
-                held_note = Some((channel, pitch));
+                let (start, pitch) = (snap(tick_of(pos.x) - grab + snap_to as f32 / 2.0, snap_to), in_key(key_of(pos.y)));
+                held_note = Some(((channel, pitch), notes.get(index).map(|n| n.vel)));
                 let group = app.piano.selected.clone();
                 match notes.get(index) {
                     // A selected note drags the whole selection by the same amount.
@@ -581,7 +901,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             Drag::Resize { index } => {
                 let start = notes.get(index).map_or(0, |n| n.start);
-                let len = snap(tick_of(pos.x) + snap_to as f32 / 2.0, snap_to).saturating_sub(start).max(snap_to);
+                let len = nearest(pos.x).saturating_sub(start).max(snap_to);
                 app.piano.note_len = len;
                 app.exec("note.set", json!({"channel": channel, "index": index, "len": len, "drag": key}));
             }
@@ -593,10 +913,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             Drag::Paint { origin, mut lo, mut hi } => {
                 // One note per note length (or grid step, when that is longer), at the pointer's pitch.
-                let (len, pitch) = (app.piano.note_len, key_of(pos.y));
+                let (len, pitch) = (app.piano.note_len, in_key(key_of(pos.y)));
                 let step = i64::from(len.max(snap_to).max(1));
                 let reached = ((tick_of(pos.x) - origin as f32) / step as f32).floor() as i64;
-                held_note = Some((channel, pitch));
+                held_note = Some(((channel, pitch), None));
                 for _ in 0..PAINT_BURST {
                     let at = if reached > hi {
                         hi += 1;
@@ -616,12 +936,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
         }
     } else if !ctrl
-        && matches!(tool, Tool::Draw | Tool::Paint)
+        && matches!(tool, Tool::Draw | Tool::Paint | Tool::Select)
         && resp.is_pointer_button_down_on()
         && let Some(pos) = resp.interact_pointer_pos()
         && ui.input(|i| i.pointer.primary_down())
     {
-        held_note = Some((channel, key_of(pos.y)));
+        // A note under the pointer sounds as it is; the tools that draw sound the key they are on.
+        held_note = match note_at(pos) {
+            Some((_, n)) => Some(((channel, n.key), Some(n.vel))),
+            None => (tool != Tool::Select).then(|| ((channel, in_key(key_of(pos.y))), None)),
+        };
     }
     if resp.drag_stopped() {
         app.piano.drag = None;
@@ -634,7 +958,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.exec("note.removeMany", json!({"channel": channel, "indexes": group}));
     }
 
-    // Note tools: a right-click on empty space opens them; they act on the selection.
+    // Note tools: a right-click on empty space opens them too.
     let open = if resp.secondary_clicked() {
         Some(egui::SetOpenCommand::Bool(on_note.is_none()))
     } else if resp.clicked() {
@@ -642,111 +966,64 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     } else {
         None
     };
-    let mut action: Option<(&str, Value)> = None;
-    let (mut select_all, mut invert) = (false, false);
-    egui::Popup::context_menu(&resp).open_memory(open).show(|ui| {
-        let mut item = |ui: &mut Ui, id: &str, label: &str| widgets::menu_item(app, ui, "piano.menu", id, label, true);
-        if item(ui, "quantize", "Quantize") {
-            action = Some(("note.quantize", json!({"grid": tool_grid})));
-        }
-        if item(ui, "legato", "Legato") {
-            action = Some(("note.legato", json!({})));
-        }
-        ui.menu_button("Chord", |ui| {
-            for (kind, _) in CHORDS {
-                if item(ui, &format!("chord.{kind}"), &title(kind)) {
-                    action = Some(("note.chord", json!({"kind": kind})));
-                }
-            }
-        });
-        if item(ui, "arpeggiate", "Arpeggiate") {
-            action = Some(("note.arpeggiate", json!({"grid": tool_grid})));
-        }
-        if item(ui, "strum", "Strum") {
-            action = Some(("note.strum", json!({"amount": STEP / 4})));
-        }
-        ui.menu_button("Flip", |ui| {
-            for (axis, label) in [("time", "In time"), ("pitch", "In pitch")] {
-                if item(ui, &format!("flip.{axis}"), label) {
-                    action = Some(("note.flip", json!({"axis": axis})));
-                }
-            }
-        });
-        match highlighted {
-            Some((kind, _)) => {
-                if item(ui, "scale", &format!("Snap to {} {}", NOTE_NAMES.get(usize::from(root)).copied().unwrap_or_default(), title(kind).to_lowercase())) {
-                    action = Some(("note.scale", json!({"root": root, "kind": kind})));
-                }
-            }
-            None => drop(ui.add_enabled(false, egui::Button::new("Snap to scale (pick a scale above)"))),
-        }
-        ui.separator();
-        for (id, label, command) in [("mute", "Mute or unmute", "note.mute"), ("slide", "Slide on or off", "note.slide")] {
-            if item(ui, id, label) {
-                action = Some((command, json!({})));
-            }
-        }
-        if item(ui, "length", "Length to grid") {
-            action = Some(("note.setLength", json!({"len": tool_grid})));
-        }
-        ui.menu_button("Transpose", |ui| {
-            for (.., semitones, id, label) in TRANSPOSE {
-                if item(ui, &format!("transpose.{id}"), label) {
-                    action = Some(("note.transpose", json!({"semitones": semitones})));
-                }
-            }
-        });
-        ui.separator();
-        select_all = item(ui, "selectAll", "Select all");
-        invert = item(ui, "invertSelection", "Invert selection");
-    });
-    if let Some((command, params)) = action {
-        app.note_tool(command, params);
-    }
+    egui::Popup::context_menu(&resp).open_memory(open).show(|ui| pick = tools_menu(app, ui, tool_grid, scale).or(pick.take()));
 
     if ui.rect_contains_pointer(rect) && !ui.ctx().egui_wants_keyboard_input() {
         let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
-        select_all |= pressed(Modifiers::COMMAND, Key::A);
-        invert |= pressed(Modifiers::COMMAND, Key::I);
         if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
             let group = std::mem::take(&mut app.piano.selected);
             if !group.is_empty() {
                 app.exec("note.removeMany", json!({"channel": channel, "indexes": group}));
             }
         }
-        if pressed(Modifiers::COMMAND, Key::Q) {
-            app.note_tool("note.quantize", json!({"grid": tool_grid}));
-        }
-        if pressed(Modifiers::COMMAND, Key::L) {
-            app.note_tool("note.legato", json!({}));
-        }
-        // Ctrl moves by an octave, Shift by a semitone.
-        for (modifiers, key, semitones, ..) in TRANSPOSE {
+        let on_grid = || json!({"grid": tool_grid});
+        // Ctrl moves by an octave or a bar, Shift by a semitone or a grid step.
+        let nudges = [(Modifiers::SHIFT, i64::from(snap_to)), (Modifiers::COMMAND, i64::from(bar))];
+        let moves = nudges
+            .into_iter()
+            .flat_map(|(modifiers, by)| [(modifiers, Key::ArrowLeft, json!({"dstart": -by})), (modifiers, Key::ArrowRight, json!({"dstart": by}))]);
+        let keyed = TRANSPOSE
+            .into_iter()
+            .map(|(modifiers, key, semitones, ..)| (modifiers, key, Pick::Run("note.transpose", json!({"semitones": semitones}))))
+            .chain(moves.map(|(modifiers, key, by)| (modifiers, key, Pick::Run("note.edit", by))))
+            .chain([
+                (Modifiers::COMMAND, Key::A, Pick::SelectAll),
+                (Modifiers::COMMAND, Key::I, Pick::Invert),
+                (Modifiers::COMMAND, Key::Q, Pick::Run("note.quantize", on_grid())),
+                (Modifiers::COMMAND, Key::L, Pick::Run("note.legato", json!({}))),
+                (Modifiers::COMMAND, Key::U, Pick::Run("note.chop", on_grid())),
+                (Modifiers::ALT, Key::R, Pick::Dialog("randomize")),
+            ]);
+        for (modifiers, key, picked) in keyed {
             if pressed(modifiers, key) {
-                app.note_tool("note.transpose", json!({"semitones": semitones}));
+                pick = Some(picked);
             }
         }
     }
-    if select_all {
-        app.piano.selected = (0..notes.len()).collect();
-    } else if invert {
-        app.piano.selected = (0..notes.len()).filter(|i| !app.piano.selected.contains(i)).collect();
-    }
-    app.preview(held_key.or(held_note));
+    let (note, vel) = held_key.or(held_note).unzip();
+    app.preview(note, vel.flatten());
 
-    // Lane: its corner key picks what it edits; drag near a note's stem to set that.
+    // Lane: its corner key picks what it edits and opens the level tools; drag near a note's stem to set that.
     let (label, name) = kind.names();
     let corner = Rect::from_min_size(pos2(rect.left() + 4.0, lane.top() + 4.0), vec2(KEYS_W - 8.0, 18.0));
-    let resp = widgets::strip_button(app, ui, &p, "piano.lane.kind", corner, None, false, "What the lane's stems edit");
+    let resp =
+        widgets::strip_button(app, ui, &p, "piano.lane.kind", corner, None, false, "What the lane's stems edit, and the tools that shape it: an LFO, scaling");
     p.text(corner.center(), Align2::CENTER_CENTER, label, font(10.5), t::TEXT());
+    let mut shown = None;
     egui::Popup::menu(&resp).show(|ui| {
+        let mut item = |ui: &mut Ui, id: &str, label: &str| widgets::menu_item(app, ui, "piano.menu", id, label, true);
         for l in Lane::ALL {
             let (label, name) = l.names();
-            if widgets::menu_item(app, ui, "piano.menu", &format!("lane.{name}"), label, true) {
-                app.piano.lane = l;
+            if item(ui, &format!("lane.{name}"), label) {
+                shown = Some(l);
             }
         }
+        ui.separator();
+        for id in ["lfo", "scaleLevels"] {
+            pick = dialog_item(&mut item, ui, id, "").or(pick.take());
+        }
     });
+    app.piano.lane = shown.unwrap_or(kind);
     let resp = widgets::hit(app, ui, "piano.lane", lane, Sense::click_and_drag(), &format!("{label}: drag a note's handle up or down"));
     if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged())
         && let Some((i, _)) =
@@ -761,13 +1038,192 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.exec(command, params);
     }
 
+    match pick {
+        Some(Pick::Run(command, params)) => drop(app.note_tool(command, params)),
+        // A dialog opens on the grid in use and on the level the lane shows, where its tool has those.
+        Some(Pick::Dialog(id)) => pianotools::open(app, id, &json!({"grid": tool_grid, "len": tool_grid, "field": name})),
+        Some(Pick::Props) => open_props(app, notes),
+        // With a time selection, all is all of it.
+        Some(Pick::SelectAll) => app.piano.selected = set.range.map_or_else(|| (0..notes.len()).collect(), |range| in_range(notes, range)),
+        Some(Pick::Invert) => app.piano.selected = (0..notes.len()).filter(|i| !app.piano.selected.contains(i)).collect(),
+        None => {}
+    }
+
     if rect.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::ZERO)) && ui.rect_contains_pointer(rect) {
         let (delta, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
-        let view = &mut app.piano;
-        if zoom != 1.0 {
-            view.px_per_tick = (view.px_per_tick * zoom).clamp(0.05, 8.0);
+        // Ctrl+scroll zooms in time; with Alt as well, the height of the key rows.
+        if zoom != 1.0 && alt {
+            app.session.view.piano.key_height = (key_h * zoom).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
+        } else if zoom != 1.0 {
+            app.piano.px_per_tick = (app.piano.px_per_tick * zoom).clamp(0.05, 8.0);
         }
+        let view = &mut app.piano;
         view.scroll = (view.scroll - delta.x / ppt).max(0.0);
-        view.top_key = (view.top_key + delta.y / KEY_H).clamp((grid.height() / KEY_H).min(127.0), 127.0);
+        view.top_key = top_row(view.top_key + delta.y / key_h);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::Harness;
+    use loopcraft_engine::{Session, View};
+
+    use super::*;
+
+    /// The piano roll alone on the desk, on the first channel of a new project. Alone, so that all
+    /// of it stays on screen when another test makes the interface larger (the preferences are
+    /// process-wide).
+    fn harness() -> Harness<'static, LoopcraftApp> {
+        let mut session = Session::default();
+        session.view = View { browser: false, channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..View::default() };
+        let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|_| LoopcraftApp::new(session));
+        h.run_steps(3);
+        h
+    }
+
+    fn rect_of(h: &Harness<'_, LoopcraftApp>, id: &str) -> Rect {
+        h.state().widgets.iter().rev().find(|w| w.0 == id).unwrap_or_else(|| panic!("no control '{id}' on screen")).1
+    }
+
+    /// Presses and releases at `at`, whole within one frame (the composer's tests say why).
+    fn click_at(h: &mut Harness<'_, LoopcraftApp>, at: Pos2, modifiers: Modifiers) {
+        h.event(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            h.event_modifiers(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers }, modifiers);
+        }
+        h.run_steps(3);
+    }
+
+    fn click(h: &mut Harness<'_, LoopcraftApp>, id: &str) {
+        click_at(h, rect_of(h, id).center(), Modifiers::NONE);
+    }
+
+    /// Where `key` at `tick` is on the grid as the view starts out: a point a tick, key 84 in the top row.
+    fn cell(h: &Harness<'_, LoopcraftApp>, tick: f32, key: u8) -> Pos2 {
+        let (grid, row) = (rect_of(h, "piano.grid"), h.state().session.view.piano.key_height);
+        pos2(grid.left() + tick, grid.top() + (84.5 - f32::from(key)) * row)
+    }
+
+    fn click_cell(h: &mut Harness<'_, LoopcraftApp>, tick: f32, key: u8, modifiers: Modifiers) {
+        click_at(h, cell(h, tick, key), modifiers);
+    }
+
+    /// A key pressed with the pointer over the grid: high on it, where the grid is at any interface scale.
+    fn press(h: &mut Harness<'_, LoopcraftApp>, modifiers: Modifiers, key: Key) {
+        h.event(egui::Event::PointerMoved(cell(h, 600.0, 70)));
+        h.key_press_modifiers(modifiers, key);
+        h.run_steps(3);
+    }
+
+    /// (start, len, key) of the selected channel's notes, in stored order.
+    fn notes(h: &Harness<'_, LoopcraftApp>) -> Vec<(u32, u32, u8)> {
+        let session = &h.state().session;
+        let id = session.project.channels[session.channel].id;
+        session.project.patterns[0].notes.get(&id).into_iter().flatten().map(|n| (n.start, n.len, n.key)).collect()
+    }
+
+    #[test]
+    fn the_stamp_draws_a_chord_as_one_step_and_drawn_notes_snap_to_the_scale() {
+        let mut h = harness();
+        click(&mut h, "piano.stamp");
+        click(&mut h, "piano.stamp.8");
+        assert_eq!(h.state().session.view.piano.stamp, "min7");
+        click_cell(&mut h, 100.0, 60, Modifiers::NONE);
+        assert_eq!(notes(&h), [(96, 48, 60), (96, 48, 63), (96, 48, 67), (96, 48, 70)]);
+        assert_eq!((h.state().session.history().0, h.state().piano.selected.clone()), (vec!["Stamp notes"], vec![0, 1, 2, 3]));
+
+        // The run goes up the highlighted scale; with Snap on, from the nearest key of it.
+        click(&mut h, "piano.stamp");
+        click(&mut h, "piano.stamp.12");
+        click(&mut h, "piano.scale.kind");
+        click(&mut h, "piano.scale.snap");
+        assert!(h.state().session.view.piano.snap_to_scale && h.state().piano.highlighted().is_some_and(|scale| scale.0 == "major"));
+        click_cell(&mut h, 400.0, 49, Modifiers::NONE);
+        let run: Vec<(u32, u8)> = notes(&h)[4..].iter().map(|n| (n.0, n.2)).collect();
+        assert_eq!(run, [(384, 48), (432, 50), (480, 52), (528, 53), (576, 55), (624, 57), (672, 59), (720, 60)]);
+        click(&mut h, "piano.stamp");
+        click(&mut h, "piano.stamp.0");
+        click_cell(&mut h, 800.0, 66, Modifiers::NONE);
+        assert_eq!(notes(&h).last(), Some(&(792, 48, 65)), "F# is not in C major: the note lands on F");
+    }
+
+    #[test]
+    fn a_note_opens_its_properties_and_the_tools_keep_to_the_time_selection() {
+        let mut h = harness();
+        for start in [0, 96, 192, 288] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": 60, "len": 48}));
+        }
+        h.run_steps(2);
+        // Alt+click: the note's own values, to set.
+        click_cell(&mut h, 100.0, 60, Modifiers::ALT);
+        let dialog = h.state().session.view.piano.dialog.clone().expect("the properties are open");
+        assert_eq!((dialog.tool.as_str(), &dialog.params["start"], &dialog.params["muted"]), (PROPS, &json!(96), &json!(false)));
+        click(&mut h, "piano.dialog.velocity.less");
+        click(&mut h, "piano.dialog.len.more");
+        click(&mut h, "piano.dialog.slide.1");
+        click(&mut h, "piano.dialog.go");
+        let session = &h.state().session;
+        let note = &session.project.patterns[0].notes[&session.project.channels[0].id][1];
+        assert_eq!((note.vel, note.len, note.slide), (0.73, 54, true));
+        assert_eq!((session.view.piano.dialog.is_none(), session.history().0.last()), (true, Some(&"Note properties")));
+
+        // With a stretch of time selected (and no notes), the tools and Select all keep to it.
+        h.state_mut().piano.selected.clear();
+        h.state_mut().session.view.piano.range = Some((90, 200));
+        assert_eq!(h.state().note_targets(), Some(vec![1, 2]));
+        press(&mut h, Modifiers::SHIFT, Key::ArrowRight);
+        assert_eq!(notes(&h).iter().map(|n| n.0).collect::<Vec<_>>(), [0, 120, 216, 288], "a grid step to the right");
+        press(&mut h, Modifiers::COMMAND, Key::A);
+        assert_eq!(h.state().piano.selected, [1], "216 has left the selected time");
+        // Several notes: amounts to change them by, from the menu.
+        h.state_mut().piano.selected = vec![0, 3];
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.props");
+        let opened = h.state().session.view.piano.dialog.as_ref().map(|d| (d.tool.clone(), d.params["relative"].clone()));
+        assert_eq!(opened, Some((PROPS_MANY.to_string(), json!(true))));
+        click(&mut h, "piano.dialog.start.more");
+        click(&mut h, "piano.dialog.muted.1");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        let session = &h.state().session;
+        let stored = &session.project.patterns[0].notes[&session.project.channels[0].id];
+        assert_eq!(stored.iter().map(|n| (n.start, n.muted)).collect::<Vec<_>>(), [(6, true), (120, false), (216, false), (294, true)]);
+        // The quick tools and a tool's dialog, by key and from the menu.
+        press(&mut h, Modifiers::COMMAND, Key::U);
+        assert_eq!(notes(&h).len(), 6, "the two selected notes are chopped in two");
+        press(&mut h, Modifiers::ALT, Key::R);
+        assert_eq!(h.state().session.view.piano.dialog.as_ref().map(|d| d.tool.as_str()), Some("randomize"));
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        h.state_mut().piano.selected.clear();
+        h.state_mut().session.view.piano.range = None;
+        click(&mut h, "piano.tools");
+        click(&mut h, "piano.menu.dialog.thin");
+        click(&mut h, "piano.dialog.go");
+        assert_eq!((notes(&h).len(), h.state().session.view.piano.dialog.is_none()), (3, true));
+    }
+
+    #[test]
+    fn ghost_notes_are_grabbed_only_when_unlocked_and_the_strip_switches_channel() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"channel": 2, "start": 96, "key": 64, "len": 96}));
+        h.run_steps(2);
+        // Locked, a click on a ghost draws through it.
+        click_cell(&mut h, 120.0, 64, Modifiers::NONE);
+        assert_eq!((h.state().session.channel, notes(&h)), (0, vec![(120, 48, 64)]));
+        click(&mut h, "piano.ghosts.lock");
+        assert!(!h.state().session.view.piano.ghost_lock);
+        click_cell(&mut h, 180.0, 64, Modifiers::NONE);
+        assert_eq!((h.state().session.channel, notes(&h)), (2, vec![(96, 96, 64)]), "unlocked, it edits the ghost's channel");
+        click(&mut h, "piano.channel");
+        click(&mut h, "piano.channel.1");
+        assert_eq!(h.state().session.channel, 1);
+        // The view: key rows grow within their limits, and the pattern is zoomed to fit.
+        for _ in 0..8 {
+            click(&mut h, "piano.view");
+            click(&mut h, "piano.view.taller");
+        }
+        assert_eq!(h.state().session.view.piano.key_height, *KEY_HEIGHTS.end());
+        click(&mut h, "piano.view");
+        click(&mut h, "piano.view.fit");
+        assert!(h.state().piano.px_per_tick > 2.0, "the one bar fills the grid");
     }
 }

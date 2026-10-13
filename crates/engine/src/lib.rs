@@ -150,6 +150,8 @@ pub struct View {
     pub arrange: arrange::State,
     /// Instrument windows show the channel's note settings under the instrument's own.
     pub channel_settings: bool,
+    /// The piano roll's switches, its time selection and its tool dialog.
+    pub piano: pianoroll::State,
 }
 
 impl Default for View {
@@ -172,6 +174,7 @@ impl Default for View {
             audio_editor: audioedit::State::default(),
             arrange: arrange::State::default(),
             channel_settings: false,
+            piano: pianoroll::State::default(),
         }
     }
 }

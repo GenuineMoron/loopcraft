@@ -1,16 +1,20 @@
 //! Piano-roll tools: quantize, legato, chords, arpeggios, strumming, humanising, flipping, scale
-//! snapping, slicing and gluing, and the per-note switches and amounts (mute, slide, fine pitch,
-//! transpose, length). Each addresses `channel?`, `pattern?` and `indexes?` (every note
-//! when omitted) like `note.edit`. Chord and scale spellings are the textbook interval tables; the
-//! random source is SplitMix64 (Steele, Lea & Flood, "Fast Splittable Pseudorandom Number
-//! Generators", 2014), so a given `seed` always gives the same result.
+//! snapping, slicing, chopping, thinning and gluing, the level tools (scale levels, an LFO over
+//! velocity, pan or fine pitch) and the per-note switches and amounts (mute, slide, fine pitch,
+//! transpose, length, and all of them at once in `note.props`). Each addresses `channel?`,
+//! `pattern?` and `indexes?` (every note when omitted) like `note.edit`; `note.stamp` lays down a
+//! chord or a scale run from one root. Chord and scale spellings are the textbook interval tables;
+//! the random source is SplitMix64 (Steele, Lea & Flood, "Fast Splittable Pseudorandom Number
+//! Generators", 2014), so a given `seed` always gives the same result. [`State`] is what the piano
+//! roll's own switches are set to.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use loopcraft_project::{Note, STEP};
+use loopcraft_project::{Note, PPQ, STEP, Tick};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, flag, notes_mut, text};
+use crate::commands::{Command, apply_note, cmd, flag, need, notes_mut, text};
 use crate::{Error, Result, Session};
 
 macro_rules! addressed {
@@ -31,9 +35,67 @@ pub const COMMANDS: &[Command] = &[
     cmd("note.legato", "Legato", "", "", addressed!(""), legato),
     cmd("note.staccato", "Staccato", "", "", addressed!(", factor? (0–1, default 0.5)"), staccato),
     cmd("note.chord", "Build chords", "", "", addressed!(", kind (major|minor|dim|aug|sus2|sus4|maj7|min7|dom7|power)"), chord),
-    cmd("note.arpeggiate", "Arpeggiate", "", "", addressed!(", grid? (ticks, default 24), direction? (up|down|updown)"), arpeggiate),
+    cmd(
+        "note.arpeggiate",
+        "Arpeggiate",
+        "",
+        "",
+        addressed!(", grid? (ticks, default 24), direction? (up|down|updown), range? (octaves the run climbs through, 1–4)"),
+        arpeggiate,
+    ),
     cmd("note.strum", "Strum", "", "", addressed!(", amount (ticks between chord tones; negative strums downwards)"), strum),
-    cmd("note.randomize", "Randomize notes", "", "", addressed!(", velocity? (0–1 amount), timing? (ticks), seed? (integer, for reproducibility)"), randomize),
+    cmd(
+        "note.randomize",
+        "Randomize notes",
+        "",
+        "",
+        addressed!(", velocity? (0–1 amount), timing? (ticks), seed? (integer, for reproducibility)"),
+        |s, p| scatter(s, p, 0.0, 0.0),
+    ),
+    cmd(
+        "note.humanize",
+        "Humanize notes",
+        "",
+        "",
+        addressed!(", velocity? (0–1 amount, default 0.08), timing? (ticks, default 4), seed? (integer, for reproducibility)"),
+        |s, p| scatter(s, p, 0.08, 4.0),
+    ),
+    cmd(
+        "note.scaleLevels",
+        "Scale levels",
+        "",
+        "",
+        addressed!(
+            ", field? (velocity|pan|fine, default velocity), multiply? (0–4, default 1), offset? (-1–1 of the field's range, default 0), tension? (-1–1: bends the levels up or down before they are scaled)"
+        ),
+        scale_levels,
+    ),
+    cmd(
+        "note.lfo",
+        "Level LFO",
+        "",
+        "",
+        addressed!(
+            ", field? (velocity|pan|fine, default velocity), shape? (sine|triangle|saw|random), rate (beats a cycle, 0.0625–64), depth (0–1 of the field's range), phase? (0–1 of a cycle), center? (the level it swings around, in the field's units; each note's own when omitted), seed? (integer, for the random shape)"
+        ),
+        lfo,
+    ),
+    cmd(
+        "note.thin",
+        "Thin out notes",
+        "",
+        "",
+        addressed!(", every (2–64: one note in this many goes, in time order), offset? (which one of them, default 0)"),
+        thin,
+    ),
+    cmd(
+        "note.chop",
+        "Chop notes",
+        "",
+        "",
+        addressed!(", grid? (ticks, default 24; notes longer than it become repeated notes this far apart), gate? (0–1 of each piece that sounds, default 1)"),
+        chop,
+    ),
     cmd("note.flip", "Flip notes", "", "", addressed!(", axis (time|pitch)"), flip),
     cmd(
         "note.scale",
@@ -41,7 +103,15 @@ pub const COMMANDS: &[Command] = &[
         "",
         "",
         addressed!(", root (0–11), kind (major|minor|dorian|phrygian|lydian|mixolydian|harmonic-minor|pentatonic-major|pentatonic-minor|blues)"),
-        scale,
+        |s, p| snap_to(s, p, "root", "kind"),
+    ),
+    cmd(
+        "note.limit",
+        "Limit to scale",
+        "",
+        "",
+        addressed!(", key (0–11), scale (as note.scale's kind): note.scale under the names the generators use"),
+        |s, p| snap_to(s, p, "key", "scale"),
     ),
     cmd("note.slice", "Slice notes", "", "", addressed!(", tick"), slice),
     cmd("note.glue", "Glue notes", "", "", addressed!(""), glue),
@@ -50,6 +120,22 @@ pub const COMMANDS: &[Command] = &[
     cmd("note.transpose", "Transpose notes", "", "", addressed!(", semitones (shortened where the notes would leave the keyboard)"), transpose),
     cmd("note.setLength", "Set note length", "", "", addressed!(", len (ticks)"), set_length),
     cmd("note.fine", "Fine-tune notes", "", "", addressed!(", cents (-100–100)"), fine),
+    cmd(
+        "note.props",
+        "Note properties",
+        "",
+        "",
+        addressed!(", velocity? (0–1), pan? (-1–1), fine? (cents), start?, len? (ticks), muted?, slide?, relative? (the numbers are added to each note's own)"),
+        props,
+    ),
+    cmd(
+        "note.stamp",
+        "Stamp notes",
+        "",
+        "",
+        "channel?, pattern?, start (ticks), key, len?, vel?, pan? (as note.add), kind (a chord of note.chord, or \"scale\": a run up the scale from the key), scale? (the run's, as note.scale's kind; default major)",
+        stamp,
+    ),
 ];
 
 /// Chord kinds and the semitones their other tones sit above the root.
@@ -64,6 +150,7 @@ pub const CHORDS: &[(&str, &[u8])] = &[
     ("min7", &[3, 7, 10]),
     ("dom7", &[4, 7, 10]),
     ("power", &[7]),
+    ("octave", &[12]),
 ];
 
 /// Scale kinds and their tones as semitones above the root.
@@ -251,6 +338,44 @@ fn staccato(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(change(notes, &indexes, |n| n.len = to_len((f64::from(n.len) * factor).round() as i64)))
 }
 
+/// The stamp that is not a chord: the tones of a scale one after the other.
+pub const STAMP_RUN: &str = "scale";
+
+/// What the stamp `kind` lays down from `root`: the root with the other tones of a chord of
+/// [`CHORDS`] on top, or ([`STAMP_RUN`]) the tones of `scale` one after the other, each as long as
+/// the root, up to the octave. `None` when the chord or the scale is not one we know.
+pub fn stamped(kind: &str, scale: &str, root: &Note) -> Option<Vec<Note>> {
+    let tone = |above: u8, nth: u32| Note {
+        key: root.key.saturating_add(above).min(127),
+        start: root.start.saturating_add(nth.saturating_mul(root.len)),
+        ..root.clone()
+    };
+    let mut made: Vec<Note> = if kind == STAMP_RUN {
+        let tones = SCALES.iter().find(|s| s.0 == scale)?.1;
+        (0..).zip(tones.iter().copied().chain([12])).map(|(nth, above)| tone(above, nth)).collect()
+    } else {
+        let tones = CHORDS.iter().find(|c| c.0 == kind)?.1;
+        [0].iter().chain(tones).map(|above| tone(*above, 0)).collect()
+    };
+    // At the top of the keyboard tones meet on the last key.
+    made.dedup_by_key(|n| (n.key, n.start));
+    Some(made)
+}
+
+fn stamp(s: &mut Session, p: &Value) -> Result<Value> {
+    need(p, "start")?;
+    need(p, "key")?;
+    let mut root = Note::default();
+    apply_note(p, &mut root);
+    let chords = || CHORDS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ");
+    let made = stamped(text(p, "kind").unwrap_or_default(), text(p, "scale").unwrap_or("major"), &root)
+        .ok_or_else(|| bad(format!("'kind' must be \"{STAMP_RUN}\" (with 'scale' as note.scale's kind) or one of: {}", chords())))?;
+    let notes = notes_mut(s, p)?;
+    let from = notes.len();
+    notes.extend(made);
+    Ok(json!({"indexes": new_indexes(from, notes)}))
+}
+
 fn chord(s: &mut Session, p: &Value) -> Result<Value> {
     let tones = choice(p, "kind", CHORDS, None)?;
     let (notes, indexes) = picked(s, p)?;
@@ -269,10 +394,14 @@ fn chord(s: &mut Session, p: &Value) -> Result<Value> {
 fn arpeggiate(s: &mut Session, p: &Value) -> Result<Value> {
     let grid = ranged(p, "grid", 1.0, MAX_GRID, Some(f64::from(STEP)))? as u32;
     let direction = choice(p, "direction", DIRECTIONS, Some(Direction::Up))?;
+    let range = ranged(p, "range", 1.0, 4.0, Some(1.0))? as u8;
     let (notes, indexes) = picked(s, p)?;
     let (mut run, mut gone) = (Vec::new(), Vec::new());
     for (start, group) in chords(notes, &indexes) {
-        let mut tones: Vec<Note> = group.iter().filter_map(|i| notes.get(*i).cloned()).collect();
+        // The chord, and again an octave up for each further octave of the range that fits the keyboard.
+        let octaves =
+            |n: &Note| (0..range).filter_map(|up| Some(Note { key: n.key.checked_add(12 * up).filter(|key| *key <= 127)?, ..n.clone() })).collect::<Vec<_>>();
+        let mut tones: Vec<Note> = group.iter().filter_map(|i| notes.get(*i)).flat_map(octaves).collect();
         tones.sort_by_key(|n| n.key);
         tones.dedup_by_key(|n| n.key);
         if tones.len() < 2 {
@@ -318,14 +447,21 @@ fn strum(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"changed": changed}))
 }
 
-fn randomize(s: &mut Session, p: &Value) -> Result<Value> {
-    let velocity = ranged(p, "velocity", 0.0, 1.0, Some(0.0))? as f32;
-    let timing = ranged(p, "timing", 0.0, MAX_GRID, Some(0.0))?;
-    // Without a seed each call differs, yet a replayed session still gives the same notes.
-    let mut random = Rng(match p.get("seed").filter(|v| !v.is_null()) {
+/// The random source a command asked for by `seed`. Without one each call differs, yet a replayed
+/// session still gives the same notes.
+fn seeded(s: &Session, p: &Value) -> Result<Rng> {
+    Ok(Rng(match p.get("seed").filter(|v| !v.is_null()) {
         None => s.revision,
         Some(v) => v.as_u64().or_else(|| v.as_i64().map(|v| v as u64)).ok_or_else(|| bad("'seed' must be an integer".into()))?,
-    });
+    }))
+}
+
+/// Randomize and humanize: velocities and starts stray by up to `velocity` and `timing`, which
+/// default to what the command is for.
+fn scatter(s: &mut Session, p: &Value, velocity: f64, timing: f64) -> Result<Value> {
+    let velocity = ranged(p, "velocity", 0.0, 1.0, Some(velocity))? as f32;
+    let timing = ranged(p, "timing", 0.0, MAX_GRID, Some(timing))?;
+    let mut random = seeded(s, p)?;
     let (notes, indexes) = picked(s, p)?;
     Ok(change(notes, &indexes, |n| {
         n.vel = (n.vel + random.signed() as f32 * velocity).clamp(0.0, 1.0);
@@ -350,18 +486,116 @@ fn flip(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-fn scale(s: &mut Session, p: &Value) -> Result<Value> {
-    let root = ranged(p, "root", 0.0, 11.0, None)? as u8;
-    let tones = choice(p, "kind", SCALES, None)?;
+/// The key of the scale nearest to `key`; the lower one when two are equally near.
+pub fn nearest_in_scale(key: u8, root: u8, tones: &[u8]) -> u8 {
+    let at = i16::from(key);
+    let fits = |k: &i16| u8::try_from(*k).is_ok_and(|k| k <= 127 && in_scale(k, root, tones));
+    (0..=6).flat_map(|d| [at - d, at + d]).find(fits).map_or(key, |k| k as u8)
+}
+
+/// Moves the picked notes onto the scale that the parameters `root` and `kind` name.
+fn snap_to(s: &mut Session, p: &Value, root: &str, kind: &str) -> Result<Value> {
+    let root = ranged(p, root, 0.0, 11.0, None)? as u8;
+    let tones = choice(p, kind, SCALES, None)?;
+    let (notes, indexes) = picked(s, p)?;
+    Ok(change(notes, &indexes, |n| n.key = nearest_in_scale(n.key, root, tones)))
+}
+
+/// A level every note has: the least and the most it takes, and where the note keeps it.
+type Level = (f32, f32, fn(&mut Note) -> &mut f32);
+
+/// The levels by the names the lane and its tools know them by; the first is the default.
+const LEVELS: &[(&str, Level)] = &[("velocity", (0.0, 1.0, |n| &mut n.vel)), ("pan", (-1.0, 1.0, |n| &mut n.pan)), ("fine", (-100.0, 100.0, |n| &mut n.fine))];
+
+fn level(p: &Value) -> Result<Level> {
+    choice(p, "field", LEVELS, LEVELS.first().map(|named| named.1))
+}
+
+fn scale_levels(s: &mut Session, p: &Value) -> Result<Value> {
+    let (min, max, of) = level(p)?;
+    let multiply = ranged(p, "multiply", 0.0, 4.0, Some(1.0))? as f32;
+    let offset = ranged(p, "offset", -1.0, 1.0, Some(0.0))? as f32;
+    // Levels are bent as fractions of the range: tension above 0 lifts the quiet ones, below 0 holds them down.
+    let bend = 4f32.powf(-ranged(p, "tension", -1.0, 1.0, Some(0.0))? as f32);
     let (notes, indexes) = picked(s, p)?;
     Ok(change(notes, &indexes, |n| {
-        // The nearest scale tone; the lower one when two are equally near.
-        let key = i16::from(n.key);
-        let fits = |k: &i16| u8::try_from(*k).is_ok_and(|k| k <= 127 && in_scale(k, root, tones));
-        if let Some(k) = (0..=6).flat_map(|d| [key - d, key + d]).find(fits) {
-            n.key = k as u8;
-        }
+        let level = of(n);
+        let part = (*level / max).clamp(-1.0, 1.0);
+        *level = ((part.abs().powf(bend).copysign(part) * multiply + offset) * max).clamp(min, max);
     }))
+}
+
+#[derive(Clone, Copy)]
+enum Shape {
+    Sine,
+    Triangle,
+    Saw,
+    Random,
+}
+
+/// The LFO's shapes by name; all but the random one start at the centre, rising.
+pub const SHAPES: &[&str] = &["sine", "triangle", "saw", "random"];
+
+fn lfo(s: &mut Session, p: &Value) -> Result<Value> {
+    const BY_NAME: [Shape; 4] = [Shape::Sine, Shape::Triangle, Shape::Saw, Shape::Random];
+    let (min, max, of) = level(p)?;
+    let shapes: Vec<(&str, Shape)> = SHAPES.iter().copied().zip(BY_NAME).collect();
+    let shape = choice(p, "shape", &shapes, Some(Shape::Sine))?;
+    let cycle = ranged(p, "rate", 1.0 / 16.0, 64.0, None)? * f64::from(PPQ);
+    let depth = ranged(p, "depth", 0.0, 1.0, None)?;
+    let phase = ranged(p, "phase", 0.0, 1.0, Some(0.0))?;
+    let center = match p.get("center").filter(|v| !v.is_null()) {
+        None => None,
+        Some(_) => Some(ranged(p, "center", f64::from(min), f64::from(max), None)? as f32),
+    };
+    let mut random = seeded(s, p)?;
+    let (notes, indexes) = picked(s, p)?;
+    // The cycle starts with the first of the picked notes.
+    let origin = indexes.iter().filter_map(|i| notes.get(*i)).map(|n| n.start).min().unwrap_or(0);
+    Ok(change(notes, &indexes, |n| {
+        let turn = (f64::from(n.start.saturating_sub(origin)) / cycle + phase).fract();
+        let wave = match shape {
+            Shape::Sine => (turn * std::f64::consts::TAU).sin(),
+            Shape::Triangle => 4.0 * ((turn + 0.75).fract() - 0.5).abs() - 1.0,
+            Shape::Saw => 2.0 * (turn + 0.5).fract() - 1.0,
+            Shape::Random => random.signed(),
+        };
+        let level = of(n);
+        *level = (center.unwrap_or(*level) + (wave * depth) as f32 * max).clamp(min, max);
+    }))
+}
+
+fn thin(s: &mut Session, p: &Value) -> Result<Value> {
+    let every = ranged(p, "every", 2.0, 64.0, None)? as usize;
+    let offset = ranged(p, "offset", 0.0, 63.0, Some(0.0))? as usize % every;
+    let (notes, mut indexes) = picked(s, p)?;
+    indexes.sort_by_key(|i| notes.get(*i).map(|n| (n.start, n.key)));
+    let mut gone: Vec<usize> = indexes.into_iter().skip(offset).step_by(every).collect();
+    gone.sort_unstable();
+    remove(notes, &gone);
+    Ok(json!({"removed": gone.len()}))
+}
+
+fn chop(s: &mut Session, p: &Value) -> Result<Value> {
+    let grid = ranged(p, "grid", 1.0, MAX_GRID, Some(f64::from(STEP)))? as u32;
+    let gate = ranged(p, "gate", 0.0, 1.0, Some(1.0))?;
+    let sounding = |len: u32| to_len((f64::from(len) * gate).round() as i64);
+    let (notes, indexes) = picked(s, p)?;
+    let from = notes.len();
+    for i in indexes {
+        let Some(whole) = notes.get(i).filter(|n| n.len > grid).cloned() else { continue };
+        let pieces = whole.len.div_ceil(grid);
+        if (notes.len() - from).saturating_add(pieces as usize) > MAX_NEW {
+            return Err(bad(format!("'grid' {grid} would make more than {MAX_NEW} notes; use a coarser grid")));
+        }
+        // The first piece is the note itself, so it keeps its place among the others.
+        let piece = |nth: u32| Note { start: whole.start.saturating_add(nth * grid), len: sounding(grid.min(whole.len - nth * grid)), ..whole.clone() };
+        if let Some(n) = notes.get_mut(i) {
+            *n = piece(0);
+        }
+        notes.extend((1..pieces).map(piece));
+    }
+    Ok(json!({"indexes": new_indexes(from, notes)}))
 }
 
 fn slice(s: &mut Session, p: &Value) -> Result<Value> {
@@ -399,12 +633,17 @@ fn glue(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"removed": gone.len()}))
 }
 
+/// A switch parameter: on, off, or left out.
+fn on_or_off(p: &Value, key: &str) -> Result<Option<bool>> {
+    match p.get(key).filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => v.as_bool().map(Some).ok_or_else(|| bad(format!("'{key}' must be true or false"))),
+    }
+}
+
 /// Sets one switch of the picked notes to `key`, or flips each when that is left out.
 fn switch(s: &mut Session, p: &Value, key: &str, of: fn(&mut Note) -> &mut bool) -> Result<Value> {
-    let to = match p.get(key).filter(|v| !v.is_null()) {
-        None => None,
-        Some(v) => Some(v.as_bool().ok_or_else(|| bad(format!("'{key}' must be true or false")))?),
-    };
+    let to = on_or_off(p, key)?;
     let (notes, indexes) = picked(s, p)?;
     Ok(change(notes, &indexes, |n| {
         let on = of(n);
@@ -431,6 +670,75 @@ fn fine(s: &mut Session, p: &Value) -> Result<Value> {
     let cents = ranged(p, "cents", -100.0, 100.0, None)? as f32;
     let (notes, indexes) = picked(s, p)?;
     Ok(change(notes, &indexes, |n| n.fine = cents))
+}
+
+fn props(s: &mut Session, p: &Value) -> Result<Value> {
+    let relative = flag(p, "relative").unwrap_or(false);
+    // A number that was given: a value in `min..=max`, or with `relative` a change that large at most.
+    let given = |key: &str, min: f64, max: f64| match p.get(key).filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(_) if relative => ranged(p, key, min - max, max - min, None).map(Some),
+        Some(_) => ranged(p, key, min, max, None).map(Some),
+    };
+    let levels = LEVELS.iter().map(|(key, (min, max, of))| Ok((given(key, f64::from(*min), f64::from(*max))?, *min, *max, *of))).collect::<Result<Vec<_>>>()?;
+    let (start, len) = (given("start", 0.0, MAX_TICK as f64)?, given("len", 1.0, MAX_TICK as f64)?);
+    let (muted, slide) = (on_or_off(p, "muted")?, on_or_off(p, "slide")?);
+    let (notes, indexes) = picked(s, p)?;
+    Ok(change(notes, &indexes, |n| {
+        for (value, min, max, of) in &levels {
+            let level = of(n);
+            if let Some(value) = value {
+                *level = (if relative { *level } else { 0.0 } + *value as f32).clamp(*min, *max);
+            }
+        }
+        let from = |own: u32| if relative { i64::from(own) } else { 0 };
+        if let Some(start) = start {
+            n.start = to_tick(from(n.start) + start as i64);
+        }
+        if let Some(len) = len {
+            n.len = to_len(from(n.len) + len as i64);
+        }
+        (n.muted, n.slide) = (muted.unwrap_or(n.muted), slide.unwrap_or(n.slide));
+    }))
+}
+
+/// The shortest and the tallest a key row of the piano roll gets, in points.
+pub const KEY_HEIGHTS: std::ops::RangeInclusive<f32> = 8.0..=28.0;
+
+/// What the piano roll is set to beyond its notes. Serde data, as the rest of [`crate::View`] is,
+/// so `inspect` shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    /// What the draw tool stamps from the clicked key: a chord of [`CHORDS`] or [`STAMP_RUN`];
+    /// empty for single notes.
+    pub stamp: String,
+    /// Notes drawn and moved land on the highlighted scale.
+    pub snap_to_scale: bool,
+    /// Ghost notes cannot be grabbed. Unlocked, a click on one edits its channel.
+    pub ghost_lock: bool,
+    /// Notes are filled by how hard they are played.
+    pub velocity_shade: bool,
+    /// Height of a key row, in [`KEY_HEIGHTS`].
+    pub key_height: f32,
+    /// The time selection (start, end) in ticks: what the tools and Select all keep to.
+    pub range: Option<(Tick, Tick)>,
+    /// The tool dialog: closed, or open on these settings.
+    pub dialog: Option<Dialog>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State { stamp: String::new(), snap_to_scale: false, ghost_lock: true, velocity_shade: true, key_height: 13.0, range: None, dialog: None }
+    }
+}
+
+/// A piano-roll tool's dialog: which tool (the interface's name for it), and the parameters its
+/// command will be run with.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Dialog {
+    pub tool: String,
+    pub params: serde_json::Map<String, Value>,
 }
 
 #[cfg(test)]
@@ -630,12 +938,12 @@ mod tests {
     #[test]
     fn empty_selections_and_empty_patterns_change_nothing() {
         let params = |extra: Value| {
-            let mut p =
-                json!({"kind": "major", "amount": 6, "axis": "time", "root": 0, "tick": 10, "velocity": 1, "timing": 9, "semitones": 3, "len": 7, "cents": 5});
+            let mut p = json!({"kind": "major", "amount": 6, "axis": "time", "root": 0, "tick": 10, "velocity": 1, "timing": 9, "semitones": 3, "len": 7, "cents": 5, "every": 2, "rate": 1, "depth": 0.5, "key": 0, "scale": "major"});
             p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             p
         };
-        for c in COMMANDS {
+        // The stamp is the one that takes no notes: it only adds.
+        for c in COMMANDS.iter().filter(|c| c.id != "note.stamp") {
             let mut empty = Session::default();
             run(&mut empty, c.id, params(json!({})));
             assert!(notes(&empty).is_empty(), "{}", c.id);
@@ -685,11 +993,189 @@ mod tests {
             ("note.setLength", json!({"len": 0})),
             ("note.fine", json!({})),
             ("note.fine", json!({"cents": 101})),
+            ("note.arpeggiate", json!({"range": 5})),
+            ("note.humanize", json!({"timing": -1})),
+            ("note.scaleLevels", json!({"field": "key"})),
+            ("note.scaleLevels", json!({"multiply": 5})),
+            ("note.lfo", json!({})),
+            ("note.lfo", json!({"rate": 0, "depth": 1})),
+            ("note.lfo", json!({"rate": 1, "depth": 1, "shape": "square"})),
+            ("note.lfo", json!({"rate": 1, "depth": 1, "field": "pan", "center": 2})),
+            ("note.thin", json!({})),
+            ("note.thin", json!({"every": 1})),
+            ("note.chop", json!({"grid": 0})),
+            ("note.chop", json!({"gate": 2})),
+            ("note.limit", json!({"key": 0})),
+            ("note.props", json!({"velocity": 2})),
+            ("note.props", json!({"muted": 1})),
+            ("note.props", json!({"relative": true, "pan": 3})),
+            ("note.stamp", json!({"start": 0, "key": 60})),
+            ("note.stamp", json!({"key": 60, "kind": "major"})),
+            ("note.stamp", json!({"start": 0, "key": 60, "kind": "jazz"})),
+            ("note.stamp", json!({"start": 0, "key": 60, "kind": "scale", "scale": "jazz"})),
         ] {
             let failure = s.execute(id, &p).expect_err(&format!("{id} {p} should fail"));
             assert!(matches!(failure, Error::BadParam(_) | Error::NotFound(_)), "{id} {p}: {failure}");
             assert_eq!(s.project, before, "{id} {p}");
         }
+    }
+
+    fn close(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4)
+    }
+
+    fn levels(s: &Session, of: fn(&Note) -> f32) -> Vec<f32> {
+        stored(s).iter().map(of).collect()
+    }
+
+    #[test]
+    fn humanize_is_reproducible_and_strays_a_little_by_default() {
+        let source = [(96, 24, 60), (192, 24, 62), (288, 24, 64)];
+        let (mut a, mut b, mut c) = (session(&source), session(&source), session(&source));
+        assert_eq!(run(&mut a, "note.humanize", json!({"seed": 3}))["changed"], 3);
+        run(&mut b, "note.humanize", json!({"seed": 3}));
+        run(&mut c, "note.humanize", json!({"seed": 4}));
+        assert_eq!(a.project, b.project);
+        assert_ne!(a.project, c.project);
+        for (n, (start, ..)) in stored(&a).iter().zip(source) {
+            assert!(n.start.abs_diff(start) <= 4 && (n.vel - Note::default().vel).abs() <= 0.0801 && (0.0..=1.0).contains(&n.vel));
+        }
+        assert_eq!(run(&mut a, "note.humanize", json!({"velocity": 0, "timing": 0}))["changed"], 0);
+    }
+
+    #[test]
+    fn scale_levels_multiplies_offsets_and_bends_inside_the_range() {
+        let mut s = session(&[(0, 24, 60), (24, 24, 62)]);
+        run(&mut s, "note.props", json!({"velocity": 0.25, "pan": -0.5, "indexes": [0]}));
+        run(&mut s, "note.props", json!({"velocity": 0.8, "pan": 0.5, "indexes": [1]}));
+        assert_eq!(run(&mut s, "note.scaleLevels", json!({"multiply": 2}))["changed"], 2);
+        assert!(close(&levels(&s, |n| n.vel), &[0.5, 1.0]), "the loud one stops at full");
+        run(&mut s, "note.scaleLevels", json!({"offset": -0.25}));
+        assert!(close(&levels(&s, |n| n.vel), &[0.25, 0.75]));
+        run(&mut s, "note.scaleLevels", json!({"field": "pan", "multiply": 0.5, "offset": 0.25}));
+        assert!(close(&levels(&s, |n| n.pan), &[0.0, 0.5]));
+        // Tension lifts quiet levels (the fourth root at 1) or holds them down (the fourth power at -1).
+        run(&mut s, "note.scaleLevels", json!({"tension": 1, "indexes": [0]}));
+        run(&mut s, "note.scaleLevels", json!({"tension": -1, "indexes": [1]}));
+        assert!(close(&levels(&s, |n| n.vel), &[0.25f32.powf(0.25), 0.75f32.powi(4)]));
+        // A bent pan keeps its side, and no amount leaves the range.
+        run(&mut s, "note.props", json!({"pan": -0.25}));
+        run(&mut s, "note.scaleLevels", json!({"field": "pan", "tension": 1, "multiply": 4, "offset": -1}));
+        assert_eq!(levels(&s, |n| n.pan), [-1.0, -1.0]);
+    }
+
+    #[test]
+    fn the_lfo_writes_its_shape_along_the_notes() {
+        // Four notes a quarter of a one-beat cycle apart.
+        let mut s = session(&[(0, 24, 60), (24, 24, 60), (48, 24, 60), (72, 24, 60)]);
+        let mut pans = |p: Value| {
+            let mut params = json!({"field": "pan", "rate": 1, "center": 0});
+            params.as_object_mut().unwrap().extend(p.as_object().unwrap().clone());
+            run(&mut s, "note.lfo", params);
+            levels(&s, |n| n.pan)
+        };
+        assert!(close(&pans(json!({"depth": 0.5})), &[0.0, 0.5, 0.0, -0.5]));
+        assert!(close(&pans(json!({"depth": 1, "shape": "triangle"})), &[0.0, 1.0, 0.0, -1.0]));
+        assert!(close(&pans(json!({"depth": 1, "shape": "saw"})), &[0.0, 0.5, -1.0, -0.5]));
+        assert!(close(&pans(json!({"depth": 1, "phase": 0.25})), &[1.0, 0.0, -1.0, 0.0]));
+        assert!(close(&pans(json!({"depth": 1, "rate": 2, "indexes": [1, 3]})), &[1.0, 0.0, -1.0, 1.0]), "the cycle starts with the first picked note");
+        // Without a centre the shape is added to what each note has, and stops at the range's ends.
+        let own = Note::default().vel;
+        run(&mut s, "note.lfo", json!({"rate": 1, "depth": 1}));
+        assert!(close(&levels(&s, |n| n.vel), &[own, 1.0, own, 0.0]));
+        // The random shape is the seed's, whoever asks.
+        let random = |seed: i64| {
+            let mut s = session(&[(0, 24, 60), (24, 24, 60), (48, 24, 60)]);
+            assert_eq!(run(&mut s, "note.lfo", json!({"field": "fine", "shape": "random", "rate": 1, "depth": 1, "seed": seed}))["changed"], 3);
+            levels(&s, |n| n.fine)
+        };
+        assert!(random(5) == random(5) && random(5) != random(6) && random(5).iter().all(|cents| (-100.0..=100.0).contains(cents)));
+    }
+
+    #[test]
+    fn thin_drops_every_nth_note_in_time_order() {
+        let mut s = session(&[(72, 24, 60), (0, 24, 60), (24, 24, 62), (48, 24, 64), (96, 24, 65)]);
+        assert_eq!(run(&mut s, "note.thin", json!({"every": 2}))["removed"], 3);
+        assert_eq!(notes(&s), [(72, 24, 60), (24, 24, 62)]);
+        assert_eq!(run(&mut s, "note.thin", json!({"every": 2, "offset": 1}))["removed"], 1);
+        assert_eq!(notes(&s), [(24, 24, 62)]);
+        // An offset past the group counts round it.
+        assert_eq!(run(&mut s, "note.thin", json!({"every": 3, "offset": 5}))["removed"], 0);
+    }
+
+    #[test]
+    fn chop_repeats_long_notes_on_the_grid_and_refuses_to_flood() {
+        let mut s = session(&[(10, 60, 60), (200, 24, 62)]);
+        assert_eq!(run(&mut s, "note.chop", json!({}))["indexes"], json!([2, 3]));
+        assert_eq!(notes(&s), [(10, 24, 60), (200, 24, 62), (34, 24, 60), (58, 12, 60)]);
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "note.chop", json!({"grid": 30, "gate": 0.5, "indexes": [0]}));
+        assert_eq!(notes(&s), [(10, 15, 60), (200, 24, 62), (40, 15, 60)]);
+        // A gate of nothing still leaves notes that sound.
+        run(&mut s, "note.chop", json!({"grid": 12, "gate": 0, "indexes": [1]}));
+        assert_eq!(notes(&s)[1], (200, 1, 62));
+        let mut s = session(&[(0, u32::MAX / 2, 60)]);
+        assert!(matches!(s.execute("note.chop", &json!({"grid": 1})), Err(Error::BadParam(_))));
+        assert_eq!(notes(&s).len(), 1);
+    }
+
+    #[test]
+    fn limit_is_scale_snapping_by_the_generators_names() {
+        let source = [(0, 24, 61), (0, 24, 66), (0, 24, 127)];
+        let (mut a, mut b) = (session(&source), session(&source));
+        assert_eq!(run(&mut a, "note.limit", json!({"key": 0, "scale": "major"}))["changed"], 2);
+        run(&mut b, "note.scale", json!({"root": 0, "kind": "major"}));
+        assert_eq!(a.project, b.project);
+        assert_eq!((nearest_in_scale(61, 0, SCALES[0].1), nearest_in_scale(127, 1, SCALES[8].1), nearest_in_scale(0, 1, SCALES[8].1)), (60, 126, 1));
+    }
+
+    #[test]
+    fn props_set_everything_at_once_or_change_it_by_an_amount() {
+        let mut s = session(&[(0, 24, 60), (48, 24, 62)]);
+        let all = json!({"velocity": 0.5, "pan": -0.25, "fine": 30, "start": 12, "len": 36, "muted": true, "slide": true, "indexes": [0]});
+        assert_eq!(run(&mut s, "note.props", all)["changed"], 1);
+        assert_eq!(stored(&s)[0], Note { start: 12, len: 36, key: 60, vel: 0.5, pan: -0.25, fine: 30.0, muted: true, slide: true });
+        assert_eq!(run(&mut s, "note.props", json!({"relative": true, "velocity": 0.75, "start": -30, "len": -100, "fine": -50}))["changed"], 2);
+        assert_eq!((notes(&s), levels(&s, |n| n.fine), stored(&s)[0].vel), (vec![(0, 1, 60), (18, 1, 62)], vec![-20.0, -50.0], 1.0));
+        assert!(stored(&s)[0].muted && !stored(&s)[1].muted, "what was not given stays");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(notes(&s), [(12, 36, 60), (48, 24, 62)], "one step to undo");
+        assert_eq!(run(&mut s, "note.props", json!({}))["changed"], 0);
+    }
+
+    #[test]
+    fn stamp_lays_down_a_chord_or_a_scale_run_as_one_step() {
+        let mut s = Session::default();
+        assert_eq!(run(&mut s, "note.stamp", json!({"start": 0, "key": 60, "len": 24, "kind": "dom7"}))["indexes"], json!([0, 1, 2, 3]));
+        assert_eq!(notes(&s), [(0, 24, 60), (0, 24, 64), (0, 24, 67), (0, 24, 70)]);
+        run(&mut s, "note.stamp", json!({"start": 96, "key": 62, "len": 12, "kind": "scale", "scale": "pentatonic-minor"}));
+        assert_eq!(notes(&s)[4..], [(96, 12, 62), (108, 12, 65), (120, 12, 67), (132, 12, 69), (144, 12, 72), (156, 12, 74)]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(notes(&s).len(), 4);
+        // At the top of the keyboard the tones that do not fit meet on the last key.
+        assert_eq!(run(&mut s, "note.stamp", json!({"start": 0, "key": 126, "kind": "major"}))["indexes"], json!([4, 5]));
+        assert_eq!(stamped("octave", "", &Note::default()).map(|made| made.len()), Some(2));
+        assert!(stamped("scale", "major", &Note::default()).is_some_and(|run| run.len() == 8) && stamped("", "major", &Note::default()).is_none());
+    }
+
+    #[test]
+    fn arpeggiate_climbs_through_the_octaves_of_its_range() {
+        let mut s = session(&[(0, 96, 60), (0, 96, 64)]);
+        run(&mut s, "note.arpeggiate", json!({"range": 2}));
+        assert_eq!(notes(&s), [(0, 24, 60), (24, 24, 64), (48, 24, 72), (72, 24, 76)]);
+        // Octaves that would leave the keyboard are left out.
+        let mut s = session(&[(0, 48, 110), (0, 48, 120)]);
+        run(&mut s, "note.arpeggiate", json!({"range": 4, "grid": 12}));
+        assert_eq!(notes(&s).iter().map(|n| n.2).collect::<Vec<_>>(), [110, 120, 122, 110]);
+    }
+
+    #[test]
+    fn closing_all_windows_closes_the_tool_dialog_and_keeps_the_switches() {
+        let mut s = Session::default();
+        s.view.piano = State { stamp: "major".into(), key_height: 20.0, dialog: Some(Dialog::default()), ..State::default() };
+        run(&mut s, "view.closeAll", json!({}));
+        assert_eq!(s.view.piano, State { stamp: "major".into(), key_height: 20.0, ..State::default() });
+        assert_eq!(s.inspect()["view"]["piano"]["stamp"], "major", "inspect shows them");
     }
 
     #[test]
