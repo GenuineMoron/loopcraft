@@ -200,7 +200,9 @@ fn move_effect(s: &mut Session, p: &Value) -> Result<Value> {
 /// went, `None` that its effect is gone, and what named it with it.
 pub(crate) fn reslot(s: &mut Session, at: usize, to: impl Fn(usize) -> Option<usize>) {
     retarget(s, |target| match target {
-        Target::EffectMix { insert, slot } | Target::EffectParam { insert, slot, .. } if *insert == at => to(*slot).map(|new| *slot = new).is_some(),
+        Target::EffectMix { insert, slot } | Target::EffectParam { insert, slot, .. } | Target::EffectEnabled { insert, slot } if *insert == at => {
+            to(*slot).map(|new| *slot = new).is_some()
+        }
         _ => true,
     });
 }
@@ -280,8 +282,18 @@ fn solo_only(s: &mut Session, p: &Value) -> Result<Value> {
 /// The insert index inside `target`, when it names one.
 fn target_insert(target: &mut Target) -> Option<&mut usize> {
     match target {
-        Target::InsertVolume { insert } | Target::InsertPan { insert } | Target::EffectMix { insert, .. } | Target::EffectParam { insert, .. } => Some(insert),
-        Target::ChannelVolume { .. } | Target::ChannelPan { .. } | Target::ChannelParam { .. } | Target::Tempo => None,
+        Target::InsertVolume { insert }
+        | Target::InsertPan { insert }
+        | Target::EffectMix { insert, .. }
+        | Target::EffectParam { insert, .. }
+        | Target::SendLevel { insert, .. }
+        | Target::EffectEnabled { insert, .. } => Some(insert),
+        Target::ChannelVolume { .. }
+        | Target::ChannelPan { .. }
+        | Target::ChannelParam { .. }
+        | Target::ChannelPitch { .. }
+        | Target::ChannelSetting { .. }
+        | Target::Tempo => None,
     }
 }
 

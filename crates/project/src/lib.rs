@@ -8,8 +8,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+mod curve;
 mod plugins;
 mod settings;
+pub use curve::{AutoPoint, AutomationClip, CurveMode, DEFAULT_STEPS, LFO_BEAT_RANGE, LFO_BEATS, LFO_HZ_RANGE, Lfo, LfoShape, MAX_STEPS, simplify};
 pub use plugins::{
     ParamDesc, Plugin, PluginKind, additive, analyser, auto_pan, bass_line, convolution, drum, drum_machine, freq_shifter, imager, multiband, osc3,
     parametric_eq, pitch_shifter, sampler, slicer, soundfont, wavetable,
@@ -185,7 +187,8 @@ pub struct Marker {
     pub name: String,
 }
 
-/// What an automation clip drives. Curve values are 0..1 and map onto the target's own range.
+/// What an automation clip drives. Curve values are 0..1 and map onto the target's own range
+/// ([`Project::automation_scale`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Target {
@@ -218,12 +221,67 @@ pub enum Target {
     },
     /// The project tempo, across [`TEMPO_RANGE`]. Stretched sampler audio keeps to the stored tempo.
     Tempo,
+    /// The level of a send of a mixer track (`send` is its place among the track's sends). A
+    /// sidechain send's level is how much of the track reaches the key.
+    SendLevel {
+        insert: usize,
+        send: usize,
+    },
+    /// The switch of an effect slot: on from the middle of the curve up.
+    EffectEnabled {
+        insert: usize,
+        slot: usize,
+    },
+    /// A channel's pitch, [`PITCH_RANGE`] semitones either way. Notes take the value as they start.
+    ChannelPitch {
+        channel: u32,
+    },
+    /// One of a channel's note settings (its place in [`ChannelSettings::FIELDS`]): the ones that
+    /// are an amount, not a count or a choice. Notes take the value as they start.
+    ChannelSetting {
+        channel: u32,
+        setting: usize,
+    },
 }
+
+/// The semitones a channel's pitch goes either way.
+pub const PITCH_RANGE: f32 = 48.0;
 
 impl Target {
     /// The tempo in BPM a curve value (0..1) of a [`Target::Tempo`] clip stands for.
     pub fn tempo(value: f32) -> f32 {
-        TEMPO_RANGE.0 + value.clamp(0.0, 1.0) * (TEMPO_RANGE.1 - TEMPO_RANGE.0)
+        TEMPO.units(value)
+    }
+}
+
+/// How a curve level (0..1) maps onto a target's own number: a straight line from `min` to `max`,
+/// or the mixer's fader law (0.8 of the travel is unity gain).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scale {
+    pub min: f32,
+    pub max: f32,
+    pub fader: bool,
+}
+
+const UNIT: Scale = Scale::linear(0.0, 1.0);
+const PAN: Scale = Scale::linear(-1.0, 1.0);
+const TEMPO: Scale = Scale::linear(TEMPO_RANGE.0, TEMPO_RANGE.1);
+
+impl Scale {
+    pub const fn linear(min: f32, max: f32) -> Self {
+        Scale { min, max, fader: false }
+    }
+
+    /// The target's number at curve level `level`.
+    pub fn units(&self, level: f32) -> f32 {
+        let v = level.clamp(0.0, 1.0);
+        if self.fader { (v / 0.8).powi(2) } else { self.min + v * (self.max - self.min) }
+    }
+
+    /// The curve level that stands for `units`.
+    pub fn level(&self, units: f32) -> f32 {
+        let level = if self.fader { units.max(0.0).sqrt() * 0.8 } else { (units - self.min) / (self.max - self.min).max(1e-9) };
+        if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 }
     }
 }
 
@@ -239,94 +297,90 @@ pub struct ControllerLink {
     pub target: Target,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AutoPoint {
-    pub tick: Tick,
-    /// 0..1
-    pub value: f32,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AutomationClip {
-    pub name: String,
-    pub color: Rgb,
-    pub target: Target,
-    /// Sorted by tick; straight lines between points, flat before the first and after the last.
-    pub points: Vec<AutoPoint>,
-}
-
-impl Default for AutomationClip {
-    fn default() -> Self {
-        AutomationClip { name: "Automation".into(), color: [206, 150, 84], target: Target::InsertVolume { insert: 0 }, points: Vec::new() }
-    }
-}
-
-impl AutomationClip {
-    /// The curve's value at `tick`; `None` for a clip without points.
-    pub fn value_at(&self, tick: f64) -> Option<f32> {
-        let after = self.points.iter().position(|p| f64::from(p.tick) > tick);
-        let (a, b) = match after {
-            Some(0) => return self.points.first().map(|p| p.value),
-            None => return self.points.last().map(|p| p.value),
-            Some(i) => (self.points.get(i - 1)?, self.points.get(i)?),
-        };
-        let span = f64::from(b.tick - a.tick).max(1.0);
-        Some(a.value + (b.value - a.value) * ((tick - f64::from(a.tick)) / span) as f32)
-    }
-
-    pub fn end(&self) -> Tick {
-        self.points.last().map_or(0, |p| p.tick)
-    }
-}
-
 impl Project {
-    /// Writes an automation value (0..1) onto its target, in the target's own units.
-    pub fn apply_automation(&mut self, target: &Target, value: f32) {
-        let v = value.clamp(0.0, 1.0);
-        let set = |plugin: &mut Plugin, param: usize| {
-            if let Some(d) = plugin.kind.params().get(param) {
-                plugin.set(param, d.min + v * (d.max - d.min));
-            }
-        };
+    fn channel(&self, id: u32) -> Option<&Channel> {
+        self.channels.iter().find(|c| c.id == id)
+    }
+
+    fn channel_mut(&mut self, id: u32) -> Option<&mut Channel> {
+        self.channels.iter_mut().find(|c| c.id == id)
+    }
+
+    fn slot(&self, insert: usize, slot: usize) -> Option<&EffectSlot> {
+        self.mixer.get(insert)?.effects.get(slot)
+    }
+
+    fn slot_mut(&mut self, insert: usize, slot: usize) -> Option<&mut EffectSlot> {
+        self.mixer.get_mut(insert)?.effects.get_mut(slot)
+    }
+
+    /// How curve levels map onto `target`; `None` when the project has no such thing to drive.
+    pub fn automation_scale(&self, target: &Target) -> Option<Scale> {
+        let param = |plugin: &Plugin, param: usize| plugin.kind.params().get(param).map(|d| Scale::linear(d.min, d.max));
         match *target {
-            Target::ChannelVolume { channel } => {
-                if let Some(c) = self.channels.iter_mut().find(|c| c.id == channel) {
-                    c.volume = v;
-                }
+            Target::ChannelVolume { channel } => self.channel(channel).map(|_| UNIT),
+            Target::ChannelPan { channel } => self.channel(channel).map(|_| PAN),
+            Target::ChannelPitch { channel } => self.channel(channel).map(|_| Scale::linear(-PITCH_RANGE, PITCH_RANGE)),
+            Target::ChannelParam { channel, param: i } => param(&self.channel(channel)?.plugin, i),
+            Target::ChannelSetting { channel, setting } => {
+                let field = ChannelSettings::FIELDS.get(setting).filter(|field| !field.whole)?;
+                self.channel(channel).map(|_| Scale::linear(field.desc.min, field.desc.max))
             }
-            Target::ChannelPan { channel } => {
-                if let Some(c) = self.channels.iter_mut().find(|c| c.id == channel) {
-                    c.pan = v * 2.0 - 1.0;
-                }
+            Target::InsertVolume { insert } => self.mixer.get(insert).map(|_| Scale { fader: true, ..UNIT }),
+            Target::InsertPan { insert } => self.mixer.get(insert).map(|_| PAN),
+            Target::SendLevel { insert, send } => self.mixer.get(insert)?.sends.get(send).map(|_| UNIT),
+            Target::EffectMix { insert, slot } | Target::EffectEnabled { insert, slot } => self.slot(insert, slot).map(|_| UNIT),
+            Target::EffectParam { insert, slot, param: i } => param(&self.slot(insert, slot)?.plugin, i),
+            Target::Tempo => Some(TEMPO),
+        }
+    }
+
+    /// What `target` is set to now, in its own units.
+    pub fn automation_units(&self, target: &Target) -> Option<f32> {
+        Some(match *target {
+            Target::ChannelVolume { channel } => self.channel(channel)?.volume,
+            Target::ChannelPan { channel } => self.channel(channel)?.pan,
+            Target::ChannelPitch { channel } => self.channel(channel)?.pitch,
+            Target::ChannelParam { channel, param } => self.channel(channel)?.plugin.get(param),
+            Target::ChannelSetting { channel, setting } => (ChannelSettings::FIELDS.get(setting)?.get)(&self.channel(channel)?.settings),
+            Target::InsertVolume { insert } => self.mixer.get(insert)?.volume,
+            Target::InsertPan { insert } => self.mixer.get(insert)?.pan,
+            Target::SendLevel { insert, send } => self.mixer.get(insert)?.sends.get(send)?.level,
+            Target::EffectMix { insert, slot } => self.slot(insert, slot)?.mix,
+            Target::EffectEnabled { insert, slot } => f32::from(u8::from(self.slot(insert, slot)?.enabled)),
+            Target::EffectParam { insert, slot, param } => self.slot(insert, slot)?.plugin.get(param),
+            Target::Tempo => self.tempo,
+        })
+    }
+
+    /// Where `target` stands now on a curve's scale (0..1).
+    pub fn automation_level(&self, target: &Target) -> Option<f32> {
+        Some(self.automation_scale(target)?.level(self.automation_units(target)?))
+    }
+
+    /// Writes an automation value (0..1) onto its target, in the target's own units. A target the
+    /// project does not have changes nothing.
+    pub fn apply_automation(&mut self, target: &Target, value: f32) {
+        let Some(units) = self.automation_scale(target).map(|scale| scale.units(value)) else { return };
+        // Writes to what is there, and to nothing otherwise.
+        fn put<T, R>(place: Option<T>, write: impl FnOnce(T) -> R) {
+            if let Some(place) = place {
+                write(place);
             }
-            Target::InsertVolume { insert } => {
-                // The fader law: 0.8 of the travel is unity.
-                if let Some(i) = self.mixer.get_mut(insert) {
-                    i.volume = (v / 0.8).powi(2);
-                }
-            }
-            Target::InsertPan { insert } => {
-                if let Some(i) = self.mixer.get_mut(insert) {
-                    i.pan = v * 2.0 - 1.0;
-                }
-            }
-            Target::EffectMix { insert, slot } => {
-                if let Some(fx) = self.mixer.get_mut(insert).and_then(|i| i.effects.get_mut(slot)) {
-                    fx.mix = v;
-                }
-            }
-            Target::EffectParam { insert, slot, param } => {
-                if let Some(fx) = self.mixer.get_mut(insert).and_then(|i| i.effects.get_mut(slot)) {
-                    set(&mut fx.plugin, param);
-                }
-            }
-            Target::ChannelParam { channel, param } => {
-                if let Some(c) = self.channels.iter_mut().find(|c| c.id == channel) {
-                    set(&mut c.plugin, param);
-                }
-            }
-            Target::Tempo => self.tempo = Target::tempo(v),
+        }
+        match *target {
+            Target::ChannelVolume { channel: id } => put(self.channel_mut(id), |c| c.volume = units),
+            Target::ChannelPan { channel: id } => put(self.channel_mut(id), |c| c.pan = units),
+            Target::ChannelPitch { channel: id } => put(self.channel_mut(id), |c| c.pitch = units),
+            Target::ChannelParam { channel: id, param } => put(self.channel_mut(id), |c| c.plugin.set(param, units)),
+            Target::ChannelSetting { channel: id, setting } => put(self.channel_mut(id), |c| c.settings.set_at(setting, units)),
+            Target::InsertVolume { insert } => put(self.mixer.get_mut(insert), |i| i.volume = units),
+            Target::InsertPan { insert } => put(self.mixer.get_mut(insert), |i| i.pan = units),
+            Target::SendLevel { insert, send } => put(self.mixer.get_mut(insert).and_then(|i| i.sends.get_mut(send)), |s| s.level = units),
+            Target::EffectMix { insert, slot: at } => put(self.slot_mut(insert, at), |fx| fx.mix = units),
+            Target::EffectEnabled { insert, slot: at } => put(self.slot_mut(insert, at), |fx| fx.enabled = units >= 0.5),
+            Target::EffectParam { insert, slot: at, param } => put(self.slot_mut(insert, at), |fx| fx.plugin.set(param, units)),
+            Target::Tempo => self.tempo = units,
         }
     }
 }
@@ -568,6 +622,47 @@ mod tests {
         let json = serde_json::to_string(&(&clip, Target::Tempo)).unwrap();
         assert!(json.contains(r#"{"type":"channel-param","channel":1,"param":2}"#) && json.contains(r#"{"type":"tempo"}"#), "{json}");
         assert_eq!(serde_json::from_str::<(AutomationClip, Target)>(&json).unwrap(), (clip, Target::Tempo));
+    }
+
+    #[test]
+    fn automation_reaches_sends_switches_pitch_and_note_settings_and_reads_them_back() {
+        let mut p = Project::default();
+        p.mixer[1].sends.push(Send { to: 2, level: 1.0, sidechain: true });
+        p.mixer[1].effects.push(EffectSlot::default());
+        let setting = |id: &str| ChannelSettings::FIELDS.iter().position(|f| f.desc.id == id).unwrap();
+        let targets = [
+            (Target::SendLevel { insert: 1, send: 0 }, 0.25, 0.25),
+            (Target::EffectEnabled { insert: 1, slot: 0 }, 0.4, 0.0),
+            (Target::ChannelPitch { channel: 1 }, 0.75, 24.0),
+            (Target::ChannelSetting { channel: 1, setting: setting("porta") }, 0.5, 1000.0),
+            (Target::InsertVolume { insert: 1 }, 0.8, 1.0),
+            (Target::ChannelPan { channel: 1 }, 0.25, -0.5),
+            (Target::Tempo, 0.5, 266.0),
+        ];
+        for (target, level, units) in &targets {
+            p.apply_automation(target, *level);
+            assert_eq!(p.automation_units(target), Some(*units), "{target:?}");
+            // The switch reads back as one of its two ends; the rest as the level that was written.
+            let back = p.automation_level(target).unwrap();
+            assert!((back - if matches!(target, Target::EffectEnabled { .. }) { 0.0 } else { *level }).abs() < 1e-6, "{target:?} {back}");
+            let json = serde_json::to_string(target).unwrap();
+            assert_eq!(&serde_json::from_str::<Target>(&json).unwrap(), target, "{json}");
+        }
+        assert!(!p.mixer[1].effects[0].enabled && p.mixer[1].sends[0].level == 0.25 && p.channels[0].settings.porta() == 1000.0);
+        p.apply_automation(&Target::EffectEnabled { insert: 1, slot: 0 }, 0.5);
+        assert!(p.mixer[1].effects[0].enabled);
+        // What is not there, and a setting that is a count or a choice, is not driven.
+        let before = p.clone();
+        for gone in [
+            Target::SendLevel { insert: 1, send: 4 },
+            Target::EffectEnabled { insert: 9, slot: 0 },
+            Target::ChannelPitch { channel: 99 },
+            Target::ChannelSetting { channel: 1, setting: setting("arp") },
+            Target::ChannelSetting { channel: 1, setting: 999 },
+        ] {
+            p.apply_automation(&gone, 1.0);
+            assert!(p == before && p.automation_scale(&gone).is_none() && p.automation_level(&gone).is_none(), "{gone:?}");
+        }
     }
 
     #[test]

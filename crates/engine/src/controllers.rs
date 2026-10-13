@@ -1,9 +1,9 @@
 //! Controllers: the last tweaked parameter, MIDI remote control (hardware controllers linked to
 //! parameters), and the switches for MIDI output and master sync.
 //!
-//! [`tweaked`] runs after every command and recognises the ones that set a parameter (volume and
-//! pan of channels and mixer tracks, plugin parameters, effect mix, the tempo), so no control has
-//! to report what it changed. A link ([`ControllerLink`]) is project data: its target is one of
+//! [`tweaked`] runs after every command and recognises the ones that set a parameter (volume, pan
+//! and pitch of channels, their note settings, volume, pan and sends of mixer tracks, plugin
+//! parameters, effect mix, the tempo), so no control has to report what it changed. A link ([`ControllerLink`]) is project data: its target is one of
 //! the project's channels or mixer tracks. The switches belong to the machine and are kept with
 //! the preferences.
 //!
@@ -15,11 +15,11 @@
 
 use std::collections::VecDeque;
 
-use loopcraft_project::{ControllerLink, PITCH_BEND, Target};
+use loopcraft_project::{ChannelSettings, ControllerLink, PITCH_BEND, Setting, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, automation_add, cmd, describe_target, flag, index, missing, need, no_history, num, param_index, toggle};
+use crate::commands::{Command, automation_add, cmd, describe_target, flag, index, missing, need, no_history, num, param_index, parse_target, toggle};
 use crate::{Error, Result, Session};
 
 const ON: &str = "on? (toggles when omitted)";
@@ -132,7 +132,7 @@ pub fn target_name(s: &Session, target: &Target) -> String {
 }
 
 /// The parameter that the command `id` with `p` sets, when it is one a curve or a controller can drive.
-fn target_of(s: &Session, id: &str, p: &Value) -> Option<Target> {
+pub(crate) fn target_of(s: &Session, id: &str, p: &Value) -> Option<Target> {
     let set = |key: &str| num(p, key).is_some();
     let channel = || s.project.channels.get(index(p, "channel", s.channel).ok()?);
     let insert = || index(p, "insert", s.insert).ok();
@@ -140,6 +140,16 @@ fn target_of(s: &Session, id: &str, p: &Value) -> Option<Target> {
         "transport.tempo" => Target::Tempo,
         "channel.set" if set("volume") => Target::ChannelVolume { channel: channel()?.id },
         "channel.set" if set("pan") => Target::ChannelPan { channel: channel()?.id },
+        "channel.set" if set("pitch") => Target::ChannelPitch { channel: channel()?.id },
+        // The first of the settings it sets that is an amount.
+        "channel.settings" => {
+            let amount = |(i, field): (usize, &Setting)| (!field.whole && set(field.desc.id)).then_some(i);
+            Target::ChannelSetting { channel: channel()?.id, setting: ChannelSettings::FIELDS.iter().enumerate().find_map(amount)? }
+        }
+        "mixer.send" => {
+            let (insert, to) = (insert()?, num(p, "to")? as usize);
+            Target::SendLevel { insert, send: s.project.mixer.get(insert)?.sends.iter().position(|send| send.to == to)? }
+        }
         "channel.param" => {
             let channel = channel()?;
             Target::ChannelParam { channel: channel.id, param: param_index(channel.plugin.kind, p)? }
@@ -194,7 +204,7 @@ fn multilink(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The target a command names, checked against the project.
 fn target(s: &Session, p: &Value) -> Result<(Target, String)> {
-    let target: Target = serde_json::from_value(p.get("target").cloned().unwrap_or(Value::Null)).map_err(|e| Error::BadParam(format!("'target': {e}")))?;
+    let target = parse_target(p)?;
     let label = describe_target(&s.project, &target)?.0;
     Ok((target, label))
 }

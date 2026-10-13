@@ -102,9 +102,18 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   it, and sets it to one of three heights; scroll bars, zoom to fit and zoom to selection keep a long
   song in hand.
 - **Automate:** right-click a mixer fader, any knob of an instrument or effect, or the tempo for an
-  automation clip, or make one for any channel or mixer volume, pan or effect mix. Place it in the
-  playlist, click to add points, drag them, and playback follows the curve for as long as the clip lasts
-  (a tempo curve moves the song and its export; an instrument knob moves from note to note).
+  automation clip, or make one for any channel or mixer volume, pan or effect mix, a send or sidechain
+  level, an effect's switch, a channel's pitch or one of its note settings (the last tweaked parameter
+  always has one in the Add menu). Place it in the playlist, click to add points, drag them, and
+  playback follows the curve for as long as the clip lasts (a tempo curve moves the song and its export;
+  an instrument knob moves from note to note). Drag the handle in the middle of a stretch to bend it, and
+  right-click a point for the stretch's shape (single curve, hold, smooth, half sine, stairs, pulse), to
+  type its level in the target's own units, or to copy and paste it. Double-click a clip for the
+  automation editor: the curve at full size with a pencil, a line tool and a selection that moves as one,
+  snap, and keys to simplify, scale, flip, copy and paste. A clip's properties add an LFO on top of the
+  drawn curve (sine, triangle, saw, square or random hold, timed by the song or in Hz), heard the same on
+  every pass and in the export. With Options ▸ Record automation on, Record armed and the song playing,
+  moving a fader or knob writes its curve, thinned to a point a sixteenth, as one step to undo.
 - **Mix** on a master and as many insert tracks as the song needs (twenty to start with; add, delete and move
   them): faders with fine steps, pan, mute, solo, meters with a peak-hold readout that stays red after a clip,
   ten effect slots each, sends from any track to any other, and sidechain compression keyed from another track.
