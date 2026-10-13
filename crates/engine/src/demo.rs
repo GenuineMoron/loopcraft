@@ -154,7 +154,7 @@ pub fn project() -> Project {
     }
     let bar = p.bar_ticks();
     let mut clip = |track: usize, pattern: usize, at_bar: u32, bars: u32| {
-        p.clips.push(Clip { track, start: at_bar * bar, len: bars * bar, offset: 0, source: ClipSource::Pattern { index: pattern }, muted: false })
+        p.clips.push(Clip { track, start: at_bar * bar, len: bars * bar, offset: 0, source: ClipSource::Pattern { index: pattern }, muted: false, group: 0 })
     };
     for b in 4..16 {
         clip(0, if b % 4 == 3 { 1 } else { 0 }, b, 1);

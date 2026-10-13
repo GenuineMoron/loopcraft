@@ -136,6 +136,9 @@ pub struct Clip {
     pub source: ClipSource,
     #[serde(default)]
     pub muted: bool,
+    /// Clips that share a group (0 is none) are selected, moved, muted and deleted as one.
+    #[serde(default)]
+    pub group: u32,
 }
 
 /// Who made the project and what they want remembered about it.

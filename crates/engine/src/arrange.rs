@@ -50,7 +50,7 @@ fn clip_at(s: &Session, p: &Value) -> Result<(usize, Clip)> {
 fn duplicate_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let (_, clip) = clip_at(s, p)?;
     let clips = &mut s.edit().clips;
-    clips.push(Clip { start: clip.end(), ..clip });
+    clips.push(Clip { start: clip.end(), group: 0, ..clip });
     Ok(json!({"clip": clips.len() - 1}))
 }
 
@@ -70,8 +70,8 @@ fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clips.len() - 1}))
 }
 
-/// The `clips` parameter: the clips it names, each once, in ascending order.
-fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
+/// The `clips` parameter: the clips it names and the rest of their groups, each once, in ascending order.
+pub(crate) fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
     let list = p.get("clips").and_then(Value::as_array).filter(|l| !l.is_empty());
     let list = list.ok_or_else(|| Error::BadParam("'clips' (a list of clip indexes, at least one) is required".into()))?;
     let mut clips = list
@@ -83,7 +83,7 @@ fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
         .collect::<Result<Vec<_>>>()?;
     clips.sort_unstable();
     clips.dedup();
-    Ok(clips)
+    Ok(crate::workspace::grouped(&s.project, clips))
 }
 
 /// Moves a group of clips in time and across tracks. The group keeps its shape: it stops as a
@@ -127,6 +127,7 @@ fn duplicate_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let clips = &mut s.edit().clips;
     let first = clips.len();
     clips.extend(chosen.into_iter().map(|c| Clip { start: c.start.saturating_add(span), ..c }));
+    crate::workspace::fresh_groups(clips, first);
     Ok(json!({"clips": (first..clips.len()).collect::<Vec<_>>()}))
 }
 

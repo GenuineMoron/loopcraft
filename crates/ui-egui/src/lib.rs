@@ -24,6 +24,7 @@ mod rack;
 mod settings;
 pub mod theme;
 mod widgets;
+mod workspace;
 
 use theme as t;
 use widgets::Icon;
@@ -950,7 +951,8 @@ impl LoopcraftApp {
         let session = &self.session;
         let mut item = |ui: &mut egui::Ui, c: &'static loopcraft_engine::Command, label: &str| {
             // A switch that is on shows it.
-            if ui.add(egui::Button::new(label).shortcut_text(prefs::shortcut_of(c.id)).selected(session.checked(c.id) == Some(true))).clicked() {
+            let on = session.checked(c.id).or_else(|| loopcraft_engine::workspace::checked(c.id)) == Some(true);
+            if ui.add(egui::Button::new(label).shortcut_text(prefs::shortcut_of(c.id)).selected(on)).clicked() {
                 chosen = Some(c.id);
                 ui.close();
             }
@@ -987,9 +989,9 @@ impl LoopcraftApp {
                         if let Some(c) = COMMANDS.iter().find(|c| c.id == "view.pluginPicker") {
                             item(ui, c, c.label);
                         }
-                        for kind in PluginKind::ALL.iter().filter(|k| k.is_generator()) {
-                            if ui.button(kind.label()).clicked() {
-                                add_kind = Some(*kind);
+                        for kind in loopcraft_engine::workspace::visible_kinds().into_iter().filter(|k| k.is_generator()) {
+                            if ui.button(workspace::kind_label(kind)).clicked() {
+                                add_kind = Some(kind);
                                 ui.close();
                             }
                         }
@@ -1524,6 +1526,7 @@ impl LoopcraftApp {
         settings::show(self, &ctx, ws, frame);
         export::show(self, &ctx, ws, frame);
         pickers::show(self, &ctx, ws, frame);
+        workspace::show(self, &ctx, ws, frame);
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
@@ -1533,7 +1536,7 @@ impl LoopcraftApp {
         self.record_audio();
         let full = ui.max_rect();
         let (bar, mut ws) = full.split_top_bottom_at_y(full.top() + t::TOOLBAR_H);
-        widgets::shade(ui.painter(), ws, widgets::tint(t::WORKSPACE(), 0.06), widgets::tint(t::WORKSPACE(), -0.14));
+        workspace::desk(ui.painter(), ws);
         if self.session.view.browser {
             let (side, rest) = ws.split_left_right_at_x(ws.left() + t::BROWSER_W);
             ws = rest;

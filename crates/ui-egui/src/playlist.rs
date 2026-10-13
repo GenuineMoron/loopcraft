@@ -438,6 +438,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if app.playlist.selected.contains(&i) {
             g.rect_stroke(cr, 3.0, Stroke::new(2.0, t::TEXT()), StrokeKind::Inside);
         }
+        if clip.group != 0 {
+            // A bracket along the foot: this clip moves with its group.
+            let (left, right) = (cr.left_bottom() + vec2(3.5, -3.5), cr.right_bottom() + vec2(-3.5, -3.5));
+            let bracket = vec![left - vec2(0.0, 5.0), left, right, right - vec2(0.0, 5.0)];
+            g.with_clip_rect(cr.intersect(grid)).add(Shape::line(bracket, Stroke::new(1.5, t::ACCENT())));
+        }
         g.with_clip_rect(cr.intersect(grid)).text(cr.min + vec2(4.0, 5.0), Align2::LEFT_CENTER, name, font(9.0), t::TEXT_DARK());
         let button = Rect::from_min_size(pos2(cr.right() - EDGE - MENU, cr.top()), egui::Vec2::splat(MENU));
         if cr.width() > 44.0 && grid.contains_rect(button) {
@@ -570,6 +576,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         ),
     );
     let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
+    // Picking a clip picks the group it is in.
+    let with_group = |clips: Vec<usize>| loopcraft_engine::workspace::grouped(&project, clips);
     // The automation point under a position: (clip, automation clip, point).
     let point_at = |pos: Pos2| {
         let (i, cr, c) = clip_at(pos)?;
@@ -602,7 +610,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             (Tool::Draw | Tool::Select, Some((i, cr, c))) => {
                 let grab = tick_of(origin.x) - c.start as f32;
                 if !shift && !app.playlist.selected.contains(&i) {
-                    app.playlist.selected = vec![i];
+                    app.playlist.selected = with_group(vec![i]);
                 }
                 Some(if origin.x > cr.right() - EDGE {
                     Drag::Resize { clip: i }
@@ -657,7 +665,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 let band = Rect::from_two_pos(origin, pos);
                 g.rect_filled(band, 2.0, t::ACCENT().gamma_multiply(0.15));
                 g.rect_stroke(band, 2.0, line(t::ACCENT()), StrokeKind::Inside);
-                app.playlist.selected = project.clips.iter().enumerate().filter(|(_, c)| clip_rect(c).intersects(band)).map(|(i, _)| i).collect();
+                app.playlist.selected = with_group(project.clips.iter().enumerate().filter(|(_, c)| clip_rect(c).intersects(band)).map(|(i, _)| i).collect());
             }
             Drag::Paint { origin, step, last } => {
                 // One clip per clip length on the pointer's track, for every step it crossed.
@@ -688,11 +696,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let swept =
         resp.interact_pointer_pos().filter(|_| tool == Tool::Delete && !ctrl && !menu_open && (resp.clicked() || resp.dragged_by(PointerButton::Primary)));
     if let Some((i, ..)) = swept.and_then(clip_at) {
-        let mut params = json!({"clip": i});
+        let mut params = json!({"clips": [i]});
         if !resp.clicked() {
             params["drag"] = json!(key);
         }
-        app.exec("playlist.removeClip", params);
+        app.exec("playlist.removeClips", params);
     }
     if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() && !menu_open) {
         match (tool, clip_at(pos)) {
@@ -710,10 +718,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             (Tool::Mute, Some((i, ..))) => {
                 app.clip_command("playlist.muteClips", json!({"clips": [i]}));
             }
-            (Tool::Select, hit) => app.playlist.selected = hit.map(|(i, ..)| i).into_iter().collect(),
+            (Tool::Select, hit) => app.playlist.selected = with_group(hit.map(|(i, ..)| i).into_iter().collect()),
             (Tool::Draw | Tool::Paint, Some((i, cr, c))) => {
                 if !app.playlist.selected.contains(&i) {
-                    app.playlist.selected = vec![i];
+                    app.playlist.selected = with_group(vec![i]);
                 }
                 match c.source {
                     ClipSource::Pattern { index } => {
@@ -751,7 +759,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     for (i, button) in menu_buttons {
         let id = format!("playlist.clip{i}.menu");
-        if widgets::hit(app, ui, &id, button, Sense::click(), "Clip menu: mute, duplicate, slice, make unique, select alike").clicked() {
+        if widgets::hit(app, ui, &id, button, Sense::click(), "Clip menu: mute, duplicate, slice, make unique, group, select alike").clicked() {
             opened = Some((i, app.transport.tick as u32));
         }
     }
@@ -792,6 +800,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         if matches!(clip.source, ClipSource::Pattern { .. }) && item(ui, "unique", "Make unique", true) {
             action = Some(("playlist.makeUnique", json!({"clip": i})));
+        }
+        // The selection becomes one group; a grouped clip can leave with the rest of its group.
+        if item(ui, "group", "Group", group.len() > 1) {
+            action = Some(("playlist.group", json!({"clips": group})));
+        }
+        if item(ui, "ungroup", "Ungroup", clip.group != 0) {
+            action = Some(("playlist.ungroup", json!({"clips": [i]})));
         }
         ui.separator();
         if item(ui, "selectSource", "Select all of this source", true) {

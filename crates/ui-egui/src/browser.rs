@@ -8,7 +8,6 @@ use std::path::Path;
 
 use egui::{Color32, Key, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use loopcraft_engine::{library, presets};
-use loopcraft_project::PluginKind;
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
@@ -313,9 +312,10 @@ fn tree(app: &mut LoopcraftApp, st: &mut State, favorites: &[String]) -> Vec<Nod
         ] {
             let (icon, tint) = look(generators);
             if tree.folder(key, 1, title, tint) {
-                for kind in PluginKind::ALL.iter().filter(|k| k.is_generator() == generators) {
+                for kind in loopcraft_engine::workspace::visible_kinds().into_iter().filter(|k| k.is_generator() == generators) {
                     let params = json!({"kind": kind.id()});
-                    tree.leaf(format!("browser.plugin.{}", kind.id()), 2, icon, kind.label(), tint, false, Kind::Run { command, params, menu });
+                    let name = crate::workspace::kind_label(kind);
+                    tree.leaf(format!("browser.plugin.{}", kind.id()), 2, icon, &name, tint, false, Kind::Run { command, params, menu });
                 }
             }
         }
@@ -434,7 +434,7 @@ fn menu(resp: &egui::Response, kind: &Kind, favorite: bool) -> Option<&'static s
 }
 
 /// Opens the system file manager on a file, selected where the platform can do that.
-fn reveal(path: &str) -> std::io::Result<()> {
+pub(crate) fn reveal(path: &str) -> std::io::Result<()> {
     let (program, args) = if cfg!(windows) {
         // The file manager there only follows backslashes.
         ("explorer", vec!["/select,".to_string(), path.replace('/', "\\")])

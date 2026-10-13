@@ -326,13 +326,16 @@ fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
         path = format!("{path}.{PROJECT_EXTENSION}");
     }
     let json = serde_json::to_vec_pretty(&*s.project).map_err(|e| Error::Io(e.to_string()))?;
+    // The file this save replaces is kept as a backup first.
+    let mut out = crate::workspace::back_up(&path);
     // Write beside the target, then rename: a failed save never truncates the previous file.
     let tmp = format!("{path}.tmp");
     std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     s.path = Some(path.clone());
     s.dirty = false;
     s.clear_autosave();
-    Ok(json!({"path": path}))
+    out["path"] = json!(path);
+    Ok(out)
 }
 
 fn file_import_sample(s: &mut Session, p: &Value) -> Result<Value> {
@@ -654,7 +657,7 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
         (ClipSource::Pattern { index: i }, s.project.pattern_len(i))
     };
     let clips = &mut s.edit().clips;
-    clips.push(Clip { track, start, len: tick(p, "len").unwrap_or(natural).max(1), offset: 0, source, muted: false });
+    clips.push(Clip { track, start, len: tick(p, "len").unwrap_or(natural).max(1), offset: 0, source, muted: false, group: 0 });
     Ok(json!({"clip": clips.len() - 1}))
 }
 

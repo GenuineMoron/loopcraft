@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, text};
 use crate::recopts::RecordOptions;
-use crate::{COMMANDS as ALL, Error, Result, Session, Theme, autosave, views};
+use crate::{COMMANDS as ALL, Error, Result, Session, Theme, autosave, views, workspace};
 
 pub const COMMANDS: &[Command] = &[
     cmd("options.get", "Read the preferences", "", "", "", |s, _| Ok(json!(s.prefs()))),
@@ -26,7 +26,7 @@ pub const COMMANDS: &[Command] = &[
         "any of: theme (slate|dark|light), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, step_edit, \
          auto_scroll, output_device, input_device ('' = system default), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5), autosave_secs (5–3600), default_tempo (10–522), \
-         midi_inputs (names of the MIDI input ports to listen to), shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars)",
+         midi_inputs (names of the MIDI input ports to listen to), shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups",
         set,
     ),
     cmd("options.reset", "Reset preferences to defaults", "", "", "", |s, _| commit(s, Prefs::default())),
@@ -116,6 +116,9 @@ pub struct Prefs {
     pub shortcuts: BTreeMap<String, String>,
     /// The toolbar groups that are not shown, by id (see [`views::TOOLBARS`]).
     pub hidden_toolbars: BTreeSet<String>,
+    /// Backups, the plugins on offer, the desk and clip groups.
+    #[serde(flatten)]
+    pub workspace: workspace::Options,
 }
 
 impl Default for Prefs {
@@ -136,6 +139,7 @@ impl Default for Prefs {
             midi_inputs: BTreeSet::new(),
             shortcuts: BTreeMap::new(),
             hidden_toolbars: BTreeSet::new(),
+            workspace: workspace::Options::default(),
         }
     }
 }
@@ -182,6 +186,7 @@ impl Prefs {
             .filter_map(|(id, keys)| Some((own_shortcut(&id).map(|_| id)?, if keys.is_empty() { keys } else { spelled(&keys)? })))
             .collect();
         self.hidden_toolbars.retain(|id| views::TOOLBARS.iter().any(|group| group.0 == id));
+        self.workspace = self.workspace.clamped();
         self
     }
 
@@ -205,7 +210,7 @@ pub fn revision() -> u64 {
 }
 
 /// Reads the saved preferences in place. A missing, unreadable or damaged file gives the defaults.
-fn with<T>(read: impl FnOnce(&Prefs) -> T) -> T {
+pub(crate) fn with<T>(read: impl FnOnce(&Prefs) -> T) -> T {
     read(STORE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| {
         file().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice::<Prefs>(&bytes).ok()).unwrap_or_default().clamped()
     }))
@@ -403,6 +408,8 @@ mod tests {
             "precount": true, "start_on_input": true, "blend_notes": false, "loop_record": false, "step_edit": true, "auto_scroll": false,
             "buffer_size": 256, "sample_rate": 44100, "ui_scale": 1.25, "autosave_secs": 60, "default_tempo": 96.0,
             "midi_inputs": ["Keys", "Pads"], "shortcuts": {"file.save": "Ctrl+K"}, "hidden_toolbars": ["snap"],
+            "backups_keep": 3, "backup_folder": "", "favorite_plugins": ["pluck"], "hidden_plugins": ["delay"],
+            "background": "grid", "background_tone": "mint", "groups": true,
         });
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
         assert_eq!(s.execute("options.get", &json!({})).unwrap(), wanted);
@@ -474,6 +481,7 @@ mod tests {
 
         shortcuts(&mut next);
         toolbars(&mut next);
+        workspace::tests::preferences(&mut next);
         assert_eq!(next.execute("options.reset", &json!({})).unwrap(), json!(Prefs::default()));
         assert_eq!((next.view.theme, serde_json::from_slice::<Prefs>(&std::fs::read(&path).unwrap()).unwrap()), (Theme::Slate, Prefs::default()));
         std::fs::remove_file(&path).unwrap();

@@ -30,6 +30,7 @@ mod slicer;
 mod steps;
 mod stretch;
 pub mod views;
+pub mod workspace;
 
 pub use commands::Command;
 
@@ -56,6 +57,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         stretch::COMMANDS,
         slicer::COMMANDS,
         views::COMMANDS,
+        workspace::COMMANDS,
     ]
     .concat()
 });
@@ -126,6 +128,8 @@ pub struct View {
     pub export: Option<package::RenderOptions>,
     /// The pickers and the smaller tool windows.
     pub tools: views::Tools,
+    /// The file settings, the plugin manager or the background options: closed, or the one that is open.
+    pub workspace: Option<workspace::Window>,
 }
 
 impl Default for View {
@@ -141,6 +145,7 @@ impl Default for View {
             settings: None,
             export: None,
             tools: views::Tools::default(),
+            workspace: None,
         }
     }
 }

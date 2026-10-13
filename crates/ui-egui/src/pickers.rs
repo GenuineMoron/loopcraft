@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::theme as t;
 use crate::widgets::{self, LINE};
-use crate::{LoopcraftApp, Panel, PluginTarget, mixer};
+use crate::{LoopcraftApp, Panel, PluginTarget, mixer, workspace};
 
 const PAD: f32 = 12.0;
 /// A plugin's key in the plugin picker, and the space between two.
@@ -105,14 +105,18 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     overlay(app, ctx);
 }
 
-/// A tool window's body: a well set into the window, and the tool's content in it.
-fn body(app: &mut LoopcraftApp, ui: &mut Ui, tool: Tool) {
-    let (rect, _) = ui.allocate_exact_size(tool.size(), Sense::hover());
-    let p = ui.painter().clone();
+/// A tool window's body of `size`: a well set into the window. Returns the room inside it.
+pub(crate) fn well(ui: &mut Ui, size: egui::Vec2) -> Rect {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
     let panel = rect.shrink(PAD);
-    widgets::sunken(&p, panel, 4.0, t::INSET());
-    let area = panel.shrink(8.0);
+    widgets::sunken(p, panel, 4.0, t::INSET());
+    panel.shrink(8.0)
+}
+
+fn body(app: &mut LoopcraftApp, ui: &mut Ui, tool: Tool) {
+    let area = well(ui, tool.size());
     match tool {
         Tool::Generators | Tool::Effects => in_use(app, ui, area, tool),
         Tool::Performance => performance(app, ui, area),
@@ -122,7 +126,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, tool: Tool) {
 }
 
 /// A line that can be clicked: it lights under the pointer, and `current` marks it.
-fn row(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, current: bool, hint: &str) -> egui::Response {
+pub(crate) fn row(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, current: bool, hint: &str) -> egui::Response {
     let resp = widgets::hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
     let lit = widgets::hover(p, &resp);
@@ -137,7 +141,7 @@ fn row(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, current: bool, hin
 }
 
 /// `name` on the left of `rect` and `detail`, dimmer, on its right.
-fn pair(p: &egui::Painter, rect: Rect, name: &str, detail: &str) {
+pub(crate) fn pair(p: &egui::Painter, rect: Rect, name: &str, detail: &str) {
     let (left, right) = rect.shrink2(vec2(8.0, 0.0)).split_left_right_at_fraction(0.56);
     widgets::label(p, left, name, 12.0, t::TEXT());
     p.with_clip_rect(right).text(right.right_center(), Align2::RIGHT_CENTER, detail, t::font(11.0), t::TEXT_DIM());
@@ -306,18 +310,19 @@ fn overlay(app: &mut LoopcraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Every instrument and effect as a key, by category. Returns the command that adds the one clicked.
+/// Every instrument and effect on offer as a key, by category, the favourites first. Returns the command that adds the one clicked.
 fn plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, query: &str) -> Option<(&'static str, Value)> {
     let track = mixer::insert_name(&app.session, app.session.insert);
     let columns = (((area.width() - 10.0 + GAP) / (CELL.x + GAP)) as usize).max(1);
     let mut picked = None;
+    let offered = loopcraft_engine::workspace::visible_kinds();
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt("picker.plugins"));
     ui.set_clip_rect(area);
     egui::ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
         let mut found = false;
         for (title, generators, command, lamp) in [("Instruments", true, "channel.add", t::LED()), ("Effects", false, "mixer.addEffect", t::ACCENT())] {
             let kinds: Vec<PluginKind> =
-                PluginKind::ALL.iter().copied().filter(|k| k.is_generator() == generators && k.label().to_lowercase().contains(query)).collect();
+                offered.iter().copied().filter(|k| k.is_generator() == generators && k.label().to_lowercase().contains(query)).collect();
             if kinds.is_empty() {
                 continue;
             }
@@ -341,7 +346,13 @@ fn plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, query: &str) -> Opti
                 widgets::button_face(p, cell, &resp, t::BUTTON(), false);
                 let down = vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 });
                 widgets::light(p, cell.left_center() + vec2(13.0, 0.0) + down, 3.0, lamp, true);
-                widgets::label(p, Rect::from_min_max(cell.min + vec2(26.0, 0.0), cell.max - vec2(6.0, 0.0)).translate(down), kind.label(), 12.5, t::TEXT());
+                widgets::label(
+                    p,
+                    Rect::from_min_max(cell.min + vec2(26.0, 0.0), cell.max - vec2(6.0, 0.0)).translate(down),
+                    &workspace::kind_label(kind),
+                    12.5,
+                    t::TEXT(),
+                );
                 if resp.clicked() {
                     picked = Some((command, json!({"kind": kind.id()})));
                 }
@@ -395,6 +406,7 @@ enum Floating {
     Panel(Panel),
     Settings,
     Tool(Tool),
+    Workspace,
 }
 
 /// The egui id of a plugin's editor window, as `plugin::show_windows` makes it.
@@ -413,6 +425,7 @@ fn close_unfocused(app: &mut LoopcraftApp, ctx: &egui::Context) {
             .map(|p| (egui::Id::new(("float", p.id())), Floating::Panel(p))),
     );
     open.extend(app.session.view.settings.map(|_| (egui::Id::new("settings"), Floating::Settings)));
+    open.extend(app.session.view.workspace.map(|window| (workspace::egui_id(window), Floating::Workspace)));
     open.extend(Tool::ALL.into_iter().filter(|tool| *tool.open(&mut app.session.view.tools)).map(|tool| (tool.egui_id(), Floating::Tool(tool))));
     // egui keeps its layers back to front.
     let order: Vec<egui::Id> = ctx.memory(|m| m.layer_ids().map(|layer| layer.id).collect());
@@ -424,6 +437,7 @@ fn close_unfocused(app: &mut LoopcraftApp, ctx: &egui::Context) {
             Floating::Panel(panel) => *app.panel_open(panel) = false,
             Floating::Settings => app.session.view.settings = None,
             Floating::Tool(tool) => *tool.open(&mut app.session.view.tools) = false,
+            Floating::Workspace => app.session.view.workspace = None,
         }
     }
 }
