@@ -297,6 +297,8 @@ pub struct Send {
     pub to: usize,
     /// Linear gain, 0..1.
     pub level: f32,
+    /// Feeds the destination's sidechain bus (what a keyed compressor listens to) instead of its audio.
+    pub sidechain: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
