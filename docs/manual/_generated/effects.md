@@ -331,3 +331,115 @@ Plugin id `analyser`.
 | Range | `range` | 40 to 120 | dB | 90 |
 
 Factory presets: Fast, Slow, Wide Range.
+
+## Volume Shaper
+
+Plugin id `volume-shaper`.
+
+| Parameter | Id | Range | Unit | Default |
+|---|---|---|---|---|
+| Shape | `shape` | Duck soft, Duck hard, Gate 1/8, Gate 1/16, Trance A, Trance B, Saw up, Saw down, Tremolo |  | Duck soft |
+| Length | `length` | 1/4 bar, 1/2 bar, 1 bar, 2 bars, 4 bars |  | 1/4 bar |
+| Depth | `depth` | 0 to 1 |  | 0.8 |
+| Smooth | `smooth` | 0 to 50 | ms | 5 |
+| Phase | `phase` | 0 to 360 | deg | 0 |
+| Mix | `mix` | 0 to 1 |  | 1 |
+
+Factory presets: Pump, Hard Duck, Sixteenth Gate, Trance Gate, Slow Swell.
+
+## Stutter
+
+Plugin id `stutter`.
+
+| Parameter | Id | Range | Unit | Default |
+|---|---|---|---|---|
+| Mode | `mode` | Repeat, Tape stop, Reverse |  | Repeat |
+| Slice | `length` | 1/32, 1/16, 1/8, 1/4, 1/2, 1 bar |  | 1/8 |
+| Repeats | `repeats` | 0 to 16 | 0 = held | 0 |
+| Gate | `gate` | 0.05 to 1 |  | 1 |
+| Stop time | `stop_time` | 0.05 to 4 | s | 0.5 |
+| Hold | `hold` | Off, On |  | Off |
+| Mix | `mix` | 0 to 1 |  | 1 |
+
+Factory presets: Eighth Repeat, Buzz Roll, Choppy Quarter, Tape Stop, Rewind.
+
+## Vocoder
+
+Plugin id `vocoder`.
+
+| Parameter | Id | Range | Unit | Default |
+|---|---|---|---|---|
+| Bands | `bands` | 8, 16, 24 |  | 16 |
+| Own carrier | `carrier` | Saw, Noise |  | Saw |
+| Saw key | `pitch` | 24 to 84 |  | 45 |
+| Attack | `attack` | 0.5 to 50 | ms | 5 |
+| Release | `release` | 5 to 500 | ms | 40 |
+| Formant | `formant` | -12 to 12 | semis | 0 |
+| Highs through | `high_pass` | 0 to 1 |  | 0.2 |
+| Mix | `mix` | 0 to 1 |  | 1 |
+
+Factory presets: Robot, Whisper, Vintage Eight, Small Voice, Giant.
+
+## Vowel Filter
+
+Plugin id `formant`.
+
+| Parameter | Id | Range | Unit | Default |
+|---|---|---|---|---|
+| Vowel | `vowel` | 0 to 4 | A-U | 0 |
+| Resonance | `resonance` | 0 to 1 |  | 0.6 |
+| LFO rate | `lfo_rate` | 0.05 to 10 | Hz | 0.5 |
+| LFO amount | `lfo_amount` | 0 to 1 |  | 0 |
+| Envelope | `env_amount` | -1 to 1 |  | 0 |
+| Mix | `mix` | 0 to 1 |  | 1 |
+
+Factory presets: Ah, Ee, Talking, Wah.
+
+## Lo-Fi
+
+Plugin id `lo-fi`.
+
+| Parameter | Id | Range | Unit | Default |
+|---|---|---|---|---|
+| Wow | `wow` | 0 to 1 |  | 0.3 |
+| Flutter | `flutter` | 0 to 1 |  | 0.2 |
+| Saturation | `saturation` | 0 to 1 |  | 0.3 |
+| Bandwidth | `bandwidth` | 1000 to 20000 | Hz | 8000 |
+| Hiss | `hiss` | 0 to 1 |  | 0.1 |
+| Crackle | `crackle` | 0 to 1 |  | 0.1 |
+| Age | `age` | 0 to 1 |  | 0 |
+| Mix | `mix` | 0 to 1 |  | 1 |
+
+Factory presets: Worn Tape, Dusty Record, Old Radio, Warm Only, Found In The Attic.
+
+## Maximizer
+
+Plugin id `maximizer`.
+
+| Parameter | Id | Range | Unit | Default |
+|---|---|---|---|---|
+| Gain | `gain` | 0 to 24 | dB | 3 |
+| Ceiling | `ceiling` | -12 to 0 | dB | -0.3 |
+| Release | `release` | 1 to 1000 | ms | 80 |
+
+Factory presets: Gentle Lift, Loud, Streaming Safe, Just The Ceiling.
+
+## Loudness Meter
+
+Plugin id `loudness`.
+
+| Parameter | Id | Range | Unit | Default |
+|---|---|---|---|---|
+| Target | `target` | -36 to 0 | LUFS | -14 |
+
+Factory presets: Streaming, Broadcast, Club.
+
+## Tuner
+
+Plugin id `tuner`.
+
+| Parameter | Id | Range | Unit | Default |
+|---|---|---|---|---|
+| A | `reference` | 415 to 466 | Hz | 440 |
+
+Factory presets: Concert Pitch, A at 432, Orchestra.

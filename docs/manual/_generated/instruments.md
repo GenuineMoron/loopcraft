@@ -209,3 +209,54 @@ Plugin id `drum-machine`.
 | Drive | `drive` | 0 to 1 |  | 0 |
 
 Factory presets: Punchy Kit, Boomy Kit, Crunch Kit.
+
+## Granular
+
+Plugin id `granular`.
+
+| Parameter | Id | Range | Unit | Default |
+|---|---|---|---|---|
+| Position | `position` | 0 to 1 |  | 0.25 |
+| Pos jitter | `position_jitter` | 0 to 1 |  | 0.1 |
+| Size | `size` | 10 to 500 | ms | 80 |
+| Density | `density` | 1 to 100 | /s | 25 |
+| Spread | `spread` | 0 to 1 |  | 0.5 |
+| Pitch | `pitch` | -24 to 24 | semis | 0 |
+| Pitch jitter | `pitch_jitter` | 0 to 12 |  | 0 |
+| Window | `window` | Hann, Triangle, Flat top, Decay |  | Hann |
+| Reverse | `reverse` | 0 to 1 |  | 0 |
+| Attack | `attack` | 0 to 2 |  | 0.005 |
+| Decay | `decay` | 0 to 4 |  | 0.3 |
+| Sustain | `sustain` | 0 to 1 |  | 0.7 |
+| Release | `release` | 0 to 4 |  | 0.2 |
+
+Factory presets: Frozen Cloud, Shimmer, Scatter, Backwards Wash, Stutter Grains.
+
+## String Ensemble
+
+Plugin id `strings`.
+
+| Parameter | Id | Range | Unit | Default |
+|---|---|---|---|---|
+| Saw / pulse | `shape` | 0 to 1 |  | 0.3 |
+| 4' level | `octave` | 0 to 1 |  | 0.4 |
+| Ensemble | `ensemble` | 0 to 1 |  | 0.7 |
+| Body | `body` | 0 to 1 |  | 0.5 |
+| Vibrato | `vibrato_rate` | 0.5 to 10 | Hz | 5.5 |
+| Vibrato | `vibrato` | 0 to 50 | cents | 6 |
+| Attack | `attack` | 0.005 to 3 |  | 0.25 |
+| Release | `release` | 0.02 to 5 |  | 0.6 |
+
+Factory presets: Ensemble, Solo Section, Hollow Pad, Bright Octaves, Slow Swell.
+
+## Noise & Tone
+
+Plugin id `tone-gen`.
+
+| Parameter | Id | Range | Unit | Default |
+|---|---|---|---|---|
+| Signal | `signal` | White, Pink, Brown, Sine, Sweep |  | White |
+| Level | `level` | -60 to 0 | dB | -12 |
+| Sweep | `sweep` | 0.1 to 20 | s | 5 |
+
+Factory presets: White Noise, Pink Noise, Brown Noise, Reference Tone, Ten Second Sweep.
