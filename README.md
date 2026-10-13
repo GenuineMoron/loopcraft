@@ -69,7 +69,8 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   flip, transpose and snap-to-scale, with the scale tinted on the keys; slide notes that glide the held
   note to a new pitch; velocity, pan and fine pitch per note in the lane underneath; other channels as ghost notes.
 - **Play it in:** the computer keyboard is a two-octave piano for the selected channel, and MIDI
-  keyboards play it too. Arm Record and
+  keyboards play it too, as does the on-screen Touch controller. Right-click a knob or fader to link it
+  to a knob on your MIDI controller. Arm Record and
   what you play lands in the looping pattern, on the grid. A metronome and tap tempo keep time.
 - **Record audio:** turn on audio input and Record captures a take from your input device, saved as a
   WAV beside the project and placed in the playlist where the song was. A count-in, start on the first

@@ -156,7 +156,7 @@ mod tests {
     use super::*;
 
     /// The floor only ever rises: raise it whenever commands land.
-    const FLOOR: usize = 96;
+    const FLOOR: usize = 104;
 
     #[test]
     fn parity_never_drops() {

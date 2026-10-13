@@ -1,20 +1,20 @@
 //! MIDI input through midir: the ports switched on in the settings window.
 //!
 //! midir calls back on a thread of its own for every message a port delivers. The callback keeps
-//! only notes, hands them over a channel and wakes the window; the app takes them from there on
+//! only what LoopCraft takes (notes and controllers), hands it over a channel and wakes the window; the app takes them from there on
 //! its next frame, so nothing here touches the project or the renderer.
 
 use std::collections::BTreeSet;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use loopcraft_ui_egui::midi::{MidiInputHost, MidiNote};
+use loopcraft_ui_egui::midi::{MidiEvent, MidiInputHost};
 use midir::{Ignore, MidiInput, MidiInputConnection};
 
 pub struct MidirIn {
-    /// Woken when a note arrives: the window may be idle.
+    /// Woken when something arrives: the window may be idle.
     ctx: egui::Context,
-    tx: Sender<MidiNote>,
-    rx: Receiver<MidiNote>,
+    tx: Sender<MidiEvent>,
+    rx: Receiver<MidiEvent>,
     /// The open ports; dropping a connection closes it.
     open: Vec<MidiInputConnection<()>>,
 }
@@ -47,9 +47,9 @@ impl MidiInputHost for MidirIn {
             let Some(port) = client.ports().into_iter().find(|port| client.port_name(port).is_ok_and(|n| n == *name)) else { continue };
             let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
             let heard = move |_micros: u64, message: &[u8], (): &mut ()| {
-                // The receiver is gone once the app is closing: nothing left to do with the note.
-                if let Some(note) = MidiNote::parse(message)
-                    && tx.send(note).is_ok()
+                // The receiver is gone once the app is closing: nothing left to do with it.
+                if let Some(event) = MidiEvent::parse(message)
+                    && tx.send(event).is_ok()
                 {
                     ctx.request_repaint();
                 }
@@ -62,7 +62,7 @@ impl MidiInputHost for MidirIn {
         if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
     }
 
-    fn poll(&mut self) -> Vec<MidiNote> {
+    fn poll(&mut self) -> Vec<MidiEvent> {
         self.rx.try_iter().collect()
     }
 }

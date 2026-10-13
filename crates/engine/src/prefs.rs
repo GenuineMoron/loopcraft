@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, text};
+use crate::controllers::Switches;
 use crate::recopts::RecordOptions;
 use crate::{COMMANDS as ALL, Error, Result, Session, Theme, autosave, views, workspace};
 
@@ -26,7 +27,7 @@ pub const COMMANDS: &[Command] = &[
         "any of: theme (slate|dark|light), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, step_edit, \
          auto_scroll, output_device, input_device ('' = system default), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5), autosave_secs (5–3600), default_tempo (10–522), \
-         midi_inputs (names of the MIDI input ports to listen to), shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups",
+         midi_inputs (names of the MIDI input ports to listen to), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups",
         set,
     ),
     cmd("options.reset", "Reset preferences to defaults", "", "", "", |s, _| commit(s, Prefs::default())),
@@ -112,6 +113,11 @@ pub struct Prefs {
     pub default_tempo: f64,
     /// The MIDI input ports that are listened to, by name. One that is not connected just waits.
     pub midi_inputs: BTreeSet<String>,
+    /// The MIDI output port notes and clock are sent to, by name; empty is none.
+    pub midi_output_port: String,
+    /// MIDI remote control, output and master sync (the Options menu's switches).
+    #[serde(flatten)]
+    pub controllers: Switches,
     /// Keyboard shortcuts that differ from the commands' own: command id to shortcut; empty is none.
     pub shortcuts: BTreeMap<String, String>,
     /// The toolbar groups that are not shown, by id (see [`views::TOOLBARS`]).
@@ -137,6 +143,8 @@ impl Default for Prefs {
             autosave_secs: 15,
             default_tempo: f64::from(Project::default().tempo),
             midi_inputs: BTreeSet::new(),
+            midi_output_port: String::new(),
+            controllers: Switches::default(),
             shortcuts: BTreeMap::new(),
             hidden_toolbars: BTreeSet::new(),
             workspace: workspace::Options::default(),
@@ -174,7 +182,7 @@ impl Prefs {
         self.ui_scale = finite(self.ui_scale, defaults.ui_scale, 0.5, 2.5);
         self.autosave_secs = self.autosave_secs.clamp(5, 3600);
         self.default_tempo = finite(self.default_tempo, defaults.default_tempo, 10.0, 522.0);
-        for name in [&mut self.output_device, &mut self.input_device] {
+        for name in [&mut self.output_device, &mut self.input_device, &mut self.midi_output_port] {
             if name.chars().count() > MAX_NAME {
                 *name = name.chars().take(MAX_NAME).collect();
             }
@@ -313,6 +321,7 @@ impl Session {
             typing_keyboard: self.typing_keyboard,
             record_audio: self.record_audio,
             record: self.record,
+            controllers: self.controllers.switches,
             ..stored()
         }
     }
@@ -325,6 +334,7 @@ impl Session {
         self.typing_keyboard = prefs.typing_keyboard;
         self.record_audio = prefs.record_audio;
         self.record = prefs.record;
+        self.controllers.switches = prefs.controllers;
         store(Some(prefs.clone().clamped()));
         self.sync();
     }
@@ -410,6 +420,7 @@ mod tests {
             "midi_inputs": ["Keys", "Pads"], "shortcuts": {"file.save": "Ctrl+K"}, "hidden_toolbars": ["snap"],
             "backups_keep": 3, "backup_folder": "", "favorite_plugins": ["pluck"], "hidden_plugins": ["delay"],
             "background": "grid", "background_tone": "mint", "groups": true,
+            "midi_output_port": "Synth", "midi_remote": true, "midi_output": true, "midi_sync": false,
         });
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
         assert_eq!(s.execute("options.get", &json!({})).unwrap(), wanted);

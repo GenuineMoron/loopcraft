@@ -48,6 +48,22 @@ pub(crate) fn menu<const N: usize>(resp: &Response, items: impl FnOnce() -> [(&'
     picked
 }
 
+/// What every control of a parameter offers on a right-click: an automation clip of `target`,
+/// and a hardware controller for it.
+pub(crate) fn target_items(target: Value) -> [(&'static str, &'static str, Value); 2] {
+    [
+        ("Create automation clip", "automation.add", json!({"target": target, "place": true})),
+        ("Link to controller…", "controller.learn", json!({"target": target})),
+    ]
+}
+
+/// The right-click menu of the control `id` (painted earlier this frame) over `target`.
+pub(crate) fn target_menu(app: &mut LoopcraftApp, ui: &Ui, id: &str, target: Value) {
+    if let Some((command, params)) = ui.ctx().read_response(egui::Id::new(id)).and_then(|resp| menu(&resp, || target_items(target))) {
+        app.exec(command, params);
+    }
+}
+
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, Sense::hover());
@@ -136,6 +152,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
         let key = app.drag_key(&id("pan"));
         app.exec("mixer.set", json!({"insert": i, "pan": v * 2.0 - 1.0, "drag": key}));
     }
+    target_menu(app, ui, &id("pan"), json!({"type": "insert-pan", "insert": i}));
 
     let travel = Rect::from_min_max(pos2(rect.left() + 5.0, head.bottom() + 52.0), pos2(rect.right() - 5.0, rect.bottom() - SEND_H));
     if travel.height() < 20.0 {
@@ -166,10 +183,8 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
         if ins.volume < 1e-4 { "Mixer track volume: -inf dB".to_string() } else { format!("Mixer track volume: {db:+.1} dB (drag; double-click for 0 dB)") };
     let resp = widgets::hit(app, ui, &id("volume"), fader, Sense::click_and_drag(), &reading);
     let tools = || {
-        [
-            ("Create automation clip", "automation.add", json!({"target": {"type": "insert-volume", "insert": i}, "place": true})),
-            ("Reset this track", "mixer.reset", json!({"insert": i})),
-        ]
+        let [automate, link] = target_items(json!({"type": "insert-volume", "insert": i}));
+        [automate, link, ("Reset this track", "mixer.reset", json!({"insert": i}))]
     };
     if let Some((command, params)) = menu(&resp, tools) {
         app.exec(command, params);

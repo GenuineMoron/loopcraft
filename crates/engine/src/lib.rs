@@ -17,6 +17,7 @@ pub mod autosave;
 pub mod bounce;
 pub mod catalog;
 mod commands;
+pub mod controllers;
 pub mod demo;
 pub mod library;
 pub mod package;
@@ -58,6 +59,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         slicer::COMMANDS,
         views::COMMANDS,
         workspace::COMMANDS,
+        controllers::COMMANDS,
     ]
     .concat()
 });
@@ -126,6 +128,9 @@ pub struct View {
     pub settings: Option<prefs::Tab>,
     /// The export dialog: closed, or open on these options.
     pub export: Option<package::RenderOptions>,
+    /// The list of controller links, and the on-screen keyboard and pads.
+    pub remote_control: bool,
+    pub touch_controller: bool,
     /// The pickers and the smaller tool windows.
     pub tools: views::Tools,
     /// The file settings, the plugin manager or the background options: closed, or the one that is open.
@@ -144,6 +149,8 @@ impl Default for View {
             theme: Theme::Slate,
             settings: None,
             export: None,
+            remote_control: false,
+            touch_controller: false,
             tools: views::Tools::default(),
             workspace: None,
         }
@@ -178,6 +185,8 @@ pub struct Session {
     /// How recording behaves (the Options menu's switches), and the recording in progress.
     pub record: recopts::RecordOptions,
     pub live: recopts::Live,
+    /// MIDI remote control and output: the switches, the last tweaked parameter, what waits for a controller.
+    pub controllers: controllers::Controllers,
     pub view: View,
     pub path: Option<String>,
     pub dirty: bool,
@@ -221,6 +230,7 @@ impl Session {
             record_audio: false,
             record: recopts::RecordOptions::default(),
             live: recopts::Live::default(),
+            controllers: controllers::Controllers::default(),
             view: View::default(),
             path: None,
             dirty: false,
@@ -359,6 +369,7 @@ impl Session {
         self.redo.clear();
         self.path = path;
         self.dirty = false;
+        self.controllers.forget();
         (self.pattern, self.channel, self.insert, self.song_mode, self.loop_range) = (0, 0, 0, false, None);
         self.load_samples()
     }
@@ -367,6 +378,9 @@ impl Session {
     /// in `params` to merge a continuous gesture (a knob drag) into one undo step.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
         let result = self.run(id, params);
+        if result.is_ok() {
+            controllers::tweaked(self, id, params);
+        }
         views::record(&mut self.log, id, params, result.as_ref().err());
         result
     }
@@ -424,6 +438,7 @@ impl Session {
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert},
             "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.loop_range.map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": loopcraft_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
             "options": self.options(),
+            "controllers": &self.controllers,
             "view": &self.view,
             "file": {"path": &self.path, "dirty": self.dirty, "can_undo": self.can_undo(), "can_redo": self.can_redo(), "revision": self.revision},
             "meters": peaks,

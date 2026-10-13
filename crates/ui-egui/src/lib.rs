@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 mod browser;
 mod control;
+mod controllers;
 mod export;
 pub mod midi;
 mod mixer;
@@ -305,6 +306,7 @@ pub struct LoopcraftApp {
     pub(crate) snap: Snap,
     scope: Vec<f32>,
     pub(crate) settings: settings::State,
+    pub(crate) controllers: controllers::State,
 }
 
 impl LoopcraftApp {
@@ -354,6 +356,7 @@ impl LoopcraftApp {
             snap: Snap::Auto,
             scope: Vec::new(),
             settings: settings::State::new(),
+            controllers: controllers::State::default(),
         }
     }
 
@@ -401,6 +404,13 @@ impl LoopcraftApp {
     /// channel, as the typing keyboard does.
     pub fn with_midi_input(mut self, host: Box<dyn midi::MidiInputHost>) -> Self {
         self.settings.attach_midi(host);
+        self
+    }
+
+    /// For hosts with MIDI output ports: the one chosen in the settings is sent the notes that
+    /// play and the clock (Options ▸ Enable MIDI output, Enable MIDI master sync).
+    pub fn with_midi_output(mut self, host: Box<dyn midi::MidiOutputHost>) -> Self {
+        self.settings.attach_midi_output(host);
         self
     }
 
@@ -595,6 +605,12 @@ impl LoopcraftApp {
             "view.closePlugins" => self.plugin_windows.clear(),
             "view.arrange" => self.dock.floating = [false; 4],
             "edit.cut" => self.piano.selected.clear(),
+            "tools.lastTweaked" => {
+                let label = result.as_ref().and_then(|tweak| tweak["label"].as_str());
+                self.status = label.map_or("Nothing has been tweaked yet".into(), |l| {
+                    format!("Last tweaked: {l} (right-click a control to automate it or link a controller)")
+                });
+            }
             "edit.paste" | "note.duplicate" => {
                 if let Some(indexes) = result.as_ref().and_then(|r| r["indexes"].as_array()) {
                     self.piano.selected = indexes.iter().filter_map(|i| i.as_u64()).map(|i| i as usize).collect();
@@ -848,13 +864,22 @@ impl LoopcraftApp {
     }
 
     /// Notes from the MIDI inputs play and record as the typing keyboard's do, at their own
-    /// velocity, whether or not the typing keyboard is on.
+    /// velocity, whether or not the typing keyboard is on. Controllers move what they are linked to.
     fn midi_input(&mut self) {
         // shortcut: notes are taken once a frame, so they sound up to a frame late; hand them to
         // the renderer from the MIDI thread when that is too loose.
-        for note in self.settings.midi_notes() {
-            self.play(note.key, note.vel > 0, Some(f32::from(note.vel) / 127.0));
+        let mut moved: Vec<midi::MidiControl> = Vec::new();
+        for event in self.settings.midi_events() {
+            match event {
+                midi::MidiEvent::Note(note) => self.play(note.key, note.vel > 0, Some(f32::from(note.vel) / 127.0)),
+                // A sweep is many messages: only where each controller stands by now is acted on.
+                midi::MidiEvent::Control(control) => {
+                    moved.retain(|m| (m.channel, m.cc) != (control.channel, control.cc));
+                    moved.push(control);
+                }
+            }
         }
+        controllers::moved(self, &moved);
     }
 
     /// What the keyboards do this frame. A shortcut cell that is waiting for its combination
@@ -950,9 +975,10 @@ impl LoopcraftApp {
         let mut add_kind: Option<PluginKind> = None;
         let session = &self.session;
         let mut item = |ui: &mut egui::Ui, c: &'static loopcraft_engine::Command, label: &str| {
-            // A switch that is on shows it.
-            let on = session.checked(c.id).or_else(|| loopcraft_engine::workspace::checked(c.id)) == Some(true);
-            if ui.add(egui::Button::new(label).shortcut_text(prefs::shortcut_of(c.id)).selected(on)).clicked() {
+            // A switch that is on shows it, and Last tweaked names the parameter.
+            let on = session.checked(c.id).or_else(|| session.controllers.checked(c.id)).or_else(|| loopcraft_engine::workspace::checked(c.id)) == Some(true);
+            let tweaked = session.controllers.last_tweaked.as_ref().filter(|_| c.id == "tools.lastTweaked").map(|tweak| format!("{label}: {}", tweak.label));
+            if ui.add(egui::Button::new(tweaked.as_deref().unwrap_or(label)).shortcut_text(prefs::shortcut_of(c.id)).selected(on)).clicked() {
                 chosen = Some(c.id);
                 ui.close();
             }
@@ -1195,10 +1221,8 @@ impl LoopcraftApp {
                 widgets::hit(self, ui, "transport.tempo", tempo, Sense::click_and_drag(), "Tempo: drag up or down, right-click to tap it in or automate it");
             widgets::lcd(&p, tempo, &format!("{:.3}", project.tempo), 16.0, t::TEXT(), Align2::RIGHT_CENTER);
             let tools = || {
-                [
-                    ("Tap tempo", "view.tempoTapper", json!({})),
-                    ("Create automation clip", "automation.add", json!({"target": {"type": "tempo"}, "place": true})),
-                ]
+                let [automate, link] = mixer::target_items(json!({"type": "tempo"}));
+                [("Tap tempo", "view.tempoTapper", json!({})), automate, link]
             };
             match mixer::menu(&resp, tools) {
                 // The tap is timed by `invoke`.
@@ -1527,12 +1551,14 @@ impl LoopcraftApp {
         export::show(self, &ctx, ws, frame);
         pickers::show(self, &ctx, ws, frame);
         workspace::show(self, &ctx, ws, frame);
+        controllers::show(self, &ctx, ws, frame);
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.record_pass();
         self.keyboards(&ctx);
+        self.midi_output();
         self.record_audio();
         let full = ui.max_rect();
         let (bar, mut ws) = full.split_top_bottom_at_y(full.top() + t::TOOLBAR_H);
