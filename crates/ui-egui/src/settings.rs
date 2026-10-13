@@ -636,7 +636,8 @@ mod tests {
         app.session.view.settings = None;
         press(&mut app, &ctx, Key::T, ctrl);
         assert!(app.settings.capture.is_none() && !app.session.metronome && prefs::shortcut_of("file.new") == "Ctrl+N");
-        std::fs::remove_dir_all(&dir).unwrap();
+        // Whichever test holds the folder last may have tidied it already.
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Two ports, "Keys" and "Pads"; a port delivers only while it is open.
@@ -715,7 +716,8 @@ mod tests {
         app.settings.rescan();
         sync(&mut app, &ctx);
         assert!(ports.open.borrow().contains("Pads") && listed(&mut app.settings)[2] == ["Keys", "Pads"]);
-        std::fs::remove_dir_all(&dir).unwrap();
+        // Whichever test holds the folder last may have tidied it already.
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A host that notes which output it was asked for; the one called "gone" cannot be opened.
@@ -783,6 +785,7 @@ mod tests {
         app.now = 2.0;
         sync(&mut app, &ctx);
         assert!(app.settings.tone.is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
+        // Whichever test holds the folder last may have tidied it already.
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
