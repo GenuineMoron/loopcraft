@@ -9,8 +9,11 @@ use std::sync::Arc;
 use loopcraft_dsp::{AudioBuffer, Onset, SoundFont, db_to_gain, note_hz, pan_gains};
 use loopcraft_project::{Channel, ClipSource, PPQ, Project, Target, Tick};
 
+use channel::{Event, MAX_EVENTS, Played};
+
 mod additive;
 mod analyser;
+pub mod channel;
 mod fx;
 mod impulse;
 mod slicer;
@@ -74,6 +77,8 @@ pub enum LeadIn {
 }
 
 const MAX_VOICES: usize = 256;
+/// The most keys of a chord an arpeggio runs over.
+const MAX_CHORD: usize = 16;
 /// The range of an audio clip's own gain, in decibels.
 pub const CLIP_GAIN_DB: (f32, f32) = (-48.0, 24.0);
 /// `Renderer::waiting` mark of an insert that already has its place in the render order.
@@ -112,6 +117,9 @@ pub struct Renderer {
     /// The song-mode loop region (start, end) in ticks.
     loop_range: Option<(f64, f64)>,
     voices: Vec<Voice>,
+    /// Note scratch: what the note being started becomes on its channel, and the keys of its chord.
+    events: Vec<Event>,
+    chord: Vec<u8>,
     fx: Vec<FxChain>,
     bufs: Vec<[Vec<f32>; 2]>,
     /// The sidechain bus of each insert: the sum of the sidechain-only sends into it.
@@ -173,6 +181,8 @@ impl Renderer {
             seeked: true,
             loop_range: None,
             voices: Vec::new(),
+            events: Vec::with_capacity(MAX_EVENTS),
+            chord: Vec::with_capacity(MAX_CHORD),
             fx: Vec::new(),
             bufs: Vec::new(),
             keys: Vec::new(),
@@ -297,6 +307,8 @@ impl Renderer {
     }
 
     fn release_all(&mut self) {
+        // What an arpeggio or an echo had still to play is never heard.
+        self.voices.retain(|v| v.delay == 0);
         for v in &mut self.voices {
             v.release(true);
         }
@@ -314,12 +326,17 @@ impl Renderer {
     }
 
     pub fn note_on(&mut self, channel: usize, key: u8, vel: f32) {
-        let project = self.project.clone();
-        self.spawn(&project.channels, channel, key, vel, 0.0, 0, f64::INFINITY, 0.0);
+        let (project, tps) = (self.project.clone(), self.ticks_per_sample(self.block_tempo()));
+        self.chord.clear();
+        let note = Played { key, vel, pan: 0.0, fine: 0.0, len: f64::INFINITY, seed: u32::from(key) };
+        self.play_note(&project.channels, channel, &note, 0, tps, Some((channel, key)));
     }
 
     pub fn note_off(&mut self, channel: usize, key: u8) {
-        for v in self.voices.iter_mut().filter(|v| v.channel == channel && v.key == key && v.gate.is_infinite()) {
+        let played = Some((channel, key));
+        // What its arpeggio and echoes had still to play goes with it.
+        self.voices.retain(|v| v.played != played || v.delay == 0);
+        for v in self.voices.iter_mut().filter(|v| v.played == played && v.gate.is_infinite()) {
             v.release(false);
         }
     }
@@ -383,16 +400,74 @@ impl Renderer {
         let other = v.hat().map(|open| !open);
         let hats = self.voices.iter_mut().filter(|o| o.channel == channel && other.is_some() && o.hat() == other);
         match v.hat() {
-            Some(false) => hats.filter(|open| open.delay <= delay).for_each(|open| open.choke(delay - open.delay)),
+            Some(false) => hats.filter(|open| open.delay <= delay).for_each(|open| open.fade_out(delay - open.delay)),
             Some(true) => {
                 if let Some(at) = hats.map(|closed| closed.delay).filter(|at| *at > delay).min() {
-                    v.choke(at - delay);
+                    v.fade_out(at - delay);
                 }
             }
             None => {}
         }
         self.voices.push(v);
         self.voices.last_mut()
+    }
+
+    /// Plays `note` on `channel` from block frame `at` as the channel's settings have it (its
+    /// chord, for an arpeggio, is in `self.chord`): every note it becomes gets a voice, now or
+    /// waiting for its time. `played` is the key a player holds for it.
+    /// shortcut: the waiting voices keep their frame through a tempo change; schedule them in
+    /// ticks if arpeggios drift audibly under tempo automation.
+    fn play_note(&mut self, channels: &[Channel], channel: usize, note: &Played, at: usize, tps: f64, played: Option<(usize, u8)>) {
+        let mut events = std::mem::take(&mut self.events);
+        events.clear();
+        channel::expand(channels, channel, note, &self.chord, &mut events);
+        // In the order they sound, so each finds the notes before it.
+        events.sort_unstable_by(|a, b| a.at.total_cmp(&b.at));
+        for e in &events {
+            self.start(channels, e, at + (e.at / tps) as usize, e.len / tps, played);
+        }
+        self.events = events;
+    }
+
+    /// Starts the voice of `e` at block frame `at`, held for `gate` frames, and ends what it cuts
+    /// off: on a mono channel the note before it (which, still held and with portamento set,
+    /// glides to the new key instead), the notes of the channels its cut group cuts, and the
+    /// oldest held note of a channel at its polyphony limit.
+    /// shortcut: a voice holds one glide, so of several legato notes scheduled at once (echoes
+    /// longer than their spacing) only the last one's is heard.
+    fn start(&mut self, channels: &[Channel], e: &Event, at: usize, gate: f64, played: Option<(usize, u8)>) {
+        let Some(s) = channels.get(e.channel).map(|ch| &ch.settings) else { return };
+        let held = |v: &&mut Voice| v.channel == e.channel && v.held_at(at);
+        if s.mono()
+            && s.porta() > 0.0
+            && let Some(v) = self.voices.iter_mut().rfind(held)
+        {
+            let frames = f64::from(s.porta()) / 1000.0 * f64::from(self.sample_rate);
+            return v.legato(at, f32::from(e.key) + e.fine - f32::from(v.key), frames, gate, played);
+        }
+        // A waiting note that cuts this one off does so when its time comes.
+        let mut cut = None;
+        for v in &mut self.voices {
+            if v.delay < at && channel::cuts(channels, e.channel, v.channel) {
+                v.choke(at);
+            } else if v.delay > at && channel::cuts(channels, v.channel, e.channel) {
+                cut = Some(cut.map_or(v.delay, |c: usize| c.min(v.delay)));
+            }
+        }
+        let max = usize::from(s.max_voices());
+        let over = (self.voices.iter_mut().filter(held).count() + 1).saturating_sub(max);
+        for v in self.voices.iter_mut().filter(held).take(if max > 0 { over } else { 0 }) {
+            v.choke(at);
+        }
+        if let Some(v) = self.spawn(channels, e.channel, e.key, e.vel, e.pan, at, gate, 0.0) {
+            if e.fine != 0.0 {
+                v.tune(e.fine);
+            }
+            v.played = played;
+            if let Some(cut) = cut {
+                v.choke(cut);
+            }
+        }
     }
 
     /// Starts every note whose start lies in `[t0, t1)`. `frame0` is the block frame of `t0`.
@@ -438,25 +513,39 @@ impl Renderer {
                 }
             }
         }
+        // Swing delays every second sixteenth by up to a third of a step.
         let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(loopcraft_project::STEP) / 3.0;
+        let ms = tps * f64::from(self.sample_rate) / 1000.0;
         // (channel, block frame, key to reach, frames it takes)
         let mut slides: Vec<(usize, usize, f32, f64)> = Vec::new();
         for (pattern, a, b, shift) in spans {
             let Some(pat) = project.patterns.get(pattern) else { continue };
             for (&id, notes) in &pat.notes {
-                let Some(ch) = channel_index(id).filter(|&ch| project.channel_audible(ch)) else { continue };
-                // Swing delays every second sixteenth by up to a third of a step.
-                let swung = |n: &loopcraft_project::Note| {
-                    f64::from(n.start)
-                        + if (n.start / loopcraft_project::STEP) % 2 == 1 && n.start.is_multiple_of(loopcraft_project::STEP) { swing } else { 0.0 }
+                let Some((ch, live)) = channel_index(id).filter(|&ch| project.channel_audible(ch)).and_then(|ch| Some((ch, channels.get(ch)?))) else {
+                    continue;
                 };
+                let swung = |n: &loopcraft_project::Note| channel::start(live, n.start, swing, ms);
+                let sounds = |n: &&loopcraft_project::Note| !n.muted && !n.slide;
                 for n in notes.iter().filter(|n| !n.muted && swung(n) >= a && swung(n) < b) {
-                    let (at, frames, fine) = (delay(swung(n) + shift), f64::from(n.len.max(1)) / tps, n.fine.clamp(-100.0, 100.0) / 100.0);
+                    let (at, len, fine) = (delay(swung(n) + shift), f64::from(n.len.max(1)), n.fine.clamp(-100.0, 100.0) / 100.0);
                     if n.slide {
-                        slides.push((ch, at, f32::from(n.key) + fine, frames));
-                    } else if let Some(v) = self.spawn(channels, ch, n.key, n.vel, n.pan, at, frames, 0.0) {
-                        v.tune(fine);
+                        slides.push((ch, at, f32::from(n.key) + fine, len / tps));
+                        continue;
                     }
+                    self.chord.clear();
+                    if live.settings.arp() != 0 {
+                        // A chord is one arpeggio: its first note plays it, over the keys that start with it.
+                        let mut chord = notes.iter().filter(sounds).filter(|m| m.start == n.start);
+                        if chord.next().is_some_and(|first| !std::ptr::eq(first, n)) {
+                            continue;
+                        }
+                        self.chord.extend(std::iter::once(n).chain(chord).take(MAX_CHORD).map(|m| m.key));
+                        self.chord.sort_unstable();
+                        self.chord.dedup();
+                    }
+                    // The seed of a random arpeggio is where the note is written.
+                    let note = Played { key: n.key, vel: n.vel, pan: n.pan, fine, len, seed: n.start.wrapping_mul(131).wrapping_add(id) };
+                    self.play_note(channels, ch, &note, at, tps, None);
                 }
             }
         }
@@ -847,6 +936,8 @@ pub(crate) fn cutoff_hz(norm: f32) -> f32 {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_channel;
 #[cfg(test)]
 mod tests_clipprops;
 #[cfg(test)]

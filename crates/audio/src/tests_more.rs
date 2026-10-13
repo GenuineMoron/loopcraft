@@ -180,7 +180,7 @@ fn the_bass_line_and_the_drum_machine_are_finite_and_within_full_scale_at_every_
                 let ch = Channel { plugin: plugin_with(kind, set), pitch: bend / 4.0, ..Channel::default() };
                 let mut v = voice::Voice::new(0, &ch, &SampleBank::new(), None, sr, key, 1.5, 0.0, 0, 1500.0, 0.0).unwrap();
                 v.glide(200, bend, 600.0);
-                v.choke(2500);
+                v.fade_out(2500);
                 let out: Vec<(f32, f32)> = std::iter::from_fn(|| v.next()).take(3000).collect();
                 assert!(out.iter().all(|(l, r)| l.is_finite() && r.is_finite() && l.abs() <= 1.0 && r.abs() <= 1.0), "{kind:?} {set:?}: key {key} at {sr} Hz");
                 heard |= set.is_empty() && out.iter().any(|(l, _)| l.abs() > 0.05);

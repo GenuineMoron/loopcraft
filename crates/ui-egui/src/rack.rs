@@ -273,6 +273,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let mut rename = false;
         resp.context_menu(|ui| {
             let menu = id("menu");
+            // The channels layered under this one, by index, and with the selected one added.
+            let layer: Vec<usize> = ch.settings.layer.iter().filter_map(|child| project.channels.iter().position(|c| c.id == *child)).collect();
+            let layered: Vec<usize> = layer.iter().copied().chain([app.session.channel]).collect();
             rename = widgets::menu_item(app, ui, &menu, "rename", "Rename…", true);
             if let Some(color) = widgets::color_menu(app, ui, &menu, ch.color, "Channel colour") {
                 action = Some(("channel.set", json!({"channel": i, "color": color})));
@@ -291,6 +294,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 ("Paste steps", "step.pasteRow", json!({"channel": i})),
                 ("Clear steps", "step.clear", json!({"channel": i})),
                 ("Clear notes in this pattern", "note.clear", json!({"channel": i})),
+                ("", "", json!(null)),
+                ("Layer selected channel under this one", "channel.layer", json!({"channel": i, "children": layered})),
+                ("Clear layer", "channel.layer", json!({"channel": i, "children": []})),
                 ("", "", json!(null)),
                 ("Route to free mixer track", "channel.routeToFree", json!({"channel": i})),
                 ("Move up", "channel.moveUp", json!({"channel": i})),

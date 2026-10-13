@@ -418,6 +418,9 @@ fn channel_remove(s: &mut Session, p: &Value) -> Result<Value> {
     for pat in &mut project.patterns {
         pat.notes.remove(&id);
     }
+    for ch in &mut project.channels {
+        ch.settings.layer.retain(|child| *child != id);
+    }
     project.clips.retain(|c| c.source != ClipSource::Audio { channel: id });
     Ok(Value::Null)
 }
