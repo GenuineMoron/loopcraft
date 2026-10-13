@@ -1,14 +1,14 @@
 //! The command registry. Each command takes a JSON object; indexes that are left out fall back to
 //! the current selection, so `channel.set {"volume": 0.5}` edits the selected channel.
 
-use loopcraft_audio::{PlayMode, render_offline, ticks_to_secs};
-use loopcraft_audiofile::{WavFormat, encode_wav};
+use loopcraft_audio::ticks_to_secs;
 use loopcraft_project::{
     AutoPoint, AutomationClip, Channel, Clip, ClipSource, EffectSlot, Insert, Note, PPQ, Pattern, Plugin, PluginKind, Project, ROOT_KEY, Rgb, STEP,
     TEMPO_RANGE, Target, Track,
 };
 use serde_json::{Value, json};
 
+use crate::package::{EXPORT_PARAMS, Format, Split, export};
 use crate::{Error, PROJECT_EXTENSION, Result, Session, View, demo, prefs};
 
 #[derive(Clone, Copy)]
@@ -54,26 +54,14 @@ pub const CORE: &[Command] = &[
     no_history(cmd("file.open", "Open…", "File/Open…", "Ctrl+O", "path", file_open)),
     cmd("file.save", "Save", "File/Save", "Ctrl+S", "path?", file_save),
     cmd("file.saveAs", "Save as…", "File/Save as…", "Ctrl+Shift+S", "path", file_save),
-    cmd(
-        "file.export",
-        "WAV file…",
-        "File/Export/WAV file…",
-        "Ctrl+R",
-        "path, bits? (16|24|32), sample_rate?, mode? (song|pattern), tail? (seconds)",
-        file_export,
-    ),
+    cmd("file.export", "WAV file…", "File/Export/WAV file…", "Ctrl+R", EXPORT_PARAMS, |s, p| export(s, p, Format::Wav, Split::Single)),
     cmd("file.saveNewVersion", "Save new version", "File/Save new version", "Ctrl+Alt+S", "", file_save_new_version),
     no_history(cmd("file.revert", "Revert to saved", "File/Revert to saved", "", "", file_revert)),
     cmd("file.importMidi", "MIDI file…", "File/Import/MIDI file…", "", "path", file_import_midi),
     cmd("file.exportMidi", "MIDI file…", "File/Export/MIDI file…", "", "path, mode? (song|pattern)", file_export_midi),
-    cmd(
-        "file.exportStems",
-        "All channels as WAV files…",
-        "File/Export/All channels as WAV files…",
-        "",
-        "path (folder), bits? (16|24|32), sample_rate?, tail? (seconds)",
-        file_export_stems,
-    ),
+    cmd("file.exportStems", "All channels as WAV files…", "File/Export/All channels as WAV files…", "", EXPORT_PARAMS, |s, p| {
+        export(s, p, Format::Wav, Split::Channels)
+    }),
     no_history(cmd("file.exit", "Exit", "File/Exit", "Alt+F4", "", |_, _| Ok(json!({"exit": true})))),
     cmd("help.about", "About LoopCraft", "Help/About LoopCraft", "", "open?", |s, p| toggle(s, p, |v| &mut v.about)),
     cmd("file.importSample", "Audio file…", "File/Import/Audio file…", "", "path, name?", file_import_sample),
@@ -190,8 +178,16 @@ pub const CORE: &[Command] = &[
     cmd("view.playlist", "Playlist", "View/Playlist", "F5", "open?", |s, p| toggle(s, p, |v| &mut v.playlist)),
     cmd("view.mixer", "Mixer", "View/Mixer", "F9", "open?", |s, p| toggle(s, p, |v| &mut v.mixer)),
     cmd("view.closeAll", "Close all windows", "View/Close all windows", "F12", "", |s, _| {
-        s.view =
-            View { browser: false, channel_rack: false, piano_roll: false, playlist: false, mixer: false, about: false, theme: s.view.theme, settings: None };
+        s.view = View {
+            browser: false,
+            channel_rack: false,
+            piano_roll: false,
+            playlist: false,
+            mixer: false,
+            about: false,
+            theme: s.view.theme,
+            ..View::default()
+        };
         Ok(Value::Null)
     }),
 ];
@@ -345,26 +341,6 @@ fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     s.dirty = false;
     s.clear_autosave();
     Ok(json!({"path": path}))
-}
-
-fn file_export(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = path_of(p)?;
-    let format = match num(p, "bits") {
-        None => WavFormat::default(),
-        Some(b) => WavFormat::from_bits(b as u64).ok_or_else(|| Error::BadParam("'bits' must be 16, 24 or 32".into()))?,
-    };
-    let rate = num(p, "sample_rate").unwrap_or(44100.0).clamp(8000.0, 384_000.0) as u32;
-    let mode = match text(p, "mode") {
-        Some("song") => PlayMode::Song,
-        Some("pattern") => PlayMode::Pattern(s.pattern),
-        None if s.project.clips.is_empty() => PlayMode::Pattern(s.pattern),
-        None => PlayMode::Song,
-        Some(m) => return Err(Error::BadParam(format!("mode '{m}' is not song or pattern"))),
-    };
-    let tail = num(p, "tail").unwrap_or(4.0).clamp(0.0, 60.0) as f32;
-    let audio = render_offline(s.project.clone(), s.bank(), rate, mode, tail);
-    std::fs::write(path, encode_wav(&audio, format)).map_err(|e| Error::Io(format!("{path}: {e}")))?;
-    Ok(json!({"path": path, "frames": audio.frames(), "seconds": audio.frames() as f64 / f64::from(rate), "peak": audio.peak()}))
 }
 
 fn file_import_sample(s: &mut Session, p: &Value) -> Result<Value> {
@@ -830,7 +806,7 @@ fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     file_open(s, &json!({"path": path}))
 }
 
-fn file_export_midi(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn file_export_midi(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
     let project = &s.project;
     let song = match text(p, "mode") {
@@ -1220,39 +1196,4 @@ fn automation_remove(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     Ok(Value::Null)
-}
-
-/// One WAV per channel that sounds in the song (or, with no arrangement, in the selected
-/// pattern): the full mix with only that channel audible, so effects and levels are as heard.
-fn file_export_stems(s: &mut Session, p: &Value) -> Result<Value> {
-    let dir = path_of(p)?;
-    let format = match num(p, "bits") {
-        None => WavFormat::default(),
-        Some(b) => WavFormat::from_bits(b as u64).ok_or_else(|| Error::BadParam("'bits' must be 16, 24 or 32".into()))?,
-    };
-    let rate = num(p, "sample_rate").unwrap_or(44100.0).clamp(8000.0, 384_000.0) as u32;
-    let tail = num(p, "tail").unwrap_or(4.0).clamp(0.0, 60.0) as f32;
-    let mode = if s.project.clips.is_empty() { PlayMode::Pattern(s.pattern) } else { PlayMode::Song };
-    std::fs::create_dir_all(dir).map_err(|e| Error::Io(format!("{dir}: {e}")))?;
-    let mut files = Vec::new();
-    for i in 0..s.project.channels.len() {
-        let mut solo = (*s.project).clone();
-        for (j, ch) in solo.channels.iter_mut().enumerate() {
-            ch.solo = j == i;
-        }
-        let audio = render_offline(std::sync::Arc::new(solo), s.bank(), rate, mode, tail);
-        if audio.peak() < 1e-5 {
-            continue;
-        }
-        // File names come from channel names: keep only what every file system accepts.
-        let name: String = s
-            .project
-            .channels
-            .get(i)
-            .map_or(String::new(), |c| c.name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' }).collect());
-        let path = format!("{dir}/{:02} {}.wav", i + 1, name.trim());
-        std::fs::write(&path, encode_wav(&audio, format)).map_err(|e| Error::Io(format!("{path}: {e}")))?;
-        files.push(path);
-    }
-    Ok(json!({"files": files}))
 }

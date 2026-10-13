@@ -36,7 +36,16 @@ loopcraft-cli run -c 'channel.step {"channel": 0, "step": 0}' -c 'transport.temp
 
 ```bash
 loopcraft-cli render beat.loopproj -o beat.wav
+loopcraft-cli render beat.loopproj -o loop.flac --pattern --bits 16 --tail wrap --normalize -1
+loopcraft-cli render beat.loopproj --stems stems/ --rate 48000
 ```
+
+`render` takes the options of the export commands (`file.export`, `file.exportFlac`,
+`file.exportStems`), which share one set of parameters: `format` (wav, flac, midi), `mode` (song,
+pattern, or loop for the loop region), `sample_rate`, `bits`, `dither`, `tail_mode` (cut, leave,
+wrap) and `tail` seconds, `normalize` (peak in dBFS), `split` (single, tracks, channels; `path` is
+then a folder) and `master_fx`. In the app, File ▸ Export opens a dialog over the same options
+(`view.export` in `inspect`; its controls are `export.*`).
 
 `loopcraft-cli` with no arguments prints every subcommand: `commands`, `info`, `run`, `render`,
 `convert`, `mcp`, `control`.

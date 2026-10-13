@@ -276,6 +276,16 @@ pub fn icon_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph:
     resp
 }
 
+/// A push button with a caption, amber when `active`. Returns whether it was clicked.
+pub fn text_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, caption: &str, active: bool, hint: &str) -> bool {
+    let resp = hit(app, ui, id, rect, Sense::click(), hint);
+    let p = ui.painter();
+    button_face(p, rect, &resp, t::BUTTON(), active);
+    let down = vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 });
+    p.text(rect.center() + down, Align2::CENTER_CENTER, caption, t::display(12.0), if active { t::TEXT_DARK() } else { t::TEXT() });
+    resp.clicked()
+}
+
 /// A recessed display showing `text` (tempo, song position, pattern name), behind glass.
 pub fn lcd(p: &egui::Painter, rect: Rect, text: &str, size: f32, color: Color32, align: Align2) {
     sunken(p, rect, 3.0, t::INSET_DARK());

@@ -1,0 +1,246 @@
+//! The export dialog: what File ▸ Export's WAV, FLAC, MIDI and stems items open instead of
+//! rendering at once. It edits the [`RenderOptions`] in `Session::view.export` (so `inspect` shows
+//! them), and Export asks the host where to write and then runs `file.export` with them: the
+//! dialog renders nothing itself.
+
+use egui::{Rect, Sense, Ui, pos2, vec2};
+use loopcraft_engine::package::{Format, Range, RenderOptions, Split, Tail};
+use serde_json::json;
+
+use crate::theme as t;
+use crate::widgets;
+use crate::{FileDialog, LoopcraftApp};
+
+const SIZE: egui::Vec2 = vec2(500.0, 406.0);
+const PAD: f32 = 12.0;
+const ROW: f32 = 30.0;
+const LABEL_W: f32 = 112.0;
+
+/// Opens the dialog on the format of export command `id`, keeping what is already set when it
+/// is open. Returns whether `id` was such a command.
+pub fn open(app: &mut LoopcraftApp, id: &str) -> bool {
+    let (format, split) = match id {
+        "file.export" => (Format::Wav, Split::Single),
+        "file.exportFlac" => (Format::Flac, Split::Single),
+        "file.exportMidi" => (Format::Midi, Split::Single),
+        "file.exportStems" => (Format::Wav, Split::Channels),
+        _ => return false,
+    };
+    let session = &mut app.session;
+    // Dither is the right default for a person; commands keep it off so their output never changes.
+    let mode = if session.project.clips.is_empty() { Range::Pattern } else { Range::Song };
+    let options = session.view.export.unwrap_or(RenderOptions { mode, dither: true, ..RenderOptions::default() });
+    session.view.export = Some(RenderOptions { format, split, ..options });
+    true
+}
+
+pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+    let Some(mut options) = app.session.view.export else { return };
+    let (mut open, mut done) = (true, false);
+    egui::Window::new("Export")
+        .id(egui::Id::new("export"))
+        .open(&mut open)
+        .default_pos(workspace.center() - SIZE / 2.0)
+        .constrain_to(workspace)
+        .collapsible(false)
+        .resizable(false)
+        .frame(frame)
+        .show(ctx, |ui| done = body(app, ui, &mut options));
+    app.session.view.export = (open && !done).then_some(options);
+}
+
+/// Asks the host where to write and exports there. Returns whether the export was made: a
+/// cancelled file dialog or a failed export (its reason is in the hint bar) keeps the dialog open.
+/// shortcut: the render runs inside this call and holds the frame until it is done; render in
+/// slices across frames, with a progress bar, once songs are long enough for that to matter.
+fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
+    let dialog = match (options.format, options.split) {
+        (Format::Midi, _) => FileDialog::ExportMidi,
+        (Format::Wav, Split::Single) => FileDialog::ExportWav,
+        (Format::Flac, Split::Single) => FileDialog::ExportFlac,
+        _ => FileDialog::ExportFolder,
+    };
+    let Some(path) = app.picker.as_mut().and_then(|pick| pick(dialog)) else { return false };
+    let mut params = json!(options);
+    params["path"] = json!(path);
+    app.exec("file.export", params).is_some()
+}
+
+/// The rows of the dialog: a caption on the left, the control's rect on the right.
+struct Rows {
+    area: Rect,
+    y: f32,
+}
+
+impl Rows {
+    fn next(&mut self, ui: &Ui, caption: &str) -> Rect {
+        let row = Rect::from_min_max(pos2(self.area.left(), self.y), pos2(self.area.right(), self.y + ROW - 6.0));
+        self.y += ROW;
+        widgets::label(ui.painter(), row, caption, 12.0, t::TEXT());
+        Rect::from_min_max(pos2(row.left() + LABEL_W, row.top()), row.max)
+    }
+
+    /// A row of buttons, one per choice (value, id, caption) with the current one lit. Each
+    /// registers as `export.<key>.<id>`.
+    fn pick<T: Copy + PartialEq>(&mut self, app: &mut LoopcraftApp, ui: &Ui, key: &str, caption: &str, value: &mut T, choices: &[(T, &str, &str)], hint: &str) {
+        let rect = self.next(ui, caption);
+        let pitch = (rect.width() + 4.0) / choices.len() as f32;
+        for (n, (choice, id, name)) in choices.iter().enumerate() {
+            let at = Rect::from_min_size(rect.min + vec2(pitch * n as f32, 0.0), vec2(pitch - 4.0, rect.height()));
+            if widgets::text_button(app, ui, &format!("export.{key}.{id}"), at, name, choice == value, hint) {
+                *value = *choice;
+            }
+        }
+    }
+
+    /// An on/off light, registered as `export.<key>`.
+    fn toggle(&mut self, app: &mut LoopcraftApp, ui: &Ui, key: &str, caption: &str, value: &mut bool, hint: &str) {
+        let rect = self.next(ui, caption);
+        let lamp = Rect::from_min_size(rect.min, vec2(rect.height(), rect.height()));
+        if widgets::led(app, ui, &format!("export.{key}"), lamp, *value, hint).clicked() {
+            *value = !*value;
+        }
+    }
+}
+
+/// How long and how large the export will be, or why there is nothing to export.
+fn estimate(app: &LoopcraftApp, o: &RenderOptions) -> Result<String, &'static str> {
+    let seconds = o.seconds(&app.session).map_err(|_| "No loop region is set: mark one in the playlist first")?;
+    if seconds <= 0.0 {
+        return Err("Nothing to export yet: the playlist is empty");
+    }
+    let length = format!("Length {}:{:04.1}", (seconds / 60.0) as u32, seconds % 60.0);
+    if o.format == Format::Midi {
+        return Ok(length);
+    }
+    let rings = o.tail_mode == Tail::Leave && o.tail > 0.0;
+    let megabytes = (seconds + if rings { f64::from(o.tail) } else { 0.0 }) * f64::from(o.sample_rate) * 2.0 * f64::from(o.bits / 8) / 1e6;
+    // A tail ends when it is silent, and lossless packing depends on the music: both only shrink the file.
+    Ok(format!(
+        "{length}{}, {}{megabytes:.1} MB{}",
+        if rings { format!(" + up to {} s tail", o.tail) } else { String::new() },
+        if rings || o.format == Format::Flac { "up to " } else { "" },
+        if o.split == Split::Single { "" } else { " per file" },
+    ))
+}
+
+/// Paints the dialog and applies what is clicked to `o`. Returns whether the dialog is done with
+/// (exported or cancelled).
+fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
+    let (rect, _) = ui.allocate_exact_size(SIZE, Sense::hover());
+    let p = ui.painter().clone();
+    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
+    let inner = rect.shrink(PAD);
+    let panel = Rect::from_min_max(inner.min, inner.max - vec2(0.0, 60.0));
+    widgets::sunken(&p, panel, 4.0, t::INSET());
+    let mut rows = Rows { area: panel.shrink(10.0), y: panel.top() + 10.0 };
+
+    // What does not apply to the choices made stays in place, faded and out of reach.
+    let mut off = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    off.disable();
+    let ui = &*ui;
+    let when = |applies: bool| if applies { ui } else { &off };
+
+    let formats = [(Format::Wav, "wav", "WAV"), (Format::Flac, "flac", "FLAC"), (Format::Midi, "midi", "MIDI")];
+    rows.pick(app, ui, "format", "Format", &mut o.format, &formats, "WAV and FLAC hold the sound, a MIDI file the notes");
+    let audio = o.format != Format::Midi;
+    // What the format cannot hold falls back to what it can.
+    if o.format == Format::Flac && o.bits == 32 {
+        o.bits = 24;
+    }
+    if !audio && o.mode == Range::Loop {
+        o.mode = Range::Song;
+    }
+    let ranges = [(Range::Song, "song", "Full song"), (Range::Pattern, "pattern", "Pattern"), (Range::Loop, "loop", "Loop region")];
+    let ranges = ranges.get(..if audio { 3 } else { 2 }).unwrap_or_default();
+    rows.pick(app, ui, "mode", "Range", &mut o.mode, ranges, "The whole playlist, the selected pattern or the loop region");
+
+    let u = when(audio);
+    let splits = [(Split::Single, "single", "One file"), (Split::Tracks, "tracks", "Mixer tracks"), (Split::Channels, "channels", "Channels")];
+    rows.pick(app, u, "split", "Files", &mut o.split, &splits, "The mix in one file, or a folder with a file per mixer track or channel");
+    let rates = [(44100, "44100", "44.1 kHz"), (48000, "48000", "48 kHz"), (88200, "88200", "88.2 kHz"), (96000, "96000", "96 kHz")];
+    rows.pick(app, u, "rate", "Sample rate", &mut o.sample_rate, &rates, "44.1 kHz is the standard for music, 48 kHz for video");
+    let depths = [(16, "16", "16 bit"), (24, "24", "24 bit"), (32, "32", "32 bit float")];
+    let depths = depths.get(..if o.format == Format::Flac { 2 } else { 3 }).unwrap_or_default();
+    rows.pick(app, u, "bits", "Bit depth", &mut o.bits, depths, "16 bit for release; 24 bit or float to work on further");
+    // Dither is for 16 bits only: at other depths its light is out, and the choice kept.
+    let dithers = audio && o.bits == 16;
+    let mut dither = o.dither && dithers;
+    rows.toggle(app, when(dithers), "dither", "Dither", &mut dither, "A trace of noise that hides the rounding to 16 bits");
+    if dithers {
+        o.dither = dither;
+    }
+    let tails = [(Tail::Cut, "cut", "Cut at the end"), (Tail::Leave, "leave", "Ring out"), (Tail::Wrap, "wrap", "Wrap to the start")];
+    rows.pick(app, u, "tail", "Tail", &mut o.tail_mode, &tails, "Sound past the end: cut off, left to ring, or mixed into the start");
+    let lengths = [(1.0, "1", "1 s"), (2.0, "2", "2 s"), (4.0, "4", "4 s"), (8.0, "8", "8 s"), (16.0, "16", "16 s")];
+    rows.pick(app, when(audio && o.tail_mode != Tail::Cut), "tailSecs", "Longest tail", &mut o.tail, &lengths, "The tail ends at silence, or after this long");
+    let peaks = [(None, "off", "Off"), (Some(0.0), "0", "0 dB"), (Some(-0.3), "0.3", "-0.3 dB"), (Some(-1.0), "1", "-1 dB"), (Some(-3.0), "3", "-3 dB")];
+    rows.pick(app, u, "normalize", "Normalise", &mut o.normalize, &peaks, "Brings the loudest peak of each file to this level");
+    rows.toggle(app, u, "masterFx", "Master effects", &mut o.master_fx, "Off exports without the effects on the master track");
+
+    let estimate = estimate(app, o);
+    let line = Rect::from_min_max(pos2(inner.left() + 2.0, panel.bottom() + 4.0), pos2(inner.right(), panel.bottom() + 28.0));
+    match &estimate {
+        Ok(text) => widgets::label(&p, line, text, 12.0, t::TEXT_DIM()),
+        Err(why) => widgets::label(&p, line, why, 12.0, t::RECORD()),
+    }
+
+    let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 24.0), inner.max);
+    let (cancel, go) = Rect::from_min_max(pos2(foot.right() - 196.0, foot.top()), foot.max).split_left_right_at_fraction(0.5);
+    let cancelled = widgets::text_button(app, ui, "export.cancel", cancel.shrink2(vec2(2.0, 0.0)), "Cancel", false, "Close without exporting");
+    let ready = estimate.is_ok();
+    let clicked = widgets::text_button(app, when(ready), "export.go", go.shrink2(vec2(2.0, 0.0)), "Export…", ready, "Choose where to save, then export");
+    cancelled || (clicked && export(app, o))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    #[test]
+    fn export_items_open_the_dialog_and_export_asks_for_the_path_then_runs_the_command() {
+        let dir = std::env::temp_dir().join(format!("loopcraft-ui-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The host's file dialog: records what it was asked for and answers with `answer`.
+        let (asked, answer) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(None::<String>)));
+        let (log, reply) = (asked.clone(), answer.clone());
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_file_picker(Box::new(move |dialog| {
+            log.borrow_mut().push(dialog);
+            reply.borrow().clone()
+        }));
+        app.exec("channel.step", json!({"channel": 0, "step": 0}));
+
+        // Nothing is asked and nothing rendered until Export: the items only open the dialog.
+        app.invoke("file.exportFlac");
+        let opened = app.session.view.export.unwrap();
+        assert_eq!((opened.format, opened.split, opened.mode, opened.dither), (Format::Flac, Split::Single, Range::Pattern, true));
+        app.session.view.export = Some(RenderOptions { sample_rate: 8000, tail_mode: Tail::Cut, ..opened });
+        app.invoke("file.exportStems");
+        let options = app.session.view.export.unwrap();
+        assert_eq!((options.format, options.split, options.sample_rate), (Format::Wav, Split::Channels, 8000), "another item keeps what was set");
+        assert!(asked.borrow().is_empty() && !open(&mut app, "file.exportZip"));
+        assert_eq!(estimate(&app, &options).unwrap(), "Length 0:01.8, 0.1 MB per file");
+        assert!(
+            estimate(&app, &RenderOptions { mode: Range::Loop, ..options }).is_err()
+                && estimate(&app, &RenderOptions { mode: Range::Song, ..options }).is_err()
+        );
+
+        // A cancelled file dialog leaves the dialog as it was; so does an export that fails.
+        assert!(!export(&mut app, &options) && *asked.borrow() == [FileDialog::ExportFolder]);
+        *answer.borrow_mut() = Some(dir.join("stems").to_str().unwrap().to_string());
+        assert!(!export(&mut app, &RenderOptions { mode: Range::Loop, ..options }) && app.status.contains("loop region") && !dir.join("stems").exists());
+        assert!(export(&mut app, &options) && app.status.is_empty() && dir.join("stems").join("01 Kick.wav").is_file());
+        // Each format asks for its own kind of file.
+        for (format, dialog, name) in
+            [(Format::Wav, FileDialog::ExportWav, "a.wav"), (Format::Flac, FileDialog::ExportFlac, "a.flac"), (Format::Midi, FileDialog::ExportMidi, "a.mid")]
+        {
+            *answer.borrow_mut() = Some(dir.join(name).to_str().unwrap().to_string());
+            let single = RenderOptions { format, split: if format == Format::Midi { Split::Channels } else { Split::Single }, ..options };
+            assert!(export(&mut app, &single) && asked.borrow().last() == Some(&dialog) && dir.join(name).is_file(), "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

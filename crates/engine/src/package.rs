@@ -1,20 +1,28 @@
-//! Lossless export and self-contained project packages. A package is a `.zip` holding
-//! `project.loopproj` plus every sampler sample under `samples/`, with the sample paths in the
-//! packaged project pointing at those entries, so it opens on a machine that has none of the
-//! original files.
+//! Export: rendering the project to audio files under one set of [`RenderOptions`], and
+//! self-contained project packages. A package is a `.zip` holding `project.loopproj` plus every
+//! sampler sample under `samples/`, with the sample paths in the packaged project pointing at
+//! those entries, so it opens on a machine that has none of the original files.
 
 use std::path::Path;
+use std::sync::Arc;
 
-use loopcraft_audio::{PlayMode, render_offline};
-use loopcraft_audiofile::{WavFormat, encode_flac, encode_wav, zip};
+use loopcraft_audio::{PlayMode, render_span, ticks_to_secs};
+use loopcraft_audiofile::{WavFormat, dither, encode_flac, encode_wav, zip};
+use loopcraft_dsp::{AudioBuffer, db_to_gain};
 use loopcraft_project::{Plugin, PluginKind, Project};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, no_history, num, path_of, text};
+use crate::commands::{Command, cmd, file_export_midi, flag, no_history, num, path_of};
 use crate::{Error, Result, Session};
 
+/// The parameters of every export command: `path` and the fields of [`RenderOptions`].
+pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|midi), mode? (song|pattern|loop), sample_rate?, bits? (16|24|32; FLAC 16|24), \
+     dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), split? (single|tracks|channels), \
+     master_fx? (false bypasses the master effects)";
+
 pub const COMMANDS: &[Command] = &[
-    cmd("file.exportFlac", "FLAC file…", "File/Export/FLAC file…", "", "path, bits? (16|24), sample_rate?, mode? (song|pattern), tail? (seconds)", export_flac),
+    cmd("file.exportFlac", "FLAC file…", "File/Export/FLAC file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Flac, Split::Single)),
     cmd("file.exportZip", "Zipped loop package…", "File/Export/Zipped loop package…", "", "path", export_zip),
     no_history(cmd("file.openZip", "Open zipped loop package…", "File/Open zipped loop package…", "", "path", open_zip)),
 ];
@@ -24,26 +32,245 @@ const PROJECT_ENTRY: &str = "project.loopproj";
 /// Where a package keeps its samples. Only entries below it are ever unpacked.
 const SAMPLES: &str = "samples/";
 
-fn export_flac(s: &mut Session, p: &Value) -> Result<Value> {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    #[default]
+    Wav,
+    Flac,
+    /// The notes rather than the sound: of the options only `mode` applies.
+    Midi,
+}
+
+/// What of the project is exported.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Range {
+    /// The song when there is an arrangement, else the selected pattern.
+    #[default]
+    Auto,
+    Song,
+    /// The selected pattern.
+    Pattern,
+    /// The loop region of the song ([`Session::loop_range`]).
+    Loop,
+}
+
+/// What becomes of the sound that outlasts the range (reverb and delay tails, releases).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tail {
+    /// The file ends where the range does.
+    Cut,
+    /// The file runs on until silence, for at most [`RenderOptions::tail`] seconds.
+    #[default]
+    Leave,
+    /// The remainder is mixed into the start, so the file loops seamlessly.
+    Wrap,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Split {
+    #[default]
+    Single,
+    /// One file per mixer insert: the channels routed to it, through its effects and on to the master.
+    Tracks,
+    /// One file per channel.
+    Channels,
+}
+
+/// How an export renders. One struct for every export command, the export dialog and the CLI; as
+/// JSON its fields are the commands' parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RenderOptions {
+    pub format: Format,
+    pub mode: Range,
+    pub sample_rate: u32,
+    /// Bits per sample: 16, 24 or (WAV only) 32-bit float.
+    pub bits: u8,
+    /// Triangular dither when writing 16 bits.
+    pub dither: bool,
+    pub tail_mode: Tail,
+    /// The longest tail, in seconds.
+    pub tail: f32,
+    /// Peak level each file is brought to, in dBFS; `None` leaves the level as mixed.
+    pub normalize: Option<f32>,
+    pub split: Split,
+    /// Off renders without the master insert's effects.
+    pub master_fx: bool,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        RenderOptions {
+            format: Format::Wav,
+            mode: Range::Auto,
+            sample_rate: 44100,
+            bits: 24,
+            dither: false,
+            tail_mode: Tail::Leave,
+            tail: 4.0,
+            normalize: None,
+            split: Split::Single,
+            master_fx: true,
+        }
+    }
+}
+
+/// A parameter that names one of an enum's variants; `default` when it is left out.
+fn choice<T: serde::de::DeserializeOwned>(p: &Value, key: &str, default: T) -> Result<T> {
+    match p.get(key).filter(|v| !v.is_null()) {
+        None => Ok(default),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| Error::BadParam(format!("'{key}': {e}"))),
+    }
+}
+
+impl RenderOptions {
+    /// These options with the ones in a command's parameters laid over them. Rates and tails are
+    /// brought into range; anything else that is off is refused.
+    fn with(mut self, p: &Value) -> Result<Self> {
+        self.format = choice(p, "format", self.format)?;
+        self.mode = choice(p, "mode", self.mode)?;
+        self.tail_mode = choice(p, "tail_mode", self.tail_mode)?;
+        self.split = choice(p, "split", self.split)?;
+        self.sample_rate = num(p, "sample_rate").map_or(self.sample_rate, |r| r.clamp(8000.0, 384_000.0) as u32);
+        self.tail = num(p, "tail").map_or(self.tail, |t| t.clamp(0.0, 60.0) as f32);
+        self.bits = num(p, "bits").map_or(self.bits, |b| b as u8);
+        self.dither = flag(p, "dither").unwrap_or(self.dither);
+        self.master_fx = flag(p, "master_fx").unwrap_or(self.master_fx);
+        if let Some(v) = p.get("normalize").filter(|v| !v.is_null()) {
+            let peak = v.as_f64().filter(|db| (-60.0..=0.0).contains(db));
+            self.normalize = Some(peak.ok_or_else(|| Error::BadParam(format!("'normalize' must be -60 to 0 dBFS, not {v}")))? as f32);
+        }
+        match (self.format, self.bits) {
+            (Format::Midi, _) if self.mode == Range::Loop => Err(Error::BadParam("a MIDI file holds the whole song or one pattern".into())),
+            (Format::Midi, _) | (_, 16 | 24) | (Format::Wav, 32) => Ok(self),
+            (Format::Flac, _) => Err(Error::BadParam("'bits' must be 16 or 24".into())),
+            (Format::Wav, _) => Err(Error::BadParam("'bits' must be 16, 24 or 32".into())),
+        }
+    }
+
+    /// What plays and, for the loop region, from which tick to which.
+    fn span(&self, s: &Session) -> Result<(PlayMode, Option<(u32, u32)>)> {
+        match self.mode {
+            Range::Song => Ok((PlayMode::Song, None)),
+            Range::Auto if !s.project.clips.is_empty() => Ok((PlayMode::Song, None)),
+            Range::Auto | Range::Pattern => Ok((PlayMode::Pattern(s.pattern), None)),
+            Range::Loop => match s.loop_range.filter(|(start, end)| end > start) {
+                Some(region) => Ok((PlayMode::Song, Some(region))),
+                None => Err(Error::BadParam("there is no loop region to export: set one first (transport.loop)".into())),
+            },
+        }
+    }
+
+    /// How long the exported range is, in seconds, before any tail; an error when there is no
+    /// such range.
+    pub fn seconds(&self, s: &Session) -> Result<f64> {
+        let ticks = match self.span(s)? {
+            (_, Some((start, end))) => end - start,
+            (PlayMode::Song, None) => s.project.song_len(),
+            (PlayMode::Pattern(i), None) => s.project.pattern_len(i),
+        };
+        Ok(ticks_to_secs(&s.project, ticks))
+    }
+
+    /// The range as audio, with the tail and level these options ask for.
+    fn render(&self, s: &Session, project: Project, (mode, span): (PlayMode, Option<(u32, u32)>)) -> AudioBuffer {
+        let tail = if self.tail_mode == Tail::Cut { 0.0 } else { self.tail };
+        let (mut audio, body) = render_span(Arc::new(project), s.bank(), self.sample_rate, mode, span, tail);
+        if self.tail_mode == Tail::Wrap && body > 0 {
+            for channel in &mut audio.channels {
+                let rest = channel.split_off(body.min(channel.len()));
+                // A tail longer than the range laps it.
+                for (i, sample) in rest.into_iter().enumerate() {
+                    if let Some(first) = channel.get_mut(i % body) {
+                        *first += sample;
+                    }
+                }
+            }
+        }
+        let peak = audio.peak();
+        if let Some(target) = self.normalize.filter(|_| peak > 1e-9) {
+            let gain = db_to_gain(target) / peak;
+            audio.channels.iter_mut().flatten().for_each(|sample| *sample *= gain);
+        }
+        audio
+    }
+
+    /// Writes `audio` to `path` in the format and depth of these options.
+    fn write(&self, path: &str, mut audio: AudioBuffer) -> Result<()> {
+        if self.dither && self.bits == 16 {
+            dither(&mut audio, 16);
+        }
+        let bytes = match self.format {
+            Format::Flac => encode_flac(&audio, self.bits),
+            _ => encode_wav(&audio, WavFormat::from_bits(u64::from(self.bits)).unwrap_or_default()),
+        };
+        std::fs::write(path, bytes).map_err(|e| Error::Io(format!("{path}: {e}")))
+    }
+}
+
+/// Every export of sound or notes; `format` and `split` are what the command exports when its
+/// parameters do not say. Split, `path` is a folder that gets one file per mixer insert or channel
+/// that sounds: the whole mix with the others silent, so effects and levels are as heard.
+pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -> Result<Value> {
     let path = path_of(p)?;
-    let bits = match num(p, "bits") {
-        None => 24,
-        Some(b) if b == 16.0 || b == 24.0 => b as u8,
-        Some(_) => return Err(Error::BadParam("'bits' must be 16 or 24".into())),
+    let o = RenderOptions { format, split, ..RenderOptions::default() }.with(p)?;
+    if o.format == Format::Midi {
+        let mode = if o.mode == Range::Auto { Value::Null } else { json!(o.mode) };
+        return file_export_midi(s, &json!({"path": path, "mode": mode}));
+    }
+    let span = o.span(s)?;
+    let mut project = (*s.project).clone();
+    if !o.master_fx
+        && let Some(master) = project.mixer.first_mut()
+    {
+        master.effects.clear();
+    }
+    if o.split == Split::Single {
+        let audio = o.render(s, project, span);
+        let (frames, peak) = (audio.frames(), audio.peak());
+        o.write(path, audio)?;
+        return Ok(json!({"path": path, "frames": frames, "seconds": frames as f64 / f64::from(o.sample_rate), "peak": peak}));
+    }
+    // (number in the file name, name, the channels it holds)
+    let parts: Vec<(usize, String, Vec<usize>)> = if o.split == Split::Channels {
+        project.channels.iter().enumerate().map(|(i, c)| (i + 1, c.name.clone(), vec![i])).collect()
+    } else {
+        let routed = |insert: usize| project.channels.iter().enumerate().filter(|(_, c)| c.insert == insert).map(|(i, _)| i).collect();
+        let name = |i: usize, insert: &loopcraft_project::Insert| match (insert.name.is_empty(), i) {
+            (false, _) => insert.name.clone(),
+            (true, 0) => "Master".into(),
+            (true, _) => format!("Insert {i}"),
+        };
+        project.mixer.iter().enumerate().map(|(i, insert)| (i, name(i, insert), routed(i))).collect()
     };
-    // The same defaults and limits as `file.export`.
-    let rate = num(p, "sample_rate").unwrap_or(44100.0).clamp(8000.0, 384_000.0) as u32;
-    let mode = match text(p, "mode") {
-        Some("song") => PlayMode::Song,
-        Some("pattern") => PlayMode::Pattern(s.pattern),
-        None if s.project.clips.is_empty() => PlayMode::Pattern(s.pattern),
-        None => PlayMode::Song,
-        Some(m) => return Err(Error::BadParam(format!("mode '{m}' is not song or pattern"))),
-    };
-    let tail = num(p, "tail").unwrap_or(4.0).clamp(0.0, 60.0) as f32;
-    let audio = render_offline(s.project.clone(), s.bank(), rate, mode, tail);
-    std::fs::write(path, encode_flac(&audio, bits)).map_err(|e| Error::Io(format!("{path}: {e}")))?;
-    Ok(json!({"path": path, "frames": audio.frames(), "seconds": audio.frames() as f64 / f64::from(rate), "peak": audio.peak()}))
+    std::fs::create_dir_all(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    let extension = if o.format == Format::Flac { "flac" } else { "wav" };
+    let mut files = Vec::new();
+    for (number, name, channels) in parts {
+        // Mute and solo as set: what is silent in the mix gets no file.
+        let sounding: Vec<usize> = channels.into_iter().filter(|i| project.channel_audible(*i)).collect();
+        if sounding.is_empty() {
+            continue;
+        }
+        let mut part = project.clone();
+        for (i, channel) in part.channels.iter_mut().enumerate() {
+            (channel.muted, channel.solo) = (!sounding.contains(&i), false);
+        }
+        let audio = o.render(s, part, span);
+        if audio.peak() < 1e-5 {
+            continue;
+        }
+        // File names come from channel and insert names: keep only what every file system accepts.
+        let name: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' }).collect();
+        let file = format!("{path}/{number:02} {}.{extension}", name.trim());
+        o.write(&file, audio)?;
+        files.push(file);
+    }
+    Ok(json!({"files": files}))
 }
 
 fn samplers(project: &mut Project) -> impl Iterator<Item = &mut Plugin> {
@@ -140,7 +367,6 @@ fn open_zip(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use loopcraft_dsp::AudioBuffer;
     use loopcraft_project::Channel;
 
     fn run(s: &mut Session, id: &str, p: Value) -> Value {
@@ -165,7 +391,7 @@ mod tests {
     }
 
     fn render(s: &Session) -> AudioBuffer {
-        render_offline(s.project.clone(), s.bank(), 22050, PlayMode::Pattern(0), 0.5)
+        render_span(s.project.clone(), s.bank(), 22050, PlayMode::Pattern(0), None, 0.5).0
     }
 
     #[test]
@@ -307,6 +533,217 @@ mod tests {
             assert!(s.execute("file.exportFlac", &params("bad.flac", Some(bits))).is_err());
         }
         assert!(s.execute("file.exportFlac", &json!({"path": at("bad.flac"), "mode": "sideways"})).is_err() && !Path::new(&at("bad.flac")).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The demo song at a low rate, with a loop region over its second bar.
+    fn demo() -> (Session, std::path::PathBuf) {
+        let mut s = Session::default();
+        run(&mut s, "file.openDemo", json!({}));
+        let bar = s.project.bar_ticks();
+        run(&mut s, "transport.loop", json!({"start": bar, "end": bar * 2}));
+        (s, temp(&format!("export-{:?}", std::thread::current().id())))
+    }
+
+    /// Runs export command `id` to `path` with every object of `options` as its parameters.
+    fn export(s: &mut Session, id: &str, path: &Path, options: &[Value]) -> Value {
+        let mut p = json!({"path": path.to_str().unwrap()});
+        for o in options {
+            p.as_object_mut().unwrap().extend(o.as_object().unwrap().clone());
+        }
+        run(s, id, p)
+    }
+
+    fn read(path: &str) -> AudioBuffer {
+        loopcraft_audiofile::decode(std::fs::read(path).unwrap(), path.rsplit('.').next()).unwrap()
+    }
+
+    #[test]
+    fn ranges_and_tail_modes_set_the_length() {
+        let (mut s, dir) = demo();
+        let rate = 8000.0;
+        // A range is rendered to the frame that covers its end.
+        let frames = |seconds: f64| (seconds * rate - 1e-6).ceil() as u64;
+        let seconds = |mode: Range| RenderOptions { mode, ..RenderOptions::default() }.seconds(&s).unwrap();
+        let (song, bar, pattern) = (seconds(Range::Auto), seconds(Range::Loop), seconds(Range::Pattern));
+        assert!(song > bar * 3.0 && bar > 1.0, "{song} {bar}");
+        let mut export = |name: &str, options: Value| {
+            let out = export(&mut s, "file.export", &dir.join(name), &[json!({"sample_rate": rate, "bits": 16}), options]);
+            (out["frames"].as_u64().unwrap(), read(out["path"].as_str().unwrap()))
+        };
+        // Cut ends on the range to the frame, whatever still rings.
+        let (cut, cut_audio) = export("cut.wav", json!({"tail_mode": "cut"}));
+        assert_eq!((cut, cut_audio.frames() as u64), (frames(song), frames(song)));
+        // Leave runs on, for no longer than the tail allowed; the default is today's behaviour.
+        let (left, _) = export("leave.wav", json!({"tail": 1.5}));
+        assert!(left > cut && left <= cut + frames(1.5), "{left} after {cut}");
+        assert_eq!(export("leave-named.wav", json!({"tail": 1.5, "tail_mode": "leave", "mode": "song", "split": "single", "format": "wav"})).0, left);
+        assert_eq!(export("no-tail.wav", json!({"tail": 0})).0, cut);
+        // Wrap is as long as cut, with the remainder mixed into the start.
+        let (wrapped, wrapped_audio) = export("wrap.wav", json!({"tail_mode": "wrap", "tail": 0.5}));
+        assert_eq!(wrapped, cut);
+        // The tail is in the first half second.
+        assert!(wrapped_audio.channels[0][..4000] != cut_audio.channels[0][..4000]);
+        assert_eq!(wrapped_audio.channels[0][4000..], cut_audio.channels[0][4000..wrapped as usize], "and nowhere after it");
+        // The loop region and the pattern are their own lengths.
+        let (region, region_audio) = export("loop.wav", json!({"mode": "loop", "tail_mode": "cut"}));
+        assert!(region == frames(bar) && region_audio.peak() > 0.05, "{region}");
+        assert_eq!(export("pattern.wav", json!({"mode": "pattern", "tail_mode": "cut"})).0, frames(pattern));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn depths_round_trip_and_normalise_hits_its_peak() {
+        let (mut s, dir) = demo();
+        let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        let base = json!({"mode": "loop", "tail_mode": "cut", "sample_rate": 8000});
+        let mut export = |id: &str, name: &str, options: Value| export(&mut s, id, &dir.join(name), &[base.clone(), options]);
+        let float = export("file.export", "32.wav", json!({"bits": 32}));
+        let exact = read(&at("32.wav"));
+        assert!((f64::from(exact.peak()) - float["peak"].as_f64().unwrap()).abs() < 1e-6, "32-bit float is the mix itself");
+        for (id, name, bits, step) in
+            [("file.export", "16.wav", 16, 1.0 / 32767.0), ("file.export", "24.wav", 24, 1.0 / 8_388_607.0), ("file.exportFlac", "16.flac", 16, 1.0 / 32767.0)]
+        {
+            export(id, name, json!({"bits": bits}));
+            let back = read(&at(name));
+            let worst = exact.channels.iter().flatten().zip(back.channels.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            // Half a step of rounding, and the decoder's scale is a step in full scale off the encoder's.
+            assert!(back.frames() == exact.frames() && worst <= step * 1.5, "{name}: {worst}");
+        }
+        // Dither is noise of a step at most, and only at 16 bits.
+        export("file.export", "dithered.wav", json!({"bits": 16, "dither": true}));
+        let (plain, dithered) = (read(&at("16.wav")), read(&at("dithered.wav")));
+        let differ = plain.channels[0].iter().zip(&dithered.channels[0]).filter(|(a, b)| a != b).count();
+        let worst = plain.channels[0].iter().zip(&dithered.channels[0]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(differ > plain.frames() / 10 && worst < 2.5 / 32768.0, "{differ} samples differ by up to {worst}");
+        export("file.export", "24-dither.wav", json!({"bits": 24, "dither": true}));
+        assert!(read(&at("24-dither.wav")) == read(&at("24.wav")));
+        // Normalising brings the peak to the level asked for, up or down.
+        for (name, target) in [("up.wav", 0.0f32), ("down.wav", -12.0)] {
+            let out = export("file.export", name, json!({"bits": 32, "normalize": target}));
+            let want = db_to_gain(target);
+            assert!((read(&at(name)).peak() - want).abs() < 1e-4 && (out["peak"].as_f64().unwrap() as f32 - want).abs() < 1e-4, "{name}: {out}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stems_add_up_to_the_mix() {
+        let (mut s, dir) = demo();
+        // No effects, a master too quiet to clip, and two channels on one insert.
+        run(&mut s, "channel.set", json!({"channel": 0, "insert": 1}));
+        run(&mut s, "channel.set", json!({"channel": 1, "insert": 1}));
+        let mut project = (*s.project).clone();
+        for insert in &mut project.mixer {
+            insert.effects.clear();
+        }
+        project.mixer[0].volume = 0.25;
+        s.replace_project(project, None);
+        let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        let options = json!({"mode": "pattern", "tail_mode": "cut", "sample_rate": 8000, "bits": 32});
+        let stems = |s: &mut Session, id: &str, name: &str, more: Value| export(s, id, &dir.join(name), &[options.clone(), more]);
+        let sum = |out: &Value| {
+            let files: Vec<AudioBuffer> = out["files"].as_array().unwrap().iter().map(|f| read(f.as_str().unwrap())).collect();
+            let mut mix = vec![0.0f32; files[0].frames()];
+            files.iter().for_each(|f| mix.iter_mut().zip(&f.channels[0]).for_each(|(m, x)| *m += x));
+            (files.len(), mix)
+        };
+        stems(&mut s, "file.export", "mix.wav", json!({}));
+        let mix = read(&at("mix.wav"));
+        let sounding =
+            (0..s.project.channels.len()).filter(|i| s.project.patterns[0].notes.get(&s.project.channels[*i].id).is_some_and(|n| !n.is_empty())).count();
+        assert!(sounding >= 3 && mix.peak() > 0.05, "{sounding} channels play in the pattern");
+        for (id, name, more) in [
+            ("file.exportStems", "channels", json!({})),
+            ("file.exportStems", "tracks", json!({"split": "tracks"})),
+            ("file.export", "also-tracks", json!({"split": "tracks"})),
+        ] {
+            let out = stems(&mut s, id, name, more);
+            let (files, total) = sum(&out);
+            let worst = total.iter().zip(&mix.channels[0]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(worst < 1e-3, "{name}: the files differ from the mix by {worst}");
+            assert!(if name == "channels" { files == sounding } else { files < sounding && files >= 2 }, "{name}: {out}");
+        }
+        let tracks: Vec<String> = std::fs::read_dir(at("tracks")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert!(tracks.iter().any(|f| f.starts_with("01 ")) && tracks.iter().all(|f| f.ends_with(".wav")), "{tracks:?}");
+        // FLAC stems, and a muted channel gets no file.
+        run(&mut s, "channel.set", json!({"channel": 0, "muted": true}));
+        let out = stems(&mut s, "file.exportStems", "flac", json!({"format": "flac", "bits": 16}));
+        let files = out["files"].as_array().unwrap();
+        assert!(files.len() == sounding - 1 && files.iter().all(|f| f.as_str().unwrap().ends_with(".flac")), "{out}");
+        assert!(!s.project.channels[1].muted && s.project.channels[0].muted, "the project itself is untouched");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_master_effects_can_be_left_out() {
+        let (mut s, dir) = demo();
+        run(&mut s, "mixer.addEffect", json!({"insert": 0, "kind": "reverb"}));
+        let effects = s.project.mixer[0].effects.len();
+        let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        let mut peak = |name: &str, master_fx: bool| {
+            let p = json!({"path": at(name), "mode": "pattern", "sample_rate": 8000, "bits": 32, "master_fx": master_fx, "tail": 3});
+            let out = run(&mut s, "file.export", p);
+            (out["frames"].as_u64().unwrap(), read(&at(name)))
+        };
+        let ((wet_frames, wet), (dry_frames, dry)) = (peak("wet.wav", true), peak("dry.wav", false));
+        assert!(wet != dry && wet_frames > dry_frames, "the reverb rings on: {wet_frames} against {dry_frames}");
+        assert_eq!(s.project.mixer[0].effects.len(), effects, "the project keeps its effects");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bad_options_are_refused_and_write_nothing() {
+        let (mut s, dir) = demo();
+        let path = dir.join("bad").to_str().unwrap().to_string();
+        let before = s.project.clone();
+        for (id, options) in [
+            ("file.export", json!({"bits": 12})),
+            ("file.export", json!({"bits": 8})),
+            ("file.exportFlac", json!({"bits": 32})),
+            ("file.exportStems", json!({"bits": 20})),
+            ("file.exportStems", json!({"format": "flac", "bits": 32})),
+            ("file.export", json!({"mode": "sideways"})),
+            ("file.export", json!({"mode": 3})),
+            ("file.export", json!({"tail_mode": "fade"})),
+            ("file.export", json!({"split": "stems"})),
+            ("file.exportStems", json!({"split": "everything"})),
+            ("file.export", json!({"format": "mp3"})),
+            ("file.export", json!({"format": "ogg"})),
+            ("file.export", json!({"normalize": 3})),
+            ("file.export", json!({"normalize": -200})),
+            ("file.export", json!({"normalize": "loud"})),
+            ("file.export", json!({"format": "midi", "mode": "loop"})),
+        ] {
+            let mut p = options.clone();
+            p["path"] = json!(path);
+            assert!(matches!(s.execute(id, &p), Err(Error::BadParam(_))), "{id} {options}");
+        }
+        // No loop region, no loop export.
+        run(&mut s, "transport.clearLoop", json!({}));
+        for split in ["single", "tracks"] {
+            assert!(matches!(s.execute("file.export", &json!({"path": path, "mode": "loop", "split": split})), Err(Error::BadParam(_))));
+        }
+        assert!(RenderOptions { mode: Range::Loop, ..RenderOptions::default() }.seconds(&s).is_err());
+        assert!(matches!(s.execute("file.export", &json!({"bits": 16})), Err(Error::BadParam(_))), "no path");
+        assert!(!Path::new(&path).exists() && std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing was written");
+        assert!(Arc::ptr_eq(&before, &s.project));
+        // The options are the parameters: what the dialog and the CLI send is what a command reads.
+        let o = RenderOptions {
+            format: Format::Flac,
+            mode: Range::Pattern,
+            bits: 16,
+            tail_mode: Tail::Wrap,
+            normalize: Some(-1.0),
+            split: Split::Tracks,
+            ..RenderOptions::default()
+        };
+        assert_eq!(RenderOptions::default().with(&json!(o)), Ok(o));
+        assert_eq!(RenderOptions::default().with(&json!({"bits": null, "mode": null, "normalize": null})), Ok(RenderOptions::default()));
+        // Notes go through the same command.
+        let mid = dir.join("song.mid").to_str().unwrap().to_string();
+        run(&mut s, "file.export", json!({"path": mid, "format": "midi", "mode": "pattern"}));
+        assert!(std::fs::read(&mid).unwrap().starts_with(b"MThd"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
