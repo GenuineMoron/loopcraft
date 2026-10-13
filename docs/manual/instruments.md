@@ -1,6 +1,6 @@
 # Instruments
 
-What you can do here: add any of the twelve built-in instruments to the channel rack, shape its
+What you can do here: add any of the fifteen built-in instruments to the channel rack, shape its
 sound with its knobs, load a factory preset, and automate any knob.
 
 Add one with **+** in the [channel rack](channel-rack.md), from the **Add** menu, from the plugin
@@ -87,18 +87,59 @@ filter and an envelope. [Parameters](_generated/instruments.md#wavetable).
 
 ## Bass Line
 
-A one-oscillator bass synth with a resonant filter, an envelope on the filter, accent and drive.
-[Parameters](_generated/instruments.md#bass-line).
+A one-oscillator bass synth (saw or square) with a resonant filter, an envelope on the filter,
+accent and drive. Two things make its lines move. A note struck harder than a velocity of 0.8 is an
+accent: louder, with a wider filter sweep, by as much as **Accent** says. A slide note (see
+[Piano roll](piano-roll.md)) written over a held note glides it to the slide's pitch. The demo song
+After Hours has both in every bar of its bass. [Parameters](_generated/instruments.md#bass-line).
 
 ## Drum Machine
 
-A whole synthesised drum kit on one channel, its pieces laid out across the keys.
+A whole synthesised drum kit on one channel. Its eleven pieces lie on the keys from C5 up, in this
+order: kick, snare, closed hat, open hat, clap, low tom, mid tom, high tom, rimshot, cowbell,
+cymbal; the same again every eleven keys above and below. Write a beat in the
+[piano roll](piano-roll.md), one row per piece. A closed hat cuts a ringing open hat off. The knobs
+tune the kick, set its decay and that of the hats, shape the snare and add drive.
 [Parameters](_generated/instruments.md#drum-machine).
+
+## Granular
+
+Plays a cloud of short grains taken from an audio file. Click the bar under the presets to load the
+file. **Position** is where in the file the grains come from and **Pos jitter** how far around it
+they scatter; **Size** and **Density** set how long a grain is and how many start each second;
+**Spread** pans them apart, **Pitch jitter** detunes them, **Reverse** plays a share of them
+backwards, and **Window** is the fade of each grain. Automate **Position** and each new note takes
+its grains from another place in the file, at the same pitch. It is silent until a file is loaded.
+[Parameters](_generated/instruments.md#granular).
+
+![The Granular window: a presets bar, the bar a sample is loaded into, and three rows of knobs](images/instrument-granular.png)
+
+## String Ensemble
+
+A string machine: two ranks of saw or pulse waves (one at pitch, one an octave up, mixed by
+**4' level**) through the resonances of an instrument's body (**Body**) and a chorus that turns
+one voice into a section (**Ensemble**), with vibrato and a slow attack and release. Play it in chords and let the notes overlap. The demo song Rainy Window uses it for its
+pad. [Parameters](_generated/instruments.md#string-ensemble).
+
+![The String Ensemble window: two rows of four knobs and the CHANNEL bar](images/instrument-string-ensemble.png)
+
+## Noise & Tone
+
+A signal generator: white, pink or brown noise, a sine at the key that is played, or a sine that
+sweeps from 20 Hz to 20 kHz in **Sweep** seconds. **Level** is in decibels below full scale. Use it
+to check speakers, a room or a chain of effects (put a
+[Spectrum Analyser](effects.md#stereo-and-metering) after it), or as the noise in a sound: the demo
+song Rainy Window holds a note of pink noise under its beat for the hiss of a record.
+[Parameters](_generated/instruments.md#noise--tone).
 
 ## Known limits
 
 - No third-party plugins.
 - The Sampler has no presets.
+- Pluck plays sharp, and more so the higher the note: measured at 48 kHz, 7 cents at C5, 10 to 20
+  around the octave above it and nearly half a semitone at C7. The [Tuner](effects.md#loudness-meter-and-tuner)
+  shows it. The demo songs written after First Light use other instruments for their melodies.
+- The Granular was opened and set for this manual without a file loaded.
 - A knob's value is shown as a plain number, in the unit its name gives.
 - The SoundFont Player was not tried with a file for this manual; it has no modulators or filters.
 - Instrument knobs under automation move from note to note, not inside a held note.

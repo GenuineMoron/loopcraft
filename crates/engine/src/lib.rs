@@ -33,8 +33,10 @@ pub mod recopts;
 mod recording;
 mod routing;
 mod slicer;
+pub mod songs;
 pub mod steps;
 mod stretch;
+pub mod templates;
 pub mod views;
 pub mod workspace;
 
@@ -70,6 +72,8 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         audioedit::COMMANDS,
         chansettings::COMMANDS,
         autoedit::COMMANDS,
+        songs::COMMANDS,
+        templates::COMMANDS,
     ]
     .concat()
 });

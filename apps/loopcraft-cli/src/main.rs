@@ -45,6 +45,9 @@ usage:
       Send one control-channel request to a running app and print the reply.
   loopcraft-cli --version
       Print the version.
+
+--demo takes the name of a demo song (first-light, after-hours, rainy-window, tide-pools);
+First Light without one.
 ";
 
 /// Positional arguments and `--flag [value]` options, in order.
@@ -67,6 +70,10 @@ impl Args {
             } else if arg == "--save" {
                 // Optional value: the next argument unless it is another option.
                 let value = args.next_if(|next| !next.starts_with('-'));
+                out.options.push((arg, value));
+            } else if arg == "--demo" {
+                // Optional value: the next argument when it names a demo song (First Light without).
+                let value = args.next_if(|next| loopcraft_engine::songs::find(next).is_some());
                 out.options.push((arg, value));
             } else {
                 out.options.push((arg, None));
@@ -92,7 +99,7 @@ impl Args {
 fn open(args: &Args) -> Result<Session, String> {
     let mut session = Session::default();
     if args.has("--demo") {
-        session.execute("file.openDemo", &json!({})).map_err(|e| e.to_string())?;
+        session.execute("file.openDemo", &json!({"name": args.value("--demo")})).map_err(|e| e.to_string())?;
     } else if let Some(path) = args.positional.first() {
         let opened = session.execute("file.open", &json!({"path": path})).map_err(|e| e.to_string())?;
         for warning in opened["warnings"].as_array().into_iter().flatten() {

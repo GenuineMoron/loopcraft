@@ -3,7 +3,7 @@
 //! CLI bridge and MCP server drive.
 //!
 //! ```text
-//! loopcraft [project.loopproj] [--demo] [--control <port>]
+//! loopcraft [project.loopproj] [--demo [song]] [--control <port>]
 //! ```
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -114,14 +114,15 @@ fn app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
-    let (mut project, mut demo, mut control) = (None, false, None);
-    let mut args = std::env::args().skip(1);
+    let (mut project, mut demo, mut control) = (None, None, None);
+    let mut args = std::env::args().skip(1).peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--demo" => demo = true,
+            // The name of a demo song may follow; First Light without one.
+            "--demo" => demo = Some(args.next_if(|name| loopcraft_engine::songs::find(name).is_some())),
             "--control" => control = args.next().and_then(|p| p.parse::<u16>().ok()),
             "-h" | "--help" => {
-                println!("usage: loopcraft [project.{PROJECT_EXTENSION}] [--demo] [--control <port>] [--version]");
+                println!("usage: loopcraft [project.{PROJECT_EXTENSION}] [--demo [song]] [--control <port>] [--version]");
                 return Ok(());
             }
             "-V" | "--version" => {
@@ -134,9 +135,11 @@ fn main() -> eframe::Result {
     let mut session = Session::default();
     let opened = match project {
         Some(path) => session.execute("file.open", &json!({"path": path})),
-        None if demo => session.execute("file.openDemo", &json!({})),
-        // A new project as the preferences say (its tempo).
-        None => session.execute("file.new", &json!({})),
+        None => match demo {
+            Some(name) => session.execute("file.openDemo", &json!({"name": name})),
+            // A new project as the preferences say (its tempo).
+            None => session.execute("file.new", &json!({})),
+        },
     };
     if let Err(e) = opened {
         eprintln!("loopcraft: {e}");

@@ -144,7 +144,7 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   FLAC or MP3 (the same code as playback, so the file is what you heard), stems per mixer track or channel, or MIDI, from an export dialog with sample rate, bit depth or bitrate, dither,
   tail and normalise options; import
   MIDI and audio; drop files on the window. Render a pattern to an audio clip, and start new projects
-  from your own templates.
+  from six starter templates or your own. Four demo songs show how it is all used.
 - **Nothing lost:** undo everything, or jump to any step in the history list; unsaved work is kept in a recovery copy and offered back after a
   crash; closing asks before discarding changes.
 - **Find anything:** a plugin picker (F8), a project picker, time signatures, a performance monitor,
@@ -193,6 +193,10 @@ To hear it without opening a window:
 ```bash
 cargo run --release -p loopcraft-cli -- render --demo -o first-light.wav
 ```
+
+`--demo` opens First Light. There are three more demo songs: `--demo after-hours` (house),
+`--demo rainy-window` (a swung lo-fi beat) and `--demo tide-pools` (ambient in 6/8); in the app they
+are under **File ▸ Demo songs**.
 
 ## Made for agents
 
@@ -283,8 +287,8 @@ Copyright (c) 2026 ArtCraft Team and the LoopCraft contributors. Required notice
 Bundled fonts, icons, images and other assets keep their own open licenses; each one is listed
 with its author, source and license in [ATTRIBUTION.md](ATTRIBUTION.md).
 
-LoopCraft ships no samples: its drum sounds are synthesised, and the demo song is an original
-composition written for it. Audio decoding uses the [Symphonia](https://github.com/pdeljanov/Symphonia)
+LoopCraft ships no samples: its drum sounds are synthesised, and the demo songs are original
+compositions written for it. Audio decoding uses the [Symphonia](https://github.com/pdeljanov/Symphonia)
 decoders (MPL-2.0); the interface is built with [egui](https://github.com/emilk/egui) and set in [Roboto Condensed](https://fonts.google.com/specimen/Roboto+Condensed) (SIL OFL 1.1).
 
 The ArtCraft name, wordmark and logos in [`docs/brand/`](docs/brand/) are trademarks of the

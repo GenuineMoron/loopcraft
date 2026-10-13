@@ -26,12 +26,18 @@ cover every asset in the repository.
 | `docs/manual/images/channel-rack-menu.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The right-click menu of a channel in the channel rack) | MIT OR Apache-2.0 |
 | `docs/manual/images/channel-settings.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The channel settings strip in a Drum Synth window) | MIT OR Apache-2.0 |
 | `docs/manual/images/chord-progression.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Chord progression tool) | MIT OR Apache-2.0 |
+| `docs/manual/images/effect-lo-fi.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Lo-Fi window on the keys of the demo song Rainy Window) | MIT OR Apache-2.0 |
+| `docs/manual/images/effect-loudness-meter.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Loudness Meter window on the master while the demo song After Hours plays) | MIT OR Apache-2.0 |
 | `docs/manual/images/effect-parametric-eq.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Parametric EQ window) | MIT OR Apache-2.0 |
+| `docs/manual/images/effect-tuner.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Tuner window reading the bass of the demo song Rainy Window) | MIT OR Apache-2.0 |
+| `docs/manual/images/effect-volume-shaper.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Volume Shaper window, ducking the pad of the demo song After Hours on every beat) | MIT OR Apache-2.0 |
 | `docs/manual/images/export-dialog.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The export dialog) | MIT OR Apache-2.0 |
 | `docs/manual/images/first-beat-rack.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The channel rack with a first beat: kick, clap, hat and snare steps) | MIT OR Apache-2.0 |
 | `docs/manual/images/floating-window.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The mixer floating over the docked windows) | MIT OR Apache-2.0 |
 | `docs/manual/images/hint-bar.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The toolbar's hint bar explaining the tempo display) | MIT OR Apache-2.0 |
+| `docs/manual/images/instrument-granular.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Granular window before a sample is loaded) | MIT OR Apache-2.0 |
 | `docs/manual/images/instrument-sampler.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Sampler window with a drum loop loaded) | MIT OR Apache-2.0 |
+| `docs/manual/images/instrument-string-ensemble.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The String Ensemble window) | MIT OR Apache-2.0 |
 | `docs/manual/images/instrument-triple-osc.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Triple Osc window) | MIT OR Apache-2.0 |
 | `docs/manual/images/mixer.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The mixer in its compact layout) | MIT OR Apache-2.0 |
 | `docs/manual/images/mixer-add-effect.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The mixer with the list of effects of an empty slot) | MIT OR Apache-2.0 |
@@ -82,6 +88,8 @@ Nothing here was traced, sampled or copied from another product.
 | Colour scheme | `crates/ui-egui/src/theme.rs` | Our own palette in three themes (indigo slate with gold and mint, dark, light) |
 | Drum sounds (kick, snare, clap, hats, tom) | `crates/audio/src/voice.rs` | Synthesised from sine sweeps and filtered noise; no samples |
 | Demo song "First Light" | `crates/engine/src/demo.rs` | Original composition, written as code; plays only LoopCraft's synthesised instruments |
+| Demo songs "After Hours", "Rainy Window" and "Tide Pools" | `crates/engine/src/songs.rs` | Original compositions, written as code; they play only LoopCraft's synthesised instruments |
+| Starter templates | `crates/engine/src/templates.rs` | Original project layouts, written as code; two come with one bar of drums written for them |
 | Reverb | `crates/dsp/src/lib.rs` | Schroeder/Moorer comb-allpass design with the widely published public-domain delay tunings |
 
 ## First-party brand marks

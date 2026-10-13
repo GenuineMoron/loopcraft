@@ -1,6 +1,6 @@
 # Files
 
-What you can do here: save and reopen projects, keep versions and backups, start from templates,
+What you can do here: open the demo songs, save and reopen projects, keep versions and backups, start from templates,
 pack a project with its samples, import MIDI and audio, and export the song as audio, stems or
 MIDI.
 
@@ -12,13 +12,13 @@ uses, which it refers to by path.
 | File menu | Key | What it does |
 |---|---|---|
 | New | <kbd>Ctrl</kbd>+<kbd>N</kbd> | An empty project with four drum channels |
-| New from template | | A project from one of your templates, or the empty one |
+| New from template ▸ | | An empty project or one of the [starter templates](#templates) |
 | Open… | <kbd>Ctrl</kbd>+<kbd>O</kbd> | |
 | Save | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Asks for a place the first time |
 | Save as… | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> | |
 | Save new version | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd> | Saves beside the project under the next number: `song.loopproj`, then `song_2.loopproj` |
 | Revert to saved | | Throws away the changes since the last save |
-| Open demo project | | The built-in demo song |
+| Demo songs ▸ | | One of the four built-in [demo songs](#demo-songs) |
 | Save as template… | | Keeps the project as a named template |
 | Exit | <kbd>Alt</kbd>+<kbd>F4</kbd> | Asks first if there are unsaved changes |
 
@@ -36,10 +36,47 @@ goes into the user data folder instead, so save early.
   every fifteen seconds (the interval is in the same window). A save, a clean exit or a new project
   removes it. If it is still there at the next start, LoopCraft offers to recover it.
 
+## Demo songs
+
+**File ▸ Demo songs** opens one of four songs. Each is built by LoopCraft from its own synthesised
+instruments (there is not a sample in them), opens in song mode, and is yours to take apart: they
+are the quickest way to see how a feature is used.
+
+| Song | What it is | What to look at |
+|---|---|---|
+| First Light | 16 bars in A minor at 126 BPM | Step-sequenced drums, a bass, chords, a lead and an arpeggio; an effect chain on every mixer track |
+| After Hours | House: 24 bars in C minor at 124 BPM | The Drum Machine; the Bass Line with accents and slide notes, ducked by the kick through a sidechained Compressor; a pad pumping through the Volume Shaper; note echoes on the Stab channel; an automation clip that opens the pad's filter |
+| Rainy Window | A swung lo-fi beat: 16 bars in C major at 86 BPM | Swing; the Lo-Fi effect on drums and keys; the String Ensemble; pink noise from Noise & Tone as vinyl hiss; a reverb on a send |
+| Tide Pools | Ambient in 6/8: 24 bars in E minor at 100 BPM | A time signature other than 4/4; a channel arpeggiator with a second instrument layered under it; the Wavetable and Additive synths; a Convolution Reverb on a send; two automation clips that are LFOs and one that fades the master |
+
+The three newer songs end in a Maximizer or a Limiter on the master with its ceiling at -1 dB, and
+their mixes stay under full scale without it.
+
+From the command line, `loopcraft --demo` opens First Light and `loopcraft --demo tide-pools` (or
+`after-hours`, `rainy-window`) one of the others; `loopcraft-cli` takes the same. The command is
+`file.openDemo` with a `name`; `file.demos` lists them.
+
 ## Templates
 
-**File ▸ Save as template…** asks for a name. The template then appears under **File ▸ New from
-template**. Templates live in a `templates` folder in the user data folder.
+**File ▸ New from template** starts a project from a layout. Besides **Empty** there are six
+starters:
+
+| Template | What you get |
+|---|---|
+| Drum machine + bass | A Drum Machine and a Bass Line on their own mixer tracks, with one bar of drums and bass to change |
+| Four-track beat | Drums, bass, chords and lead: a channel, a pattern, a playlist track and a mixer track for each, and one bar of drums |
+| Synth sketch | A pad, keys, a lead and a bass to play, with sends to a reverb and a delay bus |
+| Recording session | Playlist and mixer tracks named for vocals, guitar, keys and a room microphone, with a gate and a compressor where they help, a Tuner on the guitar and a reverb to sing to. **Options ▸ Record audio input** is switched on as it opens (see [Recording](recording.md)) |
+| Mixing | Eight named and coloured mixer tracks with a Parametric EQ and a Compressor each, sends to a reverb and a delay bus, and a master chain |
+| Empty with master chain | Nothing but a Parametric EQ, a Compressor, a Maximizer and a Loudness Meter on the master |
+
+They start at the tempo of a new project. The ones with a master chain end in a Limiter or a
+Maximizer with its ceiling at -1 dB.
+
+**File ▸ Save as template…** asks for a name and keeps the open project as a template of your own,
+in a `templates` folder in the user data folder. Open it with the command `file.newFromTemplate`
+and its name (`file.templates` lists every template); one of yours with the name of a starter is
+the one that command opens.
 
 ## Packages
 
@@ -93,6 +130,9 @@ longer have any.
 
 ## Known limits
 
+- Your own templates are not listed in the **New from template** menu: they open by command.
+- The demo songs and the starter templates were checked by rendering them and measuring the result
+  (length, level, a hit on every downbeat, every note in key and on the grid), not by ear.
 - No Ogg Vorbis export.
 - A MIDI export uses only the range (full song or pattern); the audio options do not apply to it.
 - SoundFonts and sliced loops are not yet packed into zipped packages.

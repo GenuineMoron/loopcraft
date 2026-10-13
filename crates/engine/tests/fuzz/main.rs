@@ -619,10 +619,10 @@ fn start(from: Start, rng: &mut Rng) -> Session {
 /// Commands that throw the session's project away for another: taken less often, so that a run
 /// gets deep into one project.
 fn replaces(command: &Command) -> bool {
-    matches!(
-        command.id,
-        "file.new" | "file.newFromTemplate" | "file.open" | "file.openDemo" | "file.openZip" | "file.revert" | "file.recover" | "file.restoreBackup"
-    )
+    // (Every demo song and starter template has a command of its own under these two ids.)
+    matches!(command.id, "file.new" | "file.open" | "file.openZip" | "file.revert" | "file.recover" | "file.restoreBackup")
+        || command.id.starts_with("file.newFromTemplate")
+        || command.id.starts_with("file.openDemo")
 }
 
 /// Collects the short strings in a command's answer.

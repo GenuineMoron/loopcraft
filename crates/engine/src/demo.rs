@@ -4,18 +4,18 @@
 
 use loopcraft_project::{Channel, Clip, ClipSource, EffectSlot, Note, Pattern, Plugin, PluginKind, Project, Rgb, STEP, drum, osc3};
 
-const GREEN: Rgb = [88, 150, 118];
-const BLUE: Rgb = [84, 132, 178];
-const PURPLE: Rgb = [142, 108, 170];
-const ORANGE: Rgb = [190, 128, 78];
-const RED: Rgb = [176, 92, 104];
-const TEAL: Rgb = [72, 148, 156];
+pub(crate) const GREEN: Rgb = [88, 150, 118];
+pub(crate) const BLUE: Rgb = [84, 132, 178];
+pub(crate) const PURPLE: Rgb = [142, 108, 170];
+pub(crate) const ORANGE: Rgb = [190, 128, 78];
+pub(crate) const RED: Rgb = [176, 92, 104];
+pub(crate) const TEAL: Rgb = [72, 148, 156];
 
-fn note(step: u32, len: u32, key: u8, vel: f32) -> Note {
+pub(crate) fn note(step: u32, len: u32, key: u8, vel: f32) -> Note {
     Note { start: step * STEP, len: len * STEP, key, vel, ..Note::default() }
 }
 
-fn hits(steps: &[u32], vel: f32) -> Vec<Note> {
+pub(crate) fn hits(steps: &[u32], vel: f32) -> Vec<Note> {
     steps.iter().map(|&s| note(s, 1, 60, vel)).collect()
 }
 
@@ -27,7 +27,7 @@ fn synth(name: &str, color: Rgb, insert: usize, volume: f32, params: &[(usize, f
     Channel { name: name.into(), color, plugin, insert, volume, ..Channel::default() }
 }
 
-fn effect(kind: PluginKind, params: &[(&str, f32)]) -> EffectSlot {
+pub(crate) fn effect(kind: PluginKind, params: &[(&str, f32)]) -> EffectSlot {
     let mut plugin = Plugin::new(kind);
     for (id, v) in params {
         plugin.set_by_id(id, *v);

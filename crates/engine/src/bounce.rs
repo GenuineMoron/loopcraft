@@ -37,7 +37,7 @@ pub const COMMANDS: &[Command] = &[
         s.view = crate::View { browser, theme, snap, piano, ..crate::View::default() };
         Ok(json!({"dock_all": true}))
     }),
-    no_history(cmd("file.templates", "List templates", "", "", "", |_, _| Ok(json!(templates())))),
+    no_history(cmd("file.templates", "List templates", "", "", "", |_, _| Ok(json!(crate::templates::names())))),
 ];
 
 /// Runs another registered command inside this one, so both land in one undo step.

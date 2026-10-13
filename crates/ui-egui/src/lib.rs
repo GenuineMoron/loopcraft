@@ -628,7 +628,9 @@ impl LoopcraftApp {
     /// Menu-style invocation: commands that need a path ask the host's file dialog first.
     pub fn invoke(&mut self, id: &str) {
         // Anything that throws the open project away asks first when there is unsaved work.
-        let discards = matches!(id, "file.new" | "file.newFromTemplate" | "file.open" | "file.openDemo" | "file.revert" | "file.exit");
+        // (Every demo song and starter template has a command of its own under these two ids.)
+        let discards =
+            matches!(id, "file.new" | "file.open" | "file.revert" | "file.exit") || id.starts_with("file.newFromTemplate") || id.starts_with("file.openDemo");
         if discards {
             // A take in progress belongs to the project that is about to go.
             self.end_take();

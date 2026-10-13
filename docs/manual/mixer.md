@@ -88,5 +88,6 @@ with taller meters. **+** beside it adds a track after the selected one.
 
 ## Known limits
 
-- Only the Compressor and the Noise Gate listen to a sidechain.
+- Only the Compressor and the Noise Gate listen to a sidechain; the [Vocoder](effects.md#voice) takes its
+  carrier from one.
 - Levels and meters were checked by setting them and reading them back, not by ear.

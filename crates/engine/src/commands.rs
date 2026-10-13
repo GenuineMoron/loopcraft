@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::package::{EXPORT_PARAMS, Format, Split, export};
 use crate::steps::{MANY, each};
-use crate::{Error, PROJECT_EXTENSION, Result, Session, View, demo, prefs};
+use crate::{Error, PROJECT_EXTENSION, Result, Session, View, prefs, templates};
 
 #[derive(Clone, Copy)]
 pub struct Command {
@@ -49,7 +49,7 @@ pub const CORE: &[Command] = &[
         "Empty project",
         "File/New from template/Empty",
         "",
-        "template? (basic, empty, or one of yours: see file.templates)",
+        "template? (basic, empty, a starter or one of yours: see file.templates)",
         file_new_from_template,
     )),
     no_history(cmd("file.open", "Open…", "File/Open…", "Ctrl+O", "path", file_open)),
@@ -70,7 +70,14 @@ pub const CORE: &[Command] = &[
     })),
     cmd("help.about", "About LoopCraft", "Help/About LoopCraft", "", "open?", |s, p| toggle(s, p, |v| &mut v.about)),
     cmd("file.importSample", "Audio file…", "File/Import/Audio file…", "", "path, name?", file_import_sample),
-    no_history(cmd("file.openDemo", "Open demo project", "File/Open demo project", "", "", file_open_demo)),
+    no_history(cmd(
+        "file.openDemo",
+        "Open demo song",
+        "File/Demo songs/First Light",
+        "",
+        "name? (First Light when omitted: see file.demos)",
+        crate::songs::open,
+    )),
     no_history(cmd("edit.undo", "Undo", "Edit/Undo", "Ctrl+Z", "", |s, _| Ok(json!({"changed": s.step_history(true)})))),
     no_history(cmd("edit.step", "Step through history", "", "", "steps (negative undoes, positive redoes)", |s, p| {
         let steps = need(p, "steps")? as i64;
@@ -323,14 +330,6 @@ pub(crate) fn insert_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut In
 
 fn file_new(s: &mut Session, _: &Value) -> Result<Value> {
     s.replace_project(prefs::new_project(), None);
-    Ok(Value::Null)
-}
-
-fn file_open_demo(s: &mut Session, _: &Value) -> Result<Value> {
-    s.replace_project(demo::project(), None);
-    s.song_mode = true;
-    s.channel = 5;
-    s.insert = 6;
     Ok(Value::Null)
 }
 
@@ -881,8 +880,15 @@ fn file_new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     let project = match text(p, "template").unwrap_or("empty") {
         "basic" => prefs::new_project(),
         "empty" => Project { channels: Vec::new(), ..prefs::new_project() },
-        other => crate::bounce::template(other)
-            .ok_or_else(|| Error::NotFound(format!("template '{other}' (built in: basic, empty; yours: {})", crate::bounce::templates().join(", "))))?,
+        // One of the user's own wins over a starter of the same name.
+        other => match (crate::bounce::template(other), templates::find(other)) {
+            (Some(own), _) => own,
+            (None, Some(starter)) => {
+                templates::start(s, starter);
+                return Ok(Value::Null);
+            }
+            (None, None) => return Err(Error::NotFound(format!("template '{other}' (there are: {})", templates::names().join(", ")))),
+        },
     };
     s.replace_project(project, None);
     Ok(Value::Null)

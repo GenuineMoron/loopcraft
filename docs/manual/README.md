@@ -13,13 +13,13 @@ limits.
 | [Piano roll](piano-roll.md) | Note tools, chord stamps, scales, the Tools menu, the event lane |
 | [Playlist](playlist.md) | Clips, tracks, time selection, loop region, markers, audio clips |
 | [Mixer](mixer.md) | Strips, routing, sends, sidechain, effect slots |
-| [Instruments](instruments.md) | The twelve built-in instruments and their parameters |
-| [Effects](effects.md) | The twenty-four built-in effects and their parameters |
+| [Instruments](instruments.md) | The fifteen built-in instruments and their parameters |
+| [Effects](effects.md) | The thirty-two built-in effects and their parameters |
 | [Automation](automation.md) | Automation clips, curve shapes, the editor, LFO, controller links |
 | [Recording](recording.md) | Typing keyboard, step entry, MIDI, audio input, score log |
 | [Audio editor](audio-editor.md) | Trimming, fading and reversing a sampler's sample |
 | [Browser](browser.md) | Your folders, search, favourites, drag and drop |
-| [Files](files.md) | Saving, backups, templates, packages, import and export |
+| [Files](files.md) | Demo songs, saving, backups, templates, packages, import and export |
 | [Tools](tools.md) | Riff machine, chord progression, pickers, performance monitor, macros |
 | [Shortcuts](shortcuts.md) | Every command and its default key |
 | [For agents](agents.md) | Driving LoopCraft from a script or an AI agent |
@@ -27,7 +27,7 @@ limits.
 
 ## Ten minutes: the demo song
 
-1. Start LoopCraft. To open the demo at any time, choose **File ▸ Open demo project**.
+1. Start LoopCraft. To open the demo at any time, choose **File ▸ Demo songs ▸ First Light**.
 2. Press <kbd>Space</kbd>. The song plays; <kbd>Space</kbd> again stops it.
 3. The button at the left of the transport reads **PAT** or **SONG**. <kbd>L</kbd> switches between
    playing the selected pattern on a loop and playing the whole playlist.
@@ -37,11 +37,14 @@ limits.
 6. Press <kbd>F7</kbd> for the piano roll, <kbd>F5</kbd> for the playlist, <kbd>F9</kbd> for the mixer,
    <kbd>F6</kbd> for the channel rack.
 7. Point at anything: the bar at the top left says what it does.
+8. **File ▸ Demo songs** has three more: a house track, a swung lo-fi beat and an ambient piece in
+   6/8. [Files](files.md#demo-songs) says what each one shows.
 
 ## Ten minutes: a first beat from an empty project
 
 1. **File ▸ New** (<kbd>Ctrl</kbd>+<kbd>N</kbd>). The rack holds four drum channels: Kick, Clap, Hat
-   and Snare.
+   and Snare. (**File ▸ New from template** has other places to start: see
+   [Files](files.md#templates).)
 2. Click steps 1, 5, 9 and 13 of the Kick row, and steps 5 and 13 of the Clap row. Right-click a
    step to switch it off.
 3. Right-click the **Hat** name and choose **Fill each 2 steps**.
