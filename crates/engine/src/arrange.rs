@@ -1,0 +1,183 @@
+//! Arrangement commands: working on playlist clips as blocks of song, time markers, and tidying
+//! the channel list.
+
+use loopcraft_project::{Clip, ClipSource, Marker};
+use serde_json::{Value, json};
+
+use crate::commands::{Command, cmd, missing, need, text, tick};
+use crate::{Error, Result, Session};
+
+pub const COMMANDS: &[Command] = &[
+    cmd("playlist.duplicateClip", "Duplicate clip", "", "", "clip (the copy follows it on the same track)", duplicate_clip),
+    cmd("playlist.sliceClip", "Slice clip", "", "", "clip, tick (song position inside the clip)", slice_clip),
+    cmd("playlist.insertSpace", "Insert space", "", "", "tick, len (everything from tick on moves later)", |s, p| shift(s, p, true)),
+    cmd("playlist.deleteSpace", "Delete space", "", "", "tick, len (clips starting in the range go; later ones move earlier)", |s, p| shift(s, p, false)),
+    cmd("marker.add", "Add time marker", "", "Alt+T", "tick? (the playhead when omitted), name?", marker_add),
+    cmd("marker.set", "Change time marker", "", "", "marker, name?, tick?", marker_set),
+    cmd("marker.remove", "Delete time marker", "", "", "marker", marker_remove),
+    cmd("transport.toMarker", "Jump to marker", "", "", "delta (1 = next, -1 = previous)", to_marker),
+    cmd("channel.selectUnused", "Select unused channels", "Tools/Select unused channels", "", "", select_unused),
+];
+
+fn clip_at(s: &Session, p: &Value) -> Result<(usize, Clip)> {
+    let i = need(p, "clip")? as usize;
+    s.project.clips.get(i).cloned().map(|c| (i, c)).ok_or_else(|| missing("clip", i))
+}
+
+fn duplicate_clip(s: &mut Session, p: &Value) -> Result<Value> {
+    let (_, clip) = clip_at(s, p)?;
+    let clips = &mut s.edit().clips;
+    clips.push(Clip { start: clip.end(), ..clip });
+    Ok(json!({"clip": clips.len() - 1}))
+}
+
+fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
+    let (i, clip) = clip_at(s, p)?;
+    let at = tick(p, "tick").ok_or_else(|| Error::BadParam("'tick' is required".into()))?;
+    if at <= clip.start || at >= clip.end() {
+        return Err(Error::BadParam(format!("tick {at} is not inside the clip ({}–{})", clip.start, clip.end())));
+    }
+    let head = at - clip.start;
+    let clips = &mut s.edit().clips;
+    if let Some(first) = clips.get_mut(i) {
+        first.len = head;
+    }
+    // The second half starts where the first stopped, in the source as well as in the song.
+    clips.push(Clip { start: at, len: clip.len - head, offset: clip.offset.saturating_add(head), ..clip });
+    Ok(json!({"clip": clips.len() - 1}))
+}
+
+fn shift(s: &mut Session, p: &Value, insert: bool) -> Result<Value> {
+    let from = tick(p, "tick").ok_or_else(|| Error::BadParam("'tick' is required".into()))?;
+    let len = tick(p, "len").filter(|l| *l > 0).ok_or_else(|| Error::BadParam("'len' (ticks, more than 0) is required".into()))?;
+    let project = s.edit();
+    if !insert {
+        project.clips.retain(|c| c.start < from || c.start >= from.saturating_add(len));
+        project.markers.retain(|m| m.tick < from || m.tick >= from.saturating_add(len));
+    }
+    let moved = |t: &mut u32| {
+        if *t >= from {
+            *t = if insert { t.saturating_add(len) } else { t.saturating_sub(len) };
+        }
+    };
+    project.clips.iter_mut().for_each(|c| moved(&mut c.start));
+    project.markers.iter_mut().for_each(|m| moved(&mut m.tick));
+    Ok(Value::Null)
+}
+
+fn marker_add(s: &mut Session, p: &Value) -> Result<Value> {
+    let at = tick(p, "tick").unwrap_or_else(|| s.with_renderer(|r| r.pos_ticks()) as u32);
+    let markers = &mut s.edit().markers;
+    let name = text(p, "name").map_or_else(|| format!("Marker {}", markers.len() + 1), |n| n.chars().take(64).collect());
+    markers.push(Marker { tick: at, name });
+    markers.sort_by_key(|m| m.tick);
+    Ok(json!({"marker": markers.iter().position(|m| m.tick == at)}))
+}
+
+fn marker_set(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = need(p, "marker")? as usize;
+    let markers = &mut s.edit().markers;
+    let marker = markers.get_mut(i).ok_or_else(|| missing("marker", i))?;
+    if let Some(name) = text(p, "name") {
+        marker.name = name.chars().take(64).collect();
+    }
+    if let Some(at) = tick(p, "tick") {
+        marker.tick = at;
+    }
+    markers.sort_by_key(|m| m.tick);
+    Ok(Value::Null)
+}
+
+fn marker_remove(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = need(p, "marker")? as usize;
+    let markers = &mut s.edit().markers;
+    if i >= markers.len() {
+        return Err(missing("marker", i));
+    }
+    markers.remove(i);
+    Ok(Value::Null)
+}
+
+fn to_marker(s: &mut Session, p: &Value) -> Result<Value> {
+    let forward = need(p, "delta")? >= 0.0;
+    let pos = s.with_renderer(|r| r.pos_ticks());
+    let ticks = s.project.markers.iter().map(|m| f64::from(m.tick));
+    let target = if forward { ticks.filter(|t| *t > pos + 0.5).reduce(f64::min) } else { ticks.filter(|t| *t < pos - 0.5).reduce(f64::max) };
+    let Some(target) = target else { return Err(Error::NotFound(format!("no marker {} the playhead", if forward { "after" } else { "before" }))) };
+    s.with_renderer(|r| r.seek(target));
+    Ok(json!({"tick": target}))
+}
+
+/// Channels with no notes in any pattern and no audio clip: selects the first and lists them all.
+fn select_unused(s: &mut Session, _: &Value) -> Result<Value> {
+    let project = &s.project;
+    let unused: Vec<usize> = project
+        .channels
+        .iter()
+        .enumerate()
+        .filter(|(_, ch)| {
+            let notes = project.patterns.iter().any(|p| p.notes.get(&ch.id).is_some_and(|n| !n.is_empty()));
+            let audio = project.clips.iter().any(|c| c.source == ClipSource::Audio { channel: ch.id });
+            !notes && !audio
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if let Some(first) = unused.first() {
+        s.channel = *first;
+    }
+    Ok(json!({"channels": unused}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(s: &mut Session, id: &str, p: Value) -> Value {
+        s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"))
+    }
+
+    #[test]
+    fn clips_duplicate_slice_and_shift() {
+        let mut s = Session::default();
+        run(&mut s, "playlist.addClip", json!({"start": 384, "len": 768}));
+        assert_eq!(run(&mut s, "playlist.duplicateClip", json!({"clip": 0}))["clip"], 1);
+        assert_eq!(s.project.clips[1].start, 1152);
+        assert_eq!(run(&mut s, "playlist.sliceClip", json!({"clip": 0, "tick": 576}))["clip"], 2);
+        let spans: Vec<_> = s.project.clips.iter().map(|c| (c.start, c.len, c.offset)).collect();
+        assert_eq!(spans, [(384, 192, 0), (1152, 768, 0), (576, 576, 192)]);
+        for bad in [json!({"clip": 0, "tick": 384}), json!({"clip": 0, "tick": 9999}), json!({"clip": 9, "tick": 400}), json!({"clip": 0})] {
+            assert!(s.execute("playlist.sliceClip", &bad).is_err(), "{bad}");
+        }
+        run(&mut s, "marker.add", json!({"tick": 1152, "name": "Drop"}));
+        run(&mut s, "playlist.insertSpace", json!({"tick": 576, "len": 384}));
+        assert_eq!(s.project.clips.iter().map(|c| c.start).collect::<Vec<_>>(), [384, 1536, 960]);
+        assert_eq!(s.project.markers[0].tick, 1536);
+        run(&mut s, "playlist.deleteSpace", json!({"tick": 900, "len": 200}));
+        assert_eq!(s.project.clips.iter().map(|c| c.start).collect::<Vec<_>>(), [384, 1336]);
+        assert!(s.execute("playlist.insertSpace", &json!({"tick": 0, "len": 0})).is_err());
+    }
+
+    #[test]
+    fn markers_sort_rename_and_guide_the_playhead() {
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 768}));
+        assert_eq!(run(&mut s, "marker.add", json!({"tick": 384, "name": "Verse"}))["marker"], 0);
+        run(&mut s, "marker.set", json!({"marker": 1, "name": "Chorus"}));
+        assert_eq!(s.project.markers.iter().map(|m| (m.tick, m.name.as_str())).collect::<Vec<_>>(), [(384, "Verse"), (768, "Chorus")]);
+        assert_eq!(run(&mut s, "transport.toMarker", json!({"delta": 1}))["tick"], 384.0);
+        assert_eq!(run(&mut s, "transport.toMarker", json!({"delta": 1}))["tick"], 768.0);
+        assert!(s.execute("transport.toMarker", &json!({"delta": 1})).is_err());
+        assert_eq!(run(&mut s, "transport.toMarker", json!({"delta": -1}))["tick"], 384.0);
+        run(&mut s, "marker.remove", json!({"marker": 0}));
+        assert!(s.execute("marker.remove", &json!({"marker": 5})).is_err());
+        assert_eq!(s.project.markers.len(), 1);
+    }
+
+    #[test]
+    fn unused_channels_are_found() {
+        let mut s = Session::default();
+        run(&mut s, "channel.step", json!({"channel": 1, "step": 0}));
+        assert_eq!(run(&mut s, "channel.selectUnused", json!({}))["channels"], json!([0, 2, 3]));
+        assert_eq!(s.channel, 0);
+    }
+}

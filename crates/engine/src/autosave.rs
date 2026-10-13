@@ -14,8 +14,9 @@ pub const COMMANDS: &[Command] = &[
     no_history(cmd("file.recover", "Recover unsaved work", "", "", "", |s, _| {
         let project = recovery().ok_or_else(|| Error::NotFound("nothing to recover".into()))?;
         let warnings = s.replace_project(project, None);
-        // Recovered work has never been saved anywhere the user chose.
+        // Recovered work has never been saved anywhere the user chose, and its copy is still on disk.
         s.dirty = true;
+        s.autosaved = Some(s.revision);
         Ok(json!({"warnings": warnings}))
     })),
     cmd("file.discardRecovery", "Discard recovered work", "", "", "", |_, _| {
@@ -63,6 +64,13 @@ pub fn clear() {
 }
 
 impl Session {
+    /// Removes this session's recovery copy, if it wrote or adopted one.
+    pub(crate) fn clear_autosave(&mut self) {
+        if self.autosaved.take().is_some() {
+            clear();
+        }
+    }
+
     /// Writes the recovery copy if the project has unsaved changes it doesn't hold yet. Hosts
     /// call this every few seconds; it returns whether it wrote.
     pub fn autosave(&mut self) -> Result<bool> {

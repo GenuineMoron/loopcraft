@@ -280,9 +280,43 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     // Ruler: click or drag to move the song position.
-    let resp = widgets::hit(app, ui, "playlist.ruler", ruler, Sense::click_and_drag(), "Song position: click or drag");
+    let resp = widgets::hit(app, ui, "playlist.ruler", ruler, Sense::click_and_drag(), "Song position: click or drag. Right-click adds a time marker");
     if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
         app.exec("transport.seek", json!({"tick": snap(tick_of(pos.x), snap_to)}));
+    }
+    if resp.secondary_clicked()
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        app.exec("marker.add", json!({"tick": snap(tick_of(pos.x), snap_to)}));
+    }
+    // Time markers: flags on the ruler. Click to jump there, double-click to rename, right-click to delete.
+    for (i, marker) in project.markers.iter().enumerate() {
+        let x = x_of(marker.tick as f32);
+        if x < ruler.left() - 2.0 || x > ruler.right() {
+            continue;
+        }
+        let width = p.layout_no_wrap(marker.name.clone(), font(9.5), t::TEXT_DARK()).size().x + 10.0;
+        let flag = Rect::from_min_size(pos2(x, ruler.top() + 1.0), vec2(width, ruler.height() - 3.0)).intersect(ruler);
+        let resp = widgets::hit(
+            app,
+            ui,
+            &format!("playlist.marker{i}"),
+            flag,
+            Sense::click(),
+            "Time marker: click to jump, double-click to rename, right-click to delete",
+        );
+        let lit = widgets::hover(&p, &resp);
+        p.rect_filled(flag, 2.0, widgets::tint(t::ACCENT(), 0.25 * lit));
+        p.line_segment([pos2(x, ruler.top()), pos2(x, grid.bottom())], Stroke::new(1.0, t::ACCENT().gamma_multiply(0.45)));
+        p.with_clip_rect(flag).text(flag.left_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, &marker.name, font(9.5), t::TEXT_DARK());
+        if resp.double_clicked() {
+            app.ask("Rename marker", &marker.name, "marker.set", json!({"marker": i}));
+        } else if resp.clicked() {
+            app.exec("transport.seek", json!({"tick": marker.tick}));
+        }
+        if resp.secondary_clicked() {
+            app.exec("marker.remove", json!({"marker": i}));
+        }
     }
 
     // Grid interaction.
@@ -292,7 +326,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         "playlist.grid",
         grid,
         Sense::click_and_drag(),
-        "Playlist: click to place the selected pattern, drag clips to move or resize, right-click to delete",
+        "Playlist: click to place the selected pattern, drag clips to move or resize, right-click to delete. Shift+drag copies, Ctrl+click slices",
     );
     let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
     // The automation point under a position: (clip, automation clip, point).
@@ -310,8 +344,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         && let Some((i, cr, c)) = clip_at(origin)
     {
-        app.playlist.drag =
-            Some(if origin.x > cr.right() - EDGE { Drag::Resize { clip: i } } else { Drag::Move { clip: i, grab: tick_of(origin.x) - c.start as f32 } });
+        let grab = tick_of(origin.x) - c.start as f32;
+        app.playlist.drag = Some(if origin.x > cr.right() - EDGE {
+            Drag::Resize { clip: i }
+        } else if ui.input(|i| i.modifiers.shift) {
+            // Shift-drag leaves the clip where it is and carries off a copy.
+            let copy = app.exec("playlist.duplicateClip", json!({"clip": i})).and_then(|v| v["clip"].as_u64()).map_or(i, |n| n as usize);
+            app.exec("playlist.setClip", json!({"clip": copy, "start": c.start}));
+            Drag::Move { clip: copy, grab }
+        } else {
+            Drag::Move { clip: i, grab }
+        });
     }
     if let (Some(drag), Some(pos)) = (app.playlist.drag, resp.interact_pointer_pos().filter(|_| resp.dragged())) {
         let key = app.drag_key("clip");
@@ -343,7 +386,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.playlist.drag = None;
     }
     if let Some(pos) = resp.interact_pointer_pos() {
-        if resp.clicked() {
+        let cut = ui.input(|i| i.modifiers.command);
+        if resp.clicked() && cut {
+            // Ctrl-click slices the clip at the grid line nearest the pointer.
+            if let Some((i, _, _)) = clip_at(pos) {
+                app.exec("playlist.sliceClip", json!({"clip": i, "tick": snap(tick_of(pos.x) + snap_to as f32 / 2.0, snap_to)}));
+            }
+        } else if resp.clicked() {
             match clip_at(pos) {
                 Some((_, cr, c)) => match c.source {
                     ClipSource::Pattern { index } => {

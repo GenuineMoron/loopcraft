@@ -331,7 +331,7 @@ fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     s.path = Some(path.clone());
     s.dirty = false;
-    crate::autosave::clear();
+    s.clear_autosave();
     Ok(json!({"path": path}))
 }
 

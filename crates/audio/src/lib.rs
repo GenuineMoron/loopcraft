@@ -275,6 +275,7 @@ impl Renderer {
                 tracks: Vec::new(),
                 clips: Vec::new(),
                 automation: Vec::new(),
+                markers: Vec::new(),
                 title: String::new(),
                 ..*project
             });

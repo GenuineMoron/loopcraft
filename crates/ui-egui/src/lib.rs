@@ -190,6 +190,8 @@ pub struct LoopcraftApp {
     pub session: Session,
     control: Option<Receiver<ControlRequest>>,
     synthetic: Vec<egui::Event>,
+    synthetic_modifiers: Option<egui::Modifiers>,
+    release_modifiers: bool,
     /// Pending `ui.screenshot` requests: path and where to answer.
     shots: Vec<(String, Sender<Value>)>,
     /// Automation ids and rects of the controls painted this frame / last frame.
@@ -240,6 +242,8 @@ impl LoopcraftApp {
             session,
             control: None,
             synthetic: Vec::new(),
+            synthetic_modifiers: None,
+            release_modifiers: false,
             shots: Vec::new(),
             widgets: Vec::new(),
             last_widgets: Vec::new(),
@@ -301,7 +305,31 @@ impl LoopcraftApp {
     /// Synthetic input queued by the control channel (the headless harness feeds it itself).
     pub fn take_synthetic_input(&mut self) -> Vec<egui::Event> {
         let n = self.synthetic.iter().position(control::is_pointer).map_or(self.synthetic.len(), |i| i + 1);
-        self.synthetic.drain(..n).collect()
+        let events: Vec<egui::Event> = self.synthetic.drain(..n).collect();
+        // Modifier keys are part of the frame's input state, not of single events: hold the ones a
+        // synthetic press carried until its release has been seen.
+        let before = self.synthetic_modifiers;
+        if std::mem::take(&mut self.release_modifiers) {
+            self.synthetic_modifiers = None;
+        }
+        for e in &events {
+            match e {
+                egui::Event::PointerButton { pressed: true, modifiers, .. } => self.synthetic_modifiers = Some(*modifiers),
+                egui::Event::PointerButton { pressed: false, .. } => self.release_modifiers = true,
+                egui::Event::Key { modifiers, .. } | egui::Event::MouseWheel { modifiers, .. } => {
+                    self.synthetic_modifiers = Some(*modifiers);
+                    self.release_modifiers = true;
+                }
+                _ => {}
+            }
+        }
+        // egui learns modifier state from its own event, which has to come before the press.
+        if self.synthetic_modifiers != before || self.synthetic_modifiers.is_some() {
+            let mut out = vec![egui::Event::ModifiersChanged(self.synthetic_modifiers.unwrap_or_default())];
+            out.extend(events);
+            return out;
+        }
+        events
     }
 
     pub(crate) fn register(&mut self, id: &str, rect: Rect) {

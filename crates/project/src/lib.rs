@@ -129,6 +129,12 @@ pub struct Clip {
     pub muted: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub tick: Tick,
+    pub name: String,
+}
+
 /// What an automation clip drives. Curve values are 0..1 and map onto the target's own range.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -307,6 +313,8 @@ pub struct Project {
     pub tracks: Vec<Track>,
     pub clips: Vec<Clip>,
     pub automation: Vec<AutomationClip>,
+    /// Named positions on the song's time line, sorted by tick.
+    pub markers: Vec<Marker>,
     /// Insert 0 is the master.
     pub mixer: Vec<Insert>,
 }
@@ -327,6 +335,7 @@ impl Default for Project {
             tracks: vec![Track::default(); DEFAULT_TRACKS],
             clips: Vec::new(),
             automation: Vec::new(),
+            markers: Vec::new(),
             mixer: vec![Insert::default(); DEFAULT_INSERTS],
         };
         for (i, (name, kind)) in [("Kick", 0.0), ("Clap", 2.0), ("Hat", 3.0), ("Snare", 1.0)].into_iter().enumerate() {
