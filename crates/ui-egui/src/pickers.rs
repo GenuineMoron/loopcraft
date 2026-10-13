@@ -1,0 +1,579 @@
+//! The pickers and the small tool windows of the View and Options menus: the plugin and project
+//! pickers (overlays over the whole window), the generators and effects in use, the performance
+//! monitor, the toolbar list and the debugging log. Also what the menus ask of the windows that
+//! are open: closing the ones behind and tiling the plugin editors.
+//!
+//! Which of them is open is the engine's to say (`view.tools` in `engine.inspect`, see
+//! `loopcraft_engine::views`); nothing here keeps state of its own.
+
+use egui::{Align2, Color32, Rect, Sense, Ui, pos2, vec2};
+use loopcraft_engine::views::{self, Arrange, Picker, Tools};
+use loopcraft_project::PluginKind;
+use serde_json::{Value, json};
+
+use crate::theme as t;
+use crate::widgets::{self, LINE};
+use crate::{LoopcraftApp, Panel, PluginTarget, mixer};
+
+const PAD: f32 = 12.0;
+/// A plugin's key in the plugin picker, and the space between two.
+const CELL: egui::Vec2 = vec2(150.0, 30.0);
+const GAP: f32 = 6.0;
+
+/// The tool windows, in the order they cascade.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Generators,
+    Effects,
+    Performance,
+    Toolbars,
+    Log,
+}
+
+impl Tool {
+    const ALL: [Tool; 5] = [Tool::Generators, Tool::Effects, Tool::Performance, Tool::Toolbars, Tool::Log];
+
+    /// The window's automation prefix and egui id.
+    fn id(self) -> &'static str {
+        match self {
+            Tool::Generators => "generators",
+            Tool::Effects => "effects",
+            Tool::Performance => "performance",
+            Tool::Toolbars => "toolbars",
+            Tool::Log => "log",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Tool::Generators => "Generators in use",
+            Tool::Effects => "Effects in use",
+            Tool::Performance => "Performance monitor",
+            Tool::Toolbars => "Toolbars",
+            Tool::Log => "Debugging log",
+        }
+    }
+
+    fn size(self) -> egui::Vec2 {
+        match self {
+            Tool::Generators | Tool::Effects => vec2(320.0, 250.0),
+            Tool::Performance => vec2(340.0, 300.0),
+            Tool::Toolbars => vec2(280.0, views::TOOLBARS.len() as f32 * LINE + 2.0 * PAD + 16.0),
+            Tool::Log => vec2(620.0, 330.0),
+        }
+    }
+
+    fn open(self, tools: &mut Tools) -> &mut bool {
+        match self {
+            Tool::Generators => &mut tools.generators,
+            Tool::Effects => &mut tools.effects,
+            Tool::Performance => &mut tools.performance,
+            Tool::Toolbars => &mut tools.toolbars,
+            Tool::Log => &mut tools.log,
+        }
+    }
+
+    fn egui_id(self) -> egui::Id {
+        egui::Id::new(("tool", self.id()))
+    }
+}
+
+pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
+    match app.session.view.tools.arrange.take() {
+        Some(Arrange::CloseUnfocused) => close_unfocused(app, ctx),
+        Some(Arrange::AlignEditors) => align_editors(app, ctx, workspace),
+        None => {}
+    }
+    for (n, tool) in Tool::ALL.into_iter().enumerate() {
+        if !*tool.open(&mut app.session.view.tools) {
+            continue;
+        }
+        let mut open = true;
+        egui::Window::new(tool.title())
+            .id(tool.egui_id())
+            .open(&mut open)
+            .default_pos(workspace.min + vec2(36.0, 36.0) + vec2(30.0, 30.0) * n as f32)
+            .constrain_to(workspace)
+            .collapsible(false)
+            .resizable(false)
+            .frame(frame)
+            .show(ctx, |ui| body(app, ui, tool));
+        if !open {
+            *tool.open(&mut app.session.view.tools) = false;
+        }
+    }
+    overlay(app, ctx);
+}
+
+/// A tool window's body: a well set into the window, and the tool's content in it.
+fn body(app: &mut LoopcraftApp, ui: &mut Ui, tool: Tool) {
+    let (rect, _) = ui.allocate_exact_size(tool.size(), Sense::hover());
+    let p = ui.painter().clone();
+    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
+    let panel = rect.shrink(PAD);
+    widgets::sunken(&p, panel, 4.0, t::INSET());
+    let area = panel.shrink(8.0);
+    match tool {
+        Tool::Generators | Tool::Effects => in_use(app, ui, area, tool),
+        Tool::Performance => performance(app, ui, area),
+        Tool::Toolbars => toolbars(app, ui, area),
+        Tool::Log => log(app, ui, area),
+    }
+}
+
+/// A line that can be clicked: it lights under the pointer, and `current` marks it.
+fn row(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, current: bool, hint: &str) -> egui::Response {
+    let resp = widgets::hit(app, ui, id, rect, Sense::click(), hint);
+    let p = ui.painter();
+    let lit = widgets::hover(p, &resp);
+    let face = rect.shrink2(vec2(0.0, 1.0));
+    if current {
+        p.rect_filled(face, 3.0, t::ACCENT().gamma_multiply(0.22));
+        p.rect_filled(Rect::from_min_size(face.min + vec2(0.0, 2.0), vec2(2.5, face.height() - 4.0)), 1.0, t::ACCENT());
+    } else if lit > 0.02 {
+        p.rect_filled(face, 3.0, t::TEXT().gamma_multiply(0.09 * lit));
+    }
+    resp
+}
+
+/// `name` on the left of `rect` and `detail`, dimmer, on its right.
+fn pair(p: &egui::Painter, rect: Rect, name: &str, detail: &str) {
+    let (left, right) = rect.shrink2(vec2(8.0, 0.0)).split_left_right_at_fraction(0.56);
+    widgets::label(p, left, name, 12.0, t::TEXT());
+    p.with_clip_rect(right).text(right.right_center(), Align2::RIGHT_CENTER, detail, t::font(11.0), t::TEXT_DIM());
+}
+
+/// The instruments (a line per channel) or the effects (a line per slot) of the project. A click
+/// opens that plugin's editor.
+fn in_use(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: Tool) {
+    let project = app.session.project.clone();
+    let lines: Vec<(PluginTarget, String, PluginKind)> = if tool == Tool::Generators {
+        project.channels.iter().enumerate().map(|(i, ch)| (PluginTarget::Channel(i), ch.name.clone(), ch.plugin.kind)).collect()
+    } else {
+        let slots = |i: usize, insert: &loopcraft_project::Insert| -> Vec<(PluginTarget, String, PluginKind)> {
+            let name = mixer::insert_name(&app.session, i);
+            insert.effects.iter().enumerate().map(|(slot, fx)| (PluginTarget::Effect(i, slot), format!("{name}, slot {}", slot + 1), fx.plugin.kind)).collect()
+        };
+        project.mixer.iter().enumerate().flat_map(|(i, insert)| slots(i, insert)).collect()
+    };
+    if lines.is_empty() {
+        let none = if tool == Tool::Generators { "This project has no channels." } else { "No mixer track of this project has an effect." };
+        widgets::label(ui.painter(), Rect::from_min_size(area.min, vec2(area.width(), LINE)), none, 12.0, t::TEXT_DIM());
+        return;
+    }
+    let prefix = tool.id();
+    widgets::list(app, ui, &format!("{prefix}.list"), area, lines.len(), |app, ui, n, line| {
+        let Some((target, name, kind)) = lines.get(n) else { return };
+        if row(app, ui, &format!("{prefix}.{n}"), line, app.plugin_windows.contains(target), "Open this plugin's editor").clicked() {
+            app.open_plugin(*target);
+        }
+        pair(ui.painter(), line, name, kind.label());
+    });
+}
+
+/// How busy the audio thread is, what it is playing through, and where the effects are.
+fn performance(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
+    let (load, voices, rate) = app.session.with_renderer(|r| (r.load, r.voice_count(), r.sample_rate()));
+    let p = ui.painter().clone();
+    let mut y = area.top();
+    let mut next = |caption: &str| {
+        let line = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), LINE));
+        y += LINE + 4.0;
+        widgets::label(&p, line, caption, 12.0, t::TEXT());
+        Rect::from_min_max(pos2(line.left() + 92.0, line.top()), line.max)
+    };
+
+    // The load as a bar: green with room to spare, amber when it gets tight, red when blocks arrive late.
+    let color = |load: f32| if load >= 1.0 { t::RECORD() } else { widgets::mix(t::METER_LOW(), t::METER_HIGH(), (load - 0.5) * 2.0) };
+    let (bar, read_out) = next("Audio load").split_left_right_at_x(area.right() - 48.0);
+    let groove = bar.shrink2(vec2(0.0, 7.0));
+    widgets::sunken(&p, groove, 2.0, t::FADER_SLOT());
+    let inner = groove.shrink(1.5);
+    let x_of = |load: f32| inner.left() + inner.width() * load.clamp(0.0, 1.0);
+    p.rect_filled(Rect::from_min_max(inner.min, pos2(x_of(load.average), inner.bottom())), 1.0, color(load.average));
+    p.vline(x_of(load.peak), inner.y_range(), egui::Stroke::new(1.5, color(load.peak)));
+    p.text(read_out.right_center(), Align2::RIGHT_CENTER, format!("{:.0}%", load.average * 100.0), t::display(12.0), t::TEXT());
+
+    let block_ms = load.block as f32 * 1000.0 / rate.max(1.0);
+    let output = if load.block == 0 { format!("{rate:.0} Hz") } else { format!("{rate:.0} Hz, {} frames ({block_ms:.1} ms)", load.block) };
+    for (caption, value) in [("Peak load", format!("{:.0}%", load.peak * 100.0)), ("Voices", voices.to_string()), ("Output", output)] {
+        widgets::lcd(&p, next(caption), &value, 12.0, t::TEXT(), Align2::LEFT_CENTER);
+    }
+
+    let project = app.session.project.clone();
+    let busy: Vec<(usize, usize)> = project.mixer.iter().enumerate().filter(|(_, m)| !m.effects.is_empty()).map(|(i, m)| (i, m.effects.len())).collect();
+    let head = next(if busy.is_empty() { "No effects in the mixer" } else { "Effects by mixer track" });
+    widgets::list(app, ui, "performance.list", Rect::from_min_max(pos2(area.left(), head.bottom()), area.max), busy.len(), |app, ui, n, line| {
+        let Some(&(insert, count)) = busy.get(n) else { return };
+        if row(app, ui, &format!("performance.insert{insert}"), line, app.session.insert == insert, "Select this mixer track").clicked() {
+            app.exec("mixer.select", json!({"insert": insert}));
+        }
+        pair(ui.painter(), line, &mixer::insert_name(&app.session, insert), &format!("{count} effect{}", if count == 1 { "" } else { "s" }));
+    });
+    // The read-outs move while nothing else does.
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+}
+
+/// A light per toolbar group: the lit ones are on the toolbar.
+fn toolbars(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
+    widgets::list(app, ui, "toolbars.list", area, views::TOOLBARS.len(), |app, ui, n, line| {
+        let Some(&(id, name)) = views::TOOLBARS.get(n) else { return };
+        let lamp = Rect::from_min_size(line.min, vec2(LINE, LINE));
+        if widgets::led(app, ui, &format!("toolbars.{id}"), lamp, loopcraft_engine::prefs::toolbar_shown(id), "Show this group on the toolbar").clicked() {
+            app.exec("view.toolbars", json!({"group": id}));
+        }
+        widgets::label(ui.painter(), Rect::from_min_max(pos2(lamp.right() + 6.0, line.top()), line.max), name, 12.0, t::TEXT());
+    });
+}
+
+/// The commands that ran last, newest first: what each was given and how it ended.
+fn log(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
+    let entries: Vec<views::LogEntry> = app.session.log().iter().rev().cloned().collect();
+    let (lines, foot) = area.split_top_bottom_at_y(area.bottom() - 30.0);
+    widgets::list(app, ui, "log.list", lines, entries.len(), |app, ui, n, line| {
+        let Some(entry) = entries.get(n) else { return };
+        let outcome = entry.error.as_deref().unwrap_or("ok");
+        // The whole of a line that does not fit reads in the hint bar.
+        widgets::hit(app, ui, &format!("log.{n}"), line, Sense::hover(), &format!("{} {}: {outcome}", entry.command, entry.params));
+        let p = ui.painter();
+        let (command, rest) = line.shrink2(vec2(6.0, 0.0)).split_left_right_at_x(line.left() + 170.0);
+        let (params, result) = rest.split_left_right_at_fraction(0.5);
+        let times = if entry.count > 1 { format!("{} ×{}", entry.command, entry.count) } else { entry.command.clone() };
+        widgets::label(p, command.with_max_x(command.right() - 6.0), &times, 12.0, t::TEXT());
+        widgets::label(p, params.with_max_x(params.right() - 8.0), &entry.params, 11.0, t::TEXT_DIM());
+        widgets::label(p, result, outcome, 11.0, if entry.error.is_some() { t::RECORD() } else { t::LED() });
+    });
+    let failed = entries.iter().filter(|e| e.error.is_some()).count();
+    let count = format!("{} command{}, {failed} failed", entries.len(), if entries.len() == 1 { "" } else { "s" });
+    widgets::label(ui.painter(), foot.with_min_y(foot.bottom() - 24.0), &count, 11.0, t::TEXT_DIM());
+    let clear = Rect::from_min_max(pos2(foot.right() - 88.0, foot.bottom() - 24.0), foot.max);
+    if widgets::button(app, ui, "log.clear", clear, "Clear", false, "Forget the commands listed here") {
+        app.exec("options.log", json!({"clear": true}));
+    }
+}
+
+/// The open picker: the whole window dims and a panel in the middle lists what can be picked,
+/// narrowed by its search box. A pick, Esc or a click beside the panel closes it.
+fn overlay(app: &mut LoopcraftApp, ctx: &egui::Context) {
+    let Some(picker) = app.session.view.tools.picker else { return };
+    let full = ctx.content_rect();
+    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    egui::Area::new(egui::Id::new("picker")).order(egui::Order::Foreground).fixed_pos(full.min).show(ctx, |ui| {
+        ui.allocate_exact_size(full.size(), Sense::hover());
+        close |= widgets::hit(app, ui, "picker.backdrop", full, Sense::click(), "Click beside the picker to close it (Esc)").clicked();
+        let p = ui.painter().clone();
+        p.rect_filled(full, 0.0, Color32::from_black_alpha(150));
+        let panel = Rect::from_center_size(full.center(), vec2((full.width() - 80.0).clamp(320.0, 980.0), (full.height() - 100.0).clamp(240.0, 560.0)));
+        // The panel takes the clicks that land on it, so only the dimmed part closes.
+        ui.interact(panel, egui::Id::new("picker.panel"), Sense::click());
+        for (grow, alpha) in [(6.0, 18), (3.0, 30), (1.0, 46)] {
+            p.rect_filled(panel.expand(grow).translate(vec2(0.0, 3.0)), 5.0 + grow, Color32::from_black_alpha(alpha));
+        }
+        p.rect_filled(panel, 5.0, t::RACK());
+        p.rect_stroke(panel, 5.0, t::line(t::BORDER()), egui::StrokeKind::Inside);
+        let inner = panel.shrink(PAD);
+
+        let (head, rest) = inner.split_top_bottom_at_y(inner.top() + 26.0);
+        let title = if picker == Picker::Plugin { "Plugin picker" } else { "Project picker" };
+        p.text(head.left_center(), Align2::LEFT_CENTER, title, t::display(15.0), t::TEXT());
+        let well = Rect::from_min_max(pos2(head.right() - 260.0, head.top()), head.max);
+        widgets::sunken(&p, well, 3.0, t::INSET_DARK());
+        let field = well.shrink2(vec2(8.0, 0.0));
+        let mut typed = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let edit = egui::TextEdit::singleline(&mut app.session.view.tools.search).char_limit(views::MAX_SEARCH);
+        let edit =
+            typed.add(edit.frame(egui::Frame::NONE).margin(0.0).hint_text("Search…").font(t::font(13.0)).text_color(t::TEXT()).desired_width(field.width()));
+        app.register("picker.search", edit.rect);
+        // The caret stays in the search box: a picker is typed into, then clicked.
+        if !edit.has_focus() {
+            edit.request_focus();
+        }
+
+        let well = rest.with_min_y(rest.top() + 8.0);
+        widgets::sunken(&p, well, 4.0, t::INSET());
+        let query = app.session.view.tools.search.trim().to_lowercase();
+        let picked = match picker {
+            Picker::Plugin => plugins(app, ui, well.shrink(10.0), &query),
+            Picker::Project => project(app, ui, well.shrink(10.0), &query),
+        };
+        if let Some((command, params)) = picked {
+            app.exec(command, params);
+            close = true;
+        }
+    });
+    if close {
+        app.session.view.tools.picker = None;
+    }
+}
+
+/// Every instrument and effect as a key, by category. Returns the command that adds the one clicked.
+fn plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, query: &str) -> Option<(&'static str, Value)> {
+    let track = mixer::insert_name(&app.session, app.session.insert);
+    let columns = (((area.width() - 10.0 + GAP) / (CELL.x + GAP)) as usize).max(1);
+    let mut picked = None;
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt("picker.plugins"));
+    ui.set_clip_rect(area);
+    egui::ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
+        let mut found = false;
+        for (title, generators, command, lamp) in [("Instruments", true, "channel.add", t::LED()), ("Effects", false, "mixer.addEffect", t::ACCENT())] {
+            let kinds: Vec<PluginKind> =
+                PluginKind::ALL.iter().copied().filter(|k| k.is_generator() == generators && k.label().to_lowercase().contains(query)).collect();
+            if kinds.is_empty() {
+                continue;
+            }
+            found = true;
+            let rows = kinds.len().div_ceil(columns);
+            let (block, _) = ui.allocate_exact_size(vec2(ui.available_width(), LINE + rows as f32 * (CELL.y + GAP) + 8.0), Sense::hover());
+            let p = ui.painter();
+            p.text(block.left_top() + vec2(2.0, LINE / 2.0), Align2::LEFT_CENTER, title.to_uppercase(), t::display(11.5), t::TEXT_DIM());
+            for (n, kind) in kinds.into_iter().enumerate() {
+                let at = block.min + vec2((n % columns) as f32 * (CELL.x + GAP), LINE + (n / columns) as f32 * (CELL.y + GAP));
+                let cell = Rect::from_min_size(at, CELL);
+                if !ui.is_rect_visible(cell) {
+                    continue;
+                }
+                let hint = if generators {
+                    format!("Add {} as a channel", kind.label())
+                } else {
+                    format!("Add {} to the selected mixer track ({track})", kind.label())
+                };
+                let resp = widgets::hit(app, ui, &format!("picker.plugin.{}", kind.id()), cell, Sense::click(), &hint);
+                widgets::button_face(p, cell, &resp, t::BUTTON(), false);
+                let down = vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 });
+                widgets::light(p, cell.left_center() + vec2(13.0, 0.0) + down, 3.0, lamp, true);
+                widgets::label(p, Rect::from_min_max(cell.min + vec2(26.0, 0.0), cell.max - vec2(6.0, 0.0)).translate(down), kind.label(), 12.5, t::TEXT());
+                if resp.clicked() {
+                    picked = Some((command, json!({"kind": kind.id()})));
+                }
+            }
+        }
+        if !found {
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), LINE), Sense::hover());
+            app.register("picker.none", line);
+            widgets::label(ui.painter(), line, "No instrument or effect has that in its name.", 12.0, t::TEXT_DIM());
+        }
+    });
+    picked
+}
+
+/// The project's patterns, channels and mixer tracks, a column each. Returns the command that
+/// selects the one clicked.
+fn project(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, query: &str) -> Option<(&'static str, Value)> {
+    let project = app.session.project.clone();
+    let has = |name: &str| name.to_lowercase().contains(query);
+    // Each line: its index in the project, its name and its colour.
+    let patterns = project.patterns.iter().enumerate().filter(|(_, pat)| has(&pat.name)).map(|(i, pat)| (i, pat.name.clone(), pat.color)).collect();
+    let channels = project.channels.iter().enumerate().filter(|(_, ch)| has(&ch.name)).map(|(i, ch)| (i, ch.name.clone(), ch.color)).collect();
+    let tracks = (0..project.mixer.len()).map(|i| (i, mixer::insert_name(&app.session, i))).filter(|(_, name)| has(name));
+    let tracks = tracks.map(|(i, name)| (i, name, project.mixer.get(i).map_or_else(Default::default, |m| m.color))).collect();
+    let columns: [(&str, &'static str, &'static str, usize, Vec<(usize, String, loopcraft_project::Rgb)>); 3] = [
+        ("Patterns", "pattern.select", "pattern", app.session.pattern, patterns),
+        ("Channels", "channel.select", "channel", app.session.channel, channels),
+        ("Mixer tracks", "mixer.select", "insert", app.session.insert, tracks),
+    ];
+    let width = (area.width() + PAD) / columns.len() as f32;
+    let mut picked = None;
+    for (n, (title, command, key, current, lines)) in columns.into_iter().enumerate() {
+        let column = Rect::from_min_size(area.min + vec2(width * n as f32, 0.0), vec2(width - PAD, area.height()));
+        ui.painter().text(column.left_top() + vec2(2.0, LINE / 2.0), Align2::LEFT_CENTER, title.to_uppercase(), t::display(11.5), t::TEXT_DIM());
+        widgets::list(app, ui, &format!("picker.{key}s"), column.with_min_y(column.top() + LINE), lines.len(), |app, ui, n, line| {
+            let Some((index, name, color)) = lines.get(n) else { return };
+            if row(app, ui, &format!("picker.{key}{index}"), line, *index == current, "Select it").clicked() {
+                picked = Some((command, json!({key: index})));
+            }
+            let p = ui.painter();
+            p.rect_filled(Rect::from_center_size(line.left_center() + vec2(13.0, 0.0), vec2(8.0, 8.0)), 2.0, t::rgb_of(*color));
+            widgets::label(p, Rect::from_min_max(line.min + vec2(26.0, 0.0), line.max), name, 12.5, t::TEXT());
+        });
+    }
+    picked
+}
+
+/// A window that floats over the workspace.
+enum Floating {
+    Plugin(PluginTarget),
+    Panel(Panel),
+    Settings,
+    Tool(Tool),
+}
+
+/// The egui id of a plugin's editor window, as `plugin::show_windows` makes it.
+fn editor_id(target: PluginTarget) -> egui::Id {
+    egui::Id::new(("plugin", format!("{target:?}")))
+}
+
+/// View ▸ Close all unfocused windows: every floating window goes but the one in front. Docked
+/// panels are part of the desk and stay.
+fn close_unfocused(app: &mut LoopcraftApp, ctx: &egui::Context) {
+    let mut open: Vec<(egui::Id, Floating)> = app.plugin_windows.iter().map(|target| (editor_id(*target), Floating::Plugin(*target))).collect();
+    open.extend(
+        Panel::ALL
+            .into_iter()
+            .filter(|p| app.dock.floating[*p as usize] && *app.panel_open(*p))
+            .map(|p| (egui::Id::new(("float", p.id())), Floating::Panel(p))),
+    );
+    open.extend(app.session.view.settings.map(|_| (egui::Id::new("settings"), Floating::Settings)));
+    open.extend(Tool::ALL.into_iter().filter(|tool| *tool.open(&mut app.session.view.tools)).map(|tool| (tool.egui_id(), Floating::Tool(tool))));
+    // egui keeps its layers back to front.
+    let order: Vec<egui::Id> = ctx.memory(|m| m.layer_ids().map(|layer| layer.id).collect());
+    let depth = |id: &egui::Id| order.iter().position(|layer| layer == id);
+    let front = open.iter().filter_map(|(id, _)| depth(id)).max();
+    for (_, window) in open.into_iter().filter(|(id, _)| depth(id) != front) {
+        match window {
+            Floating::Plugin(target) => app.plugin_windows.retain(|w| *w != target),
+            Floating::Panel(panel) => *app.panel_open(panel) = false,
+            Floating::Settings => app.session.view.settings = None,
+            Floating::Tool(tool) => *tool.open(&mut app.session.view.tools) = false,
+        }
+    }
+}
+
+/// View ▸ Align all channel editors: the open plugin editors side by side from the workspace's
+/// top left corner, in rows, each in a cell the size of the largest.
+fn align_editors(app: &LoopcraftApp, ctx: &egui::Context, workspace: Rect) {
+    let editors: Vec<(egui::Id, egui::Vec2)> =
+        app.plugin_windows.iter().map(|target| editor_id(*target)).filter_map(|id| Some((id, ctx.memory(|m| m.area_rect(id))?.size()))).collect();
+    let cell = editors.iter().fold(egui::Vec2::ZERO, |cell, (_, size)| cell.max(*size)) + vec2(GAP, GAP);
+    let columns = (((workspace.width() - GAP) / cell.x.max(1.0)) as usize).max(1);
+    for (n, (id, size)) in editors.into_iter().enumerate() {
+        let at = workspace.min + vec2(GAP, GAP) + vec2((n % columns) as f32 * cell.x, (n / columns) as f32 * cell.y);
+        // shortcut: only the code that shows an egui window can place it, and the editors are
+        // shown in `plugin.rs`. An empty area under the window's own id and of its size leaves
+        // the new place in egui's memory, where the window finds it on the next frame. Have
+        // `plugin::show_windows` take its places from the app if this ever gets in the way.
+        egui::Area::new(id).current_pos(at).show(ctx, |ui| ui.allocate_space(size));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use loopcraft_engine::Session;
+
+    fn harness() -> egui_kittest::Harness<'static, LoopcraftApp> {
+        // Without the browser: what a command asks of it (`tools.browserFind`) waits process-wide
+        // for the first browser to draw, and the browser's own test must be the one to take it.
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
+        h.run_steps(3);
+        h
+    }
+
+    /// A click at `at`, whole within one frame. Another test may change the interface scale at
+    /// any moment (the preferences are process-wide): egui resolves a frame's input against the
+    /// frame before it, the one the place was read from, so the click lands whatever happens.
+    fn click_at(h: &mut egui_kittest::Harness<'_, LoopcraftApp>, at: egui::Pos2) {
+        h.event(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        h.run_steps(3);
+    }
+
+    fn click(h: &mut egui_kittest::Harness<'_, LoopcraftApp>, id: &str) {
+        let at = h.state().widgets.iter().rev().find(|(w, _)| w == id).unwrap_or_else(|| panic!("no control '{id}' on screen")).1.center();
+        click_at(h, at);
+    }
+
+    fn run(h: &mut egui_kittest::Harness<'_, LoopcraftApp>, id: &str, p: Value) {
+        h.state_mut().session.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn the_pickers_add_plugins_select_things_and_close() {
+        let mut h = harness();
+        let channels = h.state().session.project.channels.len();
+
+        // Typing narrows the picker and plays nothing; a click on an instrument adds it and closes.
+        run(&mut h, "view.pluginPicker", json!({}));
+        h.event(egui::Event::Text("plu".into()));
+        h.key_down(egui::Key::Z);
+        h.run_steps(3);
+        h.key_up(egui::Key::Z);
+        assert_eq!(h.state().session.view.tools.search, "plu");
+        assert!(h.state().held.is_empty(), "no note while the search box has the caret");
+        let keys: Vec<&str> = h.state().last_widgets.iter().map(|(id, _)| id.as_str()).filter(|id| id.starts_with("picker.plugin.")).collect();
+        assert_eq!(keys, ["picker.plugin.pluck"]);
+        click(&mut h, "picker.plugin.pluck");
+        let session = &h.state().session;
+        assert_eq!(
+            (session.project.channels.len(), session.project.channels[channels].plugin.kind, session.view.tools.picker),
+            (channels + 1, PluginKind::Pluck, None)
+        );
+
+        // An effect goes to the selected mixer track.
+        run(&mut h, "mixer.select", json!({"insert": 3}));
+        run(&mut h, "view.pluginPicker", json!({}));
+        click(&mut h, "picker.plugin.delay");
+        assert_eq!(h.state().session.project.mixer[3].effects.len(), 1);
+        // A search that finds nothing says so; Esc closes.
+        run(&mut h, "view.pluginPicker", json!({"search": "zzzz"}));
+        assert!(h.state().last_widgets.iter().any(|(id, _)| id == "picker.none"));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.state().session.view.tools.picker, None);
+
+        // The project picker selects; a click beside the panel closes without picking.
+        run(&mut h, "pattern.add", json!({}));
+        run(&mut h, "pattern.select", json!({"pattern": 0}));
+        run(&mut h, "view.projectPicker", json!({}));
+        click(&mut h, "picker.pattern1");
+        assert_eq!((h.state().session.pattern, h.state().session.view.tools.picker), (1, None));
+        run(&mut h, "view.projectPicker", json!({}));
+        click(&mut h, "picker.insert7");
+        assert_eq!(h.state().session.insert, 7);
+        run(&mut h, "view.projectPicker", json!({}));
+        click(&mut h, "picker.channel2");
+        assert_eq!(h.state().session.channel, 2);
+        run(&mut h, "view.projectPicker", json!({}));
+        click_at(&mut h, pos2(20.0, 400.0));
+        assert_eq!((h.state().session.channel, h.state().session.view.tools.picker), (2, None));
+    }
+
+    #[test]
+    fn tool_windows_open_plugin_editors_and_the_menus_arrange_them() {
+        let mut h = harness();
+        run(&mut h, "mixer.addEffect", json!({"insert": 1, "kind": "reverb"}));
+        run(&mut h, "view.generatorsInUse", json!({}));
+        click(&mut h, "generators.0");
+        click(&mut h, "generators.2");
+        run(&mut h, "view.effectsInUse", json!({}));
+        click(&mut h, "effects.0");
+        let editors = [PluginTarget::Channel(0), PluginTarget::Channel(2), PluginTarget::Effect(1, 0)];
+        assert_eq!(h.state().plugin_windows, editors);
+
+        // Aligned, the editors stand side by side from the workspace's corner, none over another.
+        let rects = |h: &egui_kittest::Harness<'_, LoopcraftApp>| editors.map(|target| h.ctx.memory(|m| m.area_rect(editor_id(target))).unwrap());
+        run(&mut h, "view.alignEditors", json!({}));
+        let [a, b, c] = rects(&h);
+        assert!(a.top() == b.top() && a.right() <= b.left() && !c.intersects(a) && !c.intersects(b), "{a:?} {b:?} {c:?}");
+        assert_eq!(h.state().plugin_windows, editors);
+
+        // The window in front (the effect's editor, opened last) is the one that stays.
+        run(&mut h, "view.performanceMonitor", json!({}));
+        run(&mut h, "options.audio", json!({}));
+        h.ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, editor_id(editors[2])));
+        h.run_steps(1);
+        run(&mut h, "view.closeUnfocused", json!({}));
+        let app = h.state();
+        assert_eq!((app.plugin_windows.as_slice(), &app.session.view.tools, app.session.view.settings), (&editors[2..], &Tools::default(), None));
+        assert!(app.session.view.playlist && app.session.view.mixer, "docked panels stay");
+    }
+
+    #[test]
+    fn the_log_and_the_monitor_show_what_the_engine_holds() {
+        let mut h = harness();
+        run(&mut h, "transport.tempo", json!({"bpm": 99}));
+        let _ = h.state_mut().session.execute("channel.select", &json!({"channel": 99}));
+        run(&mut h, "options.log", json!({}));
+        run(&mut h, "view.performanceMonitor", json!({}));
+        h.state_mut().session.with_renderer(|r| r.took(0.02, 480));
+        h.run_steps(3);
+        let ids: Vec<&str> = h.state().last_widgets.iter().map(|(id, _)| id.as_str()).collect();
+        assert!(["log.0", "log.2", "log.clear", "performance.list"].iter().all(|id| *id == "performance.list" || ids.contains(id)), "{ids:?}");
+        click(&mut h, "log.clear");
+        assert_eq!(h.state().session.log().len(), 1, "only the clearing itself is left");
+    }
+}

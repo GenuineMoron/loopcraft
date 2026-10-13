@@ -26,15 +26,23 @@ pub fn start(document: &Document, renderer: Arc<Mutex<Renderer>>) -> Result<(), 
     let node = context.create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(BLOCK, 0, 2)?;
     let mut stereo: Vec<f32> = Vec::new();
     let mut channel: Vec<f32> = Vec::new();
+    // The page's clock, in milliseconds: how the renderer learns its load (`std::time` has no clock here).
+    let clock = web_sys::window().and_then(|w| w.performance());
     let on_audio = Closure::<dyn FnMut(AudioProcessingEvent)>::new(move |event: AudioProcessingEvent| {
         let Ok(out) = event.output_buffer() else { return };
         stereo.clear();
         stereo.resize(out.length() as usize * 2, 0.0);
         // The UI and this callback share the browser's one thread, so the lock is free; if it
         // ever isn't, play silence rather than wait.
+        let now = || clock.as_ref().map_or(0.0, web_sys::Performance::now);
+        let started = now();
+        let mut render = |r: &mut Renderer| {
+            r.render(&mut stereo);
+            r.took((now() - started) / 1000.0, stereo.len() / 2);
+        };
         match renderer.try_lock() {
-            Ok(mut r) => r.render(&mut stereo),
-            Err(TryLockError::Poisoned(p)) => p.into_inner().render(&mut stereo),
+            Ok(mut r) => render(&mut r),
+            Err(TryLockError::Poisoned(p)) => render(&mut p.into_inner()),
             Err(TryLockError::WouldBlock) => {}
         }
         for c in 0..2 {

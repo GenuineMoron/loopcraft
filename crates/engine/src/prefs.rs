@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, text};
-use crate::{COMMANDS as ALL, Error, Result, Session, Theme, autosave};
+use crate::{COMMANDS as ALL, Error, Result, Session, Theme, autosave, views};
 
 pub const COMMANDS: &[Command] = &[
     cmd("options.get", "Read the preferences", "", "", "", |s, _| Ok(json!(s.prefs()))),
@@ -24,7 +24,7 @@ pub const COMMANDS: &[Command] = &[
         "",
         "any of: theme (slate|dark|light), metronome, typing_keyboard, record_audio, output_device, input_device ('' = system default), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5), autosave_secs (5–3600), default_tempo (10–522), \
-         midi_inputs (names of the MIDI input ports to listen to), shortcuts (see options.shortcut)",
+         midi_inputs (names of the MIDI input ports to listen to), shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars)",
         set,
     ),
     cmd("options.reset", "Reset preferences to defaults", "", "", "", |s, _| commit(s, Prefs::default())),
@@ -109,6 +109,8 @@ pub struct Prefs {
     pub midi_inputs: BTreeSet<String>,
     /// Keyboard shortcuts that differ from the commands' own: command id to shortcut; empty is none.
     pub shortcuts: BTreeMap<String, String>,
+    /// The toolbar groups that are not shown, by id (see [`views::TOOLBARS`]).
+    pub hidden_toolbars: BTreeSet<String>,
 }
 
 impl Default for Prefs {
@@ -127,6 +129,7 @@ impl Default for Prefs {
             default_tempo: f64::from(Project::default().tempo),
             midi_inputs: BTreeSet::new(),
             shortcuts: BTreeMap::new(),
+            hidden_toolbars: BTreeSet::new(),
         }
     }
 }
@@ -172,6 +175,7 @@ impl Prefs {
             .into_iter()
             .filter_map(|(id, keys)| Some((own_shortcut(&id).map(|_| id)?, if keys.is_empty() { keys } else { spelled(&keys)? })))
             .collect();
+        self.hidden_toolbars.retain(|id| views::TOOLBARS.iter().any(|group| group.0 == id));
         self
     }
 
@@ -210,6 +214,11 @@ pub fn stored() -> Prefs {
 /// the menus both ask here, so what a menu shows is what the keyboard does.
 pub fn shortcut_of(id: &str) -> String {
     with(|prefs| prefs.shortcut_of(id).to_string())
+}
+
+/// Whether the toolbar shows the group `id` (View ▸ Toolbars).
+pub fn toolbar_shown(id: &str) -> bool {
+    with(|prefs| !prefs.hidden_toolbars.contains(id))
 }
 
 fn store(prefs: Option<Prefs>) {
@@ -346,6 +355,23 @@ mod tests {
         assert!(stored().shortcuts.is_empty(), "the reset is on disk too");
     }
 
+    /// Part of the one test below.
+    fn toolbars(s: &mut Session) {
+        s.execute("options.reset", &json!({})).unwrap();
+        let group = |s: &mut Session, p: Value| s.execute("view.toolbars", &p);
+        assert!(views::TOOLBARS.iter().all(|group| toolbar_shown(group.0)));
+        assert_eq!(group(s, json!({"group": "snap"})).unwrap(), json!({"group": "snap", "shown": false, "hidden": ["snap"]}));
+        assert!(!toolbar_shown("snap") && toolbar_shown("tempo") && !s.view.tools.toolbars, "a group is hidden without opening the list");
+        group(s, json!({"group": "tempo", "shown": false})).unwrap();
+        store(None);
+        assert_eq!(json!(stored().hidden_toolbars), json!(["snap", "tempo"]), "and a later run finds it on disk");
+        assert_eq!(group(s, json!({"group": "snap"})).unwrap()["shown"], true);
+        assert!(toolbar_shown("snap") && !toolbar_shown("tempo"));
+        // A group that does not exist is an error from the command, and is dropped from a file.
+        assert!(matches!(group(s, json!({"group": "nope"})), Err(Error::BadParam(_))));
+        assert_eq!(s.execute("options.set", &json!({"hidden_toolbars": ["nope", "length"]})).unwrap()["hidden_toolbars"], json!(["length"]));
+    }
+
     /// One test: the preferences are process-global state.
     #[test]
     fn preferences_round_trip_clamp_and_survive_bad_input() {
@@ -361,7 +387,7 @@ mod tests {
         let wanted = json!({
             "theme": "light", "metronome": true, "typing_keyboard": false, "record_audio": true, "output_device": "Speakers", "input_device": "Mic",
             "buffer_size": 256, "sample_rate": 44100, "ui_scale": 1.25, "autosave_secs": 60, "default_tempo": 96.0,
-            "midi_inputs": ["Keys", "Pads"], "shortcuts": {"file.save": "Ctrl+K"},
+            "midi_inputs": ["Keys", "Pads"], "shortcuts": {"file.save": "Ctrl+K"}, "hidden_toolbars": ["snap"],
         });
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
         assert_eq!(s.execute("options.get", &json!({})).unwrap(), wanted);
@@ -431,6 +457,7 @@ mod tests {
         }
 
         shortcuts(&mut next);
+        toolbars(&mut next);
         assert_eq!(next.execute("options.reset", &json!({})).unwrap(), json!(Prefs::default()));
         assert_eq!((next.view.theme, serde_json::from_slice::<Prefs>(&std::fs::read(&path).unwrap()).unwrap()), (Theme::Slate, Prefs::default()));
         std::fs::remove_file(&path).unwrap();

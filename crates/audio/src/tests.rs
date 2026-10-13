@@ -839,3 +839,39 @@ fn every_effect_is_finite_at_default_and_extreme_settings_and_the_master_stays_w
         }
     }
 }
+
+#[test]
+fn the_metronome_accents_the_bar_of_the_time_signature() {
+    for (beats_per_bar, beat_unit, bar_frames) in [(3, 4, 12000), (6, 8, 12000), (4, 4, 16000)] {
+        let p = Project { tempo: 120.0, beats_per_bar, beat_unit, ..Project::default() };
+        let mut r = Renderer::new(Arc::new(p), bank(), 8000.0);
+        r.metronome = true;
+        r.play();
+        // Two bars and the downbeat of the third, through the pattern's loop point.
+        r.advance(2 * bar_frames + 8);
+        let mut starts: Vec<(usize, bool)> = r.clicks.iter().map(|c| (c.0, c.2 > 1000.0)).collect();
+        // A click that lands on the loop point may be counted on both sides of it.
+        starts.dedup_by(|a, b| a.0.abs_diff(b.0) < 4);
+        let accents: Vec<usize> = starts.iter().filter(|c| c.1).map(|c| c.0).collect();
+        assert_eq!(accents.len(), 3, "{beats_per_bar}/{beat_unit}: {starts:?}");
+        assert!(accents.iter().enumerate().all(|(bar, at)| at.abs_diff(bar * bar_frames) < 4), "{beats_per_bar}/{beat_unit}: a bar apart, {accents:?}");
+        assert_eq!(starts.len(), 2 * beats_per_bar as usize + 1, "{beats_per_bar}/{beat_unit}: a click on every beat of the signature");
+    }
+}
+
+#[test]
+fn the_host_reports_how_long_a_block_took() {
+    let mut r = Renderer::new(Arc::new(Project::default()), bank(), 48000.0);
+    // Half of the 10 ms the block plays for.
+    r.took(0.005, 480);
+    assert!((r.load.peak - 0.5).abs() < 1e-6 && r.load.average > 0.0 && r.load.average < 0.5 && r.load.block == 480);
+    for _ in 0..200 {
+        r.took(0.001, 480);
+    }
+    assert!((r.load.average - 0.1).abs() < 0.01, "the average settles: {}", r.load.average);
+    assert!(r.load.peak > 0.2 && r.load.peak < 0.5, "the peak falls back slowly: {}", r.load.peak);
+    // A clock that went wrong and an empty block are no load, never a NaN.
+    r.took(f64::NAN, 0);
+    r.took(f64::INFINITY, 0);
+    assert!(r.load.average.is_finite() && r.load.peak.is_finite());
+}

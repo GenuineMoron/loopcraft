@@ -9,7 +9,7 @@ use loopcraft_project::{ClipSource, Project};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
-use crate::{BEAT, LoopcraftApp, rack, snap, widgets};
+use crate::{LoopcraftApp, rack, snap, widgets};
 
 const PICK_W: f32 = 124.0;
 const HEAD_W: f32 = 112.0;
@@ -330,7 +330,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let tick_of = |x: f32| scroll + (x - grid.left()) / ppt;
     let y_of = |track: usize| grid.top() + track as f32 * TRACK_H - scroll_y;
     let track_of = |y: f32| (((y - grid.top() + scroll_y) / TRACK_H).max(0.0) as usize).min(project.tracks.len().saturating_sub(1));
-    let snap_to = app.snap_grid(BEAT, bar);
+    let snap_to = app.snap_grid(project.beat_ticks(), bar);
     // The grid line nearest a pointer position.
     let nearest = |x: f32| snap(tick_of(x) + snap_to as f32 / 2.0, snap_to);
 
@@ -350,7 +350,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         if bar as f32 * ppt > 28.0 {
             for beat in 1..project.beats_per_bar {
-                let bx = x_of((b * bar + beat * BEAT) as f32);
+                let bx = x_of((b * bar + beat * project.beat_ticks()) as f32);
                 g.line_segment([pos2(bx, grid.top()), pos2(bx, grid.bottom())], line(t::GRID_LINE()));
             }
         }

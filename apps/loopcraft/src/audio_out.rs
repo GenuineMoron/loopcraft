@@ -64,7 +64,13 @@ fn stream<T: SizedSample + FromSample<f32>>(
             move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
                 signals.block.store(u32::try_from(out.len() / channels).unwrap_or(u32::MAX), Ordering::Relaxed);
                 stereo.resize(out.len() / channels * 2, 0.0);
-                renderer.lock().unwrap_or_else(PoisonError::into_inner).render(&mut stereo);
+                {
+                    // Timed from before the lock: waiting for it is part of the audio thread's load.
+                    let started = std::time::Instant::now();
+                    let mut renderer = renderer.lock().unwrap_or_else(PoisonError::into_inner);
+                    renderer.render(&mut stereo);
+                    renderer.took(started.elapsed().as_secs_f64(), stereo.len() / 2);
+                }
                 for (frame, s) in out.chunks_mut(channels).zip(stereo.chunks_exact(2)) {
                     for (c, o) in frame.iter_mut().enumerate() {
                         let v = match (channels, c) {

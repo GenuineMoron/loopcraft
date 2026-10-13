@@ -81,6 +81,20 @@ pub struct Renderer {
     clicks: Vec<(usize, f32, f32)>,
     /// A file being auditioned from the browser, and how far into it we are (in its frames).
     preview: Option<(Arc<AudioBuffer>, f64)>,
+    /// How busy the audio thread is, as the host reports it (see [`Renderer::took`]).
+    pub load: Load,
+}
+
+/// How hard the audio thread works: the time a block took to render over the time it plays for
+/// (above 1 the output drops out). The engine has no clock, so the host measures.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Load {
+    /// Smoothed over the last blocks.
+    pub average: f32,
+    /// The worst recent block; it falls back slowly.
+    pub peak: f32,
+    /// Frames in the last block.
+    pub block: usize,
 }
 
 impl Renderer {
@@ -111,6 +125,7 @@ impl Renderer {
             metronome: false,
             clicks: Vec::new(),
             preview: None,
+            load: Load::default(),
         }
     }
 
@@ -190,6 +205,13 @@ impl Renderer {
 
     pub fn voice_count(&self) -> usize {
         self.voices.len()
+    }
+
+    /// The host's report on the block it just rendered: `secs` on its clock for `frames` of audio.
+    pub fn took(&mut self, secs: f64, frames: usize) {
+        let ratio = (secs * f64::from(self.sample_rate) / frames.max(1) as f64) as f32;
+        let ratio = if ratio.is_finite() { ratio.clamp(0.0, 100.0) } else { 0.0 };
+        self.load = Load { average: self.load.average + (ratio - self.load.average) * 0.1, peak: ratio.max(self.load.peak * 0.999), block: frames };
     }
 
     fn ticks_per_sample(&self) -> f64 {
@@ -312,7 +334,7 @@ impl Renderer {
             let n = (frames - frame).min(left);
             let t1 = self.pos + n as f64 * tps;
             if self.metronome {
-                let (beat, bar) = (f64::from(PPQ), f64::from(self.project.bar_ticks()));
+                let (beat, bar) = (f64::from(self.project.beat_ticks()), f64::from(self.project.bar_ticks()));
                 let mut at = (self.pos / beat).ceil() * beat;
                 while at < t1 {
                     self.clicks.push((frame + ((at - self.pos) / tps) as usize, 0.0, if at % bar == 0.0 { 1760.0 } else { 880.0 }));
