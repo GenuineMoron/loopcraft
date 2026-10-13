@@ -267,8 +267,9 @@ impl Session {
         if self.song_mode { PlayMode::Song } else { PlayMode::Pattern(self.pattern) }
     }
 
-    /// Pushes the project, sample bank and play mode to the renderer. Stretched sampler audio the
-    /// project newly asks for follows from a worker: until it is there, the renderer plays what it has.
+    /// Pushes the project, sample bank and play mode to the renderer. Stretched sampler audio and
+    /// reverb impulse responses the project newly asks for follow from a worker: until they are
+    /// there, the renderer plays what it has.
     pub(crate) fn sync(&mut self) {
         let last = |len: usize| len.saturating_sub(1);
         self.pattern = self.pattern.min(last(self.project.patterns.len()));
@@ -276,16 +277,16 @@ impl Session {
         self.insert = self.insert.min(last(self.project.mixer.len()));
         let (project, bank, mode, metronome, loop_range) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome, self.loop_range);
         let lead_in = self.lead_in();
-        let stretched = self.with_renderer(|r| {
+        let (stretched, impulses) = self.with_renderer(|r| {
             r.metronome = metronome;
             r.lead_in = lead_in;
             r.set_loop(loop_range);
             r.set_project(project.clone());
             r.set_bank(bank.clone());
             r.mode = mode;
-            r.stretched()
+            (r.stretched(), r.impulses())
         });
-        if !stretched.fits(&project, &bank) {
+        if !stretched.fits(&project, &bank) || !impulses.fits(&project) {
             stretch::restretch(&self.restretch, &self.renderer, project, bank);
         }
     }

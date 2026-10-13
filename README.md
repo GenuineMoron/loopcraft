@@ -85,14 +85,15 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   (a tempo curve moves the song and its export; an instrument knob moves from note to note).
 - **Mix** on a master and twenty insert tracks: faders, pan, mute, solo, meters, ten effect slots each,
   sends from any track to any other, and sidechain compression keyed from another track.
-- **Ten instruments** (sampler with regions, loop points and tempo-synced time-stretch, three-oscillator synth, drum synth,
-  plucked string, FM synth, super saw, wavetable synth, additive synth, SoundFont 2 player, and a slicer that
-  chops a loop at equal parts or at its hits and lays the slices out as notes)
-  and **twenty effects** (reverb, ping-pong delay,
-  equalizer, five-band parametric EQ with a draggable curve, compressor, three-band multiband compressor,
-  noise gate, transient shaper, limiter, filter, distortion with soft, tube and hard curves, chorus, flanger,
-  phaser, vibrato, bitcrusher, ring modulator, tremolo, tempo-synced auto-pan, stereo widener), each with
-  factory presets.
+- **Twelve instruments** (sampler with regions, loop points and tempo-synced time-stretch, three-oscillator synth, drum synth,
+  a bass line synth with a resonant ladder filter, accents and slides, an analog-style drum machine with eleven
+  pieces across the keys, plucked string, FM synth, super saw, wavetable synth, additive synth, SoundFont 2 player,
+  and a slicer that chops a loop at equal parts or at its hits and lays the slices out as notes)
+  and **twenty-four effects** (reverb, a convolution reverb with synthesised rooms, halls, plates and springs,
+  ping-pong delay, equalizer, five-band parametric EQ with a draggable curve, compressor, three-band multiband
+  compressor, noise gate, transient shaper, limiter, filter, distortion with soft, tube and hard curves, chorus,
+  flanger, phaser, vibrato, pitch shifter, frequency shifter, bitcrusher, ring modulator, tremolo, tempo-synced
+  auto-pan, a stereo imager with width, pan, phase and mono bass, and a spectrum analyser), each with factory presets.
 - **Browse your sounds:** add folders to the browser, click a file to hear it, double-click to load it,
   search everything with Ctrl+F and star your favourites.
   The sampler reads WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC and CAF.

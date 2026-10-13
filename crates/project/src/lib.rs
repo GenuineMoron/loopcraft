@@ -9,7 +9,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 mod plugins;
-pub use plugins::{ParamDesc, Plugin, PluginKind, additive, auto_pan, drum, multiband, osc3, parametric_eq, sampler, slicer, soundfont, wavetable};
+pub use plugins::{
+    ParamDesc, Plugin, PluginKind, additive, analyser, auto_pan, bass_line, convolution, drum, drum_machine, freq_shifter, imager, multiband, osc3,
+    parametric_eq, pitch_shifter, sampler, slicer, soundfont, wavetable,
+};
 
 /// Ticks per quarter note.
 pub const PPQ: u32 = 96;

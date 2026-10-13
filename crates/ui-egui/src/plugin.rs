@@ -2,10 +2,11 @@
 //! knob (or a stepped selector) per entry of the plugin's parameter table. A plugin that plays a
 //! file adds a display of it to click on: the sampler its waveform with the play and loop regions,
 //! the slicer its waveform with the cuts, the SoundFont player the preset it plays. The parametric
-//! equalizer adds its response curve with a handle per band.
+//! equalizer adds its response curve with a handle per band, the spectrum analyser what it measures.
 
 use egui::{Align2, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_project::{Plugin, PluginKind, parametric_eq as peq, sampler, soundfont};
+use loopcraft_dsp::gain_to_db;
+use loopcraft_project::{Plugin, PluginKind, analyser, parametric_eq as peq, sampler, soundfont};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
@@ -82,14 +83,14 @@ fn set_param(app: &mut LoopcraftApp, target: PluginTarget, id: &str, param: &str
 
 fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Plugin) {
     let params = plugin.kind.params();
-    let (filed, eq) = (plugin.kind.takes_sample(), plugin.kind == PluginKind::ParametricEq);
+    let (filed, eq, measured) = (plugin.kind.takes_sample(), plugin.kind == PluginKind::ParametricEq, plugin.kind == PluginKind::Analyser);
     // The equalizer's table is a row per property, so each column of knobs is a band.
     let columns = if eq { peq::BANDS } else { COLUMNS };
     let rows = params.len().div_ceil(columns);
     // What sits between the preset row and the knobs.
     let display = if filed {
         WAVE_H + 6.0
-    } else if eq {
+    } else if eq || measured {
         EQ_H + 6.0
     } else {
         0.0
@@ -165,8 +166,12 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
             app.exec("channel.sample", json!({"channel": i, "path": path}));
         }
     }
+    let plot = Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, EQ_H));
     if eq {
-        equalizer(app, ui, Rect::from_min_size(pos2(rect.left() + 6.0, top), vec2(rect.width() - 12.0, EQ_H)), target, &tag, plugin);
+        equalizer(app, ui, plot, target, &tag, plugin);
+    }
+    if measured && let PluginTarget::Effect(insert, slot) = target {
+        spectrum(app, ui, plot, (insert, slot), plugin);
     }
     top += display;
 
@@ -247,22 +252,64 @@ fn slice_marks(p: &egui::Painter, rect: Rect, slices: &[(usize, usize)], frames:
     }
 }
 
-/// The parametric equalizer's display: the summed response of its bands, and a handle per band
-/// to drag (frequency across, gain up and down; the wheel or Shift+drag sets Q).
-fn equalizer(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, target: PluginTarget, tag: &str, plugin: &Plugin) {
-    let p = ui.painter().clone();
-    widgets::lcd(&p, rect, "", 10.0, t::TEXT(), Align2::LEFT_TOP);
-    let plot = rect.shrink(9.0);
-    let octaves = (EQ_HZ.1 / EQ_HZ.0).log2();
-    let hz_at = |fraction: f32| EQ_HZ.0 * 2f32.powf(octaves * fraction.clamp(0.0, 1.0));
-    let x_of = |hz: f32| plot.left() + plot.width() * (hz / EQ_HZ.0).log2() / octaves;
-    let y_of = |db: f32| plot.center().y - (db / EQ_DB).clamp(-1.0, 1.0) * plot.height() / 2.0;
+fn grid(strength: f32) -> Stroke {
+    line(t::TEXT_DIM().gamma_multiply(strength))
+}
 
-    let grid = |strength: f32| line(t::TEXT_DIM().gamma_multiply(strength));
+/// The frequency axis the equalizer and the analyser share: draws the display's face in `rect`
+/// with a line and a label per decade, and returns the plot inside it and where a frequency
+/// falls across that.
+fn hz_axis(p: &egui::Painter, rect: Rect) -> (Rect, impl Fn(f32) -> f32) {
+    widgets::lcd(p, rect, "", 10.0, t::TEXT(), Align2::LEFT_TOP);
+    let plot = rect.shrink(9.0);
+    let x_of = move |hz: f32| plot.left() + plot.width() * (hz / EQ_HZ.0).log2() / (EQ_HZ.1 / EQ_HZ.0).log2();
     for (hz, label) in [(100.0, "100"), (1000.0, "1k"), (10000.0, "10k")] {
         p.vline(x_of(hz), plot.y_range(), grid(0.22));
         p.text(pos2(x_of(hz) + 3.0, rect.bottom() - 2.0), Align2::LEFT_BOTTOM, label, font(8.5), t::TEXT_DIM());
     }
+    (plot, x_of)
+}
+
+/// The spectrum analyser's display: the level by frequency of what passes through the effect,
+/// as the renderer last measured it, from full scale at the top down over the effect's range.
+fn spectrum(app: &LoopcraftApp, ui: &Ui, rect: Rect, (insert, slot): (usize, usize), plugin: &Plugin) {
+    let p = ui.painter().clone();
+    let (plot, x_of) = hz_axis(&p, rect);
+    let range = plugin.get(analyser::RANGE);
+    let y_of = |db: f32| plot.top() - (db / range).clamp(-1.0, 0.0) * plot.height();
+    for db in (1..).map(|n| n as f32 * -20.0).take_while(|db| *db > -range) {
+        p.hline(plot.x_range(), y_of(db), grid(0.22));
+        p.text(pos2(rect.left() + 3.0, y_of(db) - 1.0), Align2::LEFT_BOTTOM, format!("{db:.0}"), font(8.5), t::TEXT_DIM());
+    }
+    let (levels, rate) = app.session.with_renderer(|r| (r.spectrum(insert, slot).map(<[f32]>::to_vec), r.sample_rate()));
+    let Some(levels) = levels else { return };
+    let bin_hz = rate / 2.0 / levels.len().max(1) as f32;
+    // A point per bin where the bins are sparse; where they crowd, the loudest of each pixel.
+    let mut trace: Vec<Pos2> = Vec::new();
+    for (bin, level) in levels.iter().enumerate().skip(1) {
+        let at = pos2(x_of(bin as f32 * bin_hz), y_of(gain_to_db(*level)));
+        match trace.last_mut() {
+            _ if !plot.x_range().contains(at.x) => {}
+            Some(last) if at.x - last.x < 1.0 => last.y = last.y.min(at.y),
+            _ => trace.push(at),
+        }
+    }
+    p.add(Shape::line(trace, Stroke::new(1.5, t::LED())));
+    // The display falls back after the sound has stopped: keep drawing until it is down.
+    if levels.iter().any(|level| gain_to_db(*level) > -range) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The parametric equalizer's display: the summed response of its bands, and a handle per band
+/// to drag (frequency across, gain up and down; the wheel or Shift+drag sets Q).
+fn equalizer(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, target: PluginTarget, tag: &str, plugin: &Plugin) {
+    let p = ui.painter().clone();
+    let (plot, x_of) = hz_axis(&p, rect);
+    let octaves = (EQ_HZ.1 / EQ_HZ.0).log2();
+    let hz_at = |fraction: f32| EQ_HZ.0 * 2f32.powf(octaves * fraction.clamp(0.0, 1.0));
+    let y_of = |db: f32| plot.center().y - (db / EQ_DB).clamp(-1.0, 1.0) * plot.height() / 2.0;
+
     for db in [-12.0, 0.0, 12.0] {
         p.hline(plot.x_range(), y_of(db), grid(if db == 0.0 { 0.5 } else { 0.22 }));
         p.text(

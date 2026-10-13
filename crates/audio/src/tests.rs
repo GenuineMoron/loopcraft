@@ -425,7 +425,7 @@ fn parametric_eq_boosts_and_cuts_where_set() {
         let mut r = l.clone();
         let mut chain = fx::FxChain::default();
         for (l, r) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
-            chain.process(&slot, l, r, &Default::default(), sr, 120.0);
+            chain.process(&slot, l, r, &Default::default(), &Default::default(), sr, 120.0);
         }
         assert_eq!(l, r, "both sides get the same curve");
         loopcraft_dsp::gain_to_db(l[11025..].iter().fold(0.0f32, |m, s| m.max(s.abs())) / 0.25)
@@ -650,7 +650,7 @@ fn through(plugin: Plugin, input: &[f32]) -> [Vec<f32>; 2] {
     let (mut l, mut r) = (input.to_vec(), input.to_vec());
     let mut chain = fx::FxChain::default();
     for (l, r) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
-        chain.process(&slot, l, r, &Default::default(), SR, 120.0);
+        chain.process(&slot, l, r, &Default::default(), &Default::default(), SR, 120.0);
     }
     [l, r]
 }
