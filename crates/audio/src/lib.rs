@@ -51,6 +51,8 @@ pub struct Renderer {
     pos: f64,
     /// The playhead jumped: audio clips under it must start mid-way.
     seeked: bool,
+    /// The song-mode loop region (start, end) in ticks.
+    loop_range: Option<(f64, f64)>,
     voices: Vec<Voice>,
     fx: Vec<FxChain>,
     bufs: Vec<[Vec<f32>; 2]>,
@@ -81,6 +83,7 @@ impl Renderer {
             mode: PlayMode::Pattern(0),
             pos: 0.0,
             seeked: true,
+            loop_range: None,
             voices: Vec::new(),
             fx: Vec::new(),
             bufs: Vec::new(),
@@ -110,6 +113,12 @@ impl Renderer {
 
     pub fn set_bank(&mut self, bank: Arc<SampleBank>) {
         self.bank = bank;
+    }
+
+    /// The region song-mode playback loops over while `looping`; `None` (or an empty range) loops
+    /// the whole song.
+    pub fn set_loop(&mut self, range: Option<(Tick, Tick)>) {
+        self.loop_range = range.filter(|(start, end)| end > start).map(|(start, end)| (f64::from(start), f64::from(end)));
     }
 
     pub fn pos_ticks(&self) -> f64 {
@@ -174,6 +183,15 @@ impl Renderer {
         match self.mode {
             PlayMode::Pattern(i) => Some(f64::from(self.project.pattern_len(i))),
             PlayMode::Song => Some(f64::from(self.project.song_len())).filter(|&l| l > 0.0),
+        }
+    }
+
+    /// Where the playhead goes when it wraps, and where it wraps or ends: the loop region when one
+    /// is set and playback loops in song mode, else the whole pattern or song.
+    fn wrap(&self) -> (f64, Option<f64>) {
+        match self.loop_range.filter(|_| self.looping && self.mode == PlayMode::Song) {
+            Some((start, end)) => (start, Some(end)),
+            None => (0.0, self.end_tick()),
         }
     }
 
@@ -247,12 +265,12 @@ impl Renderer {
         let tps = self.ticks_per_sample();
         let mut frame = 0;
         while self.playing && frame < frames {
-            let end = self.end_tick();
+            let (start, end) = self.wrap();
             if let Some(end) = end
                 && self.pos >= end
             {
                 if self.looping {
-                    self.pos = 0.0;
+                    self.pos = start;
                     self.seeked = true;
                 } else {
                     self.playing = false;
