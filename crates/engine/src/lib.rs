@@ -144,6 +144,8 @@ pub struct View {
     pub composer: composer::State,
     /// The audio editor: the sampler channel it is open on, its selection and its settings.
     pub audio_editor: audioedit::State,
+    /// The playlist's time selection, and what its commands ask of the playlist.
+    pub arrange: arrange::State,
 }
 
 impl Default for View {
@@ -164,6 +166,7 @@ impl Default for View {
             workspace: None,
             composer: composer::State::default(),
             audio_editor: audioedit::State::default(),
+            arrange: arrange::State::default(),
         }
     }
 }
@@ -210,6 +213,8 @@ pub struct Session {
     pub(crate) autosaved: Option<u64>,
     /// Notes cut or copied in the piano roll.
     pub(crate) clipboard: Vec<loopcraft_project::Note>,
+    /// Clips cut or copied in the playlist.
+    pub(crate) clips: arrange::Clipboard,
     /// The commands that ran last, oldest first (Options ▸ Debugging log).
     pub(crate) log: std::collections::VecDeque<views::LogEntry>,
 }
@@ -250,6 +255,7 @@ impl Session {
             taps: Vec::new(),
             autosaved: None,
             clipboard: Vec::new(),
+            clips: arrange::Clipboard::default(),
             log: std::collections::VecDeque::new(),
         };
         s.load_samples();
@@ -382,6 +388,7 @@ impl Session {
         self.dirty = false;
         self.controllers.forget();
         (self.pattern, self.channel, self.insert, self.song_mode, self.loop_range) = (0, 0, 0, false, None);
+        self.view.arrange = arrange::State::default();
         self.load_samples()
     }
 

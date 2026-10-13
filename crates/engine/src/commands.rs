@@ -146,7 +146,14 @@ pub const CORE: &[Command] = &[
     cmd("playlist.addClip", "Add clip", "", "", "track? (0), start (ticks), pattern? | audio (channel index), len? (ticks)", playlist_add_clip),
     cmd("playlist.setClip", "Change clip", "", "", "clip, track?, start?, len?, offset?, muted?", playlist_set_clip),
     cmd("playlist.removeClip", "Delete clip", "", "", "clip", playlist_remove_clip),
-    cmd("playlist.track", "Track settings", "", "", "track, name?, muted?, color? (#rrggbb), locked? (to the content it holds)", playlist_track),
+    cmd(
+        "playlist.track",
+        "Track settings",
+        "",
+        "",
+        "track, name?, muted?, color? (#rrggbb), locked? (to the content it holds), height? (small, normal, large)",
+        playlist_track,
+    ),
     cmd("playlist.resetEmptyTracks", "Reset empty playlist tracks", "Tools/Reset empty playlist tracks", "", "", playlist_reset_empty),
     cmd(
         "automation.add",
@@ -719,10 +726,13 @@ fn playlist_remove_clip(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn playlist_track(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "track")? as usize;
-    let Track { name, color, muted, locked } = s.edit().tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
+    let Track { name, color, muted, locked, height } = s.edit().tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
     set_common(p, name, color, muted)?;
     if let Some(lock) = flag(p, "locked") {
         *locked = lock;
+    }
+    if let Some(tall) = p.get("height") {
+        *height = serde_json::from_value(tall.clone()).map_err(|_| Error::BadParam(format!("height {tall} is not small, normal or large")))?;
     }
     Ok(Value::Null)
 }

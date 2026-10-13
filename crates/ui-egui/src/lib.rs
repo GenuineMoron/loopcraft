@@ -598,6 +598,10 @@ impl LoopcraftApp {
         if on_selection && !self.piano.selected.is_empty() {
             params["indexes"] = json!(self.piano.selected);
         }
+        // The playlist's selection is kept here too.
+        if id == "playlist.zoomSelection" {
+            params["clips"] = json!(self.playlist.selected);
+        }
         // These go by the snap setting, which is kept here.
         if matches!(id, "record.rest" | "tools.dumpScoreLog") {
             params["grid"] = json!(self.snap_grid(STEP, self.session.project.bar_ticks()));
@@ -798,8 +802,8 @@ impl LoopcraftApp {
         // Lent out while the commands run: they borrow the whole app.
         let bound = std::mem::take(&mut self.bound.1);
         for &(shortcut, id) in &bound {
-            // Over the playlist with clips selected, duplicate is the playlist's.
-            if id == "note.duplicate" && self.playlist.hovered && !self.playlist.selected.is_empty() {
+            // Over the playlist, cut, copy, paste and duplicate are the playlist's.
+            if self.playlist.claims(ctx, id) {
                 continue;
             }
             if (typing && !shortcut.modifiers.command) || !ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
