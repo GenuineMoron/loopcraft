@@ -19,6 +19,8 @@ mod controllers;
 mod export;
 pub mod midi;
 mod mixer;
+#[cfg(test)]
+mod perf;
 mod piano;
 mod pianotools;
 mod pickers;
@@ -272,6 +274,8 @@ pub struct LoopcraftApp {
     /// Automation ids and rects of the controls painted this frame / last frame.
     widgets: Vec<(String, Rect)>,
     last_widgets: Vec<(String, Rect)>,
+    /// The ids of the frame before last: the next ones are written into them, not allocated.
+    spare_ids: Vec<String>,
     picker: Option<FilePicker>,
     /// The host window has no system frame: draw the window buttons and handle drag and resize.
     chrome: bool,
@@ -297,8 +301,8 @@ pub struct LoopcraftApp {
     now: f64,
     /// Browser folders the user has closed.
     pub(crate) browser_closed: Vec<&'static str>,
-    /// Listings of the browser folders that are open: name, path and kind of each entry.
-    pub(crate) browser_listing: std::collections::HashMap<String, Vec<(String, String, String)>>,
+    /// Listings of the browser folders that are open.
+    pub(crate) browser_listing: browser::Listing,
     prompt: Option<Prompt>,
     confirm: Option<Confirm>,
     /// The user already answered the unsaved-changes question for the next command.
@@ -347,6 +351,7 @@ impl LoopcraftApp {
             shots: Vec::new(),
             widgets: Vec::new(),
             last_widgets: Vec::new(),
+            spare_ids: Vec::new(),
             picker: None,
             chrome: false,
             styled: false,
@@ -365,7 +370,7 @@ impl LoopcraftApp {
             browser_tab: 0,
             now: 0.0,
             browser_closed: Vec::new(),
-            browser_listing: std::collections::HashMap::new(),
+            browser_listing: browser::Listing::default(),
             prompt: None,
             confirm: None,
             confirmed: false,
@@ -525,7 +530,10 @@ impl LoopcraftApp {
     }
 
     pub(crate) fn register(&mut self, id: &str, rect: Rect) {
-        self.widgets.push((id.to_string(), rect));
+        let mut kept = self.spare_ids.pop().unwrap_or_default();
+        kept.clear();
+        kept.push_str(id);
+        self.widgets.push((kept, rect));
     }
 
     /// Runs a command; an error lands in the hint bar instead of interrupting the user.
@@ -1034,7 +1042,8 @@ impl LoopcraftApp {
             theme::install(ctx);
             self.styled = true;
         }
-        self.last_widgets = std::mem::take(&mut self.widgets);
+        self.spare_ids.extend(self.last_widgets.drain(..).map(|(id, _)| id));
+        std::mem::swap(&mut self.last_widgets, &mut self.widgets);
         self.hint_shown = std::mem::take(&mut self.hint);
         self.session.with_renderer(|r| r.snapshot(&mut self.heard));
         let playing = self.heard.playing;

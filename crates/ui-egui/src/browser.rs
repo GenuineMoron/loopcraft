@@ -6,11 +6,13 @@
 //! SoundFonts, plugins and patterns can be dragged out, onto the channel rack, the playlist or a
 //! mixer track: [`DragPayload`]'s methods here say what a drop does where.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use egui::{Color32, Key, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use loopcraft_engine::{library, presets};
-use loopcraft_project::PluginKind;
+use loopcraft_project::{PluginKind, Project};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
@@ -112,6 +114,49 @@ fn entries(list: &Value) -> Vec<Entry> {
     list.as_array().into_iter().flatten().filter_map(|e| Some((field(e, "name")?, field(e, "path")?, field(e, "kind")?))).collect()
 }
 
+/// The folders on disk that are open, by path, with what was listed in each. `changed` counts the
+/// times one was read, read again or closed: what was made from the listings is good until then.
+#[derive(Default)]
+pub(crate) struct Listing {
+    dirs: HashMap<String, Vec<Entry>>,
+    changed: u64,
+}
+
+impl Listing {
+    fn edit(&mut self) -> &mut HashMap<String, Vec<Entry>> {
+        self.changed += 1;
+        &mut self.dirs
+    }
+}
+
+/// A project by identity: the very same one, not one that reads the same.
+#[derive(Clone)]
+struct Same(Arc<Project>);
+
+impl PartialEq for Same {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Everything the tree is built from while nothing is searched for. For as long as it stays as it
+/// is, so does the tree, and the tree is not built again.
+#[derive(Clone, PartialEq)]
+struct Basis {
+    project: Same,
+    /// The selected pattern, channel and mixer track.
+    selected: [usize; 3],
+    history: (Vec<&'static str>, Vec<&'static str>),
+    /// The revision of the preferences: the plugins on offer, and the favourites among them.
+    prefs: u64,
+    favorites: Vec<String>,
+    folders: Vec<String>,
+    listed: u64,
+    tab: usize,
+    closed: Vec<&'static str>,
+    theme: loopcraft_engine::Theme,
+}
+
 /// The files one search found. The walk through the folders is made once, when the query or the
 /// folders change, never per frame.
 #[derive(Clone, Default)]
@@ -131,6 +176,8 @@ struct State {
     found: Option<Found>,
     /// The file last auditioned and what its decode said about it, for the hint bar.
     info: Option<(String, String)>,
+    /// The tree as last built, and what it was built from.
+    tree: Option<(Basis, Arc<Vec<Node>>)>,
 }
 
 impl State {
@@ -320,8 +367,36 @@ fn file_name(path: &str) -> &str {
     Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path)
 }
 
+/// The tree for the open tab: built when what it shows changes, not every frame. A search asks
+/// the engine as it goes, so its tree is built each time.
+fn tree(app: &mut LoopcraftApp, st: &mut State, favorites: &[String]) -> Arc<Vec<Node>> {
+    let roots = library::folders();
+    if !st.query.trim().is_empty() {
+        return Arc::new(build(app, st, favorites, roots));
+    }
+    let session = &app.session;
+    let basis = Basis {
+        project: Same(Arc::clone(&session.project)),
+        selected: [session.pattern, session.channel, session.insert],
+        history: session.history(),
+        prefs: loopcraft_engine::prefs::revision(),
+        favorites: favorites.to_vec(),
+        folders: roots.clone(),
+        listed: app.browser_listing.changed,
+        tab: app.browser_tab,
+        closed: app.browser_closed.clone(),
+        theme: t::current(),
+    };
+    if let Some((_, nodes)) = st.tree.as_ref().filter(|(of, _)| *of == basis) {
+        return Arc::clone(nodes);
+    }
+    let nodes = Arc::new(build(app, st, favorites, roots));
+    st.tree = Some((basis, Arc::clone(&nodes)));
+    nodes
+}
+
 /// Builds the tree for the open tab; with a search on, only what matches it.
-fn tree(app: &mut LoopcraftApp, st: &mut State, favorites: &[String]) -> Vec<Node> {
+fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Vec<String>) -> Vec<Node> {
     let project = app.session.project.clone();
     let tab = app.browser_tab;
     let mut tree = Tree { nodes: Vec::new(), query: st.query.trim().to_lowercase(), closed: app.browser_closed.clone() };
@@ -408,7 +483,6 @@ fn tree(app: &mut LoopcraftApp, st: &mut State, favorites: &[String]) -> Vec<Nod
                 tree.file("favorite", 2, file_name(path), path, library::kind_of(Path::new(path)));
             }
         }
-        let roots = library::folders();
         if searching {
             if st.found.as_ref().is_none_or(|f| f.query != tree.query || f.roots != roots) {
                 let reply = app.exec("browser.search", json!({"query": tree.query, "limit": MAX_FOUND})).unwrap_or_default();
@@ -424,7 +498,7 @@ fn tree(app: &mut LoopcraftApp, st: &mut State, favorites: &[String]) -> Vec<Nod
             }
         } else {
             for root in &roots {
-                tree.directory(&app.browser_listing, root, file_name(root), 1, true);
+                tree.directory(&app.browser_listing.dirs, root, file_name(root), 1, true);
             }
             tree.fixed("browser.addFolder".into(), 1, Glyph::Add, "Add a folder…", t::TEXT_DIM(), Kind::AddFolder);
         }
@@ -532,8 +606,8 @@ pub(crate) fn reveal(path: &str) -> std::io::Result<()> {
 /// Reads a folder on disk into the tree; one that cannot be read closes.
 fn list(app: &mut LoopcraftApp, path: &str) {
     match app.exec("browser.list", json!({"path": path})) {
-        Some(listed) => app.browser_listing.insert(path.to_string(), entries(&listed["entries"])),
-        None => app.browser_listing.remove(path),
+        Some(listed) => app.browser_listing.edit().insert(path.to_string(), entries(&listed["entries"])),
+        None => app.browser_listing.edit().remove(path),
     };
 }
 
@@ -600,21 +674,21 @@ fn apply(app: &mut LoopcraftApp, st: &mut State, node: &Node, act: Act) {
         }
         (Kind::Dir { path, .. }, Act::Menu("Remove folder")) => {
             app.exec("browser.removeFolder", json!({"path": path}));
-            app.browser_listing.retain(|dir, _| !under(dir, path));
+            app.browser_listing.edit().retain(|dir, _| !under(dir, path));
         }
         // Rescan: everything open under it is read again, and so is the search.
         (Kind::Dir { path, .. }, Act::Menu(_)) => {
-            let open: Vec<String> = app.browser_listing.keys().filter(|dir| under(dir, path)).cloned().collect();
+            let open: Vec<String> = app.browser_listing.dirs.keys().filter(|dir| under(dir, path)).cloned().collect();
             for dir in open {
                 list(app, &dir);
             }
             st.found = None;
         }
         (Kind::Dir { path, .. }, Act::Click | Act::Open | Act::Expand | Act::Collapse) => {
-            let open = app.browser_listing.contains_key(path);
+            let open = app.browser_listing.dirs.contains_key(path);
             if wanted(open) == open {
             } else if open {
-                app.browser_listing.remove(path);
+                app.browser_listing.edit().remove(path);
             } else {
                 list(app, path);
             }
@@ -811,6 +885,33 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tree_that_is_kept_follows_what_it_shows() {
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 800.0)).build_eframe(|_| LoopcraftApp::new(loopcraft_engine::Session::default()));
+        // The rows of the tree as the last frame kept it: (id, whether it is the current one).
+        let rows = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>| {
+            h.run_steps(2);
+            let kept = h.ctx.data(|d| d.get_temp::<State>(State::id())).and_then(|st| st.tree).expect("a tree is kept between frames");
+            kept.1.iter().map(|node| (node.id.clone(), node.current)).collect::<Vec<_>>()
+        };
+        let has = |rows: &[(String, bool)], id: &str, current: bool| rows.contains(&(id.to_string(), current));
+        let before = rows(&mut h);
+        assert!(has(&before, "browser.channel0", true) && has(&before, "browser.channel2", false) && !has(&before, "browser.history.0", true));
+        // The selection moves, the project changes, a section closes, the tab changes: each shows in the next frame.
+        h.state_mut().session.execute("channel.select", &json!({"channel": 2})).unwrap();
+        let selected = rows(&mut h);
+        assert!(has(&selected, "browser.channel2", true) && has(&selected, "browser.channel0", false));
+        h.state_mut().session.execute("channel.step", &json!({"channel": 0, "step": 4})).unwrap();
+        assert!(has(&rows(&mut h), "browser.history.0", true));
+        h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
+        assert!(has(&rows(&mut h), "browser.history.redo0", false));
+        h.state_mut().browser_closed.push("channels");
+        assert!(!rows(&mut h).iter().any(|(id, _)| id.starts_with("browser.channel")));
+        h.state_mut().browser_tab = 2;
+        let plugins = rows(&mut h);
+        assert!(plugins.iter().all(|(id, _)| !id.starts_with("browser.pattern")) && plugins.iter().any(|(id, _)| id.starts_with("browser.plugin.")));
+    }
 
     #[test]
     fn search_takes_the_keyboard_and_the_arrows_walk_the_rows() {

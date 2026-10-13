@@ -6,8 +6,10 @@
 //! An instrument's window ends in a strip that opens on its channel's note settings (polyphony, cut
 //! groups, arpeggiator, echoes, timing, tuning and levels), laid out from their table the same way.
 
+use std::sync::Arc;
+
 use egui::{Align2, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_dsp::gain_to_db;
+use loopcraft_dsp::{AudioBuffer, gain_to_db};
 use loopcraft_project::{ChannelSettings, ParamDesc, Plugin, PluginKind, Project, analyser, parametric_eq as peq, sampler, soundfont};
 use serde_json::{Value, json};
 
@@ -174,7 +176,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Plugin
             })
         } else {
             app.session.sample(&plugin.sample).map(|buf| {
-                waveform(&p, inner, buf.channels.first().map_or(&[][..], Vec::as_slice));
+                waveform(&p, inner, buf);
                 match plugin.kind {
                     PluginKind::Sampler => sample_regions(&p, inner, plugin),
                     _ => slice_marks(&p, inner, &app.session.slice_frames(plugin), buf.frames()),
@@ -439,21 +441,33 @@ fn equalizer(app: &mut LoopcraftApp, ui: &Ui, rect: Rect, target: PluginTarget, 
     }
 }
 
-/// Min/max envelope of `samples` across `rect`.
-pub fn waveform(p: &egui::Painter, rect: Rect, samples: &[f32]) {
-    waveform_from(p, rect, samples, false);
+/// Min/max envelope of the first channel of `buf` across `rect`.
+pub fn waveform(p: &egui::Painter, rect: Rect, buf: &Arc<AudioBuffer>) {
+    waveform_from(p, rect, buf, false);
+}
+
+/// The lowest and highest sample of `buf`'s first channel under each of `columns` pixel columns:
+/// made when a sample is first drawn at a width, not every frame.
+fn envelope(ctx: &egui::Context, buf: &Arc<AudioBuffer>, columns: usize) -> Arc<Vec<(f32, f32)>> {
+    let made = || {
+        let samples = buf.channels.first().map_or(&[][..], Vec::as_slice);
+        let per = (samples.len() / columns).max(1);
+        let column = |chunk: &[f32]| chunk.iter().fold((0.0f32, 0.0f32), |(lo, hi), s| (lo.min(*s), hi.max(*s)));
+        (Arc::clone(buf), Arc::new(samples.chunks(per).take(columns).map(column).collect()))
+    };
+    widgets::cached(ctx, "waveform.envelope", (Arc::as_ptr(buf) as usize, columns), made).1
 }
 
 /// [`waveform`], drawn from the right edge back when `mirrored`: the samples as they play reversed.
-pub fn waveform_from(p: &egui::Painter, rect: Rect, samples: &[f32], mirrored: bool) {
-    let columns = rect.width().max(1.0) as usize;
-    let per = (samples.len() / columns).max(1);
-    for (x, chunk) in samples.chunks(per).take(columns).enumerate() {
-        let (lo, hi) = chunk.iter().fold((0.0f32, 0.0f32), |(lo, hi), s| (lo.min(*s), hi.max(*s)));
+pub fn waveform_from(p: &egui::Painter, rect: Rect, buf: &Arc<AudioBuffer>, mirrored: bool) {
+    let envelope = envelope(p.ctx(), buf, rect.width().max(1.0) as usize);
+    let seen = p.clip_rect().x_range().expand(1.0);
+    let y = |v: f32| rect.center().y - v.clamp(-1.0, 1.0) * rect.height() / 2.0;
+    // The columns in sight, in one go.
+    p.extend(envelope.iter().enumerate().filter_map(|(x, (lo, hi))| {
         let px = if mirrored { rect.right() - 1.0 - x as f32 } else { rect.left() + x as f32 };
-        let y = |v: f32| rect.center().y - v.clamp(-1.0, 1.0) * rect.height() / 2.0;
-        p.line_segment([pos2(px, y(hi) - 0.5), pos2(px, y(lo) + 0.5)], egui::Stroke::new(1.0, t::LED()));
-    }
+        seen.contains(px).then(|| Shape::line_segment([pos2(px, y(*hi) - 0.5), pos2(px, y(*lo) + 0.5)], Stroke::new(1.0, t::LED())))
+    }));
 }
 
 impl LoopcraftApp {

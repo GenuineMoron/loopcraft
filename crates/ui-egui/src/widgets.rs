@@ -23,6 +23,33 @@ pub fn hit(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, sense: Sense, 
     resp
 }
 
+/// Something costly to make that the frames after this one need again (a waveform's envelope, a
+/// pattern's miniature): kept in egui's memory under `name` and `key`, and let go once a whole
+/// frame has passed without it being asked for. A key that names its source by address keeps the
+/// source in the value, so the address cannot pass to another while the entry lives.
+pub fn cached<K, V>(ctx: &egui::Context, name: &'static str, key: K, make: impl FnOnce() -> V) -> V
+where
+    K: std::hash::Hash + Eq + Clone + Send + Sync + 'static,
+    V: Clone + Send + Sync + 'static,
+{
+    type Kept<K, V> = std::collections::HashMap<K, (V, u64)>;
+    let (id, frame) = (egui::Id::new(name), ctx.cumulative_frame_nr());
+    let kept = ctx.data_mut(|d| {
+        let all = d.get_temp_mut_or_default::<Kept<K, V>>(id);
+        all.retain(|_, (_, asked)| *asked + 1 >= frame);
+        all.get_mut(&key).map(|(value, asked)| {
+            *asked = frame;
+            value.clone()
+        })
+    });
+    // Made outside egui's lock: making it may need the context.
+    kept.unwrap_or_else(|| {
+        let made = make();
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Kept<K, V>>(id).insert(key, (made.clone(), frame)));
+        made
+    })
+}
+
 /// A hint that names the shortcut of the command `id` as the user has it bound: `Undo (Ctrl+Z)`,
 /// or the label alone when the command has none.
 pub fn shortcut_hint(label: &str, id: &str) -> String {
@@ -596,6 +623,27 @@ pub fn meter(p: &egui::Painter, rect: Rect, levels: [f32; 2]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_cached_is_made_once_and_let_go_a_frame_after_it_was_last_asked_for() {
+        let (ctx, mut made) = (egui::Context::default(), 0);
+        let mut frame = |ask: bool| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                if ask {
+                    let value = cached(ui.ctx(), "test.cached", 7u8, || {
+                        made += 1;
+                        "made"
+                    });
+                    assert_eq!(value, "made");
+                }
+            });
+            out.textures_delta.clear();
+        };
+        for ask in [true, true, true, false, true, true] {
+            frame(ask);
+        }
+        assert_eq!(made, 2, "made once for the frames that ask one after the other, and again after one that did not");
+    }
 
     #[test]
     fn hints_name_the_bound_shortcut_and_menu_labels_become_ids() {

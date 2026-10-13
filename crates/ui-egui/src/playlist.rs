@@ -509,12 +509,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             menu_buttons.push((i, button));
         }
         if let ClipSource::Pattern { index } = clip.source
-            && let Some(pat) = project.patterns.get(index)
+            && index < project.patterns.len()
         {
             let len = project.pattern_len(index);
-            let notes: Vec<_> = pat.notes.values().flatten().cloned().collect();
             let inner = Rect::from_min_size(pos2(cr.left() - clip.offset as f32 * ppt, cr.top() + 12.0), vec2(len as f32 * ppt, cr.height() - 14.0));
-            rack::mini_notes(&g.with_clip_rect(cr.intersect(grid)), inner, &notes, len, t::TEXT().gamma_multiply(0.85 * ink));
+            rack::mini_notes(&g.with_clip_rect(cr.intersect(grid)), inner, &project, index, None, t::TEXT().gamma_multiply(0.85 * ink));
         }
         if let ClipSource::Audio { channel } = clip.source
             && let Some(buf) = project.channels.iter().find(|c| c.id == channel).and_then(|c| app.session.sample(&c.plugin.sample))
@@ -523,7 +522,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let ticks = buf.frames() as f32 / buf.sample_rate.max(1) as f32 * project.tempo * loopcraft_project::PPQ as f32 / 60.0;
             let inner = Rect::from_min_size(pos2(cr.left() - clip.offset as f32 * ppt, cr.top() + 11.0), vec2((ticks * ppt).max(1.0), cr.height() - 13.0));
             let c = g.with_clip_rect(cr.intersect(grid));
-            crate::plugin::waveform_from(&c, inner, buf.channels.first().map_or(&[][..], Vec::as_slice), clip.audio.reversed);
+            crate::plugin::waveform_from(&c, inner, buf, clip.audio.reversed);
             // The fades: what each takes away is shaded, under the ramp the level follows, with a
             // handle where the ramp reaches full level.
             let top = cr.top() + 11.0;
