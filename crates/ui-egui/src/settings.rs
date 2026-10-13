@@ -200,17 +200,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
         app.settings.devices = None;
         return;
     };
-    let mut open = true;
-    egui::Window::new("Settings")
-        .id(egui::Id::new("settings"))
-        .open(&mut open)
-        .default_pos(workspace.center() - SIZE / 2.0)
-        .constrain_to(workspace)
-        .collapsible(false)
-        .resizable(false)
-        .frame(frame)
-        .show(ctx, |ui| body(app, ui, tab));
-    if !open {
+    if !widgets::window(app, ctx, egui::Id::new("settings"), "Settings", workspace.center() - SIZE / 2.0, workspace, frame, |app, ui| body(app, ui, tab)) {
         app.session.view.settings = None;
     }
 }

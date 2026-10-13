@@ -4,7 +4,7 @@
 //! shows them) and Apply runs the command on what the piano roll's tools act on: the selected
 //! notes, else the time selection, else every note.
 
-use egui::{Key, Rect, Ui, pos2, vec2};
+use egui::{Rect, Ui, pos2, vec2};
 use loopcraft_engine::pianoroll::{Dialog, SHAPES};
 use serde_json::{Map, Value, json};
 
@@ -178,25 +178,14 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     let mut params = shown.params.clone();
     let rows = tool.fields.iter().filter(|field| !matches!(field.2, Input::Fixed)).count();
     let size = vec2(WIDTH, rows as f32 * ROW + FOOT + 34.0);
-    let (mut open, mut done) = (true, None);
-    egui::Window::new(tool.label)
-        // Each tool's window has its own size, which egui remembers by the id.
-        .id(egui::Id::new(("piano.dialog", tool.id)))
-        .open(&mut open)
-        .default_pos(workspace.center() - size / 2.0)
-        .constrain_to(workspace)
-        .collapsible(false)
-        .resizable(false)
-        .frame(frame)
-        .show(ctx, |ui| {
-            let area = pickers::well(ui, size);
-            done = body(app, ui, area, tool, &mut params);
-        });
-    // Enter applies and Escape leaves, unless a number is being typed.
-    if !ctx.egui_wants_keyboard_input() {
-        let pressed = |key: Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
-        done = done.or(pressed(Key::Enter).then_some(true)).or(pressed(Key::Escape).then_some(false));
-    }
+    // Each tool's window has its own size, which egui remembers by the id.
+    let (id, mut done) = (egui::Id::new(("piano.dialog", tool.id)), None);
+    let open = widgets::window(app, ctx, id, tool.label, workspace.center() - size / 2.0, workspace, frame, |app, ui| {
+        let area = pickers::well(ui, size);
+        done = body(app, ui, area, tool, &mut params);
+    });
+    // Enter applies (and Escape leaves, as in every window), unless a number is being typed.
+    done = done.or_else(|| app.entered(ctx, id).then_some(true));
     // A command that refuses its parameters keeps the dialog open on the reason (in the hint bar).
     let closed = match done.filter(|_| open) {
         Some(true) => app.note_tool(tool.command, Value::Object(params.clone())),
@@ -281,7 +270,7 @@ fn number(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, rect: Rect, value: f64,
     let field = inside.add(egui::DragValue::new(&mut typed).range(min..=max).speed(step / 4.0).max_decimals(if step >= 1.0 { 0 } else { 2 }));
     app.register(id, field.rect);
     if field.hovered() {
-        app.hint = "Drag to change, double-click to type a value".into();
+        app.hint = "Drag to change, click to type a value".into();
     }
     let mut to = (typed != value).then_some(typed);
     for (name, caption, x, by) in [("less", "−", rect.left(), -step), ("more", "+", rect.right() - KEY, step)] {

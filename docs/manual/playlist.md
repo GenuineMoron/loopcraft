@@ -71,7 +71,7 @@ Drag the handles at the clip's top corners along the clip to set a fade in and a
 
 ## Tracks
 
-Right-click a track's name.
+Double-click a track's name to rename it. Right-click it for its menu.
 
 | Item | What it does |
 |---|---|
@@ -88,7 +88,8 @@ Right-click a track's name.
   <kbd>Ctrl</kbd>+click clears it.
 - <kbd>Shift</kbd>+drag makes a **time selection**. <kbd>Shift</kbd>+click clears it.
 - Right-click outside a time selection adds a **time marker** there. <kbd>Alt</kbd>+<kbd>T</kbd> adds
-  one at the playhead. Click a marker to jump to it; right-click it to delete it.
+  one at the playhead. Click a marker to jump to it, double-click it to rename it, right-click it
+  to delete it.
 
 ## Time selection
 
@@ -110,7 +111,5 @@ Right-click the selected stretch of the ruler.
 ## Known limits
 
 - No track grouping, and no folding of tracks.
-- Dropping a pattern or a sound on a track's name does nothing: drop it on the grid.
 - Automation clips are covered in [Automation](automation.md).
-- A new marker is named "Marker 1", "Marker 2" and so on; renaming one was not checked for this
-  manual.
+- A new marker is named "Marker 1", "Marker 2" and so on.

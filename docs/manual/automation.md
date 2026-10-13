@@ -45,8 +45,8 @@ The point menu:
 
 ## The automation editor
 
-Open a clip's menu (the triangle at its top right) and choose **Edit curve…** for the curve at full
-size.
+Double-click a clip, or open its menu (the triangle at its top right) and choose **Edit curve…**,
+for the curve at full size.
 
 ![The automation editor with a four-point curve, its tools above and its commands below](images/automation-editor.png)
 

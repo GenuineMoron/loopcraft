@@ -99,7 +99,7 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "ui_click",
             method: "ui.click",
-            description: "Click a control by automation id, or a point (running app only).",
+            description: "Click a control by automation id, or a point; `double` for a double-click. A row scrolled out of sight in a menu or a list is scrolled to first (running app only).",
             properties: r#""id": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"}, "button": {"enum": ["primary", "secondary", "middle"]}, "double": {"type": "boolean"}, MODIFIERS"#,
             required: &[],
         },
@@ -120,8 +120,8 @@ fn tools() -> Vec<Tool> {
         Tool {
             name: "ui_key",
             method: "ui.key",
-            description: "Press a key, e.g. Space, F7, Z with ctrl (running app only).",
-            properties: r#""key": {"type": "string"}, MODIFIERS"#,
+            description: "Press a key, e.g. Space, F7, Z with ctrl; Escape closes the tool window in front and Enter is its primary button. `action` down and up hold a key, e.g. a note of the typing keyboard (running app only).",
+            properties: r#""key": {"type": "string"}, "action": {"enum": ["press", "down", "up"]}, MODIFIERS"#,
             required: &["key"],
         },
         Tool {

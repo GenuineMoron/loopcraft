@@ -164,3 +164,26 @@ pub fn install(ctx: &egui::Context) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_symbol_the_interface_letters_with_has_a_glyph() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        // Fonts set in a pass are there from the next one.
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        }
+        // Every character outside ASCII in the interface's lettering. A symbol that is not here
+        // (a caret, a check mark) is drawn: see `widgets::caret` and `widgets::icon`.
+        let symbols = "\u{b0}\u{b1}\u{b7}\u{d7}\u{e9}\u{2013}\u{2014}\u{2022}\u{2026}\u{2212}\u{2605}";
+        for face in [font(12.0), display(12.0)] {
+            let missing: String = symbols.chars().filter(|c| !ctx.fonts_mut(|fonts| fonts.has_glyph(&face, *c))).collect();
+            assert!(missing.is_empty(), "no glyph for {:?} in {face:?}", missing.escape_unicode().to_string());
+        }
+        assert!(!ctx.fonts_mut(|fonts| fonts.has_glyph(&font(12.0), '\u{25be}')), "the caret is drawn because no font has it");
+    }
+}

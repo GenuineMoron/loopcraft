@@ -17,11 +17,11 @@ From top to bottom of a strip:
 
 | Control | What it does |
 |---|---|
-| Number and name | Click to select the track and see its effects. Right-click for the track menu |
+| Number and name | Click to select the track and see its effects. Double-click to rename it. Right-click for the track menu |
 | Light | Mute. Right-click to solo. <kbd>Ctrl</kbd>+click to solo this track alone |
 | Knob | Pan |
 | Readout | The highest peak since the last reset, in dB. It turns red once the track has gone over 0 dB. Click to reset |
-| Fader and meter | Level. Drag; hold <kbd>Alt</kbd> for fine steps. Right-click for **Create automation clip**, **Link to controller…** and **Reset this track** |
+| Fader and meter | Level. Drag; hold <kbd>Alt</kbd> for fine steps; double-click for 0 dB. Right-click for **Create automation clip**, **Link to controller…** and **Reset this track** |
 | Small knob and light at the foot | Routing from the selected track: see below |
 
 The master stays in view while the other strips scroll with the bar underneath.
@@ -49,7 +49,7 @@ The rack at the right belongs to the selected track and has ten slots.
 ![The list of effects that opens from an empty slot, with a search field at its top](images/mixer-add-effect.png)
 
 - Click an **empty slot** for the list of effects. Type in the search field to narrow it, then click
-  one. **Paste** at the top puts the copied effect there.
+  one: it lands in the slot and its window opens. **Paste** at the top puts the copied effect there.
 - Click a **loaded slot** to open the effect's window. Drag it up or down to reorder.
 - The **light** at its left switches the effect off and on.
 - The **knob** at its right is the mix: how much of the signal goes through the effect.
@@ -89,6 +89,4 @@ with taller meters. **+** beside it adds a track after the selected one.
 ## Known limits
 
 - Only the Compressor and the Noise Gate listen to a sidechain.
-- In the effect list of an empty slot, rows below the visible ones need scrolling or the search
-  field.
 - Levels and meters were checked by setting them and reading them back, not by ear.

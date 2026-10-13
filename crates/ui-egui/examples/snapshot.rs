@@ -10,6 +10,9 @@
 //! see `crates/ui-egui/src/control.rs`), run in order. The extra method
 //! `{"method":"snap","params":{"path":"x.png"}}` writes an intermediate snapshot. Replies are
 //! printed to stdout as JSON lines.
+//!
+//! Nothing plays the song here: `{"method":"harness.advance","params":{"seconds":0.5}}` is the
+//! clock, and moves the playhead of a song that plays by that much.
 
 use std::sync::mpsc;
 
@@ -23,10 +26,11 @@ const SETTLE_FRAMES: usize = 24;
 
 fn settle(h: &mut Harness<'_, LoopcraftApp>) {
     for _ in 0..SETTLE_FRAMES {
-        // kittest doesn't call `raw_input_hook`; feed the app's synthetic input ourselves.
-        for e in h.state_mut().take_synthetic_input() {
-            h.event(e);
-        }
+        // kittest doesn't call `raw_input_hook`; feed the app's synthetic input ourselves. A frame's
+        // events go in together: queued one by one, the harness gives each a frame of its own,
+        // which pulls the two clicks of a double-click too far apart.
+        let events = h.state_mut().take_synthetic_input();
+        h.input_mut().events.extend(events);
         h.step();
     }
 }

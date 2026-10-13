@@ -46,16 +46,10 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
         app.exec("audio.edit", json!({"open": false}));
         return;
     };
-    let (mut state, mut open, mut asked) = (shown.clone(), true, None);
-    egui::Window::new("Audio editor")
-        .id(egui::Id::new("audioedit"))
-        .open(&mut open)
-        .default_pos(workspace.center() - SIZE / 2.0)
-        .constrain_to(workspace)
-        .collapsible(false)
-        .resizable(false)
-        .frame(frame)
-        .show(ctx, |ui| asked = body(app, ui, &mut state, &project, (index, channel), &buf));
+    let (mut state, mut asked) = (shown.clone(), None);
+    let open = widgets::window(app, ctx, egui::Id::new("audioedit"), "Audio editor", workspace.center() - SIZE / 2.0, workspace, frame, |app, ui| {
+        asked = body(app, ui, &mut state, &project, (index, channel), &buf);
+    });
     if state != shown {
         app.session.view.audio_editor = state;
     }

@@ -49,12 +49,12 @@ matches in the project, the plugins and your folders. <kbd>Esc</kbd> or the cros
 | A sound | Another row, or **+** under the rows | A new Sampler channel |
 | A sound | The playlist grid | A new Sampler channel and an audio clip where you let go |
 | A pattern (PROJECT tab) | The playlist grid | A clip of that pattern |
+| A sound or a pattern | A playlist track's name | The same, on that track at the playhead (in pattern mode, at the start of the song) |
 | An instrument | The rack | A new channel |
 | An effect | A mixer strip | The effect in that track's next free slot |
 
 ## Known limits
 
-- Drop onto the playlist's grid, not onto a track's name.
 - Nothing can be dropped onto the piano roll.
 - Automation clips are not listed in the browser.
 - Favourites, folders and the plugin list are kept per user, not per project.

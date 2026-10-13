@@ -66,8 +66,8 @@ Each step is covered in depth on the page for its window.
 ## Known limits of this manual
 
 - It was written on Windows from scripted runs of the app without a sound card. Everything that
-  needs a moving playhead or a device (recording takes, the count-in, MIDI hardware, device
-  settings) is described from what the controls and commands do, and marked where it was not heard.
-- Double-click gestures are left out: the scripted checks could not perform them.
+  needs a device (audio takes, MIDI hardware, device settings) is described from what the controls
+  and commands do, and marked where it was not heard. Recording notes, the count-in and loop
+  recording were checked against a scripted clock, not by ear.
 - The parameter and shortcut tables are generated from the app's own tables with
   `cargo xtask manual`, so they are exact for the version they were generated from.

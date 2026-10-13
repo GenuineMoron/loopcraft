@@ -10,20 +10,68 @@
 //! | `ui.click` | `id` or `x`,`y`; `button?` (primary, secondary, middle), `double?`, modifiers | |
 //! | `ui.drag` | `from`, `to` (each an id or `[x, y]`), `steps?`, `button?`, modifiers | |
 //! | `ui.scroll` | `id` or `x`,`y`; `dx?`, `dy?`, modifiers | |
-//! | `ui.key` | `key` (egui key name), modifiers | |
+//! | `ui.key` | `key` (egui key name), `action?` (press, down, up), modifiers | |
 //! | `ui.text` | `text` | |
 //! | `ui.screenshot` | `path` | writes a PNG of the window (needs a real window; the headless harness has `snap`) |
+//! | `harness.advance` | `seconds` (up to 60) | plays that much of the song into nothing: `tick`, `playing` |
+//!
+//! `harness.advance` is the clock of a host without an audio device (the snapshot harness, tests):
+//! there nothing moves the playhead, so recording, automation and the meters stand still until it
+//! is called. With a device running it skips the song ahead. What follows the playhead is read once
+//! a frame: while recording, advance by less than the pattern at a time, so a wrap is seen.
 //!
 //! Modifiers are the booleans `ctrl`, `shift`, `alt`. Input is queued and plays back over the
-//! following frames, one pointer event per frame, exactly as a person's input would arrive.
+//! following frames, one pointer event per frame, exactly as a person's input would arrive. The
+//! second click of a `double` click arrives whole in the frame after the first, so the pair is a
+//! double-click at any frame rate up to a third of a second a frame.
 //!
-//! The items of an open menu are controls too, named after the control the menu belongs to:
-//! `<control>.menu.<item>` (`rack.0.menu.rotateLeft`, `mixer.3.menu.color5`).
+//! A `ui.click` by id on a control that a scroll area has out of sight (a row far down a menu or
+//! a list; `ui.widgets` lists those too) scrolls it into sight first, then clicks it and replies.
+//!
+//! # Ids of menus and lists
+//!
+//! The entries of an open menu or list are controls too, listed by `ui.widgets` while it is open:
+//!
+//! | What | Id | Example |
+//! |---|---|---|
+//! | The right-click (or click) menu of a control, or of the row or strip it is in | `<control>.menu.<item>` | `rack.0.menu.rotateLeft`, `mixer.3.menu.color5`, `playlist.track2.menu.rename`, `mixer.slot1.menu.reverb`, `plugin.Channel(0).presets.menu.<preset>` |
+//! | An entry of a submenu of such a menu | `<control>.menu.<submenu>.<item>`, after a click on `<control>.menu.<submenu>` | `mixer.slot0.menu.replace.delay` |
+//! | The rows of a drop-down | `<control>.<n>`, counted from 0 | `piano.channel.2`, `pattern.picker.1` |
+//! | The main menu bar | `menu.<name>` | `menu.file`, `menu.help` |
+//! | A command in the main menu | `menu.<command id>` | `menu.file.save`, `menu.view.mixer` |
+//! | A submenu of the main menu | `menu.<name>.sub.<submenu>` | `menu.file.sub.export` |
+//! | An instrument in the Add menu, a link in the Help menu | `menu.add.<kind>`, `menu.<link id>` | `menu.add.pluck`, `menu.help.discord` |
+//!
+//! `<item>` is the entry's label in camel case (`Rotate left` is `rotateLeft`), or the id of what
+//! it stands for (a plugin kind, `color<n>`). The menus of an editor's grid are not named after one
+//! control, because they belong to whatever was clicked there: a clip's menu in the playlist is
+//! `playlist.menu.<item>`, an automation point's `playlist.point.<item>`, and the piano roll's
+//! (its Tools key and a right-click on empty space) `piano.menu.<item>`. The piano roll's View key
+//! lists its entries as `piano.view.<item>`.
 
 use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
 use serde_json::{Value, json};
 
 use crate::LoopcraftApp;
+
+/// A `ui.click` on a control that a scroll area has out of sight (a row far down a menu): the
+/// control is scrolled to first, and the click and its reply follow once it has come to rest.
+pub(crate) struct Reveal {
+    pub id: String,
+    params: Value,
+    reply: std::sync::mpsc::Sender<Value>,
+    /// Where the control was last frame, and whether that is in sight and where it was before.
+    pub seen: Option<egui::Rect>,
+    pub ready: bool,
+    /// Frames it is still waited for.
+    patience: u32,
+}
+
+/// The most `harness.advance` plays in one request.
+const MAX_ADVANCE_SECS: f64 = 60.0;
+
+/// Frames a control is given to scroll into sight: scrolling eases in over a third of a second.
+const REVEAL_FRAMES: u32 = 90;
 
 pub(crate) fn is_pointer(e: &Event) -> bool {
     matches!(e, Event::PointerMoved(_) | Event::PointerButton { .. } | Event::MouseWheel { .. })
@@ -91,6 +139,33 @@ impl LoopcraftApp {
         }
     }
 
+    /// Whether the control `id` was scrolled out of sight last frame.
+    pub(crate) fn out_of_sight(&self, id: &str) -> bool {
+        self.last_widgets.iter().rposition(|(widget, _)| widget == id).is_some_and(|at| self.last_clipped.contains(&at))
+    }
+
+    /// Answers a request; the requester may have gone away, and there is nothing to do about that.
+    fn answer(&mut self, reply: &std::sync::mpsc::Sender<Value>, method: &str, params: &Value) {
+        let _ = reply.send(match self.handle(method, params) {
+            Ok(result) => json!({"ok": true, "result": result}),
+            Err(error) => json!({"ok": false, "error": error}),
+        });
+    }
+
+    /// The click that waits for its control (see [`Reveal`]) goes ahead once the control is at
+    /// rest in sight, and is given up when it never gets there.
+    fn reveal(&mut self) {
+        let Some(mut reveal) = self.reveal.take() else { return };
+        if reveal.ready {
+            self.answer(&reveal.reply, "ui.click", &reveal.params);
+        } else if reveal.patience == 0 {
+            let _ = reveal.reply.send(json!({"ok": false, "error": format!("control '{}' could not be scrolled into view", reveal.id)}));
+        } else {
+            reveal.patience -= 1;
+            self.reveal = Some(reveal);
+        }
+    }
+
     fn handle(&mut self, method: &str, p: &Value) -> Result<Value, String> {
         if let Some(result) = self.session.control(method, p) {
             return result;
@@ -142,32 +217,57 @@ impl LoopcraftApp {
                 let name = p.get("key").and_then(Value::as_str).ok_or("'key' is required")?;
                 let key = egui::Key::from_name(name).ok_or_else(|| format!("unknown key '{name}'"))?;
                 let modifiers = modifiers(p);
-                self.synthetic.extend([true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }));
+                // A key that is held (a note of the typing keyboard) goes down and comes up in two requests.
+                let pressed: &[bool] = match p.get("action").and_then(Value::as_str).unwrap_or("press") {
+                    "press" => &[true, false],
+                    "down" => &[true],
+                    "up" => &[false],
+                    other => return Err(format!("action '{other}' is not press, down or up")),
+                };
+                self.synthetic.extend(pressed.iter().map(|&pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }));
                 Ok(Value::Null)
             }
             "ui.text" => {
                 self.synthetic.push(Event::Text(p.get("text").and_then(Value::as_str).ok_or("'text' is required")?.to_string()));
                 Ok(Value::Null)
             }
+            "harness.advance" => {
+                let seconds = p.get("seconds").and_then(Value::as_f64).filter(|s| s.is_finite() && *s >= 0.0).ok_or("'seconds' is required (0 or more)")?;
+                let mut frames = (seconds.min(MAX_ADVANCE_SECS) * f64::from(self.session.with_renderer(|r| r.sample_rate()))) as usize;
+                // A block at a time, as a device would ask for it; what is played is let go.
+                let mut block = [0.0f32; 2048];
+                while frames > 0 {
+                    let now = frames.min(block.len() / 2);
+                    self.session.with_renderer(|r| r.render(&mut block[..now * 2]));
+                    frames -= now;
+                }
+                let (tick, playing) = self.session.with_renderer(|r| (r.pos_ticks(), r.playing));
+                Ok(json!({"tick": tick, "playing": playing}))
+            }
             other => Err(format!("unknown method '{other}'")),
         }
     }
 
     pub(crate) fn drain_control(&mut self, ctx: &egui::Context) {
+        self.reveal();
+        if self.reveal.is_some() {
+            ctx.request_repaint();
+        }
         let requests: Vec<_> = self.control.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
         for req in requests {
+            if let Some(id) = req.params.get("id").and_then(Value::as_str).filter(|id| req.method == "ui.click" && self.out_of_sight(id)) {
+                // One at a time: a click that still waited is let go, and its requester hears nothing.
+                self.reveal = Some(Reveal { id: id.to_string(), params: req.params, reply: req.reply, seen: None, ready: false, patience: REVEAL_FRAMES });
+                ctx.request_repaint();
+                continue;
+            }
             if req.method == "ui.screenshot" {
                 // Answered when the frame capture arrives (see `collect_screenshots`).
                 self.shots.push((req.params.get("path").and_then(Value::as_str).unwrap_or("loopcraft.png").to_string(), req.reply));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
                 continue;
             }
-            let reply = match self.handle(&req.method, &req.params) {
-                Ok(result) => json!({"ok": true, "result": result}),
-                Err(error) => json!({"ok": false, "error": error}),
-            };
-            // The requester may have gone away; nothing to do about it.
-            let _ = req.reply.send(reply);
+            self.answer(&req.reply, &req.method, &req.params);
             ctx.request_repaint();
         }
     }

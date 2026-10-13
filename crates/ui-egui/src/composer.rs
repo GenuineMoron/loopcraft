@@ -42,31 +42,25 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
 /// both and says what the buttons said: `Some(true)` to go ahead, `Some(false)` to leave, which
 /// the title bar's close button says too.
 fn window(
+    app: &mut LoopcraftApp,
     ctx: &egui::Context,
     workspace: Rect,
     frame: egui::Frame,
     title: &str,
     size: egui::Vec2,
-    body: impl FnOnce(&mut Ui, Rect, Rect) -> Option<bool>,
+    body: impl FnOnce(&mut LoopcraftApp, &mut Ui, Rect, Rect) -> Option<bool>,
 ) -> Option<bool> {
-    let (mut open, mut done) = (true, None);
-    egui::Window::new(title)
-        .id(egui::Id::new(("composer", title)))
-        .open(&mut open)
-        .default_pos(workspace.center() - size / 2.0)
-        .constrain_to(workspace)
-        .collapsible(false)
-        .resizable(false)
-        .frame(frame)
-        .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            let p = ui.painter().clone();
-            p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
-            let (panel, foot) = rect.shrink(PAD).split_top_bottom_at_y(rect.bottom() - PAD - FOOT);
-            widgets::sunken(&p, panel, 4.0, t::INSET());
-            done = body(ui, panel.shrink2(vec2(10.0, 7.0)), foot.with_min_y(foot.bottom() - 24.0));
-        });
-    if open { done } else { Some(false) }
+    let (id, mut done) = (egui::Id::new(("composer", title)), None);
+    let open = widgets::window(app, ctx, id, title, workspace.center() - size / 2.0, workspace, frame, |app, ui| {
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let p = ui.painter().clone();
+        p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
+        let (panel, foot) = rect.shrink(PAD).split_top_bottom_at_y(rect.bottom() - PAD - FOOT);
+        widgets::sunken(&p, panel, 4.0, t::INSET());
+        done = body(app, ui, panel.shrink2(vec2(10.0, 7.0)), foot.with_min_y(foot.bottom() - 24.0));
+    });
+    // Enter is the button that goes ahead.
+    if open { done.or_else(|| app.entered(ctx, id).then_some(true)) } else { Some(false) }
 }
 
 /// What the generators write to, and the window's two buttons: `go` and `leave` are each a
@@ -218,7 +212,7 @@ fn harmony(app: &mut LoopcraftApp, ui: &mut Ui, col: &mut Column, h: &mut Harmon
 /// Tools ▸ Chord progression tool: Write puts the chords into the selected channel and pattern.
 fn chords(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let Some(mut h) = app.session.view.composer.chords.clone() else { return };
-    let done = window(ctx, workspace, frame, "Chord progression", CHORDS_SIZE, |ui, panel, strip| {
+    let done = window(app, ctx, workspace, frame, "Chord progression", CHORDS_SIZE, |app, ui, panel, strip| {
         harmony(app, ui, &mut Column { prefix: "chords", area: panel, y: panel.top() }, &mut h, None);
         foot(app, ui, "chords", strip, ("Write", "Write the chords, as one step to undo"), ("Close", "Close without writing"))
     });
@@ -296,7 +290,7 @@ fn riff_rows(app: &mut LoopcraftApp, ui: &Ui, col: &mut Column, p: &mut RiffPara
 fn riff(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let Some(shown) = app.session.view.composer.riff.clone() else { return };
     let mut p = shown.clone();
-    let done = window(ctx, workspace, frame, "Riff machine", RIFF_SIZE, |ui, panel, strip| {
+    let done = window(app, ctx, workspace, frame, "Riff machine", RIFF_SIZE, |app, ui, panel, strip| {
         let (left, right) = panel.split_left_right_at_x(panel.center().x);
         harmony(app, ui, &mut Column { prefix: "riff", area: left.with_max_x(left.right() - 12.0), y: panel.top() }, &mut p.harmony, Some(&mut p.seed));
         ui.painter().vline(panel.center().x, panel.y_range(), t::line(t::BORDER()));

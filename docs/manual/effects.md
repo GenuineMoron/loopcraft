@@ -4,7 +4,8 @@ What you can do here: load any of the twenty-four built-in effects into a slot o
 [mixer](mixer.md) track, set it with its knobs or a factory preset, and automate it.
 
 Click an empty slot of the selected mixer track and pick the effect, or drag one from the
-[browser](browser.md) onto a strip. Click the loaded slot to open its window. The window works like
+[browser](browser.md) onto a strip. Its window opens as it is added; click the loaded slot to open
+it again. The window works like
 an [instrument window](instruments.md#the-instrument-window): a presets bar, knobs to drag, boxes to
 click, and a right-click on any knob for an automation clip or a controller link.
 

@@ -69,20 +69,14 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     for (clip, id, title, command, size, body) in windows {
         let Some(clip) = clip else { continue };
         // The engine closes both with their clip; this is for a clip that went some other way.
-        let (Some(auto), mut open) = (project.automation.get(clip), true) else {
+        let Some(auto) = project.automation.get(clip) else {
             app.exec(command, json!({"open": false}));
             continue;
         };
-        egui::Window::new(format!("{title}: {}", auto.name))
-            .id(egui::Id::new(id))
-            .open(&mut open)
-            .default_pos(workspace.center() - size / 2.0)
-            .constrain_to(workspace)
-            .collapsible(false)
-            .resizable(false)
-            .frame(frame)
-            .show(ctx, |ui| body(app, ui, &project, clip, auto));
-        if !open {
+        let title = format!("{title}: {}", auto.name);
+        if !widgets::window(app, ctx, egui::Id::new(id), &title, workspace.center() - size / 2.0, workspace, frame, |app, ui| {
+            body(app, ui, &project, clip, auto)
+        }) {
             app.exec(command, json!({"open": false}));
         }
     }
@@ -460,85 +454,33 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usiz
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::{Sender, channel};
-
-    use egui_kittest::Harness;
     use loopcraft_engine::Session;
     use loopcraft_project::{AutoPoint, CurveMode};
 
     use super::*;
-    use crate::ControlRequest;
+    use crate::rig::Rig;
 
     /// The app on a tempo curve from 0.2 up to 0.8 and down to 0.4 over two bars, placed at the
-    /// start of the first playlist track, driven as an agent drives it.
-    struct Rig {
-        h: Harness<'static, LoopcraftApp>,
-        tx: Sender<ControlRequest>,
+    /// start of the first playlist track.
+    trait Curve: Sized {
+        fn new() -> Self {
+            Self::paced(0.25)
+        }
+        /// As [`Curve::new`], with `step` seconds from one frame to the next.
+        fn paced(step: f32) -> Self;
+        fn clip(&self) -> &AutomationClip;
+        fn ticks(&self) -> Vec<u32>;
+        fn state(&self) -> &loopcraft_engine::autoedit::State;
+        fn in_editor(&self, tick: f32, level: f32) -> Pos2;
+        fn in_playlist(&self, tick: f32, level: f32) -> Pos2;
     }
 
-    impl Rig {
-        fn new() -> Rig {
-            Rig::paced(0.25)
-        }
-
-        /// As [`Rig::new`], with `step` seconds from one frame to the next.
+    impl Curve for Rig {
         fn paced(step: f32) -> Rig {
             let mut session = Session::default();
             session.view.browser = false;
             session.execute("automation.add", &json!({"target": {"type": "tempo"}, "place": true, "points": [[0, 0.2], [384, 0.8], [768, 0.4]]})).unwrap();
-            let (tx, rx) = channel();
-            let harness = Harness::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(step);
-            Rig { h: harness.build_eframe(|_| LoopcraftApp::new(session).with_control(rx)), tx }
-        }
-
-        /// A control request, then the frames its pointer events take to play back.
-        fn send(&mut self, method: &str, params: Value) -> Value {
-            let (reply, replies) = channel();
-            self.tx.send(ControlRequest { method: method.into(), params, reply }).unwrap();
-            for _ in 0..24 {
-                for event in self.h.state_mut().take_synthetic_input() {
-                    self.h.event(event);
-                }
-                self.h.step();
-            }
-            let reply = replies.try_recv().unwrap();
-            assert_eq!(reply["ok"], true, "{method}: {reply}");
-            reply["result"].clone()
-        }
-
-        fn run(&mut self, command: &str, params: Value) -> Value {
-            self.send("engine.execute", json!({"command": command, "params": params}))
-        }
-
-        fn rect(&self, id: &str) -> Rect {
-            let found = self.h.state().last_widgets.iter().rev().find(|(widget, _)| widget == id);
-            found.unwrap_or_else(|| panic!("no control '{id}' on screen ({})", self.h.state().status)).1
-        }
-
-        fn click(&mut self, id: &str) {
-            self.send("ui.click", json!({"id": id}));
-        }
-
-        fn click_at(&mut self, at: Pos2, extra: Value) {
-            let mut params = json!({"x": at.x, "y": at.y});
-            for (key, value) in extra.as_object().into_iter().flatten() {
-                params[key] = value.clone();
-            }
-            self.send("ui.click", params);
-        }
-
-        fn drag(&mut self, from: Pos2, to: Pos2) {
-            self.send("ui.drag", json!({"from": [from.x, from.y], "to": [to.x, to.y]}));
-        }
-
-        /// Right-clicks `at` and picks `item` of the point menu `menu` that opens.
-        fn pick(&mut self, at: Pos2, menu: &str, item: &str) {
-            self.click_at(at, json!({"button": "secondary"}));
-            // An entry of a submenu: its parent opens first.
-            if let Some((parent, _)) = item.split_once('.') {
-                self.click(&format!("{menu}.{parent}"));
-            }
-            self.click(&format!("{menu}.{item}"));
+            Rig::with(session, step)
         }
 
         fn clip(&self) -> &AutomationClip {

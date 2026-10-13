@@ -18,7 +18,19 @@ Two things from this manual that help there:
 This manual was written that way: each page comes from scripted runs of the headless snapshot
 example, checked against `engine.inspect`.
 
+Menus are controls too while they are open. The main menu is `menu.file` … `menu.help`, a command
+in it `menu.<command id>`; the menu of a control is `<control>.menu.<item>`; the rows of a
+drop-down are `<control>.<n>`. The menus of the editors' grids are `playlist.menu.<item>` (a
+clip), `playlist.point.<item>` (an automation point) and `piano.menu.<item>`. The full table is in
+[docs/agents.md](../agents.md#automation-ids).
+
+Checked for this manual, in the headless harness:
+
+- `ui.click` with `"double": true` is a double-click.
+- A click by id on a menu row that is scrolled out of sight scrolls to it first.
+- `harness.advance` moves the playhead where no sound card does, so recording can be scripted.
+- `file.exit` run as a command asks about unsaved changes, then closes the window.
+
 ## Known limits
 
-- The main menu bar's entries have no control names; run the command by its id instead.
-- A double-click sent over the control channel was not recognised in the runs behind this manual.
+- The playlist's tool is not in `engine.inspect`; the piano roll's is (`view.piano.tool`).

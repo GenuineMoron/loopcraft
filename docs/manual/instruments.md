@@ -4,15 +4,15 @@ What you can do here: add any of the twelve built-in instruments to the channel 
 sound with its knobs, load a factory preset, and automate any knob.
 
 Add one with **+** in the [channel rack](channel-rack.md), from the **Add** menu, from the plugin
-picker (<kbd>F8</kbd>) or by dragging it from the [browser](browser.md) onto the rack. Click a
-channel's name to open its window.
+picker (<kbd>F8</kbd>) or by dragging it from the [browser](browser.md) onto the rack. Its window
+opens as it is added; click a channel's name to open it again. <kbd>Esc</kbd> closes it.
 
 ![The Triple Osc window: a presets bar, three rows of oscillator controls, an envelope and a filter, and the CHANNEL bar](images/instrument-triple-osc.png)
 
 ## The instrument window
 
 - **PRESETS** bar: click it for the factory presets of this instrument.
-- **Knobs**: drag up or down. The value is shown underneath.
+- **Knobs**: drag up or down; double-click for the default. The value is shown underneath.
 - **Boxes** (a wave shape, a switch): click for the next choice, right-click for the previous one.
 - **Right-click a knob** for **Create automation clip** and **Link to controller…**
   (see [Automation](automation.md)).

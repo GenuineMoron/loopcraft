@@ -801,6 +801,10 @@ mod tests {
         click(&mut h, "mixer.slot1.menu.delay", Modifiers::NONE);
         run(&mut h, "mixer.addEffect", json!({"insert": 2, "kind": "filter"}));
         assert_eq!(kinds(&h), ["chorus", "delay", "filter"]);
+        // An effect added by hand opens its editor; one added by a command does not.
+        assert_eq!(h.state().plugin_windows, [PluginTarget::Effect(2, 0), PluginTarget::Effect(2, 1)]);
+        h.state_mut().plugin_windows.clear();
+        h.run_steps(3);
 
         // Dragging the first slot onto the third puts it there, as one undo step.
         let (from, to) = (rect(&h, "mixer.slot0").center(), rect(&h, "mixer.slot2").center());

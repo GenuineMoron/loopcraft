@@ -69,6 +69,67 @@ pub struct Tools {
     /// `view.closePlugins`), until the UI takes it.
     #[serde(skip)]
     pub arrange: Option<Arrange>,
+    /// File ▸ Exit was run, until the UI takes it (and asks about unsaved changes).
+    #[serde(skip)]
+    pub exit: bool,
+}
+
+/// What edits in the playlist and the piano roll snap to (the toolbar's Snap display).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Snap {
+    /// Each editor's own grid: steps in the piano roll, beats in the playlist.
+    #[default]
+    Auto,
+    Step,
+    Beat,
+    Bar,
+    None,
+}
+
+impl Snap {
+    pub fn label(self) -> &'static str {
+        match self {
+            Snap::Auto => "Line",
+            Snap::Step => "Step",
+            Snap::Beat => "Beat",
+            Snap::Bar => "Bar",
+            Snap::None => "(none)",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Snap::Auto => Snap::Step,
+            Snap::Step => Snap::Beat,
+            Snap::Beat => Snap::Bar,
+            Snap::Bar => Snap::None,
+            Snap::None => Snap::Auto,
+        }
+    }
+}
+
+/// What the pointer does on an editor's grid: the playlist's clips, the piano roll's notes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tool {
+    #[default]
+    Draw,
+    Paint,
+    Delete,
+    Mute,
+    Slice,
+    Select,
+}
+
+/// Which of the workspace windows float over the desk instead of sitting docked in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Floating {
+    pub playlist: bool,
+    pub piano_roll: bool,
+    pub channel_rack: bool,
+    pub mixer: bool,
 }
 
 /// Longest search kept.
