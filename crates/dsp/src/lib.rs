@@ -33,6 +33,7 @@ impl AudioBuffer {
     }
 
     /// Stereo frame at a fractional position (linear interpolation; mono is duplicated).
+    #[inline]
     pub fn frame_at(&self, pos: f64) -> (f32, f32) {
         let i = pos.max(0.0) as usize;
         let f = (pos - i as f64) as f32;
@@ -56,23 +57,85 @@ impl AudioBuffer {
     }
 }
 
+#[inline]
 pub fn db_to_gain(db: f32) -> f32 {
     10f32.powf(db / 20.0)
 }
 
+#[inline]
 pub fn gain_to_db(gain: f32) -> f32 {
     20.0 * gain.max(1e-9).log10()
 }
 
 /// Frequency of a (fractional) MIDI key; 69 = A4 = 440 Hz.
+#[inline]
 pub fn note_hz(key: f32) -> f32 {
     440.0 * 2f32.powf((key - 69.0) / 12.0)
 }
 
 /// Balance-style pan: centre leaves both sides at unity, hard left/right silences the other side.
+#[inline]
 pub fn pan_gains(pan: f32) -> (f32, f32) {
     let p = pan.clamp(-1.0, 1.0);
     (1.0 - p.max(0.0), 1.0 + p.min(0.0))
+}
+
+/// `x.fract()`, bit for bit, without the call into the maths library in the two cases a phase
+/// that moves on by less than a cycle is ever in.
+#[inline]
+pub fn fract(x: f32) -> f32 {
+    if x > 0.0 && x < 1.0 {
+        x
+    } else if (1.0..2.0).contains(&x) {
+        x - 1.0
+    } else {
+        x.fract()
+    }
+}
+
+/// `x.rem_euclid(1.0)`, bit for bit, as [`fract`] is of `x.fract()`.
+#[inline]
+pub fn wrap(x: f32) -> f32 {
+    if (0.0..1.0).contains(&x) {
+        x
+    } else if (1.0..2.0).contains(&x) {
+        x - 1.0
+    } else {
+        x.rem_euclid(1.0)
+    }
+}
+
+/// `x.fract()` for an `x` whose whole part `whole` is already known (`x as usize`): bit for bit,
+/// for a positive `x` whose whole part was not cut short, which is what the test is for.
+#[inline]
+pub fn fract_from(x: f32, whole: usize) -> f32 {
+    let floor = whole as f32;
+    if x > 0.0 && floor <= x && x - floor < 1.0 { x - floor } else { x.fract() }
+}
+
+/// `x % n` for a ring of `n` places, without the division while `x` is less than a round out.
+#[inline]
+fn ring(x: usize, n: usize) -> usize {
+    if x < n {
+        x
+    } else if x - n < n {
+        x - n
+    } else {
+        x % n
+    }
+}
+
+/// `x % n` (`n` positive), bit for bit: within a round of the ring the remainder is `x` or
+/// `x - n`, and that subtraction is exact.
+#[inline]
+fn ring_f32(x: f32, n: f32) -> f32 {
+    if x >= 0.0 && x < n {
+        x
+    } else if x >= n && x < n + n {
+        x - n
+    } else {
+        x % n
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -102,6 +165,7 @@ impl Default for Noise {
 }
 
 impl Noise {
+    #[inline]
     pub fn next(&mut self) -> f32 {
         let mut x = self.0.max(1);
         x ^= x << 13;
@@ -112,6 +176,7 @@ impl Noise {
     }
 }
 
+#[inline]
 fn poly_blep(t: f32, dt: f32) -> f32 {
     if t < dt {
         let x = t / dt;
@@ -136,6 +201,7 @@ impl Osc {
         Osc { phase: phase.rem_euclid(1.0), noise: Noise((phase * 1e6) as u32 | 1) }
     }
 
+    #[inline]
     pub fn next(&mut self, wave: Wave, inc: f32) -> f32 {
         let inc = inc.clamp(0.0, 0.5);
         let t = self.phase;
@@ -145,11 +211,11 @@ impl Osc {
             Wave::Saw => 2.0 * t - 1.0 - poly_blep(t, inc),
             Wave::Square => {
                 let s = if t < 0.5 { 1.0 } else { -1.0 };
-                s + poly_blep(t, inc) - poly_blep((t + 0.5).fract(), inc)
+                s + poly_blep(t, inc) - poly_blep(fract(t + 0.5), inc)
             }
             Wave::Noise => self.noise.next(),
         };
-        self.phase = (t + inc).fract();
+        self.phase = fract(t + inc);
         out
     }
 }
@@ -201,10 +267,12 @@ impl Env {
         }
     }
 
+    #[inline]
     pub fn done(&self) -> bool {
         self.stage == Stage::Done
     }
 
+    #[inline]
     pub fn next(&mut self) -> f32 {
         match self.stage {
             Stage::Attack => {
@@ -228,6 +296,38 @@ impl Env {
     }
 }
 
+/// Lets memory that has died away be nothing. A filter or a feedback loop that is fed silence
+/// falls towards zero for ever, and the last stretch of that is arithmetic on denormal numbers,
+/// which a processor does many times slower than any other: a silent mixer track would cost more
+/// than a loud one. So when every value of `memory` is under `floor` either way, all are set to
+/// zero. Answers whether they are zero now. With a `floor` of zero nothing is changed and the
+/// answer is whether the memory is empty.
+///
+/// A caller does this only while its input is exactly nothing, and a block at a time: what is
+/// set to zero was heading there, far below anything that can be heard or stored in a file.
+pub fn settle(memory: &mut [f32], floor: f32) -> bool {
+    // Not under the floor: at or over it, or no number.
+    let loud = |x: &f32| x.abs().partial_cmp(&floor) != Some(std::cmp::Ordering::Less);
+    let mut any = false;
+    // In runs with no way out of one, so that a long delay line is looked through many samples at a time.
+    for run in memory.chunks(64) {
+        let (heard, some) = run.iter().fold((false, false), |(heard, some), x| (heard | (loud(x) & (*x != 0.0)), some | (*x != 0.0)));
+        if heard {
+            return false;
+        }
+        any |= some;
+    }
+    if any {
+        memory.fill(0.0);
+    }
+    true
+}
+
+/// Whether every answer was yes, after asking all (no memory is left out once one is not at rest).
+fn all(rest: impl Iterator<Item = bool>) -> bool {
+    rest.fold(true, |all, rest| all & rest)
+}
+
 /// Topology-preserving state-variable filter. Returns (low, band, high).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Svf {
@@ -237,10 +337,31 @@ pub struct Svf {
 
 impl Svf {
     /// `g = svf_g(cutoff, sr)`, `k = 1/Q` (2 = no resonance, towards 0 = self-oscillation).
+    #[inline]
     pub fn process(&mut self, x: f32, g: f32, k: f32) -> (f32, f32, f32) {
+        self.step(x, k, Svf::coefs(g, k))
+    }
+
+    /// [`settle`] for the filter's memory.
+    pub fn settle(&mut self, floor: f32) -> bool {
+        let mut memory = [self.ic1, self.ic2];
+        let rest = settle(&mut memory, floor);
+        [self.ic1, self.ic2] = memory;
+        rest
+    }
+
+    /// What [`Svf::process`] makes of `g` and `k` before it looks at a sample: worked out once
+    /// for a run of samples at the same setting ([`Svf::step`]).
+    #[inline]
+    pub fn coefs(g: f32, k: f32) -> [f32; 3] {
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
-        let a3 = g * a2;
+        [a1, a2, g * a2]
+    }
+
+    /// [`Svf::process`] with `coefs` as [`Svf::coefs`] has them for the same `k`.
+    #[inline]
+    pub fn step(&mut self, x: f32, k: f32, [a1, a2, a3]: [f32; 3]) -> (f32, f32, f32) {
         let v3 = x - self.ic2;
         let v1 = a1 * self.ic1 + a2 * v3;
         let v2 = self.ic2 + a2 * self.ic1 + a3 * v3;
@@ -253,6 +374,7 @@ impl Svf {
     }
 }
 
+#[inline]
 pub fn svf_g(cutoff_hz: f32, sample_rate: f32) -> f32 {
     (PI * (cutoff_hz.clamp(10.0, sample_rate * 0.49) / sample_rate)).tan()
 }
@@ -264,10 +386,22 @@ pub struct Crossover([Svf; 3]);
 
 impl Crossover {
     /// Returns (low, high); `g = svf_g(crossover, sr)`.
+    #[inline]
     pub fn split(&mut self, x: f32, g: f32) -> (f32, f32) {
+        self.split_by(x, Svf::coefs(g, SQRT_2))
+    }
+
+    /// [`settle`] for the crossover's three filters.
+    pub fn settle(&mut self, floor: f32) -> bool {
+        all(self.0.iter_mut().map(|filter| filter.settle(floor)))
+    }
+
+    /// [`Crossover::split`] with `coefs` as `Svf::coefs(g, SQRT_2)` has them.
+    #[inline]
+    pub fn split_by(&mut self, x: f32, coefs: [f32; 3]) -> (f32, f32) {
         let Crossover([first, low, high]) = self;
-        let (lo, _, hi) = first.process(x, g, SQRT_2);
-        (low.process(lo, g, SQRT_2).0, high.process(hi, g, SQRT_2).2)
+        let (lo, _, hi) = first.step(x, SQRT_2, coefs);
+        (low.step(lo, SQRT_2, coefs).0, high.step(hi, SQRT_2, coefs).2)
     }
 }
 
@@ -280,6 +414,7 @@ pub struct Ladder([f32; 4]);
 
 impl Ladder {
     /// `g = svf_g(cutoff, sr)`; `k` is the feedback, from 0 (none) to 4 (self-oscillation).
+    #[inline]
     pub fn process(&mut self, x: f32, g: f32, k: f32) -> f32 {
         let pole = g / (1.0 + g);
         let [a, b, c, d] = self.0;
@@ -315,7 +450,13 @@ pub struct Hilbert {
 }
 
 impl Hilbert {
+    /// [`settle`] for the two chains' memory.
+    pub fn settle(&mut self, floor: f32) -> bool {
+        settle(self.taps.as_flattened_mut().as_flattened_mut(), floor) & settle(std::slice::from_mut(&mut self.late), floor)
+    }
+
     /// Returns (in phase, in quadrature).
+    #[inline]
     pub fn process(&mut self, x: f32) -> (f32, f32) {
         let mut out = [0.0f32; 2];
         for ((taps, coefs), out) in self.taps.iter_mut().zip(&HILBERT).zip(&mut out) {
@@ -346,6 +487,9 @@ pub struct Biquad {
     a2: f32,
     z1: f32,
     z2: f32,
+    /// What the coefficients were last worked out for: the kind, and the bits of the frequency,
+    /// Q, gain and sample rate.
+    of: Option<(BiquadKind, [u32; 4])>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -378,7 +522,23 @@ impl Biquad {
         if ratio.is_finite() { (10.0 * ratio.max(1e-18).log10()) as f32 } else { 0.0 }
     }
 
-    pub fn set(&mut self, kind: BiquadKind, hz: f32, q: f32, gain_db: f32, sample_rate: f32) {
+    /// [`settle`] for the band's memory.
+    pub fn settle(&mut self, floor: f32) -> bool {
+        let mut memory = [self.z1, self.z2];
+        let rest = settle(&mut memory, floor);
+        [self.z1, self.z2] = memory;
+        rest
+    }
+
+    /// Sets the band. Asked for what it already is (to the bit) it does nothing: its coefficients
+    /// cost a power, a sine and a root, and an equalizer asks every block. Answers whether they
+    /// were worked out.
+    pub fn set(&mut self, kind: BiquadKind, hz: f32, q: f32, gain_db: f32, sample_rate: f32) -> bool {
+        let of = Some((kind, [hz, q, gain_db, sample_rate].map(f32::to_bits)));
+        if self.of == of {
+            return false;
+        }
+        self.of = of;
         let a = 10f32.powf(gain_db / 40.0);
         let w0 = TAU * hz.clamp(10.0, sample_rate * 0.49) / sample_rate;
         let (sin, cos) = w0.sin_cos();
@@ -403,6 +563,7 @@ impl Biquad {
         self.b2 = b2 / a0;
         self.a1 = a1 / a0;
         self.a2 = a2 / a0;
+        true
     }
 
     pub fn process(&mut self, x: f32) -> f32 {
@@ -429,30 +590,49 @@ impl DelayLine {
         DelayLine { buf: vec![0.0; max_samples.max(2)], write: 0 }
     }
 
+    /// The samples the line holds.
+    pub fn size(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// [`settle`] for all the line holds: a pass over it, so not for every block.
+    pub fn settle(&mut self, floor: f32) -> bool {
+        settle(&mut self.buf, floor)
+    }
+
+    /// Moves on by `frames` as writing that many zeros into a line of nothing but zeros does.
+    pub fn advance(&mut self, frames: usize) {
+        let n = self.buf.len();
+        self.write = ring(self.write + frames % n, n);
+    }
+
+    #[inline]
     pub fn read(&self, delay: f32) -> f32 {
         let n = self.buf.len();
         let d = delay.clamp(1.0, (n - 1) as f32);
-        let pos = (self.write as f32 + n as f32 - d) % n as f32;
-        let i = pos as usize % n;
-        let f = pos.fract();
+        let pos = ring_f32(self.write as f32 + n as f32 - d, n as f32);
+        let i = ring(pos as usize, n);
+        let f = fract_from(pos, i);
         let a = self.buf.get(i).copied().unwrap_or(0.0);
-        let b = self.buf.get((i + 1) % n).copied().unwrap_or(0.0);
+        let b = self.buf.get(ring(i + 1, n)).copied().unwrap_or(0.0);
         a + (b - a) * f
     }
 
     /// What was written a whole number of samples ago: [`DelayLine::read`] without the arithmetic
     /// in between, for a caller that reads many.
+    #[inline]
     pub fn tap(&self, delay: usize) -> f32 {
         let n = self.buf.len();
-        self.buf.get((self.write + n - delay.clamp(1, n - 1)) % n).copied().unwrap_or(0.0)
+        self.buf.get(ring(self.write + n - delay.clamp(1, n - 1), n)).copied().unwrap_or(0.0)
     }
 
+    #[inline]
     pub fn write(&mut self, x: f32) {
         let n = self.buf.len();
         if let Some(s) = self.buf.get_mut(self.write) {
             *s = if x.is_finite() { x } else { 0.0 };
         }
-        self.write = (self.write + 1) % n;
+        self.write = ring(self.write + 1, n);
     }
 }
 
@@ -463,6 +643,7 @@ struct Comb {
 }
 
 impl Comb {
+    #[inline]
     fn process(&mut self, x: f32, feedback: f32, damp: f32) -> f32 {
         let y = self.line.read(self.len);
         self.store = y * (1.0 - damp) + self.store * damp;
@@ -477,6 +658,7 @@ struct Allpass {
 }
 
 impl Allpass {
+    #[inline]
     fn process(&mut self, x: f32) -> f32 {
         let y = self.line.read(self.len);
         self.line.write(x + y * 0.5);
@@ -507,7 +689,27 @@ impl Reverb {
         Reverb { combs: [cl, cr], allpasses: [al, ar] }
     }
 
+    /// The samples its delay lines hold.
+    pub fn size(&self) -> usize {
+        let (combs, allpasses) = (self.combs.iter().flatten().map(|comb| &comb.line), self.allpasses.iter().flatten().map(|allpass| &allpass.line));
+        combs.chain(allpasses).map(DelayLine::size).sum()
+    }
+
+    /// [`settle`] for every line and damping filter: a pass over all of them, so not for every block.
+    pub fn settle(&mut self, floor: f32) -> bool {
+        let combs = all(self.combs.iter_mut().flatten().map(|comb| comb.line.settle(floor) & settle(std::slice::from_mut(&mut comb.store), floor)));
+        combs & all(self.allpasses.iter_mut().flatten().map(|allpass| allpass.line.settle(floor)))
+    }
+
+    /// Moves on by `frames` as that many frames of silence do to a reverb at rest ([`Reverb::settle`]).
+    pub fn advance(&mut self, frames: usize) {
+        let (combs, allpasses) =
+            (self.combs.iter_mut().flatten().map(|comb| &mut comb.line), self.allpasses.iter_mut().flatten().map(|allpass| &mut allpass.line));
+        combs.chain(allpasses).for_each(|line| line.advance(frames));
+    }
+
     /// `size` and `damp` are 0..1. Returns the wet signal only.
+    #[inline]
     pub fn process(&mut self, l: f32, r: f32, size: f32, damp: f32) -> (f32, f32) {
         let input = (l + r) * 0.015;
         let feedback = 0.7 + size.clamp(0.0, 1.0) * 0.28;
@@ -529,8 +731,21 @@ impl Reverb {
 /// One step of a one-pole follower: `env` moves towards `target`, over `rise_s` on the way up
 /// and `fall_s` on the way down.
 pub fn follow(env: f32, target: f32, rise_s: f32, fall_s: f32, sample_rate: f32) -> f32 {
-    let secs = if target > env { rise_s } else { fall_s };
-    let next = target + (env - target) * (-1.0 / (secs.max(0.0001) * sample_rate)).exp();
+    let kept = follow_kept(if target > env { rise_s } else { fall_s }, sample_rate);
+    follow_by(env, target, kept, kept)
+}
+
+/// The share of its distance to the target a [`follow`] over `secs` keeps a sample on: worked
+/// out once for a run of samples ([`follow_by`]).
+#[inline]
+pub fn follow_kept(secs: f32, sample_rate: f32) -> f32 {
+    (-1.0 / (secs.max(0.0001) * sample_rate)).exp()
+}
+
+/// [`follow`] with what [`follow_kept`] has for its rise and its fall.
+#[inline]
+pub fn follow_by(env: f32, target: f32, rise_kept: f32, fall_kept: f32) -> f32 {
+    let next = target + (env - target) * if target > env { rise_kept } else { fall_kept };
     if next.is_finite() { next } else { 0.0 }
 }
 
@@ -540,12 +755,44 @@ pub struct Compressor {
     env: f32,
 }
 
+/// How a [`Compressor`] is set, as far as that can be worked out before a sample is seen.
+#[derive(Clone, Copy, Debug)]
+pub struct Squeeze {
+    threshold_db: f32,
+    /// The share of what is over the threshold that is taken off.
+    slope: f32,
+    rise_kept: f32,
+    fall_kept: f32,
+}
+
+impl Squeeze {
+    pub fn new(threshold_db: f32, ratio: f32, attack_s: f32, release_s: f32, sample_rate: f32) -> Self {
+        Squeeze {
+            threshold_db,
+            slope: 1.0 - 1.0 / ratio.max(1.0),
+            rise_kept: follow_kept(attack_s, sample_rate),
+            fall_kept: follow_kept(release_s, sample_rate),
+        }
+    }
+}
+
 impl Compressor {
     /// Returns the gain to apply to both channels.
     pub fn gain(&mut self, l: f32, r: f32, threshold_db: f32, ratio: f32, attack_s: f32, release_s: f32, sample_rate: f32) -> f32 {
-        self.env = follow(self.env, l.abs().max(r.abs()), attack_s, release_s, sample_rate);
-        let over = gain_to_db(self.env) - threshold_db;
-        if over <= 0.0 { 1.0 } else { db_to_gain(-over * (1.0 - 1.0 / ratio.max(1.0))) }
+        self.gain_by(l, r, &Squeeze::new(threshold_db, ratio, attack_s, release_s, sample_rate))
+    }
+
+    /// [`settle`] for the level it follows.
+    pub fn settle(&mut self, floor: f32) -> bool {
+        settle(std::slice::from_mut(&mut self.env), floor)
+    }
+
+    /// [`Compressor::gain`] set as `by` has it.
+    #[inline]
+    pub fn gain_by(&mut self, l: f32, r: f32, by: &Squeeze) -> f32 {
+        self.env = follow_by(self.env, l.abs().max(r.abs()), by.rise_kept, by.fall_kept);
+        let over = gain_to_db(self.env) - by.threshold_db;
+        if over <= 0.0 { 1.0 } else { db_to_gain(-over * by.slope) }
     }
 }
 
@@ -695,6 +942,87 @@ mod tests {
             assert!(lo > 0.98 && hi < 1.02, "{hz} Hz: {lo}..{hi}");
         }
         assert_eq!(Hilbert::default().process(f32::NAN), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_cheap_forms_are_the_same_to_the_bit() {
+        // What stands in for a call into the maths library or a division against what it stands in for.
+        let mut noise = Noise::default();
+        let edges = [0.0, -0.0, 1.0, -1.0, 2.0, 0.5, 1.5, 1.999_999_9, 0.999_999_94, f32::MIN_POSITIVE, 1e-45, -1e-45, 3.25, -3.25, 1e9, -1e9];
+        let odd = [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, f32::MAX];
+        let spread = (0..40_000).map(|i| noise.next() * if i % 2 == 0 { 3.0 } else { 1.0 } + (i % 3) as f32 * 0.5);
+        for x in edges.into_iter().chain(odd).chain(spread) {
+            assert_eq!(fract(x).to_bits(), x.fract().to_bits(), "fract of {x}");
+            assert_eq!(wrap(x).to_bits(), x.rem_euclid(1.0).to_bits(), "wrap of {x}");
+            assert_eq!(fract_from(x * 900.0, (x * 900.0) as usize).to_bits(), (x * 900.0).fract().to_bits(), "fract_from of {}", x * 900.0);
+            for n in [2.0f32, 7.0, 1617.5, 384_000.0] {
+                assert_eq!(ring_f32(x * n, n).to_bits(), (x * n % n).to_bits(), "{} in a ring of {n}", x * n);
+            }
+        }
+        for n in [1usize, 2, 7, 4096] {
+            assert!((0..5 * n).all(|x| ring(x, n) == x % n));
+        }
+        // A follower and a compressor set once are the ones set a sample at a time.
+        let (mut a, mut b, mut c, mut d) = (0.0, 0.0, Compressor::default(), Compressor::default());
+        let (rise, fall, set) = (follow_kept(0.002, 48000.0), follow_kept(0.1, 48000.0), Squeeze::new(-30.0, 4.0, 0.002, 0.1, 48000.0));
+        for i in 0..20_000 {
+            let x = noise.next() * if i % 4000 < 1000 { 1.0 } else { 0.01 };
+            (a, b) = (follow(a, x.abs(), 0.002, 0.1, 48000.0), follow_by(b, x.abs(), rise, fall));
+            assert_eq!(a.to_bits(), b.to_bits());
+            assert_eq!(c.gain(x, -x, -30.0, 4.0, 0.002, 0.1, 48000.0).to_bits(), d.gain_by(x, -x, &set).to_bits());
+        }
+    }
+
+    #[test]
+    fn a_band_set_to_what_it_is_works_nothing_out() {
+        let (mut band, mut again) = (Biquad::default(), Biquad::default());
+        assert!(band.set(BiquadKind::Peak, 1000.0, 1.0, 6.0, 48000.0));
+        assert!(!band.set(BiquadKind::Peak, 1000.0, 1.0, 6.0, 48000.0), "the same band");
+        assert!(band.set(BiquadKind::Peak, 1000.0, 1.0, 6.000_001, 48000.0), "another by one bit");
+        assert!(band.set(BiquadKind::LowShelf, 1000.0, 1.0, 6.000_001, 48000.0) && band.set(BiquadKind::Peak, 1000.0, 1.0, 6.0, 48000.0));
+        again.set(BiquadKind::Peak, 1000.0, 1.0, 6.0, 48000.0);
+        let mut o = Osc::default();
+        assert!((0..1000).map(|_| o.next(Wave::Saw, 0.01)).all(|x| band.process(x).to_bits() == again.process(x).to_bits()));
+    }
+
+    #[test]
+    fn memory_that_has_died_away_is_let_go_and_a_line_at_rest_moves_on_as_if_fed_zeros() {
+        let mut memory = [1e-16, -3e-17, 0.0, 1e-40];
+        assert!(!settle(&mut memory, 0.0) && memory[0] == 1e-16, "no floor: asked only whether it is empty");
+        assert!(settle(&mut memory, 1e-15) && memory == [0.0; 4]);
+        let mut memory = [1e-16, 1e-14, f32::NAN];
+        assert!(!settle(&mut memory, 1e-15) && memory[0] == 1e-16, "all of it or none");
+        assert!(!settle(&mut [f32::NAN], 1e-15) && settle(&mut [], 1e-15) && settle(&mut [0.0, -0.0], 0.0));
+
+        // A filter fed silence falls towards zero and is not there yet; settled, it is.
+        let mut f = Svf::default();
+        let g = svf_g(300.0, 48000.0);
+        f.process(1.0, g, 1.4);
+        while f.process(0.0, g, 1.4).0.abs() > 1e-20 {}
+        assert!(!f.settle(0.0), "something is left");
+        assert!(f.settle(1e-15) && f.process(0.0, g, 1.4) == (0.0, 0.0, 0.0));
+
+        // A reverb's tail, let go once it is under the floor; from then on a block of silence
+        // is skipped by moving its lines on, and what comes after sounds the same to the bit.
+        let (mut run, mut skipped) = (Reverb::new(48000.0), Reverb::new(48000.0));
+        let mut blocks = 0;
+        for rv in [&mut run, &mut skipped] {
+            rv.process(0.5, -0.25, 0.3, 0.5);
+            blocks = 0;
+            while !rv.settle(1e-15) {
+                (0..rv.size()).for_each(|_| _ = rv.process(0.0, 0.0, 0.3, 0.5));
+                blocks += 1;
+            }
+        }
+        assert!(blocks > 1 && blocks < 400, "{blocks}");
+        (0..777).for_each(|_| assert_eq!(run.process(0.0, 0.0, 0.3, 0.5), (0.0, 0.0)));
+        skipped.advance(777);
+        let mut o = Osc::default();
+        for _ in 0..20_000 {
+            let x = o.next(Wave::Saw, 0.003);
+            let (a, b) = (run.process(x, -x, 0.3, 0.5), skipped.process(x, -x, 0.3, 0.5));
+            assert_eq!((a.0.to_bits(), a.1.to_bits()), (b.0.to_bits(), b.1.to_bits()));
+        }
     }
 
     #[test]

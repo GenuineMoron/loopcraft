@@ -6,7 +6,7 @@
 
 use std::f32::consts::{SQRT_2, TAU};
 
-use loopcraft_dsp::{DelayLine, Noise, Svf, svf_g};
+use loopcraft_dsp::{DelayLine, Noise, Svf, fract, svf_g};
 use loopcraft_project::{Plugin, lofi as lf};
 
 use crate::more::Ctx;
@@ -47,6 +47,12 @@ impl LoFi {
         }
     }
 
+    /// Lets what has died away in the band's filters and the crackle's resonator be nothing
+    /// ([`loopcraft_dsp::settle`]).
+    pub fn settle(&mut self, floor: f32) -> bool {
+        self.band.as_flattened_mut().iter_mut().chain([&mut self.ring]).fold(true, |rest, filter| filter.settle(floor) & rest)
+    }
+
     pub fn process(&mut self, p: &Plugin, l: &mut [f32], r: &mut [f32], ctx: &Ctx) {
         let (sr, age) = (ctx.sr, p.get(lf::AGE));
         // Age adds to every kind of wear and takes off both ends of the band.
@@ -57,17 +63,17 @@ impl LoFi {
         let level = 1.0 / drive.tanh();
         let (hiss, crackle) = (worn(lf::HISS, 0.5) * HISS, worn(lf::CRACKLE, 0.6));
         let top = p.get(lf::BANDWIDTH) * (1.0 - 0.7 * age);
-        let top = (top < 19999.0).then(|| svf_g(top, sr));
-        let bottom = (age > 0.0).then(|| svf_g(20.0 + age * 180.0, sr));
-        let (chance, ring, wet) = (crackle * TICKS / sr, svf_g(TICK_HZ, sr), p.get(lf::MIX));
+        let top = (top < 19999.0).then(|| Svf::coefs(svf_g(top, sr), SQRT_2));
+        let bottom = (age > 0.0).then(|| Svf::coefs(svf_g(20.0 + age * 180.0, sr), SQRT_2));
+        let (chance, ring, wet) = (crackle * TICKS / sr, Svf::coefs(svf_g(TICK_HZ, sr), 0.5), p.get(lf::MIX));
         ctx.run(l, r, |_, a, b| {
-            self.wow = (self.wow + WOW.0 / sr).fract();
-            self.flutter = (self.flutter + FLUTTER.0 / sr).fract();
+            self.wow = fract(self.wow + WOW.0 / sr);
+            self.flutter = fract(self.flutter + FLUTTER.0 / sr);
             // No wear, no delay: the swing is all on the late side of the frame just written.
             let delay = 1.0 + wow * (1.0 + (self.wow * TAU).sin()) + flutter * (1.0 + (self.flutter * TAU).sin());
             // A tick now and then, of any size either way, ringing on in the resonator.
             let tick = if self.crackle.next() * 0.5 + 0.5 < chance { self.crackle.next() } else { 0.0 };
-            let noise = self.hiss.next() * hiss + self.ring.process(tick, ring, 0.5).1 * crackle * TICK;
+            let noise = self.hiss.next() * hiss + self.ring.step(tick, 0.5, ring).1 * crackle * TICK;
             let mut out = [a, b];
             for ((x, line), [high, low]) in out.iter_mut().zip(&mut self.lines).zip(&mut self.band) {
                 line.write(*x);
@@ -76,10 +82,10 @@ impl LoFi {
                     y = (y * drive).tanh() * level;
                 }
                 if let Some(g) = top {
-                    y = high.process(y, g, SQRT_2).0;
+                    y = high.step(y, SQRT_2, g).0;
                 }
                 if let Some(g) = bottom {
-                    y = low.process(y, g, SQRT_2).2;
+                    y = low.step(y, SQRT_2, g).2;
                 }
                 *x += (y + noise - *x) * wet;
             }

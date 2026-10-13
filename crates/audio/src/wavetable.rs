@@ -17,7 +17,7 @@
 use std::f32::consts::PI;
 use std::sync::OnceLock;
 
-use loopcraft_dsp::pan_gains;
+use loopcraft_dsp::{fract, fract_from, pan_gains};
 use loopcraft_project::{Plugin, wavetable as wt};
 
 /// Waves per table.
@@ -196,7 +196,7 @@ impl Scanner {
             self.bend = bend;
             self.level = level(self.table, self.top * bend).unwrap_or(self.level);
         }
-        self.lfo = (self.lfo + self.lfo_inc).fract();
+        self.lfo = fract(self.lfo + self.lfo_inc);
         let sweep = 1.0 - 4.0 * (self.lfo - 0.5).abs();
         let scan = (self.position + self.lfo_depth * sweep * 0.5).clamp(0.0, 1.0) * (FRAMES - 1) as f32;
         let frame = (scan as usize).min(FRAMES - 2);
@@ -206,8 +206,9 @@ impl Scanner {
         let (mut l, mut r) = (0.0, 0.0);
         for (phase, inc, left, right) in self.voices.iter_mut().take(self.count) {
             let x = *phase * len as f32;
-            let i = x as usize & (len - 1);
-            let (j, t) = ((i + 1) & (len - 1), x.fract());
+            let whole = x as usize;
+            let i = whole & (len - 1);
+            let (j, t) = ((i + 1) & (len - 1), fract_from(x, whole));
             let read = |row: &[f32]| {
                 let (p, q) = (row.get(i).copied().unwrap_or(0.0), row.get(j).copied().unwrap_or(0.0));
                 p + (q - p) * t
@@ -216,7 +217,7 @@ impl Scanner {
             let s = lower + (upper - lower) * blend;
             l += s * *left;
             r += s * *right;
-            *phase = (*phase + *inc * bend).fract();
+            *phase = fract(*phase + *inc * bend);
         }
         (l, r)
     }

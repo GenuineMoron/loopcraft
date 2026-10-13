@@ -41,6 +41,11 @@ impl Analyser {
         &self.levels
     }
 
+    /// Lets levels that have fallen away be nothing ([`loopcraft_dsp::settle`]).
+    pub fn settle(&mut self, floor: f32) -> bool {
+        loopcraft_dsp::settle(&mut self.levels, floor)
+    }
+
     /// Takes in the next sample. A level rises at once and falls back by `smoothing` (0..1).
     pub fn push(&mut self, x: f32, smoothing: f32) {
         if let Some(s) = self.recent.get_mut(self.at) {

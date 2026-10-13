@@ -105,6 +105,30 @@ a channel by its id and a mixer track, an effect slot or a send by its place (a 
 tracks it joins): what moves or removes one of those renumbers every target through
 `routing::retarget`, which automation clips, controller links and Peak Controller links all pass.
 
+### What a block costs
+
+A block works out once what its frames share: an effect's coefficients, rates and gains are made
+before its frames by the expression that would make them inside (`Svf::coefs`, `follow_kept`,
+`Squeeze`), and what a block would only make again the same is kept (an equalizer band and a
+vocoder's bands by the bits of what they were made for, a voice's tone by the bits of its
+channel's parameters). Every effect runs in the one loop of `more::run`, compiled into it. None of
+this changes a sample: `tests_exact.rs` pins every instrument and effect bit for bit, beside the
+songs `tests_realtime.rs` pins.
+
+An effect that is handed nothing at all (zeros to the bit, on its sidechain bus too) has its memory
+looked through now and then, and what has died away under `fx::FAINT` (300 dB below full scale) is
+let go (`loopcraft_dsp::settle`): a tail otherwise ends in denormal numbers, which cost many times
+what others do, so a silent track cost more than a loud one. Once nothing is left in it, an effect
+that makes nothing of nothing (`State::restful`: no oscillator of its own, no noise, no counter) is
+passed by until sound comes back, which leaves every sample as it would have been.
+
+A test has no clock, so it counts instead (`cost.rs`, compiled into tests only): coefficients worked
+out, frames handed to effects. A song that stands still works its coefficients out once; a silent
+project hands its effects nothing; twenty seconds after its input stops no effect has anything
+dying away. The clock is for people: `cargo test --release -p loopcraft-audio bench -- --ignored
+--nocapture --test-threads=1` (each instrument, each effect, the busy song and a stress project,
+at three rates and three block sizes) and the same in `loopcraft-engine` for the demo songs.
+
 ## UI and automation
 
 The UI reads the session and dispatches commands; it owns only view state (zoom, scroll, the drag in

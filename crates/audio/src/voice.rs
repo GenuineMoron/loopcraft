@@ -3,7 +3,7 @@
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
-use loopcraft_dsp::{Adsr, AudioBuffer, Env, Ladder, Noise, Osc, Region, Svf, Wave, db_to_gain, note_hz, pan_gains, svf_g};
+use loopcraft_dsp::{Adsr, AudioBuffer, Env, Ladder, Noise, Osc, Region, Svf, Wave, db_to_gain, fract, note_hz, pan_gains, svf_g};
 use loopcraft_project::{
     Channel, Plugin, PluginKind, ROOT_KEY, additive as add, bass_line as bass, drum, drum_machine as kit, osc3, sampler, slicer, soundfont as sf,
     wavetable as wt,
@@ -237,6 +237,8 @@ enum Source {
         phase: f32,
         noise: Noise,
         svf: Svf,
+        /// The frequency the filter was last tuned to, as bits, and its coefficient there.
+        tuned: Option<(u32, f32)>,
         ratio: f32,
         decay: f32,
         tone: f32,
@@ -262,6 +264,8 @@ enum Source {
         sweep: f32,
         feedback: f32,
         drive: f32,
+        /// `drive.tanh()`: what the output stage divides by.
+        driven: f32,
         level: f32,
     },
     Sample(Playhead),
@@ -352,6 +356,32 @@ impl Spare {
     }
 }
 
+/// The most parameters of an instrument a voice remembers having followed ([`Heard`]).
+const MAX_HEARD: usize = 32;
+
+/// What a voice last took its tone from: the channel's instrument, its pitch and its parameters
+/// as they are stored, bit for bit. While the channel still reads the same, following it again
+/// would work out the same increments and coefficients (powers and tangents, a block), so it is left.
+#[derive(Clone, Copy, PartialEq)]
+struct Heard {
+    kind: PluginKind,
+    pitch: u32,
+    count: usize,
+    params: [u32; MAX_HEARD],
+}
+
+impl Heard {
+    /// `None` for an instrument with more parameters than are remembered: it is followed every block.
+    fn of(ch: &Channel) -> Option<Heard> {
+        let stored = &ch.plugin.params;
+        let mut params = [0; MAX_HEARD];
+        for (kept, value) in params.iter_mut().zip(stored) {
+            *kept = value.to_bits();
+        }
+        (stored.len() <= MAX_HEARD).then_some(Heard { kind: ch.plugin.kind, pitch: ch.pitch.to_bits(), count: stored.len(), params })
+    }
+}
+
 /// What an audio clip asks of its voice: a gain, and a fade at each end of the clip. Counted in
 /// output frames: how far into the clip the voice is and how much of it is left.
 struct ClipShape {
@@ -398,6 +428,8 @@ pub(crate) struct Voice {
     sample_rate: f32,
     src: Source,
     clip: Option<ClipShape>,
+    /// The channel as [`Voice::follow`] last read it.
+    heard: Option<Heard>,
 }
 
 impl Voice {
@@ -444,6 +476,7 @@ impl Voice {
             phase: 0.0,
             noise: Noise::default(),
             svf: Svf::default(),
+            tuned: None,
             ratio: key_ratio(semis),
             decay: decay.max(0.05),
             tone,
@@ -491,6 +524,7 @@ impl Voice {
                     sweep: 0.0,
                     feedback: 0.0,
                     drive: 1.0,
+                    driven: 1.0,
                     level: 0.0,
                 };
                 (src, Some(Env::new(Adsr { attack: 0.003, decay: 2.0, sustain: 0.6, release: 0.03 }, sr)))
@@ -593,6 +627,7 @@ impl Voice {
             sample_rate: sr,
             src,
             clip: None,
+            heard: None,
         };
         voice.follow(ch);
         Some(voice)
@@ -606,6 +641,11 @@ impl Voice {
     /// its parameters as a note starts); ramp inside the block if a sweep is heard to step.
     pub fn follow(&mut self, ch: &Channel) {
         const SPREAD: [f32; 7] = [-0.11, -0.063, -0.02, 0.0, 0.02, 0.063, 0.11];
+        let heard = Heard::of(ch);
+        if heard.is_some() && heard == self.heard {
+            return;
+        }
+        self.heard = heard;
         let (p, sr, vel) = (&ch.plugin, self.sample_rate, self.vel);
         let semis = f32::from(self.key) + ch.pitch;
         let low_pass = |cutoff: usize, resonance: usize| (svf_g(cutoff_hz(p.get(cutoff)), sr), 2.0 - 1.9 * p.get(resonance));
@@ -622,7 +662,7 @@ impl Voice {
                 let (g, k) = low_pass(osc3::CUTOFF, osc3::RESONANCE);
                 *filter = (!open(osc3::CUTOFF)).then(|| (filter.map_or_else(Svf::default, |f| f.0), g, k));
             }
-            (Source::Bass { wave, inc, fall, base, sweep, feedback, drive, level, .. }, PluginKind::BassLine) => {
+            (Source::Bass { wave, inc, fall, base, sweep, feedback, drive, driven, level, .. }, PluginKind::BassLine) => {
                 // How far over the accent's threshold the note was struck, by the accent's amount.
                 let accent = ((vel - bass::ACCENT_FROM) / (1.0 - bass::ACCENT_FROM)).clamp(0.0, 1.0) * p.get(bass::ACCENT);
                 *wave = if p.get(bass::WAVE) >= 0.5 { Wave::Square } else { Wave::Saw };
@@ -633,6 +673,7 @@ impl Voice {
                 *sweep = p.get(bass::ENV_MOD) * BASS_SWEEP + accent * ACCENT_SWEEP;
                 *feedback = p.get(bass::RESONANCE) * 3.6 + accent * ACCENT_FEEDBACK;
                 *drive = 1.0 + p.get(bass::DRIVE) * 8.0;
+                *driven = drive.tanh();
                 *level = 0.6 * (1.0 + accent * ACCENT_LEVEL);
             }
             (Source::Wavetable(scanner, filter), PluginKind::Wavetable) => {
@@ -824,15 +865,24 @@ impl Source {
                 }
                 x
             }
-            Source::Drum { kind, t, phase, noise, svf, ratio, decay, tone, snap, drive } => {
+            Source::Drum { kind, t, phase, noise, svf, tuned, ratio, decay, tone, snap, drive } => {
                 let (time, d, ratio) = (*t, *decay, *ratio * bend);
                 *t += 1.0 / sr;
                 // The oscillator's phase in cycles, moved on a sample at `hz`.
                 let mut turn = |hz: f32| {
-                    *phase = (*phase + hz * ratio / sr).fract();
+                    *phase = fract(*phase + hz * ratio / sr);
                     *phase
                 };
-                let square = |cycles: f32| if cycles.fract() < 0.5 { 1.0 } else { -1.0 };
+                let square = |cycles: f32| if fract(cycles) < 0.5 { 1.0 } else { -1.0 };
+                // The filter's coefficient at `hz`: a tangent, worked out again only when `hz` is another.
+                let mut svf_g = |hz: f32, sr: f32| match *tuned {
+                    Some((at, g)) if at == hz.to_bits() => g,
+                    _ => {
+                        let g = svf_g(hz, sr);
+                        *tuned = Some((hz.to_bits(), g));
+                        g
+                    }
+                };
                 // (sample, amplitude-envelope rate): the voice ends once the envelope is inaudible.
                 let (x, rate) = match *kind {
                     KICK => {
@@ -882,7 +932,7 @@ impl Source {
                     None => x,
                 }
             }
-            Source::Bass { osc, wave, inc, ladder, g, tick, contour, fall, base, sweep, feedback, drive, level } => {
+            Source::Bass { osc, wave, inc, ladder, g, tick, contour, fall, base, sweep, feedback, drive, driven, level } => {
                 if *tick == 0 {
                     *g = svf_g(*base * 2f32.powf(*sweep * *contour), sr);
                 }
@@ -890,7 +940,7 @@ impl Source {
                 *contour *= *fall;
                 // Feedback takes level off the pass band: it is made up going in.
                 let y = ladder.process(osc.next(*wave, *inc * bend) * 0.5 * (1.0 + 0.5 * *feedback), *g, *feedback);
-                (y * *drive).tanh() / drive.tanh() * *level
+                (y * *drive).tanh() / *driven * *level
             }
             Source::Done => return None,
             Source::Granular(grains) => return Some(grains.next(bend)),
@@ -923,8 +973,8 @@ impl Source {
                 return sounding.then_some((l, r));
             }
             Source::Fm { carrier, modulator, inc, ratio, amount } => {
-                *modulator = (*modulator + *inc * bend * *ratio).fract();
-                *carrier = (*carrier + *inc * bend).fract();
+                *modulator = fract(*modulator + *inc * bend * *ratio);
+                *carrier = fract(*carrier + *inc * bend);
                 ((*carrier * TAU + *amount * (*modulator * TAU).sin()).sin()) * 0.5
             }
             Source::SuperSaw { oscs, filter } => {
@@ -938,13 +988,15 @@ impl Source {
                 *phase += bend * *rate;
                 while *phase >= 1.0 {
                     *phase -= 1.0;
+                    // (`idx` is inside the line, so the place after it is the next or the first.)
+                    let after = if *idx + 1 < n { *idx + 1 } else { (*idx + 1) % n };
                     let cur = line.get(*idx).copied().unwrap_or(0.0);
-                    let next = line.get((*idx + 1) % n).copied().unwrap_or(0.0);
+                    let next = line.get(after).copied().unwrap_or(0.0);
                     *last = ((cur + next) * 0.5) * (1.0 - *damp * 0.5) + *last * (*damp * 0.5);
                     if let Some(s) = line.get_mut(*idx) {
                         *s = *last * *feedback;
                     }
-                    *idx = (*idx + 1) % n;
+                    *idx = after;
                     *out = (out.1, cur);
                 }
                 out.0 + (out.1 - out.0) * *phase
