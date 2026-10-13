@@ -5,6 +5,7 @@
 //! set into the panel.
 
 use egui::{Align2, Color32, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use loopcraft_project::Rgb;
 
 use crate::LoopcraftApp;
 use crate::theme::{self as t, font, line};
@@ -20,6 +21,81 @@ pub fn hit(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, sense: Sense, 
         app.gesture += 1;
     }
     resp
+}
+
+/// A hint that names the shortcut of the command `id` as the user has it bound: `Undo (Ctrl+Z)`,
+/// or the label alone when the command has none.
+pub fn shortcut_hint(label: &str, id: &str) -> String {
+    match loopcraft_engine::prefs::shortcut_of(id).as_str() {
+        "" => label.to_string(),
+        shortcut => format!("{label} ({shortcut})"),
+    }
+}
+
+/// An entry of an open menu that agents can click as `<menu>.<item>`; choosing it closes the
+/// menu. Greyed out unless `enabled`.
+pub fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str, enabled: bool) -> bool {
+    let button = ui.add_enabled(enabled, egui::Button::new(label));
+    app.register(&format!("{menu}.{item}"), button.rect);
+    if button.clicked() {
+        ui.close();
+    }
+    button.clicked()
+}
+
+/// A menu label as the item part of its automation id: `Rotate left` → `rotateLeft`.
+pub fn menu_id(label: &str) -> String {
+    let mut id = String::with_capacity(label.len());
+    for word in label.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()) {
+        let mut chars = word.chars();
+        match chars.next() {
+            Some(first) if id.is_empty() => id.extend(first.to_lowercase()),
+            Some(first) => id.extend(first.to_uppercase()),
+            None => {}
+        }
+        id.extend(chars.flat_map(char::to_lowercase));
+    }
+    id
+}
+
+/// Colours offered for a channel or a mixer track: one muted tone around the wheel, so every name
+/// stays readable.
+pub const SWATCHES: [Rgb; 12] = [
+    [178, 84, 88],
+    [190, 128, 78],
+    [184, 164, 80],
+    [130, 162, 84],
+    [88, 150, 118],
+    [78, 154, 160],
+    [84, 132, 178],
+    [100, 108, 184],
+    [142, 108, 170],
+    [176, 98, 150],
+    [128, 136, 150],
+    [150, 124, 104],
+];
+
+/// The "Color…" entry of the right-click menu `menu`: a grid of the [`SWATCHES`] (`<menu>.color<n>`)
+/// with a dot on the `current` one. Returns the one picked, as the `#rrggbb` the commands take.
+pub fn color_menu(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, current: Rgb, hint: &str) -> Option<String> {
+    let mut picked = None;
+    let entry = ui.menu_button("Color…", |ui| {
+        let (grid, _) = ui.allocate_exact_size(vec2(6.0 * 24.0 - 4.0, 2.0 * 24.0 - 4.0), Sense::hover());
+        for (k, rgb) in SWATCHES.iter().enumerate() {
+            let r = Rect::from_min_size(grid.min + vec2((k % 6) as f32, (k / 6) as f32) * 24.0, vec2(20.0, 20.0));
+            let resp = hit(app, ui, &format!("{menu}.color{k}"), r, Sense::click(), hint);
+            button_face(ui.painter(), r, &resp, t::rgb_of(*rgb), false);
+            if *rgb == current {
+                ui.painter().circle_filled(r.center(), 2.5, Color32::WHITE);
+            }
+            if resp.clicked() {
+                picked = Some(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]));
+                ui.close();
+            }
+        }
+    });
+    app.register(&format!("{menu}.color"), entry.response.rect);
+    picked
 }
 
 /// Vertical-drag value change as a fraction of `range_px` (up is positive); Shift is fine control.
@@ -178,6 +254,47 @@ pub enum Icon {
     Undo,
     Redo,
     Panic,
+    Draw,
+    Paint,
+    Delete,
+    Mute,
+    Slice,
+    Select,
+    Follow,
+}
+
+/// What the pointer does on an editor's grid: the playlist's clips, the piano roll's notes.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tool {
+    #[default]
+    Draw,
+    Paint,
+    Delete,
+    Mute,
+    Slice,
+    Select,
+}
+
+impl Tool {
+    pub fn icon(self) -> Icon {
+        match self {
+            Tool::Draw => Icon::Draw,
+            Tool::Paint => Icon::Paint,
+            Tool::Delete => Icon::Delete,
+            Tool::Mute => Icon::Mute,
+            Tool::Slice => Icon::Slice,
+            Tool::Select => Icon::Select,
+        }
+    }
+
+    /// Where the tool touches the grid, in its glyph's -1..1 square.
+    fn tip(self) -> egui::Vec2 {
+        match self {
+            Tool::Draw => vec2(-0.8, 0.8),
+            Tool::Paint => BRUSH_TIP,
+            _ => egui::Vec2::ZERO,
+        }
+    }
 }
 
 /// Original line-art glyphs, drawn from primitives.
@@ -196,16 +313,16 @@ pub fn brush(p: &egui::Painter, rect: Rect, color: Color32) {
     p.add(Shape::convex_polygon(quad(0.5, 0.16, 0.42, 0.8), color, Stroke::NONE));
 }
 
-/// The pointer as the tool in hand: hides the system cursor and paints `glyph` with its `tip`
-/// (a point in the glyph's -1..1 square) on the pointer.
-pub fn tool_cursor(ui: &Ui, pos: Pos2, tip: egui::Vec2, glyph: impl Fn(&egui::Painter, Rect, Color32)) {
+/// The pointer as the tool in hand: hides the system cursor and paints the tool's glyph with its
+/// tip on the pointer.
+pub fn tool_cursor(ui: &Ui, pos: Pos2, tool: Tool) {
     const HALF: f32 = 12.0;
     ui.ctx().set_cursor_icon(egui::CursorIcon::None);
     let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("tool-cursor")));
-    let rect = Rect::from_center_size(pos - tip * HALF, egui::Vec2::splat(HALF * 2.0));
+    let rect = Rect::from_center_size(pos - tool.tip() * HALF, egui::Vec2::splat(HALF * 2.0));
     // A shadow under it, so it reads on clips of any colour.
-    glyph(&p, rect.translate(vec2(1.0, 1.0)), t::TEXT_DARK());
-    glyph(&p, rect, t::TEXT());
+    icon(&p, tool.icon(), rect.translate(vec2(1.0, 1.0)), t::TEXT_DARK());
+    icon(&p, tool.icon(), rect, t::TEXT());
 }
 
 pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
@@ -217,6 +334,9 @@ pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
     };
     let poly = |pts: &[Pos2]| {
         p.add(Shape::convex_polygon(pts.to_vec(), color, Stroke::NONE));
+    };
+    let seg = |a: Pos2, b: Pos2| {
+        p.line_segment([a, b], stroke);
     };
     match icon {
         Icon::Play => poly(&[at(-0.45, -0.6), at(0.6, 0.0), at(-0.45, 0.6)]),
@@ -276,6 +396,43 @@ pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
             bar(-0.5, -0.09, 0.5, 0.09);
             bar(-0.09, -0.5, 0.09, 0.5);
         }
+        // A pencil, point down.
+        Icon::Draw => {
+            p.add(Shape::closed_line(vec![at(0.4, -0.8), at(0.8, -0.4), at(-0.25, 0.65), at(-0.8, 0.8), at(-0.65, 0.25)], stroke));
+            seg(at(-0.65, 0.25), at(-0.25, 0.65));
+        }
+        Icon::Paint => brush(p, rect, color),
+        Icon::Delete => {
+            seg(at(-0.6, -0.6), at(0.6, 0.6));
+            seg(at(-0.6, 0.6), at(0.6, -0.6));
+        }
+        // A loudspeaker, crossed out.
+        Icon::Mute => {
+            p.add(Shape::closed_line(vec![at(-0.9, -0.25), at(-0.5, -0.25), at(-0.05, -0.7), at(-0.05, 0.7), at(-0.5, 0.25), at(-0.9, 0.25)], stroke));
+            seg(at(0.3, -0.3), at(0.9, 0.3));
+            seg(at(0.3, 0.3), at(0.9, -0.3));
+        }
+        // A clip or a note cut in two by a blade.
+        Icon::Slice => {
+            bar(-0.9, -0.3, -0.3, 0.3);
+            bar(0.3, -0.3, 0.9, 0.3);
+            seg(at(0.0, -0.85), at(0.0, 0.85));
+        }
+        // The corners of a selection box.
+        Icon::Select => {
+            for (x, y) in [(-0.8, -0.65), (0.8, -0.65), (0.8, 0.65), (-0.8, 0.65)] {
+                seg(at(x, y), at(x * 0.35, y));
+                seg(at(x, y), at(x, y * 0.25));
+            }
+        }
+        // A playhead with an arrow running after it.
+        Icon::Follow => {
+            poly(&[at(-0.95, -0.85), at(-0.25, -0.85), at(-0.6, -0.3)]);
+            seg(at(-0.6, -0.3), at(-0.6, 0.85));
+            seg(at(-0.1, 0.3), at(0.9, 0.3));
+            seg(at(0.5, -0.1), at(0.9, 0.3));
+            seg(at(0.5, 0.7), at(0.9, 0.3));
+        }
     }
 }
 
@@ -300,6 +457,17 @@ pub fn icon_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph:
     let glyph_rect = Rect::from_center_size(rect.center(), egui::Vec2::splat(rect.width().min(rect.height()) * 0.56))
         .translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
     icon(p, glyph, glyph_rect, if active { t::TEXT_DARK() } else { color });
+    resp
+}
+
+/// A key in an editor's tool strip with its glyph (when it has one; the caller paints a caption),
+/// lit while `active`.
+pub fn strip_button(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rect: Rect, glyph: Option<Icon>, active: bool, hint: &str) -> Response {
+    let resp = hit(app, ui, id, rect, Sense::click(), hint);
+    button_face(p, rect, &resp, t::BUTTON(), active);
+    if let Some(glyph) = glyph {
+        icon(p, glyph, Rect::from_center_size(rect.center(), egui::Vec2::splat(12.0)), if active { t::TEXT_DARK() } else { t::TEXT() });
+    }
     resp
 }
 
@@ -400,6 +568,22 @@ pub fn meter(p: &egui::Painter, rect: Rect, levels: [f32; 2]) {
                 let top = frac.min(to);
                 shade(p, Rect::from_min_max(pos2(x0, y_of(top)), pos2(x1, y_of(from))), mix(low, high, (top - from) / (to - from)), low);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hints_name_the_bound_shortcut_and_menu_labels_become_ids() {
+        // The preferences are process-wide and other tests rebind keys: whatever undo is on now.
+        let hint = shortcut_hint("Undo", "edit.undo");
+        assert!(hint == "Undo" || hint.starts_with("Undo (") && hint.ends_with(')') && hint.len() > "Undo ()".len(), "{hint}");
+        assert_eq!(shortcut_hint("Stop", "no.such"), "Stop", "nothing bound: the label alone");
+        for (label, id) in [("Rename…", "rename"), ("Fill each 2 steps", "fillEach2Steps"), ("Route to this track only", "routeToThisTrackOnly"), ("", "")] {
+            assert_eq!(menu_id(label), id);
         }
     }
 }

@@ -13,7 +13,14 @@ pub const COMMANDS: &[Command] = &[
     cmd("mixer.reset", "Reset mixer track", "", "", "insert?", reset_track),
     cmd("mixer.send", "Send to mixer track", "", "", "insert?, to, level (0–1; 0 removes the send)", mixer_send),
     cmd("mixer.routeTo", "Route to this track only", "", "", "insert?, to (0 is the master)", route_to),
-    cmd("mixer.sidechain", "Sidechain to mixer track", "", "", "from?, to, on? (toggles when left out; makes the send at level 1 if missing)", mixer_sidechain),
+    cmd(
+        "mixer.sidechain",
+        "Sidechain to mixer track",
+        "",
+        "",
+        "insert? (or its older name, from), to, on? (toggles when left out; makes the send at level 1 if missing)",
+        mixer_sidechain,
+    ),
 ];
 
 /// The source insert of a routing command: any insert but the master, which is the output.
@@ -114,9 +121,10 @@ fn route_to(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"to": to}))
 }
 
-/// Switches whether `from`'s send to `to` feeds the sidechain bus there instead of the audio.
+/// Switches whether `insert`'s send to `to` feeds the sidechain bus there instead of the audio.
 fn mixer_sidechain(s: &mut Session, p: &Value) -> Result<Value> {
-    let from = source(s, p, "from")?;
+    // The source is `insert`, as in the other routing commands; `from` is what it was called first.
+    let from = source(s, p, if p.get("insert").is_some() { "insert" } else { "from" })?;
     need(p, "to")?;
     let to = index(p, "to", 0)?;
     if to == 0 {
@@ -227,13 +235,14 @@ mod tests {
     fn sidechain_makes_toggles_and_keeps_the_send() {
         let mut s = Session::default();
         let sidechain = |s: &mut Session, p: Value| s.execute("mixer.sidechain", &p);
-        assert_eq!(sidechain(&mut s, json!({"from": 1, "to": 2})).unwrap(), json!({"level": 1.0, "sidechain": true}));
+        assert_eq!(sidechain(&mut s, json!({"insert": 1, "to": 2})).unwrap(), json!({"level": 1.0, "sidechain": true}));
         assert_eq!(s.inspect()["project"]["mixer"][1]["sends"], json!([{"to": 2, "level": 1.0, "sidechain": true}]));
         // The level command leaves the flag alone; the flag leaves the level alone.
         send(&mut s, 1, 2, 0.5).unwrap();
         assert_eq!(s.project.mixer[1].sends, [Send { to: 2, level: 0.5, sidechain: true }]);
         sidechain(&mut s, json!({"from": 1, "to": 2})).unwrap();
-        sidechain(&mut s, json!({"from": 1, "to": 2, "on": false})).unwrap();
+        // `insert` wins when both are given.
+        sidechain(&mut s, json!({"insert": 1, "from": 3, "to": 2, "on": false})).unwrap();
         assert_eq!(s.project.mixer[1].sends, [Send { to: 2, level: 0.5, sidechain: false }]);
         // The selected insert is the default source; a sidechain is a dependency like any send.
         s.insert = 3;
@@ -241,7 +250,14 @@ mod tests {
         assert!(s.project.mixer[3].sends[0].sidechain);
         let before = s.project.clone();
         assert!(matches!(sidechain(&mut s, json!({"from": 2, "to": 3})), Err(Error::BadParam(m)) if m.ends_with("2 → 3 → 1 → 2")));
-        for bad in [json!({"from": 1, "to": 0}), json!({"from": 0, "to": 1}), json!({"from": 1, "to": 1}), json!({"from": 1, "to": 999}), json!({"from": 1})] {
+        for bad in [
+            json!({"from": 1, "to": 0}),
+            json!({"from": 0, "to": 1}),
+            json!({"from": 1, "to": 1}),
+            json!({"from": 1, "to": 999}),
+            json!({"from": 1}),
+            json!({"insert": 0, "from": 1, "to": 2}),
+        ] {
             assert!(sidechain(&mut s, bad).is_err());
         }
         assert_eq!(s.project, before);

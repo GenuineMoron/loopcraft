@@ -4,12 +4,13 @@
 //! move it, drag its right edge to resize it. Right-click deletes a clip; its menu button (or
 //! Alt+right-click) opens the clip menu. Selected clips move, duplicate and go together.
 
-use egui::{Align2, Color32, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use loopcraft_project::{ClipSource, Project};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
-use crate::{LoopcraftApp, rack, snap, widgets};
+use crate::widgets::{self, Icon};
+use crate::{LoopcraftApp, rack, snap};
 
 const PICK_W: f32 = 124.0;
 const HEAD_W: f32 = 112.0;
@@ -22,17 +23,7 @@ const MENU: f32 = 10.0;
 /// The most clips the paint tool lays down in one frame, however far the pointer jumped.
 const PAINT_BURST: usize = 64;
 
-/// What the pointer does on the grid.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Tool {
-    #[default]
-    Draw,
-    Paint,
-    Delete,
-    Mute,
-    Slice,
-    Select,
-}
+pub(crate) use crate::widgets::Tool;
 
 /// Each tool with its automation name and hint.
 const TOOLS: [(Tool, &str, &str); 6] = [
@@ -111,67 +102,6 @@ impl Default for View {
     }
 }
 
-/// Original line-art glyphs for the strip, drawn from primitives in the manner of
-/// `widgets::icon`: a tool, or (`None`) the follow-the-playhead toggle.
-fn strip_glyph(p: &egui::Painter, tool: Option<Tool>, rect: Rect, color: Color32) {
-    let (c, s) = (rect.center(), rect.width().min(rect.height()) * 0.5);
-    let at = |x: f32, y: f32| pos2(c.x + x * s, c.y + y * s);
-    let stroke = Stroke::new(1.5, color);
-    let seg = |a: Pos2, b: Pos2| {
-        p.line_segment([a, b], stroke);
-    };
-    match tool {
-        // A pencil, point down.
-        Some(Tool::Draw) => {
-            p.add(Shape::closed_line(vec![at(0.35, -0.85), at(0.85, -0.35), at(-0.3, 0.6), at(-0.85, 0.85), at(-0.6, 0.3)], stroke));
-            seg(at(0.05, -0.55), at(0.55, -0.05));
-        }
-        Some(Tool::Paint) => {
-            widgets::brush(p, rect, color);
-        }
-        Some(Tool::Delete) => {
-            seg(at(-0.6, -0.6), at(0.6, 0.6));
-            seg(at(-0.6, 0.6), at(0.6, -0.6));
-        }
-        // A loudspeaker, crossed out.
-        Some(Tool::Mute) => {
-            p.add(Shape::closed_line(vec![at(-0.9, -0.25), at(-0.5, -0.25), at(-0.05, -0.7), at(-0.05, 0.7), at(-0.5, 0.25), at(-0.9, 0.25)], stroke));
-            seg(at(0.3, -0.3), at(0.9, 0.3));
-            seg(at(0.3, 0.3), at(0.9, -0.3));
-        }
-        // A clip cut in two by a blade.
-        Some(Tool::Slice) => {
-            for (x0, x1) in [(-0.9, -0.3), (0.3, 0.9)] {
-                p.rect_filled(Rect::from_min_max(at(x0, -0.3), at(x1, 0.3)), 1.0, color);
-            }
-            seg(at(0.0, -0.85), at(0.0, 0.85));
-        }
-        // The corners of a selection box.
-        Some(Tool::Select) => {
-            for (x, y) in [(-0.8, -0.65), (0.8, -0.65), (0.8, 0.65), (-0.8, 0.65)] {
-                seg(at(x, y), at(x * 0.35, y));
-                seg(at(x, y), at(x, y * 0.25));
-            }
-        }
-        // A playhead with an arrow running after it.
-        None => {
-            p.add(Shape::convex_polygon(vec![at(-0.95, -0.85), at(-0.25, -0.85), at(-0.6, -0.3)], color, Stroke::NONE));
-            seg(at(-0.6, -0.3), at(-0.6, 0.85));
-            seg(at(-0.1, 0.3), at(0.9, 0.3));
-            seg(at(0.5, -0.1), at(0.9, 0.3));
-            seg(at(0.5, 0.7), at(0.9, 0.3));
-        }
-    }
-}
-
-/// A key in the tool strip with its glyph, lit while `active`. Returns whether it was clicked.
-fn strip_button(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rect: Rect, active: bool, hint: &str, glyph: Option<Tool>) -> bool {
-    let resp = widgets::hit(app, ui, id, rect, Sense::click(), hint);
-    widgets::button_face(p, rect, &resp, t::BUTTON(), active);
-    strip_glyph(p, glyph, Rect::from_center_size(rect.center(), egui::Vec2::splat(12.0)), if active { t::TEXT_DARK() } else { t::TEXT() });
-    resp.clicked()
-}
-
 impl LoopcraftApp {
     /// Runs a command that leaves the clips in place or adds some, keeping the selection: on the
     /// clips the command reports having made, else where it was.
@@ -231,12 +161,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let key_at = |slot: f32| Rect::from_min_size(pos2(strip.left() + 6.0 + 26.0 * slot, strip.top() + 3.0), vec2(24.0, TOOLS_H - 6.0));
     for (slot, (tool, name, hint)) in TOOLS.into_iter().enumerate() {
         let active = app.playlist.tool == tool;
-        if strip_button(app, ui, &p, &format!("playlist.tool.{name}"), key_at(slot as f32), active, hint, Some(tool)) {
+        if widgets::strip_button(app, ui, &p, &format!("playlist.tool.{name}"), key_at(slot as f32), Some(tool.icon()), active, hint).clicked() {
             app.playlist.tool = tool;
         }
     }
     let follow = app.session.record.auto_scroll;
-    if strip_button(app, ui, &p, "playlist.follow", key_at(TOOLS.len() as f32 + 0.4), follow, "Follow the playhead: scroll along while the song plays", None) {
+    let hint = "Follow the playhead: scroll along while the song plays";
+    if widgets::strip_button(app, ui, &p, "playlist.follow", key_at(TOOLS.len() as f32 + 0.4), Some(Icon::Follow), follow, hint).clicked() {
         app.exec("options.autoScroll", json!({}));
     }
     let tool = app.playlist.tool;
@@ -793,14 +724,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut alike = None;
     egui::Popup::context_menu(&resp).open_memory(open).show(|ui| {
         let Some((i, tick, clip)) = menu else { return ui.close() };
-        let mut item = |ui: &mut Ui, id: &str, label: &str, enabled: bool| {
-            let button = ui.add_enabled(enabled, egui::Button::new(label));
-            app.register(&format!("playlist.menu.{id}"), button.rect);
-            if button.clicked() {
-                ui.close();
-            }
-            button.clicked()
-        };
+        let mut item = |ui: &mut Ui, id: &str, label: &str, enabled: bool| widgets::menu_item(app, ui, "playlist.menu", id, label, enabled);
         if item(ui, "mute", if clip.muted { "Unmute" } else { "Mute" }, true) {
             action = Some(("playlist.muteClips", json!({"clips": group, "muted": !clip.muted})));
         }
@@ -866,14 +790,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         match clip_at(pos).filter(|_| matches!(tool, Tool::Draw | Tool::Select)) {
             Some((_, cr, _)) => ui.ctx().set_cursor_icon(if pos.x > cr.right() - EDGE { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::Grab }),
             None if tool == Tool::Select => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
-            None => {
-                let tip = match tool {
-                    Tool::Draw => vec2(-0.85, 0.85),
-                    Tool::Paint => widgets::BRUSH_TIP,
-                    _ => egui::Vec2::ZERO,
-                };
-                widgets::tool_cursor(ui, pos, tip, |p, rect, color| strip_glyph(p, Some(tool), rect, color));
-            }
+            None => widgets::tool_cursor(ui, pos, tool),
         }
     }
 }

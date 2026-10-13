@@ -28,7 +28,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("channel.moveDown", "Move channel down", "", "Alt+Down", "channel?", |s, p| nudge_channel(s, p, false)),
     cmd("channel.fillSteps", "Fill steps", "", "", "channel?, pattern?, every (steps: 2, 4, 8…), offset? (steps)", fill_steps),
     cmd("channel.routeToFree", "Route to free mixer track", "", "", "channel?", route_to_free),
-    cmd("options.project", "Project settings", "", "", "title?, beats_per_bar? (1–32)", project_settings),
+    cmd("options.project", "Project settings", "", "", "title? (or name), beats_per_bar? (1–32)", project_settings),
     cmd("view.tempoTapper", "Tap tempo", "View/Tap tempo", "Ctrl+Shift+T", "seconds (a clock reading; tap again within two seconds)", tap_tempo),
     cmd("view.undoHistory", "Undo history", "View/Undo history", "", "", |s, _| {
         // The history is a folder of the browser's project tree.
@@ -290,7 +290,8 @@ fn route_to_free(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn project_settings(s: &mut Session, p: &Value) -> Result<Value> {
     let project = s.edit();
-    if let Some(title) = text(p, "title") {
+    // `name` is what the menu's prompt hands over.
+    if let Some(title) = text(p, "title").or_else(|| text(p, "name")) {
         project.title = title.chars().take(120).collect();
     }
     if let Some(beats) = num(p, "beats_per_bar") {
@@ -512,6 +513,7 @@ mod tests {
         assert!(s.execute("view.tempoTapper", &json!({})).is_err());
         let out = run(&mut s, "options.project", json!({"title": "Night Drive", "beats_per_bar": 99}));
         assert_eq!((out["title"].as_str(), out["beats_per_bar"].as_u64()), (Some("Night Drive"), Some(32)));
+        assert_eq!(run(&mut s, "options.project", json!({"name": "Typed in the prompt"}))["title"], "Typed in the prompt");
         run(&mut s, "options.project", json!({"beats_per_bar": 3}));
         assert_eq!(s.project.bar_ticks(), 288);
     }

@@ -634,6 +634,16 @@ impl PluginKind {
         }
     }
 
+    /// How an editor breaks the parameter table into rows of knobs, where the table has a shape of
+    /// its own: the length of each row. Empty lays it out in rows of equal length.
+    pub fn rows(self) -> &'static [usize] {
+        match self {
+            // A row per band, then the crossovers and the timing.
+            PluginKind::Multiband => &[3, 3, 3, 4],
+            _ => &[],
+        }
+    }
+
     pub fn param_index(self, id: &str) -> Option<usize> {
         self.params().iter().position(|d| d.id == id)
     }

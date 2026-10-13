@@ -82,6 +82,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     match app.session.view.tools.arrange.take() {
         Some(Arrange::CloseUnfocused) => close_unfocused(app, ctx),
         Some(Arrange::AlignEditors) => align_editors(app, ctx, workspace),
+        Some(Arrange::ClosePlugins) => app.plugin_windows.clear(),
         None => {}
     }
     for (n, tool) in Tool::ALL.into_iter().enumerate() {
@@ -574,6 +575,10 @@ mod tests {
         let app = h.state();
         assert_eq!((app.plugin_windows.as_slice(), &app.session.view.tools, app.session.view.settings), (&editors[2..], &Tools::default(), None));
         assert!(app.session.view.playlist && app.session.view.mixer, "docked panels stay");
+
+        // The editors close however the command arrives: here the way the control channel runs it.
+        run(&mut h, "view.closePlugins", json!({}));
+        assert!(h.state().plugin_windows.is_empty());
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! equalizer adds its response curve with a handle per band.
 
 use egui::{Align2, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_project::{Plugin, PluginKind, parametric_eq as peq, sampler, soundfont};
+use loopcraft_project::{Plugin, PluginKind, Project, parametric_eq as peq, sampler, soundfont};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
@@ -47,7 +47,7 @@ pub fn show_windows(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect
             .collapsible(false)
             .resizable(false)
             .frame(frame)
-            .show(ctx, |ui| editor(app, ui, target, plugin));
+            .show(ctx, |ui| editor(app, ui, &project, target, plugin));
         if !open {
             app.plugin_windows.retain(|w| *w != target);
         }
@@ -63,9 +63,9 @@ fn param_command(target: PluginTarget) -> (&'static str, Value) {
 }
 
 /// What an automation clip of parameter `param` (its index) of `target` drives.
-fn automation_target(app: &LoopcraftApp, target: PluginTarget, param: usize) -> Value {
+fn automation_target(project: &Project, target: PluginTarget, param: usize) -> Value {
     match target {
-        PluginTarget::Channel(i) => json!({"type": "channel-param", "channel": app.session.project.channels.get(i).map(|c| c.id), "param": param}),
+        PluginTarget::Channel(i) => json!({"type": "channel-param", "channel": project.channels.get(i).map(|c| c.id), "param": param}),
         PluginTarget::Effect(i, s) => json!({"type": "effect-param", "insert": i, "slot": s, "param": param}),
     }
 }
@@ -80,12 +80,24 @@ fn set_param(app: &mut LoopcraftApp, target: PluginTarget, id: &str, param: &str
     app.exec(command, params);
 }
 
-fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Plugin) {
+/// Column and row of each of `count` knobs: rows as long as `shape` says, and where it says
+/// nothing (or no more), rows of `columns`.
+fn grid(shape: &[usize], columns: usize, count: usize) -> Vec<(usize, usize)> {
+    let mut lengths = shape.iter().copied().chain(std::iter::repeat(columns));
+    let mut cells = Vec::with_capacity(count);
+    for row in 0.. {
+        let Some(length) = lengths.next().filter(|_| cells.len() < count) else { break };
+        cells.extend((0..length.max(1).min(count - cells.len())).map(|column| (column, row)));
+    }
+    cells
+}
+
+fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: PluginTarget, plugin: &Plugin) {
     let params = plugin.kind.params();
     let (filed, eq) = (plugin.kind.takes_sample(), plugin.kind == PluginKind::ParametricEq);
     // The equalizer's table is a row per property, so each column of knobs is a band.
-    let columns = if eq { peq::BANDS } else { COLUMNS };
-    let rows = params.len().div_ceil(columns);
+    let cells = grid(plugin.kind.rows(), if eq { peq::BANDS } else { COLUMNS }, params.len());
+    let (columns, rows) = cells.iter().fold((0, 0), |(columns, rows), (column, row)| (columns.max(column + 1), rows.max(row + 1)));
     // What sits between the preset row and the knobs.
     let display = if filed {
         WAVE_H + 6.0
@@ -94,8 +106,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
     } else {
         0.0
     };
-    let (rect, _) = ui
-        .allocate_exact_size(vec2(CELL.x * columns.min(params.len()).max(4) as f32 + 12.0, CELL.y * rows as f32 + PRESET_ROW + display + 12.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(CELL.x * columns.max(4) as f32 + 12.0, CELL.y * rows as f32 + PRESET_ROW + display + 12.0), Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
     let tag = format!("plugin.{target:?}");
@@ -170,8 +181,8 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
     }
     top += display;
 
-    for (i, d) in params.iter().enumerate() {
-        let cell = Rect::from_min_size(pos2(rect.left() + 6.0 + CELL.x * (i % columns) as f32, top + CELL.y * (i / columns) as f32), CELL);
+    for (i, (d, (column, row))) in params.iter().zip(cells).enumerate() {
+        let cell = Rect::from_min_size(pos2(rect.left() + 6.0 + CELL.x * column as f32, top + CELL.y * row as f32), CELL);
         let value = plugin.get(i);
         let id = format!("{tag}.{}", d.id);
         let mut new = None;
@@ -190,7 +201,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
                 &format!("{}: drag, double-click to reset, right-click to automate or link a controller", d.name),
             )
             .map(|n| if octaves > 0.0 { d.min * 2f32.powf(n * octaves) } else { d.min + n * (d.max - d.min) });
-            let driven = automation_target(app, target, i);
+            let driven = automation_target(project, target, i);
             mixer::target_menu(app, ui, &id, driven);
             if value.abs() >= 100.0 { format!("{value:.0}") } else { format!("{value:.2}") }
         } else {
@@ -332,5 +343,31 @@ pub fn waveform(p: &egui::Painter, rect: Rect, samples: &[f32]) {
 impl LoopcraftApp {
     pub(crate) fn pick(&mut self, dialog: FileDialog) -> Option<String> {
         self.picker.as_mut().and_then(|pick| pick(dialog))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knobs_fill_rows_of_six_unless_the_table_has_its_own_shape() {
+        assert_eq!(grid(&[], 6, 8), [(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (0, 1), (1, 1)]);
+        assert!(grid(&[], 6, 0).is_empty());
+        // Whatever a shape leaves out goes on in rows of the usual length; one it has too much of is cut.
+        assert_eq!(grid(&[2, 0], 3, 6), [(0, 0), (1, 0), (0, 1), (0, 2), (1, 2), (2, 2)]);
+        assert_eq!(grid(&[4, 4], 6, 5), [(0, 0), (1, 0), (2, 0), (3, 0), (0, 1)]);
+        for kind in PluginKind::ALL {
+            let (shape, count) = (kind.rows(), kind.params().len());
+            assert!(shape.is_empty() || shape.iter().sum::<usize>() == count, "{kind:?}: the rows cover the table");
+            let cells = grid(shape, COLUMNS, count);
+            assert_eq!(cells.len(), count, "{kind:?}");
+            if shape.is_empty() {
+                assert!(cells.iter().enumerate().all(|(i, cell)| *cell == (i % COLUMNS, i / COLUMNS)), "{kind:?}");
+            }
+        }
+        // The multiband compressor: a row per band, then the crossovers and the timing.
+        let cells = grid(PluginKind::Multiband.rows(), COLUMNS, PluginKind::Multiband.params().len());
+        assert_eq!((cells[8], cells[9], cells[12]), ((2, 2), (0, 3), (3, 3)));
     }
 }

@@ -603,7 +603,6 @@ impl LoopcraftApp {
         let result = self.exec(id, params);
         match id {
             "file.exit" => self.quit = true,
-            "view.closePlugins" => self.plugin_windows.clear(),
             "view.arrange" => self.dock.floating = [false; 4],
             "edit.cut" => self.piano.selected.clear(),
             "tools.lastTweaked" => {
@@ -1193,7 +1192,18 @@ impl LoopcraftApp {
                 self.exec("transport.mode", json!({}));
             }
             let playing = self.transport.playing;
-            if widgets::icon_button(self, ui, "transport.play", row.slot(32.0, 0.0), Icon::Play, playing, t::LED(), "Play (Space)").clicked() {
+            if widgets::icon_button(
+                self,
+                ui,
+                "transport.play",
+                row.slot(32.0, 0.0),
+                Icon::Play,
+                playing,
+                t::LED(),
+                &widgets::shortcut_hint("Play", "transport.play"),
+            )
+            .clicked()
+            {
                 self.exec("transport.play", json!({}));
             }
             if widgets::icon_button(self, ui, "transport.stop", row.slot(32.0, 0.0), Icon::Stop, false, t::TEXT(), "Stop").clicked() {
@@ -1225,7 +1235,7 @@ impl LoopcraftApp {
                 let [automate, link] = mixer::target_items(json!({"type": "tempo"}));
                 [("Tap tempo", "view.tempoTapper", json!({})), automate, link]
             };
-            match mixer::menu(&resp, tools) {
+            match mixer::menu(self, &resp, "transport.tempo", tools) {
                 // The tap is timed by `invoke`.
                 Some(("view.tempoTapper", _)) => self.invoke("view.tempoTapper"),
                 Some((command, params)) => drop(self.exec(command, params)),
@@ -1246,11 +1256,12 @@ impl LoopcraftApp {
         }
         if row.group(&p, "metronome") {
             let metronome = self.session.metronome;
-            if widgets::icon_button(self, ui, "options.metronome", row.slot(32.0, 0.0), Icon::Metronome, metronome, t::TEXT(), "Metronome (Ctrl+M)").clicked() {
-                self.exec("options.metronome", json!({}));
-            }
-            if widgets::icon_button(self, ui, "transport.panic", row.slot(32.0, 0.0), Icon::Panic, false, t::TEXT(), "Stop sound (Ctrl+H)").clicked() {
-                self.exec("transport.panic", json!({}));
+            for (id, glyph, on, label) in
+                [("options.metronome", Icon::Metronome, metronome, "Metronome"), ("transport.panic", Icon::Panic, false, "Stop sound")]
+            {
+                if widgets::icon_button(self, ui, id, row.slot(32.0, 0.0), glyph, on, t::TEXT(), &widgets::shortcut_hint(label, id)).clicked() {
+                    self.exec(id, json!({}));
+                }
             }
         }
         if row.group(&p, "length") {
@@ -1319,14 +1330,14 @@ impl LoopcraftApp {
         let mut row = Row { x: hint.right() + 1.0, top: y2, height: h, open: None };
         if row.group(&p, "windows") {
             let v = self.session.view.clone();
-            for (id, glyph, open, hint) in [
-                ("view.playlist", Icon::Playlist, v.playlist, "View playlist (F5)"),
-                ("view.pianoRoll", Icon::PianoRoll, v.piano_roll, "View piano roll (F7)"),
-                ("view.channelRack", Icon::Rack, v.channel_rack, "View channel rack (F6)"),
-                ("view.mixer", Icon::Mixer, v.mixer, "View mixer (F9)"),
-                ("view.browser", Icon::Browser, v.browser, "View browser (Alt+F8)"),
+            for (id, glyph, open, label) in [
+                ("view.playlist", Icon::Playlist, v.playlist, "View playlist"),
+                ("view.pianoRoll", Icon::PianoRoll, v.piano_roll, "View piano roll"),
+                ("view.channelRack", Icon::Rack, v.channel_rack, "View channel rack"),
+                ("view.mixer", Icon::Mixer, v.mixer, "View mixer"),
+                ("view.browser", Icon::Browser, v.browser, "View browser"),
             ] {
-                if widgets::icon_button(self, ui, id, row.slot(32.0, 0.0), glyph, open, t::TEXT(), hint).clicked() {
+                if widgets::icon_button(self, ui, id, row.slot(32.0, 0.0), glyph, open, t::TEXT(), &widgets::shortcut_hint(label, id)).clicked() {
                     self.exec(id, json!({}));
                 }
             }
@@ -1346,7 +1357,7 @@ impl LoopcraftApp {
                 self.exec("pattern.select", json!({"delta": -1}));
             }
             let name = row.slot(170.0, 0.0);
-            let resp = widgets::hit(self, ui, "pattern.picker", name, Sense::click(), "Pattern selector: click to pick, F4 for a new pattern");
+            let resp = widgets::hit(self, ui, "pattern.picker", name, Sense::click(), "Pattern selector: click to pick");
             widgets::button_face(&p, name, &resp, t::RACK_BUTTON(), false);
             let label = project.patterns.get(self.session.pattern).map_or("", |pat| pat.name.as_str());
             let clip = p.with_clip_rect(name.shrink2(vec2(6.0, 0.0)));
@@ -1367,16 +1378,26 @@ impl LoopcraftApp {
             if widgets::icon_button(self, ui, "pattern.next", row.slot(20.0, 0.0), Icon::Right, false, t::TEXT(), "Next pattern").clicked() {
                 self.exec("pattern.select", json!({"delta": 1}));
             }
-            if widgets::icon_button(self, ui, "pattern.add", row.slot(26.0, 0.0), Icon::Plus, false, t::TEXT(), "New pattern (F4)").clicked() {
+            if widgets::icon_button(
+                self,
+                ui,
+                "pattern.add",
+                row.slot(26.0, 0.0),
+                Icon::Plus,
+                false,
+                t::TEXT(),
+                &widgets::shortcut_hint("New pattern", "pattern.add"),
+            )
+            .clicked()
+            {
                 self.exec("pattern.add", json!({}));
             }
         }
         if row.group(&p, "history") {
             let (can_undo, can_redo) = (self.session.can_undo(), self.session.can_redo());
-            for (id, glyph, enabled, hint) in [("edit.undo", Icon::Undo, can_undo, "Undo (Ctrl+Z)"), ("edit.redo", Icon::Redo, can_redo, "Redo (Ctrl+Shift+Z)")]
-            {
+            for (id, glyph, enabled, label) in [("edit.undo", Icon::Undo, can_undo, "Undo"), ("edit.redo", Icon::Redo, can_redo, "Redo")] {
                 let color = if enabled { t::TEXT() } else { t::TEXT_DIM().gamma_multiply(0.5) };
-                if widgets::icon_button(self, ui, id, row.slot(32.0, 0.0), glyph, false, color, hint).clicked() {
+                if widgets::icon_button(self, ui, id, row.slot(32.0, 0.0), glyph, false, color, &widgets::shortcut_hint(label, id)).clicked() {
                     self.exec(id, json!({}));
                 }
             }

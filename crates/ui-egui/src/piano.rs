@@ -25,17 +25,7 @@ pub(crate) const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#",
 /// The most notes the paint tool lays down in one frame, however far the pointer jumped.
 const PAINT_BURST: usize = 64;
 
-/// What the pointer does on the grid.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Tool {
-    #[default]
-    Draw,
-    Paint,
-    Delete,
-    Mute,
-    Select,
-    Slice,
-}
+pub(crate) use crate::widgets::Tool;
 
 /// Each tool with its automation name and hint.
 const TOOLS: [(Tool, &str, &str); 6] = [
@@ -190,66 +180,6 @@ pub(crate) fn title(name: &str) -> String {
     chars.next().map(|first| first.to_uppercase().chain(chars.map(|c| if c == '-' { ' ' } else { c })).collect()).unwrap_or_default()
 }
 
-/// Original line-art glyphs for the tools, drawn from primitives in the manner of `widgets::icon`.
-fn tool_glyph(p: &egui::Painter, tool: Tool, rect: Rect, color: Color32) {
-    let (c, s) = (rect.center(), rect.width().min(rect.height()) * 0.5);
-    let at = |x: f32, y: f32| pos2(c.x + x * s, c.y + y * s);
-    let stroke = Stroke::new(1.5, color);
-    let seg = |a: Pos2, b: Pos2| {
-        p.line_segment([a, b], stroke);
-    };
-    match tool {
-        // A pencil, point down.
-        Tool::Draw => {
-            p.add(Shape::closed_line(vec![at(0.4, -0.8), at(0.8, -0.4), at(-0.25, 0.65), at(-0.8, 0.8), at(-0.65, 0.25)], stroke));
-            seg(at(-0.65, 0.25), at(-0.25, 0.65));
-        }
-        Tool::Paint => {
-            widgets::brush(p, rect, color);
-        }
-        Tool::Delete => {
-            seg(at(-0.6, -0.6), at(0.6, 0.6));
-            seg(at(-0.6, 0.6), at(0.6, -0.6));
-        }
-        // A note struck through.
-        Tool::Mute => {
-            p.rect_stroke(Rect::from_min_max(at(-0.8, -0.3), at(0.8, 0.3)), 1.0, stroke, egui::StrokeKind::Inside);
-            seg(at(-0.6, 0.8), at(0.6, -0.8));
-        }
-        // The corners of a selection box.
-        Tool::Select => {
-            for (x, y) in [(-0.75, -0.6), (0.75, -0.6), (0.75, 0.6), (-0.75, 0.6)] {
-                seg(at(x, y), at(x * 0.4, y));
-                seg(at(x, y), at(x, y * 0.3));
-            }
-        }
-        // A note cut in two by a blade.
-        Tool::Slice => {
-            for (x0, x1) in [(-0.85, -0.25), (0.25, 0.85)] {
-                p.rect_filled(Rect::from_min_max(at(x0, -0.22), at(x1, 0.22)), 1.0, color);
-            }
-            seg(at(0.0, -0.8), at(0.0, 0.8));
-        }
-    }
-}
-
-/// A key in the tool strip, lit while `active`; the caller paints what is on it.
-fn strip_button(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rect: Rect, active: bool, hint: &str) -> Response {
-    let resp = widgets::hit(app, ui, id, rect, Sense::click(), hint);
-    widgets::button_face(p, rect, &resp, t::BUTTON(), active);
-    resp
-}
-
-/// A menu entry agents can click as `piano.menu.<id>`; choosing it closes the menu.
-fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, label: &str) -> bool {
-    let button = ui.button(label);
-    app.register(&format!("piano.menu.{id}"), button.rect);
-    if button.clicked() {
-        ui.close();
-    }
-    button.clicked()
-}
-
 /// Where a click (forwards) or right-click (back) takes position `at` of `len` choices.
 fn cycled(resp: &Response, at: usize, len: usize) -> Option<usize> {
     let step = if resp.clicked() {
@@ -346,9 +276,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
     for (tool, name, hint) in TOOLS {
         let (r, active) = (cell(24.0), app.piano.tool == tool);
-        let resp = strip_button(app, ui, &p, &format!("piano.tool.{name}"), r, active, hint);
-        tool_glyph(&p, tool, Rect::from_center_size(r.center(), egui::Vec2::splat(12.0)), if active { t::TEXT_DARK() } else { t::TEXT() });
-        if resp.clicked() {
+        if widgets::strip_button(app, ui, &p, &format!("piano.tool.{name}"), r, Some(tool.icon()), active, hint).clicked() {
             app.piano.tool = tool;
         }
     }
@@ -370,7 +298,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     ];
     let scale_keys = captions.map(|(id, w, caption, hint)| {
         let r = cell(w);
-        let resp = strip_button(app, ui, &p, id, r, false, hint);
+        let resp = widgets::strip_button(app, ui, &p, id, r, None, false, hint);
         p.with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, caption, font(11.0), if highlighted.is_some() { t::ACCENT() } else { t::TEXT() });
         resp
     });
@@ -382,7 +310,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     cell(8.0);
     let (r, ghosts) = (cell(54.0), app.piano.ghosts);
-    let resp = strip_button(app, ui, &p, "piano.ghosts", r, ghosts, "Ghost notes: show the pattern's other channels faintly behind the grid");
+    let resp = widgets::strip_button(app, ui, &p, "piano.ghosts", r, None, ghosts, "Ghost notes: show the pattern's other channels faintly behind the grid");
     p.text(r.center(), Align2::CENTER_CENTER, "Ghosts", font(11.0), if ghosts { t::TEXT_DARK() } else { t::TEXT() });
     if resp.clicked() {
         app.piano.ghosts = !ghosts;
@@ -551,12 +479,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if tool == Tool::Select {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         } else {
-            let tip = match tool {
-                Tool::Draw => vec2(-0.8, 0.8),
-                Tool::Paint => widgets::BRUSH_TIP,
-                _ => egui::Vec2::ZERO,
-            };
-            widgets::tool_cursor(ui, pos, tip, |p, rect, color| tool_glyph(p, tool, rect, color));
+            widgets::tool_cursor(ui, pos, tool);
         }
     }
     let origin = ui.input(|i| i.pointer.press_origin());
@@ -722,7 +645,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut action: Option<(&str, Value)> = None;
     let (mut select_all, mut invert) = (false, false);
     egui::Popup::context_menu(&resp).open_memory(open).show(|ui| {
-        let mut item = |ui: &mut Ui, id: &str, label: &str| menu_item(app, ui, id, label);
+        let mut item = |ui: &mut Ui, id: &str, label: &str| widgets::menu_item(app, ui, "piano.menu", id, label, true);
         if item(ui, "quantize", "Quantize") {
             action = Some(("note.quantize", json!({"grid": tool_grid})));
         }
@@ -814,12 +737,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Lane: its corner key picks what it edits; drag near a note's stem to set that.
     let (label, name) = kind.names();
     let corner = Rect::from_min_size(pos2(rect.left() + 4.0, lane.top() + 4.0), vec2(KEYS_W - 8.0, 18.0));
-    let resp = strip_button(app, ui, &p, "piano.lane.kind", corner, false, "What the lane's stems edit");
+    let resp = widgets::strip_button(app, ui, &p, "piano.lane.kind", corner, None, false, "What the lane's stems edit");
     p.text(corner.center(), Align2::CENTER_CENTER, label, font(10.5), t::TEXT());
     egui::Popup::menu(&resp).show(|ui| {
         for l in Lane::ALL {
             let (label, name) = l.names();
-            if menu_item(app, ui, &format!("lane.{name}"), label) {
+            if widgets::menu_item(app, ui, "piano.menu", &format!("lane.{name}"), label, true) {
                 app.piano.lane = l;
             }
         }

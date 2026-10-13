@@ -16,6 +16,9 @@
 //!
 //! Modifiers are the booleans `ctrl`, `shift`, `alt`. Input is queued and plays back over the
 //! following frames, one pointer event per frame, exactly as a person's input would arrive.
+//!
+//! The items of an open menu are controls too, named after the control the menu belongs to:
+//! `<control>.menu.<item>` (`rack.0.menu.rotateLeft`, `mixer.3.menu.color5`).
 
 use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
 use serde_json::{Value, json};

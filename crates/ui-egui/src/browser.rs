@@ -100,7 +100,7 @@ fn glyph(p: &egui::Painter, kind: Glyph, c: Pos2, color: Color32) {
     }
 }
 
-/// A folder entry: name, path and kind ("folder", "audio", "midi" or "project").
+/// A folder entry: name, path and kind ("folder", "audio", "midi", "soundfont" or "project").
 type Entry = (String, String, String);
 
 /// The entries in a `browser.list` or `browser.search` reply that are on disk.
@@ -217,6 +217,8 @@ impl Tree {
         let (glyph, tint) = match kind {
             "audio" => (Glyph::Audio, FILES),
             "midi" => (Glyph::Pattern, PATTERNS),
+            // An instrument on disk: the instruments' glyph in the files' colour.
+            "soundfont" => (Glyph::Generator, FILES),
             _ => (Glyph::Generator, PROJECT),
         };
         self.leaf(format!("browser.{list}.{path}"), depth, glyph, name, tint, false, Kind::File(path.to_string(), kind.to_string()));
@@ -403,13 +405,15 @@ fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: boo
     resp
 }
 
-/// A row's right-click menu: the item chosen, if one was.
-fn menu(resp: &egui::Response, kind: &Kind, favorite: bool) -> Option<&'static str> {
+/// The right-click menu of the row `id`: the item chosen, if one was. Agents click an item as
+/// `<id>.menu.<label>`, the label spelled as [`widgets::menu_id`] has it.
+fn menu(app: &mut LoopcraftApp, resp: &egui::Response, id: &str, kind: &Kind, favorite: bool) -> Option<&'static str> {
     let items = match kind {
         Kind::File(_, kind) => {
             let own: &[&str] = match kind.as_str() {
                 "audio" => &["Preview", "Load into selected channel", "Add as new channel"],
                 "midi" => &["Import"],
+                "soundfont" => &["Add as new channel"],
                 _ => &["Open"],
             };
             let star = if favorite { "Remove from favourites" } else { "Add to favourites" };
@@ -423,10 +427,10 @@ fn menu(resp: &egui::Response, kind: &Kind, favorite: bool) -> Option<&'static s
     };
     let mut chosen = None;
     resp.context_menu(|ui| {
+        let menu = format!("{id}.menu");
         for item in items {
-            if ui.button(item).clicked() {
+            if widgets::menu_item(app, ui, &menu, &widgets::menu_id(item), item, true) {
                 chosen = Some(item);
-                ui.close();
             }
         }
     });
@@ -480,6 +484,10 @@ fn file(app: &mut LoopcraftApp, st: &mut State, path: &str, kind: &str, act: Act
             }
             "midi" => {
                 app.exec("file.importMidi", json!({"path": path}));
+            }
+            "soundfont" => {
+                let name = Path::new(path).file_stem().and_then(|stem| stem.to_str());
+                app.exec("channel.add", json!({"kind": loopcraft_project::PluginKind::SoundFont.id(), "sample": path, "name": name}));
             }
             // Opening replaces the project: never over unsaved work from a stray double-click.
             _ if app.session.dirty => app.status = "Save or discard your changes before opening another project".into(),
@@ -602,7 +610,7 @@ fn search(app: &mut LoopcraftApp, ui: &mut Ui, bar: Rect, st: &mut State, hovere
     let edit = inner.add(edit.desired_width(field.width()));
     app.register("browser.search", edit.rect);
     if edit.hovered() {
-        app.hint = "Search the project, the plugins and your folders (Ctrl+F)".into();
+        app.hint = widgets::shortcut_hint("Search the project, the plugins and your folders", "tools.browserFind");
     }
     if find.is_some() {
         edit.request_focus();
@@ -709,7 +717,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
             // A file says where it is; the one just auditioned, what it holds.
             let hint = st.info.as_ref().filter(|(of, _)| of == path).map_or(path, |(_, info)| info);
             let resp = row(app, ui, node, node.id == st.selected, favorite, hint);
-            if let Some(item) = menu(&resp, &node.kind, favorite) {
+            if let Some(item) = menu(app, &resp, &node.id, &node.kind, favorite) {
                 act = Some((i, Act::Menu(item)));
             } else if resp.double_clicked() {
                 act = Some((i, Act::Open));
@@ -770,5 +778,41 @@ mod tests {
             h.run_steps(3);
             assert_eq!((state(&h).selected.as_str(), h.state().browser_closed.contains(&"patterns")), (selected, closed), "{key:?}");
         }
+
+        // A SoundFont in an added folder: its menu has no preview, and opening it adds a channel that plays it.
+        let dir = std::env::temp_dir().join(format!("loopcraft-ui-browser-sf2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Keys.sf2"), b"RIFF").unwrap();
+        let folder = dir.to_string_lossy().into_owned();
+        h.state_mut().session.execute("browser.addFolder", &json!({"path": folder})).unwrap();
+        h.state_mut().browser_tab = 3;
+        h.run_steps(3);
+        // A click on the row whose id ends in `tail`.
+        let click = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, tail: &str, button: egui::PointerButton| {
+            let at = h.state().widgets.iter().find(|(id, _)| id.ends_with(tail)).unwrap_or_else(|| panic!("no row '…{tail}'")).1.center();
+            h.event(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE });
+            }
+            h.run_steps(3);
+        };
+        click(&mut h, &format!("browser.dir.{folder}"), egui::PointerButton::Primary);
+        click(&mut h, "Keys.sf2", egui::PointerButton::Secondary);
+        let items: Vec<&str> = h.state().widgets.iter().filter_map(|(id, _)| id.split_once("Keys.sf2.menu.").map(|(_, item)| item)).collect();
+        assert_eq!(items.first().copied(), Some("addAsNewChannel"), "{items:?}");
+        assert!(!items.contains(&"preview") && !items.contains(&"loadIntoSelectedChannel"), "{items:?}");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        let channels = h.state().session.project.channels.len();
+        // Enter opens the selected row, as a double-click does (the harness's frames are too far apart for one).
+        click(&mut h, "Keys.sf2", egui::PointerButton::Primary);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        let project = &h.state().session.project;
+        let added = project.channels.last().unwrap();
+        assert_eq!(project.channels.len(), channels + 1);
+        assert_eq!((added.name.as_str(), added.plugin.kind), ("Keys", loopcraft_project::PluginKind::SoundFont));
+        assert!(added.plugin.sample.ends_with("Keys.sf2"), "{}", added.plugin.sample);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
