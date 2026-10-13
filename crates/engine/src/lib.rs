@@ -163,7 +163,8 @@ impl Session {
                 continue;
             }
             let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-            match std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| loopcraft_audiofile::decode(bytes, ext.as_deref()).map_err(|e| e.to_string())) {
+            match std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| loopcraft_audiofile::decode(bytes, ext.as_deref()).map_err(|e| e.to_string()))
+            {
                 Ok(buf) => self.add_sample(path, buf),
                 Err(e) => problems.push(format!("{path}: {e}")),
             }
@@ -239,6 +240,23 @@ impl Session {
         }
         self.sync();
         result
+    }
+
+    /// The engine half of the control protocol (`engine.execute`, `engine.commands`,
+    /// `engine.inspect`), shared by the running app and the headless MCP server. `None` when
+    /// `method` isn't an engine method.
+    pub fn control(&mut self, method: &str, p: &Value) -> Option<std::result::Result<Value, String>> {
+        Some(match method {
+            "engine.execute" => match p.get("command").and_then(Value::as_str) {
+                Some(command) => self.execute(command, p.get("params").unwrap_or(&json!({}))).map_err(|e| e.to_string()),
+                None => Err("'command' is required".into()),
+            },
+            "engine.commands" => {
+                Ok(COMMANDS.iter().map(|c| json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": c.shortcut, "params": c.params})).collect())
+            }
+            "engine.inspect" => Ok(self.inspect()),
+            _ => return None,
+        })
     }
 
     /// Everything an agent needs to verify its work without a screenshot.

@@ -60,7 +60,8 @@ fn every_generator_and_effect_renders_finite_audio() {
         let ch = p.add_channel(Channel { plugin: Plugin::new(*kind), insert: 1, ..Channel::default() });
         let id = p.channels[ch].id;
         p.patterns[0].notes.insert(id, vec![Note { len: 96, ..Note::default() }]);
-        p.mixer[1].effects = PluginKind::ALL.iter().filter(|k| !k.is_generator()).map(|k| EffectSlot { plugin: Plugin::new(*k), ..EffectSlot::default() }).collect();
+        p.mixer[1].effects =
+            PluginKind::ALL.iter().filter(|k| !k.is_generator()).map(|k| EffectSlot { plugin: Plugin::new(*k), ..EffectSlot::default() }).collect();
         let out = render_offline(Arc::new(p), bank(), 44100, PlayMode::Pattern(0), 1.0);
         assert!(out.peak() > 0.01, "{kind:?} makes sound");
         assert!(out.channels.iter().flatten().all(|s| s.is_finite()));

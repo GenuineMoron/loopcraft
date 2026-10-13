@@ -16,7 +16,11 @@ pub fn show_windows(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect
     for (n, target) in app.plugin_windows.clone().into_iter().enumerate() {
         let (plugin, title) = match target {
             PluginTarget::Channel(i) => project.channels.get(i).map(|c| (&c.plugin, format!("{} ({})", c.name, c.plugin.kind.label()))),
-            PluginTarget::Effect(i, s) => project.mixer.get(i).and_then(|ins| ins.effects.get(s)).map(|fx| (&fx.plugin, format!("{} ({})", fx.plugin.kind.label(), mixer::insert_name(&app.session, i)))),
+            PluginTarget::Effect(i, s) => project
+                .mixer
+                .get(i)
+                .and_then(|ins| ins.effects.get(s))
+                .map(|fx| (&fx.plugin, format!("{} ({})", fx.plugin.kind.label(), mixer::insert_name(&app.session, i)))),
         }
         .unzip();
         let (Some(plugin), Some(title)) = (plugin, title) else {
@@ -51,7 +55,10 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
     let params = plugin.kind.params();
     let rows = params.len().div_ceil(COLUMNS);
     let sampler = plugin.kind == PluginKind::Sampler;
-    let (rect, _) = ui.allocate_exact_size(vec2(CELL.x * COLUMNS.min(params.len()).max(4) as f32 + 12.0, CELL.y * rows as f32 + if sampler { 84.0 } else { 12.0 }), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(CELL.x * COLUMNS.min(params.len()).max(4) as f32 + 12.0, CELL.y * rows as f32 + if sampler { 84.0 } else { 12.0 }),
+        Sense::hover(),
+    );
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK);
     let tag = format!("plugin.{target:?}");
@@ -64,7 +71,13 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget, plugin: &Pl
         match app.session.sample(&plugin.sample) {
             Some(buf) => waveform(&p, wave.shrink(3.0), buf.channels.first().map_or(&[][..], Vec::as_slice)),
             None => {
-                p.text(wave.center(), Align2::CENTER_CENTER, if plugin.sample.is_empty() { "Click to load a sample" } else { "Sample not found — click to replace" }, font(11.0), t::TEXT_DIM);
+                p.text(
+                    wave.center(),
+                    Align2::CENTER_CENTER,
+                    if plugin.sample.is_empty() { "Click to load a sample" } else { "Sample not found — click to replace" },
+                    font(11.0),
+                    t::TEXT_DIM,
+                );
             }
         }
         let file = std::path::Path::new(&plugin.sample).file_name().and_then(|f| f.to_str()).unwrap_or("");

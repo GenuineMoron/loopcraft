@@ -59,7 +59,18 @@ pub struct Channel {
 
 impl Default for Channel {
     fn default() -> Self {
-        Channel { id: 0, name: "Sampler".into(), color: [92, 104, 114], plugin: Plugin::new(PluginKind::Sampler), volume: 0.78, pan: 0.0, pitch: 0.0, muted: false, solo: false, insert: 0 }
+        Channel {
+            id: 0,
+            name: "Sampler".into(),
+            color: [92, 104, 114],
+            plugin: Plugin::new(PluginKind::Sampler),
+            volume: 0.78,
+            pan: 0.0,
+            pitch: 0.0,
+            muted: false,
+            solo: false,
+            insert: 0,
+        }
     }
 }
 
@@ -92,9 +103,13 @@ impl Pattern {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ClipSource {
-    Pattern { index: usize },
+    Pattern {
+        index: usize,
+    },
     /// An audio clip plays a Sampler channel's sample at its natural pitch.
-    Audio { channel: u32 },
+    Audio {
+        channel: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -266,7 +281,7 @@ mod tests {
         assert_eq!(p.pattern_len(99), 384);
         p.patterns[0].notes.insert(1, vec![Note { start: 380, len: 24, ..Note::default() }]);
         assert_eq!(p.pattern_len(0), 768);
-        assert!(p.patterns[0].step_on(1, 0) == false && !p.patterns[0].step_on(9, 0));
+        assert!(!p.patterns[0].step_on(1, 0) && !p.patterns[0].step_on(9, 0));
     }
 
     #[test]

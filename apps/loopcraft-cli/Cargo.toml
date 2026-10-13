@@ -1,0 +1,15 @@
+[package]
+name = "loopcraft-cli"
+description = "LoopCraft headless CLI: render, inspect, run commands, convert audio, MCP server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+loopcraft-engine = { workspace = true }
+loopcraft-automation = { workspace = true }
+loopcraft-audiofile = { workspace = true }
+serde_json = { workspace = true }

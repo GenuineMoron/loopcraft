@@ -89,7 +89,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let tick_of = |x: f32| scroll + (x - grid.left()) / ppt;
     let y_of = |key: f32| grid.top() + (top_key - key) * KEY_H;
     let key_of = |y: f32| (top_key - ((y - grid.top()) / KEY_H).floor()).clamp(0.0, 127.0) as u8;
-    let note_rect = |n: &Note| Rect::from_min_max(pos2(x_of(n.start as f32), y_of(f32::from(n.key)) + 1.0), pos2(x_of((n.start + n.len) as f32) - 1.0, y_of(f32::from(n.key)) + KEY_H));
+    let note_rect = |n: &Note| {
+        Rect::from_min_max(pos2(x_of(n.start as f32), y_of(f32::from(n.key)) + 1.0), pos2(x_of((n.start + n.len) as f32) - 1.0, y_of(f32::from(n.key)) + KEY_H))
+    };
 
     // Corner: which channel is being edited.
     widgets::label(&p, Rect::from_min_max(rect.min + vec2(6.0, 0.0), pos2(keys.right(), ruler.bottom())), &ch.name, 11.0, t::ACCENT);
@@ -114,7 +116,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         let key_rect = Rect::from_min_size(pos2(keys.left(), y), vec2(KEYS_W, KEY_H));
         let sounding = app.piano.previewing == Some((channel, key as u8));
-        k.rect_filled(key_rect.shrink2(vec2(0.0, 0.5)), 0.0, if sounding { t::ACCENT } else if is_black(key) { BLACK_KEY } else { WHITE_KEY });
+        k.rect_filled(
+            key_rect.shrink2(vec2(0.0, 0.5)),
+            0.0,
+            if sounding {
+                t::ACCENT
+            } else if is_black(key) {
+                BLACK_KEY
+            } else {
+                WHITE_KEY
+            },
+        );
         if key % 12 == 0 {
             k.text(key_rect.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, key_name(key as u8), font(9.0), t::TEXT_DARK);
         }
@@ -128,9 +140,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     for step in first..first + (grid.width() / (STEP as f32 * ppt)).ceil() as u32 + 1 {
         let tick = step * STEP;
         let x = x_of(tick as f32);
-        let color = if tick % bar == 0 {
+        let color = if tick.is_multiple_of(bar) {
             t::GRID_BAR
-        } else if tick % BEAT == 0 {
+        } else if tick.is_multiple_of(BEAT) {
             t::GRID_LINE.gamma_multiply(0.8)
         } else if STEP as f32 * ppt > 7.0 {
             t::GRID_LINE
@@ -138,7 +150,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             continue;
         };
         g.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], line(color));
-        if tick % bar == 0 {
+        if tick.is_multiple_of(bar) {
             r.text(pos2(x + 3.0, ruler.center().y), Align2::LEFT_CENTER, (tick / bar + 1).to_string(), font(10.0), t::TEXT);
         }
     }
@@ -180,7 +192,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let held_key = key_resp.interact_pointer_pos().filter(|_| key_resp.is_pointer_button_down_on()).map(|pos| (channel, key_of(pos.y)));
 
     // Grid: add, move, resize, delete.
-    let resp = widgets::hit(app, ui, "piano.grid", grid, Sense::click_and_drag(), "Piano roll: click to add a note, drag to move, drag the right edge to resize, right-click to delete");
+    let resp = widgets::hit(
+        app,
+        ui,
+        "piano.grid",
+        grid,
+        Sense::click_and_drag(),
+        "Piano roll: click to add a note, drag to move, drag the right edge to resize, right-click to delete",
+    );
     let note_at = |pos: Pos2| notes.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(pos));
     let origin = ui.input(|i| i.pointer.press_origin());
     let primary_press = resp.drag_started_by(egui::PointerButton::Primary) || resp.clicked();
@@ -204,7 +223,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             Drag::Move { index, grab } => {
                 let pitch = key_of(pos.y);
                 held_note = Some((channel, pitch));
-                app.exec("note.set", json!({"channel": channel, "index": index, "start": snap(tick_of(pos.x) - grab + STEP as f32 / 2.0, STEP), "key": pitch, "drag": key}));
+                app.exec(
+                    "note.set",
+                    json!({"channel": channel, "index": index, "start": snap(tick_of(pos.x) - grab + STEP as f32 / 2.0, STEP), "key": pitch, "drag": key}),
+                );
             }
             Drag::Resize { index } => {
                 let start = notes.get(index).map_or(0, |n| n.start);
@@ -232,7 +254,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Velocity lane: drag near a note's stem.
     let resp = widgets::hit(app, ui, "piano.velocity", lane, Sense::click_and_drag(), "Velocity: drag a note's handle up or down");
     if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged())
-        && let Some((i, _)) = notes.iter().enumerate().map(|(i, n)| (i, (x_of(n.start as f32) - pos.x).abs())).filter(|(_, d)| *d < 10.0).min_by(|a, b| a.1.total_cmp(&b.1))
+        && let Some((i, _)) =
+            notes.iter().enumerate().map(|(i, n)| (i, (x_of(n.start as f32) - pos.x).abs())).filter(|(_, d)| *d < 10.0).min_by(|a, b| a.1.total_cmp(&b.1))
     {
         let key = app.drag_key("velocity");
         app.exec("note.set", json!({"channel": channel, "index": i, "vel": (lane.bottom() - pos.y) / (lane.height() - 6.0), "drag": key}));

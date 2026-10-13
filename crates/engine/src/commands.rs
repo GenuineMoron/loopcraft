@@ -21,7 +21,14 @@ pub struct Command {
     pub run: fn(&mut Session, &Value) -> Result<Value>,
 }
 
-const fn cmd(id: &'static str, label: &'static str, menu: &'static str, shortcut: &'static str, params: &'static str, run: fn(&mut Session, &Value) -> Result<Value>) -> Command {
+const fn cmd(
+    id: &'static str,
+    label: &'static str,
+    menu: &'static str,
+    shortcut: &'static str,
+    params: &'static str,
+    run: fn(&mut Session, &Value) -> Result<Value>,
+) -> Command {
     Command { id, label, menu, shortcut, params, history: true, run }
 }
 
@@ -35,7 +42,14 @@ pub const COMMANDS: &[Command] = &[
     no_history(cmd("file.open", "Open…", "File/Open…", "Ctrl+O", "path", file_open)),
     cmd("file.save", "Save", "File/Save", "Ctrl+S", "path?", file_save),
     cmd("file.saveAs", "Save as…", "File/Save as…", "Ctrl+Shift+S", "path", file_save),
-    cmd("file.export", "WAV file…", "File/Export/WAV file…", "Ctrl+R", "path, bits? (16|24|32), sample_rate?, mode? (song|pattern), tail? (seconds)", file_export),
+    cmd(
+        "file.export",
+        "WAV file…",
+        "File/Export/WAV file…",
+        "Ctrl+R",
+        "path, bits? (16|24|32), sample_rate?, mode? (song|pattern), tail? (seconds)",
+        file_export,
+    ),
     cmd("file.importSample", "Audio file…", "File/Import/Audio file…", "", "path, name?", file_import_sample),
     no_history(cmd("file.openDemo", "Open demo project", "File/Open demo project", "", "", file_open_demo)),
     no_history(cmd("edit.undo", "Undo", "Edit/Undo", "Ctrl+Z", "", |s, _| Ok(json!({"changed": s.step_history(true)})))),
@@ -50,7 +64,14 @@ pub const COMMANDS: &[Command] = &[
     cmd("channel.remove", "Delete channel", "", "", "channel?", channel_remove),
     cmd("channel.clone", "Clone channel", "", "", "channel?", channel_clone),
     cmd("channel.move", "Move channel", "", "", "channel?, to", channel_move),
-    cmd("channel.set", "Channel settings", "", "", "channel?, name?, volume? (0–1), pan? (-1–1), pitch? (semitones), muted?, solo?, insert?, color? (#rrggbb)", channel_set),
+    cmd(
+        "channel.set",
+        "Channel settings",
+        "",
+        "",
+        "channel?, name?, volume? (0–1), pan? (-1–1), pitch? (semitones), muted?, solo?, insert?, color? (#rrggbb)",
+        channel_set,
+    ),
     cmd("channel.param", "Set instrument parameter", "", "", "channel?, param (id or index), value", channel_param),
     cmd("channel.sample", "Load sample", "", "", "channel?, path", channel_sample),
     cmd("channel.select", "Select channel", "", "", "channel", channel_select),
@@ -217,7 +238,10 @@ fn file_open(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut path = text(p, "path").map(str::to_string).or_else(|| s.path.clone()).ok_or_else(|| Error::BadParam("'path' is required for a project that was never saved".into()))?;
+    let mut path = text(p, "path")
+        .map(str::to_string)
+        .or_else(|| s.path.clone())
+        .ok_or_else(|| Error::BadParam("'path' is required for a project that was never saved".into()))?;
     if std::path::Path::new(&path).extension().is_none() {
         path = format!("{path}.{PROJECT_EXTENSION}");
     }

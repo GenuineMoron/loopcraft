@@ -18,7 +18,7 @@ const STEPS_X: f32 = 226.0;
 const STEPS: u32 = 16;
 
 fn is_step_note(n: &Note) -> bool {
-    n.key == ROOT_KEY && n.start % STEP == 0 && n.len <= STEP
+    n.key == ROOT_KEY && n.start.is_multiple_of(STEP) && n.len <= STEP
 }
 
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {

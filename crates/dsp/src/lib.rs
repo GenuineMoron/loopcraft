@@ -444,7 +444,8 @@ mod tests {
             assert!(peak > 0.5 && peak < 1.3, "{wave:?} peak {peak}");
         }
         let mut o = Osc::default();
-        let zero_crossings = (0..44100).map(|_| o.next(Wave::Sine, 100.0 / 44100.0)).collect::<Vec<_>>().windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        let zero_crossings =
+            (0..44100).map(|_| o.next(Wave::Sine, 100.0 / 44100.0)).collect::<Vec<_>>().windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
         assert!((99..=101).contains(&zero_crossings));
     }
 

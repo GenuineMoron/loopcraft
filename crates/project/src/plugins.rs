@@ -96,7 +96,8 @@ const DRUM_SYNTH: &[ParamDesc] = &[
 
 const PLUCK: &[ParamDesc] = &[p("decay", "Decay", 0.0, 1.0, 0.6), p("damp", "Damping", 0.0, 1.0, 0.4)];
 
-const REVERB: &[ParamDesc] = &[p("size", "Room size", 0.0, 1.0, 0.6), p("damp", "Damping", 0.0, 1.0, 0.4), p("wet", "Wet", 0.0, 1.0, 0.3), p("dry", "Dry", 0.0, 1.0, 1.0)];
+const REVERB: &[ParamDesc] =
+    &[p("size", "Room size", 0.0, 1.0, 0.6), p("damp", "Damping", 0.0, 1.0, 0.4), p("wet", "Wet", 0.0, 1.0, 0.3), p("dry", "Dry", 0.0, 1.0, 1.0)];
 
 const DELAY: &[ParamDesc] = &[
     p("time", "Time (beats)", 0.0625, 4.0, 0.75),
@@ -120,11 +121,13 @@ const COMPRESSOR: &[ParamDesc] = &[
     p("makeup", "Gain (dB)", 0.0, 24.0, 0.0),
 ];
 
-const FILTER: &[ParamDesc] = &[choice("mode", "Mode", &["Low pass", "High pass", "Band pass"], 0.0), p("cutoff", "Cutoff", 0.0, 1.0, 0.6), p("resonance", "Resonance", 0.0, 1.0, 0.2)];
+const FILTER: &[ParamDesc] =
+    &[choice("mode", "Mode", &["Low pass", "High pass", "Band pass"], 0.0), p("cutoff", "Cutoff", 0.0, 1.0, 0.6), p("resonance", "Resonance", 0.0, 1.0, 0.2)];
 
 const DISTORTION: &[ParamDesc] = &[p("drive", "Drive", 0.0, 1.0, 0.4), p("level", "Level", 0.0, 1.0, 0.8)];
 
-const LIMITER: &[ParamDesc] = &[p("gain", "Gain (dB)", 0.0, 24.0, 0.0), p("ceiling", "Ceiling (dB)", -24.0, 0.0, -0.3), p("release", "Release (ms)", 1.0, 1000.0, 100.0)];
+const LIMITER: &[ParamDesc] =
+    &[p("gain", "Gain (dB)", 0.0, 24.0, 0.0), p("ceiling", "Ceiling (dB)", -24.0, 0.0, -0.3), p("release", "Release (ms)", 1.0, 1000.0, 100.0)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

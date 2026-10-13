@@ -68,7 +68,11 @@ fn run() -> Result<(), String> {
         session.execute("file.openDemo", &json!({})).map_err(|e| e.to_string())?;
     }
     let (tx, rx) = mpsc::channel::<ControlRequest>();
-    let mut harness = Harness::builder().with_size(egui::vec2(size.0, size.1)).with_pixels_per_point(scale).wgpu().build_eframe(move |_cc| LoopcraftApp::new(session).with_control(rx));
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size.0, size.1))
+        .with_pixels_per_point(scale)
+        .wgpu()
+        .build_eframe(move |_cc| LoopcraftApp::new(session).with_control(rx));
     settle(&mut harness);
     for step in steps {
         let method = step["method"].as_str().unwrap_or_default().to_string();

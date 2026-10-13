@@ -66,22 +66,47 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     if widgets::hit(app, ui, &id("select"), head, Sense::click(), "Mixer track: click to select and see its effects").clicked() {
         app.exec("mixer.select", json!({"insert": i}));
     }
-    p.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width(), 16.0)).shrink(1.0), 2.0, if selected { t::LED.gamma_multiply(0.75) } else { t::rgb_of(ins.color).gamma_multiply(0.8) });
-    p.text(pos2(rect.center().x, rect.top() + 8.0), Align2::CENTER_CENTER, if i == 0 { "M".to_string() } else { i.to_string() }, font(10.0), if selected { t::TEXT_DARK } else { t::TEXT });
+    p.rect_filled(
+        Rect::from_min_size(rect.min, vec2(rect.width(), 16.0)).shrink(1.0),
+        2.0,
+        if selected { t::LED.gamma_multiply(0.75) } else { t::rgb_of(ins.color).gamma_multiply(0.8) },
+    );
+    p.text(
+        pos2(rect.center().x, rect.top() + 8.0),
+        Align2::CENTER_CENTER,
+        if i == 0 { "M".to_string() } else { i.to_string() },
+        font(10.0),
+        if selected { t::TEXT_DARK } else { t::TEXT },
+    );
     let galley = p.layout_no_wrap(insert_name(&app.session, i), font(11.0), if project.insert_audible(i) { t::TEXT } else { t::TEXT_DIM });
     // Rotated a quarter turn: reads bottom to top.
     let text_pos = pos2(rect.center().x - galley.size().y / 2.0, (head.bottom() - 2.0).min(rect.top() + 20.0 + galley.size().x.min(64.0)));
     p.with_clip_rect(head).add(egui::epaint::TextShape::new(text_pos, galley, t::TEXT).with_angle(-FRAC_PI_2));
 
     let cx = rect.center().x;
-    let resp = widgets::led(app, ui, &id("mute"), Rect::from_center_size(pos2(cx, head.bottom() + 9.0), vec2(13.0, 13.0)), project.insert_audible(i), "Mute / solo: click to mute, right-click to solo");
+    let resp = widgets::led(
+        app,
+        ui,
+        &id("mute"),
+        Rect::from_center_size(pos2(cx, head.bottom() + 9.0), vec2(13.0, 13.0)),
+        project.insert_audible(i),
+        "Mute / solo: click to mute, right-click to solo",
+    );
     if resp.clicked() {
         app.exec("mixer.set", json!({"insert": i, "muted": !ins.muted}));
     }
     if resp.secondary_clicked() && i > 0 {
         app.exec("mixer.set", json!({"insert": i, "solo": !ins.solo}));
     }
-    if let Some(v) = widgets::knob(app, ui, &id("pan"), Rect::from_center_size(pos2(cx, head.bottom() + 32.0), vec2(22.0, 22.0)), (ins.pan + 1.0) / 2.0, 0.5, "Mixer track panning") {
+    if let Some(v) = widgets::knob(
+        app,
+        ui,
+        &id("pan"),
+        Rect::from_center_size(pos2(cx, head.bottom() + 32.0), vec2(22.0, 22.0)),
+        (ins.pan + 1.0) / 2.0,
+        0.5,
+        "Mixer track panning",
+    ) {
         let key = app.drag_key(&id("pan"));
         app.exec("mixer.set", json!({"insert": i, "pan": v * 2.0 - 1.0, "drag": key}));
     }
@@ -97,7 +122,17 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) {
     let resp = widgets::hit(app, ui, &id("volume"), fader, Sense::click_and_drag(), "Mixer track volume: drag, double-click to reset");
     let pos = gain_to_fader(ins.volume);
     let cap = Rect::from_center_size(pos2(slot.center().x, travel.bottom() - 5.0 - (travel.height() - 10.0) * pos), vec2(15.0, 10.0));
-    p.rect_filled(cap, 2.0, if i == 0 { t::LED } else if resp.hovered() || resp.dragged() { t::TEXT } else { t::FADER_CAP });
+    p.rect_filled(
+        cap,
+        2.0,
+        if i == 0 {
+            t::LED
+        } else if resp.hovered() || resp.dragged() {
+            t::TEXT
+        } else {
+            t::FADER_CAP
+        },
+    );
     p.rect_stroke(cap, 2.0, line(t::BORDER), StrokeKind::Inside);
     p.line_segment([cap.left_center() + vec2(2.0, 0.0), cap.right_center() - vec2(2.0, 0.0)], line(t::BORDER));
     let new = if resp.double_clicked() {
@@ -118,7 +153,13 @@ fn effects(app: &mut LoopcraftApp, ui: &Ui, rect: Rect) {
     let p = ui.painter().with_clip_rect(rect);
     p.rect_filled(rect, 0.0, t::INSET);
     p.line_segment([rect.left_top(), rect.left_bottom()], line(t::BORDER));
-    widgets::label(&p, Rect::from_min_size(rect.min + vec2(8.0, 2.0), vec2(rect.width() - 16.0, 20.0)), &format!("Mixer – {}", insert_name(&app.session, insert)), 11.0, t::TEXT);
+    widgets::label(
+        &p,
+        Rect::from_min_size(rect.min + vec2(8.0, 2.0), vec2(rect.width() - 16.0, 20.0)),
+        &format!("Mixer – {}", insert_name(&app.session, insert)),
+        11.0,
+        t::TEXT,
+    );
     for s in 0..SLOTS {
         let row = Rect::from_min_size(rect.min + vec2(6.0, 26.0 + 23.0 * s as f32), vec2(rect.width() - 12.0, 21.0));
         if row.bottom() > rect.bottom() {
@@ -127,7 +168,14 @@ fn effects(app: &mut LoopcraftApp, ui: &Ui, rect: Rect) {
         let id = format!("mixer.slot{s}");
         let slot = ins.effects.get(s);
         let name = Rect::from_min_max(row.min + vec2(20.0, 0.0), row.max);
-        let resp = widgets::hit(app, ui, &id, name, Sense::click(), if slot.is_some() { "Effect: click to open, right-click to remove" } else { "Empty slot: click to add an effect" });
+        let resp = widgets::hit(
+            app,
+            ui,
+            &id,
+            name,
+            Sense::click(),
+            if slot.is_some() { "Effect: click to open, right-click to remove" } else { "Empty slot: click to add an effect" },
+        );
         p.rect_filled(row, 2.0, if resp.hovered() { t::WINDOW_TITLE } else { t::WINDOW });
         p.rect_stroke(row, 2.0, line(t::BORDER), StrokeKind::Inside);
         match slot {

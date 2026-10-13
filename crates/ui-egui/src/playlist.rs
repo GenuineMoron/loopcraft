@@ -18,8 +18,13 @@ const EDGE: f32 = 6.0;
 #[derive(Clone, Copy)]
 enum Drag {
     /// Moving: the pointer's distance in ticks from the clip start.
-    Move { clip: usize, grab: f32 },
-    Resize { clip: usize },
+    Move {
+        clip: usize,
+        grab: f32,
+    },
+    Resize {
+        clip: usize,
+    },
 }
 
 pub(crate) struct View {
@@ -60,7 +65,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         let resp = widgets::hit(app, ui, &format!("playlist.pattern{i}"), row, Sense::click(), "Pattern: click to select it, then click the grid to place it");
         let selected = app.session.pattern == i;
-        p.rect_filled(row, 2.0, if selected { t::WINDOW_TITLE } else if resp.hovered() { t::WINDOW } else { t::INSET });
+        p.rect_filled(
+            row,
+            2.0,
+            if selected {
+                t::WINDOW_TITLE
+            } else if resp.hovered() {
+                t::WINDOW
+            } else {
+                t::INSET
+            },
+        );
         p.rect_filled(Rect::from_min_size(row.min, vec2(4.0, row.height())), 1.0, t::rgb_of(pat.color));
         widgets::label(&p, row.shrink2(vec2(9.0, 0.0)), &pat.name, 11.0, if selected { t::TEXT } else { t::TEXT_DIM });
         if resp.clicked() {
@@ -118,7 +133,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         h.rect_filled(head.shrink2(vec2(0.0, 0.5)), 0.0, t::TRACK_HEADER);
         h.rect_filled(Rect::from_min_size(head.min, vec2(4.0, TRACK_H)), 0.0, t::rgb_of(track.color));
         let name = if track.name.is_empty() { format!("Track {}", i + 1) } else { track.name.clone() };
-        widgets::label(&h, Rect::from_min_max(head.min + vec2(9.0, 0.0), head.max - vec2(20.0, 0.0)), &name, 11.0, if track.muted { t::TEXT_DIM } else { t::TEXT });
+        widgets::label(
+            &h,
+            Rect::from_min_max(head.min + vec2(9.0, 0.0), head.max - vec2(20.0, 0.0)),
+            &name,
+            11.0,
+            if track.muted { t::TEXT_DIM } else { t::TEXT },
+        );
         let led = Rect::from_center_size(pos2(head.right() - 10.0, head.center().y), vec2(11.0, 11.0));
         if heads.contains(led.center()) && widgets::led(app, ui, &format!("playlist.track{i}.mute"), led, !track.muted, "Mute / unmute this track").clicked() {
             app.exec("playlist.track", json!({"track": i, "muted": !track.muted}));
@@ -127,7 +148,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     // Clips.
-    let clip_rect = |c: &loopcraft_project::Clip| Rect::from_min_max(pos2(x_of(c.start as f32), y_of(c.track) + 1.0), pos2(x_of(c.end() as f32) - 1.0, y_of(c.track) + TRACK_H - 1.0));
+    let clip_rect = |c: &loopcraft_project::Clip| {
+        Rect::from_min_max(pos2(x_of(c.start as f32), y_of(c.track) + 1.0), pos2(x_of(c.end() as f32) - 1.0, y_of(c.track) + TRACK_H - 1.0))
+    };
     for (i, clip) in project.clips.iter().enumerate() {
         let cr = clip_rect(clip);
         if !cr.intersects(grid) {
@@ -139,7 +162,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let muted = clip.muted || project.tracks.get(clip.track).is_some_and(|tr| tr.muted);
         let body = if muted { color.gamma_multiply(0.3) } else { color.gamma_multiply(0.55) };
         g.rect_filled(cr, 3.0, body);
-        g.rect_filled(Rect::from_min_size(cr.min, vec2(cr.width(), 10.0)), egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, if muted { color.gamma_multiply(0.5) } else { color });
+        g.rect_filled(
+            Rect::from_min_size(cr.min, vec2(cr.width(), 10.0)),
+            egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 },
+            if muted { color.gamma_multiply(0.5) } else { color },
+        );
         g.rect_stroke(cr, 3.0, line(t::BORDER), StrokeKind::Inside);
         g.with_clip_rect(cr.intersect(grid)).text(cr.min + vec2(4.0, 5.0), Align2::LEFT_CENTER, name, font(9.0), t::TEXT_DARK);
         if let ClipSource::Pattern { index } = clip.source
@@ -168,21 +195,35 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     // Grid interaction.
-    let resp = widgets::hit(app, ui, "playlist.grid", grid, Sense::click_and_drag(), "Playlist: click to place the selected pattern, drag clips to move or resize, right-click to delete");
+    let resp = widgets::hit(
+        app,
+        ui,
+        "playlist.grid",
+        grid,
+        Sense::click_and_drag(),
+        "Playlist: click to place the selected pattern, drag clips to move or resize, right-click to delete",
+    );
     let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
     if resp.drag_started_by(egui::PointerButton::Primary)
         && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         && let Some((i, cr, c)) = clip_at(origin)
     {
-        app.playlist.drag = Some(if origin.x > cr.right() - EDGE { Drag::Resize { clip: i } } else { Drag::Move { clip: i, grab: tick_of(origin.x) - c.start as f32 } });
+        app.playlist.drag =
+            Some(if origin.x > cr.right() - EDGE { Drag::Resize { clip: i } } else { Drag::Move { clip: i, grab: tick_of(origin.x) - c.start as f32 } });
     }
     if let (Some(drag), Some(pos)) = (app.playlist.drag, resp.interact_pointer_pos().filter(|_| resp.dragged())) {
         let key = app.drag_key("clip");
         match drag {
-            Drag::Move { clip, grab } => app.exec("playlist.setClip", json!({"clip": clip, "start": snap(tick_of(pos.x) - grab + BEAT as f32 / 2.0, BEAT), "track": track_of(pos.y), "drag": key})),
+            Drag::Move { clip, grab } => app.exec(
+                "playlist.setClip",
+                json!({"clip": clip, "start": snap(tick_of(pos.x) - grab + BEAT as f32 / 2.0, BEAT), "track": track_of(pos.y), "drag": key}),
+            ),
             Drag::Resize { clip } => {
                 let start = project.clips.get(clip).map_or(0, |c| c.start);
-                app.exec("playlist.setClip", json!({"clip": clip, "len": snap(tick_of(pos.x) + BEAT as f32 / 2.0, BEAT).saturating_sub(start).max(BEAT), "drag": key}))
+                app.exec(
+                    "playlist.setClip",
+                    json!({"clip": clip, "len": snap(tick_of(pos.x) + BEAT as f32 / 2.0, BEAT).saturating_sub(start).max(BEAT), "drag": key}),
+                )
             }
         };
     }

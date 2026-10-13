@@ -60,6 +60,8 @@ pub struct LoopcraftApp {
     pub session: Session,
     control: Option<Receiver<ControlRequest>>,
     synthetic: Vec<egui::Event>,
+    /// Pending `ui.screenshot` requests: path and where to answer.
+    shots: Vec<(String, Sender<Value>)>,
     /// Automation ids and rects of the controls painted this frame / last frame.
     widgets: Vec<(String, Rect)>,
     last_widgets: Vec<(String, Rect)>,
@@ -86,6 +88,7 @@ impl LoopcraftApp {
             session,
             control: None,
             synthetic: Vec::new(),
+            shots: Vec::new(),
             widgets: Vec::new(),
             last_widgets: Vec::new(),
             picker: None,
@@ -221,7 +224,13 @@ impl LoopcraftApp {
                                 subs.push(sub);
                                 ui.menu_button(sub, |ui| {
                                     for c in COMMANDS {
-                                        if let Some(leaf) = c.menu.strip_prefix(top).and_then(|r| r.strip_prefix('/')).and_then(|r| r.strip_prefix(sub)).and_then(|r| r.strip_prefix('/')) {
+                                        if let Some(leaf) = c
+                                            .menu
+                                            .strip_prefix(top)
+                                            .and_then(|r| r.strip_prefix('/'))
+                                            .and_then(|r| r.strip_prefix(sub))
+                                            .and_then(|r| r.strip_prefix('/'))
+                                        {
                                             item(ui, c, leaf);
                                         }
                                     }
@@ -311,9 +320,19 @@ impl LoopcraftApp {
 
         let master = Rect::from_min_max(pos2(top.right() - 150.0, top.top()), top.right_bottom());
         widgets::lcd(&p, master, "", 10.0, t::TEXT, Align2::LEFT_CENTER);
-        widgets::meter(&p, Rect::from_min_size(master.min + vec2(6.0, 4.0), vec2(10.0, master.height() - 8.0)), self.meters.first().copied().unwrap_or_default());
+        widgets::meter(
+            &p,
+            Rect::from_min_size(master.min + vec2(6.0, 4.0), vec2(10.0, master.height() - 8.0)),
+            self.meters.first().copied().unwrap_or_default(),
+        );
         let voices = self.session.with_renderer(|r| r.voice_count());
-        p.text(master.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, format!("{voices} voices   {} Hz", self.session.with_renderer(|r| r.sample_rate()) as u32), t::font(10.0), t::TEXT_DIM);
+        p.text(
+            master.right_center() - vec2(8.0, 0.0),
+            Align2::RIGHT_CENTER,
+            format!("{voices} voices   {} Hz", self.session.with_renderer(|r| r.sample_rate()) as u32),
+            t::font(10.0),
+            t::TEXT_DIM,
+        );
 
         // Row 2: hint bar, window buttons, pattern selector.
         let hint = Rect::from_min_size(bottom.min, vec2(300.0, bottom.height()));
@@ -377,13 +396,22 @@ impl LoopcraftApp {
         let view = self.session.view.clone();
         let mut open = view.clone();
         if view.playlist {
-            window("Playlist", Rect::from_min_max(ws.min + vec2(8.0, 8.0), pos2(ws.right() - 8.0, split))).open(&mut open.playlist).min_size([320.0, 160.0]).show(ctx, |ui| playlist::show(self, ui));
+            window("Playlist", Rect::from_min_max(ws.min + vec2(8.0, 8.0), pos2(ws.right() - 8.0, split)))
+                .open(&mut open.playlist)
+                .min_size([320.0, 160.0])
+                .show(ctx, |ui| playlist::show(self, ui));
         }
         if view.channel_rack {
-            window("Channel rack", Rect::from_min_size(pos2(ws.left() + 8.0, split + 8.0), vec2(rack::WIDTH, 100.0))).open(&mut open.channel_rack).resizable(false).show(ctx, |ui| rack::show(self, ui));
+            window("Channel rack", Rect::from_min_size(pos2(ws.left() + 8.0, split + 8.0), vec2(rack::WIDTH, 100.0)))
+                .open(&mut open.channel_rack)
+                .resizable(false)
+                .show(ctx, |ui| rack::show(self, ui));
         }
         if view.mixer {
-            window("Mixer", Rect::from_min_max(pos2(ws.left() + rack::WIDTH + 24.0, split + 8.0), ws.max - vec2(8.0, 8.0))).open(&mut open.mixer).min_size([320.0, 220.0]).show(ctx, |ui| mixer::show(self, ui));
+            window("Mixer", Rect::from_min_max(pos2(ws.left() + rack::WIDTH + 24.0, split + 8.0), ws.max - vec2(8.0, 8.0)))
+                .open(&mut open.mixer)
+                .min_size([320.0, 220.0])
+                .show(ctx, |ui| mixer::show(self, ui));
         }
         if view.piano_roll {
             window("Piano roll", ws.shrink2(vec2(70.0, 50.0))).open(&mut open.piano_roll).min_size([320.0, 200.0]).show(ctx, |ui| piano::show(self, ui));
@@ -418,6 +446,7 @@ impl eframe::App for LoopcraftApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.begin_frame(ctx);
         self.drain_control(ctx);
+        self.collect_screenshots(ctx);
         if !self.synthetic.is_empty() {
             ctx.request_repaint();
         }

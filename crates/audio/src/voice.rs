@@ -32,10 +32,22 @@ pub(crate) struct Voice {
 }
 
 impl Voice {
-    pub fn new(channel: usize, ch: &Channel, bank: &SampleBank, sr: f32, key: u8, vel: f32, pan: f32, delay: usize, gate: f64, skip_secs: f64) -> Option<Voice> {
+    pub fn new(
+        channel: usize,
+        ch: &Channel,
+        bank: &SampleBank,
+        sr: f32,
+        key: u8,
+        vel: f32,
+        pan: f32,
+        delay: usize,
+        gate: f64,
+        skip_secs: f64,
+    ) -> Option<Voice> {
         let p = &ch.plugin;
         let semis = f32::from(key) + ch.pitch;
-        let adsr = |a: usize, d: usize, s: usize, r: usize| Some(Env::new(Adsr { attack: p.get(a), decay: p.get(d), sustain: p.get(s), release: p.get(r) }, sr));
+        let adsr =
+            |a: usize, d: usize, s: usize, r: usize| Some(Env::new(Adsr { attack: p.get(a), decay: p.get(d), sustain: p.get(s), release: p.get(r) }, sr));
         let (src, env) = match p.kind {
             PluginKind::TripleOsc => {
                 let osc = |i: usize| {

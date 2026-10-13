@@ -54,9 +54,36 @@ pub fn project() -> Project {
         drum_ch("Hat", 3.0, ORANGE, 3, 0.45),
         drum_ch("Open Hat", 4.0, ORANGE, 3, 0.3),
         drum_ch("Snare", 1.0, ORANGE, 2, 0.55),
-        synth("Bass", BLUE, 4, 0.7, &[(wave(0), 2.0), (wave(1), 3.0), (level(1), 0.6), (osc3::CUTOFF, 0.42), (osc3::RESONANCE, 0.35), (osc3::DECAY, 0.25), (osc3::SUSTAIN, 0.5), (osc3::RELEASE, 0.08)]),
-        synth("Chords", PURPLE, 5, 0.5, &[(wave(0), 2.0), (wave(1), 2.0), (level(1), 0.8), (osc3::CUTOFF, 0.62), (osc3::ATTACK, 0.04), (osc3::SUSTAIN, 0.8), (osc3::RELEASE, 0.5)]),
-        synth("Lead", GREEN, 6, 0.5, &[(wave(0), 3.0), (wave(1), 2.0), (level(1), 0.5), (osc3::CUTOFF, 0.72), (osc3::RESONANCE, 0.2), (osc3::SUSTAIN, 0.6), (osc3::RELEASE, 0.25)]),
+        synth(
+            "Bass",
+            BLUE,
+            4,
+            0.7,
+            &[
+                (wave(0), 2.0),
+                (wave(1), 3.0),
+                (level(1), 0.6),
+                (osc3::CUTOFF, 0.42),
+                (osc3::RESONANCE, 0.35),
+                (osc3::DECAY, 0.25),
+                (osc3::SUSTAIN, 0.5),
+                (osc3::RELEASE, 0.08),
+            ],
+        ),
+        synth(
+            "Chords",
+            PURPLE,
+            5,
+            0.5,
+            &[(wave(0), 2.0), (wave(1), 2.0), (level(1), 0.8), (osc3::CUTOFF, 0.62), (osc3::ATTACK, 0.04), (osc3::SUSTAIN, 0.8), (osc3::RELEASE, 0.5)],
+        ),
+        synth(
+            "Lead",
+            GREEN,
+            6,
+            0.5,
+            &[(wave(0), 3.0), (wave(1), 2.0), (level(1), 0.5), (osc3::CUTOFF, 0.72), (osc3::RESONANCE, 0.2), (osc3::SUSTAIN, 0.6), (osc3::RELEASE, 0.25)],
+        ),
         Channel { name: "Arp".into(), color: TEAL, plugin: Plugin::new(PluginKind::Pluck), insert: 7, volume: 0.6, ..Channel::default() },
     ];
     for c in channels {
@@ -69,20 +96,56 @@ pub fn project() -> Project {
     let hats: Vec<Note> = (0..16).map(|s| note(s, 1, 60, if s % 4 == 2 { 0.8 } else { 0.4 })).collect();
     p.patterns = vec![
         pattern("Drums", RED, vec![(kick, hits(&[0, 4, 8, 12], 0.9)), (clap, hits(&[4, 12], 0.8)), (hat, hats.clone()), (open_hat, hits(&[14], 0.7))]),
-        pattern("Drum fill", ORANGE, vec![(kick, hits(&[0, 4, 8, 11, 14], 0.9)), (clap, hits(&[4, 12], 0.8)), (hat, hats), (snare, hits(&[10, 12, 13, 14, 15], 0.7))]),
-        pattern("Bass", BLUE, vec![(bass, CHORDS.iter().zip(0u32..).flat_map(|((root, _), bar)| [0, 3, 6, 8, 11, 14].map(|s| note(bar * 16 + s, 2, *root, 0.85))).collect())]),
+        pattern(
+            "Drum fill",
+            ORANGE,
+            vec![(kick, hits(&[0, 4, 8, 11, 14], 0.9)), (clap, hits(&[4, 12], 0.8)), (hat, hats), (snare, hits(&[10, 12, 13, 14, 15], 0.7))],
+        ),
+        pattern(
+            "Bass",
+            BLUE,
+            vec![(bass, CHORDS.iter().zip(0u32..).flat_map(|((root, _), bar)| [0, 3, 6, 8, 11, 14].map(|s| note(bar * 16 + s, 2, *root, 0.85))).collect())],
+        ),
         pattern("Chords", PURPLE, vec![(chords, CHORDS.iter().zip(0u32..).flat_map(|((_, tones), bar)| tones.map(|k| note(bar * 16, 15, k, 0.7))).collect())]),
         pattern(
             "Lead",
             GREEN,
             vec![(
                 lead,
-                [(0, 4, 76), (4, 2, 74), (6, 2, 72), (8, 6, 69), (14, 2, 72), (16, 4, 69), (20, 2, 72), (22, 2, 74), (24, 8, 72), (32, 4, 76), (36, 4, 79), (40, 4, 76), (44, 4, 74), (48, 6, 74), (54, 2, 71), (56, 8, 67)]
-                    .map(|(s, l, k)| note(s, l, k, 0.8))
-                    .to_vec(),
+                [
+                    (0, 4, 76),
+                    (4, 2, 74),
+                    (6, 2, 72),
+                    (8, 6, 69),
+                    (14, 2, 72),
+                    (16, 4, 69),
+                    (20, 2, 72),
+                    (22, 2, 74),
+                    (24, 8, 72),
+                    (32, 4, 76),
+                    (36, 4, 79),
+                    (40, 4, 76),
+                    (44, 4, 74),
+                    (48, 6, 74),
+                    (54, 2, 71),
+                    (56, 8, 67),
+                ]
+                .map(|(s, l, k)| note(s, l, k, 0.8))
+                .to_vec(),
             )],
         ),
-        pattern("Arp", TEAL, vec![(arp, CHORDS.iter().zip(0u32..).flat_map(|((_, t), bar)| (0..16).map(move |s| note(bar * 16 + s, 1, [t[0], t[1], t[2], t[1]][s as usize % 4] + 12, 0.7))).collect())]),
+        pattern(
+            "Arp",
+            TEAL,
+            vec![(
+                arp,
+                CHORDS
+                    .iter()
+                    .zip(0u32..)
+                    .flat_map(|((_, t), bar)| (0..16).map(move |s| note(bar * 16 + s, 1, [t[0], t[1], t[2], t[1]][s as usize % 4] + 12, 0.7)))
+                    .collect(),
+            )],
+        ),
     ];
 
     for (track, (name, color)) in [("Drums", RED), ("Bass", BLUE), ("Chords", PURPLE), ("Lead", GREEN), ("Arp", TEAL)].into_iter().enumerate() {
@@ -90,7 +153,9 @@ pub fn project() -> Project {
         p.tracks[track].color = color;
     }
     let bar = p.bar_ticks();
-    let mut clip = |track: usize, pattern: usize, at_bar: u32, bars: u32| p.clips.push(Clip { track, start: at_bar * bar, len: bars * bar, offset: 0, source: ClipSource::Pattern { index: pattern }, muted: false });
+    let mut clip = |track: usize, pattern: usize, at_bar: u32, bars: u32| {
+        p.clips.push(Clip { track, start: at_bar * bar, len: bars * bar, offset: 0, source: ClipSource::Pattern { index: pattern }, muted: false })
+    };
     for b in 4..16 {
         clip(0, if b % 4 == 3 { 1 } else { 0 }, b, 1);
     }
@@ -107,7 +172,9 @@ pub fn project() -> Project {
         clip(4, 5, b, 4);
     }
 
-    for (i, (name, color)) in [("Kick", RED), ("Snare/Clap", ORANGE), ("Hats", ORANGE), ("Bass", BLUE), ("Chords", PURPLE), ("Lead", GREEN), ("Arp", TEAL)].into_iter().enumerate() {
+    for (i, (name, color)) in
+        [("Kick", RED), ("Snare/Clap", ORANGE), ("Hats", ORANGE), ("Bass", BLUE), ("Chords", PURPLE), ("Lead", GREEN), ("Arp", TEAL)].into_iter().enumerate()
+    {
         p.mixer[i + 1].name = name.into();
         p.mixer[i + 1].color = color;
     }

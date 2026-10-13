@@ -68,6 +68,12 @@ impl Renderer {
         self.sample_rate
     }
 
+    /// Follows the output device's rate. Sounding notes are dropped: their pitch is rate-bound.
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        self.sample_rate = sample_rate.clamp(8000.0, 384_000.0);
+        self.voices.clear();
+    }
+
     pub fn set_project(&mut self, project: Arc<Project>) {
         self.project = project;
     }
@@ -332,7 +338,6 @@ pub(crate) fn key_ratio(semitones: f32) -> f32 {
 pub(crate) fn cutoff_hz(norm: f32) -> f32 {
     20.0 * 1000f32.powf(norm.clamp(0.0, 1.0))
 }
-
 
 #[cfg(test)]
 mod tests;

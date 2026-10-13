@@ -126,7 +126,17 @@ pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
 pub fn icon_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph: Icon, active: bool, color: Color32, hint: &str) -> Response {
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
-    p.rect_filled(rect, 3.0, if active { t::ACCENT } else if resp.hovered() { t::WINDOW_TITLE } else { t::INSET });
+    p.rect_filled(
+        rect,
+        3.0,
+        if active {
+            t::ACCENT
+        } else if resp.hovered() {
+            t::WINDOW_TITLE
+        } else {
+            t::INSET
+        },
+    );
     p.rect_stroke(rect, 3.0, line(t::BORDER), StrokeKind::Inside);
     icon(p, glyph, rect.shrink(rect.height() * 0.24), if active { t::TEXT_DARK } else { color });
     resp
@@ -154,7 +164,10 @@ pub fn meter(p: &egui::Painter, rect: Rect, levels: [f32; 2]) {
         let db = 20.0 * level.max(1e-6).log10();
         let frac = ((db + 48.0) / 54.0).clamp(0.0, 1.0);
         if frac > 0.0 {
-            let bar = Rect::from_min_max(pos2(rect.left() + w * i as f32 + 0.5, rect.bottom() - rect.height() * frac), pos2(rect.left() + w * (i as f32 + 1.0) - 0.5, rect.bottom()));
+            let bar = Rect::from_min_max(
+                pos2(rect.left() + w * i as f32 + 0.5, rect.bottom() - rect.height() * frac),
+                pos2(rect.left() + w * (i as f32 + 1.0) - 0.5, rect.bottom()),
+            );
             p.rect_filled(bar, 0.0, if db > -3.0 { t::METER_HIGH } else { t::METER_LOW });
         }
     }

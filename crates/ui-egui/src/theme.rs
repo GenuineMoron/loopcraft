@@ -86,7 +86,8 @@ pub fn install(ctx: &egui::Context) {
         s.spacing.item_spacing = egui::vec2(6.0, 3.0);
         s.spacing.button_padding = egui::vec2(6.0, 2.0);
         s.spacing.window_margin = egui::Margin::same(0);
-        for (style, size) in [(egui::TextStyle::Body, 12.0), (egui::TextStyle::Button, 12.0), (egui::TextStyle::Small, 10.0), (egui::TextStyle::Heading, 13.0)] {
+        for (style, size) in [(egui::TextStyle::Body, 12.0), (egui::TextStyle::Button, 12.0), (egui::TextStyle::Small, 10.0), (egui::TextStyle::Heading, 13.0)]
+        {
             s.text_styles.insert(style, font(size));
         }
     });
