@@ -52,6 +52,12 @@ and piano roll share the rest as tabs. They follow the size of the app window.
   <kbd>Alt</kbd>+<kbd>F12</kbd>.
 - **View ▸ Background** sets how the desk behind the windows is painted (shade, solid or grid) and
   its tone.
+- <kbd>Esc</kbd> closes the tool window in front: a plugin window, the settings, the export
+  dialog, a tool's window. <kbd>Enter</kbd> is its main button where it has one (**Export…**,
+  **Apply**, **Accept**). The four workspace windows are not closed that way.
+- A prompt for a name opens with the old name selected: type to replace it, <kbd>Enter</kbd> to
+  keep what you typed, <kbd>Esc</kbd> to leave it.
+- Without a system title bar, double-click the empty part of the toolbar to maximise the window.
 
 ![The mixer floating over the docked channel rack and playlist](images/floating-window.png)
 

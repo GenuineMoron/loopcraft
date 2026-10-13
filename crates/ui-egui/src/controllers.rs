@@ -209,17 +209,7 @@ fn window(
     frame: egui::Frame,
     body: impl FnOnce(&mut LoopcraftApp, &mut Ui),
 ) -> bool {
-    let mut open = true;
-    egui::Window::new(title)
-        .id(egui::Id::new(("controllers", title)))
-        .open(&mut open)
-        .default_pos(at)
-        .constrain_to(workspace)
-        .collapsible(false)
-        .resizable(false)
-        .frame(frame)
-        .show(ctx, |ui| body(app, ui));
-    open
+    widgets::window(app, ctx, egui::Id::new(("controllers", title)), title, at, workspace, frame, body)
 }
 
 pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {

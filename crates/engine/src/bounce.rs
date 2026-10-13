@@ -30,8 +30,11 @@ pub const COMMANDS: &[Command] = &[
         crate::views::ask(s, crate::views::Arrange::ClosePlugins)
     }),
     cmd("view.arrange", "Dock all windows", "View/Dock all windows", "Ctrl+Shift+H", "", |s, _| {
-        let (browser, theme) = (s.view.browser, s.view.theme);
-        s.view = crate::View { browser, theme, ..crate::View::default() };
+        // Every window back in its place on the desk, the tool windows closed. What the editors
+        // are set to (the snap, the piano roll's switches) is no window: it stays.
+        let (browser, theme, snap) = (s.view.browser, s.view.theme, s.view.snap);
+        let piano = crate::pianoroll::State { dialog: None, ..s.view.piano.clone() };
+        s.view = crate::View { browser, theme, snap, piano, ..crate::View::default() };
         Ok(json!({"dock_all": true}))
     }),
     no_history(cmd("file.templates", "List templates", "", "", "", |_, _| Ok(json!(templates())))),

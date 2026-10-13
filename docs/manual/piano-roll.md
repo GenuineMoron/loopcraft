@@ -98,7 +98,7 @@ and has **Apply** (<kbd>Enter</kbd>) and **Close** (<kbd>Esc</kbd>). Apply is on
 
 ## Note properties
 
-<kbd>Alt</kbd>+click a note, or choose **Tools ▸ Properties…**, for its velocity, pan, fine pitch in
+Double-click or <kbd>Alt</kbd>+click a note, or choose **Tools ▸ Properties…**, for its velocity, pan, fine pitch in
 cents, start and length in ticks, and its mute and slide switches. With several notes selected the
 dialog changes them all by the amounts you set.
 

@@ -80,23 +80,14 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
         Window::Plugins => ("Manage plugins", vec2(340.0, 352.0)),
         Window::Background => ("Background", vec2(340.0, 126.0)),
     };
-    let mut open = true;
-    egui::Window::new(title)
-        .id(egui_id(window))
-        .open(&mut open)
-        .default_pos(workspace.center() - size / 2.0)
-        .constrain_to(workspace)
-        .collapsible(false)
-        .resizable(false)
-        .frame(frame)
-        .show(ctx, |ui| {
-            let area = pickers::well(ui, size);
-            match window {
-                Window::Files => files(app, ui, area),
-                Window::Plugins => plugins(app, ui, area),
-                Window::Background => background(app, ui, area),
-            }
-        });
+    let open = widgets::window(app, ctx, egui_id(window), title, workspace.center() - size / 2.0, workspace, frame, |app, ui| {
+        let area = pickers::well(ui, size);
+        match window {
+            Window::Files => files(app, ui, area),
+            Window::Plugins => plugins(app, ui, area),
+            Window::Background => background(app, ui, area),
+        }
+    });
     if !open {
         app.session.view.workspace = None;
     }

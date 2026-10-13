@@ -186,7 +186,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let key_at = |slot: f32| Rect::from_min_size(pos2(strip.left() + 6.0 + 26.0 * slot, strip.top() + 3.0), vec2(24.0, TOOLS_H - 6.0));
     for (slot, (tool, name, hint)) in TOOLS.into_iter().enumerate() {
         let active = app.playlist.tool == tool;
-        if widgets::strip_button(app, ui, &p, &format!("playlist.tool.{name}"), key_at(slot as f32), Some(tool.icon()), active, hint).clicked() {
+        if widgets::strip_button(app, ui, &p, &format!("playlist.tool.{name}"), key_at(slot as f32), Some(widgets::tool_icon(tool)), active, hint).clicked() {
             app.playlist.tool = tool;
         }
     }
@@ -558,11 +558,19 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     }
 
-    // Something dragged out of the browser: the track and the grid line it would land on.
+    // Something dragged out of the browser: the track and the grid line it would land on. Over a
+    // track's header it lands on that track at the playhead.
+    let lands = grid.union(heads);
     if app.drag.is_some()
-        && let Some(pos) = ui.ctx().pointer_latest_pos().filter(|pos| grid.contains(*pos) && ui.rect_contains_pointer(grid))
+        && let Some(pos) = ui.ctx().pointer_latest_pos().filter(|pos| lands.contains(*pos) && ui.rect_contains_pointer(lands))
     {
-        let (track, start) = (track_of(pos.y), snap(tick_of(pos.x), snap_to));
+        // (The playhead is the song's: in pattern mode it stands at the start.)
+        let at = match grid.contains(pos) {
+            true => tick_of(pos.x),
+            false if app.session.song_mode => app.transport.tick as f32,
+            false => 0.0,
+        };
+        let (track, start) = (track_of(pos.y), snap(at, snap_to));
         if app.offer_drop(|payload| payload.on_playlist(track, start)) {
             let landing = Rect::from_min_size(pos2(x_of(start as f32), y_of(track)), vec2((bar as f32 * ppt).max(24.0), h_of(track)));
             p.with_clip_rect(grid).rect_stroke(landing.shrink(1.0), 2.0, Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);

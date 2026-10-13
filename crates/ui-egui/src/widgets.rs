@@ -12,7 +12,7 @@ use crate::theme::{self as t, font, line};
 
 /// Interaction for a painted control: registers `id` for automation and shows `hint` on hover.
 pub fn hit(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, sense: Sense, hint: &str) -> Response {
-    app.register(id, rect);
+    app.register_in(ui, id, rect);
     let resp = ui.interact(rect, egui::Id::new(id), sense);
     if resp.hovered() && !hint.is_empty() {
         app.hint = hint.to_string();
@@ -50,6 +50,32 @@ where
     })
 }
 
+/// A tool window as all of them are: a fixed size, a title bar with a close button, kept on the
+/// workspace, starting `at`. Returns whether it stays open: its close button closes it, and so
+/// does Escape while it is the window in front ([`LoopcraftApp::escaped`]).
+pub fn window(
+    app: &mut LoopcraftApp,
+    ctx: &egui::Context,
+    id: egui::Id,
+    title: &str,
+    at: Pos2,
+    workspace: Rect,
+    frame: egui::Frame,
+    body: impl FnOnce(&mut LoopcraftApp, &mut Ui),
+) -> bool {
+    let mut open = true;
+    egui::Window::new(title)
+        .id(id)
+        .open(&mut open)
+        .default_pos(at)
+        .constrain_to(workspace)
+        .collapsible(false)
+        .resizable(false)
+        .frame(frame)
+        .show(ctx, |ui| body(app, ui));
+    open && !app.escaped(ctx, id)
+}
+
 /// A hint that names the shortcut of the command `id` as the user has it bound: `Undo (Ctrl+Z)`,
 /// or the label alone when the command has none.
 pub fn shortcut_hint(label: &str, id: &str) -> String {
@@ -62,8 +88,13 @@ pub fn shortcut_hint(label: &str, id: &str) -> String {
 /// An entry of an open menu that agents can click as `<menu>.<item>`; choosing it closes the
 /// menu. Greyed out unless `enabled`.
 pub fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str, enabled: bool) -> bool {
-    let button = ui.add_enabled(enabled, egui::Button::new(label));
-    app.register(&format!("{menu}.{item}"), button.rect);
+    menu_entry(app, ui, menu, item, egui::Button::new(label), enabled)
+}
+
+/// [`menu_item`] for an entry that is more than its label: `button` is drawn as it comes.
+pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, button: egui::Button<'_>, enabled: bool) -> bool {
+    let button = ui.add_enabled(enabled, button);
+    app.register_in(ui, &format!("{menu}.{item}"), button.rect);
     if button.clicked() {
         ui.close();
     }
@@ -290,37 +321,26 @@ pub enum Icon {
     Follow,
 }
 
-/// What the pointer does on an editor's grid: the playlist's clips, the piano roll's notes.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub enum Tool {
-    #[default]
-    Draw,
-    Paint,
-    Delete,
-    Mute,
-    Slice,
-    Select,
+pub use loopcraft_engine::views::Tool;
+
+/// The glyph of an editor's tool.
+pub fn tool_icon(tool: Tool) -> Icon {
+    match tool {
+        Tool::Draw => Icon::Draw,
+        Tool::Paint => Icon::Paint,
+        Tool::Delete => Icon::Delete,
+        Tool::Mute => Icon::Mute,
+        Tool::Slice => Icon::Slice,
+        Tool::Select => Icon::Select,
+    }
 }
 
-impl Tool {
-    pub fn icon(self) -> Icon {
-        match self {
-            Tool::Draw => Icon::Draw,
-            Tool::Paint => Icon::Paint,
-            Tool::Delete => Icon::Delete,
-            Tool::Mute => Icon::Mute,
-            Tool::Slice => Icon::Slice,
-            Tool::Select => Icon::Select,
-        }
-    }
-
-    /// Where the tool touches the grid, in its glyph's -1..1 square.
-    fn tip(self) -> egui::Vec2 {
-        match self {
-            Tool::Draw => vec2(-0.8, 0.8),
-            Tool::Paint => BRUSH_TIP,
-            _ => egui::Vec2::ZERO,
-        }
+/// Where a tool touches the grid, in its glyph's -1..1 square.
+fn tool_tip(tool: Tool) -> egui::Vec2 {
+    match tool {
+        Tool::Draw => vec2(-0.8, 0.8),
+        Tool::Paint => BRUSH_TIP,
+        _ => egui::Vec2::ZERO,
     }
 }
 
@@ -346,10 +366,10 @@ pub fn tool_cursor(ui: &Ui, pos: Pos2, tool: Tool) {
     const HALF: f32 = 12.0;
     ui.ctx().set_cursor_icon(egui::CursorIcon::None);
     let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("tool-cursor")));
-    let rect = Rect::from_center_size(pos - tool.tip() * HALF, egui::Vec2::splat(HALF * 2.0));
+    let rect = Rect::from_center_size(pos - tool_tip(tool) * HALF, egui::Vec2::splat(HALF * 2.0));
     // A shadow under it, so it reads on clips of any colour.
-    icon(&p, tool.icon(), rect.translate(vec2(1.0, 1.0)), t::TEXT_DARK());
-    icon(&p, tool.icon(), rect, t::TEXT());
+    icon(&p, tool_icon(tool), rect.translate(vec2(1.0, 1.0)), t::TEXT_DARK());
+    icon(&p, tool_icon(tool), rect, t::TEXT());
 }
 
 pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
@@ -508,6 +528,12 @@ pub fn text_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, captio
     resp.clicked()
 }
 
+/// The mark of something that drops a list down: a small triangle, point down, around `centre`.
+/// Drawn, as every symbol the bundled font may lack is.
+pub fn caret(p: &egui::Painter, centre: Pos2, color: Color32) {
+    p.add(Shape::convex_polygon(vec![centre + vec2(-4.0, -2.5), centre + vec2(4.0, -2.5), centre + vec2(0.0, 2.5)], color, Stroke::NONE));
+}
+
 /// A drop-down showing `shown`: a click lists `options` with the `current` one marked, and the
 /// one picked is returned. Each entry registers as `<id>.<n>`.
 pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &str, options: &[&str], current: Option<usize>, hint: &str) -> Option<usize> {
@@ -515,13 +541,12 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
     let p = ui.painter();
     button_face(p, rect, &resp, t::BUTTON(), false);
     label(p, Rect::from_min_max(rect.min + vec2(8.0, 0.0), rect.max - vec2(20.0, 0.0)), shown, 12.0, t::TEXT());
-    let tip = rect.right_center() - vec2(12.0, -2.5);
-    p.add(Shape::convex_polygon(vec![tip - vec2(4.0, 5.0), tip + vec2(4.0, -5.0), tip], t::TEXT_DIM(), Stroke::NONE));
+    caret(p, rect.right_center() - vec2(12.0, 0.0), t::TEXT_DIM());
     let mut picked = None;
     egui::Popup::menu(&resp).show(|ui| {
         for (n, name) in options.iter().enumerate() {
             let item = ui.selectable_label(current == Some(n), *name);
-            app.register(&format!("{id}.{n}"), item.rect);
+            app.register_in(ui, &format!("{id}.{n}"), item.rect);
             if item.clicked() {
                 picked = Some(n);
                 ui.close();

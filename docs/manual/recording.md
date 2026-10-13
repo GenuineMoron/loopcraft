@@ -4,8 +4,8 @@ What you can do here: play the selected channel from the computer keyboard, an o
 or a MIDI keyboard; enter notes one step at a time; record what you play into a pattern; record
 audio from an input into the playlist; and keep what you just played from the score log.
 
-Read the limits at the end first: most of this page needs a sound card and a moving playhead, which
-the scripted checks behind this manual did not have.
+Read the limits at the end first: the scripted checks behind this manual had no sound card. Note
+recording was checked against a scripted clock; what needs a device was not.
 
 ## Playing
 
@@ -79,9 +79,10 @@ notes there, and **Options ▸ Enable MIDI master sync** sends clock.
 ## Known limits
 
 - Checked for this manual: the typing keyboard, the Touch controller, arming Record, step entry
-  with rests, the score log, and each option switching on and off. **Not** exercised: anything with
-  a moving playhead or a device, which is real-time note recording, the precount, start on input,
-  loop recording, audio takes, MIDI ports and MIDI output.
+  with rests, the score log, each option switching on and off, and, against a scripted clock
+  instead of a sound card, notes recorded from the typing keyboard into a playing pattern, the
+  precount, and loop recording with Blend off. **Not** exercised: start on input from the menu,
+  audio takes, MIDI ports and MIDI output.
 - The project's own roadmap says recording is untested on hardware.
 - No latency compensation for recorded audio.
 - MIDI input is note on and note off only: no pitch bend or aftertouch from a keyboard. Controller

@@ -35,18 +35,15 @@ pub fn open(app: &mut LoopcraftApp, id: &str) -> bool {
     true
 }
 
+fn window_id() -> egui::Id {
+    egui::Id::new("export")
+}
+
 pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
     let Some(mut options) = app.session.view.export else { return };
-    let (mut open, mut done) = (true, false);
-    egui::Window::new("Export")
-        .id(egui::Id::new("export"))
-        .open(&mut open)
-        .default_pos(workspace.center() - SIZE / 2.0)
-        .constrain_to(workspace)
-        .collapsible(false)
-        .resizable(false)
-        .frame(frame)
-        .show(ctx, |ui| done = body(app, ui, &mut options));
+    let mut done = false;
+    let open =
+        widgets::window(app, ctx, window_id(), "Export", workspace.center() - SIZE / 2.0, workspace, frame, |app, ui| done = body(app, ui, &mut options));
     app.session.view.export = (open && !done).then_some(options);
 }
 
@@ -205,7 +202,9 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
     let cancelled = widgets::text_button(app, ui, "export.cancel", cancel.shrink2(vec2(2.0, 0.0)), "Cancel", false, "Close without exporting");
     let ready = estimate.is_ok();
     let clicked = widgets::text_button(app, when(ready), "export.go", go.shrink2(vec2(2.0, 0.0)), "Export…", ready, "Choose where to save, then export");
-    cancelled || (clicked && export(app, o))
+    // Enter is the Export button.
+    let go = clicked || (ready && app.entered(ui.ctx(), window_id()));
+    cancelled || (go && export(app, o))
 }
 
 #[cfg(test)]

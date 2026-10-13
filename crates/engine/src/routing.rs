@@ -120,7 +120,7 @@ fn set_send(s: &mut Session, from: usize, to: usize, change: impl FnOnce(&mut Se
         && let Some(back) = path(mixer, to, from)
     {
         let names: Vec<_> = std::iter::once(from).chain(back).map(|i| i.to_string()).collect();
-        return Err(Error::BadParam(format!("sending mixer track {from} to {to} would make a feedback loop: {}", names.join(" → "))));
+        return Err(Error::BadParam(format!("sending mixer track {from} to {to} would make a feedback loop: {}", names.join(" > "))));
     }
     let sends = &mut s.edit().mixer.get_mut(from).ok_or_else(|| missing("mixer track", from))?.sends;
     let set = json!({"level": send.level, "sidechain": send.sidechain});
@@ -525,8 +525,8 @@ mod tests {
         send(&mut s, 1, 2, 1.0).unwrap();
         send(&mut s, 2, 3, 1.0).unwrap();
         let before = s.project.clone();
-        assert_eq!(send(&mut s, 3, 1, 1.0), Err(Error::BadParam("sending mixer track 3 to 1 would make a feedback loop: 3 → 1 → 2 → 3".into())));
-        assert!(matches!(send(&mut s, 2, 1, 0.5), Err(Error::BadParam(m)) if m.ends_with("2 → 1 → 2")));
+        assert_eq!(send(&mut s, 3, 1, 1.0), Err(Error::BadParam("sending mixer track 3 to 1 would make a feedback loop: 3 > 1 > 2 > 3".into())));
+        assert!(matches!(send(&mut s, 2, 1, 0.5), Err(Error::BadParam(m)) if m.ends_with("2 > 1 > 2")));
         assert!(matches!(send(&mut s, 1, 1, 1.0), Err(Error::BadParam(_))));
         assert!(matches!(send(&mut s, 0, 1, 1.0), Err(Error::BadParam(_))));
         assert!(matches!(send(&mut s, 1, 999, 1.0), Err(Error::NotFound(_))));
@@ -558,7 +558,7 @@ mod tests {
         sidechain(&mut s, json!({"to": 1, "on": true})).unwrap();
         assert!(s.project.mixer[3].sends[0].sidechain);
         let before = s.project.clone();
-        assert!(matches!(sidechain(&mut s, json!({"from": 2, "to": 3})), Err(Error::BadParam(m)) if m.ends_with("2 → 3 → 1 → 2")));
+        assert!(matches!(sidechain(&mut s, json!({"from": 2, "to": 3})), Err(Error::BadParam(m)) if m.ends_with("2 > 3 > 1 > 2")));
         for bad in [
             json!({"from": 1, "to": 0}),
             json!({"from": 0, "to": 1}),

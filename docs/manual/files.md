@@ -98,6 +98,5 @@ longer have any.
 - SoundFonts and sliced loops are not yet packed into zipped packages.
 - A project refers to samples by path: move the files and the Sampler shows "not found — click to
   replace".
-- <kbd>Esc</kbd> does not close the export dialog; use **Cancel**.
 - The file pickers and dropping files on the window were not exercised for this manual: saving,
   opening, importing and exporting were run with paths given directly.

@@ -64,6 +64,18 @@ answers `{"id": 1, "ok": true, "result": …}`. The methods are documented at th
 [`crates/ui-egui/src/control.rs`](../crates/ui-egui/src/control.rs). `loopcraft-cli control <port>
 <method> [params]` sends one request.
 
+- `ui.click` takes `"double": true` for a double-click: a fader goes to 0 dB, a knob to its default,
+  a mixer strip's head, a playlist track's name and a time marker ask for a name, an automation
+  clip opens in its editor, a note opens its properties, the title bar maximises the window.
+- `ui.key` takes `"action": "down"` or `"up"` for a key that is held (a note of the typing keyboard).
+- `ui.key` `Escape` closes the tool window in front, `Enter` is its primary button where it has one.
+- A click by id on a row that is scrolled out of sight in a menu or a list scrolls to it first.
+- `file.exit` run as a command closes the window on the next frame, after the question about
+  unsaved changes (its buttons are `confirm.save`, `confirm.dontsave`, `confirm.cancel`).
+- `engine.inspect` shows the view too: under `view`, which windows are open and which float
+  (`floating`), the snap setting (`snap`), and the piano roll's tool, highlighted scale, root and
+  ghost switch (`piano`).
+
 ## Looking without a window
 
 ```bash
@@ -72,13 +84,45 @@ cargo run -p loopcraft-ui-egui --example snapshot -- --out ui.png --step '{"meth
 
 renders the real UI offscreen, plays the given control requests, and writes a PNG.
 
+No audio device runs there, so nothing moves the playhead: `harness.advance` with `seconds` plays
+that much of the song into nothing. With it, recording can be driven without a sound card:
+
+```json
+{"method": "engine.execute", "params": {"command": "transport.record"}}
+{"method": "engine.execute", "params": {"command": "transport.play"}}
+{"method": "ui.key", "params": {"key": "Z", "action": "down"}}
+{"method": "harness.advance", "params": {"seconds": 0.5}}
+{"method": "ui.key", "params": {"key": "Z", "action": "up"}}
+```
+
+What follows the playhead is read once a frame: while recording, advance by less than the pattern
+at a time, so that a wrap is seen.
+
 ## Automation ids
 
 `ui_widgets` lists what is on screen. The patterns: `transport.play`, `transport.tempo`,
-`view.mixer`, `pattern.picker`, `rack.<channel>.step<n>`, `rack.<channel>.volume`,
+`view.mixer`, `snap`, `pattern.picker` (its rows are `pattern.picker.<n>`), `rack.<channel>.step<n>`, `rack.<channel>.volume`,
 `rack.<channel>.name`, `playlist.grid`, `playlist.clip<n>`, `playlist.track<n>.mute`, `piano.grid`,
 `piano.note<n>`, `piano.keys`, `piano.ruler`, `piano.tool.<tool>`, `piano.channel`, `piano.stamp`,
 `piano.tools` (its entries are `piano.menu.<item>`, a tool's dialog `piano.menu.dialog.<tool>` with
 the controls `piano.dialog.<param>`, `piano.dialog.go`), `piano.view`, `mixer.<insert>.volume`, `mixer.<insert>.mute`,
 `mixer.<insert>.peak`, `mixer.slot<n>`, `mixer.slot<n>.mix`, `mixer.layout`, `mixer.scroll`,
-`plugin.<target>.<param>`, `browser.plugin.<kind>`.
+`plugin.<target>.<param>`, `browser.plugin.<kind>`, `panel.<window>.float`, `panel.<window>.close`,
+`prompt.text`, `prompt.ok`, `prompt.cancel`.
+
+Menus and lists are controls while they are open:
+
+| What | Id |
+|---|---|
+| The menu of a control, or of the row or strip it is in (a right-click, or a click where the control is a menu) | `<control>.menu.<item>`: `rack.0.menu.rotateLeft`, `mixer.3.menu.rename`, `playlist.track2.menu.rename`, `mixer.slot1.menu.reverb` |
+| An entry of a submenu of it | `<control>.menu.<submenu>.<item>`, after a click on `<control>.menu.<submenu>` |
+| The rows of a drop-down | `<control>.<n>`, from 0: `piano.channel.2`, `pattern.picker.1` |
+| The main menu bar | `menu.file`, `menu.edit`, `menu.add`, `menu.patterns`, `menu.view`, `menu.options`, `menu.tools`, `menu.help` |
+| A command in the main menu | `menu.<command id>`: `menu.file.save` |
+| A submenu of the main menu | `menu.<name>.sub.<submenu>`: `menu.file.sub.export` |
+| An instrument in the Add menu, a link in the Help menu | `menu.add.<kind>`, `menu.help.<link>` |
+| The menu of a clip on the playlist's grid, and of an automation point | `playlist.menu.<item>`, `playlist.point.<item>` |
+| The piano roll's Tools menu (also a right-click on empty space), and its View menu | `piano.menu.<item>`, `piano.view.<item>` |
+
+`<item>` is the entry's label in camel case (`Rotate left` is `rotateLeft`) or the id of what it
+stands for (a plugin kind, `color<n>`).

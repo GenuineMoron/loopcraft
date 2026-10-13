@@ -63,7 +63,11 @@ pub const CORE: &[Command] = &[
     cmd("file.exportStems", "All channels as WAV files…", "File/Export/All channels as WAV files…", "", EXPORT_PARAMS, |s, p| {
         export(s, p, Format::Wav, Split::Channels)
     }),
-    no_history(cmd("file.exit", "Exit", "File/Exit", "Alt+F4", "", |_, _| Ok(json!({"exit": true})))),
+    no_history(cmd("file.exit", "Exit", "File/Exit", "Alt+F4", "", |s, _| {
+        // Closing the window is the frontend's: it takes the request on its next frame.
+        s.view.tools.exit = true;
+        Ok(json!({"exit": true}))
+    })),
     cmd("help.about", "About LoopCraft", "Help/About LoopCraft", "", "open?", |s, p| toggle(s, p, |v| &mut v.about)),
     cmd("file.importSample", "Audio file…", "File/Import/Audio file…", "", "path, name?", file_import_sample),
     no_history(cmd("file.openDemo", "Open demo project", "File/Open demo project", "", "", file_open_demo)),
@@ -188,7 +192,8 @@ pub const CORE: &[Command] = &[
     cmd("view.closeAll", "Close all windows", "View/Close all windows", "F12", "", |s, _| {
         // Everything else is closed by default. The piano roll's switches are not windows: they stay.
         let piano = crate::pianoroll::State { dialog: None, ..s.view.piano.clone() };
-        s.view = View { browser: false, channel_rack: false, playlist: false, mixer: false, theme: s.view.theme, piano, ..View::default() };
+        let (theme, floating, snap) = (s.view.theme, s.view.floating, s.view.snap);
+        s.view = View { browser: false, channel_rack: false, playlist: false, mixer: false, theme, piano, floating, snap, ..View::default() };
         Ok(Value::Null)
     }),
 ];

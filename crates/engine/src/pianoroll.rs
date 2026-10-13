@@ -729,11 +729,38 @@ pub struct State {
     pub range: Option<(Tick, Tick)>,
     /// The tool dialog: closed, or open on these settings.
     pub dialog: Option<Dialog>,
+    /// What the pointer does on the grid.
+    pub tool: crate::views::Tool,
+    /// The highlighted scale, by its name in [`SCALES`]; empty for none.
+    pub scale: String,
+    /// The highlighted scale's root, 0 (C) to 11 (B).
+    pub root: u8,
+    /// Whether the pattern's other channels show behind the grid.
+    pub ghosts: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { stamp: String::new(), snap_to_scale: false, ghost_lock: true, velocity_shade: true, key_height: 13.0, range: None, dialog: None }
+        State {
+            stamp: String::new(),
+            snap_to_scale: false,
+            ghost_lock: true,
+            velocity_shade: true,
+            key_height: 13.0,
+            range: None,
+            dialog: None,
+            tool: crate::views::Tool::default(),
+            scale: String::new(),
+            root: 0,
+            ghosts: true,
+        }
+    }
+}
+
+impl State {
+    /// The highlighted scale as its name and tones; `None` when off.
+    pub fn highlighted(&self) -> Option<(&'static str, &'static [u8])> {
+        SCALES.iter().find(|scale| scale.0 == self.scale).copied()
     }
 }
 

@@ -7,7 +7,7 @@
 use std::sync::mpsc::{Receiver, Sender};
 
 use egui::{Align2, Rect, Sense, pos2, vec2};
-use loopcraft_engine::{COMMANDS, Held, LINKS, Session, Snapshot, prefs, recopts::LeadIn};
+use loopcraft_engine::{COMMANDS, Held, LINKS, Session, Snapshot, prefs, recopts::LeadIn, views::Snap};
 use loopcraft_project::{PluginKind, STEP};
 use serde_json::{Value, json};
 
@@ -29,7 +29,11 @@ mod pickers;
 mod playlist;
 mod plugin;
 mod rack;
+#[cfg(test)]
+mod rig;
 mod settings;
+#[cfg(test)]
+mod tests_agent;
 pub mod theme;
 mod widgets;
 mod workspace;
@@ -113,39 +117,6 @@ pub(crate) enum PluginTarget {
     Effect(usize, usize),
 }
 
-/// What edits in the playlist and the piano roll snap to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Snap {
-    /// Each editor's own grid: steps in the piano roll, beats in the playlist.
-    Auto,
-    Step,
-    Beat,
-    Bar,
-    None,
-}
-
-impl Snap {
-    fn label(self) -> &'static str {
-        match self {
-            Snap::Auto => "Line",
-            Snap::Step => "Step",
-            Snap::Beat => "Beat",
-            Snap::Bar => "Bar",
-            Snap::None => "(none)",
-        }
-    }
-
-    fn next(self) -> Self {
-        match self {
-            Snap::Auto => Snap::Step,
-            Snap::Step => Snap::Beat,
-            Snap::Beat => Snap::Bar,
-            Snap::Bar => Snap::None,
-            Snap::None => Snap::Auto,
-        }
-    }
-}
-
 /// Height of a panel's header strip.
 const PANEL_HEADER: f32 = 24.0;
 
@@ -187,7 +158,6 @@ pub(crate) struct Dock {
     pub side_width: f32,
     /// Which of playlist / piano roll shows when both are docked.
     pub top_tab: Panel,
-    pub floating: [bool; 4],
     was_open: [bool; 4],
 }
 
@@ -280,6 +250,11 @@ pub struct LoopcraftApp {
     last_widgets: Vec<(String, Rect)>,
     /// The ids of the frame before last: the next ones are written into them, not allocated.
     spare_ids: Vec<String>,
+    /// Which of `widgets` / `last_widgets` (by place) a scroll area has scrolled out of sight.
+    clipped: Vec<usize>,
+    last_clipped: Vec<usize>,
+    /// The `ui.click` that waits for its control to be scrolled into sight.
+    reveal: Option<control::Reveal>,
     picker: Option<FilePicker>,
     /// The host window has no system frame: draw the window buttons and handle drag and resize.
     chrome: bool,
@@ -342,8 +317,6 @@ pub struct LoopcraftApp {
     take: Option<u32>,
     /// The take began while the song waited for input: its head is the wait.
     waited: bool,
-    /// Snap setting for the editors.
-    pub(crate) snap: Snap,
     /// What the renderer last reported: transport, meters, scope and load, read once a frame.
     pub(crate) heard: Snapshot,
     pub(crate) settings: settings::State,
@@ -363,6 +336,9 @@ impl LoopcraftApp {
             widgets: Vec::new(),
             last_widgets: Vec::new(),
             spare_ids: Vec::new(),
+            clipped: Vec::new(),
+            last_clipped: Vec::new(),
+            reveal: None,
             picker: None,
             chrome: false,
             styled: false,
@@ -380,7 +356,7 @@ impl LoopcraftApp {
             piano: piano::View::default(),
             playlist: playlist::View::default(),
             curves: autocurve::Picked::default(),
-            dock: Dock { side_width: rack::WIDTH + 12.0, top_tab: Panel::Playlist, floating: [false; 4], was_open: [false; 4] },
+            dock: Dock { side_width: rack::WIDTH + 12.0, top_tab: Panel::Playlist, was_open: [false; 4] },
             browser_tab: 0,
             now: 0.0,
             browser_closed: Vec::new(),
@@ -400,7 +376,6 @@ impl LoopcraftApp {
             capture_wanted: false,
             take: None,
             waited: false,
-            snap: Snap::Auto,
             heard: Snapshot::default(),
             settings: settings::State::new(),
             controllers: controllers::State::default(),
@@ -515,7 +490,15 @@ impl LoopcraftApp {
 
     /// Synthetic input queued by the control channel (the headless harness feeds it itself).
     pub fn take_synthetic_input(&mut self) -> Vec<egui::Event> {
-        let n = self.synthetic.iter().position(control::is_pointer).map_or(self.synthetic.len(), |i| i + 1);
+        let mut n = self.synthetic.iter().position(control::is_pointer).map_or(self.synthetic.len(), |i| i + 1);
+        // A press straight after a release (no move between them) is the second click of a
+        // double-click. egui times clicks by the frames they arrive in, so the second one comes
+        // whole in the frame after the first's release: the two are one frame apart (a third of
+        // a second is the most egui allows), where an event a frame would make it two.
+        let button = |at: usize, down: bool| matches!(self.synthetic.get(at), Some(egui::Event::PointerButton { pressed, .. }) if *pressed == down);
+        if self.release_modifiers && n > 0 && button(n - 1, true) && button(n, false) {
+            n += 1;
+        }
         let events: Vec<egui::Event> = self.synthetic.drain(..n).collect();
         // Modifier keys are part of the frame's input state, not of single events: hold the ones a
         // synthetic press carried until its release has been seen.
@@ -543,11 +526,59 @@ impl LoopcraftApp {
         events
     }
 
+    /// Whether `key` is for the tool window `id`: it was pressed, the window is the one in front,
+    /// and nothing with a better claim to the key is up (a field being typed in, an open menu, a
+    /// prompt, a question, a picker, a drag out of the browser). The key is used up, so one press
+    /// reaches one window. The four workspace windows are editors, not dialogs: floating or
+    /// docked, they do not ask.
+    fn keyed(&self, ctx: &egui::Context, id: egui::Id, key: egui::Key) -> bool {
+        // Asked by every open window every frame: the key itself comes first.
+        if !ctx.input(|i| i.key_pressed(key)) || self.prompt.is_some() || self.confirm.is_some() || self.drag.is_some() {
+            return false;
+        }
+        if self.session.view.tools.picker.is_some() || ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+            return false;
+        }
+        // egui keeps its layers back to front, the closed ones too.
+        let front =
+            ctx.memory(|m| m.layer_ids().filter(|layer| layer.order == egui::Order::Middle && m.areas().is_visible(layer)).last().map(|layer| layer.id));
+        front == Some(id) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
+    }
+
+    /// Escape closes the window in front: every window asks this of itself once it is shown.
+    pub(crate) fn escaped(&self, ctx: &egui::Context, id: egui::Id) -> bool {
+        self.keyed(ctx, id, egui::Key::Escape)
+    }
+
+    /// Enter is the primary button of the window in front, for the windows that have one.
+    pub(crate) fn entered(&self, ctx: &egui::Context, id: egui::Id) -> bool {
+        self.keyed(ctx, id, egui::Key::Enter)
+    }
+
     pub(crate) fn register(&mut self, id: &str, rect: Rect) {
         let mut kept = self.spare_ids.pop().unwrap_or_default();
         kept.clear();
         kept.push_str(id);
         self.widgets.push((kept, rect));
+    }
+
+    /// Registers a control laid out by `ui`, which may have it scrolled out of sight: a click by
+    /// id on such a one scrolls it into sight first (see [`control::Reveal`]). Only a scroll area
+    /// can bring a control back: one that an editor's own view has cut off is as it always was.
+    pub(crate) fn register_in(&mut self, ui: &egui::Ui, id: &str, rect: Rect) {
+        self.register(id, rect);
+        let shown = ui.clip_rect().contains(rect.center()) || !ui.stack().iter().any(|above| above.kind() == Some(egui::UiKind::ScrollArea));
+        if !shown {
+            self.clipped.push(self.widgets.len().saturating_sub(1));
+        }
+        if let Some(reveal) = self.reveal.as_mut().filter(|reveal| reveal.id == id) {
+            // In sight and at rest (scrolling eases in): the click can go there.
+            reveal.ready = shown && reveal.seen == Some(rect);
+            reveal.seen = Some(rect);
+            if !shown {
+                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+            }
+        }
     }
 
     /// Runs a command; an error lands in the hint bar instead of interrupting the user.
@@ -556,6 +587,19 @@ impl LoopcraftApp {
         match self.session.execute(id, &params) {
             Ok(v) => {
                 self.status.clear();
+                // A plugin added by hand opens its editor. (A command from outside does not come
+                // this way, and a channel made for a file is not asked to show its knobs.)
+                let added = match id {
+                    "channel.add" if params.get("sample").is_none() => v["id"].as_u64().map(|id| PluginTarget::Channel(id as u32)),
+                    "mixer.addEffect" => {
+                        let insert = params["insert"].as_u64().map_or(self.session.insert, |insert| insert as usize);
+                        v["slot"].as_u64().map(|slot| PluginTarget::Effect(insert, slot as usize))
+                    }
+                    _ => None,
+                };
+                if let Some(target) = added {
+                    self.open_plugin(target);
+                }
                 Some(v)
             }
             Err(e) => {
@@ -567,7 +611,7 @@ impl LoopcraftApp {
 
     /// The snap grid in ticks: `auto` is the calling editor's own grid.
     pub(crate) fn snap_grid(&self, auto: u32, bar: u32) -> u32 {
-        match self.snap {
+        match self.session.view.snap {
             Snap::Auto => auto,
             Snap::Step => STEP,
             Snap::Beat => self.session.project.beat_ticks(),
@@ -657,7 +701,6 @@ impl LoopcraftApp {
         let result = self.exec(id, params);
         match id {
             "file.exit" => self.quit = true,
-            "view.arrange" => self.dock.floating = [false; 4],
             "edit.cut" => self.piano.selected.clear(),
             "tools.lastTweaked" => {
                 let label = result.as_ref().and_then(|tweak| tweak["label"].as_str());
@@ -684,10 +727,15 @@ impl LoopcraftApp {
         let mut done = None;
         egui::Window::new(prompt.title.clone()).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, -60.0]).show(ctx, |ui| {
             ui.add_space(6.0);
-            let edit = ui.add(egui::TextEdit::singleline(&mut prompt.text).desired_width(260.0).margin(egui::vec2(8.0, 6.0)));
+            let mut shown = egui::TextEdit::singleline(&mut prompt.text).desired_width(260.0).margin(egui::vec2(8.0, 6.0)).show(ui);
+            let edit = shown.response;
             self.register("prompt.text", edit.rect);
             if !prompt.focused {
+                // The text comes selected, so that typing replaces it.
                 edit.request_focus();
+                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(prompt.text.chars().count()));
+                shown.state.cursor.set_char_range(Some(all));
+                shown.state.store(ui.ctx(), edit.id);
                 prompt.focused = true;
             }
             ui.add_space(6.0);
@@ -747,6 +795,12 @@ impl LoopcraftApp {
             });
             ui.add_space(8.0);
         });
+        let pressed = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+        if picked.is_none() && pressed(egui::Key::Enter) {
+            picked = Some(0);
+        } else if picked.is_none() && pressed(egui::Key::Escape) {
+            picked = buttons.iter().position(|label| *label == "Cancel");
+        }
         match (confirm, picked) {
             (confirm, None) => self.confirm = Some(confirm),
             (Confirm::Unsaved(then), Some(0)) => {
@@ -790,7 +844,8 @@ impl LoopcraftApp {
         if !open {
             return;
         }
-        egui::Window::new("About LoopCraft").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(
+        let id = egui::Id::new("about");
+        egui::Window::new("About LoopCraft").id(id).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(
             ctx,
             |ui| {
                 ui.add_space(8.0);
@@ -814,7 +869,7 @@ impl LoopcraftApp {
                 ui.add_space(8.0);
             },
         );
-        self.session.view.about = open;
+        self.session.view.about = open && !self.escaped(ctx, id);
     }
 
     /// Files dropped on the window: packages open, and the rest does what it does out of the
@@ -1058,6 +1113,8 @@ impl LoopcraftApp {
         }
         self.spare_ids.extend(self.last_widgets.drain(..).map(|(id, _)| id));
         std::mem::swap(&mut self.last_widgets, &mut self.widgets);
+        self.last_clipped.clear();
+        std::mem::swap(&mut self.last_clipped, &mut self.clipped);
         self.hint_shown = std::mem::take(&mut self.hint);
         // The spectra are asked for by the analyser editors that are open (`plugin::spectrum`).
         let windows = &self.plugin_windows;
@@ -1078,30 +1135,47 @@ impl LoopcraftApp {
         }
     }
 
+    /// A command in the main menu (`menu.<command id>`). A switch that is on shows it, and Last
+    /// tweaked names the parameter. Returns whether it was chosen.
+    fn menu_command(&mut self, ui: &mut egui::Ui, c: &'static loopcraft_engine::Command, label: &str) -> bool {
+        let session = &self.session;
+        let on = session.checked(c.id).or_else(|| session.controllers.checked(c.id)).or_else(|| loopcraft_engine::workspace::checked(c.id)) == Some(true);
+        let tweaked = session.controllers.last_tweaked.as_ref().filter(|_| c.id == "tools.lastTweaked").map(|tweak| format!("{label}: {}", tweak.label));
+        let button = egui::Button::new(tweaked.as_deref().unwrap_or(label)).shortcut_text(prefs::shortcut_of(c.id)).selected(on);
+        widgets::menu_entry(self, ui, "menu", c.id, button, true)
+    }
+
+    /// The main menu: each bar entry is `menu.<name>`, a command in it `menu.<command id>`, a
+    /// submenu `menu.<name>.sub.<submenu>`, an instrument of the Add menu `menu.add.<kind>` and a
+    /// link of the Help menu `menu.<link id>`.
     fn menus(&mut self, ui: &mut egui::Ui) {
+        const MENUS: [(&str, &str, &str); 8] = [
+            ("File", "FILE", "menu.file"),
+            ("Edit", "EDIT", "menu.edit"),
+            ("Add", "ADD", "menu.add"),
+            ("Patterns", "PATTERNS", "menu.patterns"),
+            ("View", "VIEW", "menu.view"),
+            ("Options", "OPTIONS", "menu.options"),
+            ("Tools", "TOOLS", "menu.tools"),
+            ("Help", "HELP", "menu.help"),
+        ];
         let mut chosen: Option<&'static str> = None;
         let mut add_kind: Option<PluginKind> = None;
-        let session = &self.session;
-        let mut item = |ui: &mut egui::Ui, c: &'static loopcraft_engine::Command, label: &str| {
-            // A switch that is on shows it, and Last tweaked names the parameter.
-            let on = session.checked(c.id).or_else(|| session.controllers.checked(c.id)).or_else(|| loopcraft_engine::workspace::checked(c.id)) == Some(true);
-            let tweaked = session.controllers.last_tweaked.as_ref().filter(|_| c.id == "tools.lastTweaked").map(|tweak| format!("{label}: {}", tweak.label));
-            if ui.add(egui::Button::new(tweaked.as_deref().unwrap_or(label)).shortcut_text(prefs::shortcut_of(c.id)).selected(on)).clicked() {
-                chosen = Some(c.id);
-                ui.close();
-            }
-        };
         egui::MenuBar::new().ui(ui, |ui| {
-            for top in ["File", "Edit", "Add", "Patterns", "View", "Options", "Tools", "Help"] {
-                ui.menu_button(top.to_uppercase(), |ui| {
+            for (top, title, id) in MENUS {
+                let bar = ui.menu_button(title, |ui| {
                     let mut subs: Vec<&str> = Vec::new();
                     for c in COMMANDS.iter() {
                         let Some(rest) = c.menu.strip_prefix(top).and_then(|r| r.strip_prefix('/')) else { continue };
                         match rest.split_once('/') {
-                            None => item(ui, c, rest),
+                            None => {
+                                if self.menu_command(ui, c, rest) {
+                                    chosen = Some(c.id);
+                                }
+                            }
                             Some((sub, _)) if !subs.contains(&sub) => {
                                 subs.push(sub);
-                                ui.menu_button(sub, |ui| {
+                                let entry = ui.menu_button(sub, |ui| {
                                     for c in COMMANDS.iter() {
                                         if let Some(leaf) = c
                                             .menu
@@ -1109,36 +1183,39 @@ impl LoopcraftApp {
                                             .and_then(|r| r.strip_prefix('/'))
                                             .and_then(|r| r.strip_prefix(sub))
                                             .and_then(|r| r.strip_prefix('/'))
+                                            && self.menu_command(ui, c, leaf)
                                         {
-                                            item(ui, c, leaf);
+                                            chosen = Some(c.id);
                                         }
                                     }
                                 });
+                                self.register(&format!("{id}.sub.{}", widgets::menu_id(sub)), entry.response.rect);
                             }
                             Some(_) => {}
                         }
                     }
                     if top == "Add" {
                         // The picker is in the View menu too: one command, two places.
-                        if let Some(c) = COMMANDS.iter().find(|c| c.id == "view.pluginPicker") {
-                            item(ui, c, c.label);
+                        if let Some(c) = COMMANDS.iter().find(|c| c.id == "view.pluginPicker")
+                            && self.menu_command(ui, c, c.label)
+                        {
+                            chosen = Some(c.id);
                         }
                         for kind in loopcraft_engine::workspace::visible_kinds().into_iter().filter(|k| k.is_generator()) {
-                            if ui.button(workspace::kind_label(kind)).clicked() {
+                            if widgets::menu_item(self, ui, id, kind.id(), &workspace::kind_label(kind), true) {
                                 add_kind = Some(kind);
-                                ui.close();
                             }
                         }
                     }
                     if top == "Help" {
-                        for (_, label, url) in LINKS {
-                            if ui.button(*label).clicked() {
+                        for (link, label, url) in LINKS {
+                            if widgets::menu_item(self, ui, "menu", link, label, true) {
                                 ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
-                                ui.close();
                             }
                         }
                     }
                 });
+                self.register(id, bar.response.rect);
             }
         });
         if let Some(id) = chosen {
@@ -1458,9 +1535,10 @@ impl LoopcraftApp {
             let resp = widgets::hit(self, ui, "snap", snap_rect, Sense::click(), "Snap: what edits align to. Click for the next setting");
             widgets::lcd(&p, snap_rect, "", 11.5, t::TEXT(), Align2::CENTER_CENTER);
             p.text(snap_rect.left_center() + vec2(7.0, 0.0), Align2::LEFT_CENTER, "SNAP", t::font(8.0), t::TEXT_DIM());
-            p.text(snap_rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, self.snap.label(), t::font(11.5), t::TEXT());
+            let snap = self.session.view.snap;
+            p.text(snap_rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, snap.label(), t::font(11.5), t::TEXT());
             if resp.clicked() {
-                self.snap = self.snap.next();
+                self.session.view.snap = snap.next();
             }
         }
         if row.group(&p, "patterns") {
@@ -1477,7 +1555,9 @@ impl LoopcraftApp {
             let mut pick = None;
             egui::Popup::menu(&resp).show(|ui| {
                 for (i, pat) in project.patterns.iter().enumerate() {
-                    if ui.selectable_label(i == self.session.pattern, &pat.name).clicked() {
+                    let item = ui.selectable_label(i == self.session.pattern, &pat.name);
+                    self.register(&format!("pattern.picker.{i}"), item.rect);
+                    if item.clicked() {
                         pick = Some(i);
                         ui.close();
                     }
@@ -1543,6 +1623,17 @@ impl LoopcraftApp {
         }
     }
 
+    /// Whether `panel` floats over the desk (when it is open) instead of sitting docked in it.
+    pub(crate) fn floating(&mut self, panel: Panel) -> &mut bool {
+        let floating = &mut self.session.view.floating;
+        match panel {
+            Panel::Playlist => &mut floating.playlist,
+            Panel::PianoRoll => &mut floating.piano_roll,
+            Panel::Rack => &mut floating.channel_rack,
+            Panel::Mixer => &mut floating.mixer,
+        }
+    }
+
     /// A panel's header strip: its tabs on the left; float/dock and close on the right.
     fn panel_header(&mut self, ui: &egui::Ui, rect: Rect, tabs: &[Panel], active: Panel) {
         let p = ui.painter().with_clip_rect(rect);
@@ -1563,7 +1654,7 @@ impl LoopcraftApp {
             }
             x = r.right() + 8.0;
         }
-        let floating = self.dock.floating[active as usize];
+        let floating = *self.floating(active);
         for (i, (what, hint)) in
             [("close", "Close this window"), ("float", if floating { "Dock this window" } else { "Float this window" })].into_iter().enumerate()
         {
@@ -1581,7 +1672,7 @@ impl LoopcraftApp {
                 p.rect_stroke(Rect::from_center_size(c + vec2(1.5, -1.5), vec2(7.0, 7.0)), 1.0, stroke, egui::StrokeKind::Middle);
                 p.rect_stroke(Rect::from_center_size(c + vec2(-1.5, 1.5), vec2(7.0, 7.0)), 1.0, stroke, egui::StrokeKind::Middle);
                 if resp.clicked() {
-                    self.dock.floating[active as usize] = !floating;
+                    *self.floating(active) = !floating;
                 }
             }
         }
@@ -1622,7 +1713,7 @@ impl LoopcraftApp {
         for p in Panel::ALL {
             self.dock.was_open[p as usize] = open(p);
         }
-        let floating = self.dock.floating;
+        let floating = Panel::ALL.map(|p| *self.floating(p));
         let docked = |p: Panel| open(p) && !floating[p as usize];
         let (rack, mixer) = (docked(Panel::Rack), docked(Panel::Mixer));
         let main: Vec<Panel> = [Panel::Playlist, Panel::PianoRoll].into_iter().filter(|p| docked(*p)).collect();
@@ -1711,6 +1802,11 @@ impl LoopcraftApp {
             browser::show(self, &mut child, side);
         }
         self.dropped_files(&ctx);
+        // File > Exit run as a command from outside (`invoke` has seen to its own): it gets the
+        // question about unsaved changes too.
+        if std::mem::take(&mut self.session.view.tools.exit) && !self.quit {
+            self.invoke("file.exit");
+        }
         if self.quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -1884,7 +1980,7 @@ mod tests {
     fn step_edit_writes_played_chords_at_the_cursor_on_the_snap_grid() {
         let (mut app, _) = app("step-edit");
         app.exec("options.stepEdit", json!({}));
-        app.snap = Snap::Beat;
+        app.session.view.snap = Snap::Beat;
         app.play(60, true, None);
         app.play(60, false, None);
         assert!(notes(&app).is_empty(), "only with Record armed");

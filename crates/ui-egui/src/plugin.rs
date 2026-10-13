@@ -43,6 +43,8 @@ enum Place {
 /// known by its id. An effect is the one in its slot if that is unchanged, else the one that has
 /// turned up as it was in a slot that did not hold it (it was moved, or its mixer track was),
 /// else the one in its slot, edited, as long as the track's effects are of the kinds they were.
+/// A window on a plugin the project did not have `then` was opened on it since (an instrument or
+/// an effect just added): it stays.
 /// shortcut: two tracks with the same effects at the same settings cannot be told apart when
 /// one of them is moved; give mixer tracks ids if a window is ever seen on the wrong one.
 fn follow(then: &Project, now: &Project, target: PluginTarget) -> Option<PluginTarget> {
@@ -52,11 +54,14 @@ fn follow(then: &Project, now: &Project, target: PluginTarget) -> Option<PluginT
     let (i, s) = match target {
         PluginTarget::Channel(id) => {
             let kind = |project: &Project| project.channels.iter().find(|c| c.id == id).map(|c| c.plugin.kind);
-            return kind(then).filter(|was| kind(now) == Some(*was)).map(|_| target);
+            return match (kind(then), kind(now)) {
+                (None, Some(_)) => Some(target),
+                (was, is) => was.filter(|was| is == Some(*was)).map(|_| target),
+            };
         }
         PluginTarget::Effect(i, s) => (i, s),
     };
-    let was = slots(then, i).get(s)?;
+    let Some(was) = slots(then, i).get(s) else { return slots(now, i).get(s).map(|_| target) };
     if slots(now, i).get(s) == Some(was) {
         return Some(target);
     }
@@ -116,7 +121,7 @@ pub fn show_windows(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect
             window = window.current_pos(*at);
         }
         window.show(ctx, |ui| editor(app, ui, &project, place, plugin));
-        if !open {
+        if !open || app.escaped(ctx, window_id(target)) {
             app.plugin_windows.retain(|w| *w != target);
         }
     }
@@ -205,7 +210,8 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
     let resp = widgets::hit(app, ui, &format!("{tag}.presets"), button, Sense::click(), "Presets: click to choose one");
     widgets::button_face(&p, button, &resp, t::BUTTON(), false);
     p.text(button.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, "PRESETS", t::display(10.5), t::TEXT_DIM());
-    p.text(button.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, format!("{} to choose from  ▾", presets.len()), font(10.5), t::TEXT());
+    p.text(button.right_center() - vec2(24.0, 0.0), Align2::RIGHT_CENTER, format!("{} to choose from", presets.len()), font(10.5), t::TEXT());
+    widgets::caret(&p, button.right_center() - vec2(12.0, 0.0), t::TEXT());
     let mut chosen = None;
     egui::Popup::menu(&resp).show(|ui| {
         for name in &presets {

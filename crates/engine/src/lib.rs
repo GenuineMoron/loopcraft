@@ -177,6 +177,9 @@ pub struct View {
     pub rack: steps::State,
     /// The automation editor and the automation clip properties.
     pub automation: autoedit::State,
+    /// The workspace windows that float, and what edits snap to.
+    pub floating: views::Floating,
+    pub snap: views::Snap,
 }
 
 impl Default for View {
@@ -203,6 +206,8 @@ impl Default for View {
             mixer_layout: MixerLayout::default(),
             rack: steps::State::default(),
             automation: autoedit::State::default(),
+            floating: views::Floating::default(),
+            snap: views::Snap::default(),
         }
     }
 }

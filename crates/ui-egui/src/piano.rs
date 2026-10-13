@@ -147,14 +147,7 @@ pub(crate) struct View {
     selected_in: (usize, usize),
     /// The project the selection was made or kept in: see [`Held`].
     pub held: Held,
-    pub tool: Tool,
-    /// The highlighted scale: 0 is off, otherwise one more than its place in `SCALES`.
-    pub scale: usize,
-    /// The highlighted scale's root, 0 (C) to 11 (B).
-    pub root: u8,
     pub lane: Lane,
-    /// Whether the pattern's other channels show behind the grid.
-    pub ghosts: bool,
 }
 
 impl Default for View {
@@ -170,21 +163,12 @@ impl Default for View {
             selected: Vec::new(),
             selected_in: (0, 0),
             held: Held::default(),
-            tool: Tool::default(),
-            scale: 0,
-            root: 0,
             lane: Lane::default(),
-            ghosts: true,
         }
     }
 }
 
 impl View {
-    /// The highlighted scale as its command name and tones; `None` when off.
-    fn highlighted(&self) -> Option<(&'static str, &'static [u8])> {
-        SCALES.get(self.scale.checked_sub(1)?).copied()
-    }
-
     /// The selection when note `i` is part of it, that note alone otherwise.
     fn group(&self, i: usize) -> Vec<usize> {
         if self.selected.contains(&i) { self.selected.clone() } else { vec![i] }
@@ -456,9 +440,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         r
     };
     for (tool, name, hint) in TOOLS {
-        let (r, active) = (cell(24.0), app.piano.tool == tool);
-        if widgets::strip_button(app, ui, &p, &format!("piano.tool.{name}"), r, Some(tool.icon()), active, hint).clicked() {
-            app.piano.tool = tool;
+        let (r, active) = (cell(24.0), set.tool == tool);
+        if widgets::strip_button(app, ui, &p, &format!("piano.tool.{name}"), r, Some(widgets::tool_icon(tool)), active, hint).clicked() {
+            app.session.view.piano.tool = tool;
         }
     }
     cell(8.0);
@@ -468,7 +452,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.exec("channel.select", json!({"channel": other}));
     }
     cell(8.0);
-    let (root, highlighted) = (app.piano.root, app.piano.highlighted());
+    let (root, highlighted) = (set.root, set.highlighted());
     let captions = [
         (
             "piano.scale.root",
@@ -490,21 +474,23 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         resp
     });
     if let Some(next) = cycled(&scale_keys[0], usize::from(root), NOTE_NAMES.len()) {
-        app.piano.root = next as u8;
+        app.session.view.piano.root = next as u8;
     }
-    if let Some(next) = cycled(&scale_keys[1], app.piano.scale, SCALES.len() + 1) {
-        app.piano.scale = next;
+    // Off comes first, then the scales in their order.
+    let at = SCALES.iter().position(|scale| scale.0 == set.scale).map_or(0, |at| at + 1);
+    if let Some(next) = cycled(&scale_keys[1], at, SCALES.len() + 1) {
+        app.session.view.piano.scale = next.checked_sub(1).and_then(|at| SCALES.get(at)).map_or_else(String::new, |scale| scale.0.to_string());
     }
     let hint = "Scale snap: notes drawn and moved land on the highlighted scale";
     if caption_key(app, ui, &p, "piano.scale.snap", cell(38.0), "Snap", set.snap_to_scale, hint).clicked() {
         app.session.view.piano.snap_to_scale = !set.snap_to_scale;
     }
     cell(8.0);
-    let ghosts_on = app.piano.ghosts;
+    let ghosts_on = set.ghosts;
     if caption_key(app, ui, &p, "piano.ghosts", cell(54.0), "Ghosts", ghosts_on, "Ghost notes: show the pattern's other channels faintly behind the grid")
         .clicked()
     {
-        app.piano.ghosts = !ghosts_on;
+        app.session.view.piano.ghosts = !ghosts_on;
     }
     let r = cell(22.0);
     let hint = "Ghost lock: ghost notes cannot be grabbed. Unlocked, a click on one edits its channel";
@@ -578,7 +564,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let scale = highlighted.map(|(kind, _)| (root, kind));
     let mut pick = None;
     egui::Popup::menu(&resp).show(|ui| pick = tools_menu(app, ui, tool_grid, scale));
-    let tool = app.piano.tool;
+    let tool = set.tool;
     // A key drawn or dragged to: on the highlighted scale, when notes snap to it.
     let in_key = |key: u8| match highlighted.filter(|_| set.snap_to_scale) {
         Some((_, tones)) => nearest_in_scale(key, root, tones),
@@ -675,7 +661,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     // Ghost notes (each with the channel it belongs to), then this channel's notes.
     let ghosts: Vec<(usize, &Note)> = pat
-        .filter(|_| app.piano.ghosts)
+        .filter(|_| set.ghosts)
         .into_iter()
         .flat_map(|pat| {
             project
@@ -1163,7 +1149,7 @@ mod tests {
         click(&mut h, "piano.stamp.12");
         click(&mut h, "piano.scale.kind");
         click(&mut h, "piano.scale.snap");
-        assert!(h.state().session.view.piano.snap_to_scale && h.state().piano.highlighted().is_some_and(|scale| scale.0 == "major"));
+        assert!(h.state().session.view.piano.snap_to_scale && h.state().session.view.piano.scale == "major");
         click_cell(&mut h, 400.0, 49, Modifiers::NONE);
         let run: Vec<(u32, u8)> = notes(&h)[4..].iter().map(|n| (n.0, n.2)).collect();
         assert_eq!(run, [(384, 48), (432, 50), (480, 52), (528, 53), (576, 55), (624, 57), (672, 59), (720, 60)]);

@@ -1,0 +1,376 @@
+//! What an agent can do to the running app through the control channel, end to end in the
+//! headless harness: the gestures the hints promise, the menus and lists by id, the keys that
+//! close and confirm, the view state `engine.inspect` shows, and recording against the harness clock.
+
+use egui::{Pos2, pos2};
+use loopcraft_engine::Session;
+use loopcraft_project::STEP;
+use serde_json::json;
+
+use crate::rig::Rig;
+use crate::{LoopcraftApp, PluginTarget, mixer};
+
+/// The harness's own pace: a quarter of a second from one frame to the next.
+const PACE: f32 = 0.25;
+
+fn rig(session: Session) -> Rig {
+    Rig::with(session, PACE)
+}
+
+/// A new project with the browser away, so the editors have the room.
+fn bare() -> Session {
+    let mut session = Session::default();
+    session.view.browser = false;
+    session
+}
+
+/// (start, key, len) of the first channel's notes in the first pattern, in order.
+fn notes(rig: &Rig) -> Vec<(u32, u8, u32)> {
+    let project = &rig.app().session.project;
+    let mut notes: Vec<_> = project.patterns[0].notes.get(&project.channels[0].id).into_iter().flatten().map(|n| (n.start, n.key, n.len)).collect();
+    notes.sort_unstable();
+    notes
+}
+
+#[test]
+fn a_double_click_does_what_the_hints_promise() {
+    let mut session = bare();
+    session.execute("mixer.set", &json!({"insert": 1, "volume": 0.3})).unwrap();
+    session.execute("marker.add", &json!({"tick": 768, "name": "Drop"})).unwrap();
+    session.execute("automation.add", &json!({"target": {"type": "tempo"}, "place": true, "points": [[0, 0.2], [384, 0.8], [768, 0.4]]})).unwrap();
+    let mut rig = rig(session);
+
+    // The fader goes to 0 dB.
+    rig.double_click("mixer.1.volume");
+    let volume = rig.app().session.project.mixer[1].volume;
+    assert!((volume - mixer::fader_to_gain(0.8)).abs() < 1e-6 && (volume - 1.0).abs() < 1e-6, "{volume}");
+
+    // A strip's head asks for its name; the prompt opens with the old one selected, so typing replaces it.
+    rig.double_click("mixer.1.select");
+    assert!(rig.has("prompt.text"), "the rename prompt is open");
+    rig.text("Drums");
+    rig.key("Enter");
+    assert_eq!((rig.app().session.project.mixer[1].name.as_str(), rig.has("prompt.text")), ("Drums", false));
+
+    // So do a playlist track's name and a time marker; Escape leaves them as they were.
+    for (id, title) in [("playlist.track1.name", "Rename track"), ("playlist.marker0", "Rename marker")] {
+        rig.double_click(id);
+        assert_eq!(rig.app().prompt.as_ref().map(|prompt| prompt.title.as_str()), Some(title), "{id}");
+        rig.text("Other");
+        rig.key("Escape");
+        assert!(rig.app().prompt.is_none(), "{id}");
+    }
+    let project = rig.app().session.project.clone();
+    assert_eq!((project.tracks[1].name.as_str(), project.markers[0].name.as_str()), ("", "Drop"));
+
+    // An automation clip opens in its editor, and the point the first click added is taken back.
+    let clip = rig.rect("playlist.clip0");
+    let empty = pos2(clip.left() + clip.width() * 0.25, clip.bottom() - 6.0);
+    rig.click_at(empty, json!({"double": true}));
+    let app = rig.app();
+    assert_eq!((app.session.view.automation.clip, app.session.project.automation[0].points.len()), (Some(0), 3));
+    rig.key("Escape");
+    assert_eq!(rig.app().session.view.automation.clip, None, "Escape closes the window in front");
+
+    // A knob goes back to its default.
+    let channel = project.channels[0].clone();
+    let (at, param) = channel.plugin.kind.params().iter().enumerate().find(|(_, d)| d.choices.is_empty()).unwrap();
+    let off = if param.default > (param.min + param.max) / 2.0 { param.min } else { param.max };
+    rig.run("channel.param", json!({"channel": 0, "param": param.id, "value": off}));
+    rig.h.state_mut().open_plugin(PluginTarget::Channel(channel.id));
+    rig.frames(3);
+    rig.double_click(&format!("plugin.Channel(0).{}", param.id));
+    let now = rig.app().session.project.channels[0].plugin.get(at);
+    assert!((now - param.default).abs() <= (param.max - param.min).abs() * 1e-4, "{}: {now}, not {}", param.id, param.default);
+}
+
+#[test]
+fn a_double_click_opens_a_notes_properties_and_maximises_the_window() {
+    let mut session = bare();
+    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view.clone() };
+    session.execute("note.add", &json!({"start": 96, "len": 96, "key": 72})).unwrap();
+    let mut rig = Rig::hosted(session, PACE, LoopcraftApp::with_custom_chrome);
+
+    // The view starts out a point a tick with key 84 in the top row.
+    let (grid, row) = (rig.rect("piano.grid"), rig.app().session.view.piano.key_height);
+    let note = pos2(grid.left() + 96.0 + 40.0, grid.top() + (84.5 - 72.0) * row);
+    rig.click_at(note, json!({"double": true}));
+    let app = rig.app();
+    assert_eq!(app.session.view.piano.dialog.as_ref().map(|dialog| dialog.tool.as_str()), Some(crate::pianotools::PROPS), "{}", app.status);
+    assert_eq!(notes(&rig), [(96, 72, 96)], "and the note is as it was");
+    rig.key("Escape");
+    assert!(rig.app().session.view.piano.dialog.is_none());
+
+    // The empty part of the title bar: the window is asked to fill the screen.
+    let bar = rig.rect("window.titlebar");
+    let free: Pos2 = pos2(bar.right() - 200.0, bar.bottom() - 16.0);
+    let replies = rig.post("ui.click", json!({"x": free.x, "y": free.y, "double": true}));
+    let mut maximised = false;
+    for _ in 0..12 {
+        rig.frames(1);
+        let commands = rig.h.output().viewport_output.get(&egui::ViewportId::ROOT).map(|out| out.commands.clone()).unwrap_or_default();
+        maximised |= commands.contains(&egui::ViewportCommand::Maximized(true));
+    }
+    assert!(maximised && replies.try_recv().unwrap()["ok"] == true);
+}
+
+#[test]
+fn the_menus_the_pattern_picker_and_long_lists_are_reached_by_id() {
+    let mut session = bare();
+    session.execute("pattern.add", &json!({})).unwrap();
+    session.execute("pattern.select", &json!({"pattern": 0})).unwrap();
+    let mut rig = rig(session);
+
+    // The bar's entries, and the commands in them by their own ids.
+    for menu in ["file", "edit", "add", "patterns", "view", "options", "tools", "help"] {
+        assert!(rig.has(&format!("menu.{menu}")), "{menu}");
+    }
+    rig.click("menu.view");
+    assert!(rig.has("menu.view.playlist") && !rig.has("menu.edit.undo"));
+    rig.click("menu.view.mixer");
+    assert!(!rig.app().session.view.mixer && !rig.has("menu.view.mixer"), "the item ran and the menu closed");
+    rig.run("view.mixer", json!({"open": true}));
+    // A submenu opens from its own entry; the Add menu lists the instruments, Help the links.
+    rig.click("menu.file");
+    rig.click("menu.file.sub.export");
+    assert!(rig.has("menu.file.export") && rig.has("menu.file.exportMidi"));
+    rig.key("Escape");
+    rig.click("menu.help");
+    assert!(rig.has("menu.help.about") && rig.has("menu.help.discord"));
+    rig.key("Escape");
+    let channels = rig.app().session.project.channels.len();
+    rig.click("menu.add");
+    rig.click("menu.add.pluck");
+    let project = rig.app().session.project.clone();
+    assert_eq!((project.channels.len(), project.channels[channels].plugin.kind.id()), (channels + 1, "pluck"));
+    assert_eq!(rig.app().plugin_windows, [PluginTarget::Channel(project.channels[channels].id)], "an instrument added by hand shows its editor");
+    rig.key("Escape");
+    assert!(rig.app().plugin_windows.is_empty());
+
+    rig.click("pattern.picker");
+    rig.click("pattern.picker.1");
+    assert_eq!(rig.app().session.pattern, 1);
+
+    // A row far down a list is scrolled to before it is clicked. The effect lands in the slot
+    // and, added by hand, opens its editor; one added by a command does not.
+    rig.run("mixer.select", json!({"insert": 2}));
+    rig.click("mixer.slot0");
+    let listed = rig.app().last_widgets.iter().map(|(id, _)| id.clone()).filter(|id| id.starts_with("mixer.slot0.menu."));
+    let row = listed.filter(|id| rig.app().out_of_sight(id)).last().expect("the list is longer than its window");
+    let last = row.rsplit('.').next().unwrap();
+    rig.click(&row);
+    let effects = |rig: &Rig| rig.app().session.project.mixer[2].effects.iter().map(|fx| fx.plugin.kind.id()).collect::<Vec<_>>();
+    assert_eq!((effects(&rig), rig.app().plugin_windows.as_slice()), (vec![last], &[PluginTarget::Effect(2, 0)][..]));
+    rig.run("mixer.addEffect", json!({"insert": 2, "kind": "delay"}));
+    assert_eq!((effects(&rig), rig.app().plugin_windows.len()), (vec![last, "delay"], 1));
+}
+
+#[test]
+fn escape_closes_the_window_in_front_and_enter_is_its_primary_button() {
+    let mut rig = rig(bare());
+    // Each tool window, opened as its menu item opens it, alone: Escape closes it.
+    let closed: [(&str, fn(&loopcraft_engine::View) -> bool); 9] = [
+        ("view.performanceMonitor", |v| !v.tools.performance),
+        ("options.log", |v| !v.tools.log),
+        ("view.remoteControl", |v| !v.remote_control),
+        ("tools.chordProgression", |v| v.composer.chords.is_none()),
+        ("tools.riffMachine", |v| v.composer.riff.is_none()),
+        ("options.files", |v| v.workspace.is_none()),
+        ("options.audio", |v| v.settings.is_none()),
+        ("file.export", |v| v.export.is_none()),
+        ("help.about", |v| !v.about),
+    ];
+    for (command, gone) in closed {
+        rig.h.state_mut().invoke(command);
+        rig.frames(3);
+        assert!(!gone(&rig.app().session.view), "{command} opens its window");
+        rig.key("Escape");
+        assert!(gone(&rig.app().session.view), "Escape closes the window of {command}");
+    }
+    assert!(notes(&rig).is_empty() && !rig.app().session.dirty, "and nothing was written");
+
+    // Two windows: one press, one window, the one in front; a click brings the other forward.
+    rig.run("view.performanceMonitor", json!({}));
+    rig.run("options.log", json!({}));
+    rig.key("Escape");
+    let tools = rig.app().session.view.tools.clone();
+    assert!(tools.performance && !tools.log, "the log was opened last");
+    rig.key("Escape");
+    assert!(!rig.app().session.view.tools.performance);
+    // With no window up, Escape is nobody's: the workspace windows stay.
+    rig.key("Escape");
+    let view = rig.app().session.view.clone();
+    assert!(view.playlist && view.mixer && view.channel_rack);
+
+    // Enter goes ahead: the riff machine writes its riff and closes.
+    rig.h.state_mut().invoke("tools.riffMachine");
+    rig.frames(3);
+    assert!(rig.app().session.view.composer.riff.is_some() && notes(&rig).is_empty());
+    rig.key("Enter");
+    assert!(rig.app().session.view.composer.riff.is_none() && !notes(&rig).is_empty());
+
+    // And the export dialog exports: the host's file dialog is asked where to, and the file is written.
+    let file = std::env::temp_dir().join(format!("loopcraft-ui-enter-{}.wav", std::process::id()));
+    let path = file.to_string_lossy().into_owned();
+    let mut rig = Rig::hosted(bare(), PACE, move |app| app.with_file_picker(Box::new(move |_| Some(path.clone()))));
+    rig.run("channel.step", json!({"channel": 0, "step": 0}));
+    rig.h.state_mut().invoke("file.export");
+    rig.frames(3);
+    rig.key("Enter");
+    assert!(rig.app().session.view.export.is_none() && file.is_file(), "{}", rig.app().status);
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn exit_run_as_a_command_closes_the_window_after_the_question_about_unsaved_work() {
+    let quits = |rig: &Rig| rig.app().quit;
+    // Nothing to lose: the window closes.
+    let mut rig = rig(bare());
+    assert_eq!(rig.run("file.exit", json!({}))["exit"], true);
+    assert!(quits(&rig));
+
+    // Unsaved work: the question comes first. Escape is Cancel.
+    let mut rig = self::rig(bare());
+    rig.run("transport.tempo", json!({"bpm": 90}));
+    rig.run("file.exit", json!({}));
+    assert!(rig.has("confirm.cancel") && !quits(&rig));
+    rig.key("Escape");
+    assert!(!rig.has("confirm.cancel") && !quits(&rig) && rig.app().session.dirty);
+    rig.run("file.exit", json!({}));
+    rig.click("confirm.dontsave");
+    assert!(quits(&rig));
+}
+
+#[test]
+fn inspect_shows_the_snap_the_floating_windows_and_the_piano_rolls_switches() {
+    let mut session = bare();
+    session.view.piano_roll = true;
+    let mut rig = rig(session);
+    let view = |rig: &mut Rig| rig.send("engine.inspect", json!({}))["view"].clone();
+    let before = view(&mut rig);
+    assert_eq!((&before["snap"], &before["floating"]["mixer"], &before["piano"]["tool"]), (&json!("auto"), &json!(false), &json!("draw")));
+    assert_eq!((&before["piano"]["scale"], &before["piano"]["root"], &before["piano"]["ghosts"]), (&json!(""), &json!(0), &json!(true)));
+
+    for id in ["snap", "piano.tool.select", "piano.scale.kind", "piano.scale.root", "piano.ghosts", "panel.mixer.float"] {
+        rig.click(id);
+    }
+    let after = view(&mut rig);
+    assert_eq!((&after["snap"], &after["floating"]["mixer"], &after["floating"]["playlist"]), (&json!("step"), &json!(true), &json!(false)));
+    let (piano, scale) = (&after["piano"], loopcraft_engine::pianoroll::SCALES[0].0);
+    assert_eq!((&piano["tool"], &piano["scale"], &piano["root"], &piano["ghosts"]), (&json!("select"), &json!(scale), &json!(1), &json!(false)));
+    // Dock all windows puts the mixer back; what the editors are set to stays.
+    rig.run("view.arrange", json!({}));
+    let docked = view(&mut rig);
+    assert_eq!((&docked["floating"]["mixer"], &docked["snap"], &docked["piano"]["tool"]), (&json!(false), &json!("step"), &json!("select")));
+}
+
+#[test]
+fn a_browser_item_dropped_on_a_track_header_lands_on_that_track_at_the_playhead() {
+    let mut session = Session::default();
+    session.execute("transport.mode", &json!({"mode": "song"})).unwrap();
+    session.execute("transport.seek", &json!({"tick": 768})).unwrap();
+    let mut rig = rig(session);
+    rig.frames(2);
+    rig.send("ui.drag", json!({"from": "browser.pattern0", "to": "playlist.track2.name"}));
+    let project = rig.app().session.project.clone();
+    let placed: Vec<_> = project.clips.iter().map(|clip| (clip.track, clip.start, clip.source.clone())).collect();
+    assert_eq!(placed, [(2, 768, loopcraft_project::ClipSource::Pattern { index: 0 })], "{}", rig.app().status);
+}
+
+/// The transport's lead-in and place (to a thousandth of a tick), and whether Record is armed, as
+/// the app last saw them.
+fn transport(rig: &Rig) -> (bool, f64, loopcraft_engine::recopts::LeadIn, bool) {
+    let app = rig.app();
+    (app.transport.playing, (app.transport.tick * 1000.0).round() / 1000.0, app.lead, app.recording)
+}
+
+/// Plays `seconds` of the song on the harness clock: at 120 BPM a beat is half a second. Returns
+/// where that leaves the playhead, to a thousandth of a tick.
+fn advance(rig: &mut Rig, seconds: f64) -> f64 {
+    (rig.send("harness.advance", json!({"seconds": seconds}))["tick"].as_f64().unwrap() * 1000.0).round() / 1000.0
+}
+
+/// A key of the typing keyboard held for `seconds`.
+fn hold(rig: &mut Rig, key: &str, seconds: f64) {
+    rig.send("ui.key", json!({"key": key, "action": "down"}));
+    advance(rig, seconds);
+    rig.send("ui.key", json!({"key": key, "action": "up"}));
+}
+
+#[test]
+fn the_harness_clock_moves_the_playhead_and_notes_are_recorded_against_it() {
+    let mut session = bare();
+    session.execute("transport.tempo", &json!({"bpm": 120})).unwrap();
+    let mut rig = rig(session);
+    assert!(rig.request("harness.advance", json!({}))["error"].as_str().unwrap().contains("seconds"));
+    assert_eq!(advance(&mut rig, 1.0), 0.0, "nothing plays: nothing moves");
+
+    // Without a clock the song stands still; with it, a second is two beats.
+    rig.run("transport.play", json!({}));
+    assert_eq!(transport(&rig), (true, 0.0, loopcraft_engine::recopts::LeadIn::None, false));
+    assert_eq!(advance(&mut rig, 1.0), 192.0);
+    assert_eq!(transport(&rig).1, 192.0, "and the app follows");
+    rig.run("transport.stop", json!({}));
+
+    // Record and Play: Z (C5) held for a beat from the second beat on is a note there, on the grid.
+    rig.run("transport.record", json!({}));
+    rig.run("transport.play", json!({}));
+    advance(&mut rig, 0.5);
+    hold(&mut rig, "Z", 0.5);
+    assert_eq!(notes(&rig), [(96, 60, 96)], "{}", rig.app().status);
+    rig.run("transport.stop", json!({}));
+    rig.run("edit.undo", json!({}));
+    assert!(notes(&rig).is_empty(), "the take is an undo step");
+}
+
+#[test]
+fn a_count_in_comes_before_the_take_and_loop_record_replaces_lap_by_lap() {
+    let mut session = bare();
+    session.execute("transport.tempo", &json!({"bpm": 120})).unwrap();
+    session.execute("note.add", &json!({"start": 0, "key": 59})).unwrap();
+    session.execute("options.blendNotes", &json!({"on": false})).unwrap();
+    session.execute("options.precount", &json!({"on": true})).unwrap();
+    let mut rig = rig(session);
+    use loopcraft_engine::recopts::LeadIn;
+
+    // One bar (two seconds) is counted in: the song waits at its start, and what is played is not kept.
+    rig.run("transport.record", json!({}));
+    rig.run("transport.play", json!({}));
+    advance(&mut rig, 1.0);
+    assert_eq!(transport(&rig), (true, 0.0, LeadIn::Count, true));
+    hold(&mut rig, "X", 0.25);
+    assert_eq!(notes(&rig), [(0, 59, STEP)]);
+    advance(&mut rig, 1.0);
+    assert_eq!(transport(&rig), (true, 48.0, LeadIn::None, true), "the bar is over: the song has been playing for a quarter of a second");
+
+    // Lap one: a note held for a beat. What was there stays until the pass is over it.
+    hold(&mut rig, "Z", 0.5);
+    assert_eq!(notes(&rig), [(0, 59, STEP), (48, 60, 96)]);
+    // The bar wraps after two seconds: the lap is closed, and what it played has replaced what it passed over.
+    assert_eq!(advance(&mut rig, 1.5), 48.0);
+    assert_eq!(notes(&rig), [(0, 59, STEP), (48, 60, 96)], "the first lap began after the old note");
+    // Lap two is a whole one: only what is played in it is left.
+    hold(&mut rig, "C", 0.25);
+    assert_eq!(advance(&mut rig, 1.75), 48.0);
+    assert_eq!(notes(&rig), [(48, 64, 48)]);
+    rig.run("transport.stop", json!({}));
+    rig.run("edit.undo", json!({}));
+    assert_eq!(notes(&rig), [(0, 59, STEP)], "the whole take is one undo step");
+}
+
+#[test]
+fn step_entry_writes_typed_notes_at_the_cursor_while_the_song_stands() {
+    let mut rig = rig(bare());
+    rig.run("options.stepEdit", json!({"on": true}));
+    rig.click("snap");
+    rig.click("snap");
+    assert_eq!(rig.app().session.view.snap, loopcraft_engine::views::Snap::Beat);
+    rig.key("Z");
+    assert!(notes(&rig).is_empty(), "only with Record armed");
+    rig.run("transport.record", json!({}));
+    for key in ["Z", "C", "B"] {
+        rig.key(key);
+    }
+    assert_eq!(notes(&rig), [(0, 60, 96), (96, 64, 96), (192, 67, 96)]);
+    assert_eq!((rig.app().session.live.step, transport(&rig).0), (288, false));
+}

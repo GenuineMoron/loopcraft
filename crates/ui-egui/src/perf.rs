@@ -218,7 +218,7 @@ fn large(files: bool) -> Rig {
     }
     session.view.piano_roll = true;
     let mut rig = Rig::new(session);
-    rig.app.dock.floating[Panel::PianoRoll as usize] = true;
+    *rig.app.floating(Panel::PianoRoll) = true;
     rig.app.dock.top_tab = Panel::Playlist;
     if files {
         let dir = std::env::temp_dir().join(format!("loopcraft-ui-perf-files-{}", std::process::id()));
@@ -251,7 +251,9 @@ fn windows() -> Rig {
     view.workspace = Some(workspace::Window::Plugins);
     view.composer.riff = Some(Default::default());
     view.composer.chords = Some(Default::default());
-    rig.app.dock.floating = [true; 4];
+    for panel in Panel::ALL {
+        *rig.app.floating(panel) = true;
+    }
     rig.app.plugin_windows = (0..4).map(PluginTarget::Channel).chain([PluginTarget::Effect(0, 0)]).collect();
     rig.settle();
     rig

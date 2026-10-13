@@ -89,17 +89,8 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
         if !*tool.open(&mut app.session.view.tools) {
             continue;
         }
-        let mut open = true;
-        egui::Window::new(tool.title())
-            .id(tool.egui_id())
-            .open(&mut open)
-            .default_pos(workspace.min + vec2(36.0, 36.0) + vec2(30.0, 30.0) * n as f32)
-            .constrain_to(workspace)
-            .collapsible(false)
-            .resizable(false)
-            .frame(frame)
-            .show(ctx, |ui| body(app, ui, tool));
-        if !open {
+        let at = workspace.min + vec2(36.0, 36.0) + vec2(30.0, 30.0) * n as f32;
+        if !widgets::window(app, ctx, tool.egui_id(), tool.title(), at, workspace, frame, |app, ui| body(app, ui, tool)) {
             *tool.open(&mut app.session.view.tools) = false;
         }
     }
@@ -420,12 +411,7 @@ use crate::plugin::window_id as editor_id;
 /// panels are part of the desk and stay.
 fn close_unfocused(app: &mut LoopcraftApp, ctx: &egui::Context) {
     let mut open: Vec<(egui::Id, Floating)> = app.plugin_windows.iter().map(|target| (editor_id(*target), Floating::Plugin(*target))).collect();
-    open.extend(
-        Panel::ALL
-            .into_iter()
-            .filter(|p| app.dock.floating[*p as usize] && *app.panel_open(*p))
-            .map(|p| (egui::Id::new(("float", p.id())), Floating::Panel(p))),
-    );
+    open.extend(Panel::ALL.into_iter().filter(|p| *app.floating(*p) && *app.panel_open(*p)).map(|p| (egui::Id::new(("float", p.id())), Floating::Panel(p))));
     open.extend(app.session.view.settings.map(|_| (egui::Id::new("settings"), Floating::Settings)));
     open.extend(app.session.view.workspace.map(|window| (workspace::egui_id(window), Floating::Workspace)));
     open.extend(Tool::ALL.into_iter().filter(|tool| *tool.open(&mut app.session.view.tools)).map(|tool| (tool.egui_id(), Floating::Tool(tool))));
