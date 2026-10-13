@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use loopcraft_dsp::{Adsr, AudioBuffer, Env, Ladder, Noise, Osc, Region, Svf, Wave, db_to_gain, fract, note_hz, pan_gains, svf_g};
 use loopcraft_project::{
-    Channel, Plugin, PluginKind, ROOT_KEY, additive as add, bass_line as bass, drum, drum_machine as kit, osc3, sampler, slicer, soundfont as sf,
-    wavetable as wt,
+    Channel, Plugin, PluginKind, ROOT_KEY, additive as add, bass_line as bass, drum, drum_machine as kit, drum_pads as pads, osc3, sampler, slicer,
+    soundfont as sf, wavetable as wt,
 };
 use loopcraft_project::{granular as gr, strings as sg};
 
@@ -94,6 +94,23 @@ impl Cut {
             rate: f64::from(buf.sample_rate),
             gain: db_to_gain(p.get(sampler::GAIN)),
             declick: p.get(sampler::DECLICK),
+        }
+    }
+
+    /// A pad's of the Drum Pads (its parameters start at `base`): its region and direction, at its
+    /// level and the kit's for a hit struck at `struck`.
+    fn of_pad(p: &Plugin, base: usize, buf: &AudioBuffer, struck: f32) -> Self {
+        let (frames, a, b) = (buf.frames() as f64, f64::from(p.get(base + pads::START)), f64::from(p.get(base + pads::END)));
+        let heeded = p.get(pads::VELOCITY);
+        // The mixer takes the whole velocity: what is not to count is made up here.
+        let touch = if struck > 0.0 { (1.0 - heeded + heeded * struck) / struck } else { 1.0 };
+        Cut {
+            span: (a.min(b) * frames, a.max(b) * frames),
+            looped: None,
+            reverse: p.get(base + pads::REVERSE) >= 0.5,
+            rate: f64::from(buf.sample_rate),
+            gain: p.get(base + pads::LEVEL) * p.get(pads::MASTER) * touch,
+            declick: 0.0,
         }
     }
 
@@ -362,6 +379,9 @@ enum Source {
         level: f32,
     },
     Sample(Playhead),
+    /// A pad of the Drum Pads: its region once, under its own short envelope, whatever the note's
+    /// length: the level (up to 1), what a frame of the attack adds (0 once it is up) and what a frame leaves of it after.
+    Pad(Playhead, f32, f32, f32),
     Pluck {
         line: Vec<f32>,
         idx: usize,
@@ -528,6 +548,8 @@ pub(crate) struct Voice {
     glide: (usize, f32, f32),
     /// A hat of the Drum Machine: an open one (`true`), which a closed one (`false`) cuts off.
     hat: Option<bool>,
+    /// The choke group of a pad of the Drum Pads (0 = none): a hit cuts off the others of its group.
+    group: u8,
     sample_rate: f32,
     src: Source,
     clip: Option<ClipShape>,
@@ -589,6 +611,7 @@ impl Voice {
             drive,
         };
         let (mut hat, mut sculpt, mut delay) = (None, None, delay);
+        let (mut group, mut pan) = (0, pan);
         let (src, env) = match p.kind {
             PluginKind::TripleOsc => {
                 let oscs = std::array::from_fn(|i| (Osc::with_phase(i as f32 * 0.31), Wave::Saw, 0.0, 0.0));
@@ -653,6 +676,22 @@ impl Voice {
                 // A note nobody gave a seed (an audio clip) draws from its key ([`Voice::seed`]).
                 head.scatter(u32::from(key));
                 (Source::Sample(head), env)
+            }
+            PluginKind::DrumPads => {
+                // The key picks the pad, not its pitch: the channel's pitch and the pad's tune it.
+                let pad = pads::pad_of(key)?;
+                let base = pad * pads::STRIDE;
+                // (Audio at no rate at all would never move on.)
+                let buf = bank.get(p.samples.get(pad)?).filter(|buf| buf.sample_rate > 0 && p.get(base + pads::MUTE) < 0.5)?.clone();
+                (group, pan) = (p.get(base + pads::CHOKE) as u8, (pan + p.get(base + pads::PAN)).clamp(-1.0, 1.0));
+                let cut = Cut::of_pad(p, base, &buf, vel.clamp(0.0, 1.5));
+                let mut head = Playhead::new(buf, cut, key_ratio(ch.pitch + p.get(base + pads::TUNE) + p.get(base + pads::FINE) / 100.0), sr, 0.0);
+                // Through four points whatever its pitch: on a frame that is the frame itself.
+                head.cubic = true;
+                let (attack, decay) = (p.get(base + pads::ATTACK), p.get(base + pads::DECAY));
+                let rise = if attack > 0.0 { 1.0 / (attack * sr).max(1.0) } else { 1.0 };
+                let fall = if decay < pads::RINGS { (-5.0 / (decay * sr)).exp() } else { 1.0 };
+                (Source::Pad(head, 0.0, rise, fall), None)
             }
             PluginKind::Slicer => {
                 let (buf, slicing) = crate::slices(p, bank)?;
@@ -738,6 +777,7 @@ impl Voice {
             ratio: 1.0,
             glide: (0, 0.0, 0.0),
             hat,
+            group,
             sample_rate: sr,
             src,
             clip: None,
@@ -883,6 +923,11 @@ impl Voice {
     /// A hat of the Drum Machine: an open one (`true`), which a closed one (`false`) cuts off.
     pub fn hat(&self) -> Option<bool> {
         self.hat
+    }
+
+    /// The choke group of a pad of the Drum Pads; 0 for none, and for every other voice.
+    pub fn group(&self) -> u8 {
+        self.group
     }
 
     /// Whether the note has started and is still held at block frame `at`.
@@ -1094,6 +1139,22 @@ impl Source {
             Source::Strings(ensemble) => return Some(ensemble.next(bend)),
             Source::Tone(tone) => tone.next(bend),
             Source::Sample(head) => return head.next(bend),
+            Source::Pad(head, level, rise, fall) => {
+                let (l, r) = head.next(bend)?;
+                // Up in a line, then down as a decay falls; once it has died away the hit is over.
+                if *rise > 0.0 {
+                    *level += *rise;
+                    if *level >= 1.0 {
+                        (*level, *rise) = (1.0, 0.0);
+                    }
+                } else {
+                    *level *= *fall;
+                    if *level < 1e-4 {
+                        return None;
+                    }
+                }
+                return Some((l * *level, r * *level));
+            }
             Source::Wavetable(scanner, filter) => {
                 let (l, r) = scanner.next(bend);
                 return Some(match filter {

@@ -34,6 +34,9 @@ struct Saved {
     params: BTreeMap<String, f32>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     sample: String,
+    /// The pads' files of a Drum Pads kit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    samples: Vec<String>,
 }
 
 /// The presets on disk as last listed, with the folder they were listed from (tests and
@@ -145,7 +148,8 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let (kind, name) = (plugin.kind, name_of(plugin.kind, p)?);
     let path = file(kind, name)?;
     let params = kind.params().iter().enumerate().map(|(i, d)| (d.id.to_string(), plugin.get(i))).collect();
-    let saved = Saved { kind, params, sample: if kind.takes_sample() { plugin.sample.clone() } else { String::new() } };
+    let pads = if kind == PluginKind::DrumPads { plugin.samples.clone() } else { Vec::new() };
+    let saved = Saved { kind, params, sample: if kind.takes_sample() { plugin.sample.clone() } else { String::new() }, samples: pads };
     let json = serde_json::to_vec_pretty(&saved).map_err(|e| Error::Io(e.to_string()))?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(io(&path))?;
@@ -198,9 +202,17 @@ pub(crate) fn load(plugin: &mut Plugin, name: &str) -> Result<()> {
     if saved.kind != kind {
         return Err(unfit(format!("it was saved from {}", saved.kind.label())));
     }
-    let sample = if saved.sample.is_empty() { std::mem::take(&mut plugin.sample) } else { saved.sample };
-    *plugin = Plugin::new(kind);
-    plugin.sample = sample;
+    // A preset that names no file leaves the ones that are loaded.
+    plugin.reset();
+    if !saved.sample.is_empty() {
+        plugin.sample = saved.sample;
+    }
+    if saved.samples.iter().any(|path| !path.is_empty()) {
+        plugin.samples.clear();
+        for (pad, path) in saved.samples.iter().enumerate() {
+            plugin.set_pad(pad, path);
+        }
+    }
     // By id: what the plugin no longer has is passed over, and `set` brings the rest into range.
     for (id, value) in &saved.params {
         plugin.set_by_id(id, *value);
@@ -292,5 +304,22 @@ mod tests {
         assert_eq!(s.project.channels.last().unwrap().plugin.sample, "kick.wav");
         run(&mut s, "preset.delete", json!({"kind": "sampler", "name": "Kick"})).unwrap();
         run(&mut s, "preset.delete", json!({"kind": "pluck", "name": "My Harp"})).unwrap();
+
+        // So does a kit's, pad by pad; a factory kit, which names no files, leaves the ones that are loaded.
+        s.execute("channel.add", &json!({"kind": "drum-pads"})).unwrap();
+        for (pad, path) in [(0, "kick.wav"), (4, "hat.wav")] {
+            s.execute("pads.load", &json!({"pad": pad, "path": path})).unwrap();
+        }
+        s.execute("pads.set", &json!({"pad": 4, "tune": 3})).unwrap();
+        run(&mut s, "preset.save", json!({"name": "My Kit"})).unwrap();
+        s.execute("pads.load", &json!({"pad": 9, "path": "snare.wav"})).unwrap();
+        s.execute("pads.clear", &json!({"pad": 4})).unwrap();
+        let tune = 4 * loopcraft_project::drum_pads::STRIDE + loopcraft_project::drum_pads::TUNE;
+        let kit = |s: &Session| (s.project.channels.last().unwrap().plugin.samples.clone(), s.project.channels.last().unwrap().plugin.get(tune));
+        run(&mut s, "preset.apply", json!({"name": "Hats Choke"})).unwrap();
+        assert_eq!(kit(&s).0.len(), 10, "{:?}", kit(&s));
+        run(&mut s, "preset.apply", json!({"name": "my kit"})).unwrap();
+        assert_eq!(kit(&s), (vec!["kick.wav".to_string(), String::new(), String::new(), String::new(), "hat.wav".into()], 3.0));
+        run(&mut s, "preset.delete", json!({"kind": "drum-pads", "name": "My Kit"})).unwrap();
     }
 }

@@ -23,6 +23,8 @@ pub const MAX_EFFECTS: usize = 10;
 pub const MAX_POINTS: usize = 1 << 14;
 /// The most controller links a project holds.
 pub const MAX_LINKS: usize = 256;
+/// The longest path of a pad's file, in bytes: longer than a file system takes.
+pub const MAX_PATH: usize = 4096;
 /// The range of an audio clip's own gain, in decibels.
 pub const CLIP_GAIN_DB: (f32, f32) = (-48.0, 24.0);
 
@@ -72,6 +74,14 @@ impl Report {
                 self.say("a plugin parameter out of its range was brought into it", 1);
             }
         }
+        for path in plugin.samples.iter_mut().filter(|path| path.len() > MAX_PATH) {
+            path.clear();
+            self.say("a pad's file path too long to be one was dropped", 1);
+        }
+        // Only the Drum Pads have a file per pad, at most one for each, and none past the last that names one.
+        let pads = if plugin.kind == PluginKind::DrumPads { crate::drum_pads::PADS } else { 0 };
+        let named = plugin.samples.iter().take(pads).rposition(|path| !path.is_empty()).map_or(0, |last| last + 1);
+        self.cap(&mut plugin.samples, named, "a pad file that belongs to no pad was dropped");
     }
 
     fn settings(&mut self, settings: &mut ChannelSettings) {

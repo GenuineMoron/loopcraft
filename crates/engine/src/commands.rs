@@ -121,7 +121,7 @@ pub const CORE: &[Command] = &[
         |s, p| each(s, p, false, channel_set),
     ),
     cmd("channel.param", "Set instrument parameter", "", "", "channel?, param (id or index), value", channel_param),
-    cmd("channel.sample", "Load sample", "", "", "channel?, path", channel_sample),
+    cmd("channel.sample", "Load sample", "", "", "channel?, path (a Drum Pads kit takes it on its first free pad, as pads.load does)", channel_sample),
     cmd("channel.select", "Select channel", "", "", "channel", channel_select),
     cmd("channel.step", "Toggle step", "", "", "channel?, pattern?, step, on? (toggles when omitted)", channel_step),
     cmd("channel.noteOn", "Preview note on", "", "", "channel?, key? (60), vel? (0.8)", |s, p| preview(s, p, true)),
@@ -529,6 +529,9 @@ fn channel_param(s: &mut Session, p: &Value) -> Result<Value> {
 fn channel_sample(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?.to_string();
     let ch = channel_mut(s, p)?;
+    if ch.plugin.kind == PluginKind::DrumPads {
+        return crate::pads::load(s, p);
+    }
     if !ch.plugin.kind.takes_sample() {
         return Err(Error::BadParam(format!("channel '{}' does not play a sample", ch.name)));
     }

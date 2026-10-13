@@ -27,7 +27,10 @@ a note at a sixteenth position on the root key, so the rack and the piano roll e
 
 Instruments and effects are `Plugin { kind, params }`. Each kind has a static table of parameter
 descriptors (id, name, range, default, choices). The generic editor window, the commands, the CLI
-and MCP all address parameters through that table, so adding a parameter is one line.
+and MCP all address parameters through that table, so adding a parameter is one line. A kind that
+plays a file names it in `sample`; the Drum Pads name one per pad in `samples` and lay their pads'
+settings out as sixteen rows of one table (`drum_pads::STRIDE`). `Plugin::files` is every file a
+plugin plays: what loads the sample bank, packs a project and copies its data goes through it.
 
 A saved project carries the `version` of the format it was written in (`loopcraft_project::VERSION`;
 a file from a later one loads with a warning). Every project that enters a session, from a file, a

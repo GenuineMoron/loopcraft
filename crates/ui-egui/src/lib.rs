@@ -22,6 +22,7 @@ mod export;
 mod jobs;
 pub mod midi;
 mod mixer;
+mod pads;
 mod patterns;
 #[cfg(test)]
 mod perf;

@@ -87,8 +87,10 @@ fn wanted(kind: &PluginKind) -> bool {
     std::env::var("LOOPCRAFT_BENCH").map_or(true, |only| only.split(',').any(|name| name.eq_ignore_ascii_case(&format!("{kind:?}"))))
 }
 
+/// But for the Drum Pads, which came after the fingerprints of [`super::tests_exact`] were taken over
+/// these (and over the stress project made of them) and have their own in [`super::tests_pads`].
 pub(super) fn generators() -> impl Iterator<Item = PluginKind> {
-    PluginKind::ALL.iter().copied().filter(|k| k.is_generator())
+    PluginKind::ALL.iter().copied().filter(|k| k.is_generator() && *k != PluginKind::DrumPads)
 }
 
 pub(super) fn effects() -> impl Iterator<Item = PluginKind> {

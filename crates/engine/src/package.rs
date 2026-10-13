@@ -8,7 +8,7 @@ use std::path::Path;
 use loopcraft_audio::{PlayMode, song_secs, ticks_to_secs};
 use loopcraft_audiofile::{MP3_BITRATES, MP3_RATES, WavFormat, dither, encode_flac, encode_mp3, encode_wav, zip};
 use loopcraft_dsp::{AudioBuffer, db_to_gain};
-use loopcraft_project::{Plugin, Project};
+use loopcraft_project::Project;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -303,8 +303,9 @@ fn stems(project: &Project, o: &RenderOptions, path: &str) -> Vec<Part> {
     parts.into_iter().filter_map(part).collect()
 }
 
-fn samplers(project: &mut Project) -> impl Iterator<Item = &mut Plugin> {
-    project.channels.iter_mut().map(|c| &mut c.plugin).filter(|p| p.kind.takes_sample() && !p.sample.is_empty())
+/// The path of every file a channel plays: a sampler's sample, a SoundFont, each pad of a kit.
+fn samplers(project: &mut Project) -> impl Iterator<Item = &mut String> {
+    project.channels.iter_mut().flat_map(|c| c.plugin.files_mut())
 }
 
 fn export_zip(s: &mut Session, p: &Value) -> Result<Value> {
@@ -317,13 +318,13 @@ fn export_zip(s: &mut Session, p: &Value) -> Result<Value> {
     // original path → packaged name: a sample several channels share is packed once.
     let mut packed = std::collections::HashMap::<String, String>::new();
     let mut warnings = Vec::new();
-    for plugin in samplers(&mut project) {
-        if let Some(name) = packed.get(&plugin.sample) {
-            plugin.sample.clone_from(name);
+    for sample in samplers(&mut project) {
+        if let Some(name) = packed.get(sample.as_str()) {
+            sample.clone_from(name);
             continue;
         }
         // File names come from the user's disk: keep only what every file system and unzipper accepts.
-        let mut file: String = Path::new(&plugin.sample)
+        let mut file: String = Path::new(sample.as_str())
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("sample")
@@ -332,14 +333,14 @@ fn export_zip(s: &mut Session, p: &Value) -> Result<Value> {
             .collect();
         // The file as it is on disk. A sample that only lives in memory (the web app), or whose
         // file has gone since it was loaded, is written as a float WAV, which loses nothing.
-        let bytes = match (crate::read_file(&plugin.sample), s.sample(&plugin.sample)) {
+        let bytes = match (crate::read_file(sample.as_str()), s.sample(sample)) {
             (Ok(bytes), _) => bytes,
             (Err(_), Some(audio)) => {
                 file += ".wav";
                 encode_wav(audio, WavFormat::Float32)
             }
             (Err(e), None) => {
-                warnings.push(format!("{}: {e} (left out of the package)", plugin.sample));
+                warnings.push(format!("{sample}: {e} (left out of the package)"));
                 continue;
             }
         };
@@ -350,7 +351,7 @@ fn export_zip(s: &mut Session, p: &Value) -> Result<Value> {
             name = format!("{SAMPLES}{copy}_{file}");
         }
         entries.push((name.clone(), bytes));
-        packed.insert(std::mem::replace(&mut plugin.sample, name.clone()), name);
+        packed.insert(std::mem::replace(sample, name.clone()), name);
     }
     if let Some((_, json)) = entries.first_mut() {
         *json = serde_json::to_vec_pretty(&project).map_err(|e| Error::Io(e.to_string()))?;
@@ -377,7 +378,7 @@ fn open_zip(s: &mut Session, p: &Value) -> Result<Value> {
     for (name, data) in entries.iter().filter(|(name, _)| name.starts_with(SAMPLES)) {
         // Nothing but samples the project uses is written, and only below `folder`.
         let target = folder.join(name);
-        let mut users = samplers(&mut project).filter(|plugin| plugin.sample == *name).peekable();
+        let mut users = samplers(&mut project).filter(|sample| *sample == name).peekable();
         if users.peek().is_none() {
             continue;
         }
@@ -386,7 +387,7 @@ fn open_zip(s: &mut Session, p: &Value) -> Result<Value> {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(&target, data))
             .map_err(|e| io(&format_args!("cannot unpack {name}: {e}")))?;
-        users.for_each(|plugin| plugin.sample = target.to_string_lossy().into_owned());
+        users.for_each(|sample| *sample = target.to_string_lossy().into_owned());
         unpacked += 1;
     }
     // Save asks for a place: the package itself is not a project file to overwrite.
@@ -399,7 +400,7 @@ mod tests {
     use std::sync::Arc;
 
     use loopcraft_audio::render_span;
-    use loopcraft_project::PluginKind;
+    use loopcraft_project::{Plugin, PluginKind};
 
     use super::*;
     use loopcraft_project::Channel;
@@ -473,7 +474,7 @@ mod tests {
         }
         let without_paths = |p: &Project| {
             let mut p = p.clone();
-            samplers(&mut p).for_each(|plugin| plugin.sample.clear());
+            samplers(&mut p).for_each(String::clear);
             p
         };
         assert_eq!(without_paths(&t.project), without_paths(&before));

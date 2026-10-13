@@ -10,7 +10,7 @@ use std::sync::Arc;
 use egui::{Align2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use loopcraft_dsp::AudioBuffer;
 use loopcraft_engine::audioedit::{OPS, State};
-use loopcraft_project::{Channel, PPQ, PluginKind, Project};
+use loopcraft_project::{Channel, PPQ, Project};
 use serde_json::{Value, json};
 
 use crate::LoopcraftApp;
@@ -40,8 +40,10 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     let shown = app.session.view.audio_editor.clone();
     let Some(id) = shown.channel else { return };
     let project = app.session.project.clone();
-    let found = project.channels.iter().enumerate().find(|(_, c)| c.id == id && c.plugin.kind == PluginKind::Sampler);
-    let Some((index, channel, buf)) = found.and_then(|(i, c)| Some((i, c, app.session.sample(&c.plugin.sample)?.clone()))) else {
+    // A sampler's sample, or that of the pad of a kit the editor was opened on.
+    let file = |c: &loopcraft_project::Channel| app.session.sample(loopcraft_engine::audioedit::file_of(&c.plugin, shown.pad)?).cloned();
+    let found = project.channels.iter().enumerate().find(|(_, c)| c.id == id);
+    let Some((index, channel, buf)) = found.and_then(|(i, c)| Some((i, c, file(c)?))) else {
         // The channel went, or its sample did: there is nothing to show.
         app.exec("audio.edit", json!({"open": false}));
         return;
@@ -143,7 +145,8 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, state: &mut State, project: &Projec
             zoom(state, to, fit, centre, width / 2.0);
         }
     }
-    let file = std::path::Path::new(&channel.plugin.sample).file_name().and_then(|f| f.to_str()).unwrap_or("");
+    let file = loopcraft_engine::audioedit::file_of(&channel.plugin, state.pad).unwrap_or("");
+    let file = std::path::Path::new(file).file_name().and_then(|f| f.to_str()).unwrap_or("");
     let layout = match buf.channels.len() {
         1 => "mono".to_string(),
         2 => "stereo".to_string(),

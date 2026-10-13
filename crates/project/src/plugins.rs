@@ -283,6 +283,52 @@ pub mod drum_machine {
     pub const PIECES: [&str; 11] = ["Kick", "Snare", "Closed Hat", "Open Hat", "Clap", "Low Tom", "Mid Tom", "High Tom", "Rimshot", "Cowbell", "Cymbal"];
 }
 
+/// Drum Pads parameter indexes; pad `n` (0-based) starts at `n * STRIDE`, and what the whole kit
+/// has follows the pads. Pad `n` plays the file `Plugin::samples[n]` on key [`crate::ROOT_KEY`]` + n`;
+/// the keys below and above the sixteen play nothing.
+pub mod drum_pads {
+    pub const PADS: usize = 16;
+    pub const STRIDE: usize = 11;
+    pub const LEVEL: usize = 0;
+    pub const PAN: usize = 1;
+    /// Semitones, and cents on top of them.
+    pub const TUNE: usize = 2;
+    pub const FINE: usize = 3;
+    /// The region of the file the pad plays, as fractions of it (a start after the end swaps the two).
+    pub const START: usize = 4;
+    pub const END: usize = 5;
+    /// Seconds the hit takes to come up, and to die away from there; with the decay at
+    /// [`RINGS`] it does not die away: the region plays to its end.
+    pub const ATTACK: usize = 6;
+    pub const DECAY: usize = 7;
+    pub const REVERSE: usize = 8;
+    /// 0 none, else the group: a hit cuts off what rings of the pads of its group, itself included.
+    pub const CHOKE: usize = 9;
+    pub const MUTE: usize = 10;
+    /// The level of the whole kit, and how much of its velocity a hit's level takes.
+    pub const MASTER: usize = PADS * STRIDE;
+    pub const VELOCITY: usize = MASTER + 1;
+    pub const COUNT: usize = VELOCITY + 1;
+    /// The decay at which a pad rings out.
+    pub const RINGS: f32 = 10.0;
+
+    /// The pad `key` plays.
+    pub fn pad_of(key: u8) -> Option<usize> {
+        key.checked_sub(crate::ROOT_KEY).map(usize::from).filter(|pad| *pad < PADS)
+    }
+
+    /// The key pad `pad` plays on.
+    pub fn key_of(pad: usize) -> u8 {
+        crate::ROOT_KEY.saturating_add(pad.min(PADS - 1) as u8)
+    }
+
+    /// What a pad is called: the stem of its file, or its number while it has none.
+    pub fn label(p: &super::Plugin, pad: usize) -> String {
+        let stem = p.samples.get(pad).and_then(|path| std::path::Path::new(path).file_stem()).and_then(|stem| stem.to_str()).filter(|stem| !stem.is_empty());
+        stem.map_or_else(|| format!("Pad {}", pad + 1), str::to_string)
+    }
+}
+
 /// Convolution Reverb parameter indexes.
 pub mod convolution {
     /// Which synthesised space: room, hall, plate or spring.
@@ -644,6 +690,40 @@ const DRUM_MACHINE: &[ParamDesc] = &[
     p("hat_decay", "Hat decay", 0.2, 3.0, 1.0),
     p("drive", "Drive", 0.0, 1.0, 0.0),
 ];
+
+macro_rules! pad_rows {
+    ($($n:literal)*) => {
+        [$([
+            p(concat!("pad", $n, "_level"), concat!("Pad ", $n, " Level"), 0.0, 2.0, 1.0),
+            p(concat!("pad", $n, "_pan"), concat!("Pad ", $n, " Pan"), -1.0, 1.0, 0.0),
+            p(concat!("pad", $n, "_tune"), concat!("Pad ", $n, " Tune (semis)"), -24.0, 24.0, 0.0),
+            p(concat!("pad", $n, "_fine"), concat!("Pad ", $n, " Fine (cents)"), -100.0, 100.0, 0.0),
+            p(concat!("pad", $n, "_start"), concat!("Pad ", $n, " Start"), 0.0, 1.0, 0.0),
+            p(concat!("pad", $n, "_end"), concat!("Pad ", $n, " End"), 0.0, 1.0, 1.0),
+            p(concat!("pad", $n, "_attack"), concat!("Pad ", $n, " Attack (s)"), 0.0, 0.5, 0.0),
+            p(concat!("pad", $n, "_decay"), concat!("Pad ", $n, " Decay (s)"), 0.01, drum_pads::RINGS, drum_pads::RINGS),
+            choice(concat!("pad", $n, "_reverse"), concat!("Pad ", $n, " Reverse"), OFF_ON, 0.0),
+            choice(concat!("pad", $n, "_choke"), concat!("Pad ", $n, " Choke"), CHOKE_GROUPS, 0.0),
+            choice(concat!("pad", $n, "_mute"), concat!("Pad ", $n, " Mute"), OFF_ON, 0.0),
+        ]),*]
+    };
+}
+
+const CHOKE_GROUPS: &[&str] = &["None", "1", "2", "3", "4", "5", "6", "7", "8"];
+const PAD_ROWS: [[ParamDesc; drum_pads::STRIDE]; drum_pads::PADS] = pad_rows!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16);
+/// The sixteen pads' rows one after the other, then what the kit has as a whole.
+const DRUM_PADS_TABLE: [ParamDesc; drum_pads::COUNT] = {
+    use drum_pads::*;
+    let mut table = [p("level", "Kit level", 0.0, 2.0, 1.0); COUNT];
+    let mut i = 0;
+    while i < MASTER {
+        table[i] = PAD_ROWS[i / STRIDE][i % STRIDE];
+        i += 1;
+    }
+    table[VELOCITY] = p("velocity", "Velocity", 0.0, 1.0, 1.0);
+    table
+};
+const DRUM_PADS: &[ParamDesc] = &DRUM_PADS_TABLE;
 
 const PLUCK: &[ParamDesc] = &[p("decay", "Decay", 0.0, 1.0, 0.6), p("damp", "Damping", 0.0, 1.0, 0.4)];
 
@@ -1041,6 +1121,7 @@ pub enum PluginKind {
     Strings,
     ToneGen,
     PeakController,
+    DrumPads,
 }
 
 impl PluginKind {
@@ -1093,6 +1174,7 @@ impl PluginKind {
         PluginKind::Strings,
         PluginKind::ToneGen,
         PluginKind::PeakController,
+        PluginKind::DrumPads,
     ];
 
     pub fn is_generator(self) -> bool {
@@ -1114,12 +1196,19 @@ impl PluginKind {
                 | Granular
                 | Strings
                 | ToneGen
+                | DrumPads
         )
     }
 
     /// Whether the plugin plays the file named by [`Plugin::sample`] (and is silent without it).
+    /// The Drum Pads play the files of [`Plugin::samples`] instead: [`Plugin::files`] is both.
     pub fn takes_sample(self) -> bool {
         matches!(self, PluginKind::Sampler | PluginKind::SoundFont | PluginKind::Slicer | PluginKind::Granular)
+    }
+
+    /// Whether the plugin plays files ([`Plugin::files`]) and is silent without them.
+    pub fn plays_files(self) -> bool {
+        self.takes_sample() || self == PluginKind::DrumPads
     }
 
     pub fn label(self) -> &'static str {
@@ -1172,6 +1261,7 @@ impl PluginKind {
             PluginKind::Strings => "String Ensemble",
             PluginKind::ToneGen => "Noise & Tone",
             PluginKind::PeakController => "Peak Controller",
+            PluginKind::DrumPads => "Drum Pads",
         }
     }
 
@@ -1226,6 +1316,7 @@ impl PluginKind {
             PluginKind::Strings => "strings",
             PluginKind::ToneGen => "tone-gen",
             PluginKind::PeakController => "peak-controller",
+            PluginKind::DrumPads => "drum-pads",
         }
     }
 
@@ -1283,6 +1374,7 @@ impl PluginKind {
             PluginKind::Strings => STRINGS,
             PluginKind::ToneGen => TONE_GEN,
             PluginKind::PeakController => PEAK_CONTROLLER,
+            PluginKind::DrumPads => DRUM_PADS,
         }
     }
 
@@ -1324,11 +1416,49 @@ pub struct Plugin {
     /// Sampler, Slicer and Granular: path of the audio file. SoundFont Player: path of the `.sf2` file.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sample: String,
+    /// Drum Pads: the path of each pad's audio file, by pad; empty for a pad that has none.
+    /// Every other kind has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub samples: Vec<String>,
 }
 
 impl Plugin {
     pub fn new(kind: PluginKind) -> Self {
-        Plugin { kind, params: kind.params().iter().map(|d| d.default).collect(), sample: String::new() }
+        Plugin { kind, params: kind.params().iter().map(|d| d.default).collect(), sample: String::new(), samples: Vec::new() }
+    }
+
+    /// Every file the plugin plays: [`Plugin::sample`] of a kind that takes one, and the pads' of the Drum Pads.
+    pub fn files(&self) -> impl Iterator<Item = &String> {
+        let one = self.kind.takes_sample().then_some(&self.sample);
+        one.into_iter().chain(self.samples.iter().filter(|_| self.kind == PluginKind::DrumPads)).filter(|path| !path.is_empty())
+    }
+
+    /// [`Plugin::files`], to point them somewhere else.
+    pub fn files_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        let (one, pads) = (self.kind.takes_sample(), self.kind == PluginKind::DrumPads);
+        Some(&mut self.sample).filter(|_| one).into_iter().chain(self.samples.iter_mut().filter(move |_| pads)).filter(|path| !path.is_empty())
+    }
+
+    /// Every parameter back to its default; the files it plays stay.
+    pub fn reset(&mut self) {
+        self.params = Plugin::new(self.kind).params;
+    }
+
+    /// Drum Pads: gives pad `pad` the file at `path` (empty for none). The list is as long as its
+    /// last loaded pad needs, and never longer than the kit. `false`, and nothing changed, for
+    /// another plugin, a pad the kit does not have and a path longer than [`crate::MAX_PATH`].
+    pub fn set_pad(&mut self, pad: usize, path: &str) -> bool {
+        if self.kind != PluginKind::DrumPads || pad >= drum_pads::PADS || path.len() > crate::MAX_PATH {
+            return false;
+        }
+        if self.samples.len() <= pad {
+            self.samples.resize(pad + 1, String::new());
+        }
+        if let Some(slot) = self.samples.get_mut(pad) {
+            *slot = path.to_string();
+        }
+        self.samples.truncate(self.samples.iter().rposition(|path| !path.is_empty()).map_or(0, |last| last + 1));
+        true
     }
 
     /// The parameter's value, clamped to its range; the default when the file didn't have it.

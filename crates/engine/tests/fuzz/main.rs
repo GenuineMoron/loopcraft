@@ -527,6 +527,10 @@ fn large(rng: &mut Rng) -> Session {
         };
         if kind.is_generator() {
             let channel = run(&mut s, "channel.add", json!({"kind": kind.id(), "sample": tone.to_string_lossy()}))["channel"].clone();
+            // A kit plays a file a pad: every other one has the tone.
+            for pad in (0..16).step_by(2).filter(|_| *kind == PluginKind::DrumPads) {
+                run(&mut s, "pads.load", json!({"channel": channel, "pad": pad, "path": tone.to_string_lossy()}));
+            }
             for i in 0..kind.params().len() {
                 run(&mut s, "channel.param", json!({"channel": channel, "param": i, "value": ends(rng, i)}));
             }

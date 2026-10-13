@@ -125,9 +125,10 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   set its dry/wet mix on the slot, replace it, load a preset or copy it to another slot; copy a whole track's
   state to another, or save it to a `.loopmix` file. Strips come compact, wide, or large with tall meters, and
   the master stays in view while the rest scroll.
-- **Fifteen instruments** (sampler with regions, crossfaded loops, tempo-synced time-stretch, and an envelope, filter, LFO and pitch envelope per note, three-oscillator synth, drum synth,
+- **Sixteen instruments** (sampler with regions, crossfaded loops, tempo-synced time-stretch, and an envelope, filter, LFO and pitch envelope per note, three-oscillator synth, drum synth,
   a bass line synth with a resonant ladder filter, accents and slides, an analog-style drum machine with eleven
-  pieces across the keys, plucked string, FM synth, super saw, wavetable synth, additive synth, SoundFont 2 player,
+  pieces across the keys, drum pads that play sixteen of your own samples with a level, pan, tuning, region and
+  choke group each, plucked string, FM synth, super saw, wavetable synth, additive synth, SoundFont 2 player,
   a slicer that chops a loop at equal parts or at its hits and lays the slices out as notes, a granular synth that
   plays clouds of grains from a sample, a string ensemble, and a noise and tone generator for testing)
   and **thirty-three effects** (reverb, a convolution reverb with synthesised rooms, halls, plates and springs,

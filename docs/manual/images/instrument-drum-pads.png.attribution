@@ -1,0 +1,7 @@
+asset:        instrument-drum-pads.png
+title:        The Drum Pads window with eight pads loaded and the fourth selected
+author:       LoopCraft contributors
+source:       original work (headless render of LoopCraft's own UI: cargo run -p loopcraft-ui-egui --example snapshot)
+license:      MIT OR Apache-2.0
+added:        2026-10-14 by Claude (agent) for the ArtCraft Team
+notes:        Shows only LoopCraft. The eight samples named on the pads are sine and noise bursts synthesised by a script for this screenshot (original work, not shipped with LoopCraft); the waveform is one of them. Cropped and reduced to a 256-colour palette.

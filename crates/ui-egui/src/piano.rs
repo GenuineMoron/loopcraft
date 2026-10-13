@@ -609,13 +609,18 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let white = key_rect.shrink2(vec2(0.0, 0.5));
         k.rect_filled(white, 0.0, key_color(sounding && !is_black(key), WHITE_KEY));
         k.rect_filled(Rect::from_min_max(pos2(white.right() - 3.0, white.top()), white.max), 0.0, egui::Color32::from_black_alpha(40));
-        if is_black(key) {
+        // A key of a kit is a pad, whatever its colour on a piano: it shows the pad's name, whole.
+        let pad = crate::pads::key_pad(&ch.plugin, key as u8).filter(|_| key_h >= 10.0);
+        if is_black(key) && pad.is_none() {
             let black = Rect::from_min_size(white.min, vec2(KEYS_W * 0.62, white.height()));
             widgets::raised(&k, black, 1.0, key_color(sounding, BLACK_KEY), false);
+        } else if is_black(key) {
+            k.rect_filled(white, 0.0, key_color(sounding, WHITE_KEY));
         }
         // Every octave is named; with rows tall enough to read, every white key is.
-        if key % 12 == 0 || (key_h >= 16.0 && !is_black(key)) {
-            k.text(key_rect.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, key_name(key as u8), font((key_h - 4.0).clamp(8.0, 11.0)), t::TEXT_DARK());
+        if pad.is_some() || key % 12 == 0 || (key_h >= 16.0 && !is_black(key)) {
+            let name = pad.unwrap_or_else(|| key_name(key as u8));
+            k.text(key_rect.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, name, font((key_h - 4.0).clamp(8.0, 11.0)), t::TEXT_DARK());
         }
     }
 
@@ -713,7 +718,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let inside = g.with_clip_rect(nr.intersect(grid));
         // Named where there is room for the name.
         if nr.width() > 26.0 && key_h >= 10.0 {
-            inside.text(nr.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, key_name(n.key), font((key_h - 4.0).clamp(8.0, 11.0)), ink);
+            let name = crate::pads::key_pad(&ch.plugin, n.key).unwrap_or_else(|| key_name(n.key));
+            inside.text(nr.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, name, font((key_h - 4.0).clamp(8.0, 11.0)), ink);
         }
         if n.slide {
             // A ramp at the note's end: this one bends the notes it meets.
