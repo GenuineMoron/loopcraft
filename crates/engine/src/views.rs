@@ -69,6 +69,13 @@ pub struct Tools {
     /// `view.closePlugins`), until the UI takes it.
     #[serde(skip)]
     pub arrange: Option<Arrange>,
+    /// The search the browser should show and put the caret in (`tools.browserFind`), until the UI takes it.
+    #[serde(skip)]
+    pub find: Option<String>,
+    /// The part of the plugin database the browser should open on (`view.pluginDatabase`,
+    /// `view.presets`), until the UI takes it.
+    #[serde(skip)]
+    pub place: Option<Place>,
     /// File ▸ Exit was run, until the UI takes it (and asks about unsaved changes).
     #[serde(skip)]
     pub exit: bool,
@@ -369,9 +376,9 @@ mod tests {
         let mut s = Session::default();
         s.view.browser = false;
         run(&mut s, "view.pluginDatabase", json!({}));
-        assert!(s.view.browser && library::take_place() == Some(Place::Plugins) && library::take_place().is_none());
+        assert!(s.view.browser && s.view.tools.place.take() == Some(Place::Plugins));
         run(&mut s, "view.presets", json!({}));
-        assert_eq!(library::take_place(), Some(Place::Presets));
+        assert_eq!(s.view.tools.place.take(), Some(Place::Presets));
 
         assert_eq!(run(&mut s, "view.closePlugins", json!({}))["windows"], "closePlugins");
         assert_eq!(run(&mut s, "view.closeUnfocused", json!({}))["windows"], "closeUnfocused");

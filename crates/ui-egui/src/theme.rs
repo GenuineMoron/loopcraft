@@ -4,24 +4,23 @@
 //! Light is for bright rooms. Every value here was chosen by eye; nothing is sampled from another
 //! product (AGENTS.md §2).
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::cell::Cell;
 
 use egui::{Color32, Stroke};
 use loopcraft_engine::Theme;
 
-static THEME: AtomicU8 = AtomicU8::new(0);
+thread_local! {
+    /// The UI is drawn on one thread; apps on threads side by side (tests) each have their own.
+    static THEME: Cell<Theme> = const { Cell::new(Theme::Slate) };
+}
 
 /// Switches every token to `theme`.
 pub fn set(theme: Theme) {
-    THEME.store(theme as u8, Ordering::Relaxed);
+    THEME.set(theme);
 }
 
 pub fn current() -> Theme {
-    match THEME.load(Ordering::Relaxed) {
-        1 => Theme::Dark,
-        2 => Theme::Light,
-        _ => Theme::Slate,
-    }
+    THEME.get()
 }
 
 /// Each token is a function returning its colour in the active theme: `NAME: slate, dark, light;`.

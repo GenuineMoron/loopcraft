@@ -6,13 +6,13 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use loopcraft_project::{Plugin, PluginKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, index, missing, text};
+use crate::scope::Scoped;
 use crate::{Error, Result, Session, autosave, presets};
 
 pub const COMMANDS: &[Command] = &[
@@ -38,12 +38,17 @@ struct Saved {
 
 /// The presets on disk as last listed, with the folder they were listed from (tests and
 /// portable installs move it): asking costs a clone, not a walk through the folder.
-static LISTED: std::sync::Mutex<Option<(PathBuf, Vec<(PluginKind, String)>)>> = std::sync::Mutex::new(None);
-static REVISION: AtomicU64 = AtomicU64::new(0);
+#[derive(Default)]
+struct Listed {
+    presets: Option<(PathBuf, Vec<(PluginKind, String)>)>,
+    revision: u64,
+}
+
+static LISTED: Scoped<Listed> = Scoped::new();
 
 /// Bumped whenever a preset is saved, renamed or deleted: what lists them compares it.
 pub fn revision() -> u64 {
-    REVISION.load(Ordering::Relaxed)
+    LISTED.with(|listed| listed.revision)
 }
 
 fn folder() -> Result<PathBuf> {
@@ -53,9 +58,8 @@ fn folder() -> Result<PathBuf> {
 /// Every user preset, by plugin and then by name.
 pub fn all() -> Vec<(PluginKind, String)> {
     let Ok(folder) = folder() else { return Vec::new() };
-    let mut listed = LISTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((_, presets)) = listed.as_ref().filter(|(of, _)| *of == folder) {
-        return presets.clone();
+    if let Some(presets) = LISTED.with(|listed| listed.presets.as_ref().filter(|(of, _)| *of == folder).map(|(_, presets)| presets.clone())) {
+        return presets;
     }
     let mut presets = Vec::new();
     for kind in PluginKind::ALL {
@@ -69,7 +73,7 @@ pub fn all() -> Vec<(PluginKind, String)> {
         names.sort_by_key(|name| name.to_lowercase());
         presets.extend(names.into_iter().map(|name| (*kind, name)));
     }
-    *listed = Some((folder, presets.clone()));
+    LISTED.with(|listed| listed.presets = Some((folder, presets.clone())));
     presets
 }
 
@@ -84,8 +88,10 @@ pub fn find(kind: PluginKind, name: &str) -> Option<String> {
 }
 
 fn changed() {
-    *LISTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    REVISION.fetch_add(1, Ordering::Relaxed);
+    LISTED.with(|listed| {
+        listed.presets = None;
+        listed.revision += 1;
+    });
 }
 
 /// The file of the preset `name` of `kind`. A name is a file name, never a path: one that would

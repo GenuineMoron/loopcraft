@@ -6,7 +6,6 @@
 //! browser's folder list is. Hosts watch [`revision`] to learn that something changed.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use loopcraft_project::Project;
 use serde::{Deserialize, Serialize};
@@ -15,6 +14,7 @@ use serde_json::{Value, json};
 use crate::commands::{Command, cmd, flag, index, missing, no_history, text};
 use crate::controllers::Switches;
 use crate::recopts::RecordOptions;
+use crate::scope::Scoped;
 use crate::{COMMANDS as ALL, Error, Result, Session, Theme, autosave, bounce, views, workspace};
 
 pub const COMMANDS: &[Command] = &[
@@ -227,8 +227,13 @@ impl Prefs {
 }
 
 /// The preferences as last read or written, so asking costs a clone, not a file read.
-static STORE: std::sync::Mutex<Option<Prefs>> = std::sync::Mutex::new(None);
-static REVISION: AtomicU64 = AtomicU64::new(0);
+#[derive(Default)]
+struct Store {
+    prefs: Option<Prefs>,
+    revision: u64,
+}
+
+static STORE: Scoped<Store> = Scoped::new();
 
 fn file() -> Option<std::path::PathBuf> {
     Some(autosave::data_dir()?.join("prefs.json"))
@@ -236,14 +241,16 @@ fn file() -> Option<std::path::PathBuf> {
 
 /// Bumped whenever the preferences change: hosts compare it instead of the whole struct.
 pub fn revision() -> u64 {
-    REVISION.load(Ordering::Relaxed)
+    STORE.with(|store| store.revision)
 }
 
 /// Reads the saved preferences in place. A missing, unreadable or damaged file gives the defaults.
 pub(crate) fn with<T>(read: impl FnOnce(&Prefs) -> T) -> T {
-    read(STORE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| {
-        file().and_then(|path| crate::read_file(path).ok()).and_then(|bytes| serde_json::from_slice::<Prefs>(&bytes).ok()).unwrap_or_default().clamped()
-    }))
+    STORE.with(|store| {
+        read(store.prefs.get_or_insert_with(|| {
+            file().and_then(|path| crate::read_file(path).ok()).and_then(|bytes| serde_json::from_slice::<Prefs>(&bytes).ok()).unwrap_or_default().clamped()
+        }))
+    })
 }
 
 /// The saved preferences.
@@ -263,8 +270,10 @@ pub fn toolbar_shown(id: &str) -> bool {
 }
 
 fn store(prefs: Option<Prefs>) {
-    *STORE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = prefs;
-    REVISION.fetch_add(1, Ordering::Relaxed);
+    STORE.with(|store| {
+        store.prefs = prefs;
+        store.revision += 1;
+    });
 }
 
 /// Written beside its final name and renamed over it, so a crash mid-write leaves the old file.
@@ -413,13 +422,6 @@ impl Session {
 pub(crate) mod tests {
     use super::*;
 
-    /// The preferences are one per process: a test that goes by what they hold (the tempo of a
-    /// new project) takes its turn with the one here that changes them.
-    pub(crate) fn turn() -> std::sync::MutexGuard<'static, ()> {
-        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     /// Part of the one test below.
     fn shortcuts(s: &mut Session) {
         s.execute("options.reset", &json!({})).unwrap();
@@ -527,10 +529,8 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// One test: the preferences are process-global state.
     #[test]
     fn preferences_round_trip_clamp_and_survive_bad_input() {
-        let _turn = turn();
         let path = file().unwrap();
         assert!(path.starts_with(std::env::temp_dir()), "tests never touch the real user folder");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

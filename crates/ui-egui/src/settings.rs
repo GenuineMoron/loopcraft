@@ -581,7 +581,7 @@ mod tests {
 
     #[test]
     fn a_shortcut_cell_takes_the_next_combination_without_running_anything() {
-        let (_turn, dir) = sandbox("keys");
+        let dir = sandbox("keys");
         let ctx = egui::Context::default();
         let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
         let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
@@ -627,7 +627,6 @@ mod tests {
         app.session.view.settings = None;
         press(&mut app, &ctx, Key::T, ctrl);
         assert!(app.settings.capture.is_none() && !app.session.metronome && prefs::shortcut_of("file.new") == "Ctrl+N");
-        // Whichever test holds the folder last may have tidied it already.
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -656,7 +655,7 @@ mod tests {
 
     #[test]
     fn midi_notes_play_and_record_like_the_typing_keyboard_on_the_ports_switched_on() {
-        let (_turn, dir) = sandbox("midi");
+        let dir = sandbox("midi");
         let ctx = egui::Context::default();
         let ports = Ports::default();
         let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
@@ -707,7 +706,6 @@ mod tests {
         app.settings.rescan();
         sync(&mut app, &ctx);
         assert!(ports.open.borrow().contains("Pads") && listed(&mut app.settings)[2] == ["Keys", "Pads"]);
-        // Whichever test holds the folder last may have tidied it already.
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -737,7 +735,7 @@ mod tests {
 
     #[test]
     fn preferences_reach_the_host_once_per_change_and_a_failed_device_is_a_message() {
-        let (_turn, dir) = sandbox("prefs");
+        let dir = sandbox("prefs");
         let ctx = egui::Context::default();
         let calls = Rc::new(RefCell::new(Vec::new()));
         let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
@@ -778,7 +776,6 @@ mod tests {
         app.now = 2.0;
         sync(&mut app, &ctx);
         assert!(app.settings.tone.is_none());
-        // Whichever test holds the folder last may have tidied it already.
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -8,8 +8,6 @@
 //! commands work on when they are given no channel), its groups and the filter that shows one, and
 //! the length a pattern is set to.
 
-use std::sync::{Mutex, PoisonError};
-
 use loopcraft_project::{MAX_PATTERN_BARS, Note, ROOT_KEY, STEP};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -168,9 +166,6 @@ pub const COMMANDS: &[Command] = &[
     cmd("step.pasteRow", "Paste steps", "", "", "channel?, pattern? (replaces the row's steps)", paste_row),
 ];
 
-/// The steps taken by `step.copyRow`. It lives as long as the program, like a system clipboard.
-static CLIPBOARD: Mutex<Vec<Note>> = Mutex::new(Vec::new());
-
 fn is_step(n: &Note) -> bool {
     n.len <= STEP
 }
@@ -249,12 +244,12 @@ fn copy_row(s: &mut Session, p: &Value) -> Result<Value> {
     let pattern = s.project.patterns.get(pat).ok_or_else(|| missing("pattern", pat))?;
     let steps: Vec<Note> = pattern.notes.get(&id).into_iter().flatten().filter(|n| is_step(n)).cloned().collect();
     let count = steps.len();
-    *CLIPBOARD.lock().unwrap_or_else(PoisonError::into_inner) = steps;
+    s.steps = steps;
     Ok(json!({"steps": count}))
 }
 
 fn paste_row(s: &mut Session, p: &Value) -> Result<Value> {
-    let steps = CLIPBOARD.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let steps = s.steps.clone();
     if steps.is_empty() {
         return Err(Error::BadParam("no steps have been copied (step.copyRow)".into()));
     }
@@ -474,7 +469,6 @@ mod tests {
         }
     }
 
-    // The only test that touches the clipboard, which the whole test binary shares.
     #[test]
     fn rows_copy_paste_and_clear() {
         let mut s = Session::default();

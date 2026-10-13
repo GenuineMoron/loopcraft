@@ -4,13 +4,13 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 
 use loopcraft_project::PluginKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, flag, index, path_of, text};
+use crate::scope::Scoped;
 use crate::{Error, Result, Session, autosave, presets};
 
 pub const COMMANDS: &[Command] = &[
@@ -56,11 +56,10 @@ fn parse(bytes: &[u8]) -> Option<Library> {
 }
 
 /// The library as last read or written, so asking for it every frame costs a clone, not a file read.
-static LIBRARY: Mutex<Option<Library>> = Mutex::new(None);
+static LIBRARY: Scoped<Option<Library>> = Scoped::new();
 
 fn with<T>(f: impl FnOnce(&mut Library) -> T) -> T {
-    let mut library = LIBRARY.lock().unwrap_or_else(PoisonError::into_inner);
-    f(library.get_or_insert_with(|| store().and_then(|p| crate::read_file(p).ok()).and_then(|bytes| parse(&bytes)).unwrap_or_default()))
+    LIBRARY.with(|library| f(library.get_or_insert_with(|| store().and_then(|p| crate::read_file(p).ok()).and_then(|bytes| parse(&bytes)).unwrap_or_default())))
 }
 
 /// The folders the user added, in the order they added them.
@@ -128,17 +127,9 @@ fn favorite(_: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!(favorites()))
 }
 
-/// A search the browser was asked to show (`tools.browserFind`), until the UI takes it.
-static FIND: Mutex<Option<String>> = Mutex::new(None);
-
-/// The search the browser should show and put the caret in, if one was asked for since the last call.
-pub fn take_find() -> Option<String> {
-    FIND.lock().unwrap_or_else(PoisonError::into_inner).take()
-}
-
 fn find(s: &mut Session, p: &Value) -> Result<Value> {
     s.view.browser = true;
-    *FIND.lock().unwrap_or_else(PoisonError::into_inner) = Some(text(p, "query").unwrap_or("").to_string());
+    s.view.tools.find = Some(text(p, "query").unwrap_or("").to_string());
     Ok(Value::Null)
 }
 
@@ -150,17 +141,9 @@ pub enum Place {
     Presets,
 }
 
-/// The place the browser was asked to show (`view.pluginDatabase`, `view.presets`), until the UI takes it.
-static PLACE: Mutex<Option<Place>> = Mutex::new(None);
-
-/// The place the browser should open on, if one was asked for since the last call.
-pub fn take_place() -> Option<Place> {
-    PLACE.lock().unwrap_or_else(PoisonError::into_inner).take()
-}
-
 pub(crate) fn open_at(s: &mut Session, place: Place) -> Result<Value> {
     s.view.browser = true;
-    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some(place);
+    s.view.tools.place = Some(place);
     Ok(Value::Null)
 }
 
@@ -354,7 +337,7 @@ mod tests {
 
         s.view.browser = false;
         s.execute("tools.browserFind", &json!({"query": "zebra"})).unwrap();
-        assert!(s.view.browser && take_find().as_deref() == Some("zebra") && take_find().is_none());
+        assert!(s.view.browser && s.view.tools.find.take().as_deref() == Some("zebra"));
 
         for (id, bad) in [
             ("browser.search", json!({})),

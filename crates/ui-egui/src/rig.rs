@@ -2,36 +2,31 @@
 //! control channel, and the frames its input takes to play back.
 
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use egui::{Pos2, Rect, vec2};
 use egui_kittest::Harness;
-use loopcraft_engine::Session;
+use loopcraft_engine::{Session, scope};
 use serde_json::{Value, json};
 
 use crate::{ControlRequest, LoopcraftApp};
 
-/// Whose turn it is with the user data folder.
-static TURN: Mutex<()> = Mutex::new(());
-
-/// The preferences and the user's presets are one per process: the tests that change them take
-/// turns, each in a folder of its own (never the real user folder), starting from the defaults.
-pub(crate) fn sandbox(name: &str) -> (MutexGuard<'static, ()>, std::path::PathBuf) {
-    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let dir = std::env::temp_dir().join(format!("loopcraft-ui-{name}-{}", std::process::id()));
-    loopcraft_engine::autosave::set_data_dir(dir.clone());
-    for (command, params) in [("options.reset", json!({})), ("file.recent", json!({"clear": true}))] {
-        Session::default().execute(command, &params).unwrap();
+/// The preferences, the browser's library and the user's presets of a test are its own (never the
+/// real user's, never another test's), starting from the defaults. Every app made in a test asks
+/// (`LoopcraftApp::new`); a test whose session runs commands before there is an app asks first.
+pub(crate) fn scratch_data() {
+    if !scope::isolated() {
+        scope::isolate();
     }
-    (turn, dir)
 }
 
-/// For a test that only must not touch the real user folder: a folder for the process is set
-/// once, between the turns of the tests that have their own, and never under one of them.
-pub(crate) fn scratch_data() {
-    static SET: std::sync::Once = std::sync::Once::new();
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    SET.call_once(|| loopcraft_engine::autosave::set_data_dir(std::env::temp_dir().join(format!("loopcraft-ui-{}", std::process::id()))));
+/// As [`scratch_data`], kept in a folder the test knows, for the files it puts there and looks for.
+pub(crate) fn sandbox(name: &str) -> std::path::PathBuf {
+    scope::isolate();
+    let dir = std::env::temp_dir().join(format!("loopcraft-ui-{name}-{}", std::process::id()));
+    // Nothing a run before left there.
+    let _ = std::fs::remove_dir_all(&dir);
+    loopcraft_engine::autosave::set_data_dir(dir.clone());
+    dir
 }
 
 pub(crate) struct Rig {

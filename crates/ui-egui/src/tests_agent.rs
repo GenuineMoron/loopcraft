@@ -19,6 +19,7 @@ fn rig(session: Session) -> Rig {
 
 /// A new project with the browser away, so the editors have the room.
 fn bare() -> Session {
+    crate::rig::scratch_data();
     let mut session = Session::default();
     session.view.browser = false;
     session
@@ -394,7 +395,7 @@ fn choose(rig: &mut Rig, path: &[&str]) {
 fn presets_of_ones_own_are_saved_asked_about_loaded_renamed_and_deleted_in_the_plugin_window() {
     use loopcraft_engine::userpresets;
     use loopcraft_project::PluginKind;
-    let (_turn, dir) = sandbox("presets");
+    let dir = sandbox("presets");
     let mut session = bare();
     session.execute("channel.add", &json!({"kind": "pluck"})).unwrap();
     let (row, id) = (session.channel, session.project.channels[session.channel].id);
@@ -464,7 +465,7 @@ fn presets_of_ones_own_are_saved_asked_about_loaded_renamed_and_deleted_in_the_p
 
 #[test]
 fn a_dropped_project_a_backup_and_a_recent_project_ask_about_unsaved_work_first() {
-    let (_turn, dir) = sandbox("unsaved");
+    let dir = sandbox("unsaved");
     let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
     std::fs::create_dir_all(&dir).unwrap();
     let mut session = bare();

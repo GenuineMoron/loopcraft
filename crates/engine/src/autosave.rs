@@ -8,6 +8,7 @@ use loopcraft_project::Project;
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, no_history};
+use crate::scope::{self, Scoped};
 use crate::{Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
@@ -25,11 +26,11 @@ pub const COMMANDS: &[Command] = &[
     }),
 ];
 
-static DATA_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+static DATA_DIR: Scoped<Option<PathBuf>> = Scoped::new();
 
 /// Overrides the folder the recovery copy is kept in (portable installs, tests).
 pub fn set_data_dir(dir: PathBuf) {
-    *DATA_DIR.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir);
+    DATA_DIR.with(|data| *data = Some(dir));
 }
 
 /// Where the recovery copy lives: the folder given to [`set_data_dir`], else the platform's
@@ -38,11 +39,9 @@ pub fn set_data_dir(dir: PathBuf) {
 pub(crate) fn data_dir() -> Option<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     DATA_DIR
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-        // Tests never touch the real user folder.
-        .or_else(|| cfg!(test).then(|| std::env::temp_dir().join(format!("loopcraft-test-data-{}", std::process::id()))))
+        .with(|data| data.clone())
+        // A test never touches the real user folder, nor another test's.
+        .or_else(scope::folder)
         .or_else(|| var("LOCALAPPDATA").map(|d| d.join("LoopCraft")))
         .or_else(|| var("XDG_DATA_HOME").map(|d| d.join("loopcraft")))
         .or_else(|| {

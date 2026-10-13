@@ -347,6 +347,8 @@ pub struct LoopcraftApp {
 
 impl LoopcraftApp {
     pub fn new(session: Session) -> Self {
+        #[cfg(test)]
+        rig::scratch_data();
         LoopcraftApp {
             session,
             drag: None,

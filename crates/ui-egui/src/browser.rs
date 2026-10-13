@@ -758,7 +758,7 @@ fn search(app: &mut LoopcraftApp, ui: &mut Ui, bar: Rect, st: &mut State, hovere
     p.line_segment([lens + vec2(2.6, 2.6), lens + vec2(5.5, 5.5)], Stroke::new(1.3, t::TEXT_DIM()));
 
     // Tools ▸ Browser find puts the caret here, over everything, with what it was asked to look for.
-    let find = library::take_find();
+    let find = app.session.view.tools.find.take();
     if let Some(query) = &find {
         app.browser_tab = 0;
         if !query.is_empty() {
@@ -766,7 +766,7 @@ fn search(app: &mut LoopcraftApp, ui: &mut Ui, bar: Rect, st: &mut State, hovere
         }
     }
     // View ▸ Plugin database and Add ▸ Browse presets open the plugins tab on what they name.
-    if let Some(place) = library::take_place() {
+    if let Some(place) = app.session.view.tools.place.take() {
         app.browser_tab = 2;
         st.query.clear();
         let (open, closed): (&[&'static str], &[&'static str]) = match place {
@@ -949,7 +949,6 @@ mod tests {
 
     #[test]
     fn search_takes_the_keyboard_and_the_arrows_walk_the_rows() {
-        crate::rig::scratch_data();
         let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 800.0)).build_eframe(|_| LoopcraftApp::new(loopcraft_engine::Session::default()));
         let state = |h: &egui_kittest::Harness<'_, LoopcraftApp>| h.ctx.data(|d| d.get_temp::<State>(State::id())).unwrap_or_default();
         h.run_steps(3);

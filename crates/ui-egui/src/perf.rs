@@ -60,8 +60,6 @@ fn count(shape: &egui::Shape) -> usize {
 
 impl Rig {
     fn new(session: Session) -> Self {
-        // Never the user's preferences or recovery copy.
-        crate::rig::scratch_data();
         let mut rig = Rig {
             ctx: egui::Context::default(),
             frame: eframe::Frame::_new_kittest(),

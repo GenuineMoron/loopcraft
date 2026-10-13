@@ -33,6 +33,7 @@ pub mod presets;
 pub mod recopts;
 mod recording;
 mod routing;
+pub mod scope;
 mod slicer;
 pub mod songs;
 pub mod steps;
@@ -302,6 +303,8 @@ pub struct Session {
     pub(crate) autosaved: Option<u64>,
     /// Notes cut or copied in the piano roll.
     pub(crate) clipboard: Vec<loopcraft_project::Note>,
+    /// The steps of a channel rack row taken by `step.copyRow`.
+    pub(crate) steps: Vec<loopcraft_project::Note>,
     /// Clips cut or copied in the playlist.
     pub(crate) clips: arrange::Clipboard,
     /// The effect slot copied in the mixer.
@@ -355,6 +358,7 @@ impl Session {
             taps: Vec::new(),
             autosaved: None,
             clipboard: Vec::new(),
+            steps: Vec::new(),
             clips: arrange::Clipboard::default(),
             effect_clip: None,
             log: std::collections::VecDeque::new(),
