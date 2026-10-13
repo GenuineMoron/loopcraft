@@ -584,6 +584,8 @@ impl Session {
 }
 
 #[cfg(test)]
+mod bench;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_realtime;

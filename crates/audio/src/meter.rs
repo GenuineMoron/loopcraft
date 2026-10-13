@@ -14,7 +14,7 @@
 use std::collections::VecDeque;
 use std::f32::consts::PI;
 
-use loopcraft_dsp::{db_to_gain, gain_to_db};
+use loopcraft_dsp::{db_to_gain, gain_to_db, settle};
 use loopcraft_project::{Plugin, loudness as ld, maximizer as mx, peak_controller as pk, tuner as tn};
 
 use crate::more::Ctx;
@@ -171,6 +171,11 @@ impl Maximizer {
         Maximizer { peaks: Default::default(), held: 0.0, ahead: Ahead::new(sr) }
     }
 
+    /// Lets a held peak that has fallen away be nothing ([`settle`]).
+    pub fn settle(&mut self, floor: f32) -> bool {
+        settle(std::slice::from_mut(&mut self.held), floor)
+    }
+
     pub fn process(&mut self, p: &Plugin, l: &mut [f32], r: &mut [f32], ctx: &Ctx) {
         let (gain, ceiling) = (db_to_gain(p.get(mx::GAIN)), db_to_gain(p.get(mx::CEILING)));
         let fall = (-1.0 / (p.get(mx::RELEASE) / 1000.0 * ctx.sr).max(1.0)).exp();
@@ -213,6 +218,11 @@ impl Peak {
     /// The level as the last block left it, 0..1.
     pub fn level(&self) -> f32 {
         self.level
+    }
+
+    /// Lets a level that has fallen away be nothing ([`settle`]).
+    pub fn settle(&mut self, floor: f32) -> bool {
+        settle(std::slice::from_mut(&mut self.level), floor)
     }
 
     pub fn process(&mut self, p: &Plugin, l: &mut [f32], r: &mut [f32], ctx: &Ctx) {
@@ -317,6 +327,19 @@ impl Loudness {
 
     pub fn readings(&self) -> &[f32] {
         &self.readings
+    }
+
+    /// Lets what has died away in the weighting filters be nothing, as [`settle`] does (theirs
+    /// is in double precision, which falls for longer and is as slow at the bottom).
+    pub fn settle(&mut self, floor: f32) -> bool {
+        let faint = |z: &f64| z.abs() < f64::from(floor) || *z == 0.0;
+        self.weighting.as_flattened_mut().iter_mut().fold(true, |rest, section| {
+            let settled = section.z.iter().all(faint);
+            if settled {
+                section.z = [0.0; 2];
+            }
+            settled & rest
+        })
     }
 
     /// The mean square over the last `steps` steps, or as many as there have been.

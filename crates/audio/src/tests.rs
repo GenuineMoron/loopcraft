@@ -1025,7 +1025,7 @@ use loopcraft_project::{additive as add, slicer, soundfont as sf};
 /// 100 Hz and 100 frames of 441 Hz. Preset 0 splits the keyboard: the first sine, looped, at key
 /// 60 up to key 63, the second, played once, at key 72 above. Preset 1 splits by velocity: soft
 /// notes are quiet and on the left, hard ones on the right with a long release.
-fn kit() -> SampleBank {
+pub(super) fn kit() -> SampleBank {
     let sine = |frames: usize| (0..frames).map(move |i| 0.8 * (std::f32::consts::TAU * i as f32 / frames as f32).sin());
     let pool: Vec<f32> = sine(441).chain([0.0; 46]).chain(sine(100)).chain([0.0; 46]).collect();
     let region = Region {

@@ -47,6 +47,22 @@ pub fn start(ch: &Channel, start: Tick, swing: f64, ms: f64) -> f64 {
     (f64::from(start) + swung + f64::from(s.offset()) * ms).max(0.0)
 }
 
+/// The written starts a note of `ch` can have to play in `[a, b)` ticks as [`start`] has it: a
+/// range that leaves out no such note (it is wider by a tick each way than the swing and the
+/// offset make it), for telling the notes far from a block without working out where each plays.
+pub fn near(ch: &Channel, a: f64, b: f64, swing: f64, ms: f64) -> std::ops::RangeInclusive<Tick> {
+    let s = &ch.settings;
+    let (late, shift) = ((swing * f64::from(s.swing())).abs(), f64::from(s.offset()) * ms);
+    if !(late.is_finite() && shift.is_finite() && a.is_finite() && b.is_finite()) {
+        return 0..=Tick::MAX;
+    }
+    // A note that would play before the song starts plays at its start: from there, any early note is near.
+    let from = if a <= 0.0 { 0.0 } else { (a - shift - late - 1.0).floor().max(0.0) };
+    let to = (b - shift + late + 1.0).ceil().max(0.0);
+    // (The casts saturate: a bound past the last tick is the last tick.)
+    from as Tick..=to as Tick
+}
+
 /// Whether a note starting on channel `by` ends the notes sounding on channel `of`: its own on a
 /// mono channel, and those of the channels its cut group cuts.
 pub fn cuts(channels: &[Channel], by: usize, of: usize) -> bool {

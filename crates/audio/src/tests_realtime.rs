@@ -10,7 +10,7 @@ use loopcraft_project::{AutoPoint, AutomationClip, Channel, Clip, EffectSlot, No
 /// Two bars with everything the realtime path has a special case for: a kick, a plucked chord
 /// through an arpeggio with echoes, a stretched audio clip, a delay and a convolution reverb, and
 /// automation of a level, an effect, an instrument and the tempo that ends after the first bar.
-fn busy() -> (Arc<Project>, Arc<SampleBank>) {
+pub(super) fn busy() -> (Arc<Project>, Arc<SampleBank>) {
     let mut p = Project { tempo: 140.0, swing: 0.3, ..Project::default() };
     let kick = p.channels[0].id;
     p.patterns[0].notes.insert(kick, (0..8).map(|b| Note { start: b * 4 * STEP, ..Note::default() }).collect());

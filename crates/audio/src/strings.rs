@@ -9,7 +9,7 @@
 
 use std::f32::consts::TAU;
 
-use loopcraft_dsp::{Noise, Osc, Svf, Wave, db_to_gain, svf_g};
+use loopcraft_dsp::{Noise, Osc, Svf, Wave, db_to_gain, fract, fract_from, svf_g};
 use loopcraft_project::{Plugin, strings as sg, tone_gen as tg};
 
 /// The samples the ensemble's delay holds: its longest sweep at the highest sample rate.
@@ -20,6 +20,8 @@ const SWEEPS: (f32, f32) = (0.6, 6.0);
 /// The body's two resonances in Hz, and what the delays let through at the top.
 const BODY_HZ: [f32; 2] = [520.0, 1650.0];
 const BRIGHT_HZ: f32 = 7000.0;
+/// How narrow the body's resonances are (the filter's `k`).
+const BODY_K: f32 = 0.5;
 
 /// A sine and its cosine, turned by a fixed angle a frame: an LFO without a sine a frame.
 #[derive(Clone, Copy)]
@@ -60,7 +62,8 @@ pub(crate) struct Ensemble {
     /// How far the vibrato bends the pitch either way, as a share of it.
     bend: f32,
     body: [Svf; 2],
-    tuned: [f32; 2],
+    /// The coefficients of the body's two resonances ([`Svf::coefs`] at [`BODY_K`]).
+    tuned: [[f32; 3]; 2],
     resonance: f32,
     /// The ensemble: its delay, where the next sample goes, the two LFOs and its depth.
     line: [f32; LINE],
@@ -85,7 +88,7 @@ impl Ensemble {
             vibrato: Turn::new(p.get(sg::VIBRATO_RATE), sr),
             bend: 2f32.powf(p.get(sg::VIBRATO) / 1200.0) - 1.0,
             body: Default::default(),
-            tuned: BODY_HZ.map(|hz| svf_g(hz, sr)),
+            tuned: BODY_HZ.map(|hz| Svf::coefs(svf_g(hz, sr), BODY_K)),
             resonance: p.get(sg::BODY),
             line: [0.0; LINE],
             at: 0,
@@ -101,7 +104,8 @@ impl Ensemble {
     /// The sample `back` samples before the one just written, read between two.
     fn tap(&self, back: f32) -> f32 {
         let back = back.clamp(1.0, (LINE - 2) as f32);
-        let (whole, part) = (back as usize, back.fract());
+        let whole = back as usize;
+        let part = fract_from(back, whole);
         let read = |back: usize| self.line.get((self.at + LINE - back) % LINE).copied().unwrap_or(0.0);
         read(whole) + (read(whole + 1) - read(whole)) * part
     }
@@ -119,8 +123,8 @@ impl Ensemble {
         };
         let x = (rank(a, b, inc) + rank(c, d, inc * 2.0) * self.octave) / (1.0 + self.octave) * 0.45;
         // The body: two resonances on top of the plain tone.
-        let k = 0.5;
-        let rings = self.body.iter_mut().zip(self.tuned).zip([1.0, 0.6]).map(|((band, g), level)| band.process(x, g, k).1 * k * level).sum::<f32>();
+        let k = BODY_K;
+        let rings = self.body.iter_mut().zip(self.tuned).zip([1.0, 0.6]).map(|((band, coefs), level)| band.step(x, k, coefs).1 * k * level).sum::<f32>();
         let x = x + rings * self.resonance;
         if self.depth <= 0.0 {
             return (x.clamp(-1.0, 1.0), x.clamp(-1.0, 1.0));
@@ -211,12 +215,12 @@ impl Tone {
             }
             SINE | SWEEP => {
                 let hz = if self.signal == SWEEP {
-                    self.swept = (self.swept + self.pace).fract();
+                    self.swept = fract(self.swept + self.pace);
                     SWEEP_FROM.0 * SWEEP_FROM.1.powf(self.swept) / self.sr
                 } else {
                     self.inc
                 };
-                self.phase = (self.phase + (hz * bend).clamp(0.0, 0.5)).fract();
+                self.phase = fract(self.phase + (hz * bend).clamp(0.0, 0.5));
                 (self.phase * TAU).sin()
             }
             _ => 0.0,

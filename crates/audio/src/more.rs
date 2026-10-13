@@ -42,14 +42,24 @@ pub(crate) struct Ctx<'a> {
     pub mix: f32,
 }
 
+/// Maps every frame of a block (its index, left, right) to its processed frame, at a dry/wet of
+/// `mix`. The one loop every effect runs in, and `f` is compiled into it: no call a frame. Each
+/// effect's loop is a function of its own: measured, that is faster than all of them inside the
+/// one function that picks the effect.
+#[inline(never)]
+pub(crate) fn run(l: &mut [f32], r: &mut [f32], mix: f32, mut f: impl FnMut(usize, f32, f32) -> (f32, f32)) {
+    for (i, (l, r)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
+        let (a, b) = f(i, *l, *r);
+        *l += (a - *l) * mix;
+        *r += (b - *r) * mix;
+    }
+}
+
 impl Ctx<'_> {
-    /// Maps every frame of the block (its index, left, right) to its processed frame, at the slot's mix.
-    pub fn run(&self, l: &mut [f32], r: &mut [f32], mut f: impl FnMut(usize, f32, f32) -> (f32, f32)) {
-        for (i, (l, r)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
-            let (a, b) = f(i, *l, *r);
-            *l += (a - *l) * self.mix;
-            *r += (b - *r) * self.mix;
-        }
+    /// [`run`] at the slot's mix.
+    #[inline]
+    pub fn run(&self, l: &mut [f32], r: &mut [f32], f: impl FnMut(usize, f32, f32) -> (f32, f32)) {
+        run(l, r, self.mix, f);
     }
 
     /// Seconds a bar takes at the block's tempo.
@@ -98,6 +108,28 @@ impl More {
             More::Loudness(fx) => fx.process(l, r, ctx),
             More::Tuner(fx) => fx.process(p, l, r),
             More::Peak(fx) => fx.process(p, l, r, ctx),
+        }
+    }
+
+    /// Lets what has died away in the effect's memory be nothing ([`loopcraft_dsp::settle`]).
+    /// Answers whether that memory is empty now.
+    pub fn settle(&mut self, floor: f32) -> bool {
+        match self {
+            More::Vocoder(fx) => fx.settle(floor),
+            More::Vowel(fx) => fx.settle(floor),
+            More::LoFi(fx) => fx.settle(floor),
+            More::Maximizer(fx) => fx.settle(floor),
+            More::Loudness(fx) => fx.settle(floor),
+            More::Peak(fx) => fx.settle(floor),
+            More::Shaper(_) | More::Stutter(_) | More::Tuner(_) => true,
+        }
+    }
+
+    /// About how many samples [`More::settle`] looks through.
+    pub fn size(&self) -> usize {
+        match self {
+            More::Vocoder(_) => 512,
+            _ => 64,
         }
     }
 

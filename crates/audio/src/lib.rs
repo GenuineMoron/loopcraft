@@ -15,6 +15,7 @@ use channel::{Event, MAX_EVENTS, Played};
 mod additive;
 mod analyser;
 pub mod channel;
+mod cost;
 mod fx;
 mod granular;
 mod impulse;
@@ -594,12 +595,17 @@ impl Renderer {
         for &(pattern, a, b, shift) in &spans {
             let Some(pat) = project.patterns.get(pattern) else { continue };
             for (&id, notes) in &pat.notes {
-                let Some((ch, live)) = channel_index(id).filter(|&ch| project.channel_audible(ch)).and_then(|ch| Some((ch, channels.get(ch)?))) else {
-                    continue;
-                };
+                let Some((ch, live)) = channel_index(id).and_then(|ch| Some((ch, channels.get(ch)?))) else { continue };
                 let swung = |n: &loopcraft_project::Note| channel::start(live, n.start, swing, ms);
                 let sounds = |n: &&loopcraft_project::Note| !n.muted && !n.slide;
-                for n in notes.iter().filter(|n| !n.muted && swung(n) >= a && swung(n) < b) {
+                // Every block looks at every note of the patterns under the playhead, and nearly all
+                // of them start nowhere near it: those are told by their written start alone.
+                let near = channel::near(live, a, b, swing, ms);
+                let mut due = notes.iter().filter(|n| near.contains(&n.start) && !n.muted && swung(n) >= a && swung(n) < b).peekable();
+                if due.peek().is_none() || !project.channel_audible(ch) {
+                    continue;
+                }
+                for n in due {
                     let (at, len, fine) = (delay(swung(n) + shift), f64::from(n.len.max(1)), n.fine.clamp(-100.0, 100.0) / 100.0);
                     if n.slide {
                         slides.push((ch, at, f32::from(n.key) + fine, len / tps));
@@ -1072,6 +1078,8 @@ pub(crate) fn cutoff_hz(norm: f32) -> f32 {
 }
 
 #[cfg(test)]
+mod bench;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_automation;
@@ -1081,6 +1089,8 @@ mod tests_batch3;
 mod tests_channel;
 #[cfg(test)]
 mod tests_clipprops;
+#[cfg(test)]
+mod tests_exact;
 #[cfg(test)]
 mod tests_fixes;
 #[cfg(test)]
