@@ -101,8 +101,13 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   automation clip, or make one for any channel or mixer volume, pan or effect mix. Place it in the
   playlist, click to add points, drag them, and playback follows the curve for as long as the clip lasts
   (a tempo curve moves the song and its export; an instrument knob moves from note to note).
-- **Mix** on a master and twenty insert tracks: faders, pan, mute, solo, meters, ten effect slots each,
-  sends from any track to any other, and sidechain compression keyed from another track.
+- **Mix** on a master and as many insert tracks as the song needs (twenty to start with; add, delete and move
+  them): faders with fine steps, pan, mute, solo, meters with a peak-hold readout that stays red after a clip,
+  ten effect slots each, sends from any track to any other, and sidechain compression keyed from another track.
+  Cables along the foot of the mixer show where the selected track goes. Drag an effect up or down its rack,
+  set its dry/wet mix on the slot, replace it, load a preset or copy it to another slot; copy a whole track's
+  state to another, or save it to a `.loopmix` file. Strips come compact, wide, or large with tall meters, and
+  the master stays in view while the rest scroll.
 - **Twelve instruments** (sampler with regions, loop points and tempo-synced time-stretch, three-oscillator synth, drum synth,
   a bass line synth with a resonant ladder filter, accents and slides, an analog-style drum machine with eleven
   pieces across the keys, plucked string, FM synth, super saw, wavetable synth, additive synth, SoundFont 2 player,

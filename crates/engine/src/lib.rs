@@ -37,6 +37,7 @@ pub mod views;
 pub mod workspace;
 
 pub use commands::Command;
+pub use routing::{MAX_INSERTS, MIXER_STATE_EXTENSION, MixerLayout};
 
 /// Every command, assembled once from the modules that define them. To add a group of commands,
 /// write a module with its own `pub const COMMANDS: &[Command]` (using the `pub(crate)` helpers in
@@ -152,6 +153,8 @@ pub struct View {
     pub channel_settings: bool,
     /// The piano roll's switches, its time selection and its tool dialog.
     pub piano: pianoroll::State,
+    /// How wide the mixer draws its strips.
+    pub mixer_layout: MixerLayout,
 }
 
 impl Default for View {
@@ -175,6 +178,7 @@ impl Default for View {
             arrange: arrange::State::default(),
             channel_settings: false,
             piano: pianoroll::State::default(),
+            mixer_layout: MixerLayout::default(),
         }
     }
 }
@@ -223,6 +227,8 @@ pub struct Session {
     pub(crate) clipboard: Vec<loopcraft_project::Note>,
     /// Clips cut or copied in the playlist.
     pub(crate) clips: arrange::Clipboard,
+    /// The effect slot copied in the mixer.
+    pub(crate) effect_clip: Option<loopcraft_project::EffectSlot>,
     /// The commands that ran last, oldest first (Options ▸ Debugging log).
     pub(crate) log: std::collections::VecDeque<views::LogEntry>,
 }
@@ -264,6 +270,7 @@ impl Session {
             autosaved: None,
             clipboard: Vec::new(),
             clips: arrange::Clipboard::default(),
+            effect_clip: None,
             log: std::collections::VecDeque::new(),
         };
         s.load_samples();
