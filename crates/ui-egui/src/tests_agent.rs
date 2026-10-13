@@ -657,5 +657,135 @@ fn every_painted_control_in_every_panel_and_tool_window_has_a_hint() {
         app.session.view.automation = Default::default();
         app.session.view.about = true;
     });
+    hints(&mut rig, &mut gaps, "welcome", |app| {
+        app.session.view.about = false;
+        app.session.view.welcome = true;
+    });
     assert!(gaps.is_empty(), "controls without a hint (the `hint` of `widgets::hit`):\n{}", gaps.join("\n"));
+}
+
+#[test]
+fn the_welcome_window_shows_on_a_start_without_a_project_and_every_column_opens_something() {
+    use loopcraft_engine::{prefs, songs};
+    let dir = sandbox("welcome");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut session = Session::default();
+    session.view.browser = false;
+    session.keep_recent = true;
+    session.execute("transport.tempo", &json!({"bpm": 99})).unwrap();
+    session.execute("file.save", &json!({"path": dir.join("song").to_string_lossy()})).unwrap();
+    session.execute("file.new", &json!({})).unwrap();
+    // On start: not when a project was named or reopened, and reopening comes first when it is asked for.
+    assert!(prefs::welcome(false) && !prefs::welcome(true) && prefs::reopen().is_none());
+    session.execute("options.set", &json!({"reopen_last": true})).unwrap();
+    assert!(!prefs::welcome(prefs::reopen().is_some()));
+    session.execute("options.set", &json!({"reopen_last": false})).unwrap();
+    session.view.welcome = prefs::welcome(prefs::reopen().is_some());
+    let mut rig = rig(session);
+    let open = |rig: &Rig| rig.app().session.view.welcome;
+    assert!(open(&rig) && rig.has("welcome.start.0") && rig.has("welcome.recent.0") && rig.has("welcome.learn.0"));
+    assert_eq!(rig.send("engine.inspect", json!({}))["view"]["welcome"], true);
+
+    // Learn: the first demo song. The window has done its part once a project opens.
+    rig.click("welcome.learn.0");
+    assert!(*rig.app().session.project == (songs::DEMOS[0].build)() && !open(&rig), "{}", rig.app().status);
+    // Recent: the project saved before, by way of Help > Welcome.
+    rig.click("menu.help");
+    rig.click("menu.help.welcome");
+    rig.click("welcome.recent.0");
+    let session = &rig.app().session;
+    assert!(session.project.tempo == 99.0 && session.path.as_deref().is_some_and(|path| path.ends_with("song.loopproj")) && !open(&rig));
+    // Start: a new project, asked about first when there is unsaved work.
+    rig.run("transport.tempo", json!({"bpm": 90}));
+    rig.run("help.welcome", json!({}));
+    rig.click("welcome.start.0");
+    assert!(rig.has("confirm.dontsave") && !open(&rig) && rig.app().session.project.tempo == 90.0);
+    rig.click("confirm.dontsave");
+    let session = &rig.app().session;
+    assert!(session.path.is_none() && !session.dirty && session.project.tempo != 90.0);
+
+    // Arrows move the highlight, Enter opens what it is on (the second demo song), Escape closes.
+    rig.run("help.welcome", json!({}));
+    for key in ["ArrowLeft", "ArrowDown", "ArrowUp", "ArrowRight", "ArrowRight", "ArrowDown", "Enter"] {
+        rig.key(key);
+    }
+    assert!(*rig.app().session.project == (songs::DEMOS[1].build)() && !open(&rig), "{}", rig.app().status);
+    rig.run("help.welcome", json!({}));
+    rig.key("Escape");
+    assert!(!open(&rig));
+
+    // Whether it shows on start is a preference, in the window and in the settings, and it is kept.
+    rig.run("help.welcome", json!({}));
+    rig.click("welcome.onStart");
+    let saved = || std::fs::read_to_string(dir.join("prefs.json")).unwrap().contains("\"show_welcome\": false");
+    assert!(!prefs::welcome(false) && saved() && open(&rig));
+    rig.run("options.general", json!({}));
+    rig.click("settings.general.welcome");
+    assert!(prefs::welcome(false) && !saved());
+}
+
+#[test]
+fn the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu() {
+    let mut session = bare();
+    session.execute("pattern.set", &json!({"name": "A"})).unwrap();
+    for name in ["B", "C"] {
+        session.execute("pattern.add", &json!({"name": name})).unwrap();
+    }
+    session.execute("note.add", &json!({"pattern": 2, "start": 0, "key": 60})).unwrap();
+    session.execute("playlist.addClip", &json!({"pattern": 0, "start": 0})).unwrap();
+    let mut rig = rig(session);
+    let names = |rig: &Rig| rig.app().session.project.patterns.iter().map(|p| p.name.clone()).collect::<String>();
+    let line = |rig: &mut Rig, n: usize| {
+        rig.click("pattern.picker");
+        rig.rect(&format!("pattern.picker.{n}")).center()
+    };
+
+    // A dragged line lands in the place of the one it is let go over, its clip with it.
+    let (from, to) = (line(&mut rig, 0), rig.rect("pattern.picker.2").center());
+    rig.drag(from, to);
+    assert_eq!((names(&rig).as_str(), &rig.app().session.project.clips[0].source), ("BCA", &loopcraft_project::ClipSource::Pattern { index: 2 }));
+    rig.key("Escape");
+
+    // The menu of a line: colour, move, clone, merge and delete, each on that line's pattern.
+    let at = line(&mut rig, 1);
+    rig.click_at(at, json!({"button": "secondary"}));
+    rig.click("pattern.picker.menu.color");
+    rig.click("pattern.picker.menu.color0");
+    assert_eq!(rig.app().session.project.patterns[1].color, crate::widgets::SWATCHES[0], "{}", rig.app().status);
+    let at = line(&mut rig, 1);
+    rig.pick(at, "pattern.picker.menu", "moveUp");
+    assert_eq!(names(&rig), "CBA");
+    let at = line(&mut rig, 0);
+    rig.pick(at, "pattern.picker.menu", "mergeWithNext");
+    assert_eq!((names(&rig).as_str(), rig.app().session.project.patterns[0].notes.len()), ("CA", 1));
+    let at = line(&mut rig, 1);
+    rig.pick(at, "pattern.picker.menu", "delete");
+    assert_eq!((names(&rig).as_str(), rig.app().session.project.clips.len()), ("C", 0));
+    let at = line(&mut rig, 0);
+    rig.pick(at, "pattern.picker.menu", "rename");
+    rig.text("Verse");
+    rig.key("Enter");
+    assert_eq!(names(&rig), "Verse");
+    // The Patterns menu has the commands for the selected one, and the clear-out.
+    rig.click("menu.patterns");
+    assert!(rig.has("menu.pattern.merge") && rig.has("menu.pattern.removeUnused") && rig.has("menu.pattern.moveUp") && rig.has("menu.pattern.remove"));
+}
+
+#[test]
+fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
+    let mut session = bare();
+    session.execute("marker.add", &json!({"tick": 768, "name": "Turn"})).unwrap();
+    let mut rig = rig(session);
+    let kind = |rig: &Rig| rig.app().session.project.markers.first().map(|m| m.kind);
+    let at = rig.rect("playlist.marker0").center();
+    rig.pick(at, "playlist.marker.menu", "loop");
+    assert_eq!((kind(&rig), rig.app().session.looped(0.0)), (Some(loopcraft_project::MarkerKind::Loop), Some((0, 768))));
+    rig.pick(at, "playlist.marker.menu", "end");
+    assert_eq!(kind(&rig), Some(loopcraft_project::MarkerKind::End));
+    rig.pick(at, "playlist.marker.menu", "delete");
+    assert_eq!(kind(&rig), None);
+
+    rig.run("help.about", json!({}));
+    rig.click("about.diagnostics");
+    assert_eq!(rig.app().notice, "Diagnostics copied");
 }

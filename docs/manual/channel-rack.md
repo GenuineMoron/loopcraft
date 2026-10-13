@@ -40,6 +40,31 @@ drag across the bars, to set the value. The box at the left chooses what the bar
 
 ![The graph editor open under the rows, showing the velocity of the selected channel's steps](images/channel-rack-graph.png)
 
+## Managing patterns
+
+The **Patterns** menu works on the selected pattern. The same commands are in the pattern
+selector's list in the toolbar: click the pattern name, then right-click a pattern.
+
+![The right-click menu of a pattern in the pattern selector's list](images/pattern-menu.png)
+
+| Item | What it does |
+|---|---|
+| Rename… | Asks for a new name (<kbd>F2</kbd> for the selected pattern) |
+| Color… | Picks the colour of the pattern in the list and of its playlist clips |
+| Clone | Makes a copy at the end of the list (<kbd>Ctrl</kbd>+<kbd>B</kbd>) |
+| Move up, Move down | Moves it one place. Dragging a pattern in the list moves it to any place |
+| Merge with next | Adds the next pattern's notes to this one and removes the next. Notes in the same place are both kept. Clips of the removed pattern play the merged one |
+| Split by channel | Makes one new pattern for each channel that has notes. The original and the playlist stay as they are |
+| Delete | Removes the pattern and its playlist clips. A project always keeps one pattern |
+
+The Patterns menu also has:
+
+- **Find first empty** (<kbd>Shift</kbd>+<kbd>F4</kbd>): selects the first pattern without notes,
+  or makes one.
+- **Delete unused**: removes every pattern that has no notes and no playlist clip.
+
+Playlist clips follow their pattern when patterns move or go, and all of this can be undone.
+
 ## Pattern length
 
 The box beside **+** shows the pattern's length. Click it for the next of auto, 1, 2, 4 and 8 bars;

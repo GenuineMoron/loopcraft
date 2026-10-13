@@ -89,7 +89,24 @@ Double-click a track's name to rename it. Right-click it for its menu.
 - <kbd>Shift</kbd>+drag makes a **time selection**. <kbd>Shift</kbd>+click clears it.
 - Right-click outside a time selection adds a **time marker** there. <kbd>Alt</kbd>+<kbd>T</kbd> adds
   one at the playhead. Click a marker to jump to it, double-click it to rename it, right-click it
-  to delete it.
+  for its menu. <kbd>Alt</kbd>+<kbd>Right</kbd> and <kbd>Alt</kbd>+<kbd>Left</kbd> jump to the
+  next and the previous marker.
+
+### Loop and end markers
+
+Right-click a marker to choose what it does in song mode, or to delete it.
+
+![The right-click menu of a time marker](images/marker-menu.png)
+
+| Kind | Colour | What it does |
+|---|---|---|
+| Marker | Accent | Names a place |
+| Loop back from here | Green | Playback that reaches it goes back to the marker before it, or to the start of the song |
+| End the song here | Red | The song ends here: playback wraps or stops, and an export is this long |
+
+- A loop region you set on the ruler wins over loop markers.
+- With several loop markers, the next one after the playhead counts. Move the playhead past a loop
+  marker to play what follows it.
 
 ## Time selection
 
@@ -113,3 +130,5 @@ Right-click the selected stretch of the ruler.
 - No track grouping, and no folding of tracks.
 - Automation clips are covered in [Automation](automation.md).
 - A new marker is named "Marker 1", "Marker 2" and so on.
+- If the song wraps round by itself past its last loop marker, the first loop marker takes effect
+  again only after the next edit or transport command.

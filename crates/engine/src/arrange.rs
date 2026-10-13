@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use loopcraft_project::{AudioProps, Clip, ClipSource, MAX_TICK, Marker, Project, Tick, Track};
+use loopcraft_project::{AudioProps, Clip, ClipSource, MAX_TICK, Marker, MarkerKind, Project, Tick, Track};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -111,9 +111,11 @@ pub const COMMANDS: &[Command] = &[
     cmd("playlist.moveTrack", "Move track", "", "", "track, to (index; its clips move with it)", move_track),
     cmd("playlist.zoomFit", "Zoom to fit the song", "", "Ctrl+Shift+F", "", zoom_fit),
     cmd("playlist.zoomSelection", "Zoom to selection", "", "Ctrl+Shift+E", "clips? (indexes; the time selection when omitted)", zoom_selection),
-    cmd("marker.add", "Add time marker", "", "Alt+T", "tick? (the playhead when omitted), name?", marker_add),
-    cmd("marker.set", "Change time marker", "", "", "marker, name?, tick?", marker_set),
+    cmd("marker.add", "Add time marker", "", "Alt+T", "tick? (the playhead when omitted), name?, kind? (plain|loop|end)", marker_add),
+    cmd("marker.set", "Change time marker", "", "", "marker, name?, tick?, kind? (plain|loop|end)", marker_set),
     cmd("marker.remove", "Delete time marker", "", "", "marker", marker_remove),
+    cmd("marker.next", "Jump to next marker", "", "Alt+Right", "", |s, _| to_marker(s, &json!({"delta": 1}))),
+    cmd("marker.prev", "Jump to previous marker", "", "Alt+Left", "", |s, _| to_marker(s, &json!({"delta": -1}))),
     cmd("transport.toMarker", "Jump to marker", "", "", "delta (1 = next, -1 = previous)", to_marker),
     cmd("channel.moveUp", "Move channel up", "", "Alt+Up", MANY, |s, p| each(s, p, false, |s, p| nudge_channel(s, p, true))),
     cmd("channel.moveDown", "Move channel down", "", "Alt+Down", MANY, |s, p| each(s, p, true, |s, p| nudge_channel(s, p, false))),
@@ -520,19 +522,28 @@ fn shift(s: &mut Session, p: &Value, insert: bool) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// What a marker is asked to be: nothing when the command does not say.
+fn marker_kind(p: &Value) -> Result<Option<MarkerKind>> {
+    let named = |kind: &Value| serde_json::from_value(kind.clone()).map_err(|_| Error::BadParam(format!("kind {kind} is not one of plain, loop, end")));
+    p.get("kind").map(named).transpose()
+}
+
 fn marker_add(s: &mut Session, p: &Value) -> Result<Value> {
     let at = tick(p, "tick").unwrap_or_else(|| playhead(s));
+    let kind = marker_kind(p)?.unwrap_or_default();
     let markers = &mut s.edit().markers;
     let name = text(p, "name").map_or_else(|| format!("Marker {}", markers.len() + 1), |n| n.chars().take(64).collect());
-    markers.push(Marker { tick: at, name });
+    markers.push(Marker { tick: at, name, kind });
     markers.sort_by_key(|m| m.tick);
     Ok(json!({"marker": markers.iter().position(|m| m.tick == at)}))
 }
 
 fn marker_set(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "marker")? as usize;
+    let kind = marker_kind(p)?;
     let markers = &mut s.edit().markers;
     let marker = markers.get_mut(i).ok_or_else(|| missing("marker", i))?;
+    marker.kind = kind.unwrap_or(marker.kind);
     if let Some(name) = text(p, "name") {
         marker.name = name.chars().take(64).collect();
     }
@@ -764,7 +775,7 @@ mod tests {
             clip(3, 240, 96, 0, ClipSource::Pattern { index: 0 }),
             clip(3, 768, 384, 0, ClipSource::Pattern { index: 0 }),
         ];
-        project.markers = vec![Marker { tick: 300, name: "In".into() }, Marker { tick: 960, name: "After".into() }];
+        project.markers = vec![Marker { tick: 300, name: "In".into(), ..Marker::default() }, Marker { tick: 960, name: "After".into(), ..Marker::default() }];
         s
     }
 
@@ -1060,9 +1071,56 @@ mod tests {
         assert_eq!(run(&mut s, "transport.toMarker", json!({"delta": 1}))["tick"], 768.0);
         assert!(s.execute("transport.toMarker", &json!({"delta": 1})).is_err());
         assert_eq!(run(&mut s, "transport.toMarker", json!({"delta": -1}))["tick"], 384.0);
+        assert_eq!(run(&mut s, "marker.next", json!({}))["tick"], 768.0);
+        assert_eq!(run(&mut s, "marker.prev", json!({}))["tick"], 384.0);
+        assert!(s.execute("marker.prev", &json!({})).is_err(), "none before the first");
         run(&mut s, "marker.remove", json!({"marker": 0}));
         assert!(s.execute("marker.remove", &json!({"marker": 5})).is_err());
         assert_eq!(s.project.markers.len(), 1);
+    }
+
+    #[test]
+    fn loop_and_end_markers_shape_song_playback() {
+        let mut s = Session::default();
+        run(&mut s, "playlist.addClip", json!({"start": 0, "len": 3840}));
+        run(&mut s, "transport.mode", json!({"mode": "song"}));
+        let looped = |s: &Session| s.inspect()["transport"]["loop"].clone();
+        let range = |start: u32, end: u32| json!({"start": start, "end": end});
+        // A file from before markers had kinds loads them plain.
+        assert_eq!(serde_json::from_str::<Marker>(r#"{"tick": 5, "name": "old"}"#).unwrap().kind, MarkerKind::Plain);
+
+        // A loop marker sends playback back to the start of the song, or to the marker before it.
+        run(&mut s, "marker.add", json!({"tick": 1536, "name": "Again", "kind": "loop"}));
+        assert_eq!((looped(&s), s.loop_range), (range(0, 1536), None), "the region is the markers', not one the user set");
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "Verse"}));
+        assert_eq!(looped(&s), range(768, 1536));
+        // Two seconds from just before the marker are some 416 ticks at 130 BPM: past it, were it not for the loop.
+        let pos = s.with_renderer(|r| {
+            r.play();
+            r.seek(1400.0);
+            r.render(&mut vec![0.0; 2 * 2 * 48000]);
+            r.pos_ticks()
+        });
+        assert!((768.0..1536.0).contains(&pos), "{pos}");
+        // Past it the next loop marker counts; with none ahead the song plays through.
+        run(&mut s, "transport.stop", json!({}));
+        run(&mut s, "transport.seek", json!({"tick": 1600}));
+        assert_eq!(looped(&s), Value::Null);
+        run(&mut s, "marker.add", json!({"tick": 3072, "kind": "loop"}));
+        assert_eq!(looped(&s), range(1536, 3072));
+        // A marker made plain again loops nothing.
+        run(&mut s, "marker.set", json!({"marker": 2, "kind": "plain"}));
+        assert_eq!((looped(&s), s.project.markers[2].kind), (Value::Null, MarkerKind::Plain));
+
+        // An end marker is where the song ends: playback wraps or stops there and an export is that long.
+        assert_eq!(s.project.song_len(), 3840);
+        run(&mut s, "marker.set", json!({"marker": 2, "kind": "end"}));
+        assert_eq!((s.project.song_len(), s.inspect()["transport"]["song_ticks"].as_u64()), (3072, Some(3072)));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project.song_len(), 3840, "undo takes the end back");
+
+        assert!(matches!(s.execute("marker.add", &json!({"kind": "bridge"})), Err(Error::BadParam(_))));
+        assert!(matches!(s.execute("marker.set", &json!({"marker": 0, "kind": 7})), Err(Error::BadParam(_))));
     }
 
     #[test]

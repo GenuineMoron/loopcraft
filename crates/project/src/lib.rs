@@ -184,10 +184,24 @@ pub struct ProjectInfo {
     pub comments: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// What a time marker does to playback in song mode, besides naming its place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MarkerKind {
+    #[default]
+    Plain,
+    /// Playback that reaches it goes back to the marker before it, or to the start of the song.
+    Loop,
+    /// The song ends here, whatever lies after it ([`Project::song_len`]).
+    End,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Marker {
     pub tick: Tick,
     pub name: String,
+    #[serde(default)]
+    pub kind: MarkerKind,
 }
 
 /// What an automation clip drives. Curve values are 0..1 and map onto the target's own range
@@ -597,9 +611,17 @@ impl Project {
         bars.saturating_mul(bar)
     }
 
-    /// End of the last playlist clip.
+    /// Where the song ends: at its first end marker, else at the end of the last playlist clip.
     pub fn song_len(&self) -> Tick {
-        self.clips.iter().map(Clip::end).max().unwrap_or(0)
+        let ends_at = self.markers.iter().filter(|m| m.kind == MarkerKind::End && m.tick > 0).map(|m| m.tick).min();
+        ends_at.unwrap_or_else(|| self.clips.iter().map(Clip::end).max().unwrap_or(0))
+    }
+
+    /// The region (start, end) the loop marker ahead of `tick` makes playback go round: from the
+    /// marker before it (the start of the song without one) to it. `None` with no loop marker ahead.
+    pub fn marker_loop(&self, tick: f64) -> Option<(Tick, Tick)> {
+        let end = self.markers.iter().filter(|m| m.kind == MarkerKind::Loop && f64::from(m.tick) > tick).map(|m| m.tick).min()?;
+        Some((self.markers.iter().map(|m| m.tick).filter(|at| *at < end).max().unwrap_or(0), end))
     }
 
     /// Whether a channel is audible given every channel's mute and solo state.

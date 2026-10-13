@@ -28,6 +28,7 @@ bound on your machine.
 | <kbd>Ctrl</kbd>+<kbd>H</kbd> | Stop sound |
 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | Search the browser |
 | <kbd>Alt</kbd>+<kbd>T</kbd> | Add a time marker at the playhead |
+| <kbd>Alt</kbd>+<kbd>Right</kbd>, <kbd>Alt</kbd>+<kbd>Left</kbd> | Jump to the next, the previous time marker |
 | <kbd>F12</kbd> | Close all windows |
 
 Some keys belong to one window and are on that window's page: the piano roll's

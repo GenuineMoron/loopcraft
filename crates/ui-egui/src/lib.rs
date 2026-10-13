@@ -21,6 +21,7 @@ mod controllers;
 mod export;
 pub mod midi;
 mod mixer;
+mod patterns;
 #[cfg(test)]
 mod perf;
 mod piano;
@@ -35,6 +36,7 @@ mod settings;
 #[cfg(test)]
 mod tests_agent;
 pub mod theme;
+mod welcome;
 mod widgets;
 mod workspace;
 
@@ -921,6 +923,16 @@ impl LoopcraftApp {
                     }
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new("MIT OR Apache-2.0. The lettering is Roboto Condensed (SIL OFL 1.1).").color(t::TEXT_DIM()).small());
+                    ui.add_space(8.0);
+                    // What a bug report needs: the version, the system, the audio engine and the size of the project.
+                    let (button, _) = ui.allocate_exact_size(vec2(150.0, 24.0), Sense::hover());
+                    let hint = "Copies the version, the system and the state of the audio engine, for a bug report";
+                    if widgets::text_button(self, ui, "about.diagnostics", button, "Copy diagnostics", false, hint)
+                        && let Some(report) = self.exec("help.diagnostics", json!({}))
+                    {
+                        ui.ctx().copy_text(serde_json::to_string_pretty(&report).unwrap_or_default());
+                        self.notice = "Diagnostics copied".into();
+                    }
                 });
                 ui.add_space(8.0);
             },
@@ -1650,26 +1662,14 @@ impl LoopcraftApp {
                 self.exec("pattern.select", json!({"delta": -1}));
             }
             let name = row.slot(170.0, 0.0);
-            let resp = widgets::hit(self, ui, "pattern.picker", name, Sense::click(), "Pattern selector: click to pick");
+            let hint = "Pattern selector: click to pick. In the list, drag a pattern to another place, right-click it for more";
+            let resp = widgets::hit(self, ui, "pattern.picker", name, Sense::click(), hint);
             widgets::button_face(&p, name, &resp, t::RACK_BUTTON(), false);
             let label = project.patterns.get(self.session.pattern).map_or("", |pat| pat.name.as_str());
             let clip = p.with_clip_rect(name.shrink2(vec2(6.0, 0.0)));
             clip.text(name.center() + vec2(0.0, 1.0), Align2::CENTER_CENTER, label, t::display(13.5), egui::Color32::from_black_alpha(140));
             clip.text(name.center(), Align2::CENTER_CENTER, label, t::display(13.5), t::TEXT());
-            let mut pick = None;
-            egui::Popup::menu(&resp).show(|ui| {
-                for (i, pat) in project.patterns.iter().enumerate() {
-                    let item = ui.selectable_label(i == self.session.pattern, &pat.name);
-                    self.register(&format!("pattern.picker.{i}"), item.rect);
-                    if item.clicked() {
-                        pick = Some(i);
-                        ui.close();
-                    }
-                }
-            });
-            if let Some(i) = pick {
-                self.exec("pattern.select", json!({"pattern": i}));
-            }
+            patterns::picker(self, &resp);
             if widgets::icon_button(self, ui, "pattern.next", row.slot(20.0, 0.0), Icon::Right, false, t::TEXT(), "Next pattern").clicked() {
                 self.exec("pattern.select", json!({"delta": 1}));
             }
@@ -1893,6 +1893,7 @@ impl LoopcraftApp {
         pianotools::show(self, &ctx, ws, frame);
         audioedit::show(self, &ctx, ws, frame);
         autoedit::show(self, &ctx, ws, frame);
+        welcome::show(self, &ctx, ws, frame);
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {

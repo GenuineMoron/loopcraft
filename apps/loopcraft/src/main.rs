@@ -144,6 +144,8 @@ fn main() -> eframe::Result {
     session.keep_recent = true;
     // Started on nothing in particular: the last project, for a user who asked for that.
     let project = project.or_else(|| demo.is_none().then(loopcraft_engine::prefs::reopen).flatten());
+    // Started on no project at all: the welcome window, unless the user turned it off.
+    session.view.welcome = loopcraft_engine::prefs::welcome(project.is_some() || demo.is_some());
     let opened = match project {
         Some(path) => session.execute("file.open", &json!({"path": path})),
         None => match demo {

@@ -8,7 +8,7 @@
 
 use egui::{Align2, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use loopcraft_engine::Held;
-use loopcraft_project::{ClipSource, Project, TrackHeight};
+use loopcraft_project::{ClipSource, MarkerKind, Project, TrackHeight};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
@@ -663,7 +663,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let Some(command) = action {
         app.time_command(command);
     }
-    // Time markers: flags on the ruler. Click to jump there, double-click to rename, right-click to delete.
+    // Time markers: flags on the ruler, in the colour of what they do. Click to jump there,
+    // double-click to rename, right-click for the kind (`playlist.marker.menu.<kind>`) or to delete.
     for (i, marker) in project.markers.iter().enumerate() {
         let x = x_of(marker.tick as f32);
         if x < ruler.left() - 2.0 || x > ruler.right() {
@@ -677,20 +678,34 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             &format!("playlist.marker{i}"),
             flag,
             Sense::click(),
-            "Time marker: click to jump, double-click to rename, right-click to delete",
+            "Time marker: click to jump, double-click to rename, right-click for more",
         );
         let lit = widgets::hover(&p, &resp);
-        p.rect_filled(flag, 2.0, widgets::tint(t::ACCENT(), 0.25 * lit));
-        p.line_segment([pos2(x, ruler.top()), pos2(x, grid.bottom())], Stroke::new(1.0, t::ACCENT().gamma_multiply(0.45)));
+        let color = match marker.kind {
+            MarkerKind::Plain => t::ACCENT(),
+            MarkerKind::Loop => t::LED(),
+            MarkerKind::End => t::RECORD(),
+        };
+        p.rect_filled(flag, 2.0, widgets::tint(color, 0.25 * lit));
+        p.line_segment([pos2(x, ruler.top()), pos2(x, grid.bottom())], Stroke::new(1.0, color.gamma_multiply(0.45)));
         p.with_clip_rect(flag).text(flag.left_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, &marker.name, font(9.5), t::TEXT_DARK());
         if resp.double_clicked() {
             app.ask("Rename marker", &marker.name, "marker.set", json!({"marker": i}));
         } else if resp.clicked() {
             app.exec("transport.seek", json!({"tick": marker.tick}));
         }
-        if resp.secondary_clicked() {
-            app.exec("marker.remove", json!({"marker": i}));
-        }
+        resp.context_menu(|ui| {
+            for (kind, label) in [(MarkerKind::Plain, "Marker"), (MarkerKind::Loop, "Loop back from here"), (MarkerKind::End, "End the song here")] {
+                let button = egui::Button::new(label).selected(marker.kind == kind);
+                if widgets::menu_entry(app, ui, "playlist.marker.menu", json!(kind).as_str().unwrap_or_default(), button, true) {
+                    app.exec("marker.set", json!({"marker": i, "kind": kind}));
+                }
+            }
+            ui.separator();
+            if widgets::menu_item(app, ui, "playlist.marker.menu", "delete", "Delete", true) {
+                app.exec("marker.remove", json!({"marker": i}));
+            }
+        });
     }
 
     // Grid: what the pointer does depends on the tool; Ctrl+drag on empty space always selects.
