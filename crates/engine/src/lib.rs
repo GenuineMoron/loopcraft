@@ -21,6 +21,7 @@ pub mod bounce;
 pub mod catalog;
 mod chansettings;
 mod chanstate;
+pub mod clips;
 mod commands;
 pub mod composer;
 pub mod controllers;
@@ -60,6 +61,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         commands::CORE,
         autosave::COMMANDS,
         arrange::COMMANDS,
+        clips::COMMANDS,
         presets::COMMANDS,
         recording::COMMANDS,
         recopts::COMMANDS,

@@ -3,6 +3,10 @@
 //! command takes; the dialog edits those parameters in `Session::view.piano.dialog` (so `inspect`
 //! shows them) and Apply runs the command on what the piano roll's tools act on: the selected
 //! notes, else the time selection, else every note.
+//!
+//! The playlist's clip tools that take numbers (consolidating, a clip's pitch and stretch, chopping
+//! and stripping silence) use the same window: their commands are not `note.*`, the clip or clips
+//! they work on ride along as a fixed parameter, and Apply runs the command as the playlist does.
 
 use egui::{Rect, Ui, pos2, vec2};
 use loopcraft_engine::pianoroll::{Dialog, SHAPES};
@@ -45,6 +49,9 @@ const GRID: (&str, &str, Input) = ("grid", "Grid (ticks)", Input::Number(1.0, 38
 const SEED: (&str, &str, Input) = ("seed", "Seed", Input::Number(0.0, 9999.0, 1.0, 1.0));
 const LEVEL: (&str, &str, Input) = ("field", "Level", Input::Choice(&["velocity", "pan", "fine"]));
 const TIMING: f64 = 96.0;
+/// What a clip tool works on: handed over as the dialog opens, and not shown.
+const CLIP: (&str, &str, Input) = ("clip", "", Input::Fixed);
+const CLIPS: (&str, &str, Input) = ("clips", "", Input::Fixed);
 
 pub(crate) const TOOLS: &[Tool] = &[
     Tool {
@@ -107,6 +114,45 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool { id: "transpose", label: "Transpose", command: "note.transpose", fields: &[("semitones", "Semitones", Input::Number(-48.0, 48.0, 0.0, 1.0))] },
     Tool { id: "length", label: "Length", command: "note.setLength", fields: &[("len", "Ticks", Input::Number(1.0, TICKS, 24.0, 6.0))] },
     Tool { id: "fine", label: "Fine pitch", command: "note.fine", fields: &[("cents", "Cents", Input::Number(-100.0, 100.0, 0.0, 5.0))] },
+    Tool {
+        id: "consolidate",
+        label: "Consolidate to audio",
+        command: "playlist.consolidate",
+        fields: &[
+            CLIPS,
+            ("background", "", Input::Fixed),
+            ("tail", "Tail (seconds)", Input::Number(0.0, 60.0, 0.0, 0.5)),
+            ("effects", "Through effects", Input::Switch),
+        ],
+    },
+    Tool {
+        id: "clipPitch",
+        label: "Clip pitch and stretch",
+        command: "playlist.clipProps",
+        fields: &[
+            CLIP,
+            ("transpose", "Transpose (semitones)", Input::Number(-24.0, 24.0, 0.0, 1.0)),
+            ("fine", "Fine pitch (cents)", Input::Number(-100.0, 100.0, 0.0, 5.0)),
+            ("stretch", "Stretch (times)", Input::Number(0.25, 4.0, 1.0, 0.05)),
+        ],
+    },
+    Tool { id: "fitBars", label: "Fit to bars", command: "playlist.clipProps", fields: &[CLIP, ("bars", "Bars", Input::Number(1.0, 64.0, 1.0, 1.0))] },
+    Tool {
+        id: "chopClip",
+        label: "Chop at transients",
+        command: "playlist.chop",
+        fields: &[CLIP, ("sensitivity", "Sensitivity", Input::Number(0.0, 1.0, 0.5, 0.05))],
+    },
+    Tool {
+        id: "stripSilence",
+        label: "Strip silence",
+        command: "playlist.stripSilence",
+        fields: &[
+            CLIP,
+            ("threshold", "Threshold (dB)", Input::Number(-90.0, 0.0, -48.0, 1.0)),
+            ("min", "Shortest silence (ms)", Input::Number(10.0, 5000.0, 100.0, 10.0)),
+        ],
+    },
     Tool {
         id: PROPS,
         label: "Note properties",
@@ -188,11 +234,17 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     done = done.or_else(|| app.entered(ctx, id).then_some(true));
     // A command that refuses its parameters keeps the dialog open on the reason (in the hint bar).
     let closed = match done.filter(|_| open) {
+        Some(true) if on_clips(tool) => app.clip_command(tool.command, Value::Object(params.clone())).is_some(),
         Some(true) => app.note_tool(tool.command, Value::Object(params.clone())),
         Some(false) => true,
         None => !open,
     };
     app.session.view.piano.dialog = (!closed).then_some(Dialog { params, ..shown });
+}
+
+/// Whether the tool is one of the playlist's, on clips, not one of the piano roll's, on notes.
+fn on_clips(tool: &Tool) -> bool {
+    !tool.command.starts_with("note.")
 }
 
 /// Paints the dialog and applies what is clicked to `params`. Returns what its buttons said:
@@ -233,7 +285,10 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &m
 
     let foot = Rect::from_min_max(pos2(area.left(), area.bottom() - 24.0), area.max);
     let (target, buttons) = foot.split_left_right_at_x(foot.right() - 172.0);
+    let clips = params.get("clips").and_then(Value::as_array).map_or(1, Vec::len);
     let on = match app.note_targets() {
+        _ if on_clips(tool) && clips == 1 => "On the clip".to_string(),
+        _ if on_clips(tool) => format!("On the {clips} selected clips"),
         Some(notes) if app.piano.selected.is_empty() => format!("On the {} notes in the time selection", notes.len()),
         Some(notes) if notes.len() == 1 => "On the selected note".to_string(),
         Some(notes) => format!("On the {} selected notes", notes.len()),
@@ -241,8 +296,25 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &m
     };
     widgets::label(ui.painter(), target, &on, 12.0, t::TEXT_DIM());
     let (left, right) = buttons.split_left_right_at_fraction(0.5);
-    let leave = widgets::text_button(app, ui, "piano.dialog.cancel", left.shrink2(vec2(2.0, 0.0)), "Close", false, "Close without changing the notes (Escape)");
-    let go = widgets::text_button(app, ui, "piano.dialog.go", right.shrink2(vec2(2.0, 0.0)), "Apply", true, "Change the notes, as one step to undo (Enter)");
+    let what = if on_clips(tool) { "clips" } else { "notes" };
+    let leave = widgets::text_button(
+        app,
+        ui,
+        "piano.dialog.cancel",
+        left.shrink2(vec2(2.0, 0.0)),
+        "Close",
+        false,
+        &format!("Close without changing the {what} (Escape)"),
+    );
+    let go = widgets::text_button(
+        app,
+        ui,
+        "piano.dialog.go",
+        right.shrink2(vec2(2.0, 0.0)),
+        "Apply",
+        true,
+        &format!("Change the {what}, as one step to undo (Enter)"),
+    );
     if go { Some(true) } else { leave.then_some(false) }
 }
 

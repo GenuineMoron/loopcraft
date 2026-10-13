@@ -267,6 +267,13 @@ impl Env {
         }
     }
 
+    /// Skips the attack: the envelope is at full level from its first frame.
+    pub fn open(&mut self) {
+        if self.stage == Stage::Attack {
+            (self.level, self.stage) = (1.0, Stage::Decay);
+        }
+    }
+
     #[inline]
     pub fn done(&self) -> bool {
         self.stage == Stage::Done

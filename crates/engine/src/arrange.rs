@@ -135,7 +135,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("channel.selectUnused", "Select unused channels", "Tools/Select unused channels", "", "", select_unused),
 ];
 
-fn clip_at(s: &Session, p: &Value) -> Result<(usize, Clip)> {
+pub(crate) fn clip_at(s: &Session, p: &Value) -> Result<(usize, Clip)> {
     let i = need(p, "clip")? as usize;
     s.project.clips.get(i).cloned().map(|c| (i, c)).ok_or_else(|| missing("clip", i))
 }
@@ -153,17 +153,29 @@ fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
     if at <= clip.start || at >= clip.end() {
         return Err(Error::BadParam(format!("tick {at} is not inside the clip ({}–{})", clip.start, clip.end())));
     }
-    let clips = &mut s.edit().clips;
-    if let (Some(first), Some(head)) = (clips.get_mut(i), piece(&clip, 0, at)) {
+    let made = cut(s.edit(), i, &[at]);
+    Ok(json!({"clip": made.last()}))
+}
+
+/// Cuts clip `i` at each of the song ticks `cuts` (ascending) that lies inside it: the first part
+/// stays in the clip's place, the others join the end of the list, where they are returned.
+pub(crate) fn cut(project: &mut Project, i: usize, cuts: &[Tick]) -> Vec<usize> {
+    let Some(clip) = project.clips.get(i).cloned() else { return Vec::new() };
+    let inside = cuts.iter().copied().filter(|at| *at > clip.start && *at < clip.end());
+    let mut edges: Vec<Tick> = std::iter::once(clip.start).chain(inside).chain(std::iter::once(clip.end())).collect();
+    edges.dedup();
+    let mut parts = edges.windows(2).filter_map(|edge| piece(&clip, edge[0], edge[1]));
+    if let (Some(first), Some(head)) = (project.clips.get_mut(i), parts.next()) {
         *first = head;
     }
-    clips.extend(piece(&clip, at, Tick::MAX));
-    Ok(json!({"clip": clips.len() - 1}))
+    let made = project.clips.len();
+    project.clips.extend(parts);
+    (made..project.clips.len()).collect()
 }
 
 /// The part of a clip that lies in the song from `from` to `to`, if any. What is cut away is cut
 /// from the source as well (the rest plays what it played), and takes the fade at its end with it.
-fn piece(clip: &Clip, from: Tick, to: Tick) -> Option<Clip> {
+pub(crate) fn piece(clip: &Clip, from: Tick, to: Tick) -> Option<Clip> {
     let (start, end) = (clip.start.max(from), clip.end().min(to));
     let fade = |len: Tick, whole: bool| if whole { len } else { 0 };
     let audio = AudioProps { fade_in: fade(clip.audio.fade_in, start == clip.start), fade_out: fade(clip.audio.fade_out, end == clip.end()), ..clip.audio };
@@ -261,7 +273,7 @@ fn place(s: &mut Session, at: Tick, top: Option<usize>) -> Result<Vec<usize>> {
     Ok((from..clips.len()).collect())
 }
 
-fn playhead(s: &Session) -> Tick {
+pub(crate) fn playhead(s: &Session) -> Tick {
     s.with_renderer(|r| r.pos_ticks()).clamp(0.0, f64::from(MAX_TICK)) as Tick
 }
 
@@ -316,7 +328,7 @@ fn paste_clips(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The `track` parameter: a track the playlist has.
-fn track_at(s: &Session, p: &Value) -> Result<usize> {
+pub(crate) fn track_at(s: &Session, p: &Value) -> Result<usize> {
     let i = p.get("track").and_then(Value::as_u64).ok_or_else(|| Error::BadParam("'track' (index) is required".into()))? as usize;
     if i < s.project.tracks.len() { Ok(i) } else { Err(missing("track", i)) }
 }

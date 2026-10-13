@@ -455,14 +455,26 @@ impl Renderer {
     }
 
     /// Starts a voice on one of `channels` (the project's, with any automation applied) and hands
-    /// it back; `None` when the channel has nothing to play it with.
-    fn spawn(&mut self, channels: &[Channel], channel: usize, key: u8, vel: f32, pan: f32, delay: usize, gate: f64, skip_secs: f64) -> Option<&mut Voice> {
+    /// it back; `None` when the channel has nothing to play it with. `copy` is the stretched
+    /// audio of an audio clip with a stretch of its own, played in place of the channel's.
+    fn spawn(
+        &mut self,
+        channels: &[Channel],
+        channel: usize,
+        key: u8,
+        vel: f32,
+        pan: f32,
+        delay: usize,
+        gate: f64,
+        skip_secs: f64,
+        copy: Option<&Arc<AudioBuffer>>,
+    ) -> Option<&mut Voice> {
         if self.voices.len() >= MAX_VOICES {
             // Steal the oldest voice rather than drop the new note.
             self.voices.remove(0).reclaim(&mut self.spare);
         }
         // Stretched copies go by what the project stores, never by automation.
-        let stretched = self.stretched.get(&self.project.channels.get(channel)?.plugin, &self.bank, sane_tempo(self.project.tempo));
+        let stretched = copy.or_else(|| self.stretched.get(&self.project.channels.get(channel)?.plugin, &self.bank, sane_tempo(self.project.tempo)));
         let (ch, sr) = (channels.get(channel)?, self.sample_rate);
         let mut v = Voice::start(channel, ch, &self.bank, stretched, sr, key, vel, pan, delay, gate, skip_secs, &mut self.spare)?;
         // A closed hat cuts off the open hats of its kit that ring as it starts, in whichever
@@ -546,7 +558,7 @@ impl Renderer {
         for v in self.voices.iter_mut().filter(held).take(if max > 0 { over } else { 0 }) {
             v.choke(at);
         }
-        if let Some(v) = self.spawn(channels, e.channel, e.key, e.vel, e.pan, at, gate, 0.0) {
+        if let Some(v) = self.spawn(channels, e.channel, e.key, e.vel, e.pan, at, gate, 0.0, None) {
             if e.fine != 0.0 {
                 v.tune(e.fine);
             }
@@ -592,15 +604,30 @@ impl Renderer {
                                 let (left, props) = ((end - from) / tps, clip.audio);
                                 // Under a tempo curve the clip has a copy of its own, made along the curve.
                                 let own = self.stretched.clip(channel, clip, from - start).map(|(copy, secs)| (copy.clone(), secs));
-                                let mut voice =
-                                    self.spawn(channels, ch, root, 1.0, 0.0, delay(from), left, (from - start + offset) / tps / f64::from(self.sample_rate));
+                                // A clip with a stretch of its own plays its own copy, from as far in as the clip is.
+                                let stretched = project.channels.get(ch).filter(|_| props.stretched());
+                                let copy = stretched.and_then(|c| self.stretched.own(&c.plugin, &self.bank, &props, sane_tempo(project.tempo))).cloned();
+                                // One that is only repitched runs through its sample that much faster.
+                                let repitched = !props.stretched() && props.pitch() != 1.0;
+                                let mut into = (from - start + offset) / tps / f64::from(self.sample_rate);
+                                if repitched {
+                                    into *= props.pitch();
+                                }
+                                let mut voice = self.spawn(channels, ch, root, 1.0, 0.0, delay(from), left, into, copy.as_ref());
                                 if let (Some(v), Some((copy, secs))) = (voice.as_deref_mut(), own) {
                                     v.play_copy(copy, secs);
+                                }
+                                if let Some(v) = voice.as_deref_mut().filter(|_| repitched) {
+                                    v.tune(props.transpose + props.fine / 100.0);
+                                }
+                                if let Some(v) = voice.as_deref_mut().filter(|_| starts_now && props.frozen != 0) {
+                                    v.open();
                                 }
                                 // A plain clip leaves its voice as any note's.
                                 if let Some(v) = voice.filter(|_| props != Default::default()) {
                                     let fades = (f64::from(props.fade_in) / tps, f64::from(props.fade_out) / tps);
-                                    v.shape(db_to_gain(props.gain.clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1)), fades, (from - start) / tps, left, props.reversed);
+                                    let gain = db_to_gain(props.gain.clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1));
+                                    v.shape(gain, fades, (props.curve_in, props.curve_out), (from - start) / tps, left, props.reversed);
                                 }
                             }
                         }
@@ -1022,6 +1049,8 @@ mod tests_batch3;
 mod tests_channel;
 #[cfg(test)]
 mod tests_clipprops;
+#[cfg(test)]
+mod tests_clips2;
 #[cfg(test)]
 mod tests_exact;
 #[cfg(test)]

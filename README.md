@@ -94,7 +94,9 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   clip's menu) to select part of it, audition it, and trim, delete, silence, fade, reverse, normalise,
   change gain, remove DC offset, crossfade a seamless loop or mix to mono. Every edit is a new WAV beside
   the project, so your own files are never changed and undo brings the old sound back. Audio clips have
-  their own gain, fades (drag the handles at their top corners) and reverse.
+  their own gain, fades (straight, equal power or S-curve; drag the handles at their top corners), reverse, pitch and
+  time-stretch (Shift-drag the end), crossfade into each other, slip under their edges (Ctrl+Alt-drag), and can be
+  chopped at their transients or stripped of silence.
 - **Arrange a song** in the playlist: place patterns and audio clips (drawn with their waveforms), drag
   them between tracks, resize them from either edge (Alt leaves the grid), Shift-drag a copy, Ctrl-click
   to slice, insert or delete space, and drop named time markers on the ruler (a marker can loop the song back or end it). Draw, paint, delete, mute,
@@ -148,7 +150,8 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
 - **Files:** save and reopen projects, or pack one with its samples into a single zip. Export WAV,
   FLAC or MP3 (the same code as playback, so the file is what you heard), stems per mixer track or channel, or MIDI, from an export dialog with sample rate, bit depth or bitrate, dither,
   tail and normalise options. Exports and bounces render in the background, with progress and Cancel, while you
-  go on working; a cancelled one leaves no file. Consolidate clips of the playlist to one audio clip in place; import
+  go on working; a cancelled one leaves no file. Consolidate clips of the playlist to one audio clip in place (with a tail for what rings on), or freeze a whole
+  track to audio and unfreeze it later; import
   MIDI and audio; drop files on the window. Render a pattern to an audio clip, and start new projects
   from six starter templates or your own. Four demo songs show how it is all used.
 - **Nothing lost:** undo everything, or jump to any step in the history list; unsaved work is kept in a recovery copy and offered back after a

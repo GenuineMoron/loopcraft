@@ -92,7 +92,7 @@ fn everything() -> (Project, Arc<SampleBank>) {
         source,
         muted: false,
         group: 0,
-        audio: AudioProps { gain: 6.0, fade_in: 10, fade_out: 10, reversed: track % 2 == 1 },
+        audio: AudioProps { gain: 6.0, fade_in: 10, fade_out: 10, reversed: track % 2 == 1, ..AudioProps::default() },
     };
     let sampler = p.channels.iter().find(|c| c.plugin.kind == PluginKind::Sampler).map_or(0, |c| c.id);
     p.clips.extend([
