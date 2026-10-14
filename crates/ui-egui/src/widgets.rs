@@ -2,7 +2,8 @@
 //! automation id (so agents can find and click it) and its hint-bar text. The painting helpers
 //! ([`raised`], [`sunken`], [`shade`]) give controls their depth: a top-lit gradient, a highlight
 //! along the upper edge and a dark outline for things that stand out; an inner shadow for things
-//! set into the panel.
+//! set into the panel. In a flat theme ([`t::flat`], Charcoal) the same helpers draw rounded faces
+//! with a hairline edge, and only what is on is lit, in the accent ([`lit`]).
 
 use egui::accesskit::{Node, Role};
 use egui::{Align2, Color32, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -273,10 +274,51 @@ pub fn shade(p: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
     p.add(shade_shape(rect, top, bottom));
 }
 
+/// The corner of a flat face that `radius` asks for: a key's or a small part's, never more than
+/// half the face.
+fn flat_radius(rect: Rect, radius: f32) -> f32 {
+    (if radius >= 3.0 { t::radius() } else { t::radius_small() }).min(rect.width().min(rect.height()) / 2.0)
+}
+
+/// A rounded face shading from `top` to `bottom`: solid corners, the gradient between them.
+pub fn gradient(p: &egui::Painter, rect: Rect, radius: f32, top: Color32, bottom: Color32) {
+    let r = radius.min(rect.height() / 2.0);
+    p.rect_filled(rect, r, bottom);
+    p.rect_filled(Rect::from_min_size(rect.min, vec2(rect.width(), r * 2.0)), egui::CornerRadius { nw: r as u8, ne: r as u8, sw: 0, se: 0 }, top);
+    let middle = Rect::from_x_y_ranges(rect.x_range(), rect.top() + r..=rect.bottom() - r);
+    if middle.height() > 0.5 {
+        shade(p, middle, top, bottom);
+    }
+}
+
+/// The accent's highlight: the top of what is lit, and what is lit under the pointer.
+pub fn accent_light() -> Color32 {
+    tint(t::ACCENT(), 0.5)
+}
+
+/// A face that is on: flat, the accent, lighter towards the top, and lighter still under the
+/// pointer; in the tactile themes, an accent key.
+pub fn lit(p: &egui::Painter, rect: Rect, radius: f32, near: f32) {
+    if !t::flat() {
+        raised(p, rect, radius, tint(t::ACCENT(), 0.14 * near), false);
+        return;
+    }
+    let (main, light) = (t::ACCENT(), accent_light());
+    let top = mix(mix(light, main, 0.45), light, near);
+    gradient(p, rect, flat_radius(rect, radius), top, mix(main, light, 0.35 * near));
+}
+
 /// A key standing out of the panel, the way hardware buttons do: a contact shadow underneath,
 /// a dark seam around it, a face lit from above with a bright upper edge and a shaded lower one.
-/// `pressed` pushes it in: the shadow goes and the light reverses.
+/// `pressed` pushes it in: the shadow goes and the light reverses. Flat (Charcoal), it is a
+/// rounded face with a hairline just inside its edge, a shade darker while pressed.
 pub fn raised(p: &egui::Painter, rect: Rect, radius: f32, color: Color32, pressed: bool) {
+    if t::flat() {
+        let (r, face) = (flat_radius(rect, radius), if pressed { tint(color, -0.06) } else { color });
+        p.rect_filled(rect, r, face);
+        p.rect_stroke(rect, r, line(mix(face, t::HAIRLINE(), 0.45)), StrokeKind::Inside);
+        return;
+    }
     if !pressed {
         p.rect_filled(rect.translate(vec2(0.0, 1.5)), radius, Color32::from_black_alpha(64));
     }
@@ -296,8 +338,12 @@ pub fn raised(p: &egui::Painter, rect: Rect, radius: f32, color: Color32, presse
 }
 
 /// The shapes of a recess cut into the panel: a dark well, the shadow its upper lip casts into
-/// it, a seam, and light catching the lower lip.
+/// it, a seam, and light catching the lower lip. Flat, a well with an outline a little darker.
 pub fn sunken_shapes(rect: Rect, radius: f32, color: Color32) -> Vec<Shape> {
+    if t::flat() {
+        let r = flat_radius(rect, radius);
+        return vec![Shape::rect_filled(rect, r, color), Shape::rect_stroke(rect, r, line(tint(color, -0.22)), StrokeKind::Inside)];
+    }
     let inner = rect.shrink(1.0);
     let lip = Rect::from_min_size(inner.min, vec2(inner.width(), 6.0f32.min(inner.height())));
     vec![
@@ -321,26 +367,10 @@ pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, d
     let p = ui.painter();
     let (c, r) = (rect.center(), rect.width().min(rect.height()) * 0.5 - 1.0);
     let near = hover(p, &resp);
-    let body = tint(t::KNOB(), 0.16 * near);
-    p.circle_filled(c + vec2(0.0, 2.0), r + 0.5, Color32::from_black_alpha(85));
-    p.circle_filled(c, r, t::BORDER());
-    // Bezel: bright where the light lands, dark underneath.
-    p.circle_filled(c, r - 1.0, tint(body, -0.38));
-    p.circle_filled(c - vec2(0.0, 0.9), r - 1.3, tint(body, 0.34));
-    // Cap, dished: darker towards the lower rim, a soft sheen above centre.
-    let cap = r - 2.4;
-    p.circle_filled(c, cap, tint(body, -0.16));
-    p.circle_filled(c - vec2(0.0, cap * 0.1), cap * 0.92, body);
-    p.circle_filled(c - vec2(cap * 0.16, cap * 0.3), cap * 0.46, tint(body, 0.12));
-    let angle = (-225.0 + value.clamp(0.0, 1.0) * 270.0).to_radians();
-    let dir = vec2(angle.cos(), angle.sin());
-    p.line_segment([c + dir * (cap * 0.3) + vec2(0.0, 0.8), c + dir * (cap - 0.5) + vec2(0.0, 0.8)], Stroke::new(2.0, Color32::from_black_alpha(90)));
-    p.line_segment([c + dir * (cap * 0.3), c + dir * (cap - 0.5)], Stroke::new(1.8, t::KNOB_MARK()));
-    // While the pointer is on it, the knob shows its travel as a lit arc around the bezel.
-    if near > 0.02 {
-        let sweep = |v: f32| (-225.0 + v * 270.0).to_radians();
-        let arc: Vec<Pos2> = (0..=18).map(|i| sweep(value.clamp(0.0, 1.0) * i as f32 / 18.0)).map(|a| c + vec2(a.cos(), a.sin()) * (r + 1.5)).collect();
-        p.add(Shape::line(arc, Stroke::new(1.5, t::ACCENT().gamma_multiply(near))));
+    if t::flat() {
+        flat_knob(p, c, r, value, (default - 0.5).abs() < 1e-3, near);
+    } else {
+        tactile_knob(p, c, r, value, near);
     }
     access(app, ui, resp.id, |node| focus::slider(node, value, None));
     if resp.double_clicked() {
@@ -352,6 +382,58 @@ pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, d
     drag_amount(ui, &resp, 140.0).map(|d| (value + d).clamp(0.0, 1.0))
 }
 
+/// The point at `value` (0..1) of a knob's travel, `radius` out from `c`: from lower left round
+/// over the top to lower right, three quarters of a turn.
+fn travel(c: Pos2, radius: f32, value: f32) -> Pos2 {
+    let angle = (-225.0 + value.clamp(0.0, 1.0) * 270.0).to_radians();
+    c + vec2(angle.cos(), angle.sin()) * radius
+}
+
+/// The arc of a knob's travel from `from` to `to` (0..1).
+fn arc(c: Pos2, radius: f32, from: f32, to: f32, stroke: Stroke) -> Shape {
+    let steps = ((to - from).abs() * 24.0).ceil().max(2.0) as usize;
+    Shape::line((0..=steps).map(|i| travel(c, radius, from + (to - from) * i as f32 / steps as f32)).collect(), stroke)
+}
+
+/// A flat knob: its travel as a dark ring with the value lit along it (from the middle when it
+/// is `bipolar`), round a disc with a pointer.
+fn flat_knob(p: &egui::Painter, c: Pos2, r: f32, value: f32, bipolar: bool, near: f32) {
+    let w = (r * 0.16).clamp(1.6, 2.6);
+    p.add(arc(c, r - w / 2.0, 0.0, 1.0, Stroke::new(w, tint(t::TOOLBAR_LINE(), -0.1))));
+    let from = if bipolar { 0.5 } else { 0.0 };
+    if (value - from).abs() > 0.01 {
+        p.add(arc(c, r - w / 2.0, from, value, Stroke::new(w, t::ACCENT())));
+    }
+    let disc = r - w - 1.5;
+    let body = mix(t::KNOB(), t::HAIRLINE(), 0.35 * near);
+    p.circle_filled(c, disc, tint(body, -0.18));
+    p.circle_filled(c - vec2(0.0, disc * 0.12), disc * 0.88, tint(body, 0.06));
+    let pointer = Stroke::new((disc * 0.22).clamp(1.4, 2.2), mix(t::KNOB_MARK(), Color32::WHITE, near));
+    p.line_segment([travel(c, disc * 0.25, value), travel(c, disc - 1.5, value)], pointer);
+}
+
+/// A knob drawn as hardware: a shadow on the panel, a bezel lit from above, a dished cap and a
+/// white pointer; its travel lights as an arc round the bezel while the pointer is on it.
+fn tactile_knob(p: &egui::Painter, c: Pos2, r: f32, value: f32, near: f32) {
+    let body = tint(t::KNOB(), 0.16 * near);
+    p.circle_filled(c + vec2(0.0, 2.0), r + 0.5, Color32::from_black_alpha(85));
+    p.circle_filled(c, r, t::BORDER());
+    // Bezel: bright where the light lands, dark underneath.
+    p.circle_filled(c, r - 1.0, tint(body, -0.38));
+    p.circle_filled(c - vec2(0.0, 0.9), r - 1.3, tint(body, 0.34));
+    // Cap, dished: darker towards the lower rim, a soft sheen above centre.
+    let cap = r - 2.4;
+    p.circle_filled(c, cap, tint(body, -0.16));
+    p.circle_filled(c - vec2(0.0, cap * 0.1), cap * 0.92, body);
+    p.circle_filled(c - vec2(cap * 0.16, cap * 0.3), cap * 0.46, tint(body, 0.12));
+    let (inner, outer) = (travel(c, cap * 0.3, value), travel(c, cap - 0.5, value));
+    p.line_segment([inner + vec2(0.0, 0.8), outer + vec2(0.0, 0.8)], Stroke::new(2.0, Color32::from_black_alpha(90)));
+    p.line_segment([inner, outer], Stroke::new(1.8, t::KNOB_MARK()));
+    if near > 0.02 {
+        p.add(arc(c, r + 1.5, 0.0, value, Stroke::new(1.5, t::ACCENT().gamma_multiply(near))));
+    }
+}
+
 /// Paints an indicator lamp set into the panel: a socket whose lower lip catches the light, and
 /// a lens that glows and shows a highlight when lit.
 pub fn light(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, on: bool) {
@@ -360,6 +442,20 @@ pub fn light(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, on: b
 
 /// [`light`] at any brightness: `level` is 0 (off) to 1 (lit), for a lamp that fades.
 pub fn lamp(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, level: f32) {
+    lamp_near(p, center, radius, color, level, 0.0);
+}
+
+/// [`lamp`] with the pointer `near` it (0..1). Flat, a lamp is a small rounded square: a dark rim,
+/// and inside it the colour, lighter at the top, or the unlit tone.
+fn lamp_near(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, level: f32, near: f32) {
+    if t::flat() {
+        let outer = Rect::from_center_size(center, egui::Vec2::splat(radius * 2.0 + 2.0));
+        let corner = (radius * 0.45).max(2.0);
+        p.rect_filled(outer, corner, mix(tint(t::TOOLBAR_LINE(), -0.2), tint(t::HAIRLINE(), 0.15), near));
+        let (off, level) = (t::LED_OFF(), level.clamp(0.0, 1.0));
+        gradient(p, outer.shrink(1.0), corner - 1.0, mix(off, tint(color, 0.45), level), mix(off, color, level));
+        return;
+    }
     p.circle_filled(center + vec2(0.0, 0.9), radius + 2.0, Color32::from_white_alpha(36));
     p.circle_filled(center, radius + 1.8, tint(t::BORDER(), -0.3));
     if level > 0.0 {
@@ -387,10 +483,10 @@ pub fn led(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, on: bool, hint
     let radius = rect.width().min(rect.height()) * 0.5 - 2.5;
     // A ring wakes around the lamp under the pointer; pressing dims it for an instant.
     let near = hover(p, &resp);
-    if near > 0.02 {
+    if near > 0.02 && !t::flat() {
         p.circle_stroke(rect.center(), radius + 3.0, Stroke::new(1.0, t::TEXT().gamma_multiply(0.5 * near)));
     }
-    light(p, rect.center(), if resp.is_pointer_button_down_on() { radius - 0.7 } else { radius }, t::LED(), on);
+    lamp_near(p, rect.center(), if resp.is_pointer_button_down_on() { radius - 0.7 } else { radius }, t::LED(), f32::from(on), near);
     resp
 }
 
@@ -418,6 +514,25 @@ pub enum Icon {
     Slice,
     Select,
     Follow,
+    Keyboard,
+    StepEdit,
+    Cut,
+    Mic,
+    Help,
+    Save,
+    Export,
+    Info,
+    Hourglass,
+    Stopwatch,
+    Blend,
+    Loop,
+    Magnet,
+    Settings,
+    Wave,
+    File,
+    Speaker,
+    Folder,
+    Plug,
 }
 
 pub use loopcraft_engine::views::Tool;
@@ -471,113 +586,239 @@ pub fn tool_cursor(ui: &Ui, pos: Pos2, tool: Tool) {
     icon(&p, tool_icon(tool), rect, t::TEXT());
 }
 
+/// Paints `icon` to fit `rect`. The transport's play, stop and record are solid; every other
+/// glyph is line art, a stroke of 1.5 px with round ends, drawn in a square from -1 to 1.
 pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
     let (c, s) = (rect.center(), rect.width().min(rect.height()) * 0.5);
     let at = |x: f32, y: f32| pos2(c.x + x * s, c.y + y * s);
     let stroke = Stroke::new(1.5, color);
-    let bar = |x0: f32, y0: f32, x1: f32, y1: f32| {
-        p.rect_filled(Rect::from_min_max(at(x0, y0), at(x1, y1)), 1.0, color);
-    };
     let poly = |pts: &[Pos2]| {
         p.add(Shape::convex_polygon(pts.to_vec(), color, Stroke::NONE));
     };
-    let seg = |a: Pos2, b: Pos2| {
-        p.line_segment([a, b], stroke);
+    // An open line through the points, its ends rounded off.
+    let path = |pts: &[(f32, f32)]| {
+        let pts: Vec<Pos2> = pts.iter().map(|(x, y)| at(*x, *y)).collect();
+        for end in [pts.first(), pts.last()].into_iter().flatten() {
+            p.circle_filled(*end, stroke.width / 2.0, color);
+        }
+        p.add(Shape::line(pts, stroke));
+    };
+    let closed = |pts: &[(f32, f32)]| {
+        p.add(Shape::closed_line(pts.iter().map(|(x, y)| at(*x, *y)).collect(), stroke));
+    };
+    let frame = |x0: f32, y0: f32, x1: f32, y1: f32, round: f32| {
+        p.rect_stroke(Rect::from_min_max(at(x0, y0), at(x1, y1)), round * s, stroke, StrokeKind::Middle);
+    };
+    let ring = |x: f32, y: f32, r: f32| {
+        p.circle_stroke(at(x, y), r * s, stroke);
+    };
+    let dot = |x: f32, y: f32| {
+        p.circle_filled(at(x, y), 1.1, color);
+    };
+    // An arc round (x, y), from one angle to another in turns clockwise from three o'clock.
+    let bend = |x: f32, y: f32, r: f32, from: f32, to: f32| {
+        let pts: Vec<(f32, f32)> =
+            (0..=12).map(|i| std::f32::consts::TAU * (from + (to - from) * i as f32 / 12.0)).map(|a| (x + r * a.cos(), y + r * a.sin())).collect();
+        path(&pts);
     };
     match icon {
         Icon::Play => poly(&[at(-0.45, -0.6), at(0.6, 0.0), at(-0.45, 0.6)]),
-        Icon::Left => poly(&[at(0.35, -0.5), at(-0.4, 0.0), at(0.35, 0.5)]),
-        Icon::Right => poly(&[at(-0.35, -0.5), at(0.4, 0.0), at(-0.35, 0.5)]),
-        Icon::Stop => bar(-0.5, -0.5, 0.5, 0.5),
+        Icon::Stop => {
+            p.rect_filled(Rect::from_min_max(at(-0.5, -0.5), at(0.5, 0.5)), 1.5, color);
+        }
         Icon::Record => {
             p.circle_filled(c, s * 0.55, color);
         }
+        Icon::Left => path(&[(0.25, -0.5), (-0.25, 0.0), (0.25, 0.5)]),
+        Icon::Right => path(&[(-0.25, -0.5), (0.25, 0.0), (-0.25, 0.5)]),
+        // Clips laid along two tracks.
         Icon::Playlist => {
-            bar(-0.7, -0.6, 0.2, -0.3);
-            bar(-0.2, -0.15, 0.7, 0.15);
-            bar(-0.7, 0.3, -0.1, 0.6);
+            frame(-0.85, -0.7, 0.15, -0.1, 0.12);
+            frame(-0.15, 0.1, 0.85, 0.7, 0.12);
         }
+        // An octave of keys.
         Icon::PianoRoll => {
-            p.rect_stroke(Rect::from_min_max(at(-0.7, -0.6), at(0.7, 0.6)), 1.0, stroke, StrokeKind::Inside);
-            for x in [-0.25, 0.2] {
-                bar(x - 0.12, -0.6, x + 0.12, 0.1);
+            frame(-0.8, -0.7, 0.8, 0.7, 0.15);
+            for x in [-0.27, 0.27] {
+                path(&[(x, 0.05), (x, 0.7)]);
+                p.rect_filled(Rect::from_min_max(at(x - 0.13, -0.7), at(x + 0.13, 0.05)), 1.0, color);
             }
         }
+        // Channels, each with its light and its row of steps.
         Icon::Rack => {
-            for y in [-0.5, 0.0, 0.5] {
-                for x in [-0.55, 0.0, 0.55] {
-                    bar(x - 0.17, y - 0.14, x + 0.17, y + 0.14);
-                }
+            for y in [-0.55, 0.0, 0.55] {
+                ring(-0.62, y, 0.17);
+                path(&[(-0.25, y), (0.82, y)]);
             }
         }
+        // Three faders.
         Icon::Mixer => {
-            for (x, y) in [(-0.5, 0.2), (0.0, -0.3), (0.5, 0.05)] {
-                p.line_segment([at(x, -0.7), at(x, 0.7)], Stroke::new(1.0, color));
-                bar(x - 0.2, y - 0.14, x + 0.2, y + 0.14);
+            for (x, y) in [(-0.55, 0.25), (0.0, -0.3), (0.55, 0.1)] {
+                path(&[(x, -0.8), (x, 0.8)]);
+                path(&[(x - 0.22, y), (x + 0.22, y)]);
             }
         }
-        Icon::Browser => {
-            for y in [-0.5, 0.0, 0.5] {
-                bar(-0.7, y - 0.1, -0.45, y + 0.1);
-                bar(-0.25, y - 0.1, 0.7, y + 0.1);
-            }
-        }
+        Icon::Browser | Icon::Folder => closed(&[(-0.85, -0.6), (-0.3, -0.6), (-0.12, -0.38), (0.85, -0.38), (0.85, 0.68), (-0.85, 0.68)]),
         Icon::Metronome => {
-            p.add(Shape::closed_line(vec![at(-0.25, -0.7), at(0.25, -0.7), at(0.6, 0.7), at(-0.6, 0.7)], stroke));
-            p.line_segment([at(0.0, 0.45), at(0.45, -0.5)], stroke);
+            closed(&[(-0.25, -0.75), (0.25, -0.75), (0.6, 0.75), (-0.6, 0.75)]);
+            path(&[(0.0, 0.42), (0.48, -0.5)]);
         }
+        // An arc over the top with the head of an arrow where it lands.
         Icon::Undo | Icon::Redo => {
-            // An arc over the top with an arrowhead where it lands.
             let side = if icon == Icon::Undo { -1.0 } else { 1.0 };
-            let arc: Vec<Pos2> =
-                (0..=12).map(|i| std::f32::consts::PI * (1.0 + i as f32 / 12.0)).map(|a| at(-side * 0.55 * a.cos(), 0.2 + 0.6 * a.sin())).collect();
-            p.add(Shape::line(arc, stroke));
-            poly(&[at(side * 0.95, 0.05), at(side * 0.2, 0.05), at(side * 0.58, 0.7)]);
+            let pts: Vec<(f32, f32)> =
+                (0..=12).map(|i| std::f32::consts::PI * (1.0 + i as f32 / 12.0)).map(|a| (-side * 0.55 * a.cos(), 0.25 + 0.6 * a.sin())).collect();
+            path(&pts);
+            path(&[(side * 0.92, 0.0), (side * 0.55, 0.3), (side * 0.2, -0.02)]);
         }
         Icon::Panic => {
-            p.circle_stroke(c, s * 0.75, stroke);
-            p.line_segment([at(-0.5, -0.5), at(0.5, 0.5)], stroke);
+            ring(0.0, 0.0, 0.75);
+            path(&[(-0.5, -0.5), (0.5, 0.5)]);
         }
         Icon::Plus => {
-            bar(-0.5, -0.09, 0.5, 0.09);
-            bar(-0.09, -0.5, 0.09, 0.5);
+            path(&[(-0.6, 0.0), (0.6, 0.0)]);
+            path(&[(0.0, -0.6), (0.0, 0.6)]);
         }
         // A pencil, point down.
         Icon::Draw => {
-            p.add(Shape::closed_line(vec![at(0.4, -0.8), at(0.8, -0.4), at(-0.25, 0.65), at(-0.8, 0.8), at(-0.65, 0.25)], stroke));
-            seg(at(-0.65, 0.25), at(-0.25, 0.65));
+            closed(&[(0.4, -0.8), (0.8, -0.4), (-0.25, 0.65), (-0.8, 0.8), (-0.65, 0.25)]);
+            path(&[(-0.65, 0.25), (-0.25, 0.65)]);
         }
         Icon::Paint => brush(p, rect, color),
         Icon::Delete => {
-            seg(at(-0.6, -0.6), at(0.6, 0.6));
-            seg(at(-0.6, 0.6), at(0.6, -0.6));
+            path(&[(-0.6, -0.6), (0.6, 0.6)]);
+            path(&[(-0.6, 0.6), (0.6, -0.6)]);
         }
         // A loudspeaker, crossed out.
         Icon::Mute => {
-            p.add(Shape::closed_line(vec![at(-0.9, -0.25), at(-0.5, -0.25), at(-0.05, -0.7), at(-0.05, 0.7), at(-0.5, 0.25), at(-0.9, 0.25)], stroke));
-            seg(at(0.3, -0.3), at(0.9, 0.3));
-            seg(at(0.3, 0.3), at(0.9, -0.3));
+            closed(&[(-0.9, -0.25), (-0.5, -0.25), (-0.05, -0.7), (-0.05, 0.7), (-0.5, 0.25), (-0.9, 0.25)]);
+            path(&[(0.3, -0.3), (0.9, 0.3)]);
+            path(&[(0.3, 0.3), (0.9, -0.3)]);
         }
         // A clip or a note cut in two by a blade.
         Icon::Slice => {
-            bar(-0.9, -0.3, -0.3, 0.3);
-            bar(0.3, -0.3, 0.9, 0.3);
-            seg(at(0.0, -0.85), at(0.0, 0.85));
+            frame(-0.9, -0.3, -0.3, 0.3, 0.1);
+            frame(0.3, -0.3, 0.9, 0.3, 0.1);
+            path(&[(0.0, -0.85), (0.0, 0.85)]);
         }
         // The corners of a selection box.
         Icon::Select => {
             for (x, y) in [(-0.8, -0.65), (0.8, -0.65), (0.8, 0.65), (-0.8, 0.65)] {
-                seg(at(x, y), at(x * 0.35, y));
-                seg(at(x, y), at(x, y * 0.25));
+                path(&[(x * 0.35, y), (x, y), (x, y * 0.25)]);
             }
         }
         // A playhead with an arrow running after it.
         Icon::Follow => {
             poly(&[at(-0.95, -0.85), at(-0.25, -0.85), at(-0.6, -0.3)]);
-            seg(at(-0.6, -0.3), at(-0.6, 0.85));
-            seg(at(-0.1, 0.3), at(0.9, 0.3));
-            seg(at(0.5, -0.1), at(0.9, 0.3));
-            seg(at(0.5, 0.7), at(0.9, 0.3));
+            path(&[(-0.6, -0.3), (-0.6, 0.85)]);
+            path(&[(-0.1, 0.3), (0.9, 0.3)]);
+            path(&[(0.5, -0.1), (0.9, 0.3), (0.5, 0.7)]);
+        }
+        // The computer keyboard: a row of keys over the space bar.
+        Icon::Keyboard => {
+            frame(-0.9, -0.6, 0.9, 0.6, 0.18);
+            for x in [-0.5, -0.17, 0.17, 0.5] {
+                dot(x, -0.15);
+            }
+            path(&[(-0.42, 0.25), (0.42, 0.25)]);
+        }
+        // A grid of steps.
+        Icon::StepEdit => {
+            for y in [-0.6, 0.0, 0.6] {
+                for x in [-0.6, 0.0, 0.6] {
+                    dot(x, y);
+                }
+            }
+        }
+        Icon::Cut => {
+            ring(-0.42, 0.52, 0.24);
+            ring(0.42, 0.52, 0.24);
+            path(&[(-0.28, 0.33), (0.45, -0.8)]);
+            path(&[(0.28, 0.33), (-0.45, -0.8)]);
+        }
+        Icon::Mic => {
+            frame(-0.28, -0.85, 0.28, 0.2, 0.28);
+            bend(0.0, -0.1, 0.55, 0.0, 0.5);
+            path(&[(0.0, 0.45), (0.0, 0.85)]);
+            path(&[(-0.32, 0.85), (0.32, 0.85)]);
+        }
+        Icon::Help => {
+            ring(0.0, 0.0, 0.85);
+            path(&[(-0.28, -0.25), (-0.2, -0.45), (0.0, -0.52), (0.2, -0.45), (0.28, -0.27), (0.14, -0.08), (0.0, 0.02), (0.0, 0.16)]);
+            dot(0.0, 0.42);
+        }
+        // A disk: its shutter and its label.
+        Icon::Save => {
+            closed(&[(-0.8, -0.8), (0.5, -0.8), (0.8, -0.5), (0.8, 0.8), (-0.8, 0.8)]);
+            path(&[(-0.4, -0.8), (-0.4, -0.38), (0.3, -0.38), (0.3, -0.8)]);
+            ring(0.0, 0.3, 0.22);
+        }
+        // A page with an arrow leaving it.
+        Icon::Export => {
+            path(&[(0.35, -0.1), (0.35, -0.45), (0.0, -0.85), (-0.75, -0.85), (-0.75, 0.85), (0.35, 0.85), (0.35, 0.6)]);
+            path(&[(0.0, -0.85), (0.0, -0.45), (0.35, -0.45)]);
+            path(&[(-0.2, 0.25), (0.92, 0.25)]);
+            path(&[(0.62, -0.05), (0.92, 0.25), (0.62, 0.55)]);
+        }
+        Icon::Info => {
+            ring(0.0, 0.0, 0.85);
+            path(&[(0.0, -0.05), (0.0, 0.45)]);
+            dot(0.0, -0.38);
+        }
+        Icon::Hourglass => {
+            path(&[(-0.62, -0.85), (0.62, -0.85)]);
+            path(&[(-0.62, 0.85), (0.62, 0.85)]);
+            closed(&[(-0.45, -0.85), (0.45, -0.85), (0.08, 0.0), (0.45, 0.85), (-0.45, 0.85), (-0.08, 0.0)]);
+        }
+        Icon::Stopwatch => {
+            ring(0.0, 0.12, 0.72);
+            path(&[(0.0, -0.6), (0.0, -0.85)]);
+            path(&[(-0.22, -0.85), (0.22, -0.85)]);
+            path(&[(0.0, 0.12), (0.3, -0.2)]);
+        }
+        // Two takes, laid over one another.
+        Icon::Blend => {
+            ring(-0.3, 0.0, 0.55);
+            ring(0.3, 0.0, 0.55);
+        }
+        Icon::Loop => {
+            path(&[(-0.8, 0.1), (-0.8, -0.4), (0.6, -0.4)]);
+            path(&[(0.35, -0.65), (0.6, -0.4), (0.35, -0.15)]);
+            path(&[(0.8, -0.1), (0.8, 0.4), (-0.6, 0.4)]);
+            path(&[(-0.35, 0.15), (-0.6, 0.4), (-0.35, 0.65)]);
+        }
+        Icon::Magnet => {
+            bend(0.0, 0.05, 0.55, 0.0, 0.5);
+            path(&[(-0.55, 0.05), (-0.55, -0.75)]);
+            path(&[(0.55, 0.05), (0.55, -0.75)]);
+            path(&[(-0.78, -0.42), (-0.32, -0.42)]);
+            path(&[(0.32, -0.42), (0.78, -0.42)]);
+        }
+        // Three sliders, each with its knob.
+        Icon::Settings => {
+            for (y, x) in [(-0.55, 0.35), (0.0, -0.3), (0.55, 0.15)] {
+                path(&[(-0.85, y), (0.85, y)]);
+                p.circle_filled(at(x, y), 0.2 * s + 0.75, color);
+            }
+        }
+        Icon::Wave => path(&[(-0.9, 0.0), (-0.45, 0.0), (-0.22, -0.65), (0.1, 0.65), (0.32, 0.0), (0.9, 0.0)]),
+        Icon::File => {
+            closed(&[(-0.65, -0.85), (0.2, -0.85), (0.65, -0.4), (0.65, 0.85), (-0.65, 0.85)]);
+            path(&[(0.2, -0.85), (0.2, -0.4), (0.65, -0.4)]);
+            path(&[(-0.35, 0.15), (0.35, 0.15)]);
+            path(&[(-0.35, 0.48), (0.35, 0.48)]);
+        }
+        Icon::Speaker => {
+            closed(&[(-0.85, -0.28), (-0.45, -0.28), (-0.05, -0.68), (-0.05, 0.68), (-0.45, 0.28), (-0.85, 0.28)]);
+            bend(-0.05, 0.0, 0.42, -0.14, 0.14);
+            bend(-0.05, 0.0, 0.78, -0.14, 0.14);
+        }
+        // A plug on its lead: the plugin picker.
+        Icon::Plug => {
+            frame(-0.5, -0.25, 0.5, 0.35, 0.15);
+            path(&[(-0.22, -0.25), (-0.22, -0.75)]);
+            path(&[(0.22, -0.25), (0.22, -0.75)]);
+            path(&[(0.0, 0.35), (0.0, 0.88)]);
         }
     }
 }
@@ -590,13 +831,24 @@ pub fn hover(p: &egui::Painter, resp: &Response) -> f32 {
 
 /// A push-button face: raised, brighter under the pointer, pushed in while held; amber when
 /// `active`.
-pub fn button_face(p: &egui::Painter, rect: Rect, resp: &Response, color: Color32, active: bool) {
+pub fn button_face(p: &egui::Painter, rect: Rect, resp: &Response, color: Color32, active: bool) -> f32 {
     // A lit key is a pressed one to a screen reader.
     if active {
         p.ctx().accesskit_node_builder(resp.id, |node| node.set_toggled(true.into()));
     }
+    let near = hover(p, resp);
+    if t::flat() {
+        // Lit, the accent; else the face, going towards the hairline grey under the pointer.
+        if active {
+            lit(p, rect, 3.0, near);
+        } else {
+            raised(p, rect, 3.0, mix(color, t::HAIRLINE(), 0.35 * near), resp.is_pointer_button_down_on());
+        }
+        return near;
+    }
     let color = if active { t::ACCENT() } else { color };
-    raised(p, rect, 3.0, tint(color, 0.14 * hover(p, resp)), resp.is_pointer_button_down_on());
+    raised(p, rect, 3.0, tint(color, 0.14 * near), resp.is_pointer_button_down_on());
+    near
 }
 
 /// A toolbar button with an icon: a dark key that lights amber when `active`.
@@ -604,9 +856,34 @@ pub fn icon_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph:
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
     button_face(p, rect, &resp, t::BUTTON(), active);
-    let glyph_rect = Rect::from_center_size(rect.center(), egui::Vec2::splat(rect.width().min(rect.height()) * 0.56))
+    let glyph_rect = Rect::from_center_size(rect.center(), egui::Vec2::splat(rect.width().min(rect.height()) * if t::flat() { 0.6 } else { 0.56 }))
         .translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
     icon(p, glyph, glyph_rect, if active { t::TEXT_DARK() } else { color });
+    resp
+}
+
+/// The face of a key that shows only under the pointer or lit; returns how near the pointer is.
+fn bare_face(p: &egui::Painter, rect: Rect, resp: &Response, active: bool) -> f32 {
+    let near = hover(p, resp);
+    if active {
+        p.ctx().accesskit_node_builder(resp.id, |node| node.set_toggled(true.into()));
+        lit(p, rect, 2.0, near);
+    } else if near > 0.02 {
+        p.rect_filled(rect, flat_radius(rect, 2.0), t::HAIRLINE().gamma_multiply(0.55 * near));
+    }
+    near
+}
+
+/// A key that is its glyph alone until the pointer comes to it (a face shows) or it is on (it
+/// lights): the keys of a capsule and of a window's title bar.
+pub fn bare_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph: Icon, active: bool, color: Color32, hint: &str) -> Response {
+    let resp = hit(app, ui, id, rect, Sense::click(), hint);
+    let p = ui.painter();
+    let near = bare_face(p, rect, &resp, active);
+    let side = (rect.width().min(rect.height()) * 0.72).min(18.0);
+    let glyph_rect =
+        Rect::from_center_size(rect.center(), egui::Vec2::splat(side)).translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
+    icon(p, glyph, glyph_rect, if active { t::TEXT_DARK() } else { mix(color, Color32::WHITE, near * 0.6) });
     resp
 }
 
@@ -614,9 +891,16 @@ pub fn icon_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph:
 /// lit while `active`.
 pub fn strip_button(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rect: Rect, glyph: Option<Icon>, active: bool, hint: &str) -> Response {
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
-    button_face(p, rect, &resp, t::BUTTON(), active);
+    // Flat, the strip's keys are their glyphs until the pointer comes or they light.
+    let near = if t::flat() { bare_face(p, rect, &resp, active) } else { button_face(p, rect, &resp, t::BUTTON(), active) };
     if let Some(glyph) = glyph {
-        icon(p, glyph, Rect::from_center_size(rect.center(), egui::Vec2::splat(12.0)), if active { t::TEXT_DARK() } else { t::TEXT() });
+        let side = if t::flat() { 14.0 } else { 12.0 };
+        icon(
+            p,
+            glyph,
+            Rect::from_center_size(rect.center(), egui::Vec2::splat(side)),
+            if active { t::TEXT_DARK() } else { mix(t::TEXT(), Color32::WHITE, near) },
+        );
     }
     resp
 }
@@ -643,13 +927,21 @@ pub fn caret(p: &egui::Painter, centre: Pos2, color: Color32) {
 pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &str, options: &[&str], current: Option<usize>, hint: &str) -> Option<usize> {
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
-    button_face(p, rect, &resp, t::BUTTON(), false);
     access(app, ui, resp.id, |node| {
         node.set_role(Role::ComboBox);
         node.set_value(shown);
     });
-    label(p, Rect::from_min_max(rect.min + vec2(8.0, 0.0), rect.max - vec2(20.0, 0.0)), shown, 12.0, t::TEXT());
-    caret(p, rect.right_center() - vec2(12.0, 0.0), t::TEXT_DIM());
+    if t::flat() {
+        // A well with the choice in it: lettering whitening and the caret lit under the pointer.
+        let near = hover(p, &resp);
+        sunken(p, rect, 3.0, t::INSET());
+        label(p, Rect::from_min_max(rect.min + vec2(6.0, 0.0), rect.max - vec2(16.0, 0.0)), shown, 12.0, mix(t::TEXT(), Color32::WHITE, near));
+        caret(p, rect.right_center() - vec2(10.0, 0.0), mix(t::TEXT_DIM(), t::ACCENT(), near));
+    } else {
+        button_face(p, rect, &resp, t::BUTTON(), false);
+        label(p, Rect::from_min_max(rect.min + vec2(8.0, 0.0), rect.max - vec2(20.0, 0.0)), shown, 12.0, t::TEXT());
+        caret(p, rect.right_center() - vec2(12.0, 0.0), t::TEXT_DIM());
+    }
     let mut picked = None;
     egui::Popup::menu(&resp).show(|ui| {
         for (n, name) in options.iter().enumerate() {
@@ -685,8 +977,15 @@ pub fn scrollbar(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, r
     }
     let along = |a: f32, b: f32| if flat { Rect::from_x_y_ranges(a..=b, rail.y_range()) } else { Rect::from_x_y_ranges(rail.x_range(), a..=b) };
     p.rect_filled(rail, 0.0, t::INSET());
-    let thumb = along(from + len * at / total, from + len * (at + page) / total).shrink(1.5);
-    p.rect_filled(thumb, 3.0, t::TEXT_DIM().gamma_multiply(0.45 + 0.35 * hover(p, &resp)));
+    let thumb = along(from + len * at / total, from + len * (at + page) / total);
+    if t::flat() {
+        // A pill inset from the rail, lighter under the pointer and lighter still while held.
+        let thumb = thumb.shrink2(if flat { vec2(1.0, 2.0) } else { vec2(2.0, 1.0) });
+        let face = mix(mix(t::BUTTON(), t::HAIRLINE(), 0.4), t::HAIRLINE(), hover(p, &resp));
+        p.rect_filled(thumb, thumb.width().min(thumb.height()) / 2.0, if resp.dragged() { tint(face, 0.15) } else { face });
+    } else {
+        p.rect_filled(thumb.shrink(1.5), 3.0, t::TEXT_DIM().gamma_multiply(0.45 + 0.35 * hover(p, &resp)));
+    }
     let moved = if resp.dragged() {
         let delta = resp.drag_delta();
         Some(at + if flat { delta.x } else { delta.y } / len * total)
@@ -729,6 +1028,10 @@ pub fn lcd(p: &egui::Painter, rect: Rect, text: &str, size: f32, color: Color32,
     sunken(p, rect, 3.0, t::INSET_DARK());
     let inner = rect.shrink2(vec2(6.0, 0.0));
     let clipped = p.with_clip_rect(rect);
+    if t::flat() {
+        clipped.text(align.pos_in_rect(&inner), align, text, t::display(size), color);
+        return;
+    }
     clipped.text(align.pos_in_rect(&inner) + vec2(0.0, 1.0), align, text, t::display(size), Color32::from_black_alpha(110));
     clipped.text(align.pos_in_rect(&inner), align, text, t::display(size), color);
     let glass = Rect::from_min_max(rect.min + vec2(2.0, 1.5), pos2(rect.right() - 2.0, rect.center().y));

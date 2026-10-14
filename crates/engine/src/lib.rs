@@ -160,6 +160,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
+    Charcoal,
     Slate,
     Dark,
     Light,
@@ -223,7 +224,7 @@ impl Default for View {
             mixer: true,
             about: false,
             welcome: false,
-            theme: Theme::Slate,
+            theme: Theme::default(),
             settings: None,
             export: None,
             midi_import: None,

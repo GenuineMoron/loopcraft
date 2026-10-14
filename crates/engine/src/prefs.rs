@@ -24,7 +24,7 @@ pub const COMMANDS: &[Command] = &[
         "Change preferences",
         "",
         "",
-        "any of: theme (slate|dark|light), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, step_edit, \
+        "any of: theme (charcoal|slate|dark|light), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, step_edit, \
          auto_scroll, record_automation, punch, output_device, input_device ('' = system default), \
          input_channel (the first input channel recorded, counted from 0), input_stereo (it and the next one, as a stereo pair), \
          mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
@@ -58,7 +58,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("options.midi", "MIDI settings", "Options/MIDI settings", "", "", |s, _| open(s, Tab::Midi)),
     cmd("options.audio", "Audio settings", "Options/Audio settings", "", "", |s, _| open(s, Tab::Audio)),
     cmd("options.general", "General settings", "Options/General settings", "", "", |s, _| open(s, Tab::General)),
-    cmd("options.theme", "Theme settings", "Options/Theme settings", "", "theme? (slate|dark|light: also switches to it)", |s, p| {
+    cmd("options.theme", "Theme settings", "Options/Theme settings", "", "theme? (charcoal|slate|dark|light: also switches to it)", |s, p| {
         if let Some(theme) = text(p, "theme") {
             set(s, &json!({"theme": theme}))?;
         }
@@ -516,7 +516,7 @@ pub(crate) mod tests {
         assert!(toolbar_shown("snap") && !toolbar_shown("tempo"));
         // A group that does not exist is an error from the command, and is dropped from a file.
         assert!(matches!(group(s, json!({"group": "nope"})), Err(Error::BadParam(_))));
-        assert_eq!(s.execute("options.set", &json!({"hidden_toolbars": ["nope", "length"]})).unwrap()["hidden_toolbars"], json!(["length"]));
+        assert_eq!(s.execute("options.set", &json!({"hidden_toolbars": ["nope", "seek"]})).unwrap()["hidden_toolbars"], json!(["seek"]));
     }
 
     /// Part of the one test below.
@@ -675,7 +675,7 @@ pub(crate) mod tests {
         recents(&mut next);
         workspace::tests::preferences(&mut next);
         assert_eq!(next.execute("options.reset", &json!({})).unwrap(), json!(Prefs::default()));
-        assert_eq!((next.view.theme, serde_json::from_slice::<Prefs>(&std::fs::read(&path).unwrap()).unwrap()), (Theme::Slate, Prefs::default()));
+        assert_eq!((next.view.theme, serde_json::from_slice::<Prefs>(&std::fs::read(&path).unwrap()).unwrap()), (Theme::Charcoal, Prefs::default()));
         std::fs::remove_file(&path).unwrap();
         store(None);
     }

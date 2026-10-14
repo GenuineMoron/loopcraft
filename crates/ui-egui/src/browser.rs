@@ -18,21 +18,19 @@ use serde_json::{Value, json};
 use crate::theme::{self as t, font, line};
 use crate::{DragPayload, LoopcraftApp, widgets};
 
-const TABS: [&str; 4] = ["ALL", "PROJECT", "PLUGINS", "FILES"];
-const HISTORY: Color32 = Color32::from_rgb(214, 170, 200);
-const FILES: Color32 = Color32::from_rgb(170, 200, 214);
+/// The tabs: the name in their ids, what assistive technology calls them, their glyphs and hints.
+const TABS: [(&str, &str, widgets::Icon, &str); 4] = [
+    ("all", "All", widgets::Icon::Wave, "All: the project, the plugins and your folders"),
+    ("project", "Project", widgets::Icon::File, "Current project: its patterns, history and channels"),
+    ("plugins", "Plugins", widgets::Icon::Speaker, "Plugin database: the instruments and effects, and their presets"),
+    ("files", "Files", widgets::Icon::Folder, "Files: the folders you have added"),
+];
 /// How deep the file tree goes before a folder has to be added on its own.
 const MAX_DEPTH: usize = 8;
 /// File matches one search shows; past that it asks for a narrower one.
 const MAX_FOUND: usize = 300;
 const ROW: f32 = 23.0;
 const INDENT: f32 = 15.0;
-/// Section tints: each kind of content keeps its colour down the tree.
-const PROJECT: Color32 = Color32::from_rgb(232, 156, 132);
-const PATTERNS: Color32 = Color32::from_rgb(150, 212, 160);
-const CHANNELS: Color32 = Color32::from_rgb(236, 196, 120);
-const PLUGINS: Color32 = Color32::from_rgb(196, 166, 232);
-const EFFECTS: Color32 = Color32::from_rgb(132, 190, 236);
 pub(crate) const REVEAL: &str = "Show in file manager";
 /// A folder's menu item that opens the batch dialog of the audio editor on it.
 const PROCESS: &str = "Process…";
@@ -58,10 +56,14 @@ fn glyph(p: &egui::Painter, kind: Glyph, c: Pos2, color: Color32) {
         Glyph::Folder { open } => {
             let body = Rect::from_center_size(c + vec2(0.0, 1.0), vec2(12.0, 8.0));
             p.rect_filled(Rect::from_min_size(body.left_top() - vec2(0.0, 2.5), vec2(5.5, 3.5)), 1.0, color);
-            if open {
+            // (Flat, glyphs are line art: an open folder shows its flap.)
+            if open && !t::flat() {
                 p.rect_filled(body, 1.5, color);
             } else {
                 p.rect_stroke(body, 1.5, stroke, egui::StrokeKind::Inside);
+            }
+            if open && t::flat() {
+                p.line_segment([body.left_top() + vec2(2.0, 3.0), body.right_top() + vec2(-2.0, 3.0)], stroke);
             }
         }
         Glyph::Pattern => {
@@ -400,11 +402,11 @@ impl Tree {
     /// favourites, the search results).
     fn file(&mut self, list: &str, depth: usize, name: &str, path: &str, kind: &str) {
         let (glyph, tint) = match kind {
-            "audio" => (Glyph::Audio, FILES),
-            "midi" => (Glyph::Pattern, PATTERNS),
+            "audio" => (Glyph::Audio, t::TREE_FILES()),
+            "midi" => (Glyph::Pattern, t::TREE_PATTERNS()),
             // An instrument on disk: the instruments' glyph in the files' colour.
-            "soundfont" => (Glyph::Generator, FILES),
-            _ => (Glyph::Generator, PROJECT),
+            "soundfont" => (Glyph::Generator, t::TREE_FILES()),
+            _ => (Glyph::Generator, t::TREE_PROJECT()),
         };
         self.leaf(format!("browser.{list}.{path}"), depth, glyph, name, tint, false, Kind::File(path.to_string(), kind.to_string()));
     }
@@ -412,7 +414,14 @@ impl Tree {
     /// Adds a folder on disk and, when it is open, what was listed in it.
     fn directory(&mut self, listing: &std::collections::HashMap<String, Vec<Entry>>, path: &str, name: &str, depth: usize, root: bool) {
         let listed = listing.get(path);
-        self.fixed(format!("browser.dir.{path}"), depth, Glyph::Folder { open: listed.is_some() }, name, FILES, Kind::Dir { path: path.to_string(), root });
+        self.fixed(
+            format!("browser.dir.{path}"),
+            depth,
+            Glyph::Folder { open: listed.is_some() },
+            name,
+            t::TREE_FILES(),
+            Kind::Dir { path: path.to_string(), root },
+        );
         for (name, full, kind) in listed.into_iter().flatten() {
             if kind != "folder" {
                 self.file("file", depth + 1, name, full, kind);
@@ -478,15 +487,15 @@ fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Ve
     let mut tree = Tree { nodes: Vec::new(), query: st.query.trim().to_lowercase(), closed: app.browser_closed.clone() };
     let searching = !tree.query.is_empty();
     let run = |command, params| Kind::Run { command, params, menu: "" };
-    if (tab == 0 || tab == 1) && tree.folder("project", 0, "Current project", PROJECT) {
-        if tree.folder("patterns", 1, "Patterns", PATTERNS) {
+    if (tab == 0 || tab == 1) && tree.folder("project", 0, "Current project", t::TREE_PROJECT()) {
+        if tree.folder("patterns", 1, "Patterns", t::TREE_PATTERNS()) {
             for (i, pat) in project.patterns.iter().enumerate() {
                 tree.leaf(
                     format!("browser.pattern{i}"),
                     2,
                     Glyph::Pattern,
                     &pat.name,
-                    PATTERNS,
+                    t::TREE_PATTERNS(),
                     app.session.pattern == i,
                     run("pattern.select", json!({"pattern": i})),
                 );
@@ -494,34 +503,34 @@ fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Ve
         }
         // Undo history: every step by name. Click one to return to just after it. A search is
         // for things, not for what was done to them.
-        if !searching && tree.folder("history", 1, "History", HISTORY) {
+        if !searching && tree.folder("history", 1, "History", t::TREE_HISTORY()) {
             let (undo, redo) = app.session.history();
             let done = undo.len();
             let step = |steps: i64| if steps == 0 { Kind::Note } else { run("edit.step", json!({"steps": steps})) };
-            tree.leaf("browser.history.start".into(), 2, Glyph::History, "Project as opened", HISTORY, done == 0, step(-(done as i64)));
+            tree.leaf("browser.history.start".into(), 2, Glyph::History, "Project as opened", t::TREE_HISTORY(), done == 0, step(-(done as i64)));
             for (i, label) in undo.iter().enumerate() {
-                tree.leaf(format!("browser.history.{i}"), 2, Glyph::History, label, HISTORY, i + 1 == done, step(-((done - 1 - i) as i64)));
+                tree.leaf(format!("browser.history.{i}"), 2, Glyph::History, label, t::TREE_HISTORY(), i + 1 == done, step(-((done - 1 - i) as i64)));
             }
             for (j, label) in redo.iter().enumerate() {
                 tree.leaf(format!("browser.history.redo{j}"), 2, Glyph::History, label, t::TEXT_DIM().gamma_multiply(0.6), false, step(j as i64 + 1));
             }
         }
-        if tree.folder("channels", 1, "Channels", CHANNELS) {
+        if tree.folder("channels", 1, "Channels", t::TREE_CHANNELS()) {
             for (i, ch) in project.channels.iter().enumerate() {
                 tree.leaf(
                     format!("browser.channel{i}"),
                     2,
                     Glyph::Channel,
                     &ch.name,
-                    CHANNELS,
+                    t::TREE_CHANNELS(),
                     app.session.channel == i,
                     run("channel.select", json!({"channel": i})),
                 );
             }
         }
     }
-    if (tab == 0 || tab == 2) && tree.folder("plugins", 0, "Plugin database", PLUGINS) {
-        let look = |generator| if generator { (Glyph::Generator, PLUGINS) } else { (Glyph::Effect, EFFECTS) };
+    if (tab == 0 || tab == 2) && tree.folder("plugins", 0, "Plugin database", t::TREE_PLUGINS()) {
+        let look = |generator| if generator { (Glyph::Generator, t::TREE_PLUGINS()) } else { (Glyph::Effect, t::TREE_EFFECTS()) };
         for (key, title, generators, command, menu) in [
             ("generators", "Generators", true, "channel.add", "Add as channel"),
             ("effects", "Effects", false, "mixer.addEffect", "Add to selected mixer track"),
@@ -535,7 +544,7 @@ fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Ve
                 }
             }
         }
-        if tree.folder("presets", 1, "Presets", PLUGINS) {
+        if tree.folder("presets", 1, "Presets", t::TREE_PLUGINS()) {
             // The factory presets, then the user's own (marked: they are saved, renamed and
             // deleted in the plugin's window).
             let own = userpresets::all();
@@ -557,7 +566,7 @@ fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Ve
             }
         }
     }
-    if (tab == 0 || tab == 3) && tree.folder("files", 0, "Files", FILES) {
+    if (tab == 0 || tab == 3) && tree.folder("files", 0, "Files", t::TREE_FILES()) {
         if tree.folder("favorites", 1, "Favourites", t::ACCENT()) {
             for path in favorites {
                 tree.file("favorite", 2, file_name(path), path, library::kind_of(Path::new(path)));
@@ -615,7 +624,12 @@ fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: boo
     let p = ui.painter();
     let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered(), t::motion(0.1));
     let down = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
-    if node.current {
+    if t::flat() {
+        // The row under the pointer, and the current one, are filled across.
+        if node.current || lit > 0.02 {
+            p.rect_filled(rect, 0.0, t::WINDOW_TITLE().gamma_multiply(if node.current { 1.0 } else { lit }));
+        }
+    } else if node.current {
         // A wash of the lettering's own colour: lighter on a dark theme, darker on a light one.
         p.rect_filled(rect.shrink2(vec2(0.0, 1.0)), 3.0, t::TEXT().gamma_multiply(0.07));
         p.rect_filled(Rect::from_min_size(rect.left_top() + vec2(0.0, 3.0), vec2(2.5, rect.height() - 6.0)), 1.0, node.tint);
@@ -625,11 +639,21 @@ fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: boo
     }
     // The pastel tints are made for dark panels: on a light one they lean towards the text colour.
     let lean = if t::current() == loopcraft_engine::Theme::Light { 0.45 } else { 0.0 };
-    let color = widgets::mix(node.tint, t::TEXT(), if node.current { 0.75 } else { lean + lit * (0.8 - lean) });
+    // Flat, a row keeps its tint: brighter at the top of the tree, a little dimmer down it.
+    let color = if t::flat() {
+        widgets::tint(node.tint, if node.depth == 0 { 0.12 } else { -0.06 * node.depth.min(2) as f32 })
+    } else {
+        widgets::mix(node.tint, t::TEXT(), if node.current { 0.75 } else { lean + lit * (0.8 - lean) })
+    };
     let x = rect.left() + 8.0 + node.depth as f32 * INDENT;
     glyph(p, node.glyph, pos2(x + 7.0, rect.center().y + down), color);
     let folder = matches!(node.kind, Kind::Folder(_) | Kind::Dir { .. });
-    let face = if folder { t::display(13.5) } else { font(13.0) };
+    let face = match (folder, t::flat()) {
+        (true, true) => t::display(15.5),
+        (true, false) => t::display(13.5),
+        (false, true) => font(15.0),
+        (false, false) => font(13.0),
+    };
     let mut lettering = rect;
     if star {
         lettering.set_right(rect.right() - 20.0);
@@ -898,17 +922,21 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
     p.rect_filled(rect, 0.0, t::BROWSER());
     p.line_segment([rect.right_top(), rect.right_bottom()], line(t::BORDER()));
 
+    // The title, then a row of tabs, each a glyph: the one shown is outlined in the accent.
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), 22.0));
-    widgets::shade(&p, header, widgets::tint(t::WINDOW_TITLE(), 0.05), widgets::tint(t::WINDOW_TITLE(), -0.06));
-    p.text(header.left_center() + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, "Browser", t::display(13.0), t::TEXT());
-    let tabs = Rect::from_min_size(header.left_bottom(), vec2(rect.width(), 26.0));
+    if t::flat() {
+        p.rect_filled(header, 0.0, t::WINDOW_TITLE());
+    } else {
+        widgets::shade(&p, header, widgets::tint(t::WINDOW_TITLE(), 0.05), widgets::tint(t::WINDOW_TITLE(), -0.06));
+    }
+    widgets::icon(&p, widgets::Icon::Browser, Rect::from_center_size(header.left_center() + vec2(14.0, 0.0), egui::Vec2::splat(13.0)), t::TEXT_DIM());
+    p.text(header.left_center() + vec2(28.0, 0.0), egui::Align2::LEFT_CENTER, "Browser", t::display(14.0), t::TEXT_DIM());
+    let tabs = Rect::from_min_size(header.left_bottom() + vec2(0.0, 1.0), vec2(rect.width(), 35.0));
     p.rect_filled(tabs, 0.0, t::INSET());
-    let mut x = tabs.left() + 6.0;
-    for (i, name) in TABS.into_iter().enumerate() {
+    for (i, (id, name, glyph, hint)) in TABS.into_iter().enumerate() {
         let active = app.browser_tab == i;
-        let width = p.layout_no_wrap(name.to_string(), t::display(11.5), t::TEXT()).size().x + 14.0;
-        let r = Rect::from_min_size(pos2(x, tabs.top() + 3.0), vec2(width, 20.0));
-        let resp = widgets::hit(app, ui, &format!("browser.tab.{}", name.to_lowercase()), r, Sense::click(), "Browser tab");
+        let r = Rect::from_center_size(pos2(tabs.left() + 22.0 + 42.0 * i as f32, tabs.center().y), vec2(36.0, 30.0));
+        let resp = widgets::hit(app, ui, &format!("browser.tab.{id}"), r, Sense::click(), hint);
         widgets::access(app, ui, resp.id, |told| {
             told.set_role(egui::accesskit::Role::Tab);
             told.set_label(name);
@@ -916,14 +944,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
         });
         let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered() || active, t::motion(0.1));
         if active {
-            p.rect_stroke(r, 3.0, Stroke::new(1.2, t::ACCENT()), egui::StrokeKind::Inside);
+            p.rect_stroke(r, t::radius_small(), Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);
         }
         let down = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
-        p.text(r.center() + vec2(0.0, down), egui::Align2::CENTER_CENTER, name, t::display(11.5), widgets::mix(t::TEXT_DIM(), t::TEXT(), lit));
+        let glyph_at = Rect::from_center_size(r.center() + vec2(0.0, down), egui::Vec2::splat(18.0));
+        widgets::icon(&p, glyph, glyph_at, widgets::mix(widgets::tint(t::KNOB_MARK(), -0.25), t::KNOB_MARK(), lit));
         if resp.clicked() {
             app.browser_tab = i;
         }
-        x = r.right() + 4.0;
     }
 
     let mut st: State = ui.data_mut(|d| d.remove_temp(State::id())).unwrap_or_default();
@@ -933,14 +961,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
     if hovered && let Some((_, info)) = &st.info {
         app.hint.clone_from(info);
     }
-    let bar = Rect::from_min_size(tabs.left_bottom(), vec2(rect.width(), 28.0));
+    // The search field is in the footer.
+    let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 28.0), rect.max - vec2(1.0, 0.0));
     let typing = search(app, ui, bar, &mut st, hovered);
     let favorites = library::favorites();
     let nodes = tree(app, &mut st, &favorites);
     let key = keys(ui, &st, &nodes, hovered, typing);
     let mut act = key;
 
-    let body = Rect::from_min_max(bar.left_bottom() + vec2(0.0, 4.0), rect.max - vec2(1.0, 4.0));
+    let body = Rect::from_min_max(tabs.left_bottom() + vec2(0.0, 4.0), pos2(rect.right() - 1.0, bar.top() - 2.0));
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(body));
     inner.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical().id_salt("browser").auto_shrink(false).show_rows(&mut inner, ROW, nodes.len(), |ui, rows| {

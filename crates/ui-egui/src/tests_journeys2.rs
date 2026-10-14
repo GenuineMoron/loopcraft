@@ -1077,10 +1077,10 @@ fn journey_17_the_keyboard_alone_from_a_beat_to_an_exported_song() {
     assert_eq!(melody, [(0, 60), (96, 62), (192, 64), (288, 67)], "{}", rig.app().status);
     rig.key("Escape");
 
-    // Arranged with the playlist's cursor: its tab (the one before the piano roll's) brought forward by Enter,
-    // the pattern at the start of three bars.
+    // Arranged with the playlist's cursor: its tab (the one after the piano roll's, which is in front) brought
+    // forward by Enter, the pattern at the start of three bars.
     walk(&mut rig, "ctrl", "F6", "panel.pianoRoll.tab");
-    chord(&mut rig, "shift", "Tab");
+    rig.key("Tab");
     assert_eq!(on(&rig), "panel.playlist.tab");
     rig.key("Enter");
     walk(&mut rig, "", "Tab", "playlist.grid");
@@ -1189,9 +1189,10 @@ fn journey_18_a_hostile_user_in_the_new_windows_with_the_keyboard_too() {
         session.execute("file.exportMidi", &json!({"path": mid.to_str().unwrap(), "what": "pattern"})).unwrap();
     }
     let path = |file: &std::path::Path| file.to_str().unwrap().to_string();
-    // What the hostile user is kept from: leaving the project for another, the shortcut editor,
-    // and the render strip's Show in file manager (a window on the real desktop).
-    let spared = ["menu.", "welcome.start", "welcome.recent", "welcome.learn", "settings.tab.keyboard", "jobs.done"];
+    // What the hostile user is kept from: leaving the project for another (from the menus, the
+    // welcome window or a MIDI file imported as a new project), the shortcut editor, and the
+    // render strip's Show in file manager (a window on the real desktop).
+    let spared = ["menu.", "welcome.start", "welcome.recent", "welcome.learn", "midiImport.mode.new", "settings.tab.keyboard", "jobs.done"];
     let sampler = |rig: &mut Rig, answers: &Answers, wav: &str| {
         rig.key("F8");
         rig.click("picker.plugin.sampler");
@@ -1237,7 +1238,8 @@ fn journey_18_a_hostile_user_in_the_new_windows_with_the_keyboard_too() {
             "MIDI import dialog",
             Box::new(move |rig, answers| {
                 answers.borrow_mut().push_back(mid.clone());
-                for id in ["menu.file", "menu.file.sub.import", "menu.file.importMidi"] {
+                // Into the project as more channels: a new project from the file would leave this one.
+                for id in ["menu.file", "menu.file.sub.import", "menu.file.importMidi", "midiImport.mode.append"] {
                     rig.click(id);
                 }
             }),

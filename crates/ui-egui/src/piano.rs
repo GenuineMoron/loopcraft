@@ -469,9 +469,11 @@ impl LoopcraftApp {
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let (channel, pattern) = (app.session.channel, app.session.pattern);
-    let rect = ui.available_rect_before_wrap();
-    ui.allocate_rect(rect, Sense::hover());
-    let p = ui.painter().with_clip_rect(rect);
+    // The title bar is the top of the panel; the rest is the body.
+    let whole = ui.max_rect();
+    ui.allocate_rect(whole, Sense::hover());
+    let rect = whole.with_min_y(whole.top() + crate::PANEL_HEADER);
+    let p = ui.painter().with_clip_rect(whole);
     p.rect_filled(rect, 0.0, t::WINDOW());
     let Some(ch) = project.channels.get(channel) else {
         p.text(rect.center(), Align2::CENTER_CENTER, "Add a channel to edit its notes", font(12.0), t::TEXT_DIM());
@@ -491,7 +493,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let set = app.session.view.piano.clone();
     let key_h = set.key_height.clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
 
-    let strip = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + TOOLS_H * app.piano.strip_rows.max(1) as f32));
+    // The tool strip starts in the title bar and goes on, as far as it needs, in rows under it.
+    let (bar, title_min) = (app.dock.bar, app.dock.title_min);
+    let strip = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + TOOLS_H * app.piano.strip_rows.saturating_sub(1) as f32));
     let ruler = Rect::from_min_max(pos2(rect.left() + KEYS_W, strip.bottom()), pos2(rect.right(), strip.bottom() + RULER_H));
     let lane = Rect::from_min_max(pos2(ruler.left(), rect.bottom() - VEL_H), rect.max);
     let grid = Rect::from_min_max(ruler.left_bottom(), lane.right_top());
@@ -522,15 +526,23 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
 
     // Tool strip: the tools, the channel, the scale, the ghost notes, the stamp, the view and the note tools.
-    p.line_segment([strip.left_bottom(), strip.right_bottom()], line(t::BORDER()));
-    let (mut x, mut row) = (strip.left() + 6.0, 0);
+    if strip.height() > 0.0 {
+        p.line_segment([strip.left_bottom(), strip.right_bottom()], line(t::BORDER()));
+    }
+    let (mut x, mut row, mut first_end) = (bar.left(), 0, bar.left());
     let mut cell = |w: f32| {
         // A control that would be cut off starts the next row (a gap between groups never does).
-        if w > 8.0 && x + w > strip.right() - 2.0 && x > strip.left() + 6.0 {
+        // In the title bar it leaves the title room for its name.
+        let (left, right) = if row == 0 { (bar.left(), bar.right() - title_min) } else { (strip.left() + 6.0, strip.right() - 2.0) };
+        if w > 8.0 && x + w > right && x > left {
             (x, row) = (strip.left() + 6.0, row + 1);
         }
-        let r = Rect::from_min_size(pos2(x, strip.top() + 3.0 + TOOLS_H * row as f32), vec2(w, TOOLS_H - 6.0));
+        let top = if row == 0 { bar.center().y - (TOOLS_H - 6.0) / 2.0 } else { strip.top() + 3.0 + TOOLS_H * (row - 1) as f32 };
+        let r = Rect::from_min_size(pos2(x, top), vec2(w, TOOLS_H - 6.0));
         x += w + 2.0;
+        if row == 0 {
+            first_end = x;
+        }
         r
     };
     for (tool, name, hint) in TOOLS {
@@ -659,6 +671,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if std::mem::replace(&mut app.piano.strip_rows, row + 1) != row + 1 {
         ui.ctx().request_repaint();
     }
+    app.dock.tools_end(first_end + 2.0, bar.right());
     let scale = highlighted.map(|(kind, _)| (root, kind));
     let mut pick = None;
     egui::Popup::menu(&resp).show(|ui| pick = tools_menu(app, ui, tool_grid, scale));

@@ -1062,9 +1062,9 @@ mod tests {
     fn the_keyboard_walks_the_controls_turns_sliders_and_opens_menus_and_is_never_trapped() {
         let mut rig = rig();
         let none = Modifiers::NONE;
-        // Tab from nowhere lands on the first thing read: the menus.
+        // Tab from nowhere lands on the first thing read: the key of the project panel that opens the toolbar.
         press(&mut rig, none, Key::Tab);
-        assert_eq!(focused(&rig), "FILE");
+        assert_eq!(focused(&rig), "Project settings");
 
         // Space presses the focused control once: the shortcut that is a bare Space does not run as well.
         focus(&mut rig, Role::Button, "Play");

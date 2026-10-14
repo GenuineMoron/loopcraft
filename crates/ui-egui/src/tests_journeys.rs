@@ -1014,8 +1014,10 @@ fn layout_faults(rig: &Rig, size: egui::Vec2) -> Vec<String> {
         }
         let (close, tab) = (rig.rect(&format!("panel.{panel}.close")), rig.rect(&format!("panel.{panel}.tab")));
         if floats {
-            // A floating window may hang off the edge, as long as its header can be taken hold of.
-            if !screen.contains_rect(tab) {
+            // A floating window may hang off the edge, as long as its title bar can be taken hold
+            // of: by its tab, or by the tools before it (a drag that starts on a key moves the window).
+            let bar = |rect: &egui::Rect| (rect.center().y - tab.center().y).abs() < crate::PANEL_HEADER / 2.0;
+            if !screen.contains_rect(tab) && !controls(rig, strip).iter().any(|(_, rect)| bar(rect) && screen.contains_rect(*rect)) {
                 faults.push(format!("the floating {panel} is out of reach: its tab is at {tab:?}"));
             }
             continue;
@@ -1068,7 +1070,7 @@ fn journey_7_window_management_at_three_sizes_in_three_themes() {
     rig.click("panel.playlist.tab");
 
     let mut faults = Vec::new();
-    for theme in ["dark", "light", "slate"] {
+    for theme in ["dark", "light", "slate", "charcoal"] {
         menu(&mut rig, "options", "options.theme");
         rig.click(&format!("settings.theme.{theme}"));
         rig.key("Escape");

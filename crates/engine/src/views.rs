@@ -204,15 +204,17 @@ pub(crate) fn ask(s: &mut Session, arrange: Arrange) -> Result<Value> {
 pub const TOOLBARS: &[(&str, &str)] = &[
     ("transport", "Transport"),
     ("tempo", "Tempo"),
+    ("metronome", "Metronome, recording switches and stop sound"),
     ("position", "Song position"),
-    ("metronome", "Metronome and stop sound"),
-    ("length", "Length"),
+    ("monitor", "Output monitor and engine load"),
+    ("history", "Undo and redo"),
+    ("actions", "Quick actions"),
     ("volume", "Master volume"),
-    ("monitor", "Scope and engine read-out"),
-    ("windows", "Window buttons"),
+    ("seek", "Song position slider"),
+    ("modes", "Typing keyboard and step edit"),
     ("snap", "Snap"),
     ("patterns", "Pattern selector"),
-    ("history", "Undo and redo"),
+    ("windows", "Window buttons"),
 ];
 
 /// With a `group`, shows or hides it (a preference, so it is remembered); without, the list window.

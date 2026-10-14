@@ -12,7 +12,7 @@ Work down the list.
    playlist plays nothing; press <kbd>L</kbd>.
 2. **Is anything muted or soloed?** Check the lights in the channel rack, on the playlist's tracks
    and in the mixer. A solo anywhere silences the rest.
-3. **Is the master up?** The slider in the toolbar is the master volume.
+3. **Is the master up?** The knob after the menus in the toolbar is the master volume.
 4. **Does the channel reach the master?** Select its mixer track: the light at the foot of the
    master strip is its route to the master.
 5. **Is a sample missing?** A Sampler whose file has moved shows "not found — click to replace" on
@@ -21,7 +21,7 @@ Work down the list.
    why. Pick another output device, press **Rescan devices** after plugging one in, and try
    **Test tone**: it plays a short note on the selected channel.
 7. **Crackle?** Raise the buffer size on the same tab. Smaller is more immediate, larger is safer.
-8. The scope and the voice count at the right of the toolbar show whether the engine is producing
+8. The scope and the voice count in the toolbar's top row show whether the engine is producing
    sound at all. If they move and you hear nothing, the problem is after LoopCraft: the device or
    the system's volume.
 
