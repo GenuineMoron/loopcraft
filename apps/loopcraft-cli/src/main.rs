@@ -24,9 +24,10 @@ usage:
       List every command with its parameters.
   loopcraft-cli info <project | --demo>
       Print a project's state as JSON.
-  loopcraft-cli run [project | --demo] [-c '<command> [json params]']... [--script file] [--save [path]]
+  loopcraft-cli run [project | --demo] [-c '<command> [json params]']... [--script file.loopscript]... [--save [path]]
       Run commands on a project (a new one when none is given). A script holds one
-      '<command> [json params]' per line. Results are printed as JSON lines.
+      '<command> [json params]' per line, with variables, repeats and `stop if` (see
+      docs/manual/scripts.md); each runs whole or not at all. Results are printed as JSON lines.
   loopcraft-cli render <project | --demo> <-o out.wav | -o out.flac | -o out.mp3 | --stems folder> [--pattern | --mode song|pattern]
                        [--rate hz] [--bits 16|24|32] [--kbps 128|160|192|256|320] [--tail seconds|cut|wrap] [--normalize dBFS]
       Render to a WAV file, to a lossless FLAC file (16 or 24 bits) when the output ends in .flac,
@@ -121,13 +122,6 @@ fn open(args: &Args) -> Result<Session, String> {
     Ok(session)
 }
 
-/// `<command> [json params]` → (command, params).
-fn parse_command(line: &str) -> Result<(&str, Value), String> {
-    let (id, rest) = line.trim().split_once(char::is_whitespace).unwrap_or((line.trim(), ""));
-    let params = if rest.trim().is_empty() { json!({}) } else { serde_json::from_str(rest).map_err(|e| format!("{id}: parameters are not JSON: {e}"))? };
-    Ok((id, params))
-}
-
 fn run(mut argv: impl Iterator<Item = String>) -> Result<(), String> {
     let sub = argv.next().unwrap_or_default();
     match sub.as_str() {
@@ -145,21 +139,18 @@ fn run(mut argv: impl Iterator<Item = String>) -> Result<(), String> {
         "run" => {
             let args = Args::parse(argv, &["-c", "--script"])?;
             let mut session = open(&args)?;
-            let mut lines = Vec::new();
+            // Each -c line and each --script file runs as a script of its own (see `docs/manual/scripts.md`).
             for (name, value) in &args.options {
-                match (name.as_str(), value) {
-                    ("-c", Some(line)) => lines.push(line.clone()),
-                    ("--script", Some(path)) => {
-                        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-                        lines.extend(text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string));
-                    }
-                    _ => {}
+                let (params, source) = match (name.as_str(), value) {
+                    ("-c", Some(line)) => (json!({"text": line}), "-c"),
+                    ("--script", Some(path)) => (json!({"path": path}), path.as_str()),
+                    _ => continue,
+                };
+                let ran = session.execute("script.run", &params).map_err(|e| format!("{source}: {e}"))?;
+                for entry in ran["log"].as_array().into_iter().flatten() {
+                    let command = entry["text"].as_str().unwrap_or_default().split_whitespace().next().unwrap_or_default();
+                    say!("{}", json!({"line": entry["line"], "command": command, "result": entry["result"]["Ok"]}));
                 }
-            }
-            for line in &lines {
-                let (id, params) = parse_command(line)?;
-                let result = session.execute(id, &params).map_err(|e| format!("{id}: {e}"))?;
-                say!("{}", json!({"command": id, "result": result}));
             }
             if args.has("--save") {
                 let saved = session.execute("file.save", &json!({"path": args.value("--save")})).map_err(|e| e.to_string())?;

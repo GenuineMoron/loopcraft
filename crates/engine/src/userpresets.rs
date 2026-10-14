@@ -97,9 +97,15 @@ fn changed() {
     });
 }
 
-/// The file of the preset `name` of `kind`. A name is a file name, never a path: one that would
-/// lead out of the preset folder, or that no file system takes, is refused.
+/// The file of the preset `name` of `kind`.
 fn file(kind: PluginKind, name: &str) -> Result<PathBuf> {
+    Ok(folder()?.join(kind.id()).join(format!("{}.json", file_name(name, "a preset")?)))
+}
+
+/// `name` trimmed, when it can be the name of a file of the user's (`what` it names: "a preset").
+/// A name is a file name, never a path: one that would lead out of its folder, or that no file
+/// system takes, is refused.
+pub(crate) fn file_name<'a>(name: &'a str, what: &str) -> Result<&'a str> {
     let name = name.trim();
     let stem = name.split('.').next().unwrap_or_default().to_ascii_lowercase();
     // The device names Windows keeps for itself, whatever follows their dot.
@@ -108,10 +114,10 @@ fn file(kind: PluginKind, name: &str) -> Result<PathBuf> {
     let unfit = |c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c);
     if name.is_empty() || name.chars().count() > MAX_NAME || name.starts_with('.') || name.ends_with('.') || name.contains(unfit) || device {
         return Err(Error::BadParam(format!(
-            "'{name}' cannot name a preset: use up to {MAX_NAME} characters, none of / \\ : * ? \" < > |, not starting or ending with a dot"
+            "'{name}' cannot name {what}: use up to {MAX_NAME} characters, none of / \\ : * ? \" < > |, not starting or ending with a dot"
         )));
     }
-    Ok(folder()?.join(kind.id()).join(format!("{name}.json")))
+    Ok(name)
 }
 
 fn kind_of(p: &Value) -> Result<PluginKind> {

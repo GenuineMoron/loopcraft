@@ -374,6 +374,7 @@ impl Session {
             "options.typingKeyboard" => self.typing_keyboard,
             "options.recordAudio" => self.record_audio,
             "perform.toggle" => self.perform.on,
+            "script.record" => self.scripts.recording().is_some(),
             _ => return None,
         })
     }

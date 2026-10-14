@@ -65,6 +65,8 @@ pub struct Tools {
     pub performance: bool,
     pub toolbars: bool,
     pub log: bool,
+    /// View ▸ Script output: what scripts answered, and a prompt that runs a line at a time.
+    pub script_output: bool,
     /// What the menus asked of the open windows (`view.closeUnfocused`, `view.alignEditors`,
     /// `view.closePlugins`), until the UI takes it.
     #[serde(skip)]
@@ -336,12 +338,13 @@ mod tests {
         assert_eq!(run(&mut s, "view.pluginPicker", json!({"open": false}))["open"], false);
         assert_eq!(s.view.tools.picker, None);
 
-        let windows: [(&str, fn(&Tools) -> bool); 5] = [
+        let windows: [(&str, fn(&Tools) -> bool); 6] = [
             ("view.generatorsInUse", |t| t.generators),
             ("view.effectsInUse", |t| t.effects),
             ("view.performanceMonitor", |t| t.performance),
             ("view.toolbars", |t| t.toolbars),
             ("options.log", |t| t.log),
+            ("view.scriptOutput", |t| t.script_output),
         ];
         for (id, open) in windows {
             assert_eq!(run(&mut s, id, json!({}))["open"], true, "{id}");

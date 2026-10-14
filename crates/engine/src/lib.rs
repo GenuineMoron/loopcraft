@@ -41,6 +41,7 @@ pub mod recopts;
 pub mod recording;
 mod routing;
 pub mod scope;
+pub mod scripts;
 mod slicer;
 pub mod songs;
 pub mod steps;
@@ -87,6 +88,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         chansettings::COMMANDS,
         autoedit::COMMANDS,
         songs::COMMANDS,
+        scripts::COMMANDS,
         templates::COMMANDS,
         tempolane::COMMANDS,
         userpresets::COMMANDS,
@@ -335,6 +337,8 @@ pub struct Session {
     pub(crate) effect_clip: Option<loopcraft_project::EffectSlot>,
     /// The commands that ran last, oldest first (Options ▸ Debugging log).
     pub(crate) log: std::collections::VecDeque<views::LogEntry>,
+    /// What scripts answered, and the macro being recorded (View ▸ Script output).
+    pub(crate) scripts: scripts::Console,
     /// The project the rack's selection (channel ids) was last checked against.
     rack_held: Held,
     /// The most frames an export or a render to audio makes at once: a longer range is refused
@@ -393,6 +397,7 @@ impl Session {
             clips: arrange::Clipboard::default(),
             effect_clip: None,
             log: std::collections::VecDeque::new(),
+            scripts: scripts::Console::default(),
             rack_held: Held::default(),
             render_limit: loopcraft_audio::MAX_RENDER_FRAMES,
             keep_recent: false,
@@ -585,6 +590,7 @@ impl Session {
             controllers::tweaked(self, id, params);
         }
         views::record(&mut self.log, id, params, result.as_ref().err());
+        scripts::capture(self, id, params, result.is_ok());
         result
     }
 

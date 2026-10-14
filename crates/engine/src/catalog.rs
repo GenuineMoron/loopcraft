@@ -146,7 +146,7 @@ pub fn report() -> String {
         100.0 * live as f64 / total.max(1) as f64
     );
     for (path, id) in CATALOG {
-        out += &format!("| {} | {} | `{id}` |\n", if is_live(id) { "✅" } else { "·" }, path.replace('/', " ▸ "));
+        out += &format!("| {} | {} | `{id}` |\n", if is_live(id) { "âœ…" } else { "Â·" }, path.replace('/', " â–¸ "));
     }
     out
 }
@@ -156,12 +156,12 @@ mod tests {
     use super::*;
 
     /// The floor only ever rises: raise it whenever commands land.
-    const FLOOR: usize = 114;
+    const FLOOR: usize = 115;
 
     #[test]
     fn parity_never_drops() {
         let (live, total) = parity();
         assert!(live >= FLOOR, "menu parity fell to {live}/{total}; a catalogued command was removed or renamed");
-        assert!(report().contains("| ✅ | File ▸ New | `file.new` |"));
+        assert!(report().contains("| âœ… | File â–¸ New | `file.new` |"));
     }
 }

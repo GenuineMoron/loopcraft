@@ -38,6 +38,7 @@ mod rack;
 mod recording;
 #[cfg(test)]
 mod rig;
+mod scripts;
 mod settings;
 mod tempolane;
 #[cfg(test)]
@@ -1400,6 +1401,9 @@ impl LoopcraftApp {
                                         {
                                             chosen = Some(c.id);
                                         }
+                                    }
+                                    if (top, sub) == ("Tools", "Scripts") {
+                                        scripts::menu(self, ui);
                                     }
                                 });
                                 widgets::submenu(self, ui, &format!("{id}.sub.{}", widgets::menu_id(sub)), sub, &entry.response);
