@@ -299,7 +299,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, a
         } else if delta != egui::Vec2::ZERO {
             lens.scroll -= (delta.x + delta.y) / ppt;
         }
-        if !ui.ctx().egui_wants_keyboard_input() {
+        if !ui.ctx().text_edit_focused() {
             let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
             if pressed(Modifiers::COMMAND, Key::A) {
                 app.exec("automation.edit", json!({"select": (0..auto.points.len()).collect::<Vec<_>>()}));

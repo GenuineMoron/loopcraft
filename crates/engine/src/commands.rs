@@ -1208,14 +1208,14 @@ pub(crate) fn describe_target(project: &Project, target: &Target) -> Result<(Str
     let slot = |i: usize, sl: usize| project.mixer.get(i).and_then(|m| m.effects.get(sl)).ok_or_else(|| missing("effect slot", sl));
     let standing = project.automation_level(target);
     Ok(match target {
-        Target::ChannelVolume { channel: id } => (format!("{} volume", channel(*id)?.name), None),
-        Target::ChannelPan { channel: id } => (format!("{} pan", channel(*id)?.name), None),
-        Target::InsertVolume { insert } => (format!("{} volume", insert_name(*insert)?), None),
-        Target::InsertPan { insert } => (format!("{} pan", insert_name(*insert)?), None),
-        Target::EffectMix { insert, slot: sl } => (format!("{} mix", slot(*insert, *sl)?.plugin.kind.label()), None),
+        Target::ChannelVolume { channel: id } => (format!("{} volume", channel(*id)?.name), standing),
+        Target::ChannelPan { channel: id } => (format!("{} pan", channel(*id)?.name), standing),
+        Target::InsertVolume { insert } => (format!("{} volume", insert_name(*insert)?), standing),
+        Target::InsertPan { insert } => (format!("{} pan", insert_name(*insert)?), standing),
+        Target::EffectMix { insert, slot: sl } => (format!("{} mix", slot(*insert, *sl)?.plugin.kind.label()), standing),
         Target::EffectParam { insert, slot: sl, param } => {
             let kind = slot(*insert, *sl)?.plugin.kind;
-            (format!("{} {}", kind.label(), param_of(kind, *param)?.name), None)
+            (format!("{} {}", kind.label(), param_of(kind, *param)?.name), standing)
         }
         Target::ChannelParam { channel: id, param } => {
             let ch = channel(*id)?;
@@ -1258,8 +1258,8 @@ pub(crate) fn parse_target(p: &Value) -> Result<Target> {
 pub(crate) fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
     let target = parse_target(p)?;
     let project = &s.project;
-    // The clip's name, and the level a new one lies at: where a tempo or an instrument parameter
-    // stands now (so that making the clip changes nothing yet), else 0.8.
+    // The clip's name, and the level a new one lies at: where the control stands now, so that
+    // making the clip changes nothing yet.
     let (described, level) = describe_target(project, &target)?;
     let level = level.unwrap_or(0.8);
     let bars = (project.song_len().div_ceil(project.bar_ticks()).max(4).saturating_mul(project.bar_ticks())).min(MAX_TICK);

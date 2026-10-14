@@ -58,7 +58,18 @@ fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
         (Format::Mp3, Split::Single) => FileDialog::ExportMp3,
         _ => FileDialog::ExportFolder,
     };
-    let Some(path) = app.picker.as_mut().and_then(|pick| pick(dialog)) else { return false };
+    let Some(mut path) = app.picker.as_mut().and_then(|pick| pick(dialog)) else { return false };
+    // A name typed without an extension gets the format's, as a saved project gets its own: not
+    // every host's file dialog adds it.
+    if dialog != FileDialog::ExportFolder && std::path::Path::new(&path).extension().is_none() {
+        let extension = match options.format {
+            Format::Wav => "wav",
+            Format::Flac => "flac",
+            Format::Mp3 => "mp3",
+            Format::Midi => "mid",
+        };
+        path = format!("{path}.{extension}");
+    }
     let mut params = json!(options);
     params["path"] = json!(path);
     // (A MIDI file is written at once: there is nothing to render.)

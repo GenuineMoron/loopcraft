@@ -109,6 +109,7 @@ after it, ending `_unpacked`) and opens the project unsaved: save it where you w
 **MIDI file…** and **All channels as WAV files…** open the export dialog set up for that kind of
 file. **Export…** then asks where to save, closes the dialog and renders in the background: you
 can go on working, and playing, while it does (see [Renders in the background](#renders-in-the-background)).
+A name typed without an extension gets the format's (`.wav`, `.flac`, `.mp3`, `.mid`).
 
 ![The export dialog set to a 24 bit WAV of the full song](images/export-dialog.png)
 

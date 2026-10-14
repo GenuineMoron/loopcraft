@@ -41,3 +41,7 @@ and the shortcut editor does not list them.
 - On macOS, <kbd>Ctrl</kbd> in these tables is <kbd>Cmd</kbd>.
 - While the typing keyboard is on, letter keys without a modifier play notes.
 - A window's own keys cannot be changed.
+- The menu bar does not open from the keyboard, and Record has no key until you give it one
+  under **Options ▸ Keyboard shortcuts**. What has no shortcut is reached with the mouse, or with
+  <kbd>Tab</kbd> and <kbd>Enter</kbd> (see [The interface](interface.md#windows)): the rack's
+  steps are forty presses of <kbd>Tab</kbd> away, and nothing shows where the focus is.
