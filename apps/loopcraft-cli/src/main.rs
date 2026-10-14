@@ -38,6 +38,18 @@ usage:
       peak of each file to that level (0 or below).
   loopcraft-cli convert <audio file> <out.wav> [--bits 16|24|32]
       Decode WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC or CAF and write WAV.
+  loopcraft-cli convert <in.mid> <out.loopproj> [--split byTrack|byChannel|single] [--patterns one|perBars:N|byMarkers]
+                        [--no-tempo] [--quantize ticks] [--soundfont file.sf2]
+      Make a project of a MIDI file: a channel for each track (or MIDI channel, or one for all),
+      one pattern (or one every N bars, or from marker to marker) with its clips, the file's
+      tempo map (unless --no-tempo), time signature and markers. --soundfont plays every channel
+      on that file's preset of its program instead of a built-in synth. What the project has no
+      place for is listed as `dropped`, and warnings go to stderr.
+  loopcraft-cli convert <in.loopproj | in.mid> <out.mid> [--what song|pattern] [--split single] [--expand]
+      Write a MIDI file of a project (or of another MIDI file, read as above): the song when
+      there is an arrangement, else (or with --what pattern) its first pattern; a track for each
+      channel, or with --split single one track for all. --expand writes what is heard
+      (arpeggios, echoes, layers, swing) instead of the notes as they are written.
   loopcraft-cli mcp [project | --demo] [--bridge <port>]
       Serve the Model Context Protocol on stdio: headless, or bridged to a running
       app started with `loopcraft --control <port>` (adds the UI tools).
@@ -191,8 +203,52 @@ fn run(mut argv: impl Iterator<Item = String>) -> Result<(), String> {
             say!("{}", open(&args)?.execute("file.export", &params).map_err(|e| e.to_string())?);
         }
         "convert" => {
-            let args = Args::parse(argv, &["--bits"])?;
-            let [input, output] = &args.positional[..] else { return Err("convert needs <audio file> <out.wav>".into()) };
+            let args = Args::parse(argv, &["--bits", "--split", "--patterns", "--quantize", "--soundfont", "--what"])?;
+            let [input, output] = &args.positional[..] else { return Err("convert needs <input> <output>".into()) };
+            let kind = |path: &str| match std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+                Some("mid" | "midi") => "midi",
+                Some(loopcraft_engine::PROJECT_EXTENSION) => "project",
+                _ => "audio",
+            };
+            // Notes, not sound: a MIDI file or a project in, a project or a MIDI file out.
+            if (kind(input), kind(output)) != ("audio", "audio") {
+                let mut session = Session::default();
+                let mut run = |id: &str, params: Value| session.execute(id, &params).map_err(|e| e.to_string());
+                let split = args.value("--split");
+                let read = match kind(input) {
+                    "midi" => run(
+                        "file.importMidi",
+                        json!({
+                            "path": input, "mode": "newProject", "split": split, "patterns": args.value("--patterns"), "tempo": !args.has("--no-tempo"),
+                            "quantize": args.number("--quantize")?, "soundfont": args.value("--soundfont"),
+                        }),
+                    )?,
+                    "project" => run("file.open", json!({"path": input}))?,
+                    _ => {
+                        return Err(format!(
+                            "convert makes a project or a MIDI file of a MIDI file or a project: '{input}' is neither (see `render` for sound)"
+                        ));
+                    }
+                };
+                let written = match kind(output) {
+                    "midi" => run(
+                        "file.exportMidi",
+                        json!({"path": output, "what": args.value("--what"), "split": split.filter(|s| *s == "single"), "expand": args.has("--expand")}),
+                    )?,
+                    "project" => run("file.save", json!({"path": output}))?,
+                    _ => {
+                        return Err(format!(
+                            "convert writes a project (.{}) or a MIDI file (.mid) of '{input}': see `render` for sound",
+                            loopcraft_engine::PROJECT_EXTENSION
+                        ));
+                    }
+                };
+                for warning in [&read, &written].iter().flat_map(|answer| answer["warnings"].as_array().into_iter().flatten()) {
+                    eprintln!("warning: {}", warning.as_str().unwrap_or_default());
+                }
+                say!("{}", json!({"read": read, "written": written}));
+                return Ok(());
+            }
             let format = match args.number("--bits")? {
                 None => WavFormat::default(),
                 Some(bits) => WavFormat::from_bits(bits as u64).ok_or("--bits must be 16, 24 or 32")?,

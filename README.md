@@ -152,7 +152,9 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   tail and normalise options. Exports and bounces render in the background, with progress and Cancel, while you
   go on working; a cancelled one leaves no file. Consolidate clips of the playlist to one audio clip in place (with a tail for what rings on), or freeze a whole
   track to audio and unfreeze it later; import
-  MIDI and audio; drop files on the window. Render a pattern to an audio clip, and start new projects
+  audio, and MIDI files as a new project, as added channels or into a pattern (each track on a synth of its General MIDI family or a SoundFont,
+  drums on the Drum Machine, the tempo map, time signature and markers kept, the sustain pedal played out), and write the song back to a MIDI file that
+  returns note for note; drop files on the window. Render a pattern to an audio clip, and start new projects
   from six starter templates or your own. Four demo songs show how it is all used.
 - **Nothing lost:** undo everything, or jump to any step in the history list; unsaved work is kept in a recovery copy and offered back after a
   crash; closing asks before discarding changes.
@@ -219,7 +221,8 @@ it as usable by an AI agent as by a person, in three ways that share one command
   beat, inspects the result as JSON and renders it. Bridged to the running app, it can also find
   controls, click, drag, type and take screenshots.
 - **Command line.** `loopcraft-cli run -c 'channel.step {"channel": 0, "step": 4}' --save beat` runs
-  commands on a project file; `render`, `info` and `convert` do what they say.
+  commands on a project file; `render` and `info` do what they say, and `convert` turns audio into WAV,
+  a MIDI file into a project and a project into a MIDI file.
 - **Control channel.** `loopcraft --control 9878` accepts JSON requests on localhost, including
   synthetic mouse and keyboard input.
 

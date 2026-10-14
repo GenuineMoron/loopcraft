@@ -280,13 +280,13 @@ fn channel_for(path: &str, kind: &str) -> Value {
 
 impl LoopcraftApp {
     /// Takes the file at `path` into the project by its kind (`library::kind_of`), opened in the
-    /// browser or dropped on the window: a project opens, a MIDI file is imported, a SoundFont
-    /// gets a player channel and audio a sampler.
+    /// browser or dropped on the window: a project opens, a MIDI file opens its import dialog, a
+    /// SoundFont gets a player channel and audio a sampler.
     pub(crate) fn open_file(&mut self, path: &str, kind: &str) {
         let (command, params) = match kind {
             // Opening replaces the project: unsaved work is asked about first, as File ▸ Open does.
             "project" => return self.invoke_with("file.open", json!({"path": path})),
-            "midi" => ("file.importMidi", json!({"path": path})),
+            "midi" => return self.invoke_with("file.importMidi", json!({"path": path})),
             "soundfont" => ("channel.add", channel_for(path, kind)),
             _ => ("file.importSample", json!({"path": path})),
         };
@@ -296,14 +296,38 @@ impl LoopcraftApp {
 
 /// What letting go of a drag does, by where: the command and its parameters, or nothing.
 impl DragPayload {
+    /// The import of a MIDI file dropped where it adds channels (the rack, the playlist): the
+    /// project keeps its tempo. Nothing for anything else.
+    fn midi(&self, place: Value) -> Option<(&'static str, Value)> {
+        let DragPayload::File(path, kind) = self else { return None };
+        let mut params = place;
+        (params["path"], params["mode"], params["tempo"]) = (json!(path), json!("appendChannels"), json!(false));
+        (kind == "midi").then_some(("file.importMidi", params))
+    }
+
+    /// On the piano roll: a MIDI file's notes go into the pattern shown, for `channel`. A file of
+    /// several tracks opens the import dialog set to that, to choose one or all.
+    pub(crate) fn on_piano(&self, channel: usize) -> Option<(&'static str, Value)> {
+        match self {
+            DragPayload::File(path, kind) if kind == "midi" => {
+                Some(("view.midiImport", json!({"path": path, "mode": "intoPattern", "channel": channel, "choose": true})))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether this is a file a channel playing a `kind` instrument can load in place of its own.
     pub(crate) fn loads_into(&self, kind: PluginKind) -> bool {
         matches!(self, DragPayload::File(_, file) if kind.plays_files() && (file == "soundfont") == (kind == PluginKind::SoundFont))
     }
 
     /// On the channel rack: a file goes into the channel `over` (one that [`Self::loads_into`]
-    /// it: a kit takes it on its first free pad), else it or an instrument becomes a new channel in row `at`.
+    /// it: a kit takes it on its first free pad), else it or an instrument becomes a new channel in
+    /// row `at`. A MIDI file becomes a channel for each of its tracks, with their pattern and clip.
     pub(crate) fn on_rack(&self, over: Option<usize>, at: usize) -> Option<(&'static str, Value)> {
+        if let Some(import) = self.midi(json!({})) {
+            return Some(import);
+        }
         let mut added = match (self, over) {
             (DragPayload::File(path, _), Some(channel)) => return Some(("channel.sample", json!({"channel": channel, "path": path}))),
             (DragPayload::File(path, kind), None) => channel_for(path, kind),
@@ -322,9 +346,11 @@ impl DragPayload {
         }
     }
 
-    /// On the playlist grid: an audio file becomes a channel and its clip, a pattern a clip of it.
+    /// On the playlist grid: an audio file becomes a channel and its clip, a pattern a clip of it,
+    /// a MIDI file channels and the clips of its patterns from there on.
     pub(crate) fn on_playlist(&self, track: usize, tick: u32) -> Option<(&'static str, Value)> {
         match self {
+            DragPayload::File(_, kind) if kind == "midi" => self.midi(json!({"tick": tick, "track": track})),
             DragPayload::File(path, kind) if kind == "audio" => Some(("record.import", json!({"path": path, "tick": tick, "track": track}))),
             DragPayload::Pattern(pattern) => Some(("playlist.addClip", json!({"pattern": pattern, "track": track, "start": tick}))),
             _ => None,
@@ -705,6 +731,10 @@ fn file(app: &mut LoopcraftApp, st: &mut State, path: &str, kind: &str, act: Act
             }
         }
         Act::Arrive | Act::Click | Act::Menu(_) if kind == "audio" => preview(app, st, path),
+        // A MIDI file says what it holds: tracks, notes, length, tempo.
+        Act::Arrive | Act::Click | Act::Menu(_) if kind == "midi" => {
+            st.info = app.exec("file.midiInfo", json!({"path": path})).map(|info| (path.to_string(), info["summary"].as_str().unwrap_or_default().to_string()));
+        }
         _ => {}
     }
 }

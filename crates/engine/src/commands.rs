@@ -3,14 +3,14 @@
 
 use loopcraft_audio::ticks_to_secs;
 use loopcraft_project::{
-    AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MAX_TICK, Note, PPQ, Pattern, Plugin, PluginKind, Project,
-    ROOT_KEY, Rgb, STEP, TEMPO_RANGE, Target, Track,
+    AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MAX_TICK, Note, Pattern, Plugin, PluginKind, Project, ROOT_KEY,
+    Rgb, STEP, TEMPO_RANGE, Target, Track,
 };
 use serde_json::{Value, json};
 
 use crate::package::{EXPORT_PARAMS, Format, Split, export};
 use crate::steps::{MANY, each};
-use crate::{Error, PROJECT_EXTENSION, Result, Session, View, prefs, templates};
+use crate::{Error, PROJECT_EXTENSION, Result, Session, View, midiio, prefs, templates};
 
 #[derive(Clone, Copy)]
 pub struct Command {
@@ -58,8 +58,8 @@ pub const CORE: &[Command] = &[
     cmd("file.export", "WAV file…", "File/Export/WAV file…", "Ctrl+R", EXPORT_PARAMS, |s, p| export(s, p, Format::Wav, Split::Single)),
     cmd("file.saveNewVersion", "Save new version", "File/Save new version", "Ctrl+Alt+S", "", file_save_new_version),
     no_history(cmd("file.revert", "Revert to saved", "File/Revert to saved", "", "", file_revert)),
-    cmd("file.importMidi", "MIDI file…", "File/Import/MIDI file…", "", "path", file_import_midi),
-    cmd("file.exportMidi", "MIDI file…", "File/Export/MIDI file…", "", "path, mode? (song|pattern)", file_export_midi),
+    cmd("file.importMidi", "MIDI file…", "File/Import/MIDI file…", "", midiio::IMPORT_PARAMS, midiio::import_midi),
+    cmd("file.exportMidi", "MIDI file…", "File/Export/MIDI file…", "", midiio::EXPORT_PARAMS, midiio::export_midi),
     cmd("file.exportStems", "All channels as WAV files…", "File/Export/All channels as WAV files…", "", EXPORT_PARAMS, |s, p| {
         export(s, p, Format::Wav, Split::Channels)
     }),
@@ -903,90 +903,6 @@ fn file_save_new_version(s: &mut Session, _: &Value) -> Result<Value> {
 fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     let path = s.path.clone().ok_or_else(|| Error::BadParam("the project was never saved".into()))?;
     file_open(s, &json!({"path": path}))
-}
-
-pub(crate) fn file_export_midi(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = path_of(p)?;
-    let project = &s.project;
-    let song = match text(p, "mode") {
-        Some("song") => true,
-        Some("pattern") => false,
-        None => !project.clips.is_empty(),
-        Some(m) => return Err(Error::BadParam(format!("mode '{m}' is not song or pattern"))),
-    };
-    // (pattern, first tick taken, one past the last tick taken, shift into song time)
-    let spans: Vec<(usize, u32, u32, i64)> = if song {
-        project
-            .clips
-            .iter()
-            .filter(|c| !c.muted)
-            .filter_map(|c| {
-                if let ClipSource::Pattern { index } = c.source {
-                    Some((index, c.offset, c.offset.saturating_add(c.len), i64::from(c.start) - i64::from(c.offset)))
-                } else {
-                    None
-                }
-            })
-            .collect()
-    } else {
-        vec![(s.pattern, 0, u32::MAX, 0)]
-    };
-    let tracks = project
-        .channels
-        .iter()
-        .enumerate()
-        .map(|(i, ch)| loopcraft_midi::Track {
-            name: ch.name.clone(),
-            notes: spans
-                .iter()
-                .filter_map(|&(pattern, from, to, shift)| Some((project.patterns.get(pattern)?.notes.get(&ch.id)?, from, to, shift)))
-                .flat_map(|(notes, from, to, shift)| notes.iter().filter(move |n| n.start >= from && n.start < to).map(move |n| (n, shift)))
-                .map(|(n, shift)| loopcraft_midi::Note {
-                    start: (i64::from(n.start) + shift).max(0) as u32,
-                    len: n.len,
-                    key: n.key,
-                    vel: (n.vel * 127.0).round().clamp(1.0, 127.0) as u8,
-                    channel: (i % 16) as u8,
-                })
-                .collect(),
-        })
-        .filter(|t| !t.notes.is_empty())
-        .collect::<Vec<_>>();
-    let notes: usize = tracks.iter().map(|t| t.notes.len()).sum();
-    let smf = loopcraft_midi::Smf { ppq: PPQ as u16, tempo: project.tempo, tracks };
-    std::fs::write(path, loopcraft_midi::write(&smf)).map_err(|e| Error::Io(format!("{path}: {e}")))?;
-    Ok(json!({"path": path, "tracks": smf.tracks.len(), "notes": notes}))
-}
-
-/// Each MIDI track becomes a Triple Osc channel; all notes land in one new pattern.
-fn file_import_midi(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = path_of(p)?;
-    let bytes = crate::read_file(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
-    let smf = loopcraft_midi::read(&bytes).map_err(|e| Error::Io(format!("{path}: {e}")))?;
-    let scale = |tick: u32| (u64::from(tick) * u64::from(PPQ) / u64::from(smf.ppq.max(1))).min(u64::from(MAX_TICK)) as u32;
-    let project = s.edit();
-    // Tempo is stored in whole microseconds per beat: round the conversion noise away.
-    project.tempo = ((smf.tempo * 1000.0).round() / 1000.0).clamp(TEMPO_RANGE.0, TEMPO_RANGE.1);
-    let mut pattern =
-        Pattern { name: std::path::Path::new(path).file_stem().and_then(|n| n.to_str()).unwrap_or("MIDI").chars().take(64).collect(), ..Pattern::default() };
-    let mut channels = Vec::new();
-    for (i, track) in smf.tracks.iter().enumerate() {
-        let name = if track.name.trim().is_empty() { format!("MIDI {}", i + 1) } else { track.name.chars().take(64).collect() };
-        let index = project.add_channel(Channel { name, plugin: Plugin::new(PluginKind::TripleOsc), ..Channel::default() });
-        let id = project.channels.get(index).map_or(0, |c| c.id);
-        pattern.notes.insert(
-            id,
-            track
-                .notes
-                .iter()
-                .map(|n| Note { start: scale(n.start), len: scale(n.len).max(1), key: n.key.min(127), vel: f32::from(n.vel) / 127.0, ..Note::default() })
-                .collect(),
-        );
-        channels.push(index);
-    }
-    project.patterns.push(pattern);
-    s.pattern = s.project.patterns.len() - 1;
-    Ok(json!({"pattern": s.pattern, "channels": channels, "bpm": s.project.tempo}))
 }
 
 // ---- more pattern commands ----

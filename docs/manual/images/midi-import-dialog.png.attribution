@@ -1,0 +1,7 @@
+asset:        midi-import-dialog.png
+title:        The MIDI import dialog
+author:       LoopCraft contributors
+source:       original work (headless render of LoopCraft's own UI: cargo run -p loopcraft-ui-egui --example snapshot)
+license:      MIT OR Apache-2.0
+added:        2026-10-14 by Claude (agent) for the ArtCraft Team
+notes:        Shows only LoopCraft. The file named in it is the built-in demo song (crates/engine/src/demo.rs), an original composition, written to a MIDI file by LoopCraft itself. Cropped and reduced to a 256-colour palette.

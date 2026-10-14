@@ -88,13 +88,30 @@ pub fn tone(rate: u32, frames: usize) -> AudioBuffer {
 
 /// Files of every kind the engine reads, by name.
 pub fn seeds() -> Vec<(&'static str, Vec<u8>)> {
+    // A little of everything a MIDI file holds: two tempos, a signature, markers, a pedal, a bend, drums.
+    let midi_notes = |channel: u8, key: u8| (0..8).map(|i| loopcraft_midi::Note { start: i * 240, len: 200, key: key + i as u8, vel: 100, channel }).collect();
+    let change = |tick: u32, what: loopcraft_midi::What, value: i16| loopcraft_midi::Change { tick, channel: 0, what, value };
     let smf = loopcraft_midi::Smf {
-        ppq: 96,
-        tempo: 120.0,
-        tracks: vec![loopcraft_midi::Track {
-            name: "Lead".into(),
-            notes: (0..8).map(|i| loopcraft_midi::Note { start: i * 48, len: 40, key: 60 + i as u8, vel: 100, channel: 0 }).collect(),
-        }],
+        ppq: 480,
+        tempos: vec![loopcraft_midi::Tempo { tick: 0, bpm: 120.0 }, loopcraft_midi::Tempo { tick: 960, bpm: 90.0 }],
+        time_signatures: vec![loopcraft_midi::TimeSignature { tick: 0, beats: 3, unit: 4 }],
+        markers: vec![loopcraft_midi::Marker { tick: 0, name: "A".into() }, loopcraft_midi::Marker { tick: 960, name: "B".into() }],
+        tracks: vec![
+            loopcraft_midi::Track {
+                name: "Lead".into(),
+                notes: midi_notes(0, 60),
+                changes: vec![
+                    change(0, loopcraft_midi::What::Program, 81),
+                    change(0, loopcraft_midi::What::Control(loopcraft_midi::cc::VOLUME), 90),
+                    change(100, loopcraft_midi::What::Control(loopcraft_midi::cc::SUSTAIN), 127),
+                    change(300, loopcraft_midi::What::Bend, 1000),
+                    change(700, loopcraft_midi::What::Control(loopcraft_midi::cc::SUSTAIN), 0),
+                ],
+                ..Default::default()
+            },
+            loopcraft_midi::Track { name: "Drums".into(), notes: midi_notes(loopcraft_midi::DRUMS, 35), ..Default::default() },
+        ],
+        ..Default::default()
     };
     let mut demo = Session::default();
     demo.execute("file.openDemo", &json!({})).unwrap();

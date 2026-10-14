@@ -50,6 +50,28 @@ wrap) and `tail` seconds, `normalize` (peak in dBFS), `split` (single, tracks, c
 then a folder) and `master_fx`. In the app, File ▸ Export opens a dialog over the same options
 (`view.export` in `inspect`; its controls are `export.*`).
 
+### MIDI files
+
+```sh
+loopcraft-cli convert song.mid song.loopproj --patterns perBars:4
+loopcraft-cli convert song.mid song.loopproj --split byChannel --no-tempo --quantize 24 --soundfont gm.sf2
+loopcraft-cli convert song.loopproj song.mid --expand
+loopcraft-cli convert song.loopproj drums.mid --what pattern --split single
+```
+
+`convert` prints what the import and the export answered, and their warnings on stderr. The flags
+are the parameters of the two commands:
+
+| Command | Parameters |
+|---|---|
+| `file.importMidi` | `path`; `mode`: `appendChannels` (when omitted), `newProject` (replaces the project, in song mode) or `intoPattern` (notes for `channel?` in `pattern?`, of one `part?` of the file or all); `split`: `byTrack`, `byChannel` or `single` (by track unless the file is format 0); `patterns`: `one`, `perBars(N)` (or `perBars` with `bars`) or `byMarkers`; `tempo` (false keeps the project's tempo); `quantize` (a grid in ticks); `soundfont` (an `.sf2`: every channel plays its preset of the file's program); `tick` and `track` (where its clips start). Answers `channels`, `patterns`, `clips`, `notes`, `sustained`, `bpm`, `tempo_changes`, `signature`, `markers`, `dropped` (what the project has no place for, by kind, with counts) and `warnings` |
+| `file.exportMidi` | `path`; `what` (`song` or `pattern`; `mode` says the same); `split`: `byChannel` (a track each, when omitted) or `single`; `expand` (true writes what is heard: arpeggios, echoes, layers, swing). Answers `tracks`, `notes`, `tempo_changes`, `dropped`, `warnings` |
+| `file.midiInfo` | `path`. Answers `summary` (one line), `format`, `tracks` (name, notes, channels), `notes`, `seconds`, `bpm`, `tempo_changes`, `signature`, `markers`, `warnings`. Changes nothing |
+| `view.midiImport` | The import dialog: `path` and any option of `file.importMidi` opens it on them (`view.midi_import` in `inspect`; its controls are `midiImport.*`, with `midiImport.go` and `midiImport.cancel`); `open: false` closes it; `choose: true` imports at once a file that holds a single part |
+
+What an import keeps and drops, and what a file holds of a project, is in the manual:
+[Files](manual/files.md#import).
+
 ### Renders in the background
 
 A rendering command (`file.export` and its siblings, `pattern.quickRender`, `pattern.render`,

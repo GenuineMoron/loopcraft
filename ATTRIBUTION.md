@@ -35,6 +35,7 @@ cover every asset in the repository.
 | `docs/manual/images/effect-tuner.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Tuner window reading the bass of the demo song Rainy Window) | MIT OR Apache-2.0 |
 | `docs/manual/images/effect-volume-shaper.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Volume Shaper window, ducking the pad of the demo song After Hours on every beat) | MIT OR Apache-2.0 |
 | `docs/manual/images/export-dialog.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The export dialog) | MIT OR Apache-2.0 |
+| `docs/manual/images/midi-import-dialog.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The MIDI import dialog) | MIT OR Apache-2.0 |
 | `docs/manual/images/first-beat-rack.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The channel rack with a first beat: kick, clap, hat and snare steps) | MIT OR Apache-2.0 |
 | `docs/manual/images/floating-window.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The mixer floating over the docked windows) | MIT OR Apache-2.0 |
 | `docs/manual/images/hint-bar.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The toolbar's hint bar explaining the tempo display) | MIT OR Apache-2.0 |

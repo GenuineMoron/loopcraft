@@ -22,6 +22,7 @@ mod export;
 mod focus;
 mod jobs;
 pub mod midi;
+mod midiimport;
 mod mixer;
 mod pads;
 mod patterns;
@@ -690,7 +691,8 @@ impl LoopcraftApp {
         // (Every demo song and starter template has a command of its own under these two ids.)
         let discards = matches!(id, "file.new" | "file.open" | "file.revert" | "file.exit" | "file.recent" | "file.restoreBackup")
             || id.starts_with("file.newFromTemplate")
-            || id.starts_with("file.openDemo");
+            || id.starts_with("file.openDemo")
+            || (id == "file.importMidi" && params["mode"] == "newProject");
         // So does anything that would leave a render in the background behind.
         if discards && self.session.jobs.busy() {
             self.confirm = Some(Confirm::Jobs(id.to_string(), params));
@@ -752,6 +754,10 @@ impl LoopcraftApp {
         if let Some(dialog) = dialog.filter(|_| params.get("path").is_none()) {
             let Some(path) = self.pick(dialog) else { return };
             params["path"] = json!(path);
+        }
+        // A MIDI file is imported in more than one way: its dialog asks how, and runs this again with the answer.
+        if let ("file.importMidi", None, Some(path)) = (id, params.get("mode"), params["path"].as_str()) {
+            return midiimport::open(self, path);
         }
         // Clipboard commands act on the piano roll's selection (every note when nothing is selected).
         let on_selection = matches!(id, "edit.copy" | "edit.cut" | "note.duplicate");
@@ -1990,6 +1996,7 @@ impl LoopcraftApp {
         plugin::show_windows(self, &ctx, ws, frame);
         settings::show(self, &ctx, ws, frame);
         export::show(self, &ctx, ws, frame);
+        midiimport::show(self, &ctx, ws, frame);
         pickers::show(self, &ctx, ws, frame);
         workspace::show(self, &ctx, ws, frame);
         controllers::show(self, &ctx, ws, frame);

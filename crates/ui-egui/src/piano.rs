@@ -801,6 +801,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
              step, Ctrl+Left/Right a bar"
         ),
     );
+    // A MIDI file dragged out of the browser lands in the pattern shown, for this channel.
+    if app.drag.is_some() && ui.rect_contains_pointer(grid) && app.offer_drop(|payload| payload.on_piano(channel)) {
+        p.rect_stroke(grid.shrink(1.0), 2.0, Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);
+    }
     // The grid is a drawing: a screen reader is told what is on it, and of each note in sight as an item of a list.
     widgets::access(app, ui, resp.id, |node| {
         let pattern = pat.map_or("no pattern", |pat| pat.name.as_str());

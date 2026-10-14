@@ -1,0 +1,1042 @@
+//! MIDI files in and out of a project.
+//!
+//! **Import** (`file.importMidi`) turns each track or channel of a file into a channel with an
+//! instrument of the General MIDI family its program names (or a SoundFont's preset), its notes
+//! into patterns with clips that play them as the file does, the tempo map into the project tempo
+//! and a tempo automation clip, the first time signature into the project's, markers into
+//! playlist markers. The sustain pedal lengthens the notes held under it. What a project has no
+//! place for (pitch bend, modulation, expression, pressure, later volume, pan and program changes)
+//! is counted in the answer's `dropped`, never passed over in silence.
+//!
+//! **Export** (`file.exportMidi`) writes the song (the playlist's pattern clips, as they play: a
+//! clip plays the notes that start inside it, once; muted clips and tracks are left out) or one
+//! pattern, a track per channel, with the tempo map of the tempo automation, the time signature
+//! and the markers. `expand` writes what is heard instead of what is written: arpeggios, echoes
+//! and layers played out, swing and the channel's time shift applied, silent channels left out.
+//! Cut groups, mono and polyphony limits end sounds, not notes, and are not written. Muted notes
+//! and slide notes are never written; a note's own pan and fine pitch are dropped (a pan would be
+//! a controller for the whole MIDI channel, not for the note) and counted.
+//!
+//! Drum instruments go to MIDI channel 10 on the General MIDI percussion keys of their pieces, and
+//! come back from them.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use loopcraft_audio::channel::{self, Event, Played};
+use loopcraft_dsp::SoundFont;
+use loopcraft_midi::{self as midi, What, cc};
+use loopcraft_project::{
+    AudioProps, AutoPoint, AutomationClip, BEAT_UNITS, Channel, Clip, ClipSource, CurveMode, MAX_POINTS, MAX_TICK, Marker, MarkerKind, Note, PPQ, Pattern,
+    Plugin, PluginKind, Project, ROOT_KEY, STEP, TEMPO_RANGE, Target, drum, drum_machine, soundfont,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::commands::{Command, cmd, flag, free_track, index, missing, no_history, num, path_of, text, tick};
+use crate::package::choice;
+use crate::{Error, Result, Session, prefs};
+
+/// The parameters of `file.importMidi` and `file.exportMidi`, which keep their places in the File
+/// menu (the order of `commands::CORE`) and run [`import_midi`] and [`export_midi`].
+pub(crate) const IMPORT_PARAMS: &str = "path, mode? (appendChannels|newProject|intoPattern), split? (byTrack|byChannel|single; by track unless the file is format 0), \
+     patterns? (one|perBars(N)|byMarkers; `bars` gives N too), tempo? (take the file's tempo map; false for intoPattern unless given), quantize? (a grid in ticks), \
+     soundfont? (path of an .sf2: every channel plays its preset of the file's program), tick? (where it lands), track? (the playlist track of its clips), \
+     intoPattern: channel?, pattern?, part? (one track or channel of the file; all of them merged when omitted). Answers channels, patterns, notes, bpm, dropped, warnings";
+
+pub(crate) const EXPORT_PARAMS: &str = "path, what? (song|pattern; `mode` says the same), split? (byChannel|single: one track for all), expand? (true writes what is heard: arpeggios, echoes, layers, swing)";
+
+pub const COMMANDS: &[Command] = &[
+    no_history(cmd("file.midiInfo", "MIDI file summary", "", "", "path: answers summary, tracks, notes, seconds, bpm, signature, warnings", |_, p| {
+        let path = path_of(p)?;
+        Ok(info(&load(path)?, path))
+    })),
+    cmd(
+        "view.midiImport",
+        "MIDI import options",
+        "",
+        "",
+        "path?, open? (false closes), choose? (true imports at once a file that holds one part) and the options of file.importMidi: opens the import dialog on them",
+        dialog,
+    ),
+];
+
+/// The largest file read: far more than any piece of music, far less than memory.
+const MAX_FILE: u64 = 64 << 20;
+/// The most notes one import brings in; the rest is counted as dropped.
+const MAX_NOTES: usize = 500_000;
+/// The most channels one import makes.
+const MAX_PARTS: usize = 256;
+/// The most stretches a file is cut into for patterns.
+const MAX_SLICES: usize = 1024;
+/// The most markers one import adds.
+const MAX_MARKERS: usize = 256;
+const MAX_NAME: usize = 64;
+/// How far apart a bending tempo curve is read for the file's tempo map, in ticks; how many
+/// readings one clip gets at most; and the change in BPM that is worth a tempo event.
+const TEMPO_GRID: u32 = 12;
+const MAX_TEMPO_READINGS: u32 = 1 << 15;
+pub const TEMPO_TOLERANCE: f64 = 0.05;
+
+/// What the file becomes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    /// A project of its own, in song mode.
+    NewProject,
+    /// New channels, patterns and clips in the open project.
+    #[default]
+    AppendChannels,
+    /// Notes for one channel of a pattern that is there.
+    IntoPattern,
+}
+
+/// What becomes a channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Split {
+    ByTrack,
+    ByChannel,
+    Single,
+}
+
+/// How the notes are cut into patterns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Patterns {
+    #[default]
+    One,
+    /// A pattern every [`ImportOptions::bars`] bars; stretches that hold the same notes share one.
+    PerBars,
+    /// A pattern from each marker to the next.
+    ByMarkers,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImportOptions {
+    pub mode: Mode,
+    /// By track when not given, by channel for a format 0 file (which is one track).
+    pub split: Option<Split>,
+    pub patterns: Patterns,
+    pub bars: u32,
+    /// Whether the file's tempo map becomes the project's: yes unless the notes go into a pattern.
+    pub tempo: Option<bool>,
+    /// The grid note starts are moved to, in ticks; 0 leaves them.
+    pub quantize: u32,
+    pub soundfont: String,
+    /// Where the file's start lands, and the playlist track its clips go to (a free one when not given).
+    pub tick: u32,
+    pub track: Option<usize>,
+    /// [`Mode::IntoPattern`]: the channel and pattern (the selected ones when not given) and the
+    /// one part of the file that is taken (all of them otherwise).
+    pub channel: Option<usize>,
+    pub pattern: Option<usize>,
+    pub part: Option<usize>,
+}
+
+impl Default for ImportOptions {
+    fn default() -> Self {
+        ImportOptions {
+            mode: Mode::default(),
+            split: None,
+            patterns: Patterns::default(),
+            bars: 4,
+            tempo: None,
+            quantize: 0,
+            soundfont: String::new(),
+            tick: 0,
+            track: None,
+            channel: None,
+            pattern: None,
+            part: None,
+        }
+    }
+}
+
+impl ImportOptions {
+    /// These options with the ones in a command's parameters laid over them.
+    fn with(mut self, p: &Value) -> Result<Self> {
+        let place = |key: &str, default: Option<usize>| match p.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(_) => index(p, key, 0).map(Some),
+        };
+        self.mode = choice(p, "mode", self.mode)?;
+        self.split = choice(p, "split", self.split)?;
+        self.bars = num(p, "bars").map_or(self.bars, |bars| bars as u32);
+        // `perBars(4)` carries its count; `perBars` goes by `bars`.
+        if let Some(patterns) = text(p, "patterns") {
+            let count = patterns.strip_prefix("perBars").map(|rest| rest.trim_start_matches(['(', ':']).trim_end_matches(')'));
+            (self.patterns, self.bars) = match (patterns, count) {
+                ("one", _) => (Patterns::One, self.bars),
+                ("byMarkers", _) => (Patterns::ByMarkers, self.bars),
+                (_, Some("")) => (Patterns::PerBars, self.bars),
+                (_, Some(bars)) => (Patterns::PerBars, bars.parse().map_err(|_| Error::BadParam(format!("'patterns': '{patterns}' names no number of bars")))?),
+                _ => return Err(Error::BadParam(format!("'patterns' is one, perBars(N) or byMarkers, not '{patterns}'"))),
+            };
+        }
+        self.bars = self.bars.clamp(1, loopcraft_project::MAX_PATTERN_BARS);
+        self.tempo = flag(p, "tempo").or(self.tempo);
+        self.quantize = num(p, "quantize").map_or(self.quantize, |grid| grid.clamp(0.0, f64::from(PPQ * 16)) as u32);
+        if let Some(font) = text(p, "soundfont") {
+            self.soundfont = font.to_string();
+        }
+        self.tick = tick(p, "tick").unwrap_or(self.tick);
+        (self.track, self.channel, self.pattern, self.part) =
+            (place("track", self.track)?, place("channel", self.channel)?, place("pattern", self.pattern)?, place("part", self.part)?);
+        Ok(self)
+    }
+}
+
+/// The import dialog: the file it is open on, the options set so far, and what the file holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dialog {
+    pub path: String,
+    pub options: ImportOptions,
+    /// Tracks, notes, length and tempo in one line.
+    pub summary: String,
+    /// The names of the parts the file splits into under the options.
+    pub parts: Vec<String>,
+}
+
+/// What an import or an export left out, by kind, and what else is worth a word.
+#[derive(Default)]
+struct Report {
+    dropped: BTreeMap<&'static str, usize>,
+    warnings: Vec<String>,
+}
+
+impl Report {
+    fn lost(&mut self, what: &'static str, count: usize) {
+        if count > 0 {
+            *self.dropped.entry(what).or_default() += count;
+        }
+    }
+
+    fn warn(&mut self, what: String) {
+        self.warnings.push(what);
+    }
+
+    /// Lays the report into a command's answer.
+    fn onto(self, mut answer: Value) -> Value {
+        answer["dropped"] = json!(self.dropped);
+        answer["warnings"] = json!(self.warnings);
+        answer
+    }
+}
+
+// ---- instruments ----
+
+/// The built-in synth nearest to each General MIDI family of eight programs: piano, chromatic
+/// percussion, organ, guitar, bass, strings, ensemble, brass, reed, pipe, synth lead, synth pad,
+/// synth effects, ethnic, percussive, sound effects.
+const FAMILIES: [PluginKind; 16] = [
+    PluginKind::Pluck,
+    PluginKind::Fm,
+    PluginKind::Additive,
+    PluginKind::Pluck,
+    PluginKind::BassLine,
+    PluginKind::Strings,
+    PluginKind::Strings,
+    PluginKind::SuperSaw,
+    PluginKind::TripleOsc,
+    PluginKind::TripleOsc,
+    PluginKind::TripleOsc,
+    PluginKind::SuperSaw,
+    PluginKind::Wavetable,
+    PluginKind::Pluck,
+    PluginKind::Fm,
+    PluginKind::Wavetable,
+];
+
+/// The instrument that plays General MIDI program `program` (0..=127).
+pub fn instrument(program: u8) -> PluginKind {
+    match program {
+        // The electric pianos ring like FM; pizzicato strings and the harp are plucked.
+        4 | 5 => PluginKind::Fm,
+        45 | 46 => PluginKind::Pluck,
+        _ => FAMILIES.get(usize::from(program / 8)).copied().unwrap_or(PluginKind::TripleOsc),
+    }
+}
+
+/// A program of the family [`instrument`] reads as `kind`, so that a file written here comes back
+/// on the same synths; none for an instrument no family stands for.
+fn program_of(kind: PluginKind) -> Option<u8> {
+    Some(match kind {
+        PluginKind::Fm => 4,
+        PluginKind::Additive => 16,
+        PluginKind::Pluck => 24,
+        PluginKind::BassLine => 38,
+        PluginKind::Strings => 48,
+        PluginKind::TripleOsc => 80,
+        PluginKind::SuperSaw => 90,
+        PluginKind::Wavetable => 96,
+        _ => return None,
+    })
+}
+
+/// The General MIDI percussion keys of the Drum Machine's pieces, in the order of
+/// [`drum_machine::PIECES`], and of the Drum Synth's kinds.
+const KIT_KEYS: [u8; drum_machine::PIECES.len()] = [36, 38, 42, 46, 39, 41, 45, 48, 37, 56, 49];
+const DRUM_KEYS: [u8; 9] = [36, 38, 39, 42, 46, 45, 37, 56, 49];
+
+/// The Drum Machine piece nearest to a General MIDI percussion key; none for a sound it has
+/// nothing like.
+fn kit_piece(key: u8) -> Option<u8> {
+    Some(match key {
+        35 | 36 => 0,
+        38 | 40 => 1,
+        // Closed and pedal hat, and what shakes: tambourine, cabasa, maracas, the muted triangle.
+        42 | 44 | 54 | 69 | 70 | 80 => 2,
+        46 | 81 => 3,
+        39 => 4,
+        // Toms, low to high, with the congas, bongos and timbales among them.
+        41 | 43 | 64 => 5,
+        45 | 47 | 61 | 63 | 66 => 6,
+        48 | 50 | 60 | 62 | 65 => 7,
+        // Side stick, claves and wood blocks.
+        37 | 75..=77 => 8,
+        56 | 67 | 68 => 9,
+        49 | 51..=53 | 55 | 57 | 59 => 10,
+        _ => return None,
+    })
+}
+
+fn is_drums(kind: PluginKind) -> bool {
+    matches!(kind, PluginKind::DrumMachine | PluginKind::DrumSynth | PluginKind::DrumPads)
+}
+
+/// The key a note of `plugin` is in a file: a drum's General MIDI percussion key (the pads of a
+/// kit from the first of them up), any other instrument's own.
+fn file_key(plugin: &Plugin, key: u8) -> u8 {
+    let piece = (i32::from(key) - i32::from(ROOT_KEY)).rem_euclid(KIT_KEYS.len() as i32) as usize;
+    match plugin.kind {
+        PluginKind::DrumMachine => KIT_KEYS.get(piece).copied().unwrap_or(key),
+        PluginKind::DrumSynth => DRUM_KEYS.get(plugin.get(drum::KIND) as usize).copied().unwrap_or(DRUM_KEYS[0]),
+        PluginKind::DrumPads => (i32::from(key) - i32::from(ROOT_KEY) + 36).clamp(0, 127) as u8,
+        _ => key,
+    }
+}
+
+/// The MIDI channel (from 0) channel `index` is written on: drums on the tenth, the others on
+/// the fifteen that are left, in turn.
+pub(crate) fn midi_channel(project: &Project, index: usize) -> u8 {
+    const MELODIC: [u8; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
+    let melodic = |c: &&Channel| !is_drums(c.plugin.kind);
+    match project.channels.get(index).filter(melodic) {
+        Some(_) => MELODIC.get(project.channels.iter().take(index).filter(melodic).count() % MELODIC.len()).copied().unwrap_or(0),
+        None => midi::DRUMS,
+    }
+}
+
+/// Whether the project has more melodic channels than a file has MIDI channels for them.
+pub(crate) fn shares_midi_channels(project: &Project) -> bool {
+    project.channels.iter().filter(|c| !is_drums(c.plugin.kind)).count() > 15
+}
+
+// ---- reading ----
+
+fn stem(path: &str) -> String {
+    Path::new(path).file_stem().and_then(|name| name.to_str()).unwrap_or("MIDI").chars().take(MAX_NAME - 16).collect()
+}
+
+/// The file at `path`, its ticks counted as the project's.
+fn load(path: &str) -> Result<midi::Smf> {
+    let failed = |e: &dyn std::fmt::Display| Error::Io(format!("{path}: {e}"));
+    if std::fs::metadata(path).map_err(|e| failed(&e))?.len() > MAX_FILE {
+        return Err(failed(&format!("a MIDI file of more than {} MB is not read", MAX_FILE >> 20)));
+    }
+    let mut smf = midi::read(&crate::read_file(path).map_err(|e| failed(&e))?).map_err(|e| failed(&e))?;
+    smf.rescale(PPQ as u16);
+    Ok(smf)
+}
+
+/// How long the file plays, by its tempo map.
+fn seconds(smf: &midi::Smf) -> f64 {
+    let (mut at, mut bpm, mut secs) = (0u32, 120.0f64, 0.0);
+    let ends = std::iter::once((smf.ticks, 0.0));
+    for (tick, next) in smf.tempos.iter().map(|t| (t.tick.min(smf.ticks), t.bpm)).chain(ends) {
+        secs += f64::from(tick.saturating_sub(at)) * 60.0 / (bpm.max(1e-3) * f64::from(PPQ));
+        (at, bpm) = (at.max(tick), next);
+    }
+    secs
+}
+
+fn signature(smf: &midi::Smf) -> (u32, u32) {
+    smf.time_signatures.first().map_or((4, 4), |s| (u32::from(s.beats), s.unit))
+}
+
+/// What a file holds, for the browser, the import dialog and agents.
+fn info(smf: &midi::Smf, path: &str) -> Value {
+    let tracks: Vec<Value> = (smf.tracks.iter())
+        .map(|t| {
+            let mut channels: Vec<u8> = t.notes.iter().map(|n| n.channel + 1).collect();
+            channels.sort_unstable();
+            channels.dedup();
+            json!({"name": t.name, "notes": t.notes.len(), "channels": channels})
+        })
+        .collect();
+    let notes: usize = smf.tracks.iter().map(|t| t.notes.len()).sum();
+    let (secs, (beats, unit)) = (seconds(smf), signature(smf));
+    let plural = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let tempo =
+        if smf.tempos.len() > 1 { format!("{:.0} BPM, {}", smf.tempo(), plural(smf.tempos.len() - 1, "change")) } else { format!("{:.0} BPM", smf.tempo()) };
+    let name = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    let summary = format!(
+        "{name} · {} · {} · {}:{:02} · {tempo} · {beats}/{unit}",
+        plural(tracks.len(), "track"),
+        plural(notes, "note"),
+        (secs / 60.0) as u64,
+        (secs % 60.0) as u64
+    );
+    json!({
+        "summary": summary, "format": smf.format, "tracks": tracks, "notes": notes, "ticks": smf.ticks, "seconds": secs, "bpm": smf.tempo(),
+        "tempo_changes": smf.tempos.len().saturating_sub(1), "signature": format!("{beats}/{unit}"), "markers": smf.markers.len(), "warnings": smf.warnings,
+    })
+}
+
+/// What one MIDI channel of a track is set to, and where its sustain pedal is down.
+#[derive(Default)]
+struct Setup {
+    program: Option<u8>,
+    bank: Option<u8>,
+    volume: Option<u8>,
+    pan: Option<u8>,
+    /// (down, up), in order.
+    pedal: Vec<(u32, u32)>,
+    down: Option<u32>,
+}
+
+impl Setup {
+    /// Where a note that is released at `end` stops sounding: when the pedal comes up, if it is down then.
+    fn held(&self, end: u32) -> u32 {
+        let before = self.pedal.partition_point(|(down, _)| *down <= end);
+        before.checked_sub(1).and_then(|i| self.pedal.get(i)).map_or(end, |(_, up)| end.max(*up))
+    }
+}
+
+/// What a track says about each of its sixteen channels. The first of each setting is the
+/// channel's; later ones that differ, and everything a project has no place for, are counted.
+fn setups(track: &midi::Track, end: u32, r: &mut Report) -> [Setup; 16] {
+    let mut setups: [Setup; 16] = Default::default();
+    for c in &track.changes {
+        let Some(setup) = setups.get_mut(usize::from(c.channel & 15)) else { continue };
+        let value = c.value.clamp(0, 127) as u8;
+        let mut first = |slot: &mut Option<u8>, what: &'static str| r.lost(what, usize::from(*slot.get_or_insert(value) != value));
+        match c.what {
+            What::Program => first(&mut setup.program, "program changes after the first"),
+            What::Control(cc::BANK) => first(&mut setup.bank, "bank changes after the first"),
+            What::Control(cc::BANK_FINE) => {}
+            What::Control(cc::VOLUME) => first(&mut setup.volume, "volume changes after the first (CC 7)"),
+            What::Control(cc::PAN) => first(&mut setup.pan, "pan changes after the first (CC 10)"),
+            What::Control(cc::SUSTAIN) => match (setup.down, value >= 64) {
+                (None, true) => setup.down = Some(c.tick),
+                (Some(down), false) => {
+                    setup.pedal.push((down, c.tick));
+                    setup.down = None;
+                }
+                _ => {}
+            },
+            What::Control(cc::MODULATION) => r.lost("modulation (CC 1)", 1),
+            What::Control(cc::EXPRESSION) => r.lost("expression (CC 11)", 1),
+            What::Control(_) => r.lost("other controllers", 1),
+            What::Bend => r.lost("pitch bend", 1),
+            What::Pressure => r.lost("channel pressure", 1),
+        }
+    }
+    // A pedal that never comes up holds to the end.
+    for setup in &mut setups {
+        setup.pedal.extend(setup.down.take().map(|down| (down, end)));
+    }
+    setups
+}
+
+/// A track or a channel of the file on its way to becoming a channel of the project. Its notes
+/// keep the file's keys.
+#[derive(Default)]
+struct Part {
+    /// The name of the track it comes from; empty when it comes from several that disagree.
+    name: Option<String>,
+    fallback: String,
+    notes: Vec<Note>,
+    drum_notes: usize,
+    setup: Setup,
+    sustained: usize,
+}
+
+impl Part {
+    fn drums(&self) -> bool {
+        self.drum_notes * 2 > self.notes.len()
+    }
+
+    fn name(&self) -> String {
+        let name = self.name.as_deref().unwrap_or_default();
+        let name = if !name.is_empty() {
+            name
+        } else if self.drums() {
+            "Drums"
+        } else {
+            &self.fallback
+        };
+        name.chars().take(MAX_NAME).collect()
+    }
+
+    /// The notes as a channel plays them: a Drum Machine (`kit`) takes each percussion key on the
+    /// key of its nearest piece.
+    fn keyed(self, kit: bool, r: &mut Report) -> Vec<Note> {
+        if !kit {
+            return self.notes;
+        }
+        let before = self.notes.len();
+        let notes: Vec<Note> = self.notes.into_iter().filter_map(|n| Some(Note { key: ROOT_KEY + kit_piece(n.key)?, ..n })).collect();
+        r.lost("drum notes of a sound the Drum Machine has no piece for", before - notes.len());
+        notes
+    }
+}
+
+/// The parts of the file under `split`, each with its notes in order. The sustain pedal has
+/// lengthened the notes held under it, and `grid` (ticks, above 1) has moved their starts.
+fn parts(smf: &midi::Smf, split: Split, stem: &str, grid: u32, r: &mut Report) -> Vec<Part> {
+    let mut parts: BTreeMap<usize, Part> = BTreeMap::new();
+    let mut room = MAX_NOTES;
+    for (t, track) in smf.tracks.iter().enumerate() {
+        let mut by_channel: [Vec<&midi::Note>; 16] = Default::default();
+        for n in &track.notes {
+            if let Some(list) = by_channel.get_mut(usize::from(n.channel & 15)) {
+                list.push(n);
+            }
+        }
+        let setups = setups(track, smf.ticks, r);
+        // A track of several channels names none of them.
+        let shared = split == Split::ByChannel && by_channel.iter().filter(|notes| !notes.is_empty()).count() > 1;
+        for (ch, (notes, setup)) in by_channel.iter().zip(setups).enumerate().filter(|(_, (notes, _))| !notes.is_empty()) {
+            let (key, fallback) = match split {
+                Split::ByTrack => (t, format!("MIDI {}", t + 1)),
+                Split::ByChannel => (ch, format!("Channel {}", ch + 1)),
+                Split::Single => (0, stem.to_string()),
+            };
+            if parts.len() >= MAX_PARTS && !parts.contains_key(&key) {
+                r.lost("notes of tracks past the most that become channels", notes.len());
+                continue;
+            }
+            let part = parts.entry(key).or_insert_with(|| Part { fallback, ..Part::default() });
+            let named = if track.name.is_empty() { &track.instrument } else { &track.name };
+            part.name = Some(match part.name.take() {
+                None if split != Split::Single && !shared => named.clone(),
+                Some(name) if name == *named => name,
+                _ => String::new(),
+            });
+            let drums = ch == usize::from(midi::DRUMS);
+            // The note of each key that the pedal holds on, by its place among the part's notes.
+            let mut ringing = [None::<usize>; 128];
+            for n in notes.iter().take(room) {
+                let (start, end) = (n.start.min(MAX_TICK), n.start.saturating_add(n.len).min(MAX_TICK));
+                let held = if drums { end } else { setup.held(end).min(MAX_TICK) };
+                let ring = ringing.get_mut(usize::from(n.key & 127));
+                // A key struck again under the pedal ends the note that rings on it.
+                if let Some(before) = ring.as_ref().and_then(|ring| **ring).and_then(|i| part.notes.get_mut(i))
+                    && before.start.saturating_add(before.len) > start
+                {
+                    before.len = start.saturating_sub(before.start).max(1);
+                }
+                if let Some(ring) = ring {
+                    *ring = (held > end).then_some(part.notes.len());
+                }
+                part.sustained += usize::from(held > end);
+                part.notes.push(Note {
+                    start,
+                    len: held.saturating_sub(start).max(1),
+                    key: n.key & 127,
+                    vel: f32::from(n.vel.clamp(1, 127)) / 127.0,
+                    ..Note::default()
+                });
+            }
+            r.lost("notes past the most one import brings in", notes.len().saturating_sub(room));
+            room = room.saturating_sub(notes.len());
+            part.drum_notes += if drums { notes.len() } else { 0 };
+            let (mine, theirs) = (&mut part.setup, setup);
+            (mine.program, mine.bank) = (mine.program.or(theirs.program), mine.bank.or(theirs.bank));
+            (mine.volume, mine.pan) = (mine.volume.or(theirs.volume), mine.pan.or(theirs.pan));
+        }
+    }
+    let mut parts: Vec<Part> = parts.into_values().filter(|part| !part.notes.is_empty()).collect();
+    for part in &mut parts {
+        if grid > 1 {
+            part.notes.iter_mut().for_each(|n| n.start = ((n.start.saturating_add(grid / 2)) / grid).saturating_mul(grid).min(MAX_TICK));
+        }
+        part.notes.sort_by_key(|n| (n.start, n.key));
+    }
+    parts
+}
+
+/// The SoundFont at `path`, loaded if the session does not hold it yet; none for no path.
+fn font(s: &mut Session, path: &str) -> Result<Option<Arc<SoundFont>>> {
+    if path.is_empty() {
+        return Ok(None);
+    }
+    if s.soundfont(path).is_none() {
+        let failed = |e: &dyn std::fmt::Display| Error::Io(format!("{path}: {e}"));
+        let parsed = loopcraft_audiofile::parse_sf2(&crate::read_file(path).map_err(|e| failed(&e))?).map_err(|e| failed(&e))?;
+        s.add_soundfont(path, parsed);
+    }
+    Ok(s.soundfont(path).cloned())
+}
+
+/// The channel that plays `part`: a built-in instrument of its program's family (the Drum Machine
+/// for drums), or the SoundFont player on the font's preset of its bank and program.
+fn channel_for(part: &Part, font: Option<(&str, &SoundFont)>, r: &mut Report) -> Channel {
+    let (drums, program) = (part.drums(), part.setup.program.unwrap_or(0));
+    let plugin = match font {
+        Some((path, font)) => {
+            let bank = if drums { 128 } else { u16::from(part.setup.bank.unwrap_or(0)) };
+            let at = |bank: u16, program: Option<u8>| font.presets.iter().position(|p| p.bank == bank && program.is_none_or(|x| p.program == u16::from(x)));
+            let exact = at(bank, Some(program));
+            // Failing that, the program in the first bank, then anything of the bank.
+            let preset = exact.or_else(|| at(0, Some(program)).filter(|_| !drums)).or_else(|| at(bank, None));
+            r.lost("programs the SoundFont has no preset for", usize::from(exact.is_none()));
+            let mut plugin = Plugin::new(PluginKind::SoundFont);
+            plugin.sample = path.to_string();
+            plugin.set(soundfont::PRESET, preset.unwrap_or(0) as f32);
+            plugin
+        }
+        None => Plugin::new(if drums { PluginKind::DrumMachine } else { instrument(program) }),
+    };
+    let defaults = Channel::default();
+    Channel {
+        name: part.name(),
+        plugin,
+        volume: part.setup.volume.map_or(defaults.volume, |v| f32::from(v) / 127.0),
+        pan: part.setup.pan.map_or(0.0, |v| ((f32::from(v) - 64.0) / 63.0).clamp(-1.0, 1.0)),
+        ..defaults
+    }
+}
+
+// ---- import ----
+
+/// A tempo the project can keep. (A file keeps whole microseconds a beat: the noise of that is rounded away.)
+fn tempo_of(bpm: f64) -> f32 {
+    let bpm = if bpm.is_finite() { (bpm * 1000.0).round() / 1000.0 } else { 120.0 };
+    (bpm as f32).clamp(TEMPO_RANGE.0, TEMPO_RANGE.1)
+}
+
+fn clip(track: usize, start: u32, len: u32, source: ClipSource) -> Clip {
+    Clip { track, start, len: len.clamp(1, MAX_TICK), offset: 0, source, muted: false, group: 0, audio: AudioProps::default() }
+}
+
+/// What an import made.
+#[derive(Default)]
+struct Made {
+    channels: Vec<usize>,
+    patterns: Vec<usize>,
+    clips: usize,
+    notes: usize,
+    sustained: usize,
+    tempo_changes: usize,
+    markers: usize,
+}
+
+/// A file that was read: what it holds, what its patterns are named after, and the SoundFont that plays it.
+struct Source<'a> {
+    smf: &'a midi::Smf,
+    name: &'a str,
+    font: Option<&'a SoundFont>,
+}
+
+/// Lays the parts of a file into `project`: channels, patterns, clips, and what of the tempo map,
+/// the signatures and the markers the options ask for. `new` is a project made for the file,
+/// which takes its time signature.
+fn place(project: &mut Project, parts: Vec<Part>, file: &Source, o: &ImportOptions, new: bool, r: &mut Report) -> Made {
+    let Source { smf, name, font } = *file;
+    let mut made = Made::default();
+    let at = o.tick.min(MAX_TICK);
+    let later = |tick: u32| at.saturating_add(tick).min(MAX_TICK);
+
+    // The signature first: bars are counted by it.
+    let ours = (project.beats_per_bar, project.beat_unit);
+    let mut signatures = smf.time_signatures.iter().map(|s| (s.tick, (u32::from(s.beats), s.unit)));
+    let first = signatures.next().map_or((4, 4), |(_, signature)| signature);
+    let fits = (1..=32).contains(&first.0) && BEAT_UNITS.contains(&first.1);
+    if new && fits {
+        (project.beats_per_bar, project.beat_unit) = first;
+    } else if first != ours {
+        r.warn(format!("the file is in {}/{}: the project stays in {}/{}", first.0, first.1, ours.0, ours.1));
+    }
+    // The project has one signature: where the file's changes, a marker says so.
+    let mut marks: Vec<(u32, String)> = Vec::new();
+    let mut last = first;
+    for (tick, signature) in signatures.filter(|(_, signature)| std::mem::replace(&mut last, *signature) != *signature) {
+        marks.push((tick, format!("{}/{}", signature.0, signature.1)));
+    }
+    if !marks.is_empty() {
+        r.warn(format!("the time signature changes {} times: a project has one, so each change is a marker", marks.len()));
+    }
+    marks.extend(smf.markers.iter().map(|m| (m.tick, if m.name.is_empty() { "Marker".to_string() } else { m.name.chars().take(MAX_NAME).collect() })));
+    marks.sort_by_key(|(tick, _)| *tick);
+
+    // Channels, each with its notes as its instrument plays them.
+    let mut notes: Vec<(u32, Vec<Note>)> = Vec::new();
+    for part in parts {
+        let channel = channel_for(&part, font.map(|font| (o.soundfont.as_str(), font)), r);
+        let kit = channel.plugin.kind == PluginKind::DrumMachine;
+        let index = project.add_channel(channel);
+        made.channels.push(index);
+        made.sustained += part.sustained;
+        notes.push((project.channels.get(index).map_or(0, |c| c.id), part.keyed(kit, r)));
+    }
+    made.notes = notes.iter().map(|(_, notes)| notes.len()).sum();
+    let end = notes.iter().flat_map(|(_, notes)| notes).map(|n| n.start.saturating_add(n.len)).max().unwrap_or(0).min(MAX_TICK);
+    let bar = project.bar_ticks().max(1);
+    let whole = |ticks: u32| ticks.div_ceil(bar).max(1).saturating_mul(bar);
+
+    // Where the patterns start, and what each is called.
+    let span = o.bars.saturating_mul(bar);
+    let mut bounds: Vec<(u32, Option<&str>)> = match o.patterns {
+        Patterns::One => Vec::new(),
+        Patterns::PerBars => (1..end.div_ceil(span)).take(MAX_SLICES).map(|i| (i * span, None)).collect(),
+        Patterns::ByMarkers => smf.markers.iter().filter(|m| m.tick > 0 && m.tick < end).take(MAX_SLICES).map(|m| (m.tick, Some(m.name.as_str()))).collect(),
+    };
+    bounds.dedup_by_key(|(tick, _)| *tick);
+    if bounds.len() >= MAX_SLICES {
+        r.warn(format!("more than {MAX_SLICES} patterns would be made of the file: it is one pattern instead"));
+        bounds.clear();
+    } else if bounds.is_empty() && o.patterns == Patterns::ByMarkers {
+        r.warn("the file has no markers to cut it at: it is one pattern".into());
+    }
+    let opening = smf.markers.iter().find(|m| m.tick == 0 && o.patterns == Patterns::ByMarkers).map(|m| m.name.as_str());
+    bounds.insert(0, (0, opening));
+    let mut slices: Vec<BTreeMap<u32, Vec<Note>>> = vec![BTreeMap::new(); bounds.len()];
+    for (id, notes) in notes {
+        for n in notes {
+            let slice = bounds.partition_point(|(from, _)| *from <= n.start).saturating_sub(1);
+            if let (Some(notes), Some((from, _))) = (slices.get_mut(slice), bounds.get(slice)) {
+                notes.entry(id).or_default().push(Note { start: n.start - from, ..n });
+            }
+        }
+    }
+    let track = o.track.unwrap_or_else(|| free_track(project));
+    if track >= project.tracks.len() {
+        r.warn(format!("there is no playlist track {track}: the patterns were made, but no clips"));
+    }
+    for (i, notes) in slices.into_iter().enumerate().filter(|(_, notes)| !notes.is_empty()) {
+        let Some((from, named)) = bounds.get(i).copied() else { continue };
+        let to = bounds.get(i + 1).map_or_else(|| from.saturating_add(whole(end.saturating_sub(from))), |(to, _)| *to);
+        // A stretch that holds the notes of an earlier one plays that one's pattern again.
+        let same = made.patterns.iter().copied().find(|p| project.patterns.get(*p).is_some_and(|pattern| pattern.notes == notes));
+        let pattern = same.unwrap_or_else(|| {
+            let name = match named.filter(|name| !name.is_empty()) {
+                Some(name) => name.chars().take(MAX_NAME).collect(),
+                None if bounds.len() == 1 => name.to_string(),
+                None => format!("{name} {}", made.patterns.len() + 1),
+            };
+            project.patterns.push(Pattern { name, notes, ..Pattern::default() });
+            made.patterns.push(project.patterns.len() - 1);
+            project.patterns.len() - 1
+        });
+        if track < project.tracks.len() && at.saturating_add(from) <= MAX_TICK {
+            project.clips.push(clip(track, later(from), to.saturating_sub(from), ClipSource::Pattern { index: pattern }));
+            made.clips += 1;
+        }
+    }
+
+    // The tempo map: the project's tempo is the file's first, and a file that changes its tempo
+    // gets a curve of steps, as a file's tempo changes are.
+    if o.tempo.unwrap_or(true) {
+        let mut map: Vec<(u32, f32)> = smf.tempos.iter().map(|t| (t.tick.min(MAX_TICK), tempo_of(t.bpm))).collect();
+        if smf.tempos.iter().any(|t| !(f64::from(TEMPO_RANGE.0)..=f64::from(TEMPO_RANGE.1)).contains(&t.bpm)) {
+            r.warn(format!("a tempo outside {} to {} BPM was brought into that range", TEMPO_RANGE.0, TEMPO_RANGE.1));
+        }
+        if map.first().is_none_or(|(tick, _)| *tick > 0) {
+            map.insert(0, (0, 120.0));
+        }
+        map.dedup_by_key(|(_, bpm)| bpm.to_bits());
+        if map.len() > MAX_POINTS {
+            r.warn(format!("the file changes its tempo {} times: every {}th change was kept", map.len() - 1, map.len().div_ceil(MAX_POINTS)));
+            map = map.iter().copied().step_by(map.len().div_ceil(MAX_POINTS)).collect();
+        }
+        project.tempo = map.first().map_or(project.tempo, |(_, bpm)| *bpm);
+        made.tempo_changes = map.len() - 1;
+        let lane = free_track(project);
+        if let (true, Some(scale), true) = (map.len() > 1, project.automation_scale(&Target::Tempo), lane < project.tracks.len()) {
+            let points = map.iter().map(|(tick, bpm)| AutoPoint { mode: CurveMode::Hold, ..AutoPoint::at(*tick, scale.level(*bpm)) }).collect();
+            let length = whole(end.max(map.last().map_or(0, |(tick, _)| tick.saturating_add(bar))));
+            project.automation.push(AutomationClip { name: "Tempo".into(), target: Target::Tempo, points, ..AutomationClip::default() });
+            project.clips.push(clip(lane, at, length, ClipSource::Automation { index: project.automation.len() - 1 }));
+        }
+    }
+
+    r.lost("markers past the most one import adds", marks.len().saturating_sub(MAX_MARKERS));
+    made.markers = marks.len().min(MAX_MARKERS);
+    project.markers.extend(marks.into_iter().take(MAX_MARKERS).map(|(tick, name)| Marker { tick: later(tick), name, kind: MarkerKind::Plain }));
+    project.markers.sort_by_key(|m| m.tick);
+    made
+}
+
+/// Notes for one channel of a pattern that is there: every part of the file merged, or the one asked for.
+fn into_pattern(s: &mut Session, parts: Vec<Part>, o: &ImportOptions, mut r: Report) -> Result<Value> {
+    let (pattern, at) = (o.pattern.unwrap_or(s.pattern), o.channel.unwrap_or(s.channel));
+    let channel = s.project.channels.get(at).ok_or_else(|| missing("channel", at))?;
+    let (id, kit) = (channel.id, channel.plugin.kind == PluginKind::DrumMachine);
+    let parts: Vec<Part> = match o.part {
+        Some(part) => vec![parts.into_iter().nth(part).ok_or_else(|| missing("part", part))?],
+        None => parts,
+    };
+    let mut notes = Vec::new();
+    for part in parts {
+        let kit = kit && part.drums();
+        notes.extend(part.keyed(kit, &mut r).into_iter().map(|n| Note { start: n.start.saturating_add(o.tick).min(MAX_TICK), ..n }));
+    }
+    let into = s.edit().patterns.get_mut(pattern).ok_or_else(|| missing("pattern", pattern))?.notes.entry(id).or_default();
+    let first = into.len();
+    into.extend(notes);
+    let indexes: Vec<usize> = (first..into.len()).collect();
+    Ok(r.onto(json!({"mode": Mode::IntoPattern, "pattern": pattern, "channel": at, "notes": indexes.len(), "indexes": indexes})))
+}
+
+pub(crate) fn import_midi(s: &mut Session, p: &Value) -> Result<Value> {
+    import(s, path_of(p)?, &ImportOptions::default().with(p)?)
+}
+
+fn import(s: &mut Session, path: &str, o: &ImportOptions) -> Result<Value> {
+    let mut smf = load(path)?;
+    let name = stem(path);
+    let mut r = Report { warnings: std::mem::take(&mut smf.warnings), ..Report::default() };
+    let split = o.split.unwrap_or(if smf.format == 0 { Split::ByChannel } else { Split::ByTrack });
+    let parts = parts(&smf, split, &name, o.quantize, &mut r);
+    if parts.is_empty() {
+        return Err(Error::Io(format!("{path}: the file holds no notes")));
+    }
+    if o.mode == Mode::IntoPattern {
+        return into_pattern(s, parts, o, r);
+    }
+    let font = font(s, &o.soundfont)?;
+    let file = Source { smf: &smf, name: &name, font: font.as_deref() };
+    let made = if o.mode == Mode::NewProject {
+        let mut project = Project { channels: Vec::new(), patterns: Vec::new(), title: name.clone(), ..prefs::new_project() };
+        let made = place(&mut project, parts, &file, o, true, &mut r);
+        r.warnings.extend(s.replace_project(project, None));
+        // The file is a song: it plays as one.
+        s.song_mode = true;
+        made
+    } else {
+        let made = place(s.edit(), parts, &file, o, false, &mut r);
+        r.warnings.extend(s.load_samples());
+        made
+    };
+    (s.pattern, s.channel) = (made.patterns.first().copied().unwrap_or(s.pattern), made.channels.first().copied().unwrap_or(s.channel));
+    let project = &s.project;
+    Ok(r.onto(json!({
+        "mode": o.mode, "channels": made.channels, "pattern": s.pattern, "patterns": made.patterns, "clips": made.clips, "notes": made.notes,
+        "sustained": made.sustained, "bpm": project.tempo, "tempo_changes": made.tempo_changes,
+        "signature": format!("{}/{}", project.beats_per_bar, project.beat_unit), "markers": made.markers,
+    })))
+}
+
+/// Opens the import dialog on a file and the options given (over the ones it was open on), or
+/// with `choose` imports at once a file that leaves nothing to choose: one part.
+fn dialog(s: &mut Session, p: &Value) -> Result<Value> {
+    if flag(p, "open") == Some(false) {
+        s.view.midi_import = None;
+        return Ok(json!({"open": false}));
+    }
+    let shown = s.view.midi_import.clone();
+    let path = match (text(p, "path"), &shown) {
+        (Some(path), _) => path.to_string(),
+        (None, Some(shown)) => shown.path.clone(),
+        (None, None) => return Err(Error::BadParam("'path' is required".into())),
+    };
+    let o = shown.filter(|shown| shown.path == path).map_or_else(ImportOptions::default, |shown| shown.options).with(p)?;
+    let smf = load(&path)?;
+    let split = o.split.unwrap_or(if smf.format == 0 { Split::ByChannel } else { Split::ByTrack });
+    let parts: Vec<String> = parts(&smf, split, &stem(&path), 0, &mut Report::default()).iter().map(Part::name).collect();
+    if parts.is_empty() {
+        return Err(Error::Io(format!("{path}: the file holds no notes")));
+    }
+    if flag(p, "choose") == Some(true) && parts.len() == 1 {
+        return import(s, &path, &o);
+    }
+    let summary = info(&smf, &path)["summary"].as_str().unwrap_or_default().to_string();
+    let answer = json!({"open": true, "summary": summary, "parts": parts});
+    s.view.midi_import = Some(Dialog { path, options: ImportOptions { part: o.part.filter(|part| *part < parts.len()), ..o }, summary, parts });
+    Ok(answer)
+}
+
+// ---- export ----
+
+/// The tempo at song position `pos`, as playback has it: the stored one unless a tempo clip plays there.
+fn tempo_at(project: &Project, pos: f64) -> f64 {
+    let playing = tempo_clips(project).filter_map(|(clip, auto)| {
+        let (start, end) = (f64::from(clip.start), f64::from(clip.end()));
+        auto.value_at(pos - start + f64::from(clip.offset), project.tempo).filter(|_| pos >= start && pos < end)
+    });
+    let bpm = f64::from(playing.last().map_or(project.tempo, Target::tempo));
+    if bpm.is_finite() { bpm.clamp(10.0, 999.0) } else { 130.0 }
+}
+
+/// The tempo automation clips that play, each with its curve.
+fn tempo_clips(project: &Project) -> impl Iterator<Item = (&Clip, &AutomationClip)> {
+    project.clips.iter().filter(|c| plays(project, c)).filter_map(|clip| {
+        let ClipSource::Automation { index } = clip.source else { return None };
+        Some((clip, project.automation.get(index).filter(|auto| auto.target == Target::Tempo)?))
+    })
+}
+
+fn plays(project: &Project, clip: &Clip) -> bool {
+    !clip.muted && !project.tracks.get(clip.track).is_some_and(|t| t.muted)
+}
+
+/// The tempo map of the song: the tempo wherever a tempo clip starts, ends or has a point, and
+/// along a curve that bends every [`TEMPO_GRID`] ticks, thinned to the changes of more than
+/// [`TEMPO_TOLERANCE`]. A pattern has the one stored tempo.
+fn tempo_map(project: &Project, song: bool) -> Vec<midi::Tempo> {
+    let mut ticks = vec![0u32];
+    for (clip, auto) in tempo_clips(project).filter(|_| song) {
+        let (start, end) = (clip.start, clip.end().min(MAX_TICK));
+        ticks.extend([start, end]);
+        ticks.extend(auto.points.iter().filter_map(|pt| start.saturating_add(pt.tick).checked_sub(clip.offset)).filter(|tick| (start..end).contains(tick)));
+        let bends = auto.lfo.on || auto.points.windows(2).any(|w| matches!(w, [a, b] if a.mode != CurveMode::Hold && a.value != b.value));
+        if bends {
+            let step = TEMPO_GRID.max(end.saturating_sub(start) / MAX_TEMPO_READINGS);
+            ticks.extend((start..end).step_by(step as usize));
+        }
+    }
+    ticks.sort_unstable();
+    ticks.dedup();
+    let mut map: Vec<midi::Tempo> = Vec::new();
+    for tick in ticks {
+        let bpm = if song { tempo_at(project, f64::from(tick)) } else { f64::from(project.tempo) };
+        if map.last().is_none_or(|last| (last.bpm - bpm).abs() > TEMPO_TOLERANCE) {
+            map.push(midi::Tempo { tick, bpm });
+        }
+    }
+    map
+}
+
+/// The file of the song (or of pattern `pattern`): see the module documentation for what is in it.
+fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: bool, r: &mut Report) -> midi::Smf {
+    // (pattern, first tick taken, one past the last tick taken, shift into song time)
+    let spans: Vec<(usize, u32, u32, i64)> = if song {
+        let clips = project.clips.iter().filter(|c| plays(project, c));
+        clips
+            .filter_map(|c| match c.source {
+                ClipSource::Pattern { index } => Some((index, c.offset, c.offset.saturating_add(c.len), i64::from(c.start) - i64::from(c.offset))),
+                _ => None,
+            })
+            .collect()
+    } else {
+        vec![(pattern, 0, u32::MAX, 0)]
+    };
+    let midi_channels: Vec<u8> = (0..project.channels.len()).map(|i| midi_channel(project, i)).collect();
+    let mut notes: Vec<Vec<midi::Note>> = vec![Vec::new(); project.channels.len()];
+    // Swing delays every second sixteenth by up to a third of a step, as playback does.
+    let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(STEP) / 3.0;
+    let (mut events, mut chord) = (Vec::with_capacity(channel::MAX_EVENTS), Vec::new());
+    for &(pattern, from, to, shift) in &spans {
+        let Some(pattern) = project.patterns.get(pattern) else { continue };
+        for (id, written) in &pattern.notes {
+            let Some((ch, live)) = project.channels.iter().enumerate().find(|(_, c)| c.id == *id) else { continue };
+            if expand && !project.channel_audible(ch) {
+                continue;
+            }
+            let sounds = |n: &&Note| !n.muted && !n.slide;
+            for n in written {
+                let at = if expand {
+                    // The channel's time shift is in milliseconds: so many ticks at the tempo there.
+                    let tempo = if song { tempo_at(project, (shift + i64::from(n.start)) as f64) } else { f64::from(project.tempo) };
+                    channel::start(live, n.start, swing, tempo * f64::from(PPQ) / 60_000.0)
+                } else {
+                    f64::from(n.start)
+                };
+                if at < f64::from(from) || at >= f64::from(to) {
+                    continue;
+                }
+                if !sounds(&n) {
+                    r.lost(if n.muted { "muted notes" } else { "slide notes" }, 1);
+                    continue;
+                }
+                r.lost("note pans", usize::from(n.pan != 0.0));
+                r.lost("note fine pitches", usize::from(n.fine != 0.0));
+                events.clear();
+                if expand {
+                    chord.clear();
+                    if live.settings.arp() != 0 {
+                        // A chord is one arpeggio: its first note plays it, over the keys that start with it.
+                        let mut together = written.iter().filter(sounds).filter(|m| m.start == n.start);
+                        if together.next().is_some_and(|first| !std::ptr::eq(first, n)) {
+                            continue;
+                        }
+                        chord.extend(std::iter::once(n).chain(together).take(16).map(|m| m.key));
+                        chord.sort_unstable();
+                        chord.dedup();
+                    }
+                    let seed = n.start.wrapping_mul(131).wrapping_add(*id);
+                    let played = Played { key: n.key, vel: n.vel, pan: n.pan, fine: n.fine.clamp(-100.0, 100.0) / 100.0, len: f64::from(n.len.max(1)), seed };
+                    channel::expand(&project.channels, ch, &played, &chord, &mut events);
+                } else {
+                    events.push(Event { channel: ch, at: 0.0, key: n.key, vel: n.vel, pan: 0.0, fine: 0.0, len: f64::from(n.len.max(1)) });
+                }
+                for e in &events {
+                    let (Some(out), Some(owner), Some(on)) = (notes.get_mut(e.channel), project.channels.get(e.channel), midi_channels.get(e.channel)) else {
+                        continue;
+                    };
+                    out.push(midi::Note {
+                        start: (shift as f64 + at + e.at).round().clamp(0.0, f64::from(MAX_TICK)) as u32,
+                        len: e.len.round().clamp(1.0, f64::from(MAX_TICK)) as u32,
+                        key: file_key(&owner.plugin, e.key),
+                        vel: (e.vel * 127.0).round().clamp(1.0, 127.0) as u8,
+                        channel: *on,
+                    });
+                }
+            }
+        }
+    }
+    let tracks = (project.channels.iter().zip(notes).zip(&midi_channels).filter(|((_, notes), _)| !notes.is_empty()))
+        .map(|((ch, mut notes), on)| {
+            notes.sort_by_key(|n| (n.start, n.key));
+            let set = |what: What, value: f32| midi::Change { tick: 0, channel: *on, what, value: value.round().clamp(0.0, 127.0) as i16 };
+            let program = program_of(ch.plugin.kind).map(|program| set(What::Program, f32::from(program)));
+            let level = [set(What::Control(cc::VOLUME), ch.volume * 127.0), set(What::Control(cc::PAN), 64.0 + ch.pan * 63.0)];
+            midi::Track { name: ch.name.clone(), notes, changes: program.into_iter().chain(level).collect(), ..midi::Track::default() }
+        })
+        .collect();
+    let beats = project.beats_per_bar.clamp(1, 32) as u8;
+    let markers = project.markers.iter().filter(|_| song).map(|m| midi::Marker { tick: m.tick, name: m.name.clone() }).collect();
+    midi::Smf {
+        format: u16::from(!single),
+        ppq: PPQ as u16,
+        tempos: tempo_map(project, song),
+        time_signatures: vec![midi::TimeSignature { tick: 0, beats, unit: project.beat_unit }],
+        markers,
+        tracks,
+        ..midi::Smf::default()
+    }
+}
+
+pub(crate) fn export_midi(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = path_of(p)?;
+    let project = &s.project;
+    let song = match text(p, "what").or(text(p, "mode")) {
+        Some("song") => true,
+        Some("pattern") => false,
+        None => !project.clips.is_empty(),
+        Some(what) => return Err(Error::BadParam(format!("'{what}' is not song or pattern"))),
+    };
+    let single = match text(p, "split") {
+        None | Some("byChannel") => false,
+        Some("single") => true,
+        Some(split) => return Err(Error::BadParam(format!("'split' is byChannel or single, not '{split}'"))),
+    };
+    let mut r = Report::default();
+    let smf = file_of(project, s.pattern, song, single, flag(p, "expand").unwrap_or(false), &mut r);
+    if shares_midi_channels(project) {
+        r.warn("more than fifteen melodic channels: some share a MIDI channel (each still has its own track)".into());
+    }
+    let notes: usize = smf.tracks.iter().map(|t| t.notes.len()).sum();
+    std::fs::write(path, midi::write(&smf)).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    Ok(r.onto(json!({"path": path, "tracks": smf.tracks.len(), "notes": notes, "tempo_changes": smf.tempos.len().saturating_sub(1)})))
+}
+
+#[cfg(test)]
+#[path = "tests_midiio.rs"]
+mod tests;

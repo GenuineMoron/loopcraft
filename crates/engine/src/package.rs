@@ -12,7 +12,7 @@ use loopcraft_project::Project;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, file_export_midi, flag, no_history, num, path_of};
+use crate::commands::{Command, cmd, flag, no_history, num, path_of};
 use crate::jobs::{self, Part, RenderJob, Source};
 use crate::{Error, Result, Session};
 
@@ -126,7 +126,7 @@ impl Default for RenderOptions {
 }
 
 /// A parameter that names one of an enum's variants; `default` when it is left out.
-fn choice<T: serde::de::DeserializeOwned>(p: &Value, key: &str, default: T) -> Result<T> {
+pub(crate) fn choice<T: serde::de::DeserializeOwned>(p: &Value, key: &str, default: T) -> Result<T> {
     match p.get(key).filter(|v| !v.is_null()) {
         None => Ok(default),
         Some(v) => serde_json::from_value(v.clone()).map_err(|e| Error::BadParam(format!("'{key}': {e}"))),
@@ -250,7 +250,8 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
     let o = RenderOptions { format, split, ..RenderOptions::default() }.with(p)?;
     if o.format == Format::Midi {
         let mode = if o.mode == Range::Auto { Value::Null } else { json!(o.mode) };
-        return file_export_midi(s, &json!({"path": path, "mode": mode}));
+        // (A file's `split` is of mixer tracks and channels; a MIDI file's own is `file.exportMidi`'s.)
+        return crate::midiio::export_midi(s, &json!({"path": path, "mode": mode, "expand": p.get("expand")}));
     }
     let (mode, span) = o.span(s)?;
     let seconds = o.seconds(s)?;

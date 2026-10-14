@@ -191,7 +191,20 @@ fn damaged_audio_and_midi_files_decode_or_fail() {
             let hostile = damaged(&mut rng, &bytes);
             let began = Instant::now();
             let decoded = caught(|| match ext {
-                "mid" => loopcraft_midi::read(&hostile).map(|smf| smf.tracks.iter().map(|t| t.notes.len()).sum::<usize>()).map_err(|e| e.to_string()),
+                "mid" => loopcraft_midi::read(&hostile).map_err(|e| e.to_string()).and_then(|mut smf| {
+                    // A few hundred bytes hold a few hundred events at most, whatever their sizes claim;
+                    // what was read can be counted in other ticks, written, and read again.
+                    let events: usize = smf.tracks.iter().map(|t| t.notes.len() + t.changes.len()).sum();
+                    smf.rescale(*rng.pick(&[1, 96, 480, 32767]));
+                    let again = loopcraft_midi::read(&loopcraft_midi::write(&smf)).map_err(|e| format!("PANIC: what was read does not read back: {e}"))?;
+                    let sane =
+                        events <= hostile.len() && smf.warnings.len() <= 64 && smf.tracks.iter().flat_map(|t| &t.notes).all(|n| n.len >= 1 && n.vel >= 1);
+                    if sane && again.tracks.len() <= smf.tracks.len() {
+                        Ok(events)
+                    } else {
+                        Err(format!("PANIC: {events} events out of {} bytes", hostile.len()))
+                    }
+                }),
                 "sf2" => loopcraft_audiofile::parse_sf2(&hostile).map_err(|e| e.to_string()).and_then(|font| {
                     let sane = font.pool.frames() < 1_000_000 && font.presets.iter().map(|preset| preset.regions.len()).sum::<usize>() < 100_000;
                     if sane {
@@ -220,6 +233,25 @@ fn damaged_audio_and_midi_files_decode_or_fail() {
             if verdict.is_ok() && n % 8 == 0 {
                 let id = if ext == "mid" { "file.importMidi" } else { "file.importSample" };
                 verdict = opened(&mut s, id, &path.with_extension(ext), &hostile).and_then(|_| sound_render(&s, &mut rng));
+                // A MIDI file also under every way of importing it, into a session of its own, and out again.
+                if ext == "mid" && verdict.is_ok() {
+                    let (file, mut fresh) = (path.with_extension(ext), Session::default());
+                    let options = json!({
+                        "path": file.to_string_lossy(),
+                        "mode": *rng.pick(&["appendChannels", "newProject", "intoPattern"]),
+                        "split": *rng.pick(&[None, Some("byTrack"), Some("byChannel"), Some("single")]),
+                        "patterns": *rng.pick(&["one", "perBars(1)", "perBars(64)", "byMarkers"]),
+                        "tempo": rng.chance(50),
+                        "quantize": *rng.pick(&[0u32, 1, 24, 5000]),
+                        "tick": *rng.pick(&[0u32, 96, u32::MAX]),
+                    });
+                    let back = json!({"path": file.with_extension("out.mid").to_string_lossy(), "expand": rng.chance(50), "split": *rng.pick(&["byChannel", "single"])});
+                    verdict =
+                        caught(|| (fresh.execute("file.importMidi", &options).is_ok(), fresh.execute("file.exportMidi", &back).map_err(|e| e.to_string())))
+                            .map_err(|panic| format!("importing with {options} panicked: {panic}"))
+                            .and_then(|(_, written)| written.map(drop).map_err(|e| format!("after {options} the export failed: {e}")))
+                            .and_then(|()| sound(&fresh).and_then(|()| sound_render(&fresh, &mut rng)).map_err(|e| format!("after {options}: {e}")));
+                }
                 // A SoundFont is loaded by the channel that plays it, and played.
                 if ext == "sf2" && verdict.is_ok() {
                     let add = json!({"kind": PluginKind::SoundFont.id(), "sample": path.with_extension(ext).to_string_lossy()});

@@ -96,12 +96,66 @@ after it, ending `_unpacked`) and opens the project unsaved: save it where you w
 
 **File ▸ Export ▸ Project data files…** copies the project's samples into a folder without zipping.
 
+## File formats
+
+| Kind | Reads | Writes |
+|---|---|---|
+| Project | `.loopproj`, zipped packages (`.zip`) | `.loopproj`, zipped packages |
+| Audio | WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC, CAF | WAV (16, 24 bit, 32 bit float), FLAC (16, 24 bit), MP3 |
+| Notes | Standard MIDI Files (`.mid`, `.midi`): formats 0, 1 and 2, any ticks per beat, SMPTE time | Standard MIDI Files: format 1, or format 0 for one track; 96 ticks per beat |
+| Instruments | SoundFont 2 (`.sf2`) | |
+| States | mixer track (`.loopmix`), channel (`.loopchan`) | the same |
+
 ## Import
 
-- **File ▸ Import ▸ MIDI file…** adds a channel for each track of the file and a pattern with its
-  notes, and takes its tempo.
-- **File ▸ Import ▸ Audio file…** adds a Sampler channel with the file. It reads WAV, AIFF, FLAC,
-  MP3, Ogg Vorbis, AAC/M4A, ALAC and CAF.
+- **File ▸ Import ▸ Audio file…** adds a Sampler channel with the file.
+- **File ▸ Import ▸ MIDI file…** asks for the file and opens the import dialog on it. So does a
+  MIDI file opened from the [browser](browser.md) or dropped on the window. Nothing is imported
+  until **Import** (or <kbd>Enter</kbd>).
+
+![The MIDI import dialog on a file of nine tracks, set to add them to the project in patterns of four bars](images/midi-import-dialog.png)
+
+The line at the top says what the file holds: tracks, notes, length, tempo and time signature. (A
+click on a MIDI file in the browser shows the same line in the hint bar.)
+
+| Option | Choices | Notes |
+|---|---|---|
+| Import as | New project, Add to project, Into pattern | A new project replaces the open one (it asks first when there is unsaved work) and opens in song mode. Add to project keeps everything and adds channels, patterns and clips. Into pattern adds only notes: to the selected channel, in the selected pattern. The dialog opens on New project when the open project has no notes and no clips |
+| Channels | Auto, By track, By channel, Merged | What becomes a channel: each track of the file, each MIDI channel, or all of it as one. Auto goes by track, and by channel for a file that is a single track (format 0) |
+| Patterns | One, 4 bars, 8 bars, 16 bars, Markers | One pattern for the whole file; or one every so many bars, where stretches that hold the same notes share a pattern; or one from each marker of the file to the next. Either way clips are laid on a free playlist track so that the song plays as the file does |
+| Tempo | on, off | On takes the file's tempo. A file that changes tempo also gets a tempo automation clip that steps as the file does |
+| Quantize | Off, 1/64, 1/32, 1/16, 1/8 | Moves the start of every note to the nearest line of that grid |
+| Take | All parts, or one of them | Into pattern only, for a file of several tracks or channels: click to go round them |
+
+From the browser a MIDI file can also be dragged: onto the **channel rack** or the **playlist** it
+is added to the project at once (on the playlist its clips start on the track and at the bar under
+the pointer), and the project keeps its tempo; onto the **piano roll** its notes go into the pattern
+shown, for the channel shown. A file of several tracks dragged onto the piano roll opens the dialog
+set to Into pattern, to choose one or all.
+
+What becomes of what is in a MIDI file:
+
+| In the file | In the project |
+|---|---|
+| A track (or MIDI channel) | A channel named after the track, with an instrument of the General MIDI family its program names: pianos, guitars and plucked sounds on the Pluck, electric pianos, bells and mallets on the FM Synth, organs on the Additive synth, basses on the Bass Line, strings and ensembles on the String Ensemble, brass and synth pads on the Super Saw, reeds, pipes and synth leads on the Triple Osc, synth effects on the Wavetable |
+| MIDI channel 10 (drums) | A Drum Machine, each General MIDI percussion key on its nearest piece (kick, snare, hats, clap, toms, rimshot, cowbell, cymbal). Sounds it has nothing like are dropped and counted |
+| Notes | Notes, with their velocity and length. Any ticks per beat is brought to LoopCraft's 96: notes that started together still do, notes that touched still touch, and none is left without length. Same-key notes that overlap are told apart oldest first |
+| Sustain pedal (controller 64) | The notes held under it are lengthened until it comes up (a key struck again under the pedal ends the note ringing on it). Not for drums |
+| First volume and pan (controllers 7, 10) | The channel's level and pan |
+| Tempo changes | The project's tempo (the first) and, when there are more, a tempo automation clip of steps |
+| Time signature | The project's, in a new project. Later changes become markers named after them (`7/8`), with a warning: a project has one signature. Added to an existing project, the file does not change its signature |
+| Markers and cue points | Playlist markers |
+| Pitch bend, modulation (1), expression (11), other controllers, channel pressure, later volume, pan and program changes | Dropped, and counted in the report |
+| Lyrics, polyphonic aftertouch, system exclusive data, key signatures | Left out |
+
+A file that is cut short, has wrong lengths in it or garbage after its end gives what could be read
+of it, with warnings; one that is no MIDI file at all is an error. The hint bar says what went
+wrong, and the command's answer lists every warning and everything dropped. Very large files are
+held to bounds: 64 MB, 500,000 notes, 256 channels.
+
+By command (`file.importMidi`, see [Agents](agents.md)) there is one more option: `soundfont`, the
+path of an `.sf2` file. Every channel then gets a SoundFont Player on the font's preset for the
+track's bank and program (drums on the percussion bank) instead of a built-in synth.
 
 ## Export
 
@@ -128,6 +182,32 @@ A name typed without an extension gets the format's (`.wav`, `.flac`, `.mp3`, `.
 
 The line at the bottom gives the length and an estimate of the size. Export uses the same code as
 playback, so the file is what you heard.
+
+### What a MIDI file holds
+
+A MIDI export takes the range (full song or pattern) and nothing else of the dialog. The song is
+the playlist as it plays: each pattern clip gives the notes that start inside it, once, where it
+lies; muted clips and muted tracks give nothing.
+
+| In the project | In the file |
+|---|---|
+| A channel with notes | A track named after it, on a MIDI channel of its own (more than fifteen melodic channels share), with its level and pan (controllers 7 and 10) and a program of the General MIDI family nearest its instrument, so that the file comes back on the same synths |
+| Drum Synth, Drum Machine and Drum Pads channels | MIDI channel 10, each drum on its General MIDI percussion key |
+| Notes | Notes, with velocity and length |
+| Tempo, and a tempo automation clip | The tempo map: the curve is read every 12 ticks where it bends, and changes under 0.05 BPM are left out |
+| Time signature, playlist markers | The same (markers: the song only) |
+| Muted notes, slide notes | Never written, and counted |
+| A note's own pan and fine pitch | Dropped, and counted: in a MIDI file pan is a setting of the whole channel |
+
+By command (`file.exportMidi`) there are two more options. `expand: true` writes what is heard
+instead of what is written: arpeggios, note echoes and layered channels played out, swing and the
+channel's time shift applied, the channel's transpose, length and velocity settings applied, and
+channels that are muted left out. (Cut groups, mono and the polyphony limit end sounds early; they
+are not written.) `split: "single"` writes one track for all channels (a format 0 file).
+
+A song written to a MIDI file and imported as a new project comes back with the same notes
+(start, key, length, velocity) on every channel and the same tempo map: the four demo songs are
+tested that way.
 
 ### Renders in the background
 
@@ -175,6 +255,13 @@ longer have any.
 - The strip of background renders was looked at in the headless harness, where a frame is the clock;
   renders on a worker thread are covered by tests, not watched in a window.
 - A MIDI export uses only the range (full song or pattern); the audio options do not apply to it.
+  Writing what is heard (`expand`) and one track for all are options of the command, not of the dialog.
+- MIDI import and export were tested on files LoopCraft's tests build by hand and on its own
+  exports, not on files from other programs. Pitch bend and controller curves are not imported.
+- A SoundFont for a MIDI import is an option of the command, not of the dialog. A MIDI file dropped
+  on the window from the file manager opens the dialog wherever it is dropped; only a drag out of
+  the browser lands on the panel under the pointer.
+- A tempo that ramps is written to a MIDI file as small steps, and comes back as steps.
 - SoundFonts and sliced loops are not yet packed into zipped packages.
 - A project refers to samples by path: move the files and the Sampler shows "not found — click to
   replace".

@@ -435,7 +435,8 @@ fn chord_progression(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// A MIDI file holds named tracks of plain notes, and `file.exportMidi` writes one per channel
-/// that has notes, on MIDI channel `index % 16`. So that the file says what the project plays,
+/// that has notes, drums on MIDI channel 10 and the others on the fifteen that are left, in turn
+/// ([`crate::midiio`]). So that the file says what the project plays,
 /// this gives every channel a name of its own and deletes what a MIDI note cannot be: muted
 /// notes and slide notes, which the file would play as ordinary ones. Instruments stay as they
 /// are (the project has no MIDI programs to assign), and the answer lists what goes where.
@@ -466,10 +467,11 @@ fn prepare_midi_export(s: &mut Session, _: &Value) -> Result<Value> {
     let tracks: Vec<Value> = (project.channels.iter().enumerate())
         .map(|(i, ch)| {
             let notes: usize = project.patterns.iter().filter_map(|pat| pat.notes.get(&ch.id)).map(Vec::len).sum();
-            json!({"channel": i, "name": ch.name, "midi_channel": i % 16 + 1, "notes": notes})
+            json!({"channel": i, "name": ch.name, "midi_channel": crate::midiio::midi_channel(project, i) + 1, "notes": notes})
         })
         .collect();
-    Ok(json!({"renamed": renamed, "removed": {"muted": muted, "slides": slides}, "tracks": tracks, "shared_midi_channels": project.channels.len() > 16}))
+    let shared = crate::midiio::shares_midi_channels(project);
+    Ok(json!({"renamed": renamed, "removed": {"muted": muted, "slides": slides}, "tracks": tracks, "shared_midi_channels": shared}))
 }
 
 fn smart_disable(s: &mut Session, p: &Value) -> Result<Value> {
@@ -774,7 +776,7 @@ mod tests {
         run(&mut s, "note.slide", json!({"channel": 0, "indexes": [2]}));
         let out = run(&mut s, "tools.prepareMidiExport", json!({}));
         assert_eq!((&out["renamed"], &out["removed"], &out["shared_midi_channels"]), (&json!(2), &json!({"muted": 1, "slides": 1}), &json!(false)));
-        assert_eq!(out["tracks"][0], json!({"channel": 0, "name": "Kick", "midi_channel": 1, "notes": 1}));
+        assert_eq!(out["tracks"][0], json!({"channel": 0, "name": "Kick", "midi_channel": 10, "notes": 1}));
         let names: Vec<&str> = s.project.channels.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["Kick", "Kick 2", "Channel 3", "Snare"]);
 
@@ -783,8 +785,9 @@ mod tests {
         run(&mut s, "file.exportMidi", json!({"path": path.to_str().unwrap(), "mode": "pattern"}));
         let smf = loopcraft_midi::read(&std::fs::read(&path).unwrap()).unwrap();
         std::fs::remove_file(&path).unwrap();
-        let written: Vec<(&str, usize, u8)> = smf.tracks.iter().map(|t| (t.name.as_str(), t.notes.len(), t.notes[0].channel)).collect();
-        assert_eq!(written, [("Kick", 1, 0), ("Snare", 1, 3)]);
+        // (Drums are on the tenth MIDI channel, each on its General MIDI key: a kick and a snare.)
+        let written: Vec<(&str, usize, u8, u8)> = smf.tracks.iter().map(|t| (t.name.as_str(), t.notes.len(), t.notes[0].channel, t.notes[0].key)).collect();
+        assert_eq!(written, [("Kick", 1, 9, 36), ("Snare", 1, 9, 38)]);
 
         // A project that is ready is left alone; one step undoes the preparation.
         let ready = s.project.clone();
@@ -792,11 +795,13 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&ready, &s.project));
         run(&mut s, "edit.undo", json!({}));
         assert_eq!((s.project.channels[1].name.as_str(), notes(&s).len()), ("Kick", 3));
-        for _ in 0..13 {
+        // Sixteen melodic channels on the fifteen MIDI channels left to them: the last shares the first's.
+        for _ in 0..16 {
             run(&mut s, "channel.add", json!({"kind": "triple-osc"}));
         }
         let crowded = run(&mut s, "tools.prepareMidiExport", json!({}));
-        assert_eq!((&crowded["shared_midi_channels"], &crowded["tracks"][16]["midi_channel"]), (&json!(true), &json!(1)));
+        let on = |track: usize| crowded["tracks"][track]["midi_channel"].clone();
+        assert_eq!((&crowded["shared_midi_channels"], on(4), on(13), on(19)), (&json!(true), json!(1), json!(11), json!(1)));
     }
 
     #[test]

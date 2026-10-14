@@ -28,6 +28,7 @@ pub mod controllers;
 pub mod demo;
 pub mod jobs;
 pub mod library;
+pub mod midiio;
 pub mod package;
 pub mod pads;
 mod patterns;
@@ -88,6 +89,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         chanstate::COMMANDS,
         patterns::COMMANDS,
         jobs::COMMANDS,
+        midiio::COMMANDS,
     ]
     .concat()
 });
@@ -173,6 +175,8 @@ pub struct View {
     pub settings: Option<prefs::Tab>,
     /// The export dialog: closed, or open on these options.
     pub export: Option<package::RenderOptions>,
+    /// The MIDI import dialog: closed, or open on a file and these options.
+    pub midi_import: Option<midiio::Dialog>,
     /// The list of controller links, and the on-screen keyboard and pads.
     pub remote_control: bool,
     pub touch_controller: bool,
@@ -215,6 +219,7 @@ impl Default for View {
             theme: Theme::Slate,
             settings: None,
             export: None,
+            midi_import: None,
             remote_control: false,
             touch_controller: false,
             tools: views::Tools::default(),

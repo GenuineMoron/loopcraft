@@ -77,14 +77,16 @@ fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
     app.exec("file.export", params).is_some()
 }
 
-/// The rows of the dialog: a caption on the left, the control's rect on the right.
-struct Rows {
-    area: Rect,
-    y: f32,
+/// The rows of a dialog of options: a caption on the left, the control's rect on the right. Its
+/// controls register under `prefix`.
+pub(crate) struct Rows {
+    pub area: Rect,
+    pub y: f32,
+    pub prefix: &'static str,
 }
 
 impl Rows {
-    fn next(&mut self, ui: &Ui, caption: &str) -> Rect {
+    pub(crate) fn next(&mut self, ui: &Ui, caption: &str) -> Rect {
         let row = Rect::from_min_max(pos2(self.area.left(), self.y), pos2(self.area.right(), self.y + ROW - 6.0));
         self.y += ROW;
         widgets::label(ui.painter(), row, caption, 12.0, t::TEXT());
@@ -92,23 +94,32 @@ impl Rows {
     }
 
     /// A row of buttons, one per choice (value, id, caption) with the current one lit. Each
-    /// registers as `export.<key>.<id>`.
-    fn pick<T: Copy + PartialEq>(&mut self, app: &mut LoopcraftApp, ui: &Ui, key: &str, caption: &str, value: &mut T, choices: &[(T, &str, &str)], hint: &str) {
+    /// registers as `<prefix>.<key>.<id>`.
+    pub(crate) fn pick<T: Copy + PartialEq>(
+        &mut self,
+        app: &mut LoopcraftApp,
+        ui: &Ui,
+        key: &str,
+        caption: &str,
+        value: &mut T,
+        choices: &[(T, &str, &str)],
+        hint: &str,
+    ) {
         let rect = self.next(ui, caption);
         let pitch = (rect.width() + 4.0) / choices.len() as f32;
         for (n, (choice, id, name)) in choices.iter().enumerate() {
             let at = Rect::from_min_size(rect.min + vec2(pitch * n as f32, 0.0), vec2(pitch - 4.0, rect.height()));
-            if widgets::text_button(app, ui, &format!("export.{key}.{id}"), at, name, choice == value, hint) {
+            if widgets::text_button(app, ui, &format!("{}.{key}.{id}", self.prefix), at, name, choice == value, hint) {
                 *value = *choice;
             }
         }
     }
 
-    /// An on/off light, registered as `export.<key>`.
-    fn toggle(&mut self, app: &mut LoopcraftApp, ui: &Ui, key: &str, caption: &str, value: &mut bool, hint: &str) {
+    /// An on/off light, registered as `<prefix>.<key>`.
+    pub(crate) fn toggle(&mut self, app: &mut LoopcraftApp, ui: &Ui, key: &str, caption: &str, value: &mut bool, hint: &str) {
         let rect = self.next(ui, caption);
         let lamp = Rect::from_min_size(rect.min, vec2(rect.height(), rect.height()));
-        if widgets::led(app, ui, &format!("export.{key}"), lamp, *value, hint).clicked() {
+        if widgets::led(app, ui, &format!("{}.{key}", self.prefix), lamp, *value, hint).clicked() {
             *value = !*value;
         }
     }
@@ -146,7 +157,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
     let inner = rect.shrink(PAD);
     let panel = Rect::from_min_max(inner.min, inner.max - vec2(0.0, 60.0));
     widgets::sunken(&p, panel, 4.0, t::INSET());
-    let mut rows = Rows { area: panel.shrink(10.0), y: panel.top() + 10.0 };
+    let mut rows = Rows { area: panel.shrink(10.0), y: panel.top() + 10.0, prefix: "export" };
 
     // What does not apply to the choices made stays in place, faded and out of reach.
     let mut off = ui.new_child(egui::UiBuilder::new().max_rect(rect));
