@@ -75,6 +75,15 @@ An effect that keeps time with the song (the volume shaper, the stutter) is told
 is as the block starts and how fast it moves, and has no clock of its own: a bar is the same on every
 pass and in every render.
 
+The master pitch (`Project::master_pitch`, in cents) is a speed every voice's pitch is multiplied
+by: generators, samplers, SoundFonts, the Slicer and the Drum Pads alike. It is worked out once a
+block (`Project::master_ratio`), and a change of it is a straight line from the last block's speed
+to the new one across the block, so held notes bend without a step and nothing is allocated. At 0
+the speed is 1 to the bit, and a render is what it was before there was a master pitch
+(`tests_master_pitch.rs` holds it to the fingerprint `tests_realtime.rs` pins). An audio clip's
+voice keeps the pitch it was recorded at: its pitch is the clip's own (transpose and fine), and so
+a frozen track keeps the master pitch it was frozen at.
+
 ### Audio clips
 
 An audio clip starts a sampler voice on its channel and shapes it (`Voice::shape`): a gain, and a

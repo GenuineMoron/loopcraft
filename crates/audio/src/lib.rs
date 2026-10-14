@@ -189,6 +189,9 @@ pub struct Renderer {
     perform: perform::Perform,
     /// The lane (from 1) whose clip the notes being started come from; 0 for the song's.
     lane: usize,
+    /// The master pitch as a speed where the last block ended: a change glides there from it
+    /// over the next block, so held notes bend without a step.
+    pitch: f32,
 }
 
 /// How hard the audio thread works: the time a block took to render over the time it plays for
@@ -208,6 +211,15 @@ pub struct Load {
     /// Allocations on the render path: scratch that had to grow, an effect chain that was not
     /// staged, a note with no finished voice's memory to reuse. A warm renderer makes none.
     pub allocations: u32,
+    /// Blocks that took longer to render than they play for: each was heard as a gap.
+    pub overruns: u32,
+}
+
+impl Load {
+    /// The dropouts heard since the renderer was made: blocks not rendered, and blocks rendered late.
+    pub fn dropouts(&self) -> u32 {
+        self.contended.saturating_add(self.overruns)
+    }
 }
 
 impl Renderer {
@@ -252,6 +264,7 @@ impl Renderer {
             monitor: monitor::Monitor::default(),
             perform: perform::Perform::default(),
             lane: 0,
+            pitch: project.master_ratio(),
         };
         // As for any project it is given later: its effect chains and scratch are made here.
         let staged = renderer.basis().stage(project);
@@ -463,7 +476,8 @@ impl Renderer {
         let ratio = (secs * f64::from(self.sample_rate) / frames.max(1) as f64) as f32;
         let ratio = if ratio.is_finite() { ratio.clamp(0.0, 100.0) } else { 0.0 };
         let (average, peak) = (self.load.average + (ratio - self.load.average) * 0.1, ratio.max(self.load.peak * 0.999));
-        self.load = Load { average, peak, block: frames, ..self.load };
+        let overruns = self.load.overruns.saturating_add(u32::from(ratio > 1.0));
+        self.load = Load { average, peak, block: frames, overruns, ..self.load };
     }
 
     /// The tempo the next block plays at: the stored one unless a tempo clip lies under the playhead.
@@ -905,6 +919,10 @@ impl Renderer {
         if self.playing {
             self.advance(channels, frames, self.ticks_per_sample(tempo));
         }
+        // The master pitch is worked out once a block; a change of it is a line across the block.
+        let (from, to) = (self.pitch, live.master_ratio());
+        let glide = (to - from) / frames.max(1) as f32;
+        self.pitch = to;
         let (bufs, spare) = (&mut self.mix.bufs, &mut self.spare);
         self.voices.retain_mut(|v| {
             let mut sound = || {
@@ -916,8 +934,9 @@ impl Renderer {
                 let [l, r] = bufs.get_mut(if ch.insert < inserts { ch.insert } else { 0 })?;
                 let start = v.delay.min(frames);
                 v.delay -= start;
-                for (l, r) in l.iter_mut().zip(r.iter_mut()).skip(start) {
-                    let (a, b) = v.next()?;
+                for (i, (l, r)) in l.iter_mut().zip(r.iter_mut()).enumerate().skip(start) {
+                    // (Standing still, `glide` is 0 and this is `from` to the bit.)
+                    let (a, b) = v.next_at(from + glide * i as f32)?;
                     *l += a * gain * pl;
                     *r += b * gain * pr;
                 }
@@ -1194,6 +1213,8 @@ mod tests_fixes;
 mod tests_follow;
 #[cfg(test)]
 mod tests_fuzz;
+#[cfg(test)]
+mod tests_master_pitch;
 #[cfg(test)]
 mod tests_monitor;
 #[cfg(test)]

@@ -9,7 +9,7 @@ use crate::{
     BEAT_UNITS, CLIP_FINE, CLIP_STRETCH, CLIP_TRANSPOSE, Channel, ChannelSettings, ClipSource, LFO_BEAT_RANGE, LFO_HZ_RANGE, MAX_PATTERN_BARS, MAX_STEPS,
     PITCH_BEND, PITCH_RANGE,
 };
-use crate::{Insert, Pattern, Plugin, PluginKind, Project, TEMPO_RANGE, Target, Tick};
+use crate::{Insert, MASTER_PITCH, Pattern, Plugin, PluginKind, Project, TEMPO_RANGE, Target, Tick};
 
 /// The file format this build writes. A file from a later one loads with a warning: what this
 /// build does not know of it is left out.
@@ -230,6 +230,7 @@ impl Project {
         self.version = VERSION;
         r.float(&mut self.tempo, TEMPO_RANGE, 130.0, "the tempo was out of its range and was brought into it");
         r.float(&mut self.swing, (0.0, 1.0), 0.0, "the swing was out of its range and was brought into it");
+        r.float(&mut self.master_pitch, (-MASTER_PITCH, MASTER_PITCH), 0.0, "the master pitch was out of its range and was brought into it");
         if !(1..=32).contains(&self.beats_per_bar) || !BEAT_UNITS.contains(&self.beat_unit) {
             (self.beats_per_bar, self.beat_unit) = (self.beats_per_bar.clamp(1, 32), if BEAT_UNITS.contains(&self.beat_unit) { self.beat_unit } else { 4 });
             r.say("the time signature was none the project can keep and was brought to the nearest", 1);
@@ -339,6 +340,7 @@ mod tests {
         // What no file can hold but memory can: every kind of float that is no number.
         (p.tempo, p.swing, p.channels[0].volume, p.channels[1].settings.porta, p.mixer[0].volume) =
             (f32::NAN, f32::INFINITY, f32::NAN, f32::NEG_INFINITY, f32::NAN);
+        p.master_pitch = f32::NAN;
         p.channels[2].plugin.params[0] = f32::NAN;
         p.patterns[0].notes.insert(1, vec![Note { vel: f32::NAN, pan: f32::INFINITY, fine: f32::NAN, ..Note::default() }]);
         p.mixer[1].effects.push(EffectSlot { mix: f32::NAN, ..EffectSlot::default() });
@@ -362,6 +364,7 @@ mod tests {
             (p.tempo, p.swing, p.channels[0].volume, p.channels[1].settings.porta, p.mixer[0].volume),
             (130.0, 0.0, Channel::default().volume, 0.0, 1.0)
         );
+        assert_eq!(p.master_pitch, 0.0);
         // The clips of the automation clips that stayed follow them to their new places.
         assert_eq!(p.clips.iter().map(|c| c.source.clone()).collect::<Vec<_>>(), [ClipSource::Automation { index: 0 }, ClipSource::Automation { index: 1 }]);
         assert_eq!(p.automation[1].target, Target::Tempo);

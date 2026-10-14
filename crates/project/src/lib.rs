@@ -32,6 +32,8 @@ pub const STEP: u32 = PPQ / 4;
 pub const ROOT_KEY: u8 = 60;
 /// The tempo range in BPM: what the transport takes, and what a tempo automation curve spans.
 pub const TEMPO_RANGE: (f32, f32) = (10.0, 522.0);
+/// How far the master pitch goes either way, in cents: an octave.
+pub const MASTER_PITCH: f32 = 1200.0;
 pub type Tick = u32;
 pub type Rgb = [u8; 3];
 
@@ -621,6 +623,9 @@ pub struct Project {
     pub tempo: f32,
     /// 0..1: how late every second sixteenth plays (1 = a full triplet shuffle).
     pub swing: f32,
+    /// Cents (±[`MASTER_PITCH`]) every instrument plays above or below its notes; audio clips
+    /// keep the pitch they were recorded at ([`Project::master_ratio`]).
+    pub master_pitch: f32,
     /// The time signature: `beats_per_bar` beats, each the note value `beat_unit` names (4 = a quarter).
     /// It is in force from the start of the song, until a signature marker changes it ([`Project::bars`]),
     /// and it is the metre every pattern is written in.
@@ -656,6 +661,7 @@ impl Default for Project {
             title: String::new(),
             tempo: 130.0,
             swing: 0.0,
+            master_pitch: 0.0,
             beats_per_bar: 4,
             beat_unit: 4,
             channels: Vec::new(),
@@ -678,6 +684,13 @@ impl Default for Project {
 }
 
 impl Project {
+    /// The master pitch as a speed: 1 exactly at 0 cents (or no number), so a render without one is
+    /// what it was to the bit.
+    pub fn master_ratio(&self) -> f32 {
+        let cents = self.master_pitch;
+        if cents == 0.0 || !cents.is_finite() { 1.0 } else { (cents.clamp(-MASTER_PITCH, MASTER_PITCH) / 1200.0).exp2() }
+    }
+
     /// One beat of the base time signature in ticks: the metre of a pattern, wherever it plays. (A place
     /// in the song goes by [`Project::bars`].) A `beat_unit` that is no note value counts as a quarter.
     pub fn beat_ticks(&self) -> Tick {

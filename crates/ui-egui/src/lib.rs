@@ -51,6 +51,7 @@ mod tests_journeys2;
 #[cfg(test)]
 mod tests_stack;
 pub mod theme;
+mod toolbar;
 mod welcome;
 mod widgets;
 mod workspace;
@@ -372,9 +373,13 @@ impl Row {
     }
 
     /// Of the groups of a row (each with about the width it takes), those that give way, in
-    /// `order`, until the rest fit in `room`.
+    /// `order`, until the rest fit in `room`. A `group.part` is a part of a group that gives way
+    /// before the rest of it does, and takes no rule of its own.
     fn away(groups: &[(&'static str, f32)], order: &[&'static str], room: f32) -> Vec<&'static str> {
-        let width = |id: &str| groups.iter().filter(|g| g.0 == id && prefs::toolbar_shown(id)).map(|g| g.1 + 9.0).sum::<f32>();
+        let width = |id: &str| {
+            let (group, part) = id.split_once('.').map_or((id, false), |(group, _)| (group, true));
+            groups.iter().filter(|g| g.0 == id && prefs::toolbar_shown(group)).map(|g| g.1 + if part { 0.0 } else { 9.0 }).sum::<f32>()
+        };
         let mut over = groups.iter().map(|g| width(g.0)).sum::<f32>() - room;
         order
             .iter()
@@ -536,6 +541,8 @@ pub struct LoopcraftApp {
     waited: bool,
     /// What the renderer last reported: transport, meters, scope and load, read once a frame.
     pub(crate) heard: Snapshot,
+    /// The readings of the load well in the top bar ([`toolbar`]).
+    pub(crate) load_meter: toolbar::LoadMeter,
     pub(crate) settings: settings::State,
     pub(crate) controllers: controllers::State,
     /// The render strip: what it has told of and what waits for the renders to end.
@@ -614,6 +621,7 @@ impl LoopcraftApp {
             rec: recording::State::default(),
             waited: false,
             heard: Snapshot::default(),
+            load_meter: toolbar::LoadMeter::default(),
             settings: settings::State::new(),
             controllers: controllers::State::default(),
             jobs: jobs::State::default(),
@@ -1720,7 +1728,7 @@ impl LoopcraftApp {
     /// The top bar, two rows read left to right. Row one: the project panel, the transport,
     /// tempo, the metronome and recording switches, the song position, the output monitor and
     /// the engine's load, undo and redo, quick actions, and the window buttons (custom chrome). Row
-    /// two: the menus, master volume, the song position slider, typing keyboard and step edit,
+    /// two: the menus, master volume and pitch, the song position slider, typing keyboard and step edit,
     /// snap, the pattern selector, the window shortcuts and the hint bar. Its empty space drags
     /// the window.
     fn toolbar(&mut self, ui: &mut egui::Ui, rect: Rect) {
@@ -1755,9 +1763,18 @@ impl LoopcraftApp {
 
         // Row one: the groups by about what each takes, and the order they give way in when the
         // window is too narrow for all of them, the least needed first.
-        const ROW_ONE: [(&str, f32); 7] =
-            [("transport", 130.0), ("tempo", 72.0), ("metronome", 195.0), ("position", 128.0), ("monitor", 282.0), ("history", 63.0), ("actions", 195.0)];
-        let away = Row::away(&ROW_ONE, &["monitor", "actions", "history", "metronome", "position"], right_one - panel.right());
+        const ROW_ONE: [(&str, f32); 8] = [
+            ("transport", 130.0),
+            ("tempo", 72.0),
+            ("metronome", 195.0),
+            ("position", 128.0),
+            ("monitor", 292.0),
+            ("monitor.graph", 20.0),
+            ("history", 63.0),
+            ("actions", 195.0),
+        ];
+        let order = ["monitor.graph", "monitor", "actions", "history", "metronome", "position"];
+        let away = Row::away(&ROW_ONE, &order, right_one - panel.right());
         let mut row = Row::new(panel.right() + 2.0, y1, 38.0, right_one, away);
         if row.group(&p, "transport") {
             // PAT over SONG, play and stop in one capsule; record beside it.
@@ -1859,7 +1876,9 @@ impl LoopcraftApp {
             p.text(clock.right_top() + vec2(-9.0, 2.0), Align2::RIGHT_TOP, "B:S:T", t::font(8.0), t::TEXT_DIM());
         }
         if row.group(&p, "monitor") {
-            self.output_monitor(&p, [row.slot(86.0, 0.0), row.slot(77.0, 0.0), row.slot(110.0, 0.0)]);
+            let graph = !row.away.contains(&"monitor.graph");
+            let slots = [row.slot(86.0, 0.0), row.slot(77.0, 0.0), row.slot(if graph { 140.0 } else { 120.0 }, 0.0)];
+            self.output_monitor(ui, &p, slots, graph);
         }
         if row.group(&p, "history") {
             for (id, glyph, enabled, label) in
@@ -1901,8 +1920,9 @@ impl LoopcraftApp {
         menu_ui.spacing_mut().button_padding.x = 3.0;
         menu_ui.spacing_mut().item_spacing.x = 1.0;
         self.menus(&mut menu_ui);
-        const ROW_TWO: [(&str, f32); 6] = [("volume", 30.0), ("seek", 190.0), ("modes", 63.0), ("snap", 92.0), ("patterns", 170.0), ("windows", 195.0)];
-        let away = Row::away(&ROW_TWO, &["seek", "modes", "volume"], right - menus.right() - 120.0);
+        const ROW_TWO: [(&str, f32); 7] =
+            [("volume", 30.0), ("volume.pitch", 39.0), ("seek", 190.0), ("modes", 63.0), ("snap", 92.0), ("patterns", 170.0), ("windows", 195.0)];
+        let away = Row::away(&ROW_TWO, &["seek", "modes", "volume.pitch", "volume"], right - menus.right() - 120.0);
         let mut row = Row::new(menus.right() + 2.0, y2, 33.0, right, away);
         if row.group(&p, "volume") {
             let level = mixer::gain_to_fader(project.mixer.first().map_or(1.0, |m| m.volume));
@@ -1911,6 +1931,9 @@ impl LoopcraftApp {
                 self.exec("mixer.set", json!({"insert": 0, "volume": mixer::fader_to_gain(to), "drag": key}));
             }
             widgets::access(self, ui, egui::Id::new("master.volume"), |node| node.set_value(mixer::db_reading(mixer::fader_to_gain(level))));
+            if !row.away.contains(&"volume.pitch") {
+                self.master_pitch(ui, row.slot(36.0, 2.0));
+            }
         }
         if row.group(&p, "seek") {
             let well = row.slot(190.0, 0.0);
@@ -2006,8 +2029,9 @@ impl LoopcraftApp {
         }
     }
 
-    /// The output monitor: the scope, the master's peaks, and the engine's load and voices.
-    fn output_monitor(&self, p: &egui::Painter, [scope, peaks, load]: [Rect; 3]) {
+    /// The output monitor: the scope, the master's peaks, and the engine's load well (with its
+    /// graph when `graph`).
+    fn output_monitor(&mut self, ui: &egui::Ui, p: &egui::Painter, [scope, peaks, load]: [Rect; 3], graph: bool) {
         let scope = scope.shrink2(vec2(0.0, 2.5));
         widgets::sunken(p, scope, 5.0, t::INSET_DARK());
         let n = self.heard.scope.len().max(2) as f32;
@@ -2030,14 +2054,7 @@ impl LoopcraftApp {
                 p.rect_filled(lane, 1.0, if frac > 0.89 { t::RECORD() } else { t::METER_LOW() });
             }
         }
-        let load = load.shrink2(vec2(0.0, 2.5));
-        widgets::sunken(p, load, 5.0, t::INSET_DARK());
-        let used = self.heard.load.average.clamp(0.0, 1.0);
-        p.text(load.left_center() + vec2(8.0, -2.0), Align2::LEFT_CENTER, format!("{:.0}%", used * 100.0), t::display(15.0), t::TEXT());
-        p.rect_filled(Rect::from_min_size(load.left_bottom() + vec2(8.0, -6.0), vec2(40.0 * used, 2.0)), 1.0, t::ACCENT());
-        let (voices, rate) = (self.heard.voices, self.heard.sample_rate as u32);
-        p.text(load.right_top() + vec2(-8.0, 4.0), Align2::RIGHT_TOP, format!("{voices} voices"), t::font(11.0), t::TEXT());
-        p.text(load.right_bottom() + vec2(-8.0, -4.0), Align2::RIGHT_BOTTOM, format!("{rate} Hz"), t::font(11.0), t::TEXT_DIM());
+        self.load_well(ui, p, load.shrink2(vec2(0.0, 2.5)), graph);
     }
 
     /// A panel's body, and its tools in its title bar (`ui` has both: the bar is its top, the

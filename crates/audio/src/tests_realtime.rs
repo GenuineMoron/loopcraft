@@ -96,11 +96,11 @@ fn played(r: &mut Renderer, block: usize, frames: usize) -> AudioBuffer {
 /// out (`sent` in the reverb's arm of the effect chain). With those two left as they were, the
 /// values before still held: 0x5cd5_00f1_3bf1_b4b8 offline, 0xd790_5486_34b9_fea9,
 /// 0x89d7_d067_5f42_af7b and 0x2462_ef14_6298_1110 looping.
-const OFFLINE: u64 = 0xbab3_8349_f743_db98;
+pub(super) const OFFLINE: u64 = 0xbab3_8349_f743_db98;
 const LOOPING: [(usize, u64); 3] = [(64, 0xc2cb_b066_a0b4_9bad), (256, 0x9015_2b26_9fe0_1610), (1024, 0x59ae_1712_be93_c5e3)];
 /// Sines, exponentials and powers come from the platform's maths library, so the last bit is
 /// only the same where the fingerprints were taken.
-const PINNED: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));
+pub(super) const PINNED: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));
 
 #[test]
 fn a_render_is_what_it_was_bit_for_bit() {

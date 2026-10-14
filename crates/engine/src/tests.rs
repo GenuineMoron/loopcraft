@@ -72,6 +72,7 @@ fn values_are_clamped() {
     assert_eq!((s.project.tempo, ch.volume, ch.pan, ch.name.len()), (522.0, 1.0, -1.0, 64));
     let n = &s.project.patterns[0].notes[&1][0];
     assert_eq!((n.key, n.vel, n.len), (127, 1.0, 1));
+    assert_eq!(run(&mut s, "transport.masterPitch", json!({"cents": -5000}))["cents"], -1200.0);
 }
 
 #[test]
@@ -83,6 +84,15 @@ fn drags_merge_into_one_undo_step() {
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(s.project.channels[0].volume, 0.78);
     assert!(!s.can_undo());
+    // The master pitch knob's drag too, and its reset is a step of its own.
+    for cents in [10, 20, 35] {
+        run(&mut s, "transport.masterPitch", json!({"cents": cents, "drag": "pitch"}));
+    }
+    run(&mut s, "transport.masterPitch", json!({"cents": 0}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.project.master_pitch, 35.0);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!((s.project.master_pitch, s.can_undo()), (0.0, false));
 }
 
 #[test]

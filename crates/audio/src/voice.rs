@@ -567,6 +567,8 @@ pub(crate) struct Voice {
     heard: Option<Heard>,
     /// What a sampler makes of the note beyond playing it back; `None` for a plain one.
     sculpt: Option<Box<Sculpt>>,
+    /// An audio clip's voice: it keeps the pitch its audio was recorded at, whatever the master pitch.
+    recorded: bool,
 }
 
 impl Voice {
@@ -621,7 +623,7 @@ impl Voice {
             drive,
         };
         let (mut hat, mut sculpt, mut delay) = (None, None, delay);
-        let (mut group, mut pan) = (0, pan);
+        let (mut group, mut pan, mut recorded) = (0, pan, false);
         let (src, env) = match p.kind {
             PluginKind::TripleOsc => {
                 let oscs = std::array::from_fn(|i| (Osc::with_phase(i as f32 * 0.31), Wave::Saw, 0.0, 0.0));
@@ -675,6 +677,7 @@ impl Voice {
                 let ratio = key_ratio(semis - p.get(sampler::ROOT) + p.get(sampler::TUNE) / 100.0 + shift - p.get(sampler::VEL_PITCH) * soft);
                 // One-shots ignore note length; audio clips, held notes and loops follow the gate.
                 let clip = std::mem::take(&mut spare.clip);
+                recorded = clip;
                 let one_shot =
                     !clip && p.get(sampler::ONE_SHOT) >= 0.5 && gate.is_finite() && gate < f64::from(sr) && skip_secs == 0.0 && p.get(sampler::LOOP) < 0.5;
                 sculpt = Sculpt::of(p, semis, 1.0 - soft, one_shot, sr).map(|sculpt| Spare::boxed(&mut spare.sculpts, &mut spare.made, sculpt));
@@ -796,6 +799,7 @@ impl Voice {
             clip: None,
             heard: None,
             sculpt,
+            recorded,
         };
         voice.follow(ch);
         Some(voice)
@@ -1008,7 +1012,15 @@ impl Voice {
         self.glide = (at.saturating_sub(self.delay), to, (to - self.bend) / frames.max(1.0) as f32);
     }
 
+    /// The next frame at the project's own pitch.
+    #[cfg(test)]
     pub fn next(&mut self) -> Option<(f32, f32)> {
+        self.next_at(1.0)
+    }
+
+    /// The next frame, every note `master` times as fast as its own pitch (the master pitch as
+    /// a speed; an audio clip's voice ignores it). At 1 every frame is what it was without one.
+    pub fn next_at(&mut self, master: f32) -> Option<(f32, f32)> {
         let (wait, to, step) = &mut self.glide;
         if *wait > 0 {
             *wait -= 1;
@@ -1037,7 +1049,7 @@ impl Voice {
                 return None;
             }
         }
-        let mut ratio = self.ratio;
+        let mut ratio = if self.recorded { self.ratio } else { self.ratio * master };
         if let Some(sculpt) = &mut self.sculpt {
             if !held {
                 sculpt.release();
@@ -1212,7 +1224,7 @@ impl Source {
                 filter.0.process(x, filter.1, filter.2).0
             }
             Source::Pluck { line, idx, feedback, damp, rate, last, phase, out } => {
-                // The string takes `bend` steps a frame (at most 2^(MAX_BEND/12)); the output is
+                // The string takes `bend` steps a frame (at most 2^(MAX_BEND/12) times the master pitch); the output is
                 // read between its last two.
                 let n = line.len();
                 *phase += bend * *rate;

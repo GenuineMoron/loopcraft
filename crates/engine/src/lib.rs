@@ -681,7 +681,7 @@ impl Session {
         // Room for the meters and the scope is made here, not while the renderer is held.
         let mut heard = Snapshot { peaks: Vec::with_capacity(self.project.mixer.len().max(1)), scope: Vec::with_capacity(128), ..Snapshot::default() };
         self.with_renderer(|r| r.snapshot(&mut heard));
-        let Snapshot { playing, tick: pos, peaks, lanes, .. } = heard;
+        let Snapshot { playing, tick: pos, peaks, lanes, load, voices, .. } = heard;
         json!({
             "project": &*self.project,
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert},
@@ -691,10 +691,20 @@ impl Session {
             "view": &self.view,
             "file": {"path": &self.path, "dirty": self.dirty, "can_undo": self.can_undo(), "can_redo": self.can_redo(), "revision": self.revision},
             "meters": peaks,
+            "monitor": {"load": load.average, "peak": load.peak, "memory_mb": memory_mb(), "dropouts": load.dropouts(), "voices": voices},
             "jobs": self.jobs(),
             "perform": perform::inspect(self, &lanes),
         })
     }
+}
+
+/// The memory the app holds (its resident set) in MB, where the standard library can read it:
+/// Linux and Android (`/proc/self/status`). `None` elsewhere: those ask for a system call, which
+/// takes `unsafe` code or another dependency.
+pub fn memory_mb() -> Option<f64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb: f64 = status.lines().find_map(|line| line.strip_prefix("VmRSS:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
+    Some(kb / 1024.0)
 }
 
 #[cfg(test)]

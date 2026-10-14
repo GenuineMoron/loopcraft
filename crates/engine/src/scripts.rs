@@ -600,6 +600,7 @@ fn check(_: &mut Session, p: &Value) -> Result<Value> {
 /// all. (Other drags add or move by steps, a note or a clip each, and are kept step by step.)
 const SETTERS: &[&str] = &[
     "transport.tempo",
+    "transport.masterPitch",
     "mixer.set",
     "mixer.effect",
     "mixer.send",

@@ -339,6 +339,13 @@ pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, d
     drag_amount(ui, &resp, 140.0).map(|d| (value + d).clamp(0.0, 1.0))
 }
 
+/// `n` small dots evenly along a knob's travel, `radius` out from its centre `c`: its scale.
+pub fn ticks(p: &egui::Painter, c: Pos2, radius: f32, n: usize) {
+    for i in 0..n {
+        p.circle_filled(travel(c, radius, i as f32 / n.saturating_sub(1).max(1) as f32), 0.9, t::TEXT_DIM());
+    }
+}
+
 /// The point at `value` (0..1) of a knob's travel, `radius` out from `c`: from lower left round
 /// over the top to lower right, three quarters of a turn.
 fn travel(c: Pos2, radius: f32, value: f32) -> Pos2 {

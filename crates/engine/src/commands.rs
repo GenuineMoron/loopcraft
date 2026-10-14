@@ -3,8 +3,8 @@
 
 use loopcraft_audio::ticks_to_secs;
 use loopcraft_project::{
-    AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MAX_TICK, Note, Pattern, Plugin, PluginKind, Project, ROOT_KEY,
-    Rgb, STEP, TEMPO_RANGE, Target, Track,
+    AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MASTER_PITCH, MAX_TICK, Note, Pattern, Plugin, PluginKind,
+    Project, ROOT_KEY, Rgb, STEP, TEMPO_RANGE, Target, Track,
 };
 use serde_json::{Value, json};
 
@@ -107,6 +107,10 @@ pub const CORE: &[Command] = &[
     }),
     cmd("transport.seek", "Set song position", "", "", "tick", transport_seek),
     cmd("transport.tempo", "Set tempo", "", "", "bpm (10–522)", transport_tempo),
+    cmd("transport.masterPitch", "Set master pitch", "", "", "cents (-1200–1200; 0 plays every note as written)", |s, p| {
+        s.edit().master_pitch = (need(p, "cents")? as f32).clamp(-MASTER_PITCH, MASTER_PITCH);
+        Ok(json!({"cents": s.project.master_pitch}))
+    }),
     cmd("transport.mode", "Pattern / song mode", "", "L", "mode? (song|pattern; toggles when omitted)", transport_mode),
     cmd("channel.add", "Add channel", "", "", "kind? (plugin id), name?, sample? (path), at? (the row it takes; the end when omitted)", channel_add),
     cmd("channel.remove", "Delete channel", "", "", MANY, |s, p| each(s, p, true, channel_remove)),

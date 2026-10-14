@@ -317,6 +317,16 @@ answers `{"id": 1, "ok": true, "result": …}`. The methods are documented at th
 - `engine.inspect` shows the view too: under `view`, which windows are open and which float
   (`floating`), the snap setting (`snap`), and the piano roll's tool, highlighted scale, root and
   ghost switch (`piano`).
+- `engine.inspect` → `monitor` has what the top bar's load well shows: `load` and `peak` (the
+  audio thread's share of its time, 1 = all of it), `memory_mb` (the app's resident memory where
+  the platform lets the standard library read it, Linux and Android; `null` elsewhere),
+  `dropouts` (blocks the output played as a gap: not rendered, or rendered late) and `voices`. The
+  well itself is `monitor.load`: its `ui.widgets` value reads `Load 12%, memory 312 MB, dropouts
+  0, voices 3, 48000 Hz, 60 fps`, and a click switches it between the load and the voices.
+- `transport.masterPitch {cents}` tunes every instrument by up to 1200 cents either way (audio
+  clips keep the pitch they were recorded at); `project.master_pitch` in `inspect`. Its knob is
+  `transport.masterPitch`, beside `master.volume`: a drag is one undo step (`"drag"`), a
+  double-click goes back to 0, and its value reads `+35 cents`.
 
 ## Looking without a window
 

@@ -3,7 +3,7 @@
 What you can do here: find your way around the toolbar, move and float the windows, change the
 theme and settings, and give any command your own keyboard shortcut.
 
-![The toolbar: the project panel, transport, tempo, recording switches, song position, output monitor, undo and quick actions; below them the menus, master volume, song position slider, typing keyboard and step edit, snap, pattern selector, window buttons and the hint bar](images/toolbar.png)
+![The toolbar: the project panel, transport, tempo, recording switches, song position, output monitor and engine load, undo and quick actions; below them the menus, master volume and pitch, song position slider, typing keyboard and step edit, snap, pattern selector, window buttons and the hint bar](images/toolbar.png)
 
 ## Toolbar, left to right
 
@@ -19,8 +19,13 @@ Top row:
   **Blend recorded notes** and **Loop record** (lit means on), then **Stop sound**
   (<kbd>Ctrl</kbd>+<kbd>H</kbd>), which silences everything that is ringing.
 - **Song position** in bars, steps and ticks.
-- The output monitor: a scope of the output, the master's peaks, the engine's load, the number of
-  voices sounding and the sample rate.
+- The output monitor: a scope of the output, the master's peaks, and the engine's load: a bar and
+  the share of its time the audio thread takes, a graph of the last 15 seconds of it (turning red
+  above 80%, where the output comes close to dropping out), the memory LoopCraft holds, and, in
+  red, how many dropouts were heard (only once there has been one). Click it for the voices
+  sounding, the sample rate and the screen's frame rate; click again for the load. The memory is
+  read where the system lets LoopCraft do so without special access (Linux); elsewhere it shows
+  **—**.
 - **Undo** and **Redo** (<kbd>Ctrl</kbd>+<kbd>Z</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>).
   **View ▸ Undo history** opens the history in the browser, where a click jumps to any step.
 - Quick actions: **Cut**, **Record audio input**, **Help**, **Save**, **Export** (a WAV file),
@@ -30,7 +35,9 @@ Bottom row:
 
 - **Menus**: File, Edit, Add, Patterns, View, Options, Tools, Help. A switch that is on is
   highlighted in its menu.
-- **Master volume**.
+- **Master volume**, and beside it **Master pitch**: tunes every instrument up to an octave up or
+  down, in cents (the hint bar shows how far, `+35 cents`). Drag it while notes ring and they bend
+  with it; double-click it to go back to 0. Audio clips keep the pitch they were recorded at.
 - **Song position slider**: drag or click to move the playhead along the song (or the pattern).
 - **Typing keyboard to piano** and **Step edit**.
 - **Snap**: what edits align to. Click for the next of Line, Step, Beat, Bar and none.
