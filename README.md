@@ -99,7 +99,7 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   chopped at their transients or stripped of silence.
 - **Arrange a song** in the playlist: place patterns and audio clips (drawn with their waveforms), drag
   them between tracks, resize them from either edge (Alt leaves the grid), Shift-drag a copy, Ctrl-click
-  to slice, insert or delete space, and drop named time markers on the ruler (a marker can loop the song back or end it). Draw, paint, delete, mute,
+  to slice, insert or delete space, and drop named time markers on the ruler (a marker can loop the song back or end it), and change the time signature and the tempo along the song in a lane under the ruler. Draw, paint, delete, mute,
   slice and select tools; select clips to move, duplicate, mute, cut, copy and paste them together;
   Ctrl-drag the ruler to loop a region. Shift-drag the ruler to select a stretch of time, then cut, copy,
   paste or delete it (clips across its edges are cut there and the song closes up or opens), fill it

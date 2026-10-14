@@ -8,10 +8,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+mod bars;
 mod curve;
 mod plugins;
 mod sanitise;
 mod settings;
+pub use bars::{Bars, Section};
 pub use curve::{AutoPoint, AutomationClip, CurveMode, DEFAULT_STEPS, LFO_BEAT_RANGE, LFO_BEATS, LFO_HZ_RANGE, Lfo, LfoShape, MAX_STEPS, simplify};
 pub use plugins::{
     ParamDesc, Plugin, PluginKind, additive, analyser, auto_pan, bass_line, convolution, drum, drum_machine, drum_pads, formant, freq_shifter, granular,
@@ -269,6 +271,8 @@ pub enum MarkerKind {
     Loop,
     /// The song ends here, whatever lies after it ([`Project::song_len`]).
     End,
+    /// The time signature changes here, to the marker's `numerator`/`denominator` ([`Project::bars`]).
+    Signature,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -277,6 +281,15 @@ pub struct Marker {
     pub name: String,
     #[serde(default)]
     pub kind: MarkerKind,
+    /// The time signature a [`MarkerKind::Signature`] marker puts in force; 0 on every other.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub numerator: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub denominator: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// What an automation clip drives. Curve values are 0..1 and map onto the target's own range
@@ -608,6 +621,8 @@ pub struct Project {
     /// 0..1: how late every second sixteenth plays (1 = a full triplet shuffle).
     pub swing: f32,
     /// The time signature: `beats_per_bar` beats, each the note value `beat_unit` names (4 = a quarter).
+    /// It is in force from the start of the song, until a signature marker changes it ([`Project::bars`]),
+    /// and it is the metre every pattern is written in.
     pub beats_per_bar: u32,
     pub beat_unit: u32,
     pub channels: Vec<Channel>,
@@ -625,8 +640,8 @@ pub struct Project {
     pub controllers: Vec<ControllerLink>,
 }
 
-/// The note values a beat can be: whole, half, quarter, eighth, sixteenth.
-pub const BEAT_UNITS: [u32; 5] = [1, 2, 4, 8, 16];
+/// The note values a beat can be: whole, half, quarter, eighth, sixteenth, thirty-second.
+pub const BEAT_UNITS: [u32; 6] = [1, 2, 4, 8, 16, 32];
 pub const DEFAULT_TRACKS: usize = 30;
 /// The most bars a pattern can be set to.
 pub const MAX_PATTERN_BARS: u32 = 64;
@@ -662,12 +677,14 @@ impl Default for Project {
 }
 
 impl Project {
-    /// One beat of the time signature in ticks. A `beat_unit` that is no note value counts as a quarter.
+    /// One beat of the base time signature in ticks: the metre of a pattern, wherever it plays. (A place
+    /// in the song goes by [`Project::bars`].) A `beat_unit` that is no note value counts as a quarter.
     pub fn beat_ticks(&self) -> Tick {
         PPQ * 4 / if BEAT_UNITS.contains(&self.beat_unit) { self.beat_unit } else { 4 }
     }
 
-    /// One bar in ticks: everything that counts, draws or snaps to bars asks here.
+    /// One bar of the base time signature in ticks: what counts, draws or snaps to bars inside a pattern
+    /// asks here, what does so along the song asks [`Project::bars`].
     pub fn bar_ticks(&self) -> Tick {
         self.beat_ticks() * self.beats_per_bar.clamp(1, 32)
     }

@@ -395,7 +395,7 @@ fn lfo(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!(lfo))
 }
 
-fn edit(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     if flag(p, "open") == Some(false) {
         (s.view.automation.clip, s.view.automation.selected) = (None, Vec::new());
         return Ok(json!({"open": false}));
@@ -633,7 +633,11 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
     if before.automation.len() != s.project.automation.len() {
         let (project, state) = (&s.project, &mut s.view.automation);
         for shown in [&mut state.clip, &mut state.props] {
-            *shown = shown.and_then(|i| before.automation.get(i)).and_then(|clip| project.automation.iter().position(|now| now == clip));
+            // (A clip the project did not have before is one the command made and opened itself.)
+            *shown = shown.and_then(|i| match before.automation.get(i) {
+                Some(clip) => project.automation.iter().position(|now| now == clip),
+                None => Some(i).filter(|i| *i < project.automation.len()),
+            });
         }
     }
     if id != "automation.record"

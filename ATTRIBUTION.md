@@ -62,6 +62,7 @@ cover every asset in the repository.
 | `docs/manual/images/remote-control.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Remote control window with one controller link) | MIT OR Apache-2.0 |
 | `docs/manual/images/riff-machine.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Riff machine) | MIT OR Apache-2.0 |
 | `docs/manual/images/settings-keyboard.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Keyboard tab of the settings window) | MIT OR Apache-2.0 |
+| `docs/manual/images/tempo-lane.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The playlist's tempo and signature lane with its menu) | MIT OR Apache-2.0 |
 | `docs/manual/images/theme-light.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (LoopCraft in its Light theme with the theme settings open) | MIT OR Apache-2.0 |
 | `docs/manual/images/toolbar.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The toolbar) | MIT OR Apache-2.0 |
 | `docs/manual/images/touch-controller.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Touch controller's pads and keys) | MIT OR Apache-2.0 |

@@ -143,7 +143,7 @@ What becomes of what is in a MIDI file:
 | Sustain pedal (controller 64) | The notes held under it are lengthened until it comes up (a key struck again under the pedal ends the note ringing on it). Not for drums |
 | First volume and pan (controllers 7, 10) | The channel's level and pan |
 | Tempo changes | The project's tempo (the first) and, when there are more, a tempo automation clip of steps |
-| Time signature | The project's, in a new project. Later changes become markers named after them (`7/8`), with a warning: a project has one signature. Added to an existing project, the file does not change its signature |
+| Time signature | The project's, in a new project; added to an existing project, the file does not change the signature it starts in. Each later change becomes a [signature change](playlist.md#tempo-and-time-signature) of the song. One that is not on a bar line counts from the next bar line; one a project cannot keep (more than 32 beats, or a 64th-note beat) is dropped and counted |
 | Markers and cue points | Playlist markers |
 | Pitch bend, modulation (1), expression (11), other controllers, channel pressure, later volume, pan and program changes | Dropped, and counted in the report |
 | Lyrics, polyphonic aftertouch, system exclusive data, key signatures | Left out |
@@ -195,7 +195,8 @@ lies; muted clips and muted tracks give nothing.
 | Drum Synth, Drum Machine and Drum Pads channels | MIDI channel 10, each drum on its General MIDI percussion key |
 | Notes | Notes, with velocity and length |
 | Tempo, and a tempo automation clip | The tempo map: the curve is read every 12 ticks where it bends, and changes under 0.05 BPM are left out |
-| Time signature, playlist markers | The same (markers: the song only) |
+| Time signature | The project's own. Exporting the song, every signature change as well, each as a Time Signature event on its bar line |
+| Playlist markers | Markers (the song only). A signature change is written as a Time Signature event, not as a marker |
 | Muted notes, slide notes | Never written, and counted |
 | A note's own pan and fine pitch | Dropped, and counted: in a MIDI file pan is a setting of the whole channel |
 
