@@ -153,13 +153,13 @@ pub fn shortcut_hint(label: &str, id: &str) -> String {
 /// An entry of an open menu that agents can click as `<menu>.<item>`; choosing it closes the
 /// menu. Greyed out unless `enabled`.
 pub fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str, enabled: bool) -> bool {
-    menu_entry(app, ui, menu, item, label, egui::Button::new(label), enabled)
+    menu_entry(app, ui, menu, item, label, MenuRow::new(label), enabled)
 }
 
-/// [`menu_item`] for an entry that is more than its label: `button` is drawn as it comes, and
-/// `label` is what the keyboard finds it by.
-pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str, button: egui::Button<'_>, enabled: bool) -> bool {
-    let button = ui.add_enabled(enabled, button);
+/// [`menu_item`] for an entry that is more than its label (a shortcut, a tick, lettering of its
+/// own): `row` is drawn as it comes, and `label` is what the keyboard finds it by.
+pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str, row: MenuRow<'_>, enabled: bool) -> bool {
+    let button = ui.add_enabled_ui(enabled, |ui| menu_row(ui, row, Sense::click())).inner;
     app.register_in(ui, &format!("{menu}.{item}"), button.rect);
     access(app, ui, button.id, |node| node.set_role(Role::MenuItem));
     app.focus.entry(&button, label, focus::Menu::Item);
@@ -169,11 +169,126 @@ pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, l
     button.clicked()
 }
 
-/// The entry `entry` of an open menu opens a submenu (it is what `Ui::menu_button` gave back
-/// there): registers it as `id`, and tells the keyboard of it.
+/// The entry `entry` of an open menu opens a submenu (it is what [`sub_menu`] gave back there):
+/// registers it as `id`, and tells the keyboard of it.
 pub fn submenu(app: &mut LoopcraftApp, ui: &Ui, id: &str, label: &str, entry: &Response) {
     app.register_in(ui, id, entry.rect);
     app.focus.entry(entry, label, focus::Menu::Sub);
+}
+
+/// An entry of an open menu that opens the submenu `content` while the pointer is on it (or it is
+/// clicked); register it with [`submenu`].
+pub fn sub_menu(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) -> Response {
+    let entry = menu_row(ui, MenuRow::new(label).sub(), Sense::click());
+    egui::containers::menu::SubMenu::new().show(ui, &entry, content);
+    entry
+}
+
+/// What a menu row shows before its label: nothing, a tick (when on) or a radio dot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mark {
+    #[default]
+    None,
+    Tick(bool),
+    Radio(bool),
+}
+
+/// One row of a menu, a context menu or a drop-down list ([`menu_row`]).
+pub struct MenuRow<'a> {
+    pub label: egui::WidgetText,
+    pub shortcut: &'a str,
+    pub mark: Mark,
+    /// It opens a submenu: an arrow at its right end.
+    pub sub: bool,
+}
+
+impl<'a> MenuRow<'a> {
+    pub fn new(label: impl Into<egui::WidgetText>) -> Self {
+        MenuRow { label: label.into(), shortcut: "", mark: Mark::None, sub: false }
+    }
+
+    pub fn shortcut(self, shortcut: &'a str) -> Self {
+        MenuRow { shortcut, ..self }
+    }
+
+    pub fn mark(self, mark: Mark) -> Self {
+        MenuRow { mark, ..self }
+    }
+
+    pub fn sub(self) -> Self {
+        MenuRow { sub: true, ..self }
+    }
+}
+
+/// The measures of a menu row: its height; where its label starts and how far from the right
+/// end it is cut off; the right margin of its shortcut (on a row with a submenu, and on any
+/// other); the middle of its tick or radio from the left, and of its submenu arrow from the right.
+pub const MENU_ROW_H: f32 = 22.0;
+pub const MENU_LABEL_X: f32 = 20.0;
+pub const MENU_LABEL_CLIP: f32 = 24.0;
+pub const MENU_SHORTCUT_PAD: (f32, f32) = (16.0, 8.0);
+pub const MENU_MARK_X: f32 = 10.0;
+pub const MENU_ARROW_X: f32 = 11.0;
+
+/// A row of any menu: the label in 14 px from 20 px in, cut off 24 px from the right end; its
+/// shortcut in italics at the right; a tick or a radio dot before it, or a submenu's arrow after
+/// it; and under the pointer (or the keyboard, or with its submenu open) a rounded bar inset from
+/// the sides. Dimmed in a disabled `ui`. As wide as it needs, or as the menu when that is wider.
+pub fn menu_row(ui: &mut Ui, row: MenuRow<'_>, sense: Sense) -> Response {
+    let label = row.label.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, t::display(14.0));
+    let shortcut = (!row.shortcut.is_empty()).then(|| {
+        let mut job = egui::text::LayoutJob::default();
+        job.append(row.shortcut, 0.0, egui::TextFormat { font_id: font(14.0), color: t::TEXT_DIM(), italics: true, ..Default::default() });
+        ui.painter().layout_job(job)
+    });
+    let pad = if row.sub { MENU_SHORTCUT_PAD.0 } else { MENU_SHORTCUT_PAD.1 };
+    let wide = MENU_LABEL_X + label.size().x + MENU_LABEL_CLIP + shortcut.as_ref().map_or(0.0, |s| s.size().x + pad);
+    let (rect, resp) = ui.allocate_at_least(vec2(wide, MENU_ROW_H), sense);
+    let enabled = ui.is_enabled();
+    let text = label.text().to_string();
+    resp.widget_info(|| match row.mark {
+        Mark::Tick(on) | Mark::Radio(on) => egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, &text),
+        Mark::None => egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &text),
+    });
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let open = row.sub
+        && egui::containers::menu::MenuState::from_ui(ui, |state, _| state.open_item == Some(egui::containers::menu::SubMenu::id_from_widget_id(resp.id)));
+    let p = ui.painter();
+    if enabled && (resp.hovered() || resp.has_focus() || open) {
+        p.rect_filled(rect.shrink2(vec2(3.0, 0.0)), 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    let ink = if enabled { t::TEXT() } else { t::TEXT_DIM().gamma_multiply(0.6) };
+    let y = rect.center().y;
+    p.with_clip_rect(rect.with_max_x(rect.right() - MENU_LABEL_CLIP)).galley(pos2(rect.left() + MENU_LABEL_X, y - label.size().y / 2.0), label, ink);
+    if let Some(shortcut) = shortcut {
+        p.galley(pos2(rect.right() - pad - shortcut.size().x, y - shortcut.size().y / 2.0), shortcut, ink);
+    }
+    let mark = pos2(rect.left() + MENU_MARK_X, y);
+    match row.mark {
+        Mark::Tick(true) => {
+            p.add(Shape::line(vec![mark + vec2(-3.0, 0.0), mark + vec2(-1.0, 2.5), mark + vec2(3.0, -2.5)], Stroke::new(1.5, ink)));
+        }
+        Mark::Radio(true) => {
+            p.circle_filled(mark, 3.0, ink);
+        }
+        Mark::Radio(false) => {
+            p.circle_stroke(mark, 3.5, Stroke::new(1.0, ink));
+        }
+        Mark::Tick(false) | Mark::None => {}
+    }
+    if row.sub {
+        let tip = pos2(rect.right() - MENU_ARROW_X + 1.75, y);
+        p.add(Shape::line(vec![tip + vec2(-3.5, -3.5), tip, tip + vec2(-3.5, 3.5)], Stroke::new(1.2, ink)));
+    }
+    resp
+}
+
+/// A section's header in a menu: 12 px lettering, dim, lined up with the labels.
+pub fn menu_header(ui: &mut Ui, text: &str) {
+    let (rect, _) = ui.allocate_at_least(vec2(MENU_LABEL_X + 60.0, 18.0), Sense::hover());
+    ui.painter().text(rect.left_center() + vec2(MENU_LABEL_X, 1.0), Align2::LEFT_CENTER, text, font(12.0), t::TEXT_DIM());
 }
 
 /// A menu label as the item part of its automation id: `Rotate left` → `rotateLeft`.
@@ -212,7 +327,7 @@ pub const SWATCHES: [Rgb; 12] = [
 /// with a dot on the `current` one. Returns the one picked, as the `#rrggbb` the commands take.
 pub fn color_menu(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, current: Rgb, hint: &str) -> Option<String> {
     let mut picked = None;
-    let entry = ui.menu_button("Color…", |ui| {
+    let entry = sub_menu(ui, "Color…", |ui| {
         let (grid, _) = ui.allocate_exact_size(vec2(6.0 * 24.0 - 4.0, 2.0 * 24.0 - 4.0), Sense::hover());
         for (k, rgb) in SWATCHES.iter().enumerate() {
             let r = Rect::from_min_size(grid.min + vec2((k % 6) as f32, (k / 6) as f32) * 24.0, vec2(20.0, 20.0));
@@ -229,7 +344,7 @@ pub fn color_menu(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, current: Rgb,
             }
         }
     });
-    submenu(app, ui, &format!("{menu}.color"), "Color", &entry.response);
+    submenu(app, ui, &format!("{menu}.color"), "Color", &entry);
     picked
 }
 
@@ -454,6 +569,10 @@ pub enum Icon {
     Speaker,
     Folder,
     Plug,
+    Up,
+    Down,
+    Star,
+    Search,
 }
 
 pub use loopcraft_engine::views::Tool;
@@ -552,6 +671,22 @@ pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
             p.circle_filled(c, s * 0.55, color);
         }
         Icon::Left => path(&[(0.25, -0.5), (-0.25, 0.0), (0.25, 0.5)]),
+        Icon::Up => path(&[(-0.5, 0.25), (0.0, -0.25), (0.5, 0.25)]),
+        Icon::Down => path(&[(-0.5, -0.25), (0.0, 0.25), (0.5, -0.25)]),
+        // Five points, every other one drawn in.
+        Icon::Star => closed(
+            &(0..10)
+                .map(|i| {
+                    let (angle, reach) = ((i as f32 * 36.0 - 90.0).to_radians(), if i % 2 == 0 { 0.9 } else { 0.38 });
+                    (angle.cos() * reach, angle.sin() * reach + 0.08)
+                })
+                .collect::<Vec<_>>(),
+        ),
+        // A lens on its handle.
+        Icon::Search => {
+            ring(-0.15, -0.15, 0.55);
+            path(&[(0.25, 0.25), (0.8, 0.8)]);
+        }
         Icon::Right => path(&[(-0.25, -0.5), (0.25, 0.0), (-0.25, 0.5)]),
         // Clips laid along two tracks.
         Icon::Playlist => {
@@ -855,7 +990,7 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
     let mut picked = None;
     egui::Popup::menu(&resp).show(|ui| {
         for (n, name) in options.iter().enumerate() {
-            let item = ui.selectable_label(current == Some(n), *name);
+            let item = menu_row(ui, MenuRow::new(*name).mark(Mark::Radio(current == Some(n))), Sense::click());
             app.register_in(ui, &format!("{id}.{n}"), item.rect);
             app.focus.entry(&item, name, focus::Menu::Item);
             if item.clicked() {

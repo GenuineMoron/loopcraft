@@ -19,9 +19,10 @@ pub(crate) fn scratch_data() {
     }
 }
 
-/// The desk most tests were written against: the tiled layout, every window docked and the
-/// mixer open under the rack (the windows layout, the default, floats and stacks windows, so a
-/// control can lie under another window). A test of the windows layout leaves it out.
+/// The desk most tests were written against, as the app starts: the tiled layout, every window
+/// docked and the mixer open under the rack, whatever a test's session was given before (the
+/// windows layout floats and stacks windows, so a control can lie under another window). A test
+/// of the windows layout leaves it out.
 pub(crate) fn tiled(session: &mut Session) {
     session.view.layout = loopcraft_engine::views::Layout::Tiled;
     session.view.floating = loopcraft_engine::views::Floating::default();
@@ -55,7 +56,7 @@ impl Rig {
         Rig::windows(session, step, host)
     }
 
-    /// As [`Rig::hosted`], on the desk `session` has (the windows layout, by default).
+    /// As [`Rig::hosted`], on the desk `session` has (the windows layout, when it was switched to).
     pub fn windows(session: Session, step: f32, host: impl FnOnce(LoopcraftApp) -> LoopcraftApp + 'static) -> Rig {
         let (tx, rx) = channel();
         let harness = Harness::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(step);

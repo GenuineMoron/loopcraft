@@ -1073,10 +1073,7 @@ mod tests {
         assert_eq!(tracks(&s), [4, 0, 3, 1, 1], "one undo step");
 
         run(&mut s, "playlist.track", json!({"track": 0, "height": "large"}));
-        assert_eq!(
-            (s.project.tracks[0].height, s.inspect()["project"]["tracks"][0]["height"].clone()),
-            (loopcraft_project::TrackHeight::Large, json!("large"))
-        );
+        assert_eq!((s.project.tracks[0].height, s.inspect()["project"]["tracks"][0]["height"].clone()), (80.0, json!(80.0)));
         let before = s.project.clone();
         let bad = [
             ("playlist.track", json!({"track": 0, "name": "X", "height": "huge"})),
@@ -1098,7 +1095,7 @@ mod tests {
         assert!(s.execute("playlist.insertTrack", &json!({"track": 0})).is_err(), "the playlist is full");
         // A project saved before tracks had heights loads with normal ones.
         let old: Track = serde_json::from_str(r#"{"name": "Old", "muted": true}"#).unwrap();
-        assert_eq!((old.height, old.muted), (loopcraft_project::TrackHeight::Normal, true));
+        assert_eq!((old.height, old.muted), (loopcraft_project::TRACK_H, true));
     }
 
     #[test]

@@ -214,7 +214,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, project: &Project, grid
             resp.context_menu(|ui| {
                 let menu = format!("{id}.menu");
                 for choice in LaunchMode::ALL {
-                    let button = egui::Button::new(choice.label()).selected(choice == mode);
+                    let button = widgets::MenuRow::new(choice.label()).mark(widgets::Mark::Radio(choice == mode));
                     if widgets::menu_entry(app, ui, &menu, &widgets::menu_id(choice.label()), choice.label(), button, true) {
                         asked.push(("perform.mode", json!({"clip": clip, "mode": choice})));
                     }

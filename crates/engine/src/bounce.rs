@@ -63,9 +63,9 @@ pub const COMMANDS: &[Command] = &[
         let (browser, theme, snap, layout) = (s.view.browser, s.view.theme, s.view.snap, s.view.layout);
         let piano = crate::pianoroll::State { dialog: None, ..s.view.piano.clone() };
         s.view = crate::View { browser, theme, snap, piano, layout, ..crate::View::default() };
-        if layout == crate::views::Layout::Tiled {
-            // Tiled, every window is docked, and the mixer has its place under the rack.
-            (s.view.floating, s.view.mixer) = (crate::views::Floating::default(), true);
+        if layout == crate::views::Layout::Windows {
+            // As windows, the rack floats over the others and the mixer is closed until opened.
+            (s.view.floating, s.view.mixer) = (crate::views::Floating::WINDOWS, false);
         }
         Ok(json!({"dock_all": true}))
     }),
@@ -585,6 +585,7 @@ mod tests {
         assert_eq!((d["project"]["channels"].as_u64(), d["project"]["notes"].as_u64()), (Some(4), Some(1)));
         // The desk as it starts out, in the layout the user has: the windows one keeps the mixer
         // closed until it is opened; tiled, it has its place under the rack.
+        s.execute("view.layout", &json!({"tiled": false})).unwrap();
         (s.view.mixer, s.view.playlist, s.view.floating.playlist) = (true, false, true);
         s.execute("view.arrange", &json!({})).unwrap();
         assert!(!s.view.mixer && s.view.playlist && s.view.floating == crate::views::Floating::WINDOWS);

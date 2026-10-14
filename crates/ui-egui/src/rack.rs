@@ -523,7 +523,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             if let Some(color) = widgets::color_menu(app, ui, &menu, ch.color, "Channel colour") {
                 action = Some(("channel.set", json!({"channels": targets(i), "color": color})));
             }
-            let entry = ui.menu_button("Move to group", |ui| {
+            let entry = widgets::sub_menu(ui, "Move to group", |ui| {
                 for (n, group) in ["Unsorted"].into_iter().chain(groups.iter().copied()).enumerate() {
                     if widgets::menu_item(app, ui, &menu, &format!("group{n}"), group, true) {
                         action = Some(("channel.group", json!({"channels": targets(i), "group": if n == 0 { "" } else { group }})));
@@ -532,7 +532,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 ui.separator();
                 new_group = widgets::menu_item(app, ui, &menu, "newGroup", "New group…", true);
             });
-            widgets::submenu(app, ui, &format!("{menu}.group"), "Move to group", &entry.response);
+            widgets::submenu(app, ui, &format!("{menu}.group"), "Move to group", &entry);
             for (label, command, params) in [
                 ("", "", json!(null)),
                 ("Piano roll", "view.pianoRoll", json!({"open": true})),

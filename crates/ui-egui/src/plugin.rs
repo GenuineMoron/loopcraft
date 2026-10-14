@@ -261,7 +261,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
         }
         for (n, name) in own.iter().enumerate() {
             let item = format!("own{n}");
-            let entry = ui.menu_button(name.as_str(), |ui| {
+            let entry = widgets::sub_menu(ui, name.as_str(), |ui| {
                 if widgets::menu_item(app, ui, &menu, &format!("{item}.load"), "Load", true) {
                     chosen = Some(name.as_str());
                 }
@@ -272,7 +272,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
                     deleted = Some(name.as_str());
                 }
             });
-            widgets::submenu(app, ui, &format!("{menu}.{item}"), name, &entry.response);
+            widgets::submenu(app, ui, &format!("{menu}.{item}"), name, &entry);
         }
         if !own.is_empty() {
             ui.separator();

@@ -403,7 +403,7 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
         if widgets::menu_item(app, ui, &menu, "routeChannel", &route, routed.is_some_and(|ch| ch.insert != i)) {
             picked = Some(("channel.set", json!({"channel": channel, "insert": i})));
         }
-        let entry = ui.menu_button("Copy state to", |ui| {
+        let entry = widgets::sub_menu(ui, "Copy state to", |ui| {
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 for to in (0..=last).filter(|to| *to != i) {
                     let name = insert_name(&app.session, to);
@@ -413,7 +413,7 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
                 }
             });
         });
-        widgets::submenu(app, ui, &format!("{menu}.copyTo"), "Copy state to", &entry.response);
+        widgets::submenu(app, ui, &format!("{menu}.copyTo"), "Copy state to", &entry);
         ui.separator();
         for (label, command, params, enabled) in [
             ("Move left", "mixer.moveInsert", json!({"insert": i, "to": i.saturating_sub(1)}), i > 1),
@@ -629,7 +629,7 @@ fn slot(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, (insert, s, count): 
     }
     resp.context_menu(|ui| {
         let menu = format!("{id}.menu");
-        let entry = ui.menu_button("Replace with", |ui| {
+        let entry = widgets::sub_menu(ui, "Replace with", |ui| {
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 for kind in effect_kinds() {
                     if widgets::menu_item(app, ui, &menu, &format!("replace.{}", kind.id()), &crate::workspace::kind_label(kind), kind != fx.plugin.kind) {
@@ -638,8 +638,8 @@ fn slot(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, (insert, s, count): 
                 }
             });
         });
-        widgets::submenu(app, ui, &format!("{menu}.replace"), "Replace with", &entry.response);
-        let entry = ui.menu_button("Presets", |ui| {
+        widgets::submenu(app, ui, &format!("{menu}.replace"), "Replace with", &entry);
+        let entry = widgets::sub_menu(ui, "Presets", |ui| {
             for preset in presets::of(fx.plugin.kind) {
                 if widgets::menu_item(app, ui, &menu, &format!("preset.{}", widgets::menu_id(preset.name)), preset.name, true) {
                     picked = Some(("preset.apply", with("name", json!(preset.name))));
@@ -658,7 +658,7 @@ fn slot(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, (insert, s, count): 
             ui.separator();
             save = widgets::menu_item(app, ui, &menu, "preset.save", "Save preset…", true);
         });
-        widgets::submenu(app, ui, &format!("{menu}.presets"), "Presets", &entry.response);
+        widgets::submenu(app, ui, &format!("{menu}.presets"), "Presets", &entry);
         ui.separator();
         for (item, label, command, params, enabled) in [
             ("moveUp", "Move up", "mixer.moveEffect", with("to", json!(s.saturating_sub(1))), s > 0),

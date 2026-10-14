@@ -33,8 +33,10 @@ Top row:
 
 Bottom row:
 
-- **Menus**: File, Edit, Add, Patterns, View, Options, Tools, Help. A switch that is on is
-  highlighted in its menu.
+- **Menus**: File, Edit, Add, Patterns, View, Options, Tools, Help. Every menu, right-click menu
+  and drop-down list draws its entries one way: the label, the shortcut in italics at the right,
+  a tick before a switch that is on (a dot before the one choice of several that is chosen) and an
+  arrow after an entry that opens a submenu.
 - **Master volume**, and beside it **Master pitch**: tunes every instrument up to an octave up or
   down, in cents (the hint bar shows how far, `+35 cents`). Drag it while notes ring and they bend
   with it; double-click it to go back to 0. Audio clips keep the pitch they were recorded at.
@@ -81,11 +83,18 @@ for a bug report.
 
 The browser sits at the left; drag the splitter at its right edge to make it wider or narrower.
 The workspace beside it holds the playlist, the piano roll, the channel rack and the mixer, each a
-window of its own:
+window of its own. As LoopCraft starts they are **tiled**: the channel rack over the mixer in a
+column, the playlist and piano roll sharing the rest as tabs, following the size of the app
+window. Drag the divider between the columns to resize them.
 
-- A window is **maximised** in the workspace (it fills it) or **floats** over it. As LoopCraft
-  starts, the playlist is maximised and the channel rack floats over it; the mixer and the piano
-  roll open maximised.
+- Tiled, the keys at the right of a window's title bar **float** it, **minimise** it to its title
+  bar and **close** it; double-click a title bar to **maximise** the window in the workspace, and
+  again to put it back. A floating window can be moved anywhere; the same key docks it again.
+- Double-click a pattern clip in the playlist to open that pattern in the piano roll.
+- **View ▸ Layout ▸ Tiled** switches to the windows layout and back; the choice is remembered.
+  As windows, a window is **maximised** in the workspace (it fills it) or **floats** over it: the
+  playlist is maximised and the channel rack floats over it; the mixer and the piano roll open
+  maximised.
 - Drag a floating window by its title bar, and resize it from its edges and corners. It stays in
   the workspace, and remembers where it was. The channel rack resizes by whole steps and rows.
 - Double-click a title bar to maximise the window, and again to let it float where it was.
@@ -93,18 +102,12 @@ window of its own:
   restore it), **maximise** it or let it float, and **close** it.
 - A click anywhere in a window brings it to the front. A window key of the toolbar (or its
   shortcut) shows a hidden window, brings a covered one to the front, and hides the one in front.
-- Double-click a pattern clip in the playlist to open that pattern in the piano roll.
-- **View ▸ Layout ▸ Tiled** docks the windows instead: the channel rack over the mixer in a column,
-  the playlist and piano roll sharing the rest as tabs, following the size of the app window. Drag
-  the divider between the columns to resize them.
 - A window's title bar carries its own tools (the playlist's and piano roll's editing tools, the
   channel rack's group filter, swing, pattern length and graph editor), then its title, which says
   what it shows ("Playlist – Arrangement › Pattern 1 ›").
-- Tiled, the two small buttons at the right of a window's title bar **float** it and **close** it. A floating window can
-  be moved anywhere; the same button docks it again.
 - **View ▸ Dock all windows** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>) puts the desk back as
-  it starts out in the layout you use (the playlist maximised and the rack floating, or tiled
-  every window docked), the tool windows and the piano roll closed (<kbd>F7</kbd> opens it again).
+  it starts out in the layout you use (tiled, every window docked; or as windows, the playlist
+  maximised and the rack floating), the tool windows and the piano roll closed (<kbd>F7</kbd> opens it again).
 - A floating window may hang off the right edge of the workspace, but its title bar always stays
   within reach (at least 100 points of it, and never above the workspace or below its foot), also
   after the app window is made smaller.
@@ -130,6 +133,25 @@ window of its own:
   are wherever the focus is; only a text field being typed in takes them.
 
 ![The mixer floating over the docked channel rack and playlist](images/floating-window.png)
+
+## The browser
+
+The browser's title bar has three keys before its name: the **options** arrow (which tab shows,
+Collapse all, Back, Add a folder, Clear the tags chosen), **Collapse all** (closes every open
+folder) and **Back** (to the row selected before this one; dimmed when there is none). Its five
+tabs are All, Project, Plugins, Files and **Favourites**.
+
+- **Favourites**: star any file, instrument, effect or preset (right-click ▸ **Add to
+  favourites**, or the star at the right end of its row under the pointer) and it is listed in the
+  Favourites tab. Favourites are remembered between runs.
+- **Tags**: right-click a row ▸ **Tags** ticks the tags you have on it, and **New tag…** makes
+  one. The **TAGS** key at the left of the footer lists your tags: tick some and the tree shows
+  only what carries any of them (it lights while it narrows the tree). Tags are remembered.
+- The footer also has the search field, the **folder** key (shows the selected file or folder in
+  your file manager) and the **search** key (puts the caret in the search field).
+- With a file selected, a panel over the footer shows its title, date, size and path.
+
+See [Browser](browser.md) for what each kind of row does.
 
 ## Themes
 
@@ -228,7 +250,7 @@ not have to visit every one:
 | A row of the channel rack | Two stops: the row's controls (mute, pan, volume, mixer track, name, selector), then its steps. Each remembers where you were in it | <kbd>←</kbd> <kbd>→</kbd> along the row, <kbd>↑</kbd> <kbd>↓</kbd> to the same control or step of the row above or below. On the steps <kbd>Ctrl</kbd>+<kbd>←</kbd> <kbd>→</kbd> go a beat; <kbd>Space</kbd> or <kbd>Enter</kbd> switches the step |
 | The drum pads | One stop | From pad to pad; <kbd>Enter</kbd> or <kbd>Space</kbd> strikes the pad for as long as it is held |
 | The playlist's pattern list | One stop | <kbd>↑</kbd> <kbd>↓</kbd> from pattern to pattern; <kbd>Enter</kbd> selects the one to place |
-| The playlist's track headers | One stop for all of them, before the grid. It remembers where you were | <kbd>↑</kbd> <kbd>↓</kbd> from track to track (the playlist scrolls along), <kbd>←</kbd> <kbd>→</kbd> along a header: name, padlock, record-arm light, mute light. <kbd>Enter</kbd> on the name renames the track; on a light it switches it |
+| The playlist's track headers | One stop for all of them, before the grid. It remembers where you were | <kbd>↑</kbd> <kbd>↓</kbd> from track to track (the playlist scrolls along), <kbd>←</kbd> <kbd>→</kbd> along a header: name, menu key, padlock, record-arm light, mute light (a track under 40 points tall has only the name and the mute light). <kbd>Enter</kbd> on the name renames the track; on the menu key it opens the track's menu; on a light it switches it |
 | The mixer | Every control of a strip, as before | <kbd>←</kbd> <kbd>→</kbd> to the same control of the strip beside it (the mixer scrolls along), <kbd>↑</kbd> <kbd>↓</kbd> along the strip |
 
 A knob or a fader in a grid is turned with <kbd>↑</kbd> and <kbd>↓</kbd> (and

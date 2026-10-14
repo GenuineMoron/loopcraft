@@ -1529,6 +1529,8 @@ mod tests {
         // Up and Down go from track to track, Left and Right along a header; Space presses.
         press(&mut rig, none, Key::ArrowDown);
         press(&mut rig, none, Key::ArrowRight);
+        assert_eq!(at(&rig), "playlist.track1.more");
+        press(&mut rig, none, Key::ArrowRight);
         assert_eq!(at(&rig), "playlist.track1.arm");
         press(&mut rig, none, Key::Space);
         assert_eq!(rig.app().session.view.arrange.armed, Some(1));
@@ -1547,8 +1549,9 @@ mod tests {
         press(&mut rig, Modifiers::SHIFT, Key::Tab);
         assert_eq!(at(&rig), mute);
         // Enter on a track's name renames it, as a double-click does.
-        press(&mut rig, none, Key::ArrowLeft);
-        press(&mut rig, none, Key::ArrowLeft);
+        for _ in 0..3 {
+            press(&mut rig, none, Key::ArrowLeft);
+        }
         press(&mut rig, none, Key::Enter);
         assert!(rig.app().prompt.is_some());
     }

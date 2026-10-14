@@ -24,7 +24,7 @@ pub const COMMANDS: &[Command] = &[
         "Change preferences",
         "",
         "",
-        "any of: theme (charcoal|dark|light), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, step_edit, \
+        "any of: theme (charcoal|dark|light), layout (tiled|windows), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, step_edit, \
          auto_scroll, record_automation, punch, output_device, input_device ('' = system default), \
          input_channel (the first input channel recorded, counted from 0), input_stereo (it and the next one, as a stereo pair), \
          mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
@@ -73,8 +73,9 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 /// What the preferences file says of its own shape. Before 2 there was another default theme:
-/// a file from then starts on Charcoal once, and after that the user's choice holds again.
-pub const PREFS_VERSION: u32 = 2;
+/// a file from then starts on Charcoal once; before 3 the desk was laid out as windows by
+/// default: a file from then starts tiled once. After that the user's choice holds again.
+pub const PREFS_VERSION: u32 = 3;
 
 /// A page of the settings window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +117,8 @@ pub struct Prefs {
     #[serde(default)]
     pub version: u32,
     pub theme: Theme,
+    /// How the workspace windows are laid out (`view.layout`).
+    pub layout: views::Layout,
     pub metronome: bool,
     pub typing_keyboard: bool,
     /// With Record armed, Play also captures the audio input.
@@ -177,6 +180,7 @@ impl Default for Prefs {
         Prefs {
             version: PREFS_VERSION,
             theme: Theme::default(),
+            layout: views::Layout::default(),
             metronome: false,
             typing_keyboard: true,
             record_audio: false,
@@ -239,8 +243,11 @@ impl Prefs {
         let or_default = |v: u32, min: u32, max: u32| if v == 0 { 0 } else { v.clamp(min, max) };
         let finite = |v: f64, fallback: f64, min: f64, max: f64| if v.is_finite() { v.clamp(min, max) } else { fallback };
         let defaults = Prefs::default();
+        if self.version < 2 {
+            self.theme = Theme::Charcoal;
+        }
         if self.version < PREFS_VERSION {
-            (self.version, self.theme) = (PREFS_VERSION, Theme::Charcoal);
+            (self.version, self.layout) = (PREFS_VERSION, views::Layout::Tiled);
         }
         self.buffer_size = or_default(self.buffer_size, 16, 8192);
         self.sample_rate = or_default(self.sample_rate, 8000, 192_000);
@@ -407,7 +414,7 @@ fn commit(s: &mut Session, prefs: Prefs) -> Result<Value> {
     Ok(out)
 }
 
-fn set(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let mut merged = json!(s.prefs());
     let (Some(fields), Some(given)) = (merged.as_object_mut(), p.as_object()) else {
         return Err(Error::BadParam("options.set takes an object of settings".into()));
@@ -451,6 +458,7 @@ impl Session {
     pub fn prefs(&self) -> Prefs {
         Prefs {
             theme: self.view.theme,
+            layout: self.view.layout,
             metronome: self.metronome,
             typing_keyboard: self.typing_keyboard,
             record_audio: self.record_audio,
@@ -464,6 +472,7 @@ impl Session {
     /// pick up (see [`revision`]). Does not write the file.
     pub fn apply_prefs(&mut self, prefs: &Prefs) {
         self.view.theme = prefs.theme;
+        crate::views::arrange(&mut self.view, prefs.layout);
         self.metronome = prefs.metronome;
         self.typing_keyboard = prefs.typing_keyboard;
         self.record_audio = prefs.record_audio;
@@ -603,7 +612,7 @@ pub(crate) mod tests {
 
         // Round trip: set, read back, and a later run finds it on disk.
         let mut wanted = json!({
-            "theme": "light", "metronome": true, "typing_keyboard": false, "record_audio": true, "output_device": "Speakers", "input_device": "Mic",
+            "theme": "light", "layout": "windows", "metronome": true, "typing_keyboard": false, "record_audio": true, "output_device": "Speakers", "input_device": "Mic",
             "precount": true, "start_on_input": true, "blend_notes": false, "loop_record": false, "step_edit": true, "auto_scroll": false, "record_automation": true,
             "buffer_size": 256, "sample_rate": 44100, "ui_scale": 1.25, "autosave_secs": 60, "default_tempo": 96.0,
             "midi_inputs": ["Keys", "Pads"], "shortcuts": {"file.save": "Ctrl+K"}, "hidden_toolbars": ["snap"],
@@ -681,16 +690,25 @@ pub(crate) mod tests {
         store(None);
         assert_eq!(json!(stored().shortcuts), json!({"file.open": "Ctrl+Shift+J", "edit.undo": ""}));
         // A file from before version 2 had another default theme: it starts on Charcoal once; a
-        // theme of earlier versions that is gone loads as Charcoal; after that the choice holds.
-        for (file, theme) in [
-            (&br#"{"theme": "dark"}"#[..], Theme::Charcoal),
-            (br#"{"version": 2, "theme": "slate"}"#, Theme::Charcoal),
-            (br#"{"version": 2, "theme": "dark"}"#, Theme::Dark),
+        // theme of earlier versions that is gone loads as Charcoal; one from before version 3
+        // starts on the tiled desk once. After that the choice holds.
+        use crate::views::Layout::{Tiled, Windows};
+        for (file, theme, layout) in [
+            (&br#"{"theme": "dark"}"#[..], Theme::Charcoal, Tiled),
+            (br#"{"version": 2, "theme": "slate"}"#, Theme::Charcoal, Tiled),
+            (br#"{"version": 2, "theme": "dark", "layout": "windows"}"#, Theme::Dark, Tiled),
+            (br#"{"version": 3, "theme": "dark", "layout": "windows"}"#, Theme::Dark, Windows),
         ] {
             std::fs::write(&path, file).unwrap();
             store(None);
-            assert_eq!((stored().theme, stored().version), (theme, PREFS_VERSION));
+            assert_eq!((stored().theme, stored().layout, stored().version), (theme, layout, PREFS_VERSION));
         }
+        // The layout switched is kept.
+        let mut desk = Session::default();
+        desk.execute("view.layout", &json!({"tiled": false})).unwrap();
+        assert_eq!((desk.view.layout, stored().layout), (Windows, Windows));
+        desk.execute("view.layout", &json!({})).unwrap();
+        assert_eq!((desk.view.layout, stored().layout), (Tiled, Tiled));
         for damaged in [&b"{ damaged"[..], br#"{"theme": 7}"#, b""] {
             std::fs::write(&path, damaged).unwrap();
             store(None);

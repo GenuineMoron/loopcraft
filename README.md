@@ -36,7 +36,7 @@
 </p>
 
 <p align="center">
-  <img alt="LoopCraft with its demo song open: the browser on the left, the playlist filling the workspace with coloured pattern clips across sixteen bars, and the channel rack with its step sequencer floating over it" src="docs/images/loopcraft-hero.png">
+  <img alt="LoopCraft with its demo song open: the browser on the left, the channel rack with its step sequencer over the mixer, and the playlist with coloured pattern clips across fourteen bars under its song overview" src="docs/images/loopcraft-hero.png">
   <br>
   <sub>LoopCraft playing its built-in demo song, "First Light". Every sound in it is synthesised by LoopCraft; there isn't a sample in the file.</sub>
 </p>
@@ -172,7 +172,7 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
 - **Find anything:** a plugin picker (F8), a project picker, time signatures, a performance monitor,
   and toolbars you can trim.
 - **Settings** for audio devices, buffer size and sample rate, autosave, interface scale, MIDI inputs and your own keyboard shortcuts, remembered
-  between runs. **Three themes**, and windows that float over the workspace or fill it, or a tiled desk.
+  between runs. **Three themes**, and a tiled desk whose windows also float, or windows that float over the workspace or fill it.
 - **Keyboard and screen readers:** Tab, the arrows and Ctrl+F6 reach every control, with a ring on the one that has the keyboard; knobs and
   faders turn from the arrow keys; every control tells a screen reader its role, name, state and value. High contrast and reduce motion in
   the settings. How far it goes: [docs/accessibility.md](docs/accessibility.md).
@@ -183,8 +183,8 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
 
 <table>
   <tr>
-    <td width="50%"><img alt="The piano roll showing a melody as green notes on a grid beside a piano keyboard, with a velocity lane underneath" src="docs/images/piano-roll.png"></td>
-    <td width="50%"><img alt="The Triple Osc instrument editor, a grid of knobs for three oscillators, an envelope and a filter, floating beside the channel rack over the mixer" src="docs/images/instrument-and-mixer.png"></td>
+    <td width="50%"><img alt="The piano roll showing the lead melody as green notes on a grid beside a piano keyboard, with a velocity lane underneath, beside the channel rack and the mixer" src="docs/images/piano-roll.png"></td>
+    <td width="50%"><img alt="The Triple Osc instrument editor, a grid of knobs for three oscillators, an envelope and a filter, floating over the playlist beside the channel rack and the mixer" src="docs/images/instrument-and-mixer.png"></td>
   </tr>
   <tr>
     <td><sub><b>Piano roll.</b> The lead line of the demo song. Notes are shaded by velocity; drag the stems in the lane below to change it.</sub></td>
@@ -193,9 +193,9 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
 </table>
 
 <p align="center">
-  <img alt="LoopCraft in its light theme: the same windows on light grey panels with dark lettering and an olive accent" src="docs/images/light-theme.png" width="80%">
+  <img alt="LoopCraft in its light theme: the same tiled desk on light grey panels with dark lettering and an olive accent" src="docs/images/light-theme.png" width="80%">
   <br>
-  <sub><b>Three themes.</b> Charcoal by default, Dark for late nights, Light for bright rooms: Options ▸ Theme settings or Options ▸ Next theme. Windows float over the workspace or fill it (double-click a title bar); View ▸ Layout ▸ Tiled docks them side by side.</sub>
+  <sub><b>Three themes.</b> Charcoal by default, Dark for late nights, Light for bright rooms: Options ▸ Theme settings or Options ▸ Next theme. The desk is tiled; a window floats from its title bar, and View ▸ Layout ▸ Tiled switches to windows that float over the workspace or fill it.</sub>
 </p>
 
 ## Build and run

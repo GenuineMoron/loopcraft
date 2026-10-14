@@ -2,7 +2,7 @@
 //! demand, the files they marked as favourites, and audio files auditioned straight to the output
 //! (never through the mix).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use loopcraft_project::PluginKind;
@@ -19,8 +19,24 @@ pub const COMMANDS: &[Command] = &[
     cmd("browser.folders", "List browser folders", "", "", "", |_, _| Ok(json!(folders()))),
     cmd("browser.list", "List a folder", "", "", "path", list),
     cmd("browser.search", "Search the browser", "", "", "query, limit? (200)", search),
-    cmd("browser.favorite", "Favourite a file", "", "", "path, on? (toggles when omitted)", favorite),
-    cmd("browser.favorites", "List favourite files", "", "", "", |_, _| Ok(json!(favorites()))),
+    cmd(
+        "browser.favorite",
+        "Favourite a browser item",
+        "",
+        "",
+        "path (a file) | item (a browser row's id, for what is no file), on? (toggles when omitted)",
+        favorite,
+    ),
+    cmd("browser.favorites", "List favourites", "", "", "", |_, _| Ok(json!([favorites(), favorite_items()].concat()))),
+    cmd(
+        "browser.tag",
+        "Tag a browser item",
+        "",
+        "",
+        "key (a file's path or a browser row's id), tag (or name, as a prompt gives it), on? (toggles when omitted)",
+        tag,
+    ),
+    cmd("browser.tags", "List browser tags", "", "", "", |_, _| Ok(json!(tags()))),
     cmd("browser.preview", "Preview audio file", "", "", "path", preview),
     cmd("browser.stopPreview", "Stop preview", "", "", "", |s, _| {
         s.with_renderer(|r| r.preview(None));
@@ -44,6 +60,10 @@ const MAX_DEPTH: usize = 8;
 struct Library {
     folders: Vec<String>,
     favorites: Vec<String>,
+    /// Favourites that are no file (a plugin, a preset), by the id of their row in the browser.
+    items: Vec<String>,
+    /// The user's tags, by a file's path or a row's id.
+    tags: BTreeMap<String, Vec<String>>,
 }
 
 fn store() -> Option<PathBuf> {
@@ -62,6 +82,11 @@ fn with<T>(f: impl FnOnce(&mut Library) -> T) -> T {
     LIBRARY.with(|library| f(library.get_or_insert_with(|| store().and_then(|p| crate::read_file(p).ok()).and_then(|bytes| parse(&bytes)).unwrap_or_default())))
 }
 
+/// Forgets the library as last read: the next ask reads it from the data folder again, as a new start of the app would.
+pub fn reload() {
+    LIBRARY.with(|library| *library = None);
+}
+
 /// The folders the user added, in the order they added them.
 pub fn folders() -> Vec<String> {
     with(|l| l.folders.clone())
@@ -71,6 +96,19 @@ pub fn folders() -> Vec<String> {
 pub fn favorites() -> Vec<String> {
     with(|l| l.favorites.clone())
 }
+
+/// The browser rows that are no file the user marked as favourites, by id, in the order they marked them.
+pub fn favorite_items() -> Vec<String> {
+    with(|l| l.items.clone())
+}
+
+/// The user's tags, by a file's path or a browser row's id.
+pub fn tags() -> BTreeMap<String, Vec<String>> {
+    with(|l| l.tags.clone())
+}
+
+/// The longest tag.
+const MAX_TAG: usize = 32;
 
 /// Changes the library and writes it down; when it cannot be written it stays as it was.
 fn edit(change: impl FnOnce(&mut Library)) -> Result<()> {
@@ -114,6 +152,11 @@ fn remove_folder(_: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn favorite(_: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(item) = text(p, "item").filter(|item| !item.is_empty()) {
+        let on = flag(p, "on").unwrap_or(!favorite_items().iter().any(|f| f == item));
+        edit(|l| keep(&mut l.items, item, on))?;
+        return Ok(json!(favorite_items()));
+    }
     let path = path_of(p)?;
     let marked = favorites().iter().any(|f| f == path);
     let on = flag(p, "on").unwrap_or(!marked);
@@ -125,6 +168,27 @@ fn favorite(_: &mut Session, p: &Value) -> Result<Value> {
         edit(|l| keep(&mut l.favorites, path, on))?;
     }
     Ok(json!(favorites()))
+}
+
+fn tag(_: &mut Session, p: &Value) -> Result<Value> {
+    let key = text(p, "key").filter(|key| !key.is_empty()).ok_or_else(|| Error::BadParam("'key' (a path or a row id) is required".into()))?;
+    let tag: String = text(p, "tag")
+        .or_else(|| text(p, "name"))
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .ok_or_else(|| Error::BadParam("'tag' is required".into()))?
+        .chars()
+        .take(MAX_TAG)
+        .collect();
+    let on = flag(p, "on").unwrap_or(!tags().get(key).is_some_and(|had| had.contains(&tag)));
+    edit(|l| {
+        let had = l.tags.entry(key.to_string()).or_default();
+        keep(had, &tag, on);
+        if had.is_empty() {
+            l.tags.remove(key);
+        }
+    })?;
+    Ok(json!(tags().get(key).cloned().unwrap_or_default()))
 }
 
 fn find(s: &mut Session, p: &Value) -> Result<Value> {

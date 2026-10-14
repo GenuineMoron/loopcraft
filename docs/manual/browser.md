@@ -13,7 +13,8 @@ Show or hide it with <kbd>Alt</kbd>+<kbd>F8</kbd>.
 | ALL | Everything below, in one tree |
 | PROJECT | The project's patterns, its undo history and its channels |
 | PLUGINS | The built-in instruments (Generators) and effects, and their presets: the factory ones, then [your own](instruments.md#your-own-presets) |
-| FILES | Your favourites and the folders you added |
+| FILES | Your favourite files and the folders you added |
+| FAVOURITES | Everything you starred: files, instruments, effects and presets |
 
 Click a folder to open or close it.
 
@@ -34,11 +35,25 @@ folders and removes them. The browser shows audio files, SoundFonts and MIDI fil
 - Right-click a folder to **Rescan** it, or to **Process…** its audio files: trim, mix to mono,
   convert or normalise every one into another folder ([audio editor](audio-editor.md#processing-a-folder)).
 
-Favourites are listed in their own folder at the top of the tab.
+Favourites are listed in their own folder at the top of the tab, and in the FAVOURITES tab with
+the instruments, effects and presets you starred (from a row's right-click menu, or the star at
+its right end under the pointer).
+
+## Tags, Back and Collapse all
+
+Right-click a file, a pattern, a channel, an instrument, an effect or a preset ▸ **Tags** to tick
+your tags on it, or **New tag…** to make one. The **TAGS** key at the left of the footer lists
+them: tick one or more and the tree shows only what carries any of them, with the tagged files
+wherever they are. **Clear** shows everything again.
+
+The title bar's keys: the **options** arrow (which tab shows, and the rest of this list), the up
+arrow (**Collapse all**: every open folder closes) and **Back** (to the row selected before this
+one). With a file selected, a panel over the footer shows its title, date (in UTC), size and path;
+the folder key in the footer shows it in your file manager.
 
 ## Search
 
-Click the search field or press <kbd>Ctrl</kbd>+<kbd>F</kbd> and type. The tree narrows to what
+Click the search field (or the search key beside it) or press <kbd>Ctrl</kbd>+<kbd>F</kbd> and type. The tree narrows to what
 matches in the project, the plugins and your folders. <kbd>Esc</kbd> or the cross clears the search.
 
 ![The browser narrowed to the two files whose names contain "loop"](images/browser-search.png)
@@ -61,5 +76,7 @@ matches in the project, the plugins and your folders. <kbd>Esc</kbd> or the cros
 
 - Only a MIDI file can be dropped onto the piano roll.
 - Automation clips are not listed in the browser.
-- Favourites, folders and the plugin list are kept per user, not per project.
+- Favourites, tags, folders and the plugin list are kept per user, not per project.
+- A tag is kept by a pattern's or channel's place in the list: it stays with the place, not with
+  what is there in another project.
 - Loading a SoundFont from the browser was not tried for this manual.

@@ -12,26 +12,31 @@
 
 use egui::{Align2, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use loopcraft_engine::Held;
-use loopcraft_project::{CLIP_GAIN_DB, ClipSource, FadeCurve, MarkerKind, Project, Section, TrackHeight};
+use loopcraft_project::{CLIP_GAIN_DB, ClipSource, FadeCurve, Project, Section, TRACK_H, TRACK_HEIGHTS, Track};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
 use crate::widgets::{self, Icon};
-use crate::{LoopcraftApp, autocurve, focus, rack, snap, tempolane};
+use crate::{LoopcraftApp, autocurve, focus, markerlane, overview, rack, snap, tempolane};
 
 /// The pattern picker's width, and the least it gives way to in a narrow playlist.
 const PICK_W: f32 = 160.0;
 const PICK_MIN: f32 = 96.0;
 const HEAD_W: f32 = 110.0;
 const RULER_H: f32 = 17.0;
-const TRACK_H: f32 = 48.0;
 /// Height of a clip's title strip, which carries its name.
 const CLIP_TITLE: f32 = 15.0;
 /// The pitch of the pattern picker's rows.
 const PICK_ROW: f32 = 31.0;
-/// The three heights of a track, with the names the track menu and `playlist.track` give them.
-const HEIGHTS: [(TrackHeight, &str, f32); 3] =
-    [(TrackHeight::Small, "Small", 24.0), (TrackHeight::Normal, "Normal", TRACK_H), (TrackHeight::Large, "Large", 80.0)];
+/// What a notch of Alt+wheel adds to a track's height; the least height that gives a track a
+/// second line in its header (its menu key, padlock and arm light), and what its name gives up
+/// for the mute light without it; and how long a pause ends a turn of the wheel (one undo step).
+const HEIGHT_NOTCH: f32 = 6.0;
+const TWO_LINES: f32 = 40.0;
+const ONE_LINE_NAME: f32 = 26.0;
+const WHEEL_GESTURE: f64 = 0.6;
+/// The least and most points a tick of song is drawn across.
+pub(crate) const ZOOM: (f32, f32) = (0.01, 3.0);
 const EDGE: f32 = 6.0;
 /// Thickness of the scroll bars.
 const SCROLL: f32 = 9.0;
@@ -112,8 +117,12 @@ pub(crate) struct View {
     /// Shift and the arrows began ([`keyboard`]).
     pub cursor: (u32, usize),
     anchor: Option<(u32, usize)>,
-    /// The tempo and signature lane under the ruler.
+    /// The tempo and signature lane under the ruler, the marker lane and the overview.
     pub(crate) tempo: tempolane::State,
+    pub(crate) markers: markerlane::State,
+    pub(crate) overview: overview::State,
+    /// When the wheel last turned a track's height, and the part of a notch it has turned since.
+    wheel: (f64, f32),
 }
 
 impl Default for View {
@@ -134,6 +143,9 @@ impl Default for View {
             cursor: (0, 0),
             anchor: None,
             tempo: tempolane::State::default(),
+            markers: markerlane::State::default(),
+            overview: overview::State::default(),
+            wheel: (f64::NEG_INFINITY, 0.0),
         }
     }
 }
@@ -285,6 +297,82 @@ fn picked(p: &egui::Painter, picker: Rect, row: Rect, selected: bool, hovered: b
     }
 }
 
+/// What [`track_menu`] answers for Rename…: a command no command has.
+const RENAME: &str = "";
+
+/// The menu of track `i` (`playlist.track<i>.menu.<item>`), from a right-click on its name or a
+/// click on its menu key: the command chosen and its parameters ([`RENAME`] to rename it).
+fn track_menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, i: usize, track: &Track) -> Option<(&'static str, Value)> {
+    let menu = format!("playlist.track{i}.menu");
+    let on = |key: &str, value: Value| json!({"track": i, key: value});
+    let mut action = None;
+    if widgets::menu_item(app, ui, &menu, "rename", "Rename…", true) {
+        action = Some((RENAME, Value::Null));
+    }
+    if let Some(color) = widgets::color_menu(app, ui, &menu, track.color, "Track colour") {
+        action = Some(("playlist.track", on("color", json!(color))));
+    }
+    let last = i + 1 == project.tracks.len();
+    let armed = app.session.view.arrange.armed == Some(i);
+    for (item, label, enabled, command, params) in [
+        ("", "", true, "", Value::Null),
+        ("mute", if track.muted { "Unmute" } else { "Mute" }, true, "playlist.track", on("muted", json!(!track.muted))),
+        ("solo", "Solo", true, "playlist.soloTrack", json!({"track": i})),
+        ("arm", "Arm for recording", !armed, "playlist.armTrack", json!({"track": i})),
+        ("lock", if track.locked { "Unlock from content" } else { "Lock to content" }, true, "playlist.track", on("locked", json!(!track.locked))),
+        // A frozen track plays one audio clip in place of its clips, which wait behind it.
+        if project.clips.iter().any(|c| c.track == i && c.audio.frozen != 0) {
+            ("unfreeze", "Unfreeze", true, "playlist.unfreezeTrack", json!({"track": i}))
+        } else {
+            ("freeze", "Freeze to audio", true, "playlist.freezeTrack", json!({"track": i, "background": true}))
+        },
+        ("", "", true, "", Value::Null),
+        ("insert", "Insert track above", true, "playlist.insertTrack", json!({"track": i})),
+        ("delete", "Delete track", project.tracks.len() > 1, "playlist.deleteTrack", json!({"track": i})),
+        ("moveUp", "Move up", i > 0, "playlist.moveTrack", on("to", json!(i.saturating_sub(1)))),
+        ("moveDown", "Move down", !last, "playlist.moveTrack", on("to", json!(i + 1))),
+        ("", "", true, "", Value::Null),
+    ] {
+        if item.is_empty() {
+            ui.separator();
+        } else if widgets::menu_item(app, ui, &menu, item, label, enabled) {
+            action = Some((command, params));
+        }
+    }
+    // The heights by name; Alt+wheel over the track gives any other.
+    let entry = widgets::sub_menu(ui, "Height", |ui| {
+        for (name, points) in TRACK_HEIGHTS {
+            let label = format!("{}{}", name.get(..1).unwrap_or_default().to_uppercase(), name.get(1..).unwrap_or_default());
+            let row = widgets::MenuRow::new(label.as_str()).mark(widgets::Mark::Radio(track.height == points));
+            if widgets::menu_entry(app, ui, &menu, name, &label, row, true) {
+                action = Some(("playlist.trackHeight", json!({"track": i, "height": points})));
+            }
+        }
+    });
+    widgets::submenu(app, ui, &format!("{menu}.height"), "Height", &entry);
+    action
+}
+
+/// The notches the wheel turned this frame with Alt held (a line of scrolling is one; up is more),
+/// and whether Shift was held too.
+fn alt_wheel(ui: &Ui) -> (f32, bool) {
+    let line = ui.ctx().options(|o| o.input_options.line_scroll_speed).max(1.0);
+    ui.input(|i| {
+        i.events.iter().fold((0.0, false), |(sum, every), event| match event {
+            egui::Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.alt => {
+                let turned = delta.x + delta.y;
+                let notches = match unit {
+                    egui::MouseWheelUnit::Line => turned,
+                    egui::MouseWheelUnit::Point => turned / line,
+                    egui::MouseWheelUnit::Page => turned * 3.0,
+                };
+                (sum + notches, every || modifiers.shift)
+            }
+            _ => (sum, every),
+        })
+    })
+}
+
 pub(crate) fn clip_name(project: &Project, source: &ClipSource) -> (String, [u8; 3]) {
     match source {
         ClipSource::Pattern { index } => project.patterns.get(*index).map_or(("?".into(), [90, 90, 90]), |p| (p.name.clone(), p.color)),
@@ -404,20 +492,22 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     }
 
-    let ruler = Rect::from_min_max(pos2(picker.right() + HEAD_W, rect.top()), pos2(rect.right(), rect.top() + RULER_H));
-    // The tempo and signature lane lies between the ruler and the grid while it is switched on.
-    let lane = Rect::from_min_size(ruler.left_bottom(), vec2(ruler.width(), if lane_on { tempolane::HEIGHT } else { 0.0 }));
-    // The scroll bars run along the foot and the right of the grid.
-    let grid = Rect::from_min_max(lane.left_bottom(), rect.max - egui::Vec2::splat(SCROLL));
+    // The overview over the ruler; under it the marker lane while there are markers to show, then
+    // the tempo and signature lane while it is switched on. The scroll bar down runs at the right.
+    let top = rect.top() + overview::HEIGHT;
+    let ruler = Rect::from_min_max(pos2(picker.right() + HEAD_W, top), pos2(rect.right(), top + RULER_H));
+    let marks = markerlane::shown(&project, lane_on);
+    let marked = Rect::from_min_size(ruler.left_bottom(), vec2(ruler.width(), if marks.is_empty() { 0.0 } else { markerlane::HEIGHT }));
+    let lane = Rect::from_min_size(marked.left_bottom(), vec2(ruler.width(), if lane_on { tempolane::HEIGHT } else { 0.0 }));
+    let grid = Rect::from_min_max(lane.left_bottom(), pos2(rect.right() - SCROLL, rect.bottom()));
     let heads = Rect::from_min_max(pos2(picker.right(), grid.top()), grid.left_bottom());
     // The bars of the song, each as long as the signature in force there makes it; `bar` is one of
     // the project's own signature, for what only needs a rough measure.
     let (bars, bar) = (project.bars(), project.bar_ticks());
     // The top of each track, then the foot of the last.
-    let height = |tall: TrackHeight| HEIGHTS.iter().find(|(h, ..)| *h == tall).map_or(TRACK_H, |(.., px)| *px);
     let tops: Vec<f32> = std::iter::once(0.0)
         .chain(project.tracks.iter().scan(0.0, |y, track| {
-            *y += height(track.height);
+            *y += track.height;
             Some(*y)
         }))
         .collect();
@@ -433,7 +523,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         view.scroll_y = view.scroll_y.clamp(0.0, max_scroll_y);
         // A zoom command names the stretch of song to show, with a little air after it.
         if let Some((from, to)) = app.session.view.arrange.show.take() {
-            view.px_per_tick = (grid.width() / (to.saturating_sub(from).max(1) as f32 * 1.04)).clamp(0.01, 3.0);
+            view.px_per_tick = (grid.width() / (to.saturating_sub(from).max(1) as f32 * 1.04)).clamp(ZOOM.0, ZOOM.1);
             view.scroll = from as f32;
         }
         if app.session.record.auto_scroll && app.session.song_mode && app.transport.playing {
@@ -513,92 +603,61 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let near = f32::from(u8::from(ui.rect_contains_pointer(head.intersect(heads))));
         h.rect_filled(head, t::RADIUS_SMALL, widgets::mix(t::TRACK_HEADER(), t::HAIRLINE(), 0.25 * near));
         h.rect_filled(Rect::from_min_size(head.min + vec2(3.0, 4.0), vec2(3.0, (tall - 11.0).max(4.0))), 1.5, t::rgb_of(track.color));
-        // The mute light in the middle of the right end; the arm light and the padlock before it.
-        // (Low on a track tall enough for the name to have the top to itself.)
-        let led_at = if tall >= 40.0 { head.right_bottom() - vec2(14.0, 12.0) } else { head.right_center() - vec2(14.0, 0.0) };
+        // A track two lines tall has its name on the first and, on the second, its menu key, the
+        // padlock, the arm light and the mute light. A shorter one keeps the name and the mute light.
+        let two = tall >= TWO_LINES;
+        let led_at = if two { head.right_bottom() - vec2(14.0, 12.0) } else { head.right_center() - vec2(14.0, 0.0) };
         let (arm_at, lock_at) = (led_at - vec2(18.0, 0.0), led_at - vec2(34.0, 0.0));
-        let name_right = head.right()
-            - if tall >= 40.0 {
-                6.0
-            } else if track.locked {
-                56.0
-            } else {
-                40.0
-            };
+        let name_rect =
+            Rect::from_min_max(head.min, pos2(head.right() - if two { 6.0 } else { ONE_LINE_NAME }, if two { head.top() + 22.0 } else { head.bottom() }));
         let name = if track.name.is_empty() { format!("Track {}", i + 1) } else { track.name.clone() };
-        widgets::label(
-            &h,
-            Rect::from_min_max(head.min + vec2(9.0, 1.0), pos2(name_right, head.top() + 22.0)),
-            &name,
-            16.0,
-            if track.muted { t::TEXT_DIM().gamma_multiply(0.6) } else { t::TEXT_DIM() },
-        );
-        let name_rect = Rect::from_min_max(head.min, pos2(name_right, head.bottom())).intersect(heads);
+        let lettering = if track.muted { t::TEXT_DIM().gamma_multiply(0.6) } else { t::TEXT_DIM() };
+        widgets::label(&h, name_rect.with_min_x(head.left() + 9.0).with_min_y(head.top() + 1.0), &name, 14.0, lettering);
+        let name_rect = name_rect.intersect(heads);
         // (Columns in the order laid out, without a gap where a track has no padlock.)
         let slot = |col: usize| focus::Cell::at(headed, col, i).stop(headed);
         let after_lock = usize::from(track.locked);
+        let id = format!("playlist.track{i}");
+        let mut chosen: Option<(&str, Value)> = None;
         if name_rect.is_positive() {
-            let id = format!("playlist.track{i}");
             let resp =
                 widgets::hit(app, ui, &format!("{id}.name"), name_rect, Sense::click(), "Track: double-click (or Enter) to rename, right-click for its menu");
             app.focus.cell(ui, resp.id, slot(0));
             // (A press from the keyboard is no click of the mouse: Enter renames, as a double-click does.)
-            let mut rename = resp.double_clicked() || resp.clicked() && !resp.clicked_by(PointerButton::Primary);
-            let mut action: Option<(&str, Value)> = None;
-            resp.context_menu(|ui| {
-                let menu = format!("{id}.menu");
-                let on = |key: &str, value: Value| json!({"track": i, key: value});
-                rename |= widgets::menu_item(app, ui, &menu, "rename", "Rename…", true);
-                if let Some(color) = widgets::color_menu(app, ui, &menu, track.color, "Track colour") {
-                    action = Some(("playlist.track", on("color", json!(color))));
-                }
-                let last = i + 1 == project.tracks.len();
-                for (item, label, enabled, command, params) in [
-                    ("", "", true, "", Value::Null),
-                    ("mute", if track.muted { "Unmute" } else { "Mute" }, true, "playlist.track", on("muted", json!(!track.muted))),
-                    ("solo", "Solo", true, "playlist.soloTrack", json!({"track": i})),
-                    ("lock", if track.locked { "Unlock from content" } else { "Lock to content" }, true, "playlist.track", on("locked", json!(!track.locked))),
-                    // A frozen track plays one audio clip in place of its clips, which wait behind it.
-                    if project.clips.iter().any(|c| c.track == i && c.audio.frozen != 0) {
-                        ("unfreeze", "Unfreeze", true, "playlist.unfreezeTrack", json!({"track": i}))
-                    } else {
-                        ("freeze", "Freeze to audio", true, "playlist.freezeTrack", json!({"track": i, "background": true}))
-                    },
-                    ("", "", true, "", Value::Null),
-                    ("insert", "Insert track above", true, "playlist.insertTrack", json!({"track": i})),
-                    ("delete", "Delete track", project.tracks.len() > 1, "playlist.deleteTrack", json!({"track": i})),
-                    ("moveUp", "Move up", i > 0, "playlist.moveTrack", on("to", json!(i.saturating_sub(1)))),
-                    ("moveDown", "Move down", !last, "playlist.moveTrack", on("to", json!(i + 1))),
-                    ("", "", true, "", Value::Null),
-                ] {
-                    if item.is_empty() {
-                        ui.separator();
-                    } else if widgets::menu_item(app, ui, &menu, item, label, enabled) {
-                        action = Some((command, params));
-                    }
-                }
-                let entry = ui.menu_button("Height", |ui| {
-                    for (tall, label, _) in HEIGHTS {
-                        if widgets::menu_item(app, ui, &menu, &widgets::menu_id(label), label, track.height != tall) {
-                            action = Some(("playlist.track", on("height", json!(tall))));
-                        }
-                    }
-                });
-                widgets::submenu(app, ui, &format!("{menu}.height"), "Height", &entry.response);
-            });
-            if rename {
-                app.ask("Rename track", &name, "playlist.track", json!({"track": i}));
+            if resp.double_clicked() || resp.clicked() && !resp.clicked_by(PointerButton::Primary) {
+                chosen = Some((RENAME, Value::Null));
             }
-            if let Some((command, params)) = action {
-                app.exec(command, params);
+            resp.context_menu(|ui| chosen = track_menu(app, ui, &project, i, track).or(chosen.take()));
+        }
+        // The menu key: the same menu from a click.
+        let more = Rect::from_min_size(pos2(head.left() + 9.0, led_at.y - 7.0), vec2(20.0, 14.0));
+        if two && heads.contains_rect(more) {
+            let resp = widgets::hit(
+                app,
+                ui,
+                &format!("{id}.more"),
+                more,
+                Sense::click(),
+                "Track menu: rename, colour, mute, solo, lock, freeze, height, insert, delete, move",
+            );
+            app.focus.cell(ui, resp.id, slot(1));
+            let ink = widgets::mix(t::TEXT_DIM(), t::TEXT(), widgets::hover(&h, &resp));
+            for dot in [-4.0, 0.0, 4.0] {
+                h.circle_filled(more.center() + vec2(dot, 0.0), 1.3, ink);
             }
+            egui::Popup::menu(&resp).show(|ui| chosen = track_menu(app, ui, &project, i, track).or(chosen.take()));
+        }
+        match chosen {
+            Some((RENAME, _)) => app.ask("Rename track", &name, "playlist.track", json!({"track": i})),
+            Some((command, params)) => drop(app.exec(command, params)),
+            None => {}
         }
         // A track locked to its content wears a padlock; a click takes it off.
         let lock = Rect::from_center_size(lock_at, vec2(11.0, 11.0));
-        if track.locked && heads.contains(lock.center()) {
+        if two && track.locked && heads.contains(lock.center()) {
             let hint = "Locked to its content: it takes only clips of what it already holds. Click to unlock";
             let resp = widgets::hit(app, ui, &format!("playlist.track{i}.lock"), lock, Sense::click(), hint);
-            app.focus.cell(ui, resp.id, slot(1));
+            app.focus.cell(ui, resp.id, slot(2));
             widgets::padlock(&h, lock, widgets::mix(t::ACCENT(), t::TEXT(), widgets::hover(&h, &resp)));
             if resp.clicked() {
                 app.exec("playlist.track", json!({"track": i, "locked": false}));
@@ -606,10 +665,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         // The record-arm light: audio takes go to the one track that wears it lit.
         let arm = Rect::from_center_size(arm_at, vec2(11.0, 11.0));
-        if heads.contains(arm.center()) {
+        if two && heads.contains(arm.center()) {
             let hint = "Arm this track for recording: audio takes land on it, named after it. One track at a time";
             let resp = widgets::hit(app, ui, &format!("playlist.track{i}.arm"), arm, Sense::click(), hint);
-            app.focus.cell(ui, resp.id, slot(1 + after_lock));
+            app.focus.cell(ui, resp.id, slot(2 + after_lock));
             widgets::light(&h, arm.center(), if resp.is_pointer_button_down_on() { 2.3 } else { 3.0 }, t::RECORD(), app.session.view.arrange.armed == Some(i));
             if resp.clicked() {
                 app.exec("playlist.armTrack", json!({"track": i}));
@@ -619,7 +678,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if heads.contains(led.center()) {
             let hint = "Mute / unmute this track; right-click to solo (again brings the others back)";
             let resp = widgets::led(app, ui, &format!("playlist.track{i}.mute"), led, !track.muted, hint);
-            app.focus.cell(ui, resp.id, slot(2 + after_lock));
+            app.focus.cell(ui, resp.id, slot(3 + after_lock));
             if resp.clicked() {
                 app.exec("playlist.track", json!({"track": i, "muted": !track.muted}));
             }
@@ -628,6 +687,32 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
         }
         g.line_segment([pos2(grid.left(), y + tall), pos2(grid.right(), y + tall)], line(t::GRID_LINE()));
+    }
+
+    // Alt+wheel over a track's header or the grid makes the track taller or shorter, a notch at a
+    // time; with Shift too, every track. One turn of the wheel is one undo step.
+    let (notches, every) = alt_wheel(ui);
+    let rows = heads.union(grid);
+    if notches != 0.0
+        && let Some(pos) = ui.input(|i| i.pointer.hover_pos()).filter(|pos| rows.contains(*pos) && ui.rect_contains_pointer(rows))
+    {
+        let (now, (last, carry)) = (ui.input(|i| i.time), app.playlist.wheel);
+        let carry = if now - last > WHEEL_GESTURE {
+            app.gesture += 1;
+            notches
+        } else {
+            carry + notches
+        };
+        let whole = carry.trunc();
+        app.playlist.wheel = (now, carry - whole);
+        let track = track_of(pos.y);
+        if let Some(from) = project.tracks.get(track).map(|track| track.height).filter(|_| whole != 0.0) {
+            let mut params = json!({"height": from + HEIGHT_NOTCH * whole, "drag": app.drag_key("trackHeight")});
+            if !every {
+                params["track"] = json!(track);
+            }
+            app.exec("playlist.trackHeight", params);
+        }
     }
 
     // Clips.
@@ -896,52 +981,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let Some(command) = action {
         app.time_command(command);
     }
-    // Time markers: flags on the ruler, in the colour of what they do. Click to jump there,
-    // double-click to rename, right-click for the kind (`playlist.marker.menu.<kind>`) or to delete.
-    // (A change of time signature is a flag of the tempo and signature lane while that shows.)
-    for (i, marker) in project.markers.iter().enumerate().filter(|(_, m)| !(lane_on && m.kind == MarkerKind::Signature)) {
-        let x = x_of(marker.tick as f32);
-        if x < ruler.left() - 2.0 || x > ruler.right() {
-            continue;
-        }
-        let width = p.layout_no_wrap(marker.name.clone(), font(9.5), t::TEXT_DARK()).size().x + 10.0;
-        let flag = Rect::from_min_size(pos2(x, ruler.top() + 1.0), vec2(width, ruler.height() - 3.0)).intersect(ruler);
-        let resp = widgets::hit(
-            app,
-            ui,
-            &format!("playlist.marker{i}"),
-            flag,
-            Sense::click(),
-            "Time marker: click to jump, double-click to rename, right-click for more",
-        );
-        let lit = widgets::hover(&p, &resp);
-        let color = match marker.kind {
-            MarkerKind::Plain => t::ACCENT(),
-            MarkerKind::Loop => t::LED(),
-            MarkerKind::End => t::RECORD(),
-            MarkerKind::Signature => t::STEP_B_ON(),
-        };
-        p.rect_filled(flag, 2.0, widgets::tint(color, 0.25 * lit));
-        p.line_segment([pos2(x, ruler.top()), pos2(x, grid.bottom())], Stroke::new(1.0, color.gamma_multiply(0.45)));
-        p.with_clip_rect(flag).text(flag.left_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, &marker.name, font(9.5), t::TEXT_DARK());
-        if resp.double_clicked() {
-            let title = if marker.kind == MarkerKind::Signature { "Time signature" } else { "Rename marker" };
-            app.ask(title, &marker.name, "marker.set", json!({"marker": i}));
-        } else if resp.clicked() {
-            app.exec("transport.seek", json!({"tick": marker.tick}));
-        }
-        resp.context_menu(|ui| {
-            for (kind, label) in [(MarkerKind::Plain, "Marker"), (MarkerKind::Loop, "Loop back from here"), (MarkerKind::End, "End the song here")] {
-                let button = egui::Button::new(label).selected(marker.kind == kind);
-                if widgets::menu_entry(app, ui, "playlist.marker.menu", json!(kind).as_str().unwrap_or_default(), label, button, true) {
-                    app.exec("marker.set", json!({"marker": i, "kind": kind}));
-                }
-            }
-            ui.separator();
-            if widgets::menu_item(app, ui, "playlist.marker.menu", "delete", "Delete", true) {
-                app.exec("marker.remove", json!({"marker": i}));
-            }
-        });
+    if !marks.is_empty() {
+        let head = Rect::from_min_max(pos2(picker.right(), marked.top()), marked.left_bottom());
+        markerlane::show(app, ui, &project, &tempolane::Place { lane: marked, head, scroll, ppt }, &marks, grid.bottom(), &nearest);
     }
 
     // Grid: what the pointer does depends on the tool; Ctrl+drag on empty space always selects.
@@ -1361,7 +1403,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             if item(ui, "reverse", if audio.reversed { "Play forwards" } else { "Reverse" }, true) {
                 action = Some(("playlist.clipProps", json!({"clip": i, "reversed": !audio.reversed})));
             }
-            let gain = ui.menu_button("Gain", |ui| {
+            let gain = widgets::sub_menu(ui, "Gain", |ui| {
                 for db in CLIP_GAINS {
                     if item(ui, &format!("gain{db}"), &format!("{db:+} dB"), audio.gain != db) {
                         action = Some(("playlist.clipProps", json!({"clip": i, "gain": db})));
@@ -1371,7 +1413,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             if item(ui, "removeFades", "Remove fades", audio.fade_in > 0 || audio.fade_out > 0) {
                 action = Some(("playlist.clipProps", json!({"clip": i, "fade_in": 0, "fade_out": 0})));
             }
-            let curve = ui.menu_button("Fade curve", |ui| {
+            let curve = widgets::sub_menu(ui, "Fade curve", |ui| {
                 for (shape, label) in FadeCurve::ALL.into_iter().zip(["Straight", "Equal power", "S-curve"]) {
                     if item(ui, &format!("curve{shape:?}"), label, (audio.curve_in, audio.curve_out) != (shape, shape)) {
                         action = Some(("playlist.clipProps", json!({"clip": i, "curve_in": shape, "curve_out": shape})));
@@ -1397,7 +1439,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             if item(ui, "stripSilence", "Strip silence…", !audio.reversed) {
                 dialog = Some(("stripSilence", json!({"clip": i})));
             }
-            subs = vec![("playlist.menu.gain", "Gain", gain.response), ("playlist.menu.fadeCurve", "Fade curve", curve.response)];
+            subs = vec![("playlist.menu.gain", "Gain", gain), ("playlist.menu.fadeCurve", "Fade curve", curve)];
         }
         if let ClipSource::Automation { index } = clip.source {
             ui.separator();
@@ -1468,24 +1510,22 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.clip_command("playlist.pasteClips", json!({"at": app.transport.tick, "track": track}));
         }
     }
-    if resp.hovered() {
+    // (Alt turns the wheel to the tracks' heights.)
+    if resp.hovered() && !alt {
         let (delta, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
         let view = &mut app.playlist;
         if zoom != 1.0 {
-            view.px_per_tick = (view.px_per_tick * zoom).clamp(0.01, 3.0);
+            view.px_per_tick = (view.px_per_tick * zoom).clamp(ZOOM.0, ZOOM.1);
         }
         view.scroll = (view.scroll - delta.x / ppt).max(0.0);
         view.scroll_y = (view.scroll_y - delta.y).clamp(0.0, max_scroll_y);
     }
-    // Scroll bars: the song (and some bars after it) across, the tracks down.
-    let (across, down) =
-        (Rect::from_min_max(grid.left_bottom(), pos2(grid.right(), rect.bottom())), Rect::from_min_max(grid.right_top(), pos2(rect.right(), grid.bottom())));
-    p.rect_filled(Rect::from_min_max(grid.right_bottom(), rect.max), 0.0, t::INSET());
+    // The overview of the song (and some bars after it) across the top, the scroll bar down the tracks.
     let page = grid.width() / ppt;
     let song = (project.song_len().saturating_add(bar.saturating_mul(8)) as f32).max(scroll + page);
-    if let Some(to) = widgets::scrollbar(app, ui, &p, "playlist.scroll.x", across, scroll, page, song, "Scroll along the song") {
-        app.playlist.scroll = to;
-    }
+    p.rect_filled(Rect::from_min_max(pos2(picker.right(), rect.top()), pos2(rect.right(), ruler.top())), 0.0, t::INSET());
+    overview::show(app, ui, &project, Rect::from_min_max(pos2(grid.left(), rect.top()), pos2(grid.right(), ruler.top())), grid.width(), song);
+    let down = Rect::from_min_max(grid.right_top(), pos2(rect.right(), grid.bottom()));
     if let Some(to) = widgets::scrollbar(app, ui, &p, "playlist.scroll.y", down, scroll_y, grid.height(), rows_h, "Scroll through the tracks") {
         app.playlist.scroll_y = to;
     }

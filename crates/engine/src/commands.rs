@@ -4,7 +4,7 @@
 use loopcraft_audio::ticks_to_secs;
 use loopcraft_project::{
     AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MASTER_PITCH, MAX_TICK, Note, Pattern, Plugin, PluginKind,
-    Project, ROOT_KEY, Rgb, STEP, TEMPO_RANGE, Target, Track,
+    Project, ROOT_KEY, Rgb, STEP, TEMPO_RANGE, TRACK_HEIGHT, Target, Track,
 };
 use serde_json::{Value, json};
 
@@ -168,8 +168,16 @@ pub const CORE: &[Command] = &[
         "Track settings",
         "",
         "",
-        "track, name?, muted?, color? (#rrggbb), locked? (to the content it holds), height? (small, normal, large)",
+        "track, name?, muted?, color? (#rrggbb), locked? (to the content it holds), height? (points, 16–280, or small, normal, large)",
         playlist_track,
+    ),
+    cmd(
+        "playlist.trackHeight",
+        "Track height",
+        "",
+        "",
+        "height (points, 16–280, or small, normal, large), track? (every track when omitted)",
+        playlist_track_height,
     ),
     cmd("playlist.resetEmptyTracks", "Reset empty playlist tracks", "Tools/Reset empty playlist tracks", "", "", playlist_reset_empty),
     cmd(
@@ -805,10 +813,30 @@ fn playlist_track(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(lock) = flag(p, "locked") {
         *locked = lock;
     }
-    if let Some(tall) = p.get("height") {
-        *height = serde_json::from_value(tall.clone()).map_err(|_| Error::BadParam(format!("height {tall} is not small, normal or large")))?;
+    if let Some(tall) = track_height(p)? {
+        *height = tall;
     }
     Ok(Value::Null)
+}
+
+/// The `height` a command is given for a track, in points and held to [`TRACK_HEIGHT`].
+fn track_height(p: &Value) -> Result<Option<f32>> {
+    let Some(tall) = p.get("height") else { return Ok(None) };
+    let points = serde_json::from_value::<loopcraft_project::Height>(tall.clone()).ok().and_then(|h| h.points()).filter(|h| h.is_finite());
+    let bad = || Error::BadParam(format!("height {tall} is neither points nor small, normal or large"));
+    points.map(|h| Some(h.clamp(TRACK_HEIGHT.0, TRACK_HEIGHT.1))).ok_or_else(bad)
+}
+
+fn playlist_track_height(s: &mut Session, p: &Value) -> Result<Value> {
+    let tall = track_height(p)?.ok_or_else(|| Error::BadParam("'height' is required".into()))?;
+    let tracks = &mut s.edit().tracks;
+    if p.get("track").is_some() {
+        let i = need(p, "track")? as usize;
+        tracks.get_mut(i).ok_or_else(|| missing("track", i))?.height = tall;
+    } else {
+        tracks.iter_mut().for_each(|track| track.height = tall);
+    }
+    Ok(json!({"height": tall}))
 }
 
 // ---- mixer ----
