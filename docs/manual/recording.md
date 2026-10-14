@@ -109,7 +109,8 @@ find the rest:
 
 1. Join the output to the input: a cable from an output to an input of the interface, or hold the
    microphone to the speaker.
-2. Stop the song and press **Measure round trip**. LoopCraft plays a short sweep and listens for it.
+2. Stop the song and press **Measure round trip**. LoopCraft plays a short sweep and listens for it,
+   then looks for it in what it heard; the key reads **Measuring…** until it is done.
 3. It shows the round trip it measured and how much of it the devices report, and offers **Set
    offset to …**: take it, and takes land where they were played.
 
@@ -132,9 +133,13 @@ it; a take that clipped says so in the hint bar.
 
 ### Long takes
 
-A take is held in memory until you stop, and stops at 30 minutes (stereo at 48 kHz is some 700
-MB): the hint bar says so and the take is kept. If the disk is full when it is written, the take is
-lost and the hint bar says why; no half-written file is left behind.
+A take is written to disk as it is recorded (`Unfinished take 1.wav` in the recordings folder), so
+a long one costs no memory while it runs. When you stop it becomes a file of its own and the
+unfinished one goes; a cancelled take leaves nothing behind. A take is as long as LoopCraft reads
+back of a file at the output's rate, some 93 minutes at 48 kHz: there it stops, the hint bar says
+so and the take is kept. If the disk fills while a take is recorded, what came before is kept and
+the hint bar says why. If there is no room to keep it as its own file, the unfinished one stays
+where it is and the hint bar says where.
 
 ## The score log
 

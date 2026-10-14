@@ -147,11 +147,11 @@ one is. [Accessibility](../accessibility.md) lists how far that goes.
 | Key | What it does |
 |---|---|
 | <kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd> | The next or previous control, in reading order: the menus and toolbar, the browser, then each window. A ring marks the control that has the keyboard. With nothing focused, <kbd>Tab</kbd> goes back to the control you were last on |
-| <kbd>Ctrl</kbd>+<kbd>F6</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F6</kbd> | The first control of the next or previous panel: toolbar, browser, channel rack, mixer, playlist or piano roll, then every open tool window |
+| <kbd>Ctrl</kbd>+<kbd>F6</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F6</kbd> | The first control of the next or previous panel: toolbar, browser, channel rack, mixer, playlist or piano roll (the tab of the one in front, where they share a place), then every open tool window |
 | <kbd>F10</kbd> | Puts the keyboard on the menu bar; again takes it off |
 | <kbd>Alt</kbd>+a menu's first letter | Opens that menu: <kbd>Alt</kbd>+<kbd>F</kbd> is File, <kbd>Alt</kbd>+<kbd>O</kbd> Options. A command bound to the same keys wins: <kbd>Alt</kbd>+<kbd>T</kbd> adds a time marker until you rebind it, so Tools is reached with <kbd>F10</kbd> and the arrows |
 | Arrow keys | The nearest control in that direction, or the neighbour in a grid (below) |
-| <kbd>Space</kbd> or <kbd>Enter</kbd> | Presses the focused control |
+| <kbd>Space</kbd> or <kbd>Enter</kbd> | Presses the focused control. A list or a window the press opens takes the keyboard, and the key that opened it does nothing more there |
 | <kbd>Shift</kbd>+<kbd>F10</kbd> | Opens the focused control's right-click menu, with the keyboard on its first entry |
 | <kbd>Esc</kbd> | Lets go of the focused control. In a menu it closes the menu, a submenu first; in a tool window it closes the window. Either way the keyboard goes back to the control that opened it |
 
@@ -169,8 +169,8 @@ In a menu:
 On the bar itself <kbd>←</kbd> and <kbd>→</kbd> go from title to title, and <kbd>↓</kbd>,
 <kbd>Enter</kbd> or <kbd>Space</kbd> opens the menu.
 
-On a knob, a fader, a scroll bar or the tempo, the arrow keys change the value instead of moving
-on:
+On a knob, a fader, a scroll bar, the tempo or a line on a sample's waveform, the arrow keys change
+the value instead of moving on:
 
 | Key | Change |
 |---|---|
@@ -183,7 +183,7 @@ on:
 <kbd>F6</kbd> alone is the channel rack's shortcut. Take it off that command in **Options ▸
 Keyboard shortcuts** and <kbd>F6</kbd> and <kbd>Shift</kbd>+<kbd>F6</kbd> move between panels too.
 
-### Grids: the rack, the pads and the mixer
+### Grids: the rack, the pads, the playlist's headers and the mixer
 
 Where controls stand in rows and columns, the arrows go to the neighbour and <kbd>Tab</kbd> does
 not have to visit every one:
@@ -192,6 +192,8 @@ not have to visit every one:
 |---|---|---|
 | A row of the channel rack | Two stops: the row's controls (mute, pan, volume, mixer track, name, selector), then its steps. Each remembers where you were in it | <kbd>←</kbd> <kbd>→</kbd> along the row, <kbd>↑</kbd> <kbd>↓</kbd> to the same control or step of the row above or below. On the steps <kbd>Ctrl</kbd>+<kbd>←</kbd> <kbd>→</kbd> go a beat; <kbd>Space</kbd> or <kbd>Enter</kbd> switches the step |
 | The drum pads | One stop | From pad to pad; <kbd>Enter</kbd> or <kbd>Space</kbd> strikes the pad for as long as it is held |
+| The playlist's pattern list | One stop | <kbd>↑</kbd> <kbd>↓</kbd> from pattern to pattern; <kbd>Enter</kbd> selects the one to place |
+| The playlist's track headers | One stop for all of them, before the grid. It remembers where you were | <kbd>↑</kbd> <kbd>↓</kbd> from track to track (the playlist scrolls along), <kbd>←</kbd> <kbd>→</kbd> along a header: name, padlock, record-arm light, mute light. <kbd>Enter</kbd> on the name renames the track; on a light it switches it |
 | The mixer | Every control of a strip, as before | <kbd>←</kbd> <kbd>→</kbd> to the same control of the strip beside it (the mixer scrolls along), <kbd>↑</kbd> <kbd>↓</kbd> along the strip |
 
 A knob or a fader in a grid is turned with <kbd>↑</kbd> and <kbd>↓</kbd> (and

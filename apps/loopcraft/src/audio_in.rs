@@ -6,8 +6,9 @@
 //! closed again when neither needs it. cpal streams are not `Send` on every platform, so the open
 //! stream lives on a small thread that owns it until it is closed. The callback measures the
 //! level, pushes the chosen channels into the monitor ring (atomics: it never waits) and, while a
-//! take runs, hands its block over a channel; the thread collects the take, so the callback never
-//! waits on a lock or on a growing buffer. The device's own rate and channel count are opened.
+//! take runs, hands its block over a channel; the thread writes the take to its file as it comes
+//! (`TakeFile`), so the callback never waits on a lock, a buffer that grows or the disk, and a
+//! long take costs no memory. The device's own rate and channel count are opened.
 //!
 //! Latency (what `input` reports): how long before the callback its first frame was captured,
 //! from cpal's timestamps where the backend fills them (ALSA asks the driver; WASAPI and
@@ -24,16 +25,14 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SizedSample};
-use loopcraft_dsp::AudioBuffer;
-use loopcraft_engine::recording::MAX_TAKE_SECS;
-use loopcraft_ui_egui::{AudioRecorder, InputInfo, Latency, Monitored};
+use loopcraft_ui_egui::{AudioRecorder, InputInfo, Latency, Monitored, TakeFile};
 
 enum Msg {
     /// Interleaved frames from the device, while a take runs.
     Data(Vec<f32>),
-    /// A take begins, and ends: what was collected goes back over the sender.
-    Begin,
-    End(Sender<Vec<f32>>),
+    /// A take begins into its file, and ends: the file goes back over the sender.
+    Begin(TakeFile),
+    End(Sender<Option<TakeFile>>),
     Close,
 }
 
@@ -178,20 +177,21 @@ fn run(tx: Sender<Msg>, rx: &Receiver<Msg>, ready: &Sender<Result<(u16, u32), St
     }
     let (channels, rate) = (config.channels.max(1), config.sample_rate.0);
     let _ = ready.send(Ok((channels, rate)));
-    // A take stops growing at its longest, so memory stays bounded however long Record is left on.
-    let limit = (rate as usize).saturating_mul(usize::from(channels)).saturating_mul(MAX_TAKE_SECS as usize);
-    let mut take: Option<Vec<f32>> = None;
+    // (The file stops growing at the longest a take is, and says why.)
+    let mut take: Option<TakeFile> = None;
     // Ends at `Close`, or when the recorder itself is gone.
     while let Ok(msg) = rx.recv() {
         match msg {
             Msg::Data(block) => {
                 if let Some(take) = take.as_mut() {
-                    let room = limit.saturating_sub(take.len());
-                    take.extend(block.into_iter().take(room));
+                    take.write(&block);
                 }
             }
-            Msg::Begin => take = Some(Vec::new()),
-            Msg::End(reply) => drop(reply.send(take.take().unwrap_or_default())),
+            Msg::Begin(mut file) => {
+                file.begin(channels, rate);
+                take = Some(file);
+            }
+            Msg::End(reply) => drop(reply.send(take.take())),
             Msg::Close => break,
         }
     }
@@ -231,7 +231,7 @@ impl CpalIn {
 }
 
 impl AudioRecorder for CpalIn {
-    fn start(&mut self) -> Result<(), String> {
+    fn start(&mut self, file: TakeFile) -> Result<(), String> {
         if self.taking {
             return Err("a take is already being recorded".into());
         }
@@ -239,7 +239,7 @@ impl AudioRecorder for CpalIn {
             self.open(None)?;
         }
         let open = self.open.as_ref().ok_or("the audio input could not be opened")?;
-        open.tx.send(Msg::Begin).map_err(|_| "the audio input stopped unexpectedly".to_string())?;
+        open.tx.send(Msg::Begin(file)).map_err(|_| "the audio input stopped unexpectedly".to_string())?;
         // Each take is heard afresh.
         open.shared.peak.store(0, Ordering::Relaxed);
         open.shared.taking.store(true, Ordering::Relaxed);
@@ -247,7 +247,7 @@ impl AudioRecorder for CpalIn {
         Ok(())
     }
 
-    fn stop(&mut self) -> Result<AudioBuffer, String> {
+    fn stop(&mut self) -> Result<TakeFile, String> {
         if !std::mem::take(&mut self.taking) {
             return Err("no take is being recorded".into());
         }
@@ -255,17 +255,12 @@ impl AudioRecorder for CpalIn {
         open.shared.taking.store(false, Ordering::Relaxed);
         let (reply, taken) = mpsc::channel();
         let sent = open.tx.send(Msg::End(reply)).is_ok();
-        let samples = taken.recv_timeout(Duration::from_secs(5)).ok().filter(|_| sent);
-        let (channels, rate) = (usize::from(open.channels), open.rate);
+        // (The thread writes what is still queued before it answers.)
+        let file = taken.recv_timeout(Duration::from_secs(5)).ok().filter(|_| sent).flatten();
         if !self.monitoring {
             self.close();
         }
-        let samples = samples.ok_or("the audio input stopped unexpectedly")?;
-        let frames = samples.len() / channels;
-        Ok(AudioBuffer {
-            sample_rate: rate,
-            channels: (0..channels).map(|c| samples.iter().skip(c).step_by(channels).take(frames).copied().collect()).collect(),
-        })
+        file.ok_or_else(|| "the audio input stopped unexpectedly".to_string())
     }
 
     fn level(&mut self) -> f32 {

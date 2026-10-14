@@ -39,7 +39,7 @@ const EQ_RATE: f32 = 48000.0;
 /// Where a window's plugin is in the project as it is now: a channel by its row, an effect by its
 /// mixer track and slot. The commands and the controls' automation ids go by this.
 #[derive(Clone, Copy, Debug)]
-enum Place {
+pub(crate) enum Place {
     Channel(usize),
     Effect(usize, usize),
 }
@@ -333,6 +333,11 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
         {
             app.exec("channel.sample", json!({"channel": i, "path": path}));
         }
+        // The sampler's region, and its loop while it loops, are dragged by their handles.
+        if let (PluginKind::Sampler, Some(())) = (plugin.kind, shown) {
+            let looped = plugin.get(sampler::LOOP) > 0.0;
+            wave_handles(app, ui, &format!("{tag}.wave"), inner, target, plugin, &SAMPLER_HANDLES[..if looped { 4 } else { 2 }]);
+        }
         // A sampler's sample opens in the audio editor.
         let edit = Rect::from_min_size(wave.right_top() + vec2(-46.0, 4.0), vec2(42.0, 18.0));
         if let (PluginKind::Sampler, Place::Channel(i), Some(())) = (plugin.kind, target, shown)
@@ -486,8 +491,6 @@ fn control(app: &mut LoopcraftApp, ui: &mut Ui, cell: Rect, id: &str, d: &ParamD
     new
 }
 
-/// The sampler's regions over its waveform (`secs` long): what lies outside start–end is dimmed,
-/// the loop is a tinted band, and its crossfade a cross at its end.
 /// The envelope the knobs of the sampler's page `page` shape, if they shape one.
 fn envelope_of(plugin: &Plugin, page: &str) -> Option<Stages> {
     let g = |index: usize| plugin.get(index);
@@ -539,6 +542,9 @@ fn envelope_curve(p: &egui::Painter, rect: Rect, Stages { times: [delay, attack,
     p.add(Shape::line(curve, Stroke::new(1.5, t::ACCENT())));
 }
 
+/// The sampler's regions over its waveform (`secs` long): what lies outside start–end is dimmed,
+/// the loop is a tinted band, and its crossfade a cross at its end. The edges are the handles
+/// ([`wave_handles`]).
 fn sample_regions(p: &egui::Painter, rect: Rect, plugin: &Plugin, secs: f32) {
     let ((start, end), (from, to)) = sampler::regions(plugin);
     let x = |fraction: f32| rect.left() + rect.width() * fraction;
@@ -550,9 +556,6 @@ fn sample_regions(p: &egui::Painter, rect: Rect, plugin: &Plugin, secs: f32) {
     if mode > 0 {
         let looped = band(from, to);
         p.rect_filled(looped, 0.0, t::ACCENT().gamma_multiply(0.2));
-        for edge in [looped.left(), looped.right()] {
-            p.vline(edge, rect.y_range(), line(t::ACCENT()));
-        }
         // The crossfade: the end of the loop going out over the start of it coming in.
         let cross = (plugin.get(sampler::CROSSFADE) / 1000.0 / secs.max(1e-6)).min((to - from) / 2.0);
         if mode == 1 && cross > 0.0 {
@@ -566,9 +569,58 @@ fn sample_regions(p: &egui::Painter, rect: Rect, plugin: &Plugin, secs: f32) {
         let label = if mode == 2 { "PING-PONG" } else { "LOOP" };
         p.with_clip_rect(rect).text(looped.center_bottom() - vec2(0.0, 1.0), Align2::CENTER_BOTTOM, label, font(8.5), t::ACCENT());
     }
-    for (edge, label, align) in [(x(start), "S", Align2::LEFT_BOTTOM), (x(end), "E", Align2::RIGHT_BOTTOM)] {
-        p.vline(edge, rect.y_range(), line(t::TEXT()));
-        p.text(pos2(edge + if align == Align2::LEFT_BOTTOM { 3.0 } else { -3.0 }, rect.bottom() - 1.0), align, label, font(8.5), t::TEXT());
+}
+
+/// A handle on a sample's waveform: the parameter it sets (a share of the sample), the last part
+/// of its automation id, the letter it wears (before the line, `before`), and whether it is the
+/// loop's (in the accent).
+pub(crate) struct Handle {
+    pub param: usize,
+    pub name: &'static str,
+    pub letter: &'static str,
+    pub before: bool,
+    pub accent: bool,
+}
+
+/// The sampler's: its start and end, then its loop's.
+const SAMPLER_HANDLES: [Handle; 4] = [
+    Handle { param: sampler::START, name: "start", letter: "S", before: false, accent: false },
+    Handle { param: sampler::END, name: "end", letter: "E", before: true, accent: false },
+    Handle { param: sampler::LOOP_START, name: "loopStart", letter: "", before: false, accent: true },
+    Handle { param: sampler::LOOP_END, name: "loopEnd", letter: "", before: true, accent: true },
+];
+
+/// The handles over a waveform drawn in `inner`, each a parameter of `plugin` in `target`: a line
+/// with its letter, and a control of its own, `<id>.<name>`. A drag takes it to the pointer (with
+/// Alt, a tenth as far as the pointer goes) as one undo step; a double-click puts it back where it
+/// starts out; with the keyboard on it the arrows move it, as they turn a knob.
+pub(crate) fn wave_handles(app: &mut LoopcraftApp, ui: &Ui, id: &str, inner: Rect, target: Place, plugin: &Plugin, handles: &[Handle]) {
+    let width = inner.width().max(1.0);
+    for handle in handles {
+        let Some(d) = plugin.kind.params().get(handle.param) else { continue };
+        let (at, control) = (plugin.get(handle.param).clamp(0.0, 1.0), format!("{id}.{}", handle.name));
+        let edge = inner.left() + width * at;
+        let grip = Rect::from_center_size(pos2(edge, inner.center().y), vec2(12.0, inner.height()));
+        let hint = format!("{}: drag (Alt for fine), double-click to reset", d.name);
+        let resp = widgets::hit(app, ui, &control, grip, Sense::click_and_drag(), &hint);
+        widgets::access(app, ui, resp.id, |node| crate::focus::slider(node, at, Some(format!("{:.1}%", at * 100.0))));
+        let p = ui.painter();
+        let ink = if handle.accent { t::ACCENT() } else { t::TEXT() };
+        p.vline(edge, inner.y_range(), Stroke::new(1.0 + widgets::hover(p, &resp), ink));
+        p.rect_filled(Rect::from_center_size(pos2(edge, inner.top() + 3.0), vec2(7.0, 6.0)), 1.0, ink);
+        let (side, align) = if handle.before { (-3.0, Align2::RIGHT_BOTTOM) } else { (3.0, Align2::LEFT_BOTTOM) };
+        p.text(pos2(edge + side, inner.bottom() - 1.0), align, handle.letter, font(8.5), ink);
+        let alt = ui.input(|i| i.modifiers.alt);
+        let to = if resp.double_clicked() {
+            Some(d.default)
+        } else if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
+            Some(if alt { at + resp.drag_delta().x / width * 0.1 } else { (pos.x - inner.left()) / width })
+        } else {
+            app.focus.nudge(ui, &resp).map(|nudge| nudge.of(at, d.default))
+        };
+        if let Some(to) = to.map(|to| to.clamp(0.0, 1.0)).filter(|to| (to - at).abs() > f32::EPSILON) {
+            set_param(app, target, &control, d.id, to);
+        }
     }
 }
 
@@ -873,6 +925,37 @@ mod tests {
         h.state_mut().plugin_windows.clear();
         h.run_steps(2);
         assert!(h.state().heard.spectra.is_empty());
+    }
+
+    #[test]
+    fn the_samplers_region_and_loop_are_dragged_by_their_handles() {
+        let mut session = loopcraft_engine::Session::default();
+        session.add_sample("tone", AudioBuffer { sample_rate: 8000, channels: vec![(0..8000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect()] });
+        session.execute("channel.add", &json!({"kind": "sampler", "sample": "tone"})).unwrap();
+        let (channel, id) = (session.channel, session.project.channels[session.channel].id);
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        rig.h.state_mut().open_plugin(PluginTarget::Channel(id));
+        rig.frames(3);
+        let tag = format!("plugin.Channel({channel}).wave");
+        let get = |rig: &crate::rig::Rig, param: usize| rig.app().session.project.channels[channel].plugin.get(param);
+        // No loop, no loop handles; the start goes where it is dragged, as one undo step.
+        assert!(rig.has(&format!("{tag}.start")) && rig.has(&format!("{tag}.end")) && !rig.has(&format!("{tag}.loopStart")));
+        let (wave, steps) = (rig.rect(&format!("{tag}.start")).center(), rig.app().session.history().0.len());
+        let width = rig.rect(&format!("{tag}.end")).center().x - wave.x;
+        rig.drag(wave, wave + vec2(width / 4.0, 0.0));
+        assert!((get(&rig, sampler::START) - 0.25).abs() < 0.01 && rig.app().session.history().0.len() == steps + 1, "{}", get(&rig, sampler::START));
+        // With Alt a tenth as far.
+        let start = rig.rect(&format!("{tag}.start")).center();
+        rig.send("ui.drag", json!({"from": [start.x, start.y], "to": [start.x + width / 4.0, start.y], "alt": true}));
+        assert!((get(&rig, sampler::START) - 0.275).abs() < 0.01, "{}", get(&rig, sampler::START));
+        // A double-click puts it back.
+        rig.double_click(&format!("{tag}.start"));
+        assert_eq!(get(&rig, sampler::START), 0.0);
+        // Looping, the loop's handles show; the end of the loop is dragged in.
+        rig.run("channel.param", json!({"channel": channel, "param": "loop", "value": 1.0}));
+        let end = rig.rect(&format!("{tag}.loopEnd")).center();
+        rig.drag(end, end - vec2(width / 2.0, 0.0));
+        assert!((get(&rig, sampler::LOOP_END) - 0.5).abs() < 0.01, "{}", get(&rig, sampler::LOOP_END));
     }
 
     #[test]

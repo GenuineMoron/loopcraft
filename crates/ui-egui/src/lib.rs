@@ -102,14 +102,17 @@ impl FileDialog {
 /// Supplied by the host (native dialogs on desktop); returns the chosen path.
 pub type FilePicker = Box<dyn FnMut(FileDialog) -> Option<String>>;
 
+pub use loopcraft_engine::recording::TakeFile;
 pub use recording::{InputInfo, Latency, Monitored};
 
 /// The system audio input, supplied by hosts that have one. `start` begins a take (opening the
-/// device if it is not open: the moment the system may ask the user for the microphone); `stop`
-/// ends it and hands back what it heard, every channel of the device.
+/// device if it is not open: the moment the system may ask the user for the microphone) into
+/// `file`: the host tells it the device's format (`TakeFile::begin`) and writes every channel of
+/// what it hears to it as it comes, away from its audio callback. `stop` ends the take and hands
+/// the file back.
 pub trait AudioRecorder {
-    fn start(&mut self) -> Result<(), String>;
-    fn stop(&mut self) -> Result<loopcraft_dsp::AudioBuffer, String>;
+    fn start(&mut self, file: TakeFile) -> Result<(), String>;
+    fn stop(&mut self) -> Result<TakeFile, String>;
     /// The loudest sample (0–1) heard since the last call while the device is open (a take,
     /// monitoring), from hosts that can say: the input meter shows it, and Options ▸ Start on
     /// input lets the song wait for it.
@@ -307,6 +310,8 @@ pub struct LoopcraftApp {
     release_modifiers: bool,
     /// Pending `ui.screenshot` requests: path and where to answer.
     shots: Vec<(String, Sender<Value>)>,
+    /// Pending `ui.widgets` requests, answered after the frame that notes the controls' values.
+    widget_asks: Vec<ControlRequest>,
     /// Automation ids and rects of the controls painted this frame / last frame.
     widgets: Vec<(String, Rect)>,
     last_widgets: Vec<(String, Rect)>,
@@ -406,6 +411,7 @@ impl LoopcraftApp {
             synthetic_modifiers: None,
             release_modifiers: false,
             shots: Vec::new(),
+            widget_asks: Vec::new(),
             widgets: Vec::new(),
             last_widgets: Vec::new(),
             spare_ids: Vec::new(),
@@ -519,14 +525,23 @@ impl LoopcraftApp {
     fn end_take(&mut self) {
         let (Some(pos), Some(recorder)) = (self.take.take(), self.recorder.as_mut()) else { return };
         let (waited, stopped, saved) = (std::mem::take(&mut self.waited), recorder.stop(), loopcraft_engine::prefs::stored());
-        let kept = stopped.and_then(|audio| {
-            let audio = recording::chosen(audio, saved.input_channel as usize, saved.input_stereo, saved.mono_files);
-            let (start, take) = self.take_plan(pos, audio.sample_rate, waited);
-            self.session.commit_take(if waited { heard(audio) } else { audio }, start, &take).map_err(|e| e.to_string())
+        let kept = stopped.and_then(|mut file| {
+            let committed = file.read().and_then(|audio| {
+                let audio = recording::chosen(audio, saved.input_channel as usize, saved.input_stereo, saved.mono_files);
+                let (start, take) = self.take_plan(pos, audio.sample_rate, waited);
+                self.session.commit_take(if waited { heard(audio) } else { audio }, start, &take)
+            });
+            match committed {
+                Ok(_) => Ok(file.trouble().map(str::to_string)),
+                // Kept it could not be for want of disk: what was recorded stays where it is.
+                Err(loopcraft_engine::Error::Io(e)) if file.frames() > 0 => Err(format!("{e}. The take is kept as it was recorded, in {}", file.keep())),
+                Err(e) => Err(e.to_string()),
+            }
         });
         match kept {
-            Ok(_) if self.rec.clipped => self.status = "The input clipped during this take: turn it down and record the take again".into(),
-            Ok(_) => self.status.clear(),
+            Ok(Some(trouble)) => self.status = format!("Audio recording: {trouble}"),
+            Ok(None) if self.rec.clipped => self.status = "The input clipped during this take: turn it down and record the take again".into(),
+            Ok(None) => self.status.clear(),
             Err(e) => self.status = format!("Audio recording: {e}"),
         }
     }
@@ -545,7 +560,7 @@ impl LoopcraftApp {
             self.exec("options.recordAudio", json!({"on": false}));
             self.status = "Recording audio needs an audio input: it is not available in this version of LoopCraft".into();
         }
-        // A cancelled recording lets its take go: nothing is written.
+        // A cancelled recording lets its take go, and its file with it.
         if std::mem::take(&mut self.session.live.cancelled)
             && let (Some(_), Some(recorder)) = (self.take.take(), self.recorder.as_mut())
         {
@@ -564,8 +579,8 @@ impl LoopcraftApp {
             self.end_take();
         } else if !self.session.song_mode {
             self.status = "Audio is recorded into the playlist: switch to song mode (L)".into();
-        } else if let Some(recorder) = self.recorder.as_mut() {
-            match recorder.start() {
+        } else if self.recorder.is_some() {
+            match self.start_capture() {
                 // Read once the device is open: opening it takes a moment, and the song plays on.
                 Ok(()) => {
                     let pos = self.session.with_renderer(|r| r.pos_ticks());
@@ -1862,6 +1877,8 @@ impl LoopcraftApp {
     /// A panel's header strip: its tabs on the left; float/dock and close on the right.
     fn panel_header(&mut self, ui: &egui::Ui, rect: Rect, tabs: &[Panel], active: Panel) {
         self.focus.panel();
+        // Ctrl+F6 lands on the tab that is shown, not on the first of them.
+        let entered = self.focus.take_entry();
         let p = ui.painter().with_clip_rect(rect);
         widgets::shade(&p, rect, widgets::tint(t::WINDOW_TITLE(), 0.12), widgets::tint(t::WINDOW_TITLE(), -0.1));
         p.line_segment([rect.left_top() + vec2(0.0, 0.5), rect.right_top() + vec2(0.0, 0.5)], t::line(egui::Color32::from_white_alpha(38)));
@@ -1881,6 +1898,9 @@ impl LoopcraftApp {
                 node.set_label(tab.title());
                 node.set_selected(tab == active);
             });
+            if entered && tab == active {
+                resp.request_focus();
+            }
             if tabs.len() > 1 && tab == active {
                 p.line_segment([r.left_bottom() + vec2(3.0, -1.5), r.right_bottom() + vec2(-3.0, -1.5)], egui::Stroke::new(2.0, t::ACCENT()));
             }
@@ -2159,20 +2179,27 @@ mod tests {
 
     const BEAT: u32 = loopcraft_project::PPQ;
 
-    /// An input that "hears" a short ramp at this level, or cannot be opened.
-    struct Input(bool, f32);
+    /// An input that "hears" a short ramp at this level, or cannot be opened; the take it writes.
+    struct Input(bool, std::rc::Rc<std::cell::Cell<f32>>, Option<TakeFile>);
 
     impl AudioRecorder for Input {
-        fn start(&mut self) -> Result<(), String> {
-            if self.0 { Ok(()) } else { Err("no audio input device".into()) }
+        fn start(&mut self, mut file: TakeFile) -> Result<(), String> {
+            if !self.0 {
+                return Err("no audio input device".into());
+            }
+            file.begin(1, 48000);
+            self.2 = Some(file);
+            Ok(())
         }
 
-        fn stop(&mut self) -> Result<loopcraft_dsp::AudioBuffer, String> {
-            Ok(loopcraft_dsp::AudioBuffer { sample_rate: 48000, channels: vec![(0..480).map(|i| i as f32 / 480.0).collect()] })
+        fn stop(&mut self) -> Result<TakeFile, String> {
+            let mut file = self.2.take().ok_or("no take is being recorded")?;
+            file.write(&(0..480).map(|i| i as f32 / 480.0).collect::<Vec<_>>());
+            Ok(file)
         }
 
         fn level(&mut self) -> f32 {
-            self.1
+            self.1.get()
         }
     }
 
@@ -2224,7 +2251,8 @@ mod tests {
         advance(&mut app, 0);
 
         // So does a sound on the audio input; the take starts where it was heard, not where the wait began.
-        app = app.with_audio_recorder(Box::new(Input(true, 0.0)));
+        let loud = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        app = app.with_audio_recorder(Box::new(Input(true, loud.clone(), None)));
         let channels = app.session.project.channels.len();
         app.exec("tools.recordAudio", json!({}));
         for _ in 0..3 {
@@ -2232,7 +2260,7 @@ mod tests {
             app.record_audio();
             assert!(app.lead == LeadIn::Input && app.take == Some(0.0) && app.waited, "listening, and the song waits in the quiet");
         }
-        app.recorder = Some(Box::new(Input(true, 0.5)));
+        loud.set(0.5);
         app.record_audio();
         advance(&mut app, 24000);
         assert!(app.rolling() && app.transport.tick == 96.0);
@@ -2317,7 +2345,7 @@ mod tests {
         assert_eq!(notes(&app), [(0, 59, STEP), (0, 65, STEP)], "nothing more is written");
 
         // A cancelled audio take is let go: no channel, no clip, no file.
-        app = app.with_audio_recorder(Box::new(Input(true, 0.0)));
+        app = app.with_audio_recorder(Box::new(Input(true, Default::default(), None)));
         let channels = app.session.project.channels.len();
         app.exec("tools.recordAudio", json!({}));
         advance(&mut app, 4800);
@@ -2327,7 +2355,8 @@ mod tests {
         app.record_audio();
         advance(&mut app, 0);
         app.record_audio();
-        assert!(app.take.is_none() && app.session.project.channels.len() == channels && app.session.project.clips.is_empty() && !dir.exists());
+        let files = std::fs::read_dir(dir.join("recordings")).map_or(0, Iterator::count);
+        assert!(app.take.is_none() && app.session.project.channels.len() == channels && app.session.project.clips.is_empty() && files == 0);
     }
 
     /// Record armed, the option on, and the transport as given: one frame of the recording logic.
@@ -2352,7 +2381,7 @@ mod tests {
         frame(&mut app, false);
 
         // An input that cannot be opened is a message, and nothing is recorded.
-        app = app.with_audio_recorder(Box::new(Input(false, 0.0)));
+        app = app.with_audio_recorder(Box::new(Input(false, Default::default(), None)));
         app.session.execute("transport.mode", &json!({"mode": "song"})).unwrap();
         app.session.record_audio = true;
         frame(&mut app, true);
@@ -2361,7 +2390,7 @@ mod tests {
         assert_eq!(app.session.project.channels.len(), channels);
 
         // Pattern mode has no playlist position to record at.
-        app = app.with_audio_recorder(Box::new(Input(true, 0.0)));
+        app = app.with_audio_recorder(Box::new(Input(true, Default::default(), None)));
         app.session.song_mode = false;
         frame(&mut app, true);
         assert!(app.status.contains("song mode") && app.take.is_none());

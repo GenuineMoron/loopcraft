@@ -1023,8 +1023,7 @@ fn journey_16_templates_patterns_markers_demos_and_recent_projects() {
 fn walk(rig: &mut Rig, held: &str, key: &str, prefix: &str) {
     let mut went = vec![on(rig)];
     while !went.last().is_some_and(|id| id.starts_with(prefix)) {
-        // Every playlist track header is three stops (name, arm, mute) ahead of the grid.
-        assert!(went.len() < 120, "{held}+{key} never reaches {prefix}: {went:?}");
+        assert!(went.len() < 60, "{held}+{key} never reaches {prefix}: {went:?}");
         chord(rig, held, key);
         went.push(on(rig));
     }
@@ -1062,8 +1061,8 @@ fn journey_17_the_keyboard_alone_from_a_beat_to_an_exported_song() {
 
     // A melody on it with the piano roll's cursor: F7, Ctrl+F6 to the panel, Tab to the grid, Enter writes, the arrows move.
     rig.key("F7");
-    // (The piano roll shares its place with the playlist: Ctrl+F6 lands on the first of their two tabs.)
-    walk(&mut rig, "ctrl", "F6", "panel.playlist.tab");
+    // (The piano roll shares its place with the playlist: Ctrl+F6 lands on its tab, the one in front.)
+    walk(&mut rig, "ctrl", "F6", "panel.pianoRoll.tab");
     walk(&mut rig, "", "Tab", "piano.grid");
     for rise in [2, 2, 3, 0] {
         rig.key("Enter");
@@ -1078,8 +1077,11 @@ fn journey_17_the_keyboard_alone_from_a_beat_to_an_exported_song() {
     assert_eq!(melody, [(0, 60), (96, 62), (192, 64), (288, 67)], "{}", rig.app().status);
     rig.key("Escape");
 
-    // Arranged with the playlist's cursor: its tab brought forward by Enter, the pattern at the start of three bars.
-    walk(&mut rig, "ctrl", "F6", "panel.playlist.tab");
+    // Arranged with the playlist's cursor: its tab (the one before the piano roll's) brought forward by Enter,
+    // the pattern at the start of three bars.
+    walk(&mut rig, "ctrl", "F6", "panel.pianoRoll.tab");
+    chord(&mut rig, "shift", "Tab");
+    assert_eq!(on(&rig), "panel.playlist.tab");
     rig.key("Enter");
     walk(&mut rig, "", "Tab", "playlist.grid");
     for _ in 0..3 {
@@ -1106,9 +1108,8 @@ fn journey_17_the_keyboard_alone_from_a_beat_to_an_exported_song() {
     let insert = rig.app().session.insert;
     let effects = &project(&rig).mixer[insert].effects;
     assert!(effects.len() == 1 && rig.app().plugin_windows.len() == 1, "{} on {insert}: {}", effects.len(), rig.app().status);
-    // KNOWN BUG (reported, not fixed): the effect's window opens with the keyboard on its PRESETS
-    // bar and that bar's menu dropped open (it opens as the Enter key comes up), so the next Enter
-    // would load a preset. Tab goes on through the menu's entries to the knobs.
+    // The window opens with the keyboard on its presets, their menu shut; Tab goes on to the knobs.
+    assert!(on(&rig).ends_with(".presets") && !rig.has(&format!("plugin.Effect({insert}, 0).presets.menu.save")), "{}", on(&rig));
     walk(&mut rig, "", "Tab", &format!("plugin.Effect({insert}, 0).size"));
     let knob = on(&rig);
     let turned = |rig: &Rig| rig.app().session.project.mixer[insert].effects[0].plugin.params.clone();

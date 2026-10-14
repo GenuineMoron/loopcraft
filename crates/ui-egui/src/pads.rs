@@ -12,7 +12,7 @@ use egui::{Align2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use loopcraft_project::{ClipSource, ParamDesc, Plugin, PluginKind, Project, STEP, drum_pads as dp};
 use serde_json::{Value, json};
 
-use crate::theme::{self as t, font, line};
+use crate::theme::{self as t, font};
 use crate::{FileDialog, LoopcraftApp, plugin, widgets};
 
 const PAD: egui::Vec2 = vec2(58.0, 44.0);
@@ -207,12 +207,12 @@ pub(crate) fn section(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect, channel: 
     sample(app, ui, beside, channel, plugin, (touched.unwrap_or(chosen), tag));
 }
 
-/// The sample of pad `pad` in `wave`: what the pad plays of it between its start and end, which
-/// a drag moves (the nearer of the two); a click loads a file.
+/// The sample of pad `pad` in `wave`: what the pad plays of it between its start and end, whose
+/// handles a drag moves ([`plugin::wave_handles`]); a click elsewhere loads a file.
 fn sample(app: &mut LoopcraftApp, ui: &mut Ui, wave: Rect, channel: usize, plugin: &Plugin, (pad, tag): (usize, &str)) {
     let (p, base, id) = (ui.painter().clone(), pad * dp::STRIDE, format!("{tag}.pad{pad}.wave"));
     let file = plugin.samples.get(pad).map_or("", String::as_str);
-    let resp = widgets::hit(app, ui, &id, wave, Sense::click_and_drag(), "The pad's sample: drag its start (S) or its end (E); click to load an audio file");
+    let resp = widgets::hit(app, ui, &id, wave, Sense::click(), "The pad's sample: drag its start (S) or its end (E); click to load an audio file");
     widgets::lcd(&p, wave, "", 10.0, t::TEXT(), Align2::LEFT_TOP);
     let inner = wave.shrink(3.0);
     let (a, b) = (plugin.get(base + dp::START), plugin.get(base + dp::END));
@@ -224,10 +224,6 @@ fn sample(app: &mut LoopcraftApp, ui: &mut Ui, wave: Rect, channel: usize, plugi
             for (from, to) in [(0.0, a.min(b)), (a.max(b), 1.0)] {
                 p.rect_filled(Rect::from_min_max(pos2(x(from), inner.top()), pos2(x(to), inner.bottom())), 0.0, t::INSET_DARK().gamma_multiply(0.8));
             }
-            for (edge, label, align) in [(x(a.min(b)), "S", Align2::LEFT_BOTTOM), (x(a.max(b)), "E", Align2::RIGHT_BOTTOM)] {
-                p.vline(edge, inner.y_range(), line(t::TEXT()));
-                p.text(pos2(edge + if align == Align2::LEFT_BOTTOM { 3.0 } else { -3.0 }, inner.bottom() - 1.0), align, label, font(8.5), t::TEXT());
-            }
         }
         None => {
             let hint = if file.is_empty() { "Click to load a sample,\nor drop one on a pad" } else { "Sample not found:\nclick to replace" };
@@ -236,18 +232,17 @@ fn sample(app: &mut LoopcraftApp, ui: &mut Ui, wave: Rect, channel: usize, plugi
     }
     let title = format!("{}  {}", pad + 1, std::path::Path::new(file).file_name().and_then(|name| name.to_str()).unwrap_or(""));
     p.with_clip_rect(inner).text(wave.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, title, font(10.0), t::ACCENT());
-    let grabbed = egui::Id::new((tag, "handle"));
-    if let Some(pos) = resp.interact_pointer_pos().filter(|_| buf.is_some() && resp.dragged()) {
-        let at = ((pos.x - inner.left()) / inner.width().max(1.0)).clamp(0.0, 1.0);
-        if resp.drag_started() {
-            ui.data_mut(|d| d.insert_temp(grabbed, if (at - a).abs() <= (at - b).abs() { dp::START } else { dp::END }));
-        }
-        let handle = ui.data(|d| d.get_temp::<usize>(grabbed)).unwrap_or(dp::START);
-        app.exec("channel.param", json!({"channel": channel, "param": base + handle, "value": at, "drag": app.drag_key(&id)}));
-    } else if resp.clicked()
+    if resp.clicked()
         && let Some(path) = app.pick(FileDialog::ImportAudio)
     {
         app.exec("pads.load", json!({"channel": channel, "pad": pad, "path": path}));
+    }
+    if buf.is_some() {
+        let handles = [
+            plugin::Handle { param: base + dp::START, name: "start", letter: "S", before: false, accent: false },
+            plugin::Handle { param: base + dp::END, name: "end", letter: "E", before: true, accent: false },
+        ];
+        plugin::wave_handles(app, ui, &id, inner, plugin::Place::Channel(channel), plugin, &handles);
     }
     // A pad's sample opens in the audio editor, as a sampler's does.
     let edit = Rect::from_min_size(wave.right_top() + vec2(-46.0, 4.0), vec2(42.0, 18.0));
