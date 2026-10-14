@@ -1873,7 +1873,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "loopcraft"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cpal",
  "eframe",
@@ -1892,7 +1892,7 @@ dependencies = [
 
 [[package]]
 name = "loopcraft-audio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "loopcraft-dsp",
  "loopcraft-project",
@@ -1900,7 +1900,7 @@ dependencies = [
 
 [[package]]
 name = "loopcraft-audiofile"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "loopcraft-dsp",
  "symphonia",
@@ -1908,7 +1908,7 @@ dependencies = [
 
 [[package]]
 name = "loopcraft-automation"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "loopcraft-engine",
  "serde_json",
@@ -1916,7 +1916,7 @@ dependencies = [
 
 [[package]]
 name = "loopcraft-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "loopcraft-audiofile",
  "loopcraft-automation",
@@ -1926,11 +1926,11 @@ dependencies = [
 
 [[package]]
 name = "loopcraft-dsp"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "loopcraft-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "loopcraft-audio",
  "loopcraft-audiofile",
@@ -1943,11 +1943,11 @@ dependencies = [
 
 [[package]]
 name = "loopcraft-midi"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "loopcraft-project"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1955,7 +1955,7 @@ dependencies = [
 
 [[package]]
 name = "loopcraft-ui-egui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "egui",
@@ -1970,7 +1970,7 @@ dependencies = [
 
 [[package]]
 name = "loopcraft-web"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "log",
@@ -4782,7 +4782,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "loopcraft-engine",
  "loopcraft-project",
