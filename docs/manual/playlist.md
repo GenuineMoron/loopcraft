@@ -11,7 +11,8 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
 
 - **Tools** at the top left, then **Follow the playhead**, **FIT** (zoom to fit the song,
   <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>) and **SEL** (zoom to the selected clips or time,
-  <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>).
+  <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>), and **BPM**, which shows the
+  [tempo and signature lane](#tempo-and-time-signature) under the ruler.
 - **The list at the left**: the project's patterns, and under them its automation clips. Click one
   to select it; the draw and paint tools then place it.
 - **Track names**, each with a mute light.
@@ -194,6 +195,46 @@ Right-click a marker to choose what it does in song mode, or to delete it.
 - A loop region you set on the ruler wins over loop markers.
 - With several loop markers, the next one after the playhead counts. Move the playhead past a loop
   marker to play what follows it.
+
+## Tempo and time signature
+
+A song can change its time signature and its tempo as it goes. **BPM** in the tool strip shows a
+lane under the ruler for both.
+
+![The tempo and signature lane under the ruler, with three signature changes, the tempo curve and the lane's menu](images/tempo-lane.png)
+
+- The **line** is the tempo along the song: the project's tempo, and the curve of a tempo
+  automation clip where one lies. The tempo and the signature at the playhead are written at the
+  left.
+- Each **flag** is a change of time signature. The first one, at the start, is the project's own
+  signature (**Patterns ▸ Set time signature**).
+
+| To | Do this |
+|---|---|
+| Add a signature change | Right-click the lane, **Add signature change here…**, and type it (`3/4`, `7/8`). It goes to the nearest bar line |
+| Move a signature change | Drag its flag. It moves by whole bars, and stops before the next change |
+| Type another signature for it | Double-click its flag, or right-click it and choose **Change…** |
+| Delete a signature change | Right-click its flag, **Delete** |
+| Add a tempo change | Right-click the lane, **Add tempo change here**: a point on the tempo clip's curve, on the beat you clicked |
+| Draw the tempo curve | Right-click the lane, **Edit tempo curve…**: the tempo clip opens in the [automation editor](automation.md) |
+
+From a signature change on, the ruler numbers the bars of the new signature, the grid shows its
+beats, clips snap to them, the transport counts in them and the metronome clicks them (and counts
+in a bar of the signature at the playhead).
+
+- A signature has 1 to 32 beats of a whole, half, quarter, eighth, sixteenth or thirty-second note.
+- A change always lies on a bar line. When you move, change or delete one, or change the project's
+  signature, the bars after it are other bars: each later change stays where it is if that is
+  still a bar line, and else moves on to the next one.
+- With no tempo clip in the playlist, the first tempo change makes one over the whole song, on a
+  free track. A tempo change past the end of the tempo clip is refused: lengthen the clip first.
+- A new tempo point is joined to the one before it by a straight line. For a sudden change, give
+  the point before it the mode **Hold** in the automation editor.
+- **Patterns are written in the project's own signature**, wherever their clips lie. The channel
+  rack's beats and the piano roll's bars follow that signature, not the changes along the song.
+- With the lane hidden, a signature change shows on the ruler as a marker named after it.
+- Cutting, deleting or inserting time moves the signature changes after it like the markers they
+  are; one that lands inside a bar moves on to the next bar line.
 
 ## Time selection
 

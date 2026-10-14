@@ -37,6 +37,7 @@ mod rack;
 #[cfg(test)]
 mod rig;
 mod settings;
+mod tempolane;
 #[cfg(test)]
 mod tests_agent;
 #[cfg(test)]
@@ -665,13 +666,7 @@ impl LoopcraftApp {
 
     /// The snap grid in ticks: `auto` is the calling editor's own grid.
     pub(crate) fn snap_grid(&self, auto: u32, bar: u32) -> u32 {
-        match self.session.view.snap {
-            Snap::Auto => auto,
-            Snap::Step => STEP,
-            Snap::Beat => self.session.project.beat_ticks(),
-            Snap::Bar => bar.max(1),
-            Snap::None => 1,
-        }
+        snap_cell(self.session.view.snap, auto, self.session.project.beat_ticks(), bar)
     }
 
     /// Undo-merge key for the drag in progress.
@@ -1630,9 +1625,10 @@ impl LoopcraftApp {
             }
         }
         if row.group(&p, "position") {
-            let (bar_ticks, tick) = (f64::from(project.bar_ticks()), self.transport.tick);
-            let time =
-                format!("{}:{:02}:{:02}", (tick / bar_ticks) as u32 + 1, ((tick % bar_ticks) / f64::from(STEP)) as u32 + 1, (tick % f64::from(STEP)) as u32);
+            // A place in the song goes by the signature in force there; one in a pattern by the project's own.
+            let (tick, bars) = (self.transport.tick.max(0.0) as u32, project.bars());
+            let metre = if self.session.song_mode { *bars.at(tick) } else { bars.base };
+            let time = format!("{}:{:02}:{:02}", metre.bar_of(tick) + 1, metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
             let clock = row.slot(146.0, 0.0);
             widgets::lcd(&p, clock, &time, 27.0, t::TEXT(), Align2::CENTER_CENTER);
             p.text(clock.right_top() + vec2(-5.0, 3.0), Align2::RIGHT_TOP, "B:S:T", t::font(7.0), t::TEXT_DIM());
@@ -1648,11 +1644,8 @@ impl LoopcraftApp {
             }
         }
         if row.group(&p, "length") {
-            let bars = if self.session.song_mode {
-                project.song_len().div_ceil(project.bar_ticks())
-            } else {
-                project.pattern_len(self.session.pattern) / project.bar_ticks()
-            };
+            let bars =
+                if self.session.song_mode { project.bars().count(project.song_len()) } else { project.pattern_len(self.session.pattern) / project.bar_ticks() };
             widgets::lcd(&p, row.slot(70.0, 0.0), &format!("{bars} bar{}", if bars == 1 { "" } else { "s" }), 11.0, t::TEXT_DIM(), Align2::CENTER_CENTER);
         }
         if row.group(&p, "volume") {
@@ -2093,6 +2086,18 @@ impl eframe::App for LoopcraftApp {
             return;
         }
         self.frame(ui);
+    }
+}
+
+/// The snap grid in ticks where a beat is `beat` ticks and a bar `bar`: `auto` is the calling
+/// editor's own grid. (The playlist asks for each stretch of the song with its own signature.)
+pub(crate) fn snap_cell(snap: Snap, auto: u32, beat: u32, bar: u32) -> u32 {
+    match snap {
+        Snap::Auto => auto,
+        Snap::Step => STEP,
+        Snap::Beat => beat,
+        Snap::Bar => bar.max(1),
+        Snap::None => 1,
     }
 }
 

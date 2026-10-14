@@ -312,6 +312,7 @@ impl Project {
             self.markers.sort_by_key(|marker| marker.tick);
             r.say("markers out of order were sorted", 1);
         }
+        r.say("a change of time signature that was off the bar line, doubled or none the project can keep was repaired", self.settle_signatures());
         newer.into_iter().chain(r.0.into_iter().map(|(what, times)| if times == 1 { what.to_string() } else { format!("{what} ({times} times)") })).collect()
     }
 }

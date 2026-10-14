@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use loopcraft_dsp::{AudioBuffer, Onset, SoundFont, db_to_gain, note_hz, pan_gains};
-use loopcraft_project::{Channel, ClipSource, PPQ, Project, STEP, Target, Tick};
+use loopcraft_project::{Bars, Channel, ClipSource, PPQ, Project, STEP, Section, Target, Tick};
 
 use channel::{Event, MAX_EVENTS, Played};
 
@@ -128,6 +128,9 @@ fn mix_into(bufs: &mut [[Vec<f32>; 2]], from: usize, to: usize, gain: f32, hold:
 
 pub struct Renderer {
     project: Arc<Project>,
+    /// The bar map of `project`, made when it is staged: what the metronome and the effects that
+    /// keep time with the song go by in song mode.
+    bars: Bars,
     bank: Arc<SampleBank>,
     stretched: Arc<Stretched>,
     impulses: Arc<Impulses>,
@@ -205,6 +208,7 @@ impl Renderer {
         let impulses = Arc::new(Impulses::build(&project, sample_rate, &Impulses::default()));
         let mut renderer = Renderer {
             project: project.clone(),
+            bars: Bars::default(),
             bank,
             stretched,
             impulses,
@@ -327,7 +331,7 @@ impl Renderer {
         self.seeked = true;
         self.lead = match self.lead_in {
             LeadIn::None => None,
-            LeadIn::Count => Some(f64::from(self.project.bar_ticks())),
+            LeadIn::Count => Some(f64::from(self.metre(self.pos).len)),
             LeadIn::Input => Some(f64::INFINITY),
         };
     }
@@ -684,15 +688,27 @@ impl Renderer {
         self.seeked = false;
     }
 
+    /// The time signature in force at `pos`: the song's there in song mode ([`Project::bars`]), the
+    /// base one, counted from 0, inside a pattern.
+    fn metre(&self, pos: f64) -> Section {
+        metre(&self.bars, self.mode, pos)
+    }
+
     /// Schedules the metronome's clicks on the beats in `[t0, t1)` (higher on the bar); `frame` is
-    /// the block frame of `t0`.
-    fn click(&mut self, t0: f64, t1: f64, frame: usize, tps: f64) {
-        let (beat, bar) = (f64::from(self.project.beat_ticks()), f64::from(self.project.bar_ticks()));
-        let mut at = (t0 / beat).ceil() * beat;
+    /// the block frame of `t0`. The beats are those of `count`, a bar counted from 0, for the
+    /// lead-in, else those of the signature in force where each falls.
+    fn click(&mut self, t0: f64, t1: f64, frame: usize, tps: f64, count: Option<Section>) {
+        let (bars, mode) = (&self.bars, self.mode);
+        let metre = |at: f64| count.unwrap_or_else(|| metre(bars, mode, at));
+        let first = metre(t0);
+        let (from, beat) = (f64::from(first.tick), f64::from(first.beat));
+        let mut at = from + ((t0 - from) / beat).ceil() * beat;
         while at < t1 {
+            let metre = metre(at);
+            let high = (at - f64::from(metre.tick)) % f64::from(metre.len) == 0.0;
             // As late as the mix is, so a click still falls on its beat.
-            self.clicks.push((self.pdc.total + frame + ((at - t0) / tps) as usize, 0.0, if at % bar == 0.0 { 1760.0 } else { 880.0 }));
-            at += beat;
+            self.clicks.push((self.pdc.total + frame + ((at - t0) / tps) as usize, 0.0, if high { 1760.0 } else { 880.0 }));
+            at += f64::from(metre.beat);
         }
     }
 
@@ -703,9 +719,10 @@ impl Renderer {
         if left.is_infinite() {
             return frames;
         }
-        // The count is a bar like any other, clicked from its first beat.
-        let (n, at) = (((left / tps).ceil() as usize).min(frames), f64::from(self.project.bar_ticks()) - left);
-        self.click(at, at + left.min(n as f64 * tps), 0, tps);
+        // The count is a bar like the one the song starts in, clicked from its first beat.
+        let count = Section { tick: 0, ..self.metre(self.pos) };
+        let (n, at) = (((left / tps).ceil() as usize).min(frames), f64::from(count.len) - left);
+        self.click(at, at + left.min(n as f64 * tps), 0, tps, Some(count));
         let left = left - n as f64 * tps;
         self.lead = (left > 0.0).then_some(left);
         n
@@ -737,7 +754,7 @@ impl Renderer {
             let n = (frames - frame).min(left);
             let t1 = self.pos + n as f64 * tps;
             if self.metronome {
-                self.click(self.pos, t1, frame, tps);
+                self.click(self.pos, t1, frame, tps, None);
             }
             self.trigger(channels, self.pos, end.map_or(t1, |e| t1.min(e)), frame, tps);
             self.pos = t1;
@@ -780,7 +797,8 @@ impl Renderer {
         let (channels, mixer, tempo) = (&live.channels[..], &live.mixer[..], sane_tempo(live.tempo));
         // Where the song is as the block starts, for the effects that go by it.
         let moving = self.playing && self.lead.is_none();
-        let song = more::Song { pos: self.pos, tps: if moving { self.ticks_per_sample(tempo) } else { 0.0 }, bar: f64::from(project.bar_ticks()) };
+        let (at, metre) = (self.pos, self.metre(self.pos));
+        let song = more::Song { pos: at - f64::from(metre.tick), tps: if moving { self.ticks_per_sample(tempo) } else { 0.0 }, bar: f64::from(metre.len) };
         if self.playing {
             self.advance(channels, frames, self.ticks_per_sample(tempo));
         }
@@ -789,7 +807,7 @@ impl Renderer {
             let mut sound = || {
                 let ch = channels.get(v.channel)?;
                 v.follow(ch);
-                v.clock(song.pos, song.tps, tempo);
+                v.clock(at, song.tps, tempo);
                 let (pl, pr) = pan_gains(ch.pan + v.pan);
                 let gain = ch.volume.clamp(0.0, 2.0) * v.vel;
                 let [l, r] = bufs.get_mut(if ch.insert < inserts { ch.insert } else { 0 })?;
@@ -951,6 +969,11 @@ pub fn render_span(
     Offline::span(project, bank, sample_rate, mode, span, max_tail_secs).run()
 }
 
+/// [`Renderer::metre`], of its parts.
+fn metre(bars: &Bars, mode: PlayMode, pos: f64) -> Section {
+    if mode == PlayMode::Song { *bars.at(pos as Tick) } else { bars.base }
+}
+
 /// Length of `ticks` in seconds at the project tempo (the stored one: see [`song_secs`] for where
 /// a tick of the song falls in time).
 pub fn ticks_to_secs(project: &Project, ticks: Tick) -> f64 {
@@ -1071,6 +1094,8 @@ mod tests_preroll;
 mod tests_realtime;
 #[cfg(test)]
 mod tests_sampler2;
+#[cfg(test)]
+mod tests_signature;
 #[cfg(test)]
 mod tests_smart;
 #[cfg(test)]

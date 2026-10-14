@@ -200,7 +200,7 @@ pub const CORE: &[Command] = &[
     cmd("view.closeAll", "Close all windows", "View/Close all windows", "F12", "", |s, _| {
         // Everything else is closed by default. The editors' switches and tools are not windows: they stay.
         let piano = crate::pianoroll::State { dialog: None, ..s.view.piano.clone() };
-        let arrange = crate::arrange::State { tool: s.view.arrange.tool, ..Default::default() };
+        let arrange = s.view.arrange.kept();
         let (theme, floating, snap) = (s.view.theme, s.view.floating, s.view.snap);
         s.view = View { browser: false, channel_rack: false, playlist: false, mixer: false, theme, piano, arrange, floating, snap, ..View::default() };
         Ok(Value::Null)
@@ -706,16 +706,18 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(missing("track", track));
     }
     let start = tick(p, "start").ok_or_else(|| Error::BadParam("'start' (ticks) is required".into()))?;
+    // A clip with no length of its own is a bar of the signature where it lands.
+    let bar = s.project.bars().at(start).len;
     let (source, natural) = if p.get("automation").is_some() {
         let i = index(p, "automation", 0)?;
         let auto = s.project.automation.get(i).ok_or_else(|| missing("automation clip", i))?;
-        (ClipSource::Automation { index: i }, auto.end().max(s.project.bar_ticks()))
+        (ClipSource::Automation { index: i }, auto.end().max(bar))
     } else if p.get("audio").is_some() {
         let i = index(p, "audio", 0)?;
         let ch = s.project.channels.get(i).filter(|c| c.plugin.kind == PluginKind::Sampler).ok_or_else(|| Error::NotFound(format!("sampler channel {i}")))?;
         let secs = s.sample(&ch.plugin.sample).map_or(0.0, |b| b.frames() as f64 / f64::from(b.sample_rate.max(1)));
         let ticks = (secs / ticks_to_secs(&s.project, 1)).ceil() as u32;
-        (ClipSource::Audio { channel: ch.id }, if ticks == 0 { s.project.bar_ticks() } else { ticks })
+        (ClipSource::Audio { channel: ch.id }, if ticks == 0 { bar } else { ticks })
     } else {
         let i = index(p, "pattern", s.pattern)?;
         if i >= s.project.patterns.len() {
@@ -1178,7 +1180,9 @@ pub(crate) fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
     // making the clip changes nothing yet.
     let (described, level) = describe_target(project, &target)?;
     let level = level.unwrap_or(0.8);
-    let bars = (project.song_len().div_ceil(project.bar_ticks()).max(4).saturating_mul(project.bar_ticks())).min(MAX_TICK);
+    // The song in whole bars, four at least.
+    let bars = project.bars();
+    let bars = bars.ceil(project.song_len()).max(bars.bar_tick(4)).min(MAX_TICK);
     let points = if p.get("points").is_some() { points_of(p)? } else { [0, bars].map(|tick| AutoPoint::at(tick, level.clamp(0.0, 1.0))).to_vec() };
     let name = text(p, "name").map_or(described, |n| n.chars().take(64).collect());
     let project = s.edit();
@@ -1198,7 +1202,7 @@ fn automation_points(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
     let (tick, value) = (need(p, "tick")?.clamp(0.0, f64::from(MAX_TICK)) as u32, (need(p, "value")? as f32).clamp(0.0, 1.0));
     let points = &mut automation_mut(s, p)?.points;
     let i = match p.get("index").filter(|v| !v.is_null()) {

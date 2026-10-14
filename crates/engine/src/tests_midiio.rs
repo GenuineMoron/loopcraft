@@ -115,11 +115,12 @@ fn a_file_of_two_tracks_and_drums_becomes_three_channels_that_play_as_it_does() 
         (&json!(9), &json!([0]), &json!(0), 1, "My Song")
     );
 
-    // The signature is the project's; its change is a marker beside the file's own.
+    // The signature is the project's; its change is a signature marker beside the file's own markers.
     assert_eq!((p.beats_per_bar, p.beat_unit, &out["signature"]), (3, 4, &json!("3/4")));
-    let markers: Vec<_> = p.markers.iter().map(|m| (m.tick, m.name.as_str())).collect();
-    assert_eq!(markers, [(0, "Intro"), (576, "Verse"), (1152, "4/4")]);
-    assert!(out["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("time signature changes 1 times")), "{out}");
+    let markers: Vec<_> = p.markers.iter().map(|m| (m.tick, m.name.as_str(), m.kind)).collect();
+    assert_eq!(markers, [(0, "Intro", MarkerKind::Plain), (576, "Verse", MarkerKind::Plain), (1152, "4/4", MarkerKind::Signature)]);
+    assert_eq!(p.bars().sections().map(|s| (s.tick, s.bar, s.len)).collect::<Vec<_>>(), [(0, 0, 288), (1152, 4, 384)]);
+    assert!(!out["warnings"].to_string().contains("signature"), "{out}");
 
     // The tempo map: the first tempo is the project's, and the changes are steps of a tempo clip.
     assert_eq!((p.tempo, &out["bpm"], &out["tempo_changes"], p.automation.len()), (120.0, &json!(120.0), &json!(2), 1));
@@ -458,6 +459,51 @@ fn written() -> Session {
     pattern.notes.insert(ids[arp], vec![n(192, 72, 60), n(192, 72, 64)]);
     pattern.notes.insert(ids[silent], vec![n(0, 96, 50)]);
     Session::new(p)
+}
+
+#[test]
+fn the_signatures_of_a_song_go_out_and_come_back() {
+    let dir = folder("signatures");
+    let mut s = Session::default();
+    run(&mut s, "channel.fillSteps", json!({"every": 4}));
+    run(&mut s, "playlist.addClip", json!({"start": 0, "len": 3840}));
+    run(&mut s, "marker.add", json!({"tick": 384, "name": "Verse"}));
+    for (bar, name) in [(3, "3/4"), (5, "7/8"), (7, "4/4")] {
+        run(&mut s, "marker.signature", json!({"bar": bar, "name": name}));
+    }
+    let sections = |s: &Session| s.project.bars().sections().map(|s| (s.tick, s.beats, s.unit)).collect::<Vec<_>>();
+    let was = sections(&s);
+    assert_eq!(was, [(0, 4, 4), (768, 3, 4), (1344, 7, 8), (2016, 4, 4)]);
+    // Every signature is a Time Signature event at its bar line, and none is a marker of the file's.
+    let path = dir.join("out.mid").to_str().unwrap().to_string();
+    run(&mut s, "file.exportMidi", json!({"path": path, "what": "song"}));
+    let smf = midi::read(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(smf.time_signatures.iter().map(|t| (t.tick, u32::from(t.beats), t.unit)).collect::<Vec<_>>(), was);
+    assert_eq!(smf.markers, [marker(384, "Verse")]);
+    // A pattern is written in the project's own.
+    run(&mut s, "file.exportMidi", json!({"path": path, "what": "pattern"}));
+    assert_eq!(midi::read(&std::fs::read(&path).unwrap()).unwrap().time_signatures, [TimeSignature { tick: 0, beats: 4, unit: 4 }]);
+    // Read back, the changes are signature markers again, with no warning about them.
+    run(&mut s, "file.exportMidi", json!({"path": path, "what": "song"}));
+    let out = run(&mut s, "file.importMidi", json!({"path": path, "mode": "newProject"}));
+    assert_eq!(sections(&s), was);
+    assert_eq!(s.project.markers.iter().filter(|m| m.kind == MarkerKind::Signature).map(|m| m.name.as_str()).collect::<Vec<_>>(), ["3/4", "7/8", "4/4"]);
+    assert!(!out["warnings"].to_string().contains("signature"), "{out}");
+    sound(&s);
+    // A change the file makes inside a bar counts from the next bar line; one that is no signature a project keeps is dropped and said.
+    let odd = Smf {
+        ppq: 96,
+        time_signatures: vec![
+            TimeSignature { tick: 0, beats: 4, unit: 4 },
+            TimeSignature { tick: 400, beats: 5, unit: 8 },
+            TimeSignature { tick: 1000, beats: 3, unit: 64 },
+        ],
+        tracks: vec![Track { notes: vec![note(0, 96, 60, 100, 0)], ..Track::default() }],
+        ..Smf::default()
+    };
+    let out = run(&mut s, "file.importMidi", json!({"path": saved(&dir, "odd.mid", &odd), "mode": "newProject"}));
+    assert_eq!((sections(&s), &out["dropped"]["time signatures a project cannot keep"]), (vec![(0, 4, 4), (768, 5, 8)], &json!(1)));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

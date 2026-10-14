@@ -17,11 +17,12 @@ use crate::vocoder::{Vocoder, Vowel};
 /// stretches (as `Renderer::advance` walks them) if that is ever heard.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Song {
-    /// The playhead at the block's first frame, in ticks.
+    /// The playhead at the block's first frame, in ticks from where the time signature in force
+    /// there begins (the start of the song, until a signature marker changes it).
     pub pos: f64,
     /// Ticks a frame; 0 while the song stands still.
     pub tps: f64,
-    /// Ticks a bar.
+    /// Ticks a bar of that signature.
     pub bar: f64,
 }
 

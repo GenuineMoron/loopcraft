@@ -19,7 +19,7 @@
 
 use std::sync::{Arc, Mutex, TryLockError};
 
-use loopcraft_project::{ClipSource, EffectSlot, Plugin, PluginKind, Project, Target, peak_controller as pk};
+use loopcraft_project::{Bars, ClipSource, EffectSlot, Plugin, PluginKind, Project, Target, peak_controller as pk};
 
 use crate::fx::{FxChain, kinds};
 use crate::pdc::{Pdc, Plan};
@@ -198,8 +198,8 @@ pub struct Basis {
 
 /// A change made ready for [`Renderer::install`], and afterwards what it replaced.
 pub struct Staged {
-    /// The project and its copy for automation.
-    project: Option<(Arc<Project>, Option<Live>)>,
+    /// The project, its copy for automation and its bar map.
+    project: Option<(Arc<Project>, Option<Live>, Bars)>,
     /// Per insert: its new effect chain, or one not built where the renderer keeps its own.
     fx: Vec<FxChain>,
     /// The delays that make up for the effects that look ahead, when they are not the ones before.
@@ -215,7 +215,7 @@ impl Basis {
     /// allocates and takes its time, so call it while not holding the renderer.
     pub fn stage(&self, project: Arc<Project>) -> Staged {
         let (fx, pdc, scratch) = self.fit(&project, self.rate);
-        Staged { fx, pdc, scratch, rate: None, project: Some((project.clone(), Live::of(&project))) }
+        Staged { fx, pdc, scratch, rate: None, project: Some((project.clone(), Live::of(&project), project.bars())) }
     }
 
     /// Makes the renderer ready for an output at `rate`: every effect chain and the impulse
@@ -291,9 +291,10 @@ impl Renderer {
             std::mem::swap(&mut self.impulses, impulses);
             self.retain_voices(|_| false);
         }
-        if let Some((project, live)) = &mut staged.project {
+        if let Some((project, live, bars)) = &mut staged.project {
             std::mem::swap(&mut self.project, project);
             std::mem::swap(&mut self.live, live);
+            std::mem::swap(&mut self.bars, bars);
         }
         for (new, own) in staged.fx.iter_mut().zip(&mut self.fx).filter(|(new, _)| !new.built()) {
             std::mem::swap(new, own);

@@ -285,20 +285,32 @@ fn log(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
-fn time_signature(s: &mut Session, p: &Value) -> Result<Value> {
+/// The time signature a command names: `name` typed like "3/4" (what a prompt hands over), else
+/// `numerator` and `denominator`, each the one of `kept` (beats, unit) when it is not given.
+pub(crate) fn signature(p: &Value, kept: (u32, u32)) -> Result<(u32, u32)> {
     let (beats, unit) = match text(p, "name") {
-        // What the menu's prompt hands over.
         Some(typed) => typed
             .split_once('/')
             .and_then(|(beats, unit)| Some((beats.trim().parse::<u32>().ok()?, unit.trim().parse::<u32>().ok()?)))
             .ok_or_else(|| Error::BadParam(format!("'{typed}' is not a time signature: write it like 3/4")))?,
-        None => (need(p, "numerator")? as u32, num(p, "denominator").map_or(s.project.beat_unit, |unit| unit as u32)),
+        None => (num(p, "numerator").map_or(kept.0, |beats| beats as u32), num(p, "denominator").map_or(kept.1, |unit| unit as u32)),
     };
     if !BEAT_UNITS.contains(&unit) {
-        return Err(Error::BadParam(format!("the denominator is a note value (1, 2, 4, 8 or 16), not {unit}")));
+        return Err(Error::BadParam(format!("the denominator is a note value (1, 2, 4, 8, 16 or 32), not {unit}")));
     }
+    Ok((beats, unit))
+}
+
+/// Sets the project's own signature: the one the song starts in and every pattern is written in.
+fn time_signature(s: &mut Session, p: &Value) -> Result<Value> {
+    if text(p, "name").is_none() {
+        need(p, "numerator")?;
+    }
+    let (beats, unit) = signature(p, (0, s.project.beat_unit))?;
     let project = s.edit();
     (project.beats_per_bar, project.beat_unit) = (beats.clamp(1, 32), unit);
+    // The bars before each signature marker are other bars now.
+    project.settle_signatures();
     Ok(json!({"numerator": project.beats_per_bar, "denominator": unit, "bar_ticks": project.bar_ticks()}))
 }
 

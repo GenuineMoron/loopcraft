@@ -44,6 +44,7 @@ pub mod songs;
 pub mod steps;
 mod stretch;
 pub mod templates;
+pub mod tempolane;
 pub mod userpresets;
 pub mod views;
 pub mod workspace;
@@ -85,6 +86,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         autoedit::COMMANDS,
         songs::COMMANDS,
         templates::COMMANDS,
+        tempolane::COMMANDS,
         userpresets::COMMANDS,
         chanstate::COMMANDS,
         patterns::COMMANDS,
@@ -546,7 +548,7 @@ impl Session {
         self.controllers.forget();
         (self.pattern, self.channel, self.insert, self.song_mode, self.loop_range) = (0, 0, 0, false, None);
         // The tool in hand is the user's, not the project's.
-        self.view.arrange = arrange::State { tool: self.view.arrange.tool, ..arrange::State::default() };
+        self.view.arrange = self.view.arrange.kept();
         self.view.rack = steps::State::default();
         autoedit::forget(self);
         warnings.extend(self.load_samples());

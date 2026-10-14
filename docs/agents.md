@@ -136,6 +136,29 @@ them: `jobs.<id>` and `jobs.<id>.cancel` while one runs, then `jobs.done.<id>`,
 `loopcraft-cli` with no arguments prints every subcommand: `commands`, `info`, `run`, `render`,
 `convert`, `mcp`, `control`.
 
+### Time signature and tempo along the song
+
+The project's own signature (`project.beats_per_bar`, `project.beat_unit`; `pattern.timeSignature`)
+is in force from tick 0 and is the one every pattern is written in. A marker of the kind
+`signature` (`project.markers[n]`: `tick`, `name`, `kind`, `numerator`, `denominator`) puts
+another in force from its tick on, which is always a bar line of the signature before it.
+
+| Command | Parameters |
+|---|---|
+| `marker.signature` | `tick?` or `bar?` (1 = the first, as the ruler counts; the playhead when both are omitted), `numerator` (1 to 32), `denominator?` (1, 2, 4, 8, 16 or 32; the one in force there), or `name` (`"7/8"`). It goes to the nearest bar line and replaces a change already there. Answers `marker` (null at the start of the song, where it sets the project's own signature instead), `tick`, `bar`, `numerator`, `denominator` |
+| `marker.set` | `marker`, and for a signature marker `tick?` (the nearest bar line), `numerator?`, `denominator?` or `name?` (`"3/4"`); `kind: "signature"` makes any marker one. Answers `marker`: its place among the markers now |
+| `marker.remove` | `marker` |
+| `playlist.tempoChange` | `tick?` (the playhead), `bpm?` (the tempo there). A point on the tempo automation clip that lies there; with none in the playlist, one is made over the whole song. Answers `automation`, `index`, `tick`, `bpm` |
+| `playlist.editTempo` | Opens the automation editor on the tempo clip, making one first when there is none |
+| `playlist.tempoLane` | `open?`. The lane under the playlist's ruler (`view.arrange.tempo_lane`) |
+
+After any of these, and after a change of the project's signature, the later signature markers
+keep their tick while it is still a bar line and else move on to the next one. The lane's controls
+are `playlist.tempoLane` (the key in the tool strip), `playlist.tempo` (right-click:
+`playlist.tempo.menu.signature`, `.tempo`, `.edit`), `playlist.tempo.signature` (the project's own)
+and `playlist.tempo.signature<marker>` (drag it along the lane to move it by bars, double-click it
+to type a signature, right-click: `playlist.tempo.signature.menu.edit`, `.delete`).
+
 ## Control channel
 
 `loopcraft --control <port>` listens on localhost. One JSON object per line:

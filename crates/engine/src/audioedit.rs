@@ -263,7 +263,7 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
     set_f32(p, "fine", &mut audio.fine, -CLIP_FINE, CLIP_FINE);
     // A stretch is asked for as a factor, or as the length the clip is to have (`name`: what the Fit to bars prompt hands over).
     let bars = num(p, "bars").or_else(|| text(p, "name").and_then(|bars| bars.trim().parse().ok())).filter(|bars| *bars > 0.0);
-    let fit = tick(p, "len").map(f64::from).or(bars.map(|bars| bars * f64::from(s.project.bar_ticks())));
+    let fit = tick(p, "len").map(f64::from).or(bars.map(|bars| bars * f64::from(s.project.bars().at(clip.start).len)));
     if let Some(stretch) = num(p, "stretch").or(fit.map(|fit| f64::from(audio.stretch) * fit / f64::from(len.max(1)))).filter(|stretch| stretch.is_finite()) {
         let was = f64::from(audio.stretch);
         audio.stretch = (stretch as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);

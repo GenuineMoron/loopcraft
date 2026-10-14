@@ -22,6 +22,15 @@ pub struct State {
     pub show: Option<(Tick, Tick)>,
     /// What the pointer does on the grid.
     pub tool: crate::views::Tool,
+    /// Whether the lane of the tempo curve and the signature changes shows under the ruler.
+    pub tempo_lane: bool,
+}
+
+impl State {
+    /// What is the user's and not the project's or a window's: it stays when those go.
+    pub(crate) fn kept(&self) -> State {
+        State { tool: self.tool, tempo_lane: self.tempo_lane, ..State::default() }
+    }
 }
 
 /// Clips cut or copied in the playlist, their starts counted from the start of what was copied,
@@ -111,8 +120,33 @@ pub const COMMANDS: &[Command] = &[
     cmd("playlist.moveTrack", "Move track", "", "", "track, to (index; its clips move with it)", move_track),
     cmd("playlist.zoomFit", "Zoom to fit the song", "", "Ctrl+Shift+F", "", zoom_fit),
     cmd("playlist.zoomSelection", "Zoom to selection", "", "Ctrl+Shift+E", "clips? (indexes; the time selection when omitted)", zoom_selection),
-    cmd("marker.add", "Add time marker", "", "Alt+T", "tick? (the playhead when omitted), name?, kind? (plain|loop|end)", marker_add),
-    cmd("marker.set", "Change time marker", "", "", "marker, name?, tick?, kind? (plain|loop|end)", marker_set),
+    cmd(
+        "marker.add",
+        "Add time marker",
+        "",
+        "Alt+T",
+        "tick? (the playhead when omitted), name?, kind? (plain|loop|end|signature), numerator?, denominator?",
+        marker_add,
+    ),
+    cmd(
+        "marker.set",
+        "Change time marker",
+        "",
+        "",
+        "marker, name?, tick?, kind? (plain|loop|end|signature), numerator? (1–32), denominator? (1, 2, 4, 8, 16 or 32): a signature marker goes to the nearest \
+         bar line, and the ones after it move on to their next bar line when the bars before them change",
+        marker_set,
+    ),
+    cmd(
+        "marker.signature",
+        "Add time signature change",
+        "",
+        "",
+        "tick? or bar? (1 = the first, as the ruler counts; the playhead when both are omitted), numerator (1–32), denominator? (1, 2, 4, 8, 16 or 32; the one in \
+         force there), or name ('7/8'): from the nearest bar line on the song is in that signature; it replaces a change already there, and at the start of the \
+         song it is the project's own signature",
+        marker_signature,
+    ),
     cmd("marker.remove", "Delete time marker", "", "", "marker", marker_remove),
     cmd("marker.next", "Jump to next marker", "", "Alt+Right", "", |s, _| to_marker(s, &json!({"delta": 1}))),
     cmd("marker.prev", "Jump to previous marker", "", "Alt+Left", "", |s, _| to_marker(s, &json!({"delta": -1}))),
@@ -205,6 +239,8 @@ fn ripple(project: &mut Project, from: Tick, to: Tick, gap: Tick) {
     project.clips.extend(tails);
     project.markers.retain(|m| m.tick < from || m.tick >= to);
     project.markers.iter_mut().filter(|m| m.tick >= to).for_each(|m| m.tick = land(m.tick));
+    // A change of time signature that the move took off its bar line goes on to the next.
+    project.settle_signatures();
 }
 
 /// `start` and `end` when the parameters name a range: both or neither, the end after the start.
@@ -536,43 +572,89 @@ fn shift(s: &mut Session, p: &Value, insert: bool) -> Result<Value> {
 
 /// What a marker is asked to be: nothing when the command does not say.
 fn marker_kind(p: &Value) -> Result<Option<MarkerKind>> {
-    let named = |kind: &Value| serde_json::from_value(kind.clone()).map_err(|_| Error::BadParam(format!("kind {kind} is not one of plain, loop, end")));
+    let named =
+        |kind: &Value| serde_json::from_value(kind.clone()).map_err(|_| Error::BadParam(format!("kind {kind} is not one of plain, loop, end, signature")));
     p.get("kind").map(named).transpose()
+}
+
+/// Puts `marker` in its place among the others and answers with where it lies. A signature marker
+/// takes the signature `p` names (else the one it had, else the one in force there), goes to the
+/// nearest bar line and replaces one already on it; the signature markers after it keep their tick
+/// while that is still a bar line and else move on to the next ([`Project::settle_signatures`]).
+/// At the start of the song it is the project's own signature, and no marker.
+fn place_marker(project: &mut Project, mut marker: Marker, p: &Value) -> Result<Option<usize>> {
+    let signature = marker.kind == MarkerKind::Signature;
+    (marker.numerator, marker.denominator) = if signature {
+        let bars = project.bars();
+        let there = *bars.at(marker.tick);
+        let kept = Some((marker.numerator, marker.denominator)).filter(|kept| kept.0 > 0).unwrap_or((there.beats, there.unit));
+        let (beats, unit) = crate::views::signature(p, kept)?;
+        if !(1..=32).contains(&beats) {
+            return Err(Error::BadParam(format!("a bar has 1 to 32 beats, not {beats}")));
+        }
+        marker.tick = bars.round(marker.tick);
+        marker.name = format!("{beats}/{unit}");
+        project.markers.retain(|m| m.kind != MarkerKind::Signature || m.tick != marker.tick);
+        (beats, unit)
+    } else {
+        (0, 0)
+    };
+    let at = marker.tick;
+    project.markers.push(marker);
+    project.markers.sort_by_key(|m| m.tick);
+    project.settle_signatures();
+    Ok(project.markers.iter().position(|m| m.tick == at && (!signature || m.kind == MarkerKind::Signature)))
 }
 
 fn marker_add(s: &mut Session, p: &Value) -> Result<Value> {
     let at = tick(p, "tick").unwrap_or_else(|| playhead(s));
     let kind = marker_kind(p)?.unwrap_or_default();
-    let markers = &mut s.edit().markers;
-    let name = text(p, "name").map_or_else(|| format!("Marker {}", markers.len() + 1), |n| n.chars().take(64).collect());
-    markers.push(Marker { tick: at, name, kind });
-    markers.sort_by_key(|m| m.tick);
-    Ok(json!({"marker": markers.iter().position(|m| m.tick == at)}))
+    let project = s.edit();
+    let name = text(p, "name").map_or_else(|| format!("Marker {}", project.markers.len() + 1), |n| n.chars().take(64).collect());
+    let signature = json!({"numerator": p.get("numerator"), "denominator": p.get("denominator")});
+    Ok(json!({"marker": place_marker(project, Marker { tick: at, name, kind, ..Marker::default() }, &signature)?}))
+}
+
+fn marker_signature(s: &mut Session, p: &Value) -> Result<Value> {
+    let at = match num(p, "bar") {
+        Some(bar) => s.project.bars().bar_tick((bar.clamp(1.0, f64::from(MAX_TICK)) as u32) - 1).min(MAX_TICK),
+        None => tick(p, "tick").unwrap_or_else(|| playhead(s)),
+    };
+    let project = s.edit();
+    let marker = place_marker(project, Marker { tick: at, kind: MarkerKind::Signature, ..Marker::default() }, p)?;
+    let (bars, tick) = (project.bars(), marker.and_then(|i| project.markers.get(i)).map_or(0, |m| m.tick));
+    let there = bars.at(tick);
+    Ok(json!({"marker": marker, "tick": tick, "bar": there.bar_of(tick) + 1, "numerator": there.beats, "denominator": there.unit}))
 }
 
 fn marker_set(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "marker")? as usize;
     let kind = marker_kind(p)?;
-    let markers = &mut s.edit().markers;
-    let marker = markers.get_mut(i).ok_or_else(|| missing("marker", i))?;
+    let project = s.edit();
+    if i >= project.markers.len() {
+        return Err(missing("marker", i));
+    }
+    // Taken out and put back: the bar line a signature marker goes to is one of the song without it.
+    let mut marker = project.markers.remove(i);
     marker.kind = kind.unwrap_or(marker.kind);
-    if let Some(name) = text(p, "name") {
+    if let Some(name) = text(p, "name").filter(|_| marker.kind != MarkerKind::Signature) {
         marker.name = name.chars().take(64).collect();
     }
-    if let Some(at) = tick(p, "tick") {
-        marker.tick = at;
-    }
-    markers.sort_by_key(|m| m.tick);
-    Ok(Value::Null)
+    marker.tick = tick(p, "tick").unwrap_or(marker.tick);
+    // What is typed for a signature marker is its signature ("7/8").
+    let typed = p.get("name").filter(|_| marker.kind == MarkerKind::Signature);
+    let signature = json!({"numerator": p.get("numerator"), "denominator": p.get("denominator"), "name": typed});
+    Ok(json!({"marker": place_marker(project, marker, &signature)?}))
 }
 
 fn marker_remove(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "marker")? as usize;
-    let markers = &mut s.edit().markers;
-    if i >= markers.len() {
+    let project = s.edit();
+    if i >= project.markers.len() {
         return Err(missing("marker", i));
     }
-    markers.remove(i);
+    project.markers.remove(i);
+    project.settle_signatures();
     Ok(Value::Null)
 }
 
@@ -632,6 +714,7 @@ fn project_settings(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(beats) = num(p, "beats_per_bar") {
         project.beats_per_bar = beats.clamp(1.0, 32.0) as u32;
+        project.settle_signatures();
     }
     Ok(json!({"title": project.title, "beats_per_bar": project.beats_per_bar}))
 }
@@ -1089,6 +1172,73 @@ mod tests {
         run(&mut s, "marker.remove", json!({"marker": 0}));
         assert!(s.execute("marker.remove", &json!({"marker": 5})).is_err());
         assert_eq!(s.project.markers.len(), 1);
+    }
+
+    #[test]
+    fn signature_markers_lie_on_bar_lines_and_number_the_bars() {
+        let mut s = Session::default();
+        let signatures =
+            |s: &Session| s.project.markers.iter().filter(|m| m.kind == MarkerKind::Signature).map(|m| (m.tick, m.name.clone())).collect::<Vec<_>>();
+        let bar_of = |s: &Session, tick: u32| s.project.bars().locate(tick).0 + 1;
+        // 4/4, then 3/4 from bar 3, 7/8 from bar 5 and 4/4 again from bar 7.
+        assert_eq!(
+            run(&mut s, "marker.signature", json!({"bar": 3, "numerator": 3})),
+            json!({"marker": 0, "tick": 768, "bar": 3, "numerator": 3, "denominator": 4})
+        );
+        assert_eq!(run(&mut s, "marker.signature", json!({"bar": 5, "name": "7/8"}))["tick"], 1344);
+        assert_eq!(run(&mut s, "marker.signature", json!({"bar": 7, "numerator": 4, "denominator": 4}))["tick"], 2016);
+        assert_eq!(signatures(&s), [(768, "3/4".to_string()), (1344, "7/8".into()), (2016, "4/4".into())]);
+        assert_eq!([0, 767, 768, 1056, 1344, 1680, 2016, 2400].map(|tick| bar_of(&s, tick)), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(s.inspect()["project"]["markers"][1], json!({"tick": 1344, "name": "7/8", "kind": "signature", "numerator": 7, "denominator": 8}));
+        // A tick off the bar line goes to the nearest one of the signature in force there; one already there is replaced.
+        assert_eq!(
+            run(&mut s, "marker.signature", json!({"tick": 1300, "numerator": 5, "denominator": 8})),
+            json!({"marker": 1, "tick": 1344, "bar": 5, "numerator": 5, "denominator": 8})
+        );
+        // The bars after it are shorter now (240 ticks): the 4/4 at 2016 is off the bar line and moves on to the next.
+        assert_eq!(signatures(&s), [(768, "3/4".to_string()), (1344, "5/8".into()), (2064, "4/4".into())]);
+        // Edited through marker.set: another signature, another bar (moved by hand, it goes to the nearest bar line).
+        assert_eq!(run(&mut s, "marker.set", json!({"marker": 1, "name": "9/8"}))["marker"], 1);
+        assert_eq!(signatures(&s)[1], (1344, "9/8".to_string()));
+        assert_eq!(run(&mut s, "marker.set", json!({"marker": 1, "numerator": 7}))["marker"], 1);
+        assert_eq!(
+            signatures(&s)[1..],
+            [(1344, "7/8".to_string()), (2352, "4/4".into())],
+            "which kept its tick while that was a bar line, and moved on when it was not"
+        );
+        assert_eq!(run(&mut s, "marker.set", json!({"marker": 2, "tick": 2100}))["marker"], 2);
+        assert_eq!(signatures(&s)[2], (2016, "4/4".to_string()));
+        // Deleting one re-flows the later ones: 1344 is still a bar line of 3/4, 2016 is not one of 4/4 alone.
+        run(&mut s, "marker.remove", json!({"marker": 1}));
+        assert_eq!(signatures(&s), [(768, "3/4".to_string()), (2208, "4/4".into())], "five bars of 3/4 after 768");
+        run(&mut s, "marker.remove", json!({"marker": 0}));
+        assert_eq!(signatures(&s), [(2304, "4/4".to_string())]);
+        // So does a change of the project's own signature. At the first bar a change is that signature, and no marker.
+        run(&mut s, "pattern.timeSignature", json!({"name": "5/4"}));
+        assert_eq!(signatures(&s), [(2400, "4/4".to_string())]);
+        assert_eq!(run(&mut s, "marker.signature", json!({"bar": 1, "name": "6/8"}))["marker"], Value::Null);
+        assert_eq!((s.project.beats_per_bar, s.project.beat_unit, signatures(&s)), (6, 8, vec![(2592, "4/4".to_string())]));
+        // Any marker can become one, and back; what is no signature is refused and changes nothing.
+        run(&mut s, "marker.add", json!({"tick": 300, "name": "Verse"}));
+        run(&mut s, "marker.set", json!({"marker": 0, "kind": "signature", "numerator": 2, "denominator": 2}));
+        assert_eq!(signatures(&s)[0], (288, "2/2".to_string()));
+        run(&mut s, "marker.set", json!({"marker": 0, "kind": "plain", "name": "Verse"}));
+        assert_eq!((signatures(&s).len(), s.project.markers[0].numerator), (1, 0));
+        let kept = s.project.clone();
+        for bad in [
+            json!({"numerator": 0}),
+            json!({"numerator": 33}),
+            json!({"numerator": 3, "denominator": 3}),
+            json!({"name": "waltz"}),
+            json!({"numerator": 3, "denominator": 64}),
+        ] {
+            assert!(matches!(s.execute("marker.signature", &bad), Err(Error::BadParam(_))), "{bad}");
+        }
+        assert!(std::sync::Arc::ptr_eq(&kept, &s.project));
+        assert_eq!((*s.project).clone().sanitise(), Vec::<String>::new());
+        // A file with a change off the bar line is repaired on the way in.
+        let mut damaged = Project { markers: vec![Marker::signature(100, 3, 4), Marker::signature(100, 9, 5)], ..Project::default() };
+        assert_eq!((damaged.sanitise().len(), damaged.markers.as_slice()), (1, &[Marker { name: "9/5".into(), ..Marker::signature(384, 9, 4) }][..]));
     }
 
     #[test]

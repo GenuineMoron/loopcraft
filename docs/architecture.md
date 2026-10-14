@@ -25,6 +25,17 @@ patterns (notes per channel id), playlist tracks and clips, and the mixer (inser
 slots; insert 0 is the master). Time is in ticks, 96 per quarter note. A step-sequencer step is just
 a note at a sixteenth position on the root key, so the rack and the piano roll edit the same data.
 
+The project has a time signature of its own (`beats_per_bar`, `beat_unit`), in force from tick 0. A
+marker of the kind `signature` changes it from its tick on, which is a bar line of the signature
+before it (`Project::settle_signatures` keeps that so: commands and `sanitise` call it). One
+mapping answers every question about a place in the song, `Project::bars()`
+(`crates/project/src/bars.rs`): the bar and beat at a tick, the tick of a bar, the bar and beat
+length there, the bar lines around it. It is built on each call and kept nowhere in the model; the
+playlist builds it once a frame, the renderer once when a project is staged. A pattern is written
+in the project's own signature wherever its clips lie, so what is inside a pattern (the channel
+rack's steps, the piano roll's bars, a pattern's length) goes by `Project::bar_ticks()` and
+`beat_ticks()` instead.
+
 Instruments and effects are `Plugin { kind, params }`. Each kind has a static table of parameter
 descriptors (id, name, range, default, choices). The generic editor window, the commands, the CLI
 and MCP all address parameters through that table, so adding a parameter is one line. A kind that

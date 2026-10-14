@@ -12,12 +12,12 @@
 
 use egui::{Align2, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use loopcraft_engine::Held;
-use loopcraft_project::{CLIP_GAIN_DB, ClipSource, FadeCurve, MarkerKind, Project, TrackHeight};
+use loopcraft_project::{CLIP_GAIN_DB, ClipSource, FadeCurve, MarkerKind, Project, Section, TrackHeight};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
 use crate::widgets::{self, Icon};
-use crate::{LoopcraftApp, autocurve, focus, rack, snap};
+use crate::{LoopcraftApp, autocurve, focus, rack, snap, tempolane};
 
 const PICK_W: f32 = 124.0;
 const HEAD_W: f32 = 112.0;
@@ -103,6 +103,8 @@ pub(crate) struct View {
     menu: Option<(usize, u32)>,
     /// The gain a clip had as its gain handle was taken hold of: the drag counts from there.
     gain_grab: f32,
+    /// The tempo and signature lane under the ruler.
+    pub(crate) tempo: tempolane::State,
 }
 
 impl Default for View {
@@ -120,6 +122,7 @@ impl Default for View {
             ruler_from: None,
             menu: None,
             gain_grab: 0.0,
+            tempo: tempolane::State::default(),
         }
     }
 }
@@ -227,12 +230,23 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if widgets::strip_button(app, ui, &p, "playlist.follow", key_at(TOOLS.len() as f32 + 0.4), Some(Icon::Follow), follow, hint).clicked() {
         app.exec("options.autoScroll", json!({}));
     }
-    let zooms =
-        [("fit", "FIT", "Zoom to fit the song", "playlist.zoomFit"), ("selection", "SEL", "Zoom to the selected clips or time", "playlist.zoomSelection")];
-    for (n, (name, caption, label, command)) in zooms.into_iter().enumerate() {
+    // The zooms, then the switch of the tempo and signature lane: keys with a caption.
+    let lane_on = app.session.view.arrange.tempo_lane;
+    let captioned = [
+        ("playlist.zoom.fit", "FIT", "Zoom to fit the song", "playlist.zoomFit", false),
+        ("playlist.zoom.selection", "SEL", "Zoom to the selected clips or time", "playlist.zoomSelection", false),
+        (
+            "playlist.tempoLane",
+            "BPM",
+            "Tempo and time signature lane: the tempo along the song and its changes of signature, under the ruler",
+            "playlist.tempoLane",
+            lane_on,
+        ),
+    ];
+    for (n, (id, caption, label, command, on)) in captioned.into_iter().enumerate() {
         let key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.8).min + vec2(36.0 * n as f32, 0.0), vec2(34.0, TOOLS_H - 6.0));
-        let resp = widgets::strip_button(app, ui, &p, &format!("playlist.zoom.{name}"), key, None, false, &widgets::shortcut_hint(label, command));
-        p.text(key.center(), Align2::CENTER_CENTER, caption, font(9.5), t::TEXT());
+        let resp = widgets::strip_button(app, ui, &p, id, key, None, on, &widgets::shortcut_hint(label, command));
+        p.text(key.center(), Align2::CENTER_CENTER, caption, font(9.5), if on { t::TEXT_DARK() } else { t::TEXT() });
         if resp.clicked() {
             app.exec(command, json!({"clips": app.playlist.selected}));
         }
@@ -308,10 +322,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     let ruler = Rect::from_min_max(pos2(picker.right() + HEAD_W, rect.top()), pos2(rect.right(), rect.top() + RULER_H));
+    // The tempo and signature lane lies between the ruler and the grid while it is switched on.
+    let lane = Rect::from_min_size(ruler.left_bottom(), vec2(ruler.width(), if lane_on { tempolane::HEIGHT } else { 0.0 }));
     // The scroll bars run along the foot and the right of the grid.
-    let grid = Rect::from_min_max(ruler.left_bottom(), rect.max - egui::Vec2::splat(SCROLL));
+    let grid = Rect::from_min_max(lane.left_bottom(), rect.max - egui::Vec2::splat(SCROLL));
     let heads = Rect::from_min_max(pos2(picker.right(), grid.top()), grid.left_bottom());
-    let bar = project.bar_ticks();
+    // The bars of the song, each as long as the signature in force there makes it; `bar` is one of
+    // the project's own signature, for what only needs a rough measure.
+    let (bars, bar) = (project.bars(), project.bar_ticks());
     // The top of each track, then the foot of the last.
     let height = |tall: TrackHeight| HEIGHTS.iter().find(|(h, ..)| *h == tall).map_or(TRACK_H, |(.., px)| *px);
     let tops: Vec<f32> = std::iter::once(0.0)
@@ -341,28 +359,33 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let y_of = |track: usize| grid.top() + tops.get(track).copied().unwrap_or(rows_h) - scroll_y;
     let h_of = |track: usize| tops.get(track).zip(tops.get(track + 1)).map_or(TRACK_H, |(top, foot)| foot - top);
     let track_of = |y: f32| tops.partition_point(|top| *top <= y - grid.top() + scroll_y).saturating_sub(1).min(project.tracks.len().saturating_sub(1));
-    // Alt takes edits off the grid.
-    let snap_to = if alt { 1 } else { app.snap_grid(project.beat_ticks(), bar) };
-    // The grid line nearest a pointer position.
-    let nearest = |x: f32| snap(tick_of(x) + snap_to as f32 / 2.0, snap_to);
+    // Alt takes edits off the grid, whose bars and beats are those of the signature in force at the place.
+    let mode = app.session.view.snap;
+    let cell = |s: &Section| if alt { 1 } else { crate::snap_cell(mode, s.beat, s.beat, s.len) };
+    let section = |tick: f32| bars.at(tick.max(0.0) as u32);
+    // The least a clip is dragged to: a cell of the project's own signature.
+    let snap_to = cell(&bars.base);
+    // The grid line at or before a song position, and the one nearest a pointer position.
+    let on_grid = |tick: f32| section(tick).tick + snap(tick - section(tick).tick as f32, cell(section(tick)));
+    let nearest = |x: f32| on_grid(tick_of(x) + cell(section(tick_of(x))) as f32 / 2.0);
 
     // Grid.
     let g = p.with_clip_rect(grid);
     g.rect_filled(grid, 0.0, t::GRID());
-    let first_bar = (scroll / bar as f32).floor().max(0.0) as u32;
-    let bars_visible = (grid.width() / (bar as f32 * ppt)).ceil() as u32 + 1;
     let r = p.with_clip_rect(ruler);
     r.rect_filled(ruler, 0.0, t::RULER());
-    // Thin the bar numbers out when zoomed far out.
-    let label_every = ((36.0 / (bar as f32 * ppt)).ceil() as u32).max(1);
-    for b in first_bar..first_bar + bars_visible {
-        let x = x_of((b * bar) as f32);
+    let (first_bar, last_tick) = (bars.locate(scroll.max(0.0) as u32).0, tick_of(grid.right()).max(0.0) as u32);
+    for (b, from) in (first_bar..u32::MAX).map(|b| (b, bars.bar_tick(b))).take_while(|(_, from)| *from <= last_tick) {
+        let s = bars.at(from);
+        let (x, wide) = (x_of(from as f32), s.len as f32 * ppt);
+        // Thin the bar numbers out when zoomed far out.
+        let label_every = ((36.0 / wide).ceil() as u32).max(1);
         if b / 4 % 2 == 1 {
-            g.rect_filled(Rect::from_min_max(pos2(x, grid.top()), pos2(x_of(((b + 1) * bar) as f32), grid.bottom())), 0.0, t::GRID_ALT());
+            g.rect_filled(Rect::from_min_max(pos2(x, grid.top()), pos2(x + wide, grid.bottom())), 0.0, t::GRID_ALT());
         }
-        if bar as f32 * ppt > 28.0 {
-            for beat in 1..project.beats_per_bar {
-                let bx = x_of((b * bar + beat * project.beat_ticks()) as f32);
+        if wide > 28.0 {
+            for beat in 1..s.beats {
+                let bx = x + (beat * s.beat) as f32 * ppt;
                 g.line_segment([pos2(bx, grid.top()), pos2(bx, grid.bottom())], line(t::GRID_LINE()));
             }
         }
@@ -370,6 +393,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if b % label_every == 0 {
             r.text(pos2(x + 3.0, ruler.center().y), Align2::LEFT_CENTER, (b + 1).to_string(), font(10.0), if b % 4 == 0 { t::TEXT() } else { t::TEXT_DIM() });
         }
+    }
+    if lane_on {
+        let head = Rect::from_min_max(pos2(picker.right(), lane.top()), lane.left_bottom());
+        tempolane::show(app, ui, &project, &bars, &tempolane::Place { lane, head, scroll, ppt });
     }
     // The time selection and the loop region: each a band over the ruler and, fainter, down the grid.
     let time = app.session.view.arrange.time;
@@ -522,7 +549,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         app.register(&format!("playlist.clip{i}"), cr.intersect(grid));
         focus::item(app, ui, egui::Id::new(("playlist.clip", i)), cr.intersect(grid), || {
-            let place = focus::place(clip.start, clip.len, project.bar_ticks());
+            // In the bars of the signature in force where the clip starts.
+            let metre = bars.at(clip.start);
+            let place = focus::place(metre.bar_of(clip.start).saturating_mul(metre.len).saturating_add(metre.offset(clip.start)), clip.len, metre.len);
             (format!("{}, track {}, {place}", clip_name(&project, &clip.source).0, clip.track + 1), app.playlist.selected.contains(&i))
         });
         let (mut name, rgb) = clip_name(&project, &clip.source);
@@ -653,7 +682,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             false if app.session.song_mode => app.transport.tick as f32,
             false => 0.0,
         };
-        let (track, start) = (track_of(pos.y), snap(at, snap_to));
+        let (track, start) = (track_of(pos.y), on_grid(at));
         if app.offer_drop(|payload| payload.on_playlist(track, start)) {
             let landing = Rect::from_min_size(pos2(x_of(start as f32), y_of(track)), vec2((bar as f32 * ppt).max(24.0), h_of(track)));
             p.with_clip_rect(grid).rect_stroke(landing.shrink(1.0), 2.0, Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);
@@ -703,7 +732,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 }
             }
             (None, None) => {
-                app.exec("transport.seek", json!({"tick": snap(tick_of(pos.x), snap_to)}));
+                app.exec("transport.seek", json!({"tick": on_grid(tick_of(pos.x))}));
             }
         }
     }
@@ -714,7 +743,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let clicked_at = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked()).map(|pos| tick_of(pos.x));
     let on_time = clicked_at.is_some_and(|at| time.is_some_and(|(from, to)| at >= from as f32 && at < to as f32));
     if let Some(at) = clicked_at.filter(|_| !on_time) {
-        app.exec("marker.add", json!({"tick": snap(at, snap_to)}));
+        app.exec("marker.add", json!({"tick": on_grid(at)}));
     }
     let open = if on_time {
         Some(egui::SetOpenCommand::Bool(true))
@@ -750,7 +779,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     // Time markers: flags on the ruler, in the colour of what they do. Click to jump there,
     // double-click to rename, right-click for the kind (`playlist.marker.menu.<kind>`) or to delete.
-    for (i, marker) in project.markers.iter().enumerate() {
+    // (A change of time signature is a flag of the tempo and signature lane while that shows.)
+    for (i, marker) in project.markers.iter().enumerate().filter(|(_, m)| !(lane_on && m.kind == MarkerKind::Signature)) {
         let x = x_of(marker.tick as f32);
         if x < ruler.left() - 2.0 || x > ruler.right() {
             continue;
@@ -770,12 +800,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             MarkerKind::Plain => t::ACCENT(),
             MarkerKind::Loop => t::LED(),
             MarkerKind::End => t::RECORD(),
+            MarkerKind::Signature => t::STEP_B_ON(),
         };
         p.rect_filled(flag, 2.0, widgets::tint(color, 0.25 * lit));
         p.line_segment([pos2(x, ruler.top()), pos2(x, grid.bottom())], Stroke::new(1.0, color.gamma_multiply(0.45)));
         p.with_clip_rect(flag).text(flag.left_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, &marker.name, font(9.5), t::TEXT_DARK());
         if resp.double_clicked() {
-            app.ask("Rename marker", &marker.name, "marker.set", json!({"marker": i}));
+            let title = if marker.kind == MarkerKind::Signature { "Time signature" } else { "Rename marker" };
+            app.ask(title, &marker.name, "marker.set", json!({"marker": i}));
         } else if resp.clicked() {
             app.exec("transport.seek", json!({"tick": marker.tick}));
         }
@@ -829,7 +861,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             (Tool::Paint, _) if !ctrl => {
                 // The whole run is one undo step.
                 app.playlist.selected.clear();
-                let (track, start) = (track_of(origin.y), snap(tick_of(origin.x), snap_to));
+                let (track, start) = (track_of(origin.y), on_grid(tick_of(origin.x)));
                 let laid = app.place_clip(track, start, Some(&key));
                 let step = laid.and_then(|clip| app.session.project.clips.get(clip)).map(|c| c.len.max(1));
                 step.map(|step| Drag::Paint { origin: start, step, last: (track, 0) })
@@ -837,8 +869,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             // The pencil on empty space places a clip and keeps hold of it.
             (Tool::Draw, None) if !ctrl => {
                 app.playlist.selected.clear();
-                let clip = app.place_clip(track_of(origin.y), snap(tick_of(origin.x), snap_to), Some(&key));
-                clip.map(|clip| Drag::Move { clip, grab: tick_of(origin.x) - snap(tick_of(origin.x), snap_to) as f32 })
+                let clip = app.place_clip(track_of(origin.y), on_grid(tick_of(origin.x)), Some(&key));
+                clip.map(|clip| Drag::Move { clip, grab: tick_of(origin.x) - on_grid(tick_of(origin.x)) as f32 })
             }
             (Tool::Draw | Tool::Select, Some((i, cr, c))) => {
                 let grab = tick_of(origin.x) - c.start as f32;
@@ -1014,7 +1046,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             (Tool::Draw | Tool::Paint, None) if !ctrl => {
                 app.playlist.selected.clear();
-                app.place_clip(track_of(pos.y), snap(tick_of(pos.x), snap_to), None);
+                app.place_clip(track_of(pos.y), on_grid(tick_of(pos.x)), None);
             }
             _ => {}
         }
@@ -1175,7 +1207,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 dialog = Some(("clipPitch", json!({"clip": i, "transpose": audio.transpose, "fine": audio.fine, "stretch": audio.stretch})));
             }
             if item(ui, "fitBars", "Fit to bars…", true) {
-                dialog = Some(("fitBars", json!({"clip": i, "bars": (clip.len as f32 / bar as f32).round().max(1.0)})));
+                dialog = Some(("fitBars", json!({"clip": i, "bars": (clip.len as f32 / bars.at(clip.start).len as f32).round().max(1.0)})));
             }
             if item(ui, "resetStretch", "Reset stretch", audio.stretched()) {
                 action = Some(("playlist.clipProps", json!({"clip": i, "stretch": 1})));

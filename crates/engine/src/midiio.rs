@@ -657,23 +657,21 @@ fn place(project: &mut Project, parts: Vec<Part>, file: &Source, o: &ImportOptio
     let ours = (project.beats_per_bar, project.beat_unit);
     let mut signatures = smf.time_signatures.iter().map(|s| (s.tick, (u32::from(s.beats), s.unit)));
     let first = signatures.next().map_or((4, 4), |(_, signature)| signature);
-    let fits = (1..=32).contains(&first.0) && BEAT_UNITS.contains(&first.1);
-    if new && fits {
+    let fits = |signature: &(u32, u32)| (1..=32).contains(&signature.0) && BEAT_UNITS.contains(&signature.1);
+    if new && fits(&first) {
         (project.beats_per_bar, project.beat_unit) = first;
     } else if first != ours {
         r.warn(format!("the file is in {}/{}: the project stays in {}/{}", first.0, first.1, ours.0, ours.1));
     }
-    // The project has one signature: where the file's changes, a marker says so.
-    let mut marks: Vec<(u32, String)> = Vec::new();
-    let mut last = first;
-    for (tick, signature) in signatures.filter(|(_, signature)| std::mem::replace(&mut last, *signature) != *signature) {
-        marks.push((tick, format!("{}/{}", signature.0, signature.1)));
-    }
-    if !marks.is_empty() {
-        r.warn(format!("the time signature changes {} times: a project has one, so each change is a marker", marks.len()));
-    }
-    marks.extend(smf.markers.iter().map(|m| (m.tick, if m.name.is_empty() { "Marker".to_string() } else { m.name.chars().take(MAX_NAME).collect() })));
-    marks.sort_by_key(|(tick, _)| *tick);
+    // Where the file's signature changes, a signature marker changes the song's.
+    let mut last = (project.beats_per_bar, project.beat_unit);
+    let (changes, odd): (Vec<_>, Vec<_>) = signatures.partition(|(_, signature)| fits(signature));
+    r.lost("time signatures a project cannot keep", odd.len());
+    let changes = changes.into_iter().filter(|(_, signature)| std::mem::replace(&mut last, *signature) != *signature);
+    let mut marks: Vec<Marker> = changes.map(|(tick, (beats, unit))| Marker::signature(tick, beats, unit)).collect();
+    let named = |m: &midi::Marker| if m.name.is_empty() { "Marker".to_string() } else { m.name.chars().take(MAX_NAME).collect() };
+    marks.extend(smf.markers.iter().map(|m| Marker { tick: m.tick, name: named(m), ..Marker::default() }));
+    marks.sort_by_key(|m| m.tick);
 
     // Channels, each with its notes as its instrument plays them.
     let mut notes: Vec<(u32, Vec<Note>)> = Vec::new();
@@ -768,8 +766,10 @@ fn place(project: &mut Project, parts: Vec<Part>, file: &Source, o: &ImportOptio
 
     r.lost("markers past the most one import adds", marks.len().saturating_sub(MAX_MARKERS));
     made.markers = marks.len().min(MAX_MARKERS);
-    project.markers.extend(marks.into_iter().take(MAX_MARKERS).map(|(tick, name)| Marker { tick: later(tick), name, kind: MarkerKind::Plain }));
+    project.markers.extend(marks.into_iter().take(MAX_MARKERS).map(|m| Marker { tick: later(m.tick), ..m }));
     project.markers.sort_by_key(|m| m.tick);
+    // A change the file makes off the bar line counts from the next one.
+    project.settle_signatures();
     made
 }
 
@@ -865,7 +865,7 @@ fn dialog(s: &mut Session, p: &Value) -> Result<Value> {
 // ---- export ----
 
 /// The tempo at song position `pos`, as playback has it: the stored one unless a tempo clip plays there.
-fn tempo_at(project: &Project, pos: f64) -> f64 {
+pub fn tempo_at(project: &Project, pos: f64) -> f64 {
     let playing = tempo_clips(project).filter_map(|(clip, auto)| {
         let (start, end) = (f64::from(clip.start), f64::from(clip.end()));
         auto.value_at(pos - start + f64::from(clip.offset), project.tempo).filter(|_| pos >= start && pos < end)
@@ -1000,13 +1000,17 @@ fn file_of(project: &Project, pattern: usize, song: bool, single: bool, expand: 
             midi::Track { name: ch.name.clone(), notes, changes: program.into_iter().chain(level).collect(), ..midi::Track::default() }
         })
         .collect();
-    let beats = project.beats_per_bar.clamp(1, 32) as u8;
-    let markers = project.markers.iter().filter(|_| song).map(|m| midi::Marker { tick: m.tick, name: m.name.clone() }).collect();
+    // A pattern is in the project's own signature; the song has every change of it, which is no marker of the file's.
+    let bars = project.bars();
+    let time_signatures =
+        bars.sections().take(if song { usize::MAX } else { 1 }).map(|s| midi::TimeSignature { tick: s.tick, beats: s.beats as u8, unit: s.unit });
+    let markers =
+        project.markers.iter().filter(|m| song && m.kind != MarkerKind::Signature).map(|m| midi::Marker { tick: m.tick, name: m.name.clone() }).collect();
     midi::Smf {
         format: u16::from(!single),
         ppq: PPQ as u16,
         tempos: tempo_map(project, song),
-        time_signatures: vec![midi::TimeSignature { tick: 0, beats, unit: project.beat_unit }],
+        time_signatures: time_signatures.collect(),
         markers,
         tracks,
         ..midi::Smf::default()
