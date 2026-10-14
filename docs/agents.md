@@ -288,6 +288,8 @@ answers `{"id": 1, "ok": true, "result": …}`. The methods are documented at th
 - `ui.click` takes `"double": true` for a double-click: a fader goes to 0 dB, a knob to its default,
   a mixer strip's head, a playlist track's name and a time marker ask for a name, an automation
   clip opens in its editor, a note opens its properties, the title bar maximises the window.
+- `ui.move` puts the pointer over a control or a point without pressing: its hint, a tool's cursor.
+  The headless snapshot example takes `--stdin` to be driven a request at a time the same way.
 - `ui.key` takes `"action": "down"` or `"up"` for a key that is held (a note of the typing keyboard,
   Enter on a drum pad).
 - The keyboard drives the UI as it does for a person (the manual's

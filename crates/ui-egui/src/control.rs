@@ -8,6 +8,7 @@
 //! | `engine.inspect` | | project, selection, transport, view, file state, meters |
 //! | `ui.widgets` | `prefix?` | automation id and rect of every control on screen; `value`, where a control has one, is what a screen reader is told of it (`+3.2 dB` on a fader or a peak read-out, `Position: 5:01:00` on the transport's display, `Voices: 3` in the performance monitor, a knob's setting in its units); `hint: false` on a painted control that shows nothing in the hint bar |
 //! | `ui.click` | `id` or `x`,`y`; `button?` (primary, secondary, middle), `double?`, modifiers | |
+//! | `ui.move` | `id` or `x`,`y` | moves the pointer there without pressing (hover: hints, tool cursors) |
 //! | `ui.drag` | `from`, `to` (each an id or `[x, y]`), `steps?`, `button?`, modifiers | |
 //! | `ui.scroll` | `id` or `x`,`y`; `dx?`, `dy?`, modifiers | |
 //! | `ui.key` | `key` (egui key name), `action?` (press, down, up), modifiers | |
@@ -201,6 +202,11 @@ impl LoopcraftApp {
                         self.synthetic.push(Event::PointerButton { pos, button, pressed, modifiers });
                     }
                 }
+                Ok(json!({"x": pos.x, "y": pos.y}))
+            }
+            "ui.move" => {
+                let pos = self.target(p)?;
+                self.synthetic.push(Event::PointerMoved(pos));
                 Ok(json!({"x": pos.x, "y": pos.y}))
             }
             "ui.drag" => {

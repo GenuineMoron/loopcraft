@@ -889,3 +889,14 @@ fn an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels() {
     assert!(clips.len() == 1 && matches!(clips[0].source, loopcraft_project::ClipSource::Audio { .. }), "{} {clips:?}", rig.app().status);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_move_puts_the_pointer_over_a_control_without_pressing_it() {
+    let mut rig = rig(Session::default());
+    let play = rig.rect("transport.play").center();
+    let reply = rig.send("ui.move", json!({"id": "transport.play"}));
+    assert_eq!((reply["x"].as_f64(), reply["y"].as_f64()), (Some(f64::from(play.x)), Some(f64::from(play.y))));
+    assert_eq!(rig.h.ctx.input(|i| i.pointer.hover_pos()), Some(play));
+    // Hovered, not pressed: the song stands.
+    assert_eq!(rig.send("engine.inspect", json!({}))["transport"]["playing"], json!(false));
+}

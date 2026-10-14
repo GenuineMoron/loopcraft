@@ -3,8 +3,11 @@
 //!
 //! ```text
 //! cargo run -p loopcraft-ui-egui --example snapshot -- [--out ui.png] [--size 1600x900] [--scale 1]
-//!     [--empty] [--script steps.jsonl | --step '<json>']...
+//!     [--empty] [--script steps.jsonl | --step '<json>']... [--stdin]
 //! ```
+//!
+//! With `--stdin` it then keeps reading steps from stdin, one JSON line at a time, answering each on
+//! stdout before reading the next, so a driver script can react to replies (rects from `ui.widgets`).
 //!
 //! Each step is a control-channel request (`{"method":"ui.click","params":{"id":"rack.0.step4"}}`,
 //! see `crates/ui-egui/src/control.rs`), run in order. The extra method
@@ -15,6 +18,7 @@
 //! clock, and moves the playhead of a song that plays by that much. It is the clock of exports and
 //! bounces started from the UI too: they render a slice a frame, and that much more per advance.
 
+use std::io::Write;
 use std::sync::mpsc;
 
 use egui_kittest::Harness;
@@ -45,6 +49,7 @@ fn snap(h: &mut Harness<'_, LoopcraftApp>, path: &str) -> Result<(), String> {
 
 fn run() -> Result<(), String> {
     let (mut out, mut size, mut scale, mut demo, mut steps) = ("ui.png".to_string(), (1600.0, 900.0), 1.0, true, Vec::<Value>::new());
+    let mut interactive = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -57,6 +62,7 @@ fn run() -> Result<(), String> {
             }
             "--scale" => scale = value()?.parse().map_err(|_| "bad --scale")?,
             "--empty" => demo = false,
+            "--stdin" => interactive = true,
             "--step" => steps.push(serde_json::from_str(&value()?).map_err(|e| format!("--step: {e}"))?),
             "--script" => {
                 let path = value()?;
@@ -65,7 +71,7 @@ fn run() -> Result<(), String> {
                     steps.push(serde_json::from_str(line).map_err(|e| format!("{path}: {e}: {line}"))?);
                 }
             }
-            _ => return Err("usage: snapshot [--out ui.png] [--size WxH] [--scale 1] [--empty] [--script f.jsonl | --step json]...".into()),
+            _ => return Err("usage: snapshot [--out ui.png] [--size WxH] [--scale 1] [--empty] [--script f.jsonl | --step json]... [--stdin]".into()),
         }
     }
     let mut session = Session::default();
@@ -81,17 +87,35 @@ fn run() -> Result<(), String> {
         .wgpu()
         .build_eframe(move |_cc| LoopcraftApp::new(session).with_control(rx).with_custom_chrome());
     settle(&mut harness);
-    for step in steps {
+    let mut run_step = |step: Value| -> Result<(), String> {
         let method = step["method"].as_str().unwrap_or_default().to_string();
         let params = step.get("params").cloned().unwrap_or(json!({}));
         if method == "snap" {
-            snap(&mut harness, params["path"].as_str().unwrap_or("snap.png"))?;
-            continue;
+            return snap(&mut harness, params["path"].as_str().unwrap_or("snap.png"));
         }
         let (reply, replies) = mpsc::channel();
         tx.send(ControlRequest { method: method.clone(), params, reply }).map_err(|e| e.to_string())?;
         settle(&mut harness);
         println!("{}", json!({"method": method, "reply": replies.try_recv().unwrap_or(json!({"ok": false, "error": "no reply"}))}));
+        Ok(())
+    };
+    for step in steps {
+        run_step(step)?;
+    }
+    if interactive {
+        // A driver on the other end of a pipe: one step a line, each answered on stdout before the next is read.
+        for line in std::io::stdin().lines() {
+            let line = line.map_err(|e| e.to_string())?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str(&line) {
+                Ok(step) => run_step(step)?,
+                Err(e) => println!("{}", json!({"reply": {"ok": false, "error": format!("not JSON: {e}")}})),
+            }
+            std::io::stdout().flush().map_err(|e| e.to_string())?;
+        }
+        return Ok(());
     }
     snap(&mut harness, &out)
 }
