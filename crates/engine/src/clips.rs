@@ -377,6 +377,40 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_inside_a_fade_shares_the_fade_and_the_level_never_jumps_up() {
+        let (mut s, ch) = session(steady());
+        run(&mut s, "playlist.addClip", json!({"audio": ch, "track": 0, "start": 100, "len": 500}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "fade_in": 200, "fade_out": 200}));
+        let played =
+            |s: &Session| loopcraft_audio::render_offline(s.project.clone(), s.bank(), RATE, loopcraft_audio::PlayMode::Song, 0.0).channels.swap_remove(0);
+        let whole = played(&s);
+        // Inside the fade in: the first part keeps the fade, which it is too short to finish; the second has the 80 ticks left of it.
+        run(&mut s, "playlist.split", json!({"clips": [0], "tick": 220}));
+        assert_eq!(shapes(&s), [(100, 120, 0), (220, 380, 120)]);
+        assert_eq!((fades(&s, 0).0, fades(&s, 0).2, fades(&s, 1).0, fades(&s, 1).2), (200, 0, 80, 200));
+        // Inside the fade out: the second part keeps it, the first has what was left before the cut.
+        run(&mut s, "playlist.split", json!({"clips": [1], "tick": 480}));
+        assert_eq!((fades(&s, 1).0, fades(&s, 1).2, fades(&s, 2).0, fades(&s, 2).2), (80, 80, 0, 200));
+        // A property set on a part leaves the fade it was not asked about as long as it was.
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "curve_in": "sCurve"}));
+        run(&mut s, "playlist.clipProps", json!({"clip": 0, "curve_in": "linear"}));
+        assert_eq!(fades(&s, 0).0, 200);
+        // As heard (a tick is 100 frames): the same up to the first cut, between the fades and from the
+        // second cut on, where each part is at the level the fade had reached. After the first cut and
+        // before the second the level dips (see `arrange::piece`), and is never above what it was,
+        // but for what the first part still rings on by as its note is let go.
+        let cut = played(&s);
+        let frames = |from: usize, to: usize| from * 100 + 50..to * 100 - 50;
+        for same in [frames(0, 220), frames(300, 400), frames(480, 600)] {
+            let apart = same.clone().map(|at| (whole[at] - cut[at]).abs()).fold(0.0, f32::max);
+            assert!(apart < 0.01, "{same:?}: {apart}");
+        }
+        assert!(whole[21_900].abs() > 0.2 && cut[22_100].abs() < whole[22_100].abs() && cut[47_900].abs() < 0.01);
+        let over = whole.iter().zip(&cut).map(|(whole, cut)| cut.abs() - whole.abs()).fold(0.0, f32::max);
+        assert!(over < 0.05, "{over}");
+    }
+
+    #[test]
     fn silence_is_stripped_out_of_a_clip() {
         // Sound for a second, silence for two, sound for one, then a short gap and sound to the end.
         let mut sample = vec![0.5f32; RATE as usize * 6];

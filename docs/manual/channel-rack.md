@@ -31,6 +31,10 @@ Each row is a channel: one instrument. From left to right:
   [piano roll](piano-roll.md) show the same notes. A channel whose notes are longer or on other
   keys shows a miniature of them instead of steps; click it to edit them in the piano roll.
 - The **Swing** knob under the rows delays every second step.
+- From the keyboard a row's steps are one <kbd>Tab</kbd> stop: <kbd>←</kbd> <kbd>→</kbd> go a step,
+  <kbd>Ctrl</kbd>+<kbd>←</kbd> <kbd>→</kbd> a beat, <kbd>Home</kbd> and <kbd>End</kbd> to the row's
+  ends, <kbd>↑</kbd> <kbd>↓</kbd> to the same step of the row above or below, and <kbd>Space</kbd>
+  or <kbd>Enter</kbd> switches the step. See [Keyboard and screen readers](interface.md#keyboard-and-screen-readers).
 
 ## Graph editor
 

@@ -1073,7 +1073,9 @@ impl LoopcraftApp {
             if self.playlist.claims(ctx, id) {
                 continue;
             }
-            let kept = if typing { !shortcut.modifiers.command } else { focused && !focus::passes(&shortcut) };
+            // (A canvas has nothing for Space to press: there it plays, as it does with nothing focused.)
+            let own = focused && !focus::passes(&shortcut) && !(self.focus.on_canvas() && shortcut.logical_key == egui::Key::Space);
+            let kept = if typing { !shortcut.modifiers.command } else { own };
             if kept || !ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
                 continue;
             }
@@ -1264,7 +1266,7 @@ impl LoopcraftApp {
         let on = session.checked(c.id).or_else(|| session.controllers.checked(c.id)).or_else(|| loopcraft_engine::workspace::checked(c.id)) == Some(true);
         let tweaked = session.controllers.last_tweaked.as_ref().filter(|_| c.id == "tools.lastTweaked").map(|tweak| format!("{label}: {}", tweak.label));
         let button = egui::Button::new(tweaked.as_deref().unwrap_or(label)).shortcut_text(prefs::shortcut_of(c.id)).selected(on);
-        widgets::menu_entry(self, ui, "menu", c.id, button, true)
+        widgets::menu_entry(self, ui, "menu", c.id, label, button, true)
     }
 
     /// File ▸ Recent (`menu.file.sub.recent`): the projects last opened or saved, newest first
@@ -1283,7 +1285,7 @@ impl LoopcraftApp {
                 let lettering = |color| egui::TextFormat { font_id: t::font(13.0), color, ..Default::default() };
                 label.append(&name, 0.0, lettering(if there { t::TEXT() } else { t::TEXT_DIM() }));
                 label.append(if there { folder.as_ref() } else { "no longer there" }, 12.0, lettering(t::TEXT_DIM()));
-                if widgets::menu_entry(self, ui, "menu.file.recent", &n.to_string(), egui::Button::new(label), true) {
+                if widgets::menu_entry(self, ui, "menu.file.recent", &n.to_string(), &name, egui::Button::new(label), true) {
                     chosen = Some((json!({"index": n}), there));
                 }
             }
@@ -1295,7 +1297,7 @@ impl LoopcraftApp {
                 chosen = Some((json!({"clear": true}), false));
             }
         });
-        self.register("menu.file.sub.recent", entry.response.rect);
+        widgets::submenu(self, ui, "menu.file.sub.recent", "Recent", &entry.response);
         chosen
     }
 
@@ -1348,7 +1350,7 @@ impl LoopcraftApp {
                                         }
                                     }
                                 });
-                                self.register(&format!("{id}.sub.{}", widgets::menu_id(sub)), entry.response.rect);
+                                widgets::submenu(self, ui, &format!("{id}.sub.{}", widgets::menu_id(sub)), sub, &entry.response);
                             }
                             Some(_) => {}
                         }
@@ -1375,6 +1377,7 @@ impl LoopcraftApp {
                     }
                 });
                 self.register(id, bar.response.rect);
+                self.focus.entry(&bar.response, title, focus::Menu::Bar);
             }
         });
         if let Some(id) = chosen {

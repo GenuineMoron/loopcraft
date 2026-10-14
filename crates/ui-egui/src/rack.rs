@@ -12,6 +12,7 @@ use loopcraft_engine::{Session, steps};
 use loopcraft_project::{ClipSource, Note, Project, ROOT_KEY, STEP};
 use serde_json::json;
 
+use crate::focus::Cell;
 use crate::theme::{self as t, font};
 use crate::widgets::{self, Icon};
 use crate::{FileDialog, LoopcraftApp, PluginTarget, mixer};
@@ -333,11 +334,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // open menu belongs to a control that has to stay, wherever it is scrolled to: then all are kept.
     let cull = ui.ctx().dragged_id().is_none() && !egui::Popup::is_any_open(ui.ctx());
     let hidden = |r: Rect| cull && !panel.intersects(r);
+    // To the keyboard a row is two Tab stops, its controls and its steps, and the rows together
+    // are two grids: the arrows go along a row and to the same place in the rows beside it. The
+    // cell the keyboard is on, or is sent to, is laid out wherever it is scrolled to.
+    let (controls, stepped) = (egui::Id::new("rack.controls"), egui::Id::new("rack.steps"));
     for (row, (i, ch)) in rows.iter().filter_map(|&i| Some((i, project.channels.get(i)?))).enumerate() {
         let cy = slot_y(row) + ROW / 2.0;
-        if hidden(Rect::from_x_y_ranges(rect.x_range(), cy - ROW..=cy + ROW)) {
+        if hidden(Rect::from_x_y_ranges(rect.x_range(), cy - ROW..=cy + ROW)) && !app.focus.keeps(controls, None, row) && !app.focus.keeps(stepped, None, row) {
             continue;
         }
+        let control = |col: usize| Cell::at(controls, col, row).stop(controls.with(row));
         if row > 0 {
             let y = cy - ROW / 2.0;
             p.line_segment([pos2(rect.left() + 6.0, y), pos2(rect.right() - 6.0, y)], egui::Stroke::new(1.0, egui::Color32::from_black_alpha(34)));
@@ -350,6 +356,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // To a screen reader every control of a row leads with the channel's name.
         let named = |what: &str| format!("{}, {what}", ch.name);
         widgets::access(app, ui, resp.id, |node| node.set_label(named("audible")));
+        app.focus.cell(ui, resp.id, control(0));
         if resp.clicked() {
             app.exec("channel.set", json!({"channels": targets(i), "muted": !ch.muted}));
         }
@@ -360,6 +367,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let key = app.drag_key(&id("pan"));
             app.exec("channel.set", json!({"channel": i, "pan": v * 2.0 - 1.0, "drag": key}));
         }
+        app.focus.cell(ui, egui::Id::new(id("pan")), control(1).slider());
         widgets::access(app, ui, egui::Id::new(id("pan")), |node| {
             node.set_label(named("panning"));
             node.set_value(mixer::pan_reading(ch.pan));
@@ -369,6 +377,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let key = app.drag_key(&id("volume"));
             app.exec("channel.set", json!({"channel": i, "volume": v, "drag": key}));
         }
+        app.focus.cell(ui, egui::Id::new(id("volume")), control(2).slider());
         widgets::access(app, ui, egui::Id::new(id("volume")), |node| {
             node.set_label(named("volume"));
             node.set_value(format!("{:.0}%", ch.volume * 100.0));
@@ -376,8 +385,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         mixer::target_menu(app, ui, &id("volume"), json!({"type": "channel-volume", "channel": ch.id}));
 
         let route = cell(72.0, 24.0, 18.0);
-        let resp =
-            widgets::hit(app, ui, &id("insert"), route, Sense::click_and_drag(), "Target mixer track: drag up or down, or turn the wheel; — is the master");
+        // (The box answers a little beyond its drawing: there is that much room around it.)
+        let hint = "Target mixer track: drag up or down, or turn the wheel; — is the master";
+        let resp = widgets::hit(app, ui, &id("insert"), route.expand(1.0), Sense::click_and_drag(), hint);
+        app.focus.cell(ui, resp.id, control(3));
         widgets::lcd(&p, route, &if ch.insert == 0 { "—".to_string() } else { ch.insert.to_string() }, 10.0, t::TEXT(), Align2::CENTER_CENTER);
         // The wheel over the box moves a track a notch, and is kept from scrolling the rack.
         let turned = |input: &mut egui::InputState| {
@@ -406,6 +417,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let name = cell(100.0, 112.0, 22.0);
         let hint = "Channel: click to open the instrument, drag up or down to move it, right-click for more";
         let resp = widgets::hit(app, ui, &id("name"), name, Sense::click_and_drag(), hint);
+        app.focus.cell(ui, resp.id, control(4));
         widgets::access(app, ui, resp.id, |node| node.set_label(format!("{}, channel {}", ch.name, i + 1)));
         widgets::button_face(&p, name, &resp, t::RACK_BUTTON(), false);
         p.rect_filled(Rect::from_min_size(name.min, vec2(4.0, name.height())), egui::CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 }, t::rgb_of(ch.color));
@@ -454,7 +466,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 ui.separator();
                 new_group = widgets::menu_item(app, ui, &menu, "newGroup", "New group…", true);
             });
-            app.register(&format!("{menu}.group"), entry.response.rect);
+            widgets::submenu(app, ui, &format!("{menu}.group"), "Move to group", &entry.response);
             for (label, command, params) in [
                 ("", "", json!(null)),
                 ("Piano roll", "view.pianoRoll", json!({"open": true})),
@@ -513,7 +525,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
         let select = cell(215.0, 6.0, 20.0);
         let hint = "Channel selector: click to select, Ctrl+click to add or take away, Shift+click up to here, right-click for all";
-        let resp = widgets::hit(app, ui, &id("select"), select, Sense::click(), hint);
+        // The light is narrow; what answers is all the room between the name and the steps.
+        let resp = widgets::hit(app, ui, &id("select"), cell(212.0, STEPS_X - 212.0, 20.0), Sense::click(), hint);
+        app.focus.cell(ui, resp.id, control(5));
         widgets::access(app, ui, resp.id, |node| {
             node.set_label(named("selected"));
             node.set_toggled(selected.contains(&i).into());
@@ -548,7 +562,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if let Some(mask) = step_mask(notes) {
             for step in 0..steps {
                 let r = cell(beats.x(step), 13.0, 20.0);
-                if hidden(r.expand(3.0)) {
+                if hidden(r.expand(3.0)) && !app.focus.keeps(stepped, Some(step as usize), row) {
                     continue;
                 }
                 let on = mask >> step & 1 == 1;
@@ -560,8 +574,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     Sense::click(),
                     "Step: click or drag across to switch on, with the right button to switch off",
                 );
+                app.focus.cell(ui, resp.id, Cell::at(stepped, step as usize, row).stop(stepped.with(row)).stride(beats.beat));
+                // "Kick, channel 1, step 5", of 16, on or off.
                 widgets::access(app, ui, resp.id, |node| {
                     node.set_label(format!("{}, channel {}, step {}", ch.name, i + 1, step + 1));
+                    node.set_position_in_set(step as usize + 1);
+                    node.set_size_of_set(steps as usize);
                     node.set_toggled(on.into());
                 });
                 let color = match (on, beats.alt(step)) {
@@ -584,6 +602,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         } else {
             let r = Rect::from_min_max(cell(STEPS_X, 0.0, 22.0).min, pos2(rect.right() - 8.0, cy + 11.0));
             let resp = widgets::hit(app, ui, &id("notes"), r, Sense::click(), "Click to edit these notes in the piano roll");
+            app.focus.cell(ui, resp.id, Cell::at(stepped, 0, row).stop(stepped.with(row)));
             widgets::sunken(&p, r, 2.0, t::INSET());
             mini_notes(&p, r.shrink(2.0), &project, pattern, Some(ch.id), t::rgb_of(ch.color).gamma_multiply(1.4));
             if resp.clicked() {
@@ -692,7 +711,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let bars = project.pattern_len(pattern) / project.bar_ticks().max(1);
     let set = project.patterns.get(pattern).map_or(0, |pat| pat.bars);
     let bars_label = |bars: u32| format!("{bars} bar{}", if bars == 1 { "" } else { "s" });
-    let length = Rect::from_center_size(pos2(rect.left() + WIDTH / 2.0 + 64.0, rect.bottom() - 16.0), vec2(64.0, 18.0));
+    let length = Rect::from_center_size(pos2(rect.left() + WIDTH / 2.0 + 64.0, rect.bottom() - 16.0), vec2(64.0, widgets::MIN_HIT));
     let hint = "Pattern length: click for the next of auto, 1, 2, 4 and 8 bars; right-click to choose. Auto follows the notes";
     let resp = widgets::hit(app, ui, "rack.length", length, Sense::click(), hint);
     let shown_as = if set == 0 { format!("Auto {bars}") } else { bars_label(bars) };

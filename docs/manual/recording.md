@@ -27,8 +27,9 @@ recording was checked against a scripted clock; what needs a device was not.
 
 ## Step entry
 
-1. Put the transport in pattern mode (<kbd>L</kbd>) and arm **Record**.
-2. Switch on **Options ▸ Step edit**.
+1. Put the transport in pattern mode (<kbd>L</kbd>) and arm **Record**
+   (<kbd>Shift</kbd>+<kbd>R</kbd>).
+2. Switch on **Options ▸ Step edit** (<kbd>Ctrl</kbd>+<kbd>E</kbd>).
 3. Play a note: it is written at the step cursor, one snap step long, and the cursor moves on.
    <kbd>.</kbd> (full stop) enters a rest.
 
@@ -36,7 +37,7 @@ A click on the piano roll's ruler places the cursor. Nothing has to be playing.
 
 ## Recording notes
 
-1. Pattern mode, select the channel, arm **Record**, press Play.
+1. Pattern mode, select the channel, arm **Record** (<kbd>Shift</kbd>+<kbd>R</kbd>), press Play.
 2. Play. The notes land in the looping pattern, on the grid.
 3. Stop. The take is one undo step. **Tools ▸ Macros ▸ Cancel recording** throws the take away
    instead.

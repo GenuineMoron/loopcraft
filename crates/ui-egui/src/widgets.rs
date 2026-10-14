@@ -72,7 +72,8 @@ where
 
 /// A tool window as all of them are: a fixed size, a title bar with a close button, kept on the
 /// workspace, starting `at`. Returns whether it stays open: its close button closes it, and so
-/// does Escape while it is the window in front ([`LoopcraftApp::escaped`]).
+/// does Escape while it is the window in front ([`LoopcraftApp::escaped`]). On a workspace too
+/// small for it (a large interface scale, a small app window) its body scrolls.
 pub fn window(
     app: &mut LoopcraftApp,
     ctx: &egui::Context,
@@ -85,16 +86,45 @@ pub fn window(
 ) -> bool {
     let mut open = true;
     app.focus.window(id);
-    egui::Window::new(title)
-        .id(id)
-        .open(&mut open)
-        .default_pos(at)
-        .constrain_to(workspace)
-        .collapsible(false)
-        .resizable(false)
-        .frame(frame)
-        .show(ctx, |ui| body(app, ui));
+    // What the window measures with its body whole, and what of that is not body: known from the
+    // frame before, so a window scrolls from its second frame on.
+    let sized = id.with("sized");
+    let (whole, around) = ctx.data(|d| d.get_temp::<(egui::Vec2, egui::Vec2)>(sized)).unwrap_or_default();
+    let room = (workspace.size() - around).max(egui::Vec2::splat(MIN_HIT));
+    let scrolls = whole.x > workspace.width() || whole.y > workspace.height();
+    let mut window = egui::Window::new(title).id(id).open(&mut open).default_pos(at).constrain_to(workspace).collapsible(false).resizable(false).frame(frame);
+    if scrolls {
+        // (A window keeps the size its body once had: it is told to give it up.)
+        window = window.max_size(workspace.size());
+    }
+    let shown = window.show(ctx, |ui| {
+        if !scrolls {
+            return ui.scope(|ui| body(app, ui)).response.rect.size();
+        }
+        // (Its bars are solid ones that stay in sight: they are all that says there is more.)
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        egui::ScrollArea::both().max_width(room.x).max_height(room.y).show(ui, |ui| body(app, ui)).content_size
+    });
+    if let Some((outer, Some(inner))) = shown.map(|shown| (shown.response.rect.size(), shown.inner)) {
+        // (Scrolling, the window is smaller than its body: the measure of the rest is kept.)
+        let around = if scrolls { around } else { outer - inner };
+        ctx.data_mut(|d| d.insert_temp(sized, (inner + around, around)));
+    }
     open && !app.escaped(ctx, id)
+}
+
+/// A read-out that is no control: registered as `id` so that agents find it, and told to
+/// assistive technology as a line of text, `name` and the `value` it shows. `hint` says what it
+/// measures.
+pub fn readout(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, name: &str, value: &str, hint: &str) {
+    let resp = hit(app, ui, id, rect, Sense::hover(), hint);
+    access(app, ui, resp.id, |node| {
+        // (Text that is no control's name is a label, and a label's text is its value.)
+        node.set_role(Role::Label);
+        node.set_bounds(focus::bounds(rect));
+        node.clear_label();
+        node.set_value(format!("{name}: {value}"));
+    });
 }
 
 /// A hint that names the shortcut of the command `id` as the user has it bound: `Undo (Ctrl+Z)`,
@@ -109,22 +139,27 @@ pub fn shortcut_hint(label: &str, id: &str) -> String {
 /// An entry of an open menu that agents can click as `<menu>.<item>`; choosing it closes the
 /// menu. Greyed out unless `enabled`.
 pub fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str, enabled: bool) -> bool {
-    menu_entry(app, ui, menu, item, egui::Button::new(label), enabled)
+    menu_entry(app, ui, menu, item, label, egui::Button::new(label), enabled)
 }
 
-/// [`menu_item`] for an entry that is more than its label: `button` is drawn as it comes.
-pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, button: egui::Button<'_>, enabled: bool) -> bool {
+/// [`menu_item`] for an entry that is more than its label: `button` is drawn as it comes, and
+/// `label` is what the keyboard finds it by.
+pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str, button: egui::Button<'_>, enabled: bool) -> bool {
     let button = ui.add_enabled(enabled, button);
     app.register_in(ui, &format!("{menu}.{item}"), button.rect);
     access(app, ui, button.id, |node| node.set_role(Role::MenuItem));
-    // A menu opened from the keyboard: the keyboard is on its first entry.
-    if enabled && app.focus.enters_menu() {
-        button.request_focus();
-    }
+    app.focus.entry(&button, label, focus::Menu::Item);
     if button.clicked() {
         ui.close();
     }
     button.clicked()
+}
+
+/// The entry `entry` of an open menu opens a submenu (it is what `Ui::menu_button` gave back
+/// there): registers it as `id`, and tells the keyboard of it.
+pub fn submenu(app: &mut LoopcraftApp, ui: &Ui, id: &str, label: &str, entry: &Response) {
+    app.register_in(ui, id, entry.rect);
+    app.focus.entry(entry, label, focus::Menu::Sub);
 }
 
 /// A menu label as the item part of its automation id: `Rotate left` → `rotateLeft`.
@@ -168,6 +203,8 @@ pub fn color_menu(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, current: Rgb,
         for (k, rgb) in SWATCHES.iter().enumerate() {
             let r = Rect::from_min_size(grid.min + vec2((k % 6) as f32, (k / 6) as f32) * 24.0, vec2(20.0, 20.0));
             let resp = hit(app, ui, &format!("{menu}.color{k}"), r, Sense::click(), hint);
+            // To the keyboard the swatches are the entries of this menu, one after the other.
+            app.focus.entry(&resp, "", focus::Menu::Item);
             button_face(ui.painter(), r, &resp, t::rgb_of(*rgb), false);
             if *rgb == current {
                 ui.painter().circle_filled(r.center(), 2.5, Color32::WHITE);
@@ -178,7 +215,7 @@ pub fn color_menu(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, current: Rgb,
             }
         }
     });
-    app.register(&format!("{menu}.color"), entry.response.rect);
+    submenu(app, ui, &format!("{menu}.color"), "Color", &entry.response);
     picked
 }
 
@@ -604,9 +641,7 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
         for (n, name) in options.iter().enumerate() {
             let item = ui.selectable_label(current == Some(n), *name);
             app.register_in(ui, &format!("{id}.{n}"), item.rect);
-            if app.focus.enters_menu() {
-                item.request_focus();
-            }
+            app.focus.entry(&item, name, focus::Menu::Item);
             if item.clicked() {
                 picked = Some(n);
                 ui.close();

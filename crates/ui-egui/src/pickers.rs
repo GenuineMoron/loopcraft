@@ -167,7 +167,9 @@ fn in_use(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: Tool) {
     });
 }
 
-/// How busy the audio thread is, what it is playing through, and where the effects are.
+/// How busy the audio thread is, what it is playing through, and where the effects are. Each
+/// read-out is registered (`performance.load`, `.peak`, `.voices`, `.output`, `.contended`,
+/// `.allocations`), so that it can be pointed at, and read by a screen reader.
 fn performance(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
     let (load, voices, rate) = (app.heard.load, app.heard.voices, app.heard.sample_rate);
     let p = ui.painter().clone();
@@ -181,23 +183,51 @@ fn performance(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
 
     // The load as a bar: green with room to spare, amber when it gets tight, red when blocks arrive late.
     let color = |load: f32| if load >= 1.0 { t::RECORD() } else { widgets::mix(t::METER_LOW(), t::METER_HIGH(), (load - 0.5) * 2.0) };
-    let (bar, read_out) = next("Audio load").split_left_right_at_x(area.right() - 48.0);
+    let line = next("Audio load");
+    let average = format!("{:.0}%", load.average * 100.0);
+    widgets::readout(
+        app,
+        ui,
+        "performance.load",
+        line,
+        "Audio load",
+        &average,
+        "Audio load: the share of its time the engine takes to make the sound; the mark is the peak",
+    );
+    let (bar, read_out) = line.split_left_right_at_x(area.right() - 48.0);
     let groove = bar.shrink2(vec2(0.0, 7.0));
     widgets::sunken(&p, groove, 2.0, t::FADER_SLOT());
     let inner = groove.shrink(1.5);
     let x_of = |load: f32| inner.left() + inner.width() * load.clamp(0.0, 1.0);
     p.rect_filled(Rect::from_min_max(inner.min, pos2(x_of(load.average), inner.bottom())), 1.0, color(load.average));
     p.vline(x_of(load.peak), inner.y_range(), egui::Stroke::new(1.5, color(load.peak)));
-    p.text(read_out.right_center(), Align2::RIGHT_CENTER, format!("{:.0}%", load.average * 100.0), t::display(12.0), t::TEXT());
+    p.text(read_out.right_center(), Align2::RIGHT_CENTER, average, t::display(12.0), t::TEXT());
 
     let block_ms = load.block as f32 * 1000.0 / rate.max(1.0);
     let output = if load.block == 0 { format!("{rate:.0} Hz") } else { format!("{rate:.0} Hz, {} frames ({block_ms:.1} ms)", load.block) };
     // The last two stand still on a healthy engine once it is warm: a block the callback could not
     // render because the renderer was held, and memory asked for on the render path, can each be heard.
-    let counts = [("Contended blocks", load.contended), ("Allocation events", load.allocations)].map(|(caption, count)| (caption, count.to_string()));
-    for (caption, value) in [("Peak load", format!("{:.0}%", load.peak * 100.0)), ("Voices", voices.to_string()), ("Output", output)].into_iter().chain(counts)
-    {
-        widgets::lcd(&p, next(caption), &value, 12.0, t::TEXT(), Align2::LEFT_CENTER);
+    let read_outs = [
+        ("peak", "Peak load", format!("{:.0}%", load.peak * 100.0), "Peak load: the most a block has taken; at 100% it came late and can be heard"),
+        ("voices", "Voices", voices.to_string(), "Voices: the notes and audio clips sounding now"),
+        ("output", "Output", output, "Output: the device's sample rate and the size of the blocks it asks for"),
+        (
+            "contended",
+            "Contended blocks",
+            load.contended.to_string(),
+            "Contended blocks: blocks left silent because the engine was held; it stands still on a healthy engine",
+        ),
+        (
+            "allocations",
+            "Allocation events",
+            load.allocations.to_string(),
+            "Allocation events: memory asked for while making sound; it stands still once the engine is warm",
+        ),
+    ];
+    for (id, caption, value, hint) in read_outs {
+        let line = next(caption);
+        widgets::lcd(&p, line, &value, 12.0, t::TEXT(), Align2::LEFT_CENTER);
+        widgets::readout(app, ui, &format!("performance.{id}"), line, caption, &value, hint);
     }
 
     let project = app.session.project.clone();

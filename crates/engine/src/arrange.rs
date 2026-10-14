@@ -175,10 +175,18 @@ pub(crate) fn cut(project: &mut Project, i: usize, cuts: &[Tick]) -> Vec<usize> 
 
 /// The part of a clip that lies in the song from `from` to `to`, if any. What is cut away is cut
 /// from the source as well (the rest plays what it played), and takes the fade at its end with it.
+/// A cut inside a fade leaves each side its share: the part that keeps the clip's end keeps the
+/// whole fade (too short to finish it, it stops at the level the fade had reached there), and the
+/// other part gets what is left of the fade, which so ends when it did.
+/// shortcut: that other part fades from (or to) silence, not from the level the fade had reached,
+/// so the level steps at the cut; give `AudioProps` a level to fade from if that is heard.
 pub(crate) fn piece(clip: &Clip, from: Tick, to: Tick) -> Option<Clip> {
     let (start, end) = (clip.start.max(from), clip.end().min(to));
-    let fade = |len: Tick, whole: bool| if whole { len } else { 0 };
-    let audio = AudioProps { fade_in: fade(clip.audio.fade_in, start == clip.start), fade_out: fade(clip.audio.fade_out, end == clip.end()), ..clip.audio };
+    let audio = AudioProps {
+        fade_in: clip.audio.fade_in.saturating_sub(start - clip.start),
+        fade_out: clip.audio.fade_out.saturating_sub(clip.end().saturating_sub(end)),
+        ..clip.audio
+    };
     (end > start).then(|| Clip { start, len: end - start, offset: clip.offset.saturating_add(start - clip.start).min(MAX_TICK), audio, ..clip.clone() })
 }
 

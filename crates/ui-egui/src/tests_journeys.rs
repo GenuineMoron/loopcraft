@@ -709,26 +709,112 @@ fn journey_6_the_keyboard_alone() {
     rig.key("Enter");
     assert!(!rig.app().session.view.welcome && rig.app().session.project.channels.len() == 4);
 
-    // A beat by keys: Tab walks the controls in the order they are laid out and Enter presses
-    // the one it is on. The kick's first step, then every fourth (each four Tabs on).
+    // A beat by keys: Ctrl+F6 goes from panel to panel, Tab walks the controls of one in the
+    // order they are laid out (a row of the rack is two stops: its controls, then its steps) and
+    // Enter presses the one the keyboard is on. The kick's first step, then every fourth: Ctrl+Right is a beat on.
     let focused = |rig: &Rig, id: &str| rig.h.ctx.memory(|m| m.focused()) == Some(egui::Id::new(id));
-    let mut tabs = 0;
+    // (The entries of a menu are egui's own widgets: the one with the keyboard is known by its place.)
+    let on = |rig: &Rig| {
+        let rect = rig.h.ctx.memory(|m| m.focused()).and_then(|id| rig.h.ctx.read_response(id)).map(|resp| resp.rect);
+        rig.app().last_widgets.iter().rev().find(|(_, of)| Some(*of) == rect).map(|(id, _)| id.clone()).unwrap_or_default()
+    };
+    let mut keys = 0;
+    while !focused(&rig, "panel.channelRack.tab") {
+        chord(&mut rig, "ctrl", "F6");
+        keys += 1;
+        assert!(keys < 8, "Ctrl+F6 never reaches the channel rack");
+    }
     while !focused(&rig, "rack.0.step0") {
-        jab(&mut rig, "ui.key", json!({"key": "Tab"}), 2);
-        tabs += 1;
-        assert!(tabs < 400, "Tab never reaches the rack's steps");
+        rig.key("Tab");
+        keys += 1;
+        assert!(keys < 16, "Tab never reaches the rack's steps");
     }
     for step in [0, 4, 8, 12] {
-        assert!(focused(&rig, &format!("rack.0.step{step}")), "four Tabs on is step {step}");
+        assert!(focused(&rig, &format!("rack.0.step{step}")), "a beat on is step {step}");
         rig.key("Enter");
-        for _ in 0..4 {
-            jab(&mut rig, "ui.key", json!({"key": "Tab"}), 2);
+        chord(&mut rig, "ctrl", "ArrowRight");
+    }
+    assert_eq!(steps(&rig, 0, 0), [0, 4, 8, 12], "{keys} keys to the first step");
+    // The hat's steps are the same Tab stop two rows down: every second step, by the arrows alone.
+    rig.key("Home");
+    for _ in 0..2 {
+        rig.key("ArrowDown");
+    }
+    for _ in 0..12 {
+        rig.key("ArrowLeft");
+    }
+    for step in [0, 2, 4, 6] {
+        assert!(focused(&rig, &format!("rack.2.step{step}")), "two steps on is step {step}");
+        rig.key("Space");
+        rig.key("ArrowRight");
+        rig.key("ArrowRight");
+    }
+    assert_eq!(steps(&rig, 0, 2), [0, 2, 4, 6]);
+    // The row's own menu opens on its name with Shift+F10: the steps turn a place to the right.
+    rig.key("Tab");
+    chord(&mut rig, "shift", "Tab");
+    chord(&mut rig, "shift", "Tab");
+    for _ in 0..5 {
+        rig.key("ArrowRight");
+    }
+    assert!(focused(&rig, "rack.2.select"));
+    rig.key("ArrowLeft");
+    chord(&mut rig, "shift", "F10");
+    assert_eq!(on(&rig), "rack.2.menu.rename");
+    rig.key("R");
+    rig.key("R");
+    assert_eq!(on(&rig), "rack.2.menu.rotateRight");
+    rig.key("Enter");
+    assert!(!rig.has("rack.2.menu.rotateRight") && steps(&rig, 0, 2) == [1, 3, 5, 7], "{:?} {}", steps(&rig, 0, 2), rig.app().status);
+    chord(&mut rig, "ctrl", "Z");
+
+    // What has no control in reach has a key or a menu. Record is armed by its key.
+    rig.key("Escape");
+    chord(&mut rig, "shift", "R");
+    assert!(rig.app().session.live.armed, "Shift+R arms Record");
+    chord(&mut rig, "shift", "R");
+    assert!(!rig.app().session.live.armed);
+    // The menu bar: F10 puts the keyboard on it, the arrows go along it and into a menu, a letter
+    // goes to an entry, Enter chooses it. Options > Step edit, and off again by its key.
+    rig.key("F10");
+    assert_eq!(on(&rig), "menu.file");
+    for _ in 0..5 {
+        rig.key("ArrowRight");
+    }
+    assert_eq!(on(&rig), "menu.options");
+    rig.key("ArrowDown");
+    assert!(rig.has("menu.options.stepEdit") && on(&rig).starts_with("menu.options."), "{}", on(&rig));
+    for _ in 0..4 {
+        if on(&rig) != "menu.options.stepEdit" {
+            rig.key("S");
         }
     }
-    assert_eq!(steps(&rig, 0, 0), [0, 4, 8, 12], "{tabs} Tabs to the first step");
-    // SKIPPED STEP (no keyboard path, see the report): the menu bar does not open from the
-    // keyboard, so what has no shortcut of its own (arming Record, the Options and Tools menus,
-    // a row's menu in the rack) is out of a keyboard's reach.
+    assert_eq!(on(&rig), "menu.options.stepEdit");
+    rig.key("Enter");
+    assert!(rig.app().session.record.step_edit && !rig.has("menu.options.stepEdit") && on(&rig) == "menu.options", "{}", on(&rig));
+    chord(&mut rig, "ctrl", "E");
+    assert!(!rig.app().session.record.step_edit, "Ctrl+E is Step edit");
+    // Tools is the next menu: its Macros are a submenu (Right goes in, Escape comes out), and the
+    // riff machine opens from it and closes by Escape.
+    rig.key("ArrowRight");
+    rig.key("ArrowDown");
+    rig.key("M");
+    assert_eq!(on(&rig), "menu.tools.sub.macros");
+    rig.key("ArrowRight");
+    assert_eq!(on(&rig), "menu.transport.cancelRecording");
+    rig.key("Escape");
+    assert!(on(&rig) == "menu.tools.sub.macros" && !rig.has("menu.transport.cancelRecording") && rig.has("menu.tools.riffMachine"), "{}", on(&rig));
+    rig.key("R");
+    assert_eq!(on(&rig), "menu.tools.riffMachine");
+    rig.key("Enter");
+    assert!(rig.app().session.view.composer.riff.is_some(), "{}", rig.app().status);
+    rig.key("Escape");
+    assert!(rig.app().session.view.composer.riff.is_none());
+    // Alt with a menu's letter opens it at once; Escape closes it.
+    chord(&mut rig, "alt", "V");
+    assert!(rig.has("menu.view.mixer"));
+    rig.key("Escape");
+    assert!(!rig.has("menu.view.mixer"));
 
     // Transport by keys: Space plays and stops (once Escape has taken the keys back from the
     // step that had them), L is pattern/song, F4 a new pattern, Ctrl+Z undoes it.
@@ -1026,6 +1112,78 @@ fn journey_7_window_management_at_three_sizes_in_three_themes() {
     kinds.sort_unstable();
     kinds.dedup();
     assert!(faults.is_empty(), "{} layout faults, {} of a kind:\n{}\nthe first: {:?}", faults.len(), kinds.len(), kinds.join("\n"), faults.first());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn tool_windows_and_dialogs_fit_a_1920x1080_window_at_twice_the_interface_scale() {
+    let (mut rig, dir) = start("scaled", |session| {
+        // (As the app starts: with the browser taking its part of the window.)
+        session.view.browser = true;
+        let wave = (0..8000).map(|i| (i as f32 * 0.02).sin() * 0.5).collect();
+        session.add_sample("pad.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![wave] });
+    });
+    // An interface scale of 200% in a 1920×1080 window leaves half as many points to lay out in.
+    let size = egui::vec2(960.0, 540.0);
+    resize(&mut rig, size.x, size.y);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size).expand(0.5);
+    let pad = rig.run("channel.add", json!({"kind": "sampler", "name": "Pad", "sample": "pad.wav"}))["channel"].as_u64().unwrap();
+    rig.run("automation.add", json!({"target": {"type": "channel-volume", "channel": project(&rig).channels[0].id}}));
+    // Each window alone: it is on the screen whole, and so is every control of it that is not
+    // scrolled out of sight, where the pointer takes hold of it.
+    let mut faults = Vec::new();
+    let mut check = |rig: &mut Rig, what: &str, prefix: &str| {
+        rig.frames(4);
+        let all: Vec<String> = rig.app().last_widgets.iter().filter(|(id, _)| id.starts_with(prefix)).map(|(id, _)| id.clone()).collect();
+        let cut: Vec<String> = controls(rig, &[prefix]).into_iter().filter(|(_, rect)| !screen.contains(rect.center())).map(|(id, _)| id).collect();
+        if all.is_empty() || !cut.is_empty() {
+            faults.push(format!("{what}: {} controls, cut off by the window: {cut:?}", all.len()));
+        }
+        let windows = rig.h.ctx.memory(|m| {
+            let shown = m.layer_ids().filter(|layer| layer.order == egui::Order::Middle && m.areas().is_visible(layer));
+            shown.filter_map(|layer| m.area_rect(layer.id)).collect::<Vec<_>>()
+        });
+        for window in windows.into_iter().filter(|window| !screen.contains_rect(*window)) {
+            faults.push(format!("{what}: its window hangs off the screen: {window:?}"));
+        }
+        // What is out of sight is scrolled to with the wheel over the window: to its far corner, here.
+        let hidden = |rig: &Rig| all.iter().filter(|id| rig.app().out_of_sight(id)).cloned().collect::<Vec<_>>();
+        let (before, over) = (hidden(rig), controls(rig, &[prefix]).first().map(|(_, rect)| rect.center()));
+        if let (false, Some(over)) = (before.is_empty(), over) {
+            rig.send("ui.scroll", json!({"x": over.x, "y": over.y, "dx": -4000, "dy": -4000}));
+            if before.iter().all(|id| rig.app().out_of_sight(id)) {
+                faults.push(format!("{what}: {before:?} stay out of sight when the window is scrolled"));
+            }
+        }
+    };
+    chord(&mut rig, "ctrl", "R");
+    check(&mut rig, "export", "export.");
+    rig.key("Escape");
+    for tool in crate::pianotools::TOOLS {
+        crate::pianotools::open(rig.h.state_mut(), tool.id, &json!({}));
+        check(&mut rig, tool.id, "piano.dialog");
+        rig.key("Escape");
+        assert!(rig.app().session.view.piano.dialog.is_none(), "Escape closes the {} dialog", tool.id);
+    }
+    for (item, prefix) in [("tools.riffMachine", "riff."), ("tools.chordProgression", "chords.")] {
+        menu(&mut rig, "tools", item);
+        check(&mut rig, item, prefix);
+        rig.key("Escape");
+    }
+    rig.run("audio.edit", json!({"channel": pad}));
+    check(&mut rig, "the audio editor", "audioedit.");
+    rig.key("Escape");
+    rig.run("automation.edit", json!({"automation": 0}));
+    check(&mut rig, "the automation editor", "autoedit.");
+    rig.key("Escape");
+    for (bar, item, prefix) in
+        [("options", "options.general", "settings."), ("help", "help.welcome", "welcome."), ("view", "view.performanceMonitor", "performance.")]
+    {
+        menu(&mut rig, bar, item);
+        check(&mut rig, item, prefix);
+        rig.key("Escape");
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

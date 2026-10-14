@@ -50,7 +50,8 @@ channel's notes in the pattern with block chords.
 **View ▸ Plugin performance monitor** shows the audio load and its peak, the voices sounding, the
 output's sample rate, two counters that should stay at zero (blocks the engine had to skip because
 the interface held it, and allocations on the audio path), and how many effects each mixer track
-carries.
+carries. Point at a read-out and the hint bar says what it measures; a screen reader reads each as
+a line ("Voices: 12").
 
 ![The performance monitor](images/performance-monitor.png)
 

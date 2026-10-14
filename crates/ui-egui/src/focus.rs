@@ -16,21 +16,37 @@
 //!   default;
 //! - **menus**: Shift+F10 opens the focused control's right-click menu, and a menu or a tool
 //!   window opened from the keyboard takes the focus, which goes back to what opened it when it
-//!   closes; Tab with nothing focused goes back to the control the keyboard was last on.
+//!   closes; Tab with nothing focused goes back to the control the keyboard was last on;
+//! - **the menu bar**: F10 puts the keyboard on it and Alt with a menu's first letter opens that
+//!   menu (unless a command is bound to the combination: Alt+T adds a marker until it is
+//!   rebound). In an open menu Up and Down walk the entries, Home and End go to its ends, a
+//!   letter goes to the next entry that begins with it, Right opens a submenu (or the next menu
+//!   of the bar), Left closes one (or opens the menu before), Escape closes one level;
+//! - **grids** ([`Cell`]): the steps of a rack row, a row's own controls and the drum pads are each
+//!   one Tab stop that remembers where the keyboard was in it. The arrows walk the cells (Ctrl+Left
+//!   and Ctrl+Right a beat of steps, Home and End to the ends of the row); the mixer's strips are
+//!   walked the same way, each control staying a Tab stop. A knob or a fader in a grid is turned by Up and Down only: Left and
+//!   Right go on to the cell beside it, Tab and Shift+Tab step off it;
+//! - **canvases** ([`Focus::canvas`]): the grids of the piano roll and the playlist have a cursor
+//!   of their own, moved and used by the keys listed there.
 //!
 //! **The rule for keys.** A control that has the focus keeps only the bare keys it answers to
 //! itself: Space and Enter press it, Tab and the arrows move from it or adjust it, Home, End and
 //! Delete set it, Escape lets it go. Every other shortcut runs as always and the typing keyboard
 //! plays on, since a letter is never a control's: one stray Tab must not silence the transport.
 //! A text field that is typed in keeps everything but the shortcuts with Ctrl. Escape (or a click
-//! anywhere else) lets go of the focus and gives Space and the rest back.
+//! anywhere else) lets go of the focus and gives Space and the rest back. Two things with the
+//! keyboard take more, and say so: an open menu takes the bare letters (they jump to its
+//! entries), and a canvas takes the keys of its cursor ([`CANVAS_KEYS`], with any modifier) but
+//! leaves Space to the transport, since it has nothing to press.
 //!
 //! What a screen reader hears is written into egui's AccessKit tree by `hit` ([`describe`]) and
 //! refined by the helpers and call sites that know more ([`crate::widgets::access`]). All of it
 //! runs only while assistive technology is listening: egui builds no tree otherwise.
 
 use egui::accesskit::{self, Action, ActionData, Role};
-use egui::{Event, Id, Key, Modifiers, Rect, Response, Ui};
+use egui::containers::menu::SubMenu;
+use egui::{Event, FocusDirection, Id, Key, LayerId, Modifiers, Popup, Rect, Response, Ui};
 
 use crate::LoopcraftApp;
 use crate::theme as t;
@@ -78,6 +94,78 @@ struct Scope {
     seen: bool,
 }
 
+/// A cell of a grid of controls: where it is, so that the arrows find its neighbours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cell {
+    grid: Id,
+    /// The cells that are one Tab stop between them; none for a cell that is a Tab stop itself.
+    stop: Option<Id>,
+    col: i32,
+    row: i32,
+    /// The columns Ctrl+Left and Ctrl+Right go.
+    stride: i32,
+    /// A knob or a fader: Up and Down turn it and stay on it.
+    slider: bool,
+}
+
+impl Cell {
+    pub fn at(grid: Id, col: usize, row: usize) -> Self {
+        Cell { grid, stop: None, col: col as i32, row: row as i32, stride: 1, slider: false }
+    }
+
+    /// One Tab stop with the other cells of `stop`.
+    pub fn stop(self, stop: Id) -> Self {
+        Cell { stop: Some(stop), ..self }
+    }
+
+    pub fn stride(self, columns: u32) -> Self {
+        Cell { stride: columns.max(1) as i32, ..self }
+    }
+
+    pub fn slider(self) -> Self {
+        Cell { slider: true, ..self }
+    }
+}
+
+/// Where an arrow sends the keyboard in a grid: from one cell towards another, and the nearest
+/// cell to that laid out so far.
+struct Go {
+    grid: Id,
+    from: (i32, i32),
+    to: (i32, i32),
+    best: Option<(i64, Id)>,
+}
+
+/// What an entry of a menu is to the keyboard.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Menu {
+    Item,
+    /// It opens a submenu.
+    Sub,
+    /// A title of the menu bar.
+    Bar,
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    id: Id,
+    layer: LayerId,
+    /// Its top left corner: the entries of a menu are walked as they are read, not as they were registered.
+    at: egui::Pos2,
+    kind: Menu,
+    letter: Option<char>,
+    enabled: bool,
+}
+
+/// The keys a canvas with the keyboard takes, with whatever modifiers are held.
+pub const CANVAS_KEYS: [Key; 11] =
+    [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::Insert, Key::Delete, Key::Backspace, Key::Plus, Key::Equals, Key::Minus];
+
+/// The Tab stops whose last cell is remembered.
+const KEPT: usize = 64;
+/// More columns than a grid has: Home and End go that far, and land on the row's ends.
+const FAR: i32 = 1 << 20;
+
 #[derive(Default)]
 pub struct Focus {
     /// Assistive technology is listening this frame: egui builds its tree, and the controls
@@ -101,16 +189,52 @@ pub struct Focus {
     /// inside: a docked panel); unset while the keyboard is on no painted control.
     window: Option<Id>,
     home: Option<Option<Id>>,
-    /// A menu opened from the keyboard: its first entry takes the focus.
-    menu: bool,
     scopes: Vec<Scope>,
-    /// The opener of a window or menu that closed last frame.
-    restore: Option<Id>,
+    /// The opener of a window or menu that has just closed, and the frames it is still kept for:
+    /// what had the keyboard in there (a menu's entry that was chosen) is gone a frame or two later.
+    restore: Option<(Id, u8)>,
     /// The control the keyboard is to go back to: that opener, or where it last was. Asked of
     /// egui as assistive technology asks ([`Focus::wanted`]).
     want: Option<Id>,
     /// Where the ring goes: the focused control's layer, clip and rect.
     ring: Option<(egui::LayerId, Rect, Rect)>,
+    /// The control the ring was last drawn around.
+    pub(crate) ringed: Option<Id>,
+    /// The cell the keyboard was on when the frame began, the one it is found on as the frame is
+    /// laid out, and the Tab stop it was in the frame before.
+    on: Option<(Id, Cell)>,
+    here: Option<(Id, Cell)>,
+    stop_was: Option<Id>,
+    /// Where this frame's arrow sends it.
+    go: Option<Go>,
+    /// Tab was pressed this frame, and the frame before.
+    tab: bool,
+    tabbed: bool,
+    /// The Tab stop this frame's Tab leaves (backwards, if so), whether the focused cell has been
+    /// laid out yet, and the last control before it that is no part of the stop.
+    leave: Option<(Id, bool)>,
+    passed: bool,
+    before: Option<Id>,
+    /// The first and the last control laid out that are no part of that stop.
+    round: Option<(Id, Id)>,
+    /// The focusable control laid out last, until it is known whether it is a cell.
+    pending: Option<Id>,
+    /// The Tab stop the keyboard has come into by Tab and the cell of it that takes it (the first,
+    /// when there is none): noted in one frame, acted on in the next.
+    enter_next: Option<(Id, Option<Id>)>,
+    enter_stop: Option<(Id, Option<Id>)>,
+    /// The cell each Tab stop was last left on.
+    kept: Vec<(Id, Id)>,
+    /// The entries of the menu bar and of the open menus, this frame and last.
+    entries: Vec<Entry>,
+    entries_last: Vec<Entry>,
+    /// Frames a menu that opens is still waited for: its first entry takes the focus.
+    enter_menu: u8,
+    /// The canvas that has the keyboard, the one that says it has while the frame is laid out,
+    /// and the keys taken for it.
+    canvas: Option<Id>,
+    canvas_next: Option<Id>,
+    keys: Vec<(Modifiers, Key)>,
 }
 
 fn popup() -> Id {
@@ -119,7 +243,7 @@ fn popup() -> Id {
 
 /// What the events of a frame ask of a slider: the keys of the one that has the keyboard, or a
 /// request from assistive technology, which names its own.
-fn asked(input: &egui::InputState, at: Option<Id>) -> Option<(accesskit::NodeId, Nudge)> {
+fn asked(input: &egui::InputState, at: Option<Id>, sideways: bool) -> Option<(accesskit::NodeId, Nudge)> {
     let (mut by, mut set) = (0.0, None);
     for event in &input.events {
         match event {
@@ -133,6 +257,8 @@ fn asked(input: &egui::InputState, at: Option<Id>) -> Option<(accesskit::NodeId,
                         1.0
                     };
                 match key {
+                    // (In a grid Left and Right go to the cell beside the slider.)
+                    Key::ArrowLeft | Key::ArrowRight if !sideways => {}
                     Key::ArrowUp | Key::ArrowRight => by += step,
                     Key::ArrowDown | Key::ArrowLeft => by -= step,
                     Key::Home => set = Some(Nudge::Min),
@@ -164,7 +290,15 @@ impl Focus {
         let at = ctx.memory(|m| m.focused());
         // What a closed window or menu left the keyboard on went with it: back to what opened it.
         // (When the keyboard is somewhere that is still there, it stays.)
-        self.want = self.restore.take().filter(|_| at.is_none());
+        self.want = None;
+        if let Some((opener, frames)) = self.restore.take() {
+            if at.is_none() {
+                self.want = Some(opener);
+            } else if frames > 0 {
+                self.restore = Some((opener, frames - 1));
+                ctx.request_repaint();
+            }
+        }
         // Tab with nothing focused: back to where the keyboard last was, if that is still there.
         let tab = at.is_none() && ctx.input(|i| i.key_pressed(Key::Tab) && !i.modifiers.command && !i.modifiers.alt);
         if let Some(last) = self.last.filter(|last| tab && ctx.read_response(*last).is_some()) {
@@ -177,10 +311,45 @@ impl Focus {
         if self.home.take() == Some(None) && self.at.is_some() && at.is_none() {
             ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         }
+        // (Escape has taken the keyboard off the entry of a menu it was on before anyone could ask: it is still that entry's key.)
+        let in_menu = at.or(self.at.filter(|_| ctx.input(|i| i.key_pressed(Key::Escape))));
         self.arrived = at != self.at;
         self.at = at;
         self.last = at.or(self.last);
-        self.nudge = ctx.input(|i| asked(i, at));
+        let was = self.here.take();
+        self.stop_was = was.and_then(|(_, cell)| cell.stop);
+        self.on = was.filter(|(id, _)| Some(*id) == at);
+        self.enter_stop = self.enter_next.take();
+        (self.go, self.leave, self.passed, self.before, self.pending, self.round) = (None, None, false, None, None, None);
+        let tab = ctx.input(|i| {
+            i.events.iter().find_map(|event| match event {
+                Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.alt => Some(modifiers.shift),
+                _ => None,
+            })
+        });
+        self.tabbed = std::mem::replace(&mut self.tab, tab.is_some());
+        std::mem::swap(&mut self.entries, &mut self.entries_last);
+        self.entries.clear();
+        self.canvas = self.canvas_next.take().filter(|id| Some(*id) == at);
+        self.keys.clear();
+        if let Some(entry) = self.entries_last.iter().copied().find(|entry| Some(entry.id) == in_menu) {
+            self.menu_keys(ctx, entry);
+        } else if self.canvas.is_some() {
+            // The keys of its cursor are the canvas's whatever is held with them: no shortcut gets them.
+            let keys = &mut self.keys;
+            ctx.input_mut(|i| {
+                i.events.retain(|event| match event {
+                    Event::Key { key, pressed: true, modifiers, .. } if CANVAS_KEYS.contains(key) => {
+                        keys.push((*modifiers, *key));
+                        false
+                    }
+                    _ => true,
+                });
+            });
+        } else if let Some((_, cell)) = self.on {
+            self.grid_keys(ctx, cell, tab);
+        }
+        self.nudge = ctx.input(|i| asked(i, at, !self.on.is_some_and(|(_, cell)| cell.slider)));
         self.panels_last = std::mem::take(&mut self.panels);
         self.entering = false;
         for scope in &mut self.scopes {
@@ -225,6 +394,10 @@ impl Focus {
 
     /// Called by [`crate::widgets::hit`] for every painted control.
     pub fn control(&mut self, ui: &Ui, resp: &Response) {
+        if let Some(before) = self.pending.take() {
+            self.stop_seen(ui.ctx(), before, None);
+        }
+        self.pending = Some(resp.id).filter(|_| self.leave.is_some() && resp.sense.is_focusable());
         if self.entering && resp.sense.is_focusable() {
             self.entering = false;
             resp.request_focus();
@@ -248,10 +421,258 @@ impl Focus {
         Some(Event::AccessKitActionRequest(accesskit::ActionRequest { action: Action::Focus, target_node, target_tree: accesskit::TreeId::ROOT, data: None }))
     }
 
-    /// Whether a menu was just opened from the keyboard and waits for its first entry: asked by
-    /// the entry, which then takes the focus.
-    pub fn enters_menu(&mut self) -> bool {
-        std::mem::take(&mut self.menu)
+    /// A focusable control that is laid out while a Tab stop is being left: one of the stop's
+    /// own cells is passed over, and the first that is not takes the keyboard (going back, the
+    /// last one before the stop). With none there, the keyboard goes round at the frame's end.
+    fn stop_seen(&mut self, ctx: &egui::Context, id: Id, stop: Option<Id>) {
+        let Some((leaving, back)) = self.leave else { return };
+        let to = if stop == Some(leaving) {
+            self.passed |= self.at == Some(id);
+            self.before.filter(|_| back && self.passed)
+        } else {
+            self.round = Some((self.round.map_or(id, |(first, _)| first), id));
+            if back && !self.passed {
+                self.before = Some(id);
+            }
+            Some(id).filter(|_| !back && self.passed)
+        };
+        if let Some(to) = to {
+            self.leave = None;
+            ctx.memory_mut(|m| m.request_focus(to));
+        }
+    }
+
+    /// The control `id`, just registered through [`crate::widgets::hit`], is a cell of a grid.
+    pub fn cell(&mut self, ui: &Ui, id: Id, cell: Cell) {
+        let ctx = ui.ctx();
+        if self.pending.take_if(|pending| *pending == id).is_some() {
+            self.stop_seen(ctx, id, cell.stop);
+        }
+        if self.at == Some(id) {
+            self.here = Some((id, cell));
+            if let Some(stop) = cell.stop {
+                let kept = self.kept.iter().find(|(of, _)| *of == stop).map(|(_, cell)| *cell);
+                // Come into the stop by Tab: on to the cell it was last left on, or its first.
+                if self.arrived && self.tabbed && self.stop_was != Some(stop) && kept != Some(id) {
+                    self.enter_next = Some((stop, kept));
+                    ctx.request_repaint();
+                } else if kept != Some(id) {
+                    self.kept.retain(|(of, _)| *of != stop);
+                    self.kept.push((stop, id));
+                    if self.kept.len() > KEPT {
+                        self.kept.remove(0);
+                    }
+                }
+            }
+        }
+        if self.enter_stop.is_some_and(|(stop, kept)| cell.stop == Some(stop) && kept.is_none_or(|kept| kept == id)) {
+            self.enter_stop = None;
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+        if let Some(go) = self.go.as_mut().filter(|go| go.grid == cell.grid) {
+            let (across, down) = (i64::from(cell.col) - i64::from(go.to.0), i64::from(cell.row) - i64::from(go.to.1));
+            // Along a row the cell nearest to where the arrow points, which at the row's end is the
+            // one it is on; up or down the nearest row that way, and in it the nearest column.
+            let that_way = if go.to.1 == go.from.1 { down == 0 } else { (cell.row - go.from.1).signum() == (go.to.1 - go.from.1).signum() };
+            let apart = down.abs() * 4096 + across.abs();
+            if that_way && go.best.is_none_or(|(best, _)| apart < best) {
+                go.best = Some((apart, id));
+            }
+        }
+    }
+
+    /// Whether the cell at `row` (and `col`, if one is meant) of `grid` has the keyboard or is
+    /// where an arrow sends it: such a one is laid out even when it is scrolled out of sight.
+    pub fn keeps(&self, grid: Id, col: Option<usize>, row: usize) -> bool {
+        let is = |at: (i32, i32)| at.1 == row as i32 && col.is_none_or(|col| col as i32 == at.0);
+        self.on.is_some_and(|(_, cell)| cell.grid == grid && is((cell.col, cell.row))) || self.go.as_ref().is_some_and(|go| go.grid == grid && is(go.to))
+    }
+
+    /// The column of `grid` an arrow sends the keyboard to this frame: a grid that scrolls its
+    /// columns itself brings it into sight before laying them out.
+    pub fn heading(&self, grid: Id) -> Option<usize> {
+        self.go.as_ref().filter(|go| go.grid == grid).and_then(|go| usize::try_from(go.to.0).ok())
+    }
+
+    /// What the keys ask of a grid with the keyboard on `cell`: Tab leaves its Tab stop as one, an
+    /// arrow goes to a neighbour (unless the cell is a slider that the arrow turns).
+    fn grid_keys(&mut self, ctx: &egui::Context, cell: Cell, tab: Option<bool>) {
+        if let (Some(back), Some(stop)) = (tab, cell.stop) {
+            // egui's own Tab would go to the next cell of the stop.
+            ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
+            self.leave = Some((stop, back));
+            return;
+        }
+        let arrow = ctx.input(|i| {
+            i.events.iter().find_map(|event| match event {
+                Event::Key { key, pressed: true, modifiers, .. } if !modifiers.alt && !modifiers.shift => {
+                    let by = if modifiers.command { cell.stride } else { 1 };
+                    match key {
+                        Key::ArrowLeft => Some((-by, 0)),
+                        Key::ArrowRight => Some((by, 0)),
+                        Key::ArrowUp if !cell.slider => Some((0, -1)),
+                        Key::ArrowDown if !cell.slider => Some((0, 1)),
+                        // (The ends of the row: the nearest cell to far away.)
+                        Key::Home if !cell.slider => Some((-FAR, 0)),
+                        Key::End if !cell.slider => Some((FAR, 0)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+        });
+        if let Some((across, down)) = arrow {
+            // egui's own arrows go to whatever is nearest on screen.
+            ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
+            self.go =
+                Some(Go { grid: cell.grid, from: (cell.col, cell.row), to: (cell.col.saturating_add(across), cell.row.saturating_add(down)), best: None });
+        }
+    }
+
+    /// An entry of the menu bar or of an open menu was laid out as `resp`, lettered `label`.
+    pub fn entry(&mut self, resp: &Response, label: &str, kind: Menu) {
+        let letter = label.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_ascii_uppercase());
+        self.entries.push(Entry { id: resp.id, layer: resp.layer_id, at: resp.rect.min, kind, letter, enabled: resp.enabled() });
+    }
+
+    /// Opens the menu of the bar's title `title` with the keyboard on its first entry, closing
+    /// whichever menu is open.
+    fn open_bar(&mut self, ctx: &egui::Context, title: Entry) {
+        if let Some(resp) = ctx.read_response(title.id) {
+            Popup::open_id(ctx, Popup::default_response_id(&resp));
+        }
+        ctx.memory_mut(|m| m.request_focus(title.id));
+        self.enter_menu = 3;
+        ctx.request_repaint();
+    }
+
+    /// What the keys ask of the menus with the keyboard on the entry `on` (see the module's list).
+    fn menu_keys(&mut self, ctx: &egui::Context, on: Entry) {
+        let key = ctx.input(|i| {
+            i.events.iter().find_map(|event| match event {
+                Event::Key { key, pressed: true, modifiers, .. } if !modifiers.any() => Some(*key),
+                _ => None,
+            })
+        });
+        let Some(key) = key else { return };
+        let all = self.entries_last.clone();
+        let bars: Vec<Entry> = all.iter().copied().filter(|entry| entry.kind == Menu::Bar).collect();
+        // The entries of the menu the keyboard is in, the entry that opened it if it is a submenu,
+        // and the menu of the bar that is open.
+        let mut level: Vec<Entry> = if on.kind == Menu::Bar {
+            bars.clone()
+        } else {
+            all.iter().copied().filter(|entry| entry.layer == on.layer && entry.kind != Menu::Bar && entry.enabled).collect()
+        };
+        level.sort_by(|a, b| (a.at.y, a.at.x).partial_cmp(&(b.at.y, b.at.x)).unwrap_or(std::cmp::Ordering::Equal));
+        let parent = all.iter().copied().find(|entry| entry.kind == Menu::Sub && SubMenu::id_from_widget_id(entry.id) == on.layer.id);
+        let open = bars.iter().position(|bar| ctx.read_response(bar.id).is_some_and(|resp| Popup::is_id_open(ctx, Popup::default_response_id(&resp))));
+        let step = |of: &[Entry], from: Option<usize>, by: isize| {
+            let count = of.len() as isize;
+            from.filter(|_| count > 0).and_then(|from| of.get((from as isize + by).rem_euclid(count) as usize)).copied()
+        };
+        let at = level.iter().position(|entry| entry.id == on.id);
+        let focus = |entry: Option<Entry>| {
+            if let Some(entry) = entry {
+                ctx.memory_mut(|m| m.request_focus(entry.id));
+            }
+        };
+        // Pressed as assistive technology presses: a submenu's own entry opens and closes it.
+        let press = |entry: Entry| {
+            let request =
+                accesskit::ActionRequest { action: Action::Click, target_node: entry.id.accesskit_id(), target_tree: accesskit::TreeId::ROOT, data: None };
+            ctx.input_mut(|i| i.events.push(Event::AccessKitActionRequest(request)));
+        };
+        let mut used = true;
+        match (on.kind, key) {
+            (Menu::Bar, Key::ArrowLeft | Key::ArrowRight) => {
+                let to = step(&bars, at, if key == Key::ArrowLeft { -1 } else { 1 });
+                match (open, to) {
+                    (Some(_), Some(to)) => self.open_bar(ctx, to),
+                    _ => focus(to),
+                }
+            }
+            (Menu::Bar, Key::ArrowDown | Key::ArrowUp) => self.open_bar(ctx, on),
+            (Menu::Bar, _) => used = false,
+            (_, Key::ArrowDown) => focus(step(&level, at, 1)),
+            (_, Key::ArrowUp) => focus(step(&level, at, -1)),
+            (_, Key::Home) => focus(level.first().copied()),
+            (_, Key::End) => focus(level.last().copied()),
+            (Menu::Sub, Key::ArrowRight | Key::Enter | Key::Space) => {
+                let inside = SubMenu::id_from_widget_id(on.id);
+                match all.iter().copied().filter(|entry| entry.layer.id == inside && entry.enabled).min_by(|a, b| a.at.y.total_cmp(&b.at.y)) {
+                    // Open already (the pointer is on it): the keyboard goes in.
+                    Some(first) if key == Key::ArrowRight => focus(Some(first)),
+                    _ => {
+                        // (Enter and Space press it themselves.)
+                        if key == Key::ArrowRight {
+                            press(on);
+                        }
+                        self.enter_menu = 3;
+                        used = key == Key::ArrowRight;
+                    }
+                }
+            }
+            // (An arrow with nowhere to go stays in the menu: it is not egui's to go wandering with.)
+            (_, Key::ArrowRight) => step(&bars, open, 1).into_iter().for_each(|next| self.open_bar(ctx, next)),
+            (_, Key::ArrowLeft | Key::Escape) if parent.is_some() => {
+                focus(parent);
+                parent.into_iter().for_each(press);
+            }
+            (_, Key::ArrowLeft) => step(&bars, open, -1).into_iter().for_each(|before| self.open_bar(ctx, before)),
+            // A letter goes to the next entry that begins with it, and is no shortcut and no note
+            // while the keyboard is in a menu.
+            (_, key) => match key.name().chars().next().filter(|_| key.name().len() == 1) {
+                Some(letter) => focus((1..=level.len() as isize).filter_map(|by| step(&level, at, by)).find(|entry| entry.letter == Some(letter))),
+                None => used = false,
+            },
+        }
+        if used {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+            ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
+            ctx.request_repaint();
+        }
+    }
+
+    /// F10, and Alt with a letter. With no letter: puts the keyboard on the first title of the
+    /// menu bar, or takes it off the menus when it is on them. With one: opens the menu whose title
+    /// begins with it. Whether there was something to do.
+    fn menu_bar(&mut self, ctx: &egui::Context, letter: Option<char>) -> bool {
+        let bar =
+            |wanted: Option<char>| self.entries_last.iter().copied().find(|entry| entry.kind == Menu::Bar && wanted.is_none_or(|_| entry.letter == wanted));
+        let on = self.at.filter(|at| self.entries_last.iter().any(|entry| entry.id == *at));
+        match (letter, on) {
+            (Some(_), _) => match bar(letter) {
+                Some(bar) => self.open_bar(ctx, bar),
+                None => return false,
+            },
+            (None, Some(on)) => {
+                Popup::close_all(ctx);
+                ctx.memory_mut(|m| m.surrender_focus(on));
+            }
+            (None, None) => match bar(None) {
+                Some(first) => ctx.memory_mut(|m| m.request_focus(first.id)),
+                None => return false,
+            },
+        }
+        true
+    }
+
+    /// The grid of an editor is laid out as `resp`: while it has the keyboard, the keys of its
+    /// cursor ([`CANVAS_KEYS`]) are its own, held modifiers and all, and are handed over here.
+    pub fn canvas(&mut self, ui: &Ui, resp: &Response) -> Vec<(Modifiers, Key)> {
+        if self.at != Some(resp.id) {
+            return Vec::new();
+        }
+        self.canvas_next = Some(resp.id);
+        let arrows = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, arrows));
+        std::mem::take(&mut self.keys)
+    }
+
+    /// Whether a canvas has the keyboard: Space is not its own, and plays.
+    pub fn on_canvas(&self) -> bool {
+        self.canvas.is_some()
     }
 
     /// What is asked of the slider behind `resp` this frame. While it has the keyboard the arrows
@@ -280,12 +701,34 @@ impl Focus {
             // A click with the mouse took the keyboard off whatever had it: a menu that opens
             // with the keyboard still on a control was opened from there, by a key.
             if self.scope(popup(), now) && now.is_some() {
-                self.menu = true;
+                self.enter_menu = 3;
                 ctx.request_repaint();
             }
-        } else {
-            self.menu = false;
         }
+        // A menu that has just opened from the keyboard: the keyboard goes to its first entry.
+        if self.enter_menu > 0 {
+            self.enter_menu -= 1;
+            // (The frame a menu opens in only measures it: its entries cannot be pressed until the next.)
+            let new =
+                |entry: &&Entry| entry.kind != Menu::Bar && entry.enabled && !self.entries_last.iter().any(|last| last.layer == entry.layer && last.enabled);
+            if let Some(first) = self.entries.iter().filter(new).min_by(|a, b| a.at.y.total_cmp(&b.at.y)) {
+                ctx.memory_mut(|m| m.request_focus(first.id));
+                self.enter_menu = 0;
+            }
+            ctx.request_repaint();
+        }
+        if let Some(last) = self.pending.take() {
+            self.stop_seen(ctx, last, None);
+        }
+        // A stop that was the last thing (or, going back, the first) is left for the other end.
+        if let (Some((_, back)), Some((first, last))) = (self.leave.take(), self.round.take()) {
+            ctx.memory_mut(|m| m.request_focus(if back { last } else { first }));
+        }
+        if let Some((_, to)) = self.go.take().and_then(|go| go.best) {
+            ctx.memory_mut(|m| m.request_focus(to));
+            ctx.request_repaint();
+        }
+        self.enter_stop = None;
         // Of the ones that closed, the outermost opened first.
         let mut closed = None;
         self.scopes.retain(|scope| {
@@ -295,7 +738,7 @@ impl Focus {
             scope.seen
         });
         if let Some(opener) = closed.flatten() {
-            self.restore = Some(opener);
+            self.restore = Some((opener, 3));
             ctx.request_repaint();
         }
         // The ring is drawn, and a slider takes the arrows, from the frame after the focus came.
@@ -304,7 +747,12 @@ impl Focus {
         }
         // A request for a panel that was not there is not kept for one that opens later.
         self.enter = None;
-        if let Some((layer, clip, rect)) = self.ring.take() {
+        // egui's own widgets (the entries of a menu) are ringed as the painted controls are, and
+        // only while the keyboard is on them: a press of the mouse draws none.
+        let own = || now.filter(|_| !ctx.text_edit_focused()).and_then(|id| ctx.read_response(id)).map(|resp| (resp.layer_id, Rect::EVERYTHING, resp.rect));
+        let ring = self.ring.take().or_else(own);
+        self.ringed = now.filter(|_| ring.is_some());
+        if let Some((layer, clip, rect)) = ring {
             let p = ctx.layer_painter(layer).with_clip_rect(clip.expand(4.0));
             let ring = rect.expand(2.0);
             // A dark seam under the ring keeps it in sight on a control of its own colour.
@@ -317,10 +765,22 @@ impl Focus {
 /// The keys of the focus that are no control's own. Runs after the shortcuts, so F6 alone is the
 /// focus's only when no command has it.
 pub fn keys(app: &mut LoopcraftApp, ctx: &egui::Context) {
+    let pressed = |modifiers: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(modifiers, key));
+    // Alt with the first letter of a menu's title opens it.
+    let lettered = ctx.input(|i| {
+        i.events.iter().find_map(|event| match event {
+            Event::Key { key, pressed: true, modifiers, .. } if modifiers.alt && !modifiers.command && !modifiers.shift => Some(*key),
+            _ => None,
+        })
+    });
+    if let Some(key) = lettered.filter(|key| key.name().len() == 1)
+        && app.focus.menu_bar(ctx, key.name().chars().next())
+    {
+        pressed(Modifiers::ALT, key);
+    }
     if !ctx.input(|i| i.key_pressed(Key::F6) || i.key_pressed(Key::F10)) {
         return;
     }
-    let pressed = |modifiers: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(modifiers, key));
     // Shift first: a pattern without it matches a press with it.
     if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::F6) || pressed(Modifiers::SHIFT, Key::F6) {
         app.focus.cycle(ctx, true);
@@ -332,6 +792,8 @@ pub fn keys(app: &mut LoopcraftApp, ctx: &egui::Context) {
         let pos = at.rect.center();
         let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
         app.synthetic.extend([Event::PointerMoved(pos), button(true), button(false)]);
+        ctx.request_repaint();
+    } else if !ctx.input(|i| i.modifiers.any()) && pressed(Modifiers::NONE, Key::F10) && app.focus.menu_bar(ctx, None) {
         ctx.request_repaint();
     }
 }
@@ -401,10 +863,28 @@ pub fn item(app: &LoopcraftApp, ui: &Ui, id: Id, rect: Rect, told: impl FnOnce()
     crate::widgets::access(app, ui, id, |node| {
         let (name, selected) = told();
         node.set_role(Role::ListItem);
-        node.set_bounds(accesskit::Rect { x0: rect.min.x.into(), y0: rect.min.y.into(), x1: rect.max.x.into(), y1: rect.max.y.into() });
+        node.set_bounds(bounds(rect));
         node.set_label(name);
         node.set_selected(selected);
     });
+}
+
+/// A rect as assistive technology is told of one.
+pub fn bounds(rect: Rect) -> accesskit::Rect {
+    accesskit::Rect { x0: rect.min.x.into(), y0: rect.min.y.into(), x1: rect.max.x.into(), y1: rect.max.y.into() }
+}
+
+/// Where `tick` is in the words a musician counts in: `bar 2 beat 3`, and `bar 2 beat 3 step 2`
+/// off the beat. `beat` and `bar` are their lengths in ticks.
+pub fn beat_place(tick: u32, beat: u32, bar: u32) -> String {
+    let (bar, beat) = (bar.max(1), beat.max(1));
+    let (within, step) = (tick % bar, loopcraft_project::STEP);
+    let said = format!("bar {} beat {}", tick / bar + 1, within / beat + 1);
+    match within % beat {
+        0 => said,
+        rest if rest % step == 0 => format!("{said} step {}", rest / step + 1),
+        rest => format!("{said} and {rest} ticks"),
+    }
 }
 
 /// Where `tick` is and how long `len` ticks are, in the words of the grid: `bar 2 step 5, 2 steps`.
@@ -592,7 +1072,7 @@ mod tests {
         focus(&mut rig, Role::Slider, "Kick, volume");
         press(&mut rig, none, Key::End);
         assert_eq!(volume(&rig), 1.0);
-        press(&mut rig, Modifiers::COMMAND, Key::ArrowLeft);
+        press(&mut rig, Modifiers::COMMAND, Key::ArrowDown);
         assert!((volume(&rig) - 0.9).abs() < 1e-4 && focused(&rig) == "Kick, volume");
 
         // Elsewhere the arrows go to the neighbour: along a row of steps, and down to the next row.
@@ -642,6 +1122,364 @@ mod tests {
         assert!(rig.app().plugin_windows.is_empty());
     }
 
+    /// Where the keyboard is, as the automation id of the control it is on.
+    fn at(rig: &Rig) -> String {
+        let Some(rect) = rig.h.ctx.memory(|m| m.focused()).and_then(|id| rig.h.ctx.read_response(id)).map(|resp| resp.rect) else { return String::new() };
+        rig.app().last_widgets.iter().rev().find(|(_, of)| *of == rect).map(|(id, _)| id.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_menu_bar_is_opened_walked_and_left_by_keys() {
+        let mut rig = rig();
+        let none = Modifiers::NONE;
+        // F10 puts the keyboard on the bar, where Left and Right go round the titles.
+        press(&mut rig, none, Key::F10);
+        assert_eq!(at(&rig), "menu.file");
+        press(&mut rig, none, Key::ArrowLeft);
+        assert_eq!(at(&rig), "menu.help");
+        press(&mut rig, none, Key::ArrowRight);
+        press(&mut rig, none, Key::ArrowRight);
+        assert_eq!((at(&rig).as_str(), rig.has("menu.file.new")), ("menu.edit", false));
+        press(&mut rig, none, Key::ArrowLeft);
+        // Down opens the menu with the keyboard on its first entry; Up and Down go round it, Home and End to its ends.
+        press(&mut rig, none, Key::ArrowDown);
+        assert_eq!(at(&rig), "menu.file.new");
+        press(&mut rig, none, Key::ArrowUp);
+        let (first, last) = (rig.rect("menu.file.new"), at(&rig));
+        assert!(rig.rect(&last).top() > first.top() + 100.0 && rig.rect("menu.file.exit").top() <= rig.rect(&last).top(), "{last}");
+        press(&mut rig, none, Key::ArrowDown);
+        assert_eq!(at(&rig), "menu.file.new");
+        press(&mut rig, none, Key::ArrowDown);
+        let second = rig.rect(&at(&rig));
+        assert!(second.top() > first.top() && second.top() < first.top() + 2.0 * first.height() + 8.0, "{}", at(&rig));
+        press(&mut rig, none, Key::End);
+        assert_eq!(at(&rig), last);
+        press(&mut rig, none, Key::Home);
+        assert_eq!(at(&rig), "menu.file.new");
+        // A letter goes to the next entry that begins with it, and is neither a shortcut nor a note there.
+        press(&mut rig, none, Key::S);
+        assert!(at(&rig) == "menu.file.save" && rig.app().held.is_empty() && !rig.app().session.song_mode);
+        press(&mut rig, none, Key::S);
+        assert_eq!(at(&rig), "menu.file.saveAs");
+        press(&mut rig, none, Key::L);
+        assert!(at(&rig) == "menu.file.saveAs" && !rig.app().session.song_mode, "no entry begins with L, and L is no shortcut in a menu");
+        // Right opens a submenu with the keyboard in it; Left closes it again, and so does Escape, one level at a time.
+        press(&mut rig, none, Key::E);
+        assert_eq!(at(&rig), "menu.file.sub.export");
+        press(&mut rig, none, Key::ArrowRight);
+        assert_eq!(at(&rig), "menu.file.export");
+        press(&mut rig, none, Key::ArrowDown);
+        assert!(at(&rig).starts_with("menu.file.export") && at(&rig) != "menu.file.export", "{}", at(&rig));
+        press(&mut rig, none, Key::ArrowLeft);
+        assert!(at(&rig) == "menu.file.sub.export" && !rig.has("menu.file.exportMp3") && rig.has("menu.file.new"));
+        press(&mut rig, none, Key::Enter);
+        assert_eq!(at(&rig), "menu.file.export", "Enter opens a submenu as Right does");
+        press(&mut rig, none, Key::Escape);
+        assert!(at(&rig) == "menu.file.sub.export" && !rig.has("menu.file.exportMp3") && rig.has("menu.file.new"), "{}", at(&rig));
+        // On any other entry Right and Left open the next and the previous menu of the bar.
+        press(&mut rig, none, Key::Home);
+        press(&mut rig, none, Key::ArrowRight);
+        assert!(at(&rig) == "menu.edit.undo" && !rig.has("menu.file.new"), "{}", at(&rig));
+        press(&mut rig, none, Key::ArrowLeft);
+        assert_eq!(at(&rig), "menu.file.new");
+        // Escape closes the menu and the keyboard is back on the bar; F10 takes it off.
+        press(&mut rig, none, Key::Escape);
+        assert!(!rig.has("menu.file.new") && at(&rig) == "menu.file", "{}", at(&rig));
+        press(&mut rig, none, Key::F10);
+        assert_eq!(at(&rig), "");
+
+        // Alt with a title's letter opens that menu; Enter chooses the entry the keyboard is on.
+        press(&mut rig, Modifiers::ALT, Key::O);
+        assert!(rig.has("menu.options.metronome") && at(&rig).starts_with("menu.options."), "{}", at(&rig));
+        for _ in 0..4 {
+            if at(&rig) != "menu.options.metronome" {
+                press(&mut rig, none, Key::M);
+            }
+        }
+        let was = rig.app().session.metronome;
+        press(&mut rig, none, Key::Enter);
+        assert!(rig.app().session.metronome != was && !rig.has("menu.options.metronome"));
+        // A command bound to Alt and a letter keeps it: Alt+T adds a marker, and does not open Tools.
+        press(&mut rig, Modifiers::ALT, Key::T);
+        assert!(rig.app().session.project.markers.len() == 1 && !rig.has("menu.tools.riffMachine"));
+    }
+
+    #[test]
+    fn the_ring_is_drawn_for_the_keyboard_and_not_for_a_press_of_the_mouse() {
+        let mut rig = rig();
+        let visuals = rig.h.ctx.global_style().visuals.clone();
+        assert!(visuals.widgets.active.bg_stroke == visuals.widgets.hovered.bg_stroke && visuals.widgets.active.bg_stroke.color != t::FOCUS());
+        // Held down on a menu title and on a painted key: nothing has the keyboard, and nothing is ringed.
+        for id in ["menu.file", "transport.stop"] {
+            let pos = rig.rect(id).center();
+            let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            rig.h.event(Event::PointerMoved(pos));
+            rig.h.event(button(true));
+            rig.frames(3);
+            assert!(rig.app().focus.ringed.is_none() && focused(&rig).is_empty(), "{id}");
+            rig.h.event(button(false));
+            rig.frames(3);
+            assert!(rig.app().focus.ringed.is_none(), "{id}");
+            press(&mut rig, Modifiers::NONE, Key::Escape);
+        }
+        // With the keyboard on them, both are: egui's own button and ours.
+        press(&mut rig, Modifiers::NONE, Key::F10);
+        assert!(at(&rig) == "menu.file" && rig.app().focus.ringed == rig.h.ctx.memory(|m| m.focused()));
+        focus(&mut rig, Role::Button, "Stop");
+        assert_eq!(rig.app().focus.ringed, Some(Id::new("transport.stop")));
+    }
+
+    #[test]
+    fn the_rack_and_the_mixer_are_grids_and_a_row_is_two_tab_stops() {
+        let mut rig = rig();
+        let (none, shift) = (Modifiers::NONE, Modifiers::SHIFT);
+        // Tab from a row's controls goes to its steps, and from those to the next row: two stops a row.
+        focus(&mut rig, Role::Switch, "Kick, audible");
+        press(&mut rig, none, Key::Tab);
+        assert_eq!(at(&rig), "rack.0.step0");
+        // Along the steps: Right a step, Ctrl+Right a beat; the step says where it is in its row.
+        press(&mut rig, none, Key::ArrowRight);
+        press(&mut rig, Modifiers::COMMAND, Key::ArrowRight);
+        assert_eq!(at(&rig), "rack.0.step5");
+        let step = rig.h.get_by_role_and_label(Role::Button, "Kick, channel 1, step 6");
+        assert_eq!(
+            (step.accesskit_node().position_in_set(), step.accesskit_node().size_of_set(), step.accesskit_node().toggled()),
+            (Some(6), Some(16), Some(Toggled::False))
+        );
+        press(&mut rig, none, Key::Space);
+        assert_eq!(toggled(&rig, Role::Button, "Kick, channel 1, step 6"), Some(Toggled::True));
+        // Home and End are the ends of the row, where the arrows stay; Down is the same step of the next row.
+        press(&mut rig, none, Key::Home);
+        assert_eq!(at(&rig), "rack.0.step0");
+        press(&mut rig, none, Key::End);
+        press(&mut rig, Modifiers::COMMAND, Key::ArrowRight);
+        assert_eq!(at(&rig), "rack.0.step15");
+        press(&mut rig, none, Key::ArrowDown);
+        assert_eq!(at(&rig), "rack.1.step15");
+        press(&mut rig, Modifiers::COMMAND, Key::ArrowLeft);
+        assert_eq!(at(&rig), "rack.1.step11");
+        // Tab leaves the steps as one stop; Shift+Tab comes back to the step that was left.
+        press(&mut rig, none, Key::Tab);
+        assert_eq!(at(&rig), "rack.2.mute");
+        press(&mut rig, shift, Key::Tab);
+        assert_eq!(at(&rig), "rack.1.step11");
+        press(&mut rig, shift, Key::Tab);
+        assert_eq!(at(&rig), "rack.1.mute", "a stop not yet visited is entered at its first control");
+        // Along a row's controls: a knob is turned by Up and Down, and Left and Right go past it.
+        press(&mut rig, none, Key::ArrowRight);
+        press(&mut rig, none, Key::ArrowRight);
+        assert_eq!(at(&rig), "rack.1.volume");
+        let volume = |rig: &Rig| rig.app().session.project.channels[1].volume;
+        let before = volume(&rig);
+        press(&mut rig, none, Key::ArrowUp);
+        assert!((volume(&rig) - before - 0.01).abs() < 1e-4 && at(&rig) == "rack.1.volume");
+        press(&mut rig, none, Key::ArrowRight);
+        assert!((volume(&rig) - before - 0.01).abs() < 1e-4 && at(&rig) == "rack.1.insert");
+        press(&mut rig, none, Key::ArrowUp);
+        assert_eq!(at(&rig), "rack.0.insert");
+        press(&mut rig, none, Key::ArrowRight);
+        press(&mut rig, none, Key::ArrowRight);
+        press(&mut rig, none, Key::ArrowRight);
+        assert_eq!(at(&rig), "rack.0.select", "the row's last control: Right stays in the row");
+        press(&mut rig, none, Key::Tab);
+        assert_eq!(at(&rig), "rack.0.step15", "the steps are entered where they were left");
+
+        // The mixer: Left and Right are the same control of the next strip, to the last one, which is scrolled to.
+        let last = rig.app().session.project.mixer.len() - 1;
+        focus(&mut rig, Role::Slider, "Insert 1, volume");
+        press(&mut rig, none, Key::ArrowLeft);
+        assert_eq!(at(&rig), "mixer.0.volume");
+        for _ in 0..last {
+            press(&mut rig, none, Key::ArrowRight);
+        }
+        assert_eq!(at(&rig), format!("mixer.{last}.volume"));
+        let lane = rig.rect("mixer.scroll");
+        assert!(lane.x_range().contains(rig.rect(&format!("mixer.{last}.volume")).center().x), "the strip came into sight");
+        // On a fader Up turns it; Shift+Tab steps off it, and from there the arrows walk the strip.
+        let gain = |rig: &Rig| rig.app().session.project.mixer[last].volume;
+        let before = gain(&rig);
+        press(&mut rig, none, Key::ArrowUp);
+        assert!(gain(&rig) > before && at(&rig) == format!("mixer.{last}.volume"));
+        focus(&mut rig, Role::Switch, &format!("Insert {last}, audible"));
+        press(&mut rig, none, Key::ArrowUp);
+        assert_eq!(at(&rig), format!("mixer.{last}.select"));
+        press(&mut rig, none, Key::ArrowLeft);
+        assert_eq!(at(&rig), format!("mixer.{}.select", last - 1));
+        press(&mut rig, none, Key::ArrowDown);
+        press(&mut rig, none, Key::ArrowDown);
+        assert_eq!(at(&rig), format!("mixer.{}.pan", last - 1));
+    }
+
+    /// (start, key, len) of the first channel's notes in the first pattern, in order.
+    fn notes(rig: &Rig) -> Vec<(u32, u8, u32)> {
+        let project = &rig.app().session.project;
+        let mut notes: Vec<_> = project.patterns[0].notes.get(&project.channels[0].id).into_iter().flatten().map(|n| (n.start, n.key, n.len)).collect();
+        notes.sort_unstable();
+        notes
+    }
+
+    #[test]
+    fn notes_are_written_selected_moved_and_removed_with_the_piano_rolls_cursor() {
+        let mut rig = rig();
+        let (none, shift, alt, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND);
+        rig.run("view.pianoRoll", json!({"open": true}));
+        let grid = |rig: &Rig| rig.h.get_by_label_contains("Piano roll,").value();
+        rig.h.get_by_label_contains("Piano roll,").focus();
+        rig.frames(3);
+        // The cursor starts on C5 at the pattern's start, and is told; Enter writes a note there.
+        assert_eq!((at(&rig).as_str(), grid(&rig).as_deref()), ("piano.grid", Some("C5, bar 1 beat 1")));
+        press(&mut rig, none, Key::Enter);
+        assert_eq!(notes(&rig), [(0, 60, 2 * TICKS)]);
+        // Right is a step, Ctrl+Right a bar, Up a key, Ctrl+Down an octave.
+        press(&mut rig, ctrl, Key::ArrowRight);
+        for _ in 0..6 {
+            press(&mut rig, none, Key::ArrowRight);
+        }
+        press(&mut rig, none, Key::ArrowUp);
+        assert_eq!((rig.app().piano.cursor, grid(&rig).as_deref()), ((384 + 6 * TICKS, 61), Some("C#5, bar 2 beat 2 step 3")));
+        press(&mut rig, ctrl, Key::ArrowDown);
+        press(&mut rig, ctrl, Key::ArrowLeft);
+        press(&mut rig, none, Key::ArrowUp);
+        press(&mut rig, none, Key::Insert);
+        assert_eq!(notes(&rig), [(0, 60, 2 * TICKS), (6 * TICKS, 50, 2 * TICKS)]);
+        // Shift and the arrows select what lies between where the cursor stood and where it goes.
+        for _ in 0..10 {
+            press(&mut rig, shift, Key::ArrowUp);
+        }
+        assert_eq!(rig.app().piano.selected, [1]);
+        for _ in 0..6 {
+            press(&mut rig, shift, Key::ArrowLeft);
+        }
+        assert!(rig.app().piano.selected.len() == 2 && rig.app().piano.cursor == (0, 60));
+        // Alt and the arrows take the selection along (and are no shortcut here: no marker, no channel moved).
+        let channels: Vec<u32> = rig.app().session.project.channels.iter().map(|c| c.id).collect();
+        press(&mut rig, alt, Key::ArrowRight);
+        press(&mut rig, alt, Key::ArrowUp);
+        assert_eq!(notes(&rig), [(TICKS, 61, 2 * TICKS), (7 * TICKS, 51, 2 * TICKS)]);
+        let project = rig.app().session.project.clone();
+        assert!(project.markers.is_empty() && project.channels.iter().map(|c| c.id).collect::<Vec<_>>() == channels && rig.app().piano.cursor == (TICKS, 61));
+        // + and − make them a step longer and shorter; Delete takes them away.
+        press(&mut rig, none, Key::Plus);
+        press(&mut rig, none, Key::Equals);
+        press(&mut rig, none, Key::Minus);
+        assert_eq!(notes(&rig), [(TICKS, 61, 3 * TICKS), (7 * TICKS, 51, 3 * TICKS)]);
+        // A plain arrow lets the selection go; then the keys are for what is under the cursor.
+        press(&mut rig, none, Key::ArrowRight);
+        assert!(rig.app().piano.selected.is_empty());
+        press(&mut rig, none, Key::Delete);
+        assert_eq!(notes(&rig), [(7 * TICKS, 51, 3 * TICKS)]);
+        // Space plays, and the typing keyboard plays on: neither is the grid's.
+        press(&mut rig, none, Key::Space);
+        assert!(rig.app().transport.playing);
+        press(&mut rig, none, Key::Space);
+        rig.h.key_down(Key::Z);
+        rig.frames(3);
+        assert!(!rig.app().transport.playing && rig.app().held.len() == 1);
+        rig.h.key_up(Key::Z);
+        // Tab leaves the grid, and the arrows are the piano roll's own no longer.
+        press(&mut rig, none, Key::Tab);
+        let cursor = rig.app().piano.cursor;
+        assert_ne!(at(&rig), "piano.grid");
+        press(&mut rig, none, Key::ArrowRight);
+        assert_eq!(rig.app().piano.cursor, cursor);
+    }
+
+    #[test]
+    fn clips_are_placed_selected_moved_and_removed_with_the_playlists_cursor() {
+        let mut rig = rig();
+        let (none, shift, alt, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND);
+        let clips = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start, c.len)).collect::<Vec<_>>();
+        let grid = |rig: &Rig| rig.h.get_by_label_contains("Playlist,").value();
+        rig.h.get_by_label_contains("Playlist,").focus();
+        rig.frames(3);
+        // The cursor starts on the first track at the song's start; Enter places the selected pattern there.
+        assert_eq!((at(&rig).as_str(), grid(&rig).as_deref()), ("playlist.grid", Some("track 1, bar 1 beat 1")));
+        press(&mut rig, none, Key::Enter);
+        assert_eq!(clips(&rig), [(0, 0, 384)]);
+        // Down is a track, Right a beat, Ctrl+Right a bar.
+        press(&mut rig, none, Key::ArrowDown);
+        press(&mut rig, ctrl, Key::ArrowRight);
+        press(&mut rig, none, Key::ArrowRight);
+        assert_eq!((rig.app().playlist.cursor, grid(&rig).as_deref()), ((480, 1), Some("track 2, bar 2 beat 2")));
+        press(&mut rig, none, Key::Insert);
+        assert_eq!(clips(&rig), [(0, 0, 384), (1, 480, 384)]);
+        // Shift and the arrows select what lies between; Alt and the arrows take the selection along.
+        press(&mut rig, shift, Key::ArrowUp);
+        assert_eq!(rig.app().playlist.selected, [1]);
+        press(&mut rig, shift | ctrl, Key::ArrowLeft);
+        assert_eq!((rig.app().playlist.selected.len(), rig.app().playlist.cursor), (2, (96, 0)));
+        press(&mut rig, alt, Key::ArrowRight);
+        press(&mut rig, alt, Key::ArrowDown);
+        assert_eq!(clips(&rig), [(1, 96, 384), (2, 576, 384)]);
+        assert!(rig.app().session.project.markers.is_empty() && rig.app().playlist.selected.len() == 2 && rig.app().playlist.cursor == (192, 1));
+        // − and + change their length by a beat, as one step to undo; Delete takes them away.
+        press(&mut rig, none, Key::Minus);
+        assert_eq!(clips(&rig), [(1, 96, 288), (2, 576, 288)]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(clips(&rig), [(1, 96, 384), (2, 576, 384)]);
+        // (The undo changed the clips from outside: the selection went, and the keys are for the clip under the cursor.)
+        press(&mut rig, none, Key::Plus);
+        assert_eq!(clips(&rig), [(1, 96, 480), (2, 576, 384)]);
+        press(&mut rig, none, Key::Delete);
+        assert_eq!(clips(&rig), [(2, 576, 384)]);
+        press(&mut rig, none, Key::Space);
+        assert!(rig.app().transport.playing, "Space is the transport's on a grid");
+        press(&mut rig, none, Key::Space);
+    }
+
+    #[test]
+    fn read_outs_are_told_small_controls_answer_around_their_drawing_and_an_automation_clip_says_how_it_is_drawn_in() {
+        let mut rig = rig();
+        // The performance monitor: each read-out is a control with a name, a value and a hint.
+        rig.run("view.performanceMonitor", json!({}));
+        let read_outs = [
+            ("load", "Audio load"),
+            ("peak", "Peak load"),
+            ("voices", "Voices"),
+            ("output", "Output"),
+            ("contended", "Contended blocks"),
+            ("allocations", "Allocation events"),
+        ];
+        // (A read-out is a line of text: its name, then what it reads.)
+        let told = |rig: &Rig, name: &str| {
+            rig.h
+                .query_by(|node| node.role() == Role::Label && node.value().is_some_and(|said| said.starts_with(name)))
+                .and_then(|node| node.accesskit_node().value())
+        };
+        for (id, name) in read_outs {
+            assert!(rig.has(&format!("performance.{id}")) && told(&rig, name).is_some_and(|said| said.len() > name.len() + 2), "{id}: {:?}", told(&rig, name));
+        }
+        assert_eq!(told(&rig, "Voices").as_deref(), Some("Voices: 0"));
+        rig.h.event(Event::PointerMoved(rig.rect("performance.voices").center()));
+        rig.frames(3);
+        assert!(rig.app().hint_shown.starts_with("Voices: "), "{}", rig.app().hint_shown);
+        rig.run("view.performanceMonitor", json!({}));
+
+        // What is drawn small answers in the room around it.
+        let size = |id: &str| rig.rect(id).size();
+        assert!(size("rack.0.select").x >= 14.0 && size("rack.0.select").y >= crate::widgets::MIN_HIT);
+        for id in ["rack.0.insert", "rack.length", "mixer.addInsert", "mixer.layout", "rack.0.mute", "mixer.1.mute"] {
+            assert!(size(id).min_elem() >= crate::widgets::MIN_HIT, "{id}: {:?}", size(id));
+        }
+        // (And nothing answers where its neighbour does.)
+        let row = ["mute", "pan", "volume", "insert", "name", "select", "step0"].map(|part| rig.rect(&format!("rack.0.{part}")));
+        assert!(row.windows(2).all(|pair| pair[0].right() <= pair[1].left() + 0.01), "{row:?}");
+
+        // Under the pencil an automation clip says how its curve is drawn in; a pattern clip says what the tool does.
+        rig.run("playlist.addClip", json!({"track": 0, "start": 0}));
+        rig.run("automation.add", json!({"target": {"type": "channel-volume", "channel": rig.app().session.project.channels[0].id}, "place": true}));
+        let clips = rig.app().session.project.clips.clone();
+        let curve = clips
+            .iter()
+            .position(|clip| matches!(clip.source, loopcraft_project::ClipSource::Automation { .. }))
+            .expect("the automation clip is in the playlist");
+        for (clip, hint) in [(curve, "Automation clip: click to add a point, drag a point, drag the middle of a stretch to bend it"), (0, "Draw: ")] {
+            rig.h.event(Event::PointerMoved(rig.rect(&format!("playlist.clip{clip}")).center()));
+            rig.frames(3);
+            assert!(rig.app().hint_shown.starts_with(hint), "{clip}: {}", rig.app().hint_shown);
+        }
+    }
+
     #[test]
     fn a_hint_gives_a_name_and_a_shortcut_and_a_nudge_stays_on_the_travel() {
         assert_eq!(name_of("Play (Space)"), ("Play", Some("Space")));
@@ -652,6 +1490,10 @@ mod tests {
         assert_eq!(
             (place(384 + 96, 48, 384), place(0, 768, 384), place(5, 7, 384)),
             ("bar 2 step 5, 2 steps".into(), "bar 1 step 1, 2 bars".into(), "bar 1 step 1, 7 ticks".into())
+        );
+        assert_eq!(
+            [beat_place(0, 96, 384), beat_place(384 + 192, 96, 384), beat_place(96 + 24, 96, 384), beat_place(5, 96, 384), beat_place(7, 0, 0)],
+            ["bar 1 beat 1", "bar 2 beat 3", "bar 1 beat 2 step 2", "bar 1 beat 1 and 5 ticks", "bar 8 beat 1"]
         );
 
         assert_eq!(Nudge::By(STEP).of(0.5, 0.0), 0.51);

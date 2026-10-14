@@ -148,10 +148,26 @@ one is. [Accessibility](../accessibility.md) lists how far that goes.
 |---|---|
 | <kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd> | The next or previous control, in reading order: the menus and toolbar, the browser, then each window. A ring marks the control that has the keyboard. With nothing focused, <kbd>Tab</kbd> goes back to the control you were last on |
 | <kbd>Ctrl</kbd>+<kbd>F6</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F6</kbd> | The first control of the next or previous panel: toolbar, browser, channel rack, mixer, playlist or piano roll, then every open tool window |
-| Arrow keys | The nearest control in that direction: along a row of steps, down the rack, across the drum pads, through a menu or a list |
+| <kbd>F10</kbd> | Puts the keyboard on the menu bar; again takes it off |
+| <kbd>Alt</kbd>+a menu's first letter | Opens that menu: <kbd>Alt</kbd>+<kbd>F</kbd> is File, <kbd>Alt</kbd>+<kbd>O</kbd> Options. A command bound to the same keys wins: <kbd>Alt</kbd>+<kbd>T</kbd> adds a time marker until you rebind it, so Tools is reached with <kbd>F10</kbd> and the arrows |
+| Arrow keys | The nearest control in that direction, or the neighbour in a grid (below) |
 | <kbd>Space</kbd> or <kbd>Enter</kbd> | Presses the focused control |
 | <kbd>Shift</kbd>+<kbd>F10</kbd> | Opens the focused control's right-click menu, with the keyboard on its first entry |
-| <kbd>Esc</kbd> | Lets go of the focused control. In a menu it closes the menu; in a tool window it closes the window. Either way the keyboard goes back to the control that opened it |
+| <kbd>Esc</kbd> | Lets go of the focused control. In a menu it closes the menu, a submenu first; in a tool window it closes the window. Either way the keyboard goes back to the control that opened it |
+
+In a menu:
+
+| Key | What it does |
+|---|---|
+| <kbd>↑</kbd> <kbd>↓</kbd> | The entry above or below, round the ends |
+| <kbd>Home</kbd>, <kbd>End</kbd> | The first and the last entry |
+| A letter or a digit | The next entry that begins with it. While the keyboard is in a menu, letters are not shortcuts and play no notes |
+| <kbd>→</kbd> | Opens the entry's submenu; on any other entry of a main menu, the next menu of the bar |
+| <kbd>←</kbd> | Closes the submenu; in a main menu, opens the menu before |
+| <kbd>Enter</kbd> or <kbd>Space</kbd> | Chooses the entry |
+
+On the bar itself <kbd>←</kbd> and <kbd>→</kbd> go from title to title, and <kbd>↓</kbd>,
+<kbd>Enter</kbd> or <kbd>Space</kbd> opens the menu.
 
 On a knob, a fader, a scroll bar or the tempo, the arrow keys change the value instead of moving
 on:
@@ -167,6 +183,43 @@ on:
 <kbd>F6</kbd> alone is the channel rack's shortcut. Take it off that command in **Options ▸
 Keyboard shortcuts** and <kbd>F6</kbd> and <kbd>Shift</kbd>+<kbd>F6</kbd> move between panels too.
 
+### Grids: the rack, the pads and the mixer
+
+Where controls stand in rows and columns, the arrows go to the neighbour and <kbd>Tab</kbd> does
+not have to visit every one:
+
+| Where | <kbd>Tab</kbd> | Arrows |
+|---|---|---|
+| A row of the channel rack | Two stops: the row's controls (mute, pan, volume, mixer track, name, selector), then its steps. Each remembers where you were in it | <kbd>←</kbd> <kbd>→</kbd> along the row, <kbd>↑</kbd> <kbd>↓</kbd> to the same control or step of the row above or below. On the steps <kbd>Ctrl</kbd>+<kbd>←</kbd> <kbd>→</kbd> go a beat; <kbd>Space</kbd> or <kbd>Enter</kbd> switches the step |
+| The drum pads | One stop | From pad to pad; <kbd>Enter</kbd> or <kbd>Space</kbd> strikes the pad for as long as it is held |
+| The mixer | Every control of a strip, as before | <kbd>←</kbd> <kbd>→</kbd> to the same control of the strip beside it (the mixer scrolls along), <kbd>↑</kbd> <kbd>↓</kbd> along the strip |
+
+A knob or a fader in a grid is turned with <kbd>↑</kbd> and <kbd>↓</kbd> (and
+<kbd>Home</kbd>, <kbd>End</kbd>, <kbd>Delete</kbd>): there <kbd>←</kbd> and <kbd>→</kbd> go on to
+the control beside it, and <kbd>Tab</kbd> or <kbd>Shift</kbd>+<kbd>Tab</kbd> steps off it up or
+down a mixer strip.
+
+### The piano roll and the playlist
+
+With the keyboard on the grid of the piano roll or the playlist (reach it with <kbd>Tab</kbd> or
+<kbd>Ctrl</kbd>+<kbd>F6</kbd>), a cursor one grid step wide stands on a key or a track, ringed like
+any focused control:
+
+| Key | Piano roll | Playlist |
+|---|---|---|
+| <kbd>←</kbd> <kbd>→</kbd> | A snap step earlier or later; with <kbd>Ctrl</kbd> a bar | The same |
+| <kbd>↑</kbd> <kbd>↓</kbd> | A key up or down; with <kbd>Ctrl</kbd> an octave | A track up or down |
+| <kbd>Enter</kbd> or <kbd>Insert</kbd> | Adds a note at the cursor, as long as the last one drawn; on a note, selects it | Places the selected pattern (or automation clip); on a clip, selects it |
+| <kbd>Delete</kbd> or <kbd>Backspace</kbd> | Removes the selection, else the note under the cursor | Removes the selection, else the clip under the cursor |
+| <kbd>Shift</kbd>+arrows | Selects the notes between where the cursor stood and where it goes | Selects the clips likewise |
+| <kbd>Alt</kbd>+arrows | Moves the selection (else the note under the cursor) and the cursor with it | Moves the clips likewise |
+| <kbd>+</kbd> <kbd>−</kbd> | Makes those notes a snap step longer or shorter; with none, the next note drawn | Makes those clips a snap step longer or shorter |
+| <kbd>Space</kbd> | Plays and stops, as everywhere | The same |
+
+With snap off the step is a sixteenth in the piano roll and a beat in the playlist. The view
+scrolls to keep the cursor in sight. These keys are the grid's only while it has the keyboard; the
+piano roll's and playlist's other keys (on their pages) go by where the pointer is.
+
 ### Which keys go where
 
 While a control has the keyboard, it keeps only the keys that press and adjust it:
@@ -176,6 +229,11 @@ keeps playing. While you type in a text field, only shortcuts with <kbd>Ctrl</kb
 <kbd>Esc</kbd>, or a click anywhere else, lets go of the control, and <kbd>Space</kbd> plays and
 stops again.
 
+Two things take more while they have the keyboard. An open menu takes the letters, to jump to its
+entries. The grid of the piano roll or the playlist takes the keys of its cursor (the table above)
+with whatever is held with them, so <kbd>Alt</kbd>+<kbd>←</kbd> moves notes there instead of
+jumping to a marker; it leaves <kbd>Space</kbd> to the transport.
+
 ### Screen readers
 
 On Windows, macOS and Linux a screen reader hears each control's role, name, state and value:
@@ -184,9 +242,12 @@ sliders, tabs, menu entries, drop-downs, the browser's tree and text fields are 
 reader's own "press", "increase" and "decrease" work on them. The hint bar's text is each
 control's description.
 
+A step of the rack is told with its place in the row ("step 5 of 16") and whether it is on.
+
 The piano roll and the playlist are drawings. Each says what it holds ("Piano roll, 12 notes of
 Lead in Pattern 3, 2 selected"), and every note or clip in sight is listed with its pitch or name,
-its place and its length, and whether it is selected.
+its place and its length, and whether it is selected. While the grid has the keyboard, its value
+is where the cursor stands: "C5, bar 2 beat 3", "track 2, bar 5 beat 1".
 
 ### Seeing
 
@@ -196,7 +257,7 @@ its place and its length, and whether it is selected.
   instead of falling back slowly.
 - **Interface scale** enlarges everything, up to 200%. When the window gets too narrow for the
   toolbar, the groups at its right end are left out whole; **View ▸ Toolbars** chooses which
-  groups to keep.
+  groups to keep. A tool window or dialog too large for the workspace scrolls.
 
 ## Known limits
 
