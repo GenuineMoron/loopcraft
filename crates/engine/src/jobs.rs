@@ -49,6 +49,8 @@ pub enum Stage {
     Rendering,
     Encoding(Format),
     Writing,
+    /// Working through files one by one.
+    Processing,
 }
 
 impl fmt::Display for Stage {
@@ -57,6 +59,29 @@ impl fmt::Display for Stage {
             Stage::Rendering => f.write_str("Rendering"),
             Stage::Encoding(format) => write!(f, "Encoding {}", json!(format).as_str().unwrap_or_default().to_uppercase()),
             Stage::Writing => f.write_str("Writing"),
+            Stage::Processing => f.write_str("Processing"),
+        }
+    }
+}
+
+/// Work that runs as a job: a render of the project ([`RenderJob`]), or something else that takes
+/// long (an effect over the audio editor's selection, a folder of files), advanced and told of
+/// the same way.
+pub trait Job: Send {
+    /// Does the next piece of the work, some `frames` of it or one file. `Some` when it is done.
+    fn step(&mut self, frames: usize) -> Result<Option<Output>>;
+
+    fn progress(&self) -> Progress;
+
+    /// The job from here to its end.
+    fn run(mut self) -> Result<Output>
+    where
+        Self: Sized,
+    {
+        loop {
+            if let Some(out) = self.step(usize::MAX)? {
+                return Ok(out);
+            }
         }
     }
 }
@@ -246,14 +271,15 @@ impl RenderJob {
         }
         Ok(std::mem::take(&mut self.out))
     }
+}
 
-    /// The job from here to its end.
-    pub fn run(mut self) -> Result<Output> {
-        loop {
-            if let Some(out) = self.step(usize::MAX)? {
-                return Ok(out);
-            }
-        }
+impl Job for RenderJob {
+    fn step(&mut self, frames: usize) -> Result<Option<Output>> {
+        RenderJob::step(self, frames)
+    }
+
+    fn progress(&self) -> Progress {
+        RenderJob::progress(self)
     }
 }
 
@@ -277,7 +303,7 @@ struct Shared {
 }
 
 /// One slice of `job`, told to `shared`. Whether there is more to do.
-fn advance(job: &mut RenderJob, shared: &Shared) -> bool {
+fn advance(job: &mut dyn Job, shared: &Shared) -> bool {
     let step = job.step(SLICE);
     let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
     state.0 = job.progress();
@@ -292,7 +318,7 @@ struct Running {
     then: Option<(&'static str, Value)>,
     shared: Arc<Shared>,
     /// The job itself, where no thread has it.
-    local: Option<RenderJob>,
+    local: Option<Box<dyn Job>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -356,7 +382,13 @@ impl Drop for Jobs {
 /// (the output's value is then `{"job": id, "label": …}`, and there is no audio yet). `then` names
 /// the command itself when it has the session place the audio: it is run again with the job's id
 /// as `"job"` once the audio is there, and this call hands it over.
-pub(crate) fn run(s: &mut Session, p: &Value, label: String, then: Option<&'static str>, job: impl FnOnce(&Session) -> Result<RenderJob>) -> Result<Output> {
+pub(crate) fn run<J: Job + 'static>(
+    s: &mut Session,
+    p: &Value,
+    label: String,
+    then: Option<&'static str>,
+    job: impl FnOnce(&Session) -> Result<J>,
+) -> Result<Output> {
     if let Some(id) = p.get("job").and_then(Value::as_u64) {
         let audio = s.jobs.ready.take_if(|(ready, _)| *ready == id).map(|(_, audio)| audio);
         return Ok(Output { value: Value::Null, audio: Some(audio.ok_or_else(|| Error::BadParam(format!("job {id} has no audio waiting to be placed")))?) });
@@ -373,13 +405,13 @@ pub(crate) fn run(s: &mut Session, p: &Value, label: String, then: Option<&'stat
     let id = s.jobs.last_id;
     let shared = Arc::new(Shared { state: Mutex::new((job.progress(), None)), cancel: AtomicBool::new(false) });
     // The job waits where both can reach it: the worker takes it, or the session does when there is none.
-    let slot = Arc::new(Mutex::new(Some(job)));
-    let take = |slot: &Mutex<Option<RenderJob>>| slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let slot: Arc<Mutex<Option<Box<dyn Job>>>> = Arc::new(Mutex::new(Some(Box::new(job))));
+    let take = |slot: &Mutex<Option<Box<dyn Job>>>| slot.lock().unwrap_or_else(PoisonError::into_inner).take();
     let (theirs, told) = (slot.clone(), shared.clone());
     let work = move || {
         let mut job = take(&theirs);
         while let Some(job) = job.as_mut().filter(|_| !told.cancel.load(Ordering::Relaxed)) {
-            if !advance(job, &told) {
+            if !advance(job.as_mut(), &told) {
                 break;
             }
         }
@@ -414,7 +446,7 @@ impl Session {
         let mut ended = Vec::new();
         for job in &mut self.jobs.running {
             let slices = frames.div_ceil(SLICE).max(1);
-            if (0..slices).any(|_| !job.local.as_mut().is_some_and(|local| advance(local, &job.shared))) {
+            if (0..slices).any(|_| !job.local.as_mut().is_some_and(|local| advance(local.as_mut(), &job.shared))) {
                 job.local = None;
             }
             if let Some(result) = job.shared.state.lock().unwrap_or_else(PoisonError::into_inner).1.take() {

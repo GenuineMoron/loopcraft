@@ -15,7 +15,8 @@ cover every asset in the repository.
 | `docs/images/loopcraft-hero.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (LoopCraft with the built-in demo song "First Light": browser, playlist, channel rack and mixer) | MIT OR Apache-2.0 |
 | `docs/images/piano-roll.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The piano roll editing the demo song's lead melody, with ghost notes and the velocity lane) | MIT OR Apache-2.0 |
 | `docs/images/instrument-and-mixer.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Triple Osc instrument editor over the playlist, channel rack and mixer) | MIT OR Apache-2.0 |
-| `docs/manual/images/audio-editor.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The audio editor with part of a drum loop selected) | MIT OR Apache-2.0 |
+| `docs/manual/images/audio-editor-spectrogram.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The audio editor showing the spectrum over time of the demo song) | MIT OR Apache-2.0 |
+| `docs/manual/images/audio-editor.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The audio editor with part of the demo song selected and two markers) | MIT OR Apache-2.0 |
 | `docs/manual/images/automation-clip.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (An automation clip in the playlist with the menu of one of its points) | MIT OR Apache-2.0 |
 | `docs/manual/images/automation-editor.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The automation editor with a four-point curve) | MIT OR Apache-2.0 |
 | `docs/manual/images/automation-lfo.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (An automation clip's properties with its LFO switched on) | MIT OR Apache-2.0 |

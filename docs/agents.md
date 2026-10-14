@@ -125,6 +125,53 @@ An audio clip's own fields are part of the clip in `engine.inspect` (`project.cl
 A stretched clip plays a copy made on a worker: an offline render (`render`, an export, a bounce)
 always has it; live playback uses it once it is ready.
 
+### Audio editor
+
+The editor (`view.audio_editor` in `engine.inspect`) is open on a sampler's sample or a Drum Pads
+pad's. Its edits form a chain of their own: `audio.op` adds one, nothing is written, and
+`view.audio_editor.edits` and `.undone` list the chain. `audio.commit`, or `audio.edit {open:
+false}`, or opening it on another sample, writes the chain under the gain envelope as one new
+`<name> edit <n>.wav` and points the channel at it: one project undo step. Frames are those of the
+audio as the chain has left it.
+
+| Command | Parameters |
+|---|---|
+| `audio.op` | `op` and what it takes (below), `from?`, `to?` (frames; the editor's selection, else the whole sample), `cursor?` (where `paste`, `pasteMix` and `insertSilence` go with nothing selected). Answers `frames` and `edits` (the chain's length), or `copied` for a copy, or `job` for an effect in the background. An edit asked of another sample while the editor has edits is refused |
+| `audio.undo`, `audio.redo`, `audio.revert` | The editor's own undo and redo; revert drops the chain and the envelope |
+| `audio.commit` | Answers `path` and `frames`; `path: null` with nothing to apply |
+| `audio.apply` | One `op` made and applied at once: the old one-step edit (with the editor's chain, when it is open on that sample) |
+| `audio.select` | `from?`, `to?`, `cursor?`, `snap?` (the edges to zero crossings) |
+| `audio.preview` | `from?`, `to?`, `stop?`: plays the audio as it would be written |
+| `audio.envelope` | `points`: `[[frame, dB], …]` (−60 to 12); empty clears it |
+| `audio.marker` | `at?` (the cursor) adds one, `remove` (index), `clear` |
+| `audio.markersToPads` | A new Drum Pads channel, a pad for each stretch between the markers (16 at most), on the sample with the edits applied |
+| `audio.measure` | `from?`, `to?`: `peak` and `rms` (dBFS), `lufs` (integrated, BS.1770; `null` for silence) |
+| `audio.tempo` | `from?`, `to?`, `set?` (the sampler's stretch tempo). Answers `bpm`; an error with no steady beat |
+| `audio.batch` | `folder`, `out?` (`"<folder> processed"`; never the folder itself), `ops?` (`["mono", {"op": "normalize", "db": -1}, …]`; the dialog's when omitted: `view.audio_editor.batch`), `background?`. Every audio file of the folder (not its subfolders) is read, edited and written as a WAV under a free name; answers `files`, `skipped` (with why) and `count`. Cancelled, it takes back what it wrote |
+
+The ops: `trim`, `delete`, `silence`, `insertSilence` (`secs`, 1), `reverse`, `fadeIn`, `fadeOut`
+(`curve`: `linear`, `equalPower`, `sCurve`, `fast`, `slow`), `normalize` (`db`, the peak, 0),
+`loudness` (`lufs`, −14; the peak held to full scale), `gain` (`db`), `removeDc`, `gate` (`db`, the
+threshold, −50), `trimSilence` (`db`, −60; the whole sample's ends), `crossfadeLoop` (`fade`),
+`repair` (cubic across at most 4096 frames), `stretch` (`ratio`, 1/16 to 16; `quality`: `tonal`,
+`rhythmic`), `pitch` (`semitones`, ±24, the length kept), `resample` (`rate`, 8000 to 192000),
+`mono`, `cut`, `copy`, `paste` (in place of the selection, or in at the cursor), `pasteMix` (mixed
+in from the cursor; the clipboard is made like the sample: rate and channels), `draw` (`from`,
+`values`: samples −1 to 1, `lane?`: one channel), and `effect`: `insert` and `slot` (a mixer slot's
+effect as set) or `kind` (an effect's plugin id) with `preset?`, `tail?` (seconds rung on over what
+follows, up to 30), `background?` (a job that places the result when it is done, refused if the
+sample was edited meanwhile).
+
+Its controls: `audioedit.wave`, `audioedit.ruler` (click: the cursor; drag: scrub; right-click a
+marker: remove it), `audioedit.play`, `.stop`, `.zoomIn`, `.zoomOut`, `.fit`, `.undo`, `.redo`,
+`.spectrogram`, `.summed`, `.bars`, `.snap`, `.envelope`, `.pencil`, `.marker`, `.apply`, `.revert`,
+`.setTempo` (after a tempo was found on a sampler), `audioedit.op.<op>` (the keys, and
+`audioedit.op.tempo`, `audioedit.op.pads`), the settings `audioedit.curve`, `.peak`, `.lufs`,
+`.gain`, `.threshold`, `.silence`, `.ratio`, `.semitones`, `.quality`, `.rate`, `.effect`,
+`.preset`, `.tail`, and `audioedit.info` (what is open and the selection's level). The batch
+dialog, from a folder's `Process…` in the browser: `audiobatch.trim`, `.mono`, `.normalize`,
+`audioedit.batchRate`, `audiobatch.out`, `audiobatch.go`, `audiobatch.cancel`.
+
 Jobs move on a worker thread in the desktop app and the headless MCP server. Where there are no
 threads (the web) and in the snapshot harness they move with the frames: a third of a second of
 sound a frame, and as much as `harness.advance` is given on top. In the app the render strip lists

@@ -38,7 +38,7 @@ mod wavetable;
 use fx::FxChain;
 pub use impulse::Impulses;
 pub use monitor::{MonitorRing, RING_FRAMES};
-pub use offline::Offline;
+pub use offline::{FxRender, Offline};
 use pdc::{Hold, Pdc};
 pub use realtime::{Basis, Callback, Snapshot, Staged};
 

@@ -94,9 +94,13 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   monitor the input through a mixer track. A count-in, start on the first note, loop recording, step
   entry, and a score log that remembers what you just played.
 - **Edit audio:** open a sampler's sample in the audio editor (the Edit key on its waveform, or an audio
-  clip's menu) to select part of it, audition it, and trim, delete, silence, fade, reverse, normalise,
-  change gain, remove DC offset, crossfade a seamless loop or mix to mono. Every edit is a new WAV beside
-  the project, so your own files are never changed and undo brings the old sound back. Audio clips have
+  clip's menu) to select part of it, scrub and audition it, and cut, copy and paste (also between samples),
+  trim, insert silence, fade along five shapes, reverse, normalise to a peak or to LUFS, gate, trim silent
+  ends, time-stretch or pitch-shift a selection, run any effect over it, convert the rate, draw samples
+  with a pencil or repair a click, and draw a gain envelope. See it as a waveform or a spectrogram, with
+  markers, a bars ruler and the level of the selection; find its tempo. The editor keeps its own undo,
+  and Apply writes one new WAV beside the project, so your own files are never changed and undo brings
+  the old sound back. A folder's files can be processed in one go from the browser. Audio clips have
   their own gain, fades (straight, equal power or S-curve; drag the handles at their top corners), reverse, pitch and
   time-stretch (Shift-drag the end), crossfade into each other, slip under their edges (Ctrl+Alt-drag), and can be
   chopped at their transients or stripped of silence.

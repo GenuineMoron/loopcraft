@@ -34,6 +34,8 @@ const CHANNELS: Color32 = Color32::from_rgb(236, 196, 120);
 const PLUGINS: Color32 = Color32::from_rgb(196, 166, 232);
 const EFFECTS: Color32 = Color32::from_rgb(132, 190, 236);
 pub(crate) const REVEAL: &str = "Show in file manager";
+/// A folder's menu item that opens the batch dialog of the audio editor on it.
+const PROCESS: &str = "Process…";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Glyph {
@@ -240,8 +242,8 @@ impl Node {
     fn hint(&self) -> &str {
         match &self.kind {
             Kind::Folder(_) => "Click to open or close this section",
-            Kind::Dir { root: true, .. } => "One of your folders: click to open or close it, right-click to rescan or remove it",
-            Kind::Dir { .. } => "Folder: click to open or close it, right-click to rescan it",
+            Kind::Dir { root: true, .. } => "One of your folders: click to open or close it, right-click to rescan it, process its audio files or remove it",
+            Kind::Dir { .. } => "Folder: click to open or close it, right-click to rescan it or process its audio files",
             Kind::File(path, _) => path,
             Kind::Run { command, .. } => match *command {
                 "pattern.select" => "Pattern: click to select it, or drag it onto the playlist",
@@ -652,8 +654,10 @@ fn menu(app: &mut LoopcraftApp, resp: &egui::Response, id: &str, kind: &Kind, fa
             // The web build has no file manager to show anything in.
             [own, &[star], if cfg!(target_arch = "wasm32") { &[] } else { &[REVEAL] }].concat()
         }
-        Kind::Dir { root: true, .. } => vec!["Rescan", "Remove folder"],
-        Kind::Dir { .. } => vec!["Rescan"],
+        // (The web build has no folders to write processed files into.)
+        Kind::Dir { root, .. } => {
+            [&["Rescan"][..], if cfg!(target_arch = "wasm32") { &[] } else { &[PROCESS] }, if *root { &["Remove folder"] } else { &[] }].concat()
+        }
         Kind::Run { menu, .. } if !menu.is_empty() => vec![*menu],
         _ => return None,
     };
@@ -753,6 +757,7 @@ fn apply(app: &mut LoopcraftApp, st: &mut State, node: &Node, act: Act) {
         (Kind::Run { command, params, .. }, Act::Click | Act::Open | Act::Menu(_)) => {
             app.exec(command, params.clone());
         }
+        (Kind::Dir { path, .. }, Act::Menu(PROCESS)) => crate::audioedit::process(app, path),
         (Kind::Dir { path, .. }, Act::Menu("Remove folder")) => {
             app.exec("browser.removeFolder", json!({"path": path}));
             app.browser_listing.edit().retain(|dir, _| !under(dir, path));

@@ -1,11 +1,11 @@
 //! The Maximizer, the Peak Controller, the Loudness Meter and the Tuner: what measures the sound,
 //! and the limiter and the controller that act on a measurement.
 //!
-//! Loudness is measured as ITU-R BS.1770-4 says: both sides through the K-weighting (a high
-//! shelf and a high-pass), their mean squares summed over blocks of 400 ms that start every
-//! 100 ms, and for the integrated figure the blocks under -70 LUFS and those more than 10 LU under
-//! the mean of the rest left out. The two filters are made for the sample rate from the corner,
-//! gain and Q the recommendation's 48 kHz coefficients stand for. True peak is the highest sample
+//! Loudness is measured as ITU-R BS.1770-4 says (`loopcraft_dsp::loudness` holds the
+//! K-weighting, shared with the audio editor): both sides through the weighting, their mean
+//! squares summed over blocks of 400 ms that start every 100 ms, and for the integrated figure the
+//! blocks under -70 LUFS and those more than 10 LU under the mean of the rest left out (here
+//! counted into bins of a tenth of an LU, so a running song costs no memory). True peak is the highest sample
 //! of the sound at four times the rate (Annex 2), from a short windowed-sinc interpolator. The
 //! Tuner finds the period by the YIN difference function (de Cheveigné and Kawahara, "YIN, a
 //! fundamental frequency estimator for speech and music", JASA 111, 2002) on a copy thinned to
@@ -14,6 +14,7 @@
 use std::collections::VecDeque;
 use std::f32::consts::PI;
 
+use loopcraft_dsp::loudness::{GATE, Section, k_weighting, lufs};
 use loopcraft_dsp::{db_to_gain, gain_to_db, settle};
 use loopcraft_project::{Plugin, loudness as ld, maximizer as mx, peak_controller as pk, tuner as tn};
 
@@ -242,50 +243,11 @@ impl Peak {
     }
 }
 
-/// One second-order section of the K-weighting, in double precision: its high-pass sits at 38 Hz.
-#[derive(Clone, Copy, Default)]
-struct Section {
-    b: [f64; 3],
-    a: [f64; 2],
-    z: [f64; 2],
-}
-
-impl Section {
-    fn process(&mut self, x: f64) -> f64 {
-        let y = self.b[0] * x + self.z[0];
-        self.z = [self.b[1] * x - self.a[0] * y + self.z[1], self.b[2] * x - self.a[1] * y];
-        if !(self.z[0].is_finite() && self.z[1].is_finite()) {
-            self.z = [0.0; 2];
-        }
-        y
-    }
-}
-
-/// The K-weighting at `sr`: the shelf that stands for the head, then the high-pass.
-fn k_weighting(sr: f32) -> [Section; 2] {
-    let warp = |hz: f64| (std::f64::consts::PI * hz / f64::from(sr.max(1.0))).tan();
-    let (k, q, lift) = (warp(1_681.974_450_955_533), 0.707_175_236_955_419_6, 10f64.powf(3.999_843_853_973_347 / 20.0));
-    let (mid, a0) = (lift.powf(0.499_666_774_154_541_6), 1.0 + k / q + k * k);
-    let shelf = Section {
-        b: [(lift + mid * k / q + k * k) / a0, 2.0 * (k * k - lift) / a0, (lift - mid * k / q + k * k) / a0],
-        a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
-        z: [0.0; 2],
-    };
-    let (k, q) = (warp(38.135_470_876_024_44), 0.500_327_037_323_877_3);
-    let a0 = 1.0 + k / q + k * k;
-    [shelf, Section { b: [1.0, -2.0, 1.0], a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0], z: [0.0; 2] }]
-}
-
 /// The steps of 100 ms a momentary and a short-term reading span.
 const MOMENTARY: usize = 4;
 const SHORT_TERM: usize = 30;
 /// The integrated reading keeps its blocks as counts by loudness: tenths of an LU from -70 LUFS up.
 const BINS: usize = 800;
-const GATE: f64 = -70.0;
-
-fn lufs(mean_square: f64) -> f64 {
-    if mean_square > 0.0 { -0.691 + 10.0 * mean_square.log10() } else { f64::NEG_INFINITY }
-}
 
 pub(crate) struct Loudness {
     weighting: [[Section; 2]; 2],

@@ -2,7 +2,8 @@
 //! per-sample paths, no dependencies. Every algorithm here is a textbook one (polyBLEP oscillators,
 //! TPT state-variable filter, Linkwitz-Riley crossover, RBJ biquads, Schroeder/Moorer reverb,
 //! feed-forward compressor, WSOLA time-stretching, the radix-2 FFT, partitioned convolution, a
-//! zero-delay-feedback ladder filter and an all-pass Hilbert pair).
+//! zero-delay-feedback ladder filter and an all-pass Hilbert pair, BS.1770 loudness, a
+//! short-time spectrogram and an onset-autocorrelation tempo estimate).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::f32::consts::{PI, SQRT_2, TAU};
@@ -11,16 +12,19 @@ mod capture;
 mod convolve;
 pub mod edit;
 mod fft;
+pub mod loudness;
 mod slice;
 mod soundfont;
+mod spectrum;
 mod stretch;
 
 pub use capture::{SWEEP_SECS, delay_of, resample, sweep};
 pub use convolve::{BLOCK, Convolver, Impulse};
 pub use fft::Fft;
-pub use slice::{Onset, Slicing, onsets};
+pub use slice::{Onset, Slicing, TEMPO_RANGE, onsets, tempo};
 pub use soundfont::{Preset, Region, SoundFont};
-pub use stretch::{MAX_RATIO, Quality, stretch, warp};
+pub use spectrum::{FLOOR_DB, LOWEST_HZ, Spectrogram};
+pub use stretch::{MAX_RATIO, Quality, pitch, stretch, warp};
 
 /// Decoded audio: one `Vec<f32>` per channel, all the same length.
 #[derive(Clone, Debug, Default, PartialEq)]

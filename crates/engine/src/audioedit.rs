@@ -1,36 +1,48 @@
 //! The audio editor and the properties of audio clips.
 //!
-//! The editor works on the sample of a sampler channel (or of one pad of a Drum Pads channel) and never on the user's file: every edit
-//! (`loopcraft_dsp::edit`) writes a new WAV into the recordings folder, `<name> edit <n>.wav`,
-//! and points the channel at it, as one undo step. Undo points the channel back; the files stay.
-//! A clip's own gain, fades and direction are part of the clip, played by the renderer.
+//! The editor works on the sample of a sampler channel (or of one pad of a Drum Pads channel) and
+//! never on the user's file. Its edits (`loopcraft_dsp::edit`, `audio.op`) make a chain of their
+//! own, kept in memory with its own undo and redo ([`crate::audiochain`]): nothing is written
+//! while the sample is being worked on. Applying the chain (`audio.commit`, or closing the editor
+//! with edits in it) writes one new WAV into the recordings folder, `<name> edit <n>.wav`, with
+//! the gain envelope drawn over it, and points the channel at it, as one undo step of the
+//! project. Undo points the channel back; the files stay. `audio.apply` is one edit made and
+//! applied at once. A clip's own gain, fades and direction are part of the clip, played by the renderer.
 //!
-//! shortcut: an edit needs a folder to write into, so the web app (no file system) cannot edit;
-//! keep edits in the sample bank and in the project package when the web build wants them.
+//! shortcut: an edit needs a folder to write into, so the web app (no file system) cannot apply
+//! edits; keep them in the sample bank and in the project package when the web build wants them.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use loopcraft_audio::CLIP_GAIN_DB;
-use loopcraft_dsp::AudioBuffer;
-use loopcraft_dsp::edit::{self, Curve, Edit};
-use loopcraft_project::{CLIP_FINE, CLIP_STRETCH, CLIP_TRANSPOSE, ClipSource, MAX_TICK, Plugin, PluginKind, Tick, drum_pads, sampler};
+use loopcraft_audio::{CLIP_GAIN_DB, FxRender};
+use loopcraft_dsp::edit::{self, CURVES, Curve, Edit, MAX_REPAIR, RATES};
+use loopcraft_dsp::{AudioBuffer, Quality};
+use loopcraft_project::{CLIP_FINE, CLIP_STRETCH, CLIP_TRANSPOSE, Channel, ClipSource, EffectSlot, MAX_TICK, Plugin, PluginKind, Tick, drum_pads, sampler};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, flag, index, missing, need, no_history, num, set_f32, text, tick};
-use crate::{Error, Result, Session};
+use crate::audiochain::{BatchJob, EffectJob, MAX_BATCH, Marks, Op, Work};
+use crate::commands::{Command, cmd, flag, index, missing, need, no_history, num, set_f32, text, tick, whole};
+use crate::{Error, Result, Session, jobs};
 
 pub const COMMANDS: &[Command] = &[
-    no_history(cmd(
+    cmd(
         "audio.edit",
         "Edit sample",
         "",
         "",
-        "channel? (a sampler channel with a sample, or a Drum Pads channel), pad? (of the Drum Pads, 0–15), open? (false closes the editor)",
+        "channel? (a sampler channel with a sample, or a Drum Pads channel), pad? (of the Drum Pads, 0–15), open? (false closes the editor); closing it, or opening it on another sample, applies the edits made in it",
         open,
+    ),
+    no_history(cmd(
+        "audio.select",
+        "Select audio",
+        "",
+        "",
+        "channel?, from?, to? (frames; neither clears the selection), cursor? (frame), snap? (edges to the nearest zero crossings)",
+        select,
     )),
-    no_history(cmd("audio.select", "Select audio", "", "", "channel?, from?, to? (frames; neither clears the selection)", select)),
     no_history(cmd(
         "audio.preview",
         "Play the sample",
@@ -39,14 +51,76 @@ pub const COMMANDS: &[Command] = &[
         "channel?, from?, to? (frames; the selection, else the whole file; from alone plays on to the end), stop?",
         preview,
     )),
+    no_history(cmd(
+        "audio.op",
+        "Edit in the editor",
+        "",
+        "",
+        "channel?, pad?, op (cut|copy|paste|pasteMix|draw|effect, or any op of audio.apply), from?, to? (frames: the selection, else the whole file), cursor? (where paste, pasteMix and insertSilence go with nothing selected); draw: from, values ([-1–1, …]), lane? (a channel; every one when omitted); effect: insert + slot (a mixer slot's effect as it is set) | kind (an effect's plugin id) + preset?, tail? (seconds rung on after the selection, 0–30), background?; the edit joins the editor's chain: nothing is written until audio.commit",
+        op,
+    )),
+    no_history(cmd("audio.undo", "Undo edit", "", "", "steps back in the editor's own edits", |s, _| step(s, true))),
+    no_history(cmd("audio.redo", "Redo edit", "", "", "steps on again in the editor's own edits", |s, _| step(s, false))),
+    no_history(cmd("audio.revert", "Revert edits", "", "", "drops the editor's edits and gain envelope: the sample as it was opened", revert)),
+    cmd("audio.commit", "Apply edits", "", "", "writes the editor's edits, under its gain envelope, as one new file and points the channel at it", |s, _| {
+        Ok(commit(s)?.unwrap_or_else(|| json!({"path": null})))
+    }),
     cmd(
         "audio.apply",
         "Edit audio",
         "",
         "",
-        "channel?, pad?, op (trim|delete|silence|fadeIn|fadeOut|reverse|normalize|gain|removeDc|crossfadeLoop|mono), from?, to? (frames; the editor's selection, else the whole file), curve? (linear|equalPower), db? (normalize: the peak in dBFS, 0; gain: decibels), fade? (crossfadeLoop: frames crossed over, a tenth of the range); writes a new file and points the channel at it",
+        "channel?, pad?, op (trim|delete|silence|insertSilence|fadeIn|fadeOut|reverse|normalize|loudness|gain|removeDc|gate|trimSilence|crossfadeLoop|repair|stretch|pitch|resample|mono), from?, to? (frames; the editor's selection, else the whole file), curve? (linear|equalPower|sCurve|fast|slow), db? (normalize: the peak in dBFS, 0; gain: decibels; gate: the threshold, -50; trimSilence: the floor, -60), lufs? (loudness: -14), secs? (insertSilence: 1), ratio? (stretch: times as long, 1/16–16), semitones? (pitch, -24–24), quality? (tonal|rhythmic), rate? (resample: Hz), fade? (crossfadeLoop: frames crossed over, a tenth of the range); writes a new file (with the editor's edits, when it is open on that sample) and points the channel at it",
         apply,
     ),
+    no_history(cmd(
+        "audio.envelope",
+        "Gain envelope",
+        "",
+        "",
+        "points ([[frame, dB −60–12], …]; none clears it): applied to the sample when the edits are",
+        envelope,
+    )),
+    no_history(cmd(
+        "audio.marker",
+        "Marker",
+        "",
+        "",
+        "at? (frame; the cursor) adds one | remove (its index) | clear: markers in the sample, kept with the editor",
+        marker,
+    )),
+    cmd(
+        "audio.markersToPads",
+        "Markers to pads",
+        "",
+        "",
+        "a new Drum Pads channel with a pad for each stretch between the editor's markers (16 at most), on the sample with its edits applied",
+        markers_to_pads,
+    ),
+    no_history(cmd(
+        "audio.measure",
+        "Measure audio",
+        "",
+        "",
+        "channel?, from?, to? (the selection, else the whole file): peak and RMS in dBFS, integrated loudness in LUFS",
+        measure,
+    )),
+    cmd(
+        "audio.tempo",
+        "Detect tempo",
+        "",
+        "",
+        "channel?, from?, to? (the selection, else the whole file), set? (the sampler's stretch tempo to what was found)",
+        detect_tempo,
+    ),
+    no_history(cmd(
+        "audio.batch",
+        "Process folder",
+        "",
+        "",
+        "folder, out? (\"<folder> processed\"; never the folder itself), ops? ([{op, …}, …] as audio.apply takes them, on each whole file: normalize, loudness, gain, removeDc, gate, trimSilence, reverse, fadeIn, fadeOut, stretch, pitch, resample, mono; the dialog's when omitted), background?; every audio file of the folder (not its subfolders) is written as a WAV into out",
+        batch,
+    )),
     cmd(
         "playlist.clipProps",
         "Audio clip properties",
@@ -57,23 +131,79 @@ pub const COMMANDS: &[Command] = &[
     ),
 ];
 
-/// The edits by the name `audio.apply` takes, each with its caption and what it does.
-pub const OPS: &[(&str, &str, &str)] = &[
+/// The editor's keys, two rows of them: the edits by the name `audio.op` takes, each with its
+/// caption and what it does. (`copy` makes no edit.)
+pub const EDITS: &[(&str, &str, &str)] = &[
+    ("cut", "Cut", "Cuts the selection out into the editor's clipboard (Ctrl+X)"),
+    ("copy", "Copy", "Copies the selection into the editor's clipboard, for this sample or another (Ctrl+C)"),
+    ("paste", "Paste", "Puts what was cut or copied in place of the selection, or in at the cursor (Ctrl+V)"),
+    ("pasteMix", "Mix paste", "Mixes what was cut or copied into the sound from the cursor, or the selection's start"),
     ("trim", "Trim", "Keeps the selection and drops the rest"),
     ("delete", "Delete", "Cuts the selection out and closes the gap"),
     ("silence", "Silence", "Mutes the selection"),
-    ("fadeIn", "Fade in", "Fades the selection in from nothing"),
-    ("fadeOut", "Fade out", "Fades the selection out to nothing"),
+    ("insertSilence", "Insert silence", "Puts the length of silence chosen in at the cursor"),
     ("reverse", "Reverse", "Turns the selection around"),
+    ("fadeIn", "Fade in", "Fades the selection in from nothing, along the shape chosen"),
+    ("fadeOut", "Fade out", "Fades the selection out to nothing, along the shape chosen"),
+    ("crossfadeLoop", "Loop", "Crosses the selection's end over into its start and loops the sampler over it, seamlessly"),
+    ("repair", "Repair", "Draws a smooth curve across a short selection: what a click leaves when it is taken out"),
+];
+
+/// The second row: level, time and processing.
+pub const PROCESSES: &[(&str, &str, &str)] = &[
     ("normalize", "Normalise", "Brings the selection's peak to the level chosen"),
+    ("loudness", "Loudness", "Brings the selection's integrated loudness to the LUFS chosen, its peak held to full scale"),
     ("gain", "Gain", "Makes the selection louder or quieter by the decibels chosen"),
     ("removeDc", "Remove DC", "Centres the selection on zero"),
-    ("crossfadeLoop", "Loop", "Crosses the selection's end over into its start and loops the sampler over it, seamlessly"),
-    ("mono", "To mono", "Mixes the file's channels into one"),
+    ("gate", "Gate", "Silences what in the selection stays under the threshold chosen"),
+    ("trimSilence", "Trim silence", "Drops what lies under the threshold at both ends of the sample"),
+    ("stretch", "Stretch", "Makes the selection as many times as long as chosen, at its own pitch"),
+    ("pitch", "Pitch", "Moves the selection up or down by the semitones chosen, as long as it was"),
+    ("effect", "Effect", "Runs the effect chosen over the selection and puts what comes out in its place"),
+    ("resample", "Resample", "Converts the whole sample to the rate chosen"),
+    ("mono", "To mono", "Mixes the sample's channels into one"),
 ];
 
 /// The furthest gain and normalise go, in decibels.
 const MAX_DB: f32 = 60.0;
+/// The most silence one edit puts in, in seconds, and the most frames one stroke of the pencil draws.
+const MAX_SILENCE_SECS: f64 = 600.0;
+const MAX_DRAW: usize = 1 << 16;
+/// The most markers a sample keeps.
+const MAX_MARKERS: usize = 256;
+/// The floor under which a batch trims the ends of a file, in dBFS.
+const TRIM_DB: f32 = -60.0;
+
+/// The batch dialog: the folder whose files it processes, where they go and what is done to each.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Batch {
+    pub folder: String,
+    pub out: String,
+    pub trim: bool,
+    pub mono: bool,
+    /// The rate to convert to, in Hz; 0 keeps each file's.
+    pub rate: u32,
+    pub normalize: bool,
+}
+
+impl Default for Batch {
+    fn default() -> Self {
+        Batch::new("")
+    }
+}
+
+impl Batch {
+    /// The dialog on `folder`, writing beside it.
+    pub fn new(folder: &str) -> Self {
+        Batch { folder: folder.to_string(), out: processed(folder), trim: true, mono: false, rate: 0, normalize: true }
+    }
+}
+
+/// Where a folder's files go when nobody says: a folder beside it.
+fn processed(folder: &str) -> String {
+    format!("{} processed", folder.trim_end_matches(['/', '\\']))
+}
 
 /// The audio editor's window. Serde data, as the rest of [`crate::View`] is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -85,21 +215,121 @@ pub struct State {
     pub pad: usize,
     /// The selected frames, start before end.
     pub selection: Option<(usize, usize)>,
+    /// Where an insert or a paste goes with nothing selected, and an audition starts.
+    pub cursor: usize,
     /// Frames to a pixel (0 fits the whole file into the window), and the first frame shown.
     pub zoom: f64,
     pub scroll: f64,
-    /// The fade buttons fade along a quarter sine instead of a straight line.
-    pub equal_power: bool,
-    /// What the normalise and gain buttons are set to, in decibels.
+    /// What the keys are set to: the fades' shape (an id of `CURVES`), the peak and the gain in
+    /// decibels, the loudness in LUFS, the gate's and the silence trim's threshold in dBFS, the
+    /// silence put in in seconds, the stretch (times as long), the pitch (semitones) and how
+    /// both are made, the rate to convert to.
+    pub curve: String,
     pub normalize_db: f32,
     pub gain_db: f32,
+    pub lufs: f32,
+    pub gate_db: f32,
+    pub silence_secs: f32,
+    pub ratio: f32,
+    pub semitones: f32,
+    pub rhythmic: bool,
+    pub rate: u32,
+    /// The effect the Effect key runs: a mixer slot's (insert, slot) as it is set, else a kind
+    /// (its plugin id) with a factory or user preset (empty for its defaults); and how long it
+    /// may ring on after the selection, in seconds.
+    pub effect_slot: Option<(usize, usize)>,
+    pub effect_kind: String,
+    pub effect_preset: String,
+    pub tail_secs: f32,
     /// The frame the audition under way started at.
     pub preview_from: usize,
+    /// How it is shown: the spectrum over time instead of the waveform, the channels summed into
+    /// one, the ruler in bars and beats, the selection's edges on zero crossings, the pencil in
+    /// hand, the gain envelope to draw.
+    pub spectrogram: bool,
+    pub summed: bool,
+    pub bars: bool,
+    pub snap: bool,
+    pub pencil: bool,
+    pub show_envelope: bool,
+    /// The gain envelope over the sample: (frame, decibels), in order. Applied with the edits.
+    pub envelope: Vec<(usize, f32)>,
+    /// Frames marked in the sample, in order.
+    pub markers: Vec<usize>,
+    /// The editor's own edits not yet applied, oldest first, and those undone, the next first.
+    pub edits: Vec<String>,
+    pub undone: Vec<String>,
+    /// The tempo last found in the sample, in BPM.
+    pub tempo: Option<f64>,
+    /// The batch dialog, when it is open.
+    pub batch: Option<Batch>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { channel: None, pad: 0, selection: None, zoom: 0.0, scroll: 0.0, equal_power: false, normalize_db: 0.0, gain_db: -3.0, preview_from: 0 }
+        State {
+            channel: None,
+            pad: 0,
+            selection: None,
+            cursor: 0,
+            zoom: 0.0,
+            scroll: 0.0,
+            curve: "linear".into(),
+            normalize_db: 0.0,
+            gain_db: -3.0,
+            lufs: -14.0,
+            gate_db: -50.0,
+            silence_secs: 1.0,
+            ratio: 2.0,
+            semitones: 2.0,
+            rhythmic: false,
+            rate: 44100,
+            effect_slot: None,
+            effect_kind: PluginKind::Reverb.id().into(),
+            effect_preset: String::new(),
+            tail_secs: 0.0,
+            preview_from: 0,
+            spectrogram: false,
+            summed: false,
+            bars: false,
+            snap: false,
+            pencil: false,
+            show_envelope: false,
+            envelope: Vec::new(),
+            markers: Vec::new(),
+            edits: Vec::new(),
+            undone: Vec::new(),
+            tempo: None,
+            batch: None,
+        }
+    }
+}
+
+impl State {
+    /// The parameters of `audio.op` for the key `op`, as the editor's settings have them.
+    pub fn params(&self, op: &str) -> Value {
+        let mut p = json!({
+            "op": op,
+            "curve": self.curve,
+            "db": match op {
+                "gain" => self.gain_db,
+                "gate" | "trimSilence" => self.gate_db,
+                _ => self.normalize_db,
+            },
+            "lufs": self.lufs,
+            "secs": self.silence_secs,
+            "ratio": self.ratio,
+            "semitones": self.semitones,
+            "quality": if self.rhythmic { "rhythmic" } else { "tonal" },
+            "rate": self.rate,
+            "tail": self.tail_secs,
+            "background": true,
+        });
+        match self.effect_slot {
+            Some((insert, slot)) => (p["insert"], p["slot"]) = (json!(insert), json!(slot)),
+            None => (p["kind"], p["preset"]) = (json!(self.effect_kind), json!(self.effect_preset)),
+        }
+        p
     }
 }
 
@@ -112,50 +342,161 @@ pub fn file_of(plugin: &Plugin, pad: usize) -> Option<&str> {
     }
 }
 
-/// The channel a command means, the pad of it (of the Drum Pads) and its audio: `channel` and
-/// `pad`, else what the editor is open on, else the selected channel.
-fn target(s: &Session, p: &Value) -> Result<(usize, usize, Arc<AudioBuffer>)> {
+fn file_at(s: &Session, i: usize, pad: usize) -> Option<&str> {
+    s.project.channels.get(i).and_then(|c| file_of(&c.plugin, pad))
+}
+
+/// The channel a command means and the pad of it (of the Drum Pads): `channel` and `pad`, else
+/// what the editor is open on, else the selected channel. Its sample must be loaded.
+fn target(s: &Session, p: &Value) -> Result<(usize, usize)> {
     let editor = &s.view.audio_editor;
     let open = editor.channel.and_then(|id| s.project.channels.iter().position(|c| c.id == id));
     let i = index(p, "channel", open.unwrap_or(s.channel))?;
     let pad = index(p, "pad", if open == Some(i) { editor.pad } else { 0 })?;
-    let file = s.project.channels.get(i).and_then(|c| file_of(&c.plugin, pad)).ok_or_else(|| Error::NotFound(format!("sampler channel {i}")))?;
-    let buf = s.sample(file).ok_or_else(|| Error::NotFound(format!("channel {i} has no sample loaded")))?;
-    Ok((i, pad, buf.clone()))
+    let file = file_at(s, i, pad).ok_or_else(|| Error::NotFound(format!("sampler channel {i}")))?;
+    s.sample(file).ok_or_else(|| Error::NotFound(format!("channel {i} has no sample loaded")))?;
+    Ok((i, pad))
 }
 
-/// The frames a command means: `from` and `to`, else the editor's selection when it is open on
-/// channel `i`, else the whole file. In order and inside the file.
-fn range(s: &Session, p: &Value, i: usize, frames: usize) -> (usize, usize) {
+/// Whether the editor is open on pad `pad` of channel `i`.
+fn shown(s: &Session, i: usize, pad: usize) -> bool {
     let editor = &s.view.audio_editor;
-    let (from, to) = editor.selection.filter(|_| editor.channel == s.project.channels.get(i).map(|c| c.id)).unwrap_or((0, frames));
+    editor.channel.is_some() && editor.channel == s.project.channels.get(i).map(|c| c.id) && editor.pad == pad
+}
+
+/// Whether `w` holds the edits of pad `pad` of channel `i` as it is now.
+fn holds(w: &Work, s: &Session, i: usize, pad: usize) -> bool {
+    s.project.channels.get(i).is_some_and(|c| c.id == w.channel) && w.pad == pad && file_at(s, i, pad) == Some(w.file.as_str())
+}
+
+/// The audio of pad `pad` of channel `i` as the editor has it: with its edits, when it is open on it.
+fn audio(s: &Session, i: usize, pad: usize) -> Result<Arc<AudioBuffer>> {
+    if let Some(w) = s.editing.work.as_ref().filter(|w| holds(w, s, i, pad)) {
+        return Ok(w.current());
+    }
+    let file = file_at(s, i, pad).ok_or_else(|| Error::NotFound(format!("sampler channel {i}")))?;
+    s.sample(file).cloned().ok_or_else(|| Error::NotFound(format!("channel {i} has no sample loaded")))
+}
+
+/// A chain of edits for pad `pad` of channel `i`, starting from its file.
+fn new_work(s: &Session, i: usize, pad: usize) -> Result<Work> {
+    let channel = s.project.channels.get(i).ok_or_else(|| missing("channel", i))?;
+    let file = file_of(&channel.plugin, pad).ok_or_else(|| Error::NotFound(format!("sampler channel {i}")))?;
+    let base = s.sample(file).cloned().ok_or_else(|| Error::NotFound(format!("channel {i} has no sample loaded")))?;
+    Ok(Work::new(channel.id, pad, file.to_string(), base, s.editing.budget))
+}
+
+/// The selection a command means: `from` and `to`, else the editor's selection when it is open on
+/// channel `i`. In order and inside the file; `None` for neither.
+fn selection(s: &Session, p: &Value, i: usize, pad: usize, frames: usize) -> Option<(usize, usize)> {
+    let editor = &s.view.audio_editor;
+    let chosen = editor.selection.filter(|_| shown(s, i, pad));
+    if p.get("from").is_none() && p.get("to").is_none() {
+        return chosen.map(|(from, to)| (from.min(to).min(frames), from.max(to).min(frames)));
+    }
+    let (from, to) = chosen.unwrap_or((0, frames));
     let frame = |key: &str, default: usize| num(p, key).map_or(default, |v| v.max(0.0) as usize).min(frames);
     let (from, to) = (frame("from", from), frame("to", to));
-    (from.min(to), from.max(to))
+    Some((from.min(to), from.max(to)))
+}
+
+/// The frames a command means: [`selection`], else the whole file.
+fn range(s: &Session, p: &Value, i: usize, pad: usize, frames: usize) -> (usize, usize) {
+    selection(s, p, i, pad, frames).unwrap_or((0, frames))
+}
+
+/// Where a command puts something with nothing selected: `cursor`, else the editor's.
+fn cursor(s: &Session, p: &Value, i: usize, pad: usize, frames: usize) -> usize {
+    let own = if shown(s, i, pad) { s.view.audio_editor.cursor } else { 0 };
+    num(p, "cursor").map_or(own, |v| v.max(0.0) as usize).min(frames)
+}
+
+/// The view's list of the edits, as the chain has them.
+fn mirror(s: &mut Session) {
+    let label = |step: &crate::audiochain::Step| step.label.clone();
+    let (edits, undone) =
+        s.editing.work.as_ref().map_or_else(Default::default, |w| (w.steps.iter().map(label).collect(), w.redo.iter().rev().map(label).collect()));
+    (s.view.audio_editor.edits, s.view.audio_editor.undone) = (edits, undone);
+}
+
+/// Drops the edits of a sample the editor is no longer open on, or whose channel now plays
+/// another file (an undo, a project opened): run after every command.
+pub(crate) fn check(s: &mut Session) {
+    let editor = &s.view.audio_editor;
+    let stale = s.editing.work.as_ref().is_some_and(|w| {
+        let channel = s.project.channels.iter().find(|c| c.id == w.channel);
+        editor.channel != Some(w.channel) || editor.pad != w.pad || channel.and_then(|c| file_of(&c.plugin, w.pad)) != Some(w.file.as_str())
+    });
+    if stale {
+        s.editing.work = None;
+        mirror(s);
+    }
+}
+
+impl Session {
+    /// The audio the editor shows: the sample it is open on, with the edits not yet applied.
+    pub fn editor_audio(&self) -> Option<Arc<AudioBuffer>> {
+        let editor = &self.view.audio_editor;
+        let i = self.project.channels.iter().position(|c| Some(c.id) == editor.channel)?;
+        audio(self, i, editor.pad).ok()
+    }
+
+    /// Whether the editor has edits or a gain envelope not yet applied.
+    pub fn editor_pending(&self) -> bool {
+        self.editing.work.as_ref().is_some_and(|w| !w.steps.is_empty()) || !self.view.audio_editor.envelope.is_empty()
+    }
 }
 
 fn open(s: &mut Session, p: &Value) -> Result<Value> {
     if flag(p, "open") == Some(false) {
+        let applied = commit(s)?;
         s.view.audio_editor.channel = None;
+        s.editing.work = None;
+        mirror(s);
         s.with_renderer(|r| r.preview(None));
-        return Ok(json!({"open": false}));
+        return Ok(json!({"open": false, "applied": applied}));
     }
-    let (i, pad, _) = target(s, p)?;
+    let (i, pad) = target(s, p)?;
+    let applied = if shown(s, i, pad) { None } else { commit(s)? };
+    let mut answer = json!({"open": true, "channel": i, "pad": pad});
+    if let Some(applied) = applied {
+        answer["applied"] = applied;
+    }
     let id = s.project.channels.get(i).map(|c| c.id);
     let editor = &mut s.view.audio_editor;
     if (editor.channel, editor.pad) != (id, pad) {
-        // Another sample: its own selection and view, the same settings.
-        *editor = State { channel: id, pad, selection: None, zoom: 0.0, scroll: 0.0, ..editor.clone() };
+        // Another sample: its own selection, view and marks, the same settings.
+        *editor = State {
+            channel: id,
+            pad,
+            selection: None,
+            cursor: 0,
+            zoom: 0.0,
+            scroll: 0.0,
+            envelope: Vec::new(),
+            markers: Vec::new(),
+            tempo: None,
+            ..editor.clone()
+        };
+        s.editing.work = None;
+        mirror(s);
     }
-    Ok(json!({"open": true, "channel": i, "pad": pad}))
+    Ok(answer)
 }
 
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
-    let (i, _, buf) = target(s, p)?;
-    let (from, to) = range(s, p, i, buf.frames());
+    let (i, pad) = target(s, p)?;
+    let buf = audio(s, i, pad)?;
+    let frames = buf.frames();
+    let reach = (buf.sample_rate / 100) as usize;
+    let snap = |frame: usize| if flag(p, "snap") == Some(true) { edit::zero_crossing(&buf, frame, reach) } else { frame };
+    let (from, to) = range(s, p, i, pad, frames);
     let chosen = (p.get("from").is_some() || p.get("to").is_some()) && from < to;
-    s.view.audio_editor.selection = chosen.then_some((from, to));
-    Ok(json!({"selection": s.view.audio_editor.selection}))
+    let put = num(p, "cursor").map(|_| cursor(s, p, i, pad, frames));
+    let editor = &mut s.view.audio_editor;
+    editor.selection = chosen.then(|| (snap(from), snap(to))).filter(|(from, to)| from < to);
+    editor.cursor = put.unwrap_or(editor.cursor);
+    Ok(json!({"selection": editor.selection, "cursor": editor.cursor}))
 }
 
 fn preview(s: &mut Session, p: &Value) -> Result<Value> {
@@ -163,14 +504,333 @@ fn preview(s: &mut Session, p: &Value) -> Result<Value> {
         s.with_renderer(|r| r.preview(None));
         return Ok(json!({"playing": false}));
     }
-    let (i, _, buf) = target(s, p)?;
+    let (i, pad) = target(s, p)?;
+    let mut buf = audio(s, i, pad)?;
+    // What is heard is what applying would write: under the gain envelope.
+    let points = &s.view.audio_editor.envelope;
+    if shown(s, i, pad) && !points.is_empty() {
+        buf = Arc::new(edit::envelope(&buf, points));
+    }
     let frames = buf.frames();
-    let (from, to) = range(s, p, i, frames);
+    let (from, to) = range(s, p, i, pad, frames);
     let to = if to == from { frames } else { to };
-    let audio = if (from, to) == (0, frames) { buf } else { Arc::new(edit::apply(&buf, Edit::Trim, from, to)) };
+    let audio = if (from, to) == (0, frames) { buf } else { Arc::new(edit::cut(&buf, from, to)) };
     s.view.audio_editor.preview_from = from;
     s.with_renderer(|r| r.preview(Some(audio)));
     Ok(json!({"playing": true, "from": from, "to": to}))
+}
+
+/// The name of an op's key, else the op itself.
+fn caption(op: &str) -> String {
+    EDITS.iter().chain(PROCESSES).find(|o| o.0 == op).map_or(op, |o| o.1).to_string()
+}
+
+fn curve_of(p: &Value) -> Result<Curve> {
+    match text(p, "curve") {
+        None => Ok(Curve::Linear),
+        Some(id) => CURVES.iter().find(|c| c.1 == id).map(|c| c.0).ok_or_else(|| {
+            let known: Vec<&str> = CURVES.iter().map(|c| c.1).collect();
+            Error::BadParam(format!("curve '{id}' is none of {}", known.join(", ")))
+        }),
+    }
+}
+
+/// The edit `op` names, with its settings from `p`, over `from..to` of audio at `rate`.
+fn parse(op: &str, p: &Value, (from, to): (usize, usize), rate: u32) -> Result<Edit> {
+    let curve = curve_of(p)?;
+    let db = num(p, "db").map(|v| (v as f32).clamp(-MAX_DB, MAX_DB));
+    let quality = match text(p, "quality") {
+        None | Some("tonal") => Quality::Tonal,
+        Some("rhythmic") => Quality::Rhythmic,
+        Some(other) => return Err(Error::BadParam(format!("quality '{other}' is neither tonal nor rhythmic"))),
+    };
+    let finite = |key: &str| need(p, key).and_then(|v| if v.is_finite() { Ok(v) } else { Err(Error::BadParam(format!("'{key}' must be a number"))) });
+    Ok(match op {
+        "trim" => Edit::Trim,
+        "delete" => Edit::Delete,
+        "silence" => Edit::Silence,
+        "insertSilence" => {
+            let secs = num(p, "secs").unwrap_or(1.0);
+            Edit::InsertSilence((if secs.is_finite() { secs.clamp(0.0, MAX_SILENCE_SECS) } else { 0.0 } * f64::from(rate)) as usize)
+        }
+        "fadeIn" => Edit::FadeIn(curve),
+        "fadeOut" => Edit::FadeOut(curve),
+        "reverse" => Edit::Reverse,
+        "normalize" => Edit::Normalize(db.unwrap_or(0.0)),
+        "loudness" => Edit::Loudness(num(p, "lufs").map_or(-14.0, |v| (v as f32).clamp(-60.0, 0.0))),
+        "gain" => Edit::Gain(db.ok_or_else(|| Error::BadParam("'db' (decibels) is required for gain".into()))?),
+        "removeDc" => Edit::RemoveDc,
+        "gate" => Edit::Gate(db.unwrap_or(-50.0)),
+        "trimSilence" => Edit::TrimSilence(db.unwrap_or(TRIM_DB)),
+        "crossfadeLoop" => Edit::CrossfadeLoop(num(p, "fade").map_or((to - from) / 10, |v| v.max(0.0) as usize)),
+        "repair" => Edit::Repair,
+        "stretch" => Edit::Stretch(finite("ratio")?.clamp(1.0 / 16.0, 16.0), quality),
+        "pitch" => Edit::Pitch(finite("semitones")?.clamp(-24.0, 24.0) as f32, quality),
+        "resample" => Edit::Resample(finite("rate")?.clamp(f64::from(RATES.0), f64::from(RATES.1)) as u32),
+        "mono" => Edit::Mono,
+        other => {
+            let known: Vec<&str> = EDITS.iter().chain(PROCESSES).map(|op| op.0).chain(["draw"]).collect();
+            return Err(Error::BadParam(format!("op '{other}' is none of {}", known.join(", "))));
+        }
+    })
+}
+
+/// The edit `p` asks of pad `pad` of channel `i` whose audio is `buf`, as a step of the chain
+/// and its label. `None` for what makes no step (a copy, an effect still rendering) and the answer to give.
+fn step_of(s: &mut Session, p: &Value, (i, pad): (usize, usize), buf: &Arc<AudioBuffer>) -> Result<std::result::Result<(String, Op), Value>> {
+    let frames = buf.frames();
+    let op = text(p, "op").ok_or_else(|| Error::BadParam("'op' is required".into()))?;
+    let chosen = selection(s, p, i, pad, frames);
+    let (from, to) = chosen.unwrap_or((0, frames));
+    let at = chosen.map_or_else(|| cursor(s, p, i, pad, frames), |(from, _)| from);
+    let picked = || chosen.filter(|(from, to)| from < to).ok_or_else(|| Error::BadParam(format!("{}: select something first", caption(op))));
+    let label = caption(op);
+    let made = match op {
+        "copy" | "cut" => {
+            let (from, to) = picked()?;
+            s.editing.clipboard = Some(Arc::new(edit::cut(buf, from, to)));
+            if op == "copy" {
+                return Ok(Err(json!({"copied": to - from})));
+            }
+            Op::Edit(Edit::Delete, from, to)
+        }
+        "paste" | "pasteMix" => {
+            let audio = s.editing.clipboard.clone().ok_or_else(|| Error::BadParam("nothing has been cut or copied yet".into()))?;
+            let mix = op == "pasteMix";
+            let (from, to) = if mix { (at, at) } else { chosen.unwrap_or((at, at)) };
+            Op::Paste { from, to, audio, mix }
+        }
+        "draw" => {
+            let values: Vec<f32> = p
+                .get("values")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .take(MAX_DRAW)
+                .map(|v| v.as_f64().unwrap_or(0.0).clamp(-1.0, 1.0) as f32)
+                .collect();
+            let from = num(p, "from").ok_or_else(|| Error::BadParam("'from' (frame) is required for draw".into()))?.max(0.0) as usize;
+            let (from, lane) = (from.min(frames), p.get("lane").and_then(whole));
+            let to = (from + values.len()).min(frames);
+            if from == to {
+                return Err(Error::BadParam("nothing was drawn: 'values' are the samples from 'from' on".into()));
+            }
+            let mut drawn = edit::cut(buf, from, to);
+            for (_, channel) in drawn.channels.iter_mut().enumerate().filter(|(c, _)| lane.is_none_or(|lane| lane == *c)) {
+                channel.iter_mut().zip(&values).for_each(|(s, v)| *s = *v);
+            }
+            Op::Paste { from, to, audio: Arc::new(drawn), mix: false }
+        }
+        "effect" => return effect(s, p, (i, pad), buf, picked().ok().unwrap_or((from, to))),
+        _ => {
+            let what = parse(op, p, (from, to), buf.sample_rate)?;
+            let (from, to) = if matches!(what, Edit::InsertSilence(_)) { (at, at) } else { (from, to) };
+            if from == to && !what.at_a_point() {
+                return Err(Error::BadParam("there is no audio in that range".into()));
+            }
+            if what == Edit::Repair && to - from > MAX_REPAIR {
+                return Err(Error::BadParam(format!("Repair is for a click: select {MAX_REPAIR} frames or fewer (zoom in)")));
+            }
+            Op::Edit(what, from, to)
+        }
+    };
+    Ok(Ok((label, made)))
+}
+
+/// Runs an effect over `from..to`, on a job (in the background with `background`), and once it
+/// is rendered makes the step that puts it in: the selection replaced by what came out, its tail
+/// mixed over what follows. The job hands it back here with `job`, `from`, `to` and the chain's
+/// version as they were when it started: the audio must not have changed meanwhile.
+fn effect(
+    s: &mut Session,
+    p: &Value,
+    (i, pad): (usize, usize),
+    buf: &Arc<AudioBuffer>,
+    (from, to): (usize, usize),
+) -> Result<std::result::Result<(String, Op), Value>> {
+    let version = s.editing.work.as_ref().filter(|w| holds(w, s, i, pad)).map_or(0, |w| w.version);
+    let (slots, name) = effect_slots(s, p)?;
+    let mut asked = p.clone();
+    if p.get("job").is_none() {
+        if from == to {
+            return Err(Error::BadParam("there is no audio in that range".into()));
+        }
+        // Placed where it was taken from, whatever the editor is on by then.
+        (asked["channel"], asked["pad"], asked["from"], asked["to"], asked["version"]) = (json!(i), json!(pad), json!(from), json!(to), json!(version));
+    } else if p.get("version").and_then(Value::as_u64) != Some(version) {
+        return Err(Error::BadParam("the sample was edited while the effect rendered: run it again".into()));
+    }
+    let tail = num(p, "tail").map_or(0.0, |t| if t.is_finite() { t.clamp(0.0, 30.0) as f32 } else { 0.0 });
+    let tempo = s.project.tempo;
+    let input = edit::cut(buf, from, to);
+    let out = jobs::run(s, &asked, format!("Effect: {name}"), Some("audio.op"), |_| Ok(EffectJob(Some(FxRender::new(slots, input, tail, tempo)))))?;
+    let Some(rendered) = out.audio else { return Ok(Err(out.value)) };
+    // What follows the selection, under the tail.
+    let under = edit::cut(buf, to, (from + rendered.frames()).min(buf.frames()));
+    let audio = edit::mix(&rendered, to - from, &under);
+    Ok(Ok((format!("Effect: {name}"), Op::Paste { from, to: to + under.frames(), audio: Arc::new(audio), mix: false })))
+}
+
+/// The effect `p` names: a mixer slot's as it is set (`insert`, `slot`), else a `kind` with its
+/// `preset`. And what to call it.
+fn effect_slots(s: &Session, p: &Value) -> Result<(Vec<EffectSlot>, String)> {
+    if p.get("insert").is_some_and(|v| !v.is_null()) {
+        let (insert, slot) = (index(p, "insert", 0)?, index(p, "slot", 0)?);
+        let fx = s.project.mixer.get(insert).ok_or_else(|| missing("mixer track", insert))?.effects.get(slot).ok_or_else(|| missing("effect slot", slot))?;
+        let name = fx.plugin.kind.label().to_string();
+        return Ok((vec![EffectSlot { enabled: true, ..fx.clone() }], name));
+    }
+    let id = text(p, "kind").ok_or_else(|| Error::BadParam("'kind' (an effect's plugin id), or 'insert' and 'slot' (a mixer slot), is required".into()))?;
+    let kind = PluginKind::from_id(id).filter(|k| !k.is_generator()).ok_or_else(|| Error::BadParam(format!("'{id}' is no effect")))?;
+    let mut plugin = Plugin::new(kind);
+    let preset = text(p, "preset").filter(|name| !name.is_empty());
+    if let Some(name) = preset {
+        crate::presets::load(&mut plugin, name)?;
+    }
+    let name = preset.map_or_else(|| kind.label().to_string(), |preset| format!("{} {preset}", kind.label()));
+    Ok((vec![EffectSlot { plugin, ..EffectSlot::default() }], name))
+}
+
+/// Moves the editor's markers and envelope along with what `op` did to `before`.
+fn follow(state: &mut State, op: &Op, before: &AudioBuffer, after: usize) {
+    for at in &mut state.markers {
+        *at = op.moves(*at, before, after);
+    }
+    state.markers.dedup();
+    for (at, _) in &mut state.envelope {
+        *at = op.moves(*at, before, after);
+    }
+}
+
+fn op(s: &mut Session, p: &Value) -> Result<Value> {
+    let (i, pad) = target(s, p)?;
+    if !shown(s, i, pad) {
+        if s.editor_pending() {
+            return Err(Error::BadParam("the editor has edits on another sample: apply or revert them first".into()));
+        }
+        open(s, &json!({"channel": i, "pad": pad}))?;
+    }
+    if !s.editing.work.as_ref().is_some_and(|w| holds(w, s, i, pad)) {
+        s.editing.work = Some(new_work(s, i, pad)?);
+    }
+    let buf = audio(s, i, pad)?;
+    let (label, made) = match step_of(s, p, (i, pad), &buf)? {
+        Ok(step) => step,
+        Err(answer) => return Ok(answer),
+    };
+    let editor = &s.view.audio_editor;
+    let marks: Marks = (editor.markers.clone(), editor.envelope.clone());
+    let Some(w) = s.editing.work.as_mut() else { return Err(Error::NotFound("the editor's edits".into())) };
+    let (after, moved) = w.push(label, made.clone(), marks)?;
+    let editor = &mut s.view.audio_editor;
+    follow(editor, &made, &buf, after.frames());
+    if moved {
+        // What was selected is somewhere else now, or gone.
+        let at = match made {
+            Op::Edit(_, from, _) | Op::Paste { from, .. } => from,
+        };
+        (editor.selection, editor.cursor) = (None, at.min(after.frames()));
+    }
+    mirror(s);
+    Ok(json!({"channel": i, "pad": pad, "frames": after.frames(), "edits": s.view.audio_editor.edits.len()}))
+}
+
+fn step(s: &mut Session, back: bool) -> Result<Value> {
+    let editor = &mut s.view.audio_editor;
+    let Some(w) = s.editing.work.as_mut() else { return Ok(json!({"changed": false})) };
+    let Some(step) = (if back { w.undo() } else { w.redo() }) else { return Ok(json!({"changed": false})) };
+    // The step keeps the marks of the other side of it.
+    let label = step.label.clone();
+    std::mem::swap(&mut step.marks.0, &mut editor.markers);
+    std::mem::swap(&mut step.marks.1, &mut editor.envelope);
+    if step.moved {
+        editor.selection = None;
+    }
+    let frames = w.current().frames();
+    editor.cursor = editor.cursor.min(frames);
+    mirror(s);
+    Ok(json!({"changed": true, "step": label, "frames": frames}))
+}
+
+fn revert(s: &mut Session, _: &Value) -> Result<Value> {
+    let editor = &mut s.view.audio_editor;
+    let dropped = s.editing.work.take().map_or(0, |w| {
+        let count = w.steps.len();
+        // The markers go back to where they were on the sample as it was opened.
+        if let Some(first) = w.steps.into_iter().next() {
+            editor.markers = first.marks.0;
+        }
+        count
+    });
+    editor.envelope.clear();
+    editor.selection = None;
+    mirror(s);
+    Ok(json!({"dropped": dropped}))
+}
+
+/// Writes the editor's edits (under its gain envelope) as the next edit file of its sample and
+/// points the channel at it. `None` when there is nothing to apply.
+fn commit(s: &mut Session) -> Result<Option<Value>> {
+    let editor = &s.view.audio_editor;
+    let Some(i) = s.project.channels.iter().position(|c| Some(c.id) == editor.channel) else { return Ok(None) };
+    let pad = editor.pad;
+    let work = s.editing.work.as_ref().filter(|w| holds(w, s, i, pad) && !w.steps.is_empty());
+    if work.is_none() && editor.envelope.is_empty() {
+        return Ok(None);
+    }
+    let out = edit::envelope(&*audio(s, i, pad)?, &editor.envelope);
+    let (steps, loops) = work.map_or((Vec::new(), None), |w| (w.steps.iter().map(|step| step.moved).collect(), regions(w)));
+    let written = write(s, i, pad, out, steps.contains(&true), loops)?;
+    s.editing.work = None;
+    s.view.audio_editor.envelope.clear();
+    mirror(s);
+    Ok(Some(written))
+}
+
+/// The loop the chain's last loop edit made, in frames of the audio as the chain leaves it;
+/// `None` when it made none or an edit since moved it.
+fn regions(w: &Work) -> Option<(usize, usize)> {
+    w.steps.iter().fold(None, |made, step| match step.op {
+        _ if step.moved => None,
+        Op::Edit(Edit::CrossfadeLoop(want), from, to) => Some((from + edit::loop_fade(from, to, want), to)),
+        _ => made,
+    })
+}
+
+/// Writes `out` as the next edit file of pad `pad` of channel `i` and points it there. `moved`:
+/// audio moved in time, so the sampler's regions go back to the whole file; `looped`: the loop
+/// a loop edit made, in frames of `out`.
+fn write(s: &mut Session, i: usize, pad: usize, out: AudioBuffer, moved: bool, looped: Option<(usize, usize)>) -> Result<Value> {
+    let left = out.frames();
+    if left == 0 {
+        return Err(Error::BadParam("that would leave no audio at all".into()));
+    }
+    let stem = edit_stem(file_at(s, i, pad).unwrap_or("")).to_string();
+    let path = s.keep_wav(&out, |n| format!("{stem} edit {n}.wav"))?;
+    s.add_sample(&path, out);
+    let plugin = &mut s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))?.plugin;
+    let base = pad * drum_pads::STRIDE;
+    let kit = plugin.set_pad(pad, &path);
+    if !kit {
+        plugin.sample.clone_from(&path);
+    }
+    let fraction = |frame: usize| frame as f32 / left as f32;
+    let regions: Vec<(usize, f32)> = match looped {
+        // Where the regions were is not where they would be now: back to the whole file.
+        _ if moved && kit => vec![(base + drum_pads::START, 0.0), (base + drum_pads::END, 1.0)],
+        // (A pad plays its region once: there is no loop to set.)
+        _ if kit => Vec::new(),
+        Some((from, to)) => {
+            let whole = if moved { vec![(sampler::START, 0.0), (sampler::END, 1.0)] } else { Vec::new() };
+            whole.into_iter().chain([(sampler::LOOP, 1.0), (sampler::LOOP_START, fraction(from)), (sampler::LOOP_END, fraction(to))]).collect()
+        }
+        None if moved => vec![(sampler::START, 0.0), (sampler::END, 1.0), (sampler::LOOP_START, 0.0), (sampler::LOOP_END, 1.0)],
+        None => Vec::new(),
+    };
+    for (param, value) in regions {
+        plugin.set(param, value);
+    }
+    Ok(json!({"channel": i, "pad": pad, "path": path, "frames": left}))
 }
 
 /// The name an edit of the file `sample` goes by, without its number: an edit of an edit keeps
@@ -184,71 +844,181 @@ fn edit_stem(sample: &str) -> &str {
 }
 
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
-    let (i, pad, buf) = target(s, p)?;
-    let frames = buf.frames();
-    let (from, to) = range(s, p, i, frames);
-    let op = text(p, "op").ok_or_else(|| Error::BadParam("'op' is required".into()))?;
-    let curve = match text(p, "curve") {
-        None | Some("linear") => Curve::Linear,
-        Some("equalPower") => Curve::EqualPower,
-        Some(other) => return Err(Error::BadParam(format!("curve '{other}' is neither linear nor equalPower"))),
+    // Made and written at once: an effect renders here and now.
+    let mut p = if p.is_object() { p.clone() } else { json!({}) };
+    p["background"] = json!(false);
+    let p = &p;
+    let (i, pad) = target(s, p)?;
+    if shown(s, i, pad) {
+        // The editor's own edits, this one last, written together.
+        let buf = audio(s, i, pad)?;
+        let (from, to) = range(s, p, i, pad, buf.frames());
+        op(s, p)?;
+        let mut out = commit(s)?.ok_or_else(|| Error::BadParam("there was nothing to apply".into()))?;
+        (out["from"], out["to"]) = (json!(from), json!(to));
+        return Ok(out);
+    }
+    // An edit of a sample the editor is not open on: a chain of one, kept apart from the editor's.
+    let buf = audio(s, i, pad)?;
+    let (from, to) = range(s, p, i, pad, buf.frames());
+    let mut work = new_work(s, i, pad)?;
+    let (label, made) = match step_of(s, p, (i, pad), &buf)? {
+        Ok(step) => step,
+        Err(answer) => return Ok(answer),
     };
-    let db = num(p, "db").map(|v| (v as f32).clamp(-MAX_DB, MAX_DB));
-    let what = match op {
-        "trim" => Edit::Trim,
-        "delete" => Edit::Delete,
-        "silence" => Edit::Silence,
-        "fadeIn" => Edit::FadeIn(curve),
-        "fadeOut" => Edit::FadeOut(curve),
-        "reverse" => Edit::Reverse,
-        "normalize" => Edit::Normalize(db.unwrap_or(0.0)),
-        "gain" => Edit::Gain(db.ok_or_else(|| Error::BadParam("'db' (decibels) is required for gain".into()))?),
-        "removeDc" => Edit::RemoveDc,
-        "crossfadeLoop" => Edit::CrossfadeLoop(num(p, "fade").map_or((to - from) / 10, |v| v.max(0.0) as usize)),
-        "mono" => Edit::Mono,
-        other => {
-            let known: Vec<&str> = OPS.iter().map(|op| op.0).collect();
-            return Err(Error::BadParam(format!("op '{other}' is none of {}", known.join(", "))));
-        }
-    };
-    if from == to && what != Edit::Mono {
-        return Err(Error::BadParam("there is no audio in that range".into()));
+    work.push(label, made, Marks::default())?;
+    let looped = regions(&work);
+    let moved = work.steps.iter().any(|step| step.moved);
+    let mut out = write(s, i, pad, (*work.current()).clone(), moved, looped)?;
+    (out["from"], out["to"]) = (json!(from), json!(to));
+    Ok(out)
+}
+
+fn envelope(s: &mut Session, p: &Value) -> Result<Value> {
+    let frames = s.editor_audio().ok_or_else(|| Error::BadParam("the audio editor is not open".into()))?.frames();
+    let point = |v: &Value| Some((v.get(0)?.as_f64()?.max(0.0) as usize, v.get(1)?.as_f64().filter(|db| db.is_finite())? as f32));
+    let mut points: Vec<(usize, f32)> = p.get("points").and_then(Value::as_array).into_iter().flatten().filter_map(point).take(MAX_MARKERS).collect();
+    for (at, db) in &mut points {
+        (*at, *db) = ((*at).min(frames), db.clamp(-60.0, 12.0));
     }
-    let out = edit::apply(&buf, what, from, to);
-    let left = out.frames();
-    if left == 0 {
-        return Err(Error::BadParam("that would leave no audio at all".into()));
-    }
-    let stem = edit_stem(s.project.channels.get(i).and_then(|c| file_of(&c.plugin, pad)).unwrap_or("")).to_string();
-    let path = s.keep_wav(&out, |n| format!("{stem} edit {n}.wav"))?;
-    s.add_sample(&path, out);
-    let plugin = &mut s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))?.plugin;
-    let base = pad * drum_pads::STRIDE;
-    let kit = plugin.set_pad(pad, &path);
-    if !kit {
-        plugin.sample.clone_from(&path);
-    }
-    let fraction = |frame: usize| frame as f32 / left as f32;
-    let regions: &[(usize, f32)] = match what {
-        // Where the regions were is not where they would be now: back to the whole file.
-        _ if what.changes_length() && kit => &[(base + drum_pads::START, 0.0), (base + drum_pads::END, 1.0)],
-        // (A pad plays its region once: there is no loop to set.)
-        _ if kit => &[],
-        _ if what.changes_length() => &[(sampler::START, 0.0), (sampler::END, 1.0), (sampler::LOOP_START, 0.0), (sampler::LOOP_END, 1.0)],
-        Edit::CrossfadeLoop(want) => {
-            &[(sampler::LOOP, 1.0), (sampler::LOOP_START, fraction(from + edit::loop_fade(from, to, want))), (sampler::LOOP_END, fraction(to))]
-        }
-        _ => &[],
-    };
-    for (param, value) in regions {
-        plugin.set(*param, *value);
-    }
+    points.sort_by_key(|(at, _)| *at);
+    s.view.audio_editor.envelope = points;
+    Ok(json!({"points": s.view.audio_editor.envelope}))
+}
+
+fn marker(s: &mut Session, p: &Value) -> Result<Value> {
+    let frames = s.editor_audio().ok_or_else(|| Error::BadParam("the audio editor is not open".into()))?.frames();
     let editor = &mut s.view.audio_editor;
-    if what.changes_length() {
-        // What was selected is the whole file now, or gone.
-        (editor.selection, editor.zoom, editor.scroll) = (None, 0.0, 0.0);
+    if flag(p, "clear") == Some(true) {
+        editor.markers.clear();
+    } else if let Some(n) = p.get("remove") {
+        let n = whole(n).filter(|n| *n < editor.markers.len()).ok_or_else(|| Error::BadParam(format!("there is no marker {n}")))?;
+        editor.markers.remove(n);
+    } else {
+        let at = num(p, "at").map_or(editor.cursor, |v| v.max(0.0) as usize).min(frames);
+        if editor.markers.len() >= MAX_MARKERS {
+            return Err(Error::BadParam(format!("a sample keeps {MAX_MARKERS} markers at most")));
+        }
+        if let Err(n) = editor.markers.binary_search(&at) {
+            editor.markers.insert(n, at);
+        }
     }
-    Ok(json!({"channel": i, "pad": pad, "path": path, "frames": left, "from": from, "to": to}))
+    Ok(json!({"markers": editor.markers}))
+}
+
+fn markers_to_pads(s: &mut Session, _: &Value) -> Result<Value> {
+    let editor = &s.view.audio_editor;
+    let i = s.project.channels.iter().position(|c| Some(c.id) == editor.channel).ok_or_else(|| Error::BadParam("the audio editor is not open".into()))?;
+    if editor.markers.is_empty() {
+        return Err(Error::BadParam("mark the sample first: each stretch between two markers becomes a pad".into()));
+    }
+    // The pads play the sample as it is heard in the editor: its edits are applied first.
+    commit(s)?;
+    let pad = s.view.audio_editor.pad;
+    let file = file_at(s, i, pad).ok_or_else(|| missing("channel", i))?.to_string();
+    let frames = s.sample(&file).map_or(0, |buf| buf.frames()).max(1);
+    let mut cuts: Vec<usize> = std::iter::once(0).chain(s.view.audio_editor.markers.iter().copied()).chain([frames]).filter(|at| *at <= frames).collect();
+    cuts.dedup();
+    let name = format!("{} pads", Path::new(&file).file_stem().and_then(|n| n.to_str()).unwrap_or("Sample"));
+    let mut plugin = Plugin::new(PluginKind::DrumPads);
+    let mut pads = 0;
+    for (pad, span) in cuts.windows(2).take(drum_pads::PADS).enumerate() {
+        if let [from, to] = *span {
+            plugin.set_pad(pad, &file);
+            plugin.set(pad * drum_pads::STRIDE + drum_pads::START, from as f32 / frames as f32);
+            plugin.set(pad * drum_pads::STRIDE + drum_pads::END, to as f32 / frames as f32);
+            pads += 1;
+        }
+    }
+    let channel = s.edit().add_channel(Channel { name, plugin, ..Channel::default() });
+    s.channel = channel;
+    Ok(json!({"channel": channel, "pads": pads}))
+}
+
+fn measure(s: &mut Session, p: &Value) -> Result<Value> {
+    let (i, pad) = target(s, p)?;
+    let buf = audio(s, i, pad)?;
+    let (from, to) = range(s, p, i, pad, buf.frames());
+    let levels = edit::levels(&buf, from, to);
+    let finite = |v: f64| v.is_finite().then_some(v);
+    Ok(json!({"from": from, "to": to, "peak": levels.peak, "rms": levels.rms, "lufs": finite(levels.lufs)}))
+}
+
+fn detect_tempo(s: &mut Session, p: &Value) -> Result<Value> {
+    let (i, pad) = target(s, p)?;
+    let buf = audio(s, i, pad)?;
+    let (from, to) = range(s, p, i, pad, buf.frames());
+    let bpm = loopcraft_dsp::tempo(&edit::cut(&buf, from, to)).ok_or_else(|| Error::BadParam("no steady beat was found: it needs a few clear hits".into()))?;
+    if shown(s, i, pad) {
+        s.view.audio_editor.tempo = Some(bpm);
+    }
+    if flag(p, "set") == Some(true) {
+        let plugin = &mut s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))?.plugin;
+        if plugin.kind != PluginKind::Sampler {
+            return Err(Error::BadParam("only a sampler has a stretch tempo".into()));
+        }
+        plugin.set(sampler::TEMPO, bpm as f32);
+    }
+    Ok(json!({"bpm": bpm}))
+}
+
+/// The edits a batch makes of each file: those `ops` lists, else those the dialog has ticked.
+fn batch_edits(s: &Session, p: &Value) -> Result<Vec<Edit>> {
+    let Some(ops) = p.get("ops") else {
+        let b = s.view.audio_editor.batch.clone().unwrap_or_default();
+        let (trim, mono, rate, peak) = (b.trim.then_some(Edit::TrimSilence(TRIM_DB)), b.mono.then_some(Edit::Mono), b.rate, s.view.audio_editor.normalize_db);
+        let normalize = b.normalize.then_some(Edit::Normalize(peak));
+        return Ok([trim, mono, (rate > 0).then(|| Edit::Resample(rate.clamp(RATES.0, RATES.1))), normalize].into_iter().flatten().collect());
+    };
+    let ops = ops.as_array().ok_or_else(|| Error::BadParam("'ops' is a list of edits: [{\"op\": \"normalize\"}, …]".into()))?;
+    let edits = ops
+        .iter()
+        .map(|o| {
+            let o = if o.is_string() { json!({"op": o}) } else { o.clone() };
+            let name = text(&o, "op").unwrap_or_default();
+            // The rate a file has is not known yet: silence goes in at none, and no edit wants a range.
+            match parse(name, &o, (0, 0), 0)? {
+                Edit::Trim | Edit::Delete | Edit::Silence | Edit::InsertSilence(_) | Edit::CrossfadeLoop(_) | Edit::Repair => {
+                    Err(Error::BadParam(format!("'{name}' needs a selection: it makes no sense for a whole folder")))
+                }
+                e => Ok(e),
+            }
+        })
+        .collect::<Result<Vec<Edit>>>()?;
+    if edits.is_empty() {
+        return Err(Error::BadParam("no edit was chosen".into()));
+    }
+    Ok(edits)
+}
+
+fn batch(s: &mut Session, p: &Value) -> Result<Value> {
+    let dialog = s.view.audio_editor.batch.clone();
+    let folder = text(p, "folder").map(str::to_string).or_else(|| dialog.as_ref().map(|b| b.folder.clone())).filter(|f| !f.is_empty());
+    let folder = folder.ok_or_else(|| Error::BadParam("'folder' is required".into()))?;
+    let out =
+        text(p, "out").map(str::to_string).or_else(|| dialog.as_ref().map(|b| b.out.clone())).filter(|o| !o.is_empty()).unwrap_or_else(|| processed(&folder));
+    let edits = batch_edits(s, p)?;
+    let io = |e: std::io::Error| Error::Io(format!("{folder}: {e}"));
+    let same = |a: &str, b: &str| std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b);
+    if same(&folder, &out) || Path::new(&folder) == Path::new(&out) {
+        return Err(Error::BadParam("the files go into another folder: the originals are never written over".into()));
+    }
+    let audio_file = |path: &PathBuf| {
+        let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+        path.is_file() && loopcraft_audiofile::EXTENSIONS.contains(&ext.as_str())
+    };
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&folder).map_err(io)?.filter_map(|e| e.ok().map(|e| e.path())).filter(audio_file).take(MAX_BATCH).collect();
+    files.sort();
+    if files.is_empty() {
+        return Err(Error::BadParam(format!("{folder} holds no audio files")));
+    }
+    let label = format!("Process {}", Path::new(&folder).file_name().and_then(|n| n.to_str()).unwrap_or("folder"));
+    let count = files.len();
+    let out = jobs::run(s, p, label, None, |_| Ok(BatchJob::new(files, PathBuf::from(out), edits)))?;
+    s.view.audio_editor.batch = None;
+    let mut value = out.value;
+    value["count"] = json!(count);
+    Ok(value)
 }
 
 fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {

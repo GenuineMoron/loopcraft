@@ -628,7 +628,7 @@ fn list(_: &mut Session, p: &Value) -> Result<Value> {
 
 /// Resets the plugin to its defaults (keeping the files it plays), then applies the preset: the
 /// factory one of that name, else the user's.
-fn load(plugin: &mut Plugin, name: &str) -> Result<()> {
+pub(crate) fn load(plugin: &mut Plugin, name: &str) -> Result<()> {
     let Some(preset) = of(plugin.kind).find(|pr| pr.name.eq_ignore_ascii_case(name)) else { return userpresets::load(plugin, name) };
     plugin.reset();
     for (id, value) in preset.params {
