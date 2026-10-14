@@ -645,6 +645,10 @@ fn menu(app: &mut LoopcraftApp, resp: &egui::Response, id: &str, kind: &Kind, fa
 
 /// Opens the system file manager on a file, selected where the platform can do that.
 pub(crate) fn reveal(path: &str) -> std::io::Result<()> {
+    // A test's state is its own, and the desktop is not part of it: nothing opens there.
+    if loopcraft_engine::scope::isolated() {
+        return Ok(());
+    }
     let (program, args) = if cfg!(windows) {
         // The file manager there only follows backslashes.
         ("explorer", vec!["/select,".to_string(), path.replace('/', "\\")])

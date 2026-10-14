@@ -148,6 +148,8 @@ pub(crate) struct View {
     /// The project the selection was made or kept in: see [`Held`].
     pub held: Held,
     pub lane: Lane,
+    /// Rows the tool strip took last frame: it wraps when the window is too narrow for one.
+    strip_rows: usize,
 }
 
 impl Default for View {
@@ -162,6 +164,7 @@ impl Default for View {
             on_note: false,
             selected: Vec::new(),
             selected_in: (0, 0),
+            strip_rows: 1,
             held: Held::default(),
             lane: Lane::default(),
         }
@@ -236,6 +239,8 @@ fn dialog_item(item: &mut impl FnMut(&mut Ui, &str, &str) -> bool, ui: &mut Ui, 
 fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick> {
     let mut pick = None;
     let mut item = |ui: &mut Ui, id: &str, label: &str| widgets::menu_item(app, ui, "piano.menu", id, label, true);
+    // The submenus' own entries, registered once the items have let go of the app.
+    let mut subs: Vec<(&str, Rect)> = Vec::new();
     let on_grid = json!({"grid": grid});
     for (id, label, command, params) in [
         ("quantize", "Quantize (Ctrl+Q)", "note.quantize", on_grid.clone()),
@@ -247,20 +252,22 @@ fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
             pick = Some(Pick::Run(command, params));
         }
     }
-    ui.menu_button("Chord", |ui| {
+    let entry = ui.menu_button("Chord", |ui| {
         for (kind, _) in CHORDS {
             if item(ui, &format!("chord.{kind}"), &title(kind)) {
                 pick = Some(Pick::Run("note.chord", json!({"kind": kind})));
             }
         }
     });
-    ui.menu_button("Flip", |ui| {
+    subs.push(("piano.menu.chord", entry.response.rect));
+    let entry = ui.menu_button("Flip", |ui| {
         for (axis, label) in [("time", "In time"), ("pitch", "In pitch")] {
             if item(ui, &format!("flip.{axis}"), label) {
                 pick = Some(Pick::Run("note.flip", json!({"axis": axis})));
             }
         }
     });
+    subs.push(("piano.menu.flip", entry.response.rect));
     match scale {
         Some((root, kind)) => {
             if item(ui, "scale", &format!("Limit to {} {}", NOTE_NAMES.get(usize::from(root)).copied().unwrap_or_default(), title(kind).to_lowercase())) {
@@ -290,7 +297,7 @@ fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
             pick = Some(Pick::Run(command, json!({})));
         }
     }
-    ui.menu_button("Transpose", |ui| {
+    let entry = ui.menu_button("Transpose", |ui| {
         for (.., semitones, id, label) in TRANSPOSE {
             if item(ui, &format!("transpose.{id}"), label) {
                 pick = Some(Pick::Run("note.transpose", json!({"semitones": semitones})));
@@ -298,6 +305,7 @@ fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
         }
         pick = dialog_item(&mut item, ui, "transpose", "").or(pick.take());
     });
+    subs.push(("piano.menu.transpose", entry.response.rect));
     for id in ["length", "fine"] {
         pick = dialog_item(&mut item, ui, id, "").or(pick);
     }
@@ -309,6 +317,9 @@ fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
         if item(ui, id, label) {
             pick = Some(picked);
         }
+    }
+    for (id, rect) in subs {
+        app.register(id, rect);
     }
     pick
 }
@@ -401,7 +412,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let set = app.session.view.piano.clone();
     let key_h = set.key_height.clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
 
-    let strip = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + TOOLS_H));
+    let strip = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + TOOLS_H * app.piano.strip_rows.max(1) as f32));
     let ruler = Rect::from_min_max(pos2(rect.left() + KEYS_W, strip.bottom()), pos2(rect.right(), strip.bottom() + RULER_H));
     let lane = Rect::from_min_max(pos2(ruler.left(), rect.bottom() - VEL_H), rect.max);
     let grid = Rect::from_min_max(ruler.left_bottom(), lane.right_top());
@@ -433,9 +444,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     // Tool strip: the tools, the channel, the scale, the ghost notes, the stamp, the view and the note tools.
     p.line_segment([strip.left_bottom(), strip.right_bottom()], line(t::BORDER()));
-    let mut x = strip.left() + 6.0;
+    let (mut x, mut row) = (strip.left() + 6.0, 0);
     let mut cell = |w: f32| {
-        let r = Rect::from_min_size(pos2(x, strip.top() + 3.0), vec2(w, TOOLS_H - 6.0));
+        // A control that would be cut off starts the next row (a gap between groups never does).
+        if w > 8.0 && x + w > strip.right() - 2.0 && x > strip.left() + 6.0 {
+            (x, row) = (strip.left() + 6.0, row + 1);
+        }
+        let r = Rect::from_min_size(pos2(x, strip.top() + 3.0 + TOOLS_H * row as f32), vec2(w, TOOLS_H - 6.0));
         x += w + 2.0;
         r
     };
@@ -561,6 +576,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     let resp =
         caption_key(app, ui, &p, "piano.tools", cell(46.0), "Tools", false, "Note tools: they act on the selection, else the time selection, else every note");
+    // The editors under the strip make room for its rows from the next frame on.
+    if std::mem::replace(&mut app.piano.strip_rows, row + 1) != row + 1 {
+        ui.ctx().request_repaint();
+    }
     let scale = highlighted.map(|(kind, _)| (root, kind));
     let mut pick = None;
     egui::Popup::menu(&resp).show(|ui| pick = tools_menu(app, ui, tool_grid, scale));
@@ -994,7 +1013,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
     egui::Popup::context_menu(&resp).open_memory(open).show(|ui| pick = tools_menu(app, ui, tool_grid, scale).or(pick.take()));
 
-    if ui.rect_contains_pointer(rect) && !ui.ctx().egui_wants_keyboard_input() {
+    if ui.rect_contains_pointer(rect) && !ui.ctx().text_edit_focused() {
         let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
         if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
             let group = std::mem::take(&mut app.piano.selected);

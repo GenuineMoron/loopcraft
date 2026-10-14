@@ -218,7 +218,16 @@ fn escape_closes_the_window_in_front_and_enter_is_its_primary_button() {
     rig.h.state_mut().invoke("file.export");
     rig.frames(3);
     rig.key("Enter");
-    assert!(rig.app().session.view.export.is_none() && file.is_file(), "{}", rig.app().status);
+    assert!(rig.app().session.view.export.is_none(), "{}", rig.app().status);
+    // The export is a job of its own: the file is there when that is done, not with the keypress.
+    for _ in 0..400 {
+        if file.is_file() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        rig.frames(1);
+    }
+    assert!(file.is_file(), "{}", rig.app().status);
     std::fs::remove_file(file).unwrap();
 }
 

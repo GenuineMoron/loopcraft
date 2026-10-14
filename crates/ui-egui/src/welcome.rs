@@ -90,7 +90,10 @@ fn go(app: &mut LoopcraftApp, ctx: &egui::Context, entry: &Entry) {
         Go::Recent(n, false) => drop(app.exec("file.recent", json!({"index": n}))),
         Go::Link(url) => ctx.open_url(egui::OpenUrl::new_tab(*url)),
     }
-    if app.confirm.is_some() || !Arc::ptr_eq(&before, &app.session.project) {
+    // A new project over one that is as new changes nothing, and is still what was asked for:
+    // these always run their command, which leaves the hint bar clear when it went well.
+    let ran = !matches!(&entry.go, Go::Run("file.open", _) | Go::Recent(_, false) | Go::Link(_)) && app.status.is_empty();
+    if app.confirm.is_some() || ran || !Arc::ptr_eq(&before, &app.session.project) {
         app.session.view.welcome = false;
     }
 }

@@ -18,11 +18,12 @@
 //!   window opened from the keyboard takes the focus, which goes back to what opened it when it
 //!   closes; Tab with nothing focused goes back to the control the keyboard was last on.
 //!
-//! **The rule for letter keys.** While a control or a text field has the focus, the typing
-//! keyboard is silent and the shortcuts that are a bare key (Space, Delete, a letter) do not run:
-//! those keys belong to the control. Shortcuts with Ctrl or Alt and the function keys always run,
-//! except while a text field is typed in, which keeps everything but Ctrl. Escape (or a click
-//! anywhere else) lets go of the focus and gives the keys back.
+//! **The rule for keys.** A control that has the focus keeps only the bare keys it answers to
+//! itself: Space and Enter press it, Tab and the arrows move from it or adjust it, Home, End and
+//! Delete set it, Escape lets it go. Every other shortcut runs as always and the typing keyboard
+//! plays on, since a letter is never a control's: one stray Tab must not silence the transport.
+//! A text field that is typed in keeps everything but the shortcuts with Ctrl. Escape (or a click
+//! anywhere else) lets go of the focus and gives Space and the rest back.
 //!
 //! What a screen reader hears is written into egui's AccessKit tree by `hit` ([`describe`]) and
 //! refined by the helpers and call sites that know more ([`crate::widgets::access`]). All of it
@@ -335,10 +336,16 @@ pub fn keys(app: &mut LoopcraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Whether a shortcut runs while a control has the keyboard (see the module's rule): one with Ctrl
-/// or Alt, or a function key. A bare key is the control's.
+/// Whether a shortcut runs while a control has the keyboard (see the module's rule): any but the
+/// bare keys a focused control answers to itself, which press it, move from it and adjust it.
+/// Letters are never among those, so the typing keyboard plays on.
 pub fn passes(shortcut: &egui::KeyboardShortcut) -> bool {
-    shortcut.modifiers.command || shortcut.modifiers.alt || shortcut.logical_key.name().strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok())
+    use egui::Key as K;
+    let own = matches!(
+        shortcut.logical_key,
+        K::Space | K::Enter | K::Tab | K::Escape | K::ArrowUp | K::ArrowDown | K::ArrowLeft | K::ArrowRight | K::Home | K::End | K::Delete
+    );
+    shortcut.modifiers.command || shortcut.modifiers.alt || !own
 }
 
 /// The name a hint leads with, and the shortcut it ends on: `Play (Space)` is Play and Space,
@@ -550,10 +557,10 @@ mod tests {
         assert_eq!(focused(&rig), "Stop");
         press(&mut rig, none, Key::Enter);
         assert!(!rig.app().transport.playing);
-        // The typing keyboard is silent while a control has the keys, and back after Escape.
+        // The typing keyboard plays on while a control has the keys (a letter is never a control's).
         rig.h.key_down(Key::Z);
         rig.frames(3);
-        assert!(rig.app().held.is_empty());
+        assert!(!rig.app().held.is_empty());
         rig.h.key_up(Key::Z);
         press(&mut rig, none, Key::Escape);
         assert_eq!(focused(&rig), "");

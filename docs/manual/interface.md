@@ -71,7 +71,16 @@ and piano roll share the rest as tabs. They follow the size of the app window.
 - Drag the divider between the columns to resize them.
 - The two small buttons in a window's header **float** it and **close** it. A floating window can
   be moved anywhere; the same button docks it again.
-- **View ▸ Dock all windows** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>) puts every window back.
+- **View ▸ Dock all windows** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>) puts the desk back as
+  it starts out: every window docked, the tool windows and the piano roll closed
+  (<kbd>F7</kbd> opens it again).
+- A floating window may hang off the edge of the app window, but its header always stays within
+  reach, also after the app window is made smaller. Windows floated one after another open a
+  step apart.
+- In a narrow app window (it goes down to 900 by 560) the toolbar keeps the transport, the tempo
+  and the master volume and leaves out, in this order, the length read-out, the metronome and
+  stop-sound buttons and the song position; the hint bar gets narrower. The piano roll's tool
+  strip wraps onto a second row.
 - **View ▸ Close all windows** is <kbd>F12</kbd>; plugin windows alone close with
   <kbd>Alt</kbd>+<kbd>F12</kbd>.
 - **View ▸ Background** sets how the desk behind the windows is painted (shade, solid or grid) and
@@ -82,6 +91,10 @@ and piano roll share the rest as tabs. They follow the size of the app window.
 - A prompt for a name opens with the old name selected: type to replace it, <kbd>Enter</kbd> to
   keep what you typed, <kbd>Esc</kbd> to leave it.
 - Without a system title bar, double-click the empty part of the toolbar to maximise the window.
+- <kbd>Tab</kbd> moves the keyboard focus from control to control in the order they are laid out
+  (<kbd>Shift</kbd>+<kbd>Tab</kbd> goes back) and <kbd>Enter</kbd> presses the one it is on: a
+  step of the rack, a button of a tool strip. <kbd>Space</kbd> and the other keys stay what they
+  are wherever the focus is; only a text field being typed in takes them.
 
 ![The mixer floating over the docked channel rack and playlist](images/floating-window.png)
 
@@ -156,11 +169,12 @@ Keyboard shortcuts** and <kbd>F6</kbd> and <kbd>Shift</kbd>+<kbd>F6</kbd> move b
 
 ### Which keys go where
 
-While a control has the keyboard, the plain keys are its own: the typing keyboard is silent and
-shortcuts that are a bare key (<kbd>Space</kbd>, <kbd>Delete</kbd>, a letter) do not run. Shortcuts
-with <kbd>Ctrl</kbd> or <kbd>Alt</kbd> and the function keys run as always. While you type in a text
-field, only shortcuts with <kbd>Ctrl</kbd> run. <kbd>Esc</kbd>, or a click anywhere else, lets go
-of the control and gives the keys back to the shortcuts and the typing keyboard.
+While a control has the keyboard, it keeps only the keys that press and adjust it:
+<kbd>Space</kbd>, <kbd>Enter</kbd>, <kbd>Tab</kbd>, the arrows, <kbd>Home</kbd>, <kbd>End</kbd>,
+<kbd>Delete</kbd> and <kbd>Esc</kbd>. Every other shortcut runs as always, and the typing keyboard
+keeps playing. While you type in a text field, only shortcuts with <kbd>Ctrl</kbd> run.
+<kbd>Esc</kbd>, or a click anywhere else, lets go of the control, and <kbd>Space</kbd> plays and
+stops again.
 
 ### Screen readers
 

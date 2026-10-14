@@ -451,13 +451,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                         action = Some((command, params));
                     }
                 }
-                ui.menu_button("Height", |ui| {
+                let entry = ui.menu_button("Height", |ui| {
                     for (tall, label, _) in HEIGHTS {
                         if widgets::menu_item(app, ui, &menu, &widgets::menu_id(label), label, track.height != tall) {
                             action = Some(("playlist.track", on("height", json!(tall))));
                         }
                     }
                 });
+                app.register(&format!("{menu}.height"), entry.response.rect);
             });
             if rename {
                 app.ask("Rename track", &name, "playlist.track", json!({"track": i}));
@@ -1110,6 +1111,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             return autocurve::point_menu(app, ui, "playlist.point", automation, index);
         }
         let Some((i, tick, clip)) = menu else { return ui.close() };
+        // The submenus' own entries, registered once the items have let go of the app.
+        let mut subs: Vec<(&str, Rect)> = Vec::new();
         let mut item = |ui: &mut Ui, id: &str, label: &str, enabled: bool| widgets::menu_item(app, ui, "playlist.menu", id, label, enabled);
         if item(ui, "mute", if clip.muted { "Unmute" } else { "Mute" }, true) {
             action = Some(("playlist.muteClips", json!({"clips": group, "muted": !clip.muted})));
@@ -1147,7 +1150,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             if item(ui, "reverse", if audio.reversed { "Play forwards" } else { "Reverse" }, true) {
                 action = Some(("playlist.clipProps", json!({"clip": i, "reversed": !audio.reversed})));
             }
-            ui.menu_button("Gain", |ui| {
+            let gain = ui.menu_button("Gain", |ui| {
                 for db in CLIP_GAINS {
                     if item(ui, &format!("gain{db}"), &format!("{db:+} dB"), audio.gain != db) {
                         action = Some(("playlist.clipProps", json!({"clip": i, "gain": db})));
@@ -1157,7 +1160,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             if item(ui, "removeFades", "Remove fades", audio.fade_in > 0 || audio.fade_out > 0) {
                 action = Some(("playlist.clipProps", json!({"clip": i, "fade_in": 0, "fade_out": 0})));
             }
-            ui.menu_button("Fade curve", |ui| {
+            let curve = ui.menu_button("Fade curve", |ui| {
                 for (shape, label) in FadeCurve::ALL.into_iter().zip(["Straight", "Equal power", "S-curve"]) {
                     if item(ui, &format!("curve{shape:?}"), label, (audio.curve_in, audio.curve_out) != (shape, shape)) {
                         action = Some(("playlist.clipProps", json!({"clip": i, "curve_in": shape, "curve_out": shape})));
@@ -1183,6 +1186,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             if item(ui, "stripSilence", "Strip silence…", !audio.reversed) {
                 dialog = Some(("stripSilence", json!({"clip": i})));
             }
+            subs = vec![("playlist.menu.gain", gain.response.rect), ("playlist.menu.fadeCurve", curve.response.rect)];
         }
         if let ClipSource::Automation { index } = clip.source {
             ui.separator();
@@ -1197,6 +1201,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if item(ui, "selectSource", "Select all of this source", true) {
             alike = Some(&clip.source);
         }
+        for (id, rect) in subs {
+            app.register(id, rect);
+        }
     });
     if let Some((command, params)) = action {
         app.clip_command(command, params);
@@ -1210,7 +1217,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     app.playlist.hovered = ui.rect_contains_pointer(full);
     app.playlist.seen = ui.ctx().cumulative_frame_nr();
-    if app.playlist.hovered && !ui.ctx().egui_wants_keyboard_input() {
+    if app.playlist.hovered && !ui.ctx().text_edit_focused() {
         let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
         if pressed(Modifiers::COMMAND, Key::A) {
             app.playlist.selected = (0..project.clips.len()).collect();

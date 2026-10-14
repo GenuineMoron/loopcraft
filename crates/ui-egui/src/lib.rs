@@ -39,6 +39,8 @@ mod settings;
 #[cfg(test)]
 mod tests_agent;
 #[cfg(test)]
+mod tests_journeys;
+#[cfg(test)]
 mod tests_stack;
 pub mod theme;
 mod welcome;
@@ -194,6 +196,8 @@ struct Row {
     right: f32,
     /// The open group: its reserved background shape, where it started, and where its width is kept.
     open: Option<(egui::layers::ShapeIdx, f32, egui::Id)>,
+    /// Groups that have given way to a window too narrow for the whole row.
+    away: &'static [&'static str],
 }
 
 impl Row {
@@ -221,7 +225,7 @@ impl Row {
         self.close(p);
         let width = egui::Id::new(("toolbar.width", id));
         let fits = self.x + 7.0 + p.ctx().data(|d| d.get_temp::<f32>(width)).unwrap_or(0.0) <= self.right;
-        let shown = fits && prefs::toolbar_shown(id);
+        let shown = fits && prefs::toolbar_shown(id) && !self.away.contains(&id);
         if shown {
             self.x += 7.0;
             self.open = Some((p.add(egui::Shape::Noop), self.x, width));
@@ -1194,7 +1198,7 @@ impl LoopcraftApp {
             (K::U, 23),
             (K::I, 24),
         ];
-        if !self.session.typing_keyboard || ctx.egui_wants_keyboard_input() {
+        if !self.session.typing_keyboard || ctx.text_edit_focused() {
             return;
         }
         let events: Vec<(K, bool)> = ctx.input(|i| {
@@ -1485,16 +1489,31 @@ impl LoopcraftApp {
         let right = self.window_buttons(ui, rect);
         let project = self.session.project.clone();
         const LEFT_W: f32 = 364.0;
+        // The groups of the two rows by what each takes of its row, and those of row one that
+        // give way when the window is too narrow for all of them, the least needed first.
+        const ROW_ONE: [(&str, f32); 6] = [("transport", 167.0), ("tempo", 90.0), ("position", 158.0), ("metronome", 79.0), ("length", 82.0), ("volume", 98.0)];
+        const ROW_TWO: [(&str, f32); 4] = [("windows", 184.0), ("snap", 108.0), ("patterns", 257.0), ("history", 79.0)];
+        const GIVE_WAY: [&str; 3] = ["length", "metronome", "position"];
+        let wide = |group: &(&str, f32)| if prefs::toolbar_shown(group.0) { group.1 } else { 0.0 };
+        let taken = |groups: &[(&str, f32)]| groups.iter().map(wide).sum::<f32>();
         let (y1, y2, h) = (rect.top() + 4.0, rect.top() + 40.0, 30.0);
-        let panel = |y: f32| Rect::from_min_size(pos2(rect.left() + 5.0, y - 2.0), vec2(LEFT_W, h + 4.0));
+        let panel = |y: f32, width: f32| Rect::from_min_size(pos2(rect.left() + 5.0, y - 2.0), vec2(width, h + 4.0));
+        let mut over = panel(y1, LEFT_W).right() + 1.0 + taken(&ROW_ONE) - right;
+        let gone = GIVE_WAY.iter().take_while(|id| {
+            let cut = over > 0.0;
+            over -= ROW_ONE.iter().filter(|group| group.0 == **id).map(wide).sum::<f32>();
+            cut
+        });
+        let away = &GIVE_WAY[..gone.count()];
 
         // Row one, left: the menus in their own recess.
-        widgets::sunken(&p, panel(y1), 5.0, t::INSET());
-        let mut menu_ui = ui.new_child(egui::UiBuilder::new().max_rect(panel(y1).shrink2(vec2(4.0, 5.0))));
+        widgets::sunken(&p, panel(y1, LEFT_W), 5.0, t::INSET());
+        let mut menu_ui = ui.new_child(egui::UiBuilder::new().max_rect(panel(y1, LEFT_W).shrink2(vec2(4.0, 5.0))));
         self.menus(&mut menu_ui);
 
-        // Row two, left: the hint bar. At rest it names the project and counts elapsed time.
-        let hint = panel(y2);
+        // Row two, left: the hint bar. At rest it names the project and counts elapsed time. It
+        // is as wide as the menus over it, less what a narrow window needs for the row beside it.
+        let hint = panel(y2, (right - 6.0 - taken(&ROW_TWO)).clamp(140.0, LEFT_W));
         widgets::sunken(&p, hint, 5.0, t::INSET_DARK());
         let inner = hint.shrink2(vec2(8.0, 0.0));
         let lead = match self.lead {
@@ -1529,7 +1548,7 @@ impl LoopcraftApp {
         }
 
         // Row one: transport and read-outs.
-        let mut row = Row { x: panel(y1).right() + 1.0, top: y1, height: h, right, open: None };
+        let mut row = Row { x: panel(y1, LEFT_W).right() + 1.0, top: y1, height: h, right, open: None, away };
         if row.group(&p, "transport") {
             let mode = row.slot(50.0, 0.0);
             let resp = widgets::hit(self, ui, "transport.mode", mode, Sense::click(), "Pattern / song mode (L)");
@@ -1691,7 +1710,7 @@ impl LoopcraftApp {
         }
 
         // Row two: window shortcuts, snap, patterns, history.
-        let mut row = Row { x: hint.right() + 1.0, top: y2, height: h, right: rect.right(), open: None };
+        let mut row = Row { x: hint.right() + 1.0, top: y2, height: h, right: rect.right(), open: None, away: &[] };
         if row.group(&p, "windows") {
             let v = self.session.view.clone();
             for (id, glyph, open, label) in [
@@ -1941,20 +1960,32 @@ impl LoopcraftApp {
         }
 
         let frame = egui::Frame::new().fill(t::WINDOW()).stroke(t::line(t::BORDER())).corner_radius(4).shadow(ctx.global_style().visuals.window_shadow);
-        for panel in Panel::ALL.into_iter().filter(|p| open(*p) && floating[*p as usize]) {
-            egui::Window::new(panel.title())
-                .id(egui::Id::new(("float", panel.id())))
+        for (n, panel) in Panel::ALL.into_iter().enumerate().filter(|(_, p)| open(*p) && floating[*p as usize]) {
+            let id = egui::Id::new(("float", panel.id()));
+            // Each starts a step further across the desk, so that one floated after another does not cover it.
+            let center = ws.center() + vec2(28.0, 28.0) * (n as f32 - 1.5);
+            let mut window = egui::Window::new(panel.title())
+                .id(id)
                 .title_bar(false)
-                .default_rect(Rect::from_center_size(ws.center(), vec2((ws.width() * 0.6).max(420.0), (ws.height() * 0.6).max(280.0))))
+                .default_rect(Rect::from_center_size(center, vec2((ws.width() * 0.6).max(420.0), (ws.height() * 0.6).max(280.0))))
                 // Like any desk, windows may hang off the edge of the workspace.
                 .constrain(false)
                 .min_size([320.0, 180.0])
-                .frame(frame)
-                .show(&ctx, |ui| {
-                    let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_HEADER), Sense::hover());
-                    self.panel_header(ui, header, &[panel], panel);
-                    self.show_panel(panel, ui);
-                });
+                .frame(frame);
+            // As long as enough of the header stays on it to take hold of, also once the app window has shrunk.
+            if let Some(at) = ctx.memory(|m| m.area_rect(id)) {
+                const HOLD: f32 = 120.0;
+                let x = at.left().clamp(ws.left() + HOLD - at.width().max(HOLD), (ws.right() - HOLD).max(ws.left()));
+                let held = pos2(x, at.top().clamp(ws.top(), (ws.bottom() - PANEL_HEADER * 1.5).max(ws.top())));
+                if held != at.min {
+                    window = window.current_pos(held);
+                }
+            }
+            window.show(&ctx, |ui| {
+                let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), PANEL_HEADER), Sense::hover());
+                self.panel_header(ui, header, &[panel], panel);
+                self.show_panel(panel, ui);
+            });
         }
         plugin::show_windows(self, &ctx, ws, frame);
         settings::show(self, &ctx, ws, frame);
