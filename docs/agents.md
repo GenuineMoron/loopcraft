@@ -356,16 +356,36 @@ its tests hand the app scripted devices. What an agent can drive anywhere:
   does once a take is written. The engine's `Session::commit_take` takes the compensation in frames
   and reports it as `compensation` in its result.
 
+### Track heights, favourites and tags
+
+| Command | Parameters |
+|---|---|
+| `playlist.trackHeight` | `height` (points, 16 to 280, or `small`, `normal`, `large`), `track?` (every track when left out). Answers `height`. Pass `drag` to make a run of them one undo step, as the Alt+wheel does |
+| `playlist.track` | `height` takes the same as above |
+| `browser.favorite` | `path` (a file) or `item` (a browser row's id, for an instrument, an effect or a preset), `on?` (toggles when left out). Answers the favourites of that kind |
+| `browser.favorites` | The favourite files, then the favourite items |
+| `browser.tag` | `key` (a file's path or a browser row's id), `tag` (or `name`), `on?` (toggles when left out). Answers the key's tags |
+| `browser.tags` | Every key with its tags |
+
+Favourites and tags are kept per user (in the library file of the data folder), not per project,
+and are no edits: nothing to undo.
+
 ## Automation ids
 
 `ui_widgets` lists what is on screen. The patterns: `transport.play`, `transport.tempo`, `transport.position` (a read-out: a screen reader is told `Position: bar:step:tick`),
 `view.mixer`, `snap`, `pattern.picker` (its rows are `pattern.picker.<n>`), `rack.<channel>.step<n>`, `rack.<channel>.volume`,
-`rack.<channel>.name`, `playlist.grid`, `playlist.clip<n>`, `playlist.track<n>.mute`, `playlist.track<n>.arm`, `piano.grid`,
+`rack.<channel>.name`, `playlist.grid`, `playlist.clip<n>`, `playlist.track<n>.mute`, `playlist.track<n>.arm`, `playlist.track<n>.more` (the
+track's menu key; it and the arm light only on a track 40 points tall or more), `playlist.scroll.x` (the overview over the ruler:
+drag its window to scroll, its edges to zoom), `playlist.marker<n>` (a tab of the marker lane: click, drag, double-click), `piano.grid`,
 `piano.note<n>`, `piano.keys`, `piano.ruler`, `piano.tool.<tool>`, `piano.channel`, `piano.stamp`,
 `piano.tools` (its entries are `piano.menu.<item>`, a tool's dialog `piano.menu.dialog.<tool>` with
 the controls `piano.dialog.<param>`, `piano.dialog.go`), `piano.view`, `mixer.<insert>.volume`, `mixer.<insert>.mute`,
 `mixer.<insert>.peak` (its value is the peak held, in dB), `mixer.slot<n>`, `mixer.slot<n>.mix`, `mixer.layout`, `mixer.scroll`,
-`plugin.<target>.<param>`, `browser.plugin.<kind>`, `panel.<window>.float`, `panel.<window>.close`,
+`plugin.<target>.<param>`, `browser.plugin.<kind>` (and `browser.plugin.<kind>.star` under the pointer or starred),
+`browser.options` (its menu `browser.options.menu.<tab id>`, `.collapseAll`, `.back`, `.addFolder`, `.clearTags`),
+`browser.collapse`, `browser.back`, `browser.tab.favorites`, `browser.tags` (its menu `browser.tags.menu.<tag>`, `.clear`),
+`browser.search`, `browser.reveal`, `browser.find`, `browser.about` (a read-out: the selected file's path), a browser row's
+`<row>.menu.tags.<tag>` and `<row>.menu.tags.new`, `panel.<window>.float`, `panel.<window>.close`,
 `prompt.text`, `prompt.ok`, `prompt.cancel`.
 
 Menus and lists are controls while they are open:

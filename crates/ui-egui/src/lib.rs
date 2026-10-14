@@ -22,9 +22,11 @@ mod controllers;
 mod export;
 mod focus;
 mod jobs;
+mod markerlane;
 pub mod midi;
 mod midiimport;
 mod mixer;
+mod overview;
 mod pads;
 mod patterns;
 #[cfg(test)]
@@ -44,6 +46,8 @@ mod settings;
 mod tempolane;
 #[cfg(test)]
 mod tests_agent;
+#[cfg(test)]
+mod tests_extras;
 #[cfg(test)]
 mod tests_journeys;
 #[cfg(test)]
@@ -198,7 +202,7 @@ fn tempo_places(well: Rect, whole: egui::Vec2, fraction: egui::Vec2) -> (Rect, R
 }
 
 /// The size of the menus' titles in the top bar.
-const MENU_TITLE: f32 = 17.0;
+const MENU_TITLE: f32 = 15.0;
 
 /// The main menu: each with the first part of its commands' menu paths, its title and its id.
 const MENUS: [(&str, &str, &str); 8] = [
@@ -1479,10 +1483,11 @@ impl LoopcraftApp {
     /// tweaked names the parameter. Returns whether it was chosen.
     fn menu_command(&mut self, ui: &mut egui::Ui, c: &'static loopcraft_engine::Command, label: &str) -> bool {
         let session = &self.session;
-        let on = session.checked(c.id).or_else(|| session.controllers.checked(c.id)).or_else(|| loopcraft_engine::workspace::checked(c.id)) == Some(true);
+        let checked = session.checked(c.id).or_else(|| session.controllers.checked(c.id)).or_else(|| loopcraft_engine::workspace::checked(c.id));
         let tweaked = session.controllers.last_tweaked.as_ref().filter(|_| c.id == "tools.lastTweaked").map(|tweak| format!("{label}: {}", tweak.label));
-        let button = egui::Button::new(tweaked.as_deref().unwrap_or(label)).shortcut_text(prefs::shortcut_of(c.id)).selected(on);
-        widgets::menu_entry(self, ui, "menu", c.id, label, button, true)
+        let (shortcut, mark) = (prefs::shortcut_of(c.id), checked.map_or(widgets::Mark::None, widgets::Mark::Tick));
+        let row = widgets::MenuRow::new(tweaked.as_deref().unwrap_or(label)).shortcut(&shortcut).mark(mark);
+        widgets::menu_entry(self, ui, "menu", c.id, label, row, true)
     }
 
     /// File ▸ Recent (`menu.file.sub.recent`): the projects last opened or saved, newest first
@@ -1491,7 +1496,7 @@ impl LoopcraftApp {
     /// chosen, and whether that opens a project.
     fn recent_menu(&mut self, ui: &mut egui::Ui) -> Option<(Value, bool)> {
         let mut chosen = None;
-        let entry = ui.menu_button("Recent", |ui| {
+        let entry = widgets::sub_menu(ui, "Recent", |ui| {
             let recent = prefs::recent_projects();
             for (n, path) in recent.iter().enumerate() {
                 let (file, there) = (std::path::Path::new(path), std::path::Path::new(path).is_file());
@@ -1501,7 +1506,7 @@ impl LoopcraftApp {
                 let lettering = |color| egui::TextFormat { font_id: t::font(13.0), color, ..Default::default() };
                 label.append(&name, 0.0, lettering(if there { t::TEXT() } else { t::TEXT_DIM() }));
                 label.append(if there { folder.as_ref() } else { "no longer there" }, 12.0, lettering(t::TEXT_DIM()));
-                if widgets::menu_entry(self, ui, "menu.file.recent", &n.to_string(), &name, egui::Button::new(label), true) {
+                if widgets::menu_entry(self, ui, "menu.file.recent", &n.to_string(), &name, widgets::MenuRow::new(label), true) {
                     chosen = Some((json!({"index": n}), there));
                 }
             }
@@ -1513,7 +1518,7 @@ impl LoopcraftApp {
                 chosen = Some((json!({"clear": true}), false));
             }
         });
-        widgets::submenu(self, ui, "menu.file.sub.recent", "Recent", &entry.response);
+        widgets::submenu(self, ui, "menu.file.sub.recent", "Recent", &entry);
         chosen
     }
 
@@ -1542,7 +1547,7 @@ impl LoopcraftApp {
                             }
                             Some((sub, _)) if !subs.contains(&sub) => {
                                 subs.push(sub);
-                                let entry = ui.menu_button(sub, |ui| {
+                                let entry = widgets::sub_menu(ui, sub, |ui| {
                                     for c in COMMANDS.iter() {
                                         if let Some(leaf) = c
                                             .menu
@@ -1559,7 +1564,7 @@ impl LoopcraftApp {
                                         scripts::menu(self, ui);
                                     }
                                 });
-                                widgets::submenu(self, ui, &format!("{id}.sub.{}", widgets::menu_id(sub)), sub, &entry.response);
+                                widgets::submenu(self, ui, &format!("{id}.sub.{}", widgets::menu_id(sub)), sub, &entry);
                             }
                             Some(_) => {}
                         }

@@ -171,14 +171,14 @@ pub(crate) fn section(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect, channel: 
             if widgets::menu_item(app, ui, &menu, "paste", "Paste pad", copied.is_some()) {
                 asked = Some(("pads.copy", json!({"channel": channel, "from": copied, "to": pad})));
             }
-            let swap = ui.menu_button("Swap with", |ui| {
+            let swap = widgets::sub_menu(ui, "Swap with", |ui| {
                 for (other, name) in names.iter().enumerate().filter(|(other, _)| *other != pad) {
                     if widgets::menu_item(app, ui, &menu, &format!("swap.{other}"), &format!("{}  {name}", other + 1), true) {
                         asked = Some(("pads.swap", json!({"channel": channel, "a": pad, "b": other})));
                     }
                 }
             });
-            widgets::submenu(app, ui, &format!("{menu}.swap"), "Swap with", &swap.response);
+            widgets::submenu(app, ui, &format!("{menu}.swap"), "Swap with", &swap);
         });
     }
     if let Some(pad) = touched {

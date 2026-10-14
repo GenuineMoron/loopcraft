@@ -38,7 +38,7 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    fn x_of(&self, tick: f32) -> f32 {
+    pub(crate) fn x_of(&self, tick: f32) -> f32 {
         self.lane.left() + (tick - self.scroll) * self.ppt
     }
 

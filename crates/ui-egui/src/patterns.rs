@@ -30,9 +30,9 @@ pub fn picker(app: &mut LoopcraftApp, button: &egui::Response) {
         let mut lines = Vec::with_capacity(project.patterns.len());
         let (mut dragged, mut dropped) = (None, false);
         for (i, pattern) in project.patterns.iter().enumerate() {
-            // (The spaces keep room for the colour at the right end.)
-            let line = egui::Button::selectable(i == app.session.pattern, &pattern.name).right_text("    ").sense(Sense::click_and_drag());
-            let item = ui.add(line);
+            // (The colour sits at the right end, where the row cuts its lettering off.)
+            let row = widgets::MenuRow::new(pattern.name.as_str()).mark(widgets::Mark::Radio(i == app.session.pattern));
+            let item = widgets::menu_row(ui, row, Sense::click_and_drag());
             app.register(&format!("pattern.picker.{i}"), item.rect);
             ui.painter().rect_filled(Rect::from_center_size(item.rect.right_center() - vec2(10.0, 0.0), vec2(8.0, 8.0)), 2.0, t::rgb_of(pattern.color));
             if item.clicked() {

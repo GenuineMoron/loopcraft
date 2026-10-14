@@ -177,7 +177,7 @@ pub fn point_menu(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, automation: u
         params[key] = value;
         params
     };
-    let mode = ui.menu_button("Mode", |ui| {
+    let mode = widgets::sub_menu(ui, "Mode", |ui| {
         for mode in CurveMode::ALL {
             let id = json!(mode);
             if widgets::menu_item(app, ui, menu, &format!("mode.{}", id.as_str().unwrap_or_default()), mode.label(), point.mode != mode) {
@@ -185,16 +185,16 @@ pub fn point_menu(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, automation: u
             }
         }
     });
-    widgets::submenu(app, ui, &format!("{menu}.mode"), "Mode", &mode.response);
+    widgets::submenu(app, ui, &format!("{menu}.mode"), "Mode", &mode);
     if point.mode.stepped() {
-        let steps = ui.menu_button("Steps", |ui| {
+        let steps = widgets::sub_menu(ui, "Steps", |ui| {
             for steps in STEPS {
                 if widgets::menu_item(app, ui, menu, &format!("steps.{steps}"), &steps.to_string(), point.stairs() != steps) {
                     app.exec("automation.shape", with("steps", json!(steps)));
                 }
             }
         });
-        widgets::submenu(app, ui, &format!("{menu}.steps"), "Steps", &steps.response);
+        widgets::submenu(app, ui, &format!("{menu}.steps"), "Steps", &steps);
     }
     if widgets::menu_item(app, ui, menu, "straighten", "Reset tension", point.bend() != 0.0) {
         app.exec("automation.shape", with("tension", json!(0)));

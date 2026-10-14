@@ -1330,6 +1330,9 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     let dir = crate::rig::sandbox("journey19");
     let mut session = loopcraft_engine::Session::default();
     session.execute("file.openDemo", &json!({})).unwrap();
+    // The windows layout, chosen in the View menu, as Dock all windows lays it out.
+    session.execute("view.layout", &json!({"tiled": false})).unwrap();
+    session.execute("view.arrange", &json!({})).unwrap();
     let mut rig = Rig::windows(session, PACE, |app| app.with_custom_chrome());
     let view = |rig: &Rig| rig.app().session.view.clone();
     let front = |rig: &Rig| rig.app().dock.order.last().copied();

@@ -235,8 +235,8 @@ impl Default for View {
             channel_rack: true,
             piano_roll: false,
             playlist: true,
-            // (Closed until opened: it starts maximised in the workspace, over the playlist.)
-            mixer: false,
+            // (Under the channel rack on the tiled desk.)
+            mixer: true,
             about: false,
             welcome: false,
             theme: Theme::default(),
@@ -256,7 +256,7 @@ impl Default for View {
             rack: steps::State::default(),
             automation: autoedit::State::default(),
             layout: views::Layout::default(),
-            floating: views::Floating::WINDOWS,
+            floating: views::Floating::default(),
             frames: views::Frames::default(),
             snap: views::Snap::default(),
         }
@@ -703,6 +703,8 @@ mod bench;
 mod tests;
 #[cfg(test)]
 mod tests_audioedit;
+#[cfg(test)]
+mod tests_extras;
 #[cfg(test)]
 mod tests_jobs;
 #[cfg(test)]

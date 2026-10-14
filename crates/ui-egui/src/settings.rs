@@ -247,7 +247,7 @@ fn choice(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, key: &str, curr
     let mut picked = None;
     egui::Popup::menu(&resp).show(|ui| {
         for (n, (name, option)) in options.iter().enumerate() {
-            let item = ui.selectable_label(option == value, name);
+            let item = widgets::menu_row(ui, widgets::MenuRow::new(name.as_str()).mark(widgets::Mark::Radio(option == value)), Sense::click());
             app.register(&format!("{id}.{n}"), item.rect);
             app.focus.entry(&item, name, crate::focus::Menu::Item);
             if item.clicked() {

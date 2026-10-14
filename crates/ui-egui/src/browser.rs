@@ -5,8 +5,14 @@
 //! With the pointer over the browser the arrow keys walk the rows and Enter loads. Audio files,
 //! SoundFonts, plugins and patterns can be dragged out, onto the channel rack, the playlist or a
 //! mixer track: [`DragPayload`]'s methods here say what a drop does where.
+//!
+//! Its title bar has the options menu, Collapse all and Back (to the row selected before). Any
+//! file, instrument, effect or preset can be starred (from its menu, or the star at its right
+//! end under the pointer) to keep it in the Favourites tab, and tagged from its menu; the TAGS
+//! key in the footer narrows the tree to what carries the tags chosen. A file selected shows its
+//! title, date, size and path over the footer.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -19,12 +25,26 @@ use crate::theme::{self as t, font, line};
 use crate::{DragPayload, LoopcraftApp, widgets};
 
 /// The tabs: the name in their ids, what assistive technology calls them, their glyphs and hints.
-const TABS: [(&str, &str, widgets::Icon, &str); 4] = [
+const TABS: [(&str, &str, widgets::Icon, &str); 5] = [
     ("all", "All", widgets::Icon::Wave, "All: the project, the plugins and your folders"),
     ("project", "Project", widgets::Icon::File, "Current project: its patterns, history and channels"),
     ("plugins", "Plugins", widgets::Icon::Speaker, "Plugin database: the instruments and effects, and their presets"),
     ("files", "Files", widgets::Icon::Folder, "Files: the folders you have added"),
+    ("favorites", "Favourites", widgets::Icon::Star, "Favourites: every file, instrument, effect and preset you starred"),
 ];
+/// The Favourites tab.
+const FAVOURITES: usize = 4;
+/// Every section of the tree, by its key in `browser_closed`: Collapse all closes them all.
+const SECTIONS: [&str; 10] = ["project", "patterns", "history", "channels", "plugins", "generators", "effects", "presets", "files", "favorites"];
+/// The heights of the title bar, the footer and the panel about the selected file.
+const HEADER: f32 = 22.0;
+const FOOTER: f32 = 27.0;
+const ABOUT: f32 = 84.0;
+/// The menu items that star a row and take its star off.
+const STAR: &str = "Add to favourites";
+const UNSTAR: &str = "Remove from favourites";
+/// The most rows Back remembers.
+const MAX_BACK: usize = 64;
 /// How deep the file tree goes before a folder has to be added on its own.
 const MAX_DEPTH: usize = 8;
 /// File matches one search shows; past that it asks for a narrower one.
@@ -48,7 +68,6 @@ enum Glyph {
     Add,
     History,
     None,
-    Star,
 }
 
 /// A small original pictogram at `c`, about 12 px across.
@@ -95,10 +114,6 @@ fn glyph(p: &egui::Painter, kind: Glyph, c: Pos2, color: Color32) {
             p.line_segment([c - vec2(0.0, 4.5), c + vec2(0.0, 4.5)], stroke);
         }
         Glyph::None => {}
-        Glyph::Star => {
-            let point = |i: usize| c + egui::Vec2::angled((i as f32 * 36.0 - 90.0).to_radians()) * if i.is_multiple_of(2) { 5.0 } else { 2.2 };
-            p.add(egui::Shape::closed_line((0..10).map(point).collect(), stroke));
-        }
         Glyph::Effect => {
             let points: Vec<Pos2> =
                 [(-6.0, 0.0), (-3.5, -4.0), (-1.0, 4.0), (1.5, -4.0), (4.0, 4.0), (6.0, 0.0)].into_iter().map(|(x, y)| c + vec2(x, y)).collect();
@@ -152,6 +167,9 @@ struct Basis {
     /// The revision of the preferences: the plugins on offer, and the favourites among them.
     prefs: u64,
     favorites: Vec<String>,
+    items: Vec<String>,
+    tags: BTreeMap<String, Vec<String>>,
+    filter: Vec<String>,
     folders: Vec<String>,
     /// The user's presets, by the count of changes to them.
     presets: u64,
@@ -182,6 +200,12 @@ struct State {
     info: Option<(String, String)>,
     /// The tree as last built, and what it was built from.
     tree: Option<(Basis, Arc<Vec<Node>>)>,
+    /// The rows selected before this one, the last last (Back).
+    back: Vec<String>,
+    /// The tags the tree is narrowed to: it shows what carries any of them.
+    filter: Vec<String>,
+    /// The file the panel over the footer is about: its path, then its date and size.
+    about: Option<(String, String, String)>,
 }
 
 impl State {
@@ -238,6 +262,26 @@ enum Act {
 }
 
 impl Node {
+    /// What the user's tags are kept by: a file's path, any other row's id.
+    fn key(&self) -> &str {
+        if let Kind::File(path, _) = &self.kind { path } else { &self.id }
+    }
+
+    /// How `browser.favorite` names the row, for a row that can be starred: a file by its `path`,
+    /// an instrument, an effect or a preset as an `item`.
+    fn star(&self) -> Option<(&'static str, &str)> {
+        match &self.kind {
+            Kind::File(path, _) => Some(("path", path)),
+            Kind::Run { command: "channel.add" | "mixer.addEffect" | "preset.apply", .. } => Some(("item", &self.id)),
+            _ => None,
+        }
+    }
+
+    /// Whether the row is a thing the user can tag: a file, a pattern, a channel, a plugin or a preset (no step of the history).
+    fn taggable(&self) -> bool {
+        matches!(&self.kind, Kind::File(..)) || matches!(&self.kind, Kind::Run { command, .. } if *command != "edit.step")
+    }
+
     /// What the hint bar says of the row. (A file says where it is instead, or what it holds.)
     fn hint(&self) -> &str {
         match &self.kind {
@@ -374,13 +418,23 @@ struct Tree {
     /// What is searched for, trimmed and in lower case; empty shows everything.
     query: String,
     closed: Vec<&'static str>,
+    /// The user's tags by [`Node::key`], and the ones the tree is narrowed to (none: no narrowing).
+    tags: BTreeMap<String, Vec<String>>,
+    filter: Vec<String>,
 }
 
 impl Tree {
-    /// Adds a row, unless a search is on and its lettering does not match.
+    /// Whether a search or tags narrow the tree: then every section is open, and the empty ones go.
+    fn narrowed(&self) -> bool {
+        !self.query.is_empty() || !self.filter.is_empty()
+    }
+
+    /// Adds a row, unless a search is on and its lettering does not match, or tags are chosen and it carries none of them.
     fn leaf(&mut self, id: String, depth: usize, glyph: Glyph, text: &str, tint: Color32, current: bool, kind: Kind) {
-        if self.query.is_empty() || text.to_lowercase().contains(&self.query) {
-            self.nodes.push(Node { id, depth, glyph, text: text.to_string(), tint, current, kind });
+        let node = Node { id, depth, glyph, text: text.to_string(), tint, current, kind };
+        let tagged = self.filter.is_empty() || self.tags.get(node.key()).is_some_and(|tags| tags.iter().any(|tag| self.filter.contains(tag)));
+        if tagged && (self.query.is_empty() || text.to_lowercase().contains(&self.query)) {
+            self.nodes.push(node);
         }
     }
 
@@ -391,7 +445,7 @@ impl Tree {
 
     /// Adds a section and says whether it is open; a search opens them all.
     fn folder(&mut self, key: &'static str, depth: usize, title: &str, tint: Color32) -> bool {
-        let open = !self.query.is_empty() || !self.closed.contains(&key);
+        let open = self.narrowed() || !self.closed.contains(&key);
         self.fixed(format!("browser.folder.{key}"), depth, Glyph::Folder { open }, title, tint, Kind::Folder(key));
         open
     }
@@ -445,6 +499,27 @@ impl Tree {
     }
 }
 
+/// The Favourites tab: the files starred, then the instruments, effects and presets, in the
+/// order they were starred, each as the other tabs show it.
+fn starred(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Vec<String>) -> Vec<Node> {
+    let mut tree = Tree { nodes: Vec::new(), query: st.query.trim().to_lowercase(), closed: Vec::new(), tags: library::tags(), filter: st.filter.clone() };
+    for path in favorites {
+        tree.file("favorite", 0, file_name(path), path, library::kind_of(Path::new(path)));
+    }
+    // Everything there is, every section open, as the place to find the rest in.
+    let mut everything = build(app, st, &[], roots, 0, Vec::new());
+    for item in library::favorite_items() {
+        if let Some(at) = everything.iter().position(|node| node.id == item && node.star().is_some()) {
+            tree.nodes.push(Node { depth: 0, ..everything.swap_remove(at) });
+        }
+    }
+    if tree.nodes.is_empty() {
+        let note = if tree.narrowed() { "Nothing matches" } else { "Star a file, an instrument, an effect or a preset to keep it here" };
+        tree.fixed("browser.favorites.none".into(), 0, Glyph::None, note, t::TEXT_DIM(), Kind::Note);
+    }
+    tree.nodes
+}
+
 fn file_name(path: &str) -> &str {
     Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path)
 }
@@ -453,8 +528,9 @@ fn file_name(path: &str) -> &str {
 /// the engine as it goes, so its tree is built each time.
 fn tree(app: &mut LoopcraftApp, st: &mut State, favorites: &[String]) -> Arc<Vec<Node>> {
     let roots = library::folders();
+    let (tab, closed) = (app.browser_tab, app.browser_closed.clone());
     if !st.query.trim().is_empty() {
-        return Arc::new(build(app, st, favorites, roots));
+        return Arc::new(build(app, st, favorites, roots, tab, closed));
     }
     let session = &app.session;
     let basis = Basis {
@@ -463,6 +539,9 @@ fn tree(app: &mut LoopcraftApp, st: &mut State, favorites: &[String]) -> Arc<Vec
         history: session.history(),
         prefs: loopcraft_engine::prefs::revision(),
         favorites: favorites.to_vec(),
+        items: library::favorite_items(),
+        tags: library::tags(),
+        filter: st.filter.clone(),
         folders: roots.clone(),
         presets: userpresets::revision(),
         listed: app.browser_listing.changed,
@@ -473,17 +552,21 @@ fn tree(app: &mut LoopcraftApp, st: &mut State, favorites: &[String]) -> Arc<Vec
     if let Some((_, nodes)) = st.tree.as_ref().filter(|(of, _)| *of == basis) {
         return Arc::clone(nodes);
     }
-    let nodes = Arc::new(build(app, st, favorites, roots));
+    let nodes = Arc::new(build(app, st, favorites, roots, tab, closed));
     st.tree = Some((basis, Arc::clone(&nodes)));
     nodes
 }
 
-/// Builds the tree for the open tab; with a search on, only what matches it.
-fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Vec<String>) -> Vec<Node> {
+/// Builds the tree for the tab `tab` with the sections `closed` closed; with a search on or tags
+/// chosen, only what matches.
+fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Vec<String>, tab: usize, closed: Vec<&'static str>) -> Vec<Node> {
+    if tab == FAVOURITES {
+        return starred(app, st, favorites, roots);
+    }
     let project = app.session.project.clone();
-    let tab = app.browser_tab;
-    let mut tree = Tree { nodes: Vec::new(), query: st.query.trim().to_lowercase(), closed: app.browser_closed.clone() };
+    let mut tree = Tree { nodes: Vec::new(), query: st.query.trim().to_lowercase(), closed, tags: library::tags(), filter: st.filter.clone() };
     let searching = !tree.query.is_empty();
+    let filtering = !tree.filter.is_empty();
     let run = |command, params| Kind::Run { command, params, menu: "" };
     if (tab == 0 || tab == 1) && tree.folder("project", 0, "Current project", t::TREE_PROJECT()) {
         if tree.folder("patterns", 1, "Patterns", t::TREE_PATTERNS()) {
@@ -501,7 +584,7 @@ fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Ve
         }
         // Undo history: every step by name. Click one to return to just after it. A search is
         // for things, not for what was done to them.
-        if !searching && tree.folder("history", 1, "History", t::TREE_HISTORY()) {
+        if !tree.narrowed() && tree.folder("history", 1, "History", t::TREE_HISTORY()) {
             let (undo, redo) = app.session.history();
             let done = undo.len();
             let step = |steps: i64| if steps == 0 { Kind::Note } else { run("edit.step", json!({"steps": steps})) };
@@ -583,6 +666,12 @@ fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Ve
             if found.is_some_and(|f| f.truncated) {
                 tree.fixed("browser.found.more".into(), 1, Glyph::None, "More in your folders: narrow the search", t::TEXT_DIM(), Kind::Note);
             }
+        } else if filtering {
+            // The files that carry the tags, wherever they are: no folder is walked for them.
+            let files: Vec<String> = tree.tags.keys().filter(|key| !key.starts_with("browser.")).cloned().collect();
+            for path in files {
+                tree.file("tagged", 1, file_name(&path), &path, library::kind_of(Path::new(&path)));
+            }
         } else {
             for root in &roots {
                 tree.directory(&app.browser_listing.dirs, root, file_name(root), 1, true);
@@ -590,7 +679,7 @@ fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Ve
             tree.fixed("browser.addFolder".into(), 1, Glyph::Add, "Add a folder…", t::TEXT_DIM(), Kind::AddFolder);
         }
     }
-    if searching {
+    if tree.narrowed() {
         tree.prune();
         if tree.nodes.is_empty() {
             tree.fixed("browser.found.none".into(), 0, Glyph::None, "Nothing matches", t::TEXT_DIM(), Kind::Note);
@@ -601,7 +690,8 @@ fn build(app: &mut LoopcraftApp, st: &mut State, favorites: &[String], roots: Ve
 
 /// One row of the tree. The lettering and icon ease towards white under the pointer and step
 /// down a pixel while pressed; `cursor` rings the row the keyboard is on and `star` marks a
-/// favourite.
+/// favourite. A row that can be starred shows its star under the pointer, to click
+/// (`<row>.star`).
 fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: bool, hint: &str) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let payload = node.payload();
@@ -619,7 +709,7 @@ fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: boo
     if let Some(payload) = payload.filter(|_| resp.drag_started_by(egui::PointerButton::Primary)) {
         app.start_drag(payload, &node.text);
     }
-    let p = ui.painter();
+    let p = ui.painter().clone();
     let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered(), t::motion(0.1));
     let down = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
     // The row under the pointer, and the current one, are filled across.
@@ -632,22 +722,35 @@ fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: boo
     // A row keeps its section's tint: brighter at the top of the tree, a little dimmer down it.
     let color = widgets::tint(node.tint, if node.depth == 0 { 0.12 } else { -0.06 * node.depth.min(2) as f32 });
     let x = rect.left() + GUTTER + node.depth as f32 * INDENT;
-    glyph(p, node.glyph, pos2(x + 14.0, rect.center().y + down), color);
+    glyph(&p, node.glyph, pos2(x + 14.0, rect.center().y + down), color);
     let folder = matches!(node.kind, Kind::Folder(_) | Kind::Dir { .. });
     let face = if folder { t::display(17.0) } else { font(17.0) };
     let mut lettering = rect;
-    if star {
+    if let Some((param, key)) = node.star().filter(|_| star || ui.rect_contains_pointer(rect)) {
         lettering.set_right(rect.right() - 20.0);
-        glyph(p, Glyph::Star, pos2(rect.right() - 11.0, rect.center().y), t::ACCENT());
+        let at = Rect::from_center_size(pos2(rect.right() - 11.0, rect.center().y), egui::Vec2::splat(18.0));
+        let hint = if star { "Take it out of the favourites" } else { "Star it: keep it in the Favourites tab" };
+        let pressed = widgets::bare_button(app, ui, &format!("{}.star", node.id), at, widgets::Icon::Star, star, t::TEXT_DIM(), hint);
+        if pressed.clicked() {
+            app.exec("browser.favorite", json!({param: key}));
+        }
     }
     p.with_clip_rect(lettering).text(pos2(x + 25.0, rect.center().y + down), egui::Align2::LEFT_CENTER, &node.text, face, color);
     resp
 }
 
-/// The right-click menu of the row `id`: the item chosen, if one was. Agents click an item as
-/// `<id>.menu.<label>`, the label spelled as [`widgets::menu_id`] has it.
-fn menu(app: &mut LoopcraftApp, resp: &egui::Response, id: &str, kind: &Kind, favorite: bool) -> Option<&'static str> {
-    let items = match kind {
+/// The right-click menu of `node`: the item chosen, if one was. Agents click an item as
+/// `<id>.menu.<label>`, the label spelled as [`widgets::menu_id`] has it. A row that can be
+/// starred has Add to (or Remove from) favourites, and every row that is a thing has Tags, a
+/// submenu that ticks the user's tags on it (`<id>.menu.tags.<tag>`) and makes new ones
+/// (`<id>.menu.tags.new`).
+fn menu(app: &mut LoopcraftApp, resp: &egui::Response, node: &Node, favorite: bool, tags: &BTreeMap<String, Vec<String>>) -> Option<&'static str> {
+    let star: &[&str] = match node.star() {
+        Some(_) if favorite => &[UNSTAR],
+        Some(_) => &[STAR],
+        None => &[],
+    };
+    let items = match &node.kind {
         Kind::File(_, kind) => {
             let own: &[&str] = match kind.as_str() {
                 "audio" => &["Preview", "Load into selected channel", "Add as new channel"],
@@ -655,24 +758,45 @@ fn menu(app: &mut LoopcraftApp, resp: &egui::Response, id: &str, kind: &Kind, fa
                 "soundfont" => &["Add as new channel"],
                 _ => &["Open"],
             };
-            let star = if favorite { "Remove from favourites" } else { "Add to favourites" };
             // The web build has no file manager to show anything in.
-            [own, &[star], if cfg!(target_arch = "wasm32") { &[] } else { &[REVEAL] }].concat()
+            [own, star, if cfg!(target_arch = "wasm32") { &[] } else { &[REVEAL] }].concat()
         }
         // (The web build has no folders to write processed files into.)
         Kind::Dir { root, .. } => {
             [&["Rescan"][..], if cfg!(target_arch = "wasm32") { &[] } else { &[PROCESS] }, if *root { &["Remove folder"] } else { &[] }].concat()
         }
-        Kind::Run { menu, .. } if !menu.is_empty() => vec![*menu],
+        Kind::Run { menu, .. } if node.taggable() => std::iter::once(*menu).filter(|menu| !menu.is_empty()).chain(star.iter().copied()).collect(),
         _ => return None,
     };
     let mut chosen = None;
     resp.context_menu(|ui| {
-        let menu = format!("{id}.menu");
-        for item in items {
+        let menu = format!("{}.menu", node.id);
+        for item in &items {
             if widgets::menu_item(app, ui, &menu, &widgets::menu_id(item), item, true) {
-                chosen = Some(item);
+                chosen = Some(*item);
             }
+        }
+        if node.taggable() {
+            if !items.is_empty() {
+                ui.separator();
+            }
+            let (key, sub) = (node.key(), format!("{menu}.tags"));
+            let mut all: Vec<&String> = tags.values().flatten().collect();
+            all.sort();
+            all.dedup();
+            let entry = widgets::sub_menu(ui, "Tags", |ui| {
+                let mine = tags.get(key);
+                for tag in all {
+                    let row = widgets::MenuRow::new(tag.as_str()).mark(widgets::Mark::Tick(mine.is_some_and(|mine| mine.contains(tag))));
+                    if widgets::menu_entry(app, ui, &sub, &widgets::menu_id(tag), tag, row, true) {
+                        app.exec("browser.tag", json!({"key": key, "tag": tag}));
+                    }
+                }
+                if widgets::menu_item(app, ui, &sub, "new", "New tag…", true) {
+                    app.ask("New tag", "", "browser.tag", json!({"key": key, "on": true}));
+                }
+            });
+            widgets::submenu(app, ui, &sub, "Tags", &entry);
         }
     });
     chosen
@@ -731,9 +855,6 @@ fn file(app: &mut LoopcraftApp, st: &mut State, path: &str, kind: &str, act: Act
         Act::Menu("Load into selected channel") => {
             app.exec("channel.sample", json!({"path": path}));
         }
-        Act::Menu("Add to favourites" | "Remove from favourites") => {
-            app.exec("browser.favorite", json!({"path": path}));
-        }
         Act::Menu(REVEAL) => {
             if let Err(e) = reveal(path) {
                 app.status = format!("{REVEAL}: {e}");
@@ -757,6 +878,10 @@ fn apply(app: &mut LoopcraftApp, st: &mut State, node: &Node, act: Act) {
         _ => !open,
     };
     let under = |dir: &String, path: &str| Path::new(dir).starts_with(path);
+    if let (Act::Menu(STAR | UNSTAR), Some((param, key))) = (act, node.star()) {
+        app.exec("browser.favorite", json!({param: key}));
+        return;
+    }
     match (&node.kind, act) {
         (Kind::File(path, kind), _) => file(app, st, path, kind, act),
         (Kind::Run { command, params, .. }, Act::Click | Act::Open | Act::Menu(_)) => {
@@ -802,17 +927,12 @@ fn apply(app: &mut LoopcraftApp, st: &mut State, node: &Node, act: Act) {
     }
 }
 
-/// The search field under the tabs: typing narrows the tree, Esc or the cross clears it. Returns
-/// whether it has the keyboard.
-fn search(app: &mut LoopcraftApp, ui: &mut Ui, bar: Rect, st: &mut State, hovered: bool) -> bool {
+/// The search field, in the well `well` of the footer: typing narrows the tree, Esc or the cross
+/// clears it. Returns whether it has the keyboard.
+fn search(app: &mut LoopcraftApp, ui: &mut Ui, well: Rect, st: &mut State, hovered: bool) -> bool {
     let id = egui::Id::new("browser.search");
     let p = ui.painter().clone();
-    p.rect_filled(bar, 0.0, t::INSET());
-    let well = bar.shrink2(vec2(6.0, 3.0));
-    widgets::sunken(&p, well, 3.0, t::INSET_DARK());
-    let lens = pos2(well.left() + 11.0, well.center().y - 1.0);
-    p.circle_stroke(lens, 3.5, Stroke::new(1.3, t::TEXT_DIM()));
-    p.line_segment([lens + vec2(2.6, 2.6), lens + vec2(5.5, 5.5)], Stroke::new(1.3, t::TEXT_DIM()));
+    widgets::sunken(&p, well, 1.0, t::INSET_DARK());
 
     // Tools ▸ Browser find puts the caret here, over everything, with what it was asked to look for.
     let find = app.session.view.tools.find.take();
@@ -841,10 +961,10 @@ fn search(app: &mut LoopcraftApp, ui: &mut Ui, bar: Rect, st: &mut State, hovere
         st.selected = format!("browser.pattern{pattern}");
     }
     let focused = ui.memory(|m| m.has_focus(id));
-    let field = Rect::from_min_max(pos2(well.left() + 22.0, well.top()), pos2(well.right() - 20.0, well.bottom()));
+    let field = Rect::from_min_max(pos2(well.left() + 5.0, well.top()), pos2(well.right() - 16.0, well.bottom()));
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(egui::Layout::left_to_right(egui::Align::Center)));
     let edit =
-        egui::TextEdit::singleline(&mut st.query).id(id).frame(egui::Frame::NONE).margin(0.0).hint_text("Search…").font(font(13.0)).text_color(t::TEXT());
+        egui::TextEdit::singleline(&mut st.query).id(id).frame(egui::Frame::NONE).margin(0.0).hint_text("Search…").font(font(14.0)).text_color(t::TEXT());
     let edit = inner.add(edit.desired_width(field.width()));
     app.register("browser.search", edit.rect);
     if edit.hovered() {
@@ -859,7 +979,7 @@ fn search(app: &mut LoopcraftApp, ui: &mut Ui, bar: Rect, st: &mut State, hovere
         st.query.clear();
     }
     if !st.query.is_empty() {
-        let r = Rect::from_center_size(pos2(well.right() - 11.0, well.center().y), vec2(16.0, 16.0));
+        let r = Rect::from_center_size(pos2(well.right() - 8.0, well.center().y), vec2(14.0, 16.0));
         let resp = widgets::hit(app, ui, "browser.search.clear", r, Sense::click(), "Clear the search (Esc)");
         let stroke = Stroke::new(1.3, widgets::mix(t::TEXT_DIM(), t::TEXT(), widgets::hover(&p, &resp)));
         for side in [-1.0, 1.0] {
@@ -898,21 +1018,136 @@ fn keys(ui: &Ui, st: &State, nodes: &[Node], hovered: bool, typing: bool) -> Opt
     Some((at?, act))
 }
 
+/// A date as the panel about a file gives it: `2026-10-14 09:30 UTC`.
+pub(crate) fn date(secs: u64) -> String {
+    // Days to a civil date (H. Hinnant, "chrono-Compatible Low-Level Date Algorithms").
+    let (days, rest) = ((secs / 86_400) as i64 + 719_468, secs % 86_400);
+    let (era, of_era) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60)
+}
+
+/// A file's size: `512 bytes`, `14.2 KB`, `3.1 MB`.
+pub(crate) fn size(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} bytes"),
+        1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+    }
+}
+
+/// The panel about the file selected, in `panel`: its title, date, size and path (the path wraps).
+fn about(app: &mut LoopcraftApp, ui: &Ui, panel: Rect, st: &mut State, path: &str) {
+    if st.about.as_ref().is_none_or(|(of, ..)| of != path) {
+        let meta = std::fs::metadata(path).ok();
+        let modified = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+        st.about =
+            Some((path.to_string(), modified.map_or_else(|| "?".into(), |since| date(since.as_secs())), meta.map_or_else(|| "?".into(), |m| size(m.len()))));
+    }
+    let Some((_, when, how_big)) = &st.about else { return };
+    let p = ui.painter().with_clip_rect(panel);
+    p.rect_filled(panel, 0.0, t::INSET());
+    p.line_segment([panel.left_top(), panel.right_top()], line(t::BORDER()));
+    let title = Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or(path);
+    let at = |line: f32| panel.top() + 6.0 + 15.0 * line;
+    for (n, (label, value)) in [("Title", title), ("Date", when.as_str()), ("Size", how_big.as_str()), ("Path", "")].into_iter().enumerate() {
+        p.text(pos2(panel.left() + 5.0, at(n as f32)), egui::Align2::LEFT_TOP, label, font(13.0), t::TEXT_DIM());
+        p.text(pos2(panel.left() + 40.0, at(n as f32)), egui::Align2::LEFT_TOP, value, font(13.0), t::TEXT());
+    }
+    let wrapped = p.layout(path.to_string(), font(13.0), t::TEXT(), panel.width() - 45.0);
+    p.galley(pos2(panel.left() + 40.0, at(3.0)), wrapped, t::TEXT());
+    widgets::readout(app, ui, "browser.about", panel, "Selected file", path, "The selected file: its title, date, size and where it is");
+}
+
+/// The options key's menu (`browser.options.menu.<item>`): which tab shows, Collapse all, Back,
+/// Add a folder and Clear the tags. Returns what was chosen.
+fn options(app: &mut LoopcraftApp, ui: &mut Ui, st: &State) -> Option<&'static str> {
+    let menu = "browser.options.menu";
+    let mut chosen = None;
+    widgets::menu_header(ui, "Show");
+    for (i, (id, name, ..)) in TABS.into_iter().enumerate() {
+        if widgets::menu_entry(app, ui, menu, id, name, widgets::MenuRow::new(name).mark(widgets::Mark::Radio(app.browser_tab == i)), true) {
+            app.browser_tab = i;
+        }
+    }
+    ui.separator();
+    for (item, label, enabled) in [
+        ("collapseAll", "Collapse all", true),
+        ("back", "Back", !st.back.is_empty()),
+        ("addFolder", "Add a folder…", true),
+        ("clearTags", "Clear the tags chosen", !st.filter.is_empty()),
+    ] {
+        if widgets::menu_item(app, ui, menu, item, label, enabled) {
+            chosen = Some(item);
+        }
+    }
+    chosen
+}
+
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
     let p = ui.painter().clone();
     p.rect_filled(rect, 0.0, t::BROWSER());
     p.line_segment([rect.right_top(), rect.right_bottom()], line(t::BORDER()));
+    let mut st: State = ui.data_mut(|d| d.remove_temp(State::id())).unwrap_or_default();
 
-    // The title, then a row of tabs, each a glyph: the one shown is outlined in the accent.
-    let header = Rect::from_min_size(rect.min, vec2(rect.width(), 22.0));
+    // The title bar: the options key, Collapse all and Back, then the title.
+    let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER));
     p.rect_filled(header, 0.0, t::WINDOW_TITLE());
-    widgets::icon(&p, widgets::Icon::Browser, Rect::from_center_size(header.left_center() + vec2(14.0, 0.0), egui::Vec2::splat(13.0)), t::TEXT_DIM());
-    p.text(header.left_center() + vec2(28.0, 0.0), egui::Align2::LEFT_CENTER, "Browser", t::display(14.0), t::TEXT_DIM());
+    let key = |x: f32| Rect::from_min_size(pos2(header.left() + x, header.center().y - 9.0), vec2(16.0, 18.0));
+    let opts = widgets::bare_button(
+        app,
+        ui,
+        "browser.options",
+        key(2.0),
+        widgets::Icon::Down,
+        false,
+        t::TEXT_DIM(),
+        "Browser options: which tab shows, collapse all, back, add a folder",
+    );
+    let mut chosen = egui::Popup::menu(&opts).show(|ui| options(app, ui, &st)).and_then(|shown| shown.inner);
+    if widgets::bare_button(app, ui, "browser.collapse", key(17.0), widgets::Icon::Up, false, t::TEXT_DIM(), "Collapse all: close every open folder").clicked()
+    {
+        chosen = Some("collapseAll");
+    }
+    let dim = if st.back.is_empty() { t::TEXT_DIM().gamma_multiply(0.4) } else { t::TEXT_DIM() };
+    if widgets::bare_button(app, ui, "browser.back", key(33.0), widgets::Icon::Left, false, dim, "Back: to the row selected before").clicked() {
+        chosen = Some("back");
+    }
+    p.text(header.left_center() + vec2(52.0, 0.0), egui::Align2::LEFT_CENTER, "Browser", t::display(14.0), t::TEXT_DIM());
+    // The row Back went to is brought into view.
+    let mut went_back = false;
+    match chosen {
+        Some("collapseAll") => {
+            app.browser_closed = SECTIONS.to_vec();
+            app.browser_listing.edit().clear();
+        }
+        Some("back") => {
+            if let Some(before) = st.back.pop() {
+                st.selected = before;
+                went_back = true;
+            }
+        }
+        Some("addFolder") => {
+            if let Some(path) = app.pick(crate::FileDialog::ExportFolder) {
+                app.exec("browser.addFolder", json!({"path": path}));
+            }
+        }
+        Some("clearTags") => st.filter.clear(),
+        _ => {}
+    }
+
+    // A row of tabs, each a glyph: the one shown is outlined in the accent.
     let tabs = Rect::from_min_size(header.left_bottom() + vec2(0.0, 1.0), vec2(rect.width(), 35.0));
     p.rect_filled(tabs, 0.0, t::INSET());
+    let pitch = ((rect.width() - 8.0) / TABS.len() as f32).min(42.0);
     for (i, (id, name, glyph, hint)) in TABS.into_iter().enumerate() {
         let active = app.browser_tab == i;
-        let r = Rect::from_center_size(pos2(tabs.left() + 22.0 + 42.0 * i as f32, tabs.center().y), vec2(36.0, 30.0));
+        let r = Rect::from_center_size(pos2(tabs.left() + 4.0 + pitch * (i as f32 + 0.5), tabs.center().y), vec2((pitch - 4.0).min(36.0), 30.0));
         let resp = widgets::hit(app, ui, &format!("browser.tab.{id}"), r, Sense::click(), hint);
         widgets::access(app, ui, resp.id, |told| {
             told.set_role(egui::accesskit::Role::Tab);
@@ -931,37 +1166,109 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
         }
     }
 
-    let mut st: State = ui.data_mut(|d| d.remove_temp(State::id())).unwrap_or_default();
     // Keys and the hint bar are the browser's while the pointer is on it and no menu is open.
     let hovered = ui.rect_contains_pointer(rect) && !egui::Popup::is_any_open(ui.ctx());
     // What the last audition said about the file stays in the hint bar while the pointer is here.
     if hovered && let Some((_, info)) = &st.info {
         app.hint.clone_from(info);
     }
-    // The search field is in the footer.
-    let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 28.0), rect.max - vec2(1.0, 0.0));
-    let typing = search(app, ui, bar, &mut st, hovered);
+
+    // The footer: the tags, the search field, the selected row's folder and the search key.
+    let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - FOOTER), rect.max - vec2(1.0, 0.0));
+    p.rect_filled(bar, 0.0, t::WINDOW_TITLE());
+    let y = bar.center().y;
+    let tag_key = Rect::from_min_size(pos2(bar.left() + 4.0, y - 10.0), vec2(41.0, 20.0));
+    let find = Rect::from_min_size(pos2(bar.right() - 24.0, y - 10.5), vec2(21.0, 21.0));
+    let folder = Rect::from_min_size(pos2(find.left() - 17.0, y - 7.0), vec2(14.0, 14.0));
+    let well = Rect::from_min_max(pos2(tag_key.right() + 4.0, y - 10.0), pos2(folder.left() - 4.0, y + 10.0));
+    let tagged = !st.filter.is_empty();
+    let resp = widgets::hit(app, ui, "browser.tags", tag_key, Sense::click(), "Tags: show only what carries the tags you choose (tag a row from its menu)");
+    let near = widgets::hover(&p, &resp);
+    let face = if tagged { widgets::mix(t::ACCENT(), widgets::accent_light(), near) } else { widgets::mix(t::BUTTON(), t::HAIRLINE(), 0.35 * near) };
+    p.rect_filled(tag_key, 3.0, face);
+    p.text(tag_key.center(), egui::Align2::CENTER_CENTER, "TAGS", t::display(11.0), if tagged { t::TEXT_DARK() } else { t::TEXT() });
+    let mut all: Vec<String> = library::tags().into_values().flatten().collect();
+    all.sort();
+    all.dedup();
+    egui::Popup::menu(&resp).show(|ui| {
+        widgets::menu_header(ui, if all.is_empty() { "No tags yet: tag a row from its menu" } else { "Show what carries" });
+        for tag in &all {
+            let on = st.filter.contains(tag);
+            let row = widgets::MenuRow::new(tag.as_str()).mark(widgets::Mark::Tick(on));
+            if widgets::menu_entry(app, ui, "browser.tags.menu", &widgets::menu_id(tag), tag, row, true) {
+                if on {
+                    st.filter.retain(|chosen| chosen != tag);
+                } else {
+                    st.filter.push(tag.clone());
+                }
+            }
+        }
+        ui.separator();
+        if widgets::menu_item(app, ui, "browser.tags.menu", "clear", "Clear", !st.filter.is_empty()) {
+            st.filter.clear();
+        }
+    });
+    // (A tag that is gone narrows nothing.)
+    st.filter.retain(|tag| all.contains(tag));
+    let typing = search(app, ui, well, &mut st, hovered);
+    if widgets::bare_button(app, ui, "browser.find", find, widgets::Icon::Search, false, t::TEXT_DIM(), &widgets::shortcut_hint("Search", "tools.browserFind"))
+        .clicked()
+    {
+        ui.memory_mut(|m| m.request_focus(egui::Id::new("browser.search")));
+    }
     let favorites = library::favorites();
     let nodes = tree(app, &mut st, &favorites);
+    let selected = nodes.iter().find(|node| node.id == st.selected);
+    let place = match selected.map(|node| &node.kind) {
+        Some(Kind::File(path, _) | Kind::Dir { path, .. }) => Some(path.clone()),
+        _ => None,
+    };
+    if !cfg!(target_arch = "wasm32") {
+        let hint = "Show the selected file or folder in the file manager";
+        let ink = if place.is_some() { t::TEXT_DIM() } else { t::TEXT_DIM().gamma_multiply(0.4) };
+        if widgets::bare_button(app, ui, "browser.reveal", folder, widgets::Icon::Folder, false, ink, hint).clicked()
+            && let Some(path) = &place
+            && let Err(e) = reveal(path)
+        {
+            app.status = format!("{REVEAL}: {e}");
+        }
+    }
+    // A file on disk selected: the panel about it over the footer.
+    let mut foot = bar.top();
+    if let Some(Kind::File(path, _)) = selected.map(|node| &node.kind) {
+        let panel = Rect::from_min_max(pos2(rect.left(), bar.top() - ABOUT), pos2(rect.right() - 1.0, bar.top()));
+        about(app, ui, panel, &mut st, path);
+        foot = panel.top();
+    }
+    let reveal_row = nodes.iter().position(|node| went_back && node.id == st.selected);
     let key = keys(ui, &st, &nodes, hovered, typing);
     let mut act = key;
+    let tags = library::tags();
 
-    let body = Rect::from_min_max(tabs.left_bottom() + vec2(0.0, 4.0), pos2(rect.right() - 1.0, bar.top() - 2.0));
+    let body = Rect::from_min_max(tabs.left_bottom() + vec2(0.0, 4.0), pos2(rect.right() - 1.0, foot - 2.0));
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(body));
     inner.spacing_mut().item_spacing.y = 0.0;
+    let items = library::favorite_items();
     egui::ScrollArea::vertical().id_salt("browser").auto_shrink(false).show_rows(&mut inner, ROW, nodes.len(), |ui, rows| {
-        // The row the keyboard moved to is brought into view, drawn yet or not.
-        if let Some((to, Act::Arrive)) = key {
+        // The row the keyboard moved to, or Back went to, is brought into view, drawn yet or not.
+        if let Some(to) = reveal_row.or(match key {
+            Some((to, Act::Arrive)) => Some(to),
+            _ => None,
+        }) {
             let top = ui.max_rect().top() + (to as f32 - rows.start as f32) * ROW;
             ui.scroll_to_rect(Rect::from_min_size(pos2(ui.max_rect().left(), top), vec2(1.0, ROW)), None);
         }
         for (i, node) in nodes.iter().enumerate().take(rows.end).skip(rows.start) {
             let path = if let Kind::File(path, _) = &node.kind { path.as_str() } else { "" };
-            let favorite = !path.is_empty() && favorites.iter().any(|f| f == path);
+            let favorite = match node.star() {
+                Some(("path", path)) => favorites.iter().any(|f| f == path),
+                Some((_, item)) => items.iter().any(|f| f == item),
+                None => false,
+            };
             // A file says where it is; the one just auditioned, what it holds.
             let hint = st.info.as_ref().filter(|(of, _)| of == path).map_or(node.hint(), |(_, info)| info);
             let resp = row(app, ui, node, node.id == st.selected, favorite, hint);
-            if let Some(item) = menu(app, &resp, &node.id, &node.kind, favorite) {
+            if let Some(item) = menu(app, &resp, node, favorite, &tags) {
                 act = Some((i, Act::Menu(item)));
             } else if resp.double_clicked() {
                 act = Some((i, Act::Open));
@@ -973,10 +1280,22 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
     if let Some((i, act)) = act
         && let Some(node) = nodes.get(i)
     {
+        // Back goes to the row selected before this one.
+        if st.selected != node.id && !st.selected.is_empty() {
+            st.back.push(std::mem::take(&mut st.selected));
+            let over = st.back.len().saturating_sub(MAX_BACK);
+            st.back.drain(..over);
+        }
         st.selected.clone_from(&node.id);
         apply(app, &mut st, node, act);
     }
     ui.data_mut(|d| d.insert_temp(State::id(), st));
+}
+
+/// The row the browser has selected, by id (for tests, which have no other way to it).
+#[cfg(test)]
+pub(crate) fn selected(ctx: &egui::Context) -> String {
+    ctx.data(|d| d.get_temp::<State>(State::id())).map(|st| st.selected).unwrap_or_default()
 }
 
 #[cfg(test)]

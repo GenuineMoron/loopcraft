@@ -15,8 +15,14 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
   [tempo and signature lane](#tempo-and-time-signature) under the ruler.
 - **The list at the left**: the project's patterns, and under them its automation clips. Click one
   to select it; the draw and paint tools then place it.
-- **Track names**, each with a mute light.
-- **The ruler** with bar numbers, then the grid. Scroll bars run along the bottom and the right.
+- **Track headers**: the name, and on a track 40 points tall or more a second line with the menu
+  key (**…**), the padlock, the record-arm light and the mute light.
+- **The overview** across the top: the whole song in miniature, each clip a short block in its
+  colour on its track's row, with the stretch the grid shows as a lighter window. Drag the window
+  to scroll, drag either of its edges to zoom, click elsewhere to centre the grid there. It is the
+  playlist's scroll bar across; the one down the tracks is at the right.
+- **The ruler** with bar numbers; under it the [marker lane](#time-markers) while the song has
+  markers; then the grid.
 
 Any kind of clip can go on any track.
 
@@ -143,16 +149,22 @@ in of the second to the length of the overlap. The two fades show as an X over t
 
 ## Tracks
 
-Double-click a track's name to rename it. Right-click it for its menu.
+Double-click a track's name to rename it. Right-click it, or click its menu key (**…**), for its menu.
+
+**Height**: <kbd>Alt</kbd>+wheel over a track's header (or over the grid) makes it 6 points taller
+or shorter a notch, from 16 to 280 points (48 to start with); <kbd>Alt</kbd>+<kbd>Shift</kbd>+wheel
+does it to every track. One turn of the wheel is one step to undo. Under 40 points a track keeps
+only its name and mute light; arm it for recording from its menu.
 
 | Item | What it does |
 |---|---|
 | Rename…, Color… | |
 | Mute, Solo | Solo mutes every other track; again brings them back. The light beside the name does the same: click to mute, right-click to solo |
+| Arm for recording | Audio takes land on it, as the record-arm light does |
 | Lock to content | The track then takes only clips of what it already holds; a padlock shows on it |
 | Freeze to audio / Unfreeze | Plays the track's clips as one rendered audio clip, and brings them back: see below |
 | Insert track above, Delete track, Move up, Move down | Clips move with their track |
-| Height | Small, normal or large |
+| Height | Small (24), normal (48) or large (80 points); <kbd>Alt</kbd>+wheel gives any other |
 
 ### Freezing a track
 
@@ -176,9 +188,15 @@ Use it to save processor load on a finished track.
   <kbd>Ctrl</kbd>+click clears it.
 - <kbd>Shift</kbd>+drag makes a **time selection**. <kbd>Shift</kbd>+click clears it.
 - Right-click outside a time selection adds a **time marker** there. <kbd>Alt</kbd>+<kbd>T</kbd> adds
-  one at the playhead. Click a marker to jump to it, double-click it to rename it, right-click it
-  for its menu. <kbd>Alt</kbd>+<kbd>Right</kbd> and <kbd>Alt</kbd>+<kbd>Left</kbd> jump to the
-  next and the previous marker.
+  one at the playhead. <kbd>Alt</kbd>+<kbd>Right</kbd> and <kbd>Alt</kbd>+<kbd>Left</kbd> jump to
+  the next and the previous marker.
+
+### Time markers
+
+While the song has markers, a lane under the ruler shows each as a tab in the colour of what it
+does, with a line down the grid. Click a tab to jump to it, drag it to move the marker (on the
+grid; <kbd>Alt</kbd>: off it; the whole drag is one step to undo), double-click it to rename it,
+right-click it for its menu.
 
 ### Loop and end markers
 
@@ -232,7 +250,7 @@ in a bar of the signature at the playhead).
   the point before it the mode **Hold** in the automation editor.
 - **Patterns are written in the project's own signature**, wherever their clips lie. The channel
   rack's beats and the piano roll's bars follow that signature, not the changes along the song.
-- With the lane hidden, a signature change shows on the ruler as a marker named after it.
+- With the lane hidden, a signature change shows in the marker lane as a marker named after it.
 - Cutting, deleting or inserting time moves the signature changes after it like the markers they
   are; one that lands inside a bar moves on to the next bar line.
 

@@ -9,7 +9,7 @@ use crate::{
     BEAT_UNITS, CLIP_FINE, CLIP_STRETCH, CLIP_TRANSPOSE, Channel, ChannelSettings, ClipSource, LFO_BEAT_RANGE, LFO_HZ_RANGE, MAX_PATTERN_BARS, MAX_STEPS,
     PITCH_BEND, PITCH_RANGE,
 };
-use crate::{Insert, Pattern, Plugin, PluginKind, Project, TEMPO_RANGE, Target, Tick};
+use crate::{Insert, Pattern, Plugin, PluginKind, Project, TEMPO_RANGE, TRACK_H, TRACK_HEIGHT, Target, Tick};
 
 /// The file format this build writes. A file from a later one loads with a warning: what this
 /// build does not know of it is left out.
@@ -239,6 +239,9 @@ impl Project {
         let ids: BTreeSet<u32> = self.channels.iter().map(|c| c.id).collect();
         r.patterns(&mut self.patterns, &ids);
         r.cap(&mut self.tracks, MAX_TRACKS, "a playlist track past the most a project holds was dropped");
+        for track in &mut self.tracks {
+            r.float(&mut track.height, TRACK_HEIGHT, TRACK_H, "a playlist track's height out of its range was brought into it");
+        }
 
         // Automation clips and controller links whose target is gone go; the playlist clips of
         // the automation clips that stay follow them to their new places.

@@ -153,9 +153,9 @@ impl Floating {
 #[serde(rename_all = "lowercase")]
 pub enum Layout {
     /// Windows over the workspace, each floating or maximised in it, the one clicked in front.
-    #[default]
     Windows,
     /// The channel rack over the mixer in a column, the playlist and piano roll as tabs beside it.
+    #[default]
     Tiled,
 }
 
@@ -178,16 +178,22 @@ pub struct Frames {
     pub mixer: Frame,
 }
 
-/// Switches the layout (`tiled` given, or the other one): every window takes its place in it.
+/// Switches the layout (`tiled` given, or the other one), and keeps the choice in the preferences.
 fn layout(s: &mut Session, p: &Value) -> Result<Value> {
     let tiled = flag(p, "tiled").unwrap_or(s.view.layout == Layout::Windows);
     let layout = if tiled { Layout::Tiled } else { Layout::Windows };
-    if layout != s.view.layout {
-        s.view.layout = layout;
-        s.view.floating = if tiled { Floating::default() } else { Floating::WINDOWS };
-        s.view.frames = Frames::default();
-    }
+    crate::prefs::set(s, &json!({"layout": layout}))?;
     Ok(json!({"layout": layout}))
+}
+
+/// Puts the desk in `layout`, every window in its place there: docked, tiled; the channel rack
+/// floating over the others, as windows.
+pub(crate) fn arrange(view: &mut crate::View, layout: Layout) {
+    if layout != view.layout {
+        view.layout = layout;
+        view.floating = if layout == Layout::Tiled { Floating::default() } else { Floating::WINDOWS };
+        view.frames = Frames::default();
+    }
 }
 
 /// Longest search kept.

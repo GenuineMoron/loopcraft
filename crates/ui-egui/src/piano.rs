@@ -331,29 +331,29 @@ fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
             pick = Some(Pick::Run(command, params));
         }
     }
-    let entry = ui.menu_button("Chord", |ui| {
+    let entry = widgets::sub_menu(ui, "Chord", |ui| {
         for (kind, _) in CHORDS {
             if item(ui, &format!("chord.{kind}"), &title(kind)) {
                 pick = Some(Pick::Run("note.chord", json!({"kind": kind})));
             }
         }
     });
-    subs.push(("piano.menu.chord", "Chord", entry.response));
-    let entry = ui.menu_button("Flip", |ui| {
+    subs.push(("piano.menu.chord", "Chord", entry));
+    let entry = widgets::sub_menu(ui, "Flip", |ui| {
         for (axis, label) in [("time", "In time"), ("pitch", "In pitch")] {
             if item(ui, &format!("flip.{axis}"), label) {
                 pick = Some(Pick::Run("note.flip", json!({"axis": axis})));
             }
         }
     });
-    subs.push(("piano.menu.flip", "Flip", entry.response));
+    subs.push(("piano.menu.flip", "Flip", entry));
     match scale {
         Some((root, kind)) => {
             if item(ui, "scale", &format!("Limit to {} {}", NOTE_NAMES.get(usize::from(root)).copied().unwrap_or_default(), title(kind).to_lowercase())) {
                 pick = Some(Pick::Run("note.limit", json!({"key": root, "scale": kind})));
             }
         }
-        None => drop(ui.add_enabled(false, egui::Button::new("Limit to scale (pick a scale above)"))),
+        None => drop(ui.add_enabled_ui(false, |ui| widgets::menu_row(ui, widgets::MenuRow::new("Limit to scale (pick a scale above)"), Sense::hover()))),
     }
     ui.separator();
     for (id, keys) in [
@@ -376,7 +376,7 @@ fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
             pick = Some(Pick::Run(command, json!({})));
         }
     }
-    let entry = ui.menu_button("Transpose", |ui| {
+    let entry = widgets::sub_menu(ui, "Transpose", |ui| {
         for (.., semitones, id, label) in TRANSPOSE {
             if item(ui, &format!("transpose.{id}"), label) {
                 pick = Some(Pick::Run("note.transpose", json!({"semitones": semitones})));
@@ -384,7 +384,7 @@ fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
         }
         pick = dialog_item(&mut item, ui, "transpose", "").or(pick.take());
     });
-    subs.push(("piano.menu.transpose", "Transpose", entry.response));
+    subs.push(("piano.menu.transpose", "Transpose", entry));
     for id in ["length", "fine"] {
         pick = dialog_item(&mut item, ui, id, "").or(pick);
     }

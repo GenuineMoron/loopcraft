@@ -527,24 +527,43 @@ pub struct Track {
     /// Locked to its content: the track takes only clips of the patterns, audio and automation
     /// it already holds.
     pub locked: bool,
-    /// How tall the playlist draws it.
-    pub height: TrackHeight,
+    /// How tall the playlist draws it, in points ([`TRACK_HEIGHT`]).
+    #[serde(deserialize_with = "track_height")]
+    pub height: f32,
 }
 
 impl Default for Track {
     fn default() -> Self {
-        Track { name: String::new(), color: [86, 98, 108], muted: false, locked: false, height: TrackHeight::Normal }
+        Track { name: String::new(), color: [86, 98, 108], muted: false, locked: false, height: TRACK_H }
     }
 }
 
-/// The three heights of a playlist track.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TrackHeight {
-    Small,
-    #[default]
-    Normal,
-    Large,
+/// A playlist track's height in points: as it starts, and the least and most it can be.
+pub const TRACK_H: f32 = 48.0;
+pub const TRACK_HEIGHT: (f32, f32) = (16.0, 280.0);
+/// The heights the track menu offers by name, as projects from before heights in points named them.
+pub const TRACK_HEIGHTS: [(&str, f32); 3] = [("small", 24.0), ("normal", TRACK_H), ("large", 80.0)];
+
+/// A track height as points, or by one of the [`TRACK_HEIGHTS`] names.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Height {
+    Points(f32),
+    Named(String),
+}
+
+impl Height {
+    /// In points; `None` for a name that is none of the [`TRACK_HEIGHTS`].
+    pub fn points(&self) -> Option<f32> {
+        match self {
+            Height::Points(points) => Some(*points),
+            Height::Named(name) => TRACK_HEIGHTS.iter().find(|(named, _)| named == name).map(|(_, points)| *points),
+        }
+    }
+}
+
+fn track_height<'de, D: serde::Deserializer<'de>>(de: D) -> Result<f32, D::Error> {
+    Height::deserialize(de)?.points().ok_or_else(|| serde::de::Error::custom("a track height is points or small, normal or large"))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
