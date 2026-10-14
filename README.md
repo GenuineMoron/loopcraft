@@ -230,6 +230,11 @@ it as usable by an AI agent as by a person, in three ways that share one command
 - **Command line.** `loopcraft-cli run -c 'channel.step {"channel": 0, "step": 4}' --save beat` runs
   commands on a project file; `render` and `info` do what they say, and `convert` turns audio into WAV,
   a MIDI file into a project and a project into a MIDI file.
+- **Scripts.** A `.loopscript` file is those commands a line, with variables, the last answer,
+  repeats and `stop if`; it runs whole or not at all, as one undo step, from the CLI
+  (`run --script`), MCP (`run_script`), **Tools ▸ Scripts** or the prompt of **View ▸ Script
+  output**. **Tools ▸ Scripts ▸ Record macro** writes one from what you do
+  ([manual](docs/manual/scripts.md)).
 - **Control channel.** `loopcraft --control 9878` accepts JSON requests on localhost, including
   synthetic mouse and keyboard input.
 

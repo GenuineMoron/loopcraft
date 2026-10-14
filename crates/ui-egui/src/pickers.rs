@@ -1,7 +1,8 @@
 //! The pickers and the small tool windows of the View and Options menus: the plugin and project
 //! pickers (overlays over the whole window), the generators and effects in use, the performance
-//! monitor, the toolbar list and the debugging log. Also what the menus ask of the windows that
-//! are open: closing the ones behind and tiling the plugin editors.
+//! monitor, the toolbar list, the debugging log and the script output (drawn by `scripts.rs`).
+//! Also what the menus ask of the windows that are open: closing the ones behind and tiling the
+//! plugin editors.
 //!
 //! Which of them is open is the engine's to say (`view.tools` in `engine.inspect`, see
 //! `loopcraft_engine::views`); nothing here keeps state of its own.
@@ -28,10 +29,11 @@ enum Tool {
     Performance,
     Toolbars,
     Log,
+    Scripts,
 }
 
 impl Tool {
-    const ALL: [Tool; 5] = [Tool::Generators, Tool::Effects, Tool::Performance, Tool::Toolbars, Tool::Log];
+    const ALL: [Tool; 6] = [Tool::Generators, Tool::Effects, Tool::Performance, Tool::Toolbars, Tool::Log, Tool::Scripts];
 
     /// The window's automation prefix and egui id.
     fn id(self) -> &'static str {
@@ -41,6 +43,7 @@ impl Tool {
             Tool::Performance => "performance",
             Tool::Toolbars => "toolbars",
             Tool::Log => "log",
+            Tool::Scripts => "scripts",
         }
     }
 
@@ -51,6 +54,7 @@ impl Tool {
             Tool::Performance => "Performance monitor",
             Tool::Toolbars => "Toolbars",
             Tool::Log => "Debugging log",
+            Tool::Scripts => "Script output",
         }
     }
 
@@ -60,6 +64,7 @@ impl Tool {
             Tool::Performance => vec2(340.0, 300.0),
             Tool::Toolbars => vec2(280.0, views::TOOLBARS.len() as f32 * LINE + 2.0 * PAD + 16.0),
             Tool::Log => vec2(620.0, 330.0),
+            Tool::Scripts => vec2(680.0, 440.0),
         }
     }
 
@@ -70,6 +75,7 @@ impl Tool {
             Tool::Performance => &mut tools.performance,
             Tool::Toolbars => &mut tools.toolbars,
             Tool::Log => &mut tools.log,
+            Tool::Scripts => &mut tools.script_output,
         }
     }
 
@@ -114,6 +120,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, tool: Tool) {
         Tool::Performance => performance(app, ui, area),
         Tool::Toolbars => toolbars(app, ui, area),
         Tool::Log => log(app, ui, area),
+        Tool::Scripts => crate::scripts::body(app, ui, area),
     }
 }
 

@@ -91,6 +91,21 @@ fn an_agent_makes_a_beat_end_to_end() {
     std::fs::remove_file(wav).unwrap();
 }
 
+/// A script runs whole as one tool call, and a bad one is an error naming its line.
+#[test]
+fn a_script_runs_in_one_call() {
+    let mut c = client();
+    let script = "transport.tempo {\"bpm\": 128}\nrepeat 4 {\n  channel.step {\"channel\": 0, \"step\": ${i}}\n}";
+    let ran = c.tool("run_script", json!({"text": script}));
+    assert_eq!((ran["commands"].as_u64(), ran["log"][0]["result"]["Ok"]["bpm"].as_f64()), (Some(5), Some(128.0)));
+    let state = c.tool("inspect", json!({}));
+    assert_eq!((state["project"]["tempo"].as_f64(), state["file"]["can_undo"].as_bool()), (Some(128.0), Some(true)));
+    let result = c.rpc("tools/call", json!({"name": "run_script", "arguments": {"text": "transport.tempo {\"bpm\": 90}\nno.such"}}))["result"].clone();
+    assert_eq!(result["isError"], true);
+    assert!(result["content"][0]["text"].as_str().unwrap().starts_with("line 2: unknown command 'no.such'"), "{result}");
+    assert_eq!(c.tool("inspect", json!({}))["project"]["tempo"], 128.0, "nothing of a script that fails is left");
+}
+
 #[test]
 fn errors_are_reported_not_fatal() {
     let mut c = client();

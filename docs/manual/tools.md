@@ -84,6 +84,10 @@ and **Open in project browser**.
 | Macros ▸ Cancel recording | Throws the running take away |
 | Last tweaked | Names the parameter you moved last |
 
+**Tools ▸ Scripts** records macros and runs your scripts, and **View ▸ Script output** shows what
+they answered under a prompt that runs a command as you type it: see
+[Scripts and macros](scripts.md).
+
 **Options ▸ Debugging log** lists the commands that ran and whether they succeeded.
 **Help ▸ Diagnostics** reports the version, the system, the audio state and the user data folder.
 
@@ -92,4 +96,4 @@ and **Open in project browser**.
 - The riff machine and the chord tool write to one channel and replace its notes in the pattern.
 - The pickers do not search your sound folders; the browser does.
 - The effects in the plugin picker were not tried for this manual, only the instruments.
-- Macros cannot be defined by you.
+- Your own macros are scripts (Tools ▸ Scripts); they cannot be given keyboard shortcuts yet.

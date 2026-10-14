@@ -10,7 +10,8 @@ loopcraft-cli mcp --demo
 ```
 
 serves the Model Context Protocol on stdio with a headless session. Tools: `execute` (run a command),
-`commands` (list them with parameters), `inspect` (the whole state as JSON).
+`commands` (list them with parameters), `inspect` (the whole state as JSON), `run_script` (a
+[script](#scripts) of many commands, in one call).
 
 To drive the real window, start the app with a control port and bridge to it:
 
@@ -34,6 +35,10 @@ A first session usually goes: `commands` → a few `execute` calls → `inspect`
 ```bash
 loopcraft-cli run -c 'channel.step {"channel": 0, "step": 0}' -c 'transport.tempo {"bpm": 140}' --save beat
 ```
+
+`--script file.loopscript` runs a [script](#scripts); each `-c` line and each `--script` file runs
+as a script of its own, in order, and prints a JSON line per line it ran: `{"line", "command",
+"result"}`.
 
 ```bash
 loopcraft-cli render beat.loopproj -o beat.wav
@@ -205,6 +210,40 @@ are `playlist.tempoLane` (the key in the tool strip), `playlist.tempo` (right-cl
 `playlist.tempo.menu.signature`, `.tempo`, `.edit`), `playlist.tempo.signature` (the project's own)
 and `playlist.tempo.signature<marker>` (drag it along the lane to move it by bars, double-click it
 to type a signature, right-click: `playlist.tempo.signature.menu.edit`, `.delete`).
+
+## Scripts
+
+A script (`.loopscript`, UTF-8) is the command language written down: a line is
+`command.id {json params}` (no parameters is `{}`), `#` starts a comment, and blank lines are
+skipped. On top of that, and nothing more:
+
+| Line | |
+|---|---|
+| `$name = <json>` | Sets a variable. `$result` (what the last command answered) and `$i` are the script's own |
+| `${name}`, `${name/json/pointer}` | Its JSON in the line, or within a JSON string its text; a [JSON pointer](https://www.rfc-editor.org/rfc/rfc6901) reaches into it (`${result/clip}`). References nest: `${steps/${i}}` |
+| `repeat N {` … `}` | N turns (a whole number, or a list: a turn per item); `${i}` counts from 0 |
+| `stop if $name/pointer == <json>` | Ends the script when they are equal (numbers by value; a pointer to nothing is `null`) |
+| `# undo: each` | Each command its own undo step, instead of one for the whole script (as when the script opens a project or saves it under another name) |
+
+The script is read whole first, so an unknown command id or a broken repeat runs nothing. A
+command that fails stops it, and the project and its undo history go back to what they were. Errors
+start `line N:`. Bounds: 10,000 lines or 1 MB, 100,000 lines and turns run (the scripts it runs
+included), repeats and references 8 deep, scripts running scripts 4 deep.
+
+| Command | Parameters |
+|---|---|
+| `script.run` | `text`, `path` or `name` (one of the user's, in `<data>/scripts/`), `typed?` (as the prompt of View ▸ Script output runs it: kept in its history, its variables kept for the next line). Answers `log` (`[{line, text, result: {"Ok": …}}]`, the line as it ran), `commands`, `stopped`, `result` (the last answer) |
+| `script.check` | `text`, `path` or `name`. Runs nothing; answers `ok`, `errors` (unknown ids, JSON that does not parse, variables used before they are set) and `warnings` (a parameter the command does not list) |
+| `script.record`, `script.stop` | Every command that runs in between (not those a script runs, nor failures) becomes a line; the steps of one drag of a value (`"drag"` key: a fader, a knob, the tempo) collapse to the last, other drags keep every step. `script.stop {name?}` answers `text` and `commands`, and saves it with a `name` |
+| `script.save` | `name`, `text?` (else the lines typed that ran, or the last macro) |
+| `script.list` | Answers `folder` and `scripts` (names) |
+| `view.scriptOutput` | `open?`, `clear?`. Answers `entries` (the last 500 lines run, answers over 4 KB cut short), `recording` (commands so far, or null) and `draft` |
+
+The window's controls: `scripts.prompt` (type with `ui.text`; `Enter` runs, `Tab` completes an id,
+`ArrowUp` and `ArrowDown` recall), `scripts.run`, `scripts.hint` (what the command typed takes),
+`scripts.list` with its rows `scripts.<n>` (0 is the newest), `scripts.result` (the picked row's
+whole answer), `scripts.record`, `scripts.save`, `scripts.clear`. In Tools ▸ Scripts the user's
+scripts are `menu.scripts.run.<name>` and the folder `menu.scripts.folder`.
 
 ## Control channel
 

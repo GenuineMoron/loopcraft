@@ -21,6 +21,7 @@ limits.
 | [Browser](browser.md) | Your folders, search, favourites, drag and drop |
 | [Files](files.md) | Demo songs, saving, backups, templates, packages, import and export |
 | [Tools](tools.md) | Riff machine, chord progression, pickers, performance monitor, macros |
+| [Scripts and macros](scripts.md) | The script language, recording macros, the Script output window, examples |
 | [Shortcuts](shortcuts.md) | Every command and its default key |
 | [For agents](agents.md) | Driving LoopCraft from a script or an AI agent |
 | [Troubleshooting](troubleshooting.md) | No sound, devices, recovery, where files live |

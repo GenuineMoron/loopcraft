@@ -56,6 +56,8 @@ impl Backend for Bridge {
 
 struct Tool {
     name: &'static str,
+    /// A control-protocol method (`engine.…`, `ui.…`), or a command id the tool runs through
+    /// `engine.execute` with its arguments as the parameters.
     method: &'static str,
     description: &'static str,
     /// JSON Schema `properties` and `required`, as JSON text.
@@ -87,6 +89,13 @@ fn tools() -> Vec<Tool> {
             method: "engine.inspect",
             description: "The whole state as JSON: the project (channels, patterns and notes, playlist, mixer and effects), the selection, transport, open windows, file and undo state, meters. Use it to verify your edits.",
             properties: "",
+            required: &[],
+        },
+        Tool {
+            name: "run_script",
+            method: "script.run",
+            description: "Run a LoopCraft script: a command a line (`channel.step {\"step\": 4}`), `#` comments, `$name = <json>` variables used as `${name}`, `$result` (the last answer; `${result/clip}` by JSON pointer), `repeat N { … }` counting `${i}` from 0, and `stop if $result/x == <json>`. It runs whole or not at all, as one undo step, and answers each line's result. `script.check` (through execute) checks one without running it.",
+            properties: r#""text": {"type": "string", "description": "The script"}, "path": {"type": "string", "description": "A .loopscript file instead"}, "name": {"type": "string", "description": "One of the user's scripts instead (script.list)"}"#,
             required: &[],
         },
         Tool {
@@ -156,7 +165,14 @@ fn tool_list() -> Value {
 fn call_tool(backend: &mut dyn Backend, params: &Value) -> Value {
     let name = params["name"].as_str().unwrap_or_default();
     let result = match tools().iter().find(|t| t.name == name) {
-        Some(tool) => backend.call(tool.method, params.get("arguments").unwrap_or(&json!({}))),
+        Some(tool) => {
+            let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            if tool.method.starts_with("engine.") || tool.method.starts_with("ui.") {
+                backend.call(tool.method, &arguments)
+            } else {
+                backend.call("engine.execute", &json!({"command": tool.method, "params": arguments}))
+            }
+        }
         None => Err(format!("unknown tool '{name}'")),
     };
     let (text, is_error) = match result {
