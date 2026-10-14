@@ -1023,7 +1023,8 @@ fn journey_16_templates_patterns_markers_demos_and_recent_projects() {
 fn walk(rig: &mut Rig, held: &str, key: &str, prefix: &str) {
     let mut went = vec![on(rig)];
     while !went.last().is_some_and(|id| id.starts_with(prefix)) {
-        assert!(went.len() < 60, "{held}+{key} never reaches {prefix}: {went:?}");
+        // Every playlist track header is three stops (name, arm, mute) ahead of the grid.
+        assert!(went.len() < 120, "{held}+{key} never reaches {prefix}: {went:?}");
         chord(rig, held, key);
         went.push(on(rig));
     }
