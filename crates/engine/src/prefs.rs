@@ -27,7 +27,7 @@ pub const COMMANDS: &[Command] = &[
         "any of: theme (slate|dark|light), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, step_edit, \
          auto_scroll, record_automation, output_device, input_device ('' = system default), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5), autosave_secs (5–3600), default_tempo (10–522), \
-         midi_inputs (names of the MIDI input ports to listen to), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens)",
+         midi_inputs (names of the MIDI input ports to listen to), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling)",
         set,
     ),
     no_history(cmd(
@@ -140,6 +140,10 @@ pub struct Prefs {
     pub reopen_last: bool,
     /// The welcome window shows when LoopCraft starts on no project.
     pub show_welcome: bool,
+    /// Lettering and the outlines of controls stand out more from what they are on.
+    pub high_contrast: bool,
+    /// Nothing fades, eases or scrolls smoothly.
+    pub reduce_motion: bool,
 }
 
 impl Default for Prefs {
@@ -166,6 +170,8 @@ impl Default for Prefs {
             recent_projects: Vec::new(),
             reopen_last: false,
             show_welcome: true,
+            high_contrast: false,
+            reduce_motion: false,
         }
     }
 }
@@ -564,6 +570,7 @@ pub(crate) mod tests {
             "background": "grid", "background_tone": "mint", "groups": true,
             "midi_output_port": "Synth", "midi_remote": true, "midi_output": true, "midi_sync": false,
             "recent_projects": ["a.loopproj", "b.loopproj"], "reopen_last": true, "show_welcome": false,
+            "high_contrast": true, "reduce_motion": true,
         });
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
         assert_eq!(s.execute("options.get", &json!({})).unwrap(), wanted);

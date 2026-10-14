@@ -265,7 +265,7 @@ fn overlay(app: &mut LoopcraftApp, ctx: &egui::Context) {
         p.rect_filled(full, 0.0, Color32::from_black_alpha(150));
         let panel = Rect::from_center_size(full.center(), vec2((full.width() - 80.0).clamp(320.0, 980.0), (full.height() - 100.0).clamp(240.0, 560.0)));
         // The panel takes the clicks that land on it, so only the dimmed part closes.
-        ui.interact(panel, egui::Id::new("picker.panel"), Sense::click());
+        ui.interact(panel, egui::Id::new("picker.panel"), Sense::CLICK);
         for (grow, alpha) in [(6.0, 18), (3.0, 30), (1.0, 46)] {
             p.rect_filled(panel.expand(grow).translate(vec2(0.0, 3.0)), 5.0 + grow, Color32::from_black_alpha(alpha));
         }

@@ -21,7 +21,7 @@ and most of the breadth is still ahead.
 | M12 | Third-party plugins: CLAP hosting first (open standard), then VST3 | Not started |
 | M13 | The web app (WebAssembly, Web Audio) | A web shell builds and runs with audio; not yet hosted |
 | M14 | Releases: signed installers for Windows, macOS, Linux, FreeBSD and the web build | Workflows and packaging written; never run, signing not set up |
-| M15 | Settings, themes, keyboard shortcut editor, localisation, accessibility | Settings window (audio devices, general, theme) with saved preferences. Keyboard shortcut editor, toolbar options, time signatures, plugin and project pickers, performance monitor. No localisation |
+| M15 | Settings, themes, keyboard shortcut editor, localisation, accessibility | Settings window (audio devices, general, theme) with saved preferences. Keyboard shortcut editor, toolbar options, time signatures, plugin and project pickers, performance monitor. Accessibility: every control has a role, name, state and value for screen readers (AccessKit), keyboard focus with a ring, panel cycling, slider keys and menus from the keyboard, high contrast and reduce motion ([docs/accessibility.md](docs/accessibility.md)); not yet tried with a real screen reader, and notes and clips cannot be edited from the keyboard alone. No localisation |
 
 ## How far from full parity
 

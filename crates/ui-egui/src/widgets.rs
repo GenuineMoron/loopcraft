@@ -4,16 +4,24 @@
 //! along the upper edge and a dark outline for things that stand out; an inner shadow for things
 //! set into the panel.
 
+use egui::accesskit::{Node, Role};
 use egui::{Align2, Color32, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use loopcraft_project::Rgb;
 
-use crate::LoopcraftApp;
 use crate::theme::{self as t, font, line};
+use crate::{LoopcraftApp, focus};
+
+/// The least a control's hit area measures either way, where its neighbours leave it the room.
+pub const MIN_HIT: f32 = 20.0;
 
 /// Interaction for a painted control: registers `id` for automation and shows `hint` on hover.
+/// The control can take the keyboard ([`focus`]), and assistive technology is told of it as a
+/// button named by the hint's leading words; [`access`] says more.
 pub fn hit(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, sense: Sense, hint: &str) -> Response {
     app.register_in(ui, id, rect);
     let resp = ui.interact(rect, egui::Id::new(id), sense);
+    app.focus.control(ui, &resp);
+    access(app, ui, resp.id, |node| focus::describe(node, id, hint, sense));
     if hint.is_empty() {
         app.unhinted.push(app.widgets.len().saturating_sub(1));
     } else if resp.hovered() {
@@ -23,6 +31,16 @@ pub fn hit(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, sense: Sense, 
         app.gesture += 1;
     }
     resp
+}
+
+/// Tells assistive technology more about the control `id` (a [`Response::id`]) than [`hit`] works
+/// out: its role, a name that says which of many it is (`Kick, step 5`), its state, its value in
+/// its own units. `tell` runs only while a screen reader is listening, so what it formats costs
+/// nothing otherwise. What it sets replaces what `hit` and the helper that drew the control set.
+pub fn access(app: &LoopcraftApp, ui: &Ui, id: egui::Id, tell: impl FnOnce(&mut Node)) {
+    if app.focus.heard {
+        ui.ctx().accesskit_node_builder(id, tell);
+    }
 }
 
 /// Something costly to make that the frames after this one need again (a waveform's envelope, a
@@ -66,6 +84,7 @@ pub fn window(
     body: impl FnOnce(&mut LoopcraftApp, &mut Ui),
 ) -> bool {
     let mut open = true;
+    app.focus.window(id);
     egui::Window::new(title)
         .id(id)
         .open(&mut open)
@@ -97,6 +116,11 @@ pub fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, la
 pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, button: egui::Button<'_>, enabled: bool) -> bool {
     let button = ui.add_enabled(enabled, button);
     app.register_in(ui, &format!("{menu}.{item}"), button.rect);
+    access(app, ui, button.id, |node| node.set_role(Role::MenuItem));
+    // A menu opened from the keyboard: the keyboard is on its first entry.
+    if enabled && app.focus.enters_menu() {
+        button.request_focus();
+    }
     if button.clicked() {
         ui.close();
     }
@@ -267,8 +291,12 @@ pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, d
         let arc: Vec<Pos2> = (0..=18).map(|i| sweep(value.clamp(0.0, 1.0) * i as f32 / 18.0)).map(|a| c + vec2(a.cos(), a.sin()) * (r + 1.5)).collect();
         p.add(Shape::line(arc, Stroke::new(1.5, t::ACCENT().gamma_multiply(near))));
     }
+    access(app, ui, resp.id, |node| focus::slider(node, value, None));
     if resp.double_clicked() {
         return Some(default);
+    }
+    if let Some(nudge) = app.focus.nudge(ui, &resp) {
+        return Some(nudge.of(value, default));
     }
     drag_amount(ui, &resp, 140.0).map(|d| (value + d).clamp(0.0, 1.0))
 }
@@ -298,7 +326,12 @@ pub fn lamp(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, level:
 
 /// A small round on/off light. Returns the click response.
 pub fn led(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, on: bool, hint: &str) -> Response {
-    let resp = hit(app, ui, id, rect, Sense::click(), hint);
+    // The lamp is small; what answers to the pointer around it is not.
+    let resp = hit(app, ui, id, rect.expand2(((egui::Vec2::splat(MIN_HIT) - rect.size()) / 2.0).max(egui::Vec2::ZERO)), Sense::click(), hint);
+    access(app, ui, resp.id, |node| {
+        node.set_role(Role::Switch);
+        node.set_toggled(on.into());
+    });
     let p = ui.painter();
     let radius = rect.width().min(rect.height()) * 0.5 - 2.5;
     // A ring wakes around the lamp under the pointer; pressing dims it for an instant.
@@ -501,12 +534,16 @@ pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
 /// How far the pointer's presence has eased in on a control, 0..1: hover lights up over a tenth
 /// of a second instead of snapping.
 pub fn hover(p: &egui::Painter, resp: &Response) -> f32 {
-    p.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered() || resp.dragged(), 0.1)
+    p.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered() || resp.dragged(), t::motion(0.1))
 }
 
 /// A push-button face: raised, brighter under the pointer, pushed in while held; amber when
 /// `active`.
 pub fn button_face(p: &egui::Painter, rect: Rect, resp: &Response, color: Color32, active: bool) {
+    // A lit key is a pressed one to a screen reader.
+    if active {
+        p.ctx().accesskit_node_builder(resp.id, |node| node.set_toggled(true.into()));
+    }
     let color = if active { t::ACCENT() } else { color };
     raised(p, rect, 3.0, tint(color, 0.14 * hover(p, resp)), resp.is_pointer_button_down_on());
 }
@@ -538,6 +575,7 @@ pub fn text_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, captio
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
     button_face(p, rect, &resp, t::BUTTON(), active);
+    access(app, ui, resp.id, |node| node.set_label(caption));
     let down = vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 });
     p.text(rect.center() + down, Align2::CENTER_CENTER, caption, t::display(12.0), if active { t::TEXT_DARK() } else { t::TEXT() });
     resp.clicked()
@@ -555,6 +593,10 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
     button_face(p, rect, &resp, t::BUTTON(), false);
+    access(app, ui, resp.id, |node| {
+        node.set_role(Role::ComboBox);
+        node.set_value(shown);
+    });
     label(p, Rect::from_min_max(rect.min + vec2(8.0, 0.0), rect.max - vec2(20.0, 0.0)), shown, 12.0, t::TEXT());
     caret(p, rect.right_center() - vec2(12.0, 0.0), t::TEXT_DIM());
     let mut picked = None;
@@ -562,6 +604,9 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
         for (n, name) in options.iter().enumerate() {
             let item = ui.selectable_label(current == Some(n), *name);
             app.register_in(ui, &format!("{id}.{n}"), item.rect);
+            if app.focus.enters_menu() {
+                item.request_focus();
+            }
             if item.clicked() {
                 picked = Some(n);
                 ui.close();
@@ -578,6 +623,17 @@ pub fn scrollbar(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, r
     let flat = rail.width() > rail.height();
     let (from, len) = if flat { (rail.left(), rail.width().max(1.0)) } else { (rail.top(), rail.height().max(1.0)) };
     let total = total.max(page).max(1.0);
+    let travel = (total - page).max(1.0);
+    access(app, ui, resp.id, |node| {
+        focus::slider(node, at / travel, None);
+        node.set_role(Role::ScrollBar);
+    });
+    // With the keyboard on it, an arrow turns a tenth of a page: Right goes on, and so does Down.
+    if let Some(nudge) = app.focus.nudge(ui, &resp) {
+        let on = if flat { 1.0 } else { -1.0 };
+        let to = nudge.pixels().map_or_else(|| nudge.of(at / travel, 0.0) * travel, |pixels| at + on * pixels / 20.0 * page);
+        return Some(to.clamp(0.0, total - page));
+    }
     let along = |a: f32, b: f32| if flat { Rect::from_x_y_ranges(a..=b, rail.y_range()) } else { Rect::from_x_y_ranges(rail.x_range(), a..=b) };
     p.rect_filled(rail, 0.0, t::INSET());
     let thumb = along(from + len * at / total, from + len * (at + page) / total).shrink(1.5);

@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::pianotools::{self, PROPS, PROPS_MANY};
 use crate::theme::{self as t, font, line};
-use crate::{LoopcraftApp, snap, widgets};
+use crate::{LoopcraftApp, focus, snap, widgets};
 
 const KEYS_W: f32 = 64.0;
 const TOOLS_H: f32 = 26.0;
@@ -702,6 +702,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     for (i, n) in notes.iter().enumerate().filter(|(_, n)| in_sight(n)) {
         let nr = note_rect(n);
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
+        focus::item(app, ui, egui::Id::new(("piano.note", i)), nr.intersect(grid), || {
+            (format!("{}, {}", key_name(n.key), focus::place(n.start, n.len, project.bar_ticks())), app.piano.selected.contains(&i))
+        });
         // Shaded, a note is as bright as it is loud.
         let fill = color.gamma_multiply(if set.velocity_shade { 0.4 + 0.6 * n.vel.clamp(0.0, 1.0) } else { 1.0 });
         // A muted note is hollow and dim, in the grid and in the lane.
@@ -779,6 +782,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
              step, Ctrl+Left/Right a bar"
         ),
     );
+    // The grid is a drawing: a screen reader is told what is on it, and of each note in sight as an item of a list.
+    widgets::access(app, ui, resp.id, |node| {
+        let pattern = pat.map_or("no pattern", |pat| pat.name.as_str());
+        node.set_label(format!("Piano roll, {} notes of {} in {pattern}, {} selected", notes.len(), ch.name, app.piano.selected.len()));
+    });
     let note_at = |pos: Pos2| notes.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(pos));
     // A ghost note that can be grabbed: unlocked, and with none of this channel's notes over it.
     let ghost_at = |pos: Pos2| ghosts.iter().rev().find(|(_, n)| !set.ghost_lock && note_at(pos).is_none() && note_rect(n).contains(pos)).map(|(i, _)| *i);

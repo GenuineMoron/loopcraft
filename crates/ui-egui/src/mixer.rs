@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
 use crate::widgets::Icon;
-use crate::{FileDialog, LoopcraftApp, PluginTarget, widgets};
+use crate::{FileDialog, LoopcraftApp, PluginTarget, focus, widgets};
 
 const FX_W: f32 = 190.0;
 const SLOTS: usize = 10;
@@ -83,6 +83,25 @@ pub(crate) fn gain_to_fader(gain: f32) -> f32 {
 /// A linear gain in decibels, as the readouts show it.
 fn db(gain: f32) -> String {
     if gain < 1e-4 { "-inf".to_string() } else { format!("{:+.1}", 20.0 * gain.log10()) }
+}
+
+/// To a screen reader every control of a strip leads with the track's name: `Insert 3, volume`.
+fn named(app: &LoopcraftApp, i: usize, what: &str) -> String {
+    format!("{}, {what}", insert_name(&app.session, i))
+}
+
+/// A pan position (-1 to 1) as a screen reader says it: `30% left`.
+pub(crate) fn pan_reading(pan: f32) -> String {
+    match (pan * 100.0).round() as i32 {
+        0 => "Centre".to_string(),
+        left if left < 0 => format!("{}% left", -left),
+        right => format!("{right}% right"),
+    }
+}
+
+/// A linear gain as a screen reader says it: `-6.0 dB`.
+pub(crate) fn db_reading(gain: f32) -> String {
+    format!("{} dB", db(gain))
 }
 
 pub fn insert_name(session: &Session, i: usize) -> String {
@@ -205,6 +224,10 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect, m: &Metrics) {
         Sense::click(),
         "Mixer track: click to select and see its effects, double-click to rename, right-click to move, copy, save or delete it",
     );
+    widgets::access(app, ui, head_resp.id, |node| {
+        node.set_label(named(app, i, "mixer track"));
+        node.set_selected(selected);
+    });
     if head_resp.clicked() {
         app.exec("mixer.select", json!({"insert": i}));
     }
@@ -233,6 +256,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect, m: &Metrics) {
         project.insert_audible(i),
         "Mute / solo: click to mute, right-click to solo, Ctrl+click to solo this track alone",
     );
+    widgets::access(app, ui, resp.id, |node| node.set_label(named(app, i, "audible")));
     if resp.clicked() {
         if i > 0 && ui.input(|input| input.modifiers.command) {
             app.exec("mixer.soloOnly", json!({"insert": i}));
@@ -255,6 +279,10 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect, m: &Metrics) {
         let key = app.drag_key(&id("pan"));
         app.exec("mixer.set", json!({"insert": i, "pan": v * 2.0 - 1.0, "drag": key}));
     }
+    widgets::access(app, ui, egui::Id::new(id("pan")), |node| {
+        node.set_label(named(app, i, "panning"));
+        node.set_value(pan_reading(ins.pan));
+    });
     target_menu(app, ui, &id("pan"), json!({"type": "insert-pan", "insert": i}));
 
     let top = head.bottom() + 50.0;
@@ -317,8 +345,14 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect, m: &Metrics) {
         tip.rect_stroke(tag, 3.0, line(t::BORDER()), egui::StrokeKind::Inside);
         tip.galley(tag.min + vec2(5.0, 3.0), galley, t::TEXT());
     }
+    widgets::access(app, ui, resp.id, |node| {
+        focus::slider(node, pos, Some(db_reading(ins.volume)));
+        node.set_label(named(app, i, "volume"));
+    });
     let new = if resp.double_clicked() {
         Some(0.8)
+    } else if let Some(nudge) = app.focus.nudge(ui, &resp) {
+        Some(nudge.of(pos, 0.8))
     } else if ui.input(|input| input.modifiers.alt) {
         // A tenth of the travel for the same way of the pointer, from where the cap is.
         widgets::drag_amount(ui, &resp, span * 10.0).map(|by| pos + by)

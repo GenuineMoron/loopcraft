@@ -8,7 +8,7 @@ limits.
 
 | Page | What it covers |
 |---|---|
-| [The interface](interface.md) | Toolbar, hint bar, windows, themes, settings, keyboard shortcuts |
+| [The interface](interface.md) | Toolbar, hint bar, windows, themes, settings, keyboard shortcuts, working with the keyboard alone and with a screen reader |
 | [Channel rack](channel-rack.md) | Step sequencer, graph editor, channel groups, pattern length, channel settings |
 | [Piano roll](piano-roll.md) | Note tools, chord stamps, scales, the Tools menu, the event lane |
 | [Playlist](playlist.md) | Clips, tracks, time selection, loop region, markers, audio clips |

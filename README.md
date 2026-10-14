@@ -160,6 +160,9 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   and toolbars you can trim.
 - **Settings** for audio devices, buffer size and sample rate, autosave, interface scale, MIDI inputs and your own keyboard shortcuts, remembered
   between runs. **Three themes**, and windows that dock to the desk and follow the app window or float free.
+- **Keyboard and screen readers:** Tab, the arrows and Ctrl+F6 reach every control, with a ring on the one that has the keyboard; knobs and
+  faders turn from the arrow keys; every control tells a screen reader its role, name, state and value. High contrast and reduce motion in
+  the settings. How far it goes: [docs/accessibility.md](docs/accessibility.md).
 - **Drive it without touching it:** a command-line tool, an MCP server and a control channel that can
   press any button in the window.
 

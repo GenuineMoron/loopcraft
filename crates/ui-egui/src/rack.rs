@@ -237,7 +237,8 @@ fn sounding(session: &Session, tick: f64) -> Vec<u32> {
 /// How bright the light of channel `id` is: full while the channel plays (`lit`), then fading
 /// out over a fraction of a second rather than snapping off between notes.
 fn glow(ui: &Ui, id: u32, lit: bool) -> f32 {
-    let fade = (-ui.input(|i| i.stable_dt).min(0.1) / 0.09).exp();
+    // With reduce motion the light goes out as it came on: at once.
+    let fade = if t::eases() { (-ui.input(|i| i.stable_dt).min(0.1) / 0.09).exp() } else { 0.0 };
     let level = ui.data_mut(|data| {
         let level = data.get_temp_mut_or_default::<f32>(egui::Id::new(("rack.light", id)));
         *level = if lit { 1.0 } else { *level * fade };
@@ -346,6 +347,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let id = |what: &str| format!("rack.{i}.{what}");
 
         let resp = widgets::led(app, ui, &id("mute"), cell(8.0, 14.0, 14.0), project.channel_audible(i), "Mute / solo: click to mute, right-click to solo");
+        // To a screen reader every control of a row leads with the channel's name.
+        let named = |what: &str| format!("{}, {what}", ch.name);
+        widgets::access(app, ui, resp.id, |node| node.set_label(named("audible")));
         if resp.clicked() {
             app.exec("channel.set", json!({"channels": targets(i), "muted": !ch.muted}));
         }
@@ -356,11 +360,19 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let key = app.drag_key(&id("pan"));
             app.exec("channel.set", json!({"channel": i, "pan": v * 2.0 - 1.0, "drag": key}));
         }
+        widgets::access(app, ui, egui::Id::new(id("pan")), |node| {
+            node.set_label(named("panning"));
+            node.set_value(mixer::pan_reading(ch.pan));
+        });
         mixer::target_menu(app, ui, &id("pan"), json!({"type": "channel-pan", "channel": ch.id}));
         if let Some(v) = widgets::knob(app, ui, &id("volume"), cell(49.0, 20.0, 20.0), ch.volume, 0.78, "Channel volume") {
             let key = app.drag_key(&id("volume"));
             app.exec("channel.set", json!({"channel": i, "volume": v, "drag": key}));
         }
+        widgets::access(app, ui, egui::Id::new(id("volume")), |node| {
+            node.set_label(named("volume"));
+            node.set_value(format!("{:.0}%", ch.volume * 100.0));
+        });
         mixer::target_menu(app, ui, &id("volume"), json!({"type": "channel-volume", "channel": ch.id}));
 
         let route = cell(72.0, 24.0, 18.0);
@@ -394,6 +406,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let name = cell(100.0, 112.0, 22.0);
         let hint = "Channel: click to open the instrument, drag up or down to move it, right-click for more";
         let resp = widgets::hit(app, ui, &id("name"), name, Sense::click_and_drag(), hint);
+        widgets::access(app, ui, resp.id, |node| node.set_label(format!("{}, channel {}", ch.name, i + 1)));
         widgets::button_face(&p, name, &resp, t::RACK_BUTTON(), false);
         p.rect_filled(Rect::from_min_size(name.min, vec2(4.0, name.height())), egui::CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 }, t::rgb_of(ch.color));
         // The lettering leaves the right end to the light that shows the channel playing.
@@ -501,6 +514,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let select = cell(215.0, 6.0, 20.0);
         let hint = "Channel selector: click to select, Ctrl+click to add or take away, Shift+click up to here, right-click for all";
         let resp = widgets::hit(app, ui, &id("select"), select, Sense::click(), hint);
+        widgets::access(app, ui, resp.id, |node| {
+            node.set_label(named("selected"));
+            node.set_toggled(selected.contains(&i).into());
+        });
         let picked: Option<Vec<usize>> = if resp.secondary_clicked() {
             // All the rows on show; again, back to this one.
             Some(if rows.iter().all(|row| selected.contains(row)) { vec![i] } else { rows.clone() })
@@ -543,6 +560,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     Sense::click(),
                     "Step: click or drag across to switch on, with the right button to switch off",
                 );
+                widgets::access(app, ui, resp.id, |node| {
+                    node.set_label(format!("{}, channel {}, step {}", ch.name, i + 1, step + 1));
+                    node.set_toggled(on.into());
+                });
                 let color = match (on, beats.alt(step)) {
                     (true, false) => t::STEP_A_ON(),
                     (true, true) => t::STEP_B_ON(),

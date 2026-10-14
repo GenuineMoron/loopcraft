@@ -576,11 +576,16 @@ fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: boo
         _ => Sense::click(),
     };
     let resp = widgets::hit(app, ui, &node.id, rect, sense, hint);
+    widgets::access(app, ui, resp.id, |told| {
+        told.set_role(egui::accesskit::Role::TreeItem);
+        told.set_label(node.text.as_str());
+        told.set_selected(node.current);
+    });
     if let Some(payload) = payload.filter(|_| resp.drag_started_by(egui::PointerButton::Primary)) {
         app.start_drag(payload, &node.text);
     }
     let p = ui.painter();
-    let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered(), 0.1);
+    let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered(), t::motion(0.1));
     let down = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
     if node.current {
         // A wash of the lettering's own colour: lighter on a dark theme, darker on a light one.
@@ -865,7 +870,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
         let width = p.layout_no_wrap(name.to_string(), t::display(11.5), t::TEXT()).size().x + 14.0;
         let r = Rect::from_min_size(pos2(x, tabs.top() + 3.0), vec2(width, 20.0));
         let resp = widgets::hit(app, ui, &format!("browser.tab.{}", name.to_lowercase()), r, Sense::click(), "Browser tab");
-        let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered() || active, 0.1);
+        widgets::access(app, ui, resp.id, |told| {
+            told.set_role(egui::accesskit::Role::Tab);
+            told.set_label(name);
+            told.set_selected(active);
+        });
+        let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered() || active, t::motion(0.1));
         if active {
             p.rect_stroke(r, 3.0, Stroke::new(1.2, t::ACCENT()), egui::StrokeKind::Inside);
         }

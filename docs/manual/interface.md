@@ -99,7 +99,7 @@ The Options menu opens the settings window on one of five tabs.
 |---|---|
 | Audio | Output device, input device, buffer size, sample rate, **Test tone**, **Rescan devices** |
 | MIDI | Input ports to listen to, the output port, **Rescan devices** |
-| General | Interface scale, how often the recovery copy is written, tempo of new projects, typing keyboard, metronome, reopen the last project on start, show the welcome window on start |
+| General | Interface scale, how often the recovery copy is written, tempo of new projects, typing keyboard, metronome, reopen the last project on start, show the welcome window on start, **High contrast**, **Reduce motion** |
 | Keyboard | Every command with its shortcut |
 | Theme | Slate, Dark, Light |
 
@@ -124,8 +124,76 @@ If another command had those keys, it loses them and the hint bar says which one
 beside a changed shortcut gives the command its own key back; **Reset all** does that for every
 command. The defaults are in [Shortcuts](shortcuts.md).
 
+## Keyboard and screen readers
+
+Every control can be reached and worked without a mouse, and a screen reader is told what each
+one is. [Accessibility](../accessibility.md) lists how far that goes.
+
+### Moving around
+
+| Key | What it does |
+|---|---|
+| <kbd>Tab</kbd>, <kbd>Shift</kbd>+<kbd>Tab</kbd> | The next or previous control, in reading order: the menus and toolbar, the browser, then each window. A ring marks the control that has the keyboard. With nothing focused, <kbd>Tab</kbd> goes back to the control you were last on |
+| <kbd>Ctrl</kbd>+<kbd>F6</kbd>, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F6</kbd> | The first control of the next or previous panel: toolbar, browser, channel rack, mixer, playlist or piano roll, then every open tool window |
+| Arrow keys | The nearest control in that direction: along a row of steps, down the rack, across the drum pads, through a menu or a list |
+| <kbd>Space</kbd> or <kbd>Enter</kbd> | Presses the focused control |
+| <kbd>Shift</kbd>+<kbd>F10</kbd> | Opens the focused control's right-click menu, with the keyboard on its first entry |
+| <kbd>Esc</kbd> | Lets go of the focused control. In a menu it closes the menu; in a tool window it closes the window. Either way the keyboard goes back to the control that opened it |
+
+On a knob, a fader, a scroll bar or the tempo, the arrow keys change the value instead of moving
+on:
+
+| Key | Change |
+|---|---|
+| <kbd>↑</kbd> <kbd>→</kbd> / <kbd>↓</kbd> <kbd>←</kbd> | One step up or down: a hundredth of the travel, or one BPM |
+| <kbd>Shift</kbd>+arrow | A fine step, a tenth of that |
+| <kbd>Ctrl</kbd>+arrow | A coarse step, ten times that |
+| <kbd>Home</kbd>, <kbd>End</kbd> | The lowest and highest value |
+| <kbd>Delete</kbd> | The default value (what a double-click gives) |
+
+<kbd>F6</kbd> alone is the channel rack's shortcut. Take it off that command in **Options ▸
+Keyboard shortcuts** and <kbd>F6</kbd> and <kbd>Shift</kbd>+<kbd>F6</kbd> move between panels too.
+
+### Which keys go where
+
+While a control has the keyboard, the plain keys are its own: the typing keyboard is silent and
+shortcuts that are a bare key (<kbd>Space</kbd>, <kbd>Delete</kbd>, a letter) do not run. Shortcuts
+with <kbd>Ctrl</kbd> or <kbd>Alt</kbd> and the function keys run as always. While you type in a text
+field, only shortcuts with <kbd>Ctrl</kbd> run. <kbd>Esc</kbd>, or a click anywhere else, lets go
+of the control and gives the keys back to the shortcuts and the typing keyboard.
+
+### Screen readers
+
+On Windows, macOS and Linux a screen reader hears each control's role, name, state and value:
+"Kick, channel 1, step 5, button, pressed", "Insert 1, volume, slider, -6.0 dB". Buttons, switches,
+sliders, tabs, menu entries, drop-downs, the browser's tree and text fields are all told, and the
+reader's own "press", "increase" and "decrease" work on them. The hint bar's text is each
+control's description.
+
+The piano roll and the playlist are drawings. Each says what it holds ("Piano roll, 12 notes of
+Lead in Pattern 3, 2 selected"), and every note or clip in sight is listed with its pitch or name,
+its place and its length, and whether it is selected.
+
+### Seeing
+
+- **Options ▸ General settings ▸ High contrast** gives every theme stronger lettering and a clear
+  outline around each control.
+- **Reduce motion** stops fades, easing and smooth scrolling; meters show the level as it is
+  instead of falling back slowly.
+- **Interface scale** enlarges everything, up to 200%. When the window gets too narrow for the
+  toolbar, the groups at its right end are left out whole; **View ▸ Toolbars** chooses which
+  groups to keep.
+
 ## Known limits
 
+- With the keyboard alone you cannot yet draw, move or resize a note or a clip on the grid: the
+  piano roll's own keys move a selection made with the mouse, and the step sequencer, **Tools** and
+  the commands do the rest. A screen reader can read the notes and clips but not act on one.
+- <kbd>Tab</kbd> reaches what is on screen: scroll a long rack or mixer to get to the rest.
+- The Menu key does not open a control's menu: use <kbd>Shift</kbd>+<kbd>F10</kbd>.
+- Drum pads are played with the mouse or the typing keyboard, not with <kbd>Enter</kbd>.
+- No screen reader was run against this version: what is described is what LoopCraft tells one.
+- The web version does not talk to screen readers: it paints into one canvas. The keys work there as on the desktop.
 - Which windows float, and the snap setting, are not part of the project file.
 - The Audio and MIDI tabs depend on the build: one without device access says so there instead of
   listing devices.

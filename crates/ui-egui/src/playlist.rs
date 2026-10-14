@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
 use crate::widgets::{self, Icon};
-use crate::{LoopcraftApp, autocurve, rack, snap};
+use crate::{LoopcraftApp, autocurve, focus, rack, snap};
 
 const PICK_W: f32 = 124.0;
 const HEAD_W: f32 = 112.0;
@@ -520,6 +520,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             continue;
         }
         app.register(&format!("playlist.clip{i}"), cr.intersect(grid));
+        focus::item(app, ui, egui::Id::new(("playlist.clip", i)), cr.intersect(grid), || {
+            let place = focus::place(clip.start, clip.len, project.bar_ticks());
+            (format!("{}, track {}, {place}", clip_name(&project, &clip.source).0, clip.track + 1), app.playlist.selected.contains(&i))
+        });
         let (mut name, rgb) = clip_name(&project, &clip.source);
         if clip.audio.gain != 0.0 {
             name = format!("{name}  {:+.1} dB", clip.audio.gain);
@@ -800,6 +804,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             "{hint}. Alt: off the grid. Right-click deletes a clip, Alt+right-click opens its menu. Shift+click adds to the selection, Shift+drag copies, Ctrl+click slices, Ctrl+drag on empty space selects. On an audio clip Shift+drag on its end stretches it and Ctrl+Alt+drag slides what it plays. Ctrl+X, C, V cut, copy and paste; Ctrl+B duplicates, Ctrl+E splits at the playhead, Ctrl+F crossfades"
         ),
     );
+    // The grid is a drawing: a screen reader is told what is on it, and of each clip in sight as an item of a list.
+    widgets::access(app, ui, resp.id, |node| {
+        node.set_label(format!("Playlist, {} clips on {} tracks, {} selected", project.clips.len(), project.tracks.len(), app.playlist.selected.len()));
+    });
     let clip_at = |pos: Pos2| project.clips.iter().enumerate().rev().find(|(_, c)| shown(c) && clip_rect(c).contains(pos)).map(|(i, c)| (i, clip_rect(c), c));
     // Picking a clip picks the group it is in.
     let with_group = |clips: Vec<usize>| loopcraft_engine::workspace::grouped(&project, clips);

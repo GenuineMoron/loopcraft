@@ -18,7 +18,7 @@ use crate::theme as t;
 use crate::widgets::{self, Icon, LINE, list, text_button};
 use crate::{AudioSettingsHost, LoopcraftApp, control};
 
-const SIZE: egui::Vec2 = vec2(480.0, 318.0);
+const SIZE: egui::Vec2 = vec2(480.0, 378.0);
 const PAD: f32 = 12.0;
 const ROW: f32 = 30.0;
 const LABEL_W: f32 = 124.0;
@@ -161,6 +161,11 @@ fn sync(app: &mut LoopcraftApp, ctx: &egui::Context) {
     app.settings.seen = Some(revision);
     let prefs = app.session.prefs();
     ctx.set_zoom_factor(prefs.ui_scale as f32);
+    if (prefs.high_contrast, prefs.reduce_motion) != (t::high_contrast(), !t::eases()) {
+        t::set_sight(prefs.high_contrast, prefs.reduce_motion);
+        t::install(ctx);
+        ctx.request_repaint();
+    }
     app.settings.autosave_secs = f64::from(prefs.autosave_secs);
     if app.settings.midi_applied.as_ref() != Some(&prefs.midi_inputs)
         && let Some(midi) = app.settings.midi.as_mut()
@@ -459,7 +464,10 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     let resp = widgets::hit(app, ui, "settings.general.tempo", display, Sense::click_and_drag(), "Tempo of new projects: drag up or down");
     let tempo = app.settings.tempo_drag.or(current["default_tempo"].as_f64()).unwrap_or_default();
     widgets::lcd(ui.painter(), display, &format!("{tempo:.0} BPM"), 13.0, t::TEXT(), Align2::CENTER_CENTER);
-    if let Some(d) = widgets::drag_amount(ui, &resp, 1.0) {
+    widgets::access(app, ui, resp.id, |node| crate::focus::slider(node, (tempo as f32 - 10.0) / 512.0, Some(format!("{tempo:.0} BPM"))));
+    // An arrow key is a beat a minute.
+    let nudged = app.focus.nudge(ui, &resp).and_then(crate::focus::Nudge::pixels);
+    if let Some(d) = widgets::drag_amount(ui, &resp, 1.0).or(nudged) {
         app.settings.tempo_drag = Some(tempo + f64::from(d) * 0.5);
     }
     // One write when the drag ends, not one per pixel.
@@ -483,6 +491,10 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     toggle(app, ui, "settings.general.reopen", rows.next(ui, "Reopen last project"), "reopen_last", current, hint);
     let hint = "When LoopCraft starts without a project: show the welcome window (Help ▸ Welcome)";
     toggle(app, ui, "settings.general.welcome", rows.next(ui, "Welcome on start"), "show_welcome", current, hint);
+    let hint = "High contrast: stronger lettering and outlines around every control, in the theme you use";
+    toggle(app, ui, "settings.general.highContrast", rows.next(ui, "High contrast"), "high_contrast", current, hint);
+    let hint = "Reduce motion: nothing fades or eases in, lists do not scroll smoothly, and the meters do not fall back slowly";
+    toggle(app, ui, "settings.general.reduceMotion", rows.next(ui, "Reduce motion"), "reduce_motion", current, hint);
 }
 
 fn themes(app: &mut LoopcraftApp, ui: &Ui, area: Rect) {

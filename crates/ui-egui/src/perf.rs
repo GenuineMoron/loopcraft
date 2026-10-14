@@ -1,6 +1,7 @@
 //! What a frame of the UI costs, measured headless: the app runs in a bare [`egui::Context`]
 //! (no window, no GPU, and none of the accessibility bookkeeping a test harness adds), the way
-//! `eframe` drives it.
+//! `eframe` drives it while no screen reader listens. The `heard` rows of the benchmark are the
+//! same scenes with one listening: egui builds its AccessKit tree and the controls describe themselves.
 //!
 //! The benchmark prints the table (times need a release build):
 //!
@@ -293,6 +294,15 @@ fn bench() {
     run("large project", large(true), false);
     run("large, playing", large(true), true);
     run("every window open", windows(), false);
+    // With a screen reader listening: egui builds the AccessKit tree and every control tells of itself.
+    let heard = |mut rig: Rig| {
+        rig.ctx.enable_accesskit();
+        rig.settle();
+        rig
+    };
+    run("demo, heard", heard(demo()), false);
+    run("large, heard", heard(large(true)), false);
+    run("windows, heard", heard(windows()), false);
 }
 
 #[test]
@@ -306,6 +316,10 @@ fn an_idle_app_stops_painting_and_its_frames_keep_nothing() {
     }
     assert!(Arc::ptr_eq(&project, &rig.app.session.project) && rig.app.session.log().len() == ran, "a frame runs no command");
     assert_eq!(Arc::strong_count(&project), held, "and takes no copy of the project that outlives it");
+    // A screen reader listening changes none of that: telling of the controls asks for no frame.
+    rig.ctx.enable_accesskit();
+    assert!(rig.idle_frames() <= 2, "idle with assistive technology on");
+    rig.ctx.disable_accesskit();
 
     // While the song plays the playhead moves, so every frame asks for the next.
     rig.app.exec("transport.play", json!({}));

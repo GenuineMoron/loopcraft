@@ -115,6 +115,7 @@ pub fn show_windows(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect
             continue;
         };
         let mut open = true;
+        app.focus.window(window_id(target));
         let mut window = egui::Window::new(title)
             .id(window_id(target))
             .open(&mut open)
@@ -459,7 +460,9 @@ fn control(app: &mut LoopcraftApp, ui: &mut Ui, cell: Rect, id: &str, d: &ParamD
         if let Some(driven) = driven {
             mixer::target_menu(app, ui, id, driven);
         }
-        if whole || value.abs() >= 100.0 { format!("{value:.0}") } else { format!("{value:.2}") }
+        let shown = if whole || value.abs() >= 100.0 { format!("{value:.0}") } else { format!("{value:.2}") };
+        widgets::access(app, ui, egui::Id::new(id), |node| node.set_value(shown.as_str()));
+        shown
     } else {
         let selector = Rect::from_center_size(pos2(cell.center().x, cell.top() + 22.0), vec2(CELL.x - 8.0, 22.0));
         let resp = widgets::hit(app, ui, id, selector, Sense::click(), "Click for the next choice, right-click for the previous");
@@ -471,6 +474,10 @@ fn control(app: &mut LoopcraftApp, ui: &mut Ui, cell: Rect, id: &str, d: &ParamD
             new = Some((value + count - 1.0) % count);
         }
         let text = d.choices.get(value as usize).copied().unwrap_or("?");
+        widgets::access(app, ui, resp.id, |node| {
+            node.set_label(d.name);
+            node.set_value(text);
+        });
         widgets::lcd(&p, selector, text, 10.0, t::ACCENT(), Align2::CENTER_CENTER);
         String::new()
     };

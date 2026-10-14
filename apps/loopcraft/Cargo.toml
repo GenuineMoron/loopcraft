@@ -15,8 +15,9 @@ loopcraft-audio = { workspace = true }
 loopcraft-audiofile = { workspace = true }
 loopcraft-ui-egui = { workspace = true }
 egui = { workspace = true }
-# `links`: Help-menu links open in the system browser.
-eframe = { workspace = true, features = ["default_fonts", "wgpu", "links", "wayland", "x11"] }
+# `links`: Help-menu links open in the system browser. `accesskit`: screen readers are told of
+# every control (UI Automation, NSAccessibility, AT-SPI); the tree is built only while one listens.
+eframe = { workspace = true, features = ["accesskit", "default_fonts", "wgpu", "links", "wayland", "x11"] }
 serde_json = { workspace = true }
 rfd = { workspace = true }
 cpal = { workspace = true }

@@ -19,6 +19,7 @@ mod composer;
 mod control;
 mod controllers;
 mod export;
+mod focus;
 mod jobs;
 pub mod midi;
 mod mixer;
@@ -189,8 +190,10 @@ struct Row {
     x: f32,
     top: f32,
     height: f32,
-    /// The open group: its reserved background shape and where it started.
-    open: Option<(egui::layers::ShapeIdx, f32)>,
+    /// Where the row ends: a group that would run past it is left out whole.
+    right: f32,
+    /// The open group: its reserved background shape, where it started, and where its width is kept.
+    open: Option<(egui::layers::ShapeIdx, f32, egui::Id)>,
 }
 
 impl Row {
@@ -202,21 +205,26 @@ impl Row {
     }
 
     fn close(&mut self, p: &egui::Painter) {
-        if let Some((idx, start)) = self.open.take() {
+        if let Some((idx, start, width)) = self.open.take() {
             let r = Rect::from_min_max(pos2(start - 3.0, self.top - 2.0), pos2(self.x, self.top + self.height + 2.0));
             p.set(idx, egui::Shape::Vec(widgets::sunken_shapes(r, 5.0, t::INSET())));
+            p.ctx().data_mut(|d| d.insert_temp(width, self.x - start));
             self.x += 2.0;
         }
     }
 
     /// Ends the open group and starts the next, `id` in `views::TOOLBARS`. False when the user has
-    /// that group hidden (View ▸ Toolbars): nothing of it is laid out.
+    /// that group hidden (View ▸ Toolbars), or when the window is too narrow for it (at a large
+    /// interface scale, say): nothing of it is laid out, rather than half of it cut off. How wide
+    /// a group is is known from the frame before.
     fn group(&mut self, p: &egui::Painter, id: &str) -> bool {
         self.close(p);
-        let shown = prefs::toolbar_shown(id);
+        let width = egui::Id::new(("toolbar.width", id));
+        let fits = self.x + 7.0 + p.ctx().data(|d| d.get_temp::<f32>(width)).unwrap_or(0.0) <= self.right;
+        let shown = fits && prefs::toolbar_shown(id);
         if shown {
             self.x += 7.0;
-            self.open = Some((p.add(egui::Shape::Noop), self.x));
+            self.open = Some((p.add(egui::Shape::Noop), self.x, width));
         }
         shown
     }
@@ -354,6 +362,8 @@ pub struct LoopcraftApp {
     pub(crate) controllers: controllers::State,
     /// The render strip: what it has told of and what waits for the renders to end.
     pub(crate) jobs: jobs::State,
+    /// Where the keyboard is among the painted controls (see [`focus`]).
+    pub(crate) focus: focus::Focus,
 }
 
 impl LoopcraftApp {
@@ -417,6 +427,7 @@ impl LoopcraftApp {
             settings: settings::State::new(),
             controllers: controllers::State::default(),
             jobs: jobs::State::default(),
+            focus: focus::Focus::default(),
         }
     }
 
@@ -789,6 +800,7 @@ impl LoopcraftApp {
 
     fn show_prompt(&mut self, ctx: &egui::Context) {
         let Some(mut prompt) = self.prompt.take() else { return };
+        self.focus.dialog(egui::Id::new("prompt"));
         let mut done = None;
         egui::Window::new(prompt.title.clone()).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, -60.0]).show(ctx, |ui| {
             ui.add_space(6.0);
@@ -839,6 +851,7 @@ impl LoopcraftApp {
     /// still running, work left behind by a session that ended badly, and a preset about to be saved over.
     fn show_confirm(&mut self, ctx: &egui::Context) {
         let Some(confirm) = self.confirm.take() else { return };
+        self.focus.dialog(egui::Id::new("confirm"));
         let (title, text, buttons): (&str, String, &[&str]) = match &confirm {
             Confirm::Unsaved(..) => ("Unsaved changes", "This project has changes that are not saved.".into(), &["Save", "Don't save", "Cancel"]),
             Confirm::Replace(params) => {
@@ -862,6 +875,8 @@ impl LoopcraftApp {
                 ui.add_space(10.0);
                 for (i, label) in buttons.iter().enumerate() {
                     let button = ui.button(format!("  {label}  "));
+                    // The padding is for the eye: a screen reader hears the word.
+                    widgets::access(self, ui, button.id, |node| node.set_label(*label));
                     self.register(&format!("confirm.{}", label.to_lowercase().replace([' ', '\''], "")), button.rect);
                     if button.clicked() {
                         picked = Some(i);
@@ -1037,7 +1052,9 @@ impl LoopcraftApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let typing = ctx.egui_wants_keyboard_input();
+        // A text field keeps every key but the ones with Ctrl; a focused control keeps the bare
+        // keys, which press and adjust it (the rule is `focus`'s).
+        let (typing, focused) = (ctx.text_edit_focused(), ctx.egui_wants_keyboard_input());
         let revision = prefs::revision();
         if self.bound.0 != Some(revision) {
             let mut bound: Vec<_> = COMMANDS.iter().filter_map(|c| Some((control::parse_shortcut(&prefs::shortcut_of(c.id))?, c.id))).collect();
@@ -1052,7 +1069,8 @@ impl LoopcraftApp {
             if self.playlist.claims(ctx, id) {
                 continue;
             }
-            if (typing && !shortcut.modifiers.command) || !ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
+            let kept = if typing { !shortcut.modifiers.command } else { focused && !focus::passes(&shortcut) };
+            if kept || !ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
                 continue;
             }
             self.invoke(id);
@@ -1139,6 +1157,7 @@ impl LoopcraftApp {
     fn keyboards(&mut self, ctx: &egui::Context) {
         if !settings::capture(self, ctx) {
             self.shortcuts(ctx);
+            focus::keys(self, ctx);
             self.typing_keyboard(ctx);
         }
         self.midi_input();
@@ -1196,6 +1215,7 @@ impl LoopcraftApp {
 
     fn begin_frame(&mut self, ctx: &egui::Context) {
         self.now = ctx.input(|i| i.time);
+        self.focus.begin(ctx);
         let wanted = self.session.view.theme;
         if !self.styled || wanted != theme::current() {
             if !self.styled {
@@ -1220,9 +1240,11 @@ impl LoopcraftApp {
         self.transport = Transport { playing, tick: self.heard.tick };
         (self.lead, self.recording) = (self.heard.lead, self.session.live.armed);
         self.meters.resize(self.heard.peaks.len(), [0.0; 2]);
+        // The meters fall back slowly, unless motion is reduced: then they show the level as it is.
+        let fall = if t::eases() { 0.86 } else { 0.0 };
         for (m, p) in self.meters.iter_mut().zip(&self.heard.peaks) {
             for (m, p) in m.iter_mut().zip(p) {
-                *m = if playing { p.max(*m * 0.86) } else { *m * 0.86 };
+                *m = if playing { p.max(*m * fall) } else { *m * fall };
             }
         }
         self.mixer.hold(&self.meters);
@@ -1442,6 +1464,7 @@ impl LoopcraftApp {
     /// buttons. Row two: the hint and project panel under the menus, then the window shortcuts,
     /// snap, the pattern selector and undo / redo. Its empty space drags the window.
     fn toolbar(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        self.focus.panel();
         let p = ui.painter().clone();
         let ctx = ui.ctx().clone();
         widgets::shade(&p, rect, widgets::tint(t::TOOLBAR(), 0.1), widgets::tint(t::TOOLBAR(), -0.12));
@@ -1451,7 +1474,8 @@ impl LoopcraftApp {
             let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
             // It says nothing of its own: the hint bar under the pointer keeps naming the project.
             self.register_in(ui, "window.titlebar", rect);
-            let drag = ui.interact(rect, egui::Id::new("window.titlebar"), Sense::click_and_drag());
+            // No stop for the keyboard: the bar does nothing a key could ask of it.
+            let drag = ui.interact(rect, egui::Id::new("window.titlebar"), Sense::CLICK | Sense::DRAG);
             if drag.double_clicked() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
             } else if drag.drag_started_by(egui::PointerButton::Primary) {
@@ -1505,7 +1529,7 @@ impl LoopcraftApp {
         }
 
         // Row one: transport and read-outs.
-        let mut row = Row { x: panel(y1).right() + 1.0, top: y1, height: h, open: None };
+        let mut row = Row { x: panel(y1).right() + 1.0, top: y1, height: h, right, open: None };
         if row.group(&p, "transport") {
             let mode = row.slot(50.0, 0.0);
             let resp = widgets::hit(self, ui, "transport.mode", mode, Sense::click(), "Pattern / song mode (L)");
@@ -1517,6 +1541,8 @@ impl LoopcraftApp {
                 }
                 p.text(half.center(), Align2::CENTER_CENTER, text, t::display(10.0), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
             }
+            let song = self.session.song_mode;
+            widgets::access(self, ui, resp.id, |node| node.set_value(if song { "Song" } else { "Pattern" }));
             if resp.clicked() {
                 self.exec("transport.mode", json!({}));
             }
@@ -1570,7 +1596,10 @@ impl LoopcraftApp {
                 Some((command, params)) => drop(self.exec(command, params)),
                 None => {}
             }
-            if let Some(d) = widgets::drag_amount(ui, &resp, 1.0) {
+            widgets::access(self, ui, resp.id, |node| focus::slider(node, (project.tempo - 10.0) / 512.0, Some(format!("{:.3} BPM", project.tempo))));
+            // An arrow key is a beat a minute.
+            let nudged = self.focus.nudge(ui, &resp).and_then(focus::Nudge::pixels);
+            if let Some(d) = widgets::drag_amount(ui, &resp, 1.0).or(nudged) {
                 let key = self.drag_key("tempo");
                 self.exec("transport.tempo", json!({"bpm": project.tempo + d * 0.5, "drag": key}));
             }
@@ -1615,9 +1644,14 @@ impl LoopcraftApp {
                 t::FADER_CAP(),
                 resp.dragged(),
             );
-            if let Some(ptr) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+            widgets::access(self, ui, resp.id, |node| focus::slider(node, level, Some(mixer::db_reading(mixer::fader_to_gain(level)))));
+            let to = match self.focus.nudge(ui, &resp) {
+                Some(nudge) => Some(nudge.of(level, 0.8)),
+                None => resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()).map(|ptr| (ptr.x - groove.left()) / groove.width()),
+            };
+            if let Some(to) = to {
                 let key = self.drag_key("master.volume");
-                self.exec("mixer.set", json!({"insert": 0, "volume": mixer::fader_to_gain((ptr.x - groove.left()) / groove.width()), "drag": key}));
+                self.exec("mixer.set", json!({"insert": 0, "volume": mixer::fader_to_gain(to), "drag": key}));
             }
         }
         row.close(&p);
@@ -1657,7 +1691,7 @@ impl LoopcraftApp {
         }
 
         // Row two: window shortcuts, snap, patterns, history.
-        let mut row = Row { x: hint.right() + 1.0, top: y2, height: h, open: None };
+        let mut row = Row { x: hint.right() + 1.0, top: y2, height: h, right: rect.right(), open: None };
         if row.group(&p, "windows") {
             let v = self.session.view.clone();
             for (id, glyph, open, label) in [
@@ -1679,6 +1713,7 @@ impl LoopcraftApp {
             p.text(snap_rect.left_center() + vec2(7.0, 0.0), Align2::LEFT_CENTER, "SNAP", t::font(8.0), t::TEXT_DIM());
             let snap = self.session.view.snap;
             p.text(snap_rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, snap.label(), t::font(11.5), t::TEXT());
+            widgets::access(self, ui, resp.id, |node| node.set_value(snap.label()));
             if resp.clicked() {
                 self.session.view.snap = snap.next();
             }
@@ -1695,6 +1730,10 @@ impl LoopcraftApp {
             let clip = p.with_clip_rect(name.shrink2(vec2(6.0, 0.0)));
             clip.text(name.center() + vec2(0.0, 1.0), Align2::CENTER_CENTER, label, t::display(13.5), egui::Color32::from_black_alpha(140));
             clip.text(name.center(), Align2::CENTER_CENTER, label, t::display(13.5), t::TEXT());
+            widgets::access(self, ui, resp.id, |node| {
+                node.set_role(egui::accesskit::Role::ComboBox);
+                node.set_value(label);
+            });
             patterns::picker(self, &resp);
             if widgets::icon_button(self, ui, "pattern.next", row.slot(20.0, 0.0), Icon::Right, false, t::TEXT(), "Next pattern").clicked() {
                 self.exec("pattern.select", json!({"delta": 1}));
@@ -1766,6 +1805,7 @@ impl LoopcraftApp {
 
     /// A panel's header strip: its tabs on the left; float/dock and close on the right.
     fn panel_header(&mut self, ui: &egui::Ui, rect: Rect, tabs: &[Panel], active: Panel) {
+        self.focus.panel();
         let p = ui.painter().with_clip_rect(rect);
         widgets::shade(&p, rect, widgets::tint(t::WINDOW_TITLE(), 0.12), widgets::tint(t::WINDOW_TITLE(), -0.1));
         p.line_segment([rect.left_top() + vec2(0.0, 0.5), rect.right_top() + vec2(0.0, 0.5)], t::line(egui::Color32::from_white_alpha(38)));
@@ -1780,6 +1820,11 @@ impl LoopcraftApp {
                 "Drag the window's edges to resize it; float or close it at the right"
             };
             let resp = widgets::hit(self, ui, &format!("panel.{}.tab", tab.id()), r, Sense::click(), hint);
+            widgets::access(self, ui, resp.id, |node| {
+                node.set_role(egui::accesskit::Role::Tab);
+                node.set_label(tab.title());
+                node.set_selected(tab == active);
+            });
             if tabs.len() > 1 && tab == active {
                 p.line_segment([r.left_bottom() + vec2(3.0, -1.5), r.right_bottom() + vec2(-3.0, -1.5)], egui::Stroke::new(2.0, t::ACCENT()));
             }
@@ -1793,8 +1838,10 @@ impl LoopcraftApp {
         for (i, (what, hint)) in
             [("close", "Close this window"), ("float", if floating { "Dock this window" } else { "Float this window" })].into_iter().enumerate()
         {
-            let r = Rect::from_center_size(pos2(rect.right() - 13.0 - 20.0 * i as f32, rect.center().y), vec2(18.0, 16.0));
+            // The marks are small; what answers to the pointer is all the room there is between them.
+            let r = Rect::from_center_size(pos2(rect.right() - 13.0 - 20.0 * i as f32, rect.center().y), egui::Vec2::splat(widgets::MIN_HIT));
             let resp = widgets::hit(self, ui, &format!("panel.{}.{what}", active.id()), r, Sense::click(), hint);
+            widgets::access(self, ui, resp.id, |node| node.set_label(format!("{} {}", hint.trim_end_matches(" this window"), active.title())));
             let stroke = egui::Stroke::new(1.3, if resp.hovered() { t::TEXT() } else { t::TEXT_DIM() });
             let c = r.center();
             if i == 0 {
@@ -1932,10 +1979,13 @@ impl LoopcraftApp {
         let full = ui.max_rect();
         let (bar, mut ws) = full.split_top_bottom_at_y(full.top() + t::TOOLBAR_H);
         workspace::desk(ui.painter(), ws);
+        // First, as it is the first thing read: the keyboard walks the controls in the order they are laid out.
+        self.toolbar(ui, bar);
         if self.session.view.browser {
             let (side, rest) = ws.split_left_right_at_x(ws.left() + t::BROWSER_W);
             ws = rest;
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(side));
+            self.focus.panel();
             browser::show(self, &mut child, side);
         }
         self.dropped_files(&ctx);
@@ -1947,7 +1997,6 @@ impl LoopcraftApp {
         if self.quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        self.toolbar(ui, bar);
         self.windows(ui, ws);
         self.finish_drag(&ctx);
         self.show_prompt(&ctx);
@@ -1962,6 +2011,11 @@ impl LoopcraftApp {
         }
         self.show_about(&ctx);
         self.resize_edges(&ctx, full);
+        self.focus.end(&ctx);
+        if let Some(request) = self.focus.wanted() {
+            self.synthetic.push(request);
+            ctx.request_repaint();
+        }
     }
 }
 
