@@ -724,12 +724,10 @@ fn journey_14_mixing_in_depth() {
     };
     assert_eq!(clipped(&rig), 0);
     rig.click("transport.play");
-    // SKIPPED STEP (reported, not fixed: it is the renderer's realtime path): the meters are the
-    // peaks of the block that played last (`Renderer::peaks` starts from nothing every block), so
-    // a hit in a block that no frame looked at is never held and never flagged. The clock stops
-    // here just after the clap's first hit, in the block a frame then sees; played on past it
-    // (four beats at a time, say) the read-out stays at -inf although the track went over.
-    rig.send("harness.advance", json!({"seconds": step * 4.0 + 0.045}));
+    // Played on well past the clap's hits (four beats at a time): the meters hold the loudest
+    // since the screen last looked, so a hit between two frames still shows and is flagged.
+    rig.send("harness.advance", json!({"seconds": step * 4.0}));
+    rig.send("harness.advance", json!({"seconds": step * 4.0}));
     rig.click("transport.stop");
     let held = peaks(&rig);
     assert!(clipped(&rig) >= 1 && held[1].parse::<f32>().is_ok_and(|db| db > 0.0), "the clap went over: {held:?}");

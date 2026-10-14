@@ -329,10 +329,12 @@ impl Renderer {
 
     /// Copies what the interface shows into `into`, which allocates nothing once its meters, its
     /// scope and the spectra it asks for have their size: keep one and pass it every frame.
-    pub fn snapshot(&self, into: &mut Snapshot) {
+    pub fn snapshot(&mut self, into: &mut Snapshot) {
         (into.playing, into.tick, into.lead) = (self.playing, self.pos, self.leading());
         (into.load, into.voices, into.sample_rate) = (self.load, self.voices.len(), self.sample_rate);
-        into.peaks.clone_from(&self.peaks);
+        // The meters show the loudest since they were last read, which starts them again.
+        into.peaks.clone_from(&self.held);
+        self.held.iter_mut().for_each(|held| *held = [0.0; 2]);
         into.scope.clone_from(&self.scope);
         for (insert, slot, levels) in &mut into.spectra {
             levels.clear();

@@ -164,6 +164,9 @@ pub struct Renderer {
     mix: Scratch,
     /// Post-fader block peak per mixer insert (left, right).
     pub peaks: Vec<[f32; 2]>,
+    /// The highest of those since the interface last read them ([`Renderer::snapshot`]): a hit that
+    /// falls between two frames still reaches the meters and their peak hold.
+    held: Vec<[f32; 2]>,
     /// The last block of the master output, mono, thinned to about [`SCOPE`] points (for a scope).
     pub scope: Vec<f32>,
     /// Click on every beat while playing (higher on the bar).
@@ -233,6 +236,7 @@ impl Renderer {
             live: None,
             mix: Scratch::default(),
             peaks: Vec::new(),
+            held: Vec::new(),
             scope: Vec::with_capacity(SCOPE),
             metronome: false,
             clicks: Vec::with_capacity(MAX_CLICKS),
@@ -929,6 +933,11 @@ impl Renderer {
         // Nothing sends to the master's sidechain bus: its key is silence.
         if let (Some(key), Some(fx), Some(peak)) = (keys.first(), self.fx.get_mut(0), self.peaks.get_mut(0)) {
             strip(0, master, key, fx, peak);
+        }
+        // Grows only as the mixer does (as `peaks` does above).
+        self.held.resize(self.peaks.len(), [0.0; 2]);
+        for (held, peak) in self.held.iter_mut().zip(&self.peaks) {
+            *held = [held[0].max(peak[0]), held[1].max(peak[1])];
         }
         let [l, r] = master;
         // The metronome goes straight to the output: it is never part of the mix or its meters.
