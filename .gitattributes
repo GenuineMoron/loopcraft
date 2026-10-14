@@ -3,3 +3,5 @@
 *.ico binary
 *.icns binary
 *.ttf binary
+*.tiff binary
+DS_Store binary

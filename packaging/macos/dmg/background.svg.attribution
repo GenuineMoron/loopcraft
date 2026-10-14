@@ -1,0 +1,7 @@
+asset:        background.svg
+title:        LoopCraft macOS DMG window background (source)
+author:       LoopCraft contributors
+source:       original work
+license:      MIT OR Apache-2.0
+added:        2026-10-14 by Claude (agent) for the ArtCraft Team
+notes:        Drawn for LoopCraft. Links assets/app-icon/loopcraft-small.svg (our own icon) and uses Roboto Condensed from assets/fonts (OFL-1.1, not embedded). Same layout as the other Crafting Apps' DMG windows.

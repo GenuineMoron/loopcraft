@@ -84,6 +84,9 @@ cover every asset in the repository.
 | `assets/app-icon/hicolor/512x512/apps/ai.storyteller.loopcraft.png` | LoopCraft contributors | Original work: LoopCraft app icon, 512 px (Linux hicolor theme) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
 | `assets/app-icon/hicolor/scalable/apps/ai.storyteller.loopcraft.svg` | LoopCraft contributors | Original work: LoopCraft app icon, scalable (Linux hicolor theme) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
 | `apps/loopcraft-web/favicon.svg` | LoopCraft contributors | Original work: LoopCraft web app icon (favicon) | MIT OR Apache-2.0 (`assets/app-icon/LICENSE.txt`) |
+| `packaging/macos/dmg/background.svg` | LoopCraft contributors | Original work: macOS DMG window background (source; links the app icon) | MIT OR Apache-2.0 |
+| `packaging/macos/dmg/background.tiff` | LoopCraft contributors | Original work: macOS DMG window background, 1x and 2x, rendered from background.svg | MIT OR Apache-2.0 |
+| `packaging/macos/dmg/DS_Store` | LoopCraft contributors | Original work: macOS DMG Finder window layout, written by generate.py | MIT OR Apache-2.0 |
 
 ## Code-drawn and generated assets
 

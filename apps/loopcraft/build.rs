@@ -15,6 +15,7 @@ fn main() {
     res.set_icon("../../assets/app-icon/loopcraft.ico")
         .set("ProductName", "LoopCraft")
         .set("FileDescription", "LoopCraft music workstation")
+        .set("CompanyName", "Learning Machines LLC")
         .set("LegalCopyright", "Copyright (c) 2026 ArtCraft Team and the LoopCraft contributors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "loopcraft.exe")
         .set("InternalName", "loopcraft");

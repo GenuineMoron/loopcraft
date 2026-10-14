@@ -1,0 +1,7 @@
+asset:        background.tiff
+title:        LoopCraft macOS DMG window background, 1x (660 x 400) and 2x (1320 x 800)
+author:       LoopCraft contributors
+source:       original work
+license:      MIT OR Apache-2.0
+added:        2026-10-14 by Claude (agent) for the ArtCraft Team
+notes:        Rendered from background.svg with resvg by generate.py; carries LittleCMS's built-in sRGB profile ("No copyright, use freely").

@@ -16,8 +16,8 @@ const UI_LAYER: u8 = 5;
 const WASM_CRATES: &[&str] = &["dsp", "midi", "project", "audio", "audiofile", "engine", "ui-egui", "web"];
 /// Directories holding bundled or published assets; each asset needs a `.attribution` sidecar and
 /// a line in ATTRIBUTION.md.
-const ASSET_DIRS: &[&str] = &["assets", "docs/brand", "docs/images", "docs/manual/images"];
-const NOT_ASSETS: &[&str] = &["attribution", "md", "txt", "sh"];
+const ASSET_DIRS: &[&str] = &["assets", "docs/brand", "docs/images", "docs/manual/images", "packaging/macos/dmg"];
+const NOT_ASSETS: &[&str] = &["attribution", "md", "txt", "sh", "py"];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_default()

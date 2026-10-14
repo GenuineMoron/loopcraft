@@ -85,7 +85,7 @@ Locally, each script runs on its own platform without secrets:
 
 ```sh
 packaging/macos/package.sh --arch universal     # ad-hoc signed, not notarized
-pwsh packaging/windows/package.ps1 -Arch x64    # unsigned; needs WiX 5 (dotnet tool install -g wix --version 5.0.2)
+pwsh packaging/windows/package.ps1 -Arch x64    # unsigned; needs WiX 5 and its UI and Util extensions (see the script)
 packaging/linux/package.sh                      # needs nfpm; appimagetool is downloaded
 packaging/linux/flatpak-bundle.sh               # needs flatpak, flatpak-builder
 packaging/freebsd/package.sh --dry-run          # tree layout only, on any OS
@@ -125,4 +125,5 @@ sound; the packages depend on it.
 | Windows upgrade code | `UpgradeCode` in `loopcraft.wxs`. Never change it: Windows uses it to upgrade an installed LoopCraft |
 | Signing | `packaging/macos/import-cert.sh`, `packaging/macos/package.sh`, `packaging/windows/sign.ps1` |
 | App icon | `assets/app-icon/` (regenerate with `packaging/icons.sh`); embedded in `loopcraft.exe` by `apps/loopcraft/build.rs` |
+| Installer look | Windows: the setup wizard in `loopcraft.wxs` and `loopcraft.en-us.wxl`, its banner and backdrop drawn from the app icon by `package.ps1`, icon ids checked by `check-icons.ps1`. macOS: the DMG window in `packaging/macos/dmg/` (see its README) |
 | Version | `cargo xtask version` (`xtask/src/main.rs`); `packaging/env.sh` reads the same line |

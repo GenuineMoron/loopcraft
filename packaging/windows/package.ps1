@@ -13,6 +13,7 @@
 
   Needs: Rust (MSVC toolchain + the target), the Windows SDK (rc.exe, signtool.exe),
   and WiX v5: dotnet tool install --global wix --version 5.0.2
+             wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
 
 .EXAMPLE
   pwsh packaging/windows/package.ps1 -Arch x64
@@ -91,11 +92,70 @@ Copy-Item (Join-Path $Bin 'loopcraft.exe'), (Join-Path $Bin 'loopcraft-cli.exe')
 & (Join-Path $PSScriptRoot 'sign.ps1') (Join-Path $Stage 'loopcraft.exe') (Join-Path $Stage 'loopcraft-cli.exe')
 
 # ---- MSI ---------------------------------------------------------------------------------------
+# The setup wizard's art, drawn here from the app icon so the MSI shows LoopCraft rather than
+# WiX's stock bitmaps: a 493x58 banner across the top of the inner pages (the page title is drawn
+# over its left side, so that stays white) and a 493x312 backdrop for the Welcome and Finish pages
+# (their text sits on the right; the left 164 px are ours: the woodpecker on its yellow field,
+# running off the bottom edge, with an ink rule). Both must be 24-bit BMPs.
+function New-InstallerArt([string] $IconPng, [string] $BannerOut, [string] $DialogOut) {
+  Add-Type -AssemblyName System.Drawing
+  $field = [System.Drawing.ColorTranslator]::FromHtml('#f0d824')
+  $ink = [System.Drawing.ColorTranslator]::FromHtml('#0b0b0c')
+  $icon = [System.Drawing.Image]::FromFile($IconPng)
+  # The tile on its own yellow field, unscaled, so the backdrop's panel doesn't show the rounded
+  # corners: scaling them over transparency leaves a pale ring.
+  $flat = New-Object System.Drawing.Bitmap $icon.Width, $icon.Height, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+  $fg = [System.Drawing.Graphics]::FromImage($flat)
+  $fg.Clear($field); $fg.DrawImage($icon, 0, 0, $icon.Width, $icon.Height); $fg.Dispose()
+  # Sample the image's own edge pixels when scaling, not the transparent outside (a pale seam).
+  $edges = New-Object System.Drawing.Imaging.ImageAttributes
+  $edges.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)
+  function Draw-Icon($g, $image, [int] $x, [int] $y, [int] $size) {
+    $g.DrawImage($image, (New-Object System.Drawing.Rectangle $x, $y, $size, $size), 0, 0, $image.Width, $image.Height, [System.Drawing.GraphicsUnit]::Pixel, $edges)
+  }
+  try {
+    foreach ($spec in @(@($BannerOut, 493, 58), @($DialogOut, 493, 312))) {
+      $bmp = New-Object System.Drawing.Bitmap $spec[1], $spec[2], ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+      $g = [System.Drawing.Graphics]::FromImage($bmp)
+      try {
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        $g.Clear([System.Drawing.Color]::White)
+        if ($spec[2] -eq 58) {
+          Draw-Icon $g $icon (493 - 46 - 8) 6 46
+        } else {
+          $panel = New-Object System.Drawing.SolidBrush $field
+          $rule = New-Object System.Drawing.SolidBrush $ink
+          $g.FillRectangle($panel, 0, 0, 164, 312)
+          $g.SetClip((New-Object System.Drawing.Rectangle 0, 0, 164, 312))
+          Draw-Icon $g $flat -14 128 196
+          $g.ResetClip()
+          $g.FillRectangle($rule, 164, 0, 2, 312)
+          $panel.Dispose(); $rule.Dispose()
+        }
+      } finally { $g.Dispose() }
+      $bmp.Save($spec[0], [System.Drawing.Imaging.ImageFormat]::Bmp)
+      $bmp.Dispose()
+    }
+  } finally { $edges.Dispose(); $flat.Dispose(); $icon.Dispose() }
+}
+$Banner = Join-Path $Stage 'installer-banner.bmp'
+$Dialog = Join-Path $Stage 'installer-dialog.bmp'
+New-InstallerArt (Join-Path $Root 'assets\app-icon\loopcraft-1024.png') $Banner $Dialog
+
 $Msi = Join-Path $Dist "loopcraft-$Version-windows-$Arch.msi"
+& (Join-Path $PSScriptRoot 'check-icons.ps1')
 Invoke-Native 'wix build' {
   wix build (Join-Path $PSScriptRoot 'loopcraft.wxs') -arch $Arch `
-    -d "Version=$MsiVersion" -d "BinDir=$Stage" -d "IconPath=$(Join-Path $Root 'assets\app-icon\loopcraft.ico')" `
+    -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext `
+    -culture en-US -loc (Join-Path $PSScriptRoot 'loopcraft.en-us.wxl') `
+    -d "Version=$MsiVersion" -d "DisplayVersion=$Version" -d "BinDir=$Stage" -d "IconPath=$(Join-Path $Root 'assets\app-icon\loopcraft.ico')" `
+    -d "BannerBmp=$Banner" -d "DialogBmp=$Dialog" `
     -o $Msi
+}
+Invoke-Native 'MSI shortcut icon validation (ICE50)' {
+  wix msi validate $Msi -ice ICE50 -intermediateFolder (Join-Path $Stage 'msi-validation')
 }
 # wix writes its debug symbols (.wixpdb) next to the MSI; keep them out of the release assets.
 Remove-Item -Force -ErrorAction SilentlyContinue ([IO.Path]::ChangeExtension($Msi, '.wixpdb'))
