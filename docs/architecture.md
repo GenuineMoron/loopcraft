@@ -177,6 +177,18 @@ Files are written under temporary names and renamed in the job's last step; a jo
 before that removes them. A bounce hands its audio back to the session, which runs the command once
 more to place it: the undo step is made then, by `Session::execute`, like any other.
 
+Anything else that takes long rides the same queue as a `jobs::Job` (a step and a progress): the
+audio editor's effect over a selection (`loopcraft_audio::FxRender`, one insert's `FxChain` run over
+a buffer offline, placed by `audio.op` when it is done) and the batch processing of a folder.
+
+### The audio editor's chain
+
+The editor's edits (`crates/engine/src/audiochain.rs`) are pure functions of
+`loopcraft_dsp::edit` kept as a chain with its own undo and redo, outside the project and its
+history; each step keeps the audio it left while all of it stays under a memory budget, and is made
+again from the nearest kept one when an undo needs it. Applying the chain writes one file and
+repoints the channel as one project undo step.
+
 ## UI and automation
 
 The UI reads the session and dispatches commands; it owns only view state (zoom, scroll, the drag in

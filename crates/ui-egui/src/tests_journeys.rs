@@ -573,8 +573,8 @@ fn journey_4_audio_from_the_browser_to_an_exported_file() {
     let parts: Vec<_> = rig.app().session.project.clips.iter().map(|c| (c.start, c.len, c.offset)).collect();
     assert!(parts.len() == 3 && parts.contains(&(0, 96, 0)) && parts.contains(&(96, clip.len - 96, 96)), "{parts:?}");
 
-    // The audio editor, from the clip's menu: a region selected, normalised and reversed. Each
-    // edit is a new file the channel points at; the original stays as it was.
+    // The audio editor, from the clip's menu: a region selected, normalised and reversed. Closing
+    // the editor applies its edits as one new file the channel points at; the original stays as it was.
     // (The short part has no room for its menu's corner: Alt+right-click opens it.)
     rig.click_at(pos2(first.left() + 6.0, first.bottom() - 6.0), json!({"button": "secondary", "alt": true}));
     rig.click("playlist.menu.edit");
@@ -585,15 +585,15 @@ fn journey_4_audio_from_the_browser_to_an_exported_file() {
     assert!(selection.is_some(), "a drag over the waveform selects");
     rig.click("audioedit.op.normalize");
     rig.click("audioedit.op.reverse");
+    rig.key("Escape");
+    assert_eq!(rig.app().session.view.audio_editor.channel, None);
     let edited = rig.app().session.project.channels[sampler].plugin.sample.clone();
-    assert!(edited.contains("edit 2") && std::path::Path::new(&edited).is_file(), "{edited} {}", rig.app().status);
+    assert!(edited.contains("edit 1") && std::path::Path::new(&edited).is_file(), "{edited} {}", rig.app().status);
     let (tone, rate, secs) = read_wav(std::path::Path::new(&edited));
     let at = |part: f64| (part * secs * f64::from(rate)) as usize;
     assert!((secs - 2.0).abs() < 0.01 && (peak(&tone) - 1.0).abs() < 0.02, "{secs} s, peak {}", peak(&tone));
     assert!(peak(&tone[at(0.26)..at(0.3)]) < peak(&tone[at(0.7)..at(0.74)]) * 0.6, "the region plays backwards: it swells");
     assert!(peak(&tone[at(0.0)..at(0.2)]) <= 0.51 && peak(&read_wav(&dir.join("sounds").join("tone.wav")).0) <= 0.51, "the rest is untouched");
-    rig.key("Escape");
-    assert_eq!(rig.app().session.view.audio_editor.channel, None);
 
     // Consolidate to audio, from the clip's menu: the dialog, a render in the background, and
     // the clip plays the new file.

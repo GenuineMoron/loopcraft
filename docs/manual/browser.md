@@ -31,6 +31,8 @@ folders and removes them. The browser shows audio files, SoundFonts and MIDI fil
 - Click a sound to hear it.
 - Right-click it for **Preview**, **Load into selected channel**, **Add as new channel**,
   **Add to favourites** and **Show in file manager**.
+- Right-click a folder to **Rescan** it, or to **Process…** its audio files: trim, mix to mono,
+  convert or normalise every one into another folder ([audio editor](audio-editor.md#processing-a-folder)).
 
 Favourites are listed in their own folder at the top of the tab.
 

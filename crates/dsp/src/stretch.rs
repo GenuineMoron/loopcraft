@@ -51,6 +51,25 @@ pub fn stretch(input: &AudioBuffer, ratio: f64, quality: Quality) -> AudioBuffer
     warp(input, (input.frames() as f64 * ratio).round() as usize, quality, |write| write / ratio)
 }
 
+/// `input` `semitones` higher (or lower) and as long: stretched by the pitch factor, then read that
+/// much faster with the windowed-sinc resampler. The rate it is read at is held to a whole 25 Hz,
+/// which keeps the resampler's table of taps small: the pitch is within a cent of what was asked.
+pub fn pitch(input: &AudioBuffer, semitones: f32, quality: Quality) -> AudioBuffer {
+    let rate = input.sample_rate;
+    let factor = if semitones.is_finite() { 2f64.powf(f64::from(semitones.clamp(-48.0, 48.0)) / 12.0) } else { 1.0 };
+    let read = ((f64::from(rate) * factor / 25.0).round() * 25.0).clamp(1.0, f64::from(u32::MAX)) as u32;
+    if rate == 0 || read == rate || input.frames() == 0 {
+        return input.clone();
+    }
+    let mut out = stretch(input, f64::from(read) / f64::from(rate), quality);
+    out.sample_rate = read;
+    let mut out = crate::resample(&out, rate);
+    for channel in &mut out.channels {
+        channel.resize(input.frames(), 0.0);
+    }
+    out
+}
+
 /// `len` frames of `input` at its own pitch with the time bent: `source` says which input frame
 /// belongs at an output frame, and must not run backwards. A straight line is a plain stretch.
 pub fn warp(input: &AudioBuffer, len: usize, quality: Quality, source: impl Fn(f64) -> f64) -> AudioBuffer {
@@ -225,6 +244,20 @@ mod tests {
             assert_eq!(warp(&input, 500, Quality::Rhythmic, |_| bad).frames(), 500);
         }
         assert_eq!(warp(&AudioBuffer::default(), 500, Quality::Rhythmic, |at| at).frames(), 0);
+    }
+
+    #[test]
+    fn a_pitch_shift_keeps_the_length_and_moves_the_pitch() {
+        let input = sine(440.0, 8000);
+        for (semitones, want) in [(12.0, 880.0), (-12.0, 220.0), (7.0, 440.0 * 1.4983)] {
+            let out = super::pitch(&input, semitones, Quality::Tonal);
+            assert_eq!((out.sample_rate, out.channels.len(), out.frames()), (RATE, 2, 8000), "{semitones}");
+            assert!((pitch(&out) / want - 1.0).abs() < 0.02, "{semitones} st plays {} Hz", pitch(&out));
+            assert!(out.peak() < 0.8);
+        }
+        assert_eq!(super::pitch(&input, 0.0, Quality::Tonal), input);
+        assert_eq!(super::pitch(&input, f32::NAN, Quality::Rhythmic), input);
+        assert_eq!(super::pitch(&AudioBuffer::default(), 5.0, Quality::Tonal), AudioBuffer::default());
     }
 
     #[test]

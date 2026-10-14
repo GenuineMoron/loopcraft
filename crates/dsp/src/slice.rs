@@ -51,6 +51,52 @@ pub fn onsets(buf: &AudioBuffer) -> Vec<Onset> {
     found
 }
 
+/// The tempos [`tempo`] chooses from, in beats a minute, and the step it tries them at.
+pub const TEMPO_RANGE: (f64, f64) = (60.0, 200.0);
+const TEMPO_STEP: f64 = 0.1;
+/// The resolution of the onset train the tempo is read from, in seconds.
+const TRAIN_SECS: f64 = 0.005;
+/// shortcut: only the first two minutes are listened to; a song that changes tempo later reads
+/// as its start. Look at more (or per section) if that is missed.
+const TEMPO_SECS: f64 = 120.0;
+
+/// The tempo of `buf` in beats a minute, from its transients: the lag at which the train of its
+/// onsets (each a short triangle as tall as it is strong) is most like itself, weighed towards
+/// 120 BPM by an octave-wide log-Gaussian so that half and double the tempo lose to it (the
+/// autocorrelation tempo estimate with the perceptual weighting of D. Ellis, "Beat Tracking by
+/// Dynamic Programming", J. New Music Research 36(1), 2007). `None` with fewer than four onsets.
+pub fn tempo(buf: &AudioBuffer) -> Option<f64> {
+    let rate = f64::from(buf.sample_rate);
+    let found = onsets(buf);
+    if rate <= 0.0 || found.len() < 4 {
+        return None;
+    }
+    let hop = rate * TRAIN_SECS;
+    let len = ((buf.frames() as f64).min(rate * TEMPO_SECS) / hop) as usize + 2;
+    let mut train = vec![0.0f32; len];
+    for o in &found {
+        let at = o.frame as f64 / hop;
+        for (i, weight) in [(at.floor() - 1.0, 0.5), (at.floor(), 1.0), (at.floor() + 1.0, 1.0), (at.floor() + 2.0, 0.5)] {
+            if let Some(slot) = train.get_mut(i.max(0.0) as usize) {
+                *slot += o.strength * weight;
+            }
+        }
+    }
+    let read = |at: f64| {
+        let i = at as usize;
+        let (a, b) = (train.get(i).copied().unwrap_or(0.0), train.get(i + 1).copied().unwrap_or(0.0));
+        a + (b - a) * (at - i as f64) as f32
+    };
+    let likeness = |bpm: f64| {
+        let lag = 60.0 / bpm / TRAIN_SECS;
+        let alike: f32 = train.iter().enumerate().filter(|(_, x)| **x > 0.0).map(|(i, x)| x * read(i as f64 + lag)).sum();
+        f64::from(alike) * (-0.5 * (bpm / 120.0).log2().powi(2)).exp()
+    };
+    let steps = ((TEMPO_RANGE.1 - TEMPO_RANGE.0) / TEMPO_STEP) as usize;
+    let best = (0..=steps).map(|n| TEMPO_RANGE.0 + n as f64 * TEMPO_STEP).map(|bpm| (likeness(bpm), bpm)).max_by(|a, b| a.0.total_cmp(&b.0))?;
+    (best.0 > 0.0).then_some((best.1 * 10.0).round() / 10.0)
+}
+
 /// How a sample is cut into slices.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Slicing<'a> {
@@ -129,6 +175,31 @@ mod tests {
         assert!(onsets(&AudioBuffer { sample_rate: 44100, channels: vec![vec![0.0; 5000], vec![]] }).is_empty());
         let _ = onsets(&AudioBuffer { sample_rate: 48000, channels: vec![vec![f32::NAN; 900], vec![1.0; 3]] });
         let _ = onsets(&AudioBuffer { sample_rate: u32::MAX, channels: vec![vec![1.0; 7]] });
+    }
+
+    /// A drum loop at `bpm`: a strong hit on every beat and a weaker one between, `secs` long.
+    fn beat(bpm: f64, secs: f64) -> AudioBuffer {
+        let mut x = vec![0.0f32; (secs * 8000.0) as usize];
+        let beat = 60.0 / bpm * 8000.0;
+        for n in 0..(x.len() as f64 / beat * 2.0) as usize {
+            let (at, level) = ((n as f64 * beat / 2.0) as usize, if n % 2 == 0 { 1.0 } else { 0.4 });
+            for (t, s) in x.iter_mut().skip(at).take(600).enumerate() {
+                *s += level * (-(t as f32) / 80.0).exp() * if t % 2 == 0 { 1.0 } else { -1.0 };
+            }
+        }
+        AudioBuffer { sample_rate: 8000, channels: vec![x] }
+    }
+
+    #[test]
+    fn the_tempo_of_a_beat_is_read_from_its_hits() {
+        for bpm in [90.0, 120.0, 128.0, 140.0] {
+            let found = tempo(&beat(bpm, 8.0)).unwrap();
+            assert!((found - bpm).abs() <= 0.6, "{bpm} BPM read as {found}");
+        }
+        // Too few hits, silence and nothing at all have no tempo.
+        assert_eq!(tempo(&beat(120.0, 0.5)), None);
+        assert_eq!(tempo(&AudioBuffer { sample_rate: 8000, channels: vec![vec![0.0; 80000]] }), None);
+        assert_eq!(tempo(&AudioBuffer::default()), None);
     }
 
     #[test]

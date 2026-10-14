@@ -17,7 +17,7 @@ limits.
 | [Effects](effects.md) | The thirty-three built-in effects and their parameters |
 | [Automation](automation.md) | Automation clips, curve shapes, the editor, LFO, controller links |
 | [Recording](recording.md) | Typing keyboard, step entry, MIDI, audio input, score log |
-| [Audio editor](audio-editor.md) | Trimming, fading and reversing a sampler's sample |
+| [Audio editor](audio-editor.md) | Cutting, fading, levelling, stretching and repairing a sampler's sample, and processing a folder of files |
 | [Browser](browser.md) | Your folders, search, favourites, drag and drop |
 | [Files](files.md) | Demo songs, saving, backups, templates, packages, import and export |
 | [Tools](tools.md) | Riff machine, chord progression, pickers, performance monitor, macros |

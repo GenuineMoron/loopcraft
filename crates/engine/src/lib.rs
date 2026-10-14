@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub mod arrange;
+mod audiochain;
 pub mod audioedit;
 pub mod autoedit;
 pub mod autosave;
@@ -342,6 +343,8 @@ pub struct Session {
     pub keep_recent: bool,
     /// Exports and bounces running in the background ([`Session::poll_jobs`] carries them on).
     pub jobs: jobs::Jobs,
+    /// The audio editor's edits not yet applied, and its clipboard.
+    pub(crate) editing: audiochain::Editing,
 }
 
 impl Default for Session {
@@ -390,6 +393,7 @@ impl Session {
             render_limit: loopcraft_audio::MAX_RENDER_FRAMES,
             keep_recent: false,
             jobs: jobs::Jobs::default(),
+            editing: audiochain::Editing::default(),
         };
         s.load_samples();
         s.sync();
@@ -429,6 +433,7 @@ impl Session {
             let now = ids(&self.project);
             self.view.rack.selected.retain(|id| now.contains(id));
         }
+        audioedit::check(self);
         let (project, bank, mode, metronome) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome);
         let lead_in = self.lead_in();
         let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));
@@ -660,6 +665,8 @@ impl Session {
 mod bench;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_audioedit;
 #[cfg(test)]
 mod tests_jobs;
 #[cfg(test)]

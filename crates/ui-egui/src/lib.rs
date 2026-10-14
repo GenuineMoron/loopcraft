@@ -1104,8 +1104,8 @@ impl LoopcraftApp {
         // Lent out while the commands run: they borrow the whole app.
         let bound = std::mem::take(&mut self.bound.1);
         for &(shortcut, id) in &bound {
-            // Over the playlist, cut, copy, paste and duplicate are the playlist's.
-            if self.playlist.claims(ctx, id) {
+            // Over the playlist, cut, copy, paste and duplicate are the playlist's; over the audio editor, its own.
+            if self.playlist.claims(ctx, id) || audioedit::claims(ctx, id) {
                 continue;
             }
             // (A canvas has nothing for Space to press: there it plays, as it does with nothing focused.)
