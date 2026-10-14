@@ -501,6 +501,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     action = Some((command, params));
                 }
             }
+            // A kit comes apart into a sampler channel a pad.
+            if ch.plugin.kind == loopcraft_project::PluginKind::DrumPads
+                && widgets::menu_item(app, ui, &menu, "splitKitIntoChannels", "Split kit into channels", true)
+            {
+                action = Some(("pads.toChannels", json!({"channel": i})));
+            }
         });
         if rename {
             app.ask("Rename channel", &ch.name, "channel.set", json!({"channel": i}));

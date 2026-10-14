@@ -222,13 +222,13 @@ at a time, so that a wrap is seen.
 
 ## Automation ids
 
-`ui_widgets` lists what is on screen. The patterns: `transport.play`, `transport.tempo`,
+`ui_widgets` lists what is on screen. The patterns: `transport.play`, `transport.tempo`, `transport.position` (a read-out: a screen reader is told `Position: bar:step:tick`),
 `view.mixer`, `snap`, `pattern.picker` (its rows are `pattern.picker.<n>`), `rack.<channel>.step<n>`, `rack.<channel>.volume`,
 `rack.<channel>.name`, `playlist.grid`, `playlist.clip<n>`, `playlist.track<n>.mute`, `piano.grid`,
 `piano.note<n>`, `piano.keys`, `piano.ruler`, `piano.tool.<tool>`, `piano.channel`, `piano.stamp`,
 `piano.tools` (its entries are `piano.menu.<item>`, a tool's dialog `piano.menu.dialog.<tool>` with
 the controls `piano.dialog.<param>`, `piano.dialog.go`), `piano.view`, `mixer.<insert>.volume`, `mixer.<insert>.mute`,
-`mixer.<insert>.peak`, `mixer.slot<n>`, `mixer.slot<n>.mix`, `mixer.layout`, `mixer.scroll`,
+`mixer.<insert>.peak` (its value is the peak held, in dB), `mixer.slot<n>`, `mixer.slot<n>.mix`, `mixer.layout`, `mixer.scroll`,
 `plugin.<target>.<param>`, `browser.plugin.<kind>`, `panel.<window>.float`, `panel.<window>.close`,
 `prompt.text`, `prompt.ok`, `prompt.cancel`.
 

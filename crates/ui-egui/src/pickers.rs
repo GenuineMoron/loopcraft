@@ -341,6 +341,9 @@ fn plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, query: &str) -> Opti
     let track = mixer::insert_name(&app.session, app.session.insert);
     let columns = (((area.width() - 10.0 + GAP) / (CELL.x + GAP)) as usize).max(1);
     let mut picked = None;
+    // The keyboard stays in the search box: Enter takes the first plugin listed (and is used up:
+    // the window that opens is not to take it too).
+    let mut first = None;
     let offered = loopcraft_engine::workspace::visible_kinds();
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt("picker.plugins"));
     ui.set_clip_rect(area);
@@ -349,9 +352,8 @@ fn plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, query: &str) -> Opti
         for (title, generators, command, lamp) in [("Instruments", true, "channel.add", t::LED()), ("Effects", false, "mixer.addEffect", t::ACCENT())] {
             let kinds: Vec<PluginKind> =
                 offered.iter().copied().filter(|k| k.is_generator() == generators && k.label().to_lowercase().contains(query)).collect();
-            if kinds.is_empty() {
-                continue;
-            }
+            let Some(top) = kinds.first() else { continue };
+            first.get_or_insert((command, json!({"kind": top.id()})));
             found = true;
             let rows = kinds.len().div_ceil(columns);
             let (block, _) = ui.allocate_exact_size(vec2(ui.available_width(), LINE + rows as f32 * (CELL.y + GAP) + 8.0), Sense::hover());
@@ -390,7 +392,7 @@ fn plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, query: &str) -> Opti
             widgets::label(ui.painter(), line, "No instrument or effect has that in its name.", 12.0, t::TEXT_DIM());
         }
     });
-    picked
+    picked.or_else(|| first.filter(|_| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))))
 }
 
 /// The project's patterns, channels and mixer tracks, a column each. Returns the command that

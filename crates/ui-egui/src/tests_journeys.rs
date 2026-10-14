@@ -9,11 +9,20 @@ use serde_json::{Value, json};
 
 use crate::rig::{Rig, sandbox};
 
-const PACE: f32 = 0.25;
+pub(super) const PACE: f32 = 0.25;
 
 /// The app as it starts with no project named, in a sandbox of its own: the file dialog answers
 /// with `<dir>/picked <n>` the n-th time it is asked.
-fn start(name: &str, setup: impl FnOnce(&mut Session)) -> (Rig, std::path::PathBuf) {
+pub(super) fn start(name: &str, setup: impl FnOnce(&mut Session)) -> (Rig, std::path::PathBuf) {
+    let (rig, dir, _) = start_answering(name, setup);
+    (rig, dir)
+}
+
+/// The paths the file dialog answers with first, in order: a file that is there to be opened.
+pub(super) type Answers = std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<String>>>;
+
+/// As [`start`], with the answers the file dialog gives before it makes up names of its own.
+pub(super) fn start_answering(name: &str, setup: impl FnOnce(&mut Session)) -> (Rig, std::path::PathBuf, Answers) {
     let dir = sandbox(name);
     std::fs::create_dir_all(&dir).unwrap();
     let mut session = Session::default();
@@ -22,10 +31,14 @@ fn start(name: &str, setup: impl FnOnce(&mut Session)) -> (Rig, std::path::PathB
     session.jobs.sliced = true;
     session.view.browser = false;
     setup(&mut session);
-    let (folder, mut asked) = (dir.clone(), 0);
+    let (folder, mut asked, answers) = (dir.clone(), 0, Answers::default());
     std::fs::create_dir_all(dir.join("sounds")).unwrap();
+    let queued = answers.clone();
     let rig = Rig::hosted(session, PACE, move |app| {
         app.with_file_picker(Box::new(move |dialog| {
+            if let Some(path) = queued.borrow_mut().pop_front() {
+                return Some(path);
+            }
             // A folder that is asked for is the folder of sounds.
             if dialog == crate::FileDialog::ExportFolder {
                 return Some(folder.join("sounds").to_str().unwrap().to_string());
@@ -34,19 +47,19 @@ fn start(name: &str, setup: impl FnOnce(&mut Session)) -> (Rig, std::path::PathB
             Some(folder.join(format!("picked {asked}")).to_str().unwrap().to_string())
         }))
     });
-    (rig, dir)
+    (rig, dir, answers)
 }
 
-fn project(rig: &Rig) -> Project {
+pub(super) fn project(rig: &Rig) -> Project {
     (*rig.app().session.project).clone()
 }
 
-fn inspect(rig: &mut Rig) -> Value {
+pub(super) fn inspect(rig: &mut Rig) -> Value {
     rig.send("engine.inspect", json!({}))
 }
 
 /// A key with modifiers: `"ctrl"`, `"shift"`, `"alt"`, joined by `+`.
-fn chord(rig: &mut Rig, held: &str, key: &str) {
+pub(super) fn chord(rig: &mut Rig, held: &str, key: &str) {
     let mut params = json!({"key": key});
     for name in held.split('+').filter(|name| !name.is_empty()) {
         params[name] = json!(true);
@@ -56,7 +69,7 @@ fn chord(rig: &mut Rig, held: &str, key: &str) {
 
 /// What the sound card would get for `seconds` of whatever the transport is doing, as mono, and
 /// its sample rate. The app then sees where that left the playhead.
-fn listen(rig: &mut Rig, seconds: f64) -> (Vec<f32>, f64) {
+pub(super) fn listen(rig: &mut Rig, seconds: f64) -> (Vec<f32>, f64) {
     let session = &rig.app().session;
     let rate = f64::from(session.with_renderer(|r| r.sample_rate()));
     let mut out = vec![0.0f32; (seconds * rate) as usize * 2];
@@ -69,25 +82,25 @@ fn listen(rig: &mut Rig, seconds: f64) -> (Vec<f32>, f64) {
 }
 
 /// The level of `sound` from `from` seconds on, for `len` seconds.
-fn rms(sound: &(Vec<f32>, f64), from: f64, len: f64) -> f32 {
+pub(super) fn rms(sound: &(Vec<f32>, f64), from: f64, len: f64) -> f32 {
     let (at, n) = ((from * sound.1) as usize, (len * sound.1) as usize);
     let part = &sound.0[at.min(sound.0.len())..(at + n).min(sound.0.len())];
     (part.iter().map(|x| x * x).sum::<f32>() / part.len().max(1) as f32).sqrt()
 }
 
 /// Whether something starts sounding at `at` seconds: much louder just after than just before.
-fn onset(sound: &(Vec<f32>, f64), at: f64) -> bool {
+pub(super) fn onset(sound: &(Vec<f32>, f64), at: f64) -> bool {
     let before = if at > 0.0 { rms(sound, at - 0.03, 0.03) } else { 0.0 };
     let after = rms(sound, at, 0.03);
     after > 0.02 && after > before * 2.0
 }
 
 /// Undoes with Ctrl+Z until there is nothing left to undo: how many steps that was.
-fn undo_all(rig: &mut Rig) -> usize {
+pub(super) fn undo_all(rig: &mut Rig) -> usize {
     wind(rig, "ctrl", "can_undo")
 }
 
-fn redo_all(rig: &mut Rig) -> usize {
+pub(super) fn redo_all(rig: &mut Rig) -> usize {
     wind(rig, "ctrl+shift", "can_redo")
 }
 
@@ -101,12 +114,12 @@ fn wind(rig: &mut Rig, held: &str, more: &str) -> usize {
     steps
 }
 
-fn clips(rig: &Rig) -> Vec<(usize, u32, ClipSource)> {
+pub(super) fn clips(rig: &Rig) -> Vec<(usize, u32, ClipSource)> {
     rig.app().session.project.clips.iter().map(|clip| (clip.track, clip.start, clip.source.clone())).collect()
 }
 
 /// The steps of `channel` that are on in `pattern`, in order.
-fn steps(rig: &Rig, pattern: usize, channel: usize) -> Vec<u32> {
+pub(super) fn steps(rig: &Rig, pattern: usize, channel: usize) -> Vec<u32> {
     let p = &rig.app().session.project;
     let mut at: Vec<_> = p.patterns[pattern].notes.get(&p.channels[channel].id).into_iter().flatten().map(|n| n.start / STEP).collect();
     at.sort_unstable();
@@ -291,7 +304,7 @@ fn journey_2_a_melody_in_the_piano_roll_and_back_through_the_history() {
 }
 
 /// The level of what is bright in `sound` (its sample-to-sample change) over `len` seconds from `from`.
-fn brightness(sound: &(Vec<f32>, f64), from: f64, len: f64) -> f32 {
+pub(super) fn brightness(sound: &(Vec<f32>, f64), from: f64, len: f64) -> f32 {
     let (at, n) = ((from * sound.1) as usize, (len * sound.1) as usize);
     let part = &sound.0[at.min(sound.0.len())..(at + n).min(sound.0.len())];
     (part.windows(2).map(|pair| (pair[1] - pair[0]).powi(2)).sum::<f32>() / part.len().max(1) as f32).sqrt()
@@ -414,16 +427,21 @@ fn journey_3_mixing_routing_effects_presets_sidechain_and_automation() {
 
 /// Writes `seconds` of a 440 Hz tone that dies away from half scale to nothing, as 16-bit mono.
 pub(crate) fn write_tone(path: &std::path::Path, seconds: f32) {
-    let (rate, frames) = (48_000u32, (seconds * 48_000.0) as u32);
+    let frames = (seconds * 48_000.0) as u32;
+    write_wav(path, frames, |i| (i as f32 * std::f32::consts::TAU * 440.0 / 48_000.0).sin() * 0.5 * (1.0 - i as f32 / frames as f32));
+}
+
+/// Writes `frames` of `sample` (the level of each frame) as 16-bit mono at 48 kHz.
+pub(crate) fn write_wav(path: &std::path::Path, frames: u32, sample: impl Fn(u32) -> f32) {
+    let rate = 48_000u32;
     let mut wav = [&b"RIFF"[..], &(36 + frames * 2).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &1u16.to_le_bytes()].concat();
     wav.extend([&rate.to_le_bytes()[..], &(rate * 2).to_le_bytes(), &2u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &(frames * 2).to_le_bytes()].concat());
-    let sample = |i: u32| (i as f32 * std::f32::consts::TAU * 440.0 / rate as f32).sin() * 0.5 * (1.0 - i as f32 / frames as f32);
     wav.extend((0..frames).flat_map(|i| ((sample(i) * 32767.0) as i16).to_le_bytes()));
     std::fs::write(path, wav).unwrap();
 }
 
 /// A WAV file's first channel, its sample rate and its length in seconds (16, 24 or 32-bit float).
-fn read_wav(path: &std::path::Path) -> (Vec<f32>, u32, f64) {
+pub(super) fn read_wav(path: &std::path::Path) -> (Vec<f32>, u32, f64) {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     assert_eq!((&bytes[..4], &bytes[8..12]), (&b"RIFF"[..], &b"WAVE"[..]), "{}", path.display());
     let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
@@ -452,12 +470,12 @@ fn read_wav(path: &std::path::Path) -> (Vec<f32>, u32, f64) {
     (first, rate, secs)
 }
 
-fn peak(samples: &[f32]) -> f32 {
+pub(super) fn peak(samples: &[f32]) -> f32 {
     samples.iter().fold(0.0, |peak, x| peak.max(x.abs()))
 }
 
 /// Lets the renders in the background finish on the harness clock.
-fn finish_jobs(rig: &mut Rig) {
+pub(super) fn finish_jobs(rig: &mut Rig) {
     for _ in 0..60 {
         if !rig.app().session.jobs.busy() {
             break;
@@ -605,26 +623,26 @@ fn journey_4_audio_from_the_browser_to_an_exported_file() {
 }
 
 /// Plays `beats` of the song on the harness clock; where that leaves the playhead, to the nearest tick.
-fn advance(rig: &mut Rig, beats: f64) -> u32 {
+pub(super) fn advance(rig: &mut Rig, beats: f64) -> u32 {
     let seconds = beats * 60.0 / f64::from(rig.app().session.project.tempo);
     rig.send("harness.advance", json!({"seconds": seconds}))["tick"].as_f64().unwrap().round() as u32
 }
 
 /// A key of the typing keyboard held for `beats`.
-fn hold(rig: &mut Rig, key: &str, beats: f64) {
+pub(super) fn hold(rig: &mut Rig, key: &str, beats: f64) {
     rig.send("ui.key", json!({"key": key, "action": "down"}));
     advance(rig, beats);
     rig.send("ui.key", json!({"key": key, "action": "up"}));
 }
 
 /// Picks `item` of the main menu `menu`.
-fn menu(rig: &mut Rig, menu: &str, item: &str) {
+pub(super) fn menu(rig: &mut Rig, menu: &str, item: &str) {
     rig.click(&format!("menu.{menu}"));
     rig.click(&format!("menu.{item}"));
 }
 
 /// (start, key, len) of the selected channel's notes in the selected pattern, in order.
-fn taken(rig: &Rig) -> Vec<(u32, u8, u32)> {
+pub(super) fn taken(rig: &Rig) -> Vec<(u32, u8, u32)> {
     let session = &rig.app().session;
     let id = session.project.channels[session.channel].id;
     let mut notes: Vec<_> = session.project.patterns[session.pattern].notes.get(&id).into_iter().flatten().map(|n| (n.start, n.key, n.len)).collect();
@@ -700,6 +718,13 @@ fn journey_5_recording_from_the_typing_keyboard() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The control the keyboard is on. (The entries of a menu are egui's own widgets: the one with the
+/// keyboard is known by its place.)
+pub(super) fn on(rig: &Rig) -> String {
+    let rect = rig.h.ctx.memory(|m| m.focused()).and_then(|id| rig.h.ctx.read_response(id)).map(|resp| resp.rect);
+    rig.app().last_widgets.iter().rev().find(|(_, of)| Some(*of) == rect).map(|(id, _)| id.clone()).unwrap_or_default()
+}
+
 #[test]
 fn journey_6_the_keyboard_alone() {
     let (mut rig, dir) = start("journey6", |session| session.view.welcome = true);
@@ -713,11 +738,6 @@ fn journey_6_the_keyboard_alone() {
     // order they are laid out (a row of the rack is two stops: its controls, then its steps) and
     // Enter presses the one the keyboard is on. The kick's first step, then every fourth: Ctrl+Right is a beat on.
     let focused = |rig: &Rig, id: &str| rig.h.ctx.memory(|m| m.focused()) == Some(egui::Id::new(id));
-    // (The entries of a menu are egui's own widgets: the one with the keyboard is known by its place.)
-    let on = |rig: &Rig| {
-        let rect = rig.h.ctx.memory(|m| m.focused()).and_then(|id| rig.h.ctx.read_response(id)).map(|resp| resp.rect);
-        rig.app().last_widgets.iter().rev().find(|(_, of)| Some(*of) == rect).map(|(id, _)| id.clone()).unwrap_or_default()
-    };
     let mut keys = 0;
     while !focused(&rig, "panel.channelRack.tab") {
         chord(&mut rig, "ctrl", "F6");
@@ -923,13 +943,13 @@ fn journey_6_the_keyboard_alone() {
 }
 
 /// The app window at another size.
-fn resize(rig: &mut Rig, width: f32, height: f32) {
+pub(super) fn resize(rig: &mut Rig, width: f32, height: f32) {
     rig.h.set_size(egui::vec2(width, height));
     rig.frames(4);
 }
 
 /// The control ids on screen with one of `prefixes`, and their rects.
-fn controls(rig: &Rig, prefixes: &[&str]) -> Vec<(String, egui::Rect)> {
+pub(super) fn controls(rig: &Rig, prefixes: &[&str]) -> Vec<(String, egui::Rect)> {
     let listed = rig.app().last_widgets.iter().enumerate();
     // (What a scroll area has out of sight is reached by scrolling: not a fault.)
     let shown = listed.filter(|(n, (id, _))| prefixes.iter().any(|prefix| id.starts_with(prefix)) && !rig.app().last_clipped.contains(n));
@@ -1188,11 +1208,11 @@ fn tool_windows_and_dialogs_fit_a_1920x1080_window_at_twice_the_interface_scale(
 }
 
 /// A small generator of the same numbers every run (xorshift).
-struct Dice(u64);
+pub(super) struct Dice(pub u64);
 
 impl Dice {
     /// A number below `n`.
-    fn roll(&mut self, n: usize) -> usize {
+    pub(super) fn roll(&mut self, n: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -1201,7 +1221,7 @@ impl Dice {
 }
 
 /// Input that nobody waits for the reply to, and just the frames it takes to play back.
-fn jab(rig: &mut Rig, method: &str, params: Value, frames: usize) {
+pub(super) fn jab(rig: &mut Rig, method: &str, params: Value, frames: usize) {
     drop(rig.post(method, params));
     rig.frames(frames);
 }
@@ -1210,13 +1230,13 @@ fn jab(rig: &mut Rig, method: &str, params: Value, frames: usize) {
 /// leaving the project for another (the menu bar, the welcome window), and the shortcut editor.
 const SPARED: [&str; 3] = ["menu.", "welcome.", "settings.tab.keyboard"];
 
-/// Every control on screen with one of `prefixes`, in an order of the dice's choosing: a
+/// Every control on screen with one of `prefixes` (and none of `spared`), in an order of the dice's choosing: a
 /// double-click, a right-click, a drag from it to anywhere, then Escape, Enter or Delete, and now
 /// and then a moment of the song.
-fn hammer(rig: &mut Rig, dice: &mut Dice, prefixes: &[&str]) -> usize {
+pub(super) fn hammer(rig: &mut Rig, dice: &mut Dice, prefixes: &[&str], spared: &[&str]) -> usize {
     let size = rig.h.ctx.content_rect().size();
     let mut targets: Vec<_> =
-        controls(rig, prefixes).into_iter().filter(|(id, rect)| rect.is_positive() && !SPARED.iter().any(|spared| id.starts_with(spared))).collect();
+        controls(rig, prefixes).into_iter().filter(|(id, rect)| rect.is_positive() && !spared.iter().any(|spared| id.starts_with(spared))).collect();
     for n in (1..targets.len()).rev() {
         targets.swap(n, dice.roll(n + 1));
     }
@@ -1271,7 +1291,7 @@ fn journey_8_a_hostile_user_breaks_nothing_and_undo_goes_all_the_way_back() {
             let method = if step.get("id").is_some() { "ui.click" } else { "ui.key" };
             rig.send(method, step);
         }
-        let found = hammer(&mut rig, &mut dice, prefixes);
+        let found = hammer(&mut rig, &mut dice, prefixes, &SPARED);
         assert!(found > 0, "{name}: nothing to click");
         hit += found;
 

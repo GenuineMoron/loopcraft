@@ -107,3 +107,6 @@ the fader and the send knob, which they turn (<kbd>Tab</kbd> steps off those). S
 - Only the Compressor and the Noise Gate listen to a sidechain; the [Vocoder](effects.md#voice) takes its
   carrier from one.
 - Levels and meters were checked by setting them and reading them back, not by ear.
+- The meters and the peak read-out show the level of the stretch of sound that played last
+  before each screen update: a short peak that falls between two updates can be missed, and a
+  track can clip without its read-out turning red.

@@ -800,8 +800,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     for (i, n) in notes.iter().enumerate().filter(|(_, n)| in_sight(n)) {
         let nr = note_rect(n);
         app.register(&format!("piano.note{i}"), nr.intersect(grid));
+        // A note of a kit goes by its pad's name, to the eye and to a screen reader.
+        let name = || crate::pads::key_pad(&ch.plugin, n.key).unwrap_or_else(|| key_name(n.key));
         focus::item(app, ui, egui::Id::new(("piano.note", i)), nr.intersect(grid), || {
-            (format!("{}, {}", key_name(n.key), focus::place(n.start, n.len, project.bar_ticks())), app.piano.selected.contains(&i))
+            (format!("{}, {}", name(), focus::place(n.start, n.len, project.bar_ticks())), app.piano.selected.contains(&i))
         });
         // Shaded, a note is as bright as it is loud.
         let fill = color.gamma_multiply(if set.velocity_shade { 0.4 + 0.6 * n.vel.clamp(0.0, 1.0) } else { 1.0 });
@@ -819,8 +821,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let inside = g.with_clip_rect(nr.intersect(grid));
         // Named where there is room for the name.
         if nr.width() > 26.0 && key_h >= 10.0 {
-            let name = crate::pads::key_pad(&ch.plugin, n.key).unwrap_or_else(|| key_name(n.key));
-            inside.text(nr.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, name, font((key_h - 4.0).clamp(8.0, 11.0)), ink);
+            inside.text(nr.left_center() + vec2(3.0, 0.0), Align2::LEFT_CENTER, name(), font((key_h - 4.0).clamp(8.0, 11.0)), ink);
         }
         if n.slide {
             // A ramp at the note's end: this one bends the notes it meets.
