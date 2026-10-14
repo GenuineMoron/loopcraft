@@ -102,9 +102,10 @@ fn a_double_click_opens_a_notes_properties_and_maximises_the_window() {
     rig.key("Escape");
     assert!(rig.app().session.view.piano.dialog.is_none());
 
-    // The empty part of the title bar: the window is asked to fill the screen.
+    // The empty part of the title bar (over the top row, left of the window's own buttons): the
+    // window is asked to fill the screen.
     let bar = rig.rect("window.titlebar");
-    let free: Pos2 = pos2(bar.right() - 200.0, bar.bottom() - 16.0);
+    let free: Pos2 = pos2(bar.right() - 160.0, bar.top() + 2.0);
     let replies = rig.post("ui.click", json!({"x": free.x, "y": free.y, "double": true}));
     let mut maximised = false;
     for _ in 0..12 {

@@ -32,6 +32,7 @@ pub const COMMANDS: &[Command] = &[
         "open? (toggles when omitted) | group (a toolbar group's id), shown? (toggles when omitted)",
         toolbars,
     ),
+    cmd("view.layout", "Tiled layout", "View/Layout/Tiled", "", "tiled? (toggles when omitted)", layout),
     cmd("options.log", "Debugging log", "Options/Debugging log", "", "open? (toggles when omitted), clear?", log),
     cmd(
         "pattern.timeSignature",
@@ -131,7 +132,8 @@ pub enum Tool {
     Select,
 }
 
-/// Which of the workspace windows float over the desk instead of sitting docked in it.
+/// Which of the workspace windows float over the desk instead of sitting docked in it: in the
+/// windows layout, a window that does not float fills the workspace (it is maximised in it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Floating {
@@ -139,6 +141,53 @@ pub struct Floating {
     pub piano_roll: bool,
     pub channel_rack: bool,
     pub mixer: bool,
+}
+
+impl Floating {
+    /// As the windows layout starts out: the channel rack floats over the others, maximised.
+    pub const WINDOWS: Floating = Floating { playlist: false, piano_roll: false, channel_rack: true, mixer: false };
+}
+
+/// How the workspace windows are laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Layout {
+    /// Windows over the workspace, each floating or maximised in it, the one clicked in front.
+    #[default]
+    Windows,
+    /// The channel rack over the mixer in a column, the playlist and piano roll as tabs beside it.
+    Tiled,
+}
+
+/// Where a floating workspace window sits, in points from the workspace's top left corner (`None`:
+/// where it starts out), and whether it is folded to its title bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Frame {
+    pub rect: Option<[f32; 4]>,
+    pub minimised: bool,
+}
+
+/// The frames of the four workspace windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Frames {
+    pub playlist: Frame,
+    pub piano_roll: Frame,
+    pub channel_rack: Frame,
+    pub mixer: Frame,
+}
+
+/// Switches the layout (`tiled` given, or the other one): every window takes its place in it.
+fn layout(s: &mut Session, p: &Value) -> Result<Value> {
+    let tiled = flag(p, "tiled").unwrap_or(s.view.layout == Layout::Windows);
+    let layout = if tiled { Layout::Tiled } else { Layout::Windows };
+    if layout != s.view.layout {
+        s.view.layout = layout;
+        s.view.floating = if tiled { Floating::default() } else { Floating::WINDOWS };
+        s.view.frames = Frames::default();
+    }
+    Ok(json!({"layout": layout}))
 }
 
 /// Longest search kept.

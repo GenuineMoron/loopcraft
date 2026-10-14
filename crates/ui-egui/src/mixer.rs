@@ -746,6 +746,7 @@ mod tests {
         // to draw, and the browser's own test must be the one to take it.
         let mut session = Session::default();
         session.view.browser = false;
+        crate::rig::tiled(&mut session);
         let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
         h.run_steps(3);
         h

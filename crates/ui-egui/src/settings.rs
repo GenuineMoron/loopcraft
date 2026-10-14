@@ -654,8 +654,7 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
 }
 
 fn themes(app: &mut LoopcraftApp, ui: &Ui, area: Rect) {
-    const THEMES: [(Theme, &str, &str); 4] =
-        [(Theme::Charcoal, "charcoal", "Charcoal"), (Theme::Slate, "slate", "Slate"), (Theme::Dark, "dark", "Dark"), (Theme::Light, "light", "Light")];
+    const THEMES: [(Theme, &str, &str); 3] = [(Theme::Charcoal, "charcoal", "Charcoal"), (Theme::Dark, "dark", "Dark"), (Theme::Light, "light", "Light")];
     let p = ui.painter().clone();
     let active = t::current();
     let width = area.width() / THEMES.len() as f32;

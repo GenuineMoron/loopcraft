@@ -30,7 +30,9 @@ const MAX_DEPTH: usize = 8;
 /// File matches one search shows; past that it asks for a narrower one.
 const MAX_FOUND: usize = 300;
 const ROW: f32 = 23.0;
-const INDENT: f32 = 15.0;
+const INDENT: f32 = 13.0;
+/// Room left of the tree's first level.
+const GUTTER: f32 = 13.0;
 pub(crate) const REVEAL: &str = "Show in file manager";
 /// A folder's menu item that opens the batch dialog of the audio editor on it.
 const PROCESS: &str = "Process…";
@@ -56,13 +58,9 @@ fn glyph(p: &egui::Painter, kind: Glyph, c: Pos2, color: Color32) {
         Glyph::Folder { open } => {
             let body = Rect::from_center_size(c + vec2(0.0, 1.0), vec2(12.0, 8.0));
             p.rect_filled(Rect::from_min_size(body.left_top() - vec2(0.0, 2.5), vec2(5.5, 3.5)), 1.0, color);
-            // (Flat, glyphs are line art: an open folder shows its flap.)
-            if open && !t::flat() {
-                p.rect_filled(body, 1.5, color);
-            } else {
-                p.rect_stroke(body, 1.5, stroke, egui::StrokeKind::Inside);
-            }
-            if open && t::flat() {
+            // (Line art: an open folder shows its flap.)
+            p.rect_stroke(body, 1.5, stroke, egui::StrokeKind::Inside);
+            if open {
                 p.line_segment([body.left_top() + vec2(2.0, 3.0), body.right_top() + vec2(-2.0, 3.0)], stroke);
             }
         }
@@ -624,42 +622,25 @@ fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: boo
     let p = ui.painter();
     let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered(), t::motion(0.1));
     let down = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
-    if t::flat() {
-        // The row under the pointer, and the current one, are filled across.
-        if node.current || lit > 0.02 {
-            p.rect_filled(rect, 0.0, t::WINDOW_TITLE().gamma_multiply(if node.current { 1.0 } else { lit }));
-        }
-    } else if node.current {
-        // A wash of the lettering's own colour: lighter on a dark theme, darker on a light one.
-        p.rect_filled(rect.shrink2(vec2(0.0, 1.0)), 3.0, t::TEXT().gamma_multiply(0.07));
-        p.rect_filled(Rect::from_min_size(rect.left_top() + vec2(0.0, 3.0), vec2(2.5, rect.height() - 6.0)), 1.0, node.tint);
+    // The row under the pointer, and the current one, are filled across.
+    if node.current || lit > 0.02 {
+        p.rect_filled(rect, 0.0, t::WINDOW_TITLE().gamma_multiply(if node.current { 1.0 } else { lit }));
     }
     if cursor {
         p.rect_stroke(rect.shrink2(vec2(1.0, 1.0)), 3.0, Stroke::new(1.0, t::ACCENT().gamma_multiply(0.75)), egui::StrokeKind::Inside);
     }
-    // The pastel tints are made for dark panels: on a light one they lean towards the text colour.
-    let lean = if t::current() == loopcraft_engine::Theme::Light { 0.45 } else { 0.0 };
-    // Flat, a row keeps its tint: brighter at the top of the tree, a little dimmer down it.
-    let color = if t::flat() {
-        widgets::tint(node.tint, if node.depth == 0 { 0.12 } else { -0.06 * node.depth.min(2) as f32 })
-    } else {
-        widgets::mix(node.tint, t::TEXT(), if node.current { 0.75 } else { lean + lit * (0.8 - lean) })
-    };
-    let x = rect.left() + 8.0 + node.depth as f32 * INDENT;
-    glyph(p, node.glyph, pos2(x + 7.0, rect.center().y + down), color);
+    // A row keeps its section's tint: brighter at the top of the tree, a little dimmer down it.
+    let color = widgets::tint(node.tint, if node.depth == 0 { 0.12 } else { -0.06 * node.depth.min(2) as f32 });
+    let x = rect.left() + GUTTER + node.depth as f32 * INDENT;
+    glyph(p, node.glyph, pos2(x + 14.0, rect.center().y + down), color);
     let folder = matches!(node.kind, Kind::Folder(_) | Kind::Dir { .. });
-    let face = match (folder, t::flat()) {
-        (true, true) => t::display(15.5),
-        (true, false) => t::display(13.5),
-        (false, true) => font(15.0),
-        (false, false) => font(13.0),
-    };
+    let face = if folder { t::display(17.0) } else { font(17.0) };
     let mut lettering = rect;
     if star {
         lettering.set_right(rect.right() - 20.0);
         glyph(p, Glyph::Star, pos2(rect.right() - 11.0, rect.center().y), t::ACCENT());
     }
-    p.with_clip_rect(lettering).text(pos2(x + 20.0, rect.center().y + down), egui::Align2::LEFT_CENTER, &node.text, face, color);
+    p.with_clip_rect(lettering).text(pos2(x + 25.0, rect.center().y + down), egui::Align2::LEFT_CENTER, &node.text, face, color);
     resp
 }
 
@@ -924,11 +905,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
 
     // The title, then a row of tabs, each a glyph: the one shown is outlined in the accent.
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), 22.0));
-    if t::flat() {
-        p.rect_filled(header, 0.0, t::WINDOW_TITLE());
-    } else {
-        widgets::shade(&p, header, widgets::tint(t::WINDOW_TITLE(), 0.05), widgets::tint(t::WINDOW_TITLE(), -0.06));
-    }
+    p.rect_filled(header, 0.0, t::WINDOW_TITLE());
     widgets::icon(&p, widgets::Icon::Browser, Rect::from_center_size(header.left_center() + vec2(14.0, 0.0), egui::Vec2::splat(13.0)), t::TEXT_DIM());
     p.text(header.left_center() + vec2(28.0, 0.0), egui::Align2::LEFT_CENTER, "Browser", t::display(14.0), t::TEXT_DIM());
     let tabs = Rect::from_min_size(header.left_bottom() + vec2(0.0, 1.0), vec2(rect.width(), 35.0));
@@ -944,7 +921,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
         });
         let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered() || active, t::motion(0.1));
         if active {
-            p.rect_stroke(r, t::radius_small(), Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);
+            p.rect_stroke(r, t::RADIUS_SMALL, Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);
         }
         let down = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
         let glyph_at = Rect::from_center_size(r.center() + vec2(0.0, down), egui::Vec2::splat(18.0));
@@ -1035,7 +1012,10 @@ mod tests {
 
     #[test]
     fn search_takes_the_keyboard_and_the_arrows_walk_the_rows() {
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 800.0)).build_eframe(|_| LoopcraftApp::new(loopcraft_engine::Session::default()));
+        // On the tiled desk, where the rack, the mixer and the playlist are all in sight to drop onto.
+        let mut session = loopcraft_engine::Session::default();
+        crate::rig::tiled(&mut session);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 800.0)).build_eframe(|_| LoopcraftApp::new(session));
         let state = |h: &egui_kittest::Harness<'_, LoopcraftApp>| h.ctx.data(|d| d.get_temp::<State>(State::id())).unwrap_or_default();
         h.run_steps(3);
 

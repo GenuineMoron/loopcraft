@@ -375,6 +375,7 @@ impl Session {
             "options.recordAudio" => self.record_audio,
             "perform.toggle" => self.perform.on,
             "script.record" => self.scripts.recording().is_some(),
+            "view.layout" => self.view.layout == crate::views::Layout::Tiled,
             _ => return None,
         })
     }

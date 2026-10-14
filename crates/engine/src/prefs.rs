@@ -24,7 +24,7 @@ pub const COMMANDS: &[Command] = &[
         "Change preferences",
         "",
         "",
-        "any of: theme (charcoal|slate|dark|light), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, step_edit, \
+        "any of: theme (charcoal|dark|light), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, step_edit, \
          auto_scroll, record_automation, punch, output_device, input_device ('' = system default), \
          input_channel (the first input channel recorded, counted from 0), input_stereo (it and the next one, as a stereo pair), \
          mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
@@ -58,14 +58,23 @@ pub const COMMANDS: &[Command] = &[
     cmd("options.midi", "MIDI settings", "Options/MIDI settings", "", "", |s, _| open(s, Tab::Midi)),
     cmd("options.audio", "Audio settings", "Options/Audio settings", "", "", |s, _| open(s, Tab::Audio)),
     cmd("options.general", "General settings", "Options/General settings", "", "", |s, _| open(s, Tab::General)),
-    cmd("options.theme", "Theme settings", "Options/Theme settings", "", "theme? (charcoal|slate|dark|light: also switches to it)", |s, p| {
+    cmd("options.theme", "Theme settings", "Options/Theme settings", "", "theme? (charcoal|dark|light: also switches to it)", |s, p| {
         if let Some(theme) = text(p, "theme") {
             set(s, &json!({"theme": theme}))?;
         }
         open(s, Tab::Theme)
     }),
     cmd("options.keyboard", "Keyboard shortcuts", "Options/Keyboard shortcuts", "", "", |s, _| open(s, Tab::Keyboard)),
+    cmd("options.nextTheme", "Next theme", "Options/Next theme", "", "", |s, _| {
+        let theme = s.view.theme.next();
+        set(s, &json!({"theme": theme}))?;
+        Ok(json!({"theme": theme}))
+    }),
 ];
+
+/// What the preferences file says of its own shape. Before 2 there was another default theme:
+/// a file from then starts on Charcoal once, and after that the user's choice holds again.
+pub const PREFS_VERSION: u32 = 2;
 
 /// A page of the settings window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +112,9 @@ fn open(s: &mut Session, tab: Tab) -> Result<Value> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    /// [`PREFS_VERSION`] of the file; one that has none is from before 1.
+    #[serde(default)]
+    pub version: u32,
     pub theme: Theme,
     pub metronome: bool,
     pub typing_keyboard: bool,
@@ -163,6 +175,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Prefs {
+            version: PREFS_VERSION,
             theme: Theme::default(),
             metronome: false,
             typing_keyboard: true,
@@ -226,6 +239,9 @@ impl Prefs {
         let or_default = |v: u32, min: u32, max: u32| if v == 0 { 0 } else { v.clamp(min, max) };
         let finite = |v: f64, fallback: f64, min: f64, max: f64| if v.is_finite() { v.clamp(min, max) } else { fallback };
         let defaults = Prefs::default();
+        if self.version < PREFS_VERSION {
+            (self.version, self.theme) = (PREFS_VERSION, Theme::Charcoal);
+        }
         self.buffer_size = or_default(self.buffer_size, 16, 8192);
         self.sample_rate = or_default(self.sample_rate, 8000, 192_000);
         self.input_channel = self.input_channel.min(MAX_INPUT_CHANNEL);
@@ -595,7 +611,7 @@ pub(crate) mod tests {
             "background": "grid", "background_tone": "mint", "groups": true,
             "midi_output_port": "Synth", "midi_remote": true, "midi_output": true, "midi_sync": false,
             "recent_projects": ["a.loopproj", "b.loopproj"], "reopen_last": true, "show_welcome": false,
-            "high_contrast": true, "reduce_motion": true,
+            "high_contrast": true, "reduce_motion": true, "version": PREFS_VERSION,
         });
         // (More than one `json!` takes at once.)
         let recording = json!({"punch": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "monitor_track": 4});
@@ -657,13 +673,24 @@ pub(crate) mod tests {
         assert_eq!(stored().theme, Theme::Dark);
 
         // Files from other versions load; a damaged one is ignored, not fatal.
-        std::fs::write(&path, br#"{"theme": "light", "buffer_size": 1, "from_the_future": [1, 2]}"#).unwrap();
+        std::fs::write(&path, br#"{"version": 2, "theme": "light", "buffer_size": 1, "from_the_future": [1, 2]}"#).unwrap();
         store(None);
         assert_eq!(stored(), Prefs { theme: Theme::Light, buffer_size: 16, ..Prefs::default() });
         // Shortcuts for commands that do not exist, and ones that are not shortcuts, are dropped.
         std::fs::write(&path, br#"{"shortcuts": {"no.such": "Ctrl+K", "file.save": "Ctrl+", "file.open": "Shift+Ctrl+J", "edit.undo": ""}}"#).unwrap();
         store(None);
         assert_eq!(json!(stored().shortcuts), json!({"file.open": "Ctrl+Shift+J", "edit.undo": ""}));
+        // A file from before version 2 had another default theme: it starts on Charcoal once; a
+        // theme of earlier versions that is gone loads as Charcoal; after that the choice holds.
+        for (file, theme) in [
+            (&br#"{"theme": "dark"}"#[..], Theme::Charcoal),
+            (br#"{"version": 2, "theme": "slate"}"#, Theme::Charcoal),
+            (br#"{"version": 2, "theme": "dark"}"#, Theme::Dark),
+        ] {
+            std::fs::write(&path, file).unwrap();
+            store(None);
+            assert_eq!((stored().theme, stored().version), (theme, PREFS_VERSION));
+        }
         for damaged in [&b"{ damaged"[..], br#"{"theme": 7}"#, b""] {
             std::fs::write(&path, damaged).unwrap();
             store(None);

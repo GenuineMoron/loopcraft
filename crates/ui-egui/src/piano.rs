@@ -472,7 +472,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // The title bar is the top of the panel; the rest is the body.
     let whole = ui.max_rect();
     ui.allocate_rect(whole, Sense::hover());
-    let rect = whole.with_min_y(whole.top() + crate::PANEL_HEADER);
+    let rect = whole.with_min_y(app.dock.bar.bottom());
     let p = ui.painter().with_clip_rect(whole);
     p.rect_filled(rect, 0.0, t::WINDOW());
     let Some(ch) = project.channels.get(channel) else {

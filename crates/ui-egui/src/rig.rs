@@ -19,6 +19,15 @@ pub(crate) fn scratch_data() {
     }
 }
 
+/// The desk most tests were written against: the tiled layout, every window docked and the
+/// mixer open under the rack (the windows layout, the default, floats and stacks windows, so a
+/// control can lie under another window). A test of the windows layout leaves it out.
+pub(crate) fn tiled(session: &mut Session) {
+    session.view.layout = loopcraft_engine::views::Layout::Tiled;
+    session.view.floating = loopcraft_engine::views::Floating::default();
+    session.view.mixer = true;
+}
+
 /// As [`scratch_data`], kept in a folder the test knows, for the files it puts there and looks for.
 pub(crate) fn sandbox(name: &str) -> std::path::PathBuf {
     scope::isolate();
@@ -41,7 +50,13 @@ impl Rig {
     }
 
     /// As [`Rig::with`], the app set up as its host would (`with_custom_chrome` and the like).
-    pub fn hosted(session: Session, step: f32, host: impl FnOnce(LoopcraftApp) -> LoopcraftApp + 'static) -> Rig {
+    pub fn hosted(mut session: Session, step: f32, host: impl FnOnce(LoopcraftApp) -> LoopcraftApp + 'static) -> Rig {
+        tiled(&mut session);
+        Rig::windows(session, step, host)
+    }
+
+    /// As [`Rig::hosted`], on the desk `session` has (the windows layout, by default).
+    pub fn windows(session: Session, step: f32, host: impl FnOnce(LoopcraftApp) -> LoopcraftApp + 'static) -> Rig {
         let (tx, rx) = channel();
         let harness = Harness::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(step);
         let mut rig = Rig { h: harness.build_eframe(|_| host(LoopcraftApp::new(session).with_control(rx))), tx };

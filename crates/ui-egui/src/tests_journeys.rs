@@ -1016,7 +1016,7 @@ fn layout_faults(rig: &Rig, size: egui::Vec2) -> Vec<String> {
         if floats {
             // A floating window may hang off the edge, as long as its title bar can be taken hold
             // of: by its tab, or by the tools before it (a drag that starts on a key moves the window).
-            let bar = |rect: &egui::Rect| (rect.center().y - tab.center().y).abs() < crate::PANEL_HEADER / 2.0;
+            let bar = |rect: &egui::Rect| (rect.center().y - tab.center().y).abs() < tab.height() / 2.0;
             if !screen.contains_rect(tab) && !controls(rig, strip).iter().any(|(_, rect)| bar(rect) && screen.contains_rect(*rect)) {
                 faults.push(format!("the floating {panel} is out of reach: its tab is at {tab:?}"));
             }
@@ -1070,7 +1070,7 @@ fn journey_7_window_management_at_three_sizes_in_three_themes() {
     rig.click("panel.playlist.tab");
 
     let mut faults = Vec::new();
-    for theme in ["dark", "light", "slate", "charcoal"] {
+    for theme in ["dark", "light", "charcoal"] {
         menu(&mut rig, "options", "options.theme");
         rig.click(&format!("settings.theme.{theme}"));
         rig.key("Escape");
@@ -1128,6 +1128,20 @@ fn journey_7_window_management_at_three_sizes_in_three_themes() {
                 assert!(!open(&rig.app().session.view), "{theme} {width}x{height}: Escape closes {bar} {item}");
             }
         }
+    }
+    // The windows layout, as new installs start: the playlist maximised in the workspace and the
+    // rack floating over it; then the mixer and the piano roll opened over them, maximised too.
+    rig.run("view.layout", json!({"tiled": false}));
+    for (width, height) in [(1024.0, 640.0), (2560.0, 1440.0), (900.0, 1400.0), (1400.0, 900.0)] {
+        resize(&mut rig, width, height);
+        let size = egui::vec2(width, height);
+        faults.extend(layout_faults(&rig, size).into_iter().map(|fault| format!("windows {width}x{height}: {fault}")));
+        for key in ["F9", "F7"] {
+            rig.key(key);
+        }
+        assert!(rig.app().session.view.mixer && rig.app().session.view.piano_roll);
+        faults.extend(layout_faults(&rig, size).into_iter().map(|fault| format!("windows {width}x{height}, all open: {fault}")));
+        chord(&mut rig, "ctrl+shift", "H");
     }
     // (Each fault once, whatever the theme and the windows open over it.)
     let mut kinds: Vec<&str> = faults.iter().map(|fault| fault.split_once(": ").map_or(fault.as_str(), |(_, what)| what)).collect();

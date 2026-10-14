@@ -60,7 +60,8 @@ fn count(shape: &egui::Shape) -> usize {
 }
 
 impl Rig {
-    fn new(session: Session) -> Self {
+    fn new(mut session: Session) -> Self {
+        crate::rig::tiled(&mut session);
         let mut rig = Rig {
             ctx: egui::Context::default(),
             frame: eframe::Frame::_new_kittest(),

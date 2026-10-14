@@ -13,17 +13,21 @@ use loopcraft_project::{ClipSource, Note, PluginKind, Project, ROOT_KEY, STEP, d
 use serde_json::json;
 
 use crate::focus::Cell;
-use crate::theme::{self as t, font};
+use crate::theme as t;
 use crate::widgets::{self, Icon};
 use crate::{FileDialog, LoopcraftApp, PluginTarget, mixer};
 
-pub const WIDTH: f32 = 500.0;
+pub const WIDTH: f32 = 520.0;
 const ROW: f32 = 30.0;
 /// The room over the first row (the group filter is in the title bar).
 const HEAD: f32 = 10.0;
+/// The footer under the rows, with the button that adds a channel.
+const FOOT: f32 = 38.0;
 /// The lengths the footer's control steps through, in bars; 0 follows the notes.
 const LENGTHS: [u32; 5] = [0, 1, 2, 4, 8];
-const STEPS_X: f32 = 226.0;
+const STEPS_X: f32 = 251.0;
+/// From one step's button to the next.
+const STEP_PITCH: f32 = 16.0;
 /// The most steps a row shows (four bars of 4/4); longer patterns are edited in the piano roll.
 const MAX_STEPS: u32 = 64;
 
@@ -41,9 +45,9 @@ impl Beats {
         Beats { beat: (project.beat_ticks() / STEP).max(1), bar: (project.bar_ticks() / STEP).max(1) }
     }
 
-    /// Left edge of a step's button: a gap sets the beats apart.
+    /// Left edge of a step's button: one every 16 px (the beats are told apart by their shade).
     fn x(self, step: u32) -> f32 {
-        STEPS_X + step as f32 * 15.0 + (step / self.beat) as f32 * 5.0
+        STEPS_X + step as f32 * STEP_PITCH
     }
 
     /// Whether the step is in the second shade: the beats of a bar alternate, and every bar
@@ -254,10 +258,18 @@ fn glow(ui: &Ui, id: u32, lit: bool) -> f32 {
     level
 }
 
+/// The size a floating rack asked for `size` takes (`chrome`, its frame and title bar, included):
+/// whole steps across and whole rows down, at least four steps and a row.
+pub fn fit(size: egui::Vec2, chrome: egui::Vec2) -> egui::Vec2 {
+    let steps = ((size.x - chrome.x - STEPS_X - 10.0) / STEP_PITCH).round().max(4.0);
+    let rows = ((size.y - chrome.y - HEAD - FOOT) / ROW).round().max(1.0);
+    vec2(chrome.x + STEPS_X + 10.0 + steps * STEP_PITCH, chrome.y + HEAD + FOOT + rows * ROW)
+}
+
 /// The height the rack wants: its header, its rows, the graph editor when open, and the footer.
 pub fn height(session: &Session, ctx: &egui::Context) -> f32 {
     let graph = if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("rack.graph"))).unwrap_or(false) { GRAPH_H } else { 0.0 };
-    HEAD + shown(session).len() as f32 * ROW + graph + 42.0
+    HEAD + shown(session).len() as f32 * ROW + graph + FOOT + 4.0
 }
 
 /// The rack's tools in its title bar (`app.dock.bar`): the group filter on the left; the swing,
@@ -354,7 +366,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let graph_open = was_open != ui.ctx().read_response(graph_id).is_some_and(|r| r.clicked());
     let mut graph_kind = kind;
     let rows_h = rows.len() as f32 * ROW;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, HEAD + rows_h + if graph_open { GRAPH_H } else { 0.0 } + 38.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, HEAD + rows_h + if graph_open { GRAPH_H } else { 0.0 } + FOOT), Sense::hover());
     let top = rect.top() + HEAD;
     let p = ui.painter().clone();
     let no_notes = Vec::new();
@@ -401,7 +413,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let cell = |x: f32, w: f32, h: f32| Rect::from_min_size(pos2(rect.left() + x, cy - h / 2.0), vec2(w, h));
         let id = |what: &str| format!("rack.{i}.{what}");
 
-        let resp = widgets::led(app, ui, &id("mute"), cell(8.0, 14.0, 14.0), project.channel_audible(i), "Mute / solo: click to mute, right-click to solo");
+        let resp = widgets::led(app, ui, &id("mute"), cell(10.0, 15.0, 15.0), project.channel_audible(i), "Mute / solo: click to mute, right-click to solo");
         // To a screen reader every control of a row leads with the channel's name.
         let named = |what: &str| format!("{}, {what}", ch.name);
         widgets::access(app, ui, resp.id, |node| node.set_label(named("audible")));
@@ -412,7 +424,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if resp.secondary_clicked() {
             app.exec("channel.set", json!({"channels": targets(i), "solo": !ch.solo}));
         }
-        if let Some(v) = widgets::knob(app, ui, &id("pan"), cell(27.0, 20.0, 20.0), (ch.pan + 1.0) / 2.0, 0.5, "Channel panning") {
+        if let Some(v) = widgets::knob(app, ui, &id("pan"), cell(28.0, 17.0, 17.0), (ch.pan + 1.0) / 2.0, 0.5, "Channel panning") {
             let key = app.drag_key(&id("pan"));
             app.exec("channel.set", json!({"channel": i, "pan": v * 2.0 - 1.0, "drag": key}));
         }
@@ -422,7 +434,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             node.set_value(mixer::pan_reading(ch.pan));
         });
         mixer::target_menu(app, ui, &id("pan"), json!({"type": "channel-pan", "channel": ch.id}));
-        if let Some(v) = widgets::knob(app, ui, &id("volume"), cell(49.0, 20.0, 20.0), ch.volume, 0.78, "Channel volume") {
+        if let Some(v) = widgets::knob(app, ui, &id("volume"), cell(46.0, 17.0, 17.0), ch.volume, 0.78, "Channel volume") {
             let key = app.drag_key(&id("volume"));
             app.exec("channel.set", json!({"channel": i, "volume": v, "drag": key}));
         }
@@ -433,12 +445,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         });
         mixer::target_menu(app, ui, &id("volume"), json!({"type": "channel-volume", "channel": ch.id}));
 
-        let route = cell(72.0, 24.0, 18.0);
+        let route = cell(66.0, 33.0, 24.0);
         // (The box answers a little beyond its drawing: there is that much room around it.)
         let hint = "Target mixer track: drag up or down, or turn the wheel; — is the master";
         let resp = widgets::hit(app, ui, &id("insert"), route.expand(1.0), Sense::click_and_drag(), hint);
         app.focus.cell(ui, resp.id, control(3));
-        widgets::lcd(&p, route, &if ch.insert == 0 { "—".to_string() } else { ch.insert.to_string() }, 10.0, t::TEXT(), Align2::CENTER_CENTER);
+        widgets::lcd(&p, route, &if ch.insert == 0 { "—".to_string() } else { ch.insert.to_string() }, 17.0, t::TEXT(), Align2::RIGHT_CENTER);
         // The wheel over the box moves a track a notch, and is kept from scrolling the rack.
         let turned = |input: &mut egui::InputState| {
             input.smooth_scroll_delta = egui::Vec2::ZERO;
@@ -463,7 +475,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.exec("channel.set", json!({"channel": i, "insert": target, "drag": key}));
         }
 
-        let name = cell(100.0, 112.0, 22.0);
+        let name = cell(108.0, 112.0, 26.0);
         let hint = "Channel: click to open the instrument, drag up or down to move it, right-click for more";
         let resp = widgets::hit(app, ui, &id("name"), name, Sense::click_and_drag(), hint);
         app.focus.cell(ui, resp.id, control(4));
@@ -471,26 +483,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // The lettering leaves the right end to the light that shows the channel playing.
         let lettering = p.with_clip_rect(Rect::from_min_max(name.min + vec2(2.0, 2.0), name.max - vec2(14.0, 2.0)));
         let sink = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
-        if t::flat() {
-            // A face of the channel's colour gone most of the way to grey, its colour as a tab;
-            // the channel the rack is on is outlined in the accent.
-            let on = app.session.channel == i;
-            let lift = 0.3 * widgets::hover(&p, &resp) + if on { 0.2 } else { 0.0 };
-            let face = widgets::mix(widgets::mix(t::rgb_of(ch.color), t::RACK_BUTTON(), 0.6), t::HAIRLINE(), lift);
-            widgets::raised(&p, name, 3.0, face, resp.is_pointer_button_down_on());
-            if on {
-                p.rect_stroke(name, t::radius(), egui::Stroke::new(1.0, t::ACCENT()), egui::StrokeKind::Inside);
-            }
-            p.rect_filled(Rect::from_min_size(name.min + vec2(3.0, 5.0), vec2(3.0, name.height() - 10.0)), 1.5, widgets::tint(t::rgb_of(ch.color), 0.25));
-            lettering.text(name.left_center() + vec2(11.0, sink), Align2::LEFT_CENTER, &ch.name, t::display(13.0), widgets::ink(face));
-        } else {
-            widgets::button_face(&p, name, &resp, t::RACK_BUTTON(), false);
-            p.rect_filled(Rect::from_min_size(name.min, vec2(4.0, name.height())), egui::CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 }, t::rgb_of(ch.color));
-            let middle = name.center() - vec2(4.0, 0.0);
-            lettering.text(middle + vec2(0.0, 1.0), Align2::CENTER_CENTER, &ch.name, font(11.0), egui::Color32::from_black_alpha(110));
-            lettering.text(middle + vec2(0.0, 1.0 + sink), Align2::CENTER_CENTER, &ch.name, t::display(12.5), egui::Color32::from_black_alpha(150));
-            lettering.text(middle + vec2(0.0, sink), Align2::CENTER_CENTER, &ch.name, t::display(12.5), t::TEXT());
+        // A face of the channel's colour gone most of the way to grey, its colour as a tab; the
+        // channel the rack is on is outlined in the accent.
+        let on = app.session.channel == i;
+        let lift = 0.3 * widgets::hover(&p, &resp) + if on { 0.2 } else { 0.0 };
+        let face = widgets::mix(widgets::mix(t::rgb_of(ch.color), t::RACK_BUTTON(), 0.6), t::HAIRLINE(), lift);
+        widgets::raised(&p, name, 3.0, face, resp.is_pointer_button_down_on());
+        if on {
+            p.rect_stroke(name, t::RADIUS, egui::Stroke::new(1.0, t::ACCENT()), egui::StrokeKind::Inside);
         }
+        p.rect_filled(Rect::from_min_size(name.min + vec2(3.0, 5.0), vec2(3.0, name.height() - 10.0)), 1.5, widgets::tint(t::rgb_of(ch.color), 0.25));
+        lettering.text(name.left_center() + vec2(9.0, sink), Align2::LEFT_CENTER, &ch.name, t::display(14.0), widgets::ink(face));
         widgets::lamp(&p, pos2(name.right() - 8.0, cy + sink), 2.0, t::LED(), glow(ui, ch.id, lit.contains(&ch.id)));
         if resp.clicked() {
             app.exec("channel.select", json!({"channel": i}));
@@ -600,10 +603,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
         }
 
-        let select = cell(215.0, 6.0, 20.0);
+        let select = cell(228.0, 6.0, 22.0);
         let hint = "Channel selector: click to select, Ctrl+click to add or take away, Shift+click up to here, right-click for all";
         // The light is narrow; what answers is all the room between the name and the steps.
-        let resp = widgets::hit(app, ui, &id("select"), cell(212.0, STEPS_X - 212.0, 20.0), Sense::click(), hint);
+        let resp = widgets::hit(app, ui, &id("select"), cell(222.0, STEPS_X - 222.0, 22.0), Sense::click(), hint);
         app.focus.cell(ui, resp.id, control(5));
         widgets::access(app, ui, resp.id, |node| {
             node.set_label(named("selected"));
@@ -638,7 +641,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let notes = notes_of(ch.id);
         if let Some(mask) = step_mask(notes) {
             for step in 0..steps {
-                let r = cell(beats.x(step), 13.0, 20.0);
+                let r = cell(beats.x(step), 13.0, 19.0);
                 if hidden(r.expand(3.0)) && !app.focus.keeps(stepped, Some(step as usize), row) {
                     continue;
                 }
@@ -666,12 +669,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     (false, true) => t::STEP_B(),
                 };
                 let near = widgets::hover(&p, &resp);
-                if !t::flat() {
-                    if on {
-                        p.rect_filled(r.expand(2.0), 4.0, color.gamma_multiply(0.14));
-                    }
-                    widgets::raised(&p, r, 2.5, widgets::tint(color, 0.16 * near), resp.is_pointer_button_down_on());
-                } else if on {
+                if on {
                     widgets::lit(&p, r, 2.5, near);
                 } else {
                     widgets::raised(&p, r, 2.5, widgets::mix(color, t::HAIRLINE(), 0.4 * near), resp.is_pointer_button_down_on());
@@ -699,7 +697,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if graph_open {
         let strip = Rect::from_min_max(pos2(rect.left() + 8.0, top + 10.0 + rows_h), pos2(rect.right() - 8.0, top + rows_h + GRAPH_H));
         let (label, param) = graph_kind.names();
-        let kind = Rect::from_min_size(pos2(rect.left() + 100.0, strip.top()), vec2(112.0, 22.0));
+        let kind = Rect::from_min_size(pos2(rect.left() + 108.0, strip.top()), vec2(112.0, 22.0));
         widgets::text_button(app, ui, "rack.graph.kind", kind, label, false, "What the graph's bars edit");
         if let Some(resp) = ui.ctx().read_response(egui::Id::new("rack.graph.kind")) {
             egui::Popup::menu(&resp).show(|ui| {
@@ -776,7 +774,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     }
 
-    let add = Rect::from_min_max(pos2(rect.left() + 100.0, rect.bottom() - 30.0), pos2(rect.left() + STEPS_X - 14.0, rect.bottom() - 9.0));
+    let add = Rect::from_min_max(pos2(rect.left() + 108.0, rect.bottom() - 30.0), pos2(rect.left() + 220.0, rect.bottom() - 9.0));
     let resp = widgets::icon_button(app, ui, "rack.add", add, Icon::Plus, false, t::TEXT(), "Add a channel");
     let mut kind = None;
     egui::Popup::menu(&resp).show(|ui| {
@@ -881,6 +879,8 @@ mod tests {
     fn rows_select_together_move_by_dragging_and_the_footer_sets_the_length() {
         let mut session = Session::default();
         session.view.browser = false;
+        // (Docked, as wide as its steps need.)
+        crate::rig::tiled(&mut session);
         let (tx, rx) = std::sync::mpsc::channel();
         let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session).with_control(rx));
         // A control request, then the frames its pointer events take to play back.
@@ -948,25 +948,27 @@ mod tests {
         let mut project = Project::default();
         let groups = |project: &Project, steps: u32| {
             let beats = Beats::of(project);
-            // The shade of each step, and how many gaps come before the last one.
-            ((0..steps).map(|step| u8::from(beats.alt(step))).collect::<Vec<_>>(), ((beats.x(steps - 1) - beats.x(0) - (steps - 1) as f32 * 15.0) / 5.0) as u32)
+            // The shade of each step, and whether they are evenly spaced (no gap sets the beats apart: their shade does).
+            ((0..steps).map(|step| u8::from(beats.alt(step))).collect::<Vec<_>>(), beats.x(steps - 1) - beats.x(0) == (steps - 1) as f32 * STEP_PITCH)
         };
-        assert_eq!(groups(&project, 16), (vec![0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1], 3));
+        assert_eq!(groups(&project, 16), (vec![0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1], true));
         // 3/4: three beats of four steps, and the second bar starts on the first shade again.
         project.beats_per_bar = 3;
         assert_eq!(groups(&project, 24).0, [[0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0]; 2].concat());
         // 6/8: six beats of two steps.
         (project.beats_per_bar, project.beat_unit) = (6, 8);
-        assert_eq!(groups(&project, 12), (vec![0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1], 5));
+        assert_eq!(groups(&project, 12), (vec![0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1], true));
         // A beat unit no file should hold still draws.
         project.beat_unit = 0;
-        assert_eq!(groups(&project, 4).1, 0);
+        assert!(groups(&project, 4).1);
     }
 
     #[test]
     fn a_bar_of_three_four_shows_twelve_steps_and_the_row_menu_goes_by_id() {
         let mut session = Session::default();
         session.view.browser = false;
+        // (Docked, as wide as its steps need.)
+        crate::rig::tiled(&mut session);
         session.execute("pattern.timeSignature", &json!({"numerator": 3, "denominator": 4})).unwrap();
         session.execute("channel.step", &json!({"channel": 0, "step": 11})).unwrap();
         let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));

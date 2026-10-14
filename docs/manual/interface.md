@@ -72,22 +72,36 @@ for a bug report.
 
 ## Windows
 
-The browser sits at the left. The channel rack and mixer share the next column, and the playlist
-and piano roll share the rest as tabs. They follow the size of the app window.
+The browser sits at the left; drag the splitter at its right edge to make it wider or narrower.
+The workspace beside it holds the playlist, the piano roll, the channel rack and the mixer, each a
+window of its own:
 
-- Drag the divider between the columns to resize them.
+- A window is **maximised** in the workspace (it fills it) or **floats** over it. As LoopCraft
+  starts, the playlist is maximised and the channel rack floats over it; the mixer and the piano
+  roll open maximised.
+- Drag a floating window by its title bar, and resize it from its edges and corners. It stays in
+  the workspace, and remembers where it was. The channel rack resizes by whole steps and rows.
+- Double-click a title bar to maximise the window, and again to let it float where it was.
+- The three keys at the right of a title bar **minimise** the window to its title bar (again to
+  restore it), **maximise** it or let it float, and **close** it.
+- A click anywhere in a window brings it to the front. A window key of the toolbar (or its
+  shortcut) shows a hidden window, brings a covered one to the front, and hides the one in front.
+- Double-click a pattern clip in the playlist to open that pattern in the piano roll.
+- **View ▸ Layout ▸ Tiled** docks the windows instead: the channel rack over the mixer in a column,
+  the playlist and piano roll sharing the rest as tabs, following the size of the app window. Drag
+  the divider between the columns to resize them.
 - A window's title bar carries its own tools (the playlist's and piano roll's editing tools, the
   channel rack's group filter, swing, pattern length and graph editor), then its title, which says
   what it shows ("Playlist – Arrangement › Pattern 1 ›").
-- The two small buttons at the right of a window's title bar **float** it and **close** it. A floating window can
+- Tiled, the two small buttons at the right of a window's title bar **float** it and **close** it. A floating window can
   be moved anywhere; the same button docks it again.
 - **View ▸ Dock all windows** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>) puts the desk back as
-  it starts out: every window docked, the tool windows and the piano roll closed
-  (<kbd>F7</kbd> opens it again).
-- A floating window may hang off the edge of the app window, but its header always stays within
-  reach, also after the app window is made smaller. Windows floated one after another open a
-  step apart.
-- In a narrow app window (it goes down to 900 by 560) the toolbar keeps the transport, the tempo,
+  it starts out in the layout you use (the playlist maximised and the rack floating, or tiled
+  every window docked), the tool windows and the piano roll closed (<kbd>F7</kbd> opens it again).
+- A floating window may hang off the right edge of the workspace, but its title bar always stays
+  within reach (at least 100 points of it, and never above the workspace or below its foot), also
+  after the app window is made smaller.
+- In a narrow app window (it goes down to 1024 by 600) the toolbar keeps the transport, the tempo,
   the menus, snap, the pattern selector and the window buttons. The top row leaves out, in this
   order, the output monitor, the quick actions, undo and redo, the recording switches and the
   song position; the bottom row the song position slider, typing keyboard and step edit, and the
@@ -112,8 +126,9 @@ and piano roll share the rest as tabs. They follow the size of the app window.
 
 ## Themes
 
-**Options ▸ Theme settings** offers Charcoal (the default: flat charcoal greys with a teal
-accent), Slate, Dark and Light. The choice is remembered.
+**Options ▸ Theme settings** offers Charcoal (the default: charcoal greys with a teal accent),
+Dark (deeper blacks) and Light (light greys with a deeper teal accent). **Options ▸ Next theme** goes to
+the next. The choice is remembered.
 
 ![LoopCraft in the Light theme with the settings window on its Theme tab](images/theme-light.png)
 
@@ -127,7 +142,7 @@ The Options menu opens the settings window on one of five tabs.
 | MIDI | Input ports to listen to, the output port, **Rescan devices** |
 | General | Interface scale, how often the recovery copy is written, tempo of new projects, typing keyboard, metronome, reopen the last project on start, show the welcome window on start, **High contrast**, **Reduce motion** |
 | Keyboard | Every command with its shortcut |
-| Theme | Charcoal, Slate, Dark, Light |
+| Theme | Charcoal, Dark, Light |
 
 **Reset to defaults** at the bottom puts every setting back (the list of recent projects stays). Settings are kept between runs in
 `prefs.json` in the user data folder (see [Troubleshooting](troubleshooting.md)).

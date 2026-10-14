@@ -159,11 +159,22 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
+    /// (A theme of earlier versions, Slate, is Charcoal now: files that name it load.)
     #[default]
+    #[serde(alias = "slate")]
     Charcoal,
-    Slate,
     Dark,
     Light,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::Charcoal, Theme::Dark, Theme::Light];
+
+    /// The one after this in [`Theme::ALL`], round to the first.
+    pub fn next(self) -> Theme {
+        let at = Theme::ALL.iter().position(|t| *t == self).unwrap_or(0);
+        Theme::ALL.get(at + 1).copied().unwrap_or(Theme::Charcoal)
+    }
 }
 
 /// Which windows are open. Serde data so agents can read and drive it.
@@ -209,8 +220,11 @@ pub struct View {
     pub rack: steps::State,
     /// The automation editor and the automation clip properties.
     pub automation: autoedit::State,
-    /// The workspace windows that float, and what edits snap to.
+    /// How the workspace windows are laid out, which of them float, where and whether folded.
+    pub layout: views::Layout,
     pub floating: views::Floating,
+    pub frames: views::Frames,
+    /// What edits snap to.
     pub snap: views::Snap,
 }
 
@@ -221,7 +235,8 @@ impl Default for View {
             channel_rack: true,
             piano_roll: false,
             playlist: true,
-            mixer: true,
+            // (Closed until opened: it starts maximised in the workspace, over the playlist.)
+            mixer: false,
             about: false,
             welcome: false,
             theme: Theme::default(),
@@ -240,7 +255,9 @@ impl Default for View {
             mixer_layout: MixerLayout::default(),
             rack: steps::State::default(),
             automation: autoedit::State::default(),
-            floating: views::Floating::default(),
+            layout: views::Layout::default(),
+            floating: views::Floating::WINDOWS,
+            frames: views::Frames::default(),
             snap: views::Snap::default(),
         }
     }

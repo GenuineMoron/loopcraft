@@ -7,7 +7,8 @@
 use std::sync::mpsc::{Receiver, Sender};
 
 use egui::{Align2, Rect, Sense, pos2, vec2};
-use loopcraft_engine::{COMMANDS, Held, LINKS, Session, Snapshot, prefs, recopts::LeadIn, views::Snap};
+use loopcraft_engine::views::{self, Layout, Snap};
+use loopcraft_engine::{COMMANDS, Held, LINKS, Session, Snapshot, prefs, recopts::LeadIn};
 use loopcraft_project::{PluginKind, STEP};
 use serde_json::{Value, json};
 
@@ -170,6 +171,35 @@ pub(crate) enum PluginTarget {
     Effect(usize, usize),
 }
 
+/// What the tempo well keeps at its right end for the marks that it turns, and on each side of its lettering.
+const TEMPO_ARROWS: f32 = 10.0;
+const TEMPO_PAD: f32 = 5.0;
+
+/// The tempo's lettering: whole beats a minute large, then the thousandths small.
+fn tempo_lettering(ctx: &egui::Context, tempo: f32) -> (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>) {
+    let thousandths = ((tempo.fract() * 1000.0).round() as u32).min(999);
+    let lay = |text: String, size: f32| ctx.fonts_mut(|fonts| fonts.layout_no_wrap(text, t::display(size), t::ACCENT()));
+    (lay(format!("{}", tempo.trunc().max(0.0) as u32), 19.0), lay(format!(".{thousandths:03}"), 13.0))
+}
+
+/// The tempo well's width: the widest tempo there is (999.999), the marks and room on each side,
+/// as the lettering measures.
+fn tempo_width(ctx: &egui::Context) -> f32 {
+    let (whole, fraction) = tempo_lettering(ctx, 999.999);
+    (whole.size().x + fraction.size().x + TEMPO_ARROWS + 2.0 * TEMPO_PAD).ceil()
+}
+
+/// Where the tempo's two parts go in its `well`: right-aligned before the marks, the small one
+/// standing on the large one's foot.
+fn tempo_places(well: Rect, whole: egui::Vec2, fraction: egui::Vec2) -> (Rect, Rect) {
+    let right = well.right() - TEMPO_ARROWS - TEMPO_PAD / 2.0;
+    let large = Rect::from_min_size(pos2(right - fraction.x - whole.x, well.center().y - whole.y / 2.0), whole);
+    (large, Rect::from_min_size(pos2(right - fraction.x, large.bottom() - fraction.y - 2.0), fraction))
+}
+
+/// The size of the menus' titles in the top bar.
+const MENU_TITLE: f32 = 17.0;
+
 /// The main menu: each with the first part of its commands' menu paths, its title and its id.
 const MENUS: [(&str, &str, &str); 8] = [
     ("File", "FILE", "menu.file"),
@@ -182,8 +212,11 @@ const MENUS: [(&str, &str, &str); 8] = [
     ("Help", "HELP", "menu.help"),
 ];
 
-/// Height of a panel's header strip.
-pub(crate) const PANEL_HEADER: f32 = 28.0;
+/// The frame round a floating window's panel: its sides, the strip over its title bar that the
+/// window is dragged by too, and its foot.
+const FRAME: egui::Margin = egui::Margin { left: 7, right: 7, top: 5, bottom: 7 };
+/// How far outside a floating window its edges answer to the pointer.
+const GRIP: f32 = 4.0;
 
 /// The four workspace windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,6 +247,53 @@ impl Panel {
             Panel::Mixer => "mixer",
         }
     }
+
+    /// Its title bar's height.
+    pub(crate) fn header_h(self) -> f32 {
+        if self == Panel::Rack { 30.0 } else { 23.0 }
+    }
+
+    /// The window key and command that shows and hides it.
+    fn of_command(id: &str) -> Option<Panel> {
+        Panel::ALL.into_iter().find(|p| p.command() == id)
+    }
+
+    fn command(self) -> &'static str {
+        match self {
+            Panel::Playlist => "view.playlist",
+            Panel::PianoRoll => "view.pianoRoll",
+            Panel::Rack => "view.channelRack",
+            Panel::Mixer => "view.mixer",
+        }
+    }
+
+    /// The layer of its window in the windows layout.
+    fn layer(self) -> egui::LayerId {
+        egui::LayerId::new(egui::Order::Middle, egui::Id::new(("window", self.id())))
+    }
+
+    /// Where it floats until it is moved, from the workspace's top left corner (that of a
+    /// 1920 by 1080 app window: the window is kept in the workspace as it is shown).
+    fn home(self) -> Rect {
+        match self {
+            Panel::Playlist => Rect::from_min_size(pos2(484.0, 18.0), vec2(1126.0, 378.0)),
+            Panel::Mixer => Rect::from_min_size(pos2(22.0, 482.0), vec2(1552.0, 435.0)),
+            Panel::PianoRoll => Rect::from_min_size(pos2(271.0, 57.0), vec2(1000.0, 640.0)),
+            Panel::Rack => Rect::from_min_size(pos2(108.0, 112.0), self.fit(vec2(580.0, 290.0))),
+        }
+    }
+
+    /// The size its floating window takes when asked for `size`: no smaller than it can be used
+    /// at, and for the channel rack whole steps across and whole rows down.
+    fn fit(self, size: egui::Vec2) -> egui::Vec2 {
+        let chrome = vec2(f32::from(FRAME.left + FRAME.right), f32::from(FRAME.top + FRAME.bottom) + self.header_h());
+        match self {
+            Panel::Playlist => size.max(vec2(520.0, 220.0)),
+            Panel::Mixer => size.max(vec2(560.0, 400.0)),
+            Panel::PianoRoll => size.max(vec2(540.0, 320.0)),
+            Panel::Rack => rack::fit(size, chrome),
+        }
+    }
 }
 
 /// Where the workspace windows sit. Docked panels are laid out from the app window's size every
@@ -224,6 +304,12 @@ pub(crate) struct Dock {
     /// Which of playlist / piano roll shows when both are docked.
     pub top_tab: Panel,
     was_open: [bool; 4],
+    /// The browser's width, its splitter included.
+    pub browser_w: f32,
+    /// The workspace windows that are open, back to front (the windows layout), and the one a
+    /// window key asked to bring forward this frame.
+    order: Vec<Panel>,
+    raise: Option<Panel>,
     /// The title bar of the panel being drawn: where its tools may go (left of the window keys),
     /// and the least its title needs, which its tools leave free.
     pub bar: Rect,
@@ -234,14 +320,19 @@ pub(crate) struct Dock {
 }
 
 impl Dock {
+    /// Brings `panel` to the front of the open windows.
+    fn bring_forward(&mut self, panel: Panel) {
+        self.order.retain(|p| *p != panel);
+        self.order.push(panel);
+    }
+
     /// The tools of a title bar laid out from both ends: the room left for the title is noted.
     pub fn tools_end(&mut self, left: f32, right: f32) {
         self.title = Rect::from_x_y_ranges(left..=right.max(left), self.bar.y_range());
     }
 }
 
-/// The toolbar's layout cursor: slots flow left to right, in groups: recessed ones, or (in a
-/// flat theme) ones with a rule between them.
+/// The toolbar's layout cursor: slots flow left to right, in groups with a rule between them.
 struct Row {
     x: f32,
     top: f32,
@@ -273,10 +364,8 @@ impl Row {
 
     fn close(&mut self, p: &egui::Painter) {
         if let Some((idx, start, width)) = self.open.take() {
-            let r = Rect::from_min_max(pos2(start - 3.0, self.top - 2.0), pos2(self.x, self.top + self.height + 2.0));
             let edge = Rect::from_min_size(pos2(self.x + 1.0, self.top + 2.0), vec2(2.0, self.height - 4.0));
-            let shapes = if t::flat() { vec![egui::Shape::rect_filled(edge, 0.0, t::TOOLBAR_LINE())] } else { widgets::sunken_shapes(r, 5.0, t::INSET()) };
-            p.set(idx, egui::Shape::Vec(shapes));
+            p.set(idx, egui::Shape::rect_filled(edge, 0.0, t::TOOLBAR_LINE()));
             p.ctx().data_mut(|d| d.insert_temp(width, self.x - start));
             self.x += 2.0;
         }
@@ -497,6 +586,9 @@ impl LoopcraftApp {
                 side_width: rack::WIDTH + 12.0,
                 top_tab: Panel::Playlist,
                 was_open: [false; 4],
+                browser_w: 209.0,
+                order: Vec::new(),
+                raise: None,
                 bar: Rect::NOTHING,
                 title_min: 0.0,
                 title: Rect::NOTHING,
@@ -812,6 +904,16 @@ impl LoopcraftApp {
         if discards && self.session.dirty && !std::mem::take(&mut self.confirmed) {
             self.confirm = Some(Confirm::Unsaved(id.to_string(), params));
             return;
+        }
+        // In the windows layout a window key shows a hidden window, brings a covered one to the
+        // front, and hides the one in front.
+        if let Some(panel) = Panel::of_command(id).filter(|_| self.session.view.layout == Layout::Windows) {
+            let covered = *self.panel_open(panel) && self.dock.order.last() != Some(&panel);
+            if covered || self.win_frame(panel).minimised && *self.panel_open(panel) {
+                (self.dock.raise, self.win_frame(panel).minimised) = (Some(panel), false);
+                self.dock.bring_forward(panel);
+                return;
+            }
         }
         // Renaming asks for the name first.
         if id == "view.tempoTapper" {
@@ -1424,7 +1526,7 @@ impl LoopcraftApp {
         let mut recent = None;
         egui::MenuBar::new().ui(ui, |ui| {
             for (top, title, id) in MENUS {
-                let bar = ui.menu_button(title, |ui| {
+                let bar = ui.menu_button(egui::RichText::new(title).font(t::display(MENU_TITLE)), |ui| {
                     let mut subs: Vec<&str> = Vec::new();
                     for c in COMMANDS.iter() {
                         let Some(rest) = c.menu.strip_prefix(top).and_then(|r| r.strip_prefix('/')) else { continue };
@@ -1582,8 +1684,8 @@ impl LoopcraftApp {
         let text = Rect::from_min_max(panel.min + vec2(8.0, 0.0), pos2(panel.right() - 30.0, panel.bottom()));
         let clip = p.with_clip_rect(text);
         let dirty = if self.session.dirty { " •" } else { "" };
-        clip.text(text.left_top() + vec2(0.0, 2.0), Align2::LEFT_TOP, format!("[{file}]{dirty}"), t::font(12.0), t::TEXT_DIM());
-        clip.text(text.left_bottom() - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, if title.is_empty() { "New project" } else { title }, t::font(15.5), t::TEXT());
+        clip.text(text.left_top() + vec2(0.0, 2.0), Align2::LEFT_TOP, format!("[{file}]{dirty}"), t::font(13.0), t::TEXT_DIM());
+        clip.text(text.left_bottom() - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, if title.is_empty() { "New project" } else { title }, t::font(14.0), t::TEXT());
         let key = Rect::from_center_size(pos2(panel.right() - 15.0, panel.center().y), egui::Vec2::splat(widgets::MIN_HIT + 2.0));
         if widgets::bare_button(self, ui, "options.project", key, Icon::Settings, false, t::TEXT_DIM(), "Project settings: name the project").clicked() {
             self.invoke("options.project");
@@ -1654,7 +1756,7 @@ impl LoopcraftApp {
         // Row one: the groups by about what each takes, and the order they give way in when the
         // window is too narrow for all of them, the least needed first.
         const ROW_ONE: [(&str, f32); 7] =
-            [("transport", 130.0), ("tempo", 53.0), ("metronome", 195.0), ("position", 128.0), ("monitor", 282.0), ("history", 63.0), ("actions", 195.0)];
+            [("transport", 130.0), ("tempo", 72.0), ("metronome", 195.0), ("position", 128.0), ("monitor", 282.0), ("history", 63.0), ("actions", 195.0)];
         let away = Row::away(&ROW_ONE, &["monitor", "actions", "history", "metronome", "position"], right_one - panel.right());
         let mut row = Row::new(panel.right() + 2.0, y1, 38.0, right_one, away);
         if row.group(&p, "transport") {
@@ -1696,17 +1798,16 @@ impl LoopcraftApp {
             }
         }
         if row.group(&p, "tempo") {
-            let tempo = row.slot(53.0, 0.0).shrink2(vec2(0.0, 2.0));
+            let tempo = row.slot(tempo_width(&ctx), 0.0).shrink2(vec2(0.0, 2.0));
             let resp =
                 widgets::hit(self, ui, "transport.tempo", tempo, Sense::click_and_drag(), "Tempo: drag up or down, right-click to tap it in or automate it");
             widgets::sunken(&p, tempo, 5.0, t::INSET_DARK());
             // Whole beats large, the thousandths small, and a mark that it turns up and down.
-            let thousandths = ((project.tempo.fract() * 1000.0).round() as u32).min(999);
-            let digits = if t::flat() { t::ACCENT() } else { t::TEXT() };
-            let fraction = p.layout_no_wrap(format!(".{thousandths:03}"), t::display(12.0), digits);
-            let at = pos2(tempo.right() - 9.0 - fraction.size().x, tempo.center().y + 7.0);
-            p.text(at, Align2::RIGHT_BOTTOM, format!("{}", project.tempo.trunc() as u32), t::display(19.0), digits);
-            p.galley(at - vec2(0.0, fraction.size().y + 1.0), fraction, digits);
+            let (whole, fraction) = tempo_lettering(&ctx, project.tempo);
+            let (at, after) = tempo_places(tempo, whole.size(), fraction.size());
+            let clip = p.with_clip_rect(tempo);
+            clip.galley(at.min, whole, t::ACCENT());
+            clip.galley(after.min, fraction, t::ACCENT());
             for (y, up) in [(tempo.center().y - 4.0, true), (tempo.center().y + 4.0, false)] {
                 let tip = if up { -2.0 } else { 2.0 };
                 let x = tempo.right() - 5.0;
@@ -1753,7 +1854,7 @@ impl LoopcraftApp {
             let clock = row.slot(128.0, 0.0).shrink2(vec2(0.0, 1.0));
             widgets::readout(self, ui, "transport.position", clock, "Position", &time, "Position: where the playhead is, as bar, step and tick");
             widgets::sunken(&p, clock, 5.0, t::INSET_DARK());
-            let digits = if t::flat() { t::ACCENT() } else { t::TEXT() };
+            let digits = t::ACCENT();
             p.with_clip_rect(clock).text(clock.right_center() + vec2(-9.0, 3.0), Align2::RIGHT_CENTER, &time, t::font(28.0), digits);
             p.text(clock.right_top() + vec2(-9.0, 2.0), Align2::RIGHT_TOP, "B:S:T", t::font(8.0), t::TEXT_DIM());
         }
@@ -1791,7 +1892,8 @@ impl LoopcraftApp {
         row.close(&p);
 
         // Row two: the menus, on a panel of their own as wide as their names.
-        let face = egui::TextStyle::Button.resolve(ui.style());
+        // The menus' titles are larger than any other key's lettering.
+        let face = t::display(MENU_TITLE);
         let names: f32 = MENUS.iter().map(|menu| p.layout_no_wrap(menu.1.to_string(), face.clone(), t::TEXT()).size().x + 7.0).sum();
         let menus = Rect::from_min_size(pos2(rect.left() + 4.0, y2 + 1.0), vec2(names + 8.0, 32.0));
         widgets::raised(&p, menus, 5.0, t::WINDOW_TITLE(), false);
@@ -1864,7 +1966,7 @@ impl LoopcraftApp {
             let resp = widgets::hit(self, ui, "pattern.picker", name, Sense::click(), hint);
             widgets::sunken(&p, name, 5.0, widgets::mix(t::INSET_DARK(), t::HAIRLINE(), 0.25 * widgets::hover(&p, &resp)));
             let label = project.patterns.get(self.session.pattern).map_or("", |pat| pat.name.as_str());
-            p.with_clip_rect(name.shrink2(vec2(6.0, 0.0))).text(name.right_center() - vec2(9.0, 0.0), Align2::RIGHT_CENTER, label, t::display(18.0), t::TEXT());
+            p.with_clip_rect(name.shrink2(vec2(6.0, 0.0))).text(name.right_center() - vec2(9.0, 0.0), Align2::RIGHT_CENTER, label, t::display(21.0), t::TEXT());
             widgets::access(self, ui, resp.id, |node| {
                 node.set_role(egui::accesskit::Role::ComboBox);
                 node.set_value(label);
@@ -1888,12 +1990,12 @@ impl LoopcraftApp {
                 ("view.browser", Icon::Browser, v.browser, "View browser"),
                 ("view.pluginPicker", Icon::Plug, v.tools.picker.is_some(), "Plugin picker"),
             ] {
-                // Flat, an open window lights its key's glyph, not the key: there are often several.
-                let (lit, glyph_color) = if t::flat() { (false, if open { t::ACCENT() } else { t::KNOB_MARK() }) } else { (open, t::KNOB_MARK()) };
-                let resp = widgets::icon_button(self, ui, id, row.key(), glyph, lit, glyph_color, &widgets::shortcut_hint(label, id));
+                // An open window lights its key's glyph, not the key: there are often several.
+                let glyph_color = if open { t::ACCENT() } else { t::KNOB_MARK() };
+                let resp = widgets::icon_button(self, ui, id, row.key(), glyph, false, glyph_color, &widgets::shortcut_hint(label, id));
                 widgets::access(self, ui, resp.id, |node| node.set_toggled(open.into()));
                 if resp.clicked() {
-                    self.exec(id, json!({}));
+                    self.invoke(id);
                 }
             }
         }
@@ -1938,11 +2040,11 @@ impl LoopcraftApp {
         p.text(load.right_bottom() + vec2(-8.0, -4.0), Align2::RIGHT_BOTTOM, format!("{rate} Hz"), t::font(11.0), t::TEXT_DIM());
     }
 
-    /// A panel's body, and its tools in its title bar (`ui` has both: the bar is its top
-    /// [`PANEL_HEADER`], the room for tools in it `self.dock.bar`).
+    /// A panel's body, and its tools in its title bar (`ui` has both: the bar is its top, the
+    /// room for tools in it `self.dock.bar`).
     fn show_panel(&mut self, panel: Panel, ui: &mut egui::Ui) {
         let whole = ui.max_rect();
-        let body = whole.with_min_y(whole.top() + PANEL_HEADER);
+        let body = whole.with_min_y(self.dock.bar.bottom());
         let below = |ui: &mut egui::Ui| ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("body"));
         match panel {
             // These two lay out their tool strips themselves: the piano roll's wraps under the bar.
@@ -1998,24 +2100,21 @@ impl LoopcraftApp {
     }
 
     /// A panel, docked or floating, in `rect`: its title bar (the panel's own tools, its title
-    /// and tabs, the keys that float and close it) over its body.
-    fn panel(&mut self, ui: &mut egui::Ui, rect: Rect, tabs: &[Panel], active: Panel) {
+    /// and tabs, its window keys) over its `body` (none while it is folded). Returns whether its
+    /// title was double-clicked.
+    fn panel(&mut self, ui: &mut egui::Ui, rect: Rect, tabs: &[Panel], active: Panel, body: bool) -> bool {
         self.focus.panel();
         // Ctrl+F6 lands on the tab that is shown, not on the first of them nor on the tools before it.
         let entered = self.focus.take_entry();
-        let header = Rect::from_min_size(rect.min, vec2(rect.width(), PANEL_HEADER));
+        let header = Rect::from_min_size(rect.min, vec2(rect.width(), active.header_h()));
         let p = ui.painter().with_clip_rect(header);
-        if t::flat() {
-            p.rect_filled(header, egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, t::WINDOW_TITLE());
-        } else {
-            widgets::shade(&p, header, widgets::tint(t::WINDOW_TITLE(), 0.12), widgets::tint(t::WINDOW_TITLE(), -0.1));
-            p.line_segment([header.left_top() + vec2(0.0, 0.5), header.right_top() + vec2(0.0, 0.5)], t::line(egui::Color32::from_white_alpha(38)));
-        }
+        p.rect_filled(header, egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, t::WINDOW_TITLE());
         p.line_segment([header.left_bottom() - vec2(0.0, 0.5), header.right_bottom() - vec2(0.0, 0.5)], t::line(t::BORDER()));
         // The tools go between the left end and the window keys, leaving the title room for the
         // names of the tabs.
-        let names: f32 = tabs.iter().map(|tab| p.layout_no_wrap(tab.title().to_string(), t::display(16.0), t::TEXT()).size().x + 18.0).sum();
-        self.dock.bar = Rect::from_min_max(header.min + vec2(6.0, 0.0), pos2(header.right() - 46.0, header.bottom()));
+        let names: f32 = tabs.iter().map(|tab| p.layout_no_wrap(tab.title().to_string(), t::display(17.0), t::TEXT()).size().x + 18.0).sum();
+        let keys = if self.session.view.layout == Layout::Windows { 66.0 } else { 46.0 };
+        self.dock.bar = Rect::from_min_max(header.min + vec2(6.0, 0.0), pos2(header.right() - keys, header.bottom()));
         self.dock.title_min = names;
         // The title is laid out first, where the tools left it room the frame before: to the
         // keyboard the tab comes first, then the window keys, the tools and the body.
@@ -2023,21 +2122,25 @@ impl LoopcraftApp {
         let kept = egui::Id::new(("panel.title", active.id()));
         let (left, right) = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(kept)).unwrap_or_default();
         self.dock.tools_end(bar.left() + left, bar.right() - right);
-        self.panel_title(ui, header, tabs, active, entered);
+        let flip = self.panel_title(ui, header, tabs, active, entered);
         self.dock.tools_end(bar.left(), bar.right());
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("dock", active.id())));
-        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(if body { rect } else { header }).id_salt(("dock", active.id())));
+        child.set_clip_rect(child.max_rect().intersect(ui.clip_rect()));
         self.show_panel(active, &mut child);
         let room = (self.dock.title.left() - bar.left(), bar.right() - self.dock.title.right());
         if room != (left, right) {
             ui.ctx().data_mut(|d| d.insert_temp(kept, room));
             ui.ctx().request_repaint();
         }
+        flip
     }
 
     /// The title bar's lettering and keys: the tab of each panel docked here (the one in front
-    /// first, with where it is as a trail of chevrons), then float or dock, and close.
-    fn panel_title(&mut self, ui: &egui::Ui, header: Rect, tabs: &[Panel], active: Panel, entered: bool) {
+    /// first, with where it is as a trail of chevrons), then the window keys: in the windows
+    /// layout minimise, maximise or float, and close; tiled, float or dock, and close. Returns
+    /// whether the title was double-clicked.
+    fn panel_title(&mut self, ui: &egui::Ui, header: Rect, tabs: &[Panel], active: Panel, entered: bool) -> bool {
+        let mut flip = false;
         let room = self.dock.title.intersect(header);
         let p = ui.painter().with_clip_rect(room);
         let mut x = room.left() + 8.0;
@@ -2047,7 +2150,7 @@ impl LoopcraftApp {
             let parts = if front { self.crumbs(tab) } else { vec![tab.title().to_string()] };
             let start = x;
             for part in &parts {
-                let galley = p.layout_no_wrap(part.clone(), t::display(16.0), if front { t::TEXT() } else { t::TEXT_DIM() });
+                let galley = p.layout_no_wrap(part.clone(), t::display(17.0), if front { t::TEXT() } else { t::TEXT_DIM() });
                 let width = galley.size().x;
                 p.galley(pos2(x, header.center().y - galley.size().y / 2.0), galley, t::TEXT());
                 x += width;
@@ -2080,20 +2183,32 @@ impl LoopcraftApp {
             if resp.clicked() {
                 self.dock.top_tab = tab;
             }
+            flip |= resp.double_clicked() && front;
             x += 10.0;
         }
         let p = ui.painter().with_clip_rect(header);
         let floating = *self.floating(active);
-        for (i, (what, hint)) in
-            [("close", "Close this window"), ("float", if floating { "Dock this window" } else { "Float this window" })].into_iter().enumerate()
-        {
+        let windows = self.session.view.layout == Layout::Windows;
+        let float = match (windows, floating) {
+            (true, true) => "Maximise this window in the workspace",
+            (false, true) => "Dock this window",
+            (_, false) => "Float this window",
+        };
+        let keys = [("close", "Close this window"), ("float", float), ("minimize", "Minimise this window to its title bar, or restore it")];
+        for (i, (what, hint)) in keys.into_iter().take(if windows { 3 } else { 2 }).enumerate() {
             // The marks are small; what answers to the pointer is all the room there is between them.
             let r = Rect::from_center_size(pos2(header.right() - 13.0 - 20.0 * i as f32, header.center().y), egui::Vec2::splat(widgets::MIN_HIT));
             let resp = widgets::hit(self, ui, &format!("panel.{}.{what}", active.id()), r, Sense::click(), hint);
             widgets::access(self, ui, resp.id, |node| node.set_label(format!("{} {}", hint.trim_end_matches(" this window"), active.title())));
             let stroke = egui::Stroke::new(1.3, if resp.hovered() { t::TEXT() } else { t::TEXT_DIM() });
             let c = r.center();
-            if i == 0 {
+            if i == 2 {
+                p.line_segment([c + vec2(-4.0, 0.0), c + vec2(4.0, 0.0)], stroke);
+                if resp.clicked() {
+                    let folded = &mut self.win_frame(active).minimised;
+                    *folded = !*folded;
+                }
+            } else if i == 0 {
                 p.line_segment([c + vec2(-4.0, -4.0), c + vec2(4.0, 4.0)], stroke);
                 p.line_segment([c + vec2(-4.0, 4.0), c + vec2(4.0, -4.0)], stroke);
                 if resp.clicked() {
@@ -2104,45 +2219,34 @@ impl LoopcraftApp {
                 p.rect_stroke(Rect::from_center_size(c + vec2(-1.5, 1.5), vec2(7.0, 7.0)), 1.0, stroke, egui::StrokeKind::Middle);
                 if resp.clicked() {
                     *self.floating(active) = !floating;
+                    self.win_frame(active).minimised = false;
                 }
             }
         }
+        flip
     }
 
     /// A docked panel: frame, title bar and body laid into `rect`, so it follows the window size.
     fn docked(&mut self, ui: &mut egui::Ui, rect: Rect, tabs: &[Panel], active: Panel) {
         let radius = 4.0;
-        if !t::flat() {
-            for (grow, alpha) in [(4.0, 14), (2.5, 22), (1.0, 34)] {
-                ui.painter().rect_filled(rect.expand(grow).translate(vec2(0.0, 2.0)), radius + grow, egui::Color32::from_black_alpha(alpha));
-            }
-        }
         ui.painter().rect_filled(rect, radius, t::WINDOW());
         let mut framed = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         // The corners are the frame's: what is drawn inside keeps to them.
         framed.set_clip_rect(rect.shrink(1.0).intersect(ui.clip_rect()));
-        self.panel(&mut framed, rect.shrink(1.0), tabs, active);
+        self.panel(&mut framed, rect.shrink(1.0), tabs, active, true);
         ui.painter().rect_stroke(rect, radius, t::line(t::BORDER()), egui::StrokeKind::Inside);
     }
 
-    /// Lays the open windows out like a workstation desk: the channel rack over the mixer on the
-    /// left, the playlist (and piano roll, as tabs) filling the right. Everything follows the app
-    /// window as it resizes; a panel can be floated and docked again from its header.
-    fn windows(&mut self, ui: &mut egui::Ui, ws: Rect) {
-        let ctx = ui.ctx().clone();
-        let view = self.session.view.clone();
+    /// The tiled layout: the channel rack over the mixer on the left, the playlist (and piano
+    /// roll, as tabs) filling the right, each following the app window as it resizes. A window
+    /// that floats is left to [`Self::window`].
+    fn tiled(&mut self, ui: &mut egui::Ui, ws: Rect, open: impl Fn(Panel) -> bool) {
         // A window that was just opened comes to the front of its tab group.
-        if view.piano_roll && !self.dock.was_open[Panel::PianoRoll as usize] {
+        if open(Panel::PianoRoll) && !self.dock.was_open[Panel::PianoRoll as usize] {
             self.dock.top_tab = Panel::PianoRoll;
-        } else if view.playlist && !self.dock.was_open[Panel::Playlist as usize] {
+        } else if open(Panel::Playlist) && !self.dock.was_open[Panel::Playlist as usize] {
             self.dock.top_tab = Panel::Playlist;
         }
-        let open = |p: Panel| match p {
-            Panel::Playlist => view.playlist,
-            Panel::PianoRoll => view.piano_roll,
-            Panel::Rack => view.channel_rack,
-            Panel::Mixer => view.mixer,
-        };
         for p in Panel::ALL {
             self.dock.was_open[p as usize] = open(p);
         }
@@ -2161,7 +2265,7 @@ impl LoopcraftApp {
                 let handle = Rect::from_min_max(pos2(l.right(), area.top()), pos2(l.right() + GAP, area.bottom()));
                 let resp = widgets::hit(self, ui, "dock.split", handle, Sense::drag(), "Drag to resize the panels");
                 if resp.hovered() || resp.dragged() {
-                    ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                     ui.painter().rect_filled(handle.shrink2(vec2(1.5, 0.0)), 1.0, t::ACCENT().gamma_multiply(0.6));
                 }
                 if resp.dragged() {
@@ -2177,7 +2281,7 @@ impl LoopcraftApp {
             match (rack, mixer) {
                 (true, true) => {
                     // The rack takes the height its channels need, up to 55% of the column.
-                    let wanted = rack::height(&self.session, ui.ctx()) + PANEL_HEADER;
+                    let wanted = rack::height(&self.session, ui.ctx()) + Panel::Rack.header_h();
                     let (top, bottom) = side.split_top_bottom_at_y(side.top() + wanted.min(side.height() * 0.55));
                     self.docked(ui, top, &[Panel::Rack], Panel::Rack);
                     self.docked(ui, Rect::from_min_max(bottom.min + vec2(0.0, GAP), bottom.max), &[Panel::Mixer], Panel::Mixer);
@@ -2190,41 +2294,195 @@ impl LoopcraftApp {
             let active = if main.contains(&self.dock.top_tab) { self.dock.top_tab } else { main.first().copied().unwrap_or(Panel::Playlist) };
             self.docked(ui, rest, &main, active);
         }
+    }
+
+    /// Where a floating window's rect may go in the workspace `ws`: its left edge in it and at
+    /// least 100 points of it in sight at the right, its top in it and 30 points above the foot.
+    fn held(rect: Rect, ws: Rect) -> Rect {
+        let x = rect.left().clamp(ws.left(), (ws.right() - 100.0).max(ws.left()));
+        let y = rect.top().clamp(ws.top(), (ws.bottom() - 30.0).max(ws.top()));
+        Rect::from_min_size(pos2(x, y), rect.size())
+    }
+
+    /// Opens the workspace window of `panel` (unfolded) and brings it to the front.
+    pub(crate) fn show_window(&mut self, panel: Panel) {
+        *self.panel_open(panel) = true;
+        self.win_frame(panel).minimised = false;
+        self.dock.raise = Some(panel);
+        self.dock.bring_forward(panel);
+        if panel == Panel::PianoRoll || panel == Panel::Playlist {
+            self.dock.top_tab = panel;
+        }
+    }
+
+    /// The frame of a workspace window: where it floats and whether it is folded.
+    pub(crate) fn win_frame(&mut self, panel: Panel) -> &mut views::Frame {
+        let frames = &mut self.session.view.frames;
+        match panel {
+            Panel::Playlist => &mut frames.playlist,
+            Panel::PianoRoll => &mut frames.piano_roll,
+            Panel::Rack => &mut frames.channel_rack,
+            Panel::Mixer => &mut frames.mixer,
+        }
+    }
+
+    /// A workspace window over the workspace `ws`: `maximised` it fills it (no frame, no edges),
+    /// else it floats where it was left, framed. Minimised, it is folded to its title bar in
+    /// place. Only its title bar drags it, and a double-click there maximises it or lets it float
+    /// again; its edges and corners resize it. A press anywhere in it brings it to the front.
+    fn window(&mut self, ctx: &egui::Context, ws: Rect, panel: Panel, maximised: bool) {
+        let frame = *self.win_frame(panel);
+        // Where it starts out, in a workspace smaller than that of a 1920 by 1080 window, in
+        // proportion; and never larger than the workspace.
+        let k = (ws.size() / vec2(1711.0, 997.0)).min(egui::Vec2::splat(1.0));
+        let home = panel.home();
+        let home = Rect::from_min_size(ws.min + home.min.to_vec2() * k, panel.fit(home.size() * k));
+        let kept = frame.rect.map_or(home, |[x, y, w, h]| Rect::from_min_size(ws.min + vec2(x, y), vec2(w, h)));
+        let floated = Self::held(Rect::from_min_size(kept.min, kept.size().min(ws.size()).max(egui::Vec2::splat(GRIP * 8.0))), ws);
+        let inset = if maximised { egui::Margin::ZERO } else { FRAME };
+        let bar = f32::from(inset.top) + panel.header_h();
+        let mut rect = if maximised { ws } else { floated };
+        if frame.minimised {
+            rect.set_height(bar + f32::from(inset.bottom).min(2.0));
+        }
+        let grip = if maximised || frame.minimised { 0.0 } else { GRIP };
+        let layer = panel.layer();
+        if self.dock.raise == Some(panel) {
+            ctx.move_to_top(layer);
+        }
+        let mut moved: Option<Rect> = None;
+        let mut flip = false;
+        egui::Area::new(layer.id).order(egui::Order::Middle).fixed_pos(rect.min - egui::Vec2::splat(grip)).constrain(false).show(ctx, |ui| {
+            let (outer, _) = ui.allocate_exact_size(rect.size() + egui::Vec2::splat(2.0 * grip), Sense::hover());
+            let rect = outer.shrink(grip);
+            if let Some(at) = ui.input(|i| i.pointer.any_pressed().then_some(i.pointer.interact_pos()).flatten())
+                && ctx.layer_id_at(at) == Some(layer)
+            {
+                self.dock.bring_forward(panel);
+            }
+            let radius = if maximised { 0.0 } else { t::RADIUS_PANEL };
+            if !maximised {
+                ui.painter().add(ui.style().visuals.window_shadow.as_shape(rect, radius));
+            }
+            ui.painter().rect_filled(rect, radius, if maximised { t::WINDOW() } else { t::WINDOW_TITLE() });
+            // The title bar takes the drag and the double-click; the keys on it take their clicks.
+            let strip = Rect::from_min_size(rect.min, vec2(rect.width(), bar));
+            let id = format!("panel.{}.titlebar", panel.id());
+            self.register_in(ui, &id, strip);
+            let grab = ui.interact(strip, egui::Id::new(&id), Sense::click_and_drag());
+            let foot = if frame.minimised { 0.0 } else { f32::from(inset.bottom) };
+            let inner = Rect::from_min_max(rect.min + vec2(f32::from(inset.left), f32::from(inset.top)), rect.max - vec2(f32::from(inset.right), foot));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).id_salt(("window", panel.id())));
+            child.set_clip_rect(inner.intersect(ui.clip_rect()));
+            flip = self.panel(&mut child, inner, &[panel], panel, !frame.minimised) || grab.double_clicked();
+            if !maximised {
+                ui.painter().rect_stroke(rect, radius, t::line(t::BORDER()), egui::StrokeKind::Inside);
+            }
+            if grab.dragged() && !maximised && !flip {
+                moved = Some(floated.translate(grab.drag_delta()));
+            }
+            if grip > 0.0 {
+                moved = self.edges(ui, panel, rect).or(moved);
+            }
+        });
+        if flip {
+            *self.floating(panel) = maximised;
+            self.win_frame(panel).minimised = false;
+        }
+        if let Some(to) = moved {
+            let to = Self::held(to, ws).translate(-ws.min.to_vec2());
+            self.win_frame(panel).rect = Some([to.left(), to.top(), to.width(), to.height()]);
+        }
+    }
+
+    /// The edges and corners of a floating window, which resize it: its new rect while one is
+    /// dragged. Each edge answers a little outside the window and a little inside; the one
+    /// opposite stays put. A window is no smaller than its panel allows, and the channel rack
+    /// takes whole steps and rows.
+    fn edges(&mut self, ui: &egui::Ui, panel: Panel, rect: Rect) -> Option<Rect> {
+        use egui::CursorIcon as C;
+        const IN: f32 = 2.0;
+        const CORNER: f32 = 8.0;
+        // Which edges a zone moves (left, top, right, bottom), and its pointer.
+        let zones = [
+            ("w", [true, false, false, false], C::ResizeHorizontal),
+            ("e", [false, false, true, false], C::ResizeHorizontal),
+            ("n", [false, true, false, false], C::ResizeVertical),
+            ("s", [false, false, false, true], C::ResizeVertical),
+            ("nw", [true, true, false, false], C::ResizeNwSe),
+            ("se", [false, false, true, true], C::ResizeNwSe),
+            ("ne", [false, true, true, false], C::ResizeNeSw),
+            ("sw", [true, false, false, true], C::ResizeNeSw),
+        ];
+        let mut resized = None;
+        for (name, [left, top, right, bottom], cursor) in zones {
+            let reach = if name.len() == 2 { CORNER } else { IN };
+            let span = |lo: bool, hi: bool, a: f32, b: f32| match (lo, hi) {
+                (true, _) => a - GRIP..=a + reach,
+                (_, true) => b - reach..=b + GRIP,
+                _ => a + CORNER..=b - CORNER,
+            };
+            let zone = Rect::from_x_y_ranges(span(left, right, rect.left(), rect.right()), span(top, bottom, rect.top(), rect.bottom()));
+            let resp = ui.interact(zone, egui::Id::new(("window.edge", panel.id(), name)), Sense::drag());
+            if resp.hovered() || resp.dragged() {
+                ui.ctx().set_cursor_icon(cursor);
+            }
+            if resp.dragged() {
+                let d = resp.drag_delta();
+                let mut to = rect;
+                (to.min.x, to.min.y) = (to.min.x + if left { d.x } else { 0.0 }, to.min.y + if top { d.y } else { 0.0 });
+                (to.max.x, to.max.y) = (to.max.x + if right { d.x } else { 0.0 }, to.max.y + if bottom { d.y } else { 0.0 });
+                let size = panel.fit(to.size());
+                // The edge that moved gives way; the one opposite stays where it was.
+                if left {
+                    to.min.x = to.max.x - size.x;
+                } else {
+                    to.max.x = to.min.x + size.x;
+                }
+                if top {
+                    to.min.y = to.max.y - size.y;
+                } else {
+                    to.max.y = to.min.y + size.y;
+                }
+                resized = Some(to);
+            }
+        }
+        resized
+    }
+
+    /// The workspace windows in the layout the view asks for (see [`Layout`]), then the tool
+    /// windows over them.
+    fn windows(&mut self, ui: &mut egui::Ui, ws: Rect) {
+        let ctx = ui.ctx().clone();
+        let view = self.session.view.clone();
+        let open = |p: Panel| match p {
+            Panel::Playlist => view.playlist,
+            Panel::PianoRoll => view.piano_roll,
+            Panel::Rack => view.channel_rack,
+            Panel::Mixer => view.mixer,
+        };
+        let tiled = view.layout == Layout::Tiled;
+        // (As the frame began: a window floated or docked this frame moves in the next.)
+        let floating = Panel::ALL.map(|p| *self.floating(p));
+        if tiled {
+            self.tiled(ui, ws, open);
+        }
+        // The windows that are open, back to front: one just opened comes to the front.
+        self.dock.order.retain(|p| open(*p));
+        let opened: Vec<Panel> = Panel::ALL.into_iter().filter(|p| open(*p) && !self.dock.order.contains(p)).collect();
+        self.dock.order.extend(opened);
+        for panel in [Panel::Playlist, Panel::Mixer, Panel::PianoRoll, Panel::Rack] {
+            if open(panel) && (!tiled || floating[panel as usize]) {
+                self.window(&ctx, ws, panel, !tiled && !floating[panel as usize]);
+            }
+        }
+        self.dock.raise = None;
 
         let frame = egui::Frame::new()
             .fill(t::WINDOW())
             .stroke(t::line(t::BORDER()))
-            .corner_radius(t::radius_panel() as u8)
+            .corner_radius(t::RADIUS_PANEL as u8)
             .shadow(ctx.global_style().visuals.window_shadow);
-        // A floating panel sits inset in its frame, in the colour of its title bar, when the theme is flat.
-        let inset = if t::flat() { egui::Margin { left: 7, right: 7, top: 5, bottom: 7 } } else { egui::Margin::ZERO };
-        let panel_frame = frame.inner_margin(inset).fill(if t::flat() { t::WINDOW_TITLE() } else { t::WINDOW() });
-        for (n, panel) in Panel::ALL.into_iter().enumerate().filter(|(_, p)| open(*p) && floating[*p as usize]) {
-            let id = egui::Id::new(("float", panel.id()));
-            // Each starts a step further across the desk, so that one floated after another does not cover it.
-            let center = ws.center() + vec2(28.0, 28.0) * (n as f32 - 1.5);
-            let mut window = egui::Window::new(panel.title())
-                .id(id)
-                .title_bar(false)
-                .default_rect(Rect::from_center_size(center, vec2((ws.width() * 0.6).max(420.0), (ws.height() * 0.6).max(280.0))))
-                // Like any desk, windows may hang off the edge of the workspace.
-                .constrain(false)
-                .min_size([320.0, 180.0])
-                .frame(panel_frame);
-            // As long as enough of the header stays on it to take hold of, also once the app window has shrunk.
-            if let Some(at) = ctx.memory(|m| m.area_rect(id)) {
-                const HOLD: f32 = 120.0;
-                let x = at.left().clamp(ws.left() + HOLD - at.width().max(HOLD), (ws.right() - HOLD).max(ws.left()));
-                let held = pos2(x, at.top().clamp(ws.top(), (ws.bottom() - PANEL_HEADER * 1.5).max(ws.top())));
-                if held != at.min {
-                    window = window.current_pos(held);
-                }
-            }
-            window.show(&ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-                self.panel(ui, rect, &[panel], panel);
-            });
-        }
         plugin::show_windows(self, &ctx, ws, frame);
         settings::show(self, &ctx, ws, frame);
         export::show(self, &ctx, ws, frame);
@@ -2253,11 +2511,23 @@ impl LoopcraftApp {
         // First, as it is the first thing read: the keyboard walks the controls in the order they are laid out.
         self.toolbar(ui, bar);
         if self.session.view.browser {
-            let (side, rest) = ws.split_left_right_at_x(ws.left() + t::BROWSER_W);
+            // The browser, then its splitter: 6 points with a dark line down its right side.
+            let width = self.dock.browser_w.clamp(150.0, (ws.width() * 0.5).max(150.0));
+            let (side, rest) = ws.split_left_right_at_x(ws.left() + width);
+            let (side, split) = side.split_left_right_at_x(side.right() - 6.0);
             ws = rest;
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(side));
             self.focus.panel();
             browser::show(self, &mut child, side);
+            let resp = widgets::hit(self, ui, "dock.browser", split, Sense::drag(), "Drag to resize the browser");
+            ui.painter().rect_filled(split, 0.0, t::WORKSPACE());
+            ui.painter().rect_filled(Rect::from_min_max(pos2(split.right() - 2.0, split.top()), split.max), 0.0, t::BORDER());
+            if resp.hovered() || resp.dragged() {
+                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if resp.dragged() {
+                self.dock.browser_w = width + resp.drag_delta().x;
+            }
         }
         self.dropped_files(&ctx);
         // File > Exit run as a command from outside (`invoke` has seen to its own): it gets the
@@ -2418,12 +2688,11 @@ mod tests {
     fn charcoal_is_the_default_theme_and_every_theme_draws_the_whole_desk() {
         use loopcraft_engine::Theme;
         assert_eq!((Session::default().view.theme, loopcraft_engine::prefs::Prefs::default().theme), (Theme::Charcoal, Theme::Charcoal));
-        for theme in [Theme::Charcoal, Theme::Slate, Theme::Dark, Theme::Light] {
+        for theme in Theme::ALL {
             let mut session = Session::default();
             session.view.theme = theme;
             // Every docked panel, and a floating one: their title bars carry their tools.
-            session.view.piano_roll = true;
-            session.view.floating.mixer = true;
+            (session.view.piano_roll, session.view.mixer, session.view.floating.mixer) = (true, true, true);
             let mut h =
                 egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 900.0)).build_eframe(move |_| LoopcraftApp::new(session).with_custom_chrome());
             h.run_steps(4);
@@ -2434,6 +2703,22 @@ mod tests {
             {
                 assert!(drawn(id), "{theme:?}: {id} is not drawn");
             }
+        }
+    }
+
+    #[test]
+    fn the_tempo_well_holds_the_widest_tempo_with_room_for_its_marks() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        }
+        let well = Rect::from_min_size(pos2(100.0, 4.0), vec2(tempo_width(&ctx), 34.0));
+        for tempo in [999.999, 126.0, 60.5, 10.0] {
+            let (whole, fraction) = tempo_lettering(&ctx, tempo);
+            let (a, b) = tempo_places(well, whole.size(), fraction.size());
+            let room = well.with_max_x(well.right() - TEMPO_ARROWS);
+            assert!(room.contains_rect(a.union(b)), "{tempo}: {:?} is not inside {room:?}", a.union(b));
         }
     }
 

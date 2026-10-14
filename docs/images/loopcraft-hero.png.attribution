@@ -1,5 +1,5 @@
 asset:        loopcraft-hero.png
-title:        LoopCraft with the built-in demo song "First Light": browser, playlist, channel rack and mixer
+title:        LoopCraft with the built-in demo song "First Light": the browser, the playlist and the channel rack floating over it
 author:       LoopCraft contributors
 source:       original work (headless render of LoopCraft's own UI: cargo run -p loopcraft-ui-egui --example snapshot)
 license:      MIT OR Apache-2.0

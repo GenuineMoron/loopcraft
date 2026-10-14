@@ -167,8 +167,8 @@ fn main() -> eframe::Result {
             // Wayland and X11 match the window to packaging/linux/ai.storyteller.loopcraft.desktop by this id.
             .with_app_id("ai.storyteller.loopcraft")
             .with_icon(app_icon())
-            .with_inner_size([1600.0, 900.0])
-            .with_min_inner_size([900.0, 560.0])
+            .with_inner_size([1920.0, 1080.0])
+            .with_min_inner_size([1024.0, 600.0])
             .with_decorations(!CUSTOM_CHROME),
         ..Default::default()
     };

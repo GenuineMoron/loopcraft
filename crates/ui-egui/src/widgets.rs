@@ -1,9 +1,8 @@
 //! Custom-painted controls. Every one goes through [`hit`], which registers the control's
 //! automation id (so agents can find and click it) and its hint-bar text. The painting helpers
-//! ([`raised`], [`sunken`], [`shade`]) give controls their depth: a top-lit gradient, a highlight
-//! along the upper edge and a dark outline for things that stand out; an inner shadow for things
-//! set into the panel. In a flat theme ([`t::flat`], Charcoal) the same helpers draw rounded faces
-//! with a hairline edge, and only what is on is lit, in the accent ([`lit`]).
+//! draw them flat: a key ([`raised`]) is a rounded face with a hairline just inside its edge, a
+//! well ([`sunken`]) a fill with an outline a little darker, and only what is on is lit, in the
+//! accent, lighter towards the top ([`lit`]).
 
 use egui::accesskit::{Node, Role};
 use egui::{Align2, Color32, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -274,10 +273,10 @@ pub fn shade(p: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
     p.add(shade_shape(rect, top, bottom));
 }
 
-/// The corner of a flat face that `radius` asks for: a key's or a small part's, never more than
-/// half the face.
-fn flat_radius(rect: Rect, radius: f32) -> f32 {
-    (if radius >= 3.0 { t::radius() } else { t::radius_small() }).min(rect.width().min(rect.height()) / 2.0)
+/// The corner of a face that `radius` asks for: a key's (3 and over) or a small part's, never
+/// more than half the face.
+fn corner(rect: Rect, radius: f32) -> f32 {
+    (if radius >= 3.0 { t::RADIUS } else { t::RADIUS_SMALL }).min(rect.width().min(rect.height()) / 2.0)
 }
 
 /// A rounded face shading from `top` to `bottom`: solid corners, the gradient between them.
@@ -296,62 +295,24 @@ pub fn accent_light() -> Color32 {
     tint(t::ACCENT(), 0.5)
 }
 
-/// A face that is on: flat, the accent, lighter towards the top, and lighter still under the
-/// pointer; in the tactile themes, an accent key.
+/// A face that is on: the accent, lighter towards the top, and lighter still under the pointer.
 pub fn lit(p: &egui::Painter, rect: Rect, radius: f32, near: f32) {
-    if !t::flat() {
-        raised(p, rect, radius, tint(t::ACCENT(), 0.14 * near), false);
-        return;
-    }
     let (main, light) = (t::ACCENT(), accent_light());
     let top = mix(mix(light, main, 0.45), light, near);
-    gradient(p, rect, flat_radius(rect, radius), top, mix(main, light, 0.35 * near));
+    gradient(p, rect, corner(rect, radius), top, mix(main, light, 0.35 * near));
 }
 
-/// A key standing out of the panel, the way hardware buttons do: a contact shadow underneath,
-/// a dark seam around it, a face lit from above with a bright upper edge and a shaded lower one.
-/// `pressed` pushes it in: the shadow goes and the light reverses. Flat (Charcoal), it is a
-/// rounded face with a hairline just inside its edge, a shade darker while pressed.
+/// A key: a rounded face with a hairline just inside its edge, a shade darker while `pressed`.
 pub fn raised(p: &egui::Painter, rect: Rect, radius: f32, color: Color32, pressed: bool) {
-    if t::flat() {
-        let (r, face) = (flat_radius(rect, radius), if pressed { tint(color, -0.06) } else { color });
-        p.rect_filled(rect, r, face);
-        p.rect_stroke(rect, r, line(mix(face, t::HAIRLINE(), 0.45)), StrokeKind::Inside);
-        return;
-    }
-    if !pressed {
-        p.rect_filled(rect.translate(vec2(0.0, 1.5)), radius, Color32::from_black_alpha(64));
-    }
-    p.rect_filled(rect, radius, t::BORDER());
-    let face = rect.shrink(1.0);
-    p.rect_filled(face, (radius - 1.0).max(0.0), color);
-    let (top, bottom) = if pressed { (tint(color, -0.26), tint(color, -0.04)) } else { (tint(color, 0.2), tint(color, -0.2)) };
-    let body = face.shrink2(vec2(radius * 0.45, 0.0));
-    if body.height() > 2.0 && body.width() > 1.0 {
-        shade(p, body, top, bottom);
-    }
-    if !pressed && face.height() > 7.0 {
-        let inset = radius * 0.7;
-        p.line_segment([face.left_top() + vec2(inset, 0.5), face.right_top() + vec2(-inset, 0.5)], line(tint(color, 0.42)));
-        p.line_segment([face.left_bottom() + vec2(inset, -0.5), face.right_bottom() + vec2(-inset, -0.5)], line(tint(color, -0.34)));
-    }
+    let (r, face) = (corner(rect, radius), if pressed { tint(color, -0.06) } else { color });
+    p.rect_filled(rect, r, face);
+    p.rect_stroke(rect, r, line(mix(face, t::HAIRLINE(), 0.45)), StrokeKind::Inside);
 }
 
-/// The shapes of a recess cut into the panel: a dark well, the shadow its upper lip casts into
-/// it, a seam, and light catching the lower lip. Flat, a well with an outline a little darker.
+/// The shapes of a well set into the panel: its fill, and an outline a little darker.
 pub fn sunken_shapes(rect: Rect, radius: f32, color: Color32) -> Vec<Shape> {
-    if t::flat() {
-        let r = flat_radius(rect, radius);
-        return vec![Shape::rect_filled(rect, r, color), Shape::rect_stroke(rect, r, line(tint(color, -0.22)), StrokeKind::Inside)];
-    }
-    let inner = rect.shrink(1.0);
-    let lip = Rect::from_min_size(inner.min, vec2(inner.width(), 6.0f32.min(inner.height())));
-    vec![
-        Shape::line_segment([rect.left_bottom() + vec2(radius, 1.0), rect.right_bottom() + vec2(-radius, 1.0)], line(Color32::from_white_alpha(34))),
-        Shape::rect_filled(rect, radius, color),
-        shade_shape(lip.shrink2(vec2(radius * 0.4, 0.0)), Color32::from_black_alpha(120), Color32::TRANSPARENT),
-        Shape::rect_stroke(rect, radius, line(tint(t::BORDER(), -0.25)), StrokeKind::Inside),
-    ]
+    let r = corner(rect, radius);
+    vec![Shape::rect_filled(rect, r, color), Shape::rect_stroke(rect, r, line(tint(color, -0.22)), StrokeKind::Inside)]
 }
 
 /// A recess in the panel (see [`sunken_shapes`]).
@@ -359,19 +320,15 @@ pub fn sunken(p: &egui::Painter, rect: Rect, radius: f32, color: Color32) {
     p.extend(sunken_shapes(rect, radius, color));
 }
 
-/// A rotary knob over a normalised value, drawn as hardware: a shadow on the panel, a bezel lit
-/// from above, a dished cap and a white pointer. Returns the new value while dragged;
-/// double-click resets.
+/// A rotary knob over a normalised value: its travel as a dark ring with the value lit along it
+/// (from the middle when its default is the middle, as a pan's is), round a disc with a pointer.
+/// Returns the new value while dragged; double-click resets.
 pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, default: f32, hint: &str) -> Option<f32> {
     let resp = hit(app, ui, id, rect, Sense::click_and_drag(), hint);
     let p = ui.painter();
     let (c, r) = (rect.center(), rect.width().min(rect.height()) * 0.5 - 1.0);
     let near = hover(p, &resp);
-    if t::flat() {
-        flat_knob(p, c, r, value, (default - 0.5).abs() < 1e-3, near);
-    } else {
-        tactile_knob(p, c, r, value, near);
-    }
+    knob_face(p, c, r, value, (default - 0.5).abs() < 1e-3, near);
     access(app, ui, resp.id, |node| focus::slider(node, value, None));
     if resp.double_clicked() {
         return Some(default);
@@ -395,9 +352,8 @@ fn arc(c: Pos2, radius: f32, from: f32, to: f32, stroke: Stroke) -> Shape {
     Shape::line((0..=steps).map(|i| travel(c, radius, from + (to - from) * i as f32 / steps as f32)).collect(), stroke)
 }
 
-/// A flat knob: its travel as a dark ring with the value lit along it (from the middle when it
-/// is `bipolar`), round a disc with a pointer.
-fn flat_knob(p: &egui::Painter, c: Pos2, r: f32, value: f32, bipolar: bool, near: f32) {
+/// The knob's drawing, `r` round `c`, the pointer `near` it (0..1).
+fn knob_face(p: &egui::Painter, c: Pos2, r: f32, value: f32, bipolar: bool, near: f32) {
     let w = (r * 0.16).clamp(1.6, 2.6);
     p.add(arc(c, r - w / 2.0, 0.0, 1.0, Stroke::new(w, tint(t::TOOLBAR_LINE(), -0.1))));
     let from = if bipolar { 0.5 } else { 0.0 };
@@ -412,30 +368,8 @@ fn flat_knob(p: &egui::Painter, c: Pos2, r: f32, value: f32, bipolar: bool, near
     p.line_segment([travel(c, disc * 0.25, value), travel(c, disc - 1.5, value)], pointer);
 }
 
-/// A knob drawn as hardware: a shadow on the panel, a bezel lit from above, a dished cap and a
-/// white pointer; its travel lights as an arc round the bezel while the pointer is on it.
-fn tactile_knob(p: &egui::Painter, c: Pos2, r: f32, value: f32, near: f32) {
-    let body = tint(t::KNOB(), 0.16 * near);
-    p.circle_filled(c + vec2(0.0, 2.0), r + 0.5, Color32::from_black_alpha(85));
-    p.circle_filled(c, r, t::BORDER());
-    // Bezel: bright where the light lands, dark underneath.
-    p.circle_filled(c, r - 1.0, tint(body, -0.38));
-    p.circle_filled(c - vec2(0.0, 0.9), r - 1.3, tint(body, 0.34));
-    // Cap, dished: darker towards the lower rim, a soft sheen above centre.
-    let cap = r - 2.4;
-    p.circle_filled(c, cap, tint(body, -0.16));
-    p.circle_filled(c - vec2(0.0, cap * 0.1), cap * 0.92, body);
-    p.circle_filled(c - vec2(cap * 0.16, cap * 0.3), cap * 0.46, tint(body, 0.12));
-    let (inner, outer) = (travel(c, cap * 0.3, value), travel(c, cap - 0.5, value));
-    p.line_segment([inner + vec2(0.0, 0.8), outer + vec2(0.0, 0.8)], Stroke::new(2.0, Color32::from_black_alpha(90)));
-    p.line_segment([inner, outer], Stroke::new(1.8, t::KNOB_MARK()));
-    if near > 0.02 {
-        p.add(arc(c, r + 1.5, 0.0, value, Stroke::new(1.5, t::ACCENT().gamma_multiply(near))));
-    }
-}
-
-/// Paints an indicator lamp set into the panel: a socket whose lower lip catches the light, and
-/// a lens that glows and shows a highlight when lit.
+/// Paints an indicator lamp: a small rounded square, a dark rim and inside it the colour, lighter
+/// at the top, or the unlit tone.
 pub fn light(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, on: bool) {
     lamp(p, center, radius, color, f32::from(on));
 }
@@ -445,33 +379,16 @@ pub fn lamp(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, level:
     lamp_near(p, center, radius, color, level, 0.0);
 }
 
-/// [`lamp`] with the pointer `near` it (0..1). Flat, a lamp is a small rounded square: a dark rim,
-/// and inside it the colour, lighter at the top, or the unlit tone.
+/// [`lamp`] with the pointer `near` it (0..1): the rim lightens.
 fn lamp_near(p: &egui::Painter, center: Pos2, radius: f32, color: Color32, level: f32, near: f32) {
-    if t::flat() {
-        let outer = Rect::from_center_size(center, egui::Vec2::splat(radius * 2.0 + 2.0));
-        let corner = (radius * 0.45).max(2.0);
-        p.rect_filled(outer, corner, mix(tint(t::TOOLBAR_LINE(), -0.2), tint(t::HAIRLINE(), 0.15), near));
-        let (off, level) = (t::LED_OFF(), level.clamp(0.0, 1.0));
-        gradient(p, outer.shrink(1.0), corner - 1.0, mix(off, tint(color, 0.45), level), mix(off, color, level));
-        return;
-    }
-    p.circle_filled(center + vec2(0.0, 0.9), radius + 2.0, Color32::from_white_alpha(36));
-    p.circle_filled(center, radius + 1.8, tint(t::BORDER(), -0.3));
-    if level > 0.0 {
-        let lens = mix(t::LED_OFF(), color, level);
-        p.circle_filled(center, radius + 4.5, color.gamma_multiply(0.1 * level));
-        p.circle_filled(center, radius + 3.0, color.gamma_multiply(0.14 * level));
-        p.circle_filled(center, radius, tint(lens, -0.18));
-        p.circle_filled(center - vec2(0.0, radius * 0.1), radius * 0.86, lens);
-        p.circle_filled(center - vec2(radius * 0.22, radius * 0.34), radius * 0.36, tint(lens, 0.65 * level));
-    } else {
-        p.circle_filled(center, radius, t::LED_OFF());
-        p.circle_filled(center - vec2(radius * 0.22, radius * 0.34), radius * 0.3, tint(t::LED_OFF(), 0.16));
-    }
+    let outer = Rect::from_center_size(center, egui::Vec2::splat(radius * 2.0 + 2.0));
+    let corner = (radius * 0.45).max(2.0);
+    p.rect_filled(outer, corner, mix(tint(t::TOOLBAR_LINE(), -0.2), tint(t::HAIRLINE(), 0.15), near));
+    let (off, level) = (t::LED_OFF(), level.clamp(0.0, 1.0));
+    gradient(p, outer.shrink(1.0), corner - 1.0, mix(off, tint(color, 0.45), level), mix(off, color, level));
 }
 
-/// A small round on/off light. Returns the click response.
+/// A small on/off light. Returns the click response.
 pub fn led(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, on: bool, hint: &str) -> Response {
     // The lamp is small; what answers to the pointer around it is not.
     let resp = hit(app, ui, id, rect.expand2(((egui::Vec2::splat(MIN_HIT) - rect.size()) / 2.0).max(egui::Vec2::ZERO)), Sense::click(), hint);
@@ -481,11 +398,8 @@ pub fn led(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, on: bool, hint
     });
     let p = ui.painter();
     let radius = rect.width().min(rect.height()) * 0.5 - 2.5;
-    // A ring wakes around the lamp under the pointer; pressing dims it for an instant.
+    // The rim lightens under the pointer; pressing shrinks the lamp for an instant.
     let near = hover(p, &resp);
-    if near > 0.02 && !t::flat() {
-        p.circle_stroke(rect.center(), radius + 3.0, Stroke::new(1.0, t::TEXT().gamma_multiply(0.5 * near)));
-    }
     lamp_near(p, rect.center(), if resp.is_pointer_button_down_on() { radius - 0.7 } else { radius }, t::LED(), f32::from(on), near);
     resp
 }
@@ -587,11 +501,12 @@ pub fn tool_cursor(ui: &Ui, pos: Pos2, tool: Tool) {
 }
 
 /// Paints `icon` to fit `rect`. The transport's play, stop and record are solid; every other
-/// glyph is line art, a stroke of 1.5 px with round ends, drawn in a square from -1 to 1.
+/// glyph is line art with round ends, drawn in a square from -1 to 1.
 pub fn icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
     let (c, s) = (rect.center(), rect.width().min(rect.height()) * 0.5);
     let at = |x: f32, y: f32| pos2(c.x + x * s, c.y + y * s);
-    let stroke = Stroke::new(1.5, color);
+    // Two units of a 24-unit grid, whatever the size, and never thinner than reads.
+    let stroke = Stroke::new((s / 6.0).max(1.1), color);
     let poly = |pts: &[Pos2]| {
         p.add(Shape::convex_polygon(pts.to_vec(), color, Stroke::NONE));
     };
@@ -829,34 +744,28 @@ pub fn hover(p: &egui::Painter, resp: &Response) -> f32 {
     p.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered() || resp.dragged(), t::motion(0.1))
 }
 
-/// A push-button face: raised, brighter under the pointer, pushed in while held; amber when
-/// `active`.
+/// A push-button face: a key going towards the hairline grey under the pointer, a shade darker
+/// while held; lit in the accent when `active`. Returns how near the pointer is.
 pub fn button_face(p: &egui::Painter, rect: Rect, resp: &Response, color: Color32, active: bool) -> f32 {
     // A lit key is a pressed one to a screen reader.
     if active {
         p.ctx().accesskit_node_builder(resp.id, |node| node.set_toggled(true.into()));
     }
     let near = hover(p, resp);
-    if t::flat() {
-        // Lit, the accent; else the face, going towards the hairline grey under the pointer.
-        if active {
-            lit(p, rect, 3.0, near);
-        } else {
-            raised(p, rect, 3.0, mix(color, t::HAIRLINE(), 0.35 * near), resp.is_pointer_button_down_on());
-        }
-        return near;
+    if active {
+        lit(p, rect, 3.0, near);
+    } else {
+        raised(p, rect, 3.0, mix(color, t::HAIRLINE(), 0.35 * near), resp.is_pointer_button_down_on());
     }
-    let color = if active { t::ACCENT() } else { color };
-    raised(p, rect, 3.0, tint(color, 0.14 * near), resp.is_pointer_button_down_on());
     near
 }
 
-/// A toolbar button with an icon: a dark key that lights amber when `active`.
+/// A toolbar button with an icon (two thirds of the key's height): a key that lights when `active`.
 pub fn icon_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph: Icon, active: bool, color: Color32, hint: &str) -> Response {
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
     button_face(p, rect, &resp, t::BUTTON(), active);
-    let glyph_rect = Rect::from_center_size(rect.center(), egui::Vec2::splat(rect.width().min(rect.height()) * if t::flat() { 0.6 } else { 0.56 }))
+    let glyph_rect = Rect::from_center_size(rect.center(), egui::Vec2::splat(rect.width().min(rect.height()) * 2.0 / 3.0))
         .translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
     icon(p, glyph, glyph_rect, if active { t::TEXT_DARK() } else { color });
     resp
@@ -869,7 +778,7 @@ fn bare_face(p: &egui::Painter, rect: Rect, resp: &Response, active: bool) -> f3
         p.ctx().accesskit_node_builder(resp.id, |node| node.set_toggled(true.into()));
         lit(p, rect, 2.0, near);
     } else if near > 0.02 {
-        p.rect_filled(rect, flat_radius(rect, 2.0), t::HAIRLINE().gamma_multiply(0.55 * near));
+        p.rect_filled(rect, corner(rect, 2.0), t::HAIRLINE().gamma_multiply(0.55 * near));
     }
     near
 }
@@ -891,21 +800,20 @@ pub fn bare_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, glyph:
 /// lit while `active`.
 pub fn strip_button(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rect: Rect, glyph: Option<Icon>, active: bool, hint: &str) -> Response {
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
-    // Flat, the strip's keys are their glyphs until the pointer comes or they light.
-    let near = if t::flat() { bare_face(p, rect, &resp, active) } else { button_face(p, rect, &resp, t::BUTTON(), active) };
+    // The strip's keys are their glyphs until the pointer comes or they light.
+    let near = bare_face(p, rect, &resp, active);
     if let Some(glyph) = glyph {
-        let side = if t::flat() { 14.0 } else { 12.0 };
         icon(
             p,
             glyph,
-            Rect::from_center_size(rect.center(), egui::Vec2::splat(side)),
+            Rect::from_center_size(rect.center(), egui::Vec2::splat(rect.height().min(rect.width()) * 0.75)),
             if active { t::TEXT_DARK() } else { mix(t::TEXT(), Color32::WHITE, near) },
         );
     }
     resp
 }
 
-/// A push button with a caption, amber when `active`. Returns whether it was clicked.
+/// A push button with a caption, lit when `active`. Returns whether it was clicked.
 pub fn text_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, caption: &str, active: bool, hint: &str) -> bool {
     let resp = hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
@@ -931,17 +839,12 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
         node.set_role(Role::ComboBox);
         node.set_value(shown);
     });
-    if t::flat() {
-        // A well with the choice in it: lettering whitening and the caret lit under the pointer.
-        let near = hover(p, &resp);
-        sunken(p, rect, 3.0, t::INSET());
-        label(p, Rect::from_min_max(rect.min + vec2(6.0, 0.0), rect.max - vec2(16.0, 0.0)), shown, 12.0, mix(t::TEXT(), Color32::WHITE, near));
-        caret(p, rect.right_center() - vec2(10.0, 0.0), mix(t::TEXT_DIM(), t::ACCENT(), near));
-    } else {
-        button_face(p, rect, &resp, t::BUTTON(), false);
-        label(p, Rect::from_min_max(rect.min + vec2(8.0, 0.0), rect.max - vec2(20.0, 0.0)), shown, 12.0, t::TEXT());
-        caret(p, rect.right_center() - vec2(12.0, 0.0), t::TEXT_DIM());
-    }
+    // A well with the choice in it: the lettering brightens and the caret lights under the pointer.
+    let near = hover(p, &resp);
+    sunken(p, rect, 3.0, t::INSET());
+    let size = (rect.height() * 0.62).clamp(12.0, 17.0);
+    label(p, Rect::from_min_max(rect.min + vec2(6.0, 0.0), rect.max - vec2(16.0, 0.0)), shown, size, mix(t::TEXT(), t::KNOB_MARK(), near));
+    caret(p, rect.right_center() - vec2(10.0, 0.0), mix(t::TEXT_DIM(), t::ACCENT(), near));
     let mut picked = None;
     egui::Popup::menu(&resp).show(|ui| {
         for (n, name) in options.iter().enumerate() {
@@ -961,8 +864,8 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
 /// screen, `at` into the `total`. Returns where dragging the thumb or clicking the rail puts `at`.
 pub fn scrollbar(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, rail: Rect, at: f32, page: f32, total: f32, hint: &str) -> Option<f32> {
     let resp = hit(app, ui, id, rail, Sense::click_and_drag(), hint);
-    let flat = rail.width() > rail.height();
-    let (from, len) = if flat { (rail.left(), rail.width().max(1.0)) } else { (rail.top(), rail.height().max(1.0)) };
+    let lying = rail.width() > rail.height();
+    let (from, len) = if lying { (rail.left(), rail.width().max(1.0)) } else { (rail.top(), rail.height().max(1.0)) };
     let total = total.max(page).max(1.0);
     let travel = (total - page).max(1.0);
     access(app, ui, resp.id, |node| {
@@ -971,27 +874,23 @@ pub fn scrollbar(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, id: &str, r
     });
     // With the keyboard on it, an arrow turns a tenth of a page: Right goes on, and so does Down.
     if let Some(nudge) = app.focus.nudge(ui, &resp) {
-        let on = if flat { 1.0 } else { -1.0 };
+        let on = if lying { 1.0 } else { -1.0 };
         let to = nudge.pixels().map_or_else(|| nudge.of(at / travel, 0.0) * travel, |pixels| at + on * pixels / 20.0 * page);
         return Some(to.clamp(0.0, total - page));
     }
-    let along = |a: f32, b: f32| if flat { Rect::from_x_y_ranges(a..=b, rail.y_range()) } else { Rect::from_x_y_ranges(rail.x_range(), a..=b) };
+    let along = |a: f32, b: f32| if lying { Rect::from_x_y_ranges(a..=b, rail.y_range()) } else { Rect::from_x_y_ranges(rail.x_range(), a..=b) };
     p.rect_filled(rail, 0.0, t::INSET());
     let thumb = along(from + len * at / total, from + len * (at + page) / total);
-    if t::flat() {
-        // A pill inset from the rail, lighter under the pointer and lighter still while held.
-        let thumb = thumb.shrink2(if flat { vec2(1.0, 2.0) } else { vec2(2.0, 1.0) });
-        let face = mix(mix(t::BUTTON(), t::HAIRLINE(), 0.4), t::HAIRLINE(), hover(p, &resp));
-        p.rect_filled(thumb, thumb.width().min(thumb.height()) / 2.0, if resp.dragged() { tint(face, 0.15) } else { face });
-    } else {
-        p.rect_filled(thumb.shrink(1.5), 3.0, t::TEXT_DIM().gamma_multiply(0.45 + 0.35 * hover(p, &resp)));
-    }
+    // A pill inset from the rail, lighter under the pointer and lighter still while held.
+    let thumb = thumb.shrink2(if lying { vec2(1.0, 2.0) } else { vec2(2.0, 1.0) });
+    let face = mix(mix(t::BUTTON(), t::HAIRLINE(), 0.4), t::HAIRLINE(), hover(p, &resp));
+    p.rect_filled(thumb, thumb.width().min(thumb.height()) / 2.0, if resp.dragged() { tint(face, 0.15) } else { face });
     let moved = if resp.dragged() {
         let delta = resp.drag_delta();
-        Some(at + if flat { delta.x } else { delta.y } / len * total)
+        Some(at + if lying { delta.x } else { delta.y } / len * total)
     } else {
         // A click on the rail centres the page there.
-        resp.interact_pointer_pos().filter(|_| resp.clicked()).map(|pos| (if flat { pos.x } else { pos.y } - from) / len * total - page / 2.0)
+        resp.interact_pointer_pos().filter(|_| resp.clicked()).map(|pos| (if lying { pos.x } else { pos.y } - from) / len * total - page / 2.0)
     };
     moved.map(|to| to.clamp(0.0, total - page))
 }
@@ -1023,19 +922,11 @@ pub fn list(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, area: Rect, count: us
     });
 }
 
-/// A recessed display showing `text` (tempo, song position, pattern name), behind glass.
+/// A display showing `text` (tempo, song position, pattern name) in a dark well.
 pub fn lcd(p: &egui::Painter, rect: Rect, text: &str, size: f32, color: Color32, align: Align2) {
     sunken(p, rect, 3.0, t::INSET_DARK());
     let inner = rect.shrink2(vec2(6.0, 0.0));
-    let clipped = p.with_clip_rect(rect);
-    if t::flat() {
-        clipped.text(align.pos_in_rect(&inner), align, text, t::display(size), color);
-        return;
-    }
-    clipped.text(align.pos_in_rect(&inner) + vec2(0.0, 1.0), align, text, t::display(size), Color32::from_black_alpha(110));
-    clipped.text(align.pos_in_rect(&inner), align, text, t::display(size), color);
-    let glass = Rect::from_min_max(rect.min + vec2(2.0, 1.5), pos2(rect.right() - 2.0, rect.center().y));
-    shade(p, glass, Color32::from_white_alpha(16), Color32::from_white_alpha(3));
+    p.with_clip_rect(rect).text(align.pos_in_rect(&inner), align, text, t::display(size), color);
 }
 
 /// Text clipped to `rect`, left-aligned and vertically centred.

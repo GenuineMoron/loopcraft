@@ -201,8 +201,21 @@ pub const CORE: &[Command] = &[
         // Everything else is closed by default. The editors' switches and tools are not windows: they stay.
         let piano = crate::pianoroll::State { dialog: None, ..s.view.piano.clone() };
         let arrange = s.view.arrange.kept();
-        let (theme, floating, snap) = (s.view.theme, s.view.floating, s.view.snap);
-        s.view = View { browser: false, channel_rack: false, playlist: false, mixer: false, theme, piano, arrange, floating, snap, ..View::default() };
+        let (theme, floating, snap, layout, frames) = (s.view.theme, s.view.floating, s.view.snap, s.view.layout, s.view.frames);
+        s.view = View {
+            browser: false,
+            channel_rack: false,
+            playlist: false,
+            mixer: false,
+            theme,
+            piano,
+            arrange,
+            floating,
+            snap,
+            layout,
+            frames,
+            ..View::default()
+        };
         Ok(Value::Null)
     }),
 ];

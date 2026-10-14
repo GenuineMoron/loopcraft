@@ -24,12 +24,14 @@ const PICK_W: f32 = 160.0;
 const PICK_MIN: f32 = 96.0;
 const HEAD_W: f32 = 110.0;
 const RULER_H: f32 = 17.0;
-const TRACK_H: f32 = 36.0;
+const TRACK_H: f32 = 48.0;
+/// Height of a clip's title strip, which carries its name.
+const CLIP_TITLE: f32 = 15.0;
 /// The pitch of the pattern picker's rows.
 const PICK_ROW: f32 = 31.0;
 /// The three heights of a track, with the names the track menu and `playlist.track` give them.
 const HEIGHTS: [(TrackHeight, &str, f32); 3] =
-    [(TrackHeight::Small, "Small", 22.0), (TrackHeight::Normal, "Normal", TRACK_H), (TrackHeight::Large, "Large", 64.0)];
+    [(TrackHeight::Small, "Small", 24.0), (TrackHeight::Normal, "Normal", TRACK_H), (TrackHeight::Large, "Large", 80.0)];
 const EDGE: f32 = 6.0;
 /// Thickness of the scroll bars.
 const SCROLL: f32 = 9.0;
@@ -265,30 +267,15 @@ fn crossing(clips: &[usize]) -> Value {
     if let [one] = clips { json!({"clip": one}) } else { json!({"clips": clips}) }
 }
 
-/// A row of the pattern picker: its colour at the left end; chosen, outlined in the accent with a
-/// mark at the edge of the list (flat), or lit (tactile).
+/// A row of the pattern picker: its colour as a tab at the left end; filled under the pointer;
+/// chosen, outlined in the accent with a mark at the edge of the list.
 fn picked(p: &egui::Painter, picker: Rect, row: Rect, selected: bool, hovered: bool, color: egui::Color32) {
-    if !t::flat() {
-        p.rect_filled(
-            row,
-            2.0,
-            if selected {
-                t::WINDOW_TITLE()
-            } else if hovered {
-                t::WINDOW()
-            } else {
-                t::INSET()
-            },
-        );
-        p.rect_filled(Rect::from_min_size(row.min, vec2(4.0, row.height())), 1.0, color);
-        return;
-    }
     if selected || hovered {
-        p.rect_filled(row, t::radius_small(), t::WINDOW_TITLE());
+        p.rect_filled(row, t::RADIUS_SMALL, t::WINDOW_TITLE());
     }
     p.rect_filled(Rect::from_min_size(row.min + vec2(5.0, 9.0), vec2(3.0, row.height() - 18.0)), 1.5, color);
     if selected {
-        p.rect_stroke(row, t::radius_small(), Stroke::new(1.0, t::ACCENT()), StrokeKind::Inside);
+        p.rect_stroke(row, t::RADIUS_SMALL, Stroke::new(1.0, t::ACCENT()), StrokeKind::Inside);
         let y = row.center().y;
         p.add(Shape::convex_polygon(
             vec![pos2(picker.left(), y), pos2(picker.left() + 6.0, y - 5.0), pos2(picker.left() + 6.0, y + 5.0)],
@@ -311,7 +298,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // The title bar is the top of the panel; the rest is the body.
     let whole = ui.max_rect();
     ui.allocate_rect(whole, Sense::hover());
-    let full = whole.with_min_y(whole.top() + crate::PANEL_HEADER);
+    let full = whole.with_min_y(app.dock.bar.bottom());
     let p = ui.painter().with_clip_rect(whole);
     p.rect_filled(full, 0.0, t::WINDOW());
     // The selection names clips by index: it holds only while no clip left or changed place.
@@ -490,9 +477,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 g.line_segment([pos2(bx, grid.top()), pos2(bx, grid.bottom())], line(t::GRID_LINE()));
             }
         }
-        g.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], Stroke::new(if t::flat() && wide > 40.0 { 2.0 } else { 1.0 }, t::GRID_BAR()));
+        g.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], Stroke::new(if wide > 40.0 { 2.0 } else { 1.0 }, t::GRID_BAR()));
         if b % label_every == 0 {
-            let size = if t::flat() { if b % 4 == 0 { 13.0 } else { 11.5 } } else { 10.0 };
+            let size = if b % 4 == 0 { 15.0 } else { 13.0 };
             r.text(pos2(x + 3.0, ruler.center().y), Align2::LEFT_CENTER, (b + 1).to_string(), font(size), if b % 4 == 0 { t::TEXT() } else { t::TEXT_DIM() });
         }
     }
@@ -521,67 +508,30 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if y + tall < grid.top() {
             continue;
         }
-        // Flat, a header is a block of its own with a gap to the next and to the grid.
-        let flat = t::flat();
-        let head = if flat {
-            Rect::from_min_size(pos2(heads.left() + 1.0, y + 1.5), vec2(HEAD_W - 12.0, tall - 3.0))
-        } else {
-            Rect::from_min_size(pos2(heads.left(), y), vec2(HEAD_W, tall))
-        };
-        if flat {
-            let near = f32::from(u8::from(ui.rect_contains_pointer(head.intersect(heads))));
-            h.rect_filled(head, t::radius_small(), widgets::mix(t::TRACK_HEADER(), t::HAIRLINE(), 0.25 * near));
-            h.rect_filled(Rect::from_min_size(head.min + vec2(3.0, 4.0), vec2(3.0, (tall - 11.0).max(4.0))), 1.5, t::rgb_of(track.color));
-        } else {
-            widgets::shade(&h, head.shrink2(vec2(0.0, 0.5)), widgets::tint(t::TRACK_HEADER(), 0.1), widgets::tint(t::TRACK_HEADER(), -0.1));
-            h.line_segment([head.left_top() + vec2(0.0, 1.0), head.right_top() + vec2(0.0, 1.0)], line(egui::Color32::from_white_alpha(34)));
-            h.line_segment([head.left_bottom(), head.right_bottom()], line(t::BORDER()));
-            h.rect_filled(Rect::from_min_size(head.min, vec2(4.0, tall)), 0.0, t::rgb_of(track.color));
-        }
-        // The mute light and the padlock sit one over the other, or side by side on a small track
-        // (and on every track, flat: the light in the middle of the right end).
-        let small = tall < TRACK_H || flat;
-        let (led_at, lock_at) = if flat {
-            (head.right_center() - vec2(14.0, 0.0), head.right_center() - vec2(48.0, 0.0))
-        } else if small {
-            (head.right_center() - vec2(10.0, 0.0), head.right_center() - vec2(24.0, 0.0))
-        } else {
-            (head.right_bottom() - vec2(10.0, 10.0), head.right_top() + vec2(-10.0, 10.0))
-        };
-        let arm_at = led_at
-            - vec2(
-                if flat {
-                    18.0
-                } else if small {
-                    28.0
-                } else {
-                    14.0
-                },
-                0.0,
-            );
+        // A header is a block of its own, with a gap to the next and to the grid.
+        let head = Rect::from_min_size(pos2(heads.left() + 1.0, y + 1.5), vec2(HEAD_W - 12.0, tall - 3.0));
+        let near = f32::from(u8::from(ui.rect_contains_pointer(head.intersect(heads))));
+        h.rect_filled(head, t::RADIUS_SMALL, widgets::mix(t::TRACK_HEADER(), t::HAIRLINE(), 0.25 * near));
+        h.rect_filled(Rect::from_min_size(head.min + vec2(3.0, 4.0), vec2(3.0, (tall - 11.0).max(4.0))), 1.5, t::rgb_of(track.color));
+        // The mute light in the middle of the right end; the arm light and the padlock before it.
+        // (Low on a track tall enough for the name to have the top to itself.)
+        let led_at = if tall >= 40.0 { head.right_bottom() - vec2(14.0, 12.0) } else { head.right_center() - vec2(14.0, 0.0) };
+        let (arm_at, lock_at) = (led_at - vec2(18.0, 0.0), led_at - vec2(34.0, 0.0));
         let name_right = head.right()
-            - if flat && track.locked {
+            - if tall >= 40.0 {
+                6.0
+            } else if track.locked {
                 56.0
-            } else if flat {
-                40.0
-            } else if small {
-                46.0
             } else {
-                36.0
+                40.0
             };
         let name = if track.name.is_empty() { format!("Track {}", i + 1) } else { track.name.clone() };
         widgets::label(
             &h,
-            Rect::from_min_max(head.min + vec2(9.0, 2.0), pos2(if track.locked || small { name_right } else { head.right() - 6.0 }, head.top() + 18.0)),
+            Rect::from_min_max(head.min + vec2(9.0, 1.0), pos2(name_right, head.top() + 22.0)),
             &name,
-            if flat { 13.0 } else { 11.0 },
-            if track.muted {
-                t::TEXT_DIM().gamma_multiply(0.6)
-            } else if flat {
-                t::TEXT_DIM()
-            } else {
-                t::TEXT()
-            },
+            16.0,
+            if track.muted { t::TEXT_DIM().gamma_multiply(0.6) } else { t::TEXT_DIM() },
         );
         let name_rect = Rect::from_min_max(head.min, pos2(name_right, head.bottom())).intersect(heads);
         // (Columns in the order laid out, without a gap where a track has no padlock.)
@@ -665,7 +615,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 app.exec("playlist.armTrack", json!({"track": i}));
             }
         }
-        let led = Rect::from_center_size(led_at, egui::Vec2::splat(if flat { 17.0 } else { 11.0 }));
+        let led = Rect::from_center_size(led_at, egui::Vec2::splat(17.0));
         if heads.contains(led.center()) {
             let hint = "Mute / unmute this track; right-click to solo (again brings the others back)";
             let resp = widgets::led(app, ui, &format!("playlist.track{i}.mute"), led, !track.muted, hint);
@@ -694,7 +644,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         origin: x_of(c.start as f32 - c.offset as f32),
         ppt,
         floor: cr.bottom() - 3.0,
-        ceiling: cr.top() + 13.0,
+        ceiling: cr.top() + CLIP_TITLE + 3.0,
     };
     // The menu buttons on the clips' title bars; they take the pointer after the grid, so on top of it.
     let mut menu_buttons: Vec<(usize, Rect)> = Vec::new();
@@ -726,18 +676,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let muted = clip.muted || project.tracks.get(clip.track).is_some_and(|tr| tr.muted);
         // A muted clip is a faint shape of itself: its colour goes most of the way to the grid's.
         let (color, ink) = if muted { (widgets::mix(t::rgb_of(rgb), t::GRID(), 0.65), 0.4) } else { (t::rgb_of(rgb), 1.0) };
-        // Flat, a clip is square at the foot and its body is its colour well into the dark.
-        let corners = if t::flat() { egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 } } else { egui::CornerRadius::same(3) };
-        if t::flat() {
-            g.rect_filled(cr, corners, widgets::mix(color, egui::Color32::BLACK, 0.55));
-        } else {
-            let body = color.gamma_multiply(0.55);
-            g.rect_filled(cr, 3.0, body);
-            g.rect_filled(cr.translate(vec2(0.0, 1.5)), 3.0, egui::Color32::from_black_alpha(70));
-            g.rect_filled(cr, 3.0, body);
-            widgets::shade(&g, cr.shrink(1.0), widgets::tint(body, 0.1), widgets::tint(body, -0.18));
-        }
-        g.rect_filled(Rect::from_min_size(cr.min, vec2(cr.width(), 10.0)), egui::CornerRadius { sw: 0, se: 0, ..corners }, color);
+        // A clip is square at the foot, and its body is its colour well into the dark.
+        let corners = egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 };
+        g.rect_filled(cr, corners, widgets::mix(color, egui::Color32::BLACK, 0.55));
+        g.rect_filled(Rect::from_min_size(cr.min, vec2(cr.width(), CLIP_TITLE.min(cr.height()))), corners, color);
         g.line_segment([cr.left_top() + vec2(2.0, 1.5), cr.right_top() + vec2(-2.0, 1.5)], line(egui::Color32::from_white_alpha(if muted { 24 } else { 80 })));
         g.rect_stroke(cr, corners, line(t::BORDER()), StrokeKind::Inside);
         if app.playlist.selected.contains(&i) {
@@ -752,9 +694,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             g.with_clip_rect(cr.intersect(grid)).add(Shape::line(bracket, Stroke::new(1.5, t::ACCENT())));
         }
         // The name stays in view when the clip's start is scrolled off.
-        let name_at = pos2(cr.left().max(grid.left()) + 4.0, cr.top() + 5.0);
-        g.with_clip_rect(cr.intersect(grid)).text(name_at, Align2::LEFT_CENTER, name, font(9.0), if muted { t::TEXT_DIM() } else { t::TEXT_DARK() });
-        let button = Rect::from_min_size(pos2(cr.right() - EDGE - MENU, cr.top()), egui::Vec2::splat(MENU));
+        let name_at = pos2(cr.left().max(grid.left()) + 4.0, cr.top() + CLIP_TITLE / 2.0);
+        g.with_clip_rect(cr.intersect(grid)).text(name_at, Align2::LEFT_CENTER, name, font(12.0), if muted { t::TEXT_DIM() } else { t::TEXT_DARK() });
+        let button = Rect::from_min_size(pos2(cr.right() - EDGE - MENU, cr.top() + (CLIP_TITLE - MENU) / 2.0), egui::Vec2::splat(MENU));
         if cr.width() > 44.0 && grid.contains_rect(button) {
             let tip = button.center() + vec2(0.0, 2.5);
             g.add(Shape::convex_polygon(vec![tip - vec2(3.0, 4.0), tip + vec2(3.0, -4.0), tip], t::TEXT_DARK(), Stroke::NONE));
@@ -764,7 +706,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             && index < project.patterns.len()
         {
             let len = project.pattern_len(index);
-            let inner = Rect::from_min_size(pos2(cr.left() - clip.offset as f32 * ppt, cr.top() + 12.0), vec2(len as f32 * ppt, cr.height() - 14.0));
+            let inner = Rect::from_min_size(
+                pos2(cr.left() - clip.offset as f32 * ppt, cr.top() + CLIP_TITLE + 2.0),
+                vec2(len as f32 * ppt, cr.height() - CLIP_TITLE - 4.0),
+            );
             rack::mini_notes(&g.with_clip_rect(cr.intersect(grid)), inner, &project, index, None, t::TEXT().gamma_multiply(0.85 * ink));
         }
         if let ClipSource::Audio { channel } = clip.source
@@ -775,12 +720,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             // Reversed, it plays what it shows forwards from the far end back: the mirrored sample
             // lies so that the end of that part is at the clip's start.
             let lead = if clip.audio.reversed { ticks - ((clip.offset + clip.len) as f32).min(ticks) } else { clip.offset as f32 };
-            let inner = Rect::from_min_size(pos2(cr.left() - lead * ppt, cr.top() + 11.0), vec2((ticks * ppt).max(1.0), cr.height() - 13.0));
+            let inner =
+                Rect::from_min_size(pos2(cr.left() - lead * ppt, cr.top() + CLIP_TITLE + 1.0), vec2((ticks * ppt).max(1.0), cr.height() - CLIP_TITLE - 3.0));
             let c = g.with_clip_rect(cr.intersect(grid));
             crate::plugin::waveform_from(&c, inner, buf, clip.audio.reversed);
             // The fades: what each takes away is shaded, under the ramp the level follows, with a
             // handle where the ramp reaches full level.
-            let (top, audio) = (cr.top() + 11.0, clip.audio);
+            let (top, audio) = (cr.top() + CLIP_TITLE + 1.0, clip.audio);
             for (out, corner, reach, shape) in
                 [(false, cr.left(), audio.fade_in as f32 * ppt, audio.curve_in), (true, cr.right(), -(audio.fade_out as f32) * ppt, audio.curve_out)]
             {
@@ -832,11 +778,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         };
         let Some(b) = project.clips.iter().find(follows) else { continue };
         let (ar, br) = (clip_rect(a), clip_rect(b));
-        let x = g.with_clip_rect(Rect::from_min_max(pos2(br.left(), ar.top() + 11.0), ar.right_bottom()).intersect(grid));
+        let x = g.with_clip_rect(Rect::from_min_max(pos2(br.left(), ar.top() + CLIP_TITLE + 1.0), ar.right_bottom()).intersect(grid));
         let lines = [(ar.right(), -(a.audio.fade_out as f32), a.audio.curve_out), (br.left(), b.audio.fade_in as f32, b.audio.curve_in)];
-        x.extend(
-            lines.map(|(corner, ticks, shape)| Shape::line(fade_line(corner, ticks * ppt, ar.top() + 11.0, ar.bottom(), shape), Stroke::new(1.2, t::TEXT()))),
-        );
+        x.extend(lines.map(|(corner, ticks, shape)| {
+            Shape::line(fade_line(corner, ticks * ppt, ar.top() + CLIP_TITLE + 1.0, ar.bottom(), shape), Stroke::new(1.2, t::TEXT()))
+        }));
     }
 
     // Something dragged out of the browser: the track and the grid line it would land on. Over a
@@ -862,20 +808,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if app.session.song_mode {
         let x = x_of(app.transport.tick as f32);
         if x >= grid.left() && x <= grid.right() {
-            if t::flat() {
-                // A flag on the ruler: a right triangle off the line, with a hairline of shadow.
-                let flag = |dx: f32, dy: f32| vec![pos2(x + dx, ruler.top() + dy), pos2(x + 9.0 + dx, ruler.top() + dy), pos2(x + dx, ruler.top() + 9.0 + dy)];
-                p.add(Shape::convex_polygon(flag(1.0, 1.0), egui::Color32::from_black_alpha(120), Stroke::NONE));
-                p.line_segment([pos2(x, ruler.top()), pos2(x, grid.bottom())], Stroke::new(1.5, t::PLAYHEAD()));
-                p.add(Shape::convex_polygon(flag(0.0, 0.0), t::PLAYHEAD(), Stroke::NONE));
-            } else {
-                p.line_segment([pos2(x, ruler.top()), pos2(x, grid.bottom())], Stroke::new(1.0, t::PLAYHEAD()));
-                p.add(Shape::convex_polygon(
-                    vec![pos2(x - 5.0, ruler.top()), pos2(x + 5.0, ruler.top()), pos2(x, ruler.top() + 7.0)],
-                    t::PLAYHEAD(),
-                    Stroke::NONE,
-                ));
-            }
+            // A flag on the ruler: a right triangle off the line, with a hairline of shadow.
+            let flag = |dx: f32, dy: f32| vec![pos2(x + dx, ruler.top() + dy), pos2(x + 9.0 + dx, ruler.top() + dy), pos2(x + dx, ruler.top() + 9.0 + dy)];
+            p.add(Shape::convex_polygon(flag(1.0, 1.0), egui::Color32::from_black_alpha(120), Stroke::NONE));
+            p.line_segment([pos2(x, ruler.top()), pos2(x, grid.bottom())], Stroke::new(1.5, t::PLAYHEAD()));
+            p.add(Shape::convex_polygon(flag(0.0, 0.0), t::PLAYHEAD(), Stroke::NONE));
         }
     }
 
@@ -1231,9 +1168,27 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     app.playlist.selected = with_group(vec![i]);
                 }
                 match c.source {
+                    // A double-click opens the pattern in the piano roll, on the first channel
+                    // with notes in it (else the selected one), and brings the roll forward.
+                    ClipSource::Pattern { index } if twice => {
+                        app.playlist.source = None;
+                        app.exec("pattern.select", json!({"pattern": index}));
+                        let notes = project.patterns.get(index).map(|pat| &pat.notes);
+                        let played = project.channels.iter().position(|ch| notes.and_then(|n| n.get(&ch.id)).is_some_and(|n| !n.is_empty()));
+                        if let Some(channel) = played {
+                            app.exec("channel.select", json!({"channel": channel}));
+                        }
+                        app.show_window(crate::Panel::PianoRoll);
+                    }
                     ClipSource::Pattern { index } => {
                         app.playlist.source = None;
                         app.exec("pattern.select", json!({"pattern": index}));
+                    }
+                    // An audio clip opens what it plays in the audio editor.
+                    ClipSource::Audio { channel } if twice => {
+                        if let Some(at) = project.channels.iter().position(|ch| ch.id == channel) {
+                            app.exec("audio.edit", json!({"channel": at}));
+                        }
                     }
                     // A double-click opens the curve in the automation editor; the point its first click added goes again.
                     ClipSource::Automation { index } if twice => {

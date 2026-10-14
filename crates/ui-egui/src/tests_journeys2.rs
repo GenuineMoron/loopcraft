@@ -1156,7 +1156,8 @@ fn chaos(rig: &mut Rig, dice: &mut Dice, presses: usize) {
     for _ in 0..presses {
         let (held, key) = KEYS[dice.roll(KEYS.len())];
         let at = on(rig);
-        let leaves = at.starts_with("menu.") || at.starts_with("welcome.") || rig.app().session.view.welcome;
+        // (A question that is up asks about leaving the project: Enter would answer it.)
+        let leaves = at.starts_with("menu.") || at.starts_with("welcome.") || rig.app().session.view.welcome || rig.app().confirm.is_some();
         match key {
             "Enter" if leaves => continue,
             "F10" => {
@@ -1320,5 +1321,62 @@ fn journey_18_a_hostile_user_in_the_new_windows_with_the_keyboard_too() {
         }
     }
     assert!(hit > 200 && edits > 50, "{hit} controls were found and {edits} edits made: too few to mean anything");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
+    use crate::Panel;
+    let dir = crate::rig::sandbox("journey19");
+    let mut session = loopcraft_engine::Session::default();
+    session.execute("file.openDemo", &json!({})).unwrap();
+    let mut rig = Rig::windows(session, PACE, |app| app.with_custom_chrome());
+    let view = |rig: &Rig| rig.app().session.view.clone();
+    let front = |rig: &Rig| rig.app().dock.order.last().copied();
+    // As it starts: the playlist fills the workspace, the channel rack floats in front of it, the mixer is closed.
+    let v = view(&rig);
+    assert!(v.layout == loopcraft_engine::views::Layout::Windows && !v.floating.playlist && v.floating.channel_rack && !v.mixer && v.playlist);
+    assert_eq!(front(&rig), Some(Panel::Rack));
+
+    // A window key brings a covered window forward, hides the one in front, and shows a hidden one in front.
+    rig.click("view.playlist");
+    assert!(view(&rig).playlist && front(&rig) == Some(Panel::Playlist));
+    rig.click("view.playlist");
+    assert!(!view(&rig).playlist);
+    rig.click("view.playlist");
+    assert!(view(&rig).playlist && front(&rig) == Some(Panel::Playlist));
+    rig.click("view.channelRack");
+    assert_eq!(front(&rig), Some(Panel::Rack));
+
+    // The rack moves by its title bar, and stays where it was left.
+    let bar = rig.rect("panel.channelRack.titlebar");
+    let from = pos2(bar.left() + 60.0, bar.top() + 3.5);
+    rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [from.x + 100.0, from.y + 40.0], "steps": 4}));
+    let moved = rig.rect("panel.channelRack.titlebar");
+    assert!((moved.left() - bar.left() - 100.0).abs() < 1.0 && (moved.top() - bar.top() - 40.0).abs() < 1.0, "{bar:?} to {moved:?}");
+    // Minimised it folds to its title bar; again, it is back.
+    rig.click("panel.channelRack.minimize");
+    assert!(view(&rig).frames.channel_rack.minimised && !rig.has("rack.0.step0"));
+    rig.click("panel.channelRack.minimize");
+    assert!(!view(&rig).frames.channel_rack.minimised && rig.has("rack.0.step0"));
+    // A double-click on its title bar maximises it in the workspace; its key lets it float again where it was.
+    let bar = rig.rect("panel.channelRack.titlebar");
+    rig.send("ui.click", json!({"x": bar.left() + 60.0, "y": bar.top() + 3.5, "double": true}));
+    assert!(!view(&rig).floating.channel_rack);
+    rig.click("panel.channelRack.float");
+    assert!(view(&rig).floating.channel_rack && (rig.rect("panel.channelRack.titlebar").left() - moved.left()).abs() < 1.0);
+
+    // A double-click on a pattern clip opens that pattern in the piano roll, on the channel that plays it, in front.
+    rig.click("panel.channelRack.close");
+    let project = rig.app().session.project.clone();
+    let lead = project.patterns.iter().position(|p| p.name == "Lead").unwrap();
+    let clip = project.clips.iter().position(|c| c.source == ClipSource::Pattern { index: lead }).unwrap();
+    assert!(!view(&rig).piano_roll);
+    rig.send("ui.click", json!({"id": format!("playlist.clip{clip}"), "double": true}));
+    let channel = project.channels.iter().position(|ch| project.patterns[lead].notes.get(&ch.id).is_some_and(|n| !n.is_empty())).unwrap();
+    let app = rig.app();
+    assert!(app.session.view.piano_roll && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
+    assert_eq!((app.session.pattern, app.session.channel), (lead, channel));
+    assert!(rig.has("piano.grid"));
     let _ = std::fs::remove_dir_all(dir);
 }

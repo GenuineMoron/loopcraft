@@ -60,9 +60,13 @@ pub const COMMANDS: &[Command] = &[
     cmd("view.arrange", "Dock all windows", "View/Dock all windows", "Ctrl+Shift+H", "", |s, _| {
         // Every window back in its place on the desk, the tool windows closed. What the editors
         // are set to (the snap, the piano roll's switches) is no window: it stays.
-        let (browser, theme, snap) = (s.view.browser, s.view.theme, s.view.snap);
+        let (browser, theme, snap, layout) = (s.view.browser, s.view.theme, s.view.snap, s.view.layout);
         let piano = crate::pianoroll::State { dialog: None, ..s.view.piano.clone() };
-        s.view = crate::View { browser, theme, snap, piano, ..crate::View::default() };
+        s.view = crate::View { browser, theme, snap, piano, layout, ..crate::View::default() };
+        if layout == crate::views::Layout::Tiled {
+            // Tiled, every window is docked, and the mixer has its place under the rack.
+            (s.view.floating, s.view.mixer) = (crate::views::Floating::default(), true);
+        }
         Ok(json!({"dock_all": true}))
     }),
     no_history(cmd("file.templates", "List templates", "", "", "", |_, _| Ok(json!(crate::templates::names())))),
@@ -579,9 +583,15 @@ mod tests {
         assert_eq!(s.project.channels.len(), 4);
         let d = s.execute("help.diagnostics", &json!({})).unwrap();
         assert_eq!((d["project"]["channels"].as_u64(), d["project"]["notes"].as_u64()), (Some(4), Some(1)));
+        // The desk as it starts out, in the layout the user has: the windows one keeps the mixer
+        // closed until it is opened; tiled, it has its place under the rack.
+        (s.view.mixer, s.view.playlist, s.view.floating.playlist) = (true, false, true);
+        s.execute("view.arrange", &json!({})).unwrap();
+        assert!(!s.view.mixer && s.view.playlist && s.view.floating == crate::views::Floating::WINDOWS);
+        s.execute("view.layout", &json!({"tiled": true})).unwrap();
         s.view.mixer = false;
         s.execute("view.arrange", &json!({})).unwrap();
-        assert!(s.view.mixer && s.view.playlist);
+        assert!(s.view.mixer && s.view.playlist && s.view.floating == crate::views::Floating::default());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
