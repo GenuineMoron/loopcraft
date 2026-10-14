@@ -97,6 +97,9 @@ pub(crate) fn section(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect, channel: 
     let names: Vec<String> = (0..dp::PADS).map(|pad| dp::label(plugin, pad)).collect();
     // What the pointer does this frame: the pad it holds down and how hard, the pad it touched, and what a menu asked for.
     let (mut struck, mut touched, mut asked): (Option<(u8, f32)>, Option<usize>, Option<(&'static str, Value)>) = (None, None, None);
+    // To the keyboard the pads are one Tab stop: the arrows go from pad to pad, Enter and Space strike.
+    let grid = egui::Id::new((tag, "pads"));
+    let keyed = ui.input(|i| i.key_down(egui::Key::Enter) || i.key_down(egui::Key::Space));
     for (pad, name) in names.iter().enumerate() {
         // Numbered from the bottom left, row by row, as drum pads are.
         let at = vec2((pad % 4) as f32 * (PAD.x + GAP), (3 - pad / 4) as f32 * (PAD.y + GAP));
@@ -104,10 +107,19 @@ pub(crate) fn section(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect, channel: 
         let loaded = plugin.samples.get(pad).is_some_and(|file| !file.is_empty());
         let hint = format!("{name}: press to play it (the higher, the harder), right-click for its menu, drop a file on it to load");
         let resp = widgets::hit(app, ui, &id, face, Sense::click(), &hint);
-        let down = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
-        if let Some(pos) = resp.interact_pointer_pos().filter(|_| down) {
+        app.focus.cell(ui, resp.id, crate::focus::Cell::at(grid, pad % 4, 3 - pad / 4).stop(grid));
+        let pointed = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+        // Struck from the keyboard (or by assistive technology) it sounds as a pad pressed at its
+        // middle does, for as long as the key is held.
+        let pressed = !pointed && (resp.clicked() && !resp.clicked_by(egui::PointerButton::Primary) || resp.has_focus() && keyed);
+        let down = pointed || pressed;
+        if let Some(pos) = resp.interact_pointer_pos().filter(|_| pointed).or(pressed.then(|| face.center())) {
             let height = ((face.bottom() - pos.y) / face.height()).clamp(0.0, 1.0);
             struck = Some((dp::key_of(pad), SOFTEST + (1.0 - SOFTEST) * height));
+        }
+        if pressed {
+            // (The key coming up is seen in a frame of its own.)
+            ui.ctx().request_repaint();
         }
         if down || resp.secondary_clicked() {
             touched = Some(pad);
@@ -166,7 +178,7 @@ pub(crate) fn section(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect, channel: 
                     }
                 }
             });
-            app.register_in(ui, &format!("{menu}.swap"), swap.response.rect);
+            widgets::submenu(app, ui, &format!("{menu}.swap"), "Swap with", &swap.response);
         });
     }
     if let Some(pad) = touched {
@@ -330,6 +342,32 @@ mod tests {
         let editor = rig.app().session.view.audio_editor.clone();
         assert_eq!((editor.channel, editor.pad), (Some(rig.app().session.project.channels[channel].id), 3));
         assert!(rig.has("audioedit.fit"), "the audio editor is open on the pad's sample");
+    }
+
+    #[test]
+    fn the_pads_are_one_tab_stop_walked_by_the_arrows_and_struck_by_enter() {
+        let (mut rig, channel, tag) = rig();
+        let on = |rig: &Rig| (0..dp::PADS).find(|pad| rig.h.ctx.memory(|m| m.focused()) == Some(egui::Id::new(format!("{tag}.pad{pad}"))));
+        rig.h.ctx.memory_mut(|m| m.request_focus(egui::Id::new(format!("{tag}.pad0"))));
+        rig.frames(3);
+        // Right is the pad beside it, Up the one above (four on); at the edge an arrow stays.
+        for (key, pad) in [("ArrowRight", 1), ("ArrowUp", 5), ("ArrowLeft", 4), ("ArrowLeft", 4), ("ArrowDown", 0), ("ArrowDown", 0), ("ArrowUp", 4)] {
+            rig.key(key);
+            assert_eq!(on(&rig), Some(pad), "{key}");
+        }
+        // Enter strikes the pad for as long as it is held: a key of the kit's channel goes down and comes up.
+        rig.send("ui.key", json!({"key": "Enter", "action": "down"}));
+        let held = rig.app().held.clone();
+        assert!(held.len() == 1 && (held[0].0, held[0].1) == (dp::key_of(4), channel), "{held:?}");
+        rig.send("ui.key", json!({"key": "Enter", "action": "up"}));
+        assert!(rig.app().held.is_empty());
+        // A tap is a strike too, and the pad struck is the one the knobs are of.
+        rig.key("Space");
+        assert!(rig.app().held.is_empty() && rig.has(&format!("{tag}.pad4.level")) && rig.app().session.channel == channel);
+        // Tab leaves the sixteen pads in one press.
+        rig.key("Tab");
+        assert_eq!(on(&rig), None);
+        assert!(rig.h.ctx.memory(|m| m.focused()).is_some(), "the keyboard went on to the next control");
     }
 
     #[test]

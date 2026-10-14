@@ -163,9 +163,11 @@ pub fn install_fonts(ctx: &egui::Context) {
 /// Applies the active theme to egui's own widgets (menus, windows, scroll bars).
 pub fn install(ctx: &egui::Context) {
     let mut v = if current() == Theme::Light { egui::Visuals::light() } else { egui::Visuals::dark() };
-    // The keyboard's place on egui's own widgets (menu entries, text fields) is ringed as ours are.
+    // The keyboard's place in a text field is ringed in the focus colour; on egui's other widgets
+    // (menu entries) `focus` draws the ring, as around ours. A widget pressed with the mouse is
+    // outlined as one under the pointer is: the focus colour is the keyboard's alone.
     v.selection.stroke = Stroke::new(2.0, FOCUS());
-    v.widgets.active.bg_stroke = Stroke::new(2.0, FOCUS());
+    v.widgets.active.bg_stroke = v.widgets.hovered.bg_stroke;
     v.panel_fill = WORKSPACE();
     v.window_fill = WINDOW();
     v.window_stroke = line(BORDER());

@@ -243,6 +243,7 @@ fn choice(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, key: &str, curr
         for (n, (name, option)) in options.iter().enumerate() {
             let item = ui.selectable_label(option == value, name);
             app.register(&format!("{id}.{n}"), item.rect);
+            app.focus.entry(&item, name, crate::focus::Menu::Item);
             if item.clicked() {
                 picked = Some(option);
                 ui.close();

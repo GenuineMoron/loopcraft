@@ -14,7 +14,10 @@ bound on your machine.
 | Key | What it does |
 |---|---|
 | <kbd>Space</kbd> | Play / stop |
+| <kbd>Shift</kbd>+<kbd>R</kbd> | Record on and off |
+| <kbd>Ctrl</kbd>+<kbd>E</kbd> | Step edit on and off (over the playlist with clips selected, it splits them at the playhead) |
 | <kbd>L</kbd> | Pattern / song mode |
+| <kbd>F10</kbd>, <kbd>Alt</kbd>+a menu's first letter | The menu bar: see [Keyboard and screen readers](interface.md#keyboard-and-screen-readers) |
 | <kbd>F5</kbd> <kbd>F6</kbd> <kbd>F7</kbd> <kbd>F9</kbd> | Playlist, channel rack, piano roll, mixer |
 | <kbd>Alt</kbd>+<kbd>F8</kbd> | Browser |
 | <kbd>F8</kbd> | Plugin picker |
@@ -40,8 +43,8 @@ and the shortcut editor does not list them.
 
 - On macOS, <kbd>Ctrl</kbd> in these tables is <kbd>Cmd</kbd>.
 - While the typing keyboard is on, letter keys without a modifier play notes.
-- A window's own keys cannot be changed.
-- The menu bar does not open from the keyboard, and Record has no key until you give it one
-  under **Options ▸ Keyboard shortcuts**. What has no shortcut is reached with the mouse, or with
-  <kbd>Tab</kbd> and <kbd>Enter</kbd> (see [The interface](interface.md#windows)): the rack's
-  steps are forty presses of <kbd>Tab</kbd> away, and nothing shows where the focus is.
+- A window's own keys cannot be changed, and neither can the keys that move the keyboard among
+  the controls (<kbd>Tab</kbd>, <kbd>F10</kbd>, the arrows).
+- Record is <kbd>Shift</kbd>+<kbd>R</kbd> and not <kbd>R</kbd> alone, which is a note of the
+  typing keyboard. <kbd>Alt</kbd>+<kbd>T</kbd> is Add time marker, so it does not open the Tools
+  menu: use <kbd>F10</kbd> and the arrows, or rebind the marker.

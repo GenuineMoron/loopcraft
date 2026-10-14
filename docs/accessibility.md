@@ -28,6 +28,10 @@ reads UI Automation directly, which is what the tree is published as), then NVDA
 - **It costs nothing until someone listens.** egui builds the tree only while assistive technology
   is connected, and every description is written inside a closure that does not run otherwise.
 - The keyboard model is `crates/ui-egui/src/focus.rs`; its module comment is the specification.
+  Beyond egui's own Tab and arrows it has the menu bar (F10, Alt and a letter, the arrows and
+  letters in a menu), grids (a rack row's steps and controls and the drum pads are one Tab stop
+  each, walked by the arrows; the mixer's strips are walked the same way) and the cursors of the
+  piano roll and the playlist.
 - Automation ids and `ui.widgets` are unchanged: what agents drive is what assistive technology
   reads.
 
@@ -47,19 +51,19 @@ An idle app asks for no frame either way (`perf::an_idle_app_stops_painting_and_
 | Criterion | State | Notes |
 |---|---|---|
 | 1.1.1 Non-text content | Mostly | Icon buttons, lights, knobs and faders have names. The scope, the meters, waveforms and envelope drawings have none |
-| 1.3.1 Info and relationships | Partly | Roles, states and values are told. The tree is flat: a rack row or a mixer strip is not a group, so each control's name leads with its owner instead |
+| 1.3.1 Info and relationships | Partly | Roles, states and values are told, and a step its place in its row ("5 of 16"). The tree is flat: a rack row or a mixer strip is not a group, so each control's name leads with its owner instead |
 | 1.3.2 Meaningful sequence | Yes | Focus and reading order are the order the controls are laid out in: menus, toolbar, browser, then each window |
 | 1.4.1 Use of colour | Partly | A lit step, light or key is also told as pressed or on. On screen, a step that is on differs from one that is off by brightness alone |
 | 1.4.3 Contrast, text (4.5:1) | With **High contrast** | Tested for lettering and dim lettering on every panel token in all three themes (`theme::tests::high_contrast_meets_wcag_aa_and_the_focus_ring_shows_on_every_panel`). Without it, dim lettering in Slate is as low as 2.4:1 on the lighter panels |
-| 1.4.4 Resize text | Yes | **Interface scale** to 200% (250% from `options.set`). At 200% in a 1920×1080 window the settings window fits and the toolbar leaves out the groups that do not |
+| 1.4.4 Resize text | Yes | **Interface scale** to 200% (250% from `options.set`). At 200% in a 1920×1080 window the toolbar leaves out the groups that do not fit, and a tool window or dialog too large for the workspace (the riff machine, the audio and automation editors, the welcome window) scrolls (tested: `tests_journeys::tool_windows_and_dialogs_fit_a_1920x1080_window_at_twice_the_interface_scale`) |
 | 1.4.11 Non-text contrast (3:1) | With **High contrast** | Control outlines, the accent and the lights, tested as above. The focus ring is at least 3:1 on every panel with or without it |
 | 1.4.13 Content on hover | Yes | Hints show in the hint bar, not in pop-ups over the content |
-| 2.1.1 Keyboard | Partly | Every registered control can be focused and pressed; sliders turn from the arrows. Notes and clips cannot be drawn, moved or resized from the keyboard alone; drum pads are not struck by Enter; drag-only handles (the dock divider, clip fades) can be focused but not moved |
+| 2.1.1 Keyboard | Mostly | Every registered control can be focused and pressed; sliders turn from the arrows; the menu bar opens with F10 or Alt and a letter; drum pads are struck by Enter or Space. Notes and clips are written, selected, moved, lengthened and removed with a cursor on the grid. Not from the keyboard: the edge of a note or clip that a drag takes hold of (its start), fades and gain handles, automation points in the playlist, the velocity lane, the ruler's time selection, and drag-only handles (the dock divider) |
 | 2.1.2 No keyboard trap | Yes | Tab leaves every panel; Ctrl+F6 goes round them; Escape lets go; closing a window or a menu gives the keyboard back to what opened it (tested) |
-| 2.1.4 Character key shortcuts | Yes | Every shortcut can be rebound or removed, and the typing keyboard can be switched off |
+| 2.1.4 Character key shortcuts | Yes | Every shortcut can be rebound or removed, and the typing keyboard can be switched off. Letters jump to a menu's entries only while the keyboard is in that menu |
 | 2.3.3 Animation from interactions (AAA) | With **Reduce motion** | No fades, easing or smooth scrolling. The playhead and the meters still move: they are the information |
 | 2.4.3 Focus order | Yes | Registration order, panel by panel |
-| 2.4.7 Focus visible | Yes | A two-pixel ring in the theme's `FOCUS` colour over a dark seam; egui's own widgets (menu entries, text fields) are ringed in the same colour |
+| 2.4.7 Focus visible | Yes | A two-pixel ring in the theme's `FOCUS` colour over a dark seam, around painted controls and egui's own (menu entries) alike, and around the cursor of the piano roll and the playlist; a text field is outlined in the same colour. The ring is the keyboard's: pressing a control with the mouse draws none (tested) |
 | 2.5.5 Target size (AAA; 2.2 asks 24 px) | Partly | See below |
 | 3.2.1 On focus | Yes | Focusing a control does nothing but scroll it into sight |
 | 4.1.2 Name, role, value | Mostly | See the first row; unverified with a real screen reader |
@@ -68,14 +72,14 @@ An idle app asks for no frame either way (`perf::an_idle_app_stops_painting_and_
 
 | Panel | Keyboard | Screen reader |
 |---|---|---|
-| Menus, toolbar, hint bar | Full | Full |
+| Menus, toolbar, hint bar | Full: F10 or Alt and a letter for the bar; arrows, Home, End and letters in a menu; Right and Left for submenus and the next menu; Escape a level at a time | Full |
 | Browser | Full (from its search field, or with the pointer over it and nothing focused, the arrows also walk a cursor of its own) | Rows are tree items with their name and whether they are current; no levels |
-| Channel rack | Full for what is in sight: mute, pan, volume, mixer track, name, selector, every step | Full |
-| Mixer | Full for the strips in sight and the effect slots | Full; meters are not told |
-| Plugin windows, channel settings | Knobs, selectors, presets, pages | Full; envelope and spectrum drawings are not told |
+| Channel rack | Full. A row is two Tab stops (its controls, its steps); the arrows walk along a row and from row to row, Ctrl+Left and Ctrl+Right a beat of steps, Home and End to the row's ends. The mixer-track box is not set from the keyboard | Full; a step tells its place in the row |
+| Mixer | Full: Left and Right go to the same control of the next strip (the mixer scrolls along), Up and Down along a strip, Tab through every control; the effect slots by Tab | Full; meters are not told |
+| Plugin windows, channel settings | Knobs, selectors, presets, pages. The drum pads are one Tab stop: arrows from pad to pad, Enter or Space strikes | Full; envelope and spectrum drawings are not told |
 | Settings, export, pickers, tools, prompts and questions | Full | Full |
-| Piano roll | Tools, strip and menus. The grid takes focus but notes are edited with the mouse (and the roll's own keys on a selection) | Summary on the grid; notes in sight as list items (pitch, place, length, selected), read-only |
-| Playlist | Tools, pattern list, track headers, clip menu buttons. The grid as above | Summary on the grid; clips in sight as list items (name, track, place, length, selected), read-only |
+| Piano roll | Tools, strip and menus. On the grid a cursor: arrows move it (Ctrl a bar, an octave), Enter or Insert writes a note, Delete removes, Shift+arrows select, Alt+arrows move the selection, + and − change its length | Summary on the grid and, as its value, where the cursor is ("C5, bar 2 beat 3"); notes in sight as list items (pitch, place, length, selected), read-only |
+| Playlist | Tools, pattern list, track headers, clip menu buttons. On the grid a cursor as above, on a track: Enter or Insert places the selected pattern | Summary on the grid and where the cursor is ("track 2, bar 5 beat 1"); clips in sight as list items (name, track, place, length, selected), read-only |
 | Audio editor, automation editor | Buttons and knobs; the drawings as above | Buttons and knobs only |
 
 ## Small targets
@@ -88,11 +92,9 @@ their drawing is their hit area:
 | Control | Size | Why |
 |---|---|---|
 | Rack steps | 13×20 | Sixteen to a bar, side by side |
-| Rack channel selector | 6×20 | Between the name and the steps |
-| Rack mixer-track box, pattern length | 24×18, 64×18 | Drawn as their hit area |
+| Rack channel selector | 14×20 (drawn 6 wide) | All the room between the name and the steps |
 | Mixer peak read-out | 32×12 | Over the meter |
 | Mixer fader | 17 wide | The strip's width |
-| Mixer add-track and layout buttons | 18 high | Drawn as their hit area |
 | Playlist pattern rows and track names | 17 to 19 high | Row height |
 | Scroll bars | 9 to 10 thick | |
 | Panel divider | 5 wide | |
@@ -100,10 +102,14 @@ their drawing is their hit area:
 
 ## What is missing
 
-1. A session with a real screen reader on each platform, and fixes for what it finds.
-2. Editing notes and clips from the keyboard: a cursor on the grid, and actions on the list items.
+1. A session with a real screen reader on each platform, and fixes for what it finds. Whether a
+   reader speaks the cursor of the piano roll and the playlist as it moves (it is the grid's
+   value, which changes under the focus) is the first thing to listen for.
+2. Actions on the notes and clips a screen reader lists (they are read-only), and the handles that
+   only a drag moves: a note's or clip's start, fades, gain, automation points, the velocity lane.
 3. Groups in the tree (a rack row, a mixer strip, a window's page) instead of names that repeat the owner.
-4. The Menu key (the windowing layer does not deliver it), and Alt to reach the menu bar.
+4. The Menu key (the windowing layer does not deliver it), and Alt alone to reach the menu bar
+   (F10 does, and Alt with a menu's letter; Alt+T is Add time marker until it is rebound).
 5. Following the system's own high-contrast, text-scale and reduced-motion settings instead of
    asking in the settings window.
 6. The web build: it paints into a canvas and publishes no accessibility tree.

@@ -151,7 +151,22 @@ answers `{"id": 1, "ok": true, "result": …}`. The methods are documented at th
 - `ui.click` takes `"double": true` for a double-click: a fader goes to 0 dB, a knob to its default,
   a mixer strip's head, a playlist track's name and a time marker ask for a name, an automation
   clip opens in its editor, a note opens its properties, the title bar maximises the window.
-- `ui.key` takes `"action": "down"` or `"up"` for a key that is held (a note of the typing keyboard).
+- `ui.key` takes `"action": "down"` or `"up"` for a key that is held (a note of the typing keyboard,
+  Enter on a drum pad).
+- The keyboard drives the UI as it does for a person (the manual's
+  [Keyboard and screen readers](manual/interface.md#keyboard-and-screen-readers) has every key):
+  `F10` puts it on the menu bar, where the arrows, `Enter` and letters walk the menus; `Ctrl+F6`
+  goes from panel to panel and `Tab` through a panel's controls; in the rack, the pads and the
+  mixer the arrows go from cell to cell; on the grid of the piano roll or the playlist they move
+  a cursor (it is the UI's own, not part of `engine.inspect`), `Enter` writes a note or places a
+  clip there and `Delete` removes it. Record is `Shift+R`, Step edit `Ctrl+E`.
+- The performance monitor's read-outs are controls of their own: `performance.load`,
+  `performance.peak`, `performance.voices`, `performance.output`, `performance.contended` and
+  `performance.allocations`. `ui.widgets` gives their places, the hint bar says what each
+  measures, and a screen reader is told their values; an agent reads the value off a screenshot.
+- A tool window or dialog that is larger than the workspace (a small window, a large interface
+  scale) scrolls: its controls out of sight are still listed by `ui.widgets`, and a click by id
+  scrolls to them first.
 - `ui.key` `Escape` closes the tool window in front, `Enter` is its primary button where it has one.
 - A click by id on a row that is scrolled out of sight in a menu or a list scrolls to it first.
 - `file.exit` run as a command closes the window on the next frame, after the question about

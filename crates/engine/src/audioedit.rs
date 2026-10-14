@@ -271,8 +271,9 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
         let by = |ticks: Tick| (f64::from(ticks) * f64::from(audio.stretch) / was).round().min(f64::from(MAX_TICK)) as Tick;
         (len, offset, audio.fade_in, audio.fade_out) = (by(len).max(1), by(offset), by(audio.fade_in), by(audio.fade_out));
     }
+    // (A fade that is not asked about stays: the part of a clip cut inside its fade keeps one longer than itself.)
     for (key, fade) in [("fade_in", &mut audio.fade_in), ("fade_out", &mut audio.fade_out)] {
-        *fade = tick(p, key).unwrap_or(*fade).min(len);
+        *fade = tick(p, key).map_or(*fade, |ticks| ticks.min(len));
     }
     for (key, shape) in [("curve_in", &mut audio.curve_in), ("curve_out", &mut audio.curve_out)] {
         *shape = crate::clips::curve(p, key)?.unwrap_or(*shape);
@@ -471,10 +472,10 @@ mod tests {
             assert!(s.execute("playlist.clipProps", &bad).is_err(), "{bad}");
         }
 
-        // Each half of a sliced clip keeps the fade at its own outer end.
+        // Each half of a sliced clip keeps the fade at its own outer end, and its share of one the cut is inside.
         s.execute("playlist.sliceClip", &json!({"clip": 0, "tick": 96})).unwrap();
         let halves = [s.project.clips[0].audio, s.project.clips[2].audio];
-        assert_eq!(halves.map(|a| (a.fade_in, a.fade_out, a.reversed)), [(48, 0, true), (0, 384, true)]);
+        assert_eq!(halves.map(|a| (a.fade_in, a.fade_out, a.reversed)), [(48, 96, true), (0, 384, true)]);
         for _ in 0..3 {
             s.execute("edit.undo", &json!({})).unwrap();
         }

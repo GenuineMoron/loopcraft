@@ -112,9 +112,20 @@ left chooses what the stems show (**Velocity**, **Pan** or **Fine pitch**) and o
 
 Notes are shaded by velocity; **View ▸ Velocity shading** switches that off.
 
+## From the keyboard
+
+With the keyboard on the grid (<kbd>Tab</kbd> to it, or <kbd>Ctrl</kbd>+<kbd>F6</kbd> to the piano
+roll and <kbd>Tab</kbd> on), a cursor a snap step wide stands on one key. The arrows move it
+(<kbd>Ctrl</kbd>: a bar, an octave), <kbd>Enter</kbd> or <kbd>Insert</kbd> writes a note there as
+long as the last one drawn, <kbd>Delete</kbd> removes the note under it, <kbd>Shift</kbd>+arrows
+select, <kbd>Alt</kbd>+arrows move the selection and <kbd>+</kbd> and <kbd>−</kbd> make it longer
+or shorter. The full table is under [Keyboard and screen readers](interface.md#keyboard-and-screen-readers).
+
 ## Known limits
 
 - Times in the dialogs are in ticks: 96 to a quarter note, 24 to a sixteenth.
+- The keyboard's cursor writes plain notes: stamps, the scale snap, velocity and the event lane
+  are the pointer's.
 - Arpeggiate works on chords; on single notes it changes nothing.
 - No per-note filter or release settings.
 - Nothing can be dropped onto the piano roll from the browser.

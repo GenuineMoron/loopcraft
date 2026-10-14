@@ -272,7 +272,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
                     deleted = Some(name.as_str());
                 }
             });
-            app.register_in(ui, &format!("{menu}.{item}"), entry.response.rect);
+            widgets::submenu(app, ui, &format!("{menu}.{item}"), name, &entry.response);
         }
         if !own.is_empty() {
             ui.separator();

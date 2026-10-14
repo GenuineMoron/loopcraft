@@ -26,11 +26,18 @@ pub const COMMANDS: &[Command] = &[
     cmd("options.precount", "Recording precount", "Options/Recording precount", "", ON, |s, p| option(s, p, |o| &mut o.precount)),
     cmd("options.startOnInput", "Start on input", "Options/Start on input", "", ON, |s, p| option(s, p, |o| &mut o.start_on_input)),
     cmd("options.blendNotes", "Blend recorded notes", "Options/Blend recorded notes", "", ON, |s, p| option(s, p, |o| &mut o.blend_notes)),
-    cmd("options.stepEdit", "Step edit", "Options/Step edit", "", "on? (toggles when omitted), at? (moves the step cursor to this tick instead)", step_edit),
+    cmd(
+        "options.stepEdit",
+        "Step edit",
+        "Options/Step edit",
+        "Ctrl+E",
+        "on? (toggles when omitted), at? (moves the step cursor to this tick instead)",
+        step_edit,
+    ),
     cmd("options.loopRecord", "Loop record", "Options/Loop record", "", ON, |s, p| option(s, p, |o| &mut o.loop_record)),
     cmd("options.autoScroll", "Auto scrolling", "Options/Auto scrolling", "", ON, |s, p| option(s, p, |o| &mut o.auto_scroll)),
     cmd("options.recordAutomation", "Record automation", "Options/Record automation", "", ON, |s, p| option(s, p, |o| &mut o.record_automation)),
-    cmd("transport.record", "Record", "", "", ON, |s, p| {
+    cmd("transport.record", "Record", "", "Shift+R", ON, |s, p| {
         s.live.armed = flag(p, "on").unwrap_or(!s.live.armed);
         Ok(json!({"on": s.live.armed}))
     }),

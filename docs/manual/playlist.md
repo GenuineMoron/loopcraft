@@ -212,9 +212,24 @@ Right-click the selected stretch of the ruler.
 | Zoom | Zooms to it |
 | Deselect | |
 
+## From the keyboard
+
+With the keyboard on the grid, a cursor a snap step wide stands on one track. The arrows move it
+(<kbd>Ctrl</kbd>+<kbd>←</kbd> <kbd>→</kbd>: a bar), <kbd>Enter</kbd> or <kbd>Insert</kbd> places
+the selected pattern (or the automation clip picked in the list) there, <kbd>Delete</kbd> removes
+the clip under it, <kbd>Shift</kbd>+arrows select, <kbd>Alt</kbd>+arrows move the selection and
+<kbd>+</kbd> and <kbd>−</kbd> make it longer or shorter. The full table is under
+[Keyboard and screen readers](interface.md#keyboard-and-screen-readers).
+
 ## Known limits
 
 - No track grouping, and no folding of tracks.
+- A clip cut inside one of its fades (split, slice, chop, a cut of time) shares the fade between
+  the two parts: the part that keeps the clip's end keeps the whole fade and stops where the fade
+  had got to, and the other part fades over what was left of it, to or from silence. So the level
+  dips at the cut instead of running on; drag the fade handles of the two parts to taste.
+- From the keyboard a clip is placed, moved, lengthened and removed; fades, gain, stretch and the
+  points of an automation clip are the pointer's (or the clip menu's and the automation editor's).
 - A frozen clip stops at the end of the track's last clip unless the command is given a `tail`
   (`playlist.freezeTrack`); the track menu freezes without one.
 - Moving or deleting a frozen clip does not move or delete the hidden clips behind it.

@@ -95,6 +95,13 @@ with taller meters. **+** beside it adds a track after the selected one.
 
 ![The mixer floated and in its wide layout](images/mixer-wide.png)
 
+## From the keyboard
+
+<kbd>←</kbd> and <kbd>→</kbd> go from a control to the same control of the strip beside it, and
+the mixer scrolls along; <kbd>↑</kbd> and <kbd>↓</kbd> go along a strip, except on the pan knob,
+the fader and the send knob, which they turn (<kbd>Tab</kbd> steps off those). See
+[Keyboard and screen readers](interface.md#keyboard-and-screen-readers).
+
 ## Known limits
 
 - Only the Compressor and the Noise Gate listen to a sidechain; the [Vocoder](effects.md#voice) takes its
