@@ -476,7 +476,10 @@ impl Renderer {
         // Stretched copies go by what the project stores, never by automation.
         let stretched = copy.or_else(|| self.stretched.get(&self.project.channels.get(channel)?.plugin, &self.bank, sane_tempo(self.project.tempo)));
         let (ch, sr) = (channels.get(channel)?, self.sample_rate);
-        let mut v = Voice::start(channel, ch, &self.bank, stretched, sr, key, vel, pan, delay, gate, skip_secs, &mut self.spare)?;
+        let started = Voice::start(channel, ch, &self.bank, stretched, sr, key, vel, pan, delay, gate, skip_secs, &mut self.spare);
+        // Whatever the voice was, the word that it plays a clip was for it alone.
+        self.spare.clip = false;
+        let mut v = started?;
         // A closed hat cuts off the open hats of its kit that ring as it starts, in whichever
         // order the two were started.
         let other = v.hat().map(|open| !open);
@@ -613,6 +616,7 @@ impl Renderer {
                                 if repitched {
                                     into *= props.pitch();
                                 }
+                                self.spare.clip = true;
                                 let mut voice = self.spawn(channels, ch, root, 1.0, 0.0, delay(from), left, into, copy.as_ref());
                                 if let (Some(v), Some((copy, secs))) = (voice.as_deref_mut(), own) {
                                     v.play_copy(copy, secs);

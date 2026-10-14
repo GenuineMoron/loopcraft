@@ -61,3 +61,23 @@ fn the_plucked_string_plays_in_tune() {
         assert!(cents.abs() < 4.0, "key {key} at damping {damp}: {cents} cents off");
     }
 }
+
+#[test]
+fn a_short_clip_of_a_one_shot_sampler_ends_with_the_clip() {
+    // A steady tone four seconds long, shown for a quarter of a second by a clip from its start.
+    let tone: Vec<f32> = (0..RATE * 4).map(|i| (i as f32 * 0.3).sin() * 0.5).collect();
+    let (mut project, bank) = song(tone, AudioProps::default());
+    {
+        let p = Arc::make_mut(&mut project);
+        p.channels[0].plugin.set(loopcraft_project::sampler::ONE_SHOT, 1.0);
+        p.clips[0].len = PPQ / 4;
+        // A later clip keeps the song going, so what rings after the first would be heard.
+        let mut far = p.clips[0].clone();
+        far.start = PPQ * 3;
+        p.clips.push(far);
+    }
+    let out = render_offline(project, bank, RATE as u32, PlayMode::Song, 0.0).channels.swap_remove(0);
+    let level = |from: usize, to: usize| out[from..to].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(level(0, RATE / 5) > 0.2, "the clip sounds");
+    assert!(level(RATE / 2, RATE * 2) < 1e-3, "and is over with its end: {}", level(RATE / 2, RATE * 2));
+}

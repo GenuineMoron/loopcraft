@@ -439,6 +439,9 @@ pub(crate) struct Spare {
     sculpts: Vec<Box<Sculpt>>,
     /// How often there was nothing to reuse: the allocations made as notes started.
     pub made: u32,
+    /// The next voice plays an audio clip: it ends with the clip however short that is, where a
+    /// short note of a one-shot sampler rings on.
+    pub clip: bool,
 }
 
 impl Spare {
@@ -454,6 +457,7 @@ impl Spare {
             ensembles,
             sculpts,
             made: 0,
+            clip: false,
         }
     }
 
@@ -667,7 +671,9 @@ impl Voice {
                 let soft = 1.0 - vel.clamp(0.0, 1.0);
                 let ratio = key_ratio(semis - p.get(sampler::ROOT) + p.get(sampler::TUNE) / 100.0 + shift - p.get(sampler::VEL_PITCH) * soft);
                 // One-shots ignore note length; audio clips, held notes and loops follow the gate.
-                let one_shot = p.get(sampler::ONE_SHOT) >= 0.5 && gate.is_finite() && gate < f64::from(sr) && skip_secs == 0.0 && p.get(sampler::LOOP) < 0.5;
+                let clip = std::mem::take(&mut spare.clip);
+                let one_shot =
+                    !clip && p.get(sampler::ONE_SHOT) >= 0.5 && gate.is_finite() && gate < f64::from(sr) && skip_secs == 0.0 && p.get(sampler::LOOP) < 0.5;
                 sculpt = Sculpt::of(p, semis, 1.0 - soft, one_shot, sr).map(|sculpt| Spare::boxed(&mut spare.sculpts, &mut spare.made, sculpt));
                 let enveloped = sculpt.as_ref().is_some_and(|sculpt| sculpt.enveloped());
                 let env = if one_shot || enveloped { None } else { adsr(sampler::ATTACK, sampler::DECAY, sampler::SUSTAIN, sampler::RELEASE) };
