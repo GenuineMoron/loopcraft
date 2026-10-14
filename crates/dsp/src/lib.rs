@@ -7,6 +7,7 @@
 
 use std::f32::consts::{PI, SQRT_2, TAU};
 
+mod capture;
 mod convolve;
 pub mod edit;
 mod fft;
@@ -14,6 +15,7 @@ mod slice;
 mod soundfont;
 mod stretch;
 
+pub use capture::{SWEEP_SECS, delay_of, resample, sweep};
 pub use convolve::{BLOCK, Convolver, Impulse};
 pub use fft::Fft;
 pub use slice::{Onset, Slicing, onsets};

@@ -88,8 +88,11 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   to a knob on your MIDI controller. Arm Record and
   what you play lands in the looping pattern, on the grid. A metronome and tap tempo keep time.
 - **Record audio:** turn on audio input and Record captures a take from your input device, saved as a
-  WAV beside the project and placed in the playlist where the song was. A count-in, start on the first
-  note, loop recording, step entry, and a score log that remembers what you just played.
+  WAV beside the project and placed in the playlist where it was played: moved earlier by the
+  devices' latency, with a round-trip measurement for what they do not report. Arm a track for the
+  take, punch in and out, stack a take per loop pass and pick the best, choose input channels, and
+  monitor the input through a mixer track. A count-in, start on the first note, loop recording, step
+  entry, and a score log that remembers what you just played.
 - **Edit audio:** open a sampler's sample in the audio editor (the Edit key on its waveform, or an audio
   clip's menu) to select part of it, audition it, and trim, delete, silence, fade, reverse, normalise,
   change gain, remove DC offset, crossfade a seamless loop or mix to mono. Every edit is a new WAV beside

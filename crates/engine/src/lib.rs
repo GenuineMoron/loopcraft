@@ -36,7 +36,7 @@ pub mod pianoroll;
 pub mod prefs;
 pub mod presets;
 pub mod recopts;
-mod recording;
+pub mod recording;
 mod routing;
 pub mod scope;
 mod slicer;
@@ -304,6 +304,9 @@ pub struct Session {
     pub typing_keyboard: bool,
     /// With Record armed, Play also captures the audio input into the playlist.
     pub record_audio: bool,
+    /// The live audio input is passed on to the output (through the mixer track the
+    /// preferences name). Never remembered: a microphone left open beside speakers feeds back.
+    pub monitor_input: bool,
     /// How recording behaves (the Options menu's switches), and the recording in progress.
     pub record: recopts::RecordOptions,
     pub live: recopts::Live,
@@ -367,6 +370,7 @@ impl Session {
             loop_range: None,
             typing_keyboard: true,
             record_audio: false,
+            monitor_input: false,
             record: recopts::RecordOptions::default(),
             live: recopts::Live::default(),
             controllers: controllers::Controllers::default(),
@@ -427,6 +431,7 @@ impl Session {
         }
         let (project, bank, mode, metronome) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome);
         let lead_in = self.lead_in();
+        let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));
         let (basis, pos) = self.with_renderer(|r| (r.basis(), r.pos_ticks()));
         // shortcut: the loop marker ahead is looked for here, after a command; a song left to wrap
         // round by itself past its last loop marker passes the first until the next command.
@@ -434,6 +439,7 @@ impl Session {
         let (loop_range, staged) = (self.looped(pos), basis.stage(project.clone()));
         let (stretched, impulses, _replaced) = self.with_renderer(|r| {
             r.metronome = metronome;
+            r.set_monitor(monitor);
             r.lead_in = lead_in;
             r.set_loop(loop_range);
             r.mode = mode;

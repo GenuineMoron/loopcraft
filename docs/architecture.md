@@ -145,6 +145,12 @@ channel's parameters). Every effect runs in the one loop of `more::run`, compile
 this changes a sample: `tests_exact.rs` pins every instrument and effect bit for bit, beside the
 songs `tests_realtime.rs` pins.
 
+Input monitoring (`crates/audio/src/monitor.rs`) meets a second callback, the input's. The two
+share a ring of atomics, one per sample, with a count each side alone moves: neither waits for the
+other, nothing is allocated, and no `unsafe` is needed. The renderer starts playing it once two of
+its blocks wait (so it is one buffer late) and mixes it into the chosen mixer track ahead of its
+effects; an overflow drops the oldest sound, an underrun a moment of it.
+
 An effect that is handed nothing at all (zeros to the bit, on its sidechain bus too) has its memory
 looked through now and then, and what has died away under `fx::FAINT` (300 dB below full scale) is
 let go (`loopcraft_dsp::settle`): a tail otherwise ends in denormal numbers, which cost many times

@@ -504,7 +504,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         } else {
             (head.right_bottom() - vec2(10.0, 10.0), head.right_top() + vec2(-10.0, 10.0))
         };
-        let name_right = head.right() - if small { 32.0 } else { 22.0 };
+        let arm_at = led_at - vec2(if small { 28.0 } else { 14.0 }, 0.0);
+        let name_right = head.right() - if small { 46.0 } else { 36.0 };
         let name = if track.name.is_empty() { format!("Track {}", i + 1) } else { track.name.clone() };
         widgets::label(
             &h,
@@ -575,6 +576,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             widgets::padlock(&h, lock, widgets::mix(t::ACCENT(), t::TEXT(), widgets::hover(&h, &resp)));
             if resp.clicked() {
                 app.exec("playlist.track", json!({"track": i, "locked": false}));
+            }
+        }
+        // The record-arm light: audio takes go to the one track that wears it lit.
+        let arm = Rect::from_center_size(arm_at, vec2(11.0, 11.0));
+        if heads.contains(arm.center()) {
+            let hint = "Arm this track for recording: audio takes land on it, named after it. One track at a time";
+            let resp = widgets::hit(app, ui, &format!("playlist.track{i}.arm"), arm, Sense::click(), hint);
+            widgets::light(&h, arm.center(), if resp.is_pointer_button_down_on() { 2.3 } else { 3.0 }, t::RECORD(), app.session.view.arrange.armed == Some(i));
+            if resp.clicked() {
+                app.exec("playlist.armTrack", json!({"track": i}));
             }
         }
         let led = Rect::from_center_size(led_at, vec2(11.0, 11.0));
@@ -1275,6 +1286,23 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if let ClipSource::Audio { channel } = clip.source {
             ui.separator();
             let audio = clip.audio;
+            // The takes of one loop recording lie over each other in one group, all muted but one.
+            let lies_over = |other: &loopcraft_project::Clip| {
+                other.group == clip.group && other.track == clip.track && other.start < clip.end() && clip.start < other.end()
+            };
+            if clip.group != 0 && project.clips.iter().filter(|other| lies_over(other)).count() > 1 {
+                for (id, label, enabled, step) in
+                    [("useTake", "Use this take", clip.muted, 0), ("nextTake", "Use next take", true, 1), ("previousTake", "Use previous take", true, -1)]
+                {
+                    if item(ui, id, label, enabled) {
+                        action = Some(("playlist.useTake", json!({"clip": i, "step": step})));
+                    }
+                }
+                if item(ui, "deleteOtherTakes", "Delete other takes", true) {
+                    action = Some(("playlist.deleteOtherTakes", json!({"clip": i})));
+                }
+                ui.separator();
+            }
             if item(ui, "edit", "Edit sample…", true) {
                 action = Some(("audio.edit", json!({"channel": project.channels.iter().position(|c| c.id == channel)})));
             }

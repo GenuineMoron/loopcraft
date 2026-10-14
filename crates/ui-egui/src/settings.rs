@@ -18,7 +18,7 @@ use crate::theme as t;
 use crate::widgets::{self, Icon, LINE, list, text_button};
 use crate::{AudioSettingsHost, LoopcraftApp, control};
 
-const SIZE: egui::Vec2 = vec2(480.0, 378.0);
+const SIZE: egui::Vec2 = vec2(480.0, 450.0);
 const PAD: f32 = 12.0;
 const ROW: f32 = 30.0;
 const LABEL_W: f32 = 124.0;
@@ -48,8 +48,9 @@ pub(crate) struct State {
     pub autosave_secs: f64,
     /// The test tone that is sounding: when to end it, and its channel.
     tone: Option<(f64, usize)>,
-    /// The default tempo while its display is being dragged; committed on release.
-    tempo_drag: Option<f64>,
+    /// The number whose display is being dragged (the default tempo, the recording offset);
+    /// written to its setting on release.
+    number_drag: Option<f64>,
 }
 
 impl State {
@@ -70,7 +71,7 @@ impl State {
             search: String::new(),
             autosave_secs: f64::from(prefs::Prefs::default().autosave_secs),
             tone: None,
-            tempo_drag: None,
+            number_drag: None,
         }
     }
 
@@ -94,6 +95,11 @@ impl State {
 
     pub fn persistent(&self) -> bool {
         self.host.is_some()
+    }
+
+    /// How late what is played is heard, as far as the open output says.
+    pub fn output_latency(&self) -> Option<crate::Latency> {
+        self.host.as_ref().and_then(|host| host.latency())
     }
 
     /// What arrived on the MIDI inputs since the last frame.
@@ -288,6 +294,7 @@ fn listed(state: &mut State) -> &[Vec<String>; 4] {
 fn rescan(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect) {
     if text_button(app, ui, id, rect, "Rescan devices", false, "Lists the audio and MIDI devices again and reopens them") {
         app.settings.rescan();
+        app.rec.seen = None;
     }
 }
 
@@ -319,10 +326,10 @@ fn audio(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
         "The rate asked of the device; it may offer only its own",
     );
 
-    // What is actually open, which is not always what was asked for.
+    // What is actually open, which is not always what was asked for; under it, the input.
     let p = ui.painter().clone();
-    let display = Rect::from_min_max(pos2(rows.left, rows.y), pos2(rows.right, rows.y + 54.0));
-    rows.y += 62.0;
+    let display = Rect::from_min_max(pos2(rows.left, rows.y), pos2(rows.right, rows.y + 69.0));
+    rows.y += 77.0;
     widgets::lcd(&p, display, "", 11.0, t::TEXT(), Align2::LEFT_TOP);
     app.register("settings.audio.opened", display);
     let (text, color) = match (&app.settings.host, &app.settings.opened) {
@@ -331,9 +338,19 @@ fn audio(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
         (_, Some(Err(e))) => (format!("No audio\n{e}"), t::RECORD()),
         (_, None) => ("The output is not open yet".to_string(), t::TEXT_DIM()),
     };
-    for (n, line) in text.lines().take(3).enumerate() {
+    let input = match (app.rec.input, app.recorder.is_some()) {
+        (Some(input), _) if input.latency.rate == 0 => format!("Input: {} ch", input.channels),
+        (Some(input), _) => format!("Input: {} ch, {} Hz, about {:.1} ms latency", input.channels, input.latency.rate, input.latency.secs() * 1000.0),
+        (None, true) => "Input: none found".to_string(),
+        (None, false) => String::new(),
+    };
+    for (n, line) in text.lines().take(3).chain([input.as_str()]).enumerate() {
         let at = Rect::from_min_size(display.min + vec2(8.0, 5.0 + 15.0 * n as f32), vec2(display.width() - 16.0, 15.0));
         widgets::label(&p, at, line, 11.0, if n == 0 { color } else { t::TEXT() });
+    }
+    // A version without an audio input (the web) has nothing to record or monitor.
+    if app.recorder.is_some() {
+        recording(app, ui, rows, current);
     }
 
     let (tone, rescan) = Rect::from_min_size(pos2(rows.left, rows.y), vec2(rows.right - rows.left, 24.0)).split_left_right_at_fraction(0.5);
@@ -348,6 +365,153 @@ fn audio(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
         }
     }
     self::rescan(app, ui, "settings.audio.rescan", rescan.shrink2(vec2(3.0, 0.0)));
+}
+
+/// A number in a display that is dragged up or down (an arrow key moves it too) and written to
+/// the setting `key` once, when the drag ends: in steps of `unit`, between `min` and `max`.
+fn number(
+    app: &mut LoopcraftApp,
+    ui: &Ui,
+    id: &str,
+    rect: Rect,
+    key: &str,
+    current: &Value,
+    (unit, min, max): (f64, f64, f64),
+    show: impl Fn(f64) -> String,
+    hint: &str,
+) {
+    let resp = widgets::hit(app, ui, id, rect, Sense::click_and_drag(), hint);
+    // The drag is this display's while the pointer holds it.
+    let held = resp.dragged() || resp.drag_stopped();
+    let value = app.settings.number_drag.filter(|_| held).or(current[key].as_f64()).unwrap_or_default();
+    widgets::lcd(ui.painter(), rect, &show(value), 13.0, t::TEXT(), Align2::CENTER_CENTER);
+    widgets::access(app, ui, resp.id, |node| crate::focus::slider(node, ((value - min) / (max - min)) as f32, Some(show(value))));
+    let nudged = app.focus.nudge(ui, &resp).and_then(crate::focus::Nudge::pixels);
+    if let Some(d) = widgets::drag_amount(ui, &resp, 1.0) {
+        app.settings.number_drag = Some((value + f64::from(d) * unit * 0.5).clamp(min, max));
+    }
+    // One write when the drag ends, not one per pixel; an arrow key is a write of its own.
+    let moved = if resp.dragged() { None } else { app.settings.number_drag.take().filter(|_| held).or(nudged.map(|d| value + f64::from(d) * unit * 0.5)) };
+    if let Some(value) = moved {
+        app.exec("options.set", json!({key: ((value / unit).round() * unit).clamp(min, max)}));
+    }
+}
+
+/// The input's level, lying down: green, amber near the top, red at it.
+fn level_bar(p: &egui::Painter, rect: Rect, level: f32) {
+    widgets::sunken(p, rect, 1.0, t::FADER_SLOT());
+    let (inner, frac) = (rect.shrink(1.0), widgets::meter_frac(20.0 * level.max(1e-6).log10()));
+    let color = if frac > 0.89 {
+        t::RECORD()
+    } else if frac > 0.7 {
+        t::METER_HIGH()
+    } else {
+        t::METER_LOW()
+    };
+    p.rect_filled(Rect::from_min_size(inner.min, vec2(inner.width() * frac, inner.height())), 0.0, color);
+}
+
+/// The recording rows of the Audio tab: which input channels a take is made of, the recording
+/// offset and the measurement that finds it, and input monitoring with the input's meter.
+fn recording(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
+    let p = ui.painter().clone();
+    let switch = |app: &mut LoopcraftApp, id: &str, rect: Rect, key: &str, caption: &str, hint: &str| {
+        toggle(app, ui, id, rect, key, current, hint);
+        widgets::label(&p, rect.with_min_x(rect.left() + rect.height() + 4.0), caption, 11.5, t::TEXT());
+    };
+    let row = rows.next(ui, "Input channels");
+    let (pick, rest) = row.split_left_right_at_x(row.left() + 124.0);
+    let (stereo, first) = (current["input_stereo"] == true, current["input_channel"].as_u64().unwrap_or(0) as usize);
+    // Every channel the device has, and the chosen one though it has not: a saved choice stays on show.
+    let count = app.rec.input.map_or(2, |input| usize::from(input.channels)).saturating_sub(usize::from(stereo)).max(first + 1);
+    let channels: Vec<(String, Value)> =
+        (0..count).map(|n| (if stereo { format!("Channels {} + {}", n + 1, n + 2) } else { format!("Channel {}", n + 1) }, json!(n))).collect();
+    choice(app, ui, "settings.audio.channel", pick, "input_channel", current, &channels, "The input channel that is recorded and monitored");
+    let (pair, mono) = rest.with_min_x(rest.left() + 10.0).split_left_right_at_fraction(0.5);
+    switch(app, "settings.audio.stereo", pair, "input_stereo", "Stereo pair", "Record that channel and the next one as a stereo pair");
+    switch(
+        app,
+        "settings.audio.monoFiles",
+        mono,
+        "mono_files",
+        "Mono files",
+        "Keep a take of one channel as a mono file; off, as a stereo file with it on both sides",
+    );
+
+    let row = rows.next(ui, "Recording offset");
+    let (offset, measure) = row.split_left_right_at_x(row.left() + 96.0);
+    let hint = "Recording offset: takes are moved this much earlier on top of the latency the devices report. Drag up or down";
+    let range = (0.1, -prefs::MAX_OFFSET_MS, prefs::MAX_OFFSET_MS);
+    number(app, ui, "settings.audio.offset", offset, "record_offset_ms", current, range, |ms| format!("{ms:+.1} ms"), hint);
+    let listening = app.rec.measuring.is_some();
+    let hint = "Plays a short sweep through the output and listens for it on the input: join them with a cable, or hold the microphone to the speaker";
+    if text_button(app, ui, "settings.audio.measure", measure.with_min_x(measure.left() + 10.0), "Measure round trip", listening, hint) && !listening {
+        app.measure_round_trip();
+    }
+
+    // What the measurement found, and the offer to make the offset of it.
+    let line = Rect::from_min_size(pos2(rows.left, rows.y - 4.0), vec2(rows.right - rows.left, 22.0));
+    rows.y += 24.0;
+    let reported = crate::recording::reported(app) * 1000.0;
+    match (listening, app.rec.measured.clone()) {
+        (true, _) => widgets::label(&p, line, "Listening for the sweep…", 11.0, t::ACCENT()),
+        (_, Some(Ok(found))) => {
+            let (text, offer) = line.split_left_right_at_x(line.right() - 150.0);
+            let found = found * 1000.0;
+            widgets::label(&p, text, &format!("Round trip {found:.1} ms; {reported:.1} ms of it is reported"), 11.0, t::LED());
+            let wanted = ((found - reported) * 10.0).round() / 10.0;
+            let hint = "Sets the recording offset so that takes are moved earlier by the round trip that was measured";
+            if text_button(app, ui, "settings.audio.useMeasured", offer, &format!("Set offset to {wanted:+.1} ms"), false, hint) {
+                app.exec("options.set", json!({"record_offset_ms": wanted}));
+                app.rec.measured = None;
+            }
+        }
+        (_, Some(Err(why))) => widgets::label(&p, line, &why, 11.0, t::RECORD()),
+        (_, None) => widgets::label(&p, line, &format!("Reported round trip: {reported:.1} ms. Measure it to find what is not reported."), 11.0, t::TEXT_DIM()),
+    }
+
+    let row = rows.next(ui, "Monitor input");
+    let lamp = Rect::from_min_size(row.min, vec2(row.height(), row.height()));
+    let hint = "Monitor input: the live input is heard through the mixer track beside this. Use headphones: a microphone near the speakers feeds back";
+    if widgets::led(app, ui, "settings.audio.monitor", lamp, app.session.monitor_input, hint).clicked() {
+        app.exec("options.monitorInput", json!({}));
+    }
+    let (through, meter) = row.with_min_x(lamp.right() + 6.0).split_left_right_at_x(lamp.right() + 6.0 + 124.0);
+    let name = |i: usize, name: &str| {
+        if i == 0 {
+            "Master".to_string()
+        } else if name.is_empty() {
+            format!("Insert {i}")
+        } else {
+            name.to_string()
+        }
+    };
+    let mut tracks: Vec<(String, Value)> = app.session.project.mixer.iter().enumerate().map(|(i, insert)| (name(i, &insert.name), json!(i))).collect();
+    if let Some(gone) = current["monitor_track"].as_u64().filter(|track| *track as usize >= tracks.len()) {
+        tracks.push((format!("Insert {gone} (not here: master)"), json!(gone)));
+    }
+    choice(
+        app,
+        ui,
+        "settings.audio.monitorTrack",
+        through,
+        "monitor_track",
+        current,
+        &tracks,
+        "The mixer track the monitored input plays through, effects and all",
+    );
+    let (bar, clip) = meter.with_min_x(meter.left() + 10.0).split_left_right_at_x(meter.right() - 18.0);
+    level_bar(&p, bar.shrink2(vec2(0.0, 7.0)), app.rec.level);
+    app.register("settings.audio.level", bar);
+    let resp = widgets::hit(app, ui, "settings.audio.clip", clip, Sense::click(), "Lit once the input has clipped: turn the input down. Click to put it out");
+    widgets::light(&p, clip.center(), 4.5, t::RECORD(), app.rec.clipped);
+    if resp.clicked() {
+        app.rec.clipped = false;
+    }
+    // The meter moves while the input is open.
+    if app.session.monitor_input || listening || app.capture_wanted {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+    }
 }
 
 /// The MIDI input ports, each with its on/off light. A port that is switched on but not connected
@@ -462,21 +626,8 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
 
     let display = rows.next(ui, "Tempo of new projects");
     let display = Rect::from_min_size(display.min, vec2(96.0, display.height()));
-    let resp = widgets::hit(app, ui, "settings.general.tempo", display, Sense::click_and_drag(), "Tempo of new projects: drag up or down");
-    let tempo = app.settings.tempo_drag.or(current["default_tempo"].as_f64()).unwrap_or_default();
-    widgets::lcd(ui.painter(), display, &format!("{tempo:.0} BPM"), 13.0, t::TEXT(), Align2::CENTER_CENTER);
-    widgets::access(app, ui, resp.id, |node| crate::focus::slider(node, (tempo as f32 - 10.0) / 512.0, Some(format!("{tempo:.0} BPM"))));
-    // An arrow key is a beat a minute.
-    let nudged = app.focus.nudge(ui, &resp).and_then(crate::focus::Nudge::pixels);
-    if let Some(d) = widgets::drag_amount(ui, &resp, 1.0).or(nudged) {
-        app.settings.tempo_drag = Some(tempo + f64::from(d) * 0.5);
-    }
-    // One write when the drag ends, not one per pixel.
-    if !resp.dragged()
-        && let Some(tempo) = app.settings.tempo_drag.take()
-    {
-        app.exec("options.set", json!({"default_tempo": tempo.round()}));
-    }
+    let hint = "Tempo of new projects: drag up or down";
+    number(app, ui, "settings.general.tempo", display, "default_tempo", current, (1.0, 10.0, 522.0), |tempo| format!("{tempo:.0} BPM"), hint);
 
     toggle(
         app,

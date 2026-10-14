@@ -21,6 +21,7 @@ mod granular;
 mod impulse;
 mod lofi;
 mod meter;
+mod monitor;
 mod more;
 mod offline;
 mod pdc;
@@ -36,6 +37,7 @@ mod wavetable;
 
 use fx::FxChain;
 pub use impulse::Impulses;
+pub use monitor::{MonitorRing, RING_FRAMES};
 pub use offline::Offline;
 use pdc::{Hold, Pdc};
 pub use realtime::{Basis, Callback, Snapshot, Staged};
@@ -177,6 +179,8 @@ pub struct Renderer {
     preview: Option<(Arc<AudioBuffer>, f64)>,
     /// How busy the audio thread is, as the host reports it (see [`Renderer::took`]).
     pub load: Load,
+    /// The live audio input on its way to a mixer track ([`monitor`]).
+    monitor: monitor::Monitor,
 }
 
 /// How hard the audio thread works: the time a block took to render over the time it plays for
@@ -236,6 +240,7 @@ impl Renderer {
             lead: None,
             preview: None,
             load: Load::default(),
+            monitor: monitor::Monitor::default(),
         };
         // As for any project it is given later: its effect chains and scratch are made here.
         let staged = renderer.basis().stage(project);
@@ -245,6 +250,17 @@ impl Renderer {
 
     pub fn sample_rate(&self) -> f32 {
         self.sample_rate
+    }
+
+    /// The ring a host's input callback pushes the live input into for monitoring ([`monitor`]).
+    pub fn monitor_ring(&self) -> Arc<MonitorRing> {
+        self.monitor.ring.clone()
+    }
+
+    /// Input monitoring: what the ring is handed is mixed into mixer track `track` (the master
+    /// for one that is not there), ahead of its effects; `None` plays none of it.
+    pub fn set_monitor(&mut self, track: Option<usize>) {
+        self.monitor.set(track);
     }
 
     /// The frames by which the output is late: the delay of the effects that look ahead on the
@@ -834,6 +850,10 @@ impl Renderer {
         for (hold, buf) in self.pdc.direct.iter_mut().zip(self.mix.bufs.iter_mut()) {
             hold.delay(buf);
         }
+        // The monitored input joins its track here, not held back: it is late enough as it is.
+        if let Some(buf) = self.monitor.track.and_then(|track| self.mix.bufs.get_mut(if track < inserts { track } else { 0 })) {
+            self.monitor.mix(buf);
+        }
 
         self.fx.resize_with(inserts, FxChain::default);
         let impulses = &*self.impulses;
@@ -1086,6 +1106,8 @@ mod tests_fixes;
 mod tests_follow;
 #[cfg(test)]
 mod tests_fuzz;
+#[cfg(test)]
+mod tests_monitor;
 #[cfg(test)]
 mod tests_more;
 #[cfg(test)]

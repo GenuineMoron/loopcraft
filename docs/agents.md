@@ -220,11 +220,27 @@ that much of the song into nothing. With it, recording can be driven without a s
 What follows the playhead is read once a frame: while recording, advance by less than the pattern
 at a time, so that a wrap is seen.
 
+Audio recording takes a host with an input (the desktop app); the headless harness has none, and
+its tests hand the app scripted devices. What an agent can drive anywhere:
+
+- `options.recordAudio`, `tools.recordAudio` (arms everything and plays), `transport.cancelRecording`.
+- `playlist.armTrack {track, on?}`: takes land on that track, named after it; `inspect` shows it as
+  `options.record_track`.
+- `options.punch`, `options.loopRecord`: punch to the time selection (`playlist.selectTime`) or the
+  loop region, and a take per pass of the loop. `playlist.useTake {clip, step?}` and
+  `playlist.deleteOtherTakes {clip}` choose among the passes.
+- `options.monitorInput`; `options.set` with `monitor_track`, `input_channel`, `input_stereo`,
+  `mono_files` and `record_offset_ms` (positive moves takes earlier, on top of the latency the
+  devices report).
+- `record.import {path, tick?, track?, muted?, group?, insert?}` places a file as a take, as a host
+  does once a take is written. The engine's `Session::commit_take` takes the compensation in frames
+  and reports it as `compensation` in its result.
+
 ## Automation ids
 
 `ui_widgets` lists what is on screen. The patterns: `transport.play`, `transport.tempo`,
 `view.mixer`, `snap`, `pattern.picker` (its rows are `pattern.picker.<n>`), `rack.<channel>.step<n>`, `rack.<channel>.volume`,
-`rack.<channel>.name`, `playlist.grid`, `playlist.clip<n>`, `playlist.track<n>.mute`, `piano.grid`,
+`rack.<channel>.name`, `playlist.grid`, `playlist.clip<n>`, `playlist.track<n>.mute`, `playlist.track<n>.arm`, `piano.grid`,
 `piano.note<n>`, `piano.keys`, `piano.ruler`, `piano.tool.<tool>`, `piano.channel`, `piano.stamp`,
 `piano.tools` (its entries are `piano.menu.<item>`, a tool's dialog `piano.menu.dialog.<tool>` with
 the controls `piano.dialog.<param>`, `piano.dialog.go`), `piano.view`, `mixer.<insert>.volume`, `mixer.<insert>.mute`,

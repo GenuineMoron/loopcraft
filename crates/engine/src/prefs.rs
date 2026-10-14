@@ -25,7 +25,10 @@ pub const COMMANDS: &[Command] = &[
         "",
         "",
         "any of: theme (slate|dark|light), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, step_edit, \
-         auto_scroll, record_automation, output_device, input_device ('' = system default), \
+         auto_scroll, record_automation, punch, output_device, input_device ('' = system default), \
+         input_channel (the first input channel recorded, counted from 0), input_stereo (it and the next one, as a stereo pair), \
+         mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
+         monitor_track (the mixer track Options > Monitor input plays through; 0 = master), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5), autosave_secs (5–3600), default_tempo (10–522), \
          midi_inputs (names of the MIDI input ports to listen to), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling)",
         set,
@@ -115,6 +118,17 @@ pub struct Prefs {
     pub buffer_size: u32,
     /// Requested output rate in Hz; 0 leaves it to the device.
     pub sample_rate: u32,
+    /// The first channel of the input device that is recorded (from 0), and whether the next one
+    /// is recorded with it as a stereo pair.
+    pub input_channel: u32,
+    pub input_stereo: bool,
+    /// A take of one channel is kept as a mono file (off: as a stereo file, the same on both sides).
+    pub mono_files: bool,
+    /// Milliseconds a take is moved earlier on top of the latency the devices report, for
+    /// interfaces that misreport it (negative: later).
+    pub record_offset_ms: f64,
+    /// The mixer track the monitored input plays through; 0 is the master.
+    pub monitor_track: u32,
     pub ui_scale: f64,
     /// Seconds between recovery copies of unsaved work.
     pub autosave_secs: u32,
@@ -158,6 +172,11 @@ impl Default for Prefs {
             input_device: String::new(),
             buffer_size: 0,
             sample_rate: 0,
+            input_channel: 0,
+            input_stereo: true,
+            mono_files: true,
+            record_offset_ms: 0.0,
+            monitor_track: 0,
             ui_scale: 1.0,
             autosave_secs: 15,
             default_tempo: f64::from(Project::default().tempo),
@@ -181,6 +200,9 @@ pub const MAX_RECENT: usize = 10;
 const MAX_PATH: usize = 1024;
 /// Longest device name kept.
 const MAX_NAME: usize = 256;
+/// The last input channel that can be chosen, and the furthest a take can be moved, in milliseconds.
+const MAX_INPUT_CHANNEL: u32 = 63;
+pub const MAX_OFFSET_MS: f64 = 500.0;
 /// Most MIDI input ports remembered.
 const MAX_PORTS: usize = 64;
 const MODIFIERS: [&str; 3] = ["Ctrl", "Shift", "Alt"];
@@ -206,6 +228,9 @@ impl Prefs {
         let defaults = Prefs::default();
         self.buffer_size = or_default(self.buffer_size, 16, 8192);
         self.sample_rate = or_default(self.sample_rate, 8000, 192_000);
+        self.input_channel = self.input_channel.min(MAX_INPUT_CHANNEL);
+        self.record_offset_ms = finite(self.record_offset_ms, 0.0, -MAX_OFFSET_MS, MAX_OFFSET_MS);
+        self.monitor_track = self.monitor_track.min(loopcraft_project::MAX_INSERTS as u32);
         self.ui_scale = finite(self.ui_scale, defaults.ui_scale, 0.5, 2.5);
         self.autosave_secs = self.autosave_secs.clamp(5, 3600);
         self.default_tempo = finite(self.default_tempo, defaults.default_tempo, 10.0, 522.0);
@@ -561,7 +586,7 @@ pub(crate) mod tests {
         assert_eq!(s.execute("options.get", &json!({})).unwrap(), json!(Prefs::default()));
 
         // Round trip: set, read back, and a later run finds it on disk.
-        let wanted = json!({
+        let mut wanted = json!({
             "theme": "light", "metronome": true, "typing_keyboard": false, "record_audio": true, "output_device": "Speakers", "input_device": "Mic",
             "precount": true, "start_on_input": true, "blend_notes": false, "loop_record": false, "step_edit": true, "auto_scroll": false, "record_automation": true,
             "buffer_size": 256, "sample_rate": 44100, "ui_scale": 1.25, "autosave_secs": 60, "default_tempo": 96.0,
@@ -572,6 +597,9 @@ pub(crate) mod tests {
             "recent_projects": ["a.loopproj", "b.loopproj"], "reopen_last": true, "show_welcome": false,
             "high_contrast": true, "reduce_motion": true,
         });
+        // (More than one `json!` takes at once.)
+        let recording = json!({"punch": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "monitor_track": 4});
+        wanted.as_object_mut().unwrap().extend(recording.as_object().unwrap().clone());
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
         assert_eq!(s.execute("options.get", &json!({})).unwrap(), wanted);
         assert!(s.metronome && !s.typing_keyboard && s.record_audio && s.view.theme == Theme::Light && s.with_renderer(|r| r.metronome));
@@ -600,6 +628,8 @@ pub(crate) mod tests {
             (&json!(16), &json!(192_000), &json!(2.5), &json!(5), &json!(522.0))
         );
         assert!(revision() > before);
+        let out = next.execute("options.set", &json!({"record_offset_ms": -9999, "input_channel": 999, "monitor_track": 99999})).unwrap();
+        assert_eq!((&out["record_offset_ms"], &out["input_channel"], &out["monitor_track"]), (&json!(-MAX_OFFSET_MS), &json!(63), &json!(126)));
         let out = next.execute("options.set", &json!({"buffer_size": 0, "sample_rate": 0, "output_device": "x".repeat(1000)})).unwrap();
         assert_eq!((&out["buffer_size"], &out["sample_rate"], out["output_device"].as_str().unwrap().len()), (&json!(0), &json!(0), MAX_NAME));
 

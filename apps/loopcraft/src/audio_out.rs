@@ -6,6 +6,12 @@
 //! than failing: the requested settings, then the device's own, then the system default device.
 //! When nothing opens the app runs silent and says why. The renderer follows the rate that was
 //! actually opened, never the one that was asked for.
+//!
+//! Latency (what `latency` reports, for recording): how long after the callback the first frame
+//! it writes is played, from cpal's timestamps where the backend fills them (ALSA asks the
+//! driver; WASAPI and CoreAudio count the buffer), else one buffer; and half a buffer more, as
+//! the playhead a take starts from is read on average half a buffer after the block it ends.
+//! Converters and USB transfer are in it only where the driver counts them.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -17,7 +23,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use loopcraft_audio::{Callback, Renderer};
 use loopcraft_engine::prefs::Prefs;
-use loopcraft_ui_egui::AudioSettingsHost;
+use loopcraft_ui_egui::{AudioSettingsHost, Latency};
 
 /// What to open: the device by name (empty: the system default), and the buffer in frames and
 /// rate in Hz (0: the device's own).
@@ -31,8 +37,10 @@ struct Request {
 /// What the stream's callbacks tell the rest of the app. Atomics: the callback never waits.
 #[derive(Default)]
 struct Signals {
-    /// Frames the device asked for in its latest callback.
+    /// Frames the device asked for in its latest callback, and how many frames after it the
+    /// first of them is played (0: not said).
     block: AtomicU32,
+    delay: AtomicU32,
     /// The device reported an error (unplugged, taken over): the stream is as good as closed.
     failed: AtomicBool,
 }
@@ -55,7 +63,7 @@ fn stream<T: SizedSample + FromSample<f32>>(
     renderer: Arc<Mutex<Renderer>>,
     signals: Arc<Signals>,
 ) -> Result<cpal::Stream, String> {
-    let channels = usize::from(config.channels).max(1);
+    let (channels, rate) = (usize::from(config.channels).max(1), f64::from(config.sample_rate.0));
     // Room for any usual buffer, so the callback does not have to make it.
     let mut stereo: Vec<f32> = Vec::with_capacity(2 * 8192);
     let mut callback = Callback::default();
@@ -63,8 +71,12 @@ fn stream<T: SizedSample + FromSample<f32>>(
     device
         .build_output_stream(
             config,
-            move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
+            move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
                 signals.block.store(u32::try_from(out.len() / channels).unwrap_or(u32::MAX), Ordering::Relaxed);
+                let stamp = info.timestamp();
+                if let Some(late) = stamp.playback.duration_since(&stamp.callback) {
+                    signals.delay.store((late.as_secs_f64() * rate) as u32, Ordering::Relaxed);
+                }
                 stereo.resize(out.len() / channels * 2, 0.0);
                 // Never waits: while the interface holds the renderer, the block is a fade to silence.
                 let started = std::time::Instant::now();
@@ -178,7 +190,7 @@ fn describe(name: &str, config: &cpal::StreamConfig, block: u32, notes: &[String
 }
 
 /// The output thread: owns the stream from opening until the host drops `stop`'s sender.
-fn run(req: &Request, renderer: &Arc<Mutex<Renderer>>, signals: &Arc<Signals>, ready: &Sender<Result<String, String>>, stop: &Receiver<()>) {
+fn run(req: &Request, renderer: &Arc<Mutex<Renderer>>, signals: &Arc<Signals>, ready: &Sender<Result<(String, u32), String>>, stop: &Receiver<()>) {
     let (stream, name, config, notes) = match open(req, renderer, signals) {
         Ok(opened) => opened,
         Err(e) => {
@@ -193,15 +205,16 @@ fn run(req: &Request, renderer: &Arc<Mutex<Renderer>>, signals: &Arc<Signals>, r
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let _ = ready.send(Ok(describe(&name, &config, signals.block.load(Ordering::Relaxed), &notes)));
+    let _ = ready.send(Ok((describe(&name, &config, signals.block.load(Ordering::Relaxed), &notes), config.sample_rate.0)));
     let _ = stop.recv();
     drop(stream);
 }
 
-/// The open output: what was asked for, what it reported, and its thread.
+/// The open output: what was asked for, what it reported and its rate, and its thread.
 struct Open {
     request: Request,
     opened: String,
+    rate: u32,
     signals: Arc<Signals>,
     stop: Sender<()>,
     thread: JoinHandle<()>,
@@ -253,9 +266,16 @@ impl AudioSettingsHost for AudioHost {
             .spawn(move || run(&req, &renderer, &shared, &ready_tx, &stop_rx))
             .map_err(|e| e.to_string())?;
         // A thread that ended without answering failed to open the device.
-        let opened = ready_rx.recv().map_err(|_| "the audio output could not be opened".to_string())??;
-        self.open = Some(Open { request, opened: opened.clone(), signals, stop, thread });
+        let (opened, rate) = ready_rx.recv().map_err(|_| "the audio output could not be opened".to_string())??;
+        self.open = Some(Open { request, opened: opened.clone(), rate, signals, stop, thread });
         Ok(opened)
+    }
+
+    fn latency(&self) -> Option<Latency> {
+        let open = self.open.as_ref().filter(|open| !open.signals.failed.load(Ordering::Relaxed))?;
+        let block = open.signals.block.load(Ordering::Relaxed);
+        let delay = Some(open.signals.delay.load(Ordering::Relaxed)).filter(|d| *d != 0).unwrap_or(block);
+        Some(Latency { frames: delay.saturating_add(block / 2), rate: open.rate })
     }
 }
 

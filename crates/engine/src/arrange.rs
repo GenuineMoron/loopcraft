@@ -24,6 +24,10 @@ pub struct State {
     pub tool: crate::views::Tool,
     /// Whether the lane of the tempo curve and the signature changes shows under the ruler.
     pub tempo_lane: bool,
+    /// The playlist track that is armed for recording: audio takes go to it.
+    /// shortcut: a place, not the track itself: inserting, deleting or moving a track above it
+    /// leaves the light where it was. Follow the track if arming is ever kept with the project.
+    pub armed: Option<usize>,
 }
 
 impl State {

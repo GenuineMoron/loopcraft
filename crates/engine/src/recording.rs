@@ -1,20 +1,42 @@
 //! Audio recording: a captured take becomes a WAV file, a sampler channel and a playlist clip.
 //!
-//! Round-trip latency. The host reads the playhead when its input stream is running, so a take is
-//! placed where the song was when capture began. Nothing else is compensated: the app knows
-//! neither the output device's latency (what the performer hears is behind the playhead) nor the
-//! input device's, so a take played to the song lands late by their sum; nudge the clip by hand.
-//! For the same reason nothing is trimmed from the head of a take: without those numbers, silence
-//! there cannot be told from latency, and trimming would move the audio against the song.
+//! Round-trip latency. The host reads the playhead when its input stream is running, so a take
+//! begins where the song was when capture began. What the performer hears is behind the playhead
+//! by the output's latency and the master's plugin delay, and what they play arrives later again
+//! by the input's: a take played to the song is late by the sum. [`Session::commit_take`] is handed
+//! that sum in frames ([`Take::compensation`]: the hosts' reported latencies, the renderer's
+//! `latency()`, and the user's recording offset on top) and cuts it from the head of the take.
+//! The clip stays where capture began, so a take that began at the start of the song is trimmed
+//! like any other and never has to start before it; cutting whole frames is exact to the sample,
+//! where moving the clip would be exact to the tick.
+//!
+//! What is not compensated: latency the devices do not report (converters, a driver that
+//! misreports: the recording offset is for that, and Settings ▸ Audio ▸ Measure round trip finds
+//! it); the part of a buffer by which the playhead and the first captured frame are read early or
+//! late, which differs from take to take by up to a buffer each way; and a take that Start on
+//! input began, whose first sound is put where the song starts as it is.
+//!
+//! Punch and laps. With a punch region only what falls inside it is kept, placed at its start.
+//! A take captured while the song went round a loop is cut where the loop wrapped (by the loop's
+//! length in frames, so to the sample): one take per pass, on the same track, in one clip group,
+//! all muted but the last.
+//!
+//! Rate. A take from an input at another rate than the output is resampled to the output's when
+//! it is kept (`loopcraft_dsp::resample`: a windowed sinc), so every file of a project plays
+//! without being interpolated on the way.
+//!
+//! Memory. A take is held in memory until it is kept, and the hosts stop one at
+//! [`MAX_TAKE_SECS`]. Nothing is on disk before that: a cancelled take leaves no file.
 
 use std::path::{Path, PathBuf};
 
+use loopcraft_audio::song_secs;
 use loopcraft_audiofile::{WavFormat, encode_wav};
 use loopcraft_dsp::AudioBuffer;
-use loopcraft_project::sampler;
+use loopcraft_project::{ClipSource, Project, Tick, sampler};
 use serde_json::{Value, json};
 
-use crate::commands::{CORE, Command, cmd, flag, free_track, index, path_of, tick};
+use crate::commands::{CORE, Command, cmd, flag, free_track, index, missing, no_history, num, path_of, tick};
 use crate::{Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
@@ -22,11 +44,184 @@ pub const COMMANDS: &[Command] = &[
         s.record_audio = flag(p, "on").unwrap_or(!s.record_audio);
         Ok(json!({"on": s.record_audio}))
     }),
-    cmd("record.import", "Place an audio file as a take", "", "", "path, tick? (0), track? (the first one with no clips)", record_import),
+    cmd(
+        "record.import",
+        "Place an audio file as a take",
+        "",
+        "",
+        "path, tick? (0), track? (the first one with no clips), muted?, group? (the clip's group), insert? (the mixer track its channel plays into)",
+        record_import,
+    ),
+    no_history(cmd("options.monitorInput", "Monitor input", "Options/Monitor input", "", "on? (toggles when omitted)", |s, p| {
+        s.monitor_input = flag(p, "on").unwrap_or(!s.monitor_input);
+        Ok(json!({"on": s.monitor_input}))
+    })),
+    no_history(cmd(
+        "playlist.armTrack",
+        "Arm track for recording",
+        "",
+        "",
+        "track, on? (toggles when omitted; one track at a time: audio takes go to it)",
+        arm_track,
+    )),
+    cmd(
+        "playlist.useTake",
+        "Use this take",
+        "",
+        "",
+        "clip (it plays; the other takes of its group are muted), step? (1: the take after the one that plays instead, -1: the one before)",
+        |s, p| pick_take(s, p, false),
+    ),
+    cmd("playlist.deleteOtherTakes", "Delete other takes", "", "", "clip (it stays, alone and playing; the other takes of its group go)", |s, p| {
+        pick_take(s, p, true)
+    }),
 ];
 
 /// Files of one name kept in one recordings folder.
 const MAX_TAKES: u32 = 9999;
+/// The longest take a host captures, in seconds: a take is held in memory until it is kept
+/// (half an hour of stereo at 48 kHz is some 700 MB).
+pub const MAX_TAKE_SECS: u32 = 30 * 60;
+/// The most passes of a loop kept as takes: the last ones.
+const MAX_PASSES: usize = 32;
+/// A last pass shorter than this (seconds) is the moment between the wrap and Stop, not a take.
+const MIN_PASS_SECS: f64 = 0.25;
+/// The most silence put before a take whose compensation is negative, in seconds.
+const MAX_PAD_SECS: u32 = 1;
+
+/// How a captured take is kept ([`Session::commit_take`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Take {
+    /// Frames, at the take's own rate, by which the take is late against the song: cut from its
+    /// head. Negative, that much silence is put before it instead.
+    pub compensation: i64,
+    /// Punch: only what falls between these ticks is kept.
+    pub punch: Option<(Tick, Tick)>,
+    /// The loop the song went round while the take was captured.
+    pub lap: Option<(Tick, Tick)>,
+    /// Every pass of that loop becomes a take (loop recording); off, only the first is kept.
+    pub stack: bool,
+    /// The rate the take is kept at (the output's); 0 keeps its own.
+    pub rate: u32,
+}
+
+/// One pass of a take: where it goes, and which of the take's frames it is.
+struct Pass {
+    start: Tick,
+    frames: std::ops::Range<usize>,
+}
+
+/// The passes `frames` of audio at `rate`, captured from `start` on, are kept as.
+fn passes(project: &Project, frames: usize, rate: u32, start: Tick, take: &Take) -> Vec<Pass> {
+    let secs = |from: Tick, to: Tick| (song_secs(project, f64::from(to)) - song_secs(project, f64::from(from))).max(0.0);
+    let count = |from: Tick, to: Tick| (secs(from, to) * f64::from(rate)).round() as usize;
+    let mut passes = Vec::new();
+    match take.lap.filter(|(from, to)| from < to && start < *to) {
+        Some((from, to)) => {
+            // Where each pass ends is counted from the start of the take, so the cuts do not drift.
+            let (way_in, lap, mut first) = (secs(start, to), secs(from, to), 0usize);
+            while first < frames {
+                let wraps = passes.len();
+                // (A loop too short to hold a frame still moves on.)
+                let last = (((way_in + wraps as f64 * lap) * f64::from(rate)).round() as usize).max(first.saturating_add(1)).min(frames);
+                passes.push(Pass { start: if wraps == 0 { start } else { from }, frames: first..last });
+                first = last;
+                if !take.stack {
+                    break;
+                }
+            }
+            if passes.len() > 1 && passes.last().is_some_and(|pass| (pass.frames.len() as f64) < MIN_PASS_SECS * f64::from(rate)) {
+                passes.pop();
+            }
+            passes.drain(..passes.len().saturating_sub(MAX_PASSES));
+        }
+        None => passes.push(Pass { start, frames: 0..frames }),
+    }
+    if let Some((from, to)) = take.punch.filter(|(from, to)| from < to) {
+        for pass in &mut passes {
+            let head = if pass.start < from { count(pass.start, from) } else { 0 };
+            pass.start = pass.start.max(from);
+            pass.frames.start = pass.frames.start.saturating_add(head).min(pass.frames.end);
+            let room = if pass.start < to { count(pass.start, to) } else { 0 };
+            pass.frames.end = pass.frames.end.min(pass.frames.start.saturating_add(room));
+        }
+    }
+    passes.retain(|pass| !pass.frames.is_empty());
+    passes
+}
+
+/// The one mixer track everything on playlist track `track` plays into (its audio clips'
+/// channels and the channels its pattern clips have notes for), when it is one.
+fn lone_insert(project: &Project, track: usize) -> Option<usize> {
+    let insert = |id: &u32| project.channels.iter().find(|ch| ch.id == *id).map(|ch| ch.insert);
+    let of = |source: &ClipSource| -> Vec<usize> {
+        match source {
+            ClipSource::Audio { channel } => insert(channel).into_iter().collect(),
+            ClipSource::Pattern { index } => {
+                let notes = project.patterns.get(*index).into_iter().flat_map(|pattern| pattern.notes.iter());
+                notes.filter(|(_, notes)| !notes.is_empty()).filter_map(|(id, _)| insert(id)).collect()
+            }
+            ClipSource::Automation { .. } => Vec::new(),
+        }
+    };
+    let mut inserts: Vec<usize> = project.clips.iter().filter(|clip| clip.track == track).flat_map(|clip| of(&clip.source)).collect();
+    inserts.sort_unstable();
+    inserts.dedup();
+    match inserts[..] {
+        [one] => Some(one),
+        _ => None,
+    }
+}
+
+fn arm_track(s: &mut Session, p: &Value) -> Result<Value> {
+    let track = index(p, "track", s.view.arrange.armed.unwrap_or(0))?;
+    let found = s.project.tracks.get(track).ok_or_else(|| missing("track", track))?;
+    let on = flag(p, "on").unwrap_or(s.view.arrange.armed != Some(track));
+    if on && found.locked {
+        return Err(Error::BadParam(format!("track {track} is locked to its content: unlock it to record onto it")));
+    }
+    if on || s.view.arrange.armed == Some(track) {
+        s.view.arrange.armed = on.then_some(track);
+    }
+    Ok(json!({"armed": s.view.arrange.armed}))
+}
+
+/// Makes one take of a group the one that plays: `clip` itself, or with `step` the take after
+/// (1) or before (-1) the one that plays now. It takes the last of the group's places, so the
+/// playlist draws it over the others; `alone`, the others go and it is a clip like any other.
+fn pick_take(s: &mut Session, p: &Value, alone: bool) -> Result<Value> {
+    let chosen = index(p, "clip", usize::MAX)?;
+    let group = s.project.clips.get(chosen).ok_or_else(|| missing("clip", chosen))?.group;
+    if group == 0 {
+        return Err(Error::BadParam(format!("clip {chosen} is not one of several takes")));
+    }
+    let places: Vec<usize> = s.project.clips.iter().enumerate().filter(|(_, clip)| clip.group == group).map(|(i, _)| i).collect();
+    let mut takes: Vec<_> = places.iter().filter_map(|i| s.project.clips.get(*i).cloned()).collect();
+    match num(p, "step") {
+        Some(step) if step > 0.0 => takes.rotate_left(1),
+        Some(step) if step < 0.0 => takes.rotate_right(1),
+        _ => {
+            let at = places.iter().position(|i| *i == chosen).unwrap_or(0);
+            takes[at..].rotate_left(1);
+        }
+    }
+    let (last, clips) = (takes.len().saturating_sub(1), &mut s.edit().clips);
+    for (n, (place, mut take)) in places.iter().zip(takes).enumerate() {
+        take.muted = n != last;
+        if let Some(clip) = clips.get_mut(*place) {
+            *clip = take;
+        }
+    }
+    let playing = places.last().copied().unwrap_or(chosen);
+    if !alone {
+        return Ok(json!({"clip": playing}));
+    }
+    if let Some(clip) = clips.get_mut(playing) {
+        clip.group = 0;
+    }
+    clips.retain(|clip| clip.group != group);
+    Ok(json!({"clip": playing + 1 - places.len()}))
+}
 
 /// Runs a core command as part of this one, inside its undo step.
 pub(crate) fn core(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
@@ -45,12 +240,18 @@ fn record_import(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::Io(why.map_or_else(|| format!("{path}: not a readable audio file"), str::to_string)));
     }
     let channel = s.channel;
+    let insert = p.get("insert").filter(|given| !given.is_null()).map(|_| index(p, "insert", 0)).transpose()?.filter(|insert| *insert < s.project.mixer.len());
     if let Some(ch) = s.edit().channels.get_mut(channel) {
         ch.plugin.set(sampler::ONE_SHOT, 0.0);
+        ch.insert = insert.unwrap_or(ch.insert);
     }
     // With every track in use the take shares the first one that is not locked.
     let track = index(p, "track", free_track(&s.project))?;
     let clip = core(s, "playlist.addClip", &json!({"audio": channel, "track": track, "start": tick(p, "tick").unwrap_or(0)}))?;
+    if let Some(added) = s.edit().clips.last_mut() {
+        added.muted = flag(p, "muted").unwrap_or(false);
+        added.group = p.get("group").and_then(Value::as_u64).and_then(|group| u32::try_from(group).ok()).unwrap_or(0);
+    }
     Ok(json!({"channel": channel, "clip": clip["clip"], "track": track, "path": path}))
 }
 
@@ -65,21 +266,59 @@ impl Session {
         base.map(|dir| dir.join("recordings")).ok_or_else(|| Error::Io("no folder to keep recordings in: save the project first".into()))
     }
 
-    /// Keeps a recorded take: writes it as `Take <n>.wav` (24-bit), then adds its channel and its
-    /// playlist clip at `start_tick` as one undo step. Undo leaves the file on disk.
-    pub fn commit_take(&mut self, mut audio: AudioBuffer, start_tick: u32) -> Result<Value> {
+    /// Keeps a recorded take that capture began at `start_tick`: cuts the latency it is handed
+    /// from its head ([`Take::compensation`], recorded in the result), cuts it into its passes
+    /// (see the module), and for each writes a WAV file (24-bit, `Take <n>.wav`, or named after
+    /// the armed track), then adds its channel and its playlist clip: on the armed track, else
+    /// the first one with no clips. All of it is one undo step. Undo leaves the files on disk.
+    pub fn commit_take(&mut self, mut audio: AudioBuffer, start_tick: u32, take: &Take) -> Result<Value> {
         if audio.frames() == 0 || audio.sample_rate == 0 {
             return Err(Error::BadParam("the take is empty: nothing was recorded".into()));
         }
-        // What plays now is what the file will play: PCM clips at full scale, and a broken driver's
-        // NaN is silence.
-        for s in audio.channels.iter_mut().flatten() {
-            *s = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
+        let late = usize::try_from(take.compensation).unwrap_or(0);
+        let pad = usize::try_from(take.compensation.saturating_neg()).unwrap_or(0).min(audio.sample_rate.saturating_mul(MAX_PAD_SECS) as usize);
+        if late >= audio.frames() {
+            return Err(Error::BadParam("the take is shorter than the latency it was recorded with: nothing was kept".into()));
         }
-        let path = self.keep_wav(&audio, |n| format!("Take {n}.wav"))?;
-        // Saves decoding it again, and replaces audio the bank may still hold under a reused name.
-        self.add_sample(&path, audio);
-        self.execute("record.import", &json!({"path": path, "tick": start_tick}))
+        for channel in &mut audio.channels {
+            channel.drain(..late.min(channel.len()));
+            channel.splice(0..0, std::iter::repeat_n(0.0, pad));
+            // What plays now is what the file will play: PCM clips at full scale, and a broken
+            // driver's NaN is silence.
+            for s in channel.iter_mut() {
+                *s = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
+            }
+        }
+        let passes = passes(&self.project, audio.frames(), audio.sample_rate, start_tick, take);
+        if passes.is_empty() {
+            return Err(Error::BadParam("nothing was recorded inside the punch region".into()));
+        }
+        // An armed track that has since been locked or deleted does not cost the take.
+        let armed = self.view.arrange.armed.filter(|track| self.project.tracks.get(*track).is_some_and(|found| !found.locked));
+        let name = armed.map(|track| match self.project.tracks.get(track).map(|found| found.name.trim()).filter(|name| !name.is_empty()) {
+            Some(name) => crate::bounce::safe_name(name),
+            None => format!("Track {}", track + 1),
+        });
+        let (track, insert) = (armed.unwrap_or_else(|| free_track(&self.project)), armed.and_then(|track| lone_insert(&self.project, track)));
+        let group = if passes.len() > 1 { crate::workspace::free_group(&self.project.clips.iter().map(|c| c.group).collect()) } else { 0 };
+        let (last, mut out, mut clips, mut step) = (passes.len() - 1, Value::Null, Vec::new(), String::new());
+        for (n, pass) in passes.into_iter().enumerate() {
+            let cut = |channel: &Vec<f32>| channel.get(pass.frames.clone()).unwrap_or_default().to_vec();
+            let kept = loopcraft_dsp::resample(&AudioBuffer { sample_rate: audio.sample_rate, channels: audio.channels.iter().map(cut).collect() }, take.rate);
+            let path = self.keep_wav(&kept, |n| name.as_ref().map_or_else(|| format!("Take {n}.wav"), |name| format!("{name} take {n}.wav")))?;
+            // Saves decoding it again, and replaces audio the bank may still hold under a reused name.
+            self.add_sample(&path, kept);
+            if step.is_empty() {
+                step.clone_from(&path);
+            }
+            // The passes of one take share its undo step.
+            let placed = json!({"path": path, "tick": pass.start, "track": track, "muted": n != last, "group": group, "insert": insert, "drag": step});
+            out = self.execute("record.import", &placed)?;
+            clips.push(out["clip"].clone());
+        }
+        out["compensation"] = json!(take.compensation);
+        out["takes"] = json!(clips);
+        Ok(out)
     }
 
     /// Writes `audio` as a new 24-bit WAV in the recordings folder and returns its path. The file
@@ -127,7 +366,7 @@ mod tests {
         audio.channels[0][10] = f32::NAN;
         audio.channels[1][10] = 2.0;
 
-        let out = s.commit_take(audio.clone(), 384).unwrap();
+        let out = s.commit_take(audio.clone(), 384, &Take::default()).unwrap();
         let ch = s.project.channels.last().unwrap();
         assert_eq!((s.project.channels.len(), ch.name.as_str(), ch.plugin.kind), (channels + 1, "Take 1", PluginKind::Sampler));
         assert_eq!(ch.plugin.get(sampler::ONE_SHOT), 0.0);
@@ -152,7 +391,7 @@ mod tests {
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!((s.project.channels.len(), s.project.clips.len()), (channels, clips), "one undo removes the channel and the clip");
         assert!(file.exists(), "undo keeps the recording");
-        assert_eq!(s.commit_take(sine(100), 0).unwrap()["path"], dir.join("recordings").join("Take 2.wav").to_str().unwrap());
+        assert_eq!(s.commit_take(sine(100), 0, &Take::default()).unwrap()["path"], dir.join("recordings").join("Take 2.wav").to_str().unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -163,7 +402,7 @@ mod tests {
         for empty in
             [AudioBuffer::default(), AudioBuffer { sample_rate: 48000, channels: vec![Vec::new()] }, AudioBuffer { sample_rate: 0, channels: vec![vec![0.1]] }]
         {
-            assert!(s.commit_take(empty, 0).is_err());
+            assert!(s.commit_take(empty, 0, &Take::default()).is_err());
         }
         assert!(std::sync::Arc::ptr_eq(&before, &s.project) && !s.can_undo() && !dir.exists());
     }
@@ -206,5 +445,179 @@ mod tests {
     #[test]
     fn an_unsaved_project_records_into_the_user_data_folder() {
         assert!(Session::default().recordings_dir().unwrap().ends_with("recordings"));
+    }
+
+    /// A session at 120 BPM (250 frames a tick at 48 kHz), and silence with a click at `at`.
+    fn timed(name: &str) -> (Session, PathBuf) {
+        let (mut s, dir) = session(name);
+        s.execute("transport.tempo", &json!({"bpm": 120})).unwrap();
+        (s, dir)
+    }
+
+    fn click(frames: usize, at: usize) -> AudioBuffer {
+        let mut channel = vec![0.0; frames];
+        channel[at] = 0.9;
+        AudioBuffer { sample_rate: 48000, channels: vec![channel] }
+    }
+
+    /// The frame the last take's click is at, and the tick its clip starts at.
+    fn landed(s: &Session) -> (Option<usize>, u32) {
+        let (ch, clip) = (s.project.channels.last().unwrap(), s.project.clips.last().unwrap());
+        (s.sample(&ch.plugin.sample).unwrap().channels[0].iter().position(|x| *x != 0.0), clip.start)
+    }
+
+    #[test]
+    fn a_take_is_moved_earlier_by_its_compensation_to_the_sample() {
+        let (mut s, dir) = timed("latency");
+        // Capture began at the first beat; the second beat (24000 frames on) was played to what
+        // was heard 480 frames late and came in 256 frames later again.
+        let (beat, late) = (96 * 250, 480 + 256);
+        s.commit_take(click(48000, beat + late), 96, &Take::default()).unwrap();
+        assert_eq!(landed(&s), (Some(beat + late), 96), "uncompensated, it is late by exactly the round trip");
+        let out = s.commit_take(click(48000, beat + late), 96, &Take { compensation: late as i64, ..Take::default() }).unwrap();
+        assert_eq!((landed(&s), &out["compensation"]), ((Some(beat), 96), &json!(late)), "compensated, it is on the beat");
+        assert_eq!(s.sample(out["path"].as_str().unwrap()).unwrap().frames(), 48000 - late);
+        // A take from the very start of the song is trimmed where it stands, never moved before it.
+        s.commit_take(click(48000, beat + late), 0, &Take { compensation: late as i64, ..Take::default() }).unwrap();
+        assert_eq!(landed(&s), (Some(beat), 0));
+        // An offset the other way puts silence before it (no more than a second, whatever is asked).
+        s.commit_take(click(48000, beat), 96, &Take { compensation: -100, ..Take::default() }).unwrap();
+        assert_eq!(landed(&s), (Some(beat + 100), 96));
+        s.commit_take(click(48000, beat), 96, &Take { compensation: i64::MIN, ..Take::default() }).unwrap();
+        assert_eq!(landed(&s), (Some(beat + 48000), 96));
+        // A take the latency swallows whole is an error, and nothing is written for it.
+        let (channels, files) = (s.project.channels.len(), std::fs::read_dir(dir.join("recordings")).unwrap().count());
+        for all in [48000, 48001, i64::MAX] {
+            let gone = s.commit_take(click(48000, beat), 96, &Take { compensation: all, ..Take::default() }).unwrap_err();
+            assert!(gone.to_string().contains("shorter than the latency"), "{gone}");
+        }
+        assert_eq!((s.project.channels.len(), std::fs::read_dir(dir.join("recordings")).unwrap().count()), (channels, files));
+
+        // Another rate than the output's: compensated in its own frames, then kept at the output's.
+        let mut heard = click(44100, 22050 + 441);
+        heard.sample_rate = 44100;
+        let out = s.commit_take(heard, 0, &Take { compensation: 441, rate: 48000, ..Take::default() }).unwrap();
+        let kept = s.sample(out["path"].as_str().unwrap()).unwrap().clone();
+        let loudest = kept.channels[0].iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
+        assert_eq!((kept.sample_rate, kept.frames(), loudest), (48000, (44100 - 441) * 160 / 147, 24000));
+        let disk = loopcraft_audiofile::decode(std::fs::read(out["path"].as_str().unwrap()).unwrap(), Some("wav")).unwrap();
+        assert_eq!((disk.sample_rate, disk.frames()), (48000, kept.frames()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A take whose every frame says which frame it is.
+    fn counted(frames: usize) -> AudioBuffer {
+        AudioBuffer { sample_rate: 48000, channels: vec![(0..frames).map(|n| n as f32 / 1e6).collect()] }
+    }
+
+    /// Each clip from `from` on: its start, whether it is muted, its length in frames and the frame of the take it begins with.
+    fn takes(s: &Session, from: usize) -> Vec<(u32, bool, usize, usize)> {
+        let of = |clip: &loopcraft_project::Clip| {
+            let ClipSource::Audio { channel } = clip.source else { panic!("not audio") };
+            let kept = s.sample(&s.project.channels.iter().find(|ch| ch.id == channel).unwrap().plugin.sample).unwrap();
+            (clip.start, clip.muted, kept.frames(), (kept.channels[0][0] * 1e6).round() as usize)
+        };
+        s.project.clips[from..].iter().map(of).collect()
+    }
+
+    #[test]
+    fn a_punched_take_keeps_only_the_region_and_a_looped_one_is_a_take_per_pass() {
+        let (mut s, dir) = timed("punch");
+        // Three seconds from the start of the song, punched between the second and the third beat.
+        let punch = Take { punch: Some((96, 192)), ..Take::default() };
+        s.commit_take(counted(144_000), 0, &punch).unwrap();
+        assert_eq!(takes(&s, 0), [(96, false, 24000, 24000)]);
+        // Begun inside the region, it starts where it began; begun past it, nothing is kept.
+        s.commit_take(counted(144_000), 144, &punch).unwrap();
+        assert_eq!(takes(&s, 1), [(144, false, 12000, 0)]);
+        let none = s.commit_take(counted(144_000), 192, &punch).unwrap_err();
+        assert!(none.to_string().contains("punch region") && s.project.clips.len() == 2, "{none}");
+
+        // Round a loop of two beats, begun a beat before it: the way in and the first pass, two
+        // whole passes, and a moment after the last wrap that is no take.
+        let lap = Take { lap: Some((96, 288)), stack: true, ..Take::default() };
+        let (steps, channels) = (s.history().0.len(), s.project.channels.len());
+        let out = s.commit_take(counted(72000 + 48000 + 48000 + 1000), 0, &lap).unwrap();
+        assert_eq!(takes(&s, 2), [(0, true, 72000, 0), (96, true, 48000, 72000), (96, false, 48000, 120_000)]);
+        assert_eq!(out["takes"], json!([2, 3, 4]));
+        let group = s.project.clips[2].group;
+        assert!(group != 0 && s.project.clips[2..].iter().all(|clip| clip.group == group && clip.track == s.project.clips[2].track));
+        assert_eq!(s.history().0.len(), steps + 1, "the passes are one undo step");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!((s.project.clips.len(), s.project.channels.len()), (2, channels));
+        s.execute("edit.redo", &json!({})).unwrap();
+
+        // Any of them can be the one that plays; the others can go, and it is a clip like any other again.
+        assert!(s.execute("playlist.useTake", &json!({"clip": 0})).unwrap_err().to_string().contains("not one of several takes"));
+        assert!(s.execute("playlist.useTake", &json!({"clip": 99})).is_err() && s.execute("playlist.useTake", &json!({})).is_err());
+        // (The one that plays takes the last place: the playlist draws it over the others.)
+        assert_eq!(s.execute("playlist.useTake", &json!({"clip": 3})).unwrap()["clip"], 4);
+        assert_eq!(takes(&s, 2), [(0, true, 72000, 0), (96, true, 48000, 120_000), (96, false, 48000, 72000)]);
+        // The take after the one that plays, round to the first, and back to the one before.
+        s.execute("playlist.useTake", &json!({"clip": 2, "step": 1})).unwrap();
+        assert_eq!(takes(&s, 2), [(96, true, 48000, 120_000), (96, true, 48000, 72000), (0, false, 72000, 0)]);
+        s.execute("playlist.useTake", &json!({"clip": 2, "step": -1})).unwrap();
+        assert_eq!(takes(&s, 2).last(), Some(&(96, false, 48000, 72000)));
+        assert_eq!(s.execute("playlist.deleteOtherTakes", &json!({"clip": 4})).unwrap()["clip"], 2);
+        assert_eq!(takes(&s, 2), [(96, false, 48000, 72000)]);
+        assert_eq!(s.project.clips[2].group, 0);
+
+        // Loop recording off keeps the first pass alone; punched to the loop, that is the loop.
+        s.commit_take(counted(200_000), 0, &Take { stack: false, ..lap }).unwrap();
+        assert_eq!(takes(&s, 3), [(0, false, 72000, 0)]);
+        s.commit_take(counted(200_000), 0, &Take { punch: lap.lap, ..lap }).unwrap();
+        assert_eq!(takes(&s, 4), [(96, true, 48000, 24000), (96, true, 48000, 72000), (96, true, 48000, 120_000), (96, false, 32000, 168_000)]);
+        // A loop the take began past, or one of no length, is no loop to the take; a very long
+        // take over a very short loop keeps its last passes and ends.
+        s.commit_take(counted(1000), 300, &lap).unwrap();
+        s.commit_take(counted(1000), 0, &Take { lap: Some((96, 96)), ..lap }).unwrap();
+        assert_eq!(takes(&s, 8), [(300, false, 1000, 0), (0, false, 1000, 0)]);
+        s.commit_take(counted(48000 * 60), 0, &Take { lap: Some((0, 1)), ..lap }).unwrap();
+        assert_eq!(s.project.clips.len(), 10 + MAX_PASSES);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_take_goes_to_the_armed_track_under_its_name_and_into_its_mixer_track() {
+        let (mut s, dir) = timed("armed");
+        let arm = |s: &mut Session, p: Value| s.execute("playlist.armTrack", &p);
+        let steps = s.history().0.len();
+        assert_eq!(arm(&mut s, json!({"track": 2})).unwrap()["armed"], 2);
+        assert_eq!(s.inspect()["options"]["record_track"], 2);
+        assert_eq!(s.history().0.len(), steps, "arming is no change to the project");
+        // An unnamed track gives the take the name it shows.
+        let out = s.commit_take(sine(4800), 96, &Take::default()).unwrap();
+        assert_eq!((out["track"].as_u64(), s.project.channels.last().unwrap().name.as_str()), (Some(2), "Track 3 take 1"));
+        // Named, and with what it holds playing into mixer track 3, the next take follows both.
+        s.execute("playlist.track", &json!({"track": 2, "name": " Lead/Vox "})).unwrap();
+        let first = s.project.channels.len() - 1;
+        s.execute("channel.set", &json!({"channel": first, "insert": 3})).unwrap();
+        s.commit_take(sine(4800), 480, &Take::default()).unwrap();
+        let (ch, clip) = (s.project.channels.last().unwrap(), s.project.clips.last().unwrap());
+        assert_eq!((ch.name.as_str(), ch.insert, clip.track, clip.start), ("Lead_Vox take 1", 3, 2, 480));
+        assert!(dir.join("recordings").join("Lead_Vox take 1.wav").exists());
+        // Two mixer tracks under one playlist track: neither is the track's, and the take keeps its own.
+        s.execute("channel.set", &json!({"channel": first, "insert": 7})).unwrap();
+        s.commit_take(sine(4800), 960, &Take::default()).unwrap();
+        assert!(![3, 7].contains(&s.project.channels.last().unwrap().insert));
+
+        // One track at a time; the light goes off the way it went on; a locked track cannot be armed.
+        assert_eq!(arm(&mut s, json!({"track": 4})).unwrap()["armed"], 4);
+        assert_eq!(arm(&mut s, json!({"track": 2, "on": false})).unwrap()["armed"], 4, "another track's light is not this one's");
+        assert_eq!(arm(&mut s, json!({})).unwrap()["armed"], Value::Null);
+        s.execute("playlist.track", &json!({"track": 5, "locked": true})).unwrap();
+        assert!(arm(&mut s, json!({"track": 5})).unwrap_err().to_string().contains("locked") && arm(&mut s, json!({"track": 9999})).is_err());
+        // Locked after it was armed, the track is passed over: the take is kept all the same.
+        arm(&mut s, json!({"track": 4})).unwrap();
+        s.execute("playlist.track", &json!({"track": 4, "locked": true})).unwrap();
+        let out = s.commit_take(sine(4800), 0, &Take::default()).unwrap();
+        assert!(out["track"] != 4 && s.project.channels.last().unwrap().name.starts_with("Take "));
+
+        // Monitoring is a switch of the session, off until asked for, and the renderer follows it.
+        assert!(!s.monitor_input && s.checked("options.monitorInput") == Some(false) && s.checked("options.punch") == Some(false));
+        assert_eq!(s.execute("options.monitorInput", &json!({})).unwrap()["on"], true);
+        assert_eq!(s.execute("options.punch", &json!({})).unwrap()["on"], true);
+        assert!(s.inspect()["options"]["monitor_input"] == true && s.inspect()["options"]["punch"] == true);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

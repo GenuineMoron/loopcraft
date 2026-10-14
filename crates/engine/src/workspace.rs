@@ -375,7 +375,7 @@ pub fn grouped(project: &Project, mut clips: Vec<usize>) -> Vec<usize> {
 }
 
 /// The lowest group number no clip in `used` carries.
-fn free_group(used: &BTreeSet<u32>) -> u32 {
+pub(crate) fn free_group(used: &BTreeSet<u32>) -> u32 {
     (1..=u32::MAX).find(|group| !used.contains(group)).unwrap_or(0)
 }
 

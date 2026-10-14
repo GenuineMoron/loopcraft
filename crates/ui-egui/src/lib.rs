@@ -34,6 +34,7 @@ mod pickers;
 mod playlist;
 mod plugin;
 mod rack;
+mod recording;
 #[cfg(test)]
 mod rig;
 mod settings;
@@ -99,15 +100,28 @@ impl FileDialog {
 /// Supplied by the host (native dialogs on desktop); returns the chosen path.
 pub type FilePicker = Box<dyn FnMut(FileDialog) -> Option<String>>;
 
-/// The system audio input, supplied by hosts that have one. `start` opens the device (the moment
-/// the system may ask the user for the microphone); `stop` closes it and hands back what it heard.
+pub use recording::{InputInfo, Latency, Monitored};
+
+/// The system audio input, supplied by hosts that have one. `start` begins a take (opening the
+/// device if it is not open: the moment the system may ask the user for the microphone); `stop`
+/// ends it and hands back what it heard, every channel of the device.
 pub trait AudioRecorder {
     fn start(&mut self) -> Result<(), String>;
     fn stop(&mut self) -> Result<loopcraft_dsp::AudioBuffer, String>;
-    /// The loudest sample (0–1) heard since the last call while started, from hosts that can
-    /// say: Options ▸ Start on input lets the song wait for it.
+    /// The loudest sample (0–1) heard since the last call while the device is open (a take,
+    /// monitoring), from hosts that can say: the input meter shows it, and Options ▸ Start on
+    /// input lets the song wait for it.
     fn level(&mut self) -> f32 {
         0.0
+    }
+    /// What the chosen input is, from hosts that can say: its channels, and its rate and latency
+    /// once it has run. Asked when the audio settings change and after a take, not every frame.
+    fn input(&mut self) -> Option<InputInfo> {
+        None
+    }
+    /// Input monitoring: passes the live input on (opening the device) until handed `None`.
+    fn monitor(&mut self, _to: Option<Monitored>) -> Result<(), String> {
+        Err("this version of LoopCraft cannot pass its input on".into())
     }
 }
 
@@ -134,6 +148,10 @@ pub trait AudioSettingsHost {
     fn outputs(&self) -> Vec<String>;
     fn inputs(&self) -> Vec<String>;
     fn apply(&mut self, prefs: &loopcraft_engine::prefs::Prefs) -> Result<String, String>;
+    /// How late what is played is heard, as far as the open output says.
+    fn latency(&self) -> Option<Latency> {
+        None
+    }
 }
 
 /// A plugin whose editor window is open, named so that the window stays on it: a channel's
@@ -358,8 +376,10 @@ pub struct LoopcraftApp {
     recorder: Option<Box<dyn AudioRecorder>>,
     /// Last frame's answer to "should the audio input be captured now?".
     capture_wanted: bool,
-    /// The audio take being captured: the song position it started at.
-    take: Option<u32>,
+    /// The audio take being captured: the song position (in ticks) it started at.
+    take: Option<f64>,
+    /// The input beside the take: its level, monitoring, the round trip ([`recording`]).
+    pub(crate) rec: recording::State,
     /// The take began while the song waited for input: its head is the wait.
     waited: bool,
     /// What the renderer last reported: transport, meters, scope and load, read once a frame.
@@ -428,6 +448,7 @@ impl LoopcraftApp {
             recorder: None,
             capture_wanted: false,
             take: None,
+            rec: recording::State::default(),
             waited: false,
             heard: Snapshot::default(),
             settings: settings::State::new(),
@@ -491,12 +512,18 @@ impl LoopcraftApp {
         self
     }
 
-    /// Closes the audio input and keeps what it captured as a take in the playlist.
+    /// Ends the take and keeps what it captured in the playlist: the channels the input
+    /// settings pick, moved earlier by the round trip ([`recording`]).
     fn end_take(&mut self) {
-        let (Some(tick), Some(recorder)) = (self.take.take(), self.recorder.as_mut()) else { return };
-        let waited = std::mem::take(&mut self.waited);
-        let take = recorder.stop().map(|audio| if waited { heard(audio) } else { audio });
-        match take.and_then(|audio| self.session.commit_take(audio, tick).map_err(|e| e.to_string())) {
+        let (Some(pos), Some(recorder)) = (self.take.take(), self.recorder.as_mut()) else { return };
+        let (waited, stopped, saved) = (std::mem::take(&mut self.waited), recorder.stop(), loopcraft_engine::prefs::stored());
+        let kept = stopped.and_then(|audio| {
+            let audio = recording::chosen(audio, saved.input_channel as usize, saved.input_stereo, saved.mono_files);
+            let (start, take) = self.take_plan(pos, audio.sample_rate, waited);
+            self.session.commit_take(if waited { heard(audio) } else { audio }, start, &take).map_err(|e| e.to_string())
+        });
+        match kept {
+            Ok(_) if self.rec.clipped => self.status = "The input clipped during this take: turn it down and record the take again".into(),
             Ok(_) => self.status.clear(),
             Err(e) => self.status = format!("Audio recording: {e}"),
         }
@@ -508,9 +535,9 @@ impl LoopcraftApp {
     }
 
     /// Audio recording: with Record armed and Options ▸ Record audio input on, capture runs for
-    /// as long as the song plays, and the take lands where the song was when capture began (the
-    /// engine's `recording` module says what is not compensated). A count-in is not captured; a
-    /// wait for input is, as the input may be what ends it.
+    /// as long as the song plays, and the take lands where the song was when capture began,
+    /// moved earlier by the round trip (the engine's `recording` module says what that leaves).
+    /// A count-in is not captured; a wait for input is, as the input may be what ends it.
     fn record_audio(&mut self) {
         if self.session.record_audio && self.recorder.is_none() {
             self.exec("options.recordAudio", json!({"on": false}));
@@ -522,8 +549,9 @@ impl LoopcraftApp {
         {
             let _ = recorder.stop();
         }
+        self.follow_input();
         let waiting = self.lead == LeadIn::Input;
-        if waiting && self.take.is_some() && self.recorder.as_mut().is_some_and(|r| r.level() > INPUT_THRESHOLD) {
+        if waiting && self.take.is_some() && self.rec.level > INPUT_THRESHOLD {
             self.session.with_renderer(|r| r.go());
         }
         let want = self.recording && self.session.record_audio && self.transport.playing && self.lead != LeadIn::Count;
@@ -537,8 +565,12 @@ impl LoopcraftApp {
         } else if let Some(recorder) = self.recorder.as_mut() {
             match recorder.start() {
                 // Read once the device is open: opening it takes a moment, and the song plays on.
-                Ok(()) => (self.take, self.waited) = (Some(self.session.with_renderer(|r| r.pos_ticks()) as u32), waiting),
-                Err(e) => self.status = format!("Audio input: {e}"),
+                Ok(()) => {
+                    let pos = self.session.with_renderer(|r| r.pos_ticks());
+                    (self.take, self.waited) = (Some(pos), waiting);
+                    (self.rec.started, self.rec.lap, self.rec.clipped) = (self.now, self.session.looped(pos), false);
+                }
+                Err(e) => self.status = format!("Audio recording did not start: {e}. Choose an input under Options > Audio settings"),
             }
         }
     }
@@ -2195,7 +2227,7 @@ mod tests {
         for _ in 0..3 {
             advance(&mut app, 4800);
             app.record_audio();
-            assert!(app.lead == LeadIn::Input && app.take == Some(0) && app.waited, "listening, and the song waits in the quiet");
+            assert!(app.lead == LeadIn::Input && app.take == Some(0.0) && app.waited, "listening, and the song waits in the quiet");
         }
         app.recorder = Some(Box::new(Input(true, 0.5)));
         app.record_audio();
@@ -2336,7 +2368,7 @@ mod tests {
         app.session.execute("transport.seek", &json!({"tick": 192})).unwrap();
         frame(&mut app, true);
         frame(&mut app, true);
-        assert_eq!((app.take, app.session.project.channels.len()), (Some(192), channels), "capturing, nothing committed yet");
+        assert_eq!((app.take, app.session.project.channels.len()), (Some(192.0), channels), "capturing, nothing committed yet");
         frame(&mut app, false);
         let (project, clip) = (app.session.project.clone(), app.session.project.clips.last().cloned().unwrap());
         assert_eq!((project.channels.len(), project.channels.last().unwrap().name.as_str(), clip.start), (channels + 1, "Take 1", 192));

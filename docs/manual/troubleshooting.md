@@ -25,6 +25,22 @@ Work down the list.
    sound at all. If they move and you hear nothing, the problem is after LoopCraft: the device or
    the system's volume.
 
+## Recorded audio is late, early or missing
+
+- **Late or early by a constant amount:** the devices misreport their latency. Under **Options ▸
+  Audio settings**, join output and input (a cable, or the microphone at the speaker), press
+  **Measure round trip** with the song stopped and take the offset it offers. Or set **Recording
+  offset** by hand: positive moves takes earlier.
+- **"Nothing heard":** the measurement did not hear its sweep. Turn the input and the output up,
+  check that the input channel chosen is the one the cable goes into, and keep the room quiet.
+- **Recording did not start:** the hint bar says why; usually there is no input device. Choose one
+  under **Options ▸ Audio settings** and press **Rescan devices** after plugging it in.
+- **Monitoring switches itself off:** the input runs at another sample rate than the output. Set
+  both to one rate in the system's sound settings, or choose the output's rate under **Sample rate**.
+- **Feedback when monitoring:** use headphones, or switch **Monitor input** off.
+- **The clip light is lit:** the input reached full scale. Turn it down at the interface and record
+  the take again; click the light to put it out.
+
 ## MIDI keyboard does nothing
 
 - Switch its port on under **Options ▸ MIDI settings**; **Rescan devices** after plugging it in. A
@@ -79,7 +95,8 @@ and audio edits.
 ## Known limits
 
 - Only Windows has been run by hand so far, according to the project's roadmap.
-- Recording and MIDI are untested on hardware.
+- Recording and MIDI are untested on hardware: latency compensation, monitoring and the round-trip
+  measurement were checked against scripted devices only.
 - The FreeBSD build has no MIDI ports: the MIDI library it would use has no FreeBSD backend.
 - A project stores sample paths as they were when loaded; moving a project without its samples
   breaks them. A [zipped package](files.md#packages) carries them along.

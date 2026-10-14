@@ -74,7 +74,7 @@ pub(crate) fn sub(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     (command.run)(s, p)
 }
 
-fn safe_name(name: &str) -> String {
+pub(crate) fn safe_name(name: &str) -> String {
     let cleaned: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '_' }).take(60).collect();
     if cleaned.trim().is_empty() { "Untitled".into() } else { cleaned.trim().to_string() }
 }

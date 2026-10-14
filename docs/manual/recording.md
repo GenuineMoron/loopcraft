@@ -53,6 +53,8 @@ Options that change how a take is made, all in the Options menu:
 | Start on input | The song waits; the first note or sound starts it |
 | Blend recorded notes | On: new notes join what the pattern holds. Off: the pass replaces what it plays over |
 | Loop record | On: the pattern keeps looping and every lap adds notes. Off: writing stops after the first lap |
+| Punch in and out | Audio takes keep only what falls inside the time selection, else the loop region |
+| Monitor input | The live audio input is heard through a mixer track (off by default: use headphones) |
 | Auto scrolling | The windows follow the playhead |
 
 ## Recording audio
@@ -61,10 +63,78 @@ Options that change how a take is made, all in the Options menu:
 2. Switch on **Options ▸ Record audio input**, put the transport in song mode, arm **Record** and
    press Play. **Tools ▸ One-click audio recording** does all of that at once.
 3. Stop. The take is saved as a WAV file in a `recordings` folder beside the project (in the user
-   data folder for a project never saved) and placed in the playlist where the song was, on the
-   first track with no clips, as an audio clip with its own sampler channel.
+   data folder for a project never saved) and placed in the playlist where the song was, as an
+   audio clip with its own sampler channel: on the armed track, else on the first track with no
+   clips.
 
-Audio is recorded into the playlist: in pattern mode the hint bar asks you to switch.
+Audio is recorded into the playlist: in pattern mode the hint bar asks you to switch. With no input
+device the hint bar says so and nothing is recorded; **Tools ▸ Macros ▸ Cancel recording** throws a
+take away without writing a file.
+
+### Where a take goes
+
+- **Arm a track:** the small red light on a playlist track's header. One track at a time. Takes
+  land on it and are named after it ("Vocals take 1"); when everything else on that track plays
+  through one mixer track, the take's channel does too. A track locked to its content cannot be
+  armed.
+- **Punch:** with **Options ▸ Punch in and out** on, only what falls inside the time selection (or,
+  with none, the loop region) is kept, placed at its start. Start the song before it to hear a
+  run-up: that part is not kept.
+- **Takes:** with a loop region set and **Loop record** on, every time the song goes round the loop
+  makes a take of its own, all on the same track, grouped, and all muted but the last. A clip's
+  menu then has **Use this take**, **Use next take**, **Use previous take** and **Delete other
+  takes**; the take that plays is drawn on top. With Loop record off only the first pass is kept.
+  A sliver of a pass after the last wrap (under a quarter of a second) is not kept; at most the
+  last 32 passes are.
+
+### Inputs and channels
+
+**Options ▸ Audio settings** shows the input's channel count, rate and latency under the output.
+**Input channels** picks what a take is made of: one channel, or with **Stereo pair** that channel
+and the next. With **Mono files** on a single channel is kept as a mono file; off, as a stereo file
+with it on both sides. An input that runs at another sample rate than the output is resampled to
+the output's rate when the take is kept (a windowed-sinc resampler: some 70 dB down in the stop
+band, flat to near the top of the band), so it plays at the right pitch.
+
+### Latency
+
+What you hear is a little behind the song, and what you play reaches LoopCraft a little later
+again. LoopCraft moves every take earlier by the sum: the output's latency and the input's as the
+devices report them, the delay of effects on the master that look ahead, and the **Recording
+offset** on top. The clip stays where recording began; the sound at its head is trimmed, so a take
+that began at the start of the song is corrected too.
+
+Devices often report less than the truth (converters and USB transfer are not always counted). To
+find the rest:
+
+1. Join the output to the input: a cable from an output to an input of the interface, or hold the
+   microphone to the speaker.
+2. Stop the song and press **Measure round trip**. LoopCraft plays a short sweep and listens for it.
+3. It shows the round trip it measured and how much of it the devices report, and offers **Set
+   offset to …**: take it, and takes land where they were played.
+
+Measure two or three times: results can differ by up to a buffer, as where in a buffer recording
+begins differs from take to take. A take begun by **Start on input** is not moved: its first sound
+is put where the song starts.
+
+### Monitoring
+
+**Options ▸ Monitor input** (also on the Audio tab) passes the live input to the output through the
+mixer track chosen beside it, so its effects, fader and meter apply. It is off by default and is
+never switched on when LoopCraft starts: a microphone near the speakers feeds back. It adds one
+output buffer of latency to what the devices have, and needs the input and the output at the same
+sample rate. If the input stops for a moment the monitor goes silent for a moment; if the output
+falls behind, the oldest sound is dropped (a click) rather than the monitor drifting later.
+
+The meter beside it shows the input's level while the input is open (monitoring, a take or a
+measurement). The red light lights when the input reaches full scale and stays lit until you click
+it; a take that clipped says so in the hint bar.
+
+### Long takes
+
+A take is held in memory until you stop, and stops at 30 minutes (stereo at 48 kHz is some 700
+MB): the hint bar says so and the take is kept. If the disk is full when it is written, the take is
+lost and the hint bar says why; no half-written file is left behind.
 
 ## The score log
 
@@ -82,10 +152,14 @@ notes there, and **Options ▸ Enable MIDI master sync** sends clock.
 - Checked for this manual: the typing keyboard, the Touch controller, arming Record, step entry
   with rests, the score log, each option switching on and off, and, against a scripted clock
   instead of a sound card, notes recorded from the typing keyboard into a playing pattern, the
-  precount, and loop recording with Blend off. **Not** exercised: start on input from the menu,
-  audio takes, MIDI ports and MIDI output.
-- The project's own roadmap says recording is untested on hardware.
-- No latency compensation for recorded audio.
+  precount, and loop recording with Blend off. Audio takes, punch, stacked takes, latency
+  compensation, monitoring and the round-trip measurement were checked against scripted devices
+  that report known latencies. **Not** exercised: start on input from the menu, a real sound card,
+  MIDI ports and MIDI output.
+- The project's own roadmap says recording is untested on hardware. The latencies the devices
+  report have not been compared with a measurement on real hardware yet.
+- A song left to go round at its end (no loop region) makes one long take, not a take per pass.
+- Arming follows a track's place: inserting or deleting a track above the armed one moves the light.
 - MIDI input is note on and note off only: no pitch bend or aftertouch from a keyboard. Controller
   knobs are handled by [controller links](automation.md#midi-controller-links).
 - MIDI output is timed by the screen frame, not the sample.
