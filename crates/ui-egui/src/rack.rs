@@ -9,7 +9,7 @@ use std::sync::Arc;
 use egui::{Align2, PointerButton, Pos2, Rect, Response, Sense, Ui, pos2, vec2};
 use loopcraft_audio::channel::{MAX_EVENTS, Played, expand};
 use loopcraft_engine::{Session, steps};
-use loopcraft_project::{ClipSource, Note, Project, ROOT_KEY, STEP};
+use loopcraft_project::{ClipSource, Note, PluginKind, Project, ROOT_KEY, STEP, drum_pads};
 use serde_json::json;
 
 use crate::focus::Cell;
@@ -502,10 +502,18 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 }
             }
             // A kit comes apart into a sampler channel a pad.
-            if ch.plugin.kind == loopcraft_project::PluginKind::DrumPads
-                && widgets::menu_item(app, ui, &menu, "splitKitIntoChannels", "Split kit into channels", true)
-            {
+            if ch.plugin.kind == PluginKind::DrumPads && widgets::menu_item(app, ui, &menu, "splitKitIntoChannels", "Split kit into channels", true) {
                 action = Some(("pads.toChannels", json!({"channel": i})));
+            }
+            // Several samplers with a sample, selected together, go into one kit, a pad each.
+            let kit = targets(i);
+            let one_shots =
+                kit.iter().all(|c| project.channels.get(*c).is_some_and(|ch| ch.plugin.kind == PluginKind::Sampler && !ch.plugin.sample.is_empty()));
+            if (2..=drum_pads::PADS).contains(&kit.len())
+                && one_shots
+                && widgets::menu_item(app, ui, &menu, "makeADrumKitOfTheSelected", "Make a drum kit of the selected", true)
+            {
+                action = Some(("pads.fromChannels", json!({"channels": kit})));
             }
         });
         if rename {
@@ -949,5 +957,30 @@ mod tests {
         let starts: Vec<u32> = project.patterns[0].notes[&project.channels[0].id].iter().map(|n| n.start).collect();
         assert_eq!(starts, [0], "the last step of the 3/4 bar wraps to the first");
         assert!(!has(&h, "rack.0.menu.rotateRight"), "choosing an item closes the menu");
+    }
+
+    #[test]
+    fn selected_samplers_become_a_kit_from_the_row_menu() {
+        let mut session = Session::default();
+        for name in ["kick", "snare"] {
+            session.add_sample(name, loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 800]] });
+            session.execute("channel.add", &json!({"kind": "sampler", "sample": name})).unwrap();
+        }
+        let last = session.project.channels.len() - 1;
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        let row = |rig: &crate::rig::Rig, n: usize| rig.rect(&format!("rack.{n}.name")).center();
+        // One sampler alone, or one that is not a sampler among them, makes no kit.
+        rig.click_at(row(&rig, last), json!({"button": "secondary"}));
+        assert!(rig.has(&format!("rack.{last}.menu.rename")) && !rig.has(&format!("rack.{last}.menu.makeADrumKitOfTheSelected")));
+        rig.key("Escape");
+        rig.run("channel.selectMany", json!({"channels": [0, last - 1, last], "channel": last}));
+        rig.click_at(row(&rig, last), json!({"button": "secondary"}));
+        assert!(!rig.has(&format!("rack.{last}.menu.makeADrumKitOfTheSelected")));
+        rig.key("Escape");
+        rig.run("channel.selectMany", json!({"channels": [last - 1, last], "channel": last}));
+        rig.pick(row(&rig, last), &format!("rack.{last}.menu"), "makeADrumKitOfTheSelected");
+        let project = &rig.app().session.project;
+        let kit = &project.channels[last - 1].plugin;
+        assert!(project.channels.len() == last && kit.kind == PluginKind::DrumPads && kit.samples[..2] == ["kick", "snare"], "{}", rig.app().status);
     }
 }

@@ -49,8 +49,8 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// Decoded audio is capped at this many frames (about 1.5 hours at 48 kHz) so a hostile header
-/// cannot exhaust memory.
-const MAX_FRAMES: usize = 1 << 28;
+/// cannot exhaust memory. A recorded take is kept no longer than this, so that it reads back whole.
+pub const MAX_FRAMES: usize = 1 << 28;
 
 /// File extensions [`decode`] understands, for open dialogs and the browser.
 pub const EXTENSIONS: &[&str] = &["wav", "aif", "aiff", "flac", "mp3", "ogg", "oga", "m4a", "aac", "caf", "mka", "webm"];

@@ -226,14 +226,20 @@ answers `{"id": 1, "ok": true, "result": …}`. The methods are documented at th
 - The keyboard drives the UI as it does for a person (the manual's
   [Keyboard and screen readers](manual/interface.md#keyboard-and-screen-readers) has every key):
   `F10` puts it on the menu bar, where the arrows, `Enter` and letters walk the menus; `Ctrl+F6`
-  goes from panel to panel and `Tab` through a panel's controls; in the rack, the pads and the
+  goes from panel to panel (to the tab in front, of the playlist and piano roll) and `Tab` through
+  a panel's controls; in the rack, the pads, the playlist's pattern list and track headers and the
   mixer the arrows go from cell to cell; on the grid of the piano roll or the playlist they move
   a cursor (it is the UI's own, not part of `engine.inspect`), `Enter` writes a note or places a
   clip there and `Delete` removes it. Record is `Shift+R`, Step edit `Ctrl+E`.
 - The performance monitor's read-outs are controls of their own: `performance.load`,
   `performance.peak`, `performance.voices`, `performance.output`, `performance.contended` and
-  `performance.allocations`. `ui.widgets` gives their places, the hint bar says what each
-  measures, and a screen reader is told their values; an agent reads the value off a screenshot.
+  `performance.allocations`. `ui.widgets` gives their places and their values, the hint bar says
+  what each measures.
+- `ui.widgets` gives each control's `value` where it has one: what a screen reader is told of it,
+  in its own units (`"Position: 5:01:00"` on `transport.position`, `"+3.2 dB"` on a fader or a
+  mixer peak read-out, `"Voices: 3"` on `performance.voices`, a knob's setting). Nothing is spent
+  on that until it is asked for: the answer comes after the frame that follows the request, which
+  notes the values as it lays the controls out.
 - A tool window or dialog that is larger than the workspace (a small window, a large interface
   scale) scrolls: its controls out of sight are still listed by `ui.widgets`, and a click by id
   scrolls to them first.

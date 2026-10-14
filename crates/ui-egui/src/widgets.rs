@@ -37,9 +37,23 @@ pub fn hit(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, sense: Sense, 
 /// out: its role, a name that says which of many it is (`Kick, step 5`), its state, its value in
 /// its own units. `tell` runs only while a screen reader is listening, so what it formats costs
 /// nothing otherwise. What it sets replaces what `hit` and the helper that drew the control set.
+/// In the frame that answers `ui.widgets` it runs too, and the value it tells is noted for agents.
 pub fn access(app: &LoopcraftApp, ui: &Ui, id: egui::Id, tell: impl FnOnce(&mut Node)) {
-    if app.focus.heard {
-        ui.ctx().accesskit_node_builder(id, tell);
+    let reading = app.focus.reading;
+    let value = if app.focus.heard {
+        ui.ctx().accesskit_node_builder(id, |node| {
+            tell(node);
+            node.value().filter(|_| reading).map(str::to_owned)
+        })
+    } else if reading {
+        let mut node = Node::new(Role::Unknown);
+        tell(&mut node);
+        Some(node.value().map(str::to_owned))
+    } else {
+        return;
+    };
+    if let Some(value) = value.flatten() {
+        app.focus.note(id, value);
     }
 }
 

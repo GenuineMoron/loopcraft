@@ -25,9 +25,14 @@
 //! it is kept (`loopcraft_dsp::resample`: a windowed sinc), so every file of a project plays
 //! without being interpolated on the way.
 //!
-//! Memory. A take is held in memory until it is kept, and the hosts stop one at
-//! [`MAX_TAKE_SECS`]. Nothing is on disk before that: a cancelled take leaves no file.
+//! Disk. A take is written to a file in the recordings folder as it is captured ([`TakeFile`],
+//! `Unfinished take <n>.wav`, 32-bit float, every channel of the device), so a long one costs no
+//! memory while it runs; it is read back once when it is kept, cut and corrected as above, written
+//! as its own file, and the unfinished one goes. A cancelled take leaves no file; one that could
+//! not be kept for want of disk stays where it is, said so. A take is at most
+//! [`longest_take_secs`] long: what LoopCraft reads back of a file at the output's rate.
 
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use loopcraft_audio::song_secs;
@@ -79,9 +84,8 @@ pub const COMMANDS: &[Command] = &[
 
 /// Files of one name kept in one recordings folder.
 const MAX_TAKES: u32 = 9999;
-/// The longest take a host captures, in seconds: a take is held in memory until it is kept
-/// (half an hour of stereo at 48 kHz is some 700 MB).
-pub const MAX_TAKE_SECS: u32 = 30 * 60;
+/// The bytes before a WAV file's samples, as [`TakeFile`] writes it.
+const WAV_HEAD: u64 = 44;
 /// The most passes of a loop kept as takes: the last ones.
 const MAX_PASSES: usize = 32;
 /// A last pass shorter than this (seconds) is the moment between the wrap and Stop, not a take.
@@ -103,6 +107,167 @@ pub struct Take {
     pub stack: bool,
     /// The rate the take is kept at (the output's); 0 keeps its own.
     pub rate: u32,
+}
+
+/// The longest take, in seconds, at the output's `rate`: as long as a file LoopCraft reads back
+/// whole is once it has been brought to that rate.
+pub fn longest_take_secs(rate: f32) -> f64 {
+    loopcraft_audiofile::MAX_FRAMES as f64 / f64::from(rate.max(1.0))
+}
+
+/// A take on its way to disk as it is captured: a WAV file of 32-bit float frames, every channel
+/// of the device, made when the input begins to run ([`TakeFile::begin`]). The host writes what
+/// it captures ([`TakeFile::write`]) wherever it collects it (a thread of its own, away from the
+/// audio callback); the app reads the take back when it is kept ([`TakeFile::read`]). Dropped, the
+/// file goes with it, unless it was kept ([`TakeFile::keep`]).
+#[derive(Debug)]
+pub struct TakeFile {
+    path: PathBuf,
+    out: Option<std::io::BufWriter<std::fs::File>>,
+    channels: u16,
+    rate: u32,
+    /// Samples written so far, and the most it takes (a whole number of frames).
+    samples: u64,
+    limit: u64,
+    /// The longest take, in seconds at the output's rate.
+    longest: f64,
+    /// What went wrong writing it, or that it reached its longest: what came before is kept.
+    trouble: Option<String>,
+    kept: bool,
+}
+
+/// The 44 bytes that head a WAV file of 32-bit float samples, `bytes` of them.
+fn float_wav_head(channels: u16, rate: u32, bytes: u32) -> Vec<u8> {
+    let block = u32::from(channels).saturating_mul(4);
+    let mut head = Vec::with_capacity(WAV_HEAD as usize);
+    head.extend_from_slice(b"RIFF");
+    head.extend_from_slice(&bytes.saturating_add(36).to_le_bytes());
+    head.extend_from_slice(b"WAVEfmt ");
+    head.extend_from_slice(&16u32.to_le_bytes());
+    // 3: IEEE float.
+    head.extend_from_slice(&3u16.to_le_bytes());
+    head.extend_from_slice(&channels.to_le_bytes());
+    head.extend_from_slice(&rate.to_le_bytes());
+    head.extend_from_slice(&rate.saturating_mul(block).to_le_bytes());
+    head.extend_from_slice(&(block as u16).to_le_bytes());
+    head.extend_from_slice(&32u16.to_le_bytes());
+    head.extend_from_slice(b"data");
+    head.extend_from_slice(&bytes.to_le_bytes());
+    head
+}
+
+impl TakeFile {
+    /// A take to be written to `path` once its input runs; the longest it is kept is `longest`
+    /// seconds at the output's rate.
+    pub fn new(path: PathBuf, longest: f64) -> TakeFile {
+        TakeFile { path, out: None, channels: 0, rate: 0, samples: 0, limit: 0, longest, trouble: None, kept: false }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The input runs, with `channels` channels at `rate`: the file is made, its folder too.
+    pub fn begin(&mut self, channels: u16, rate: u32) {
+        (self.channels, self.rate) = (channels.max(1), rate);
+        // A file a WAV header can measure, whose frames read back whole at the output's rate.
+        let frames = (self.longest * f64::from(rate)) as u64;
+        let samples = frames.saturating_mul(u64::from(self.channels)).min((u64::from(u32::MAX) - WAV_HEAD) / 4);
+        self.limit = samples - samples % u64::from(self.channels);
+        let made = self.path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::File::create(&self.path)).and_then(|file| {
+            let mut out = std::io::BufWriter::with_capacity(1 << 18, file);
+            // (Sizes not known yet: the most there are, as a recorder that stops short leaves them.)
+            out.write_all(&float_wav_head(self.channels, rate, u32::MAX - WAV_HEAD as u32))?;
+            Ok(out)
+        });
+        match made {
+            Ok(out) => self.out = Some(out),
+            Err(e) => self.fail(&e),
+        }
+    }
+
+    fn fail(&mut self, e: &std::io::Error) {
+        self.out = None;
+        self.trouble.get_or_insert_with(|| format!("{}: {e}. What was recorded before that is kept", self.path.display()));
+    }
+
+    /// What the input captured next, its channels interleaved. Past the longest a take is, or
+    /// after a write fails (a full disk), nothing more is written and [`TakeFile::trouble`] says why.
+    pub fn write(&mut self, interleaved: &[f32]) {
+        let Some(out) = self.out.as_mut() else { return };
+        let room = usize::try_from(self.limit.saturating_sub(self.samples)).unwrap_or(usize::MAX);
+        let wanted = interleaved.len().min(room);
+        let written = interleaved.iter().take(wanted).try_for_each(|s| out.write_all(&s.to_le_bytes()));
+        if let Err(e) = written {
+            return self.fail(&e);
+        }
+        self.samples += wanted as u64;
+        if wanted < interleaved.len() {
+            self.out = None;
+            self.trouble.get_or_insert_with(|| {
+                format!("the take reached {} minutes, the longest LoopCraft keeps: what came after was not recorded", (self.longest / 60.0) as u64)
+            });
+        }
+    }
+
+    /// Why the take is shorter than it was played, if it is.
+    pub fn trouble(&self) -> Option<&str> {
+        self.trouble.as_deref()
+    }
+
+    /// The frames written.
+    pub fn frames(&self) -> u64 {
+        self.samples / u64::from(self.channels.max(1))
+    }
+
+    /// The take as it was captured: the file is finished (its header says how long it is) and read.
+    pub fn read(&mut self) -> Result<AudioBuffer> {
+        let at = self.path.clone();
+        let io = |e: std::io::Error| Error::Io(format!("{}: {e}", at.display()));
+        if let Some(out) = self.out.take() {
+            let bytes = u32::try_from(self.samples.saturating_mul(4)).unwrap_or(u32::MAX - WAV_HEAD as u32);
+            let mut file = out.into_inner().map_err(|e| io(e.into_error()))?;
+            file.rewind().and_then(|()| file.write_all(&float_wav_head(self.channels, self.rate, bytes))).and_then(|()| file.flush()).map_err(io)?;
+        }
+        let channels = usize::from(self.channels.max(1));
+        let frames = usize::try_from(self.frames()).map_err(|_| Error::Io("the take is too long to read".into()))?;
+        let mut audio = AudioBuffer { sample_rate: self.rate, channels: (0..channels).map(|_| Vec::with_capacity(frames)).collect() };
+        if frames == 0 {
+            return Ok(audio);
+        }
+        let mut file = std::io::BufReader::with_capacity(1 << 18, std::fs::File::open(&self.path).map_err(io)?);
+        file.seek(std::io::SeekFrom::Start(WAV_HEAD)).map_err(io)?;
+        let (mut left, mut chunk, mut n) = (frames.saturating_mul(channels).saturating_mul(4), vec![0u8; 1 << 16], 0usize);
+        while left > 0 {
+            let Some(part) = chunk.get_mut(..left.min(1 << 16)) else { break };
+            file.read_exact(part).map_err(io)?;
+            for bytes in part.chunks_exact(4) {
+                let sample = <[u8; 4]>::try_from(bytes).map(f32::from_le_bytes).unwrap_or(0.0);
+                if let Some(channel) = audio.channels.get_mut(n % channels) {
+                    channel.push(sample);
+                }
+                n += 1;
+            }
+            left -= part.len();
+        }
+        Ok(audio)
+    }
+
+    /// Leaves the file on disk; its path.
+    pub fn keep(mut self) -> String {
+        self.kept = true;
+        self.path.to_string_lossy().into_owned()
+    }
+}
+
+impl Drop for TakeFile {
+    /// A take that was let go (cancelled, or kept as a file of its own) leaves nothing behind.
+    fn drop(&mut self) {
+        self.out = None;
+        if !self.kept && self.rate != 0 {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// One pass of a take: where it goes, and which of the take's frames it is.
@@ -303,8 +468,14 @@ impl Session {
         let group = if passes.len() > 1 { crate::workspace::free_group(&self.project.clips.iter().map(|c| c.group).collect()) } else { 0 };
         let (last, mut out, mut clips, mut step) = (passes.len() - 1, Value::Null, Vec::new(), String::new());
         for (n, pass) in passes.into_iter().enumerate() {
-            let cut = |channel: &Vec<f32>| channel.get(pass.frames.clone()).unwrap_or_default().to_vec();
-            let kept = loopcraft_dsp::resample(&AudioBuffer { sample_rate: audio.sample_rate, channels: audio.channels.iter().map(cut).collect() }, take.rate);
+            // A take of one whole pass (the usual) is kept as it is, not copied: a long one is large.
+            let piece = if pass.frames == (0..audio.frames()) {
+                std::mem::take(&mut audio.channels)
+            } else {
+                audio.channels.iter().map(|channel| channel.get(pass.frames.clone()).unwrap_or_default().to_vec()).collect()
+            };
+            let piece = AudioBuffer { sample_rate: audio.sample_rate, channels: piece };
+            let kept = if take.rate == 0 || take.rate == piece.sample_rate { piece } else { loopcraft_dsp::resample(&piece, take.rate) };
             let path = self.keep_wav(&kept, |n| name.as_ref().map_or_else(|| format!("Take {n}.wav"), |name| format!("{name} take {n}.wav")))?;
             // Saves decoding it again, and replaces audio the bank may still hold under a reused name.
             self.add_sample(&path, kept);
@@ -327,8 +498,7 @@ impl Session {
         let dir = self.recordings_dir()?;
         let io = |at: &Path, e: std::io::Error| Error::Io(format!("{}: {e}", at.display()));
         std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
-        let file =
-            (1..=MAX_TAKES).map(|n| dir.join(name(n))).find(|f| !f.exists()).ok_or_else(|| Error::Io(format!("{}: no free file name", dir.display())))?;
+        let file = Self::free_file(&dir, name)?;
         let path = file.to_str().ok_or_else(|| Error::Io(format!("{}: the path is not valid Unicode", file.display())))?.to_string();
         if let Err(e) = std::fs::write(&file, encode_wav(audio, WavFormat::Pcm24)) {
             // A full disk leaves no half-written file behind.
@@ -336,6 +506,18 @@ impl Session {
             return Err(io(&file, e));
         }
         Ok(path)
+    }
+
+    /// The first of `name(1)`, `name(2)`… in `dir` that is not there yet.
+    fn free_file(dir: &Path, name: impl Fn(u32) -> String) -> Result<PathBuf> {
+        (1..=MAX_TAKES).map(|n| dir.join(name(n))).find(|f| !f.exists()).ok_or_else(|| Error::Io(format!("{}: no free file name", dir.display())))
+    }
+
+    /// A take to capture into ([`TakeFile`]): an unfinished one in the recordings folder, made
+    /// when the input runs.
+    pub fn take_file(&self) -> Result<TakeFile> {
+        let longest = longest_take_secs(self.with_renderer(|r| r.sample_rate()));
+        Ok(TakeFile::new(Self::free_file(&self.recordings_dir()?, |n| format!("Unfinished take {n}.wav"))?, longest))
     }
 }
 
@@ -355,6 +537,42 @@ mod tests {
     fn sine(frames: usize) -> AudioBuffer {
         let wave = |phase: f32| (0..frames).map(|i| (i as f32 * 0.05 + phase).sin() * 0.5).collect();
         AudioBuffer { sample_rate: 48000, channels: vec![wave(0.0), wave(1.0)] }
+    }
+
+    #[test]
+    fn a_take_file_is_written_as_it_comes_read_back_whole_and_goes_when_let_go() {
+        let (s, dir) = session("takefile");
+        let mut file = s.take_file().unwrap();
+        let path = file.path().to_path_buf();
+        assert!(path.ends_with("Unfinished take 1.wav") && !path.exists(), "nothing on disk before the input runs");
+        file.begin(2, 48000);
+        let played: Vec<f32> = (0..2000).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
+        for block in played.chunks(300) {
+            file.write(block);
+        }
+        let audio = file.read().unwrap();
+        assert_eq!((audio.sample_rate, audio.frames(), file.trouble()), (48000, 1000, None));
+        assert!(audio.channels[0].iter().zip(played.iter().step_by(2)).all(|(a, b)| a == b) && audio.channels[1][999] == played[1999]);
+        // Any reader reads it as the WAV it is.
+        let decoded = loopcraft_audiofile::decode(std::fs::read(&path).unwrap(), Some("wav")).unwrap();
+        assert_eq!(decoded.channels, audio.channels);
+        drop(file);
+        assert!(!path.exists(), "let go, it leaves nothing behind");
+
+        // At its longest it stops, keeps what came before and says so; kept, it stays.
+        let mut full = TakeFile::new(dir.join("full.wav"), 0.01);
+        full.begin(1, 1000);
+        full.write(&[0.25; 30]);
+        assert!(full.frames() == 10 && full.trouble().unwrap().contains("longest"));
+        assert_eq!(full.read().unwrap().channels, [vec![0.25; 10]]);
+        let kept = full.keep();
+        assert!(Path::new(&kept).exists());
+        // A file that cannot be made (its folder is a file): no crash, nothing written, and why.
+        let mut nowhere = TakeFile::new(PathBuf::from(&kept).join("take.wav"), 60.0);
+        nowhere.begin(1, 1000);
+        nowhere.write(&[0.5; 10]);
+        assert!(nowhere.frames() == 0 && nowhere.trouble().is_some() && nowhere.read().unwrap().frames() == 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

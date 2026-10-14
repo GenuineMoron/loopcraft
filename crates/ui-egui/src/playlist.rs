@@ -327,8 +327,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let tool = app.session.view.arrange.tool;
     let (ctrl, shift, alt) = ui.input(|i| (i.modifiers.command, i.modifiers.shift, i.modifiers.alt));
 
-    // Pattern picker.
+    // Pattern picker. To the keyboard its rows are one Tab stop, walked by Up and Down, as are the
+    // track headers (a column each for the name, the padlock, the arm light and the mute light).
     let picker = Rect::from_min_size(rect.min, vec2(PICK_W, rect.height()));
+    let (listed, headed) = (egui::Id::new("playlist.picker"), egui::Id::new("playlist.heads"));
+    let item = |row: usize| focus::Cell::at(listed, 0, row).stop(listed);
     p.rect_filled(picker, 0.0, t::INSET());
     for (i, pat) in project.patterns.iter().enumerate() {
         let row = Rect::from_min_size(picker.min + vec2(4.0, 4.0 + 21.0 * i as f32), vec2(PICK_W - 8.0, 19.0));
@@ -336,6 +339,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             break;
         }
         let resp = widgets::hit(app, ui, &format!("playlist.pattern{i}"), row, Sense::click(), "Pattern: click to select it, then click the grid to place it");
+        app.focus.cell(ui, resp.id, item(i));
         let selected = app.session.pattern == i && app.playlist.source.is_none();
         p.rect_filled(
             row,
@@ -370,6 +374,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             Sense::click(),
             "Automation clip: click to select it, then click the grid to place it; right-click to delete",
         );
+        app.focus.cell(ui, resp.id, item(project.patterns.len() + i));
         let selected = app.playlist.source == Some(i);
         p.rect_filled(
             row,
@@ -413,8 +418,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         .collect();
     let rows_h = tops.last().copied().unwrap_or(0.0);
     let max_scroll_y = (rows_h - grid.height()).max(0.0);
+    // The track header an arrow sends the keyboard to comes into sight before the headers are laid out.
+    let heading = app.focus.heading(headed).and_then(|(_, track)| Some((*tops.get(track)?, *tops.get(track + 1)?)));
     {
         let view = &mut app.playlist;
+        if let Some((top, foot)) = heading {
+            view.scroll_y = view.scroll_y.max(foot - grid.height()).min(top);
+        }
         view.scroll_y = view.scroll_y.clamp(0.0, max_scroll_y);
         // A zoom command names the stretch of song to show, with a little air after it.
         if let Some((from, to)) = app.session.view.arrange.show.take() {
@@ -515,10 +525,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             if track.muted { t::TEXT_DIM() } else { t::TEXT() },
         );
         let name_rect = Rect::from_min_max(head.min, pos2(name_right, head.bottom())).intersect(heads);
+        // (Columns in the order laid out, without a gap where a track has no padlock.)
+        let slot = |col: usize| focus::Cell::at(headed, col, i).stop(headed);
+        let after_lock = usize::from(track.locked);
         if name_rect.is_positive() {
             let id = format!("playlist.track{i}");
-            let resp = widgets::hit(app, ui, &format!("{id}.name"), name_rect, Sense::click(), "Track: double-click to rename, right-click for its menu");
-            let mut rename = resp.double_clicked();
+            let resp =
+                widgets::hit(app, ui, &format!("{id}.name"), name_rect, Sense::click(), "Track: double-click (or Enter) to rename, right-click for its menu");
+            app.focus.cell(ui, resp.id, slot(0));
+            // (A press from the keyboard is no click of the mouse: Enter renames, as a double-click does.)
+            let mut rename = resp.double_clicked() || resp.clicked() && !resp.clicked_by(PointerButton::Primary);
             let mut action: Option<(&str, Value)> = None;
             resp.context_menu(|ui| {
                 let menu = format!("{id}.menu");
@@ -573,6 +589,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if track.locked && heads.contains(lock.center()) {
             let hint = "Locked to its content: it takes only clips of what it already holds. Click to unlock";
             let resp = widgets::hit(app, ui, &format!("playlist.track{i}.lock"), lock, Sense::click(), hint);
+            app.focus.cell(ui, resp.id, slot(1));
             widgets::padlock(&h, lock, widgets::mix(t::ACCENT(), t::TEXT(), widgets::hover(&h, &resp)));
             if resp.clicked() {
                 app.exec("playlist.track", json!({"track": i, "locked": false}));
@@ -583,6 +600,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if heads.contains(arm.center()) {
             let hint = "Arm this track for recording: audio takes land on it, named after it. One track at a time";
             let resp = widgets::hit(app, ui, &format!("playlist.track{i}.arm"), arm, Sense::click(), hint);
+            app.focus.cell(ui, resp.id, slot(1 + after_lock));
             widgets::light(&h, arm.center(), if resp.is_pointer_button_down_on() { 2.3 } else { 3.0 }, t::RECORD(), app.session.view.arrange.armed == Some(i));
             if resp.clicked() {
                 app.exec("playlist.armTrack", json!({"track": i}));
@@ -592,6 +610,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if heads.contains(led.center()) {
             let hint = "Mute / unmute this track; right-click to solo (again brings the others back)";
             let resp = widgets::led(app, ui, &format!("playlist.track{i}.mute"), led, !track.muted, hint);
+            app.focus.cell(ui, resp.id, slot(2 + after_lock));
             if resp.clicked() {
                 app.exec("playlist.track", json!({"track": i, "muted": !track.muted}));
             }
@@ -783,13 +802,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     }
 
-    // Ruler: click or drag to move the song position.
+    // Ruler: click or drag to move the song position. It is no Tab stop: all it does, it does where
+    // the pointer is (the keyboard moves the song position with the transport's keys).
     let resp = widgets::hit(
         app,
         ui,
         "playlist.ruler",
         ruler,
-        Sense::click_and_drag(),
+        Sense::CLICK | Sense::DRAG,
         "Song position: click or drag (Alt: off the grid). Ctrl+drag sets the loop region, Shift+drag selects time (right-click it to cut, copy, paste or delete it); Ctrl+click and Shift+click clear them. Right-click adds a time marker",
     );
     // The range a modifier drags out, as the commands that set and clear it.

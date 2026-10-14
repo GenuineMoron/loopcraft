@@ -14,7 +14,7 @@ use std::sync::Arc;
 use loopcraft_audio::MonitorRing;
 use loopcraft_dsp::AudioBuffer;
 use loopcraft_engine::prefs;
-use loopcraft_engine::recording::{MAX_TAKE_SECS, Take};
+use loopcraft_engine::recording::{Take, longest_take_secs};
 use serde_json::{Value, json};
 
 use crate::LoopcraftApp;
@@ -70,8 +70,11 @@ pub(crate) struct State {
     /// The take in progress: when it began, and the loop the song was in.
     pub started: f64,
     pub lap: Option<(u32, u32)>,
-    /// The measurement in progress listens until then; and what the last one found, in seconds.
+    /// The measurement in progress listens until then, then looks for its sweep in what was heard
+    /// on a thread of its own (a cross-correlation of a second of sound is a hitch where it is
+    /// drawn); and what the last one found, in seconds.
     pub measuring: Option<f64>,
+    pub analysis: Option<std::thread::JoinHandle<Result<f64, String>>>,
     pub measured: Option<Result<f64, String>>,
 }
 
@@ -125,10 +128,13 @@ impl LoopcraftApp {
         self.rec.level = self.recorder.as_mut().map_or(0.0, |recorder| recorder.level());
         self.rec.clipped |= self.rec.level >= CLIP;
         self.end_measurement();
-        if self.take.is_some() && self.now - self.rec.started >= f64::from(MAX_TAKE_SECS) {
+        // (The renderer is asked for its rate only while a take runs.)
+        let longest = self.take.map(|_| longest_take_secs(self.session.with_renderer(|r| r.sample_rate())));
+        if let Some(longest) = longest.filter(|longest| self.now - self.rec.started >= *longest) {
             self.end_take();
             if self.status.is_empty() {
-                self.status = format!("The take reached {} minutes, the longest LoopCraft records: it was kept, and recording stopped", MAX_TAKE_SECS / 60);
+                self.status =
+                    format!("The take reached {} minutes, the longest LoopCraft records: it was kept, and recording stopped", (longest / 60.0) as u64);
             }
         }
         let key = (self.session.monitor_input, prefs::revision(), self.session.view.settings.is_some());
@@ -160,17 +166,23 @@ impl LoopcraftApp {
         }
     }
 
+    /// Starts capturing a take into a new file of the recordings folder (see `AudioRecorder`).
+    pub(crate) fn start_capture(&mut self) -> Result<(), String> {
+        let file = self.session.take_file().map_err(|e| e.to_string())?;
+        self.recorder.as_mut().ok_or("this version of LoopCraft has no audio input")?.start(file)
+    }
+
     /// Settings ▸ Audio ▸ Measure round trip: starts a take and plays the sweep into it.
     pub(crate) fn measure_round_trip(&mut self) {
-        if self.take.is_some() || self.transport.playing || self.rec.measuring.is_some() {
+        if self.take.is_some() || self.transport.playing || self.rec.measuring.is_some() || self.rec.analysis.is_some() {
             self.rec.measured = Some(Err("Stop the song first: the measurement needs the input and the output to itself".into()));
             return;
         }
-        let Some(recorder) = self.recorder.as_mut() else {
+        if self.recorder.is_none() {
             self.rec.measured = Some(Err("This version of LoopCraft has no audio input".into()));
             return;
-        };
-        match recorder.start() {
+        }
+        match self.start_capture() {
             Ok(()) => {
                 let rate = self.session.with_renderer(|r| r.sample_rate()) as u32;
                 let sweep = Arc::new(AudioBuffer { sample_rate: rate, channels: vec![loopcraft_dsp::sweep(rate)] });
@@ -183,24 +195,36 @@ impl LoopcraftApp {
     }
 
     /// Ends the measurement when it has listened long enough: the sweep is looked for in what
-    /// the chosen input channel heard.
+    /// the chosen input channel heard, on a thread of its own, and what it finds is taken up in
+    /// a frame after.
     fn end_measurement(&mut self) {
+        if self.rec.analysis.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+            let done = self.rec.analysis.take().map(|job| job.join().unwrap_or_else(|_| Err("The measurement failed".into())));
+            self.rec.measured = done;
+        }
         if !self.rec.measuring.is_some_and(|until| self.now >= until) {
             return;
         }
         self.rec.measuring = None;
         let Some(recorder) = self.recorder.as_mut() else { return };
-        let (heard, saved) = (recorder.stop(), prefs::stored());
+        // (The file the take went to goes as soon as it is read.)
+        let (heard, channel) = (recorder.stop().and_then(|mut file| file.read().map_err(|e| e.to_string())), prefs::stored().input_channel as usize);
         self.rec.input = recorder.input();
-        self.rec.measured = Some(heard.and_then(|audio| {
-            let (rate, audio) = (audio.sample_rate, chosen(audio, saved.input_channel as usize, false, true));
-            let found = audio
-                .channels
-                .first()
-                .and_then(|heard| loopcraft_dsp::delay_of(&loopcraft_dsp::sweep(rate), heard, (f64::from(rate) * MAX_ROUND_TRIP_SECS) as usize));
-            let nothing = "Nothing heard. Join output and input with a cable, or hold the microphone to the speaker.";
-            found.map(|frames| frames as f64 / f64::from(rate.max(1))).ok_or_else(|| nothing.to_string())
-        }));
+        let find = move || {
+            heard.and_then(|audio| {
+                let (rate, audio) = (audio.sample_rate, chosen(audio, channel, false, true));
+                let found = audio
+                    .channels
+                    .first()
+                    .and_then(|heard| loopcraft_dsp::delay_of(&loopcraft_dsp::sweep(rate), heard, (f64::from(rate) * MAX_ROUND_TRIP_SECS) as usize));
+                let nothing = "Nothing heard. Join output and input with a cable, or hold the microphone to the speaker.";
+                found.map(|frames| frames as f64 / f64::from(rate.max(1))).ok_or_else(|| nothing.to_string())
+            })
+        };
+        match std::thread::Builder::new().name("lc-round-trip".into()).spawn(find) {
+            Ok(job) => self.rec.analysis = Some(job),
+            Err(e) => self.rec.measured = Some(Err(format!("The measurement could not run: {e}"))),
+        }
     }
 }
 
@@ -213,7 +237,7 @@ mod tests {
 
     use super::*;
     use crate::rig::{Rig, sandbox};
-    use crate::{AudioRecorder, AudioSettingsHost};
+    use crate::{AudioRecorder, AudioSettingsHost, TakeFile};
 
     const RATE: u32 = 48000;
     /// The fake devices' latencies in frames: what is played is heard `OUT` late, and what is
@@ -224,9 +248,10 @@ mod tests {
     /// What the fake input is told and what it answers with.
     #[derive(Default)]
     struct Deck {
-        /// What `stop` hands back, the device's rate, and whether it opens at all.
+        /// What a take hears (written to its file when it stops), the device's rate, and whether it opens at all.
         heard: AudioBuffer,
         closed: bool,
+        file: Option<TakeFile>,
         level: f32,
         starts: usize,
         /// What it was asked to monitor: channel, stereo and rate; and the ring it was handed.
@@ -238,14 +263,24 @@ mod tests {
     struct Input(Rc<RefCell<Deck>>);
 
     impl AudioRecorder for Input {
-        fn start(&mut self) -> Result<(), String> {
+        fn start(&mut self, mut file: TakeFile) -> Result<(), String> {
             let mut deck = self.0.borrow_mut();
             deck.starts += 1;
-            if deck.closed { Err("no audio input device".into()) } else { Ok(()) }
+            if deck.closed {
+                return Err("no audio input device".into());
+            }
+            file.begin(deck.heard.channels.len() as u16, deck.heard.sample_rate);
+            deck.file = Some(file);
+            Ok(())
         }
 
-        fn stop(&mut self) -> Result<AudioBuffer, String> {
-            Ok(self.0.borrow().heard.clone())
+        fn stop(&mut self) -> Result<TakeFile, String> {
+            let mut deck = self.0.borrow_mut();
+            let mut file = deck.file.take().ok_or("no take is being recorded")?;
+            let heard = &deck.heard;
+            let interleaved: Vec<f32> = (0..heard.frames()).flat_map(|i| heard.channels.iter().map(move |c| c[i])).collect();
+            file.write(&interleaved);
+            Ok(file)
         }
 
         fn level(&mut self) -> f32 {
@@ -473,6 +508,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Runs the frames of a measurement: it listens, then looks for its sweep on a thread of its
+    /// own while the frames go on (the window says so), and what it found comes with a frame after.
+    fn measured(rig: &mut Rig) -> Result<f64, String> {
+        for _ in 0..1000 {
+            if rig.app().rec.measuring.is_none() {
+                break;
+            }
+            rig.frames(1);
+        }
+        assert!(rig.app().rec.analysis.is_some() && rig.app().rec.measured.is_none(), "found off the thread that draws");
+        for _ in 0..1000 {
+            if rig.app().rec.measured.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            rig.frames(1);
+        }
+        assert!(rig.app().rec.analysis.is_none());
+        rig.app().rec.measured.clone().unwrap()
+    }
+
     #[test]
     fn the_round_trip_is_measured_and_offered_as_the_recording_offset() {
         let (mut rig, input, dir) = rig("measure");
@@ -484,8 +540,7 @@ mod tests {
         input.0.borrow_mut().heard = AudioBuffer { sample_rate: RATE, channels: vec![heard] };
         rig.click("settings.audio.measure");
         assert!(rig.app().rec.measuring.is_some() && rig.app().session.with_renderer(|r| r.preview_pos()).is_some(), "listening, the sweep playing");
-        rig.frames(100);
-        let found = rig.app().rec.measured.clone().unwrap().unwrap();
+        let found = measured(&mut rig).unwrap();
         assert!((found - 1000.0 / f64::from(RATE)).abs() < 1e-9, "{found}");
         // Taking the offer sets the offset to what is not reported, and a take then lands on the beat.
         rig.click("settings.audio.useMeasured");
@@ -497,8 +552,9 @@ mod tests {
         // Silence is "nothing heard", and no offer; an input that does not open says so.
         input.0.borrow_mut().heard = AudioBuffer { sample_rate: RATE, channels: vec![vec![0.0; RATE as usize]] };
         rig.click("settings.audio.measure");
-        rig.frames(100);
-        assert!(rig.app().rec.measured.clone().unwrap().unwrap_err().contains("Nothing heard") && !rig.has("settings.audio.useMeasured"));
+        assert!(measured(&mut rig).unwrap_err().contains("Nothing heard"));
+        rig.frames(2);
+        assert!(!rig.has("settings.audio.useMeasured"));
         input.0.borrow_mut().closed = true;
         rig.click("settings.audio.measure");
         assert!(rig.app().rec.measured.clone().unwrap().unwrap_err().contains("did not open"));
@@ -522,12 +578,46 @@ mod tests {
         rig.run("tools.recordAudio", json!({}));
         rig.frames(2);
         assert!(rig.app().take.is_some());
-        rig.h.state_mut().rec.started -= f64::from(MAX_TAKE_SECS);
+        rig.h.state_mut().rec.started -= longest_take_secs(RATE as f32);
         rig.frames(2);
         let (app, starts) = (rig.app(), input.0.borrow().starts);
-        assert!(app.take.is_none() && app.session.project.clips.len() == 1 && app.status.contains("30 minutes"), "{}", app.status);
+        assert!(app.take.is_none() && app.session.project.clips.len() == 1 && app.status.contains("93 minutes"), "{}", app.status);
         rig.frames(4);
         assert_eq!(input.0.borrow().starts, starts);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_take_goes_to_disk_as_it_is_captured_so_a_long_one_is_kept_and_a_cancelled_one_leaves_nothing() {
+        let (mut rig, input, dir) = rig("long");
+        // Thirty-one minutes, past the half hour a take was once held in memory for: at a low rate
+        // the test can afford, the output's too, so nothing is resampled. The devices' latency
+        // (736 frames at 48 kHz) is 123 frames here.
+        const LOW: u32 = 8000;
+        let (beat, late, frames) = (4000, 123, 31 * 60 * LOW as usize);
+        rig.app().session.with_renderer(|r| r.set_sample_rate(LOW as f32));
+        input.0.borrow_mut().heard = click(LOW, frames, beat + late, 0, 1);
+        let unfinished = dir.join("recordings").join("Unfinished take 1.wav");
+        rig.run("transport.seek", json!({"tick": 96}));
+        rig.run("tools.recordAudio", json!({}));
+        rig.send("harness.advance", json!({"seconds": 1.0}));
+        assert!(rig.app().take.is_some() && unfinished.exists(), "the take is written to disk as it runs");
+        rig.h.state_mut().rec.started -= 31.0 * 60.0;
+        rig.frames(2);
+        assert!(rig.app().take.is_some(), "half an hour is no longer the end of a take");
+        rig.run("transport.stop", json!({}));
+        let (found, rate, start, _) = landed(&rig);
+        let session = &rig.app().session;
+        let kept = session.sample(&session.project.channels.last().unwrap().plugin.sample).unwrap().frames();
+        assert_eq!((found, rate, start, kept), (vec![Some(beat)], LOW, 96, frames - late), "{}", rig.app().status);
+        assert!(!unfinished.exists(), "the unfinished file goes once the take is kept");
+
+        // Cancelled, the take and its file go.
+        let clips = rig.app().session.project.clips.len();
+        rig.run("tools.recordAudio", json!({}));
+        assert!(rig.app().take.is_some() && unfinished.exists());
+        rig.run("transport.cancelRecording", json!({}));
+        assert!(rig.app().take.is_none() && !unfinished.exists() && rig.app().session.project.clips.len() == clips);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

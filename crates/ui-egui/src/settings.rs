@@ -443,9 +443,12 @@ fn recording(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) 
     let hint = "Recording offset: takes are moved this much earlier on top of the latency the devices report. Drag up or down";
     let range = (0.1, -prefs::MAX_OFFSET_MS, prefs::MAX_OFFSET_MS);
     number(app, ui, "settings.audio.offset", offset, "record_offset_ms", current, range, |ms| format!("{ms:+.1} ms"), hint);
-    let listening = app.rec.measuring.is_some();
+    // Listening for the sweep, then looking for it in what was heard (off the thread that draws).
+    let (listening, finding) = (app.rec.measuring.is_some(), app.rec.analysis.is_some());
+    let busy = listening || finding;
     let hint = "Plays a short sweep through the output and listens for it on the input: join them with a cable, or hold the microphone to the speaker";
-    if text_button(app, ui, "settings.audio.measure", measure.with_min_x(measure.left() + 10.0), "Measure round trip", listening, hint) && !listening {
+    let caption = if busy { "Measuring…" } else { "Measure round trip" };
+    if text_button(app, ui, "settings.audio.measure", measure.with_min_x(measure.left() + 10.0), caption, busy, hint) && !busy {
         app.measure_round_trip();
     }
 
@@ -455,6 +458,7 @@ fn recording(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) 
     let reported = crate::recording::reported(app) * 1000.0;
     match (listening, app.rec.measured.clone()) {
         (true, _) => widgets::label(&p, line, "Listening for the sweep…", 11.0, t::ACCENT()),
+        _ if finding => widgets::label(&p, line, "Finding the sweep in what was heard…", 11.0, t::ACCENT()),
         (_, Some(Ok(found))) => {
             let (text, offer) = line.split_left_right_at_x(line.right() - 150.0);
             let found = found * 1000.0;
@@ -509,7 +513,7 @@ fn recording(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) 
         app.rec.clipped = false;
     }
     // The meter moves while the input is open.
-    if app.session.monitor_input || listening || app.capture_wanted {
+    if app.session.monitor_input || busy || app.capture_wanted {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
     }
 }

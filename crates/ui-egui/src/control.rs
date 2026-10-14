@@ -6,7 +6,7 @@
 //! | `engine.execute` | `command`, `params?` | the command's result |
 //! | `engine.commands` | | every command: id, label, menu, shortcut, params |
 //! | `engine.inspect` | | project, selection, transport, view, file state, meters |
-//! | `ui.widgets` | `prefix?` | automation id and rect of every control on screen; `hint: false` on a painted control that shows nothing in the hint bar |
+//! | `ui.widgets` | `prefix?` | automation id and rect of every control on screen; `value`, where a control has one, is what a screen reader is told of it (`+3.2 dB` on a fader or a peak read-out, `Position: 5:01:00` on the transport's display, `Voices: 3` in the performance monitor, a knob's setting in its units); `hint: false` on a painted control that shows nothing in the hint bar |
 //! | `ui.click` | `id` or `x`,`y`; `button?` (primary, secondary, middle), `double?`, modifiers | |
 //! | `ui.drag` | `from`, `to` (each an id or `[x, y]`), `steps?`, `button?`, modifiers | |
 //! | `ui.scroll` | `id` or `x`,`y`; `dx?`, `dy?`, modifiers | |
@@ -27,6 +27,10 @@
 //!
 //! A `ui.click` by id on a control that a scroll area has out of sight (a row far down a menu or
 //! a list; `ui.widgets` lists those too) scrolls it into sight first, then clicks it and replies.
+//!
+//! `ui.widgets` is answered after the frame that follows the request: that frame notes the value
+//! each control tells, which no other frame spends anything on (without a screen reader nothing is
+//! told at all), and the list is of the controls as that frame laid them out.
 //!
 //! # Ids of menus and lists
 //!
@@ -174,8 +178,13 @@ impl LoopcraftApp {
         match method {
             "ui.widgets" => {
                 let prefix = p.get("prefix").and_then(Value::as_str).unwrap_or("");
+                // The last value noted for a control is its own (see `Focus::values`).
+                let values: std::collections::HashMap<egui::Id, &str> = self.focus.values.iter().map(|(id, value)| (*id, value.as_str())).collect();
                 let listed = self.last_widgets.iter().enumerate().filter(|(_, (id, _))| id.starts_with(prefix)).map(|(n, (id, r))| {
                     let mut widget = json!({"id": id, "x": r.left(), "y": r.top(), "w": r.width(), "h": r.height()});
+                    if let Some(value) = values.get(&egui::Id::new(id.as_str())) {
+                        widget["value"] = json!(value);
+                    }
                     // Listed in the order they were painted, so this is a search in a sorted list.
                     if self.last_unhinted.binary_search(&n).is_ok() {
                         widget["hint"] = json!(false);
@@ -259,8 +268,19 @@ impl LoopcraftApp {
         if self.reveal.is_some() {
             ctx.request_repaint();
         }
+        // The frame just laid out noted the controls' values for these.
+        for ask in std::mem::take(&mut self.widget_asks) {
+            self.answer(&ask.reply, &ask.method, &ask.params);
+        }
         let requests: Vec<_> = self.control.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
         for req in requests {
+            if req.method == "ui.widgets" {
+                // Answered next frame: this one notes what each control tells (only now, as it costs).
+                self.focus.reading = true;
+                self.widget_asks.push(req);
+                ctx.request_repaint();
+                continue;
+            }
             if let Some(id) = req.params.get("id").and_then(Value::as_str).filter(|id| req.method == "ui.click" && self.out_of_sight(id)) {
                 // One at a time: a click that still waited is let go, and its requester hears nothing.
                 self.reveal = Some(Reveal { id: id.to_string(), params: req.params, reply: req.reply, seen: None, ready: false, patience: REVEAL_FRAMES });

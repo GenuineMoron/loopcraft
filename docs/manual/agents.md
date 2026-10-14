@@ -34,6 +34,8 @@ Checked for this manual, in the headless harness:
   `engine.inspect`.
 - `ui.widgets` marks a painted control that shows nothing in the hint bar with `"hint": false`.
   A test walks every panel and tool window and fails on one.
+- `ui.widgets` gives a control's `value` where a screen reader is told one: the transport's
+  position, a fader's or a knob's setting, a meter's peak, a read-out of the performance monitor.
 - `preset.save`, `preset.rename` and `preset.delete` keep your own presets; `preset.list` marks
   them `"user": true` and `preset.apply` takes either kind. `channel.saveState` and
   `channel.loadState` write and read `.loopchan` files as `mixer.saveState` and `mixer.loadState`

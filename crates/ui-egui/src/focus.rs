@@ -10,7 +10,11 @@
 //!
 //! - **the ring** around the focused control, in the theme's `FOCUS` colour;
 //! - **panels**: Ctrl+F6 and Ctrl+Shift+F6 (F6 and Shift+F6 too, for a user who has taken F6 off
-//!   the channel rack) put the focus on the first control of the next or previous panel;
+//!   the channel rack) put the focus on the first control of the next or previous panel (of a
+//!   panel of tabs, the tab that is shown);
+//! - **a key spent**: the Enter or Space that presses a control is used up by it, so the list or
+//!   the window the press opens (laid out later in the same frame) takes the keyboard without
+//!   taking that key as well;
 //! - **sliders**: on a focused knob or fader the arrows turn it instead ([`Nudge`]): a step a
 //!   press, a tenth of one with Shift, ten with Ctrl; Home and End go to the ends, Delete to the
 //!   default;
@@ -22,11 +26,14 @@
 //!   rebound). In an open menu Up and Down walk the entries, Home and End go to its ends, a
 //!   letter goes to the next entry that begins with it, Right opens a submenu (or the next menu
 //!   of the bar), Left closes one (or opens the menu before), Escape closes one level;
-//! - **grids** ([`Cell`]): the steps of a rack row, a row's own controls and the drum pads are each
-//!   one Tab stop that remembers where the keyboard was in it. The arrows walk the cells (Ctrl+Left
-//!   and Ctrl+Right a beat of steps, Home and End to the ends of the row); the mixer's strips are
-//!   walked the same way, each control staying a Tab stop. A knob or a fader in a grid is turned by Up and Down only: Left and
-//!   Right go on to the cell beside it, Tab and Shift+Tab step off it;
+//! - **grids** ([`Cell`]): the steps of a rack row, a row's own controls, the drum pads, the
+//!   playlist's pattern list and its track headers (all of them together: Up and Down from track
+//!   to track, Left and Right along a header) are each one Tab stop that remembers where the
+//!   keyboard was in it. The arrows walk the cells (Ctrl+Left and Ctrl+Right a beat of steps, Home
+//!   and End to the ends of the row); the mixer's strips are walked the same way, each control
+//!   staying a Tab stop (a strip as one stop would trap the keyboard on its fader, which Up and
+//!   Down turn). A knob or a fader in a grid is turned by Up and Down only: Left and Right go on to
+//!   the cell beside it, Tab and Shift+Tab step off it;
 //! - **canvases** ([`Focus::canvas`]): the grids of the piano roll and the playlist have a cursor
 //!   of their own, moved and used by the keys listed there.
 //!
@@ -171,6 +178,12 @@ pub struct Focus {
     /// Assistive technology is listening this frame: egui builds its tree, and the controls
     /// describe themselves ([`crate::widgets::access`]). Nothing of that runs otherwise.
     pub heard: bool,
+    /// `ui.widgets` asked this frame: the values the controls tell assistive technology are noted
+    /// as they are laid out ([`crate::widgets::access`]), screen reader or not, and kept for the
+    /// answer in the next frame (`values`, the last value noted for a control being its own).
+    pub(crate) reading: bool,
+    noted: std::cell::Cell<Vec<(Id, String)>>,
+    pub(crate) values: Vec<(Id, String)>,
     /// The control that had the keyboard when the frame began, and whether it has only just got it.
     at: Option<Id>,
     arrived: bool,
@@ -287,6 +300,8 @@ impl Focus {
     /// Start of a frame: where the keyboard is, and what its keys ask.
     pub fn begin(&mut self, ctx: &egui::Context) {
         self.heard = ctx.accesskit_node_builder(egui::accesskit_root_id(), |_| ()).is_some();
+        self.values = self.noted.take();
+        self.reading = false;
         let at = ctx.memory(|m| m.focused());
         // What a closed window or menu left the keyboard on went with it: back to what opened it.
         // (When the keyboard is somewhere that is still there, it stays.)
@@ -366,6 +381,19 @@ impl Focus {
         self.entering |= self.enter.take_if(|panel| *panel == self.panels).is_some();
     }
 
+    /// Whether the panel just begun is to take the focus: then it is the caller's to give, to the
+    /// control it chooses (the tab shown, of a panel of tabs), and not the first one's.
+    pub fn take_entry(&mut self) -> bool {
+        std::mem::take(&mut self.entering)
+    }
+
+    /// Notes what the control `id` tells assistive technology as its value, while `ui.widgets` reads them.
+    pub(crate) fn note(&self, id: Id, value: String) {
+        let mut noted = self.noted.take();
+        noted.push((id, value));
+        self.noted.set(noted);
+    }
+
     /// A tool window is shown (call before its controls): a panel that, opened while a control had
     /// the keyboard, takes the focus, and gives it back to that control when it closes.
     pub fn window(&mut self, id: Id) {
@@ -398,6 +426,14 @@ impl Focus {
             self.stop_seen(ui.ctx(), before, None);
         }
         self.pending = Some(resp.id).filter(|_| self.leave.is_some() && resp.sense.is_focusable());
+        // The key that pressed a control is spent on it: what the press opens (a list, a window)
+        // is laid out later in the same frame and must not take that key as its own as well.
+        if resp.clicked() && !resp.clicked_by(egui::PointerButton::Primary) {
+            ui.ctx().input_mut(|i| {
+                i.consume_key(Modifiers::NONE, Key::Enter);
+                i.consume_key(Modifiers::NONE, Key::Space);
+            });
+        }
         if self.entering && resp.sense.is_focusable() {
             self.entering = false;
             resp.request_focus();
@@ -488,10 +524,11 @@ impl Focus {
         self.on.is_some_and(|(_, cell)| cell.grid == grid && is((cell.col, cell.row))) || self.go.as_ref().is_some_and(|go| go.grid == grid && is(go.to))
     }
 
-    /// The column of `grid` an arrow sends the keyboard to this frame: a grid that scrolls its
-    /// columns itself brings it into sight before laying them out.
-    pub fn heading(&self, grid: Id) -> Option<usize> {
-        self.go.as_ref().filter(|go| go.grid == grid).and_then(|go| usize::try_from(go.to.0).ok())
+    /// The column and row of `grid` an arrow sends the keyboard to this frame: a grid that scrolls
+    /// itself brings that cell into sight before laying it out.
+    pub fn heading(&self, grid: Id) -> Option<(usize, usize)> {
+        let go = self.go.as_ref().filter(|go| go.grid == grid)?;
+        Some((usize::try_from(go.to.0).ok()?, usize::try_from(go.to.1).ok()?))
     }
 
     /// What the keys ask of a grid with the keyboard on `cell`: Tab leaves its Tab stop as one, an
@@ -1478,6 +1515,92 @@ mod tests {
             rig.frames(3);
             assert!(rig.app().hint_shown.starts_with(hint), "{clip}: {}", rig.app().hint_shown);
         }
+    }
+
+    #[test]
+    fn the_playlists_track_headers_are_one_tab_stop_before_its_grid() {
+        let mut rig = rig();
+        let none = Modifiers::NONE;
+        // The pattern list is one stop, and Tab from it is the first track's header.
+        focus(&mut rig, Role::Button, "Pattern");
+        assert_eq!(at(&rig), "playlist.pattern0");
+        press(&mut rig, none, Key::Tab);
+        assert_eq!(at(&rig), "playlist.track0.name");
+        // Up and Down go from track to track, Left and Right along a header; Space presses.
+        press(&mut rig, none, Key::ArrowDown);
+        press(&mut rig, none, Key::ArrowRight);
+        assert_eq!(at(&rig), "playlist.track1.arm");
+        press(&mut rig, none, Key::Space);
+        assert_eq!(rig.app().session.view.arrange.armed, Some(1));
+        press(&mut rig, none, Key::ArrowRight);
+        assert_eq!(at(&rig), "playlist.track1.mute");
+        // A track scrolled out of sight is brought into it.
+        let last = rig.app().session.project.tracks.len() - 1;
+        for _ in 1..last {
+            press(&mut rig, none, Key::ArrowDown);
+        }
+        let mute = format!("playlist.track{last}.mute");
+        assert!(at(&rig) == mute && rig.rect("playlist.grid").y_range().contains(rig.rect(&mute).center().y), "{}", at(&rig));
+        // The next Tab stop is the grid; Shift+Tab comes back to the header that was left.
+        press(&mut rig, none, Key::Tab);
+        assert_eq!(at(&rig), "playlist.grid");
+        press(&mut rig, Modifiers::SHIFT, Key::Tab);
+        assert_eq!(at(&rig), mute);
+        // Enter on a track's name renames it, as a double-click does.
+        press(&mut rig, none, Key::ArrowLeft);
+        press(&mut rig, none, Key::ArrowLeft);
+        press(&mut rig, none, Key::Enter);
+        assert!(rig.app().prompt.is_some());
+    }
+
+    #[test]
+    fn ui_widgets_gives_agents_the_values_a_screen_reader_is_told() {
+        // Nothing is noted until an agent asks. (The harness always listens as a screen reader
+        // does; without one, `access` tells a node of its own, which is noted the same way.)
+        let mut rig = rig();
+        rig.run("view.performanceMonitor", json!({}));
+        rig.run("mixer.set", json!({"insert": 1, "volume": 0.5}));
+        assert!(rig.app().focus.values.is_empty());
+        let listed = rig.send("ui.widgets", json!({}));
+        let value = |id: &str| listed.as_array().unwrap().iter().find(|w| w["id"] == id).and_then(|w| w["value"].as_str()).map(str::to_string);
+        assert_eq!(value("transport.position").as_deref(), Some("Position: 1:01:00"));
+        assert_eq!(value("performance.voices").as_deref(), Some("Voices: 0"));
+        assert_eq!(value("mixer.1.volume").as_deref(), Some("-6.0 dB"));
+        assert_eq!(value("transport.play"), None, "a button has no value");
+        // Noted for the one answer only.
+        rig.frames(2);
+        assert!(rig.app().focus.values.is_empty());
+    }
+
+    #[test]
+    fn ctrl_f6_lands_on_the_tab_that_is_shown() {
+        let mut rig = rig();
+        rig.run("view.pianoRoll", json!({"open": true}));
+        for _ in 0..8 {
+            if at(&rig).starts_with("panel.p") {
+                break;
+            }
+            press(&mut rig, Modifiers::COMMAND, Key::F6);
+        }
+        assert_eq!(at(&rig), "panel.pianoRoll.tab");
+    }
+
+    #[test]
+    fn a_key_that_opens_a_list_or_a_window_is_spent_on_it() {
+        let mut rig = rig();
+        rig.run("mixer.select", json!({"insert": 1}));
+        rig.h.query_all_by_role_and_label(Role::Button, "Empty slot").next().unwrap().focus();
+        rig.frames(3);
+        press(&mut rig, Modifiers::NONE, Key::Enter);
+        assert!(rig.has("mixer.slot0.menu.search"), "{}", at(&rig));
+        rig.h.event(Event::Text("reverb".into()));
+        rig.frames(3);
+        press(&mut rig, Modifiers::NONE, Key::Enter);
+        // The effect's window has the keyboard on its first control, and the Enter that chose the effect did not press it.
+        let effects: Vec<_> = rig.app().session.project.mixer[1].effects.iter().map(|fx| fx.plugin.kind).collect();
+        assert_eq!(effects, [loopcraft_project::PluginKind::Reverb], "the Enter that opened the list did not also take its first effect");
+        assert!(rig.app().plugin_windows.len() == 1 && at(&rig) == "plugin.Effect(1, 0).presets", "{}", at(&rig));
+        assert!(!rig.has("plugin.Effect(1, 0).presets.menu.save"), "the presets menu stays shut");
     }
 
     #[test]

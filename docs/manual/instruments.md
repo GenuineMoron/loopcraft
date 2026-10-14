@@ -29,7 +29,11 @@ The exact parameters, ranges and defaults of each instrument are in the generate
 
 Plays an audio file across the keys and shapes each note: an envelope, a filter, an LFO and a pitch
 envelope. The bar under the presets shows the sample's waveform; click it to load a file, and click
-**Edit** on it to open the [audio editor](audio-editor.md).
+**Edit** on it to open the [audio editor](audio-editor.md). Drag the **S** and **E** lines on it
+to set where notes start and end in the sample and, while it loops, the two lines of the loop
+(in the accent colour) to set where it goes round; <kbd>Alt</kbd> moves a line a tenth as far as
+the pointer, a double-click puts it back, and with the keyboard on one the arrows move it. Each
+drag is one undo step.
 
 ![The Sampler window on its Sample page: the waveform with the play region and a crossfaded loop, the row of pages, and the knobs of the page](images/instrument-sampler.png)
 
@@ -176,8 +180,9 @@ once, whatever the note's length.
   is on, as hard as a press on its middle, for as long as the key is held.
 - **The selected pad** is the one you touched last: the display beside the pads shows its sample
   and the knobs under them are its settings. Drag the **S** and **E** lines on the display to set
-  where the pad starts and ends; **Edit** opens the sample in the [audio editor](audio-editor.md),
-  and an edit there becomes that pad's sample.
+  where the pad starts and ends (with <kbd>Alt</kbd> for fine moves; a double-click puts one back,
+  and with the keyboard on one the arrows move it); **Edit** opens the sample in the
+  [audio editor](audio-editor.md), and an edit there becomes that pad's sample.
 - **A pad's settings**: **Level**, **Pan**, **Tune** in semitones and **Fine** in cents,
   **Start** and **End**, **Attack** and **Decay** in seconds (with the decay all the way up the
   sample rings to its end), **Reverse**, **Choke** and **Mute**.
@@ -199,7 +204,9 @@ channels* (`pads.toChannels`) makes a Sampler channel for every loaded pad, unde
 moves that pad's notes to it. *Collect channels into a kit* (`pads.fromChannels`) turns the
 selected Sampler channels (sixteen at most) into the pads of one new kit, and their notes into
 its hits. The first is also on the kit's right-click menu in the channel rack (**Split kit into
-channels**); the second is in no menu yet: run it from the [command line or an agent](agents.md).
+channels**). The second is **Tools ▸ Collect channels into a kit**, and on the right-click menu
+of a channel rack row while it is one of two or more selected samplers (**Make a drum kit of the
+selected**).
 
 The three factory presets set no samples: they are kits to load your own into, with the third
 and fourth pads (where the hats go) in one choke group.

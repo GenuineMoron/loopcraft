@@ -40,7 +40,7 @@ pub const COMMANDS: &[Command] = &[
     cmd(
         "pads.fromChannels",
         "Collect channels into a kit",
-        "",
+        "Tools/Collect channels into a kit",
         "",
         "channels? (indexes of sampler channels with a sample, at most 16; the rack's selection without: they become the pads of one kit, their notes its hits)",
         from_channels,

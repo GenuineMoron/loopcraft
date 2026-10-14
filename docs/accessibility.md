@@ -29,11 +29,14 @@ reads UI Automation directly, which is what the tree is published as), then NVDA
   is connected, and every description is written inside a closure that does not run otherwise.
 - The keyboard model is `crates/ui-egui/src/focus.rs`; its module comment is the specification.
   Beyond egui's own Tab and arrows it has the menu bar (F10, Alt and a letter, the arrows and
-  letters in a menu), grids (a rack row's steps and controls and the drum pads are one Tab stop
-  each, walked by the arrows; the mixer's strips are walked the same way) and the cursors of the
-  piano roll and the playlist.
+  letters in a menu), grids (a rack row's steps and controls, the drum pads, the playlist's pattern
+  list and all its track headers are one Tab stop each, walked by the arrows; the mixer's strips
+  are walked the same way) and the cursors of the piano roll and the playlist. The Enter or Space
+  that presses a control is spent on it: the list or window it opens takes the keyboard but not
+  that key (tested).
 - Automation ids and `ui.widgets` are unchanged: what agents drive is what assistive technology
-  reads.
+  reads, and `ui.widgets` gives each control's value as a screen reader is told it (the transport's
+  position, a fader, a meter's peak, a read-out), worked out only in the frame that answers it.
 
 Frame cost, from `cargo test --release -p loopcraft-ui-egui perf::bench -- --ignored --nocapture`
 (mean milliseconds to lay a frame out; one run on the development machine, where runs differ by a tenth or so):
@@ -58,8 +61,8 @@ An idle app asks for no frame either way (`perf::an_idle_app_stops_painting_and_
 | 1.4.4 Resize text | Yes | **Interface scale** to 200% (250% from `options.set`). At 200% in a 1920×1080 window the toolbar leaves out the groups that do not fit, and a tool window or dialog too large for the workspace (the riff machine, the audio and automation editors, the welcome window) scrolls (tested: `tests_journeys::tool_windows_and_dialogs_fit_a_1920x1080_window_at_twice_the_interface_scale`) |
 | 1.4.11 Non-text contrast (3:1) | With **High contrast** | Control outlines, the accent and the lights, tested as above. The focus ring is at least 3:1 on every panel with or without it |
 | 1.4.13 Content on hover | Yes | Hints show in the hint bar, not in pop-ups over the content |
-| 2.1.1 Keyboard | Mostly | Every registered control can be focused and pressed; sliders turn from the arrows; the menu bar opens with F10 or Alt and a letter; drum pads are struck by Enter or Space. Notes and clips are written, selected, moved, lengthened and removed with a cursor on the grid. Not from the keyboard: the edge of a note or clip that a drag takes hold of (its start), fades and gain handles, automation points in the playlist, the velocity lane, the ruler's time selection, and drag-only handles (the dock divider) |
-| 2.1.2 No keyboard trap | Yes | Tab leaves every panel; Ctrl+F6 goes round them; Escape lets go; closing a window or a menu gives the keyboard back to what opened it (tested) |
+| 2.1.1 Keyboard | Mostly | Every registered control can be focused and pressed; sliders turn from the arrows; the menu bar opens with F10 or Alt and a letter; drum pads are struck by Enter or Space; the lines on a sampler's or a pad's waveform move by the arrows. Notes and clips are written, selected, moved, lengthened and removed with a cursor on the grid. Not from the keyboard: the edge of a note or clip that a drag takes hold of (its start), fades and gain handles, automation points in the playlist, the velocity lane, the ruler's time selection, and drag-only handles (the dock divider) |
+| 2.1.2 No keyboard trap | Yes | Tab leaves every panel; Ctrl+F6 goes round them (to the tab in front, where two share a place); Escape lets go; closing a window or a menu gives the keyboard back to what opened it (tested) |
 | 2.1.4 Character key shortcuts | Yes | Every shortcut can be rebound or removed, and the typing keyboard can be switched off. Letters jump to a menu's entries only while the keyboard is in that menu |
 | 2.3.3 Animation from interactions (AAA) | With **Reduce motion** | No fades, easing or smooth scrolling. The playhead and the meters still move: they are the information |
 | 2.4.3 Focus order | Yes | Registration order, panel by panel |
@@ -79,7 +82,7 @@ An idle app asks for no frame either way (`perf::an_idle_app_stops_painting_and_
 | Plugin windows, channel settings | Knobs, selectors, presets, pages. The drum pads are one Tab stop: arrows from pad to pad, Enter or Space strikes | Full; envelope and spectrum drawings are not told |
 | Settings, export, pickers, tools, prompts and questions | Full | Full |
 | Piano roll | Tools, strip and menus. On the grid a cursor: arrows move it (Ctrl a bar, an octave), Enter or Insert writes a note, Delete removes, Shift+arrows select, Alt+arrows move the selection, + and − change its length | Summary on the grid and, as its value, where the cursor is ("C5, bar 2 beat 3"); notes in sight as list items (pitch, place, length, selected), read-only |
-| Playlist | Tools, pattern list, track headers, clip menu buttons. On the grid a cursor as above, on a track: Enter or Insert places the selected pattern | Summary on the grid and where the cursor is ("track 2, bar 5 beat 1"); clips in sight as list items (name, track, place, length, selected), read-only |
+| Playlist | Tools; the pattern list (one Tab stop, Up and Down); the track headers (all one Tab stop before the grid: Up and Down from track to track, Left and Right along a header, Enter on a name renames); clip menu buttons. The ruler is no Tab stop (all it does, it does where the pointer is). On the grid a cursor as above, on a track: Enter or Insert places the selected pattern | Summary on the grid and where the cursor is ("track 2, bar 5 beat 1"); clips in sight as list items (name, track, place, length, selected), read-only |
 | Audio editor, automation editor | Buttons and knobs; the drawings as above | Buttons and knobs only |
 
 ## Small targets
