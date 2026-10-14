@@ -35,7 +35,8 @@ channel's notes in the pattern with block chords.
 ## Pickers
 
 - **Plugin picker** (<kbd>F8</kbd>, also in the Add menu): every instrument and effect on one sheet.
-  Type to search. Click an instrument to add it as a channel. <kbd>Esc</kbd> closes it.
+  Type to search. Click an instrument to add it as a channel; <kbd>Enter</kbd> takes the first one
+  listed. <kbd>Esc</kbd> closes it.
 
   ![The plugin picker listing the instruments and the effects](images/plugin-picker.png)
 

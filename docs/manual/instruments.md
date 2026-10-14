@@ -198,7 +198,8 @@ Two commands move between a kit and separate channels, each as one undo step. *S
 channels* (`pads.toChannels`) makes a Sampler channel for every loaded pad, under the kit, and
 moves that pad's notes to it. *Collect channels into a kit* (`pads.fromChannels`) turns the
 selected Sampler channels (sixteen at most) into the pads of one new kit, and their notes into
-its hits. Neither is in a menu yet: run them from the [command line or an agent](agents.md).
+its hits. The first is also on the kit's right-click menu in the channel rack (**Split kit into
+channels**); the second is in no menu yet: run it from the [command line or an agent](agents.md).
 
 The three factory presets set no samples: they are kits to load your own into, with the third
 and fourth pads (where the hats go) in one choke group.

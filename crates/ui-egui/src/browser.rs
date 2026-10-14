@@ -257,11 +257,11 @@ impl Node {
         }
     }
 
-    /// What dragging the row out of the browser carries: an audio file or a SoundFont, a plugin
-    /// or a pattern. The other rows stay where they are.
+    /// What dragging the row out of the browser carries: an audio file, a SoundFont or a MIDI
+    /// file, a plugin or a pattern. The other rows stay where they are.
     fn payload(&self) -> Option<DragPayload> {
         match &self.kind {
-            Kind::File(path, kind) if matches!(kind.as_str(), "audio" | "soundfont") => Some(DragPayload::File(path.clone(), kind.clone())),
+            Kind::File(path, kind) if matches!(kind.as_str(), "audio" | "soundfont" | "midi") => Some(DragPayload::File(path.clone(), kind.clone())),
             Kind::Run { command: "channel.add" | "mixer.addEffect", params, .. } => {
                 params["kind"].as_str().and_then(PluginKind::from_id).map(DragPayload::Plugin)
             }
@@ -318,7 +318,7 @@ impl DragPayload {
 
     /// Whether this is a file a channel playing a `kind` instrument can load in place of its own.
     pub(crate) fn loads_into(&self, kind: PluginKind) -> bool {
-        matches!(self, DragPayload::File(_, file) if kind.plays_files() && (file == "soundfont") == (kind == PluginKind::SoundFont))
+        matches!(self, DragPayload::File(_, file) if kind.plays_files() && file != "midi" && (file == "soundfont") == (kind == PluginKind::SoundFont))
     }
 
     /// On the channel rack: a file goes into the channel `over` (one that [`Self::loads_into`]

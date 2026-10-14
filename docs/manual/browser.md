@@ -52,10 +52,12 @@ matches in the project, the plugins and your folders. <kbd>Esc</kbd> or the cros
 | A sound or a pattern | A playlist track's name | The same, on that track at the playhead (in pattern mode, at the start of the song) |
 | An instrument | The rack | A new channel |
 | An effect | A mixer strip | The effect in that track's next free slot |
+| A MIDI file | The rack or the playlist grid | A channel for each of its tracks, with their patterns and clips (the project keeps its tempo) |
+| A MIDI file | The piano roll's grid | Its notes for the channel shown, in the pattern shown; a file of several tracks asks which |
 
 ## Known limits
 
-- Nothing can be dropped onto the piano roll.
+- Only a MIDI file can be dropped onto the piano roll.
 - Automation clips are not listed in the browser.
 - Favourites, folders and the plugin list are kept per user, not per project.
 - Loading a SoundFont from the browser was not tried for this manual.

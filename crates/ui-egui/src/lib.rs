@@ -44,6 +44,8 @@ mod tests_agent;
 #[cfg(test)]
 mod tests_journeys;
 #[cfg(test)]
+mod tests_journeys2;
+#[cfg(test)]
 mod tests_stack;
 pub mod theme;
 mod welcome;
@@ -1665,6 +1667,7 @@ impl LoopcraftApp {
             let metre = if self.session.song_mode { *bars.at(tick) } else { bars.base };
             let time = format!("{}:{:02}:{:02}", metre.bar_of(tick) + 1, metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
             let clock = row.slot(146.0, 0.0);
+            widgets::readout(self, ui, "transport.position", clock, "Position", &time, "Position: where the playhead is, as bar, step and tick");
             widgets::lcd(&p, clock, &time, 27.0, t::TEXT(), Align2::CENTER_CENTER);
             p.text(clock.right_top() + vec2(-5.0, 3.0), Align2::RIGHT_TOP, "B:S:T", t::font(7.0), t::TEXT_DIM());
         }

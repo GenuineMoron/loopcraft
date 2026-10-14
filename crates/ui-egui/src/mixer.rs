@@ -454,7 +454,10 @@ fn peak(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect) -> f32 {
     let held = app.mixer.held.get(i).copied().unwrap_or(0.0);
     let clipped = held > 1.0;
     let hint = if clipped { "Peak: this track went over 0 dB and clips; click to reset" } else { "Peak level since the last reset, in dB: click to reset" };
-    if widgets::hit(app, ui, &format!("mixer.{i}.peak"), rect, Sense::click(), hint).clicked()
+    let resp = widgets::hit(app, ui, &format!("mixer.{i}.peak"), rect, Sense::click(), hint);
+    // The number it shows is told too, not only painted.
+    widgets::access(app, ui, resp.id, |node| node.set_value(db(held)));
+    if resp.clicked()
         && let Some(held) = app.mixer.held.get_mut(i)
     {
         *held = 0.0;
