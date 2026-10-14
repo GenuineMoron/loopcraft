@@ -373,6 +373,7 @@ impl Session {
             "options.metronome" => self.metronome,
             "options.typingKeyboard" => self.typing_keyboard,
             "options.recordAudio" => self.record_audio,
+            "perform.toggle" => self.perform.on,
             _ => return None,
         })
     }

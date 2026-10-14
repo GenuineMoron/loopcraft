@@ -23,6 +23,7 @@ use loopcraft_project::{Bars, ClipSource, EffectSlot, Plugin, PluginKind, Projec
 
 use crate::fx::{FxChain, kinds};
 use crate::pdc::{Pdc, Plan};
+use crate::perform::Lane;
 use crate::{Impulses, LeadIn, Load, Renderer, automation_at, sane_rate};
 
 /// The frames per block the scratch is made for at least: what the offline renders and most
@@ -207,6 +208,8 @@ pub struct Staged {
     scratch: Option<Scratch>,
     /// The sample rate and the impulse responses made for it.
     rate: Option<(f32, Arc<Impulses>)>,
+    /// The performance lanes, one per playlist track of the project.
+    lanes: Option<Vec<Lane>>,
 }
 
 impl Basis {
@@ -215,7 +218,8 @@ impl Basis {
     /// allocates and takes its time, so call it while not holding the renderer.
     pub fn stage(&self, project: Arc<Project>) -> Staged {
         let (fx, pdc, scratch) = self.fit(&project, self.rate);
-        Staged { fx, pdc, scratch, rate: None, project: Some((project.clone(), Live::of(&project), project.bars())) }
+        let lanes = Some(vec![Lane::default(); project.tracks.len()]);
+        Staged { fx, pdc, scratch, rate: None, lanes, project: Some((project.clone(), Live::of(&project), project.bars())) }
     }
 
     /// Makes the renderer ready for an output at `rate`: every effect chain and the impulse
@@ -224,7 +228,7 @@ impl Basis {
         let rate = sane_rate(rate);
         let (fx, pdc, scratch) = self.fit(&self.project, rate);
         let impulses = if self.impulses.rate() == rate { self.impulses.clone() } else { Arc::new(Impulses::build(&self.project, rate, &self.impulses)) };
-        Staged { fx, pdc, scratch, rate: Some((rate, impulses)), project: None }
+        Staged { fx, pdc, scratch, rate: Some((rate, impulses)), project: None, lanes: None }
     }
 
     fn fit(&self, project: &Project, rate: f32) -> (Vec<FxChain>, Option<Pdc>, Option<Scratch>) {
@@ -266,6 +270,9 @@ pub struct Snapshot {
     /// wants, and each is given what [`Renderer::spectrum`] has for it (nothing when the slot
     /// holds no analyser).
     pub spectra: Vec<(usize, usize, Vec<f32>)>,
+    /// Whether the song plays as it is performed, and its lanes, one per playlist track.
+    pub performing: bool,
+    pub lanes: Vec<Lane>,
 }
 
 impl Renderer {
@@ -295,6 +302,15 @@ impl Renderer {
             std::mem::swap(&mut self.project, project);
             std::mem::swap(&mut self.live, live);
             std::mem::swap(&mut self.bars, bars);
+        }
+        if let Some(lanes) = &mut staged.lanes {
+            // What a lane plays or waits for carries over, while that clip is still on its track.
+            let on = |track: usize, clip: usize| self.project.clips.get(clip).is_some_and(|c| c.track == track);
+            for (track, (new, old)) in lanes.iter_mut().zip(&self.perform.lanes).enumerate() {
+                let playing = old.playing.filter(|play| on(track, play.clip));
+                *new = Lane { playing, queued: old.queued.filter(|queued| queued.clip.is_none_or(|clip| on(track, clip))) };
+            }
+            std::mem::swap(&mut self.perform.lanes, lanes);
         }
         for (new, own) in staged.fx.iter_mut().zip(&mut self.fx).filter(|(new, _)| !new.built()) {
             std::mem::swap(new, own);
@@ -336,6 +352,8 @@ impl Renderer {
         into.peaks.clone_from(&self.held);
         self.held.iter_mut().for_each(|held| *held = [0.0; 2]);
         into.scope.clone_from(&self.scope);
+        into.performing = self.performing();
+        into.lanes.clone_from(&self.perform.lanes);
         for (insert, slot, levels) in &mut into.spectra {
             levels.clear();
             levels.extend_from_slice(self.spectrum(*insert, *slot).unwrap_or(&[]));

@@ -206,6 +206,34 @@ are `playlist.tempoLane` (the key in the tool strip), `playlist.tempo` (right-cl
 and `playlist.tempo.signature<marker>` (drag it along the lane to move it by bars, double-click it
 to type a signature, right-click: `playlist.tempo.signature.menu.edit`, `.delete`).
 
+### Performance mode
+
+`perform` in `engine.inspect`: `on`, `quantize`, `modes` (clip index to launch mode; loop when not
+listed), `take` (the song tick a take being recorded began at), `home` (where the performance began:
+the first bar line after the song), `midi` (the MIDI channel 0 to 15 whose notes launch the pads),
+and `lanes`: each track that plays or waits, `{track, playing: {clip, from, mode}, queued: {clip, at}}`
+(`clip: null` queued is a stop). The grid's slots are the playlist's pattern and audio clips: a row
+per track that holds one, a column per tick one starts at. Every launch, stop and scene answers `at`,
+the song tick it takes effect at.
+
+| Command | Parameters |
+|---|---|
+| `perform.toggle` | `on?`. On: song mode, the transport at `home`. Off: a take ends, every track and the transport stop |
+| `tools.performanceMode` | Every clip loops, every clip start goes to the nearest bar line (an undo step, answers `snapped`), performance mode on |
+| `perform.launch` | `clip`, or `track` and `slot` (a column). `release: true` is its pad let go: a gate clip stops at once (answers `stopped`). Starts the transport when it stands |
+| `perform.stop` | `track?` (every track when omitted). A track that only waited is called off |
+| `perform.scene` | `slot`: every clip of that column, together. Answers `clips` |
+| `perform.quantize` | `value`: `none`, `beat`, `bar` (default), `2bars` or `4bars` |
+| `perform.mode` | `clip`, `mode`: `trigger`, `gate`, `retrigger` or `loop` |
+| `perform.record` | `on?`. Off writes the take into the playlist (one undo step) and answers `written` |
+| `perform.midi` | `channel`: 1 to 16, 0 for none. Notes on it launch pads: 36 and up, eight to a track |
+
+The window's controls are `perform.<track>.slot<n>` (a pad; right-click: `….menu.loop`, `.trigger`,
+`.gate`, `.retrigger`), `perform.<track>.stop`, `perform.scene<n>`, `perform.stopAll`,
+`perform.quantize`, `perform.record` and `perform.midi`; `ui.widgets` gives each pad's state as its
+`value` (`stopped`, `queued`, `playing`). Without an audio device nothing moves until
+`harness.advance`.
+
 ## Control channel
 
 `loopcraft --control <port>` listens on localhost. One JSON object per line:

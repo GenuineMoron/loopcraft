@@ -165,6 +165,19 @@ dying away. The clock is for people: `cargo test --release -p loopcraft-audio be
 --nocapture --test-threads=1` (each instrument, each effect, the busy song and a stress project,
 at three rates and three block sizes) and the same in `loopcraft-engine` for the demo songs.
 
+### Performance mode
+
+Performing (`crates/audio/src/perform.rs`), each playlist track is a lane that plays one of its
+clips at a time. The lanes are plain values, one per track, made when a project is staged and
+carried over to the next one while their clips are still on their tracks; a launch writes one in
+place (`Renderer::launch`), so a block reads them and allocates nothing. A launched clip goes round
+from its own start, its passes laid end to end from the line it was launched at, and the transport,
+which runs on past the song's end while performing, is the one clock. A block is cut where a lane
+switches: the notes the clip before started (voices carry their lane) are let go on that frame, and
+the next clip's first notes start on it. With performance mode off nothing of this runs, and a render
+is what it was to the bit. What was performed is written down as it ends (a fixed list the session
+swaps for a fresh one), for a take to become clips.
+
 ### Render jobs
 
 An export or a bounce is a `RenderJob` (`crates/engine/src/jobs.rs`): it owns a copy of the project,

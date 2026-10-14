@@ -20,6 +20,7 @@ limits.
 | [Audio editor](audio-editor.md) | Cutting, fading, levelling, stretching and repairing a sampler's sample, and processing a folder of files |
 | [Browser](browser.md) | Your folders, search, favourites, drag and drop |
 | [Files](files.md) | Demo songs, saving, backups, templates, packages, import and export |
+| [Performance mode](performance.md) | Launching the playlist's clips live, scenes, quantisation, recording a performance, MIDI pads |
 | [Tools](tools.md) | Riff machine, chord progression, pickers, performance monitor, macros |
 | [Shortcuts](shortcuts.md) | Every command and its default key |
 | [For agents](agents.md) | Driving LoopCraft from a script or an AI agent |

@@ -262,7 +262,7 @@ fn crossing(clips: &[usize]) -> Value {
     if let [one] = clips { json!({"clip": one}) } else { json!({"clips": clips}) }
 }
 
-fn clip_name(project: &Project, source: &ClipSource) -> (String, [u8; 3]) {
+pub(crate) fn clip_name(project: &Project, source: &ClipSource) -> (String, [u8; 3]) {
     match source {
         ClipSource::Pattern { index } => project.patterns.get(*index).map_or(("?".into(), [90, 90, 90]), |p| (p.name.clone(), p.color)),
         ClipSource::Audio { channel } => project.channels.iter().find(|c| c.id == *channel).map_or(("?".into(), [90, 90, 90]), |c| (c.name.clone(), c.color)),

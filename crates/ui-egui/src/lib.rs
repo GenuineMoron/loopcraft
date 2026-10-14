@@ -28,6 +28,7 @@ mod pads;
 mod patterns;
 #[cfg(test)]
 mod perf;
+mod perform;
 mod piano;
 mod pianotools;
 mod pickers;
@@ -1197,6 +1198,7 @@ impl LoopcraftApp {
         let mut moved: Vec<midi::MidiControl> = Vec::new();
         for event in self.settings.midi_events() {
             match event {
+                midi::MidiEvent::Note(note) if perform::midi(self, note) => {}
                 midi::MidiEvent::Note(note) => self.play(note.key, note.vel > 0, Some(f32::from(note.vel) / 127.0)),
                 // A sweep is many messages: only where each controller stands by now is acted on.
                 midi::MidiEvent::Control(control) => {
@@ -2057,6 +2059,7 @@ impl LoopcraftApp {
         autoedit::show(self, &ctx, ws, frame);
         welcome::show(self, &ctx, ws, frame);
         jobs::show(self, &ctx, ws);
+        perform::show(self, &ctx, ws, frame);
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {

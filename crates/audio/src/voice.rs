@@ -543,6 +543,9 @@ pub(crate) struct Voice {
     pub gate: f64,
     /// The channel and key a player holds down for it; `None` for a note of the song.
     pub played: Option<(usize, u8)>,
+    /// The performance lane (playlist track) whose launched clip started it, counted from 1; 0
+    /// for every other note ([`crate::perform`]).
+    pub lane: usize,
     /// Frames until another note cuts it off (mono, a cut group, the polyphony limit).
     choke: f64,
     env: Option<Env>,
@@ -779,6 +782,7 @@ impl Voice {
             delay,
             gate,
             played: None,
+            lane: 0,
             choke: f64::INFINITY,
             env,
             fade: None,

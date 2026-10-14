@@ -7,9 +7,12 @@ use std::collections::BTreeSet;
 
 use loopcraft_project::PITCH_BEND;
 
-/// A key going down or up on a MIDI keyboard, whatever its MIDI channel.
+/// A key going down or up on a MIDI keyboard, and the MIDI channel it came on (which only the
+/// performance pads go by: a keyboard plays on any channel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MidiNote {
+    /// 0..=15.
+    pub channel: u8,
     /// 0..=127; C5 is 60.
     pub key: u8,
     /// 1..=127 for a key going down; 0 for one coming up.
@@ -26,8 +29,8 @@ impl MidiNote {
         }
         match status & 0xF0 {
             // A note on at velocity 0 is how many keyboards say note off.
-            0x90 => Some(MidiNote { key, vel }),
-            0x80 => Some(MidiNote { key, vel: 0 }),
+            0x90 => Some(MidiNote { channel: status & 0x0F, key, vel }),
+            0x80 => Some(MidiNote { channel: status & 0x0F, key, vel: 0 }),
             _ => None,
         }
     }
@@ -104,11 +107,11 @@ mod tests {
 
     #[test]
     fn only_notes_are_taken_from_a_port() {
-        let note = |key, vel| Some(MidiNote { key, vel });
-        assert_eq!(MidiNote::parse(&[0x90, 60, 100]), note(60, 100));
-        assert_eq!(MidiNote::parse(&[0x9F, 127, 1]), note(127, 1), "any MIDI channel");
-        assert_eq!(MidiNote::parse(&[0x90, 60, 0]), note(60, 0), "velocity 0 is a note off");
-        assert_eq!(MidiNote::parse(&[0x83, 60, 64]), note(60, 0), "release velocity is not kept");
+        let note = |channel, key, vel| Some(MidiNote { channel, key, vel });
+        assert_eq!(MidiNote::parse(&[0x90, 60, 100]), note(0, 60, 100));
+        assert_eq!(MidiNote::parse(&[0x9F, 127, 1]), note(15, 127, 1), "any MIDI channel");
+        assert_eq!(MidiNote::parse(&[0x90, 60, 0]), note(0, 60, 0), "velocity 0 is a note off");
+        assert_eq!(MidiNote::parse(&[0x83, 60, 64]), note(3, 60, 0), "release velocity is not kept");
         for ignored in
             [&[][..], &[0x90], &[0x90, 60], &[0xB0, 7, 100], &[0xE0, 0, 64], &[0xF8], &[0xF0, 1, 2, 0xF7], &[60, 100, 0], &[0x90, 200, 100], &[0x90, 60, 128]]
         {
@@ -123,7 +126,7 @@ mod tests {
         assert_eq!(MidiEvent::parse(&[0xB3, 74, 0]), control(3, 74, 0.0));
         assert_eq!(MidiEvent::parse(&[0xE1, 0x7F, 0x7F]), control(1, PITCH_BEND, 1.0));
         assert_eq!(MidiEvent::parse(&[0xE0, 0, 0]), control(0, PITCH_BEND, 0.0));
-        assert_eq!(MidiEvent::parse(&[0x90, 60, 100]), Some(MidiEvent::Note(MidiNote { key: 60, vel: 100 })));
+        assert_eq!(MidiEvent::parse(&[0x90, 60, 100]), Some(MidiEvent::Note(MidiNote { channel: 0, key: 60, vel: 100 })));
         for ignored in [&[0xB0, 123, 0][..], &[0xB0, 7], &[0xB0, 7, 200], &[0xE0, 200, 0], &[0xC0, 5, 0], &[0xD0, 64, 0], &[0xF8]] {
             assert_eq!(MidiEvent::parse(ignored), None, "{ignored:?}");
         }

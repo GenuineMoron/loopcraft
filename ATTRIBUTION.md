@@ -50,6 +50,7 @@ cover every asset in the repository.
 | `docs/manual/images/mixer-add-effect.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The mixer with the list of effects of an empty slot) | MIT OR Apache-2.0 |
 | `docs/manual/images/mixer-effect-menu.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The mixer with the right-click menu of an effect slot) | MIT OR Apache-2.0 |
 | `docs/manual/images/mixer-wide.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The mixer floated, in its wide layout) | MIT OR Apache-2.0 |
+| `docs/manual/images/performance.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The performance window on the demo song) | MIT OR Apache-2.0 |
 | `docs/manual/images/performance-monitor.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The performance monitor) | MIT OR Apache-2.0 |
 | `docs/manual/images/piano-roll.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The piano roll with the demo song's lead melody) | MIT OR Apache-2.0 |
 | `docs/manual/images/piano-roll-dialog.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The piano roll's Arpeggiate dialog) | MIT OR Apache-2.0 |

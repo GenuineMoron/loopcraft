@@ -33,6 +33,7 @@ pub mod midiio;
 pub mod package;
 pub mod pads;
 mod patterns;
+pub mod perform;
 pub mod pianoroll;
 pub mod prefs;
 pub mod presets;
@@ -93,6 +94,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         patterns::COMMANDS,
         jobs::COMMANDS,
         midiio::COMMANDS,
+        perform::COMMANDS,
     ]
     .concat()
 });
@@ -345,6 +347,8 @@ pub struct Session {
     pub jobs: jobs::Jobs,
     /// The audio editor's edits not yet applied, and its clipboard.
     pub(crate) editing: audiochain::Editing,
+    /// Performance mode: on or off, the launch quantisation, the clips' launch modes, the take.
+    pub perform: perform::State,
 }
 
 impl Default for Session {
@@ -394,6 +398,7 @@ impl Session {
             keep_recent: false,
             jobs: jobs::Jobs::default(),
             editing: audiochain::Editing::default(),
+            perform: perform::State::default(),
         };
         s.load_samples();
         s.sync();
@@ -436,6 +441,7 @@ impl Session {
         audioedit::check(self);
         let (project, bank, mode, metronome) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome);
         let lead_in = self.lead_in();
+        let performing = (self.perform.on, f64::from(self.perform.home));
         let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));
         let (basis, pos) = self.with_renderer(|r| (r.basis(), r.pos_ticks()));
         // shortcut: the loop marker ahead is looked for here, after a command; a song left to wrap
@@ -448,6 +454,7 @@ impl Session {
             r.lead_in = lead_in;
             r.set_loop(loop_range);
             r.mode = mode;
+            r.perform(performing.0, performing.1);
             (r.stretched(), r.impulses(), (r.install(staged), r.set_bank(bank.clone())))
         });
         if !stretched.fits(&project, &bank) || !impulses.fits(&project) {
@@ -548,7 +555,11 @@ impl Session {
     pub(crate) fn replace_project(&mut self, mut project: Project, path: Option<String>) -> Vec<String> {
         // Whatever the project came from, it is held to what the commands keep true of it.
         let mut warnings = project.sanitise();
-        self.with_renderer(Renderer::stop);
+        self.perform = perform::State::default();
+        self.with_renderer(|r| {
+            r.perform(false, 0.0);
+            r.stop();
+        });
         self.cancel_placing_jobs();
         self.project = Arc::new(project);
         prune(&mut self.project);
@@ -646,7 +657,7 @@ impl Session {
         // Room for the meters and the scope is made here, not while the renderer is held.
         let mut heard = Snapshot { peaks: Vec::with_capacity(self.project.mixer.len().max(1)), scope: Vec::with_capacity(128), ..Snapshot::default() };
         self.with_renderer(|r| r.snapshot(&mut heard));
-        let Snapshot { playing, tick: pos, peaks, .. } = heard;
+        let Snapshot { playing, tick: pos, peaks, lanes, .. } = heard;
         json!({
             "project": &*self.project,
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert},
@@ -657,6 +668,7 @@ impl Session {
             "file": {"path": &self.path, "dirty": self.dirty, "can_undo": self.can_undo(), "can_redo": self.can_redo(), "revision": self.revision},
             "meters": peaks,
             "jobs": self.jobs(),
+            "perform": perform::inspect(self, &lanes),
         })
     }
 }

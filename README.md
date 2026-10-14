@@ -113,6 +113,10 @@ LoopCraft is young. Here is what you can actually do with it right now, and noth
   with silence or loop it. A track's menu renames, colours, mutes, solos, inserts, deletes and moves
   it, and sets it to one of three heights; scroll bars, zoom to fit and zoom to selection keep a long
   song in hand.
+- **Perform it live:** Tools ▸ Macros ▸ Prepare for performance mode turns the playlist into pads: launch
+  its clips, switch between them on the next beat or bar, fire a whole column as a scene, stop tracks,
+  let a clip loop, play once, retrigger or play only while held, launch from a MIDI controller, and
+  record the jam back into the playlist as one undo step.
 - **Automate:** right-click a mixer fader, any knob of an instrument or effect, or the tempo for an
   automation clip, or make one for any channel or mixer volume, pan or effect mix, a send or sidechain
   level, an effect's switch, a channel's pitch or one of its note settings (the last tweaked parameter

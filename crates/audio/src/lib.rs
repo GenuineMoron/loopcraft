@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use loopcraft_dsp::{AudioBuffer, Onset, SoundFont, db_to_gain, note_hz, pan_gains};
-use loopcraft_project::{Bars, Channel, ClipSource, PPQ, Project, STEP, Section, Target, Tick};
+use loopcraft_project::{Bars, Channel, Clip, ClipSource, PPQ, Project, STEP, Section, Target, Tick};
 
 use channel::{Event, MAX_EVENTS, Played};
 
@@ -25,6 +25,7 @@ mod monitor;
 mod more;
 mod offline;
 mod pdc;
+pub mod perform;
 pub mod realtime;
 mod sculpt;
 mod slicer;
@@ -184,6 +185,10 @@ pub struct Renderer {
     pub load: Load,
     /// The live audio input on its way to a mixer track ([`monitor`]).
     monitor: monitor::Monitor,
+    /// The playlist as it is performed ([`perform`]).
+    perform: perform::Perform,
+    /// The lane (from 1) whose clip the notes being started come from; 0 for the song's.
+    lane: usize,
 }
 
 /// How hard the audio thread works: the time a block took to render over the time it plays for
@@ -245,6 +250,8 @@ impl Renderer {
             preview: None,
             load: Load::default(),
             monitor: monitor::Monitor::default(),
+            perform: perform::Perform::default(),
+            lane: 0,
         };
         // As for any project it is given later: its effect chains and scratch are made here.
         let staged = renderer.basis().stage(project);
@@ -372,10 +379,17 @@ impl Renderer {
         }
     }
 
-    /// Stops and rewinds.
+    /// Stops and rewinds: to the start, or while performing, to where the performance began
+    /// (every lane stops).
     pub fn stop(&mut self) {
         self.playing = false;
-        self.seek(0.0);
+        let home = if self.perform.on {
+            self.stop_lanes(self.pos);
+            self.perform.home
+        } else {
+            0.0
+        };
+        self.seek(home);
     }
 
     pub fn pause(&mut self) {
@@ -470,8 +484,12 @@ impl Renderer {
     }
 
     /// Where the playhead goes when it wraps, and where it wraps or ends: the loop region when one
-    /// is set and playback loops in song mode, else the whole pattern or song.
+    /// is set and playback loops in song mode, else the whole pattern or song. A performance
+    /// plays on: what is launched goes round by itself.
     fn wrap(&self) -> (f64, Option<f64>) {
+        if self.performing() {
+            return (0.0, None);
+        }
         match self.loop_range.filter(|_| self.looping && self.mode == PlayMode::Song) {
             Some((start, end)) => (start, Some(end)),
             None => (0.0, self.end_tick()),
@@ -533,6 +551,7 @@ impl Renderer {
                 v.fade_out(at - delay);
             }
         }
+        v.lane = self.lane;
         self.voices.push(v);
         self.voices.last_mut()
     }
@@ -597,69 +616,119 @@ impl Renderer {
         }
     }
 
-    /// Starts every note whose start lies in `[t0, t1)`. `frame0` is the block frame of `t0`.
-    fn trigger(&mut self, channels: &[Channel], t0: f64, t1: f64, frame0: usize, tps: f64) {
+    /// Plays what `clip` holds in `[t0, t1)`, the clip lying from song tick `start` to `end`: the
+    /// stretch of its pattern there goes into `spans`, its audio starts a voice. `delay` gives the
+    /// block frame of a song tick.
+    fn place(
+        &mut self,
+        project: &Project,
+        channels: &[Channel],
+        clip: &Clip,
+        (start, end): (f64, f64),
+        (t0, t1): (f64, f64),
+        delay: impl Fn(f64) -> usize,
+        tps: f64,
+        spans: &mut Vec<realtime::Span>,
+    ) {
+        let offset = f64::from(clip.offset);
+        match clip.source {
+            ClipSource::Pattern { index } => {
+                let (a, b) = (t0.max(start), t1.min(end));
+                if a < b {
+                    spans.push((index, a - start + offset, b - start + offset, start - offset));
+                }
+            }
+            ClipSource::Automation { .. } => {}
+            ClipSource::Audio { channel } => {
+                let starts_now = start >= t0 && start < t1;
+                let resumes = self.seeked && start < t0 && end > t0;
+                if (starts_now || resumes)
+                    && let Some(ch) = project.channels.iter().position(|c| c.id == channel)
+                    && project.channel_audible(ch)
+                {
+                    let from = if starts_now { start } else { t0 };
+                    let root = channels.get(ch).map_or(60.0, |c| c.plugin.get(loopcraft_project::sampler::ROOT)) as u8;
+                    let (left, props) = ((end - from) / tps, clip.audio);
+                    // Under a tempo curve the clip has a copy of its own, made along the curve (which
+                    // a performance, past the song's end, does not play).
+                    let own = if self.performing() { None } else { self.stretched.clip(channel, clip, from - start).map(|(copy, secs)| (copy.clone(), secs)) };
+                    // A clip with a stretch of its own plays its own copy, from as far in as the clip is.
+                    let stretched = project.channels.get(ch).filter(|_| props.stretched());
+                    let copy = stretched.and_then(|c| self.stretched.own(&c.plugin, &self.bank, &props, sane_tempo(project.tempo))).cloned();
+                    // One that is only repitched runs through its sample that much faster.
+                    let repitched = !props.stretched() && props.pitch() != 1.0;
+                    let mut into = (from - start + offset) / tps / f64::from(self.sample_rate);
+                    if repitched {
+                        into *= props.pitch();
+                    }
+                    self.spare.clip = true;
+                    let mut voice = self.spawn(channels, ch, root, 1.0, 0.0, delay(from), left, into, copy.as_ref());
+                    if let (Some(v), Some((copy, secs))) = (voice.as_deref_mut(), own) {
+                        v.play_copy(copy, secs);
+                    }
+                    if let Some(v) = voice.as_deref_mut().filter(|_| repitched) {
+                        v.tune(props.transpose + props.fine / 100.0);
+                    }
+                    if let Some(v) = voice.as_deref_mut().filter(|_| starts_now && props.frozen != 0) {
+                        v.open();
+                    }
+                    // A plain clip leaves its voice as any note's.
+                    if let Some(v) = voice.filter(|_| props != Default::default()) {
+                        let fades = (f64::from(props.fade_in) / tps, f64::from(props.fade_out) / tps);
+                        let gain = db_to_gain(props.gain.clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1));
+                        v.shape(gain, fades, (props.curve_in, props.curve_out), (from - start) / tps, left, props.reversed);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Plays what the lanes play in `[t0, t1)` ([`perform`]): each launched clip goes round from
+    /// its own start, its passes laid end to end from the line it was launched at (a clip that
+    /// plays once has the one).
+    fn launched(
+        &mut self,
+        project: &Project,
+        channels: &[Channel],
+        (t0, t1): (f64, f64),
+        delay: impl Fn(f64) -> usize + Copy,
+        tps: f64,
+        spans: &mut Vec<realtime::Span>,
+    ) {
+        for track in 0..self.perform.lanes.len() {
+            let Some(play) = self.perform.lanes.get(track).and_then(|lane| lane.playing) else { continue };
+            let Some(clip) = project.clips.get(play.clip).filter(|_| !project.tracks.get(track).is_some_and(|t| t.muted)) else { continue };
+            let len = f64::from(clip.len.max(1));
+            let mut pass = if play.mode.loops() { ((t0 - play.origin) / len).floor().max(0.0) } else { 0.0 };
+            self.lane = track + 1;
+            loop {
+                let start = play.origin + pass * len;
+                if start >= t1 || (pass > 0.0 && !play.mode.loops()) {
+                    break;
+                }
+                self.place(project, channels, clip, (start, start + len), (t0, t1), delay, tps, spans);
+                pass += 1.0;
+            }
+            self.lane = 0;
+        }
+    }
+
+    /// Starts every note whose start lies in `[t0, t1)`. `frame0` is the block frame of song tick
+    /// `from`, which is `t0` or before it.
+    fn trigger(&mut self, channels: &[Channel], (t0, t1): (f64, f64), (from, frame0): (f64, usize), tps: f64) {
         let project = self.project.clone();
         let channel_index = |id: u32| project.channels.iter().position(|c| c.id == id);
-        let delay = |tick: f64| frame0 + ((tick - t0) / tps).max(0.0) as usize;
+        let delay = |tick: f64| frame0 + ((tick - from) / tps).max(0.0) as usize;
         // The scratch is taken for the stretch, so that the notes can be started while it is read.
         let (mut spans, mut slides) = (std::mem::take(&mut self.mix.spans), std::mem::take(&mut self.mix.slides));
         spans.clear();
         slides.clear();
         match self.mode {
             PlayMode::Pattern(i) => spans.push((i, t0, t1, 0.0)),
+            PlayMode::Song if self.performing() => self.launched(&project, channels, (t0, t1), delay, tps, &mut spans),
             PlayMode::Song => {
                 for clip in project.clips.iter().filter(|c| !c.muted && !project.tracks.get(c.track).is_some_and(|t| t.muted)) {
-                    let (start, end, offset) = (f64::from(clip.start), f64::from(clip.end()), f64::from(clip.offset));
-                    match clip.source {
-                        ClipSource::Pattern { index } => {
-                            let (a, b) = (t0.max(start), t1.min(end));
-                            if a < b {
-                                spans.push((index, a - start + offset, b - start + offset, start - offset));
-                            }
-                        }
-                        ClipSource::Automation { .. } => {}
-                        ClipSource::Audio { channel } => {
-                            let starts_now = start >= t0 && start < t1;
-                            let resumes = self.seeked && start < t0 && end > t0;
-                            if (starts_now || resumes)
-                                && let Some(ch) = channel_index(channel)
-                                && project.channel_audible(ch)
-                            {
-                                let from = if starts_now { start } else { t0 };
-                                let root = channels.get(ch).map_or(60.0, |c| c.plugin.get(loopcraft_project::sampler::ROOT)) as u8;
-                                let (left, props) = ((end - from) / tps, clip.audio);
-                                // Under a tempo curve the clip has a copy of its own, made along the curve.
-                                let own = self.stretched.clip(channel, clip, from - start).map(|(copy, secs)| (copy.clone(), secs));
-                                // A clip with a stretch of its own plays its own copy, from as far in as the clip is.
-                                let stretched = project.channels.get(ch).filter(|_| props.stretched());
-                                let copy = stretched.and_then(|c| self.stretched.own(&c.plugin, &self.bank, &props, sane_tempo(project.tempo))).cloned();
-                                // One that is only repitched runs through its sample that much faster.
-                                let repitched = !props.stretched() && props.pitch() != 1.0;
-                                let mut into = (from - start + offset) / tps / f64::from(self.sample_rate);
-                                if repitched {
-                                    into *= props.pitch();
-                                }
-                                self.spare.clip = true;
-                                let mut voice = self.spawn(channels, ch, root, 1.0, 0.0, delay(from), left, into, copy.as_ref());
-                                if let (Some(v), Some((copy, secs))) = (voice.as_deref_mut(), own) {
-                                    v.play_copy(copy, secs);
-                                }
-                                if let Some(v) = voice.as_deref_mut().filter(|_| repitched) {
-                                    v.tune(props.transpose + props.fine / 100.0);
-                                }
-                                if let Some(v) = voice.as_deref_mut().filter(|_| starts_now && props.frozen != 0) {
-                                    v.open();
-                                }
-                                // A plain clip leaves its voice as any note's.
-                                if let Some(v) = voice.filter(|_| props != Default::default()) {
-                                    let fades = (f64::from(props.fade_in) / tps, f64::from(props.fade_out) / tps);
-                                    let gain = db_to_gain(props.gain.clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1));
-                                    v.shape(gain, fades, (props.curve_in, props.curve_out), (from - start) / tps, left, props.reversed);
-                                }
-                            }
-                        }
-                    }
+                    self.place(&project, channels, clip, (f64::from(clip.start), f64::from(clip.end())), (t0, t1), delay, tps, &mut spans);
                 }
             }
         }
@@ -780,7 +849,17 @@ impl Renderer {
             if self.metronome {
                 self.click(self.pos, t1, frame, tps, None);
             }
-            self.trigger(channels, self.pos, end.map_or(t1, |e| t1.min(e)), frame, tps);
+            // While performing, the stretch is cut where a lane switches, for the switch to fall there.
+            let (until, mut at) = (end.map_or(t1, |e| t1.min(e)), self.pos);
+            loop {
+                let line = if self.performing() { self.switch(at, frame + ((at - self.pos) / tps) as usize) } else { None };
+                let to = line.map_or(until, |line| line.min(until));
+                self.trigger(channels, (at, to), (self.pos, frame), tps);
+                if to >= until {
+                    break;
+                }
+                at = to;
+            }
             self.pos = t1;
             frame += n;
         }
@@ -1123,6 +1202,8 @@ mod tests_more;
 mod tests_pads;
 #[cfg(test)]
 mod tests_pdc;
+#[cfg(test)]
+mod tests_perform;
 #[cfg(test)]
 mod tests_preroll;
 #[cfg(test)]

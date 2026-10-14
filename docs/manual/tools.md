@@ -78,6 +78,7 @@ and **Open in project browser**.
 | Reset empty playlist tracks | Resets the tracks that hold no clips |
 | Select unused channels | Selects the channels that are not used |
 | Purge unused audio clips | Removes the audio channels no clip uses |
+| Macros ▸ Prepare for performance mode | Sets every clip to loop, moves clip starts to the nearest bar line and opens performance mode: see [Performance mode](performance.md) |
 | Macros ▸ Prepare for MIDI export | Gets the project ready for a MIDI file and reports what it changed |
 | Macros ▸ Switch smart disable for all plugins | Sets smart disable on every effect at once |
 | Macros ▸ Lock all playlist tracks to content, Unlock all… | See [Playlist](playlist.md#tracks) |

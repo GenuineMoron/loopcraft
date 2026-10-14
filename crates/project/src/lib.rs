@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 mod bars;
 mod curve;
+pub mod perform;
 mod plugins;
 mod sanitise;
 mod settings;
