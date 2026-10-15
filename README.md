@@ -36,7 +36,7 @@
 </p>
 
 <p align="center">
-  <img alt="LoopCraft with its demo song open: the browser on the left, the channel rack with its step sequencer over the mixer, and the playlist with coloured pattern clips across fourteen bars under its song overview" src="docs/images/loopcraft-hero.png">
+  <img alt="LoopCraft with its demo song open: the browser on the left, the playlist with coloured pattern clips across fourteen bars under its song overview, and on the right the channel rack with its step sequencer over the mixer" src="docs/images/loopcraft-hero.png">
   <br>
   <sub>LoopCraft playing its built-in demo song, "First Light". Every sound in it is synthesised by LoopCraft; there isn't a sample in the file.</sub>
 </p>
@@ -142,7 +142,7 @@ Every window is covered step by step in the [user manual](docs/manual/README.md)
 </table>
 
 <p align="center">
-  <img alt="LoopCraft in its light theme: the same tiled desk on light grey panels with dark lettering and an olive accent" src="docs/images/light-theme.png" width="80%">
+  <img alt="LoopCraft in its light theme: the same tiled desk on cool light grey panels with dark lettering and a teal accent" src="docs/images/light-theme.png" width="80%">
   <br>
   <sub><b>Three themes.</b> Charcoal by default, Dark for late nights, Light for bright rooms: Options ▸ Theme settings or Options ▸ Next theme. The desk is tiled; a window floats from its title bar, and View ▸ Layout switches to windows that float over the workspace.</sub>
 </p>

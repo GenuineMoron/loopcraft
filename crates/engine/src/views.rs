@@ -154,7 +154,8 @@ impl Floating {
 pub enum Layout {
     /// Windows over the workspace, each floating or maximised in it, the one clicked in front.
     Windows,
-    /// The channel rack over the mixer in a column, the playlist and piano roll as tabs beside it.
+    /// The playlist and piano roll as tabs on the left, the channel rack over the mixer in a column
+    /// on the right.
     #[default]
     Tiled,
 }

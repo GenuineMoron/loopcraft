@@ -412,9 +412,14 @@ pub fn accent_light() -> Color32 {
 
 /// A face that is on: the accent, lighter towards the top, and lighter still under the pointer.
 pub fn lit(p: &egui::Painter, rect: Rect, radius: f32, near: f32) {
+    // Flat: the accent, a step lighter under the pointer, with a thin lighter rim along the top.
     let (main, light) = (t::ACCENT(), accent_light());
-    let top = mix(mix(light, main, 0.45), light, near);
-    gradient(p, rect, corner(rect, radius), top, mix(main, light, 0.35 * near));
+    let r = corner(rect, radius);
+    p.rect_filled(rect, r, mix(main, light, 0.3 * near));
+    if rect.height() > 6.0 {
+        let rim = Rect::from_min_size(rect.min + vec2(r, 0.0), vec2((rect.width() - 2.0 * r).max(0.0), 1.0));
+        p.rect_filled(rim, 0.0, mix(main, light, 0.6));
+    }
 }
 
 /// A key: a rounded face with a hairline just inside its edge, a shade darker while `pressed`.

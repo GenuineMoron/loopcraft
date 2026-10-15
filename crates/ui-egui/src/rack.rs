@@ -352,7 +352,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let targets = |i: usize| if selected.contains(&i) { selected.clone() } else { vec![i] };
     let lit = if app.transport.playing { sounding(&app.session, app.transport.tick) } else { Vec::new() };
     let panel = ui.clip_rect();
-    widgets::shade(ui.painter(), panel, widgets::tint(t::RACK(), 0.07), widgets::tint(t::RACK(), -0.1));
+    ui.painter().rect_filled(panel, 0.0, t::RACK());
     // One button per sixteenth of the pattern's length, which is whole bars of the time signature;
     // the panel scrolls when that is wide.
     let beats = Beats::of(&project);

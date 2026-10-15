@@ -226,8 +226,7 @@ fn strip(app: &mut LoopcraftApp, ui: &Ui, i: usize, rect: Rect, m: &Metrics) {
     let selected = app.session.insert == i;
     let id = |what: &str| format!("mixer.{i}.{what}");
     let base = if selected { t::MIXER_SELECTED() } else { t::MIXER() };
-    widgets::shade(&p, rect.shrink2(vec2(0.5, 0.0)), widgets::tint(base, 0.05), widgets::tint(base, -0.1));
-    p.line_segment([rect.left_top() + vec2(1.0, 0.0), rect.left_bottom() + vec2(1.0, 0.0)], line(egui::Color32::from_white_alpha(22)));
+    p.rect_filled(rect.shrink2(vec2(0.5, 0.0)), 0.0, base);
     p.line_segment([rect.right_top(), rect.right_bottom()], line(t::BORDER()));
 
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), m.head));

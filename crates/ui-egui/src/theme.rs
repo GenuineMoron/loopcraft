@@ -1,8 +1,9 @@
 //! Design tokens: every colour and metric the panels use, in three themes that share one style
-//! (flat rounded faces, line icons, one accent for what is lit, on, chosen or playing) and differ
-//! only in their palettes. Charcoal, the default, is neutral greys with a teal accent; Dark is the
-//! same deeper towards black; Light is light greys with dark lettering and a deeper teal accent that
-//! reads on them. Nothing is sampled from the incumbent's screens (AGENTS.md §2).
+//! (flat faces with tight corners, line icons, one accent for what is lit, on, chosen or playing)
+//! and differ only in their palettes. Charcoal, the default, is cool slate greys with a teal
+//! accent and a warm playhead; Dark is the same deeper towards blue-black; Light is cool light
+//! greys with dark lettering and a deeper teal that reads on them. Nothing is sampled from any
+//! other application's screens (AGENTS.md §2).
 
 use std::cell::Cell;
 
@@ -78,52 +79,52 @@ tokens! {
     APP_BAR: (33, 38, 47), (11, 13, 18), (46, 52, 64) => (20, 23, 29), (11, 13, 18), (46, 52, 64);
     APP_BAR_TEXT: (232, 236, 242), (232, 236, 242), (240, 243, 247) => (255, 255, 255), (255, 255, 255), (255, 255, 255);
     BROWSER: (25, 29, 36), (15, 17, 22), (243, 245, 248);
-    TOOLBAR: (33, 38, 47), (26, 30, 37), (226, 230, 236) => (26, 30, 37), (16, 18, 23), (240, 242, 246);
-    INSET: (33, 38, 47), (20, 23, 29), (232, 236, 242);
-    INSET_DARK: (26, 30, 38), (16, 18, 23), (222, 226, 233);
-    WORKSPACE: (30, 34, 42), (18, 20, 26), (211, 216, 224) => (20, 23, 29), (15, 17, 22), (232, 235, 240);
+    TOOLBAR: (42, 48, 59), (26, 30, 37), (226, 230, 236) => (26, 30, 37), (16, 18, 23), (240, 242, 246);
+    INSET: (33, 38, 47), (21, 24, 30), (234, 237, 242);
+    INSET_DARK: (26, 30, 38), (15, 17, 22), (222, 226, 233);
+    WORKSPACE: (30, 34, 42), (18, 20, 26), (211, 216, 224) => (22, 25, 31), (12, 14, 18), (232, 235, 240);
     WINDOW: (39, 44, 54), (24, 27, 34), (241, 243, 247);
-    WINDOW_TITLE: (46, 52, 63), (30, 34, 42), (232, 235, 240) => (26, 30, 37), (20, 23, 29), (238, 241, 245);
-    BORDER: (18, 20, 26), (6, 7, 10), (184, 190, 201) => (148, 156, 170), (138, 146, 160), (92, 100, 116);
-    TEXT: (232, 236, 242), (232, 236, 242), (27, 31, 39) => (255, 255, 255), (255, 255, 255), (0, 0, 0);
+    WINDOW_TITLE: (46, 52, 63), (31, 35, 43), (229, 233, 239) => (28, 32, 40), (20, 23, 29), (238, 241, 245);
+    BORDER: (17, 20, 26), (6, 7, 10), (184, 190, 201) => (148, 156, 170), (138, 146, 160), (92, 100, 116);
+    TEXT: (228, 233, 241), (228, 233, 241), (27, 31, 39) => (255, 255, 255), (255, 255, 255), (0, 0, 0);
     TEXT_DIM: (153, 162, 178), (150, 159, 175), (88, 96, 110) => (206, 212, 222), (198, 205, 216), (62, 70, 84);
     TEXT_DARK: (4, 46, 42), (4, 46, 42), (2, 40, 36) => (0, 0, 0), (0, 0, 0), (0, 0, 0);
     ACCENT: (56, 214, 190), (56, 214, 190), (26, 166, 146) => (96, 226, 206), (96, 226, 206), (0, 140, 124);
-    FOCUS: (56, 214, 190), (56, 214, 190), (0, 94, 84);
+    FOCUS: (120, 232, 215), (120, 232, 215), (0, 94, 84);
     LED: (56, 214, 190), (56, 214, 190), (26, 166, 146) => (56, 214, 190), (56, 214, 190), (0, 140, 124);
     LED_OFF: (26, 64, 62), (20, 50, 48), (186, 212, 208);
     RECORD: (240, 82, 96), (240, 82, 96), (200, 40, 58);
-    RACK: (46, 52, 63), (30, 34, 42), (232, 236, 242) => (26, 30, 37), (16, 18, 23), (240, 242, 246);
-    RACK_BUTTON: (57, 64, 77), (40, 45, 55), (219, 224, 231) => (26, 30, 37), (20, 23, 29), (234, 237, 242);
-    BUTTON: (57, 64, 77), (40, 45, 55), (219, 224, 231) => (26, 30, 37), (20, 23, 29), (234, 237, 242);
-    KNOB: (60, 67, 81), (40, 45, 55), (203, 209, 218);
+    RACK: (42, 48, 59), (28, 32, 40), (234, 237, 242) => (28, 32, 40), (18, 20, 26), (240, 242, 246);
+    RACK_BUTTON: (57, 64, 77), (40, 45, 55), (219, 224, 231) => (28, 32, 40), (22, 25, 31), (234, 237, 242);
+    BUTTON: (57, 64, 77), (40, 45, 55), (219, 224, 231) => (28, 32, 40), (22, 25, 31), (234, 237, 242);
+    KNOB: (60, 67, 81), (44, 50, 61), (203, 209, 218);
     KNOB_MARK: (228, 232, 238), (228, 232, 238), (33, 38, 47);
-    STEP_A: (64, 72, 87), (48, 54, 66), (206, 212, 222);
+    STEP_A: (64, 72, 87), (48, 54, 66), (206, 212, 221);
     STEP_B: (41, 66, 80), (33, 52, 59), (196, 222, 224);
     STEP_A_ON: (56, 214, 190), (56, 214, 190), (26, 166, 146);
     STEP_B_ON: (40, 186, 166), (40, 186, 166), (20, 146, 128);
-    GRID: (33, 38, 47), (20, 23, 29), (247, 248, 250);
-    GRID_ALT: (37, 42, 51), (24, 27, 34), (240, 242, 246);
+    GRID: (33, 37, 45), (20, 23, 29), (247, 248, 250);
+    GRID_ALT: (37, 42, 51), (24, 27, 34), (238, 241, 245);
     KEY_WHITE: (232, 236, 241), (220, 225, 232), (252, 252, 253);
-    KEY_BLACK: (33, 38, 47), (33, 38, 47), (58, 64, 76);
-    GRID_BLACK_KEY: (26, 30, 37), (16, 18, 23), (232, 236, 242);
-    GRID_LINE: (24, 27, 34), (15, 17, 22), (222, 226, 233);
-    GRID_BAR: (15, 18, 23), (5, 6, 9), (184, 190, 201);
-    TRACK_HEADER: (40, 45, 55), (26, 30, 37), (218, 223, 230) => (26, 30, 37), (18, 20, 26), (232, 236, 242);
-    RULER: (26, 30, 38), (16, 18, 23), (228, 232, 238);
-    PLAYHEAD: (56, 214, 190), (56, 214, 190), (0, 140, 124);
-    MIXER: (30, 34, 42), (18, 20, 26), (238, 241, 245);
-    MIXER_SELECTED: (46, 52, 63), (30, 34, 42), (222, 226, 233) => (20, 23, 29), (18, 20, 26), (232, 235, 240);
-    FADER_SLOT: (20, 23, 29), (15, 17, 22), (203, 209, 218);
-    FADER_CAP: (98, 108, 126), (84, 93, 110), (148, 156, 170);
+    KEY_BLACK: (44, 50, 61), (30, 34, 42), (58, 64, 76);
+    GRID_BLACK_KEY: (28, 32, 40), (16, 18, 23), (232, 236, 241);
+    GRID_LINE: (26, 30, 37), (13, 15, 20), (223, 227, 234);
+    GRID_BAR: (15, 18, 23), (5, 6, 9), (186, 192, 203);
+    TRACK_HEADER: (49, 55, 67), (34, 39, 48), (218, 223, 230) => (28, 32, 40), (19, 22, 27), (236, 239, 243);
+    RULER: (27, 31, 39), (16, 18, 23), (228, 232, 238);
+    PLAYHEAD: (255, 150, 84), (255, 150, 84), (188, 78, 18);
+    MIXER: (30, 34, 42), (18, 20, 26), (236, 239, 243);
+    MIXER_SELECTED: (44, 50, 61), (30, 34, 42), (222, 227, 234) => (24, 27, 34), (19, 22, 27), (232, 235, 240);
+    FADER_SLOT: (20, 23, 29), (9, 10, 14), (200, 206, 215);
+    FADER_CAP: (98, 108, 126), (84, 93, 110), (140, 148, 162);
     METER_LOW: (40, 170, 150), (40, 170, 150), (0, 128, 112);
     METER_HIGH: (176, 246, 233), (176, 246, 233), (30, 180, 158);
     // The grey a face goes to under the pointer, the hairline inside a key's edge and a knob's
     // track; and the line between the toolbar's two rows and between its groups.
     HAIRLINE: (90, 100, 118), (74, 83, 99), (172, 179, 191);
-    TOOLBAR_LINE: (28, 32, 40), (20, 23, 29), (198, 205, 216);
+    TOOLBAR_LINE: (28, 32, 40), (16, 18, 23), (196, 202, 212);
     // The browser's sections: each kind of content keeps its tint down the tree.
-    TREE_PROJECT: (56, 214, 190), (56, 214, 190), (0, 140, 124);
+    TREE_PROJECT: (56, 214, 190), (56, 214, 190), (0, 121, 107);
     TREE_PATTERNS: (246, 192, 122), (246, 192, 122), (160, 96, 10);
     TREE_CHANNELS: (148, 188, 255), (148, 188, 255), (36, 92, 180);
     TREE_PLUGINS: (240, 156, 196), (240, 156, 196), (170, 50, 110);
@@ -134,12 +135,12 @@ tokens! {
 
 /// Corner radii: of keys, boxes and drop-downs; of small parts (steps, slots, lights, notes); and
 /// of panels and floating windows.
-pub const RADIUS: f32 = 6.0;
-pub const RADIUS_SMALL: f32 = 4.0;
-pub const RADIUS_PANEL: f32 = 10.0;
+pub const RADIUS: f32 = 3.0;
+pub const RADIUS_SMALL: f32 = 2.0;
+pub const RADIUS_PANEL: f32 = 6.0;
 
 pub const TOOLBAR_H: f32 = 81.0;
-pub const BROWSER_W: f32 = 236.0;
+pub const BROWSER_W: f32 = 248.0;
 
 pub fn line(color: Color32) -> Stroke {
     Stroke::new(1.0, color)
@@ -224,10 +225,10 @@ pub fn install(ctx: &egui::Context) {
         s.spacing.button_padding = egui::vec2(6.0, 2.0);
         s.spacing.window_margin = egui::Margin::same(0);
         for (style, id) in [
-            (egui::TextStyle::Body, font(14.0)),
-            (egui::TextStyle::Button, display(14.0)),
-            (egui::TextStyle::Small, font(12.0)),
-            (egui::TextStyle::Heading, display(17.0)),
+            (egui::TextStyle::Body, font(13.5)),
+            (egui::TextStyle::Button, display(13.5)),
+            (egui::TextStyle::Small, font(11.5)),
+            (egui::TextStyle::Heading, display(16.0)),
         ] {
             s.text_styles.insert(style, id);
         }
@@ -317,7 +318,7 @@ mod tests {
         set_sight(true, true);
         assert_eq!((TEXT(), motion(0.1)), (Color32::WHITE, 0.0));
         set_sight(false, false);
-        assert_eq!((TEXT(), motion(0.1)), (Color32::from_rgb(232, 236, 242), 0.1));
+        assert_eq!((TEXT(), motion(0.1)), (Color32::from_rgb(228, 233, 241), 0.1));
     }
 
     #[test]

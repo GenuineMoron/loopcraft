@@ -12,7 +12,7 @@ cover every asset in the repository.
 |---|---|---|---|
 | `assets/fonts/RobotoCondensed-Variable.ttf` | The Roboto Project Authors | https://github.com/google/fonts/tree/main/ofl/robotocondensed | OFL-1.1 (`assets/fonts/OFL-RobotoCondensed.txt`) |
 | `docs/images/light-theme.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (LoopCraft in its light theme with the demo song open) | MIT OR Apache-2.0 |
-| `docs/images/loopcraft-hero.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (LoopCraft with the built-in demo song "First Light": the tiled desk: the browser, the channel rack over the mixer, and the playlist) | MIT OR Apache-2.0 |
+| `docs/images/loopcraft-hero.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (LoopCraft with the built-in demo song "First Light": the tiled desk: the browser, the playlist, and the channel rack over the mixer on the right) | MIT OR Apache-2.0 |
 | `docs/images/piano-roll.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The piano roll editing the demo song's lead melody, with ghost notes and the velocity lane) | MIT OR Apache-2.0 |
 | `docs/images/instrument-and-mixer.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The Triple Osc instrument editor over the playlist, beside the channel rack and the mixer) | MIT OR Apache-2.0 |
 | `docs/manual/images/audio-editor-spectrogram.png` | LoopCraft contributors | Original work: screenshot of LoopCraft (The audio editor showing the spectrum over time of the demo song) | MIT OR Apache-2.0 |
@@ -97,7 +97,7 @@ Nothing here was traced, sampled or copied from another product.
 |---|---|---|
 | Toolbar and editor icons | `crates/ui-egui/src/widgets.rs` (`icon`) | Line-art glyphs drawn from rectangles, circles and triangles |
 | Knobs, LEDs, faders, meters, step buttons, piano keys | `crates/ui-egui/src/widgets.rs`, panel modules | Painted with egui primitives |
-| Colour scheme | `crates/ui-egui/src/theme.rs` | Our own palette in three themes (indigo slate with gold and mint, dark, light) |
+| Colour scheme | `crates/ui-egui/src/theme.rs` | Our own palette in three themes (cool slate with a teal accent, dark, light) |
 | Drum sounds (kick, snare, clap, hats, tom) | `crates/audio/src/voice.rs` | Synthesised from sine sweeps and filtered noise; no samples |
 | Demo song "First Light" | `crates/engine/src/demo.rs` | Original composition, written as code; plays only LoopCraft's synthesised instruments |
 | Demo songs "After Hours", "Rainy Window" and "Tide Pools" | `crates/engine/src/songs.rs` | Original compositions, written as code; they play only LoopCraft's synthesised instruments |

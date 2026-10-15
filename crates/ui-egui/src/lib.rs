@@ -304,7 +304,7 @@ impl Panel {
 /// Where the workspace windows sit. Docked panels are laid out from the app window's size every
 /// frame; floating ones are free windows.
 pub(crate) struct Dock {
-    /// Width of the rack-and-mixer column.
+    /// Width of the rack-and-mixer column on the right.
     pub side_width: f32,
     /// Which of playlist / piano roll shows when both are docked.
     pub top_tab: Panel,
@@ -597,7 +597,7 @@ impl LoopcraftApp {
                 side_width: rack::WIDTH + 12.0,
                 top_tab: Panel::Playlist,
                 was_open: [false; 4],
-                browser_w: 209.0,
+                browser_w: t::BROWSER_W,
                 order: Vec::new(),
                 raise: None,
                 bar: Rect::NOTHING,
@@ -1741,9 +1741,9 @@ impl LoopcraftApp {
         let p = ui.painter().clone();
         let ctx = ui.ctx().clone();
         let (upper, lower) = rect.split_top_bottom_at_y(rect.top() + 41.0);
-        for half in [upper, lower] {
-            widgets::shade(&p, half, widgets::tint(t::TOOLBAR(), 0.04), widgets::tint(t::TOOLBAR(), -0.04));
-        }
+        // Flat: the upper row a step lighter than the lower, no gradient.
+        p.rect_filled(upper, 0.0, widgets::tint(t::TOOLBAR(), 0.03));
+        p.rect_filled(lower, 0.0, t::TOOLBAR());
         p.line_segment([upper.left_bottom() + vec2(0.0, 0.5), upper.right_bottom() + vec2(0.0, 0.5)], t::line(t::TOOLBAR_LINE()));
         p.line_segment([rect.left_bottom() - vec2(0.0, 1.0), rect.right_bottom() - vec2(0.0, 1.0)], egui::Stroke::new(2.0, t::TOOLBAR_LINE()));
         if self.chrome {
@@ -2250,7 +2250,7 @@ impl LoopcraftApp {
 
     /// A docked panel: frame, title bar and body laid into `rect`, so it follows the window size.
     fn docked(&mut self, ui: &mut egui::Ui, rect: Rect, tabs: &[Panel], active: Panel) {
-        let radius = 4.0;
+        let radius = t::RADIUS;
         ui.painter().rect_filled(rect, radius, t::WINDOW());
         let mut framed = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         // The corners are the frame's: what is drawn inside keeps to them.
@@ -2259,9 +2259,10 @@ impl LoopcraftApp {
         ui.painter().rect_stroke(rect, radius, t::line(t::BORDER()), egui::StrokeKind::Inside);
     }
 
-    /// The tiled layout: the channel rack over the mixer on the left, the playlist (and piano
-    /// roll, as tabs) filling the right, each following the app window as it resizes. A window
-    /// that floats is left to [`Self::window`].
+    /// The tiled layout: the playlist (and piano roll, as tabs) filling the left, the channel rack
+    /// over the mixer in a column on the right, each following the app window as it resizes. The
+    /// divider between them drags the column wider or narrower. A window that floats is left to
+    /// [`Self::window`].
     fn tiled(&mut self, ui: &mut egui::Ui, ws: Rect, open: impl Fn(Panel) -> bool) {
         // A window that was just opened comes to the front of its tab group.
         if open(Panel::PianoRoll) && !self.dock.was_open[Panel::PianoRoll as usize] {
@@ -2277,23 +2278,23 @@ impl LoopcraftApp {
         let (rack, mixer) = (docked(Panel::Rack), docked(Panel::Mixer));
         let main: Vec<Panel> = [Panel::Playlist, Panel::PianoRoll].into_iter().filter(|p| docked(*p)).collect();
 
-        const GAP: f32 = 5.0;
+        const GAP: f32 = 4.0;
         let area = ws.shrink(GAP);
         let (mut side, mut rest) = (None, None);
         match (rack || mixer, !main.is_empty()) {
             (true, true) => {
                 let width = self.dock.side_width.clamp(260.0, (area.width() - 320.0).max(260.0));
-                let (l, _) = area.split_left_right_at_x(area.left() + width);
-                let handle = Rect::from_min_max(pos2(l.right(), area.top()), pos2(l.right() + GAP, area.bottom()));
+                let (left, _) = area.split_left_right_at_x(area.right() - width - GAP);
+                let handle = Rect::from_min_max(pos2(left.right(), area.top()), pos2(left.right() + GAP, area.bottom()));
                 let resp = widgets::hit(self, ui, "dock.split", handle, Sense::drag(), "Drag to resize the panels");
                 if resp.hovered() || resp.dragged() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                    ui.painter().rect_filled(handle.shrink2(vec2(1.5, 0.0)), 1.0, t::ACCENT().gamma_multiply(0.6));
+                    ui.painter().rect_filled(handle.shrink2(vec2(1.0, 0.0)), 1.0, t::ACCENT().gamma_multiply(0.6));
                 }
                 if resp.dragged() {
-                    self.dock.side_width = width + resp.drag_delta().x;
+                    self.dock.side_width = width - resp.drag_delta().x;
                 }
-                (side, rest) = (Some(l), Some(Rect::from_min_max(pos2(handle.right(), area.top()), area.max)));
+                (rest, side) = (Some(left), Some(Rect::from_min_max(pos2(handle.right(), area.top()), area.max)));
             }
             (true, false) => side = Some(area),
             (false, true) => rest = Some(area),

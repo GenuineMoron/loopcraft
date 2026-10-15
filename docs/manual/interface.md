@@ -83,9 +83,9 @@ for a bug report.
 
 The browser sits at the left; drag the splitter at its right edge to make it wider or narrower.
 The workspace beside it holds the playlist, the piano roll, the channel rack and the mixer, each a
-window of its own. As LoopCraft starts they are **tiled**: the channel rack over the mixer in a
-column, the playlist and piano roll sharing the rest as tabs, following the size of the app
-window. Drag the divider between the columns to resize them.
+window of its own. As LoopCraft starts they are **tiled**: the playlist and piano roll share the
+left as tabs, and the channel rack sits over the mixer in a column on the right, all following
+the size of the app window. Drag the divider between them to resize the column.
 
 - Tiled, the keys at the right of a window's title bar **float** it, **minimise** it to its title
   bar and **close** it; double-click a title bar to **maximise** the window in the workspace, and
@@ -155,8 +155,8 @@ See [Browser](browser.md) for what each kind of row does.
 
 ## Themes
 
-**Options ▸ Theme settings** offers Charcoal (the default: charcoal greys with a teal accent),
-Dark (deeper blacks) and Light (light greys with a deeper teal accent). **Options ▸ Next theme** goes to
+**Options ▸ Theme settings** offers Charcoal (the default: cool slate greys with a teal accent),
+Dark (deeper, towards blue-black) and Light (cool light greys with a deeper teal accent). **Options ▸ Next theme** goes to
 the next. The choice is remembered.
 
 ![LoopCraft in the Light theme with the settings window on its Theme tab](images/theme-light.png)
