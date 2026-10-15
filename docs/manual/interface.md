@@ -155,9 +155,9 @@ See [Browser](browser.md) for what each kind of row does.
 
 ## Themes
 
-**Options ▸ Theme settings** offers Charcoal (the default: cool slate greys with a teal accent),
-Dark (deeper, towards blue-black) and Light (cool light greys with a deeper teal accent). **Options ▸ Next theme** goes to
-the next. The choice is remembered.
+**Options ▸ Theme settings** offers Charcoal (the default: cool slate greys with a violet accent),
+Dark (deeper, towards blue-black) and Light (cool light greys with a deeper violet accent).
+**Options ▸ Next theme** goes to the next. The choice is remembered.
 
 ![LoopCraft in the Light theme with the settings window on its Theme tab](images/theme-light.png)
 

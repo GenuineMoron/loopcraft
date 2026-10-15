@@ -142,7 +142,7 @@ Every window is covered step by step in the [user manual](docs/manual/README.md)
 </table>
 
 <p align="center">
-  <img alt="LoopCraft in its light theme: the same tiled desk on cool light grey panels with dark lettering and a teal accent" src="docs/images/light-theme.png" width="80%">
+  <img alt="LoopCraft in its light theme: the same tiled desk on cool light grey panels with dark lettering and a violet accent" src="docs/images/light-theme.png" width="80%">
   <br>
   <sub><b>Three themes.</b> Charcoal by default, Dark for late nights, Light for bright rooms: Options ▸ Theme settings or Options ▸ Next theme. The desk is tiled; a window floats from its title bar, and View ▸ Layout switches to windows that float over the workspace.</sub>
 </p>

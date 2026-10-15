@@ -10,7 +10,7 @@
 |---|---|---|
 | Ink | `#0b0b0c` | the engraving |
 | Paper | `#efe9dc` | the bird and the trunk |
-| Field | `#f0d824` | the full-bleed field |
+| Field | `#8a4dea` | the full-bleed field |
 
 **Provenance:** the project owner's drawing, vectorised with craftrules
 `assets/logo-options/_tools/vectorize_tile.py` (the settings of craftrules `assets/app-icons/build.sh`);

@@ -95,14 +95,14 @@ Copy-Item (Join-Path $Bin 'loopcraft.exe'), (Join-Path $Bin 'loopcraft-cli.exe')
 # The setup wizard's art, drawn here from the app icon so the MSI shows LoopCraft rather than
 # WiX's stock bitmaps: a 493x58 banner across the top of the inner pages (the page title is drawn
 # over its left side, so that stays white) and a 493x312 backdrop for the Welcome and Finish pages
-# (their text sits on the right; the left 164 px are ours: the woodpecker on its yellow field,
+# (their text sits on the right; the left 164 px are ours: the woodpecker on its violet field,
 # running off the bottom edge, with an ink rule). Both must be 24-bit BMPs.
 function New-InstallerArt([string] $IconPng, [string] $BannerOut, [string] $DialogOut) {
   Add-Type -AssemblyName System.Drawing
-  $field = [System.Drawing.ColorTranslator]::FromHtml('#f0d824')
+  $field = [System.Drawing.ColorTranslator]::FromHtml('#8a4dea')
   $ink = [System.Drawing.ColorTranslator]::FromHtml('#0b0b0c')
   $icon = [System.Drawing.Image]::FromFile($IconPng)
-  # The tile on its own yellow field, unscaled, so the backdrop's panel doesn't show the rounded
+  # The tile on its own violet field, unscaled, so the backdrop's panel doesn't show the rounded
   # corners: scaling them over transparency leaves a pale ring.
   $flat = New-Object System.Drawing.Bitmap $icon.Width, $icon.Height, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
   $fg = [System.Drawing.Graphics]::FromImage($flat)

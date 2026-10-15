@@ -1,8 +1,8 @@
 //! Design tokens: every colour and metric the panels use, in three themes that share one style
 //! (flat faces with tight corners, line icons, one accent for what is lit, on, chosen or playing)
-//! and differ only in their palettes. Charcoal, the default, is cool slate greys with a teal
-//! accent and a warm playhead; Dark is the same deeper towards blue-black; Light is cool light
-//! greys with dark lettering and a deeper teal that reads on them. Nothing is sampled from any
+//! and differ only in their palettes. Charcoal, the default, is cool slate greys with a violet
+//! accent (the app icon's colour) and a warm playhead; Dark is the same deeper towards blue-black;
+//! Light is cool light greys with dark lettering and a deeper violet. Nothing is sampled from any
 //! other application's screens (AGENTS.md §2).
 
 use std::cell::Cell;
@@ -88,11 +88,11 @@ tokens! {
     BORDER: (17, 20, 26), (6, 7, 10), (184, 190, 201) => (148, 156, 170), (138, 146, 160), (92, 100, 116);
     TEXT: (228, 233, 241), (228, 233, 241), (27, 31, 39) => (255, 255, 255), (255, 255, 255), (0, 0, 0);
     TEXT_DIM: (153, 162, 178), (150, 159, 175), (88, 96, 110) => (206, 212, 222), (198, 205, 216), (62, 70, 84);
-    TEXT_DARK: (4, 46, 42), (4, 46, 42), (2, 40, 36) => (0, 0, 0), (0, 0, 0), (0, 0, 0);
-    ACCENT: (56, 214, 190), (56, 214, 190), (26, 166, 146) => (96, 226, 206), (96, 226, 206), (0, 140, 124);
-    FOCUS: (120, 232, 215), (120, 232, 215), (0, 94, 84);
-    LED: (56, 214, 190), (56, 214, 190), (26, 166, 146) => (56, 214, 190), (56, 214, 190), (0, 140, 124);
-    LED_OFF: (26, 64, 62), (20, 50, 48), (186, 212, 208);
+    TEXT_DARK: (22, 10, 48), (22, 10, 48), (14, 4, 30) => (0, 0, 0), (0, 0, 0), (0, 0, 0);
+    ACCENT: (164, 128, 255), (164, 128, 255), (140, 100, 236) => (184, 156, 255), (184, 156, 255), (134, 88, 240);
+    FOCUS: (196, 174, 255), (196, 174, 255), (84, 40, 170);
+    LED: (164, 128, 255), (164, 128, 255), (140, 100, 236) => (184, 156, 255), (184, 156, 255), (134, 88, 240);
+    LED_OFF: (52, 42, 82), (40, 32, 64), (212, 204, 236);
     RECORD: (240, 82, 96), (240, 82, 96), (200, 40, 58);
     RACK: (42, 48, 59), (28, 32, 40), (234, 237, 242) => (28, 32, 40), (18, 20, 26), (240, 242, 246);
     RACK_BUTTON: (57, 64, 77), (40, 45, 55), (219, 224, 231) => (28, 32, 40), (22, 25, 31), (234, 237, 242);
@@ -100,9 +100,9 @@ tokens! {
     KNOB: (60, 67, 81), (44, 50, 61), (203, 209, 218);
     KNOB_MARK: (228, 232, 238), (228, 232, 238), (33, 38, 47);
     STEP_A: (64, 72, 87), (48, 54, 66), (206, 212, 221);
-    STEP_B: (41, 66, 80), (33, 52, 59), (196, 222, 224);
-    STEP_A_ON: (56, 214, 190), (56, 214, 190), (26, 166, 146);
-    STEP_B_ON: (40, 186, 166), (40, 186, 166), (20, 146, 128);
+    STEP_B: (58, 54, 84), (44, 41, 64), (214, 208, 232);
+    STEP_A_ON: (164, 128, 255), (164, 128, 255), (140, 100, 236);
+    STEP_B_ON: (138, 104, 232), (138, 104, 232), (118, 80, 214);
     GRID: (33, 37, 45), (20, 23, 29), (247, 248, 250);
     GRID_ALT: (37, 42, 51), (24, 27, 34), (238, 241, 245);
     KEY_WHITE: (232, 236, 241), (220, 225, 232), (252, 252, 253);
@@ -117,18 +117,18 @@ tokens! {
     MIXER_SELECTED: (44, 50, 61), (30, 34, 42), (222, 227, 234) => (24, 27, 34), (19, 22, 27), (232, 235, 240);
     FADER_SLOT: (20, 23, 29), (9, 10, 14), (200, 206, 215);
     FADER_CAP: (98, 108, 126), (84, 93, 110), (140, 148, 162);
-    METER_LOW: (40, 170, 150), (40, 170, 150), (0, 128, 112);
-    METER_HIGH: (176, 246, 233), (176, 246, 233), (30, 180, 158);
+    METER_LOW: (124, 92, 226), (124, 92, 226), (96, 60, 200);
+    METER_HIGH: (214, 198, 255), (214, 198, 255), (150, 110, 240);
     // The grey a face goes to under the pointer, the hairline inside a key's edge and a knob's
     // track; and the line between the toolbar's two rows and between its groups.
     HAIRLINE: (90, 100, 118), (74, 83, 99), (172, 179, 191);
     TOOLBAR_LINE: (28, 32, 40), (16, 18, 23), (196, 202, 212);
     // The browser's sections: each kind of content keeps its tint down the tree.
-    TREE_PROJECT: (56, 214, 190), (56, 214, 190), (0, 121, 107);
+    TREE_PROJECT: (180, 150, 255), (180, 150, 255), (100, 58, 196);
     TREE_PATTERNS: (246, 192, 122), (246, 192, 122), (160, 96, 10);
     TREE_CHANNELS: (148, 188, 255), (148, 188, 255), (36, 92, 180);
     TREE_PLUGINS: (240, 156, 196), (240, 156, 196), (170, 50, 110);
-    TREE_EFFECTS: (194, 172, 255), (194, 172, 255), (100, 70, 190);
+    TREE_EFFECTS: (110, 214, 190), (110, 214, 190), (0, 121, 107);
     TREE_HISTORY: (255, 174, 146), (255, 174, 146), (170, 74, 40);
     TREE_FILES: (206, 213, 224), (206, 213, 224), (84, 92, 106);
 }
