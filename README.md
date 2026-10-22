@@ -7,6 +7,10 @@
   </a>
 </p>
 
+<p align="center">
+  <img src="assets/app-icon/hicolor/256x256/apps/ai.storyteller.loopcraft.png" width="128" height="128" alt="LoopCraft icon: an engraved woodpecker on a purple tile">
+</p>
+
 <h1 align="center">LoopCraft</h1>
 
 <p align="center">
