@@ -1368,7 +1368,8 @@ impl LoopcraftApp {
     }
 
     /// Notes from the MIDI inputs play and record as the typing keyboard's do, at their own
-    /// velocity, whether or not the typing keyboard is on. Controllers move what they are linked to.
+    /// velocity, whether or not the typing keyboard is on. Controllers move what they are linked
+    /// to; an external clock moves the transport.
     fn midi_input(&mut self) {
         // shortcut: notes are taken once a frame, so they sound up to a frame late; hand them to
         // the renderer from the MIDI thread when that is too loose.
@@ -1382,6 +1383,7 @@ impl LoopcraftApp {
                     moved.retain(|m| (m.channel, m.cc) != (control.channel, control.cc));
                     moved.push(control);
                 }
+                midi::MidiEvent::Sync { message, micros } => controllers::clocked(self, message, micros),
             }
         }
         controllers::moved(self, &moved);
