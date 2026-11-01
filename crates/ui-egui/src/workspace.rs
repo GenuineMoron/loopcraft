@@ -343,7 +343,10 @@ fn installed_plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
         (false, true, 0) => format!("{} found", list.len()),
         (false, true, left) => format!("{} found, {left} left out", list.len()),
     };
-    let hint = if scan.skipped.is_empty() { String::new() } else { scan.skipped.join("\n") };
+    let hint = match scan.skipped.is_empty() {
+        true => "What the last look for installed plugins found".to_string(),
+        false => format!("Left out:\n{}", scan.skipped.join("\n")),
+    };
     widgets::hit(app, ui, "plugins.scanStatus", status, Sense::hover(), &hint);
     widgets::label(&p, status.shrink2(vec2(8.0, 0.0)), &said, 11.5, t::TEXT_DIM());
 }
