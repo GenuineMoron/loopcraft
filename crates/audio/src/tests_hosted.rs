@@ -2,10 +2,11 @@
 //! holds each note's velocity as a level from the frame it starts to the frame it ends, and an
 //! effect that halves what it is handed.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use hosted::{Loader, Plugin as Hosted};
+use hosted::{Loader, Plugin as Hosted, Touch};
 use loopcraft_project::{EffectSlot, Hosted as Entry, Note as Placed, Plugin};
 
 /// The stand-in instrument: the keys it holds, each with its level.
@@ -58,6 +59,17 @@ impl Hosted for Late {
     }
 }
 
+/// The stand-in that keeps what it is handed, in [`TOUCHED`].
+struct Touched;
+
+static TOUCHED: Mutex<Vec<Note>> = Mutex::new(Vec::new());
+
+impl Hosted for Touched {
+    fn process(&mut self, notes: &[Note], _l: &mut [f32], _r: &mut [f32]) {
+        TOUCHED.lock().unwrap().extend_from_slice(notes);
+    }
+}
+
 static LOADS: AtomicUsize = AtomicUsize::new(0);
 
 struct Stand;
@@ -69,6 +81,7 @@ impl Loader for Stand {
         match entry.id.as_str() {
             "held" => Ok(Box::new(Held(Vec::new()))),
             "half" => Ok(Box::new(Half)),
+            "touched" => Ok(Box::new(Touched)),
             "late" => Ok(Box::new(Late(std::iter::repeat_n((0.0, 0.0), LATE).collect()))),
             _ => Err(format!("no plugin {}", entry.id)),
         }
@@ -101,6 +114,28 @@ fn a_hosted_instrument_starts_and_ends_each_note_at_its_frame() {
     assert!((left[2000] - master).abs() < 1e-4, "on from its first frame: {}", left[2000]);
     assert!((left[2999] - master).abs() < 1e-4);
     assert_eq!(left[3000], 0.0, "off from the frame it ends");
+}
+
+#[test]
+fn touches_played_live_reach_a_hosted_instrument_once_and_before_the_notes_they_shape() {
+    let mut p = project();
+    p.channels[0].plugin = Plugin::of_hosted(entry("touched", 5), true);
+    let mut r = Renderer::new(Arc::new(p), Arc::new(SampleBank::new()), 8000.0);
+    let mut out = vec![0.0; 2 * 256];
+    r.note_on(0, 60, 1.0);
+    r.bend(0, 0.5);
+    r.press(0, Some(60), 0.25);
+    r.press(0, None, 2.0);
+    r.press(1, None, 1.0);
+    r.render(&mut out);
+    let got = std::mem::take(&mut *TOUCHED.lock().unwrap());
+    let touches = |touch| got.iter().filter(|n| n.touch == touch).map(|n| (n.key, n.vel)).collect::<Vec<_>>();
+    assert_eq!(touches(Touch::Bend), [(0, 0.5)]);
+    assert_eq!(touches(Touch::Pressure), [(60, 0.25)]);
+    assert_eq!(touches(Touch::ChannelPressure), [(0, 1.0)], "held to 0–1; another channel's is not handed over");
+    assert_eq!(got.last().map(|n| (n.touch, n.key, n.vel)), Some((Touch::Key, 60, 1.0)), "the note starts after its touches");
+    r.render(&mut out);
+    assert!(TOUCHED.lock().unwrap().is_empty(), "a touch is handed over once");
 }
 
 #[test]

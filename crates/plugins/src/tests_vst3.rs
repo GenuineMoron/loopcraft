@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::sync::Arc;
 
-use loopcraft_audio::hosted::{Note, Plugin as Played};
+use loopcraft_audio::hosted::{Note, Plugin as Played, Touch};
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, BusDirection, BusDirections_, BusInfo, Event, Event_, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait, IEventListTrait,
     IoMode, MediaType, MediaTypes_, ProcessData, ProcessSetup, RoutingInfo, SpeakerArr, SpeakerArrangement,
@@ -241,7 +241,7 @@ fn an_instrument_plays_its_notes_at_their_frames_and_keeps_its_state() {
     gain.extend(0.25f32.to_le_bytes());
     let mut synth = copy(&SYNTH, &gain);
     let (mut l, mut r) = (vec![1.0; 64], vec![1.0; 64]);
-    synth.process(&[Note { at: 10, key: 60, vel: 1.0 }, Note { at: 30, key: 60, vel: 0.0 }], &mut l, &mut r);
+    synth.process(&[Note { at: 10, key: 60, vel: 1.0, touch: Touch::Key }, Note { at: 30, key: 60, vel: 0.0, touch: Touch::Key }], &mut l, &mut r);
     assert_eq!((l[9], l[10], l[29], l[30]), (0.0, 0.25, 0.25, 0.0));
     assert_eq!(l, r);
     assert_eq!(synth.save(), Some(gain));

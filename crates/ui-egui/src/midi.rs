@@ -1,10 +1,11 @@
 //! MIDI input and output: the seams a host with MIDI ports fills in, and the messages LoopCraft
-//! takes from a port. Notes, control changes and the pitch wheel are parsed from the MIDI 1.0
-//! channel-voice messages, and the clock, start, continue, stop and song position of a device
-//! that leads the time with when they arrived; everything else a keyboard sends (aftertouch,
-//! program changes) is ignored.
+//! takes from a port. Notes, control changes, the pitch wheel and key pressure (aftertouch) are
+//! parsed from the MIDI 1.0 channel-voice messages, and the clock, start, continue, stop and song
+//! position of a device that leads the time with when they arrived; everything else a keyboard
+//! sends (program changes) is ignored.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use loopcraft_midi::sync::{Cue, SyncMessage};
 use loopcraft_project::PITCH_BEND;
@@ -65,13 +66,35 @@ impl MidiControl {
         };
         Some(MidiControl { channel: status & 0x0F, cc, value })
     }
+
+    /// The pitch wheel's place, -1 (down) to 1 (up), with its middle (8192) at 0; `None` for any
+    /// other controller.
+    pub fn bend(&self) -> Option<f32> {
+        let raw = (self.value * 16383.0).round();
+        (self.cc == PITCH_BEND).then(|| (raw - 8192.0) / if raw < 8192.0 { 8192.0 } else { 8191.0 })
+    }
+
+    /// Whether the sustain pedal (controller 64) went down; `None` for any other controller.
+    pub fn pedal(&self) -> Option<bool> {
+        (self.cc == SUSTAIN).then_some(self.value >= 0.5)
+    }
 }
+
+/// The sustain pedal's controller.
+const SUSTAIN: u8 = 64;
 
 /// What LoopCraft takes from a MIDI input port.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MidiEvent {
     Note(MidiNote),
     Control(MidiControl),
+    /// How hard a held key (poly pressure), or every held key of the MIDI channel (channel
+    /// pressure, `key` `None`), is pressed, 0..1.
+    Pressure {
+        channel: u8,
+        key: Option<u8>,
+        value: f32,
+    },
     /// What a device that leads the time sent, and when it arrived (microseconds, on the port's
     /// own clock): the tempo is worked out from when its clocks came.
     Sync {
@@ -83,13 +106,24 @@ pub enum MidiEvent {
 impl MidiEvent {
     /// One complete message as a port delivers it; `None` for everything that is not taken.
     pub fn parse(message: &[u8]) -> Option<MidiEvent> {
-        MidiNote::parse(message).map(MidiEvent::Note).or_else(|| MidiControl::parse(message).map(MidiEvent::Control))
+        MidiNote::parse(message).map(MidiEvent::Note).or_else(|| MidiControl::parse(message).map(MidiEvent::Control)).or_else(|| pressure(message))
     }
 
     /// As [`MidiEvent::parse`], with sync messages taken too: they arrived at `micros`.
     pub fn parse_at(message: &[u8], micros: u64) -> Option<MidiEvent> {
         MidiEvent::parse(message).or_else(|| SyncMessage::parse(message).map(|message| MidiEvent::Sync { message, micros }))
     }
+}
+
+/// Poly pressure (status, key, pressure) or channel pressure (status, pressure).
+fn pressure(message: &[u8]) -> Option<MidiEvent> {
+    let (&status, &a) = (message.first()?, message.get(1)?);
+    let (key, value) = match status & 0xF0 {
+        0xA0 => (Some(a), *message.get(2)?),
+        0xD0 => (None, a),
+        _ => return None,
+    };
+    (a <= 127 && value <= 127).then(|| MidiEvent::Pressure { channel: status & 0x0F, key, value: f32::from(value) / 127.0 })
 }
 
 /// The system's MIDI input ports, supplied by hosts that have them.
@@ -99,8 +133,9 @@ pub trait MidiInputHost {
     /// Closes what is open, then opens the named ports. A name that is not connected is skipped;
     /// a port that is there but will not open is the error.
     fn open(&mut self, ports: &BTreeSet<String>) -> Result<(), String>;
-    /// What arrived on the open ports since the last call, in order.
-    fn poll(&mut self) -> Vec<MidiEvent>;
+    /// What arrived on the open ports since the last call, in order, each with the name of the
+    /// port it came in on.
+    fn poll(&mut self) -> Vec<(Arc<str>, MidiEvent)>;
 }
 
 /// The system's MIDI output ports, supplied by hosts that have them.
@@ -144,7 +179,30 @@ mod tests {
         assert_eq!(MidiEvent::parse(&[0xE1, 0x7F, 0x7F]), control(1, PITCH_BEND, 1.0));
         assert_eq!(MidiEvent::parse(&[0xE0, 0, 0]), control(0, PITCH_BEND, 0.0));
         assert_eq!(MidiEvent::parse(&[0x90, 60, 100]), Some(MidiEvent::Note(MidiNote { channel: 0, key: 60, vel: 100 })));
-        for ignored in [&[0xB0, 123, 0][..], &[0xB0, 7], &[0xB0, 7, 200], &[0xE0, 200, 0], &[0xC0, 5, 0], &[0xD0, 64, 0], &[0xF8]] {
+        for ignored in [&[0xB0, 123, 0][..], &[0xB0, 7], &[0xB0, 7, 200], &[0xE0, 200, 0], &[0xC0, 5, 0], &[0xF8]] {
+            assert_eq!(MidiEvent::parse(ignored), None, "{ignored:?}");
+        }
+    }
+
+    #[test]
+    fn the_wheel_and_the_pedal_read_as_what_they_do() {
+        let control = |message: &[u8]| MidiControl::parse(message).unwrap();
+        assert_eq!(control(&[0xE0, 0, 64]).bend(), Some(0.0), "8192 is the middle");
+        assert_eq!(control(&[0xE0, 0x7F, 0x7F]).bend(), Some(1.0));
+        assert_eq!(control(&[0xE0, 0, 0]).bend(), Some(-1.0));
+        assert_eq!(control(&[0xE0, 0, 32]).bend(), Some(-0.5));
+        assert_eq!(control(&[0xB0, 64, 0]).bend(), None);
+        assert_eq!((control(&[0xB2, 64, 127]).pedal(), control(&[0xB2, 64, 64]).pedal()), (Some(true), Some(true)));
+        assert_eq!((control(&[0xB0, 64, 63]).pedal(), control(&[0xB0, 64, 0]).pedal()), (Some(false), Some(false)));
+        assert_eq!((control(&[0xB0, 1, 127]).pedal(), control(&[0xE0, 0, 64]).pedal()), (None, None));
+    }
+
+    #[test]
+    fn key_and_channel_pressure_are_taken() {
+        assert_eq!(MidiEvent::parse(&[0xA2, 60, 127]), Some(MidiEvent::Pressure { channel: 2, key: Some(60), value: 1.0 }));
+        assert_eq!(MidiEvent::parse(&[0xD0, 0]), Some(MidiEvent::Pressure { channel: 0, key: None, value: 0.0 }), "two bytes");
+        assert_eq!(MidiEvent::parse(&[0xD1, 127, 0]), Some(MidiEvent::Pressure { channel: 1, key: None, value: 1.0 }));
+        for ignored in [&[0xA0, 60][..], &[0xA0, 200, 1], &[0xA0, 60, 128], &[0xD0], &[0xD0, 128]] {
             assert_eq!(MidiEvent::parse(ignored), None, "{ignored:?}");
         }
     }

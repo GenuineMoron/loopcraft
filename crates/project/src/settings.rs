@@ -141,6 +141,8 @@ settings! {
     key_high: u8 = 127.0, "Key high", 0.0..127.0, &[];
     /// The velocity every note plays at, whatever its own; 0 leaves the notes theirs.
     fixed_vel: f32 = 0.0, "Fixed vel", 0.0..1.0, &[];
+    /// Semitones a keyboard's pitch wheel bends the channel either way, at its stops.
+    bend_range: u8 = 2.0, "Bend range", 1.0..48.0, &[];
 }
 
 impl ChannelSettings {

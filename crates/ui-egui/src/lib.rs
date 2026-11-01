@@ -543,6 +543,11 @@ pub struct LoopcraftApp {
     /// Notes held on the typing keyboard and on MIDI inputs: the note, its channel, the tick it
     /// went down and how hard (see [`LoopcraftApp::play`]).
     held: Vec<(u8, usize, f64, Option<f32>)>,
+    /// A MIDI keyboard's sustain pedal is down, and the keys let go while it is, still sounding.
+    pedal: bool,
+    sustained: Vec<u8>,
+    /// The channel a MIDI keyboard's pitch wheel bent, while it is off its middle.
+    bent: Option<usize>,
     /// The shortcuts as the preferences have them, most modifiers first, and the preferences
     /// revision they were read at.
     bound: (Option<u64>, Vec<(egui::KeyboardShortcut, &'static str)>),
@@ -631,6 +636,9 @@ impl LoopcraftApp {
             lead: LeadIn::None,
             pass: (false, 0.0),
             held: Vec::new(),
+            pedal: false,
+            sustained: Vec::new(),
+            bent: None,
             bound: (None, Vec::new()),
             recorder: None,
             plugin_host: None,
@@ -1358,11 +1366,35 @@ impl LoopcraftApp {
     }
 
     /// A key of the typing keyboard or of a MIDI keyboard going down (`on`) or coming up, on the
-    /// selected channel. With Record armed and a pattern playing, what is played is written into
-    /// that pattern, snapped to the grid; what else a key does while recording (starting a song
-    /// that waits for input, step edit) is the engine's `record.key`. `vel` (0–1) is how hard the
-    /// key was struck; keys with no touch leave it to the engine.
+    /// selected channel. While a MIDI keyboard's sustain pedal is down a key let go keeps sounding
+    /// (and recording) until the pedal lifts ([`Self::pedal`]); struck again, it ends and starts
+    /// over. `vel` (0–1) is how hard the key was struck; keys with no touch leave it to the engine.
     fn play(&mut self, note: u8, on: bool, vel: Option<f32>) {
+        let sustained = self.sustained.iter().position(|key| *key == note).map(|at| self.sustained.swap_remove(at));
+        if on && sustained.is_some() {
+            self.sound(note, false, None);
+        } else if !on && self.pedal && self.held.iter().any(|held| held.0 == note) {
+            self.sustained.push(note);
+            return;
+        }
+        self.sound(note, on, vel);
+    }
+
+    /// The sustain pedal went down, or came up and ended the keys it held.
+    fn pedal(&mut self, down: bool) {
+        self.pedal = down;
+        if !down {
+            for key in std::mem::take(&mut self.sustained) {
+                self.sound(key, false, None);
+            }
+        }
+    }
+
+    /// A key going down or up as [`Self::play`] has it, the pedal aside. With Record armed and a
+    /// pattern playing, what is played is written into that pattern, snapped to the grid; what
+    /// else a key does while recording (starting a song that waits for input, step edit) is the
+    /// engine's `record.key`.
+    fn sound(&mut self, note: u8, on: bool, vel: Option<f32>) {
         let (tick, rolling, now) = (self.transport.tick, self.rolling(), self.now);
         let grid = self.snap_grid(STEP, self.session.project.bar_ticks());
         let key = |channel: usize| json!({"channel": channel, "key": note, "on": on, "vel": vel, "seconds": now, "grid": grid});
@@ -1392,23 +1424,49 @@ impl LoopcraftApp {
     }
 
     /// Notes from the MIDI inputs play and record as the typing keyboard's do, at their own
-    /// velocity, whether or not the typing keyboard is on. Controllers move what they are linked
-    /// to; an external clock moves the transport.
+    /// velocity through their port's curve (Settings ▸ MIDI), whether or not the typing keyboard
+    /// is on. The sustain pedal holds keys let go, the pitch wheel bends the selected channel and
+    /// key pressure goes to its hosted instrument. Controllers move what they are linked to; an
+    /// external clock moves the transport.
     fn midi_input(&mut self) {
+        // The wheel bends the selected channel: one bent before goes back to its middle.
+        if let Some(old) = self.bent.filter(|old| *old != self.session.channel) {
+            self.bent = None;
+            self.exec("channel.bend", json!({"channel": old, "amount": 0}));
+        }
         // shortcut: notes are taken once a frame, so they sound up to a frame late; hand them to
         // the renderer from the MIDI thread when that is too loose.
-        let mut moved: Vec<midi::MidiControl> = Vec::new();
-        for event in self.settings.midi_events() {
+        let (mut moved, mut pressed, mut bend) = (Vec::<midi::MidiControl>::new(), Vec::<(Option<u8>, f32)>::new(), None);
+        for (port, event) in self.settings.midi_events() {
             match event {
                 midi::MidiEvent::Note(note) if perform::midi(self, note) => {}
-                midi::MidiEvent::Note(note) => self.play(note.key, note.vel > 0, Some(f32::from(note.vel) / 127.0)),
-                // A sweep is many messages: only where each controller stands by now is acted on.
-                midi::MidiEvent::Control(control) => {
-                    moved.retain(|m| (m.channel, m.cc) != (control.channel, control.cc));
-                    moved.push(control);
+                midi::MidiEvent::Note(note) => {
+                    let vel = prefs::velocity_of(&port).apply(note.vel);
+                    self.play(note.key, vel > 0, Some(f32::from(vel) / 127.0));
+                }
+                midi::MidiEvent::Control(control) => match control.pedal() {
+                    Some(down) => self.pedal(down),
+                    // A sweep is many messages: only where each controller stands by now is acted on.
+                    None => {
+                        bend = control.bend().or(bend);
+                        moved.retain(|m| (m.channel, m.cc) != (control.channel, control.cc));
+                        moved.push(control);
+                    }
+                },
+                midi::MidiEvent::Pressure { key, value, .. } => {
+                    pressed.retain(|p| p.0 != key);
+                    pressed.push((key, value));
                 }
                 midi::MidiEvent::Sync { message, micros } => controllers::clocked(self, message, micros),
             }
+        }
+        if let Some(amount) = bend {
+            let channel = self.session.channel;
+            self.bent = (amount != 0.0).then_some(channel);
+            self.exec("channel.bend", json!({"channel": channel, "amount": amount, "drag": "wheel"}));
+        }
+        for (key, amount) in pressed {
+            self.exec("channel.pressure", json!({"channel": self.session.channel, "key": key, "amount": amount, "drag": "pressure"}));
         }
         controllers::moved(self, &moved);
     }

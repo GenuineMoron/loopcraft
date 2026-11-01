@@ -17,7 +17,7 @@ use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
 use clap_sys::process::{CLAP_PROCESS_CONTINUE, clap_process, clap_process_status};
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
-use loopcraft_audio::hosted::{Note, Plugin as Played};
+use loopcraft_audio::hosted::{Note, Plugin as Played, Touch};
 
 use crate::clap;
 
@@ -207,7 +207,7 @@ fn an_instrument_plays_its_notes_at_their_frames_and_keeps_its_state() {
     let _lib = library();
     let mut synth = load("test.synth", &0.25f32.to_le_bytes());
     let (mut l, mut r) = (vec![1.0; 64], vec![1.0; 64]);
-    synth.process(&[Note { at: 10, key: 60, vel: 1.0 }, Note { at: 30, key: 60, vel: 0.0 }], &mut l, &mut r);
+    synth.process(&[Note { at: 10, key: 60, vel: 1.0, touch: Touch::Key }, Note { at: 30, key: 60, vel: 0.0, touch: Touch::Key }], &mut l, &mut r);
     assert_eq!((l[9], l[10], l[29], l[30]), (0.0, 0.25, 0.25, 0.0), "an instrument's output starts as silence");
     assert_eq!(l, r);
     assert_eq!(synth.save(), Some(0.25f32.to_le_bytes().to_vec()));

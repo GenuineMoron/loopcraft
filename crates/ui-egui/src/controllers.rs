@@ -398,8 +398,8 @@ mod tests {
             Ok(())
         }
 
-        fn poll(&mut self) -> Vec<MidiEvent> {
-            self.0.borrow_mut().drain(..).filter_map(|message| MidiEvent::parse(&message)).collect()
+        fn poll(&mut self) -> Vec<(std::sync::Arc<str>, MidiEvent)> {
+            self.0.borrow_mut().drain(..).filter_map(|message| Some(("Feed".into(), MidiEvent::parse(&message)?))).collect()
         }
     }
 
