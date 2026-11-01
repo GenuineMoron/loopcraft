@@ -17,3 +17,4 @@ loopcraft-audiofile = { workspace = true }
 loopcraft-midi = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+craft-atomic = { workspace = true }

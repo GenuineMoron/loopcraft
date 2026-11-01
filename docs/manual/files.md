@@ -38,6 +38,9 @@ goes into the user data folder instead, so save early.
 
 ## Backups and recovery
 
+- **Safe saves.** A save writes the whole new file before it takes the old one's place, so a full
+  disk, a lost drive or a crash in the middle of a save leaves the previous file as it was. The
+  same goes for packages, channel and mixer states, presets and the preferences.
 - **Backups.** Each save keeps the version it replaces, in the backup folder, named with the
   project's name and the time. **Options ▸ File settings** shows the folder, sets how many are kept
   for each project (ten unless you change it) and lists them, newest first; click one to open it as

@@ -358,9 +358,8 @@ fn export_zip(s: &mut Session, p: &Value) -> Result<Value> {
         *json = serde_json::to_vec_pretty(&project).map_err(|e| Error::Io(e.to_string()))?;
     }
     let bytes = zip::write(&entries).map_err(|e| Error::Io(format!("{path}: {e}")))?;
-    // Write beside the target, then rename: a failed export never truncates an existing package.
-    let tmp = format!("{path}.tmp");
-    std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    // Atomic: a failed export never truncates an existing package.
+    craft_atomic::atomic_write(std::path::Path::new(&path), &bytes).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "samples": entries.len() - 1, "bytes": bytes.len(), "warnings": warnings}))
 }
 

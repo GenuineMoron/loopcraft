@@ -385,9 +385,8 @@ fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     let json = serde_json::to_vec_pretty(&*s.project).map_err(|e| Error::Io(e.to_string()))?;
     // The file this save replaces is kept as a backup first.
     let mut out = crate::workspace::back_up(&path);
-    // Write beside the target, then rename: a failed save never truncates the previous file.
-    let tmp = format!("{path}.tmp");
-    std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    // Atomic: a failed save never truncates the previous file.
+    craft_atomic::atomic_write(std::path::Path::new(&path), &json).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     s.path = Some(path.clone());
     s.dirty = false;
     s.clear_autosave();

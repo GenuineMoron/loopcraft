@@ -774,6 +774,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-atomic"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=1c59a349f0f14f10e69ac211e08b823364e9ea37#1c59a349f0f14f10e69ac211e08b823364e9ea37"
+dependencies = [
+ "rustix 1.1.5",
+]
+
+[[package]]
+name = "craft-fonts-build"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=1c59a349f0f14f10e69ac211e08b823364e9ea37#1c59a349f0f14f10e69ac211e08b823364e9ea37"
+
+[[package]]
+name = "craft-quit"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=1c59a349f0f14f10e69ac211e08b823364e9ea37#1c59a349f0f14f10e69ac211e08b823364e9ea37"
+dependencies = [
+ "dispatch2",
+ "egui",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+]
+
+[[package]]
+name = "craft-window"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=1c59a349f0f14f10e69ac211e08b823364e9ea37#1c59a349f0f14f10e69ac211e08b823364e9ea37"
+dependencies = [
+ "egui",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "wayland-client",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1882,6 +1917,7 @@ name = "loopcraft"
 version = "0.1.1"
 dependencies = [
  "cpal",
+ "craft-window",
  "eframe",
  "egui",
  "log",
@@ -1940,6 +1976,7 @@ version = "0.1.1"
 name = "loopcraft-engine"
 version = "0.1.1"
 dependencies = [
+ "craft-atomic",
  "loopcraft-audio",
  "loopcraft-audiofile",
  "loopcraft-dsp",
@@ -1979,6 +2016,9 @@ dependencies = [
 name = "loopcraft-ui-egui"
 version = "0.1.1"
 dependencies = [
+ "craft-fonts-build",
+ "craft-quit",
+ "craft-window",
  "eframe",
  "egui",
  "egui_kittest",

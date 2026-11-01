@@ -40,9 +40,8 @@ fn save_state(s: &mut Session, p: &Value) -> Result<Value> {
     let mut state = Channel::default();
     adopt(&mut state, s.project.channels.get(i).ok_or_else(|| missing("channel", i))?.clone());
     let json = serde_json::to_vec_pretty(&state).map_err(|e| Error::Io(e.to_string()))?;
-    // Beside the target, then renamed: a failed save never truncates the file that was there.
-    let tmp = format!("{path}.tmp");
-    std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    // Atomic: a failed save never truncates the file that was there.
+    craft_atomic::atomic_write(std::path::Path::new(&path), &json).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     Ok(json!({"path": path}))
 }
 

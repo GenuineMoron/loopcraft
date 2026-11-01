@@ -126,7 +126,12 @@ the size of the app window. Drag the divider between them to resize the column.
   **Apply**, **Accept**). The four workspace windows are not closed that way.
 - A prompt for a name opens with the old name selected: type to replace it, <kbd>Enter</kbd> to
   keep what you typed, <kbd>Esc</kbd> to leave it.
-- Without a system title bar, double-click the empty part of the toolbar to maximise the window.
+- LoopCraft draws its own title bar on Windows: the toolbar is the title bar, with the window's
+  own buttons at its right end. Drag its empty part to move the window and double-click it to
+  maximise. macOS keeps the system's title bar. On Linux and the BSDs the desktop decides, as for
+  every Crafting App: the desktop's frame where it draws one (X11, KDE, Sway, Hyprland, COSMIC),
+  LoopCraft's own on GNOME's Wayland session. Start LoopCraft with `LOOPCRAFT_TITLEBAR=app` or
+  `LOOPCRAFT_TITLEBAR=system` to choose for yourself.
 - <kbd>Tab</kbd> moves the keyboard focus from control to control in the order they are laid out
   (<kbd>Shift</kbd>+<kbd>Tab</kbd> goes back) and <kbd>Enter</kbd> presses the one it is on: a
   step of the rack, a button of a tool strip. <kbd>Space</kbd> and the other keys stay what they
@@ -160,6 +165,16 @@ Dark (deeper, towards blue-black) and Light (cool light greys with a deeper viol
 **Options ▸ Next theme** goes to the next. The choice is remembered.
 
 ![LoopCraft in the Light theme with the settings window on its Theme tab](images/theme-light.png)
+
+## Names in other scripts
+
+The interface is lettered in Roboto Condensed. Names you type in other scripts (channels,
+patterns, mixer tracks, markers, files in the browser) are drawn with the shared Crafting Apps
+fonts behind it: Japanese, Chinese, Korean, Arabic, Hebrew, Thai, Devanagari and Georgian, and
+extra symbols. Every desktop release has them. A build made from source without them shows those
+letters as boxes (see [Troubleshooting](troubleshooting.md#names-show-as-boxes)).
+
+![The channel rack with channels named in Japanese, Korean and Chinese](images/other-scripts.png)
 
 ## Settings
 
@@ -331,5 +346,8 @@ is where the cursor stands: "C5, bar 2 beat 3", "track 2, bar 5 beat 1".
 - Which windows float, and the snap setting, are not part of the project file.
 - The Audio and MIDI tabs depend on the build: one without device access says so there instead of
   listing devices.
+- Arabic and Hebrew names are drawn left to right, letter by letter, and Arabic letters are not
+  joined: the interface does not lay out right-to-left text yet.
+- The web version has no fonts for other scripts: names in them show as boxes there.
 - Device changes were not tested on hardware for this manual.
 - No localisation: the interface is in English.

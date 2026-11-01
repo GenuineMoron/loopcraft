@@ -1775,16 +1775,11 @@ impl LoopcraftApp {
         p.line_segment([upper.left_bottom() + vec2(0.0, 0.5), upper.right_bottom() + vec2(0.0, 0.5)], t::line(t::TOOLBAR_LINE()));
         p.line_segment([rect.left_bottom() - vec2(0.0, 1.0), rect.right_bottom() - vec2(0.0, 1.0)], egui::Stroke::new(2.0, t::TOOLBAR_LINE()));
         if self.chrome {
-            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
             // It says nothing of its own: the hint bar under the pointer keeps naming the project.
             self.register_in(ui, "window.titlebar", rect);
-            // No stop for the keyboard: the bar does nothing a key could ask of it.
-            let drag = ui.interact(rect, egui::Id::new("window.titlebar"), Sense::CLICK | Sense::DRAG);
-            if drag.double_clicked() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-            } else if drag.drag_started_by(egui::PointerButton::Primary) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
+            // No stop for the keyboard: the bar does nothing a key could ask of it. Its empty part
+            // moves the window, and a double-click there maximises it.
+            craft_window::title_bar::empty_area(ui, rect);
         }
         let project = self.session.project.clone();
         let on = |app: &LoopcraftApp, id: &str| app.session.checked(id) == Some(true);
@@ -2596,11 +2591,6 @@ impl LoopcraftApp {
         if self.recovery {
             self.autosave(&ctx);
         }
-        // The system's own close button gets the same question as File > Exit.
-        if ctx.input(|i| i.viewport().close_requested()) && (self.session.dirty || self.session.jobs.busy()) && !self.quit {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.invoke("file.exit");
-        }
         self.show_about(&ctx);
         self.resize_edges(&ctx, full);
         self.focus.end(&ctx);
@@ -2637,6 +2627,15 @@ impl eframe::App for LoopcraftApp {
         if !self.synthetic.is_empty() {
             ctx.request_repaint();
         }
+        // The system's own close button gets the same question as File > Exit. Here rather than in
+        // `ui`, which does not run while the window is minimised.
+        if ctx.input(|i| i.viewport().close_requested()) && (self.session.dirty || self.session.jobs.busy()) && !self.quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.invoke("file.exit");
+        }
+        // Last, so it sees the CancelClose above: on macOS the app quits through AppKit, as closing
+        // the window there can crash.
+        craft_quit::on_close_request(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
