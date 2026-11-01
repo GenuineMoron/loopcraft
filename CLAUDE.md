@@ -10,7 +10,7 @@ LoopCraft is a clean-room, open-source, pure-Rust pattern-based music workstatio
 
 ## Non-negotiables
 **Read [`AGENTS.md`](AGENTS.md) first; its rules override everything here.** No assets from proprietary products; every asset licensed + attributed (`cargo xtask assets`).
-- **Never crash** (AGENTS.md "Never crash"). No `unwrap()`/`expect()`/`panic!`/`unreachable!`/`todo!`/`unimplemented!`/`unsafe` outside tests (`crates/plugins`, the host for installed CLAP plugins, is the one place `unsafe` is allowed). Audio is never NaN and never above full scale.
+- **Never crash** (AGENTS.md "Never crash"). No `unwrap()`/`expect()`/`panic!`/`unreachable!`/`todo!`/`unimplemented!`/`unsafe` outside tests (`crates/plugins`, the host for installed CLAP and VST3 plugins, is the one place `unsafe` is allowed). Audio is never NaN and never above full scale.
 - **Clean-room.** Behaviour and public docs only. No GPL/LGPL/AGPL code. No Tauri, no webview, no JavaScript.
 - **Layering** (`cargo xtask layers`): `dsp` < `project` < `audio`, `audiofile` < `engine` < `automation`, `plugins` < `ui-egui`. Nothing below `ui-egui` depends on egui/eframe/winit/rfd/cpal; everything but `automation` and `plugins` builds for wasm32.
 - **Time is ticks:** `loopcraft_project::PPQ` (96) per quarter note; a step is `STEP` (24). Keys are MIDI numbers; C5 = 60.

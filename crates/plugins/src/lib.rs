@@ -1,4 +1,4 @@
-//! The desktop app's host for installed plugins: it finds the CLAP plugins on the computer
+//! The desktop app's host for installed plugins: it finds the CLAP and VST3 plugins on the computer
 //! ([`scan`]), loads copies of them for the render ([`install`] sets the loader the audio engine
 //! asks), and shows their editors ([`open_editor`]).
 //!
@@ -15,6 +15,7 @@ pub mod clap;
 mod editor;
 pub mod guard;
 pub mod main_thread;
+pub mod vst3;
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -32,7 +33,7 @@ impl Loader for Host {
     fn load(&self, entry: &Hosted, state: &[u8], rate: f32, max_block: usize) -> Result<Box<dyn Plugin>, String> {
         match entry.format {
             Format::Clap => clap::load(Path::new(&entry.path), &entry.id, state, rate, max_block),
-            Format::Vst3 => Err(format!("{}: VST3 plugins are not loaded yet", entry.name)),
+            Format::Vst3 => vst3::load(Path::new(&entry.path), &entry.id, state, rate, max_block),
         }
     }
 }
@@ -66,6 +67,9 @@ pub fn idle() {
     for instance in clap::instances() {
         instance.idle();
     }
+    for instance in vst3::instances() {
+        instance.idle();
+    }
 }
 
 /// The plugins installed in the standard folders and `more`: every plugin of every file that
@@ -74,6 +78,21 @@ pub fn scan(more: &[std::path::PathBuf]) -> (Vec<Found>, Vec<String>) {
     let mut folders = clap::folders();
     folders.extend(more.iter().cloned());
     let (mut found, mut skipped) = (Vec::new(), Vec::new());
+    let mut bundles = vst3::folders();
+    bundles.extend(more.iter().cloned());
+    for path in vst3::files(&bundles) {
+        match vst3::Module::open(&path) {
+            Ok(module) => found.extend(module.plugins.iter().map(|d| Found {
+                format: Format::Vst3,
+                path: path.to_string_lossy().into_owned(),
+                id: d.id.clone(),
+                name: d.name.clone(),
+                vendor: d.vendor.clone(),
+                instrument: d.instrument,
+            })),
+            Err(why) => skipped.push(why),
+        }
+    }
     for path in clap::files(&folders) {
         match clap::Library::open(&path) {
             Ok(lib) => found.extend(lib.plugins.iter().map(|d| Found {
@@ -93,6 +112,12 @@ pub fn scan(more: &[std::path::PathBuf]) -> (Vec<Found>, Vec<String>) {
 
 /// Shows the editor of the copy named `handle` ([`Plugin::handle`]), titled `title`. Main thread.
 pub fn open_editor(handle: u64, title: &str) -> Result<(), String> {
+    if let Some(instance) = vst3::instance(handle) {
+        if !instance.has_editor() {
+            return Err(format!("{} has no editor that can be shown here", instance.name));
+        }
+        return instance.open_editor(title);
+    }
     let instance = clap::instance(handle).ok_or_else(|| "the plugin is not loaded".to_string())?;
     if !instance.has_editor() {
         return Err(format!("{} has no editor that can be shown here", instance.name));
@@ -102,20 +127,25 @@ pub fn open_editor(handle: u64, title: &str) -> Result<(), String> {
 
 /// Takes down the editor of the copy named `handle`. Main thread.
 pub fn close_editor(handle: u64) {
-    if let Some(instance) = clap::instance(handle) {
+    if let Some(instance) = vst3::instance(handle) {
+        instance.close_editor();
+    } else if let Some(instance) = clap::instance(handle) {
         instance.close_editor();
     }
 }
 
 /// Whether the editor of the copy named `handle` shows.
 pub fn editor_open(handle: u64) -> bool {
-    clap::instance(handle).is_some_and(|instance| instance.editor_open())
+    vst3::instance(handle).is_some_and(|instance| instance.editor_open()) || clap::instance(handle).is_some_and(|instance| instance.editor_open())
 }
 
 /// Why the copy named `handle` was stopped, when it crashed.
 pub fn stopped(handle: u64) -> Option<String> {
-    clap::instance(handle).and_then(|instance| instance.crash()).map(guard::describe)
+    let code = vst3::instance(handle).and_then(|instance| instance.crash()).or_else(|| clap::instance(handle).and_then(|instance| instance.crash()));
+    code.map(guard::describe)
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_vst3;
