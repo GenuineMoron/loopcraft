@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use loopcraft_dsp::{AudioBuffer, Onset, SoundFont, db_to_gain, note_hz, pan_gains};
-use loopcraft_project::{Bars, Channel, Clip, ClipSource, PPQ, PluginKind, Project, STEP, Section, Target, Tick};
+use loopcraft_project::{Bars, Channel, Clip, ClipSource, MarkerKind, PPQ, PluginKind, Project, STEP, Section, Target, Tick};
 
 use channel::{Event, MAX_EVENTS, Played};
 
@@ -152,6 +152,18 @@ pub struct Renderer {
     seeked: bool,
     /// The song-mode loop region (start, end) in ticks.
     loop_range: Option<(f64, f64)>,
+    /// Whether song playback does what its markers say (a render of a stretch of the song does
+    /// not). A playback that loops is the transport's; one that does not plays the song through
+    /// once, as an export does: it passes over pause and record markers, and each jump marker
+    /// jumps once.
+    pub markers: bool,
+    /// The jump markers that have jumped in a playback that does not loop, a bit each by place.
+    /// shortcut: a jump marker past the 128th does not jump there; a wider set if songs need it.
+    jumped: u128,
+    /// A jump waiting for its line ([`Project::jumps`]): where it is made, and where it goes.
+    jump: Option<(f64, f64)>,
+    /// A record marker was passed since the interface last asked ([`Renderer::take_record`]).
+    record: bool,
     voices: Vec<Voice>,
     /// What finished voices held on the heap, for the notes to come.
     spare: Spare,
@@ -267,6 +279,10 @@ impl Renderer {
             tps: 0.0,
             seeked: true,
             loop_range: None,
+            markers: true,
+            jumped: 0,
+            jump: None,
+            record: false,
             voices: Vec::with_capacity(MAX_VOICES),
             spare: Spare::new(MAX_VOICES),
             events: Vec::with_capacity(MAX_EVENTS),
@@ -401,12 +417,31 @@ impl Renderer {
     pub fn seek(&mut self, tick: f64) {
         self.pos = tick.max(0.0);
         self.seeked = true;
+        self.jump = None;
         self.release_all();
+    }
+
+    /// Moves the song position as a jump asked for while the song plays: at the next line of
+    /// [`Project::jumps`] (the notes that sound play on), or at once when it has none or the
+    /// song is not playing.
+    pub fn jump(&mut self, tick: f64) {
+        let line = self.project.jumps.next(&self.bars, self.pos);
+        if self.playing && self.mode == PlayMode::Song && !self.performing() && line > self.pos {
+            self.jump = Some((line, tick.max(0.0)));
+        } else {
+            self.seek(tick);
+        }
+    }
+
+    /// Whether a record marker was passed since the last call: recording is to start.
+    pub fn take_record(&mut self) -> bool {
+        std::mem::take(&mut self.record)
     }
 
     pub fn play(&mut self) {
         self.playing = true;
         self.seeked = true;
+        self.jumped = 0;
         self.lead = match self.lead_in {
             LeadIn::None => None,
             LeadIn::Count => Some(f64::from(self.metre(self.pos).len)),
@@ -553,6 +588,74 @@ impl Renderer {
             Some((start, end)) => (start, Some(end)),
             None => (0.0, self.end_tick()),
         }
+    }
+
+    /// What cuts song playback short next: a jump waiting for its line, or the first marker after
+    /// the playhead and up to `end` that acts on this playback. Where it is, and the marker's
+    /// place (`None` for the jump). Markers on the tick playback starts or lands on do not act.
+    fn next_stop(&self, end: Option<f64>) -> Option<(f64, Option<usize>)> {
+        if self.mode != PlayMode::Song || self.performing() {
+            return None;
+        }
+        let acts = |i: usize, kind: MarkerKind| match kind {
+            MarkerKind::Jump => self.looping || (bit(i) != 0 && self.jumped & bit(i) == 0),
+            MarkerKind::Pause | MarkerKind::Record => self.looping,
+            MarkerKind::Stop | MarkerKind::Skip => true,
+            MarkerKind::Plain | MarkerKind::Loop | MarkerKind::End | MarkerKind::Signature => false,
+        };
+        let markers = &self.project.markers;
+        let first = markers.partition_point(|m| f64::from(m.tick) <= self.pos);
+        let marker = markers
+            .iter()
+            .enumerate()
+            .skip(first)
+            .filter(|_| self.markers)
+            .map(|(i, m)| (f64::from(m.tick), i, m.kind))
+            .take_while(|(at, ..)| end.is_none_or(|end| *at <= end))
+            .find(|(_, i, kind)| acts(*i, *kind))
+            .map(|(at, i, _)| (at, Some(i)));
+        let waiting = self.jump.map(|(at, _)| (at.max(self.pos), None));
+        match (marker, waiting) {
+            (Some(marker), Some(waiting)) => Some(if waiting.0 <= marker.0 { waiting } else { marker }),
+            (marker, waiting) => marker.or(waiting),
+        }
+    }
+
+    /// Does what the marker at place `marker` says (`None`: makes the jump that waited for its
+    /// line), the playhead having reached `at`.
+    fn act(&mut self, at: f64, marker: Option<usize>) {
+        let Some((i, kind, to)) = marker.and_then(|i| self.project.markers.get(i).map(|m| (i, m.kind, f64::from(m.to)))) else {
+            if let Some((_, to)) = self.jump.take() {
+                self.land(to);
+            }
+            return;
+        };
+        match kind {
+            MarkerKind::Jump => {
+                self.jumped |= bit(i);
+                let line = self.project.jumps.next(&self.bars, at);
+                if line > at { self.jump = Some((line, to)) } else { self.land(to) }
+            }
+            MarkerKind::Skip => {
+                let next = self.project.markers.iter().map(|m| f64::from(m.tick)).filter(|tick| *tick > at).reduce(f64::min);
+                if let Some(to) = next.or_else(|| self.end_tick()) {
+                    self.land(to);
+                }
+            }
+            MarkerKind::Pause => {
+                self.pause();
+                self.pos = at;
+            }
+            MarkerKind::Stop => self.stop(),
+            MarkerKind::Record => self.record = true,
+            MarkerKind::Plain | MarkerKind::Loop | MarkerKind::End | MarkerKind::Signature => {}
+        }
+    }
+
+    /// Playback goes on at `to`, the notes that sound playing on, as when it wraps.
+    fn land(&mut self, to: f64) {
+        self.pos = to.max(0.0);
+        self.seeked = true;
     }
 
     /// Starts a voice on one of `channels` (the project's, with any automation applied) and hands
@@ -910,6 +1013,9 @@ impl Renderer {
                     break;
                 }
             }
+            // A marker that acts, or a jump that waits, cuts the stretch short where it lies.
+            let stop = self.next_stop(end);
+            let end = stop.map_or(end, |(at, _)| Some(end.map_or(at, |end| end.min(at))));
             let left = end.map_or(usize::MAX, |e| (((e - self.pos) / tps).ceil() as usize).max(1));
             let n = (frames - frame).min(left);
             let t1 = self.pos + n as f64 * tps;
@@ -929,6 +1035,9 @@ impl Renderer {
             }
             self.pos = t1;
             frame += n;
+            if let Some((at, marker)) = stop.filter(|(at, _)| t1 >= *at) {
+                self.act(at, marker);
+            }
         }
     }
 
@@ -1206,6 +1315,11 @@ impl Renderer {
 /// to. Callers refuse a longer range first.
 pub const MAX_RENDER_FRAMES: usize = if cfg!(target_pointer_width = "64") { 1 << 28 } else { 1 << 25 };
 
+/// The bit of marker place `i` in [`Renderer::jumped`]; none past the 128th.
+fn bit(i: usize) -> u128 {
+    u32::try_from(i).ok().and_then(|i| 1u128.checked_shl(i)).unwrap_or(0)
+}
+
 /// Renders a pattern or the whole song once, plus the effect tail (until silence, at most
 /// `max_tail_secs`).
 pub fn render_offline(project: Arc<Project>, bank: Arc<SampleBank>, sample_rate: u32, mode: PlayMode, max_tail_secs: f32) -> AudioBuffer {
@@ -1341,6 +1455,8 @@ mod tests_follow;
 mod tests_fuzz;
 #[cfg(test)]
 mod tests_hosted;
+#[cfg(test)]
+mod tests_markers;
 #[cfg(test)]
 mod tests_master_pitch;
 #[cfg(test)]

@@ -1497,7 +1497,14 @@ impl LoopcraftApp {
         // The spectra are asked for by the analyser editors that are open (`plugin::spectrum`).
         let windows = &self.plugin_windows;
         self.heard.spectra.retain(|(insert, slot, _)| windows.contains(&PluginTarget::Effect(*insert, *slot)));
-        self.session.with_renderer(|r| r.snapshot(&mut self.heard));
+        let record = self.session.with_renderer(|r| {
+            r.snapshot(&mut self.heard);
+            r.take_record()
+        });
+        // The song passed a record marker: recording starts there.
+        if record && !self.session.live.armed {
+            self.exec("transport.record", json!({"on": true}));
+        }
         let playing = self.heard.playing;
         self.transport = Transport { playing, tick: self.heard.tick };
         (self.lead, self.recording) = (self.heard.lead, self.session.live.armed);
@@ -2130,14 +2137,18 @@ impl LoopcraftApp {
         }
     }
 
-    /// What a panel's title says after its name: where in the project it is (the pattern the
-    /// playlist places, the channel the piano roll edits), each part followed by a chevron.
+    /// What a panel's title says after its name: where in the project it is (the arrangement the
+    /// playlist shows and the pattern it places, the channel the piano roll edits), each part
+    /// followed by a chevron.
     fn crumbs(&self, panel: Panel) -> Vec<String> {
         let project = &self.session.project;
         let pattern = project.patterns.get(self.session.pattern).map_or(String::new(), |pat| pat.name.clone());
         let channel = project.channels.get(self.session.channel).map_or(String::new(), |ch| ch.name.clone());
         match panel {
-            Panel::Playlist => vec![format!("{} \u{2013} Arrangement", panel.title()), pattern],
+            Panel::Playlist => {
+                let arrangement = project.arrangements.get(project.arrangement).map_or("", |a| a.name.as_str());
+                vec![format!("{} \u{2013} {arrangement}", panel.title()), pattern]
+            }
             Panel::PianoRoll => vec![format!("{} \u{2013} {channel}", panel.title())],
             Panel::Rack | Panel::Mixer => vec![panel.title().to_string()],
         }

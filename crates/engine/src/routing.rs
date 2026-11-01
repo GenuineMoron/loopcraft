@@ -368,10 +368,13 @@ pub(crate) fn retarget(s: &mut Session, mut keep: impl FnMut(&mut Target) -> boo
     let places: Vec<Option<usize>> = project.automation.iter_mut().map(&mut place).collect();
     let mut stays = places.iter();
     project.automation.retain(|_| stays.next().is_some_and(Option::is_some));
-    project.clips.retain_mut(|clip| match &mut clip.source {
+    let mut follows = |clip: &mut loopcraft_project::Clip| match &mut clip.source {
         ClipSource::Automation { index } => places.get(*index).is_none_or(|place| place.map(|new| *index = new).is_some()),
         ClipSource::Pattern { .. } | ClipSource::Audio { .. } => true,
-    });
+    };
+    for clips in project.clip_lists() {
+        clips.retain_mut(&mut follows);
+    }
     s.controllers.learning.retain_mut(&mut keep);
     s.controllers.last_tweaked = s.controllers.last_tweaked.take().and_then(|mut tweak| keep(&mut tweak.target).then_some(tweak));
     // A Peak Controller that waited for a parameter is named by its place, which may be another's now.

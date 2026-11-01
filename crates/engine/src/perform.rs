@@ -130,7 +130,7 @@ fn needed(p: &Value, key: &str) -> Result<usize> {
 }
 
 /// A word of `T` (`value`, `mode`): what serde reads it as.
-fn word<T: serde::de::DeserializeOwned>(p: &Value, key: &str, words: &str) -> Result<T> {
+pub(crate) fn word<T: serde::de::DeserializeOwned>(p: &Value, key: &str, words: &str) -> Result<T> {
     serde_json::from_value(p.get(key).cloned().unwrap_or_default()).map_err(|_| Error::BadParam(format!("'{key}' is one of {words}")))
 }
 
