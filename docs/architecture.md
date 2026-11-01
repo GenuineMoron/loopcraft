@@ -12,7 +12,7 @@ or an audio device, so the frontend can be swapped and everything can run headle
 | 0 | `loopcraft-dsp` | Oscillators, envelopes, filters, delay, reverb, dynamics, `AudioBuffer`. No dependencies |
 | 1 | `loopcraft-project` | The document as serde data, and the plugin parameter tables |
 | 2 | `loopcraft-audio` | Voices, instruments, insert effects, the mixer, the renderer (real-time and offline) |
-| 2 | `loopcraft-audiofile` | Decoding (WAV, AIFF, FLAC, MP3, Ogg, AAC, ALAC, CAF) and WAV, FLAC and MP3 encoding, on bytes |
+| 2 | `loopcraft-audiofile` | Decoding (WAV, AIFF, FLAC, MP3, Ogg, AAC, ALAC, CAF) and WAV, FLAC, MP3 and Ogg Vorbis encoding, on bytes |
 | 3 | `loopcraft-engine` | `Session`: project, undo history, command registry, parity catalog, demo song |
 | 4 | `loopcraft-automation` | The MCP server; headless or bridged to the running app |
 | 5 | `loopcraft-ui-egui` | The egui frontend and the control channel |

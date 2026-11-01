@@ -114,6 +114,13 @@ impl State {
         }
     }
 
+    /// Tells the MIDI output where the transport is and what its sync sends.
+    pub fn midi_cue(&mut self, cue: loopcraft_midi::sync::Cue) {
+        if let Some(host) = self.midi_out.as_mut() {
+            host.cue(cue);
+        }
+    }
+
     /// Lists the audio and MIDI devices again and reopens them.
     fn rescan(&mut self) {
         (self.devices, self.applied, self.midi_applied, self.midi_out_applied, self.seen) = (None, None, None, None, None);
