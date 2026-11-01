@@ -176,6 +176,14 @@ cargo run --release -p loopcraft-cli -- render --demo -o first-light.wav
 `--demo rainy-window` (a swung lo-fi beat) and `--demo tide-pools` (ambient in 6/8); in the app they
 are under **File ▸ Demo songs**.
 
+Names typed in other scripts (Japanese, Chinese, Korean, Arabic, Hebrew, Thai and more) need the
+shared [craft-fonts](https://github.com/storytold/craft-fonts), an optional build input that desktop
+releases always include. Clone it next to this repository and build with its absolute path:
+
+```bash
+CRAFT_FONTS_DIR="$PWD/../craft-fonts" cargo run --release -p loopcraft -- --demo
+```
+
 ## Made for agents
 
 Everything LoopCraft can do is a command with an id, and every control on screen has a name. That makes
@@ -274,7 +282,9 @@ with its author, source and license in [ATTRIBUTION.md](ATTRIBUTION.md).
 
 LoopCraft ships no samples: its drum sounds are synthesised, and the demo songs are original
 compositions written for it. Audio decoding uses the [Symphonia](https://github.com/pdeljanov/Symphonia)
-decoders (MPL-2.0); the interface is built with [egui](https://github.com/emilk/egui) and set in [Roboto Condensed](https://fonts.google.com/specimen/Roboto+Condensed) (SIL OFL 1.1).
+decoders (MPL-2.0); the interface is built with [egui](https://github.com/emilk/egui) and set in [Roboto Condensed](https://fonts.google.com/specimen/Roboto+Condensed) (SIL OFL 1.1),
+with the [craft-fonts](https://github.com/storytold/craft-fonts) faces (SIL OFL 1.1) for other scripts in builds made with them.
+Atomic saves, quitting the platform's way and the window frame come from the shared Crafting Apps libraries, [craft-libs](https://github.com/storytold/craft-libs).
 
 The ArtCraft name, wordmark and logos in [`docs/brand/`](docs/brand/) are trademarks of the
 ArtCraft Team and are not covered by this license. They may be used only unmodified, and only as

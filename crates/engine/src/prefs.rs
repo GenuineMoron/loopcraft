@@ -333,16 +333,15 @@ fn store(prefs: Option<Prefs>) {
     });
 }
 
-/// Written beside its final name and renamed over it, so a crash mid-write leaves the old file.
+/// Written atomically, so a crash mid-write leaves the old file.
 fn save(prefs: &Prefs) -> Result<()> {
     let path = file().ok_or_else(|| Error::Io("no user data folder to keep preferences in".into()))?;
     let io = |e: std::io::Error| Error::Io(format!("{}: {e}", path.display()));
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(io)?;
     }
-    let tmp = path.with_extension("json.tmp");
     let json = serde_json::to_vec_pretty(prefs).map_err(|e| Error::Io(e.to_string()))?;
-    std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path)).map_err(io)
+    craft_atomic::atomic_write(&path, &json).map_err(io)
 }
 
 /// Puts the project at `path` first on the list of recent ones, in sessions that keep it. A list

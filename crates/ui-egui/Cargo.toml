@@ -20,6 +20,14 @@ eframe = { workspace = true, features = ["default_fonts", "wgpu"] }
 serde_json = { workspace = true }
 # PNG encoding for ui.screenshot.
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Shared with the other Crafting Apps: quitting the platform's way, the title-bar strip, and the
+# optional craft-fonts faces (embedded by build.rs only when CRAFT_FONTS_DIR names a checkout).
+craft-quit = { workspace = true }
+craft-window = { workspace = true }
+craft-fonts-build = { workspace = true }
+
+[build-dependencies]
+craft-fonts-build = { workspace = true }
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe", "wgpu"] }

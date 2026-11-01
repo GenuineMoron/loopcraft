@@ -22,6 +22,13 @@ loopcraft-engine = { path = "crates/engine" }
 loopcraft-automation = { path = "crates/automation" }
 loopcraft-ui-egui = { path = "crates/ui-egui" }
 
+# Shared Crafting Apps libraries (craftrules standards/shared-libraries.md). One pinned rev, bumped
+# deliberately in its own PR: the newest craft-libs commit still on egui 0.36 (it moved to 0.37 next).
+craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "1c59a349f0f14f10e69ac211e08b823364e9ea37" }
+craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "1c59a349f0f14f10e69ac211e08b823364e9ea37" }
+craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "1c59a349f0f14f10e69ac211e08b823364e9ea37", features = ["egui"] }
+craft-window = { git = "https://github.com/storytold/craft-libs", rev = "1c59a349f0f14f10e69ac211e08b823364e9ea37", features = ["egui"] }
+
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"

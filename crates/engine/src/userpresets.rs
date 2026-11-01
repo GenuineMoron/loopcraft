@@ -165,9 +165,8 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(old) = replaced.as_deref().filter(|old| *old != name) {
         let _ = std::fs::remove_file(file(kind, old)?);
     }
-    // Beside the target, then renamed: a failed save never truncates the preset that was there.
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path)).map_err(io(&path))?;
+    // Atomic: a failed save never truncates the preset that was there.
+    craft_atomic::atomic_write(&path, &json).map_err(io(&path))?;
     changed();
     Ok(json!({"kind": kind.id(), "name": name, "replaced": replaced.is_some()}))
 }
