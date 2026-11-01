@@ -261,10 +261,12 @@ fn midi(s: &mut Session, p: &Value) -> Result<Value> {
 fn prepare(s: &mut Session, _: &Value) -> Result<Value> {
     s.perform.modes.clear();
     let bars = s.project.bars();
-    let snapped = s.project.clips.iter().filter(|c| bars.round(c.start) != c.start).count();
+    // The bar line nearest a clip at the very end of time may lie past it: the clip stays at the end.
+    let snap = |start: Tick| bars.round(start).min(MAX_TICK);
+    let snapped = s.project.clips.iter().filter(|c| snap(c.start) != c.start).count();
     if snapped > 0 {
         for clip in &mut s.edit().clips {
-            clip.start = bars.round(clip.start);
+            clip.start = snap(clip.start);
         }
     }
     let mut out = toggle(s, true)?;
@@ -385,6 +387,20 @@ mod tests {
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(s.project.clips[2].start, 10);
         assert!(s.execute("perform.launch", &json!({"clip": 0})).is_ok(), "undo leaves performance mode as it is");
+    }
+
+    #[test]
+    fn a_clip_at_the_end_of_time_is_not_snapped_past_it() {
+        let mut s = session();
+        // Bars of 32 whole notes: the bar line nearest the last tick lies past it.
+        let p = s.edit();
+        (p.beats_per_bar, p.beat_unit) = (32, 1);
+        p.clips[2].start = MAX_TICK - 100;
+        assert!(s.project.bars().round(MAX_TICK - 100) > MAX_TICK, "the case this is about");
+        run(&mut s, "tools.performanceMode", json!({}));
+        assert!(s.project.clips.iter().all(|c| c.start <= MAX_TICK));
+        let mut copy = (*s.project).clone();
+        assert!(copy.sanitise().is_empty(), "a prepared project needs no repair");
     }
 
     #[test]

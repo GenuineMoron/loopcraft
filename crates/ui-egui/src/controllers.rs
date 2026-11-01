@@ -1,6 +1,6 @@
 //! Controllers: the Remote control window (which hardware controller moves which parameter), the
-//! Touch controller window (an on-screen keyboard and pads), what the MIDI inputs' controllers do,
-//! and what goes to the MIDI output port.
+//! Touch controller window (an on-screen keyboard and pads), what the MIDI inputs' controllers and
+//! clock do, and what goes to the MIDI output port.
 //!
 //! What is linked, what waits for a controller and which switches are on is the engine's to say
 //! (`loopcraft_engine::controllers`, `controllers` in `engine.inspect`); here is only what the
@@ -8,7 +8,8 @@
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use loopcraft_engine::controllers::{Switches, source_name, target_name};
-use loopcraft_project::{ClipSource, PPQ, Project, ROOT_KEY};
+use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
+use loopcraft_project::{ClipSource, Project, ROOT_KEY};
 use serde_json::json;
 
 use crate::midi::MidiControl;
@@ -25,13 +26,6 @@ const WHITE_W: f32 = 28.0;
 const OCTAVES: u8 = 2;
 /// The softest a key or pad plays, pressed at its very top; its foot plays full.
 const SOFTEST: f32 = 0.3;
-
-/// MIDI clock: 24 to the quarter note.
-const CLOCK_TICKS: f64 = PPQ as f64 / 24.0;
-const CLOCK: u8 = 0xF8;
-const START: u8 = 0xFA;
-const CONTINUE: u8 = 0xFB;
-const STOP: u8 = 0xFC;
 
 /// A note of what plays, in ticks of the transport.
 struct Span {
@@ -55,6 +49,8 @@ pub(crate) struct State {
     touch: Option<u8>,
     /// How many parameters waited for a controller last frame.
     waiting: usize,
+    /// The tempo of an external clock, from when its clocks came.
+    follower: Follower,
 }
 
 /// The notes `project` plays in song mode or as `pattern`: what is muted, and the slides that
@@ -86,49 +82,37 @@ fn spans(project: &Project, song: bool, pattern: usize) -> Vec<Span> {
     out
 }
 
-/// How many clocks fall in `from..to`: one on every [`CLOCK_TICKS`], the first with the downbeat.
-fn clocks(from: f64, to: f64) -> usize {
-    ((to / CLOCK_TICKS).ceil() - (from / CLOCK_TICKS).ceil()).max(0.0) as usize
-}
-
 impl LoopcraftApp {
     /// MIDI output, once a frame: with Options ▸ Enable MIDI output the notes that the playing
     /// pattern or song starts and ends go to the output port, each channel on the MIDI channel of
-    /// its place in the rack; with Enable MIDI master sync so do start, continue, stop and the
-    /// clock, 24 to the quarter note.
+    /// its place in the rack. The output host is told where the transport is ([`Cue`]) and times
+    /// the sync on a clock of its own: with Enable MIDI master sync start, continue, stop, the
+    /// song position and the clock, 24 to the quarter note; with Send MIDI time code the time code.
     ///
-    /// shortcut: all of it is read off the transport on the UI thread, so a message leaves up to
-    /// a frame late (16 ms at 60 Hz) and a frame's clocks leave together: jitter a slaved device
-    /// averages out, but not sample-tight. Swing is not applied, notes played live are not sent,
-    /// and a seek sends no song position. Have the renderer collect the events into a bounded
-    /// queue (it knows the sample each falls on) when a device needs better.
+    /// shortcut: the notes are read off the transport on the UI thread, so one leaves up to a
+    /// frame late (16 ms at 60 Hz). Swing is not applied, notes played live are not sent, and the
+    /// sync goes at the project's tempo, not a tempo clip's. Have the renderer collect the events
+    /// into a bounded queue (it knows the sample each falls on) when a device needs better.
     pub(crate) fn midi_output(&mut self) {
-        let Switches { midi_output, midi_sync, .. } = self.session.controllers.switches;
+        let Switches { midi_output, midi_sync, midi_timecode, timecode_fps, .. } = self.session.controllers.switches;
         let (rolling, tick) = (self.rolling(), self.transport.tick);
         let (was, last) = std::mem::replace(&mut self.controllers.transport, (rolling, tick));
-        if !(midi_output || midi_sync) && self.controllers.sounding.is_empty() {
-            return;
-        }
         let (settings, state, session) = (&mut self.settings, &mut self.controllers, &self.session);
-        let mut send = |message: &[u8]| settings.midi_send(message);
-        if midi_sync && rolling != was {
-            send(&[if !rolling {
-                STOP
-            } else if last <= 0.0 {
-                START
-            } else {
-                CONTINUE
-            }]);
-        }
-        // What was played since the last frame, as `from..to` stretches in ticks: one, or two
-        // when the loop came round. None when nothing moves, or the playhead was moved by hand
-        // (further than a beat in a frame is taken for that).
         let project = &session.project;
-        let reach = f64::from(project.beat_ticks());
         // As the renderer loops: the loop region in song mode when one is set, else the whole pattern or song.
         let whole = if session.song_mode { project.song_len() } else { project.pattern_len(session.pattern) };
         let (start, end) = session.loop_range.filter(|(start, end)| session.song_mode && end > start).unwrap_or((0, whole));
         let (start, end) = (f64::from(start), f64::from(end));
+        let timecode = midi_timecode.then(|| Rate::of(timecode_fps));
+        settings.midi_cue(Cue { clock: midi_sync, timecode, rolling, tick, bpm: f64::from(project.tempo), wrap: Some((start, end)) });
+        if !midi_output && state.sounding.is_empty() {
+            return;
+        }
+        let mut send = |message: &[u8]| settings.midi_send(message);
+        // What was played since the last frame, as `from..to` stretches in ticks: one, or two
+        // when the loop came round. None when nothing moves, or the playhead was moved by hand
+        // (further than a beat in a frame is taken for that).
+        let reach = f64::from(project.beat_ticks());
         let from = if was { last } else { last.min(tick) };
         // The renderer turns back at the first block that begins at or past the end, so the
         // playhead may be seen a little beyond it.
@@ -150,9 +134,6 @@ impl LoopcraftApp {
             if let (1, Some((start, end))) = (lap, wrap) {
                 // On the new lap, what still sounds ends a loop's length earlier.
                 state.sounding.iter_mut().for_each(|held| held.2 -= end - start);
-            }
-            for _ in 0..if midi_sync { clocks(from, to) } else { 0 } {
-                send(&[CLOCK]);
             }
             for note in state.notes.1.iter().filter(|note| midi_output && (from..to).contains(&note.start)) {
                 send(&[0x90 | note.channel, note.key, note.vel]);
@@ -181,6 +162,27 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
     for control in controls {
         app.exec("controller.input", json!({"channel": control.channel, "cc": control.cc, "value": control.value}));
     }
+}
+
+/// What an external clock sent: with Follow external MIDI clock on the transport starts, stops and
+/// moves where it says, and takes the tempo worked out from when its clocks came.
+pub(crate) fn clocked(app: &mut LoopcraftApp, message: SyncMessage, micros: u64) {
+    if !app.session.controllers.switches.midi_clock_in {
+        // Switched on again, the tempo is worked out afresh and answered.
+        app.controllers.follower = Follower::default();
+        return;
+    }
+    let follow = match message {
+        SyncMessage::Clock => match app.controllers.follower.clock(micros) {
+            Some(bpm) => json!({"message": "tempo", "bpm": bpm}),
+            None => return,
+        },
+        SyncMessage::Start => json!({"message": "start"}),
+        SyncMessage::Continue => json!({"message": "continue"}),
+        SyncMessage::Stop => json!({"message": "stop"}),
+        SyncMessage::Position(sixteenths) => json!({"message": "position", "sixteenths": sixteenths}),
+    };
+    app.exec("controller.clock", follow);
 }
 
 /// Says in the hint bar what the controllers are waited for, and what the one that came now moves.
@@ -374,8 +376,10 @@ mod tests {
     use std::rc::Rc;
 
     use loopcraft_engine::Session;
-    use loopcraft_project::{ControllerLink, PITCH_BEND, Target};
+    use loopcraft_project::{ControllerLink, PITCH_BEND, PPQ, Target};
     use serde_json::Value;
+
+    use loopcraft_midi::sync::{CLOCK, CONTINUE, Master, START, STOP};
 
     use super::*;
     use crate::Transport;
@@ -399,9 +403,16 @@ mod tests {
         }
     }
 
-    /// A MIDI output that keeps what it is sent.
-    #[derive(Clone, Default)]
-    struct Sent(Rc<RefCell<Vec<Vec<u8>>>>);
+    /// A MIDI output that keeps what it is sent, and times the sync as a host does, on a clock
+    /// the test moves on (seconds).
+    #[derive(Clone)]
+    struct Sent(Rc<RefCell<Vec<Vec<u8>>>>, Rc<RefCell<(Master, f64)>>);
+
+    impl Default for Sent {
+        fn default() -> Self {
+            Sent(Rc::default(), Rc::new(RefCell::new((Master::new(PPQ), 0.0))))
+        }
+    }
 
     impl MidiOutputHost for Sent {
         fn ports(&self) -> Vec<String> {
@@ -414,6 +425,13 @@ mod tests {
 
         fn send(&mut self, message: &[u8]) {
             self.0.borrow_mut().push(message.to_vec());
+        }
+
+        fn cue(&mut self, cue: Cue) {
+            let (master, now) = &mut *self.1.borrow_mut();
+            let mut out = |message: &[u8]| self.0.borrow_mut().push(message.to_vec());
+            master.cue(cue, *now, &mut out);
+            master.due(*now, &mut out);
         }
     }
 
@@ -470,12 +488,14 @@ mod tests {
         assert_eq!((volume(&app), app.session.project.controllers.len()), (0.0, 2));
     }
 
-    /// The audio device plays `frames` and the next frame of the app sends its MIDI.
-    fn advance(app: &mut LoopcraftApp, frames: usize) {
+    /// The audio device plays `frames` (at 48 kHz, as the output's clock moves on) and the next
+    /// frame of the app sends its MIDI.
+    fn advance(app: &mut LoopcraftApp, sent: &Sent, frames: usize) {
         let (playing, tick) = app.session.with_renderer(|r| {
             r.render(&mut vec![0.0; frames * 2]);
             (r.playing, r.pos_ticks())
         });
+        sent.1.borrow_mut().1 += frames as f64 / 48_000.0;
         app.transport = Transport { playing, tick };
         app.midi_output();
     }
@@ -495,18 +515,18 @@ mod tests {
 
         // Both switches off: the song plays and nothing is sent.
         run(&mut app, "transport.play", json!({}));
-        advance(&mut app, 4800);
+        advance(&mut app, &sent, 4800);
         run(&mut app, "transport.stop", json!({}));
-        advance(&mut app, 0);
+        advance(&mut app, &sent, 0);
         assert!(sent.0.borrow().is_empty());
 
-        // Sync: start, then 24 clocks to the quarter note. Just short of a second (the 49th
-        // clock is due at the second itself) is two quarter notes: 48.
+        // Sync: start, then 24 clocks to the quarter note, timed by the output. Just short of a
+        // second (the 49th clock is due at the second itself) is two quarter notes: 48.
         run(&mut app, "options.midiSync", json!({}));
         run(&mut app, "options.midiOutput", json!({}));
         run(&mut app, "transport.play", json!({}));
         for _ in 0..10 {
-            advance(&mut app, 4790);
+            advance(&mut app, &sent, 4790);
         }
         assert_eq!(sent.0.borrow()[0], [START]);
         assert_eq!(sent.take([START, CLOCK, CONTINUE, STOP]), [1, 48, 0, 0]);
@@ -514,11 +534,11 @@ mod tests {
         // The rest of the bar and the first quarter of the next lap: by then every note has
         // started and ended once, and the first one a second time, each on its channel's MIDI channel.
         run(&mut app, "transport.stop", json!({}));
-        advance(&mut app, 0);
+        advance(&mut app, &sent, 0);
         assert_eq!(sent.take([STOP]), [1]);
         run(&mut app, "transport.play", json!({}));
         for _ in 0..49 {
-            advance(&mut app, 2400);
+            advance(&mut app, &sent, 2400);
         }
         assert!((app.transport.tick - 86.4).abs() < 1.0, "a bar and most of a quarter: {}", app.transport.tick);
         let messages = sent.0.borrow().clone();
@@ -527,18 +547,53 @@ mod tests {
         assert_eq!(messages.iter().filter(|m| OFF.contains(&m[0])).map(|m| m[0]).collect::<Vec<_>>(), [0x80, 0x81, 0x82, 0x80]);
         assert_eq!(sent.take([START, CLOCK]), [1, 96 + 22], "a bar of clock, and on round the loop without a gap or a double");
 
-        // A muted channel sends nothing; stopping mid-note ends the note; Play from there continues.
+        // A muted channel sends nothing; stopping mid-note ends the note; Play from there continues,
+        // from the song position at the next sixteenth.
         run(&mut app, "transport.stop", json!({}));
         run(&mut app, "channel.set", json!({"channel": 0, "muted": true}));
         run(&mut app, "transport.seek", json!({"tick": 90}));
-        advance(&mut app, 0);
+        advance(&mut app, &sent, 0);
+        assert_eq!(sent.0.borrow().last(), Some(&vec![0xF2, 4, 0]), "a seek is a song position");
         sent.take([]);
         run(&mut app, "transport.play", json!({}));
-        advance(&mut app, 2400);
+        advance(&mut app, &sent, 2400);
         assert_eq!(sent.take([CONTINUE, 0x91, 0x81]), [1, 1, 0]);
         run(&mut app, "transport.stop", json!({}));
-        advance(&mut app, 0);
+        advance(&mut app, &sent, 0);
         assert_eq!(sent.take([STOP, 0x81, 0x90]), [1, 1, 0]);
+
+        // Time code instead of the clock: a full frame where the song stands, then quarter frames.
+        run(&mut app, "options.midiSync", json!({"on": false}));
+        run(&mut app, "options.midiTimecode", json!({"fps": 24}));
+        run(&mut app, "transport.play", json!({}));
+        advance(&mut app, &sent, 2400);
+        let messages = std::mem::take(&mut *sent.0.borrow_mut());
+        assert_eq!(messages.iter().find(|m| m[0] == 0xF0).map(|m| m[5..9].to_vec()), Some(vec![0, 0, 0, 0]), "{messages:?}");
+        assert_eq!(messages.iter().filter(|m| m[0] == 0xF1).count(), 5, "24 frames a second, 4 quarter frames each, for 50 ms");
+        assert!(!messages.iter().any(|m| [START, CLOCK].contains(&m[0])));
+    }
+
+    #[test]
+    fn an_external_clock_starts_the_transport_and_sets_the_tempo() {
+        let mut app = LoopcraftApp::new(Session::default());
+        let clock = |app: &mut LoopcraftApp, from: u64, n: u64| {
+            for i in 0..n {
+                clocked(app, SyncMessage::Clock, from + i * 1_000_000 / 56);
+            }
+        };
+        // Switched off: not followed.
+        clocked(&mut app, SyncMessage::Start, 0);
+        clock(&mut app, 0, 48);
+        assert!(!app.session.with_renderer(|r| r.playing) && app.session.project.tempo != 140.0);
+
+        app.exec("options.midiClockIn", json!({}));
+        clocked(&mut app, SyncMessage::Start, 0);
+        clock(&mut app, 0, 48);
+        assert!(app.session.with_renderer(|r| r.playing));
+        assert_eq!((app.session.project.tempo, app.session.controllers.clock_in), (140.0, Some(140.0)));
+        clocked(&mut app, SyncMessage::Stop, 1_000_000);
+        clocked(&mut app, SyncMessage::Position(16), 1_000_000);
+        assert_eq!(app.session.with_renderer(|r| (r.playing, r.pos_ticks())), (false, 384.0));
     }
 
     #[test]

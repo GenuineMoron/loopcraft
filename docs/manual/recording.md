@@ -147,10 +147,17 @@ LoopCraft remembers the notes you play even when Record is off. **Tools ▸ Dump
 pattern** writes them into the selected pattern for the selected channel; **Tools ▸ Clear log**
 forgets them.
 
-## MIDI out
+## MIDI out and sync
 
 **Options ▸ MIDI settings** also picks an output port. **Options ▸ Enable MIDI output** sends the
-notes there, and **Options ▸ Enable MIDI master sync** sends clock.
+notes there, and **Options ▸ Enable MIDI master sync** sends clock, start, continue, stop and the
+song position whenever you move the playhead. **Options ▸ Send MIDI time code** sends MIDI time
+code (25 frames a second unless `options.midiTimecode` is given 24 or 30), with a full frame on
+every locate. Both are timed on a thread of their own, so the clock leaves evenly spaced.
+
+**Options ▸ Follow external MIDI clock** lets another device lead: its start, continue, stop and
+song position move the transport, and its tempo, worked out from its clock, becomes the project's.
+It listens on the MIDI inputs switched on in the settings.
 
 ## Known limits
 
@@ -159,8 +166,8 @@ notes there, and **Options ▸ Enable MIDI master sync** sends clock.
   instead of a sound card, notes recorded from the typing keyboard into a playing pattern, the
   precount, and loop recording with Blend off. Audio takes, punch, stacked takes, latency
   compensation, monitoring and the round-trip measurement were checked against scripted devices
-  that report known latencies. **Not** exercised: start on input from the menu, a real sound card,
-  MIDI ports and MIDI output.
+  that report known latencies. MIDI sync was checked against a scripted clock. **Not** exercised:
+  start on input from the menu, a real sound card, MIDI ports, MIDI output and sync with real devices.
 - The project's own roadmap says recording is untested on hardware. The latencies the devices
   report have not been compared with a measurement on real hardware yet.
 - A song left to go round at its end (no loop region) makes one long take, not a take per pass.

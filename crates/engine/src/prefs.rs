@@ -30,7 +30,7 @@ pub const COMMANDS: &[Command] = &[
          mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
          monitor_track (the mixer track Options > Monitor input plays through; 0 = master), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5), autosave_secs (5–3600), default_tempo (10–522), \
-         midi_inputs (names of the MIDI input ports to listen to), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling)",
+         midi_inputs (names of the MIDI input ports to listen to), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling)",
         set,
     ),
     no_history(cmd(
@@ -153,7 +153,7 @@ pub struct Prefs {
     pub midi_inputs: BTreeSet<String>,
     /// The MIDI output port notes and clock are sent to, by name; empty is none.
     pub midi_output_port: String,
-    /// MIDI remote control, output and master sync (the Options menu's switches).
+    /// MIDI remote control, output, master sync, external clock and time code (the Options menu's switches).
     #[serde(flatten)]
     pub controllers: Switches,
     /// Keyboard shortcuts that differ from the commands' own: command id to shortcut; empty is none.
@@ -257,6 +257,7 @@ impl Prefs {
         self.ui_scale = finite(self.ui_scale, defaults.ui_scale, 0.5, 2.5);
         self.autosave_secs = self.autosave_secs.clamp(5, 3600);
         self.default_tempo = finite(self.default_tempo, defaults.default_tempo, 10.0, 522.0);
+        self.controllers.timecode_fps = loopcraft_midi::sync::Rate::of(self.controllers.timecode_fps).fps();
         for name in [&mut self.output_device, &mut self.input_device, &mut self.midi_output_port] {
             if name.chars().count() > MAX_NAME {
                 *name = name.chars().take(MAX_NAME).collect();
@@ -623,7 +624,10 @@ pub(crate) mod tests {
         });
         // (More than one `json!` takes at once.)
         let recording = json!({"punch": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "monitor_track": 4});
-        wanted.as_object_mut().unwrap().extend(recording.as_object().unwrap().clone());
+        let sync = json!({"midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30});
+        for more in [recording, sync] {
+            wanted.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        }
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
         assert_eq!(s.execute("options.get", &json!({})).unwrap(), wanted);
         assert!(s.metronome && !s.typing_keyboard && s.record_audio && s.view.theme == Theme::Light && s.with_renderer(|r| r.metronome));

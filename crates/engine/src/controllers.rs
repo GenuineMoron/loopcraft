@@ -1,5 +1,6 @@
 //! Controllers: the last tweaked parameter, MIDI remote control (hardware controllers linked to
-//! parameters), and the switches for MIDI output and master sync.
+//! parameters), the switches for MIDI output and sync, and the transport following an external
+//! MIDI clock.
 //!
 //! [`tweaked`] runs after every command and recognises the ones that set a parameter (volume, pan
 //! and pitch of channels, their note settings, volume, pan and sends of mixer tracks, plugin
@@ -12,14 +13,20 @@
 //! onto a target's own range (automation clips go the same way). Controller moves, and links
 //! learned from one, are not undo steps: a hardware knob has no "before" to go back to, and a
 //! sweep would bury the history. Undoing an earlier step takes the moves made since with it.
+//!
+//! What another device's clock says arrives as `controller.clock`: its start, continue, stop and
+//! song position move the transport, and the tempo the frontend works out from its clocks
+//! (`loopcraft_midi::sync::Follower`) becomes the project's, neither of them undo steps.
 
 use std::collections::VecDeque;
 
-use loopcraft_project::{ChannelSettings, ControllerLink, PITCH_BEND, Setting, Target};
+use loopcraft_audio::{LeadIn, Renderer};
+use loopcraft_midi::sync::{MAX_POSITION, Rate};
+use loopcraft_project::{ChannelSettings, ControllerLink, PITCH_BEND, STEP, Setting, TEMPO_RANGE, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, automation_add, cmd, describe_target, flag, index, missing, need, no_history, num, param_index, parse_target, toggle};
+use crate::commands::{Command, automation_add, cmd, describe_target, flag, index, missing, need, no_history, num, param_index, parse_target, text, toggle};
 use crate::{Error, Result, Session};
 
 const ON: &str = "on? (toggles when omitted)";
@@ -36,6 +43,17 @@ pub const COMMANDS: &[Command] = &[
     cmd("options.midiRemote", "Enable MIDI remote control", "Options/Enable MIDI remote control", "", ON, |s, p| switch(s, p, |c| &mut c.switches.midi_remote)),
     cmd("options.midiOutput", "Enable MIDI output", "Options/Enable MIDI output", "", ON, |s, p| switch(s, p, |c| &mut c.switches.midi_output)),
     cmd("options.midiSync", "Enable MIDI master sync", "Options/Enable MIDI master sync", "", ON, |s, p| switch(s, p, |c| &mut c.switches.midi_sync)),
+    cmd("options.midiClockIn", "Follow external MIDI clock", "Options/Follow external MIDI clock", "", ON, |s, p| {
+        switch(s, p, |c| &mut c.switches.midi_clock_in)
+    }),
+    cmd(
+        "options.midiTimecode",
+        "Send MIDI time code",
+        "Options/Send MIDI time code",
+        "",
+        "on? (toggles when omitted), fps? (24|25|30 frames a second, non-drop; switches it on)",
+        timecode,
+    ),
     cmd("options.multilink", "Multilink to controllers", "Options/Multilink to controllers", "", ON, multilink),
     cmd("view.remoteControl", "Remote control", "View/Remote control", "", OPEN, |s, p| toggle(s, p, |v| &mut v.remote_control)),
     cmd("view.touchController", "Touch controller", "View/Touch controller", "", OPEN, |s, p| toggle(s, p, |v| &mut v.touch_controller)),
@@ -57,18 +75,38 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd("controller.unlink", "Remove controller link", "", "", "link (its place in the project's controllers)", unlink),
     no_history(cmd("controller.input", "Controller moved", "", "", "cc (0–127; 128 is the pitch wheel), value (0–1), channel? (MIDI channel 0–15)", input)),
+    no_history(cmd(
+        "controller.clock",
+        "External clock",
+        "",
+        "",
+        "message (start|continue|stop|position|tempo), sixteenths (with position: from the start of the song), bpm (with tempo)",
+        clock,
+    )),
 ];
 
 /// The Options-menu switches that are remembered between runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Switches {
     /// Linked controllers move their parameters.
     pub midi_remote: bool,
     /// The notes that play are also sent to the MIDI output port.
     pub midi_output: bool,
-    /// MIDI clock, start, continue and stop follow the transport on the MIDI output port.
+    /// MIDI clock, start, continue, stop and song position follow the transport on the MIDI output port.
     pub midi_sync: bool,
+    /// The transport follows the clock, start, continue, stop and song position of the MIDI inputs.
+    pub midi_clock_in: bool,
+    /// MIDI time code follows the transport on the MIDI output port, at `timecode_fps`.
+    pub midi_timecode: bool,
+    /// 24, 25 or 30 frames a second.
+    pub timecode_fps: u8,
+}
+
+impl Default for Switches {
+    fn default() -> Self {
+        Switches { midi_remote: false, midi_output: false, midi_sync: false, midi_clock_in: false, midi_timecode: false, timecode_fps: Rate::default().fps() }
+    }
 }
 
 /// A parameter and what to call it.
@@ -96,6 +134,8 @@ pub struct Controllers {
     /// The Peak Controller (mixer track, slot) that waits to be linked: the next parameter that
     /// is tweaked is what it drives (`mixer.linkEffect`).
     pub linking: Option<(usize, usize)>,
+    /// The tempo last heard from an external clock, once one has been followed.
+    pub clock_in: Option<f32>,
 }
 
 impl Controllers {
@@ -105,6 +145,8 @@ impl Controllers {
             "options.midiRemote" => self.switches.midi_remote,
             "options.midiOutput" => self.switches.midi_output,
             "options.midiSync" => self.switches.midi_sync,
+            "options.midiClockIn" => self.switches.midi_clock_in,
+            "options.midiTimecode" => self.switches.midi_timecode,
             "options.multilink" => self.multilink,
             _ => return None,
         })
@@ -197,6 +239,61 @@ fn switch(s: &mut Session, p: &Value, pick: fn(&mut Controllers) -> &mut bool) -
     let on = pick(&mut s.controllers);
     *on = flag(p, "on").unwrap_or(!*on);
     Ok(json!({"on": *on}))
+}
+
+/// As [`switch`]; a frame rate given switches it on at that rate.
+fn timecode(s: &mut Session, p: &Value) -> Result<Value> {
+    let fps = match num(p, "fps") {
+        Some(fps) if [24.0, 25.0, 30.0].contains(&fps) => Some(fps as u8),
+        Some(fps) => return Err(Error::BadParam(format!("fps {fps} is not 24, 25 or 30"))),
+        None => None,
+    };
+    let switches = &mut s.controllers.switches;
+    switches.timecode_fps = fps.unwrap_or(switches.timecode_fps);
+    switches.midi_timecode = flag(p, "on").unwrap_or(fps.is_some() || !switches.midi_timecode);
+    Ok(json!({"on": switches.midi_timecode, "fps": switches.timecode_fps}))
+}
+
+/// What an external clock said, with Follow external MIDI clock on. Start plays from the start,
+/// continue from where the song is, stop pauses it there (the device that leads may continue).
+fn clock(s: &mut Session, p: &Value) -> Result<Value> {
+    if !s.controllers.switches.midi_clock_in {
+        return Ok(json!({"ignored": true}));
+    }
+    let mode = s.play_mode();
+    // No count-in: the device that leads is already playing.
+    let play = |r: &mut Renderer| {
+        if !r.playing {
+            r.mode = mode;
+            let lead = std::mem::replace(&mut r.lead_in, LeadIn::None);
+            r.play();
+            r.lead_in = lead;
+        }
+    };
+    match text(p, "message") {
+        Some("start") => s.with_renderer(|r| {
+            r.seek(0.0);
+            play(r);
+        }),
+        Some("continue") => s.with_renderer(play),
+        Some("stop") => s.with_renderer(Renderer::pause),
+        Some("position") => {
+            let tick = need(p, "sixteenths")?.clamp(0.0, f64::from(MAX_POSITION)).floor() * f64::from(STEP);
+            s.with_renderer(|r| r.seek(tick));
+        }
+        Some("tempo") => {
+            let bpm = (need(p, "bpm")? as f32).clamp(TEMPO_RANGE.0, TEMPO_RANGE.1);
+            s.controllers.clock_in = Some(bpm);
+            if s.project.tempo != bpm {
+                s.edit().tempo = bpm;
+                // Not an undo step, as a controller's move is not, but still a change worth saving.
+                s.dirty = true;
+            }
+        }
+        Some(m) => return Err(Error::BadParam(format!("message '{m}' is not start, continue, stop, position or tempo"))),
+        None => return Err(Error::BadParam("'message' (start|continue|stop|position|tempo) is required".into())),
+    }
+    Ok(json!({"followed": true}))
 }
 
 fn multilink(s: &mut Session, p: &Value) -> Result<Value> {
@@ -446,5 +543,55 @@ mod tests {
         run(&mut s, "channel.remove", json!({"channel": 0}));
         assert_eq!(target_name(&s, &Target::ChannelVolume { channel: 1 }), "(gone)");
         run(&mut s, "controller.input", json!({"cc": 20, "value": 0.0}));
+    }
+
+    #[test]
+    fn an_external_clock_moves_the_transport_and_sets_the_tempo() {
+        let mut s = Session::default();
+        let transport = |s: &Session| s.with_renderer(|r| (r.playing, r.pos_ticks()));
+        // Switched off, what the clock says is not followed.
+        assert_eq!(run(&mut s, "controller.clock", json!({"message": "start"})), json!({"ignored": true}));
+        assert!(!transport(&s).0);
+
+        assert_eq!(run(&mut s, "options.midiClockIn", json!({})), json!({"on": true}));
+        assert_eq!(s.controllers.checked("options.midiClockIn"), Some(true), "the menu ticks it");
+        // A song position is in sixteenths; start plays from the start, with no count-in even
+        // when recording would count in.
+        run(&mut s, "options.precount", json!({}));
+        run(&mut s, "transport.record", json!({}));
+        run(&mut s, "controller.clock", json!({"message": "position", "sixteenths": 8}));
+        assert_eq!(transport(&s), (false, 192.0));
+        run(&mut s, "controller.clock", json!({"message": "start"}));
+        assert_eq!(transport(&s), (true, 0.0));
+        assert_eq!(s.with_renderer(|r| (r.leading(), r.lead_in)), (LeadIn::None, LeadIn::Count), "the count-in stays for Play");
+        // Stop pauses where the song is, and continue goes on from there.
+        s.with_renderer(|r| r.seek(100.0));
+        run(&mut s, "controller.clock", json!({"message": "stop"}));
+        assert_eq!(transport(&s), (false, 100.0));
+        run(&mut s, "controller.clock", json!({"message": "continue"}));
+        assert_eq!(transport(&s), (true, 100.0));
+
+        // The tempo it was heard at is the project's, shown in inspect, and no undo step.
+        run(&mut s, "controller.clock", json!({"message": "tempo", "bpm": 133.5}));
+        assert_eq!((s.project.tempo, s.dirty, s.can_undo()), (133.5, true, false));
+        assert_eq!(s.inspect()["controllers"]["clock_in"], json!(133.5));
+        assert_eq!(s.inspect()["controllers"]["midi_clock_in"], json!(true));
+        run(&mut s, "controller.clock", json!({"message": "tempo", "bpm": 9000}));
+        assert_eq!(s.project.tempo, TEMPO_RANGE.1);
+        for bad in [json!({}), json!({"message": "rewind"}), json!({"message": "position"}), json!({"message": "tempo"})] {
+            assert!(s.execute("controller.clock", &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn time_code_is_switched_on_at_a_frame_rate() {
+        let mut s = Session::default();
+        assert_eq!(s.controllers.switches.timecode_fps, 25);
+        assert_eq!(run(&mut s, "options.midiTimecode", json!({})), json!({"on": true, "fps": 25}));
+        assert_eq!(run(&mut s, "options.midiTimecode", json!({})), json!({"on": false, "fps": 25}));
+        assert_eq!(run(&mut s, "options.midiTimecode", json!({"fps": 30})), json!({"on": true, "fps": 30}), "a rate switches it on");
+        assert_eq!(run(&mut s, "options.midiTimecode", json!({"on": false})), json!({"on": false, "fps": 30}));
+        assert!(s.execute("options.midiTimecode", &json!({"fps": 29.97})).is_err());
+        assert_eq!(s.inspect()["controllers"]["timecode_fps"], json!(30));
     }
 }

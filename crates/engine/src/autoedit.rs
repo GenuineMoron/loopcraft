@@ -627,7 +627,8 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
 /// the pass. Answers the undo key of the pass when the command wrote to a curve: everything a
 /// pass writes, with the moves that were recorded, is one step.
 pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>) -> Option<String> {
-    if matches!(id, "transport.play" | "transport.stop" | "transport.toggle" | "transport.seek" | "transport.mode") {
+    let clocked = id == "controller.clock" && p["message"] != "tempo";
+    if clocked || matches!(id, "transport.play" | "transport.stop" | "transport.toggle" | "transport.seek" | "transport.mode") {
         s.live.automation.end();
     }
     if before.automation.len() != s.project.automation.len() {
