@@ -147,7 +147,7 @@ impl Bars {
 impl Marker {
     /// A change of time signature at `tick`, named after it ("7/8").
     pub fn signature(tick: Tick, numerator: u32, denominator: u32) -> Marker {
-        Marker { tick, name: format!("{numerator}/{denominator}"), kind: MarkerKind::Signature, numerator, denominator }
+        Marker { tick, name: format!("{numerator}/{denominator}"), kind: MarkerKind::Signature, numerator, denominator, to: 0 }
     }
 }
 

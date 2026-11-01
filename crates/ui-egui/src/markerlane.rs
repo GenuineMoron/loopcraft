@@ -1,11 +1,13 @@
 //! The playlist's marker lane, under the ruler while the song has markers: each time marker a
 //! tab in the colour of what it does, with a line down the grid. Click a tab to jump there, drag
 //! it to move the marker (on the grid; Alt: off it), double-click to rename it, right-click for
-//! its kind or to delete it. Everything it does is a command (`transport.seek`, `marker.set`,
-//! `marker.remove`). A change of time signature is a flag of the tempo and signature lane while
+//! what it does to song playback (where a jump goes, and the line jumps wait for) or to delete it.
+//! Everything it does is a command (`transport.seek`, `marker.set`, `marker.remove`,
+//! `playlist.quantizeJumps`). A change of time signature is a flag of the tempo and signature lane while
 //! that shows.
 
 use egui::{Align2, Color32, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
+use loopcraft_project::perform::Quantize;
 use loopcraft_project::{Marker, MarkerKind, Project};
 use serde_json::json;
 
@@ -38,6 +40,11 @@ pub(crate) fn color(kind: MarkerKind) -> Color32 {
         MarkerKind::Loop => t::LED(),
         MarkerKind::End => t::RECORD(),
         MarkerKind::Signature => t::STEP_B_ON(),
+        MarkerKind::Jump => t::TREE_CHANNELS(),
+        MarkerKind::Pause => t::TREE_PATTERNS(),
+        MarkerKind::Stop => t::TREE_HISTORY(),
+        MarkerKind::Record => t::TREE_PLUGINS(),
+        MarkerKind::Skip => t::TREE_EFFECTS(),
     }
 }
 
@@ -81,7 +88,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, place
         } else if resp.clicked() {
             app.exec("transport.seek", json!({"tick": marker.tick}));
         }
-        menu(app, &resp, i, marker);
+        menu(app, &resp, project, i, marker);
     }
     // The marker held moves with the pointer, whatever place among the others that gives it.
     let Some(i) = app.playlist.markers.drag else { return };
@@ -97,15 +104,45 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, place
     }
 }
 
-/// A marker's right-click menu (`playlist.marker.menu.<kind>`, `….delete`).
-fn menu(app: &mut LoopcraftApp, resp: &egui::Response, i: usize, marker: &Marker) {
+/// A marker's right-click menu (`playlist.marker.menu.<kind>`, `….delete`): what the marker does;
+/// for a jump, the marker it goes to (`….jump.<marker>`, `….jump.start`), and the line every
+/// jump waits for (`….quantize.<line>`).
+fn menu(app: &mut LoopcraftApp, resp: &egui::Response, project: &Project, i: usize, marker: &Marker) {
+    const MENU: &str = "playlist.marker.menu";
     resp.context_menu(|ui| {
-        for (kind, label) in [(MarkerKind::Plain, "Marker"), (MarkerKind::Loop, "Loop back from here"), (MarkerKind::End, "End the song here")] {
+        for (kind, label) in MarkerKind::ACTIONS {
+            let id = json!(kind).as_str().unwrap_or_default().to_string();
+            if kind == MarkerKind::Jump {
+                let entry = widgets::sub_menu(ui, label, |ui| {
+                    let jumps = |to: u32| marker.kind == MarkerKind::Jump && marker.to == to;
+                    let targets = project.markers.iter().enumerate().filter(|(j, m)| *j != i && m.kind != MarkerKind::Signature);
+                    for (item, name, to) in
+                        std::iter::once(("start".to_string(), "The start of the song", 0)).chain(targets.map(|(j, m)| (j.to_string(), m.name.as_str(), m.tick)))
+                    {
+                        let row = widgets::MenuRow::new(name).mark(widgets::Mark::Radio(jumps(to)));
+                        if widgets::menu_entry(app, ui, &format!("{MENU}.jump"), &item, name, row, true) {
+                            app.exec("marker.set", json!({"marker": i, "kind": kind, "to": to}));
+                        }
+                    }
+                });
+                widgets::submenu(app, ui, &format!("{MENU}.{id}"), label, &entry);
+                continue;
+            }
             let row = widgets::MenuRow::new(label).mark(widgets::Mark::Radio(marker.kind == kind));
-            if widgets::menu_entry(app, ui, "playlist.marker.menu", json!(kind).as_str().unwrap_or_default(), label, row, true) {
+            if widgets::menu_entry(app, ui, MENU, &id, label, row, true) {
                 app.exec("marker.set", json!({"marker": i, "kind": kind}));
             }
         }
+        let entry = widgets::sub_menu(ui, "Quantise jumps", |ui| {
+            for line in Quantize::ALL {
+                let value = json!(line);
+                let row = widgets::MenuRow::new(line.label()).mark(widgets::Mark::Radio(project.jumps == line));
+                if widgets::menu_entry(app, ui, &format!("{MENU}.quantize"), value.as_str().unwrap_or_default(), line.label(), row, true) {
+                    app.exec("playlist.quantizeJumps", json!({"value": value}));
+                }
+            }
+        });
+        widgets::submenu(app, ui, &format!("{MENU}.quantize"), "Quantise jumps", &entry);
         ui.separator();
         if widgets::menu_item(app, ui, "playlist.marker.menu", "delete", "Delete", true) {
             app.exec("marker.remove", json!({"marker": i}));

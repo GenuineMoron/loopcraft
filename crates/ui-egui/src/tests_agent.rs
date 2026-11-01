@@ -795,6 +795,29 @@ fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
     rig.pick(at, "playlist.marker.menu", "delete");
     assert_eq!(kind(&rig), None);
 
+    // A jump goes to the marker picked in its submenu; the line jumps wait for is the project's.
+    rig.run("marker.add", json!({"tick": 384, "name": "A"}));
+    rig.run("marker.add", json!({"tick": 1536, "name": "B"}));
+    let at = rig.rect("playlist.marker1").center();
+    rig.pick(at, "playlist.marker.menu", "jump.0");
+    let marker = rig.app().session.project.markers[1].clone();
+    assert_eq!((marker.kind, marker.to), (loopcraft_project::MarkerKind::Jump, 384));
+    rig.pick(at, "playlist.marker.menu", "quantize.bar");
+    assert_eq!(rig.app().session.project.jumps, loopcraft_project::perform::Quantize::Bar);
+    rig.pick(at, "playlist.marker.menu", "pause");
+    assert_eq!(rig.app().session.project.markers[1].kind, loopcraft_project::MarkerKind::Pause);
+
+    // The arrangement key: a clone becomes the one shown, its name in the playlist's title.
+    rig.click("playlist.arrangement");
+    rig.click("playlist.arrangement.clone");
+    assert_eq!((rig.app().session.project.arrangement, rig.app().session.project.markers.len()), (1, 2));
+    rig.click("playlist.arrangement");
+    rig.click("playlist.arrangement.add");
+    assert_eq!((rig.app().session.project.arrangement, rig.app().session.project.markers.len()), (2, 0));
+    rig.click("playlist.arrangement");
+    rig.click("playlist.arrangement.0");
+    assert_eq!((rig.app().session.project.arrangement, rig.app().session.project.markers.len()), (0, 2));
+
     rig.run("help.about", json!({}));
     rig.click("about.diagnostics");
     assert_eq!(rig.app().notice, "Diagnostics copied");

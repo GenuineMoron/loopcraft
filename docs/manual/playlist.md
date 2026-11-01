@@ -1,7 +1,8 @@
 # Playlist
 
 What you can do here: arrange patterns, audio clips and automation clips along tracks to make a
-song; cut, copy and move whole stretches of time; loop a region; and mark sections.
+song; keep several arrangements of it; cut, copy and move whole stretches of time; loop a region;
+and mark sections, or make them jump, pause, stop or start recording.
 
 Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for Play to play it.
 
@@ -11,8 +12,9 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
 
 - **Tools** at the top left, then **Follow the playhead**, **FIT** (zoom to fit the song,
   <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>) and **SEL** (zoom to the selected clips or time,
-  <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>), and **BPM**, which shows the
-  [tempo and signature lane](#tempo-and-time-signature) under the ruler.
+  <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>), **BPM**, which shows the
+  [tempo and signature lane](#tempo-and-time-signature) under the ruler, and **ARR**, the
+  [arrangements](#arrangements). The title says which arrangement the playlist shows.
 - **The list at the left**: the project's patterns, and under them its automation clips. Click one
   to select it; the draw and paint tools then place it.
 - **Track headers**: the name, and on a track 40 points tall or more a second line with the menu
@@ -198,7 +200,7 @@ does, with a line down the grid. Click a tab to jump to it, drag it to move the 
 grid; <kbd>Alt</kbd>: off it; the whole drag is one step to undo), double-click it to rename it,
 right-click it for its menu.
 
-### Loop and end markers
+### What a marker does
 
 Right-click a marker to choose what it does in song mode, or to delete it.
 
@@ -209,10 +211,35 @@ Right-click a marker to choose what it does in song mode, or to delete it.
 | Marker | Accent | Names a place |
 | Loop back from here | Green | Playback that reaches it goes back to the marker before it, or to the start of the song |
 | End the song here | Red | The song ends here: playback wraps or stops, and an export is this long |
+| Jump to another marker | Blue | Playback goes on at the marker you pick in its submenu, or at the start of the song. Moving that marker takes the jump with it |
+| Pause here | Amber | Playback stops on the marker; Play goes on from it |
+| Stop here | Salmon | Playback stops and goes back to the start, as Stop does |
+| Start recording | Pink | Record turns on as the song passes it |
+| Skip to the next marker | Teal | Playback passes over what lies between it and the next marker |
+
+The song acts on a marker it reaches by playing, not on one it starts or lands on, so Play from a
+pause marker plays on. An export plays the song through once: it passes over pause and recording
+markers, and each jump marker jumps once, so a jump back repeats a section once and still ends.
+
+**Quantise jumps** in the same menu makes every jump wait for the next beat, bar, 2 or 4 bars: a
+jump marker's, and one you ask for while the song plays (a click on the ruler or a marker, or
+<kbd>Alt</kbd>+<kbd>Right</kbd>). With **None** a jump is made at once. It is kept with the project.
 
 - A loop region you set on the ruler wins over loop markers.
 - With several loop markers, the next one after the playhead counts. Move the playhead past a loop
   marker to play what follows it.
+
+## Arrangements
+
+A project can hold several arrangements of its song: a full mix, a radio edit, a sketch. Each has
+its own playlist tracks, clips and markers; the patterns, channels, automation clips and mixer are
+the same in all of them. The playlist shows one, and song mode plays and exports that one.
+
+Click **ARR** in the tool strip for the list: pick one to show it, or **New arrangement** (an empty
+one), **Clone** (a copy of the one shown), **Move up**, **Move down**, **Delete** and **Rename…**.
+Each is one step to undo. A pattern, channel or automation clip you delete goes from every
+arrangement; a project keeps one arrangement at least, and one from before there were several
+opens as one.
 
 ## Tempo and time signature
 

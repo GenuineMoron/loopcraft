@@ -121,6 +121,7 @@ impl Live {
                 info: Default::default(),
                 title: String::new(),
                 controllers: Vec::new(),
+                arrangements: Vec::new(),
                 ..*project
             };
             // A plugin from a file may hold fewer parameters than its kind has, and writing one of

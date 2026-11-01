@@ -6,18 +6,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::hosted::{MAX_NAME, MAX_STATE};
+use crate::{Arrangement, Insert, MASTER_PITCH, MarkerKind, Pattern, Plugin, PluginKind, Project, TEMPO_RANGE, TRACK_H, TRACK_HEIGHT, Target, Tick};
 use crate::{
     BEAT_UNITS, CLIP_FINE, CLIP_STRETCH, CLIP_TRANSPOSE, Channel, ChannelSettings, ClipSource, LFO_BEAT_RANGE, LFO_HZ_RANGE, MAX_PATTERN_BARS, MAX_STEPS,
     PITCH_BEND, PITCH_RANGE,
 };
-use crate::{Insert, MASTER_PITCH, Pattern, Plugin, PluginKind, Project, TEMPO_RANGE, TRACK_H, TRACK_HEIGHT, Target, Tick};
 
 /// The file format this build writes. A file from a later one loads with a warning: what this
 /// build does not know of it is left out.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// The last tick anything lies at or lasts for: half the range, so a start plus a length never overflows.
 pub const MAX_TICK: Tick = u32::MAX / 2;
-/// Playlist tracks a project holds at most.
+/// Arrangements a project holds at most.
+pub const MAX_ARRANGEMENTS: usize = 64;
+/// Playlist tracks an arrangement holds at most.
 pub const MAX_TRACKS: usize = 500;
 /// Mixer tracks a project holds at most, the master included.
 pub const MAX_INSERTS: usize = 126;
@@ -185,6 +187,25 @@ impl Report {
         }
     }
 
+    /// At least one arrangement and no more than the most, the current one among them, its place
+    /// keeping only its name (what it holds is the playlist's).
+    fn arrangements(&mut self, project: &mut Project) {
+        if project.arrangements.is_empty() {
+            project.arrangements.push(Arrangement { name: "Arrangement 1".into(), ..Arrangement::default() });
+            self.say("the project had no arrangement: its playlist became one", 1);
+        }
+        self.cap(&mut project.arrangements, MAX_ARRANGEMENTS, "an arrangement past the most a project holds was dropped");
+        let last = project.arrangements.len() - 1;
+        if project.arrangement > last {
+            project.arrangement = last;
+            self.say("the current arrangement was none the project has: the playlist became its last", 1);
+        }
+        if let Some(kept) = project.arrangements.get_mut(project.arrangement).filter(|a| !a.is_empty()) {
+            *kept = Arrangement { name: std::mem::take(&mut kept.name), ..Arrangement::default() };
+            self.say("the current arrangement held a second playlist besides the one shown: it was dropped", 1);
+        }
+    }
+
     fn patterns(&mut self, patterns: &mut Vec<Pattern>, ids: &BTreeSet<u32>) {
         if patterns.is_empty() {
             patterns.push(Pattern::default());
@@ -263,10 +284,6 @@ impl Project {
         r.say("a hosted plugin without a copy of its own got one", given);
         let ids: BTreeSet<u32> = self.channels.iter().map(|c| c.id).collect();
         r.patterns(&mut self.patterns, &ids);
-        r.cap(&mut self.tracks, MAX_TRACKS, "a playlist track past the most a project holds was dropped");
-        for track in &mut self.tracks {
-            r.float(&mut track.height, TRACK_HEIGHT, TRACK_H, "a playlist track's height out of its range was brought into it");
-        }
 
         // Automation clips and controller links whose target is gone go; the playlist clips of
         // the automation clips that stay follow them to their new places.
@@ -308,6 +325,25 @@ impl Project {
             r.say("a peak controller's link to nothing the project has was cleared", 1);
         }
 
+        r.arrangements(self);
+        // Every arrangement's playlist is held to the same, each in turn where the current one's is.
+        self.playlist(&mut r, &places, &ids);
+        let current = self.arrangement;
+        for i in (0..self.arrangements.len()).filter(|i| *i != current) {
+            self.swap_playlist(i);
+            self.playlist(&mut r, &places, &ids);
+            self.swap_playlist(i);
+        }
+        newer.into_iter().chain(r.0.into_iter().map(|(what, times)| if times == 1 { what.to_string() } else { format!("{what} ({times} times)") })).collect()
+    }
+
+    /// The tracks, clips and markers of the playlist: what [`Project::sanitise`] holds every
+    /// arrangement to. `places` are where the automation clips that stay went, by their old place.
+    fn playlist(&mut self, r: &mut Report, places: &[Option<usize>], ids: &BTreeSet<u32>) {
+        r.cap(&mut self.tracks, MAX_TRACKS, "a playlist track past the most a project holds was dropped");
+        for track in &mut self.tracks {
+            r.float(&mut track.height, TRACK_HEIGHT, TRACK_H, "a playlist track's height out of its range was brought into it");
+        }
         let (tracks, patterns) = (self.tracks.len(), self.patterns.len());
         for clip in &mut self.clips {
             if let ClipSource::Automation { index } = &mut clip.source {
@@ -335,13 +371,17 @@ impl Project {
         }
         for marker in &mut self.markers {
             r.tick(&mut marker.tick, 0, "a marker past the end of time was moved to it");
+            if marker.kind == MarkerKind::Jump {
+                r.tick(&mut marker.to, 0, "a marker past the end of time was moved to it");
+            } else if std::mem::take(&mut marker.to) != 0 {
+                r.say("a marker that jumps nowhere lost the place it named", 1);
+            }
         }
         if !self.markers.is_sorted_by_key(|marker| marker.tick) {
             self.markers.sort_by_key(|marker| marker.tick);
             r.say("markers out of order were sorted", 1);
         }
         r.say("a change of time signature that was off the bar line, doubled or none the project can keep was repaired", self.settle_signatures());
-        newer.into_iter().chain(r.0.into_iter().map(|(what, times)| if times == 1 { what.to_string() } else { format!("{what} ({times} times)") })).collect()
     }
 }
 
@@ -399,6 +439,41 @@ mod tests {
         let saved = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&saved).unwrap(), p);
         assert_eq!(p.sanitise(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn every_arrangement_is_held_to_what_the_playlist_is() {
+        let clip = |track, index| Clip {
+            track,
+            start: u32::MAX,
+            len: 0,
+            offset: 0,
+            source: ClipSource::Pattern { index },
+            muted: false,
+            group: 0,
+            audio: Default::default(),
+        };
+        let marker = |tick, kind, to| crate::Marker { tick, kind, to, ..crate::Marker::default() };
+        let stored = Arrangement {
+            name: "B".into(),
+            tracks: vec![crate::Track::default(); 2],
+            clips: vec![clip(0, 0), clip(1, 9), clip(5, 0)],
+            markers: vec![marker(900, MarkerKind::Jump, u32::MAX), marker(10, MarkerKind::Pause, 7)],
+        };
+        let mut p = Project { arrangements: vec![Arrangement { name: "A".into(), ..stored.clone() }, stored], arrangement: 7, ..Project::default() };
+        let said = p.sanitise();
+        // The current one is the last there is; what its place held besides its name goes.
+        assert_eq!((p.arrangement, &p.arrangements[1].name, p.arrangements[1].clips.len()), (1, &"B".to_string(), 0), "{said:?}");
+        let kept = &p.arrangements[0];
+        assert_eq!(kept.clips.iter().map(|c| (c.track, c.start, c.len)).collect::<Vec<_>>(), [(0, MAX_TICK, 1)], "{said:?}");
+        assert_eq!(kept.markers.iter().map(|m| (m.tick, m.to)).collect::<Vec<_>>(), [(10, 0), (900, MAX_TICK)], "only a jump names where it goes");
+        assert!(said.iter().any(|s| s.contains("second playlist")) && said.iter().any(|s| s.contains("jumps nowhere")), "{said:?}");
+        assert_eq!(p.sanitise(), Vec::<String>::new());
+        // None at all: the playlist is the one; too many: the last go.
+        let mut p = Project { arrangements: Vec::new(), ..Project::default() };
+        assert_eq!((p.sanitise().len(), p.arrangements.len()), (1, 1));
+        p.arrangements = vec![Arrangement::default(); MAX_ARRANGEMENTS + 3];
+        assert_eq!((p.sanitise().len(), p.arrangements.len()), (1, MAX_ARRANGEMENTS));
     }
 
     #[test]

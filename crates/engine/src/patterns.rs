@@ -44,10 +44,12 @@ pub(crate) fn relist(s: &mut Session, order: &[usize]) {
         project.patterns.push(Pattern::default());
     }
     let now = |was: usize| landed.get(was).copied().flatten();
-    project.clips.retain_mut(|clip| match &mut clip.source {
-        ClipSource::Pattern { index } => now(*index).map(|to| *index = to).is_some(),
-        _ => true,
-    });
+    for clips in project.clip_lists() {
+        clips.retain_mut(|clip| match &mut clip.source {
+            ClipSource::Pattern { index } => now(*index).map(|to| *index = to).is_some(),
+            _ => true,
+        });
+    }
     // A selected pattern that went leaves the one that took its place selected.
     s.pattern = now(selected).unwrap_or(selected).min(s.project.patterns.len().saturating_sub(1));
 }
@@ -94,7 +96,7 @@ fn merge(s: &mut Session, p: &Value) -> Result<Value> {
         notes += taken.len();
         pattern.notes.entry(channel).or_default().extend(taken);
     }
-    for clip in &mut project.clips {
+    for clip in project.clip_lists().flatten() {
         if clip.source == (ClipSource::Pattern { index: with }) {
             clip.source = ClipSource::Pattern { index: into };
         }
@@ -107,7 +109,7 @@ fn merge(s: &mut Session, p: &Value) -> Result<Value> {
 /// Deletes every pattern that holds no notes and that no playlist clip plays.
 fn remove_unused(s: &mut Session, _: &Value) -> Result<Value> {
     let project = &s.project;
-    let played = |i: usize| project.clips.iter().any(|clip| clip.source == ClipSource::Pattern { index: i });
+    let played = |i: usize| project.all_clips().any(|clip| clip.source == ClipSource::Pattern { index: i });
     let kept: Vec<usize> =
         (0..project.patterns.len()).filter(|i| played(*i) || project.patterns.get(*i).is_some_and(|p| p.notes.values().any(|n| !n.is_empty()))).collect();
     // The one pattern a project always has is not an unused one.

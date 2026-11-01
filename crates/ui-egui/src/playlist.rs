@@ -381,6 +381,43 @@ pub(crate) fn clip_name(project: &Project, source: &ClipSource) -> (String, [u8;
     }
 }
 
+/// The arrangement key of the title bar (`playlist.arrangement`). Its menu lists the arrangements
+/// with the current one marked (`….<n>` shows another), then makes a new one, clones, renames,
+/// moves or deletes the current one: each an `arrangement.*` command.
+fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, project: &Project) {
+    const MENU: &str = "playlist.arrangement";
+    let hint = "Arrangements: show and play another version of the song, or make one";
+    let resp = widgets::strip_button(app, ui, p, MENU, key, None, false, hint);
+    p.text(key.center() - vec2(5.0, 0.0), Align2::CENTER_CENTER, "ARR", font(10.5), t::TEXT_DIM());
+    widgets::caret(p, key.right_center() - vec2(8.0, 0.0), t::TEXT_DIM());
+    let (current, count) = (project.arrangement, project.arrangements.len());
+    egui::Popup::menu(&resp).show(|ui| {
+        for (n, arrangement) in project.arrangements.iter().enumerate() {
+            let row = widgets::MenuRow::new(arrangement.name.as_str()).mark(widgets::Mark::Radio(n == current));
+            if widgets::menu_entry(app, ui, MENU, &n.to_string(), &arrangement.name, row, true) {
+                app.exec("arrangement.select", json!({"arrangement": n}));
+            }
+        }
+        ui.separator();
+        let moves = [("left", "Move up", current.checked_sub(1)), ("right", "Move down", Some(current + 1).filter(|to| *to < count))];
+        for (item, label, command, params, enabled) in [
+            ("add", "New arrangement", "arrangement.add", json!({}), true),
+            ("clone", "Clone", "arrangement.clone", json!({}), true),
+            (moves[0].0, moves[0].1, "arrangement.move", json!({"to": moves[0].2}), moves[0].2.is_some()),
+            (moves[1].0, moves[1].1, "arrangement.move", json!({"to": moves[1].2}), moves[1].2.is_some()),
+            ("delete", "Delete", "arrangement.remove", json!({}), count > 1),
+        ] {
+            if widgets::menu_item(app, ui, MENU, item, label, enabled) {
+                app.exec(command, params);
+            }
+        }
+        if widgets::menu_item(app, ui, MENU, "rename", "Rename…", true) {
+            let name = project.arrangements.get(current).map_or("", |a| a.name.as_str());
+            app.ask("Rename arrangement", name, "arrangement.rename", json!({}));
+        }
+    });
+}
+
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     // The title bar is the top of the panel; the rest is the body.
@@ -428,6 +465,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             lane_on,
         ),
     ];
+    let keys = captioned.len() as f32;
     for (n, (id, caption, label, command, on)) in captioned.into_iter().enumerate() {
         let key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * n as f32, 0.0), vec2(31.0, 21.0));
         let resp = widgets::strip_button(app, ui, &p, id, key, None, on, &widgets::shortcut_hint(label, command));
@@ -435,6 +473,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if resp.clicked() {
             app.exec(command, json!({"clips": app.playlist.selected}));
         }
+        app.dock.tools_end(key.right() + 4.0, strip.right());
+    }
+    let key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * keys + 6.0, 0.0), vec2(44.0, 21.0));
+    // (Where the bar has room for it: the window keys come first.)
+    if key.right() <= strip.right() {
+        arrangements(app, ui, &p, key, &project);
         app.dock.tools_end(key.right() + 4.0, strip.right());
     }
     let tool = app.session.view.arrange.tool;

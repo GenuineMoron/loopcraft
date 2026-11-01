@@ -25,6 +25,14 @@ patterns (notes per channel id), playlist tracks and clips, and the mixer (inser
 slots; insert 0 is the master). Time is in ticks, 96 per quarter note. A step-sequencer step is just
 a note at a sixteenth position on the root key, so the rack and the piano roll edit the same data.
 
+A project holds several arrangements of its song (`Project::arrangements`), each its own playlist
+tracks, clips and markers over the patterns, channels, automation clips and mixer they share. The
+current one's content is `Project::tracks`, `clips` and `markers`, so everything that works on the
+playlist (commands, the renderer, export) works on it as it is; the others are kept in their places
+in the list, and `Project::switch_arrangement` swaps one in. What follows a pattern, channel or
+automation clip wherever it is played goes over `Project::clip_lists()`, and `sanitise` holds
+every arrangement to the same rules.
+
 The project has a time signature of its own (`beats_per_bar`, `beat_unit`), in force from tick 0. A
 marker of the kind `signature` changes it from its tick on, which is a bar line of the signature
 before it (`Project::settle_signatures` keeps that so: commands and `sanitise` call it). One

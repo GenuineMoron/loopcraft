@@ -129,7 +129,8 @@ pub const COMMANDS: &[Command] = &[
         "Add time marker",
         "",
         "Alt+T",
-        "tick? (the playhead when omitted), name?, kind? (plain|loop|end|signature), numerator?, denominator?",
+        "tick? (the playhead when omitted), name?, kind? (plain|loop|end|signature|jump|pause|stop|record|skip), to? (where a jump marker goes on, in ticks), \
+         numerator?, denominator?",
         marker_add,
     ),
     cmd(
@@ -137,8 +138,9 @@ pub const COMMANDS: &[Command] = &[
         "Change time marker",
         "",
         "",
-        "marker, name?, tick?, kind? (plain|loop|end|signature), numerator? (1–32), denominator? (1, 2, 4, 8, 16 or 32): a signature marker goes to the nearest \
-         bar line, and the ones after it move on to their next bar line when the bars before them change",
+        "marker, name?, tick?, kind? (plain|loop|end|signature|jump|pause|stop|record|skip), to? (where a jump marker goes on, in ticks), numerator? (1–32), \
+         denominator? (1, 2, 4, 8, 16 or 32): a signature marker goes to the nearest bar line, and the ones after it move on to their next bar line when the bars \
+         before them change; the jumps to a marker that moves follow it",
         marker_set,
     ),
     cmd(
@@ -155,6 +157,17 @@ pub const COMMANDS: &[Command] = &[
     cmd("marker.next", "Jump to next marker", "", "Alt+Right", "", |s, _| to_marker(s, &json!({"delta": 1}))),
     cmd("marker.prev", "Jump to previous marker", "", "Alt+Left", "", |s, _| to_marker(s, &json!({"delta": -1}))),
     cmd("transport.toMarker", "Jump to marker", "", "", "delta (1 = next, -1 = previous)", to_marker),
+    cmd(
+        "playlist.quantizeJumps",
+        "Quantise song jumps",
+        "",
+        "",
+        "value (none|beat|bar|2bars|4bars: the line a jump waits for while the song plays)",
+        |s, p| {
+            s.edit().jumps = crate::perform::word(p, "value", "none, beat, bar, 2bars and 4bars")?;
+            Ok(json!({"value": s.project.jumps}))
+        },
+    ),
     cmd("channel.moveUp", "Move channel up", "", "Alt+Up", MANY, |s, p| each(s, p, false, |s, p| nudge_channel(s, p, true))),
     cmd("channel.moveDown", "Move channel down", "", "Alt+Down", MANY, |s, p| each(s, p, true, |s, p| nudge_channel(s, p, false))),
     cmd("channel.fillSteps", "Fill steps", "", "", "channel?, pattern?, every (steps: 2, 4, 8…), offset? (steps)", fill_steps),
@@ -251,6 +264,8 @@ fn ripple(project: &mut Project, from: Tick, to: Tick, gap: Tick) {
     project.clips.extend(tails);
     project.markers.retain(|m| m.tick < from || m.tick >= to);
     project.markers.iter_mut().filter(|m| m.tick >= to).for_each(|m| m.tick = land(m.tick));
+    // A jump goes where what it went to went, and from what is gone to where it was.
+    project.markers.iter_mut().filter(|m| m.kind == MarkerKind::Jump && m.to >= from).for_each(|m| m.to = if m.to >= to { land(m.to) } else { from });
     // A change of time signature that the move took off its bar line goes on to the next.
     project.settle_signatures();
 }
@@ -584,8 +599,7 @@ fn shift(s: &mut Session, p: &Value, insert: bool) -> Result<Value> {
 
 /// What a marker is asked to be: nothing when the command does not say.
 fn marker_kind(p: &Value) -> Result<Option<MarkerKind>> {
-    let named =
-        |kind: &Value| serde_json::from_value(kind.clone()).map_err(|_| Error::BadParam(format!("kind {kind} is not one of plain, loop, end, signature")));
+    let named = |kind: &Value| serde_json::from_value(kind.clone()).map_err(|_| Error::BadParam(format!("kind {kind} is none a marker has: see marker.add")));
     p.get("kind").map(named).transpose()
 }
 
@@ -611,6 +625,9 @@ fn place_marker(project: &mut Project, mut marker: Marker, p: &Value) -> Result<
     } else {
         (0, 0)
     };
+    if marker.kind != MarkerKind::Jump {
+        marker.to = 0;
+    }
     let at = marker.tick;
     project.markers.push(marker);
     project.markers.sort_by_key(|m| m.tick);
@@ -624,7 +641,8 @@ fn marker_add(s: &mut Session, p: &Value) -> Result<Value> {
     let project = s.edit();
     let name = text(p, "name").map_or_else(|| format!("Marker {}", project.markers.len() + 1), |n| n.chars().take(64).collect());
     let signature = json!({"numerator": p.get("numerator"), "denominator": p.get("denominator")});
-    Ok(json!({"marker": place_marker(project, Marker { tick: at, name, kind, ..Marker::default() }, &signature)?}))
+    let to = tick(p, "to").unwrap_or(0);
+    Ok(json!({"marker": place_marker(project, Marker { tick: at, name, kind, to, ..Marker::default() }, &signature)?}))
 }
 
 fn marker_signature(s: &mut Session, p: &Value) -> Result<Value> {
@@ -652,11 +670,18 @@ fn marker_set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(name) = text(p, "name").filter(|_| marker.kind != MarkerKind::Signature) {
         marker.name = name.chars().take(64).collect();
     }
+    let was = marker.tick;
     marker.tick = tick(p, "tick").unwrap_or(marker.tick);
+    marker.to = tick(p, "to").unwrap_or(marker.to);
     // What is typed for a signature marker is its signature ("7/8").
     let typed = p.get("name").filter(|_| marker.kind == MarkerKind::Signature);
     let signature = json!({"numerator": p.get("numerator"), "denominator": p.get("denominator"), "name": typed});
-    Ok(json!({"marker": place_marker(project, marker, &signature)?}))
+    let placed = place_marker(project, marker, &signature)?;
+    // The jumps to it follow it to where it went.
+    if let Some(now) = placed.and_then(|i| project.markers.get(i)).map(|m| m.tick).filter(|now| *now != was) {
+        project.markers.iter_mut().filter(|m| m.kind == MarkerKind::Jump && m.to == was).for_each(|m| m.to = now);
+    }
+    Ok(json!({"marker": placed}))
 }
 
 fn marker_remove(s: &mut Session, p: &Value) -> Result<Value> {
@@ -676,7 +701,7 @@ fn to_marker(s: &mut Session, p: &Value) -> Result<Value> {
     let ticks = s.project.markers.iter().map(|m| f64::from(m.tick));
     let target = if forward { ticks.filter(|t| *t > pos + 0.5).reduce(f64::min) } else { ticks.filter(|t| *t < pos - 0.5).reduce(f64::max) };
     let Some(target) = target else { return Err(Error::NotFound(format!("no marker {} the playhead", if forward { "after" } else { "before" }))) };
-    s.with_renderer(|r| r.seek(target));
+    s.with_renderer(|r| r.jump(target));
     Ok(json!({"tick": target}))
 }
 
@@ -759,7 +784,7 @@ fn select_unused(s: &mut Session, _: &Value) -> Result<Value> {
         .enumerate()
         .filter(|(_, ch)| {
             let notes = project.patterns.iter().any(|p| p.notes.get(&ch.id).is_some_and(|n| !n.is_empty()));
-            let audio = project.clips.iter().any(|c| c.source == ClipSource::Audio { channel: ch.id });
+            let audio = project.all_clips().any(|c| c.source == ClipSource::Audio { channel: ch.id });
             !notes && !audio
         })
         .map(|(i, _)| i)

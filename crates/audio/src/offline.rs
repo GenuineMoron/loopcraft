@@ -173,6 +173,7 @@ impl Offline {
         let mut o = Self::new(project, bank, sample_rate, mode, max_tail_secs);
         // The span is the loop region, so notes past its end never start; blocks end on it, so it never wraps.
         o.r.looping = span.is_some();
+        o.r.markers = span.is_none();
         o.r.set_loop(span);
         o.r.seek(span.map_or(0.0, |(start, _)| f64::from(start)));
         o.r.play();
@@ -214,7 +215,8 @@ impl Offline {
                     (_, Some(end)) if self.body < MAX_RENDER_FRAMES => ((end - self.r.pos) / self.r.ticks_per_sample(self.r.block_tempo()) - 1e-6).ceil(),
                     _ => 0.0,
                 };
-                if left < 1.0 {
+                // (A stop marker may have ended it first.)
+                if left < 1.0 || !self.r.playing {
                     self.r.playing = false;
                     // Nothing played (an empty song): nothing rings out either.
                     if self.body == 0 {

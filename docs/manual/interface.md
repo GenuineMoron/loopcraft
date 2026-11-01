@@ -104,7 +104,7 @@ the size of the app window. Drag the divider between them to resize the column.
   shortcut) shows a hidden window, brings a covered one to the front, and hides the one in front.
 - A window's title bar carries its own tools (the playlist's and piano roll's editing tools, the
   channel rack's group filter, swing, pattern length and graph editor), then its title, which says
-  what it shows ("Playlist – Arrangement › Pattern 1 ›").
+  what it shows ("Playlist – Arrangement 1 › Pattern 1 ›": the arrangement it shows and the pattern it places).
 - **View ▸ Dock all windows** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>) puts the desk back as
   it starts out in the layout you use (tiled, every window docked; or as windows, the playlist
   maximised and the rack floating), the tool windows and the piano roll closed (<kbd>F7</kbd> opens it again).

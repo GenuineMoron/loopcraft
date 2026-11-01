@@ -430,7 +430,7 @@ fn transport(s: &mut Session, play: Option<bool>) -> Result<Value> {
 
 fn transport_seek(s: &mut Session, p: &Value) -> Result<Value> {
     let tick = need(p, "tick")?.clamp(0.0, f64::from(MAX_TICK));
-    s.with_renderer(|r| r.seek(tick));
+    s.with_renderer(|r| r.jump(tick));
     Ok(Value::Null)
 }
 
@@ -492,7 +492,9 @@ pub(crate) fn remove_channels(s: &mut Session, gone: &[u32]) {
     for ch in &mut project.channels {
         ch.settings.layer.retain(|child| !gone.contains(child));
     }
-    project.clips.retain(|c| !matches!(c.source, ClipSource::Audio { channel } if gone.contains(&channel)));
+    for clips in project.clip_lists() {
+        clips.retain(|c| !matches!(c.source, ClipSource::Audio { channel } if gone.contains(&channel)));
+    }
     let named = |target: &Target| match target {
         Target::ChannelVolume { channel }
         | Target::ChannelPan { channel }
@@ -965,9 +967,9 @@ fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
 
 // ---- more pattern commands ----
 
-/// Rewrites pattern clips after patterns moved: `map(old index) -> new index`.
+/// Rewrites the pattern clips of every arrangement after patterns moved: `map(old index) -> new index`.
 fn remap_clips(project: &mut Project, map: impl Fn(usize) -> usize) {
-    for clip in &mut project.clips {
+    for clip in project.clip_lists().flatten() {
         if let ClipSource::Pattern { index } = &mut clip.source {
             *index = map(*index);
         }
@@ -1299,8 +1301,10 @@ fn automation_remove(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(missing("automation clip", i));
     }
     project.automation.remove(i);
-    project.clips.retain(|c| c.source != ClipSource::Automation { index: i });
-    for clip in &mut project.clips {
+    for clips in project.clip_lists() {
+        clips.retain(|c| c.source != ClipSource::Automation { index: i });
+    }
+    for clip in project.clip_lists().flatten() {
         if let ClipSource::Automation { index } = &mut clip.source
             && *index > i
         {

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub mod arrange;
+mod arrangements;
 mod audiochain;
 pub mod audioedit;
 pub mod autoedit;
@@ -67,6 +68,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         commands::CORE,
         autosave::COMMANDS,
         arrange::COMMANDS,
+        arrangements::COMMANDS,
         clips::COMMANDS,
         presets::COMMANDS,
         recording::COMMANDS,

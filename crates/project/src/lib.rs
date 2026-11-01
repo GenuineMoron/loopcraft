@@ -23,7 +23,7 @@ pub use plugins::{
     imager, lofi, loudness, maximizer, multiband, osc3, parametric_eq, peak_controller, pitch_shifter, sampler, shaper, slicer, soundfont, strings, stutter,
     tone_gen, tuner, vocoder, wavetable,
 };
-pub use sanitise::{CLIP_GAIN_DB, MAX_EFFECTS, MAX_INSERTS, MAX_LINKS, MAX_PATH, MAX_POINTS, MAX_TICK, MAX_TRACKS, VERSION};
+pub use sanitise::{CLIP_GAIN_DB, MAX_ARRANGEMENTS, MAX_EFFECTS, MAX_INSERTS, MAX_LINKS, MAX_PATH, MAX_POINTS, MAX_TICK, MAX_TRACKS, VERSION};
 pub use settings::{ARPS, ChannelSettings, DIVISIONS, Setting, division};
 
 /// Ticks per quarter note.
@@ -278,6 +278,30 @@ pub enum MarkerKind {
     End,
     /// The time signature changes here, to the marker's `numerator`/`denominator` ([`Project::bars`]).
     Signature,
+    /// Playback that reaches it goes on at the marker's `to` ([`Project::jumps`] can hold it to the next beat or bar).
+    Jump,
+    /// Playback stops here and starts from here the next time.
+    Pause,
+    /// Playback stops here and goes back to the start, as Stop does.
+    Stop,
+    /// Recording starts here while the song plays.
+    Record,
+    /// Playback passes over what lies between here and the next marker.
+    Skip,
+}
+
+impl MarkerKind {
+    /// What the marker does to song playback, in the words its menu uses.
+    pub const ACTIONS: [(MarkerKind, &str); 8] = [
+        (MarkerKind::Plain, "Marker"),
+        (MarkerKind::Loop, "Loop back from here"),
+        (MarkerKind::End, "End the song here"),
+        (MarkerKind::Jump, "Jump to another marker"),
+        (MarkerKind::Pause, "Pause here"),
+        (MarkerKind::Stop, "Stop here"),
+        (MarkerKind::Record, "Start recording"),
+        (MarkerKind::Skip, "Skip to the next marker"),
+    ];
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -291,6 +315,9 @@ pub struct Marker {
     pub numerator: u32,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub denominator: u32,
+    /// Where a [`MarkerKind::Jump`] marker sends playback; 0 on every other.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub to: Tick,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -634,6 +661,34 @@ impl Default for Insert {
     }
 }
 
+/// One version of the song: playlist tracks, clips and markers of its own over the patterns,
+/// channels, automation clips and mixer every arrangement shares. The current one is the one the
+/// playlist shows and the song plays and exports: what it holds is in [`Project::tracks`],
+/// [`Project::clips`] and [`Project::markers`], and its place in [`Project::arrangements`] keeps
+/// only its name ([`Project::switch_arrangement`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Arrangement {
+    pub name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<Track>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<Clip>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+}
+
+impl Arrangement {
+    /// An empty arrangement with the tracks a new project has.
+    pub fn new(name: String) -> Self {
+        Arrangement { name, tracks: vec![Track::default(); DEFAULT_TRACKS], ..Arrangement::default() }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.tracks.is_empty() && self.clips.is_empty() && self.markers.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Project {
@@ -665,6 +720,13 @@ pub struct Project {
     /// MIDI remote control: which controller moves which parameter. Kept with the project, as the
     /// targets are its channels and mixer tracks.
     pub controllers: Vec<ControllerLink>,
+    /// Every arrangement of the song, in the playlist's order; at least one. A file from before
+    /// there were several loads as one.
+    pub arrangements: Vec<Arrangement>,
+    /// The place of the current arrangement in `arrangements`.
+    pub arrangement: usize,
+    /// The line a jump in song playback waits for: a jump marker's, and one asked for while the song plays.
+    pub jumps: perform::Quantize,
 }
 
 /// The note values a beat can be: whole, half, quarter, eighth, sixteenth, thirty-second.
@@ -694,6 +756,9 @@ impl Default for Project {
             info: ProjectInfo::default(),
             mixer: vec![Insert::default(); DEFAULT_INSERTS],
             controllers: Vec::new(),
+            arrangements: vec![Arrangement { name: "Arrangement 1".into(), ..Arrangement::default() }],
+            arrangement: 0,
+            jumps: perform::Quantize::None,
         };
         for (i, (name, kind)) in [("Kick", 0.0), ("Clap", 2.0), ("Hat", 3.0), ("Snare", 1.0)].into_iter().enumerate() {
             let mut plugin = Plugin::new(PluginKind::DrumSynth);
@@ -756,6 +821,48 @@ impl Project {
         Some((self.markers.iter().map(|m| m.tick).filter(|at| *at < end).max().unwrap_or(0), end))
     }
 
+    /// Swaps the playlist's tracks, clips and markers with what arrangement `i` keeps.
+    fn swap_playlist(&mut self, i: usize) {
+        if let Some(a) = self.arrangements.get_mut(i) {
+            std::mem::swap(&mut self.tracks, &mut a.tracks);
+            std::mem::swap(&mut self.clips, &mut a.clips);
+            std::mem::swap(&mut self.markers, &mut a.markers);
+        }
+    }
+
+    /// Makes arrangement `i` the current one: the playlist leaves what it holds with the one it
+    /// showed and takes what `i` holds. False when there is no arrangement `i`.
+    pub fn switch_arrangement(&mut self, i: usize) -> bool {
+        if i >= self.arrangements.len() {
+            return false;
+        }
+        self.swap_playlist(self.arrangement);
+        self.swap_playlist(i);
+        self.arrangement = i;
+        true
+    }
+
+    /// Arrangement `i` with all it holds, wherever that is kept.
+    pub fn arrangement_at(&self, i: usize) -> Option<Arrangement> {
+        let kept = self.arrangements.get(i)?;
+        Some(if i == self.arrangement {
+            Arrangement { name: kept.name.clone(), tracks: self.tracks.clone(), clips: self.clips.clone(), markers: self.markers.clone() }
+        } else {
+            kept.clone()
+        })
+    }
+
+    /// The playlist clips of every arrangement.
+    pub fn all_clips(&self) -> impl Iterator<Item = &Clip> {
+        self.clips.iter().chain(self.arrangements.iter().flat_map(|a| &a.clips))
+    }
+
+    /// The clip list of every arrangement, for what follows a pattern, channel or automation clip
+    /// wherever it is played.
+    pub fn clip_lists(&mut self) -> impl Iterator<Item = &mut Vec<Clip>> {
+        std::iter::once(&mut self.clips).chain(self.arrangements.iter_mut().map(|a| &mut a.clips))
+    }
+
     /// Whether a channel is audible given every channel's mute and solo state.
     pub fn channel_audible(&self, index: usize) -> bool {
         let any_solo = self.channels.iter().any(|c| c.solo);
@@ -778,6 +885,39 @@ mod tests {
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
         assert_eq!(p.channels.iter().map(|c| c.id).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn arrangements_keep_their_own_playlist_and_share_the_rest() {
+        let mut p = Project::default();
+        let clip =
+            Clip { track: 0, start: 0, len: 96, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: AudioProps::default() };
+        p.clips.push(clip.clone());
+        p.markers.push(Marker { tick: 384, name: "Verse".into(), ..Marker::default() });
+        p.arrangements.push(Arrangement::new("Radio edit".into()));
+        assert!(p.switch_arrangement(1) && !p.switch_arrangement(2));
+        assert_eq!((p.arrangement, p.clips.len(), p.markers.len(), p.tracks.len()), (1, 0, 0, DEFAULT_TRACKS));
+        assert_eq!(p.arrangements[1], Arrangement { name: "Radio edit".into(), ..Arrangement::default() }, "the shown one's place keeps its name only");
+        assert_eq!(p.all_clips().count(), 1, "the other one's clip is still the project's");
+        for clips in p.clip_lists() {
+            clips.retain(|c| c.source != ClipSource::Pattern { index: 0 });
+        }
+        p.switch_arrangement(0);
+        assert_eq!((p.clips.len(), p.markers[0].name.as_str()), (0, "Verse"));
+        assert_eq!(p.arrangement_at(0).map(|a| a.markers.len()), Some(1));
+        // It saves and loads as it is, and the sanitiser has nothing to say about it.
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), p);
+        assert!(p.clone().sanitise().is_empty());
+    }
+
+    #[test]
+    fn a_file_from_before_arrangements_loads_as_one() {
+        let p: Project =
+            serde_json::from_str(r#"{"version": 2, "clips": [{"track": 0, "start": 0, "len": 96, "source": {"type": "pattern", "index": 0}}]}"#).unwrap();
+        assert_eq!((p.arrangements.len(), p.arrangement, p.clips.len()), (1, 0, 1));
+        assert_eq!((p.arrangements[0].name.as_str(), p.jumps), ("Arrangement 1", perform::Quantize::None));
+        assert!(p.clone().sanitise().is_empty());
     }
 
     #[test]

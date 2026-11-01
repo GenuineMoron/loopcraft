@@ -375,7 +375,7 @@ fn purge_audio(s: &mut Session, _: &Value) -> Result<Value> {
         .iter()
         .filter(|c| c.plugin.kind == loopcraft_project::PluginKind::Sampler)
         .filter(|c| !project.patterns.iter().any(|pat| pat.notes.get(&c.id).is_some_and(|n| !n.is_empty())))
-        .filter(|c| !project.clips.iter().any(|clip| clip.source == ClipSource::Audio { channel: c.id }))
+        .filter(|c| !project.all_clips().any(|clip| clip.source == ClipSource::Audio { channel: c.id }))
         .map(|c| c.id)
         .collect();
     crate::commands::remove_channels(s, &unused);
