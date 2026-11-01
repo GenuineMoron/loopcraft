@@ -84,6 +84,8 @@ pub enum FileDialog {
     ExportFlac,
     ExportMp3,
     ExportOgg,
+    /// A folder to look for installed plugins in.
+    PluginFolder,
     ExportZip,
     OpenZip,
     /// A mixer track state (`.loopmix`) to write, and one to read.
