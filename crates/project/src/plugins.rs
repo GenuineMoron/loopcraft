@@ -1,5 +1,6 @@
 //! Built-in instruments and effects as parameter tables.
 
+use crate::hosted::Hosted;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1122,9 +1123,15 @@ pub enum PluginKind {
     ToneGen,
     PeakController,
     DrumPads,
+    /// An instrument of another maker's, installed on the computer ([`Plugin::hosted`]).
+    HostedInstrument,
+    /// An effect of another maker's, installed on the computer ([`Plugin::hosted`]).
+    HostedEffect,
 }
 
 impl PluginKind {
+    /// The kinds LoopCraft has of its own: what its pickers list and its commands make by id. The
+    /// hosted kinds are not among them: each is whichever installed plugin [`Plugin::hosted`] names.
     pub const ALL: &'static [PluginKind] = &[
         PluginKind::Sampler,
         PluginKind::TripleOsc,
@@ -1197,6 +1204,7 @@ impl PluginKind {
                 | Strings
                 | ToneGen
                 | DrumPads
+                | HostedInstrument
         )
     }
 
@@ -1262,6 +1270,8 @@ impl PluginKind {
             PluginKind::ToneGen => "Noise & Tone",
             PluginKind::PeakController => "Peak Controller",
             PluginKind::DrumPads => "Drum Pads",
+            PluginKind::HostedInstrument => "Instrument plugin",
+            PluginKind::HostedEffect => "Effect plugin",
         }
     }
 
@@ -1317,6 +1327,8 @@ impl PluginKind {
             PluginKind::ToneGen => "tone-gen",
             PluginKind::PeakController => "peak-controller",
             PluginKind::DrumPads => "drum-pads",
+            PluginKind::HostedInstrument => "hosted-instrument",
+            PluginKind::HostedEffect => "hosted-effect",
         }
     }
 
@@ -1375,6 +1387,8 @@ impl PluginKind {
             PluginKind::ToneGen => TONE_GEN,
             PluginKind::PeakController => PEAK_CONTROLLER,
             PluginKind::DrumPads => DRUM_PADS,
+            // A hosted plugin's parameters are its own, asked of it while it is loaded.
+            PluginKind::HostedInstrument | PluginKind::HostedEffect => &[],
         }
     }
 
@@ -1420,11 +1434,25 @@ pub struct Plugin {
     /// Every other kind has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub samples: Vec<String>,
+    /// The hosted kinds: which installed plugin this is. Every other kind has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosted: Option<Box<Hosted>>,
 }
 
 impl Plugin {
     pub fn new(kind: PluginKind) -> Self {
-        Plugin { kind, params: kind.params().iter().map(|d| d.default).collect(), sample: String::new(), samples: Vec::new() }
+        Plugin { kind, params: kind.params().iter().map(|d| d.default).collect(), sample: String::new(), samples: Vec::new(), hosted: None }
+    }
+
+    /// The installed plugin `hosted`, as an instrument or as an effect.
+    pub fn of_hosted(hosted: Hosted, instrument: bool) -> Self {
+        let kind = if instrument { PluginKind::HostedInstrument } else { PluginKind::HostedEffect };
+        Plugin { hosted: Some(Box::new(hosted)), ..Plugin::new(kind) }
+    }
+
+    /// What to call it: the installed plugin's own name, or the kind's.
+    pub fn name(&self) -> &str {
+        self.hosted.as_deref().map_or(self.kind.label(), |h| h.name.as_str())
     }
 
     /// Every file the plugin plays: [`Plugin::sample`] of a kind that takes one, and the pads' of the Drum Pads.

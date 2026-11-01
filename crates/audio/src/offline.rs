@@ -9,7 +9,7 @@ use loopcraft_project::{EffectSlot, Project, Tick};
 
 use crate::fx::{FxChain, latency};
 use crate::more::Song;
-use crate::{Impulses, MAX_RENDER_FRAMES, PlayMode, Renderer, SampleBank};
+use crate::{Hosts, Impulses, MAX_RENDER_FRAMES, PlayMode, Renderer, SampleBank};
 
 const BLOCK: usize = 1024;
 
@@ -23,6 +23,7 @@ pub struct FxRender {
     slots: Vec<EffectSlot>,
     chain: FxChain,
     impulses: Impulses,
+    hosts: Hosts,
     input: AudioBuffer,
     /// The sound so far, per side.
     out: [Vec<f32>; 2],
@@ -50,6 +51,7 @@ impl FxRender {
         FxRender {
             chain: FxChain::new(&slots, sr),
             impulses: Impulses::build(&project, sr, &Impulses::default()),
+            hosts: Hosts::build(&project, sr, &Hosts::default()),
             total: input.frames().saturating_add(late).saturating_add(tail).min(MAX_RENDER_FRAMES),
             slots,
             input,
@@ -83,7 +85,7 @@ impl FxRender {
                 (*l, *r) = (side(0, self.fed + i).unwrap_or(0.0), side(1, self.fed + i).unwrap_or(0.0));
             }
             let (l, r) = (&mut l[..n], &mut r[..n]);
-            self.chain.process_at(&self.slots, l, r, &key, &self.impulses, sr, self.tempo, Song::default());
+            self.chain.process_at(&self.slots, l, r, &key, &self.impulses, &self.hosts, sr, self.tempo, Song::default());
             let cut = self.late.min(n);
             self.late -= cut;
             for (side, block) in self.out.iter_mut().zip([&*l, &*r]) {

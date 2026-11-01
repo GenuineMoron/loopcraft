@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::hosted::{MAX_NAME, MAX_STATE};
 use crate::{
     BEAT_UNITS, CLIP_FINE, CLIP_STRETCH, CLIP_TRANSPOSE, Channel, ChannelSettings, ClipSource, LFO_BEAT_RANGE, LFO_HZ_RANGE, MAX_PATTERN_BARS, MAX_STEPS,
     PITCH_BEND, PITCH_RANGE,
@@ -85,6 +86,27 @@ impl Report {
         let pads = if plugin.kind == PluginKind::DrumPads { crate::drum_pads::PADS } else { 0 };
         let named = plugin.samples.iter().take(pads).rposition(|path| !path.is_empty()).map_or(0, |last| last + 1);
         self.cap(&mut plugin.samples, named, "a pad file that belongs to no pad was dropped");
+        let hosts = matches!(plugin.kind, PluginKind::HostedInstrument | PluginKind::HostedEffect);
+        if !hosts && plugin.hosted.take().is_some() {
+            self.say("a built-in plugin that also named an installed one was left built-in", 1);
+        }
+        if let Some(hosted) = plugin.hosted.as_deref_mut() {
+            if hosted.path.len() > MAX_PATH {
+                hosted.path.clear();
+                self.say("a plugin file path too long to be one was dropped", 1);
+            }
+            for text in [&mut hosted.id, &mut hosted.name, &mut hosted.vendor] {
+                if text.len() > MAX_NAME {
+                    let cut = (0..=MAX_NAME).rev().find(|&at| text.is_char_boundary(at)).unwrap_or(0);
+                    text.truncate(cut);
+                    self.say("a plugin's id, name or vendor too long to be one was shortened", 1);
+                }
+            }
+            if hosted.state.len() > MAX_STATE {
+                hosted.state.clear();
+                self.say("a plugin's saved state past the most a project keeps was dropped: it starts from its defaults", 1);
+            }
+        }
     }
 
     fn settings(&mut self, settings: &mut ChannelSettings) {
@@ -237,6 +259,8 @@ impl Project {
         }
         r.mixer(&mut self.mixer);
         r.channels(&mut self.channels, self.mixer.len());
+        let given = self.give_uids();
+        r.say("a hosted plugin without a copy of its own got one", given);
         let ids: BTreeSet<u32> = self.channels.iter().map(|c| c.id).collect();
         r.patterns(&mut self.patterns, &ids);
         r.cap(&mut self.tracks, MAX_TRACKS, "a playlist track past the most a project holds was dropped");

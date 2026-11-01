@@ -9,7 +9,8 @@ type Outcome = Result<(), String>;
 
 /// Dependency layers: a crate may depend only on crates in lower layers, and nothing below the UI
 /// layer may touch a windowing, dialog or audio-device crate.
-const LAYERS: &[(&str, u8)] = &[("dsp", 0), ("midi", 0), ("project", 1), ("audio", 2), ("audiofile", 2), ("engine", 3), ("automation", 4), ("ui-egui", 5)];
+const LAYERS: &[(&str, u8)] =
+    &[("dsp", 0), ("midi", 0), ("project", 1), ("audio", 2), ("audiofile", 2), ("engine", 3), ("automation", 4), ("plugins", 4), ("ui-egui", 5)];
 const UI_ONLY: &[&str] = &["egui", "eframe", "winit", "rfd", "cpal", "wgpu"];
 const UI_LAYER: u8 = 5;
 /// Crates that must build for the web.

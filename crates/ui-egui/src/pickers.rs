@@ -343,7 +343,8 @@ fn overlay(app: &mut LoopcraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Every instrument and effect on offer as a key, by category, the favourites first. Returns the command that adds the one clicked.
+/// Every instrument and effect on offer as a key, by category, the favourites first, then the
+/// plugins installed on the computer. Returns the command that adds the one clicked.
 fn plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, query: &str) -> Option<(&'static str, Value)> {
     let track = mixer::insert_name(&app.session, app.session.insert);
     let columns = (((area.width() - 10.0 + GAP) / (CELL.x + GAP)) as usize).max(1);
@@ -352,44 +353,60 @@ fn plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, query: &str) -> Opti
     // the window that opens is not to take it too).
     let mut first = None;
     let offered = loopcraft_engine::workspace::visible_kinds();
+    let installed = loopcraft_engine::hosting::installed_plugins();
+    let insert = app.session.insert;
+    // Each section: its title, its lamp, and its keys (automation id, label, hint, command and what it is given).
+    type Key = (String, String, String, &'static str, Value);
+    let mut sections: Vec<(&str, Color32, Vec<Key>)> = Vec::new();
+    for (title, generators, command, lamp) in [("Instruments", true, "channel.add", t::LED()), ("Effects", false, "mixer.addEffect", t::ACCENT())] {
+        let keys = offered.iter().filter(|k| k.is_generator() == generators && k.label().to_lowercase().contains(query)).map(|kind| {
+            let hint =
+                if generators { format!("Add {} as a channel", kind.label()) } else { format!("Add {} to the selected mixer track ({track})", kind.label()) };
+            (format!("picker.plugin.{}", kind.id()), workspace::kind_label(*kind).into_owned(), hint, command, json!({"kind": kind.id()}))
+        });
+        sections.push((title, lamp, keys.collect()));
+    }
+    for (title, instruments, lamp) in [("Installed instruments", true, t::LED()), ("Installed effects", false, t::ACCENT())] {
+        let keys = installed
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.instrument == instruments && (f.name.to_lowercase().contains(query) || f.vendor.to_lowercase().contains(query)));
+        let keys = keys.map(|(n, f)| {
+            let made = if f.vendor.is_empty() { String::new() } else { format!(" by {}", f.vendor) };
+            let hint = if instruments {
+                format!("Add {}{made} ({}) as a channel", f.name, f.format.label())
+            } else {
+                format!("Add {}{made} ({}) to the selected mixer track ({track})", f.name, f.format.label())
+            };
+            (format!("picker.installed.{n}"), f.name.clone(), hint, "plugin.addInstalled", json!({"plugin": n, "insert": insert}))
+        });
+        sections.push((title, lamp, keys.collect()));
+    }
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt("picker.plugins"));
     ui.set_clip_rect(area);
     egui::ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
         let mut found = false;
-        for (title, generators, command, lamp) in [("Instruments", true, "channel.add", t::LED()), ("Effects", false, "mixer.addEffect", t::ACCENT())] {
-            let kinds: Vec<PluginKind> =
-                offered.iter().copied().filter(|k| k.is_generator() == generators && k.label().to_lowercase().contains(query)).collect();
-            let Some(top) = kinds.first() else { continue };
-            first.get_or_insert((command, json!({"kind": top.id()})));
+        for (title, lamp, keys) in sections {
+            let Some((_, _, _, command, params)) = keys.first() else { continue };
+            first.get_or_insert((*command, params.clone()));
             found = true;
-            let rows = kinds.len().div_ceil(columns);
+            let rows = keys.len().div_ceil(columns);
             let (block, _) = ui.allocate_exact_size(vec2(ui.available_width(), LINE + rows as f32 * (CELL.y + GAP) + 8.0), Sense::hover());
             let p = ui.painter();
             p.text(block.left_top() + vec2(2.0, LINE / 2.0), Align2::LEFT_CENTER, title.to_uppercase(), t::display(11.5), t::TEXT_DIM());
-            for (n, kind) in kinds.into_iter().enumerate() {
+            for (n, (id, label, hint, command, params)) in keys.into_iter().enumerate() {
                 let at = block.min + vec2((n % columns) as f32 * (CELL.x + GAP), LINE + (n / columns) as f32 * (CELL.y + GAP));
                 let cell = Rect::from_min_size(at, CELL);
                 if !ui.is_rect_visible(cell) {
                     continue;
                 }
-                let hint = if generators {
-                    format!("Add {} as a channel", kind.label())
-                } else {
-                    format!("Add {} to the selected mixer track ({track})", kind.label())
-                };
-                let resp = widgets::hit(app, ui, &format!("picker.plugin.{}", kind.id()), cell, Sense::click(), &hint);
+                let resp = widgets::hit(app, ui, &id, cell, Sense::click(), &hint);
                 widgets::button_face(p, cell, &resp, t::BUTTON(), false);
                 let down = vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 });
                 widgets::light(p, cell.left_center() + vec2(13.0, 0.0) + down, 3.0, lamp, true);
-                widgets::label(
-                    p,
-                    Rect::from_min_max(cell.min + vec2(26.0, 0.0), cell.max - vec2(6.0, 0.0)).translate(down),
-                    &workspace::kind_label(kind),
-                    12.5,
-                    t::TEXT(),
-                );
+                widgets::label(p, Rect::from_min_max(cell.min + vec2(26.0, 0.0), cell.max - vec2(6.0, 0.0)).translate(down), &label, 12.5, t::TEXT());
                 if resp.clicked() {
-                    picked = Some((command, json!({"kind": kind.id()})));
+                    picked = Some((command, params));
                 }
             }
         }
@@ -521,6 +538,30 @@ mod tests {
     fn run(h: &mut egui_kittest::Harness<'_, LoopcraftApp>, id: &str, p: Value) {
         h.state_mut().session.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
         h.run_steps(3);
+    }
+
+    #[test]
+    fn an_installed_plugin_is_picked_like_a_built_in_one_and_its_window_offers_its_editor() {
+        use loopcraft_engine::hosting::{Found, set_installed};
+        let keys = Found {
+            format: loopcraft_project::Format::Clap,
+            path: "c:/plugins/maker.clap".into(),
+            id: "maker.keys".into(),
+            name: "Keys".into(),
+            vendor: "Maker".into(),
+            instrument: true,
+        };
+        set_installed(vec![keys]);
+        let mut h = harness();
+        run(&mut h, "view.pluginPicker", json!({"search": "keys"}));
+        click(&mut h, "picker.installed.0");
+        let session = &h.state().session;
+        let added = session.project.channels.last().unwrap();
+        assert_eq!((added.plugin.kind, added.plugin.name(), session.view.tools.picker), (PluginKind::HostedInstrument, "Keys", None));
+        // Its window opened on what it is; this build loads no plugins, and says so when asked for the editor.
+        let button = h.state().last_widgets.iter().find(|(id, _)| id.starts_with("plugin.") && id.ends_with(".editor")).map(|(id, _)| id.clone()).unwrap();
+        click(&mut h, &button);
+        assert!(h.state().status.contains("not loaded"), "{}", h.state().status);
     }
 
     #[test]

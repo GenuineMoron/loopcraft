@@ -22,7 +22,9 @@ path, and fix a crash before building on top of it. Full standard:
 - **No panicking shortcuts in non-test code:** no `unwrap()`, `expect()`, `panic!`, `unreachable!`,
   `todo!` or `unimplemented!`. Use `?`, `ok_or(..)?`, `let … else`, `if let`, or `unwrap_or*` where a
   fallback is genuinely correct. Unfinished features return an error that says so.
-- **No `unsafe`** (`unsafe_code = "forbid"` for the workspace).
+- **No `unsafe`** (`unsafe_code = "forbid"` for the workspace), except in `crates/plugins`, the host for
+  installed plugins: another maker's compiled code has only a C interface. Every call it makes into a
+  plugin runs under its crash guard, and no other crate may use `unsafe` through it.
 - **Every input-derived number is hostile.** Use `get()` instead of `[i]` when the position comes from a
   file, a user, an agent or arithmetic on those; use checked or saturating arithmetic for ticks, lengths
   and counts; guard division by zero; cap allocations sized by input (see `MAX_FRAMES` in `audiofile`).

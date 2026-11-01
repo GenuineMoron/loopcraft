@@ -12,7 +12,7 @@ rust-version = "1.95"
 repository = "https://github.com/storytold/loopcraft"
 
 [workspace.dependencies]
-# internal (layer order: dsp < project < audio, audiofile < engine < automation < ui-egui)
+# internal (layer order: dsp < project < audio, audiofile < engine < automation, plugins < ui-egui)
 loopcraft-dsp = { path = "crates/dsp" }
 loopcraft-midi = { path = "crates/midi" }
 loopcraft-project = { path = "crates/project" }
@@ -20,6 +20,7 @@ loopcraft-audio = { path = "crates/audio" }
 loopcraft-audiofile = { path = "crates/audiofile" }
 loopcraft-engine = { path = "crates/engine" }
 loopcraft-automation = { path = "crates/automation" }
+loopcraft-plugins = { path = "crates/plugins" }
 loopcraft-ui-egui = { path = "crates/ui-egui" }
 
 serde = { version = "1", features = ["derive"] }

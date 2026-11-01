@@ -85,6 +85,7 @@ impl Session {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
+        crate::hosting::store_states(self);
         let json = serde_json::to_vec(&*self.project).map_err(|e| Error::Io(e.to_string()))?;
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &path)).map_err(io)?;

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use loopcraft_dsp::{AudioBuffer, Onset, SoundFont, db_to_gain, note_hz, pan_gains};
-use loopcraft_project::{Bars, Channel, Clip, ClipSource, PPQ, Project, STEP, Section, Target, Tick};
+use loopcraft_project::{Bars, Channel, Clip, ClipSource, PPQ, PluginKind, Project, STEP, Section, Target, Tick};
 
 use channel::{Event, MAX_EVENTS, Played};
 
@@ -18,6 +18,7 @@ pub mod channel;
 mod cost;
 mod fx;
 mod granular;
+pub mod hosted;
 mod impulse;
 mod lofi;
 mod meter;
@@ -37,6 +38,8 @@ mod voice;
 mod wavetable;
 
 use fx::FxChain;
+pub use hosted::Hosts;
+use hosted::Note;
 pub use impulse::Impulses;
 pub use monitor::{MonitorRing, RING_FRAMES};
 pub use offline::{FxRender, Offline};
@@ -192,6 +195,26 @@ pub struct Renderer {
     /// The master pitch as a speed where the last block ended: a change glides there from it
     /// over the next block, so held notes bend without a step.
     pitch: f32,
+    /// The loaded copies of the project's installed plugins ([`hosted`]).
+    hosts: Arc<Hosts>,
+    /// The notes of hosted instruments, from when they are started to when they end.
+    pending: Vec<Pending>,
+    /// Block scratch of the hosted instruments: one channel's notes and its sound.
+    notes: Vec<Note>,
+    hosted_out: [Vec<f32>; 2],
+}
+
+/// A note of a hosted instrument: where it starts and how long it is held, in frames from the
+/// start of the next block (it started before that while `started`; a held note's gate is infinite).
+#[derive(Clone, Copy)]
+struct Pending {
+    channel: usize,
+    key: u8,
+    vel: f32,
+    on: f64,
+    gate: f64,
+    started: bool,
+    ended: bool,
 }
 
 /// How hard the audio thread works: the time a block took to render over the time it plays for
@@ -265,6 +288,10 @@ impl Renderer {
             perform: perform::Perform::default(),
             lane: 0,
             pitch: project.master_ratio(),
+            hosts: Arc::new(Hosts::build(&project, sample_rate, &Hosts::default())),
+            pending: Vec::with_capacity(MAX_VOICES),
+            notes: Vec::with_capacity(MAX_VOICES),
+            hosted_out: [Vec::new(), Vec::new()],
         };
         // As for any project it is given later: its effect chains and scratch are made here.
         let staged = renderer.basis().stage(project);
@@ -335,6 +362,17 @@ impl Renderer {
 
     pub fn impulses(&self) -> Arc<Impulses> {
         self.impulses.clone()
+    }
+
+    /// The loaded copies of the project's installed plugins it plays.
+    pub fn hosts(&self) -> Arc<Hosts> {
+        self.hosts.clone()
+    }
+
+    /// Swaps in the loaded plugins and returns those it played before, for the caller to drop
+    /// after it has let go of the renderer.
+    pub fn set_hosts(&mut self, hosts: Arc<Hosts>) -> Arc<Hosts> {
+        std::mem::replace(&mut self.hosts, hosts)
     }
 
     /// Swaps in the impulse responses, unless they were made for another sample rate, and returns
@@ -428,6 +466,10 @@ impl Renderer {
         for v in &mut self.voices {
             v.release(true);
         }
+        self.pending.retain_mut(|p| {
+            p.gate = (-p.on).max(0.0);
+            p.started
+        });
     }
 
     /// Auditions `audio` from its start, straight to the output; `None` stops it. Returns the
@@ -454,6 +496,9 @@ impl Renderer {
     }
 
     pub fn note_off(&mut self, channel: usize, key: u8) {
+        for p in self.pending.iter_mut().filter(|p| p.channel == channel && p.key == key && p.gate.is_infinite()) {
+            p.gate = (-p.on).max(0.0);
+        }
         let played = Some((channel, key));
         // What its arpeggio and echoes had still to play goes with it.
         self.retain_voices(|v| v.played != played || v.delay == 0);
@@ -595,7 +640,15 @@ impl Renderer {
     /// shortcut: a voice holds one glide, so of several legato notes scheduled at once (echoes
     /// longer than their spacing) only the last one's is heard.
     fn start(&mut self, channels: &[Channel], e: &Event, at: usize, gate: f64, played: Option<(usize, u8)>, seed: u32) {
-        let Some(s) = channels.get(e.channel).map(|ch| &ch.settings) else { return };
+        let Some(ch) = channels.get(e.channel) else { return };
+        // A hosted instrument plays its notes itself: they wait for its block.
+        if ch.plugin.kind == PluginKind::HostedInstrument {
+            if self.pending.len() < MAX_VOICES {
+                self.pending.push(Pending { channel: e.channel, key: e.key, vel: e.vel, on: at as f64, gate: gate.max(0.0), started: false, ended: false });
+            }
+            return;
+        }
+        let s = &ch.settings;
         let held = |v: &&mut Voice| v.channel == e.channel && v.held_at(at);
         if s.mono()
             && s.porta() > 0.0
@@ -894,6 +947,78 @@ impl Renderer {
         self.load.allocations = self.load.allocations.saturating_add(allocations);
     }
 
+    /// Plays the block of each hosted instrument into its mixer track: the notes that start and end
+    /// in it, at their frames, then what it rings on with. One whose copy is busy (its editor holds
+    /// it) or not loaded sits the block out; the notes it missed reach it at the start of the next.
+    fn play_hosted(&mut self, channels: &[Channel], frames: usize, inserts: usize) {
+        let span = frames as f64;
+        for (index, ch) in channels.iter().enumerate().filter(|(_, ch)| ch.plugin.kind == PluginKind::HostedInstrument) {
+            self.notes.clear();
+            for p in self.pending.iter().filter(|p| p.channel == index) {
+                if !p.started && p.on < span {
+                    self.notes.push(Note { at: p.on.max(0.0) as u32, key: p.key, vel: p.vel.clamp(0.0, 1.0) });
+                }
+                if p.on + p.gate < span {
+                    self.notes.push(Note { at: (p.on + p.gate).max(0.0) as u32, key: p.key, vel: 0.0 });
+                }
+            }
+            // In the order they sound; at one frame a note ends before the next one starts.
+            self.notes.sort_unstable_by(|a, b| a.at.cmp(&b.at).then((a.vel > 0.0).cmp(&(b.vel > 0.0))));
+            let shared = ch.plugin.hosted.as_deref().and_then(|h| self.hosts.get(h.uid));
+            let played = match shared.map(|shared| shared.try_lock()) {
+                Some(Ok(mut plugin)) => {
+                    let [l, r] = &mut self.hosted_out;
+                    for side in [&mut *l, &mut *r] {
+                        side.clear();
+                        side.resize(frames, 0.0);
+                    }
+                    // In blocks no longer than a plugin is told to expect, each with its own notes.
+                    for start in (0..frames).step_by(hosted::MAX_BLOCK) {
+                        let end = (start + hosted::MAX_BLOCK).min(frames);
+                        let (from, to) = (start as u32, end as u32);
+                        let first = self.notes.partition_point(|n| n.at < from);
+                        let count = self.notes.get(first..).map_or(0, |rest| rest.partition_point(|n| n.at < to));
+                        for n in self.notes.iter_mut().skip(first).take(count) {
+                            n.at -= from;
+                        }
+                        let (Some(bl), Some(br), Some(notes)) = (l.get_mut(start..end), r.get_mut(start..end), self.notes.get(first..first + count)) else {
+                            break;
+                        };
+                        plugin.process(notes, bl, br);
+                    }
+                    true
+                }
+                Some(Err(_)) => false,
+                None => true,
+            };
+            if played {
+                for p in self.pending.iter_mut().filter(|p| p.channel == index) {
+                    p.started |= p.on < span;
+                    p.ended = p.started && p.on + p.gate < span;
+                }
+                let (pl, pr) = pan_gains(ch.pan);
+                let gain = ch.volume.clamp(0.0, 2.0);
+                if shared.is_some()
+                    && let Some([l, r]) = self.mix.bufs.get_mut(if ch.insert < inserts { ch.insert } else { 0 })
+                {
+                    for (side, out, g) in [(l, &self.hosted_out[0], gain * pl), (r, &self.hosted_out[1], gain * pr)] {
+                        for (x, y) in side.iter_mut().zip(out) {
+                            *x += if y.is_finite() { y * g } else { 0.0 };
+                        }
+                    }
+                }
+            }
+        }
+        // Ended notes are let go (and those of a channel that is no longer a hosted instrument);
+        // the rest move on to the next block.
+        let hosted = |channel: usize| channels.get(channel).is_some_and(|ch| ch.plugin.kind == PluginKind::HostedInstrument);
+        self.pending.retain_mut(|p| {
+            let keep = hosted(p.channel) && !p.ended;
+            p.on -= span;
+            keep
+        });
+    }
+
     /// Renders the block of `project` as `live` has its channels, mixer and tempo (the project
     /// itself, or its copy with automation written in). Answers how many effect chains had to be
     /// made here, for want of having been staged.
@@ -948,6 +1073,7 @@ impl Renderer {
             }
             sounding
         });
+        self.play_hosted(channels, frames, inserts);
         // What is played straight into a track waits for what reaches it late over the sends.
         for (hold, buf) in self.pdc.direct.iter_mut().zip(self.mix.bufs.iter_mut()) {
             hold.delay(buf);
@@ -958,12 +1084,12 @@ impl Renderer {
         }
 
         self.fx.resize_with(inserts, FxChain::default);
-        let impulses = &*self.impulses;
+        let (impulses, hosts) = (&*self.impulses, &*self.hosts);
         let mut unstaged = 0;
         let mut strip = |index: usize, buf: &mut [Vec<f32>; 2], key: &[Vec<f32>; 2], fx: &mut FxChain, peak: &mut [f32; 2]| {
             let Some(ins) = mixer.get(index) else { return };
             let [l, r] = buf;
-            unstaged += u32::from(fx.process_at(&ins.effects, l, r, key, impulses, self.sample_rate, tempo, song));
+            unstaged += u32::from(fx.process_at(&ins.effects, l, r, key, impulses, hosts, self.sample_rate, tempo, song));
             let (pl, pr) = pan_gains(ins.pan);
             let gain = if project.insert_audible(index) { ins.volume.clamp(0.0, 4.0) } else { 0.0 };
             *peak = [0.0; 2];
@@ -1213,6 +1339,8 @@ mod tests_fixes;
 mod tests_follow;
 #[cfg(test)]
 mod tests_fuzz;
+#[cfg(test)]
+mod tests_hosted;
 #[cfg(test)]
 mod tests_master_pitch;
 #[cfg(test)]

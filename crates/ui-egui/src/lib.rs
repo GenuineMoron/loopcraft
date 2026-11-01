@@ -167,6 +167,18 @@ pub trait AudioSettingsHost {
     }
 }
 
+/// Installed plugins' own editors, supplied by hosts that load plugins
+/// ([`loopcraft_engine::hosting`]). A copy is named by its handle ([`loopcraft_audio::hosted::Plugin::handle`]).
+pub trait PluginHost {
+    /// Does what the plugins left for the interface's thread. Called every frame.
+    fn idle(&mut self);
+    /// Shows the editor of the copy `handle`, its window titled `title`.
+    fn open_editor(&mut self, handle: u64, title: &str) -> Result<(), String>;
+    fn editor_open(&self, handle: u64) -> bool;
+    /// What stopped the copy `handle`, when its code crashed.
+    fn stopped(&self, handle: u64) -> Option<String>;
+}
+
 /// A plugin whose editor window is open, named so that the window stays on it: a channel's
 /// instrument by the channel's id, an effect by its mixer track and slot, which
 /// `plugin::show_windows` follows as the project changes.
@@ -535,6 +547,7 @@ pub struct LoopcraftApp {
     /// revision they were read at.
     bound: (Option<u64>, Vec<(egui::KeyboardShortcut, &'static str)>),
     recorder: Option<Box<dyn AudioRecorder>>,
+    pub(crate) plugin_host: Option<Box<dyn PluginHost>>,
     /// Last frame's answer to "should the audio input be captured now?".
     capture_wanted: bool,
     /// The audio take being captured: the song position (in ticks) it started at.
@@ -620,6 +633,7 @@ impl LoopcraftApp {
             held: Vec::new(),
             bound: (None, Vec::new()),
             recorder: None,
+            plugin_host: None,
             capture_wanted: false,
             take: None,
             rec: recording::State::default(),
@@ -656,6 +670,12 @@ impl LoopcraftApp {
 
     pub fn with_file_picker(mut self, picker: FilePicker) -> Self {
         self.picker = Some(picker);
+        self
+    }
+
+    /// For hosts that load installed plugins: their editors show from the plugins' windows.
+    pub fn with_plugin_host(mut self, host: Box<dyn PluginHost>) -> Self {
+        self.plugin_host = Some(host);
         self
     }
 
@@ -866,6 +886,11 @@ impl LoopcraftApp {
                         let insert = params["insert"].as_u64().map_or(self.session.insert, |insert| insert as usize);
                         v["slot"].as_u64().map(|slot| PluginTarget::Effect(insert, slot as usize))
                     }
+                    "plugin.addInstalled" => match (v["id"].as_u64(), v["insert"].as_u64(), v["slot"].as_u64()) {
+                        (Some(id), ..) => Some(PluginTarget::Channel(id as u32)),
+                        (None, Some(insert), Some(slot)) => Some(PluginTarget::Effect(insert as usize, slot as usize)),
+                        _ => None,
+                    },
                     _ => None,
                 };
                 if let Some(target) = added {
@@ -1395,6 +1420,9 @@ impl LoopcraftApp {
             self.typing_keyboard(ctx);
         }
         self.midi_input();
+        if let Some(host) = self.plugin_host.as_mut() {
+            host.idle();
+        }
     }
 
     /// The computer keyboard as a two-octave piano for the selected channel: Z S X D C… from C5,

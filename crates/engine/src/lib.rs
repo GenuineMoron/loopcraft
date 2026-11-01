@@ -27,6 +27,7 @@ mod commands;
 pub mod composer;
 pub mod controllers;
 pub mod demo;
+pub mod hosting;
 pub mod jobs;
 pub mod library;
 pub mod midiio;
@@ -78,6 +79,7 @@ pub static COMMANDS: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::ne
         steps::COMMANDS,
         prefs::COMMANDS,
         stretch::COMMANDS,
+        hosting::COMMANDS,
         slicer::COMMANDS,
         pads::COMMANDS,
         views::COMMANDS,
@@ -300,6 +302,10 @@ fn prune(project: &mut Arc<Project>) {
             pattern.notes.retain(|_, notes| !notes.is_empty());
         }
     }
+    // A copied plugin plays a copy of its own.
+    if !project.uids_given() {
+        Arc::make_mut(project).give_uids();
+    }
 }
 
 const UNDO_LIMIT: usize = 200;
@@ -471,16 +477,16 @@ impl Session {
         // round by itself past its last loop marker passes the first until the next command.
         // Follow the playhead from the host's frame if that shows.
         let (loop_range, staged) = (self.looped(pos), basis.stage(project.clone()));
-        let (stretched, impulses, _replaced) = self.with_renderer(|r| {
+        let (stretched, impulses, (hosts, rate), _replaced) = self.with_renderer(|r| {
             r.metronome = metronome;
             r.set_monitor(monitor);
             r.lead_in = lead_in;
             r.set_loop(loop_range);
             r.mode = mode;
             r.perform(performing.0, performing.1);
-            (r.stretched(), r.impulses(), (r.install(staged), r.set_bank(bank.clone())))
+            (r.stretched(), r.impulses(), (r.hosts(), r.sample_rate()), (r.install(staged), r.set_bank(bank.clone())))
         });
-        if !stretched.fits(&project, &bank) || !impulses.fits(&project) {
+        if !stretched.fits(&project, &bank) || !impulses.fits(&project) || !hosts.fits(&project, rate) {
             stretch::restretch(&self.restretch, &self.renderer, project, bank);
         }
     }

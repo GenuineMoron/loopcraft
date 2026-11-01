@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use egui::{Align2, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use loopcraft_dsp::{AudioBuffer, gain_to_db};
-use loopcraft_project::{ChannelSettings, ParamDesc, Plugin, PluginKind, Project, analyser, loudness, parametric_eq as peq, sampler, soundfont, tuner};
+use loopcraft_project::{ChannelSettings, Hosted, ParamDesc, Plugin, PluginKind, Project, analyser, loudness, parametric_eq as peq, sampler, soundfont, tuner};
 use serde_json::{Value, json};
 
 use crate::theme::{self as t, font, line};
@@ -178,6 +178,9 @@ fn grid(shape: &[usize], columns: usize, count: usize) -> Vec<(usize, usize)> {
 }
 
 fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place, plugin: &Plugin) {
+    if let Some(hosted) = plugin.hosted.as_deref() {
+        return installed(app, ui, target, hosted);
+    }
     let params = plugin.kind.params();
     let (filed, eq, measured) = (plugin.kind.takes_sample(), plugin.kind == PluginKind::ParametricEq, plugin.kind == PluginKind::Analyser);
     let tag = format!("plugin.{target:?}");
@@ -451,6 +454,44 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Place,
 /// and value. Returns the new value while it is being changed. `whole` values show and step as
 /// whole numbers; `driven` is what an automation clip of the parameter would drive, if it can
 /// have one.
+/// An installed plugin's window: what it is, whether it plays, and the button that shows its own
+/// editor, where its knobs are.
+fn installed(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, hosted: &Hosted) {
+    let tag = format!("plugin.{target:?}");
+    let (rect, _) = ui.allocate_exact_size(vec2(CELL.x * 4.0 + 12.0, 112.0), Sense::hover());
+    let p = ui.painter().clone();
+    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
+    let inner = rect.shrink(10.0);
+    p.text(inner.left_top(), Align2::LEFT_TOP, &hosted.name, t::display(15.0), t::TEXT());
+    let made = if hosted.vendor.is_empty() { hosted.format.label().to_string() } else { format!("{} · {}", hosted.vendor, hosted.format.label()) };
+    p.text(inner.left_top() + vec2(0.0, 22.0), Align2::LEFT_TOP, made, font(11.5), t::TEXT_DIM());
+    // The copy the song plays, and what became of it.
+    let hosts = app.session.with_renderer(|r| r.hosts());
+    let handle = hosts.get(hosted.uid).and_then(|shared| shared.try_lock().ok().map(|plugin| plugin.handle())).filter(|handle| *handle != 0);
+    let host = app.plugin_host.as_ref();
+    let status = match (handle, hosts.failure(hosted.uid)) {
+        (Some(handle), _) => host.and_then(|host| host.stopped(handle)).map_or_else(|| "Loaded".to_string(), |why| format!("Stopped after {why}")),
+        (None, Some(why)) => why.to_string(),
+        (None, None) => "Loading…".to_string(),
+    };
+    p.text(inner.left_top() + vec2(0.0, 40.0), Align2::LEFT_TOP, status, font(11.5), t::TEXT_DIM());
+    let button = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 26.0), vec2(inner.width(), 26.0));
+    let open = handle.is_some_and(|handle| host.is_some_and(|host| host.editor_open(handle)));
+    let resp = widgets::hit(app, ui, &format!("{tag}.editor"), button, Sense::click(), "Show the plugin's own editor, where its controls are");
+    widgets::button_face(&p, button, &resp, t::BUTTON(), open);
+    widgets::label(&p, button, if open { "Editor shown" } else { "Show editor" }, 12.5, t::TEXT());
+    if resp.clicked() {
+        let shown = match (handle, app.plugin_host.as_mut()) {
+            (Some(handle), Some(host)) => host.open_editor(handle, &hosted.name),
+            (None, _) => Err(format!("{} is not loaded", hosted.name)),
+            (_, None) => Err("this build of LoopCraft does not show plugin editors".to_string()),
+        };
+        if let Err(why) = shown {
+            app.status = why;
+        }
+    }
+}
+
 fn control(app: &mut LoopcraftApp, ui: &mut Ui, cell: Rect, id: &str, d: &ParamDesc, value: f32, whole: bool, driven: Option<Value>) -> Option<f32> {
     let p = ui.painter().clone();
     let mut new = None;

@@ -14,6 +14,7 @@ loopcraft-engine = { workspace = true }
 loopcraft-audio = { workspace = true }
 loopcraft-audiofile = { workspace = true }
 loopcraft-ui-egui = { workspace = true }
+loopcraft-plugins = { workspace = true }
 egui = { workspace = true }
 # `links`: Help-menu links open in the system browser. `accesskit`: screen readers are told of
 # every control (UI Automation, NSAccessibility, AT-SPI); the tree is built only while one listens.
@@ -21,6 +22,8 @@ eframe = { workspace = true, features = ["accesskit", "default_fonts", "wgpu", "
 serde_json = { workspace = true }
 rfd = { workspace = true }
 cpal = { workspace = true }
+# The app window's handle, which plugin editor windows belong to.
+raw-window-handle = "0.6"
 log = { workspace = true }
 
 # MIDI ports. The library has no FreeBSD backend, so that build goes without them.

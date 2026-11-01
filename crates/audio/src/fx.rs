@@ -13,6 +13,7 @@ use loopcraft_project::{
 };
 
 use crate::analyser::Analyser;
+use crate::hosted::Hosts;
 use crate::impulse::Impulses;
 use crate::more::{Ctx, More, Song, run};
 use crate::{cost, cutoff_hz, key_ratio};
@@ -53,6 +54,8 @@ enum State {
     Crush([f32; 2], f32),
     /// Tremolo, auto-pan and the ring modulator: the oscillator phase.
     Lfo(f32),
+    /// An installed effect ([`crate::hosted`]): the dry sound kept for the slot's mix.
+    Hosted(Box<[Vec<f32>; 2]>),
     Stateless,
 }
 
@@ -95,6 +98,8 @@ impl State {
             State::More(more) => more.settle(floor),
             // What these hold is not sound that dies away.
             State::Shift(..) | State::Crush(..) | State::Lfo(_) | State::Stateless => true,
+            // What a plugin holds is its own: it is never taken for nothing.
+            State::Hosted(_) => false,
         }
     }
 
@@ -322,6 +327,7 @@ impl FxChain {
                     PluginKind::FreqShifter => State::Sideband(Default::default(), 0.0),
                     PluginKind::Widener => State::Imager(Default::default()),
                     PluginKind::Analyser => State::Analyser(Box::new(Analyser::new())),
+                    PluginKind::HostedEffect => State::Hosted(Box::default()),
                     kind => More::new(kind, sr).map_or(State::Stateless, State::More),
                 };
                 (e.plugin.kind, state)
@@ -340,7 +346,7 @@ impl FxChain {
     /// [`FxChain::process_at`] with the song standing still.
     #[cfg(test)]
     pub fn process(&mut self, effects: &[EffectSlot], l: &mut [f32], r: &mut [f32], key: &[Vec<f32>; 2], impulses: &Impulses, sr: f32, tempo: f32) -> bool {
-        self.process_at(effects, l, r, key, impulses, sr, tempo, Song::default())
+        self.process_at(effects, l, r, key, impulses, &Hosts::default(), sr, tempo, Song::default())
     }
 
     /// How many of `effects` smart disable has asleep: left out of the render until sound reaches them.
@@ -368,7 +374,7 @@ impl FxChain {
     }
 
     /// Runs the insert's effects over `l` and `r`; `key` is its sidechain bus, `impulses` what the
-    /// convolution reverbs convolve with, `song` where the song is as the block starts, for the
+    /// convolution reverbs convolve with, `hosts` the loaded installed effects, `song` where the song is as the block starts, for the
     /// effects that go by it. Answers whether the chain had to be made first (see
     /// [`FxChain::new`]): an allocation on the caller's thread.
     pub fn process_at(
@@ -378,6 +384,7 @@ impl FxChain {
         r: &mut [f32],
         key: &[Vec<f32>; 2],
         impulses: &Impulses,
+        hosts: &Hosts,
         sr: f32,
         tempo: f32,
         song: Song,
@@ -418,6 +425,27 @@ impl FxChain {
             // that the block already settles (a coefficient, a rate, a gain) is worked out before
             // the frames, by the expression that would work it out inside them.
             match (kind, &mut *state) {
+                (PluginKind::HostedEffect, State::Hosted(dry)) => {
+                    // One that is not loaded, or that its editor holds this block, passes the sound through.
+                    let shared = slot.plugin.hosted.as_deref().and_then(|h| hosts.get(h.uid));
+                    let Some(Ok(mut plugin)) = shared.map(|shared| shared.try_lock()) else { continue };
+                    if mix < 1.0 {
+                        for (keep, side) in dry.iter_mut().zip([&*l, &*r]) {
+                            keep.clear();
+                            keep.extend_from_slice(side);
+                        }
+                    }
+                    for (bl, br) in l.chunks_mut(crate::hosted::MAX_BLOCK).zip(r.chunks_mut(crate::hosted::MAX_BLOCK)) {
+                        plugin.process(&[], bl, br);
+                    }
+                    if mix < 1.0 {
+                        for (side, keep) in [&mut *l, &mut *r].into_iter().zip(dry.iter()) {
+                            for (x, d) in side.iter_mut().zip(keep) {
+                                *x = d + (*x - d) * mix;
+                            }
+                        }
+                    }
+                }
                 (PluginKind::Reverb, State::Reverb(rv)) => {
                     let (size, damp, wet, dry) = (p(0), p(1), p(2), p(3));
                     run(l, r, mix, |_, l, r| {

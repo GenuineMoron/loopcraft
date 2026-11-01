@@ -603,6 +603,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap-sys"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a76abbdb2907f6fd97fb6bc0b7be96b77d328f2dd9669d1075cc03369ed22154"
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1883,8 +1889,10 @@ dependencies = [
  "loopcraft-audiofile",
  "loopcraft-dsp",
  "loopcraft-engine",
+ "loopcraft-plugins",
  "loopcraft-ui-egui",
  "midir",
+ "raw-window-handle",
  "rfd",
  "serde_json",
  "winresource",
@@ -1944,6 +1952,20 @@ dependencies = [
 [[package]]
 name = "loopcraft-midi"
 version = "0.1.1"
+
+[[package]]
+name = "loopcraft-plugins"
+version = "0.1.1"
+dependencies = [
+ "cc",
+ "clap-sys",
+ "libloading",
+ "log",
+ "loopcraft-audio",
+ "loopcraft-engine",
+ "loopcraft-project",
+ "windows-sys 0.59.0",
+]
 
 [[package]]
 name = "loopcraft-project"
