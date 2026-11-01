@@ -23,9 +23,16 @@ mod midi_in;
 #[cfg(not(target_os = "freebsd"))]
 mod midi_out;
 
-/// LoopCraft draws its own title bar and window buttons, except on macOS, where the system's
-/// traffic lights and title bar stay.
-const CUSTOM_CHROME: bool = !cfg!(target_os = "macos");
+/// Whether LoopCraft draws its own title bar and window buttons: always on Windows, never on macOS
+/// (the system's traffic lights and title bar stay). On Linux and the BSDs the suite's shared rule
+/// decides (`craft-window`: the desktop's frame where the compositor draws one, LoopCraft's on
+/// GNOME's Wayland session); `LOOPCRAFT_TITLEBAR=app` or `=system` overrides it.
+fn custom_chrome() -> bool {
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        return cfg!(target_os = "windows");
+    }
+    !craft_window::Choice::probe(craft_window::Prefix::new("LOOPCRAFT")).frame().decorations()
+}
 
 fn pick_file(dialog: FileDialog) -> Option<String> {
     let audio = loopcraft_audiofile::EXTENSIONS;
@@ -161,6 +168,7 @@ fn main() -> eframe::Result {
     let input = Arc::new(Mutex::new(String::new()));
     let audio = audio_out::AudioHost::new(session.renderer.clone(), input.clone());
 
+    let chrome = custom_chrome();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("LoopCraft")
@@ -169,7 +177,7 @@ fn main() -> eframe::Result {
             .with_icon(app_icon())
             .with_inner_size([1920.0, 1080.0])
             .with_min_inner_size([1024.0, 600.0])
-            .with_decorations(!CUSTOM_CHROME),
+            .with_decorations(!chrome),
         ..Default::default()
     };
     eframe::run_native(
@@ -185,7 +193,7 @@ fn main() -> eframe::Result {
             {
                 app = app.with_midi_input(Box::new(midi_in::MidirIn::new(cc.egui_ctx.clone()))).with_midi_output(Box::new(midi_out::MidirOut::default()));
             }
-            if CUSTOM_CHROME {
+            if chrome {
                 app = app.with_custom_chrome();
             }
             if let Some(port) = control {

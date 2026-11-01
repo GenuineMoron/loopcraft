@@ -59,6 +59,14 @@ project: save it.
 Each save also keeps the version it replaced as a backup. **Options ▸ File settings** lists them,
 newest first; click one to open it.
 
+## Names show as boxes
+
+Names in Japanese, Chinese, Korean, Arabic and other scripts need the shared Crafting Apps fonts
+([craft-fonts](https://github.com/storytold/craft-fonts)). Desktop releases include them; a build from
+source has them only when built with `CRAFT_FONTS_DIR` set to the absolute path of a craft-fonts
+checkout (see the README's **Build and run**). Without them those letters are drawn as boxes. The
+project still holds the names as typed: nothing is lost, and a build with the fonts shows them.
+
 ## Where files live
 
 The **user data folder**:

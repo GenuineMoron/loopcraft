@@ -7,6 +7,7 @@
 
 use std::cell::Cell;
 
+use craft_fonts_build::EmbeddedFace;
 use egui::{Color32, Stroke};
 use loopcraft_engine::Theme;
 
@@ -162,6 +163,9 @@ pub fn display(size: f32) -> egui::FontId {
 /// Roboto Condensed (SIL OFL 1.1, see ATTRIBUTION.md), a variable font: one file gives both faces.
 const UI_FONT: &[u8] = include_bytes!("../../../assets/fonts/RobotoCondensed-Variable.ttf");
 
+/// The shared craft-fonts faces for other scripts; empty unless built with `CRAFT_FONTS_DIR` (build.rs).
+static CRAFT_FONTS: &[EmbeddedFace] = include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
+
 /// Two weights of the same narrow family: regular for labels and lists, medium for menus,
 /// headers and displays. Dense panels need narrow letters.
 pub fn install_fonts(ctx: &egui::Context) {
@@ -173,9 +177,15 @@ pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert("label".into(), cut(400.0));
     fonts.font_data.insert("display".into(), cut(500.0));
-    // egui's own fonts stay behind ours for the symbols it lacks.
-    let fallback = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
-    fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "label".into());
+    // egui's own fonts stay behind ours for the symbols it lacks, and the craft-fonts faces behind
+    // those for names in other scripts.
+    for face in CRAFT_FONTS {
+        fonts.font_data.insert(face.name(), std::sync::Arc::new(egui::FontData { index: face.index, ..egui::FontData::from_static(face.bytes) }));
+    }
+    let proportional = fonts.families.entry(egui::FontFamily::Proportional).or_default();
+    proportional.extend(CRAFT_FONTS.iter().map(EmbeddedFace::name));
+    let fallback = proportional.clone();
+    proportional.insert(0, "label".into());
     fonts.families.insert(egui::FontFamily::Name("display".into()), std::iter::once("display".to_string()).chain(fallback).collect());
     ctx.set_fonts(fonts);
 }

@@ -13,3 +13,7 @@ This product bundles third-party material under its own licenses, listed below. 
 list (author, source, license) is in ATTRIBUTION.md.
 
 Roboto Condensed (assets/fonts/RobotoCondensed-Variable.ttf) — SIL Open Font License 1.1. See assets/fonts/OFL-RobotoCondensed.txt.
+
+Builds made with craft-fonts (the optional CRAFT_FONTS_DIR build input; all official desktop releases)
+also embed the fonts listed in https://github.com/storytold/craft-fonts/blob/main/ATTRIBUTION.md
+(SIL Open Font License 1.1); their licences ship beside this file as OFL-<family>.txt.
