@@ -456,6 +456,7 @@ fn settings_from_a_damaged_file_never_make_noise_or_a_crash() {
                 fine: v,
                 vel_amount: v,
                 fixed_vel: v,
+                bend_range: v,
                 arp: 1.0,
                 mono: v,
                 key_low: 0.0,

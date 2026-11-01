@@ -39,7 +39,7 @@ mod wavetable;
 
 use fx::FxChain;
 pub use hosted::Hosts;
-use hosted::Note;
+use hosted::{Note, Touch};
 pub use impulse::Impulses;
 pub use monitor::{MonitorRing, RING_FRAMES};
 pub use offline::{FxRender, Offline};
@@ -214,7 +214,15 @@ pub struct Renderer {
     /// Block scratch of the hosted instruments: one channel's notes and its sound.
     notes: Vec<Note>,
     hosted_out: [Vec<f32>; 2],
+    /// Each channel's pitch wheel as a speed, where the last block ended and where it is going
+    /// (see [`Renderer::bend`]); a channel past the end is not bent.
+    bends: Vec<[f32; 2]>,
+    /// Touches played live, for the hosted instruments of their channels at the next block.
+    touches: Vec<(usize, Note)>,
 }
+
+/// Most touches kept for the next block; more are dropped.
+const MAX_TOUCHES: usize = 256;
 
 /// A note of a hosted instrument: where it starts and how long it is held, in frames from the
 /// start of the next block (it started before that while `started`; a held note's gate is infinite).
@@ -308,6 +316,8 @@ impl Renderer {
             pending: Vec::with_capacity(MAX_VOICES),
             notes: Vec::with_capacity(MAX_VOICES),
             hosted_out: [Vec::new(), Vec::new()],
+            bends: Vec::new(),
+            touches: Vec::with_capacity(MAX_TOUCHES),
         };
         // As for any project it is given later: its effect chains and scratch are made here.
         let staged = renderer.basis().stage(project);
@@ -539,6 +549,34 @@ impl Renderer {
         self.retain_voices(|v| v.played != played || v.delay == 0);
         for v in self.voices.iter_mut().filter(|v| v.played == played && v.gate.is_infinite()) {
             v.release(false);
+        }
+    }
+
+    /// The pitch wheel of `channel` moved to `amount` (-1 to 1): its notes bend that far of its
+    /// bend range, gliding there over the next block, and a hosted instrument is handed the wheel.
+    pub fn bend(&mut self, channel: usize, amount: f32) {
+        let amount = if amount.is_finite() { amount.clamp(-1.0, 1.0) } else { 0.0 };
+        let Some(range) = self.project.channels.get(channel).map(|ch| f32::from(ch.settings.bend_range())) else { return };
+        if self.bends.len() <= channel {
+            self.bends.resize(channel + 1, [1.0; 2]);
+        }
+        if let Some(bend) = self.bends.get_mut(channel) {
+            bend[1] = (amount * range / 12.0).exp2();
+        }
+        self.touch(channel, Note { at: 0, key: 0, vel: amount, touch: Touch::Bend });
+    }
+
+    /// How hard `key` of `channel` is pressed (0–1), or every key of it for `None`: for a hosted
+    /// instrument; the built-in ones do not answer to it.
+    pub fn press(&mut self, channel: usize, key: Option<u8>, pressure: f32) {
+        let vel = if pressure.is_finite() { pressure.clamp(0.0, 1.0) } else { 0.0 };
+        let (key, touch) = key.map_or((0, Touch::ChannelPressure), |key| (key.min(127), Touch::Pressure));
+        self.touch(channel, Note { at: 0, key, vel, touch });
+    }
+
+    fn touch(&mut self, channel: usize, note: Note) {
+        if self.touches.len() < MAX_TOUCHES {
+            self.touches.push((channel, note));
         }
     }
 
@@ -1065,14 +1103,17 @@ impl Renderer {
             self.notes.clear();
             for p in self.pending.iter().filter(|p| p.channel == index) {
                 if !p.started && p.on < span {
-                    self.notes.push(Note { at: p.on.max(0.0) as u32, key: p.key, vel: p.vel.clamp(0.0, 1.0) });
+                    self.notes.push(Note { at: p.on.max(0.0) as u32, key: p.key, vel: p.vel.clamp(0.0, 1.0), touch: Touch::Key });
                 }
                 if p.on + p.gate < span {
-                    self.notes.push(Note { at: (p.on + p.gate).max(0.0) as u32, key: p.key, vel: 0.0 });
+                    self.notes.push(Note { at: (p.on + p.gate).max(0.0) as u32, key: p.key, vel: 0.0, touch: Touch::Key });
                 }
             }
-            // In the order they sound; at one frame a note ends before the next one starts.
-            self.notes.sort_unstable_by(|a, b| a.at.cmp(&b.at).then((a.vel > 0.0).cmp(&(b.vel > 0.0))));
+            self.notes.extend(self.touches.iter().filter(|(channel, _)| *channel == index).map(|(_, touch)| *touch));
+            // In the order they sound; at one frame a note ends before the next one starts, and a
+            // touch comes before the notes it is to shape.
+            let starts = |n: &Note| n.touch == Touch::Key && n.vel > 0.0;
+            self.notes.sort_unstable_by(|a, b| a.at.cmp(&b.at).then(starts(a).cmp(&starts(b))));
             let shared = ch.plugin.hosted.as_deref().and_then(|h| self.hosts.get(h.uid));
             let played = match shared.map(|shared| shared.try_lock()) {
                 Some(Ok(mut plugin)) => {
@@ -1126,6 +1167,8 @@ impl Renderer {
             p.on -= span;
             keep
         });
+        // shortcut: a touch for a copy the interface holds this block is dropped, not kept for the next.
+        self.touches.clear();
     }
 
     /// Renders the block of `project` as `live` has its channels, mixer and tempo (the project
@@ -1157,7 +1200,7 @@ impl Renderer {
         let (from, to) = (self.pitch, live.master_ratio());
         let glide = (to - from) / frames.max(1) as f32;
         self.pitch = to;
-        let (bufs, spare) = (&mut self.mix.bufs, &mut self.spare);
+        let (bufs, spare, bends) = (&mut self.mix.bufs, &mut self.spare, &self.bends);
         self.voices.retain_mut(|v| {
             let mut sound = || {
                 let ch = channels.get(v.channel)?;
@@ -1168,9 +1211,12 @@ impl Renderer {
                 let [l, r] = bufs.get_mut(if ch.insert < inserts { ch.insert } else { 0 })?;
                 let start = v.delay.min(frames);
                 v.delay -= start;
+                // The channel's pitch wheel glides across the block as the master pitch does.
+                let [bent, bending] = bends.get(v.channel).copied().unwrap_or([1.0; 2]);
+                let bend_glide = (bending - bent) / frames.max(1) as f32;
                 for (i, (l, r)) in l.iter_mut().zip(r.iter_mut()).enumerate().skip(start) {
                     // (Standing still, `glide` is 0 and this is `from` to the bit.)
-                    let (a, b) = v.next_at(from + glide * i as f32)?;
+                    let (a, b) = v.next_at((from + glide * i as f32) * (bent + bend_glide * i as f32))?;
                     *l += a * gain * pl;
                     *r += b * gain * pr;
                 }
@@ -1182,6 +1228,9 @@ impl Renderer {
             }
             sounding
         });
+        for bend in &mut self.bends {
+            bend[0] = bend[1];
+        }
         self.play_hosted(channels, frames, inserts);
         // What is played straight into a track waits for what reaches it late over the sends.
         for (hold, buf) in self.pdc.direct.iter_mut().zip(self.mix.bufs.iter_mut()) {

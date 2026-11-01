@@ -169,6 +169,7 @@ fn serde_free(settings: &ChannelSettings, value: f32) -> ChannelSettings {
         key_low: value,
         key_high: value,
         fixed_vel: value,
+        bend_range: value,
         layer: settings.layer.clone(),
     }
 }

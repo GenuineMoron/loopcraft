@@ -12,22 +12,35 @@ pub fn install() {
 }
 
 /// Wakes the interface when a plugin leaves it work, and looks for the installed plugins on a
-/// thread of its own: the picker lists them once they are found.
+/// thread of its own, each file in a process of its own: the picker lists them once they are
+/// found, and Options ▸ Manage plugins looks again (`plugin.rescan`).
 pub fn start(ctx: &egui::Context) {
     let waker = ctx.clone();
     loopcraft_plugins::set_waker(move || waker.request_repaint());
     let ctx = ctx.clone();
-    let looked = std::thread::Builder::new().name("plugin scan".into()).spawn(move || {
-        let (found, skipped) = loopcraft_plugins::scan(&[]);
-        for why in skipped {
-            log::warn!("plugin left out: {why}");
+    loopcraft_engine::hosting::set_scanner(Box::new(move |folders| {
+        let ctx = ctx.clone();
+        let looked = std::thread::Builder::new().name("plugin scan".into()).spawn(move || {
+            let exe = std::env::current_exe().unwrap_or_default();
+            let more: Vec<std::path::PathBuf> = folders.into_iter().map(std::path::PathBuf::from).collect();
+            let (found, skipped) = loopcraft_plugins::scan::scan(&exe, &more, loopcraft_engine::hosting::cache_path().as_deref());
+            for why in &skipped {
+                log::warn!("plugin left out: {why}");
+            }
+            loopcraft_engine::hosting::finish_scan(found, skipped);
+            ctx.request_repaint();
+        });
+        if let Err(e) = looked {
+            loopcraft_engine::hosting::finish_scan(Vec::new(), vec![format!("installed plugins were not looked for: {e}")]);
         }
-        loopcraft_engine::hosting::set_installed(found);
-        ctx.request_repaint();
-    });
-    if let Err(e) = looked {
-        log::warn!("installed plugins were not looked for: {e}");
-    }
+    }));
+    loopcraft_engine::hosting::start_scan(loopcraft_engine::prefs::stored().workspace.plugin_folders);
+}
+
+/// The app started only to look inside one plugin file (`--scan-plugin <file>`): prints what it
+/// offers as one line of JSON for the app that asked.
+pub fn answer(path: &str) {
+    println!("{}", loopcraft_plugins::scan::answer(std::path::Path::new(path)));
 }
 
 pub struct Plugins;

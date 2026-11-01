@@ -103,7 +103,7 @@ impl State {
     }
 
     /// What arrived on the MIDI inputs since the last frame.
-    pub fn midi_events(&mut self) -> Vec<MidiEvent> {
+    pub fn midi_events(&mut self) -> Vec<(std::sync::Arc<str>, MidiEvent)> {
         self.midi.as_mut().map(|host| host.poll()).unwrap_or_default()
     }
 
@@ -242,10 +242,16 @@ impl Rows {
 /// A drop-down over the setting `key`: shows the choice that matches the current value and sends
 /// the picked one. Each entry registers as `<id>.<n>`.
 fn choice(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, key: &str, current: &Value, options: &[(String, Value)], hint: &str) {
+    if let Some(option) = pick(app, ui, id, rect, &current[key], options, hint) {
+        app.exec("options.set", json!({key: option}));
+    }
+}
+
+/// A drop-down that shows which of `options` is `value`; the one picked from it.
+fn pick(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: &Value, options: &[(String, Value)], hint: &str) -> Option<Value> {
     let resp = widgets::hit(app, ui, id, rect, Sense::click(), hint);
     let p = ui.painter();
     widgets::button_face(p, rect, &resp, t::BUTTON(), false);
-    let value = &current[key];
     // A device that is saved but not plugged in keeps its name on show.
     let shown = options.iter().find(|o| &o.1 == value).map_or_else(|| format!("{} (not connected)", value.as_str().unwrap_or("?")), |o| o.0.clone());
     widgets::label(p, Rect::from_min_max(rect.min + vec2(8.0, 0.0), rect.max - vec2(20.0, 0.0)), &shown, 12.0, t::TEXT());
@@ -258,14 +264,12 @@ fn choice(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, key: &str, curr
             app.register(&format!("{id}.{n}"), item.rect);
             app.focus.entry(&item, name, crate::focus::Menu::Item);
             if item.clicked() {
-                picked = Some(option);
+                picked = Some(option.clone());
                 ui.close();
             }
         }
     });
-    if let Some(option) = picked {
-        app.exec("options.set", json!({key: option}));
-    }
+    picked
 }
 
 /// An on/off light over the boolean setting `key`.
@@ -387,10 +391,26 @@ fn number(
     show: impl Fn(f64) -> String,
     hint: &str,
 ) {
+    if let Some(value) = dial(app, ui, id, rect, current[key].as_f64().unwrap_or_default(), (unit, min, max), show, hint) {
+        app.exec("options.set", json!({key: value}));
+    }
+}
+
+/// As [`number`], for a number that is `stored`: the value to write, when there is one.
+fn dial(
+    app: &mut LoopcraftApp,
+    ui: &Ui,
+    id: &str,
+    rect: Rect,
+    stored: f64,
+    (unit, min, max): (f64, f64, f64),
+    show: impl Fn(f64) -> String,
+    hint: &str,
+) -> Option<f64> {
     let resp = widgets::hit(app, ui, id, rect, Sense::click_and_drag(), hint);
     // The drag is this display's while the pointer holds it.
     let held = resp.dragged() || resp.drag_stopped();
-    let value = app.settings.number_drag.filter(|_| held).or(current[key].as_f64()).unwrap_or_default();
+    let value = app.settings.number_drag.filter(|_| held).unwrap_or(stored);
     widgets::lcd(ui.painter(), rect, &show(value), 13.0, t::TEXT(), Align2::CENTER_CENTER);
     widgets::access(app, ui, resp.id, |node| crate::focus::slider(node, ((value - min) / (max - min)) as f32, Some(show(value))));
     let nudged = app.focus.nudge(ui, &resp).and_then(crate::focus::Nudge::pixels);
@@ -399,9 +419,7 @@ fn number(
     }
     // One write when the drag ends, not one per pixel; an arrow key is a write of its own.
     let moved = if resp.dragged() { None } else { app.settings.number_drag.take().filter(|_| held).or(nudged.map(|d| value + f64::from(d) * unit * 0.5)) };
-    if let Some(value) = moved {
-        app.exec("options.set", json!({key: ((value / unit).round() * unit).clamp(min, max)}));
-    }
+    moved.map(|value| ((value / unit).round() * unit).clamp(min, max))
 }
 
 /// The input's level, lying down: green, amber near the top, red at it.
@@ -543,7 +561,11 @@ fn midi(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, current: &Value) {
         (_, true) => "No MIDI input ports found. Connect a keyboard, then rescan.",
         _ => "Input ports: the ones switched on play the selected channel",
     };
+    let (head, velocity) = head.split_left_right_at_x(head.right() - VELOCITY_W);
     widgets::label(ui.painter(), head, about, 12.0, t::TEXT_DIM());
+    if !ports.is_empty() {
+        widgets::label(ui.painter(), velocity.with_min_x(velocity.left() + 3.0), "Velocity", 12.0, t::TEXT_DIM());
+    }
     list(app, ui, "settings.midi.list", body, ports.len(), |app, ui, n, line| {
         let Some(&(name, connected)) = ports.get(n) else { return };
         let on = enabled.contains(name);
@@ -552,14 +574,36 @@ fn midi(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, current: &Value) {
             let wanted: Vec<&str> = enabled.iter().copied().filter(|other| *other != name).chain((!on).then_some(name)).collect();
             app.exec("options.set", json!({"midi_inputs": wanted}));
         }
-        let text = Rect::from_min_max(pos2(lamp.right() + 6.0, line.top()), line.max);
+        let (text, curve) = Rect::from_min_max(pos2(lamp.right() + 6.0, line.top()), line.max).split_left_right_at_x(line.right() - VELOCITY_W);
         let (caption, color) = if connected { (name.to_string(), t::TEXT()) } else { (format!("{name} (not connected)"), t::TEXT_DIM()) };
         widgets::label(ui.painter(), text, &caption, 12.0, color);
+        // How hard its notes play: a curve, and how far it bends (or the one velocity of Fixed).
+        let velocity = prefs::velocity_of(name);
+        let (curve, amount) = curve.split_left_right_at_x(curve.left() + 92.0);
+        let hint = "How hard this keyboard's notes play: Soft makes light touches louder, Hard asks for a firmer strike, Fixed plays every note alike";
+        if let Some(curve) = pick(app, ui, &format!("settings.midi.{n}.curve"), curve.shrink2(vec2(3.0, 1.0)), &json!(velocity.curve), &curves(), hint) {
+            app.exec("options.velocity", json!({"port": name, "curve": curve}));
+        }
+        if velocity.curve != prefs::VelocityCurve::Linear {
+            let (id, hint) = (format!("settings.midi.{n}.amount"), "How far the curve bends, or the velocity Fixed plays at. Drag up or down");
+            let show = |amount: f64| format!("{:.0}%", amount * 100.0);
+            if let Some(amount) = dial(app, ui, &id, amount.shrink2(vec2(3.0, 1.0)), velocity.amount, (0.01, 0.0, 1.0), show, hint) {
+                app.exec("options.velocity", json!({"port": name, "amount": amount}));
+            }
+        }
     });
     let (output, at) = foot.with_min_y(foot.bottom() - 24.0).split_left_right_at_fraction(0.5);
     let hint = "The MIDI output port: notes and clock go there when Options > Enable MIDI output and Enable MIDI master sync are on";
     choice(app, ui, "settings.midi.output", output.shrink2(vec2(3.0, 0.0)), "midi_output_port", current, &devices("No MIDI output", &outputs), hint);
     rescan(app, ui, "settings.midi.rescan", at.shrink2(vec2(3.0, 0.0)));
+}
+
+/// The width of a MIDI input's velocity curve and its amount.
+const VELOCITY_W: f32 = 156.0;
+
+fn curves() -> [(String, Value); 4] {
+    use prefs::VelocityCurve::*;
+    [("Linear", Linear), ("Soft", Soft), ("Hard", Hard), ("Fixed", Fixed)].map(|(name, curve)| (name.to_string(), json!(curve)))
 }
 
 /// Every command with its shortcut. Clicking a shortcut makes it wait for the next combination
@@ -824,9 +868,14 @@ mod tests {
             if ports.contains("Busy") { Err("Busy: in use".into()) } else { Ok(()) }
         }
 
-        fn poll(&mut self) -> Vec<MidiEvent> {
+        fn poll(&mut self) -> Vec<(std::sync::Arc<str>, MidiEvent)> {
             let open = self.open.borrow();
-            self.sent.borrow_mut().drain(..).filter(|(port, _)| open.contains(*port)).filter_map(|(_, message)| MidiEvent::parse(&message)).collect()
+            self.sent
+                .borrow_mut()
+                .drain(..)
+                .filter(|(port, _)| open.contains(*port))
+                .filter_map(|(port, message)| Some((port.into(), MidiEvent::parse(&message)?)))
+                .collect()
         }
     }
 
@@ -883,6 +932,58 @@ mod tests {
         app.settings.rescan();
         sync(&mut app, &ctx);
         assert!(ports.open.borrow().contains("Pads") && listed(&mut app.settings)[2] == ["Keys", "Pads"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_keyboard_plays_like_an_instrument_its_pedal_wheel_and_pressure_and_its_curve() {
+        let dir = sandbox("midi-play");
+        let ctx = egui::Context::default();
+        let ports = Ports::default();
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
+        let play = |app: &mut LoopcraftApp, port, message| {
+            ports.sent.borrow_mut().push((port, message));
+            app.midi_input();
+        };
+        let voices = |app: &LoopcraftApp| app.session.with_renderer(|r| r.voice_count());
+        let notes = |app: &LoopcraftApp| app.session.project.patterns[0].notes.values().flatten().map(|n| (n.key, n.start, n.len, n.vel)).collect::<Vec<_>>();
+        app.exec("options.set", json!({"midi_inputs": ["Keys", "Pads"]}));
+        app.exec("options.velocity", json!({"port": "Pads", "curve": "fixed", "amount": 1.0}));
+        sync(&mut app, &ctx);
+        app.recording = true;
+        app.transport = crate::Transport { playing: true, tick: 0.0 };
+
+        // The pedal (on any port) holds a key let go until it lifts, and the note is recorded that long.
+        play(&mut app, "Pads", [0x90, 60, 10]);
+        play(&mut app, "Keys", [0xB0, 64, 127]);
+        app.transport.tick = 24.0;
+        play(&mut app, "Pads", [0x80, 60, 0]);
+        assert_eq!((voices(&app), app.held.len(), notes(&app).len()), (1, 1, 0), "still sounding");
+        // A key struck again under the pedal ends the note it held and starts over; the typing keyboard is held too.
+        app.transport.tick = 48.0;
+        play(&mut app, "Keys", [0x90, 60, 127]);
+        app.play(62, true, None);
+        app.play(62, false, None);
+        play(&mut app, "Keys", [0x80, 60, 0]);
+        assert_eq!(notes(&app), [(60, 0, 48, 1.0)], "fixed at full, as Pads has it, though struck softly");
+        assert_eq!(app.held.len(), 2);
+        app.transport.tick = 96.0;
+        play(&mut app, "Keys", [0xB0, 64, 0]);
+        assert!(app.held.is_empty() && app.sustained.is_empty());
+        let mut written = notes(&app);
+        written.sort_by_key(|n| n.0);
+        assert_eq!(written, [(60, 0, 48, 1.0), (60, 48, 48, 1.0), (62, 48, 48, 0.78)], "Keys plays as struck; the typing keyboard leaves it to the engine");
+        app.recording = false;
+
+        // The wheel bends the selected channel and lets it go when another is selected; pressure goes to it too.
+        let last = |app: &LoopcraftApp| app.session.log().back().map(|line| (line.command.clone(), line.params.clone())).unwrap_or_default();
+        play(&mut app, "Keys", [0xE0, 0x7F, 0x7F]);
+        assert_eq!((app.bent, last(&app).0.as_str()), (Some(0), "channel.bend"));
+        play(&mut app, "Keys", [0xA0, 60, 127]);
+        assert_eq!(last(&app), ("channel.pressure".to_string(), json!({"channel": 0, "key": 60, "amount": 1.0, "drag": "pressure"}).to_string()));
+        app.session.channel = 1;
+        app.midi_input();
+        assert_eq!((app.bent, last(&app)), (None, ("channel.bend".to_string(), json!({"channel": 0, "amount": 0}).to_string())));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

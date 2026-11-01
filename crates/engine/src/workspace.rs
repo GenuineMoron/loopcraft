@@ -24,7 +24,7 @@ pub const COMMANDS: &[Command] = &[
         "Manage plugins",
         "Options/Manage plugins",
         "",
-        "open? (toggles when omitted) | kind (plugin id), favorite?, hidden? (a hidden plugin is not offered; projects that use it still play)",
+        "open? (toggles when omitted) | kind (plugin id) or installed (its place in plugin.installed), favorite?, hidden? (a hidden plugin is not offered; projects that use it still play)",
         plugins,
     ),
     cmd(
@@ -121,6 +121,11 @@ pub struct Options {
     pub favorite_plugins: BTreeSet<String>,
     /// Plugins that are not offered, by id.
     pub hidden_plugins: BTreeSet<String>,
+    /// Folders looked through for installed plugins, besides the standard ones.
+    pub plugin_folders: Vec<String>,
+    /// Installed plugins listed first, and those not offered, by key ([`crate::hosting::Found::key`]).
+    pub favorite_installed: BTreeSet<String>,
+    pub hidden_installed: BTreeSet<String>,
     pub background: Backdrop,
     pub background_tone: Tone,
     /// Grouped clips act as one (Options ▸ Enable groups).
@@ -134,6 +139,9 @@ impl Default for Options {
             backup_folder: String::new(),
             favorite_plugins: BTreeSet::new(),
             hidden_plugins: BTreeSet::new(),
+            plugin_folders: Vec::new(),
+            favorite_installed: BTreeSet::new(),
+            hidden_installed: BTreeSet::new(),
             background: Backdrop::default(),
             background_tone: Tone::default(),
             groups: true,
@@ -143,6 +151,9 @@ impl Default for Options {
 
 /// Most backups kept of one project.
 pub const MAX_BACKUPS: u32 = 100;
+/// Most folders of one's own looked through for plugins, and installed plugins marked.
+const MAX_FOLDERS: usize = 64;
+const MAX_KEYS: usize = 4096;
 /// Longest folder path kept.
 const MAX_PATH: usize = 1024;
 /// Characters of a project's name a backup carries.
@@ -161,6 +172,15 @@ impl Options {
         }
         for kinds in [&mut self.favorite_plugins, &mut self.hidden_plugins] {
             kinds.retain(|id| PluginKind::from_id(id).is_some());
+        }
+        self.plugin_folders.retain(|folder| !folder.is_empty() && folder.chars().count() <= MAX_PATH);
+        self.plugin_folders.dedup();
+        self.plugin_folders.truncate(MAX_FOLDERS);
+        for keys in [&mut self.favorite_installed, &mut self.hidden_installed] {
+            keys.retain(|key| key.len() <= 2 * MAX_PATH);
+            while keys.len() > MAX_KEYS {
+                keys.pop_last();
+            }
         }
         self
     }
@@ -310,9 +330,15 @@ fn plugins(s: &mut Session, p: &Value) -> Result<Value> {
         json!({"kind": kind.id(), "label": kind.label(), "generator": kind.is_generator(), "favorite": has(&o.favorite_plugins), "hidden": has(&o.hidden_plugins)})
     };
     let mut options = s.prefs().workspace;
+    if let Some(n) = p.get("installed").filter(|v| !v.is_null()) {
+        return crate::hosting::mark(s, n, p);
+    }
     let Some(id) = text(p, "kind") else {
         let mut out = window(s, p, Window::Plugins)?;
         out["plugins"] = PluginKind::ALL.iter().map(|kind| describe(*kind, &options)).collect();
+        out["installed"] = crate::hosting::described();
+        out["folders"] = json!(options.plugin_folders);
+        out["scan"] = crate::hosting::scan_state();
         return Ok(out);
     };
     let kind = PluginKind::from_id(id).ok_or_else(|| Error::BadParam(format!("kind '{id}' is not a plugin")))?;

@@ -1,11 +1,12 @@
 //! MIDI input through midir: the ports switched on in the settings window.
 //!
 //! midir calls back on a thread of its own for every message a port delivers. The callback keeps
-//! only what LoopCraft takes (notes, controllers and sync, with when it arrived), hands it over a
-//! channel and wakes the window; the app takes them from there on its next frame, so nothing here
+//! only what LoopCraft takes (notes, controllers, pressure and sync, with when it arrived), hands
+//! it over a channel with the port's name and wakes the window; the app takes them from there on its next frame, so nothing here
 //! touches the project or the renderer.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use loopcraft_midi::sync::{CLOCKS_PER_QUARTER, SyncMessage};
@@ -15,8 +16,8 @@ use midir::{Ignore, MidiInput, MidiInputConnection};
 pub struct MidirIn {
     /// Woken when something arrives: the window may be idle.
     ctx: egui::Context,
-    tx: Sender<MidiEvent>,
-    rx: Receiver<MidiEvent>,
+    tx: Sender<(Arc<str>, MidiEvent)>,
+    rx: Receiver<(Arc<str>, MidiEvent)>,
     /// The open ports; dropping a connection closes it.
     open: Vec<MidiInputConnection<()>>,
 }
@@ -47,7 +48,7 @@ impl MidiInputHost for MidirIn {
         for name in ports {
             let client = client()?;
             let Some(port) = client.ports().into_iter().find(|port| client.port_name(port).is_ok_and(|n| n == *name)) else { continue };
-            let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+            let (tx, ctx, port_name) = (self.tx.clone(), self.ctx.clone(), Arc::<str>::from(name.as_str()));
             let mut clocks = 0;
             let heard = move |micros: u64, message: &[u8], (): &mut ()| {
                 let Some(event) = MidiEvent::parse_at(message, micros) else { return };
@@ -61,7 +62,7 @@ impl MidiInputHost for MidirIn {
                     _ => true,
                 };
                 // The receiver is gone once the app is closing: nothing left to do with it.
-                if tx.send(event).is_ok() && wake {
+                if tx.send((port_name.clone(), event)).is_ok() && wake {
                     ctx.request_repaint();
                 }
             };
@@ -73,7 +74,7 @@ impl MidiInputHost for MidirIn {
         if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
     }
 
-    fn poll(&mut self) -> Vec<MidiEvent> {
+    fn poll(&mut self) -> Vec<(Arc<str>, MidiEvent)> {
         self.rx.try_iter().collect()
     }
 }

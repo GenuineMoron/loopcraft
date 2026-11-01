@@ -130,6 +130,17 @@ pub const CORE: &[Command] = &[
     cmd("channel.step", "Toggle step", "", "", "channel?, pattern?, step, on? (toggles when omitted)", channel_step),
     cmd("channel.noteOn", "Preview note on", "", "", "channel?, key? (60), vel? (0.8)", |s, p| preview(s, p, true)),
     cmd("channel.noteOff", "Preview note off", "", "", "channel?, key? (60)", |s, p| preview(s, p, false)),
+    cmd("channel.bend", "Bend the pitch", "", "", "channel?, amount (-1–1: down or up the channel's bend range; 0 is the middle)", |s, p| {
+        let (ch, amount) = (index(p, "channel", s.channel)?, num(p, "amount").unwrap_or(0.0) as f32);
+        s.with_renderer(|r| r.bend(ch, amount));
+        Ok(Value::Null)
+    }),
+    cmd("channel.pressure", "Key pressure", "", "", "channel?, key? (left out: every key held), amount (0–1)", |s, p| {
+        let (ch, amount) = (index(p, "channel", s.channel)?, num(p, "amount").unwrap_or(0.0) as f32);
+        let key = num(p, "key").map(|key| key.clamp(0.0, 127.0) as u8);
+        s.with_renderer(|r| r.press(ch, key, amount));
+        Ok(Value::Null)
+    }),
     cmd("pattern.add", "New pattern", "Patterns/New pattern", "F4", "name?", pattern_add),
     cmd("pattern.firstEmpty", "Find first empty", "Patterns/Find first empty", "Shift+F4", "", pattern_first_empty),
     cmd("pattern.insert", "Insert one", "Patterns/Insert one", "", "pattern?", pattern_insert),

@@ -45,7 +45,7 @@ fn pick_file(dialog: FileDialog) -> Option<String> {
         FileDialog::ExportWav => rfd::FileDialog::new().add_filter("WAV audio", &["wav"]).set_file_name("song.wav").save_file(),
         FileDialog::ImportAudio => rfd::FileDialog::new().add_filter("Audio", audio).add_filter("SoundFont", &["sf2"]).pick_file(),
         FileDialog::ImportMidi => rfd::FileDialog::new().add_filter("MIDI file", &["mid", "midi"]).pick_file(),
-        FileDialog::ExportFolder => rfd::FileDialog::new().pick_folder(),
+        FileDialog::ExportFolder | FileDialog::PluginFolder => rfd::FileDialog::new().pick_folder(),
         FileDialog::ExportMidi => rfd::FileDialog::new().add_filter("MIDI file", &["mid"]).set_file_name("song.mid").save_file(),
         FileDialog::ExportFlac => rfd::FileDialog::new().add_filter("FLAC audio", &["flac"]).set_file_name("song.flac").save_file(),
         FileDialog::ExportMp3 => rfd::FileDialog::new().add_filter("MP3 audio", &["mp3"]).set_file_name("song.mp3").save_file(),
@@ -137,6 +137,11 @@ fn main() -> eframe::Result {
             // The name of a demo song may follow; First Light without one.
             "--demo" => demo = Some(args.next_if(|name| loopcraft_engine::songs::find(name).is_some())),
             "--control" => control = args.next().and_then(|p| p.parse::<u16>().ok()),
+            // Asked by the app itself, to look inside one plugin file where a crash cannot reach it.
+            "--scan-plugin" => {
+                plugins::answer(&args.next().unwrap_or_default());
+                return Ok(());
+            }
             "-h" | "--help" => {
                 println!("usage: loopcraft [project.{PROJECT_EXTENSION}] [--demo [song]] [--control <port>] [--version]");
                 return Ok(());

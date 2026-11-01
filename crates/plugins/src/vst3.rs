@@ -17,13 +17,13 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use loopcraft_audio::hosted::{Note, Plugin as Played};
+use loopcraft_audio::hosted::{Note, Plugin as Played, Touch};
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, Event, Event_, Event__type0, IAudioProcessor, IAudioProcessorTrait, IComponent,
     IComponentHandler, IComponentHandlerTrait, IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait, IEventList,
     IEventListTrait, IHostApplication, IHostApplicationTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait, MediaTypes_,
-    NoteOffEvent, NoteOnEvent, ParamID, ParamValue, ProcessData, ProcessModes_, ProcessSetup, SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_,
-    ViewType,
+    NoteOffEvent, NoteOnEvent, ParamID, ParamValue, PolyPressureEvent, ProcessData, ProcessModes_, ProcessSetup, SpeakerArr, SpeakerArrangement, String128,
+    SymbolicSampleSizes_, ViewType,
 };
 use vst3::Steinberg::{
     FUnknown, IBStream, IBStream_, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2,
@@ -969,12 +969,19 @@ impl Played for Vst3 {
         {
             let mut list = self.events.list.borrow_mut();
             list.clear();
-            list.extend(notes.iter().filter(|n| (n.at as usize) < frames && instance.events).map(|n| {
-                let (kind, body) = if n.vel > 0.0 {
-                    let on = NoteOnEvent { channel: 0, pitch: i16::from(n.key.min(127)), tuning: 0.0, velocity: n.vel.clamp(0.0, 1.0), length: 0, noteId: -1 };
+            // shortcut: channel pressure and the pitch wheel are not sent; they reach a VST3 plugin
+            // only as the parameters its IMidiMapping names, which are not asked for yet.
+            let sent = |n: &&Note| (n.at as usize) < frames && instance.events && matches!(n.touch, Touch::Key | Touch::Pressure);
+            list.extend(notes.iter().filter(sent).map(|n| {
+                let pitch = i16::from(n.key.min(127));
+                let (kind, body) = if n.touch == Touch::Pressure {
+                    let pressed = PolyPressureEvent { channel: 0, pitch, pressure: n.vel.clamp(0.0, 1.0), noteId: -1 };
+                    (Event_::EventTypes_::kPolyPressureEvent, Event__type0 { polyPressure: pressed })
+                } else if n.vel > 0.0 {
+                    let on = NoteOnEvent { channel: 0, pitch, tuning: 0.0, velocity: n.vel.clamp(0.0, 1.0), length: 0, noteId: -1 };
                     (Event_::EventTypes_::kNoteOnEvent, Event__type0 { noteOn: on })
                 } else {
-                    let off = NoteOffEvent { channel: 0, pitch: i16::from(n.key.min(127)), velocity: 0.0, noteId: -1, tuning: 0.0 };
+                    let off = NoteOffEvent { channel: 0, pitch, velocity: 0.0, noteId: -1, tuning: 0.0 };
                     (Event_::EventTypes_::kNoteOffEvent, Event__type0 { noteOff: off })
                 };
                 Event {
