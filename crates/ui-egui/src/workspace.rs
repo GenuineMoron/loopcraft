@@ -77,7 +77,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     let Some(window) = app.session.view.workspace else { return };
     let (title, size) = match window {
         Window::Files => ("File settings", vec2(520.0, 424.0)),
-        Window::Plugins => ("Manage plugins", vec2(340.0, 352.0)),
+        Window::Plugins => ("Manage plugins", vec2(700.0, 420.0)),
         Window::Background => ("Background", vec2(340.0, 126.0)),
     };
     let open = widgets::window(app, ctx, egui_id(window), title, workspace.center() - size / 2.0, workspace, frame, |app, ui| {
@@ -231,9 +231,16 @@ fn files(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
 /// Options ▸ Manage plugins: every instrument and effect with a star (listed first) and a light
 /// (lit while it is on offer in the pickers, the browser and the menus).
 fn plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
+    let (built_in, installed) = area.split_left_right_at_x(area.left() + 300.0);
+    built_ins(app, ui, built_in.with_max_x(built_in.right() - 12.0));
+    installed_plugins(app, ui, installed);
+}
+
+/// LoopCraft's own instruments and effects: each offered or not, and a favourite or not.
+fn built_ins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
     let options = prefs::stored().workspace;
     let (head, lines) = area.split_top_bottom_at_y(area.top() + LINE);
-    widgets::label(ui.painter(), head, "★ listed first", 11.0, t::TEXT_DIM());
+    widgets::label(ui.painter(), head, "Built-in (★ listed first)", 11.0, t::TEXT_DIM());
     ui.painter().text(head.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, "on offer", t::font(11.0), t::TEXT_DIM());
     widgets::list(app, ui, "plugins.list", lines, PluginKind::ALL.len(), |app, ui, n, mut line| {
         let Some(kind) = PluginKind::ALL.get(n) else { return };
@@ -251,6 +258,94 @@ fn plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
         }
         pickers::pair(ui.painter(), name, kind.label(), if kind.is_generator() { "Instrument" } else { "Effect" });
     });
+}
+
+/// The plugins installed on the computer, each offered or not and a favourite or not; the folders
+/// of one's own they are looked for in besides the standard ones; and a look for them again.
+fn installed_plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
+    let list = loopcraft_engine::hosting::installed_plugins();
+    let options = prefs::stored().workspace;
+    let folders = options.plugin_folders.clone();
+    let foot = 3.0 * LINE + folders.len().min(4) as f32 * LINE;
+    let (head, rest) = area.split_top_bottom_at_y(area.top() + LINE);
+    let (lines, below) = rest.split_top_bottom_at_y((rest.bottom() - foot).max(rest.top() + LINE));
+    widgets::label(ui.painter(), head, "Installed (CLAP and VST3)", 11.0, t::TEXT_DIM());
+    ui.painter().text(head.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, "on offer", t::font(11.0), t::TEXT_DIM());
+    if list.is_empty() {
+        widgets::label(ui.painter(), lines.with_max_y(lines.top() + LINE), "No installed plugins were found yet.", 12.0, t::TEXT_DIM());
+    }
+    widgets::list(app, ui, "plugins.installed", lines, list.len(), |app, ui, n, mut line| {
+        let Some(found) = list.get(n) else { return };
+        let key = found.key();
+        let (favorite, hidden) = (options.favorite_installed.contains(&key), options.hidden_installed.contains(&key));
+        let lamp = cut(&mut line, LINE);
+        if widgets::led(app, ui, &format!("plugins.installed.{n}.shown"), lamp, !hidden, "Offer this plugin in the plugin picker").clicked() {
+            app.exec("options.plugins", json!({"installed": n, "hidden": !hidden}));
+        }
+        let (star, name) = line.split_left_right_at_x(line.left() + LINE);
+        let resp = widgets::hit(app, ui, &format!("plugins.installed.{n}.favorite"), star, Sense::click(), "List this plugin first");
+        let ink = if favorite { t::ACCENT() } else { t::TEXT_DIM().gamma_multiply(0.35 + 0.4 * widgets::hover(ui.painter(), &resp)) };
+        ui.painter().text(star.center(), Align2::CENTER_CENTER, "★", t::font(14.0), ink);
+        if resp.clicked() {
+            app.exec("options.plugins", json!({"installed": n, "favorite": !favorite}));
+        }
+        let made = if found.vendor.is_empty() { found.format.label().to_string() } else { format!("{} · {}", found.vendor, found.format.label()) };
+        pickers::pair(ui.painter(), name, &found.name, &made);
+    });
+
+    // The folders of one's own, each with its button to drop it.
+    let mut y = below.top() + 6.0;
+    let p = ui.painter().clone();
+    widgets::label(&p, Rect::from_min_max(pos2(below.left(), y), pos2(below.right(), y + LINE)), "Also look in", 11.0, t::TEXT_DIM());
+    y += LINE;
+    for (n, folder) in folders.iter().enumerate().take(4) {
+        let mut line = Rect::from_min_max(pos2(below.left(), y), pos2(below.right(), y + LINE - 2.0));
+        y += LINE;
+        let drop = Rect::from_min_max(pos2(line.right() - LINE, line.top()), line.max);
+        line.max.x = drop.left() - 4.0;
+        widgets::label(&p, line, folder, 12.0, t::TEXT());
+        if widgets::text_button(app, ui, &format!("plugins.folder.{n}.remove"), drop, "×", false, "Stop looking in this folder") {
+            app.exec("plugin.folders", json!({"remove": folder}));
+        }
+    }
+    // Add a folder, look again, and what the last look found.
+    let buttons = Rect::from_min_max(pos2(below.left(), below.bottom() - LINE), below.max);
+    let (add, rest) = buttons.split_left_right_at_x(buttons.left() + 110.0);
+    let (rescan, status) = rest.split_left_right_at_x(rest.left() + 90.0);
+    if widgets::text_button(
+        app,
+        ui,
+        "plugins.addFolder",
+        add.shrink2(vec2(2.0, 1.0)),
+        "Add folder…",
+        false,
+        "Look for installed plugins in a folder of your own too",
+    ) && let Some(folder) = app.pick(crate::FileDialog::PluginFolder)
+        && app.exec("plugin.folders", json!({"add": folder})).is_some()
+    {
+        app.exec("plugin.rescan", json!({}));
+    }
+    let scan = loopcraft_engine::hosting::scan_status();
+    if widgets::text_button(
+        app,
+        ui,
+        "plugins.rescan",
+        rescan.shrink2(vec2(2.0, 1.0)),
+        "Rescan",
+        scan.busy,
+        "Look for installed plugins again: each file is opened by a process of its own, so a plugin that crashes is only left out",
+    ) {
+        app.exec("plugin.rescan", json!({}));
+    }
+    let said = match (scan.busy, scan.looked, scan.skipped.len()) {
+        (true, ..) => "Looking for plugins…".to_string(),
+        (false, false, _) => String::new(),
+        (false, true, 0) => format!("{} found", list.len()),
+        (false, true, left) => format!("{} found, {left} left out", list.len()),
+    };
+    let hint = if scan.skipped.is_empty() { String::new() } else { scan.skipped.join("\n") };
+    widgets::hit(app, ui, "plugins.scanStatus", status, Sense::hover(), &hint);
+    widgets::label(&p, status.shrink2(vec2(8.0, 0.0)), &said, 11.5, t::TEXT_DIM());
 }
 
 /// A swatch that can be picked: `fill` paints it, and the one in use wears the accent.

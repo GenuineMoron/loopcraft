@@ -2020,6 +2020,8 @@ dependencies = [
  "loopcraft-audio",
  "loopcraft-engine",
  "loopcraft-project",
+ "serde",
+ "serde_json",
  "vst3",
  "windows-sys 0.59.0",
 ]

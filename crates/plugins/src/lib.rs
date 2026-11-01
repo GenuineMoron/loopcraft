@@ -15,13 +15,13 @@ pub mod clap;
 mod editor;
 pub mod guard;
 pub mod main_thread;
+pub mod scan;
 pub mod vst3;
 
 use std::path::Path;
 use std::sync::OnceLock;
 
 use loopcraft_audio::hosted::{self, Loader, Plugin};
-use loopcraft_engine::hosting::Found;
 use loopcraft_project::{Format, Hosted};
 
 pub use editor::set_owner;
@@ -70,44 +70,6 @@ pub fn idle() {
     for instance in vst3::instances() {
         instance.idle();
     }
-}
-
-/// The plugins installed in the standard folders and `more`: every plugin of every file that
-/// loads. A file that will not load, or crashes as it does, is left out and said why in `skipped`.
-pub fn scan(more: &[std::path::PathBuf]) -> (Vec<Found>, Vec<String>) {
-    let mut folders = clap::folders();
-    folders.extend(more.iter().cloned());
-    let (mut found, mut skipped) = (Vec::new(), Vec::new());
-    let mut bundles = vst3::folders();
-    bundles.extend(more.iter().cloned());
-    for path in vst3::files(&bundles) {
-        match vst3::Module::open(&path) {
-            Ok(module) => found.extend(module.plugins.iter().map(|d| Found {
-                format: Format::Vst3,
-                path: path.to_string_lossy().into_owned(),
-                id: d.id.clone(),
-                name: d.name.clone(),
-                vendor: d.vendor.clone(),
-                instrument: d.instrument,
-            })),
-            Err(why) => skipped.push(why),
-        }
-    }
-    for path in clap::files(&folders) {
-        match clap::Library::open(&path) {
-            Ok(lib) => found.extend(lib.plugins.iter().map(|d| Found {
-                format: Format::Clap,
-                path: path.to_string_lossy().into_owned(),
-                id: d.id.clone(),
-                name: d.name.clone(),
-                vendor: d.vendor.clone(),
-                instrument: d.instrument,
-            })),
-            Err(why) => skipped.push(why),
-        }
-    }
-    found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.vendor.cmp(&b.vendor)));
-    (found, skipped)
 }
 
 /// Shows the editor of the copy named `handle` ([`Plugin::handle`]), titled `title`. Main thread.

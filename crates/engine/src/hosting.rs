@@ -3,7 +3,7 @@
 //! it is saved. Loading them, and showing their own editors, is the host's
 //! ([`loopcraft_audio::hosted`], the desktop app).
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use loopcraft_project::{Channel, EffectSlot, Format, Hosted, MAX_EFFECTS, Plugin};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,15 @@ pub const COMMANDS: &[Command] = &[
         add_installed,
     ),
     cmd("plugin.installed", "Installed plugins", "", "", "", installed),
+    cmd("plugin.rescan", "Look for installed plugins", "", "", "", rescan),
+    cmd(
+        "plugin.folders",
+        "Plugin folders",
+        "",
+        "",
+        "add? (a folder to look through for installed plugins, besides the standard ones), remove? (one of them)",
+        folders,
+    ),
 ];
 
 /// An installed plugin as the host found it.
@@ -35,6 +44,130 @@ pub struct Found {
     pub vendor: String,
     /// An instrument (it plays notes); else an effect.
     pub instrument: bool,
+}
+
+impl Found {
+    /// What the preferences name it by: its format, file and id.
+    pub fn key(&self) -> String {
+        format!("{}:{}:{}", self.format.label().to_lowercase(), self.path, self.id)
+    }
+}
+
+/// How the last look for installed plugins went: under way, and the files it left out, and why.
+#[derive(Clone, Debug, Default)]
+struct Scan {
+    busy: bool,
+    looked: bool,
+    skipped: Vec<String>,
+}
+
+static SCAN: Mutex<Scan> = Mutex::new(Scan { busy: false, looked: false, skipped: Vec::new() });
+
+/// What looks for installed plugins, given the folders of one's own: the host's, which answers
+/// later with [`finish_scan`].
+type Scanner = Box<dyn Fn(Vec<String>) + Send + Sync>;
+static SCANNER: OnceLock<Scanner> = OnceLock::new();
+
+/// Sets what looks for installed plugins, once for the process.
+pub fn set_scanner(scanner: Scanner) {
+    let _ = SCANNER.set(scanner);
+}
+
+/// Looks for installed plugins in the standard folders and `folders`, if this build can.
+pub fn start_scan(folders: Vec<String>) -> bool {
+    let Some(scanner) = SCANNER.get() else { return false };
+    SCAN.lock().unwrap_or_else(PoisonError::into_inner).busy = true;
+    scanner(folders);
+    true
+}
+
+/// The host's answer to a look: what it found, and what it left out and why.
+pub fn finish_scan(found: Vec<Found>, skipped: Vec<String>) {
+    set_installed(found);
+    *SCAN.lock().unwrap_or_else(PoisonError::into_inner) = Scan { busy: false, looked: true, skipped };
+}
+
+/// How the last look for installed plugins went, for the interface.
+#[derive(Clone, Debug, Default)]
+pub struct ScanStatus {
+    pub busy: bool,
+    pub looked: bool,
+    pub skipped: Vec<String>,
+}
+
+pub fn scan_status() -> ScanStatus {
+    let scan = SCAN.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    ScanStatus { busy: scan.busy, looked: scan.looked, skipped: scan.skipped }
+}
+
+pub(crate) fn scan_state() -> Value {
+    let scan = SCAN.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    json!({"busy": scan.busy, "looked": scan.looked, "skipped": scan.skipped, "found": installed_plugins().len()})
+}
+
+/// The installed plugins the picker offers: all but the hidden ones, the favourites first, each
+/// with its place in [`installed_plugins`] (what `plugin.addInstalled` takes).
+pub fn offered() -> Vec<(usize, Found)> {
+    let (favorite, hidden) = crate::prefs::with(|p| (p.workspace.favorite_installed.clone(), p.workspace.hidden_installed.clone()));
+    let mut list: Vec<(usize, Found)> = installed_plugins().into_iter().enumerate().filter(|(_, f)| !hidden.contains(&f.key())).collect();
+    list.sort_by_key(|(_, f)| !favorite.contains(&f.key()));
+    list
+}
+
+/// Every installed plugin as the plugin manager lists it.
+pub(crate) fn described() -> Value {
+    let (favorite, hidden) = crate::prefs::with(|p| (p.workspace.favorite_installed.clone(), p.workspace.hidden_installed.clone()));
+    let describe = |f: Found| {
+        let key = f.key();
+        json!({"name": f.name, "vendor": f.vendor, "format": f.format, "path": f.path, "id": f.id, "instrument": f.instrument, "key": key, "favorite": favorite.contains(&key), "hidden": hidden.contains(&key)})
+    };
+    installed_plugins().into_iter().map(describe).collect()
+}
+
+/// Marks the installed plugin at place `n` a favourite or hidden, as `p` says.
+pub(crate) fn mark(s: &mut Session, n: &Value, p: &Value) -> Result<Value> {
+    let list = installed_plugins();
+    let at = n.as_u64().map(|n| n as usize).filter(|n| *n < list.len()).ok_or_else(|| missing("installed plugin", n.as_u64().unwrap_or(0) as usize))?;
+    let key = list.get(at).map(Found::key).unwrap_or_default();
+    let mut options = s.prefs().workspace;
+    for (flag, keys) in [("favorite", &mut options.favorite_installed), ("hidden", &mut options.hidden_installed)] {
+        match crate::commands::flag(p, flag) {
+            Some(true) => drop(keys.insert(key.clone())),
+            Some(false) => drop(keys.remove(&key)),
+            None => {}
+        }
+    }
+    crate::bounce::sub(s, "options.set", &json!({"favorite_installed": options.favorite_installed, "hidden_installed": options.hidden_installed}))?;
+    Ok(json!({"installed": at, "key": key, "favorite": options.favorite_installed.contains(&key), "hidden": options.hidden_installed.contains(&key)}))
+}
+
+fn rescan(s: &mut Session, _: &Value) -> Result<Value> {
+    if !start_scan(s.prefs().workspace.plugin_folders) {
+        return Err(Error::BadParam("this build of LoopCraft does not look for installed plugins".into()));
+    }
+    Ok(scan_state())
+}
+
+fn folders(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut folders = s.prefs().workspace.plugin_folders;
+    if let Some(add) = crate::commands::text(p, "add").map(str::trim).filter(|f| !f.is_empty()) {
+        if !std::path::Path::new(add).is_dir() {
+            return Err(Error::BadParam(format!("{add} is no folder")));
+        }
+        if !folders.iter().any(|f| f == add) {
+            folders.push(add.to_string());
+        }
+    }
+    if let Some(remove) = crate::commands::text(p, "remove") {
+        folders.retain(|f| f != remove);
+    }
+    crate::bounce::sub(s, "options.set", &json!({"plugin_folders": folders}))?;
+    Ok(json!({"folders": s.prefs().workspace.plugin_folders}))
+}
+
+/// Where the host keeps what it found in each plugin file, so that a file it looked at before is not looked at again.
+pub fn cache_path() -> Option<std::path::PathBuf> {
+    crate::autosave::data_dir().map(|dir| dir.join("plugins.json"))
 }
 
 /// What the host found when it last looked, for every session of the process: the desktop app
@@ -139,6 +272,33 @@ mod tests {
         // Undo takes it away again, like any other edit.
         s.execute("edit.undo", &json!({})).unwrap();
         assert!(s.project.mixer[1].effects.is_empty());
+    }
+
+    #[test]
+    fn favourites_come_first_hidden_plugins_are_not_offered_and_folders_are_kept() {
+        install();
+        let mut s = Session::default();
+        // Synth (0) hidden, Verb (1) a favourite: the picker offers Verb alone, at its place in the list.
+        s.execute("options.plugins", &json!({"installed": 0, "hidden": true})).unwrap();
+        let marked = s.execute("options.plugins", &json!({"installed": 1, "favorite": true})).unwrap();
+        assert_eq!((marked["favorite"].clone(), marked["key"].clone()), (json!(true), json!("clap:c:/plugins/maker.clap:verb")));
+        let offered: Vec<(usize, String)> = offered().into_iter().map(|(n, f)| (n, f.id)).collect();
+        assert_eq!(offered, vec![(1, "verb".to_string())]);
+        let listed = s.execute("options.plugins", &json!({"open": true})).unwrap();
+        assert_eq!(listed["installed"][0]["hidden"], json!(true));
+        assert!(s.execute("options.plugins", &json!({"installed": 7, "hidden": true})).is_err());
+        s.execute("options.plugins", &json!({"installed": 0, "hidden": false})).unwrap();
+        s.execute("options.plugins", &json!({"installed": 1, "favorite": false})).unwrap();
+
+        let dir = std::env::temp_dir().join(format!("loopcraft-plugin-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = dir.to_string_lossy().into_owned();
+        assert_eq!(s.execute("plugin.folders", &json!({"add": folder})).unwrap()["folders"], json!([folder]));
+        assert!(s.execute("plugin.folders", &json!({"add": dir.join("nope").to_string_lossy()})).is_err(), "only a folder that is there");
+        assert_eq!(s.execute("plugin.folders", &json!({"remove": folder})).unwrap()["folders"], json!([]));
+        std::fs::remove_dir_all(&dir).unwrap();
+        // This build has nothing that looks for plugins, and says so.
+        assert!(s.execute("plugin.rescan", &json!({})).is_err());
     }
 
     #[test]
