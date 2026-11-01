@@ -48,6 +48,7 @@ fn pick_file(dialog: FileDialog) -> Option<String> {
         FileDialog::ExportMidi => rfd::FileDialog::new().add_filter("MIDI file", &["mid"]).set_file_name("song.mid").save_file(),
         FileDialog::ExportFlac => rfd::FileDialog::new().add_filter("FLAC audio", &["flac"]).set_file_name("song.flac").save_file(),
         FileDialog::ExportMp3 => rfd::FileDialog::new().add_filter("MP3 audio", &["mp3"]).set_file_name("song.mp3").save_file(),
+        FileDialog::ExportOgg => rfd::FileDialog::new().add_filter("Ogg Vorbis audio", &["ogg"]).set_file_name("song.ogg").save_file(),
         FileDialog::ExportZip => rfd::FileDialog::new().add_filter("Zipped loop package", &["zip"]).set_file_name("song.zip").save_file(),
         FileDialog::OpenZip => rfd::FileDialog::new().add_filter("Zipped loop package", &["zip"]).pick_file(),
         FileDialog::SaveMixerState => {
