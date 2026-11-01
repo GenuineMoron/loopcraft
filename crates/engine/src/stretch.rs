@@ -61,11 +61,16 @@ fn work(queue: &Mutex<Restretch>, renderer: &Mutex<Renderer>) {
             (r.stretched(), r.impulses(), r.hosts(), r.sample_rate())
         };
         let (made, responses) = (Arc::new(Stretched::build(&project, &bank, &old)), Arc::new(Impulses::build(&project, rate, &responses)));
-        let hosts = if loaded.fits(&project, rate) { loaded } else { Arc::new(Hosts::build(&project, rate, &loaded)) };
+        let fresh = !loaded.fits(&project, rate);
+        let hosts = if fresh { Arc::new(Hosts::build(&project, rate, &loaded)) } else { loaded };
         loopcraft_audio::hosted::set_live(&hosts);
+        // Plugins that were just loaded have said how late they are: the mixer's delays are planned
+        // again with that, off the renderer's lock like any staging.
+        let staged = fresh.then(|| renderer.lock().unwrap_or_else(PoisonError::into_inner).basis()).map(|basis| basis.stage(project.clone()));
         let _replaced = {
             let mut r = renderer.lock().unwrap_or_else(PoisonError::into_inner);
-            (r.set_stretched(made), r.set_impulses(responses), r.set_hosts(hosts))
+            let unstaged = staged.map(|staged| r.install(staged));
+            (r.set_stretched(made), r.set_impulses(responses), r.set_hosts(hosts), unstaged)
         };
     }
 }

@@ -59,6 +59,24 @@ static LOADER: OnceLock<Box<dyn Loader>> = OnceLock::new();
 /// project kept when it was last saved.
 static LIVE: Mutex<Option<Arc<Hosts>>> = Mutex::new(None);
 
+/// The delay each hosted plugin reported when it was last loaded, by uid: what delay compensation
+/// makes up for on the paths beside it ([`crate::pdc`], which plans off the audio thread and never
+/// holds a copy's lock for it).
+static DELAYS: Mutex<Vec<(u64, usize)>> = Mutex::new(Vec::new());
+
+/// The frames the hosted plugin `uid` delays what passes through it, as it last said.
+pub fn delay(uid: u64) -> usize {
+    DELAYS.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(u, _)| *u == uid).map_or(0, |(_, frames)| *frames)
+}
+
+fn note_delay(uid: u64, frames: usize) {
+    let mut delays = DELAYS.lock().unwrap_or_else(PoisonError::into_inner);
+    match delays.iter_mut().find(|(u, _)| *u == uid) {
+        Some(known) => known.1 = frames,
+        None => delays.push((uid, frames)),
+    }
+}
+
 /// Names the copies the real-time render plays ([`LIVE`]).
 pub fn set_live(hosts: &Arc<Hosts>) {
     *LIVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(hosts.clone());
@@ -71,6 +89,9 @@ pub fn set_loader(loader: Box<dyn Loader>) -> bool {
 
 /// The longest block the render asks of a plugin: the real-time callback's blocks are cut to it.
 pub const MAX_BLOCK: usize = 4096;
+/// The longest delay a plugin is believed to report, in frames (two seconds at 96 kHz): past it a
+/// report is taken for a bug and capped.
+const MAX_DELAY: usize = 192_000;
 
 /// Which plugin a loaded copy is a copy of: one of another file or id is loaded again.
 #[derive(Clone, PartialEq, Eq)]
@@ -122,7 +143,10 @@ impl Hosts {
             let state = kept.map(|(_, shared)| shared.clone()).or_else(live).and_then(|shared| lock(&shared).save()).unwrap_or_else(|| entry.state_bytes());
             let loaded = LOADER.get().ok_or_else(|| "this build of LoopCraft does not load installed plugins".to_string());
             match loaded.and_then(|loader| loader.load(entry, &state, rate, MAX_BLOCK)) {
-                Ok(plugin) => hosts.live.insert(entry.uid, (identity, Arc::new(Mutex::new(plugin)))).map(drop),
+                Ok(plugin) => {
+                    note_delay(entry.uid, plugin.latency().min(MAX_DELAY));
+                    hosts.live.insert(entry.uid, (identity, Arc::new(Mutex::new(plugin)))).map(drop)
+                }
                 Err(reason) => hosts.failed.insert(entry.uid, (identity, reason)).map(drop),
             };
         }

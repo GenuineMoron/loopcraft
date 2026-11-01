@@ -40,6 +40,24 @@ impl Hosted for Half {
     }
 }
 
+/// The stand-in effect that is late: it holds the sound back by `LATE` frames, and says so.
+struct Late(std::collections::VecDeque<(f32, f32)>);
+
+const LATE: usize = 100;
+
+impl Hosted for Late {
+    fn process(&mut self, _notes: &[Note], l: &mut [f32], r: &mut [f32]) {
+        for (l, r) in l.iter_mut().zip(r.iter_mut()) {
+            self.0.push_back((*l, *r));
+            (*l, *r) = self.0.pop_front().unwrap_or_default();
+        }
+    }
+
+    fn latency(&self) -> usize {
+        LATE
+    }
+}
+
 static LOADS: AtomicUsize = AtomicUsize::new(0);
 
 struct Stand;
@@ -51,6 +69,7 @@ impl Loader for Stand {
         match entry.id.as_str() {
             "held" => Ok(Box::new(Held(Vec::new()))),
             "half" => Ok(Box::new(Half)),
+            "late" => Ok(Box::new(Late(std::iter::repeat_n((0.0, 0.0), LATE).collect()))),
             _ => Err(format!("no plugin {}", entry.id)),
         }
     }
@@ -122,4 +141,25 @@ fn a_held_note_ends_with_its_note_off_and_the_copies_survive_a_new_build() {
     let mut stored = (*p).clone();
     assert_eq!(r.hosts().store(&mut stored), 1);
     assert_eq!(stored.channels[0].plugin.hosted.as_ref().unwrap().state_bytes(), vec![0]);
+}
+
+#[test]
+fn a_plugin_that_reports_a_delay_is_made_up_for_on_the_paths_beside_it() {
+    use loopcraft_project::Channel;
+    let mut p = project();
+    // Two copies of the instrument, a note each at 0.25 s: one through the late effect on track 1,
+    // one straight through track 2.
+    p.channels[0].insert = 1;
+    p.mixer[1].effects.push(EffectSlot { plugin: Plugin::of_hosted(entry("late", 3), false), ..EffectSlot::default() });
+    let other = p.add_channel(Channel { plugin: Plugin::of_hosted(entry("held", 4), true), volume: 1.0, insert: 2, ..Channel::default() });
+    for ch in [0, other] {
+        let id = p.channels[ch].id;
+        p.patterns[0].notes.insert(id, vec![Placed { start: 2 * STEP, len: STEP, vel: 1.0, ..Placed::default() }]);
+    }
+    let out = render_offline(Arc::new(p), Arc::new(SampleBank::new()), 8000, PlayMode::Pattern(0), 0.0);
+    let left = &out.channels[0];
+    // Both arrive together, where the note is: the export cuts what the mix is late by.
+    assert_eq!(left[1999], 0.0);
+    assert!((left[2000] - 1.0).abs() < 1e-4, "both notes from the same frame: {}", left[2000]);
+    assert_eq!(super::hosted::delay(3), LATE);
 }
