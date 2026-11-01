@@ -493,7 +493,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             p.rect_stroke(name, t::RADIUS, egui::Stroke::new(1.0, t::ACCENT()), egui::StrokeKind::Inside);
         }
         p.rect_filled(Rect::from_min_size(name.min + vec2(3.0, 5.0), vec2(3.0, name.height() - 10.0)), 1.5, widgets::tint(t::rgb_of(ch.color), 0.25));
-        lettering.text(name.left_center() + vec2(9.0, sink), Align2::LEFT_CENTER, &ch.name, t::display(14.0), widgets::ink(face));
+        lettering.text(name.left_center() + vec2(9.0, sink), Align2::LEFT_CENTER, &ch.name, t::font(t::BODY), widgets::ink(face));
         widgets::lamp(&p, pos2(name.right() - 8.0, cy + sink), 2.0, t::LED(), glow(ui, ch.id, lit.contains(&ch.id)));
         if resp.clicked() {
             app.exec("channel.select", json!({"channel": i}));

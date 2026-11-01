@@ -462,7 +462,7 @@ fn installed(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, hosted: &Hosted
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
     let inner = rect.shrink(10.0);
-    p.text(inner.left_top(), Align2::LEFT_TOP, &hosted.name, t::display(15.0), t::TEXT());
+    p.text(inner.left_top(), Align2::LEFT_TOP, &hosted.name, t::display(t::TITLE), t::TEXT());
     let made = if hosted.vendor.is_empty() { hosted.format.label().to_string() } else { format!("{} · {}", hosted.vendor, hosted.format.label()) };
     p.text(inner.left_top() + vec2(0.0, 22.0), Align2::LEFT_TOP, made, font(11.5), t::TEXT_DIM());
     // The copy the song plays, and what became of it.

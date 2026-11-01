@@ -230,15 +230,15 @@ pub const MENU_SHORTCUT_PAD: (f32, f32) = (16.0, 8.0);
 pub const MENU_MARK_X: f32 = 10.0;
 pub const MENU_ARROW_X: f32 = 11.0;
 
-/// A row of any menu: the label in 14 px from 20 px in, cut off 24 px from the right end; its
+/// A row of any menu: the label in the body size from 20 px in, cut off 24 px from the right end; its
 /// shortcut in italics at the right; a tick or a radio dot before it, or a submenu's arrow after
 /// it; and under the pointer (or the keyboard, or with its submenu open) a rounded bar inset from
 /// the sides. Dimmed in a disabled `ui`. As wide as it needs, or as the menu when that is wider.
 pub fn menu_row(ui: &mut Ui, row: MenuRow<'_>, sense: Sense) -> Response {
-    let label = row.label.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, t::display(14.0));
+    let label = row.label.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, font(t::BODY));
     let shortcut = (!row.shortcut.is_empty()).then(|| {
         let mut job = egui::text::LayoutJob::default();
-        job.append(row.shortcut, 0.0, egui::TextFormat { font_id: font(14.0), color: t::TEXT_DIM(), italics: true, ..Default::default() });
+        job.append(row.shortcut, 0.0, egui::TextFormat { font_id: font(t::BODY), color: t::TEXT_DIM(), italics: true, ..Default::default() });
         ui.painter().layout_job(job)
     });
     let pad = if row.sub { MENU_SHORTCUT_PAD.0 } else { MENU_SHORTCUT_PAD.1 };
@@ -967,7 +967,7 @@ pub fn text_button(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, captio
     button_face(p, rect, &resp, t::BUTTON(), active);
     access(app, ui, resp.id, |node| node.set_label(caption));
     let down = vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 });
-    p.text(rect.center() + down, Align2::CENTER_CENTER, caption, t::display(12.0), if active { t::TEXT_DARK() } else { t::TEXT() });
+    p.text(rect.center() + down, Align2::CENTER_CENTER, caption, font(12.0), if active { t::TEXT_DARK() } else { t::TEXT() });
     resp.clicked()
 }
 

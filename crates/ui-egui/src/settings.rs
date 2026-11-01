@@ -580,7 +580,7 @@ fn keyboard(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
         let p = ui.painter();
         let (text, right) = line.shrink2(vec2(0.0, 1.0)).split_left_right_at_x(line.right() - 142.0);
         let (name, path) = text.split_left_right_at_fraction(0.46);
-        widgets::label(p, name.with_min_x(name.left() + 4.0), c.label, 12.0, t::TEXT());
+        widgets::label(p, name.with_min_x(name.left() + 4.0).with_max_x(name.right() - 6.0), c.label, 12.0, t::TEXT());
         // Commands without a menu item are told apart by their id.
         let place = if c.menu.is_empty() { c.id.to_string() } else { c.menu.replace('/', " > ") };
         widgets::label(p, path.with_max_x(path.right() - 6.0), &place, 11.0, t::TEXT_DIM());
@@ -682,7 +682,7 @@ fn themes(app: &mut LoopcraftApp, ui: &Ui, area: Rect) {
             p.rect_filled(key, 2.0, if step % 2 == 0 { accent } else { bar });
         }
         p.circle_filled(pos2(face.right() - 10.0, face.top() + 8.0), 3.5, led);
-        p.text(pos2(face.center().x, face.bottom() - 11.0), Align2::CENTER_CENTER, name, t::display(13.0), text);
+        p.text(pos2(face.center().x, face.bottom() - 11.0), Align2::CENTER_CENTER, name, t::font(13.0), text);
         if theme == active {
             p.rect_stroke(cell.expand(2.0), 5.0, egui::Stroke::new(2.0, t::ACCENT()), egui::StrokeKind::Outside);
         }

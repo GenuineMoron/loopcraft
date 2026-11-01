@@ -312,7 +312,7 @@ fn overlay(app: &mut LoopcraftApp, ctx: &egui::Context) {
 
         let (head, rest) = inner.split_top_bottom_at_y(inner.top() + 26.0);
         let title = if picker == Picker::Plugin { "Plugin picker" } else { "Project picker" };
-        p.text(head.left_center(), Align2::LEFT_CENTER, title, t::display(15.0), t::TEXT());
+        p.text(head.left_center(), Align2::LEFT_CENTER, title, t::display(t::TITLE), t::TEXT());
         let well = Rect::from_min_max(pos2(head.right() - 260.0, head.top()), head.max);
         widgets::sunken(&p, well, 3.0, t::INSET_DARK());
         let field = well.shrink2(vec2(8.0, 0.0));

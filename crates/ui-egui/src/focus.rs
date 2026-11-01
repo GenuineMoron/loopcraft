@@ -1020,7 +1020,7 @@ mod tests {
         assert!(told.value().is_some_and(|value| value.parse::<f32>().is_ok()) && (0.0..=100.0).contains(&told.accesskit_node().numeric_value().unwrap()));
 
         // A menu entry is a menu item, and choosing it runs its command.
-        rig.h.get_by_role_and_label(Role::Button, "OPTIONS").click_accesskit();
+        rig.h.get_by_role_and_label(Role::Button, "Options").click_accesskit();
         rig.frames(4);
         rig.h.get_by(|node| node.role() == Role::MenuItem && node.label().is_some_and(|label| label.starts_with("General settings"))).click_accesskit();
         rig.frames(4);

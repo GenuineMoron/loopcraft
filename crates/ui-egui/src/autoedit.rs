@@ -403,7 +403,7 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usiz
     if widgets::led(app, ui, "autoprops.lfo.on", slot(&mut left, ROW), lfo.on, "LFO: an oscillation on top of the drawn curve").clicked() {
         set(app, json!({"on": !lfo.on}));
     }
-    p.text(pos2(left, row.center().y), Align2::LEFT_CENTER, "LFO", t::display(13.0), t::TEXT());
+    p.text(pos2(left, row.center().y), Align2::LEFT_CENTER, "LFO", t::font(13.0), t::TEXT());
     left += 38.0;
     let shapes = LfoShape::ALL.map(LfoShape::label);
     let current = LfoShape::ALL.iter().position(|shape| *shape == lfo.shape);
