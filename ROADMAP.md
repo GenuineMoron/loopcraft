@@ -1,7 +1,7 @@
 # Roadmap
 
-LoopCraft aims to do what FL Studio does, with the same windows, menus and workflow, written from
-scratch in Rust. This is where it stands. It is early: the foundation is in place and makes music,
+LoopCraft aims to be a complete pattern-based music workstation: the channel rack, piano roll,
+playlist and mixer workflow producers already know, written from scratch in Rust. This is where it stands. It is early: the foundation is in place and makes music,
 and most of the breadth is still ahead.
 
 | | Milestone | State |
@@ -18,7 +18,7 @@ and most of the breadth is still ahead.
 | M9 | Recording: audio and MIDI input, metronome, count-in, loop recording, typing keyboard, controller linking | Metronome, typing keyboard, note recording into the playing pattern, audio input recording to playlist takes, moved earlier by the reported output and input latency, the master's plugin delay and a recording offset that a loopback round-trip measurement sets, with punch in and out, a take per loop pass (grouped, all muted but one, chosen from the clip menu), an armed track that names and routes the take, input channel choice and resampling to the output's rate, and input monitoring through a mixer track with a level meter and clip light; MIDI keyboards play and record notes (note on/off only); count-in, start on input, loop recording, step entry and a score log; MIDI controllers linked to parameters (learn, multilink, a Remote control window), an on-screen keyboard and pads, notes and clock sent to a MIDI output port (timed by the frame, not the sample). Untested on hardware |
 | M10 | Automation: automation clips, LFO and envelope controllers, link any parameter, event editor | Automation clips for channel and mixer volume and pan, effect mix and switch, send and sidechain levels, channel pitch and note settings, effect and instrument parameters and the tempo. Curves have a shape and a tension per stretch (single curve, hold, smooth, half sine, stairs, pulse), edited in the playlist and in an automation editor (pencil, line, select and move, simplify, scale, flip, copy and paste, levels in the target's units). A clip can carry an LFO, the same in every render. Parameter moves are recorded into curves while the song plays. Instrument parameters and pitch move inside a held note for the oscillator synths (Triple Osc, Bass Line, FM, SuperSaw, Wavetable), once a block, and from note to note for the other instruments and for note settings; a stretched audio clip follows a tempo curve (notes of a stretched sampler, and a looping or reversed one, keep the stored tempo); automation is read once a block; no peak or envelope controller yet (it needs the renderer to feed a level back into the project it plays) |
 | M11 | Browser depth: file tree, sample preview, drag and drop, search, presets, plugin database | File tree with preview and load, project and plugin lists, presets in plugin windows. Search, favourites and row menus. Drag and drop of audio files, SoundFonts, patterns, instruments and effects onto the channel rack, the playlist and the mixer. No automation clips in the browser, no drop onto the piano roll |
-| M12 | Third-party plugins: CLAP hosting first (open standard), then VST3 | In progress: CLAP instruments and effects play, keep their state in the project and show their editors (embedded on Windows), under a crash guard on Windows; VST3 next |
+| M12 | Third-party plugins: CLAP hosting first (open standard), then VST3 | In progress: CLAP instruments and effects play, keep their state in the project and show their editors (embedded on Windows), under a crash guard on Windows, and their reported latency is made up for; VST3 next |
 | M13 | The web app (WebAssembly, Web Audio) | A web shell builds and runs with audio; not yet hosted |
 | M14 | Releases: signed installers for Windows, macOS, Linux, FreeBSD and the web build | Workflows and packaging written; never run, signing not set up |
 | M15 | Settings, themes, keyboard shortcut editor, localisation, accessibility | Settings window (audio devices, general, theme) with saved preferences. Keyboard shortcut editor, toolbar options, time signatures, plugin and project pickers, performance monitor. Accessibility: every control has a role, name, state and value for screen readers (AccessKit), keyboard focus with a ring, panel cycling, slider keys and menus from the keyboard, high contrast and reduce motion ([docs/accessibility.md](docs/accessibility.md)); not yet tried with a real screen reader, and notes and clips cannot be edited from the keyboard alone. No localisation |
@@ -29,7 +29,7 @@ Measured where we can, estimated honestly where we can't.
 
 - **Menu breadth: see [docs/parity.md](docs/parity.md)** (all but four of the catalogued menu actions
   are live). `cargo xtask parity` regenerates it; a test keeps it from going down.
-- **Overall: roughly 35% (estimate).** FL Studio is one of the largest creative applications there is:
+- **Overall: roughly 35% (estimate).** A mature pattern-based workstation is one of the largest creative applications there is:
   over a hundred instruments and effects, a deep piano roll, audio recording and editing, automation
   everywhere, time-stretching, third-party plugin hosting, and twenty-five years of workflow detail.
   LoopCraft today is a working core: you can program drums, write melodies, arrange a song, mix it

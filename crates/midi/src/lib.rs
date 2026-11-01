@@ -7,9 +7,13 @@
 //! [`read`] takes whatever a disk or another program made of a file: what can be made sense of is
 //! returned, with [`Smf::warnings`] saying what could not, and nothing in a file makes it
 //! allocate more than a small multiple of the file's own size ([`MAX_EVENTS`], [`MAX_TRACKS`]).
+//!
+//! [`sync`] is what keeps devices in step as a song plays: clock, song position and time code.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::VecDeque;
+
+pub mod sync;
 
 /// The most notes and channel messages read from one file; the rest is left out with a warning.
 pub const MAX_EVENTS: usize = 1 << 21;

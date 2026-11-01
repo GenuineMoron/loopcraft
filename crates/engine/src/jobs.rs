@@ -224,7 +224,8 @@ impl RenderJob {
             static TEMPS: AtomicU64 = AtomicU64::new(0);
             let temp = format!("{file}.{}.tmp", TEMPS.fetch_add(1, Ordering::Relaxed));
             self.temps.push((temp.clone(), file.clone()));
-            std::fs::write(&temp, o.encode(audio)).map_err(io(&file))?;
+            let bytes = o.encode(audio)?;
+            std::fs::write(&temp, bytes).map_err(io(&file))?;
             self.files.push(file);
             return Ok(None);
         }

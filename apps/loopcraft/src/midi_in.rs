@@ -1,12 +1,14 @@
 //! MIDI input through midir: the ports switched on in the settings window.
 //!
 //! midir calls back on a thread of its own for every message a port delivers. The callback keeps
-//! only what LoopCraft takes (notes and controllers), hands it over a channel and wakes the window; the app takes them from there on
-//! its next frame, so nothing here touches the project or the renderer.
+//! only what LoopCraft takes (notes, controllers and sync, with when it arrived), hands it over a
+//! channel and wakes the window; the app takes them from there on its next frame, so nothing here
+//! touches the project or the renderer.
 
 use std::collections::BTreeSet;
 use std::sync::mpsc::{self, Receiver, Sender};
 
+use loopcraft_midi::sync::{CLOCKS_PER_QUARTER, SyncMessage};
 use loopcraft_ui_egui::midi::{MidiEvent, MidiInputHost};
 use midir::{Ignore, MidiInput, MidiInputConnection};
 
@@ -22,8 +24,8 @@ pub struct MidirIn {
 /// A fresh client: midir gives one away with every connection it makes.
 fn client() -> Result<MidiInput, String> {
     let mut client = MidiInput::new("LoopCraft").map_err(|e| e.to_string())?;
-    // System exclusive, clock and active sensing would only be thrown away again.
-    client.ignore(Ignore::All);
+    // System exclusive and active sensing would only be thrown away again; the clock is followed.
+    client.ignore(Ignore::SysexAndActiveSense);
     Ok(client)
 }
 
@@ -46,11 +48,20 @@ impl MidiInputHost for MidirIn {
             let client = client()?;
             let Some(port) = client.ports().into_iter().find(|port| client.port_name(port).is_ok_and(|n| n == *name)) else { continue };
             let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
-            let heard = move |_micros: u64, message: &[u8], (): &mut ()| {
+            let mut clocks = 0;
+            let heard = move |micros: u64, message: &[u8], (): &mut ()| {
+                let Some(event) = MidiEvent::parse_at(message, micros) else { return };
+                // The clock comes 24 times a beat, and from some devices all the time: it wakes
+                // the window once a beat, everything else at once.
+                let wake = match event {
+                    MidiEvent::Sync { message: SyncMessage::Clock, .. } => {
+                        clocks = (clocks + 1) % CLOCKS_PER_QUARTER;
+                        clocks == 0
+                    }
+                    _ => true,
+                };
                 // The receiver is gone once the app is closing: nothing left to do with it.
-                if let Some(event) = MidiEvent::parse(message)
-                    && tx.send(event).is_ok()
-                {
+                if tx.send(event).is_ok() && wake {
                     ctx.request_repaint();
                 }
             };
