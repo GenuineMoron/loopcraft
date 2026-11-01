@@ -83,6 +83,7 @@ pub enum FileDialog {
     ExportFolder,
     ExportFlac,
     ExportMp3,
+    ExportOgg,
     ExportZip,
     OpenZip,
     /// A mixer track state (`.loopmix`) to write, and one to read.

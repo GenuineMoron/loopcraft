@@ -23,6 +23,7 @@ pub fn open(app: &mut LoopcraftApp, id: &str) -> bool {
         "file.export" => (Format::Wav, Split::Single),
         "file.exportFlac" => (Format::Flac, Split::Single),
         "file.exportMp3" => (Format::Mp3, Split::Single),
+        "file.exportOgg" => (Format::Ogg, Split::Single),
         "file.exportMidi" => (Format::Midi, Split::Single),
         "file.exportStems" => (Format::Wav, Split::Channels),
         _ => return false,
@@ -56,6 +57,7 @@ fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
         (Format::Wav, Split::Single) => FileDialog::ExportWav,
         (Format::Flac, Split::Single) => FileDialog::ExportFlac,
         (Format::Mp3, Split::Single) => FileDialog::ExportMp3,
+        (Format::Ogg, Split::Single) => FileDialog::ExportOgg,
         _ => FileDialog::ExportFolder,
     };
     let Some(mut path) = app.picker.as_mut().and_then(|pick| pick(dialog)) else { return false };
@@ -66,6 +68,7 @@ fn export(app: &mut LoopcraftApp, options: &RenderOptions) -> bool {
             Format::Wav => "wav",
             Format::Flac => "flac",
             Format::Mp3 => "mp3",
+            Format::Ogg => "ogg",
             Format::Midi => "mid",
         };
         path = format!("{path}.{extension}");
@@ -136,8 +139,9 @@ fn estimate(app: &LoopcraftApp, o: &RenderOptions) -> Result<String, &'static st
         return Ok(length);
     }
     let rings = o.tail_mode == Tail::Leave && o.tail > 0.0;
-    // An MP3 file is its bitrate (kilobits, so 125 bytes, a second); the others two channels of samples.
-    let rate = if o.format == Format::Mp3 { f64::from(o.bitrate) * 125.0 } else { f64::from(o.sample_rate) * 2.0 * f64::from(o.bits / 8) };
+    // An MP3 or Ogg Vorbis file is its bitrate (kilobits, so 125 bytes, a second); the others two channels of samples.
+    let rate =
+        if matches!(o.format, Format::Mp3 | Format::Ogg) { f64::from(o.bitrate) * 125.0 } else { f64::from(o.sample_rate) * 2.0 * f64::from(o.bits / 8) };
     let megabytes = (seconds + if rings { f64::from(o.tail) } else { 0.0 }) * rate / 1e6;
     // A tail ends when it is silent, and lossless packing depends on the music: both only shrink the file.
     Ok(format!(
@@ -165,9 +169,19 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
     let ui = &*ui;
     let when = |applies: bool| if applies { ui } else { &off };
 
-    let formats = [(Format::Wav, "wav", "WAV"), (Format::Flac, "flac", "FLAC"), (Format::Mp3, "mp3", "MP3"), (Format::Midi, "midi", "MIDI")];
-    rows.pick(app, ui, "format", "Format", &mut o.format, &formats, "WAV and FLAC hold the sound exactly, MP3 a small copy of it, a MIDI file the notes");
+    let formats =
+        [(Format::Wav, "wav", "WAV"), (Format::Flac, "flac", "FLAC"), (Format::Mp3, "mp3", "MP3"), (Format::Ogg, "ogg", "OGG"), (Format::Midi, "midi", "MIDI")];
+    rows.pick(
+        app,
+        ui,
+        "format",
+        "Format",
+        &mut o.format,
+        &formats,
+        "WAV and FLAC hold the sound exactly, MP3 and OGG a small copy of it, a MIDI file the notes",
+    );
     let (audio, mp3) = (o.format != Format::Midi, o.format == Format::Mp3);
+    let lossy = mp3 || o.format == Format::Ogg;
     // What the format cannot hold falls back to what it can.
     if o.format == Format::Flac && o.bits == 32 {
         o.bits = 24;
@@ -188,8 +202,8 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
     let rates = [(44100, "44100", "44.1 kHz"), (48000, "48000", "48 kHz"), (88200, "88200", "88.2 kHz"), (96000, "96000", "96 kHz")];
     let rates = rates.get(..if mp3 { 2 } else { 4 }).unwrap_or_default();
     rows.pick(app, u, "rate", "Sample rate", &mut o.sample_rate, rates, "44.1 kHz is the standard for music, 48 kHz for video");
-    // An MP3 file has a bitrate where the others have a depth.
-    if mp3 {
+    // A lossy file has a bitrate where the others have a depth.
+    if lossy {
         let bitrates =
             [(128, "128", "128 kbit/s"), (160, "160", "160 kbit/s"), (192, "192", "192 kbit/s"), (256, "256", "256 kbit/s"), (320, "320", "320 kbit/s")];
         rows.pick(app, u, "bitrate", "Bitrate", &mut o.bitrate, &bitrates, "More bits a second keep more of the sound in a larger file");
@@ -199,7 +213,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, o: &mut RenderOptions) -> bool {
         rows.pick(app, u, "bits", "Bit depth", &mut o.bits, depths, "16 bit for release; 24 bit or float to work on further");
     }
     // Dither is for 16 bits only: at other depths its light is out, and the choice kept.
-    let dithers = audio && !mp3 && o.bits == 16;
+    let dithers = audio && !lossy && o.bits == 16;
     let mut dither = o.dither && dithers;
     rows.toggle(app, when(dithers), "dither", "Dither", &mut dither, "A trace of noise that hides the rounding to 16 bits");
     if dithers {

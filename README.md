@@ -114,7 +114,7 @@ Every window is covered step by step in the [user manual](docs/manual/README.md)
 - **Projects.** Start from the welcome window, six templates or four demo songs. Save, reopen, or pack a
   project with its samples into one zip. Undo everything, jump anywhere in the history, and get unsaved
   work back after a crash.
-- **Import and export.** WAV, FLAC and MP3 (rendered by the same code as playback), stems per track or
+- **Import and export.** WAV, FLAC, MP3 and OGG (rendered by the same code as playback), stems per track or
   channel, and MIDI both ways. Exports run in the background while you keep working. Freeze tracks,
   consolidate clips, and render patterns to audio.
 - **Browser.** Add your own folders, preview files with a click, drag sounds, instruments and effects
