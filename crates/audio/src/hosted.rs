@@ -15,11 +15,27 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use loopcraft_project::{Format, Hosted as Entry, Project};
 
 /// A note for a hosted instrument, `at` frames into the block. A velocity of 0 ends the note.
+/// Played live, it may instead be a touch on a held key or the wheel ([`Touch`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Note {
     pub at: u32,
     pub key: u8,
     pub vel: f32,
+    pub touch: Touch,
+}
+
+/// What a [`Note`] is, and what its `vel` means.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Touch {
+    /// The key goes down at `vel`, or comes up at 0.
+    #[default]
+    Key,
+    /// How hard the held `key` is pressed, 0–1 (poly pressure).
+    Pressure,
+    /// How hard every held key is pressed, 0–1 (channel pressure); `key` is not used.
+    ChannelPressure,
+    /// The pitch wheel, -1 (down) to 1 (up); `key` is not used.
+    Bend,
 }
 
 /// One loaded copy of an installed plugin, as the render plays it.

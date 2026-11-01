@@ -16,7 +16,8 @@ pub const COMMANDS: &[Command] = &[
         "",
         "channel?, then any of: max_voices (0 = no limit), mono, porta (ms), cut, cut_by (groups, 0 = none), arp (off|up|down|up-down|random or 0–4), \
          arp_range (octaves), arp_rate, arp_gate, arp_repeat, echoes, echo_time, echo_feedback, echo_pitch (semitones), echo_pan, swing (share of the \
-         project's), offset (ms), gate (length scale), coarse (semitones), fine (cents), vel_amount, key_low, key_high, fixed_vel (0 = off). Rates and \
+         project's), offset (ms), gate (length scale), coarse (semitones), fine (cents), vel_amount, key_low, key_high, fixed_vel (0 = off), \
+         bend_range (semitones the pitch wheel bends either way). Rates and \
          times are step divisions: an index or a label such as \"1/2 step\". Numbers are clamped to their range",
         settings,
     ),

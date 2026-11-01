@@ -641,6 +641,29 @@ fn a_note_pans_tunes_by_cents_and_is_silent_when_muted() {
 }
 
 #[test]
+fn the_pitch_wheel_bends_the_notes_of_its_channel_within_its_bend_range() {
+    let mut p = Project { tempo: 120.0, ..Project::default() };
+    let ch = p.add_channel(Channel { plugin: plugin_with(PluginKind::Fm, &[(1, 0.0)]), ..Channel::default() });
+    p.channels[ch].settings.bend_range = 12.0;
+    let mut r = Renderer::new(Arc::new(p), bank(), 44100.0);
+    // Half a second at a time in blocks of 256 frames (a bend glides across one), as the left side.
+    let half = |r: &mut Renderer| {
+        let mut out = vec![0.0; 44032];
+        out.chunks_mut(512).for_each(|block| r.render(block));
+        AudioBuffer { sample_rate: 44100, channels: vec![out.iter().step_by(2).copied().collect()] }
+    };
+    r.note_on(ch, 69, 1.0);
+    assert!(near(hz(&half(&mut r), 0.1, 0.49), 440.0));
+    r.bend(ch, 1.0);
+    assert!(near(hz(&half(&mut r), 0.1, 0.49), 880.0), "all the way up: the range, an octave");
+    r.bend(ch, -0.5);
+    assert!(near(hz(&half(&mut r), 0.1, 0.49), 311.13), "half way down: six semitones");
+    r.bend(ch + 1, 1.0);
+    r.bend(ch, f32::NAN);
+    assert!(near(hz(&half(&mut r), 0.1, 0.49), 440.0), "back in the middle; a channel that is not there bends nothing");
+}
+
+#[test]
 fn a_slide_note_glides_the_held_note_to_its_key_without_a_click() {
     // A3 held for the bar; from beat 2 a slide takes one beat to reach A4.
     let slide = Note { start: PPQ, len: PPQ, slide: true, ..held(69) };

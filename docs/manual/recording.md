@@ -23,7 +23,18 @@ recording was checked against a scripted clock; what needs a device was not.
   ![The Touch controller: a four by four grid of pads beside a two-octave piano keyboard](images/touch-controller.png)
 
 - **MIDI keyboards**: switch the port on under **Options ▸ MIDI settings**. Its notes play the
-  selected channel.
+  selected channel, and the keyboard plays like an instrument:
+  - **Velocity**: beside each port, a curve for how hard its notes play. **Soft** makes light
+    touches louder, **Hard** asks for a firmer strike, **Fixed** plays every note at one velocity;
+    the percentage is how far the curve bends (or that one velocity). It comes before the channel's
+    own **Vel > vol** and **Fixed vel**.
+  - **Sustain pedal**: while it is down, keys you let go keep sounding (keys of the typing keyboard
+    and the Touch controller too) until it lifts. A recorded note lasts until then.
+  - **Pitch wheel**: bends the selected channel by up to its **Bend range** (a channel setting, two
+    semitones unless set) either way; it goes back to the middle when you select another channel.
+    A plugin instrument is handed the wheel and bends by its own range.
+  - **Aftertouch**: channel and key pressure go to a plugin instrument (CLAP; key pressure only for
+    VST3). The built-in instruments do not answer to it.
 
 ## Step entry
 
@@ -172,6 +183,8 @@ It listens on the MIDI inputs switched on in the settings.
   report have not been compared with a measurement on real hardware yet.
 - A song left to go round at its end (no loop region) makes one long take, not a take per pass.
 - Arming follows a track's place: inserting or deleting a track above the armed one moves the light.
-- MIDI input is note on and note off only: no pitch bend or aftertouch from a keyboard. Controller
-  knobs are handled by [controller links](automation.md#midi-controller-links).
+- MIDI notes, the pedal, the wheel and pressure are taken once a screen frame, so they can sound up
+  to a frame late. Controller knobs are handled by
+  [controller links](automation.md#midi-controller-links); the sustain pedal is not one of them.
+- A VST3 instrument is not handed channel pressure or the pitch wheel.
 - MIDI output is timed by the screen frame, not the sample.

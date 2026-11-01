@@ -30,7 +30,7 @@ pub const COMMANDS: &[Command] = &[
          mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
          monitor_track (the mixer track Options > Monitor input plays through; 0 = master), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5), autosave_secs (5–3600), default_tempo (10–522), \
-         midi_inputs (names of the MIDI input ports to listen to), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling)",
+         midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling)",
         set,
     ),
     no_history(cmd(
@@ -55,6 +55,14 @@ pub const COMMANDS: &[Command] = &[
         let prefs = Prefs { shortcuts: BTreeMap::new(), ..s.prefs() };
         commit(s, prefs)
     }),
+    cmd(
+        "options.velocity",
+        "MIDI input velocity curve",
+        "",
+        "",
+        "port (a MIDI input port's name), curve? (linear|soft|hard|fixed), amount? (0–1: how far soft or hard bends; the velocity fixed plays at)",
+        velocity,
+    ),
     cmd("options.midi", "MIDI settings", "Options/MIDI settings", "", "", |s, _| open(s, Tab::Midi)),
     cmd("options.audio", "Audio settings", "Options/Audio settings", "", "", |s, _| open(s, Tab::Audio)),
     cmd("options.general", "General settings", "Options/General settings", "", "", |s, _| open(s, Tab::General)),
@@ -151,6 +159,8 @@ pub struct Prefs {
     pub default_tempo: f64,
     /// The MIDI input ports that are listened to, by name. One that is not connected just waits.
     pub midi_inputs: BTreeSet<String>,
+    /// How the notes of each MIDI input port are struck, by port name; one not named is linear.
+    pub midi_velocity: BTreeMap<String, Velocity>,
     /// The MIDI output port notes and clock are sent to, by name; empty is none.
     pub midi_output_port: String,
     /// MIDI remote control, output, master sync, external clock and time code (the Options menu's switches).
@@ -198,6 +208,7 @@ impl Default for Prefs {
             autosave_secs: 15,
             default_tempo: f64::from(Project::default().tempo),
             midi_inputs: BTreeSet::new(),
+            midi_velocity: BTreeMap::new(),
             midi_output_port: String::new(),
             controllers: Switches::default(),
             shortcuts: BTreeMap::new(),
@@ -223,6 +234,77 @@ pub const MAX_OFFSET_MS: f64 = 500.0;
 /// Most MIDI input ports remembered.
 const MAX_PORTS: usize = 64;
 const MODIFIERS: [&str; 3] = ["Ctrl", "Shift", "Alt"];
+
+/// How hard the notes of a MIDI input port play, from how hard its keys are struck: what
+/// [`Velocity::apply`] makes of a velocity, before the channel's own response to it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Velocity {
+    pub curve: VelocityCurve,
+    /// 0–1: how far a soft or hard curve bends, or the velocity a fixed one plays at.
+    pub amount: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VelocityCurve {
+    /// As struck.
+    #[default]
+    Linear,
+    /// Light touches play louder.
+    Soft,
+    /// It takes a firmer strike to play loud.
+    Hard,
+    /// Every note at `amount`.
+    Fixed,
+}
+
+impl Default for Velocity {
+    fn default() -> Self {
+        Velocity { curve: VelocityCurve::Linear, amount: 0.5 }
+    }
+}
+
+impl Velocity {
+    fn clamped(self) -> Self {
+        Velocity { amount: if self.amount.is_finite() { self.amount.clamp(0.0, 1.0) } else { 0.5 }, ..self }
+    }
+
+    /// The MIDI velocity (1–127) a key struck at `vel` plays at; 0, a key let go, stays 0.
+    pub fn apply(self, vel: u8) -> u8 {
+        if vel == 0 {
+            return 0;
+        }
+        let (x, amount) = (f64::from(vel.min(127)) / 127.0, self.clamped().amount);
+        // Up to x^4 hard and x^(1/4) soft: at amount 0 both are linear.
+        let y = match self.curve {
+            VelocityCurve::Linear => x,
+            VelocityCurve::Soft => x.powf(1.0 / (1.0 + 3.0 * amount)),
+            VelocityCurve::Hard => x.powf(1.0 + 3.0 * amount),
+            VelocityCurve::Fixed => amount,
+        };
+        (y * 127.0).round().clamp(1.0, 127.0) as u8
+    }
+}
+
+/// The velocity curve of the MIDI input port `port`.
+pub fn velocity_of(port: &str) -> Velocity {
+    with(|prefs| prefs.midi_velocity.get(port).copied().unwrap_or_default())
+}
+
+fn velocity(s: &mut Session, p: &Value) -> Result<Value> {
+    let port = text(p, "port").ok_or_else(|| Error::BadParam("'port' (a MIDI input port's name) is required".into()))?;
+    let mut prefs = s.prefs();
+    let mut velocity = prefs.midi_velocity.get(port).copied().unwrap_or_default();
+    if let Some(curve) = p.get("curve") {
+        velocity.curve = serde_json::from_value(curve.clone()).map_err(|_| Error::BadParam(format!("{curve} is not a curve: linear, soft, hard or fixed")))?;
+    }
+    if let Some(amount) = p.get("amount") {
+        velocity.amount = amount.as_f64().ok_or_else(|| Error::BadParam(format!("'amount' is 0–1, not {amount}")))?;
+    }
+    prefs.midi_velocity.insert(port.to_string(), velocity);
+    commit(s, prefs.clamped())
+}
 
 /// `shortcut` in its one spelling (`Ctrl+Shift+Alt+Key`), or `None` when it is not modifiers and
 /// a key. Whether the key exists is the frontend's to say: the engine knows no keyboards.
@@ -264,6 +346,13 @@ impl Prefs {
             }
         }
         self.midi_inputs = std::mem::take(&mut self.midi_inputs).into_iter().take(MAX_PORTS).map(|name| name.chars().take(MAX_NAME).collect()).collect();
+        // Only what differs from linear is kept.
+        self.midi_velocity = std::mem::take(&mut self.midi_velocity)
+            .into_iter()
+            .map(|(name, velocity)| (name.chars().take(MAX_NAME).collect(), velocity.clamped()))
+            .filter(|(_, velocity)| *velocity != Velocity::default())
+            .take(MAX_PORTS)
+            .collect();
         // Only real commands and well-formed shortcuts survive a hand-edited file.
         self.shortcuts = std::mem::take(&mut self.shortcuts)
             .into_iter()
@@ -528,6 +617,44 @@ pub(crate) mod tests {
     }
 
     /// Part of the one test below.
+    fn velocities(s: &mut Session) {
+        s.execute("options.reset", &json!({})).unwrap();
+        let set = |s: &mut Session, p: Value| s.execute("options.velocity", &p);
+        assert_eq!(velocity_of("Keys"), Velocity::default(), "a port not named plays as struck");
+        let out = set(s, json!({"port": "Keys", "curve": "hard"})).unwrap();
+        assert_eq!(out["midi_velocity"], json!({"Keys": {"curve": "hard", "amount": 0.5}}));
+        set(s, json!({"port": "Keys", "amount": 7})).unwrap();
+        store(None);
+        assert_eq!(velocity_of("Keys"), Velocity { curve: VelocityCurve::Hard, amount: 1.0 }, "held to 0–1, and on disk");
+        // Back to linear it is not kept; a bad curve or amount is an error that changes nothing.
+        set(s, json!({"port": "Pads", "curve": "fixed", "amount": 0.25})).unwrap();
+        let out = set(s, json!({"port": "Keys", "curve": "linear", "amount": 0.5})).unwrap();
+        assert_eq!(out["midi_velocity"], json!({"Pads": {"curve": "fixed", "amount": 0.25}}));
+        let kept = s.prefs();
+        for bad in [json!({"port": "Pads", "curve": "steep"}), json!({"port": "Pads", "amount": "loud"}), json!({"curve": "soft"})] {
+            assert!(matches!(set(s, bad.clone()), Err(Error::BadParam(_))), "{bad} was accepted");
+        }
+        assert_eq!(s.prefs(), kept);
+    }
+
+    #[test]
+    fn velocity_curves_bend_how_hard_a_key_plays() {
+        let curve = |curve, amount| Velocity { curve, amount };
+        use VelocityCurve::*;
+        for vel in [1, 40, 64, 100, 127] {
+            assert_eq!(curve(Linear, 0.9).apply(vel), vel, "as struck");
+            assert_eq!(curve(Soft, 0.0).apply(vel), vel, "a curve of nothing is linear");
+            assert!(curve(Soft, 0.5).apply(vel) >= vel && curve(Hard, 0.5).apply(vel) <= vel);
+            assert_eq!(curve(Fixed, 0.5).apply(vel), 64);
+        }
+        assert_eq!((curve(Soft, 1.0).apply(16), curve(Soft, 0.5).apply(16), curve(Hard, 0.5).apply(64), curve(Hard, 1.0).apply(64)), (76, 55, 23, 8));
+        assert_eq!((curve(Soft, 1.0).apply(127), curve(Hard, 1.0).apply(127)), (127, 127), "a full strike stays full");
+        assert_eq!((curve(Hard, 1.0).apply(1), curve(Fixed, 0.0).apply(100)), (1, 1), "a key that is struck sounds");
+        assert_eq!((curve(Fixed, 1.0).apply(0), curve(Soft, f64::NAN).apply(0)), (0, 0), "a key let go stays let go");
+        assert_eq!(curve(Soft, f64::NAN).apply(16), curve(Soft, 0.5).apply(16), "a damaged amount is the middle");
+    }
+
+    /// Part of the one test below.
     fn toolbars(s: &mut Session) {
         s.execute("options.reset", &json!({})).unwrap();
         let group = |s: &mut Session, p: Value| s.execute("view.toolbars", &p);
@@ -615,7 +742,7 @@ pub(crate) mod tests {
             "theme": "light", "layout": "windows", "metronome": true, "typing_keyboard": false, "record_audio": true, "output_device": "Speakers", "input_device": "Mic",
             "precount": true, "start_on_input": true, "blend_notes": false, "loop_record": false, "step_edit": true, "auto_scroll": false, "record_automation": true,
             "buffer_size": 256, "sample_rate": 44100, "ui_scale": 1.25, "autosave_secs": 60, "default_tempo": 96.0,
-            "midi_inputs": ["Keys", "Pads"], "shortcuts": {"file.save": "Ctrl+K"}, "hidden_toolbars": ["snap"],
+            "midi_inputs": ["Keys", "Pads"], "midi_velocity": {"Keys": {"curve": "soft", "amount": 0.25}}, "shortcuts": {"file.save": "Ctrl+K"}, "hidden_toolbars": ["snap"],
             "backups_keep": 3, "backup_folder": "", "favorite_plugins": ["pluck"], "hidden_plugins": ["delay"],
             "background": "grid", "background_tone": "mint", "groups": true,
             "midi_output_port": "Synth", "midi_remote": true, "midi_output": true, "midi_sync": false,
@@ -719,6 +846,7 @@ pub(crate) mod tests {
         }
 
         shortcuts(&mut next);
+        velocities(&mut next);
         toolbars(&mut next);
         recents(&mut next);
         workspace::tests::preferences(&mut next);

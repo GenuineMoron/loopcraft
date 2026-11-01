@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{
-    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON, clap_event_header, clap_event_note, clap_input_events, clap_output_events,
+    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, CLAP_EVENT_NOTE_EXPRESSION, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON, CLAP_NOTE_EXPRESSION_PRESSURE,
+    clap_event_header, clap_event_midi, clap_event_note, clap_event_note_expression, clap_input_events, clap_output_events,
 };
 use clap_sys::ext::audio_ports::{CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_plugin_audio_ports};
 use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_host_gui, clap_plugin_gui, clap_window, clap_window_handle};
@@ -28,7 +29,7 @@ use clap_sys::plugin::clap_plugin;
 use clap_sys::process::clap_process;
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::{CLAP_VERSION, clap_version_is_compatible};
-use loopcraft_audio::hosted::{Note, Plugin as Played};
+use loopcraft_audio::hosted::{Note, Plugin as Played, Touch};
 
 use crate::{guard, main_thread};
 
@@ -634,6 +635,9 @@ pub struct Clap {
     processing: bool,
     steady: i64,
     notes: Vec<clap_event_note>,
+    /// Poly pressure, as note expressions; channel pressure and the pitch wheel, as MIDI.
+    pressures: Vec<clap_event_note_expression>,
+    midi: Vec<clap_event_midi>,
     order: Vec<*const clap_event_header>,
     /// The sound handed to an effect, and room for channels past the two the render has.
     input: Vec<Vec<f32>>,
@@ -672,12 +676,25 @@ impl Clap {
             processing: false,
             steady: 0,
             notes: Vec::with_capacity(512),
+            pressures: Vec::with_capacity(512),
+            midi: Vec::with_capacity(512),
             order: Vec::with_capacity(512),
             input: room(ins),
             extra: room(outs.saturating_sub(2)),
             in_ptrs: Vec::with_capacity(ins),
             out_ptrs: Vec::with_capacity(outs),
         }
+    }
+}
+
+/// Channel pressure or the pitch wheel as a MIDI 1.0 message on the first MIDI channel.
+fn midi(n: &Note) -> [u8; 3] {
+    match n.touch {
+        Touch::Bend => {
+            let wheel = ((n.vel.clamp(-1.0, 1.0) + 1.0) * 8192.0).round().min(16383.0) as u16;
+            [0xE0, (wheel & 0x7F) as u8, (wheel >> 7) as u8]
+        }
+        _ => [0xD0, (n.vel.clamp(0.0, 1.0) * 127.0).round() as u8, 0],
     }
 }
 
@@ -717,22 +734,46 @@ impl Played for Clap {
             self.processing = instance.call(|plugin| unsafe { (*plugin).start_processing.is_none_or(|start| start(plugin)) }).unwrap_or(false);
         }
         self.notes.clear();
-        self.notes.extend(notes.iter().filter(|n| (n.at as usize) < frames).map(|n| clap_event_note {
-            header: clap_event_header {
-                size: size_of::<clap_event_note>() as u32,
-                time: n.at,
-                space_id: CLAP_CORE_EVENT_SPACE_ID,
-                type_: if n.vel > 0.0 { CLAP_EVENT_NOTE_ON } else { CLAP_EVENT_NOTE_OFF },
-                flags: 0,
-            },
-            note_id: -1,
-            port_index: 0,
-            channel: 0,
-            key: i16::from(n.key.min(127)),
-            velocity: f64::from(n.vel.clamp(0.0, 1.0)),
-        }));
+        self.pressures.clear();
+        self.midi.clear();
+        let header = |n: &Note, size: usize, type_| clap_event_header { size: size as u32, time: n.at, space_id: CLAP_CORE_EVENT_SPACE_ID, type_, flags: 0 };
+        let key = |n: &Note| i16::from(n.key.min(127));
+        let notes = notes.iter().filter(|n| (n.at as usize) < frames);
+        for n in notes.clone() {
+            match n.touch {
+                Touch::Key => self.notes.push(clap_event_note {
+                    header: header(n, size_of::<clap_event_note>(), if n.vel > 0.0 { CLAP_EVENT_NOTE_ON } else { CLAP_EVENT_NOTE_OFF }),
+                    note_id: -1,
+                    port_index: 0,
+                    channel: 0,
+                    key: key(n),
+                    velocity: f64::from(n.vel.clamp(0.0, 1.0)),
+                }),
+                Touch::Pressure => self.pressures.push(clap_event_note_expression {
+                    header: header(n, size_of::<clap_event_note_expression>(), CLAP_EVENT_NOTE_EXPRESSION),
+                    expression_id: CLAP_NOTE_EXPRESSION_PRESSURE,
+                    note_id: -1,
+                    port_index: 0,
+                    channel: 0,
+                    key: key(n),
+                    value: f64::from(n.vel.clamp(0.0, 1.0)),
+                }),
+                Touch::ChannelPressure | Touch::Bend => {
+                    self.midi.push(clap_event_midi { header: header(n, size_of::<clap_event_midi>(), CLAP_EVENT_MIDI), port_index: 0, data: midi(n) })
+                }
+            }
+        }
+        // In the order they were handed over, which is the order they sound in.
+        let (mut kept, mut pressed, mut sent) = (self.notes.iter(), self.pressures.iter(), self.midi.iter());
         self.order.clear();
-        self.order.extend(self.notes.iter().map(|n| (&raw const n.header)));
+        for n in notes {
+            let next = match n.touch {
+                Touch::Key => kept.next().map(|e| &raw const e.header),
+                Touch::Pressure => pressed.next().map(|e| &raw const e.header),
+                Touch::ChannelPressure | Touch::Bend => sent.next().map(|e| &raw const e.header),
+            };
+            self.order.extend(next);
+        }
         let events_in = clap_input_events { ctx: (&raw mut self.order).cast(), size: Some(events_size), get: Some(events_get) };
 
         // The sound in: the render's two sides, a mono input their mix.

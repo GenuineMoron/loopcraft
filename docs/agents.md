@@ -364,6 +364,10 @@ its tests hand the app scripted devices. What an agent can drive anywhere:
 - `options.monitorInput`; `options.set` with `monitor_track`, `input_channel`, `input_stereo`,
   `mono_files` and `record_offset_ms` (positive moves takes earlier, on top of the latency the
   devices report).
+- A MIDI keyboard's touch, without one: `options.velocity {port, curve?, amount?}` sets a port's
+  velocity curve (`linear`, `soft`, `hard` or `fixed`; kept as `midi_velocity` in `options.get`);
+  `channel.bend {channel?, amount}` moves the pitch wheel (-1 to 1 of the channel's `bend_range`);
+  `channel.pressure {channel?, key?, amount}` presses a held key, or every one (for a plugin instrument).
 - `record.import {path, tick?, track?, muted?, group?, insert?}` places a file as a take, as a host
   does once a take is written. The engine's `Session::commit_take` takes the compensation in frames
   and reports it as `compensation` in its result.
