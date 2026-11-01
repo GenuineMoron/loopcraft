@@ -723,8 +723,6 @@ fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: boo
     let color = widgets::tint(node.tint, if node.depth == 0 { 0.12 } else { -0.06 * node.depth.min(2) as f32 });
     let x = rect.left() + GUTTER + node.depth as f32 * INDENT;
     glyph(&p, node.glyph, pos2(x + 14.0, rect.center().y + down), color);
-    let folder = matches!(node.kind, Kind::Folder(_) | Kind::Dir { .. });
-    let face = if folder { t::display(17.0) } else { font(17.0) };
     let mut lettering = rect;
     if let Some((param, key)) = node.star().filter(|_| star || ui.rect_contains_pointer(rect)) {
         lettering.set_right(rect.right() - 20.0);
@@ -735,7 +733,7 @@ fn row(app: &mut LoopcraftApp, ui: &mut Ui, node: &Node, cursor: bool, star: boo
             app.exec("browser.favorite", json!({param: key}));
         }
     }
-    p.with_clip_rect(lettering).text(pos2(x + 25.0, rect.center().y + down), egui::Align2::LEFT_CENTER, &node.text, face, color);
+    p.with_clip_rect(lettering).text(pos2(x + 25.0, rect.center().y + down), egui::Align2::LEFT_CENTER, &node.text, font(t::BODY), color);
     resp
 }
 
@@ -1186,7 +1184,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect) {
     let near = widgets::hover(&p, &resp);
     let face = if tagged { widgets::mix(t::ACCENT(), widgets::accent_light(), near) } else { widgets::mix(t::BUTTON(), t::HAIRLINE(), 0.35 * near) };
     p.rect_filled(tag_key, 3.0, face);
-    p.text(tag_key.center(), egui::Align2::CENTER_CENTER, "TAGS", t::display(11.0), if tagged { t::TEXT_DARK() } else { t::TEXT() });
+    p.text(tag_key.center(), egui::Align2::CENTER_CENTER, "TAGS", font(11.0), if tagged { t::TEXT_DARK() } else { t::TEXT() });
     let mut all: Vec<String> = library::tags().into_values().flatten().collect();
     all.sort();
     all.dedup();

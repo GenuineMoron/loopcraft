@@ -140,6 +140,11 @@ pub const RADIUS: f32 = 3.0;
 pub const RADIUS_SMALL: f32 = 2.0;
 pub const RADIUS_PANEL: f32 = 6.0;
 
+/// Lettering sizes: the body (list and tree rows, menu entries, the main menu's titles, button
+/// captions, a channel's name) and the title of a panel or a window.
+pub const BODY: f32 = 13.5;
+pub const TITLE: f32 = 15.0;
+
 pub const TOOLBAR_H: f32 = 81.0;
 pub const BROWSER_W: f32 = 248.0;
 
@@ -155,7 +160,7 @@ pub fn font(size: f32) -> egui::FontId {
     egui::FontId::proportional(size)
 }
 
-/// Compact lettering for menus, headers and displays.
+/// The medium weight, for headers and displays (the tempo, the song position) only.
 pub fn display(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name("display".into()))
 }
@@ -166,8 +171,8 @@ const UI_FONT: &[u8] = include_bytes!("../../../assets/fonts/RobotoCondensed-Var
 /// The shared craft-fonts faces for other scripts; empty unless built with `CRAFT_FONTS_DIR` (build.rs).
 static CRAFT_FONTS: &[EmbeddedFace] = include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
 
-/// Two weights of the same narrow family: regular for labels and lists, medium for menus,
-/// headers and displays. Dense panels need narrow letters.
+/// Two weights of the same narrow family: regular for labels, lists, menus and buttons, medium
+/// for headers and displays. Dense panels need narrow letters.
 pub fn install_fonts(ctx: &egui::Context) {
     use egui::epaint::text::{FontTweak, VariationCoords};
     let cut = |weight: f32| {
@@ -235,10 +240,10 @@ pub fn install(ctx: &egui::Context) {
         s.spacing.button_padding = egui::vec2(6.0, 2.0);
         s.spacing.window_margin = egui::Margin::same(0);
         for (style, id) in [
-            (egui::TextStyle::Body, font(13.5)),
-            (egui::TextStyle::Button, display(13.5)),
+            (egui::TextStyle::Body, font(BODY)),
+            (egui::TextStyle::Button, font(BODY)),
             (egui::TextStyle::Small, font(11.5)),
-            (egui::TextStyle::Heading, display(16.0)),
+            (egui::TextStyle::Heading, display(TITLE)),
         ] {
             s.text_styles.insert(style, id);
         }

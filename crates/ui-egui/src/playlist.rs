@@ -431,7 +431,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     for (n, (id, caption, label, command, on)) in captioned.into_iter().enumerate() {
         let key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * n as f32, 0.0), vec2(31.0, 21.0));
         let resp = widgets::strip_button(app, ui, &p, id, key, None, on, &widgets::shortcut_hint(label, command));
-        p.text(key.center(), Align2::CENTER_CENTER, caption, t::display(10.5), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
+        p.text(key.center(), Align2::CENTER_CENTER, caption, font(10.5), if on { t::TEXT_DARK() } else { t::TEXT_DIM() });
         if resp.clicked() {
             app.exec(command, json!({"clips": app.playlist.selected}));
         }

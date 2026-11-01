@@ -279,7 +279,7 @@ fn background(app: &mut LoopcraftApp, ui: &Ui, area: Rect) {
         let (id, cell) = (option.id(), cells(styles, Backdrop::ALL.len(), n));
         if swatch(app, ui, &format!("background.style.{id}"), cell, option == style, "How the desk behind the windows is painted", |p, rect| {
             paint(p, rect, option, tone_color(tone), 8.0);
-            p.text(rect.center(), Align2::CENTER_CENTER, id.to_uppercase(), t::display(11.0), t::TEXT());
+            p.text(rect.center(), Align2::CENTER_CENTER, id.to_uppercase(), t::font(11.0), t::TEXT());
         }) {
             app.exec("view.background", json!({"style": id}));
         }

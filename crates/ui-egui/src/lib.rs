@@ -215,19 +215,16 @@ fn tempo_places(well: Rect, whole: egui::Vec2, fraction: egui::Vec2) -> (Rect, R
     (large, Rect::from_min_size(pos2(right - fraction.x, large.bottom() - fraction.y - 2.0), fraction))
 }
 
-/// The size of the menus' titles in the top bar.
-const MENU_TITLE: f32 = 15.0;
-
-/// The main menu: each with the first part of its commands' menu paths, its title and its id.
-const MENUS: [(&str, &str, &str); 8] = [
-    ("File", "FILE", "menu.file"),
-    ("Edit", "EDIT", "menu.edit"),
-    ("Add", "ADD", "menu.add"),
-    ("Patterns", "PATTERNS", "menu.patterns"),
-    ("View", "VIEW", "menu.view"),
-    ("Options", "OPTIONS", "menu.options"),
-    ("Tools", "TOOLS", "menu.tools"),
-    ("Help", "HELP", "menu.help"),
+/// The main menu: each with its title, the first part of its commands' menu paths, and its id.
+const MENUS: [(&str, &str); 8] = [
+    ("File", "menu.file"),
+    ("Edit", "menu.edit"),
+    ("Add", "menu.add"),
+    ("Patterns", "menu.patterns"),
+    ("View", "menu.view"),
+    ("Options", "menu.options"),
+    ("Tools", "menu.tools"),
+    ("Help", "menu.help"),
 ];
 
 /// The frame round a floating window's panel: its sides, the strip over its title bar that the
@@ -1569,8 +1566,8 @@ impl LoopcraftApp {
         let mut add_kind: Option<PluginKind> = None;
         let mut recent = None;
         egui::MenuBar::new().ui(ui, |ui| {
-            for (top, title, id) in MENUS {
-                let bar = ui.menu_button(egui::RichText::new(title).font(t::display(MENU_TITLE)), |ui| {
+            for (top, id) in MENUS {
+                let bar = ui.menu_button(egui::RichText::new(top).font(t::font(t::BODY)), |ui| {
                     let mut subs: Vec<&str> = Vec::new();
                     for c in COMMANDS.iter() {
                         let Some(rest) = c.menu.strip_prefix(top).and_then(|r| r.strip_prefix('/')) else { continue };
@@ -1630,7 +1627,7 @@ impl LoopcraftApp {
                     }
                 });
                 self.register(id, bar.response.rect);
-                self.focus.entry(&bar.response, title, focus::Menu::Bar);
+                self.focus.entry(&bar.response, top, focus::Menu::Bar);
             }
         });
         if let Some(id) = chosen {
@@ -1823,7 +1820,7 @@ impl LoopcraftApp {
                 if lit {
                     widgets::lit(&p, half, 2.0, 0.0);
                 }
-                p.text(half.center(), Align2::CENTER_CENTER, text, t::display(10.5), if lit { t::TEXT_DARK() } else { t::TEXT_DIM() });
+                p.text(half.center(), Align2::CENTER_CENTER, text, t::font(10.5), if lit { t::TEXT_DARK() } else { t::TEXT_DIM() });
             }
             widgets::access(self, ui, resp.id, |node| node.set_value(if song { "Song" } else { "Pattern" }));
             if resp.clicked() {
@@ -1942,9 +1939,8 @@ impl LoopcraftApp {
         row.close(&p);
 
         // Row two: the menus, on a panel of their own as wide as their names.
-        // The menus' titles are larger than any other key's lettering.
-        let face = t::display(MENU_TITLE);
-        let names: f32 = MENUS.iter().map(|menu| p.layout_no_wrap(menu.1.to_string(), face.clone(), t::TEXT()).size().x + 7.0).sum();
+        let face = t::font(t::BODY);
+        let names: f32 = MENUS.iter().map(|menu| p.layout_no_wrap(menu.0.to_string(), face.clone(), t::TEXT()).size().x + 7.0).sum();
         let menus = Rect::from_min_size(pos2(rect.left() + 4.0, y2 + 1.0), vec2(names + 8.0, 32.0));
         widgets::raised(&p, menus, 5.0, t::WINDOW_TITLE(), false);
         let mut menu_ui = ui.new_child(egui::UiBuilder::new().max_rect(menus.shrink2(vec2(4.0, 4.0))));
@@ -2160,7 +2156,7 @@ impl LoopcraftApp {
         p.line_segment([header.left_bottom() - vec2(0.0, 0.5), header.right_bottom() - vec2(0.0, 0.5)], t::line(t::BORDER()));
         // The tools go between the left end and the window keys, leaving the title room for the
         // names of the tabs.
-        let names: f32 = tabs.iter().map(|tab| p.layout_no_wrap(tab.title().to_string(), t::display(17.0), t::TEXT()).size().x + 18.0).sum();
+        let names: f32 = tabs.iter().map(|tab| p.layout_no_wrap(tab.title().to_string(), t::display(t::TITLE), t::TEXT()).size().x + 18.0).sum();
         let keys = if self.session.view.layout == Layout::Windows { 66.0 } else { 46.0 };
         self.dock.bar = Rect::from_min_max(header.min + vec2(6.0, 0.0), pos2(header.right() - keys, header.bottom()));
         self.dock.title_min = names;
@@ -2198,7 +2194,7 @@ impl LoopcraftApp {
             let parts = if front { self.crumbs(tab) } else { vec![tab.title().to_string()] };
             let start = x;
             for part in &parts {
-                let galley = p.layout_no_wrap(part.clone(), t::display(17.0), if front { t::TEXT() } else { t::TEXT_DIM() });
+                let galley = p.layout_no_wrap(part.clone(), t::display(t::TITLE), if front { t::TEXT() } else { t::TEXT_DIM() });
                 let width = galley.size().x;
                 p.galley(pos2(x, header.center().y - galley.size().y / 2.0), galley, t::TEXT());
                 x += width;

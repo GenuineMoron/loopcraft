@@ -184,7 +184,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, project: &Project, grid
             widgets::button_face(&p, face, &resp, fill, false);
             let ink = widgets::ink(fill);
             let words = p.with_clip_rect(face.shrink(3.0).with_max_x(face.right() - 30.0));
-            words.text(face.left_top() + vec2(7.0, 6.0), Align2::LEFT_TOP, &clip_name, t::display(12.0), ink);
+            words.text(face.left_top() + vec2(7.0, 6.0), Align2::LEFT_TOP, &clip_name, t::font(12.0), ink);
             words.text(face.left_bottom() + vec2(7.0, -6.0), Align2::LEFT_BOTTOM, mode.label(), font(10.0), ink.gamma_multiply(0.75));
             let center = pos2(face.right() - 17.0, face.center().y);
             if let Some(play) = playing {
