@@ -18,7 +18,7 @@ use clap_sys::events::{
 };
 use clap_sys::ext::audio_ports::{CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_plugin_audio_ports};
 use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_host_gui, clap_plugin_gui, clap_window, clap_window_handle};
-use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency};
+use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency, clap_plugin_latency};
 use clap_sys::ext::params::{CLAP_EXT_PARAMS, clap_host_params};
 use clap_sys::ext::state::{CLAP_EXT_STATE, clap_plugin_state};
 use clap_sys::ext::thread_check::{CLAP_EXT_THREAD_CHECK, clap_host_thread_check};
@@ -306,6 +306,8 @@ pub struct Instance {
     crashed: AtomicU32,
     /// It was activated (and is deactivated before it goes).
     active: AtomicBool,
+    /// The frames it said it delays its sound by, as it was activated.
+    latency: AtomicU32,
     /// Its editor, while it shows (main thread).
     pub(crate) editor: Mutex<Option<crate::editor::Window>>,
 }
@@ -387,6 +389,7 @@ impl Instance {
             outs: 2,
             crashed: AtomicU32::new(0),
             active: AtomicBool::new(false),
+            latency: AtomicU32::new(0),
             editor: Mutex::new(None),
         };
         if !ok {
@@ -403,6 +406,15 @@ impl Instance {
             return Err(format!("{} would not play at {rate} Hz", made.name));
         }
         made.active.store(true, Ordering::Release);
+        // What it delays its sound by is asked once it is active, on the main thread (CLAP's rule).
+        // SAFETY: the plugin's own extension, as CLAP says.
+        let frames = made
+            .call(|plugin| unsafe {
+                let latency = (*plugin).get_extension.map_or(ptr::null(), |get| get(plugin, CLAP_EXT_LATENCY.as_ptr())).cast::<clap_plugin_latency>();
+                latency.as_ref().and_then(|latency| latency.get).map_or(0, |get| get(plugin))
+            })
+            .unwrap_or(0);
+        made.latency.store(frames, Ordering::Release);
         Ok(made)
     }
 
@@ -805,6 +817,10 @@ impl Played for Clap {
 
     fn handle(&self) -> u64 {
         self.handle
+    }
+
+    fn latency(&self) -> usize {
+        self.instance.as_ref().map_or(0, |instance| instance.latency.load(Ordering::Acquire) as usize)
     }
 }
 
