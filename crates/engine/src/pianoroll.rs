@@ -1,5 +1,5 @@
 //! Piano-roll tools: quantize, legato, chords, arpeggios, strumming, humanising, flipping, scale
-//! snapping, slicing, chopping, thinning and gluing, the level tools (scale levels, an LFO over
+//! snapping, slicing, chopping, thinning and gluing, the claw machine and flams, the level tools (scale levels, an LFO over
 //! velocity, pan or fine pitch) and the per-note switches and amounts (mute, slide, fine pitch,
 //! transpose, length, and all of them at once in `note.props`). Each addresses `channel?`,
 //! `pattern?` and `indexes?` (every note when omitted) like `note.edit`; `note.stamp` lays down a
@@ -97,6 +97,26 @@ pub const COMMANDS: &[Command] = &[
         chop,
     ),
     cmd("note.flip", "Flip notes", "", "", addressed!(", axis (time|pitch)"), flip),
+    cmd(
+        "note.claw",
+        "Claw machine",
+        "",
+        "",
+        addressed!(
+            ", period? (beats: 1, 2, 4, 8 or 16; default 1), parts? (2, 3 or 4 parts of a period, or 0 or none to cut nothing; default 4), cut? (which part goes, from 1; default the last), spread? (-1–1: time runs fast at a period's start and slow at its end, or the other way; default 0), close_up? (the gap is closed and the notes keep their lengths, instead of what is left filling the period again), keep_short? (notes squeezed under a 64th stay, a 64th long)"
+        ),
+        claw,
+    ),
+    cmd(
+        "note.flam",
+        "Flam",
+        "",
+        "",
+        addressed!(
+            ", ms? (-100–100) or ticks? (-96–96): how far apart the two strokes are (negative: a grace note leads the stroke, positive: a second stroke follows it; default -33 ms), early? (the strokes end where the note was instead of starting there), velocity? (0–1 of the note's, for the added stroke; default 0.66)"
+        ),
+        flam,
+    ),
     cmd(
         "note.scale",
         "Snap to scale",
@@ -602,6 +622,145 @@ fn chop(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"indexes": new_indexes(from, notes)}))
 }
 
+/// The last tick a note may lie at.
+const TICK_END: u32 = loopcraft_project::MAX_TICK;
+
+/// Where the fraction `s` (0..1) of a period lands under a time spread of `t` (-1..1): above 0 the
+/// period runs fast at its start and slow at its end, its start `(1 + 101^t) / 2` times as fast;
+/// below 0 the same, mirrored in time. 0 leaves it.
+fn spread(s: f64, t: f64) -> f64 {
+    if t.abs() < 1e-9 {
+        return s;
+    }
+    let rate = (1.0 + 101f64.powf(t.abs())) / 2.0;
+    let bend = |s: f64| (1.0 - rate.powf(-s)) / (1.0 - 1.0 / rate);
+    if t > 0.0 { bend(s) } else { 1.0 - bend(1.0 - s) }
+}
+
+/// The claw machine: one part of every period is cut out and the gap closed (or what is left
+/// stretched back over the whole period), then time is bent inside each period. A note that lay
+/// wholly in the cut goes; one squeezed shorter than a 64th goes too, unless `keep_short`.
+fn claw(s: &mut Session, p: &Value) -> Result<Value> {
+    let beats = named_number(p, "period", 1.0)?;
+    if ![1.0, 2.0, 4.0, 8.0, 16.0].contains(&beats) {
+        return Err(bad("'period' must be 1, 2, 4, 8 or 16 beats".into()));
+    }
+    let parts = named_number(p, "parts", 4.0)?;
+    if ![0.0, 2.0, 3.0, 4.0].contains(&parts) {
+        return Err(bad("'parts' must be 2, 3 or 4, or 0 to cut nothing".into()));
+    }
+    let nth = ranged(p, "cut", 1.0, parts.max(1.0), Some(parts.max(1.0)))?.round();
+    let cut = (parts > 0.0).then_some((nth as u32, parts as u32));
+    let bend = ranged(p, "spread", -1.0, 1.0, Some(0.0))?;
+    let (stretch, drop_short) = (!flag(p, "close_up").unwrap_or(false), !flag(p, "keep_short").unwrap_or(false));
+    let period = beats * f64::from(PPQ);
+    let (from, width) = cut.map_or((0.0, 0.0), |(k, n)| (period * f64::from(k - 1) / f64::from(n), period / f64::from(n)));
+    let left = period - width;
+    // A tick's place once the cut is closed.
+    let kept = |x: f64| {
+        let (whole, part) = ((x / period).floor(), x - (x / period).floor() * period);
+        whole * left
+            + if part <= from {
+                part
+            } else if part <= from + width {
+                from
+            } else {
+                part - width
+            }
+    };
+    let to = |x: f64| {
+        let y = if stretch && left > 0.0 { kept(x) * period / left } else { kept(x) };
+        let whole = (y / period).floor();
+        (whole * period + period * spread(y / period - whole, bend)).round_ties_even().clamp(0.0, f64::from(TICK_END)) as u32
+    };
+    let shortest = PPQ / 16;
+    let (notes, indexes) = picked(s, p)?;
+    let mut gone = vec![false; notes.len()];
+    for i in indexes {
+        let (Some(n), Some(goes)) = (notes.get_mut(i), gone.get_mut(i)) else { continue };
+        let (start, stop) = (f64::from(n.start), f64::from(n.start) + f64::from(n.len));
+        if kept(stop) - kept(start) < 1e-9 {
+            *goes = true;
+            continue;
+        }
+        let (a, b) = (to(start), to(stop));
+        let len = b.saturating_sub(a);
+        if len < shortest && drop_short {
+            *goes = true;
+            continue;
+        }
+        (n.start, n.len) = (a, len.max(shortest));
+    }
+    let before = notes.len();
+    let mut at = 0;
+    notes.retain(|_| {
+        at += 1;
+        !gone.get(at - 1).copied().unwrap_or(false)
+    });
+    Ok(json!({"removed": before - notes.len()}))
+}
+
+/// A whole number given as a number or as the text of one (a dialog's choice, where "none" is 0);
+/// `default` when left out.
+fn named_number(p: &Value, key: &str, default: f64) -> Result<f64> {
+    match p.get(key) {
+        Some(Value::String(named)) if named == "none" => Ok(0.0),
+        Some(Value::String(named)) => named.parse::<f64>().map_err(|_| bad(format!("'{key}' must be a number"))),
+        _ => ranged(p, key, 0.0, 64.0, Some(default)),
+    }
+}
+
+/// Flams: each note gets a second stroke, `ticks` apart, at `velocity` of its own. Leading
+/// (negative), the added stroke is a grace note on the note's start and the note itself moves
+/// later; following (positive), the note stays and the stroke comes after it. `early` moves the
+/// pair the other way, so that the later stroke falls where the note was.
+fn flam(s: &mut Session, p: &Value) -> Result<Value> {
+    let ticks = match (p.get("ticks").filter(|v| !v.is_null()), p.get("ms").filter(|v| !v.is_null())) {
+        (Some(_), Some(_)) => return Err(bad("give 'ms' or 'ticks', not both".into())),
+        (Some(_), None) => ranged(p, "ticks", -f64::from(PPQ), f64::from(PPQ), None)?,
+        (None, _) => ranged(p, "ms", -100.0, 100.0, Some(-33.0))? * f64::from(s.project.tempo) * f64::from(PPQ) / 60_000.0,
+    }
+    .round() as i64;
+    let early = flag(p, "early").unwrap_or(false);
+    let share = ranged(p, "velocity", 0.0, 1.0, Some(0.66))? as f32;
+    let (notes, indexes) = picked(s, p)?;
+    if ticks == 0 {
+        return Ok(json!({"indexes": []}));
+    }
+    if indexes.len() > MAX_NEW {
+        return Err(bad(format!("a flam adds a note to each of the {} notes, more than {MAX_NEW}", indexes.len())));
+    }
+    let apart = ticks.unsigned_abs().min(u64::from(TICK_END)) as u32;
+    let from = notes.len();
+    for i in indexes {
+        let Some(n) = notes.get_mut(i) else { continue };
+        let at = n.start;
+        let stroke = Note { vel: (n.vel * share).clamp(0.0, 1.0), ..n.clone() };
+        let added = match (ticks < 0, early) {
+            // A grace note on the beat, the stroke after it.
+            (true, false) => {
+                n.start = at.saturating_add(apart).min(TICK_END);
+                Note { len: apart, ..stroke }
+            }
+            // A grace note before the beat, the stroke on it; nothing before the pattern's start.
+            (true, true) if at == 0 => continue,
+            (true, true) => {
+                let lead = at.saturating_sub(apart);
+                Note { start: lead, len: at - lead, ..stroke }
+            }
+            // The stroke on the beat, a second after it.
+            (false, false) => Note { start: at.saturating_add(apart).min(TICK_END), ..stroke },
+            // The stroke early, the second on the beat.
+            (false, true) => {
+                n.start = at.saturating_sub(apart);
+                stroke
+            }
+        };
+        notes.push(added);
+    }
+    Ok(json!({"indexes": new_indexes(from, notes)}))
+}
+
 fn slice(s: &mut Session, p: &Value) -> Result<Value> {
     let at = ranged(p, "tick", 0.0, MAX_TICK as f64, None)? as u32;
     let (notes, indexes) = picked(s, p)?;
@@ -983,6 +1142,76 @@ mod tests {
             run(&mut s, c.id, params(json!({"indexes": []})));
             assert_eq!(s.project, before, "{}", c.id);
         }
+    }
+
+    #[test]
+    fn the_claw_machine_cuts_a_part_of_every_period_and_closes_the_gap() {
+        // Sixteen steps over four beats, a key each.
+        let steps: Vec<(u32, u32, u8)> = (0..16).map(|i| (i * STEP, STEP, 60 + i as u8)).collect();
+        let keys = |s: &Session| notes(s).iter().map(|n| n.2).collect::<Vec<_>>();
+        // The last quarter of each beat goes, and the rest is stretched over the beat: steps of a third of a beat.
+        let mut s = session(&steps);
+        assert_eq!(run(&mut s, "note.claw", json!({}))["removed"], 4);
+        assert_eq!(keys(&s), (60..76).filter(|k| (k - 60) % 4 != 3).collect::<Vec<_>>());
+        assert_eq!(notes(&s)[..3], [(0, 32, 60), (32, 32, 61), (64, 32, 62)]);
+        // Without stretching the gap is closed and the steps keep their length.
+        let mut s = session(&steps);
+        run(&mut s, "note.claw", json!({"close_up": true, "cut": 2}));
+        assert_eq!(notes(&s)[..3], [(0, 24, 60), (24, 24, 62), (48, 24, 63)]);
+        // Nothing cut: the notes stay where they are.
+        let mut s = session(&steps);
+        run(&mut s, "note.claw", json!({"parts": "none"}));
+        assert_eq!(notes(&s), steps);
+        // Thirds of two beats, the middle one cut: the two steps wholly inside it go, in each period;
+        // those it only overlaps stay, shortened.
+        let mut s = session(&steps);
+        run(&mut s, "note.claw", json!({"period": "2", "parts": 3, "cut": 2}));
+        assert_eq!(keys(&s), (60..76).filter(|k| ![63, 64, 71, 72].contains(k)).collect::<Vec<_>>());
+        // A spread bends time inside the beat but keeps its ends.
+        let mut s = session(&steps);
+        run(&mut s, "note.claw", json!({"parts": 0, "spread": 0.5}));
+        let starts: Vec<u32> = notes(&s).iter().map(|n| n.0).collect();
+        assert_eq!((starts[0], starts[4]), (0, 96));
+        assert!(starts[1] > 24 && starts[2] > 48, "runs fast at the beat's start: {starts:?}");
+        assert!(s.execute("note.claw", &json!({"period": 3})).is_err());
+        assert!(s.execute("note.claw", &json!({"parts": 5})).is_err());
+        assert!(s.execute("note.claw", &json!({"parts": 3, "cut": 4})).is_err());
+    }
+
+    #[test]
+    fn a_flam_adds_a_grace_note_or_a_second_stroke_at_a_share_of_the_velocity() {
+        let shown = |s: &Session| {
+            let id = s.project.channels[s.channel].id;
+            let mut v: Vec<(u32, u32, u8, u32)> =
+                s.project.patterns[s.pattern].notes[&id].iter().map(|n| (n.start, n.len, n.key, (n.vel * 100.0).round() as u32)).collect();
+            v.sort_unstable();
+            v
+        };
+        let mut s = session(&[(96, 96, 60)]);
+        s.execute("note.props", &json!({"velocity": 1.0})).unwrap();
+        // A grace note 8 ticks long on the beat, the stroke after it.
+        run(&mut s, "note.flam", json!({"ticks": -8, "velocity": 0.5}));
+        assert_eq!(shown(&s), [(96, 8, 60, 50), (104, 96, 60, 100)]);
+        // Early: the grace note before the beat, the stroke on it.
+        let mut s = session(&[(96, 96, 60)]);
+        s.execute("note.props", &json!({"velocity": 1.0})).unwrap();
+        run(&mut s, "note.flam", json!({"ticks": -8, "early": true, "velocity": 0.5}));
+        assert_eq!(shown(&s), [(88, 8, 60, 50), (96, 96, 60, 100)]);
+        // A second stroke a step later, and one a step early.
+        let mut s = session(&[(96, 96, 60)]);
+        s.execute("note.props", &json!({"velocity": 1.0})).unwrap();
+        run(&mut s, "note.flam", json!({"ticks": 24, "velocity": 0.5}));
+        assert_eq!(shown(&s), [(96, 96, 60, 100), (120, 96, 60, 50)]);
+        let mut s = session(&[(96, 96, 60)]);
+        s.execute("note.props", &json!({"velocity": 1.0})).unwrap();
+        run(&mut s, "note.flam", json!({"ticks": 24, "early": true, "velocity": 0.5}));
+        assert_eq!(shown(&s), [(72, 96, 60, 100), (96, 96, 60, 50)]);
+        // In milliseconds at the tempo: 100 ms at 150 BPM is 24 ticks.
+        let mut s = session(&[(96, 96, 60)]);
+        s.execute("transport.tempo", &json!({"bpm": 150})).unwrap();
+        run(&mut s, "note.flam", json!({"ms": 100}));
+        assert_eq!(notes(&s), [(96, 96, 60), (120, 96, 60)]);
+        assert!(s.execute("note.flam", &json!({"ms": 10, "ticks": 4})).is_err());
     }
 
     #[test]
