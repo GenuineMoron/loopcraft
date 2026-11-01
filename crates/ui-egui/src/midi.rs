@@ -1,12 +1,10 @@
 //! MIDI input and output: the seams a host with MIDI ports fills in, and the messages LoopCraft
 //! takes from a port. Notes, control changes and the pitch wheel are parsed from the MIDI 1.0
-//! channel-voice messages, and the clock, start, continue, stop and song position of a device
-//! that leads the time with when they arrived; everything else a keyboard sends (aftertouch,
-//! program changes) is ignored.
+//! channel-voice messages; everything else a keyboard sends (aftertouch, program changes, clock)
+//! is ignored.
 
 use std::collections::BTreeSet;
 
-use loopcraft_midi::sync::{Cue, SyncMessage};
 use loopcraft_project::PITCH_BEND;
 
 /// A key going down or up on a MIDI keyboard, and the MIDI channel it came on (which only the
@@ -72,23 +70,12 @@ impl MidiControl {
 pub enum MidiEvent {
     Note(MidiNote),
     Control(MidiControl),
-    /// What a device that leads the time sent, and when it arrived (microseconds, on the port's
-    /// own clock): the tempo is worked out from when its clocks came.
-    Sync {
-        message: SyncMessage,
-        micros: u64,
-    },
 }
 
 impl MidiEvent {
     /// One complete message as a port delivers it; `None` for everything that is not taken.
     pub fn parse(message: &[u8]) -> Option<MidiEvent> {
         MidiNote::parse(message).map(MidiEvent::Note).or_else(|| MidiControl::parse(message).map(MidiEvent::Control))
-    }
-
-    /// As [`MidiEvent::parse`], with sync messages taken too: they arrived at `micros`.
-    pub fn parse_at(message: &[u8], micros: u64) -> Option<MidiEvent> {
-        MidiEvent::parse(message).or_else(|| SyncMessage::parse(message).map(|message| MidiEvent::Sync { message, micros }))
     }
 }
 
@@ -112,10 +99,6 @@ pub trait MidiOutputHost {
     fn open(&mut self, port: &str) -> Result<(), String>;
     /// Sends one complete message (status byte first) to the open port; nothing when none is open.
     fn send(&mut self, message: &[u8]);
-    /// The transport as it is now and what the sync sends, once a frame: the host times the
-    /// clock and time code from it on a clock of its own (`loopcraft_midi::sync::Master`), so
-    /// they go out evenly whatever the frame rate.
-    fn cue(&mut self, cue: Cue);
 }
 
 #[cfg(test)]
@@ -147,13 +130,5 @@ mod tests {
         for ignored in [&[0xB0, 123, 0][..], &[0xB0, 7], &[0xB0, 7, 200], &[0xE0, 200, 0], &[0xC0, 5, 0], &[0xD0, 64, 0], &[0xF8]] {
             assert_eq!(MidiEvent::parse(ignored), None, "{ignored:?}");
         }
-    }
-
-    #[test]
-    fn sync_messages_are_taken_with_when_they_arrived() {
-        assert_eq!(MidiEvent::parse_at(&[0xF8], 7), Some(MidiEvent::Sync { message: SyncMessage::Clock, micros: 7 }));
-        assert_eq!(MidiEvent::parse_at(&[0xF2, 4, 0], 9), Some(MidiEvent::Sync { message: SyncMessage::Position(4), micros: 9 }));
-        assert_eq!(MidiEvent::parse_at(&[0xB0, 7, 127], 1), MidiEvent::parse(&[0xB0, 7, 127]));
-        assert_eq!(MidiEvent::parse_at(&[0xFE], 1), None, "active sensing is not taken");
     }
 }

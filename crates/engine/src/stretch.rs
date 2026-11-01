@@ -1,11 +1,12 @@
 //! Fitting sampler audio to the project tempo: a sample's own tempo is worked out from its length
 //! and the number of bars it holds, and the sampler's stretch then makes it follow the project's.
 //! The stretched audio itself is made here too, on a worker, so that neither the audio callback
-//! nor the UI waits for it; the same worker makes the convolution reverbs' impulse responses.
+//! nor the UI waits for it; the same worker makes the convolution reverbs' impulse responses and
+//! loads the installed plugins the project plays.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use loopcraft_audio::{Impulses, Renderer, SampleBank, Stretched, ticks_to_secs};
+use loopcraft_audio::{Hosts, Impulses, Renderer, SampleBank, Stretched, ticks_to_secs};
 use loopcraft_project::{PPQ, PluginKind, Project, sampler};
 use serde_json::{Value, json};
 
@@ -55,14 +56,16 @@ fn work(queue: &Mutex<Restretch>, renderer: &Mutex<Renderer>) {
                 }
             }
         };
-        let (old, responses, rate) = {
+        let (old, responses, loaded, rate) = {
             let r = renderer.lock().unwrap_or_else(PoisonError::into_inner);
-            (r.stretched(), r.impulses(), r.sample_rate())
+            (r.stretched(), r.impulses(), r.hosts(), r.sample_rate())
         };
         let (made, responses) = (Arc::new(Stretched::build(&project, &bank, &old)), Arc::new(Impulses::build(&project, rate, &responses)));
+        let hosts = if loaded.fits(&project, rate) { loaded } else { Arc::new(Hosts::build(&project, rate, &loaded)) };
+        loopcraft_audio::hosted::set_live(&hosts);
         let _replaced = {
             let mut r = renderer.lock().unwrap_or_else(PoisonError::into_inner);
-            (r.set_stretched(made), r.set_impulses(responses))
+            (r.set_stretched(made), r.set_impulses(responses), r.set_hosts(hosts))
         };
     }
 }

@@ -381,6 +381,7 @@ fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
     if std::path::Path::new(&path).extension().is_none() {
         path = format!("{path}.{PROJECT_EXTENSION}");
     }
+    crate::hosting::store_states(s);
     let json = serde_json::to_vec_pretty(&*s.project).map_err(|e| Error::Io(e.to_string()))?;
     // The file this save replaces is kept as a backup first.
     let mut out = crate::workspace::back_up(&path);

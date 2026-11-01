@@ -1,6 +1,6 @@
 [package]
 name = "loopcraft-audiofile"
-description = "LoopCraft audio file I/O: decode WAV/AIFF/FLAC/MP3/Ogg/AAC, encode WAV/FLAC/MP3/Ogg Vorbis"
+description = "LoopCraft audio file I/O: decode WAV/AIFF/FLAC/MP3/Ogg/AAC, encode WAV/FLAC/MP3"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,8 +12,3 @@ workspace = true
 [dependencies]
 loopcraft-dsp = { workspace = true }
 symphonia = { workspace = true }
-
-# Ogg Vorbis export (BSD-3-Clause; builds the reference libvorbis, BSD-3-Clause, from its C sources).
-# Not on the web: there is no C compiler for that build.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-vorbis_rs = "0.5"

@@ -2,8 +2,7 @@
 //! goes through the pure-Rust `symphonia` decoders; WAV encoding is written here from the RIFF/WAVE
 //! specification, FLAC encoding ([`encode_flac`]) from RFC 9639, MP3 encoding ([`encode_mp3`]) from
 //! the description of MPEG-1 Layer III in ISO/IEC 11172-3 and the stored-only ZIP container
-//! ([`zip`]) from the PKWARE application note. Ogg Vorbis encoding ([`encode_ogg`]) is the
-//! reference libvorbis's, on the desktop only. SoundFont 2 files are read by [`parse_sf2`], from
+//! ([`zip`]) from the PKWARE application note. SoundFont 2 files are read by [`parse_sf2`], from
 //! their specification. Works on bytes, so it builds for the web too.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -18,7 +17,6 @@ use symphonia::core::probe::Hint;
 
 mod flac;
 mod mp3;
-mod ogg;
 mod sf2;
 #[cfg(test)]
 mod sf2_fixture;
@@ -26,7 +24,6 @@ pub mod zip;
 
 pub use flac::encode_flac;
 pub use mp3::{MP3_BITRATES, MP3_DELAY, MP3_RATES, encode_mp3};
-pub use ogg::{OGG_BITRATES, encode_ogg};
 pub use sf2::parse_sf2;
 
 #[derive(Debug)]

@@ -1,0 +1,172 @@
+//! Plugins of other makers in the render: an installed instrument plays the notes of its channel,
+//! an installed effect works on its mixer track like any other. What loads them and talks to
+//! their code is the host's ([`Loader`], set once with [`set_loader`]: the desktop app's plugin
+//! host); this crate only plays what it is handed, so a build without a loader (the web, a test)
+//! plays silence for an instrument and passes the sound through an effect.
+//!
+//! The loaded copies of a project's plugins are its [`Hosts`]: made off the audio thread
+//! ([`Hosts::build`], which keeps the copies an earlier build already loaded) and handed to the
+//! renderer ([`crate::Renderer::set_hosts`]), which only ever tries their locks: a copy that the
+//! interface holds (its editor saving its state, say) sits out that block.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use loopcraft_project::{Format, Hosted as Entry, Project};
+
+/// A note for a hosted instrument, `at` frames into the block. A velocity of 0 ends the note.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Note {
+    pub at: u32,
+    pub key: u8,
+    pub vel: f32,
+}
+
+/// One loaded copy of an installed plugin, as the render plays it.
+pub trait Plugin: Send {
+    /// One block. An instrument plays `notes` into `l` and `r`, which come in as silence; an
+    /// effect works on `l` and `r` in place and is handed no notes.
+    fn process(&mut self, notes: &[Note], l: &mut [f32], r: &mut [f32]);
+    /// Every note it holds ends at once (the transport stopped).
+    fn silence(&mut self) {}
+    /// How many frames late what comes out is.
+    fn latency(&self) -> usize {
+        0
+    }
+    /// Its state as the plugin saves it, to be kept with the project; `None` when it would not give one.
+    fn save(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+    /// What the host names this copy by, for the interface to show its editor; 0 for none.
+    fn handle(&self) -> u64 {
+        0
+    }
+}
+
+pub type Shared = Arc<Mutex<Box<dyn Plugin>>>;
+
+/// What loads installed plugins: the host's.
+pub trait Loader: Send + Sync {
+    /// A copy of `entry`, running at `sample_rate` in blocks of at most `max_block` frames, its
+    /// state set to `state` (its defaults for none).
+    fn load(&self, entry: &Entry, state: &[u8], sample_rate: f32, max_block: usize) -> Result<Box<dyn Plugin>, String>;
+}
+
+static LOADER: OnceLock<Box<dyn Loader>> = OnceLock::new();
+
+/// The copies the real-time render plays, as the session last handed them over ([`set_live`]): a
+/// fresh copy (an offline render's) starts in the state its live copy has now, not in the one the
+/// project kept when it was last saved.
+static LIVE: Mutex<Option<Arc<Hosts>>> = Mutex::new(None);
+
+/// Names the copies the real-time render plays ([`LIVE`]).
+pub fn set_live(hosts: &Arc<Hosts>) {
+    *LIVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(hosts.clone());
+}
+
+/// Sets what loads installed plugins, once for the process; `false` when one was set before.
+pub fn set_loader(loader: Box<dyn Loader>) -> bool {
+    LOADER.set(loader).is_ok()
+}
+
+/// The longest block the render asks of a plugin: the real-time callback's blocks are cut to it.
+pub const MAX_BLOCK: usize = 4096;
+
+/// Which plugin a loaded copy is a copy of: one of another file or id is loaded again.
+#[derive(Clone, PartialEq, Eq)]
+struct Identity {
+    format: Format,
+    path: String,
+    id: String,
+}
+
+impl Identity {
+    fn of(entry: &Entry) -> Self {
+        Identity { format: entry.format, path: entry.path.clone(), id: entry.id.clone() }
+    }
+}
+
+/// The loaded copies of a project's hosted plugins, by [`Entry::uid`], and why those that did not
+/// load did not.
+#[derive(Clone, Default)]
+pub struct Hosts {
+    live: HashMap<u64, (Identity, Shared)>,
+    failed: HashMap<u64, (Identity, String)>,
+    rate: f32,
+}
+
+impl Hosts {
+    /// The copies `project` plays at `rate`: those of `old` that are copies of the same plugins at
+    /// the same rate are kept as they are; the rest are loaded, in the state they had in `old` (a
+    /// new rate) or else in the state the project keeps. Never call it from the audio callback.
+    pub fn build(project: &Project, rate: f32, old: &Hosts) -> Hosts {
+        let mut hosts = Hosts { rate, ..Hosts::default() };
+        for entry in project.hosted() {
+            let identity = Identity::of(entry);
+            let kept = old.live.get(&entry.uid).filter(|(was, _)| *was == identity);
+            if let Some((_, shared)) = kept.filter(|_| old.rate == rate) {
+                hosts.live.insert(entry.uid, (identity, shared.clone()));
+                continue;
+            }
+            // One that would not load is not tried again until it names another plugin.
+            if let Some(failed) = old.failed.get(&entry.uid).filter(|(was, _)| *was == identity) {
+                hosts.failed.insert(entry.uid, failed.clone());
+                continue;
+            }
+            let live = || {
+                LIVE.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .and_then(|live| live.live.get(&entry.uid).filter(|(was, _)| *was == identity).map(|(_, shared)| shared.clone()))
+            };
+            let state = kept.map(|(_, shared)| shared.clone()).or_else(live).and_then(|shared| lock(&shared).save()).unwrap_or_else(|| entry.state_bytes());
+            let loaded = LOADER.get().ok_or_else(|| "this build of LoopCraft does not load installed plugins".to_string());
+            match loaded.and_then(|loader| loader.load(entry, &state, rate, MAX_BLOCK)) {
+                Ok(plugin) => hosts.live.insert(entry.uid, (identity, Arc::new(Mutex::new(plugin)))).map(drop),
+                Err(reason) => hosts.failed.insert(entry.uid, (identity, reason)).map(drop),
+            };
+        }
+        hosts
+    }
+
+    /// Whether these are the copies `project` plays at `rate`: one for each of its hosted plugins
+    /// (or the reason it did not load), and none for a plugin it no longer has.
+    pub fn fits(&self, project: &Project, rate: f32) -> bool {
+        let tried = |entry: &Entry| {
+            let identity = Identity::of(entry);
+            self.live.get(&entry.uid).map(|(was, _)| was).or_else(|| self.failed.get(&entry.uid).map(|(was, _)| was)) == Some(&identity)
+        };
+        self.rate == rate && project.hosted().all(tried) && project.hosted().count() == self.live.len() + self.failed.len()
+    }
+
+    /// The loaded copy of the hosted plugin `uid`.
+    pub fn get(&self, uid: u64) -> Option<&Shared> {
+        self.live.get(&uid).map(|(_, shared)| shared)
+    }
+
+    /// Why the hosted plugin `uid` is not loaded, when it was tried and is not.
+    pub fn failure(&self, uid: u64) -> Option<&str> {
+        self.failed.get(&uid).map(|(_, reason)| reason.as_str())
+    }
+
+    /// Writes each loaded copy's state into the entry of `project` it plays, for the project to
+    /// keep (before it is saved, or rendered offline by fresh copies). Answers how many changed.
+    pub fn store(&self, project: &mut Project) -> usize {
+        let mut changed = 0;
+        for entry in project.hosted_mut() {
+            let Some((_, shared)) = self.live.get(&entry.uid) else { continue };
+            let Some(state) = lock(shared).save() else { continue };
+            let before = std::mem::take(&mut entry.state);
+            if entry.set_state(&state) {
+                changed += usize::from(entry.state != before);
+            } else {
+                entry.state = before;
+            }
+        }
+        changed
+    }
+}
+
+fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Box<dyn Plugin>> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}

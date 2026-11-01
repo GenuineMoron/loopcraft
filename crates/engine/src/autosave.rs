@@ -85,6 +85,7 @@ impl Session {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
+        crate::hosting::store_states(self);
         let json = serde_json::to_vec(&*self.project).map_err(|e| Error::Io(e.to_string()))?;
         craft_atomic::atomic_write(&path, &json).map_err(io)?;
         self.autosaved = Some(self.revision);

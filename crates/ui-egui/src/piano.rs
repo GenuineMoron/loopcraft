@@ -362,8 +362,6 @@ fn tools_menu(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
         ("arpeggiate", ""),
         ("strum", ""),
         ("chop", ""),
-        ("claw", " (Alt+W)"),
-        ("flam", " (Alt+F)"),
         ("thin", ""),
         ("randomize", " (Alt+R)"),
         ("humanize", ""),
@@ -1154,8 +1152,6 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 (Modifiers::COMMAND, Key::L, Pick::Run("note.legato", json!({}))),
                 (Modifiers::COMMAND, Key::U, Pick::Run("note.chop", on_grid())),
                 (Modifiers::ALT, Key::R, Pick::Dialog("randomize")),
-                (Modifiers::ALT, Key::W, Pick::Dialog("claw")),
-                (Modifiers::ALT, Key::F, Pick::Dialog("flam")),
             ]);
         for (modifiers, key, picked) in keyed {
             if pressed(modifiers, key) {

@@ -10,12 +10,14 @@ use serde::{Deserialize, Serialize};
 
 mod bars;
 mod curve;
+pub mod hosted;
 pub mod perform;
 mod plugins;
 mod sanitise;
 mod settings;
 pub use bars::{Bars, Section};
 pub use curve::{AutoPoint, AutomationClip, CurveMode, DEFAULT_STEPS, LFO_BEAT_RANGE, LFO_BEATS, LFO_HZ_RANGE, Lfo, LfoShape, MAX_STEPS, simplify};
+pub use hosted::{Format, Hosted};
 pub use plugins::{
     ParamDesc, Plugin, PluginKind, additive, analyser, auto_pan, bass_line, convolution, drum, drum_machine, drum_pads, formant, freq_shifter, granular,
     imager, lofi, loudness, maximizer, multiband, osc3, parametric_eq, peak_controller, pitch_shifter, sampler, shaper, slicer, soundfont, strings, stutter,

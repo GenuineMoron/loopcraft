@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use loopcraft_audio::{PlayMode, song_secs, ticks_to_secs};
-use loopcraft_audiofile::{MP3_BITRATES, MP3_RATES, OGG_BITRATES, WavFormat, dither, encode_flac, encode_mp3, encode_ogg, encode_wav, zip};
+use loopcraft_audiofile::{MP3_BITRATES, MP3_RATES, WavFormat, dither, encode_flac, encode_mp3, encode_wav, zip};
 use loopcraft_dsp::{AudioBuffer, db_to_gain};
 use loopcraft_project::Project;
 use serde::{Deserialize, Serialize};
@@ -17,14 +17,13 @@ use crate::jobs::{self, Part, RenderJob, Source};
 use crate::{Error, Result, Session};
 
 /// The parameters of every export command: `path` and the fields of [`RenderOptions`].
-pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|mp3|ogg|midi), mode? (song|pattern|loop), sample_rate? (MP3 32000|44100|48000), \
-     bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others; Ogg Vorbis 64–500, about), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), split? (single|tracks|channels), \
+pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|mp3|midi), mode? (song|pattern|loop), sample_rate? (MP3 32000|44100|48000), \
+     bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), split? (single|tracks|channels), \
      master_fx? (false bypasses the master effects), background? (true answers at once with {job}: see job.list)";
 
 pub const COMMANDS: &[Command] = &[
     cmd("file.exportFlac", "FLAC file…", "File/Export/FLAC file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Flac, Split::Single)),
     cmd("file.exportMp3", "MP3 file…", "File/Export/MP3 file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Mp3, Split::Single)),
-    cmd("file.exportOgg", "OGG file…", "File/Export/OGG file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Ogg, Split::Single)),
     cmd("file.exportZip", "Zipped loop package…", "File/Export/Zipped loop package…", "", "path", export_zip),
     no_history(cmd("file.openZip", "Open zipped loop package…", "File/Open zipped loop package…", "", "path", open_zip)),
 ];
@@ -42,8 +41,6 @@ pub enum Format {
     Flac,
     /// Lossy, at [`RenderOptions::bitrate`]: `bits` and `dither` do not apply.
     Mp3,
-    /// Ogg Vorbis: lossy, at about [`RenderOptions::bitrate`]; `bits` and `dither` do not apply.
-    Ogg,
     /// The notes rather than the sound: of the options only `mode` applies.
     Midi,
 }
@@ -160,11 +157,7 @@ impl RenderOptions {
             (Format::Mp3, _) if !MP3_RATES.contains(&self.sample_rate) => {
                 Err(Error::BadParam("an MP3 file holds 32000, 44100 or 48000 Hz: set 'sample_rate' to one of them".into()))
             }
-            (Format::Ogg, _) if !(OGG_BITRATES.0..=OGG_BITRATES.1).contains(&self.bitrate) => {
-                Err(Error::BadParam(format!("'bitrate' must be {} to {} kbit/s", OGG_BITRATES.0, OGG_BITRATES.1)))
-            }
-            (Format::Ogg, _) if cfg!(target_arch = "wasm32") => Err(Error::BadParam("Ogg Vorbis files are exported by the desktop app".into())),
-            (Format::Midi | Format::Mp3 | Format::Ogg, _) | (_, 16 | 24) | (Format::Wav, 32) => Ok(self),
+            (Format::Midi | Format::Mp3, _) | (_, 16 | 24) | (Format::Wav, 32) => Ok(self),
             (Format::Flac, _) => Err(Error::BadParam("'bits' must be 16 or 24".into())),
             (Format::Wav, _) => Err(Error::BadParam("'bits' must be 16, 24 or 32".into())),
         }
@@ -222,16 +215,15 @@ impl RenderOptions {
     }
 
     /// `audio` as a file in the format and depth of these options.
-    pub(crate) fn encode(&self, mut audio: AudioBuffer) -> Result<Vec<u8>> {
-        if self.dither && self.bits == 16 && !matches!(self.format, Format::Mp3 | Format::Ogg) {
+    pub(crate) fn encode(&self, mut audio: AudioBuffer) -> Vec<u8> {
+        if self.dither && self.bits == 16 && self.format != Format::Mp3 {
             dither(&mut audio, 16);
         }
-        Ok(match self.format {
+        match self.format {
             Format::Flac => encode_flac(&audio, self.bits),
             Format::Mp3 => encode_mp3(&audio, self.bitrate),
-            Format::Ogg => encode_ogg(&audio, self.bitrate).map_err(Error::Io)?,
             _ => encode_wav(&audio, WavFormat::from_bits(u64::from(self.bits)).unwrap_or_default()),
-        })
+        }
     }
 }
 
@@ -300,7 +292,6 @@ fn stems(project: &Project, o: &RenderOptions, path: &str) -> Vec<Part> {
     let extension = match o.format {
         Format::Flac => "flac",
         Format::Mp3 => "mp3",
-        Format::Ogg => "ogg",
         _ => "wav",
     };
     let part = |(number, name, channels): (usize, String, Vec<usize>)| {
@@ -582,28 +573,6 @@ mod tests {
     }
 
     #[test]
-    fn ogg_export_decodes_to_the_song_and_refuses_a_bitrate_out_of_range() {
-        let (mut s, dir) = demo();
-        let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
-        let options = json!({"mode": "loop", "sample_rate": 44100, "tail_mode": "cut"});
-        let wav = read(export(&mut s, "file.export", &dir.join("l.wav"), &[options.clone(), json!({"bits": 32})])["path"].as_str().unwrap());
-        let name = at("l.ogg");
-        // The depth and dither of the other formats are not Ogg Vorbis's: they are passed over, not refused.
-        let out = export(&mut s, "file.exportOgg", Path::new(&name), &[options.clone(), json!({"bitrate": 160, "bits": 16, "dither": true})]);
-        assert!(out["frames"] == wav.frames() && out["peak"].as_f64().unwrap() > 0.05, "{out}");
-        let ogg = read(&name);
-        assert_eq!((ogg.sample_rate, ogg.channels.len()), (44100, 2));
-        assert!(ogg.frames() >= wav.frames() && ogg.frames() <= wav.frames() + 2048);
-        // A lossy copy: about 160 kbit/s, far smaller than the 32-bit WAV.
-        let (bytes, secs) = (std::fs::metadata(&name).unwrap().len() as f64, wav.frames() as f64 / 44100.0);
-        assert!(bytes * 8.0 / secs / 1000.0 < 320.0, "{} kbit/s", bytes * 8.0 / secs / 1000.0);
-        for bitrate in [32, 600] {
-            assert!(s.execute("file.exportOgg", &json!({"path": at("bad.ogg"), "bitrate": bitrate})).is_err() && !Path::new(&at("bad.ogg")).exists());
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn mp3_export_decodes_to_the_song_at_every_bitrate() {
         let (mut s, dir) = demo();
         let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
@@ -813,7 +782,7 @@ mod tests {
             ("file.export", json!({"format": "mp3", "bitrate": -192})),
             ("file.exportMp3", json!({"sample_rate": 96000})),
             ("file.exportStems", json!({"format": "mp3", "sample_rate": 22050})),
-            ("file.export", json!({"format": "aiff"})),
+            ("file.export", json!({"format": "ogg"})),
             ("file.export", json!({"normalize": 3})),
             ("file.export", json!({"normalize": -200})),
             ("file.export", json!({"normalize": "loud"})),

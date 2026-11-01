@@ -22,6 +22,7 @@ mod audio_out;
 mod midi_in;
 #[cfg(not(target_os = "freebsd"))]
 mod midi_out;
+mod plugins;
 
 /// Whether LoopCraft draws its own title bar and window buttons: always on Windows, never on macOS
 /// (the system's traffic lights and title bar stay). On Linux and the BSDs the suite's shared rule
@@ -48,7 +49,6 @@ fn pick_file(dialog: FileDialog) -> Option<String> {
         FileDialog::ExportMidi => rfd::FileDialog::new().add_filter("MIDI file", &["mid"]).set_file_name("song.mid").save_file(),
         FileDialog::ExportFlac => rfd::FileDialog::new().add_filter("FLAC audio", &["flac"]).set_file_name("song.flac").save_file(),
         FileDialog::ExportMp3 => rfd::FileDialog::new().add_filter("MP3 audio", &["mp3"]).set_file_name("song.mp3").save_file(),
-        FileDialog::ExportOgg => rfd::FileDialog::new().add_filter("Ogg Vorbis audio", &["ogg"]).set_file_name("song.ogg").save_file(),
         FileDialog::ExportZip => rfd::FileDialog::new().add_filter("Zipped loop package", &["zip"]).set_file_name("song.zip").save_file(),
         FileDialog::OpenZip => rfd::FileDialog::new().add_filter("Zipped loop package", &["zip"]).pick_file(),
         FileDialog::SaveMixerState => {
@@ -147,6 +147,7 @@ fn main() -> eframe::Result {
             path => project = Some(path.to_string()),
         }
     }
+    plugins::install();
     let mut session = Session::default();
     // A person works here: what is opened and saved goes on the list of recent projects.
     session.keep_recent = true;
@@ -189,7 +190,16 @@ fn main() -> eframe::Result {
                 .with_file_picker(Box::new(pick_file))
                 .with_audio_recorder(Box::new(audio_in::CpalIn::new(input)))
                 .with_audio_settings(Box::new(audio))
+                .with_plugin_host(Box::new(plugins::Plugins))
                 .with_recovery();
+            plugins::start(&cc.egui_ctx);
+            // Plugin editors belong to the app's window, and stay in front of it.
+            #[cfg(windows)]
+            if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(cc)
+                && let raw_window_handle::RawWindowHandle::Win32(window) = handle.as_raw()
+            {
+                loopcraft_plugins::set_owner(window.hwnd.get() as *mut std::ffi::c_void);
+            }
             #[cfg(not(target_os = "freebsd"))]
             {
                 app = app.with_midi_input(Box::new(midi_in::MidirIn::new(cc.egui_ctx.clone()))).with_midi_output(Box::new(midi_out::MidirOut::default()));

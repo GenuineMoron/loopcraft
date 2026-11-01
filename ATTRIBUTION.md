@@ -2,7 +2,7 @@
 
 Every non-code asset in LoopCraft, with its author, source and licence. Each file listed here also has
 a `<file>.attribution` sidecar with full details. The rules are in [AGENTS.md](AGENTS.md) §1: no
-iconography, images, sounds or other assets from proprietary products; open
+iconography, images, sounds or other assets from Image-Line, Adobe, Avid or Autodesk products; open
 licences only; every asset attributed. `cargo xtask assets` checks that this index and the sidecars
 cover every asset in the repository.
 

@@ -22,7 +22,9 @@ path, and fix a crash before building on top of it. Full standard:
 - **No panicking shortcuts in non-test code:** no `unwrap()`, `expect()`, `panic!`, `unreachable!`,
   `todo!` or `unimplemented!`. Use `?`, `ok_or(..)?`, `let … else`, `if let`, or `unwrap_or*` where a
   fallback is genuinely correct. Unfinished features return an error that says so.
-- **No `unsafe`** (`unsafe_code = "forbid"` for the workspace).
+- **No `unsafe`** (`unsafe_code = "forbid"` for the workspace), except in `crates/plugins`, the host for
+  installed plugins: another maker's compiled code has only a C interface. Every call it makes into a
+  plugin runs under its crash guard, and no other crate may use `unsafe` through it.
 - **Every input-derived number is hostile.** Use `get()` instead of `[i]` when the position comes from a
   file, a user, an agent or arithmetic on those; use checked or saturating arithmetic for ticks, lengths
   and counts; guard division by zero; cap allocations sized by input (see `MAX_FRAMES` in `audiofile`).
@@ -38,7 +40,7 @@ Tests, benches and `xtask` may `unwrap()`; `clippy.toml` allows it in tests. Eve
 `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo,
 clippy::unreachable)]`; new crates start with it.
 
-## 1. Assets: nothing from proprietary products; every asset licensed and attributed
+## 1. Assets: no Image-Line, Adobe, Avid or Autodesk artwork; every asset licensed and attributed
 
 This rule is absolute. Breaking it is the most serious mistake a contributor can make on this project.
 
@@ -48,9 +50,10 @@ media. This covers files in the repository, bytes embedded in code (`include_byt
 and data hard-coded to reproduce an asset (point lists traced from someone else's icon, a wavetable
 copied from someone else's synth, note data transcribed from someone else's demo song).
 
-1. **Never use iconography, images or other assets from proprietary products** (other music software,
-   creative suites, their plugins and content packs), in any form:
-   - no icons, cursors, logos, splash screens, UI artwork, skins or screenshots from any of them;
+1. **Never use iconography, images or other assets from Image-Line, Adobe, Avid or Autodesk products**, in
+   any form:
+   - no icons, cursors, logos, splash screens, UI artwork, skins or screenshots from FL Studio or any
+     other product of those companies;
    - no samples, loops, presets, soundfonts, impulse responses, wavetables, plugin presets, templates or
      demo projects that ship with or are sold for those products (the "808 Kick" in an incumbent's
      install folder is not ours to use, however small);
@@ -76,9 +79,10 @@ copied from someone else's synth, note data transcribed from someone else's demo
    Also add one line for the asset to [`ATTRIBUTION.md`](ATTRIBUTION.md). `cargo xtask assets` (part of
    `cargo xtask ci`) fails if any asset lacks a sidecar or index entry.
 4. **Screenshots** in the repo may show only LoopCraft (or other open projects), with music we wrote or
-   media that is itself openly licensed. Never commit screenshots of any proprietary product.
+   media that is itself openly licensed. Never commit screenshots of FL Studio or any other proprietary
+   product.
 5. **Local reference material stays local.** Reference screenshots and notes on the incumbent live only
-   in `plan/reference/` (gitignored). They must never be committed, bundled, embedded, traced or shipped.
+   in `plan/flstudio/` (gitignored). They must never be committed, bundled, embedded, traced or shipped.
 6. **Code-drawn and synthesised assets** (icons and controls in `crates/ui-egui`, the drum synth in
    `crates/audio`, the demo song in `crates/engine/src/demo.rs`) are original work under the project
    licence and are listed in `ATTRIBUTION.md`. Prefer synthesis over samples: it needs no licence.

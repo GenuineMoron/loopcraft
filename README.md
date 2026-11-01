@@ -7,7 +7,6 @@
   </a>
 </p>
 
-
 <p align="center">
   <img src="assets/app-icon/hicolor/256x256/apps/ai.storyteller.loopcraft.png" width="128" height="128" alt="LoopCraft icon: an engraved woodpecker on a purple tile">
 </p>
@@ -15,22 +14,19 @@
 <h1 align="center">LoopCraft</h1>
 
 <p align="center">
-  <b>Beats, patterns and songs; an open-source, pattern-based music workstation, built in pure Rust.</b>
+  <b>Beats, patterns and songs; an open-source, clean-room reimplementation of the FL Studio workflow, rebuilt in pure Rust.</b>
 </p>
 
 <p align="center">
-  A fast, open-source way to write, arrange and mix music. It runs natively on
-  macOS, Windows, Linux and FreeBSD, and in the browser via WebAssembly. Built by the ArtCraft team.
+  A pattern-based music workstation: a step sequencer and piano roll for writing parts, a playlist for
+  arranging them, a mixer with effects for finishing them. Native on Windows, macOS, Linux and FreeBSD,
+  headed for the web, and drivable end to end by AI agents.
 </p>
 
 <p align="center">
-  <img alt="Status: early alpha" src="https://img.shields.io/badge/status-early%20alpha-8b5cf6?style=flat-square">
-  <img alt="Written in pure Rust" src="https://img.shields.io/badge/pure-Rust-b83a24?style=flat-square&logo=rust&logoColor=white">
-  <img alt="Runs on macOS, Windows, Linux, FreeBSD and the web" src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20FreeBSD%20%C2%B7%20Web-555555?style=flat-square">
-  <img alt="MCP server for agents" src="https://img.shields.io/badge/agents-MCP%20server-555555?style=flat-square">
-  <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-555555?style=flat-square">
-  <br>
-  <a href="https://coderabbit.ai"><img alt="Reviewed by CodeRabbit" src="https://img.shields.io/coderabbit/prs/github/storytold/loopcraft?style=flat-square&label=Reviewed%20by%20CodeRabbit&logo=coderabbit"></a>
+  <img alt="Status: early alpha" src="https://img.shields.io/badge/status-early%20alpha-fab040">
+  <img alt="Pure Rust" src="https://img.shields.io/badge/pure-Rust-b7410e">
+  <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue">
 </p>
 
 <p align="center">
@@ -43,136 +39,32 @@
   <a href="https://getartcraft.com/apps">All Crafting Apps</a>
 </p>
 
-<br>
-
 <p align="center">
-  <img src="docs/images/loopcraft-hero.png" alt="LoopCraft with its demo song open: the browser on the left, the playlist with coloured pattern clips across fourteen bars under its song overview, and on the right the channel rack with its step sequencer over the mixer" width="100%">
-  <br><sub><b>First Light</b>: every sound in it is synthesised by LoopCraft, and there isn't a sample in the file · <code>loopcraft --demo</code></sub>
+  <img alt="LoopCraft with its demo song open: the browser on the left, the playlist with coloured pattern clips across fourteen bars under its song overview, and on the right the channel rack with its step sequencer over the mixer" src="docs/images/loopcraft-hero.png">
+  <br>
+  <sub>LoopCraft playing its built-in demo song, "First Light". Every sound in it is synthesised by LoopCraft; there isn't a sample in the file.</sub>
 </p>
 
 > [!NOTE]
-> **ArtCraft is a community of artists from all walks of life.** Digital, generative, music,
-> games &mdash; if you make things, you're one of us. **[Come say hi on Discord](https://discord.gg/artcraft).**
+> **ArtCraft is a community of artists from all walks of life.** Painters, photographers,
+> filmmakers, illustrators, designers, animators, beatmakers, hobbyists, and people who picked up a
+> pencil or a drum pad last week. If you make things, you're one of us. **[Come say hi on Discord](https://discord.gg/artcraft).**
 
 <p align="center">
+  <a href="#what-works-today">What works today</a> ·
   <a href="#a-look-around">A look around</a> ·
-  <a href="#made-in-loopcraft">Made in LoopCraft</a> ·
-  <a href="#why-loopcraft">Why LoopCraft</a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#status">Status</a> ·
+  <a href="#build-and-run">Build and run</a> ·
+  <a href="#made-for-agents">Made for agents</a> ·
+  <a href="#roadmap">Roadmap</a> ·
   <a href="#downloads">Downloads</a> ·
   <a href="#the-crafting-apps">The Crafting Apps</a> ·
   <a href="#license-and-credits">License</a>
 </p>
 
-## A look around
+## What works today
 
-<table>
-<tr>
-<td width="50%" valign="top">
-  <img src="docs/images/piano-roll.png" alt="The piano roll showing the lead melody as green notes on a grid beside a piano keyboard, with a velocity lane underneath, beside the channel rack and the mixer" width="100%">
-  <p align="center"><sub><b>Piano roll</b>: notes shaded by velocity; drag the stems in the lane below to change it</sub></p>
-</td>
-<td width="50%" valign="top">
-  <img src="docs/images/instrument-and-mixer.png" alt="The Triple Osc instrument editor, a grid of knobs for three oscillators, an envelope and a filter, floating over the playlist beside the channel rack and the mixer" width="100%">
-  <p align="center"><sub><b>Instruments and mixer</b>: every instrument and effect opens as a panel of knobs</sub></p>
-</td>
-</tr>
-<tr>
-<td colspan="2" valign="top">
-  <img src="docs/images/light-theme.png" alt="LoopCraft in its light theme: the same tiled desk on cool light grey panels with dark lettering and a violet accent" width="100%">
-  <p align="center"><sub><b>Three themes</b>: Charcoal by default, Dark for late nights, Light for bright rooms · Options ▸ Theme settings</sub></p>
-</td>
-</tr>
-</table>
-
-## Made in LoopCraft
-
-Four demo songs come with the app, each an original composition written for it and played only by
-LoopCraft's own instruments and effects. Open them from **File ▸ Demo songs**, or render one without a
-window: `loopcraft-cli render --demo <name> -o song.wav`.
-
-| Song | Style | Open it with |
-|---|---|---|
-| **First Light** | Electronic at 126 BPM, Am–F–C–G | `--demo` |
-| **After Hours** | House | `--demo after-hours` |
-| **Rainy Window** | A swung lo-fi beat | `--demo rainy-window` |
-| **Tide Pools** | Ambient, in 6/8 | `--demo tide-pools` |
-
-## Why LoopCraft
-
-- **Familiar.** The pattern-based way of making music: a channel rack with a step sequencer, a piano
-  roll, a playlist to arrange patterns, audio and automation, and a mixer. The windows, menus and
-  shortcuts are where you expect them.
-- **Real-time.** One renderer serves playback and export, so what you hear is what you export; once it
-  is warm the audio thread neither waits nor allocates, and the performance monitor shows it.
-- **Robust.** A damaged project, a missing sample or a hostile file is an error you can act on, never a
-  crash; undo covers everything, and unsaved work comes back after a crash.
-- **Open.** A documented JSON project format, WAV, FLAC and MP3 export, MIDI in and out, zipped project
-  packages, and every common audio format on import.
-- **Agent-native.** Every menu item and control can be driven over a JSON control channel and an
-  **MCP server**, so Claude and other agents can write, arrange and mix the way a person does.
-- **Everywhere.** One codebase for the desktop apps and the same interface in the browser.
-
-## Quick start
-
-You need [Rust](https://rustup.rs/) 1.95 or newer; on Linux also the ALSA development package
-(`libasound2-dev` on Debian and Ubuntu).
-
-```sh
-git clone https://github.com/storytold/loopcraft
-cd loopcraft
-
-cargo run --release -p loopcraft -- --demo                          # desktop app, with the demo song
-cargo run --release -p loopcraft -- --demo --control 9878           # + JSON control channel
-cargo run --release -p loopcraft-cli -- render --demo -o first-light.wav   # render without a window
-cargo run --release -p loopcraft-cli -- mcp                         # MCP server (stdio)
-cd apps/loopcraft-web && trunk build --release                      # web build (docs/web.md)
-cargo xtask ci                                                      # fmt, clippy, tests, layering, assets, wasm, parity
-```
-
-Press <kbd>Space</kbd> to play. A few keys worth knowing: <kbd>F5</kbd> playlist, <kbd>F6</kbd> channel
-rack, <kbd>F7</kbd> piano roll, <kbd>F9</kbd> mixer, <kbd>L</kbd> to switch between playing the pattern
-and the song, <kbd>Ctrl</kbd>+<kbd>Z</kbd> to undo. The bar at the top left says what the thing under
-your pointer does, and the [user manual](docs/manual/README.md) goes through every window, starting with
-a first beat in ten minutes.
-
-Names typed in other scripts (Japanese, Chinese, Korean, Arabic, Hebrew, Thai and more) need the shared
-[craft-fonts](https://github.com/storytold/craft-fonts), an optional build input that desktop releases
-always include: `CRAFT_FONTS_DIR="$PWD/../craft-fonts" cargo run --release -p loopcraft -- --demo` (an absolute path).
-
-### Use it from Claude Code and other agents
-
-Register the MCP server with Claude Code:
-
-```sh
-claude mcp add loopcraft -- /path/to/loopcraft-cli mcp
-```
-
-Everything LoopCraft can do is a command with an id, and every control on screen has a name, so an agent
-works it four ways that share one command set:
-
-- **MCP.** An agent lists the commands, makes a beat, inspects the result as JSON and renders it. Bridged
-  to the running app, it can also find controls, click, drag, type and take screenshots.
-- **Command line.** `loopcraft-cli run -c 'channel.step {"channel": 0, "step": 4}' --save beat` runs
-  commands on a project file; `render`, `info` and `convert` do what they say.
-- **Scripts.** A `.loopscript` file is those commands a line, with variables, repeats and `stop if`; it
-  runs whole or not at all, as one undo step. **Tools ▸ Scripts ▸ Record macro** writes one from what
-  you do ([manual](docs/manual/scripts.md)).
-- **Control channel.** `loopcraft --control 9878` accepts JSON requests on localhost, including
-  synthetic mouse and keyboard input.
-
-A test in the repository has an MCP client write a four-bar beat with a bassline, arrange it, check its
-own work and export it, using nothing but MCP. The details are in [`docs/agents.md`](docs/agents.md).
-
-## Status
-
-LoopCraft is under active development. [**ROADMAP.md**](ROADMAP.md) has the milestones and our estimate
-of the distance; [`docs/parity.md`](docs/parity.md) is a generated list of which menu actions exist.
-
-**Where we are: early alpha.** LoopCraft covers the core loop of making a track and a fair amount around
-it, which is still a modest part of what a mature workstation does. This is what works today; every
-window is covered step by step in the [user manual](docs/manual/README.md).
+LoopCraft is young. This is what you can do with it right now, nothing we only hope to do later.
+Every window is covered step by step in the [user manual](docs/manual/README.md).
 
 ### Write
 
@@ -211,84 +103,129 @@ window is covered step by step in the [user manual](docs/manual/README.md).
   compressors (multiband and sidechain), gate, limiter and maximizer, distortion, modulation, pitch and
   frequency shifters, stutter, vocoder, lo-fi, a stereo imager, plus a spectrum analyser, loudness
   meter and tuner.
+- **Your own plugins.** CLAP instruments and effects installed on your computer are listed in the plugin
+  picker, play in channels and mixer slots, keep their settings in the project and open their own editors.
 - **Mixer.** A master and as many insert tracks as you need, ten effect slots each, sends, sidechains
   and delay compensation. Meters with peak hold, master volume and pitch, and track states saved to files.
 - **Audio editor.** Cut, copy, paste, fade, normalise (peak or LUFS), time-stretch, pitch-shift, repair
   clicks, draw a gain envelope, and run any effect over a selection, as a waveform or a spectrogram.
   Your original files are never changed.
 
-### Files and the app
+### Files
 
 - **Projects.** Start from the welcome window, six templates or four demo songs. Save, reopen, or pack a
   project with its samples into one zip. Undo everything, jump anywhere in the history, and get unsaved
   work back after a crash.
-- **Import and export.** WAV, FLAC, MP3 and OGG (rendered by the same code as playback), stems per track or
+- **Import and export.** WAV, FLAC and MP3 (rendered by the same code as playback), stems per track or
   channel, and MIDI both ways. Exports run in the background while you keep working. Freeze tracks,
   consolidate clips, and render patterns to audio.
 - **Browser.** Add your own folders, preview files with a click, drag sounds, instruments and effects
   where you want them, star favourites, tag files and search everything. The sampler reads WAV, AIFF,
   FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC and CAF.
+
+### The app
+
 - **Look and layout.** Three themes (Charcoal, Dark and Light), interface scale, trimmable toolbars, and
-  a tiled desk whose windows float from their title bars, or a layout where windows float over the workspace.
+  a tiled desk whose windows float from their title bars, or a layout where windows float over the
+  workspace.
 - **Keyboard and screen readers.** Tab, the arrows and Ctrl+F6 reach every control; every control tells
   a screen reader its role, name and value. High contrast and reduce motion are in the settings
-  ([`docs/accessibility.md`](docs/accessibility.md)).
+  ([docs/accessibility.md](docs/accessibility.md)).
+- **Made for agents.** A command-line tool, an MCP server, scripts and a control channel can do anything
+  the window can ([more below](#made-for-agents)).
 
-**What's missing:** many more instruments and effects, Ogg export, third-party plugin hosting, signed
-installers and a hosted web app. If something on that list matters to you, [tell us](https://discord.gg/artcraft):
-it changes what we build next.
+## A look around
 
-**Workspace:** `crates/{dsp, midi, project, audio, audiofile, engine, automation, ui-egui}` and
-`apps/{loopcraft, loopcraft-cli, loopcraft-web}`. The egui frontend is its own crate, so the interface
-can be swapped without touching the engine ([`docs/architecture.md`](docs/architecture.md)).
+<table>
+  <tr>
+    <td width="50%"><img alt="The piano roll showing the lead melody as green notes on a grid beside a piano keyboard, with a velocity lane underneath, beside the channel rack and the mixer" src="docs/images/piano-roll.png"></td>
+    <td width="50%"><img alt="The Triple Osc instrument editor, a grid of knobs for three oscillators, an envelope and a filter, floating over the playlist beside the channel rack and the mixer" src="docs/images/instrument-and-mixer.png"></td>
+  </tr>
+  <tr>
+    <td><sub><b>Piano roll.</b> The lead line of the demo song. Notes are shaded by velocity; drag the stems in the lane below to change it.</sub></td>
+    <td><sub><b>Instruments and mixer.</b> Every instrument and effect opens as a panel of knobs. Double-click a knob to reset it; hold Shift for fine control.</sub></td>
+  </tr>
+</table>
 
-Agent and contributor rules (clean-room, the asset policy, no panics in shipped code, quality gates) are
-in [`AGENTS.md`](AGENTS.md). Every bundled asset is listed with its licence in [`ATTRIBUTION.md`](ATTRIBUTION.md).
+<p align="center">
+  <img alt="LoopCraft in its light theme: the same tiled desk on cool light grey panels with dark lettering and a violet accent" src="docs/images/light-theme.png" width="80%">
+  <br>
+  <sub><b>Three themes.</b> Charcoal by default, Dark for late nights, Light for bright rooms: Options ▸ Theme settings or Options ▸ Next theme. The desk is tiled; a window floats from its title bar, and View ▸ Layout switches to windows that float over the workspace.</sub>
+</p>
+
+## Build and run
+
+You need [Rust](https://rustup.rs/) 1.95 or newer. On Linux you also need the ALSA development
+package (`libasound2-dev` on Debian and Ubuntu).
+
+```bash
+cargo run --release -p loopcraft -- --demo
+```
+
+That opens the app with the demo song. Press <kbd>Space</kbd> to play. A few keys worth knowing:
+<kbd>F5</kbd> playlist, <kbd>F6</kbd> channel rack, <kbd>F7</kbd> piano roll, <kbd>F9</kbd> mixer,
+<kbd>L</kbd> to switch between playing the pattern and playing the song, <kbd>Ctrl</kbd>+<kbd>Z</kbd>
+to undo. The bar at the top left tells you what the thing under your pointer does.
+The [user manual](docs/manual/README.md) goes through every window, starting with a first beat in ten minutes.
+
+To hear it without opening a window:
+
+```bash
+cargo run --release -p loopcraft-cli -- render --demo -o first-light.wav
+```
+
+`--demo` opens First Light. There are three more demo songs: `--demo after-hours` (house),
+`--demo rainy-window` (a swung lo-fi beat) and `--demo tide-pools` (ambient in 6/8); in the app they
+are under **File ▸ Demo songs**.
+
+Names typed in other scripts (Japanese, Chinese, Korean, Arabic, Hebrew, Thai and more) need the
+shared [craft-fonts](https://github.com/storytold/craft-fonts), an optional build input that desktop
+releases always include. Clone it next to this repository and build with its absolute path:
+
+```bash
+CRAFT_FONTS_DIR="$PWD/../craft-fonts" cargo run --release -p loopcraft -- --demo
+```
+
+## Made for agents
+
+Everything LoopCraft can do is a command with an id, and every control on screen has a name. That makes
+it as usable by an AI agent as by a person, in three ways that share one command set:
+
+- **MCP.** `loopcraft-cli mcp` serves the Model Context Protocol. An agent lists the commands, makes a
+  beat, inspects the result as JSON and renders it. Bridged to the running app, it can also find
+  controls, click, drag, type and take screenshots.
+- **Command line.** `loopcraft-cli run -c 'channel.step {"channel": 0, "step": 4}' --save beat` runs
+  commands on a project file; `render` and `info` do what they say, and `convert` turns audio into WAV,
+  a MIDI file into a project and a project into a MIDI file.
+- **Scripts.** A `.loopscript` file is those commands a line, with variables, the last answer,
+  repeats and `stop if`; it runs whole or not at all, as one undo step, from the CLI
+  (`run --script`), MCP (`run_script`), **Tools ▸ Scripts** or the prompt of **View ▸ Script
+  output**. **Tools ▸ Scripts ▸ Record macro** writes one from what you do
+  ([manual](docs/manual/scripts.md)).
+- **Control channel.** `loopcraft --control 9878` accepts JSON requests on localhost, including
+  synthetic mouse and keyboard input.
+
+There is a test in the repository where an MCP client writes a four-bar beat with a bassline, arranges
+it, checks its own work and exports it, using nothing but MCP. The details are in
+[docs/agents.md](docs/agents.md).
+
+## Roadmap
+
+The honest version: LoopCraft covers the core loop of making a track and a fair amount around it,
+which is still a modest part of what a mature workstation does. Still ahead are many more instruments and effects,
+Ogg export, third-party plugin hosting, signed installers and a hosted web app. [ROADMAP.md](ROADMAP.md) has the milestones and our estimate of the distance;
+[docs/parity.md](docs/parity.md) is a generated list of which menu actions exist.
+
+If something on that list matters to you, [tell us](https://discord.gg/artcraft). It changes what we
+build next.
 
 ## Downloads
 
-**New to LoopCraft?** Download it from the [LoopCraft page on getartcraft.com](https://getartcraft.com/apps/loopcraft). That's the easiest way to install it.
-
-**Want a specific build or format?** On GitHub, the [latest release](https://github.com/storytold/loopcraft/releases/latest) has every build listed below, and [all releases](https://github.com/storytold/loopcraft/releases) has earlier versions and their notes. `<ver>` in the file names is the version number, and `SHA256SUMS.txt` lists a checksum for every file.
-
-### Windows
-
-| Build | Installer | Portable |
-|---|---|---|
-| x64 (64-bit Intel/AMD) | `loopcraft-<ver>-windows-x64.msi` | `loopcraft-<ver>-windows-x64-portable.zip` |
-| arm64 (Snapdragon and other ARM PCs) | `loopcraft-<ver>-windows-arm64.msi` | `loopcraft-<ver>-windows-arm64-portable.zip` |
-| x86 (32-bit) | `loopcraft-<ver>-windows-x86.msi` | `loopcraft-<ver>-windows-x86-portable.zip` |
-
-The installers aren't code-signed yet, so Windows asks before the first launch.
-
-### macOS
-
-| Build | File | Notes |
-|---|---|---|
-| App, universal (Apple silicon + Intel) | `loopcraft-<ver>-macos-universal.dmg` | Not notarized yet: right-click ▸ Open the first time |
-| Command-line tool, universal | `loopcraft-cli-<ver>-macos-universal.zip` | |
-
-### Linux
-
-| Format | x86_64 | aarch64 (ARM64) | Notes |
-|---|---|---|---|
-| AppImage | `loopcraft-<ver>-linux-x86_64.AppImage` | `loopcraft-<ver>-linux-aarch64.AppImage` | Runs anywhere |
-| Flatpak | `loopcraft-<ver>-linux-x86_64.flatpak` | `loopcraft-<ver>-linux-aarch64.flatpak` | Sandboxed; `flatpak install --user <file>` |
-| Debian/Ubuntu | `loopcraft-<ver>-linux-x86_64.deb` | `loopcraft-<ver>-linux-aarch64.deb` | |
-| Fedora/RHEL/openSUSE | `loopcraft-<ver>-linux-x86_64.rpm` | `loopcraft-<ver>-linux-aarch64.rpm` | |
-| Tarball | `loopcraft-<ver>-linux-x86_64.tar.gz` | `loopcraft-<ver>-linux-aarch64.tar.gz` | Unpack anywhere |
-
-### FreeBSD
-
-| Build | File |
-|---|---|
-| x86_64 | `loopcraft-<ver>-freebsd-x86_64.tar.gz` |
-
-### Web (WebAssembly)
-
-| Build | File | Notes |
-|---|---|---|
-| Static site | `loopcraft-web-<ver>.zip` | Runs in a modern browser; host it on any static server |
+Get the latest release from the [LoopCraft page](https://getartcraft.com/apps/loopcraft) or
+[GitHub releases](https://github.com/storytold/loopcraft/releases/latest): installers for Windows
+(x64, ARM64, x86), macOS (Universal), Linux (AppImage, deb, rpm, Flatpak; x86_64 and ARM64) and
+FreeBSD, plus a web build to host yourself. The installers aren't code-signed yet, so Windows and macOS
+ask before the first launch.
 
 ## The Crafting Apps
 
@@ -337,10 +274,6 @@ And [**ArtCraft**](https://getartcraft.com/) itself, our AI image and video stud
   <a href="https://getartcraft.com/apps/loopcraft">LoopCraft</a>
 </p>
 
-## Star history
-
-[![Star History Chart](https://api.star-history.com/svg?repos=storytold/loopcraft&type=Date&legend=top-left)](https://www.star-history.com/?repos=storytold%2Floopcraft&type=date&legend=top-left)
-
 ## License and credits
 
 LoopCraft is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
@@ -355,13 +288,12 @@ decoders (MPL-2.0); the interface is built with [egui](https://github.com/emilk/
 with the [craft-fonts](https://github.com/storytold/craft-fonts) faces (SIL OFL 1.1) for other scripts in builds made with them.
 Atomic saves, quitting the platform's way and the window frame come from the shared Crafting Apps libraries, [craft-libs](https://github.com/storytold/craft-libs).
 
-The app icon (an engraved woodpecker on a violet tile) is original work of the LoopCraft contributors,
-under the same license; its files are in [`assets/app-icon/`](assets/app-icon/).
-
 The ArtCraft name, wordmark and logos in [`docs/brand/`](docs/brand/) are trademarks of the
 ArtCraft Team and are not covered by this license. They may be used only unmodified, and only as
 part of this repository and LoopCraft, under [`docs/brand/LICENSE-brand.txt`](docs/brand/LICENSE-brand.txt).
 Forks and modified versions must remove them.
+
+<sub>FL Studio and Image-Line are trademarks or registered trademarks of Image-Line NV. LoopCraft is an independent, open-source project and is not affiliated with, sponsored by or endorsed by Image-Line; these names are used only to describe the workflows it is compatible with.</sub>
 
 <p align="center">
   <a href="https://getartcraft.com/"><img alt="ArtCraft" src="docs/brand/artcraft-mark.png" width="28"></a><br>

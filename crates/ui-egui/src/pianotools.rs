@@ -70,29 +70,6 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool { id: "strum", label: "Strum", command: "note.strum", fields: &[("amount", "Ticks apart", Input::Number(-TIMING, TIMING, 6.0, 1.0))] },
     Tool { id: "chop", label: "Chop", command: "note.chop", fields: &[GRID, ("gate", "Gate", Input::Number(0.0, 1.0, 1.0, 0.05))] },
     Tool {
-        id: "claw",
-        label: "Claw machine",
-        command: "note.claw",
-        fields: &[
-            ("period", "Period (beats)", Input::Choice(&["1", "2", "4", "8", "16"])),
-            ("parts", "Parts", Input::Choice(&["4", "3", "2", "none"])),
-            ("cut", "Cut part", Input::Number(1.0, 4.0, 4.0, 1.0)),
-            ("spread", "Time spread", Input::Number(-1.0, 1.0, 0.0, 0.05)),
-            ("close_up", "Close up", Input::Switch),
-            ("keep_short", "Keep short notes", Input::Switch),
-        ],
-    },
-    Tool {
-        id: "flam",
-        label: "Flam",
-        command: "note.flam",
-        fields: &[
-            ("ms", "Apart (ms)", Input::Number(-100.0, 100.0, -33.0, 1.0)),
-            ("early", "Early", Input::Switch),
-            ("velocity", "Velocity", Input::Number(0.0, 1.0, 0.66, 0.01)),
-        ],
-    },
-    Tool {
         id: "thin",
         label: "Thin out",
         command: "note.thin",
