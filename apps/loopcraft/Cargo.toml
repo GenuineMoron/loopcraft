@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 loopcraft-dsp = { workspace = true }
 loopcraft-engine = { workspace = true }
+loopcraft-midi = { workspace = true }
+loopcraft-project = { workspace = true }
 loopcraft-audio = { workspace = true }
 loopcraft-audiofile = { workspace = true }
 loopcraft-ui-egui = { workspace = true }

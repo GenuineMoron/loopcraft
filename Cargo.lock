@@ -1883,6 +1883,8 @@ dependencies = [
  "loopcraft-audiofile",
  "loopcraft-dsp",
  "loopcraft-engine",
+ "loopcraft-midi",
+ "loopcraft-project",
  "loopcraft-ui-egui",
  "midir",
  "rfd",
@@ -1964,6 +1966,7 @@ dependencies = [
  "loopcraft-audio",
  "loopcraft-dsp",
  "loopcraft-engine",
+ "loopcraft-midi",
  "loopcraft-project",
  "serde_json",
 ]
