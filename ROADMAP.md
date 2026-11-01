@@ -1,7 +1,7 @@
 # Roadmap
 
-LoopCraft aims to do what FL Studio does, with the same windows, menus and workflow, written from
-scratch in Rust. This is where it stands. It is early: the foundation is in place and makes music,
+LoopCraft aims to be a complete pattern-based music workstation: the channel rack, piano roll,
+playlist and mixer workflow producers already know, written from scratch in Rust. This is where it stands. It is early: the foundation is in place and makes music,
 and most of the breadth is still ahead.
 
 | | Milestone | State |
@@ -29,7 +29,7 @@ Measured where we can, estimated honestly where we can't.
 
 - **Menu breadth: see [docs/parity.md](docs/parity.md)** (all but four of the catalogued menu actions
   are live). `cargo xtask parity` regenerates it; a test keeps it from going down.
-- **Overall: roughly 35% (estimate).** FL Studio is one of the largest creative applications there is:
+- **Overall: roughly 35% (estimate).** A mature pattern-based workstation is one of the largest creative applications there is:
   over a hundred instruments and effects, a deep piano roll, audio recording and editing, automation
   everywhere, time-stretching, third-party plugin hosting, and twenty-five years of workflow detail.
   LoopCraft today is a working core: you can program drums, write melodies, arrange a song, mix it
