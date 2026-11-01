@@ -103,7 +103,7 @@ Every window is covered step by step in the [user manual](docs/manual/README.md)
   compressors (multiband and sidechain), gate, limiter and maximizer, distortion, modulation, pitch and
   frequency shifters, stutter, vocoder, lo-fi, a stereo imager, plus a spectrum analyser, loudness
   meter and tuner.
-- **Your own plugins.** CLAP instruments and effects installed on your computer are listed in the plugin
+- **Your own plugins.** CLAP and VST3 instruments and effects installed on your computer are listed in the plugin
   picker, play in channels and mixer slots, keep their settings in the project and open their own editors.
 - **Mixer.** A master and as many insert tracks as you need, ten effect slots each, sends, sidechains
   and delay compensation. Meters with peak hold, master volume and pitch, and track states saved to files.

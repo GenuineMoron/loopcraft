@@ -155,6 +155,17 @@ mod win32 {
         (rect.right - rect.left, rect.bottom - rect.top)
     }
 
+    /// Makes the window `handle` the size that holds an editor of `width` × `height`.
+    pub fn resize_handle(handle: *mut c_void, width: u32, height: u32) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongW};
+        // SAFETY: a query and a resize of one of our own windows.
+        unsafe {
+            let style = GetWindowLongW(handle, GWL_STYLE) as u32;
+            let (w, h) = outer(style, width, height);
+            SetWindowPos(handle, std::ptr::null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER);
+        }
+    }
+
     /// The scale the app's window is shown at (1 at 96 DPI).
     pub fn scale() -> f64 {
         let owner = OWNER.load(Ordering::Acquire) as HWND;
@@ -165,7 +176,7 @@ mod win32 {
 }
 
 #[cfg(windows)]
-pub use win32::{Window, scale};
+pub use win32::{Window, resize_handle, scale};
 
 /// Names the app's window, which editor windows belong to (a Win32 `HWND`; nothing elsewhere).
 pub fn set_owner(window: *mut c_void) {
@@ -193,6 +204,9 @@ impl Window {
         true
     }
 }
+
+#[cfg(not(windows))]
+pub fn resize_handle(_handle: *mut c_void, _width: u32, _height: u32) {}
 
 #[cfg(not(windows))]
 pub fn scale() -> f64 {
