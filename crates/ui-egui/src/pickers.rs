@@ -353,7 +353,8 @@ fn plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, query: &str) -> Opti
     // the window that opens is not to take it too).
     let mut first = None;
     let offered = loopcraft_engine::workspace::visible_kinds();
-    let installed = loopcraft_engine::hosting::installed_plugins();
+    // The installed plugins on offer, the favourites first, each with its place in the full list.
+    let installed = loopcraft_engine::hosting::offered();
     let insert = app.session.insert;
     // Each section: its title, its lamp, and its keys (automation id, label, hint, command and what it is given).
     type Key = (String, String, String, &'static str, Value);
@@ -367,11 +368,9 @@ fn plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, query: &str) -> Opti
         sections.push((title, lamp, keys.collect()));
     }
     for (title, instruments, lamp) in [("Installed instruments", true, t::LED()), ("Installed effects", false, t::ACCENT())] {
-        let keys = installed
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.instrument == instruments && (f.name.to_lowercase().contains(query) || f.vendor.to_lowercase().contains(query)));
-        let keys = keys.map(|(n, f)| {
+        let keys =
+            installed.iter().filter(|(_, f)| f.instrument == instruments && (f.name.to_lowercase().contains(query) || f.vendor.to_lowercase().contains(query)));
+        let keys = keys.map(|&(n, ref f)| {
             let made = if f.vendor.is_empty() { String::new() } else { format!(" by {}", f.vendor) };
             let hint = if instruments {
                 format!("Add {}{made} ({}) as a channel", f.name, f.format.label())

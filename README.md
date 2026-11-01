@@ -213,6 +213,8 @@ window is covered step by step in the [user manual](docs/manual/README.md).
   meter and tuner.
 - **Your own plugins.** CLAP and VST3 instruments and effects installed on your computer are listed in the plugin
   picker, play in channels and mixer slots, keep their settings in the project and open their own editors.
+  Options ▸ Manage plugins adds folders of your own, hides or stars plugins and looks again; each plugin file
+  is opened by a process of its own, so one that crashes is only left out.
 - **Mixer.** A master and as many insert tracks as you need, ten effect slots each, sends, sidechains
   and delay compensation. Meters with peak hold, master volume and pitch, and track states saved to files.
 - **Audio editor.** Cut, copy, paste, fade, normalise (peak or LUFS), time-stretch, pitch-shift, repair
@@ -236,8 +238,8 @@ window is covered step by step in the [user manual](docs/manual/README.md).
   a screen reader its role, name and value. High contrast and reduce motion are in the settings
   ([`docs/accessibility.md`](docs/accessibility.md)).
 
-**What's missing:** many more instruments and effects, a plugin manager, signed installers and a hosted
-web app. If something on that list matters to you, [tell us](https://discord.gg/artcraft):
+**What's missing:** many more instruments and effects, plugin parameters as automation targets, signed
+installers and a hosted web app. If something on that list matters to you, [tell us](https://discord.gg/artcraft):
 it changes what we build next.
 
 **Workspace:** `crates/{dsp, midi, project, audio, audiofile, engine, automation, plugins, ui-egui}` and
