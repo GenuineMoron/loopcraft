@@ -109,19 +109,8 @@ impl crate::Project {
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// Standard base64, with padding.
-pub fn encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [chunk.first().copied().unwrap_or(0), chunk.get(1).copied().unwrap_or(0), chunk.get(2).copied().unwrap_or(0)];
-        let n = u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2]);
-        for i in 0..4 {
-            let c = if i <= chunk.len() { ALPHABET.get((n >> (18 - 6 * i) & 63) as usize).copied().unwrap_or(b'A') } else { b'=' };
-            out.push(char::from(c));
-        }
-    }
-    out
-}
+/// Standard padded Base64 without line wrapping, shared with the other Craft apps.
+pub use craft_mime::transfer::base64 as encode;
 
 /// Standard base64, padded or not; `None` for anything else.
 pub fn decode(text: &str) -> Option<Vec<u8>> {
@@ -154,6 +143,21 @@ mod tests {
         assert_eq!(encode(b"Man"), "TWFu");
         assert_eq!(encode(b"Ma"), "TWE=");
         assert_eq!(decode("TWE"), Some(b"Ma".to_vec()));
+        assert_eq!(decode("T!E="), None);
+    }
+
+    #[test]
+    fn base64_preserves_binary_padding_and_single_line_state() {
+        assert_eq!(encode(b""), "");
+        assert_eq!(encode(&[255]), "/w==");
+        assert_eq!(encode(&[251, 255]), "+/8=");
+        let bytes: Vec<u8> = (0..=255).collect();
+        for len in 0..=bytes.len() {
+            let encoded = encode(&bytes[..len]);
+            assert!(!encoded.contains(['\r', '\n']));
+            assert_eq!(decode(&encoded), Some(bytes[..len].to_vec()));
+        }
+        assert_eq!(decode(" T W E=\n"), Some(b"Ma".to_vec()));
         assert_eq!(decode("T!E="), None);
     }
 
