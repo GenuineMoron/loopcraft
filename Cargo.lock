@@ -872,7 +872,7 @@ dependencies = [
 [[package]]
 name = "craft-midi"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=0050743b9935f2786b6b77ba52704e58205bd4dd#0050743b9935f2786b6b77ba52704e58205bd4dd"
+source = "git+https://github.com/storytold/craft-libs?rev=9a598dd5840213876367ca9b1812e6d731cb6e3d#9a598dd5840213876367ca9b1812e6d731cb6e3d"
 dependencies = [
  "thiserror 2.0.21",
 ]
