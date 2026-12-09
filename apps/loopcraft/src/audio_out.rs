@@ -457,6 +457,57 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(1), "drop waited on a hung audio open");
         let _ = release_tx.send(());
     }
+
+    #[test]
+    fn poll_and_start_apply_handle_pending_error_and_disconnected_workers() {
+        let renderer =
+            Arc::new(Mutex::new(Renderer::new(Arc::new(loopcraft_project::Project::default()), Arc::new(loopcraft_audio::SampleBank::new()), 48000.0)));
+        let mut host = AudioHost::new(renderer.clone(), Arc::new(Mutex::new(String::new())));
+        let prefs = Prefs { output_device: "DAC".into(), sample_rate: 48000, buffer_size: 256, ..Prefs::default() };
+        let req = Request { device: "DAC".into(), buffer: 256, rate: 48000 };
+
+        // While a matching request is pending, start_apply delegates to poll and keeps it pending.
+        let (stop_tx, _stop_rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        host.pending = Some(Pending {
+            request: req.clone(),
+            signals: Arc::new(Signals::default()),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            stop: stop_tx,
+            ready: ready_rx,
+            thread: std::thread::spawn(|| {}),
+        });
+        assert!(host.start_apply(&prefs).is_none());
+        assert!(host.pending.is_some());
+
+        // When the worker reports an error, poll surfaces it and joins the thread.
+        assert!(ready_tx.send(Err("device busy".into())).is_ok());
+        assert_eq!(host.poll(), Some(Err("device busy".into())));
+        assert!(host.pending.is_none() && host.open.is_none());
+
+        // When the worker disconnects without replying, poll reports failure cleanly.
+        let (stop_tx, _stop_rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        drop(ready_tx);
+        host.pending = Some(Pending {
+            request: req,
+            signals: Arc::new(Signals::default()),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            stop: stop_tx,
+            ready: ready_rx,
+            thread: std::thread::spawn(|| {}),
+        });
+        assert_eq!(host.poll(), Some(Err("the audio output could not be opened".into())));
+        assert!(host.pending.is_none());
+
+        // A pre-cancelled open request exits immediately without opening a stream.
+        let cancelled = AtomicBool::new(true);
+        let signals = Arc::new(Signals::default());
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (_stop_tx, stop_rx) = mpsc::channel();
+        run(&Request::default(), &renderer, &signals, &cancelled, &ready_tx, &stop_rx, None);
+        assert!(ready_rx.try_recv().is_err());
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -489,7 +540,9 @@ mod virtual_device_tests {
         let woke = Arc::new(AtomicBool::new(false));
         let woke_flag = woke.clone();
         let mut output = AudioHost::new(renderer.clone(), chosen.clone()).with_waker(move || woke_flag.store(true, Ordering::Relaxed));
-        let mut input = CpalIn::new(chosen);
+        let in_woke = Arc::new(AtomicBool::new(false));
+        let in_woke_flag = in_woke.clone();
+        let mut input = CpalIn::new(chosen).with_waker(move || in_woke_flag.store(true, Ordering::Relaxed));
         assert!(output.outputs().iter().any(|name| name == device));
         assert!(output.inputs().iter().any(|name| name == device));
         let prefs = Prefs { output_device: device.into(), input_device: device.into(), sample_rate: 44100, buffer_size: 256, ..Prefs::default() };
@@ -504,12 +557,30 @@ mod virtual_device_tests {
         };
         assert!(woke.load(Ordering::Relaxed), "background open must wake the interface");
         assert!(description.starts_with(device), "unexpected output: {description}");
+        assert_eq!(output.start_apply(&prefs), Some(Ok(description.clone())));
+        assert_eq!(output.apply(&prefs), Ok(description.clone()));
         let latency = output.latency().ok_or("no output stream")?;
         assert_eq!(latency.rate, prefs.sample_rate);
         assert!(latency.frames > 0);
         assert_eq!(renderer.lock().unwrap_or_else(PoisonError::into_inner).sample_rate(), latency.rate as f32);
 
-        let info = input.input().ok_or("no input configuration")?;
+        // Synchronous `apply` also reopens when output settings change.
+        let resized = Prefs { buffer_size: 512, ..prefs.clone() };
+        let resized_desc = output.apply(&resized)?;
+        assert!(resized_desc.starts_with(device), "unexpected output after sync apply: {resized_desc}");
+
+        // Background input probing returns asynchronously and wakes the UI thread.
+        assert!(input.start_input_probe().is_none(), "input probing runs on a background thread");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let info = loop {
+            if let Some(result) = input.poll_input() {
+                break result.ok_or("no input configuration")?;
+            }
+            assert!(std::time::Instant::now() < deadline, "background input probe timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(in_woke.load(Ordering::Relaxed), "background input probe must wake the interface");
+
         let ring = Arc::new(MonitorRing::new(1024));
         input.monitor(Some(Monitored { ring: ring.clone(), channel: 0, stereo: true, rate: info.latency.rate }))?;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -518,7 +589,9 @@ mod virtual_device_tests {
         }
         assert!(ring.pop().is_some(), "the capture callback never supplied a frame");
         assert_eq!(input.input().ok_or("capture device closed")?.latency.rate, info.latency.rate);
+        assert_eq!(input.start_input_probe().flatten().ok_or("open input probe missing")?.latency.rate, info.latency.rate);
         input.monitor(None)?;
+        assert_eq!(input.start_input_probe().flatten().ok_or("cached input probe missing")?.latency.rate, info.latency.rate);
         Ok(())
     }
 }

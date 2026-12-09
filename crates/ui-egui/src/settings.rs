@@ -1112,11 +1112,18 @@ mod tests {
         let pending = Rc::new(RefCell::new(None));
         let starts = Rc::new(RefCell::new(0));
         let mut app = LoopcraftApp::new(loopcraft_engine::Session::default())
+            .with_context(&ctx)
             .with_audio_settings(Box::new(AsyncHost { pending: pending.clone(), starts: starts.clone() }));
 
         // First sync starts opening without blocking and leaves `opening` set.
         sync(&mut app, &ctx);
         assert_eq!((*starts.borrow(), app.settings.opening, &app.settings.opened), (1, true, &None));
+
+        // While opening in the background, the Audio tab shows the pending state without blocking.
+        app.session.view.settings = Some(Tab::Audio);
+        ctx.begin_pass(egui::RawInput::default());
+        show(&mut app, &ctx, Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0)), egui::Frame::NONE);
+        ctx.end_pass().textures_delta.clear();
 
         // Subsequent syncs while still pending do not restart or overwrite state.
         sync(&mut app, &ctx);

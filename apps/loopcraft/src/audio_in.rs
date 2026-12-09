@@ -366,3 +366,32 @@ impl Drop for CpalIn {
         self.close();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn async_probe_tracks_pending_stale_and_disconnected_probes() {
+        let chosen = Arc::new(Mutex::new("Mic A".to_string()));
+        let mut rec = CpalIn::new(chosen.clone());
+
+        // Pending probe for the current device returns None without spawning a duplicate.
+        let (tx, rx) = mpsc::channel();
+        rec.probe = Some(PendingProbe { device: "Mic A".into(), rx });
+        assert_eq!(rec.start_input_probe(), None);
+        assert_eq!(rec.poll_input(), None);
+
+        // A result that arrives after the user switched devices is ignored as stale.
+        *chosen.lock().unwrap_or_else(PoisonError::into_inner) = "Mic B".into();
+        let info = InputInfo { channels: 2, latency: Latency { frames: 0, rate: 48000 } };
+        assert!(tx.send(Some(info)).is_ok());
+        assert_eq!(rec.poll_input(), None);
+
+        // A probe whose worker exited without sending reports no device cleanly.
+        let (tx, rx) = mpsc::channel::<Option<InputInfo>>();
+        drop(tx);
+        rec.probe = Some(PendingProbe { device: "Mic B".into(), rx });
+        assert_eq!(rec.poll_input(), Some(None));
+    }
+}
