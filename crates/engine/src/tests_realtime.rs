@@ -8,10 +8,10 @@ use serde_json::json;
 
 use crate::Session;
 
-/// The fingerprint of the demo song's offline render, last re-taken when the plucked string was
-/// tuned. Sines and exponentials come from the platform's maths library, so the last bit
+/// The fingerprint of the demo song's offline render, last re-taken when First Light's master
+/// became the Maximizer. Sines and exponentials come from the platform's maths library, so the last bit
 /// is only the same where it was taken.
-const DEMO: u64 = 0xa271_bac9_253a_b8d2;
+const DEMO: u64 = 0x9596_7d46_2757_c9be;
 const PINNED: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));
 
 #[test]
