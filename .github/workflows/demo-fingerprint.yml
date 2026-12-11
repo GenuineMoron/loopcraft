@@ -1,0 +1,40 @@
+name: demo fingerprint (Windows x86_64)
+
+# One-off: renders the demo song on Windows, where the_demo_song_renders_what_it_did_bit_for_bit
+# is pinned, to read its fingerprint for main, for fix/first-light-clipping, and for that branch
+# with fix/true-peak-annex2 merged in.
+on:
+  push:
+    branches: [ci/demo-fingerprint]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fingerprint:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - { name: main, ref: "bd8eeb57c5c358b13e85c41055d35a72b0fa3a94", merge: "" }
+          - { name: first-light, ref: fix/first-light-clipping, merge: "" }
+          - { name: first-light-and-true-peak, ref: fix/first-light-clipping, merge: fix/true-peak-annex2 }
+    name: ${{ matrix.case.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.case.ref }}
+          fetch-depth: 0
+      - name: merge
+        if: matrix.case.merge != ''
+        shell: bash
+        run: git -c user.name=ci -c user.email=ci@invalid merge --no-edit origin/${{ matrix.case.merge }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: fingerprint
+        shell: bash
+        run: |
+          rustc --version
+          cargo test -p loopcraft-engine --lib the_demo_song_renders_what_it_did_bit_for_bit -- --nocapture 2>&1 | tee out.txt || true
+          echo "RESULT ${{ matrix.case.name }}: $(grep -oE '0x[0-9a-f]{16}' out.txt | tail -1) $(grep -oE 'test result: [a-z]+' out.txt | tail -1)"
