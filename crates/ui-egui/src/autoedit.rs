@@ -523,7 +523,8 @@ mod tests {
         assert!(rig.ticks()[1] == 480 && close(rig.clip().points[1].value, 0.5), "{:?}", rig.clip().points);
 
         // The handle half way along a stretch bends it: the curve follows the pointer. A right-click straightens it.
-        let (from, to) = (place.at(240.0, 0.35), place.at(240.0, 0.25));
+        let (from, to) = (rig.rect("autoedit.curve.bend.0").center(), place.at(240.0, 0.25));
+        eprintln!("DIAG the_editor_draws_bends_selects_and_types_levels: handle {from:?} computed {:?}", place.at(240.0, 0.35));
         rig.drag(from, to);
         assert!(rig.clip().points[0].tension > 0.2 && close(rig.clip().curve_at(240.0).unwrap(), 0.25), "{:?}", rig.clip().points[0]);
         rig.click_at(to, json!({"button": "secondary"}));
