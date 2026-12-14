@@ -200,16 +200,22 @@ mod tests {
         assert_eq!(signatures(&rig), [(384, "3/4".to_string())]);
         rig.run("edit.undo", json!({}));
         // A double-click types another signature; the flag at the start is the project's own.
-        rig.double_click("playlist.tempo.signature.marker.0");
+        // (The pointer's double click: a node's one is two key activations, each of which asks.)
+        let flag = rig.rect("playlist.tempo.signature.marker.0").center();
+        rig.click_at(flag, json!({"double": true}));
         rig.text("7/8");
         rig.key("Enter");
         eprintln!(
-            "DIAG the_lane_shows_adds_moves_and_changes_signatures_and_adds_tempo_changes: keys {:?} lane {:?} prompt {}",
+            "DIAG the_lane_shows_adds_moves_and_changes_signatures_and_adds_tempo_changes: keys {:?} lane on {} has {} prompt {} markers {:?} status {:?}",
             rig.keys("playlist.tempo"),
-            rig.rect("playlist.tempo"),
-            rig.has("prompt.text")
+            rig.app().session.view.arrange.tempo_lane,
+            rig.has("playlist.tempo"),
+            rig.has("prompt.text"),
+            signatures(&rig),
+            rig.app().status
         );
-        rig.double_click(&format!("playlist.tempo.signature.marker.{}", super::OWN.0));
+        let own = rig.rect(&format!("playlist.tempo.signature.marker.{}", super::OWN.0)).center();
+        rig.click_at(own, json!({"double": true}));
         rig.text("2/4");
         rig.key("Enter");
         let project = rig.app().session.project.clone();

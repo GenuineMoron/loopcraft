@@ -383,10 +383,6 @@ fn lay(app: &mut LoopcraftApp, event: &TrackEvent, track: usize) {
 /// yet applied (`Playlist::dragged`). Shift on the end of an audio clip stretches what it plays.
 fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, shift: bool) {
     for (edit, key) in gesture::steps(edits, "clip") {
-        #[cfg(test)]
-        if shift {
-            eprintln!("DIAG an_audio_clip_is_stretched_slipped_faded_and_crossed_over_by_hand: step {edit:?} key {key:?}");
-        }
         let (done_t, done_k) = match (&key, &app.playlist.dragged) {
             (Some(now), Some((held, t, k))) if now == held => (*t, *k),
             _ => (0, 0),
@@ -429,19 +425,25 @@ fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, shift: bool)
                 };
                 (command, (d, 0))
             }
+            // The lane has already stopped the slip where the sample ends: the delta moves what the clip plays.
+            ClipEdit::Slip { clip, delta } => {
+                let i = clip.0 as usize;
+                let Some(c) = app.session.project.clips.get(i).cloned() else { continue };
+                let d = at(delta);
+                let by = d - done_t;
+                if by == 0 {
+                    continue;
+                }
+                params.insert("clip".into(), json!(i));
+                params.insert("offset".into(), json!((i64::from(c.offset) + by).clamp(0, i64::from(u32::MAX)) as u32));
+                ("playlist.setClip", (d, 0))
+            }
             _ => continue,
         };
         if let Some(key) = &key {
             params.insert("drag".into(), json!(key));
         }
-        #[cfg(test)]
-        let sent = shift.then(|| Value::Object(params.clone()));
-        let done = app.clip_command(command, Value::Object(params)).is_some();
-        #[cfg(test)]
-        if let Some(sent) = sent {
-            eprintln!("DIAG an_audio_clip_is_stretched_slipped_faded_and_crossed_over_by_hand: sent {command} {sent} done {done} status {:?}", app.status);
-        }
-        if done {
+        if app.clip_command(command, Value::Object(params)).is_some() {
             app.playlist.dragged = key.map(|key| (key, total.0, total.1));
         }
     }

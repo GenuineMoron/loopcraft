@@ -240,7 +240,19 @@ fn clips_are_placed_selected_moved_and_removed_with_the_playlists_cursor() {
     let (none, shift, alt, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND);
     let tick = |ticks: i64| Tick(ticks);
     let clips = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start, c.len)).collect::<Vec<_>>();
-    // The grid's cursor is a part of the playlist's view, which Tab reaches as a user does.
+    // The grid's cursor is a part of the playlist's view. The piano roll shares its place and is in front: Ctrl+F6
+    // goes to the panels, Tab to the playlist's tab, Enter brings it forward, and Tab reaches the grid.
+    if !rig.has("playlist.grid") {
+        for _ in 0..20 {
+            if at(&rig).starts_with("panel.pianoRoll.tab") {
+                break;
+            }
+            press(&mut rig, ctrl, Key::F6);
+        }
+        press(&mut rig, none, Key::Tab);
+        assert_eq!(at(&rig), "panel.playlist.tab");
+        press(&mut rig, none, Key::Enter);
+    }
     for _ in 0..80 {
         if at(&rig) == "playlist.grid" {
             break;

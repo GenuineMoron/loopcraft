@@ -305,14 +305,18 @@ mod tests {
         rig.frames(3);
         let row = |rig: &Rig, tail: &str| rig.keys("browser.").into_iter().find(|key| key.ends_with(tail)).unwrap_or_else(|| panic!("no row '…{tail}'"));
         rig.click(&row(&rig, &format!("browser.dir.{folder}")));
-        rig.click(&row(&rig, "tune.mid"));
+        let file = row(&rig, "tune.mid");
+        rig.click(&file);
         let summary = rig.run("file.midiInfo", json!({"path": path}))["summary"].as_str().unwrap_or_default().to_string();
+        // The pointer rests on the row it clicked, which is where the hint bar reads its hint.
+        rig.send("ui.move", json!({"id": file}));
+        rig.frames(2);
         eprintln!(
-            "DIAG the_menu_item_opens_the_dialog_and_import_does_what_it_is_set_to: info {:?} status {:?} notice {:?} hovered {:?}",
-            rig.app().browser.info,
-            rig.app().status,
-            rig.app().notice,
-            craft::ui::contract::tooltip::hovered_hint(&rig.h.ctx)
+            "DIAG the_menu_item_opens_the_dialog_and_import_does_what_it_is_set_to: row {:?} hint node {:?} hovered {:?} info {:?}",
+            rig.rect(&file),
+            rig.value("hint"),
+            craft::ui::contract::tooltip::hovered_hint(&rig.h.ctx),
+            rig.app().browser.info
         );
         assert_eq!(rig.app().hint(&rig.h.ctx), summary);
         std::fs::remove_dir_all(&dir).unwrap();

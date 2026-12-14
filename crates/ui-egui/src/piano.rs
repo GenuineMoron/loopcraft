@@ -1255,12 +1255,8 @@ mod tests {
         rig.click(&format!("piano.dialog.{field}"));
         press(rig, "A", &["ctrl"]);
         rig.text(&value.to_string());
-        rig.key("Enter");
-        eprintln!(
-            "DIAG a_note_opens_its_properties_and_the_tools_keep_to_the_time_selection: after {field} dialog {:?} keys {:?}",
-            rig.app().session.view.piano.dialog,
-            rig.keys("piano.dialog")
-        );
+        // Tab leaves the field with its value; Enter would also be the dialog's OK.
+        rig.key("Tab");
     }
 
     /// Picks `option` (`keep`, `on`, `off`) of the dialog's choice `field`.
@@ -1319,7 +1315,6 @@ mod tests {
         }
         // Alt+click: the note's own values, to set.
         let own = notes(&rig)[1].clone();
-        eprintln!("DIAG a_note_opens_its_properties_and_the_tools_keep_to_the_time_selection: keys {:?}", rig.keys("piano"));
         rig.click_at(rig.rect("piano.note1").center(), json!({"alt": true}));
         let dialog = rig.app().session.view.piano.dialog.clone().expect("the properties are open");
         assert_eq!((dialog.tool.as_str(), &dialog.params["start"], &dialog.params["muted"]), (PROPS, &json!(own.start), &json!(false)));

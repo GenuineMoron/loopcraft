@@ -16,7 +16,7 @@ use craft::timeline::{ClipId, FollowMode, TimeDivisions, TrackId, ValueLineInfo}
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Switch, SwitchLook};
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, BodyCx, Commands as _, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft::ui::contract::{Bind, BodyCx, Commands as _, Entry, LeastWidth, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
 use craft::ui::display::Text;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
@@ -173,35 +173,32 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
     let tool = line_tool(state.tool);
     // The view draws the playhead over the curve's time area, which the lane reports.
     let overlay = Overlay::default();
-    let shown = TimelineView::new("Automation", Bind::kept(), grid::format(), grid::tick(total))
-        .plain()
-        .bar()
-        .fitted(Bind::kept().reset(true))
-        .divisions(divisions)
-        .level_scale(&levels)
-        .follow(FollowMode::None, false, playhead)
-        .overlay(&overlay)
-        .id_salt(("autoedit", clip))
-        .show(ui, |ui, _| {
-            let _ = TimelineRuler::new("Bars", Bind::given(playhead.unwrap_or(Tick::ZERO))).hide_playhead(playhead.is_none()).show(ui);
-            let lane = ClipLane::new(&[])
-                .track(CURVE_TRACK)
-                .tool(TimelineTool::Selection)
-                .line_tool(tool)
-                .lines(&no_clip_line, Some(info.clone()))
-                .label("Automation curve")
-                .sizing(Sizing::Fill)
-                .show(ui);
-            overlay.panes(lane.time_area, lane.time_area.left());
-            lane
-        });
-    let Some(lane) = shown.inner else { return };
-    eprintln!(
-        "DIAG the_editor_draws_bends_selects_and_types_levels: avail {:?} time_area {:?} lane {:?}",
-        ui.available_size(),
-        lane.time_area,
-        lane.response.rect
-    );
+    // The window is as wide as its content, which a filling lane does not give: the well names its width.
+    let well = Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(EDITOR_SIZE.x as u16))).show(ui, |ui, _| {
+        TimelineView::new("Automation", Bind::kept(), grid::format(), grid::tick(total))
+            .plain()
+            .bar()
+            .fitted(Bind::kept().reset(true))
+            .divisions(divisions.clone())
+            .level_scale(&levels)
+            .follow(FollowMode::None, false, playhead)
+            .overlay(&overlay)
+            .id_salt(("autoedit", clip))
+            .show(ui, |ui, _| {
+                let _ = TimelineRuler::new("Bars", Bind::given(playhead.unwrap_or(Tick::ZERO))).hide_playhead(playhead.is_none()).show(ui);
+                let lane = ClipLane::new(&[])
+                    .track(CURVE_TRACK)
+                    .tool(TimelineTool::Selection)
+                    .line_tool(tool)
+                    .lines(&no_clip_line, Some(info.clone()))
+                    .label("Automation curve")
+                    .sizing(Sizing::Fill)
+                    .show(ui);
+                overlay.panes(lane.time_area, lane.time_area.left());
+                lane
+            })
+    });
+    let Some(lane) = well.inner.and_then(|shown| shown.inner) else { return };
 
     // What the line reported: a selection change first, since a drag of a key it picks moves the selection it makes.
     let events = lane.events;
@@ -438,7 +435,6 @@ mod tests {
         fn clip(&self) -> &AutomationClip;
         fn ticks(&self) -> Vec<u32>;
         fn state(&self) -> &loopcraft_engine::autoedit::State;
-        fn in_playlist(&self, tick: f32, level: f32) -> Pos2;
     }
 
     impl Curve for Rig {
@@ -461,12 +457,27 @@ mod tests {
             &self.h.state().session.view.automation
         }
 
-        /// Where the playlist draws it: the clip spans the curve's two bars, its levels the line's band,
-        /// which lies under the clip's name.
-        fn in_playlist(&self, tick: f32, level: f32) -> Pos2 {
-            let (clip, band) = (self.rect("playlist.clip.0"), self.rect("playlist.clip0.curve"));
-            eprintln!("DIAG the_playlist_bends_curves_opens_point_menus_and_the_editor: clip {clip:?} band {band:?}");
-            pos2(clip.left() + tick * clip.width() / 768.0, band.bottom() - level * band.height())
+    }
+
+    /// Where the playlist draws a tick and a level, read off the clip on the starting curve: the clip spans the
+    /// curve's two bars, and the line's first and second keys (levels 0.2 and 0.8) give the levels, which lie
+    /// under the clip's name.
+    struct Clip {
+        left: f32,
+        per_tick: f32,
+        low: f32,
+        per_level: f32,
+    }
+
+    impl Clip {
+        fn of(rig: &Rig) -> Clip {
+            let clip = rig.rect("playlist.clip.0");
+            let [first, second] = ["kf.0", "kf.1"].map(|key| rig.rect(&format!("playlist.clip0.curve.{key}")).center());
+            Clip { left: clip.left(), per_tick: clip.width() / 768.0, low: first.y, per_level: (second.y - first.y) / 0.6 }
+        }
+
+        fn at(&self, tick: f32, level: f32) -> Pos2 {
+            pos2(self.left + tick * self.per_tick, self.low + (level - 0.2) * self.per_level)
         }
     }
 
@@ -592,32 +603,24 @@ mod tests {
         // At a screen's pace: a double-click is two clicks within a third of a second.
         let mut rig = Rig::paced(1.0 / 60.0);
         // A point's menu opens on a right-click; Delete is in it.
-        let top = rig.in_playlist(384.0, 0.8);
+        let clip = Clip::of(&rig);
+        let top = clip.at(384.0, 0.8);
         rig.click_at(top, json!({"button": "secondary"}));
-        eprintln!(
-            "DIAG the_playlist_bends_curves_opens_point_menus_and_the_editor: at {top:?} kf1 {:?} kf0 {:?} clip {:?} menu {:?} point {:?} keys {:?}",
-            rig.rect("playlist.clip0.curve.kf.1"),
-            rig.rect("playlist.clip0.curve.kf.0"),
-            rig.rect("playlist.clip.0"),
-            rig.app().playlist.clip_menu.is_some(),
-            rig.app().curves.menu,
-            rig.keys("playlist.").into_iter().filter(|k| k.contains("menu") || k.contains("point") || k.contains("curve")).collect::<Vec<_>>()
-        );
         rig.click("playlist.point.mode");
         rig.click("playlist.point.mode.smooth");
         assert_eq!(rig.clip().points[1].mode, CurveMode::Smooth);
         rig.pick(top, "playlist.point", "delete");
         assert_eq!(rig.ticks(), [0, 768]);
         // The handle of the stretch that is left bends it; a right-click on it straightens it.
-        let (from, to) = (rig.in_playlist(384.0, 0.3), rig.in_playlist(384.0, 0.95));
+        let (from, to) = (clip.at(384.0, 0.3), clip.at(384.0, 0.95));
         rig.drag(from, to);
         assert!(rig.clip().points[0].tension < -0.2, "{:?}", rig.clip().points[0]);
-        let handle = rig.in_playlist(384.0, rig.clip().curve_at(384.0).unwrap());
+        let handle = clip.at(384.0, rig.clip().curve_at(384.0).unwrap());
         rig.click_at(handle, json!({"button": "secondary"}));
         assert_eq!((rig.clip().points[0].tension, rig.h.state().session.project.clips.len()), (0.0, 1));
 
         // The clip menu leads to the properties and the editor.
-        let empty = rig.in_playlist(192.0, 0.9);
+        let empty = clip.at(192.0, 0.9);
         rig.click_at(empty, json!({"button": "secondary", "alt": true}));
         rig.click("playlist.menu.properties");
         assert_eq!(rig.state().props, Some(0));
@@ -625,7 +628,7 @@ mod tests {
         // A click on the clip adds a point; a double-click opens the editor instead, and leaves none behind.
         rig.click_at(empty, json!({}));
         assert_eq!(rig.ticks().len(), 3);
-        let other = rig.in_playlist(576.0, 0.9);
+        let other = clip.at(576.0, 0.9);
         for click in 0..2 {
             // Each event takes a frame: the clicks are a twentieth of a second apart.
             rig.h.event(egui::Event::PointerMoved(other));
