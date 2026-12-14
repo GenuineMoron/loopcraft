@@ -387,24 +387,7 @@ fn journey_11_a_song_out_as_midi_and_in_again() {
 
     // The same file dragged out of the browser onto the piano roll: its notes for the channel shown, in the pattern shown.
     open_sounds(&mut rig, &dir);
-    diag(&format!(
-        "before F7: piano open {} floating {} view.piano_roll {} front {:?} focused {:?}",
-        rig.app().desk.is_open(crate::Panel::PianoRoll),
-        rig.app().desk.is_floating(crate::Panel::PianoRoll),
-        rig.app().session.view.piano_roll,
-        rig.app().desk.front(),
-        rig.focused()
-    ));
     rig.key("F7");
-    diag(&format!(
-        "after F7: piano open {} floating {} view.piano_roll {} front {:?} focused {:?} piano keys {:?}",
-        rig.app().desk.is_open(crate::Panel::PianoRoll),
-        rig.app().desk.is_floating(crate::Panel::PianoRoll),
-        rig.app().session.view.piano_roll,
-        rig.app().desk.front(),
-        rig.focused(),
-        rig.keys("piano.")
-    ));
     rig.click("pattern.add");
     let (channel, pattern) = (rig.app().session.channel, rig.app().session.pattern);
     assert!(taken(&rig).is_empty() && pattern == song.patterns.len());
@@ -876,21 +859,8 @@ fn journey_15_recording_with_its_options() {
     // The count-in, from the Options menu by keys: Record armed (Shift+R), Space: a bar is counted while the song waits.
     by_keys(&mut rig, "options", "menu.options.precount");
     assert!(options(&rig).precount, "{}", rig.app().status);
-    eprintln!("DIAG journey_15_recording_with_its_options: after by_keys focus {:?}", rig.focused());
     chord(&mut rig, "shift", "R");
-    eprintln!(
-        "DIAG journey_15_recording_with_its_options: after Shift+R armed {} focus {:?} status {:?}",
-        rig.app().session.live.armed,
-        rig.focused(),
-        rig.app().status
-    );
     rig.key("Space");
-    eprintln!(
-        "DIAG journey_15_recording_with_its_options: after Space playing {} lead {:?} focus {:?}",
-        rig.app().transport.playing,
-        rig.app().lead,
-        rig.focused()
-    );
     assert_eq!((advance(&mut rig, 3.0), rig.app().lead), (0, LeadIn::Count));
     assert_eq!((advance(&mut rig, 1.5), rig.app().lead), (48, LeadIn::None));
     hold(&mut rig, "X", 1.0);

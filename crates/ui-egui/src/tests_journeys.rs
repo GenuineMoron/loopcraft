@@ -244,22 +244,11 @@ fn journey_2_a_melody_in_the_piano_roll_and_back_through_the_history() {
 
     // F8: the plugin picker. An instrument picked there is a channel, selected, its editor open.
     rig.key("F8");
-    diag(&format!("after F8 tools.picker={:?} picker keys {:?}", rig.app().session.view.tools.picker, rig.keys("picker").iter().take(6).collect::<Vec<_>>()));
     assert!(rig.has("picker.panel"));
     rig.click("picker.plugin.pluck");
     let app = rig.app();
     assert_eq!((app.session.project.channels.len(), app.session.channel, app.plugin_windows.len(), app.session.view.tools.picker), (5, 4, 1, None));
-    diag(&format!(
-        "before Escape focused {:?} front {:?} front window {:?} picker {:?}",
-        rig.focused(),
-        rig.app().desk.front(),
-        rig.app().desk.front_window(),
-        rig.app().session.view.tools.picker
-    ));
     rig.key("Escape");
-    if !rig.app().plugin_windows.is_empty() {
-        diag(&format!("after Escape focused {:?} front {:?} windows {:?}", rig.focused(), rig.app().desk.front(), rig.app().plugin_windows));
-    }
     assert!(rig.app().plugin_windows.is_empty());
     let id = rig.app().session.project.channels[4].id;
     let notes = move |rig: &Rig| -> Vec<(u32, u8, u32, f32)> {
