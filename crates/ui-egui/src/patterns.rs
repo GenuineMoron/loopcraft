@@ -76,7 +76,10 @@ pub fn picker(app: &mut LoopcraftApp, ui: &mut Ui, opener: &Response) {
     let colors: Vec<Rgb> = patterns.iter().map(|pattern| pattern.color).collect();
     let current = app.session.pattern;
     let list = opener.id.with("pattern.picker.list");
+    let diag_before = craft::ui::contract::overlay::opened_from(ui.ctx(), opener.id);
+    let diag_ran = std::cell::Cell::new(false);
     let shown = PopupList::new("Patterns", Bind::kept()).overlay(|overlay| overlay.opened_by(opener, Trigger::Click)).list(list).show(ui, |ui, _| {
+        diag_ran.set(true);
         let out = List::<usize>::new("Patterns")
             .id(list)
             .select(SelectMode::Single)
@@ -120,6 +123,16 @@ pub fn picker(app: &mut LoopcraftApp, ui: &mut Ui, opener: &Response) {
         }
         pick.map(|pick| (pick, false))
     });
+    if opener.clicked() || diag_before || diag_ran.get() {
+        eprintln!(
+            "DIAG journey_1_a_first_beat_from_an_empty_project: picker opener clicked {} open before {} after {} body ran {} rows {:?}",
+            opener.clicked(),
+            diag_before,
+            craft::ui::contract::overlay::opened_from(ui.ctx(), opener.id),
+            diag_ran.get(),
+            names.len()
+        );
+    }
     let picked = shown.inner.flatten();
     // A pick from a row's menu runs a command, which closes the list with it, as a pick of a row does.
     if picked.as_ref().is_some_and(|(_, from_menu)| *from_menu) {

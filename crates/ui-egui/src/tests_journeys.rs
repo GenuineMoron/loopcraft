@@ -1133,13 +1133,6 @@ fn journey_7_window_management_at_three_sizes_in_three_themes() {
         assert!(layout_faults(&rig, egui::vec2(1400.0, 900.0)).is_empty(), "{panel} floating: {:#?}", layout_faults(&rig, egui::vec2(1400.0, 900.0)));
         panel_row(&mut rig, panel, "dock");
         assert!(!floating(&rig)[n], "{panel} docks again");
-        diag(&format!(
-            "after {panel} docks: panel keys {:?} piano open {} floating {} view.piano_roll {}",
-            rig.keys("panel."),
-            rig.app().desk.is_open(crate::Panel::PianoRoll),
-            rig.app().desk.is_floating(crate::Panel::PianoRoll),
-            rig.app().session.view.piano_roll
-        ));
     }
     rig.click("panel.playlist.tab");
 
@@ -1155,6 +1148,16 @@ fn journey_7_window_management_at_three_sizes_in_three_themes() {
             let mut note =
                 |rig: &Rig, what: &str| faults.extend(layout_faults(rig, size).into_iter().map(|fault| format!("{theme} {width}x{height} {what}: {fault}")));
             note(&rig, "docked, playlist");
+            if !rig.has("panel.pianoRoll.tab") {
+                diag(&format!(
+                    "{theme} {width}x{height}: no piano roll tab; panel keys {:?} piano open {} settings {:?} focused {:?} front {:?}",
+                    rig.keys("panel."),
+                    rig.app().desk.is_open(crate::Panel::PianoRoll),
+                    rig.keys("settings.").first(),
+                    rig.focused(),
+                    rig.app().desk.front()
+                ));
+            }
             rig.click("panel.pianoRoll.tab");
             note(&rig, "docked, piano roll");
             rig.click("panel.playlist.tab");
@@ -1268,6 +1271,12 @@ fn tool_windows_and_dialogs_fit_a_1920x1080_window_at_twice_the_interface_scale(
         if let (false, Some(over)) = (before.is_empty(), over) {
             rig.send("ui.scroll", json!({"x": over.x, "y": over.y, "dx": -4000, "dy": -4000}));
             if before.iter().all(|id| out_of_sight(rig, id)) {
+                let tree = rig.tree();
+                diag(&format!(
+                    "{what}: wheel at {over:?} over {:?}; hidden rects {:?}",
+                    controls(rig, &[prefix]).first().map(|(id, rect)| (id.clone(), *rect)),
+                    before.iter().map(|id| (id.clone(), tree.find_key(id).into_iter().map(|node| tree.bounds_of(node)).collect::<Vec<_>>())).collect::<Vec<_>>()
+                ));
                 faults.push(format!("{what}: {before:?} stay out of sight when the window is scrolled"));
             }
         }
@@ -1411,6 +1420,10 @@ fn journey_8_a_hostile_user_breaks_nothing_and_undo_goes_all_the_way_back() {
         let left = rig.app().session.history().0;
         if !left.is_empty() {
             diag(&format!("{name}: undo stalls with focus on {:?}, front window {:?}", rig.focused(), rig.app().desk.front_window()));
+            let before = left.len();
+            jab(&mut rig, "ui.key", json!({"key": "Z", "ctrl": true}), 2);
+            let after_key = rig.app().session.history().0.len();
+            diag(&format!("{name}: {steps} steps, {before} left; one more Ctrl+Z leaves {after_key}; can undo {}", rig.app().session.can_undo()));
         }
         assert!(left.is_empty(), "{name}: Ctrl+Z does not get past {:?} ({})", left.last(), rig.app().status);
         assert!(project(&rig) == original, "{name}: undoing {steps} steps is not the project it began with");

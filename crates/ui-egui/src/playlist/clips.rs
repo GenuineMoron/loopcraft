@@ -275,6 +275,7 @@ fn curve_origin(clip: &Clip) -> Tick {
 ///   curve's point or bend the point menu.
 pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEvent, track: usize, shift: bool) {
     clip_edits(app, &event.clip, shift);
+    lay(app, event, track);
     let on_track = |id: ClipId| Some(id.0 as usize).filter(|i| project.clips.get(*i).is_some_and(|clip| clip.track == track));
     if let Some((id, edit)) = &event.handle
         && let Some(clip) = on_track(*id)
@@ -330,6 +331,50 @@ pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEve
     }
     if let Some((target, rect, _)) = &event.context {
         context(app, project, target, *rect, event.context_at, track);
+    }
+}
+
+/// Runs what the laying tools reported on track `track`, each press one undo step.
+///
+/// - Draw places the picker's choice where it pressed.
+/// - Paint places it there too, then lays copies end to end, a copy's length apart, as far as its
+///   drag reaches, back or forward; back over what is already laid it adds nothing.
+/// - Delete removes, and Mute mutes or unmutes, the clips the press and its drag crossed.
+fn lay(app: &mut LoopcraftApp, event: &TrackEvent, track: usize) {
+    for (at, gesture) in &event.place {
+        let key = gesture::drag_key("lay", *gesture);
+        let at = super::ticks(*at);
+        let painting = app.playlist.painting.filter(|painting| painting.gesture == *gesture);
+        let Some(mut painting) = painting else {
+            app.playlist.selected.clear();
+            let laid = app.place_clip(track, at, Some(&key));
+            let step = laid.and_then(|clip| app.session.project.clips.get(clip)).map(|clip| clip.len.max(1));
+            let paints = app.session.view.arrange.tool == Tool::Paint;
+            app.playlist.painting = step.filter(|_| paints).map(|step| super::Painting { gesture: *gesture, origin: at, step, last: 0 });
+            continue;
+        };
+        let reached = (i64::from(at) - i64::from(painting.origin)).div_euclid(i64::from(painting.step));
+        while painting.last != reached {
+            painting.last += (reached - painting.last).signum();
+            let start = i64::from(painting.origin) + painting.last * i64::from(painting.step);
+            let Ok(start) = u32::try_from(start) else { continue };
+            if !app.session.project.clips.iter().any(|clip| clip.track == track && clip.start == start) {
+                app.place_clip(track, start, Some(&key));
+            }
+        }
+        app.playlist.painting = Some(painting);
+    }
+    // A pass's clips go in one command: removing one renumbers the clips after it.
+    let taken = |crossed: &[(ClipId, craft::behavior::GestureId)]| -> Option<(Vec<usize>, String)> {
+        let gesture = crossed.first()?.1;
+        Some((crossed.iter().map(|(clip, _)| clip.0 as usize).collect(), gesture::drag_key("lay", gesture)))
+    };
+    if let Some((clips, key)) = taken(event.erase.as_slice()) {
+        app.playlist.selected.clear();
+        app.exec("playlist.removeClips", json!({"clips": clips, "drag": key}));
+    }
+    if let Some((clips, key)) = taken(event.mute.as_slice()) {
+        app.clip_command("playlist.muteClips", json!({"clips": clips, "drag": key}));
     }
 }
 
