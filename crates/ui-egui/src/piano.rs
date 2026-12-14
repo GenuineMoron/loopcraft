@@ -755,21 +755,39 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
         // A body may run twice in a pass: only the last run's picks count.
         picks.clear();
         Segmented::new("Tool", Bind::bound(&mut piano.tool), &tools).automation_key("piano.tool").show(ui);
-        Select::new("Channel", Bind::bound(&mut chosen), &channels).automation_key("piano.channel").show(ui);
-        Select::new("Scale root", Bind::bound(&mut piano.root), &roots).automation_key("piano.scale.root").show(ui);
-        Select::new("Scale", Bind::bound(&mut piano.scale), &kinds).automation_key("piano.scale.kind").show(ui);
-        ToggleButton::new("Snap", Bind::bound(&mut piano.snap_to_scale)).automation_key("piano.scale.snap").show(ui);
-        ToggleButton::new("Ghosts", Bind::bound(&mut piano.ghosts)).automation_key("piano.ghosts").show(ui);
-        ToggleButton::new("Lock", Bind::bound(&mut piano.ghost_lock)).automation_key("piano.ghosts.lock").show(ui);
-        Select::new("Stamp", Bind::bound(&mut piano.stamp), &stamps).automation_key("piano.stamp").show(ui);
-        let opener = Button::new("View").automation_key("piano.view").show(ui);
+        Select::new("Channel", Bind::bound(&mut chosen), &channels)
+            .automation_key("piano.channel")
+            .tooltip("The channel being edited: pick another to edit its notes without leaving the piano roll")
+            .show(ui);
+        Select::new("Scale root", Bind::bound(&mut piano.root), &roots).automation_key("piano.scale.root").tooltip("Scale root: pick the key the scale starts on").show(ui);
+        Select::new("Scale", Bind::bound(&mut piano.scale), &kinds)
+            .automation_key("piano.scale.kind")
+            .tooltip("Scale highlight: pick a scale. Its notes light up on the keys and rows")
+            .show(ui);
+        ToggleButton::new("Snap", Bind::bound(&mut piano.snap_to_scale))
+            .automation_key("piano.scale.snap")
+            .tooltip("Scale snap: notes drawn and moved land on the highlighted scale")
+            .show(ui);
+        ToggleButton::new("Ghosts", Bind::bound(&mut piano.ghosts))
+            .automation_key("piano.ghosts")
+            .tooltip("Ghost notes: show the pattern's other channels faintly behind the grid")
+            .show(ui);
+        ToggleButton::new("Lock", Bind::bound(&mut piano.ghost_lock))
+            .automation_key("piano.ghosts.lock")
+            .tooltip("Ghost lock: ghost notes cannot be grabbed. Unlocked, a click on one edits its channel")
+            .show(ui);
+        Select::new("Stamp", Bind::bound(&mut piano.stamp), &stamps)
+            .automation_key("piano.stamp")
+            .tooltip("Stamp: the draw tool lays down this chord, or a run up the highlighted scale, from the key you click")
+            .show(ui);
+        let opener = Button::new("View").automation_key("piano.view").tooltip("View: zoom to the pattern or the selection, key height, velocity shading").show(ui);
         viewed = Menu::new("View")
             .rows_key(Some("piano.view".into()))
             .opened_by(&opener.response, Trigger::Press)
             .show(ui, |ui, _| menu_rows(ui, &views))
             .inner
             .flatten();
-        let opener = Button::new("Tools").automation_key("piano.tools").show(ui);
+        let opener = Button::new("Tools").automation_key("piano.tools").tooltip("Note tools: they act on the selection, else the time selection, else every note").show(ui);
         let shown = Menu::new("Note tools")
             .rows_key(Some("piano.menu".into()))
             .opened_by(&opener.response, Trigger::Press)
@@ -961,9 +979,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             None => timeline,
         };
         let mut shown = timeline.show(ui, |ui, _| {
-            let ruler = TimelineRuler::new("Ruler", Bind::given(playhead)).automation_key("piano.ruler").sweeps(&sweeps).in_out(in_out).snap(&targets);
-            let keys = PianoKeys::new("Keys", 0..=127).names(&names).held(&held).automation_key("piano.keys");
-            let corner = Button::new(lane.names().0).automation_key("piano.lane.kind");
+            let ruler = TimelineRuler::new("Ruler", Bind::given(playhead))
+                .automation_key("piano.ruler")
+                .tooltip("Ruler: click to place the step-edit cursor, drag to select a stretch of time for the note tools and Select all. The flag marks the pattern's end")
+                .sweeps(&sweeps)
+                .in_out(in_out)
+                .snap(&targets);
+            let keys = PianoKeys::new("Keys", 0..=127).names(&names).held(&held).automation_key("piano.keys").tooltip("Keyboard: press to hear a note");
+            let corner = Button::new(lane.names().0).automation_key("piano.lane.kind").tooltip("What the lane's stems edit, and the tools that shape it: an LFO, scaling");
             let roll = PianoRoll::new("Piano roll", &rolled[..], Bind::bound(&mut *top_key))
                 .automation_key("piano")
                 // Its editing keys are the grid's commands (`GridCommand`), rebound like any.
