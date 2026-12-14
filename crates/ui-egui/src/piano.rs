@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 // PLAN: the roll and its gutter are craft-audio's `ui` feature: `crates/ui-egui/Cargo.toml` asks `craft` for `audio` beside `ui` (owner shell-w4, the P3 line there).
 use craft::audio::ui::piano_keys::PianoKeys;
-use craft::audio::ui::piano_roll::{NoteEdit, NoteLevels, NoteTool, PianoNote, PianoRoll, PianoRollOutput};
+use craft::audio::ui::piano_roll::{EditKeys, NoteEdit, NoteLevels, NoteTool, PianoNote, PianoRoll, PianoRollOutput};
 use craft::behavior::geometry::SnapSuspend;
 use craft::behavior::{EditEvent, EditEvents, SelectionChange};
 use craft::keymap::Mods;
@@ -966,6 +966,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let corner = Button::new(lane.names().0).automation_key("piano.lane.kind");
             let roll = PianoRoll::new("Piano roll", &rolled[..], Bind::bound(&mut *top_key))
                 .automation_key("piano")
+                // Its editing keys are the grid's commands (`GridCommand`), rebound like any.
+                .edit_keys(EditKeys::Commands)
                 .sizing(Sizing::Fill)
                 .ghosts(&ghosts[..])
                 .ghosts_pickable(!set.ghost_lock)

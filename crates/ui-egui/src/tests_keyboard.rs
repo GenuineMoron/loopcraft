@@ -206,7 +206,7 @@ fn the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_
     let (none, alt) = (Modifiers::NONE, Modifiers::ALT);
     let steps = |rig: &Rig| rig.app().session.history().0.len();
     rig.run("view.pianoRoll", json!({"open": true}));
-    rig.h.get_by_label_contains("Piano roll,").focus();
+    rig.send("ui.focus", json!({"id": "piano"}));
     rig.frames(3);
     for (modifiers, key) in [(none, Key::Insert), (none, Key::Equals), (alt, Key::ArrowRight), (none, Key::Delete)] {
         let before = steps(&rig);

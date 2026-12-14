@@ -14,19 +14,20 @@ use craft::audio::ui::controls::{ParamCell, ParamControl};
 use craft::behavior::{ColumnWidth, SelectionChange, keyed};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, CollectionEvent, Gap, Pad, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, Gap, Pad, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger};
 use craft::ui::controls::disclosure::Disclosure;
 use craft::ui::display::{Divider, Elide, Picture, PictureSize, Shade, Text};
 use craft::ui::layout::{CellAlign, GridFit, RowAlign, empty_cell};
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::pickers::Select;
 use craft::ui::primitives::{HAlign, PaintShape, StrokeWidth};
 use craft::ui::runtime::env::Label;
 use craft::ui::style::{SurfaceKind, TypeRole};
 use craft::ui::tabs::{Tab, TabKind, TabStrip, TabWidth};
 use egui::{CornerRadius, Rect, Response, Ui, pos2, vec2};
-use loopcraft_project::{ChannelSettings, Hosted, ParamDesc, Plugin, PluginKind, Project, loudness, parametric_eq as peq, tuner};
+use loopcraft_project::{ChannelSettings, Hosted, ParamDesc, Plugin, PluginKind, Project, envelope_controller, loudness, parametric_eq as peq, tuner};
 use serde_json::{Value, json};
 
 use crate::{LoopcraftApp, PluginTarget, gesture, mixer, pads, plots, widgets};
@@ -347,8 +348,9 @@ fn parameters(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Pl
     let used = cells.iter().map(|(column, _)| column + 1).max().unwrap_or(0);
     // A page stands in the window its plugin's widest page makes.
     let used = if pages.is_empty() { used } else { used.max(COLUMNS) };
+    let named = pages.get(page).map(|(name, _)| *name);
     let _ = widgets::built_apart(|| Row::new().align(RowAlign::Start)).show(ui, |ui, _| {
-        knob_grid(app, ui, project, place, plugin, tag, &shown, &cells, used);
+        knob_grid(app, ui, project, (place, plugin, tag), named, &shown, &cells, used);
         if !pages.is_empty() {
             plots::envelope(app, ui, place, plugin, tag);
         }
@@ -357,22 +359,26 @@ fn parameters(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Pl
 
 /// The cells of `shown` (indices into the plugin's table) at the column and row `cells` gives each,
 /// in a grid of `columns`: a cell the shape leaves out of a row stays empty. Each cell sets its
-/// parameter; a dial's secondary click offers its automation clip and controller link.
-#[allow(clippy::too_many_arguments)]
+/// parameter; a dial's secondary click offers its automation clip and controller link. The cells of
+/// the page `named` are a group to a screen reader, named as its tab is.
 fn knob_grid(
     app: &mut LoopcraftApp,
     ui: &mut Ui,
     project: &Project,
-    place: Place,
-    plugin: &Plugin,
-    tag: &str,
+    (place, plugin, tag): (Place, &Plugin, &str),
+    named: Option<&str>,
     shown: &[usize],
     cells: &[(usize, usize)],
     columns: usize,
 ) {
     let kit = plugin.kind == PluginKind::DrumPads;
     let params = plugin.kind.params();
-    let _ = Grid::of_columns(vec![ColumnWidth::Content; columns]).fit(GridFit::Fixed).cells(CellAlign::Top).show(ui, |ui, _| {
+    let grid = Grid::of_columns(vec![ColumnWidth::Content; columns]).fit(GridFit::Fixed).cells(CellAlign::Top);
+    let grid = match named {
+        Some(name) => grid.label(name.to_string()),
+        None => grid,
+    };
+    let _ = grid.show(ui, |ui, _| {
         // The grid places its cells row-major: the cell at (column, row) is the `row * columns + column`th.
         let mut placed = 0;
         for (&i, &(column, row)) in shown.iter().zip(cells) {
@@ -383,11 +389,18 @@ fn knob_grid(
             }
             placed = at + 1;
             let (id, d) = if kit { pads::knob(tag, i, listed) } else { (format!("{tag}.{}", listed.id), *listed) };
-            let turned = cell(ui, &id, &d, plugin.get(i), false);
-            if d.choices.is_empty() {
+            // An Envelope Controller's channel is picked from the rack by name, not turned to.
+            let turned = if plugin.kind == PluginKind::EnvelopeController && i == envelope_controller::CHANNEL {
+                channel_picker(ui, &id, &d, project, plugin.get(i))
+            } else {
+                cell(ui, &id, &d, plugin.get(i), false)
+            };
+            if d.choices.is_empty()
+                && let Some(response) = &turned.response
+            {
                 let driven = automation_target(project, place, i);
                 let mut picked = None;
-                let _ = Menu::context(d.name, &turned.response).show(ui, |ui, _| picked = mixer::target_menu(ui, &id, driven.clone()));
+                let _ = Menu::context(d.name, response).show(ui, |ui, _| picked = mixer::target_menu(ui, &id, driven.clone()));
                 if let Some((command, params)) = picked {
                     app.exec(command, params);
                 }
@@ -426,10 +439,11 @@ impl Taper {
     }
 }
 
-/// A cell's edit this pass: its control's response, for the menu that hangs from it, and each value
-/// it set, in the parameter's own units, with the undo merge key of its gesture.
+/// A cell's edit this pass: its control's response, for the menu that hangs from it (none when the
+/// cell repainted its last paint), and each value it set, in the parameter's own units, with the
+/// undo merge key of its gesture.
 struct Turned {
-    response: Response,
+    response: Option<Response>,
     steps: Vec<(f32, Option<String>)>,
 }
 
@@ -443,15 +457,41 @@ fn cell(ui: &mut Ui, id: &str, d: &ParamDesc, value: f32, whole: bool) -> Turned
         let turn = Bind::given(f64::from(taper.turn(value))).reset(f64::from(taper.turn(d.default)));
         let edit = ParamCell::new(d.name, ParamControl::Dial(turn, 0.0..=1.0)).value_text(text).automation_key(id).show(ui);
         let steps = gesture::steps::<f64>(&edit.events, id).into_iter().map(|(turn, key)| (taper.value(turn as f32), key)).collect();
-        Turned { response: edit.response, steps }
+        Turned { response: Some(edit.response), steps }
     } else {
         let choices: Vec<Label> = d.choices.iter().map(|choice| Label::from(*choice)).collect();
         let at = (if whole { value.round() } else { value }).max(0.0) as usize;
         let edit = ParamCell::new(d.name, ParamControl::Steps(Bind::given(at), &choices)).automation_key(id).show(ui);
         // A `Steps` edit reports the chosen index as a number.
         let steps = gesture::steps::<f64>(&edit.events, id).into_iter().map(|(at, key)| (at as f32, key)).collect();
-        Turned { response: edit.response, steps }
+        Turned { response: Some(edit.response), steps }
     }
+}
+
+/// The channel an Envelope Controller listens to, in a cell of its grid: a select of None (0), then
+/// each channel of the rack by its number and name, over the parameter's name. Its open list lays
+/// out only the rows in sight, however long the rack is. The pick is the channel's number.
+fn channel_picker(ui: &mut Ui, id: &str, d: &ParamDesc, project: &Project, value: f32) -> Turned {
+    let held = if value.is_finite() { value.round().max(0.0) as usize } else { 0 };
+    let rows = project.channels.len().min(d.max as usize);
+    let entries: Vec<Entry<usize>> = std::iter::once(Entry::new(0, "None").key("none"))
+        .chain(project.channels.iter().take(rows).enumerate().map(|(row, ch)| {
+            let number = row + 1;
+            Entry::new(number, format!("{number} {}", ch.name)).key(format!("ch{number}"))
+        }))
+        .collect();
+    let mut chosen = held;
+    let mut response = None;
+    let _ = widgets::built_apart(|| Stack::new().gap(Gap::Tight)).show(ui, |ui, _| {
+        let edit = Select::new(d.name, Bind::bound(&mut chosen), &entries)
+            .automation_key(id)
+            .tooltip("Channel: the channel whose notes start the envelope (with Trigger set to Channel); right-click to automate or link a controller")
+            .show(ui);
+        Text::new(d.name).show(ui);
+        response = Some(edit.response);
+    });
+    let steps = if chosen == held { Vec::new() } else { vec![(chosen as f32, None)] };
+    Turned { response, steps }
 }
 
 /// An instrument's channel settings: a disclosure that shows or hides them (what is set in there,
@@ -672,6 +712,53 @@ mod tests {
         assert_eq!(follow(&then, &s.project, clap), Some(clap));
         let then = run(&mut s, "channel.remove", json!({"channel": 3}));
         assert_eq!(follow(&then, &s.project, clap), None);
+    }
+
+    #[test]
+    fn an_impulse_response_that_cannot_be_played_is_reported_in_the_hint_bar() {
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+        app.exec("mixer.addEffect", json!({"insert": 1, "kind": "convolution"}));
+        app.exec("mixer.effect", json!({"insert": 1, "slot": 0, "sample": "no/such/room.wav"}));
+        assert!(app.status.contains("room.wav"), "a missing file: {}", app.status);
+        app.session.add_sample("odd.wav", AudioBuffer { sample_rate: 1, channels: vec![vec![0.5; 10]] });
+        app.exec("mixer.effect", json!({"insert": 1, "slot": 0, "sample": "odd.wav"}));
+        assert!(app.status.contains("odd.wav") && app.status.contains("sample rate"), "a cached file it cannot play: {}", app.status);
+        app.exec("mixer.effect", json!({"insert": 1, "slot": 0, "sample": ""}));
+        assert!(app.status.is_empty(), "the synthesised space: {}", app.status);
+    }
+
+    #[test]
+    fn an_envelope_controllers_channel_is_picked_from_the_whole_rack_by_name() {
+        use crate::rig::Rig;
+        let mut session = loopcraft_engine::Session::default();
+        session.execute("mixer.addEffect", &json!({"insert": 1, "kind": "envelope-controller"})).unwrap();
+        // A rack far longer than the window is tall, and than a thousand rows.
+        let project = std::sync::Arc::make_mut(&mut session.project);
+        while project.channels.len() < 1005 {
+            let at = project.channels.len();
+            project.add_channel(loopcraft_project::Channel { name: format!("Extra {at}"), ..loopcraft_project::Channel::default() }).unwrap();
+        }
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.h.state_mut().open_plugin(PluginTarget::Effect(1, 0));
+        rig.frames(3);
+        let picker = "plugin.Effect(1, 0).channel";
+        let set = |rig: &Rig| rig.app().session.project.mixer[1].effects[0].plugin.get(envelope_controller::CHANNEL);
+        assert_eq!(set(&rig), 1.0);
+        // None, then the channels of the rack by number and name, the keys reaching every one.
+        rig.click(picker);
+        rig.send("ui.key", json!({"key": "End"}));
+        rig.send("ui.key", json!({"key": "Enter"}));
+        assert_eq!(set(&rig), 1005.0);
+        rig.click(picker);
+        rig.send("ui.key", json!({"key": "Home"}));
+        rig.send("ui.key", json!({"key": "Enter"}));
+        assert_eq!(set(&rig), 0.0, "None is the first row");
+        rig.click(picker);
+        for _ in 0..3 {
+            rig.send("ui.key", json!({"key": "ArrowDown"}));
+        }
+        rig.send("ui.key", json!({"key": "Enter"}));
+        assert_eq!(set(&rig), 3.0);
     }
 
     #[test]
