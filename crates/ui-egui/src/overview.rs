@@ -49,10 +49,6 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, shown
     // The runs are built again only when the project or the width changes: a long song holds many clips.
     let key = (app.session.revision, shown_width);
     let runs = craft::ui::runtime::derived::derived(ui.ctx(), egui::Id::new("playlist.overview"), &key, || overview_runs(&rows(project), end, shown_width));
-    #[cfg(test)]
-    if std::thread::current().name().is_some_and(|name| name.ends_with("a_large_project_costs_what_is_in_sight")) {
-        eprintln!("DIAG a_large_project_costs_what_is_in_sight: overview runs {} for {} clips", runs.runs.len(), project.clips.len());
-    }
     let playhead = app.session.song_mode.then(|| grid::tick(app.transport.tick as f32));
     let mut overview = TimelineOverview::new("Song overview", &runs, Bind::bound(&mut app.playlist.view), end)
         .shown_width(shown_width)

@@ -202,7 +202,7 @@ fn performance(app: &mut LoopcraftApp, ui: &mut Ui) {
     let _ = List::<usize>::new("Read-outs").columns(columns).automation_key("performance.readouts").show_items(ui, &Lines(&captions), &mut |key, icx| {
         let (id, caption, value, hint) =
             read_outs.get(*key).map_or(("", "", String::new(), ""), |(id, caption, value, hint)| (*id, *caption, value.clone(), *hint));
-        ListRow::new(caption).cells(icx.cells()).cell(VALUE, value).cell_tip(CAPTION, hint).cell_tip(VALUE, hint).automation_key(format!("performance.{id}"))
+        ListRow::new(caption).cells(icx.cells()).cell(VALUE, value).tooltip(hint).automation_key(format!("performance.{id}"))
     });
 
     let project = app.session.project.clone();
@@ -425,6 +425,9 @@ mod tests {
         // The window in front (the effect's editor, opened last) is the one that stays.
         rig.run("view.performanceMonitor", json!({}));
         rig.run("options.audio", json!({}));
+        // Those two opened in front of it: its window key brings it forward again.
+        rig.h.state_mut().desk.show_window(Panel::Plugin(editors[2]));
+        rig.frames(3);
         assert_eq!(rig.app().desk.front(), Some(Panel::Plugin(editors[2])));
         rig.run("view.closeUnfocused", json!({}));
         let app = rig.app();
