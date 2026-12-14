@@ -779,12 +779,22 @@ impl LoopcraftApp {
         }
         // A picker or a dialog over the desk is a modal layer: no flag of the app's is read. (Not
         // `OpenFilter::Keys`, which counts a floating dock panel too.)
+        #[cfg(test)]
+        eprintln!(
+            "DIAG pads_scenes_and_stops_launch_from_the_window: gate wants {} modal {} popups {} dialogs {}",
+            ctx.egui_wants_keyboard_input(),
+            any_open(ctx, OpenFilter::Modal),
+            open_popups(ctx).len(),
+            self.dialogs.shows_modal()
+        );
         if ctx.egui_wants_keyboard_input() || any_open(ctx, OpenFilter::Modal) || !open_popups(ctx).is_empty() || self.dialogs.shows_modal() {
             return false;
         }
         // The window in front, from the framework's report of the floating windows shown in this
         // pass, front first (a tool window is in it as a modeless dialog, by its own id).
         let front = floating_front_to_back(ctx).first().copied();
+        #[cfg(test)]
+        eprintln!("DIAG pads_scenes_and_stops_launch_from_the_window: id {id:?} front {front:?} all {:?}", floating_front_to_back(ctx));
         front == Some(FloatingWindow::Dialog(id)) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
     }
 
