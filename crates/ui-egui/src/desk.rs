@@ -424,7 +424,7 @@ fn master_pitch(app: &mut LoopcraftApp, ui: &mut Ui) {
         .tooltip(format!("Master pitch: {reading}. Drag to tune every instrument (audio clips keep theirs), double-click to reset"))
         .automation_key(ID)
         .show(ui);
-    for (to, key) in gesture::steps(&out.events, "master.pitch") {
+    for (to, key) in gesture::steps(&out.events, ID) {
         let cents = ((to as f32 * 2.0 - 1.0) * MASTER_PITCH).round();
         app.exec(ID, keyed(json!({"cents": cents}), key));
     }

@@ -609,8 +609,13 @@ mod tests {
         let reset = |name: &str| format!("{}.reset", cell(name));
         let listed = rig.keys("settings.keyboard.cell.");
         assert!(listed.contains(&cell("Faster")) && listed.contains(&cell("Faster.reset")), "{listed:?}");
-        // Only a script with a key has a reset.
-        assert!(listed.contains(&reset("Faster")) && !listed.contains(&reset("Faster.reset")), "{listed:?}");
+        // Every row has a reset, which works only on a script with a key.
+        let resets = |rig: &Rig, name: &str| {
+            let tree = rig.tree();
+            tree.find_key(&reset(name)).into_iter().any(|node| !tree.is_disabled_key(node))
+        };
+        assert!(listed.contains(&reset("Faster")) && listed.contains(&reset("Faster.reset")), "{listed:?}");
+        assert_eq!((resets(&rig, "Faster"), resets(&rig, "Faster.reset")), (true, false));
 
         // The cell of `Faster.reset` takes keys for that script alone; the reset of `Faster` clears `Faster` alone.
         rig.click(&cell("Faster.reset"));
@@ -619,7 +624,7 @@ mod tests {
         assert_eq!((key("Faster"), key("Faster.reset")), ("Ctrl+Shift+Y".to_string(), "Ctrl+Shift+U".to_string()));
         rig.click(&reset("Faster"));
         assert_eq!((key("Faster"), key("Faster.reset")), (String::new(), "Ctrl+Shift+U".to_string()));
-        assert!(!rig.keys("settings.keyboard.cell.").contains(&reset("Faster")));
+        assert!(!resets(&rig, "Faster") && resets(&rig, "Faster.reset"));
         drop(rig);
         let _ = std::fs::remove_dir_all(&dir);
     }

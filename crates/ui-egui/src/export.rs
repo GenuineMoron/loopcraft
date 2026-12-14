@@ -241,11 +241,11 @@ mod tests {
         rig.frames(3);
         let opened = rig.app().session.view.export.unwrap();
         assert_eq!((opened.format, opened.split, opened.mode, opened.dither), (Format::Flac, Split::Single, Range::Pattern, true));
-        rig.h.state_mut().session.view.export = Some(RenderOptions { sample_rate: 8000, tail_mode: Tail::Cut, ..opened });
+        rig.h.state_mut().session.view.export = Some(RenderOptions { sample_rate: 96000, tail_mode: Tail::Cut, ..opened });
         rig.h.state_mut().invoke("file.exportStems");
         rig.frames(3);
         let options = rig.app().session.view.export.unwrap();
-        assert_eq!((options.format, options.split, options.sample_rate), (Format::Wav, Split::Channels, 8000), "another item keeps what was set");
+        assert_eq!((options.format, options.split, options.sample_rate), (Format::Wav, Split::Channels, 96000), "another item keeps what was set");
         assert!(rig.files().requests().is_empty() && !open(rig.h.state_mut(), "file.exportZip"));
         assert!(estimate(rig.app(), &options).is_ok());
         assert!(estimate(rig.app(), &RenderOptions { mode: Range::Loop, ..options }).is_err());

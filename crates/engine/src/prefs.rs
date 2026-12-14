@@ -372,6 +372,24 @@ pub const KEYS: &[&str] = &[
     "7",
     "8",
     "9",
+    "NumpadEnter",
+    "Numpad0",
+    "Numpad1",
+    "Numpad2",
+    "Numpad3",
+    "Numpad4",
+    "Numpad5",
+    "Numpad6",
+    "Numpad7",
+    "Numpad8",
+    "Numpad9",
+    "NumpadAdd",
+    "NumpadSubtract",
+    "NumpadMultiply",
+    "NumpadDivide",
+    "NumpadDecimal",
+    "NumpadComma",
+    "NumpadEqual",
     "A",
     "B",
     "C",
@@ -434,6 +452,22 @@ pub const KEYS: &[&str] = &[
     "F34",
     "F35",
     "BrowserBack",
+    "BrowserForward",
+    "BrowserRefresh",
+    "BrowserSearch",
+    "BrowserHome",
+    "BrowserFavorites",
+    "BrowserStop",
+    "MediaPlayPause",
+    "MediaTrackNext",
+    "MediaTrackPrevious",
+    "MediaStop",
+    "AudioVolumeMute",
+    "AudioVolumeDown",
+    "AudioVolumeUp",
+    "LaunchMail",
+    "LaunchApp1",
+    "LaunchApp2",
     "ShiftLeft",
     "ShiftRight",
     "ControlLeft",
@@ -443,10 +477,22 @@ pub const KEYS: &[&str] = &[
     "SuperLeft",
     "SuperRight",
     "IntlBackslash",
+    "CapsLock",
+    "NumLock",
+    "ScrollLock",
+    "PrintScreen",
+    "Pause",
+    "Menu",
+    "Fn",
+    "Eject",
+    "Help",
+    "Power",
+    "Sleep",
+    "Clear",
 ];
 
 /// The other names the frontend knows keys by (beside a letter in lower case, `KeyA`, `Digit0`
-/// and `Numpad0`; see [`key_named`]), each with the one name in [`KEYS`] it stands for. Shortcuts
+/// and `Digit0`; see [`key_named`]), each with the one name in [`KEYS`] it stands for. Shortcuts
 /// saved by earlier versions may use them: they are read as that key.
 pub const KEY_ALIASES: &[(&str, &str)] = &[
     ("Esc", "Escape"),
@@ -460,18 +506,10 @@ pub const KEY_ALIASES: &[(&str, &str)] = &[
     ("ArrowUp", "Up"),
     ("ArrowLeft", "Left"),
     ("ArrowRight", "Right"),
-    ("NumpadAdd", "Plus"),
-    ("NumpadSubtract", "Minus"),
-    ("NumpadEnter", "Enter"),
-    ("NumpadDecimal", "Period"),
-    ("NumpadDivide", "Slash"),
-    ("NumpadEqual", "Equals"),
-    ("NumpadComma", "Comma"),
     ("OSLeft", "SuperLeft"),
     ("OSRight", "SuperRight"),
     ("MetaLeft", "SuperLeft"),
     ("MetaRight", "SuperRight"),
-    ("Help", "Insert"),
 ];
 
 /// The one name in [`KEYS`] of the key `name` names (by that name or another), if any.
@@ -484,7 +522,7 @@ pub fn key_named(name: &str) -> Option<&'static str> {
         return Some(key);
     }
     let letter = name.strip_prefix("Key").unwrap_or(name);
-    let digit = name.strip_prefix("Digit").or_else(|| name.strip_prefix("Numpad"));
+    let digit = name.strip_prefix("Digit");
     match (letter.as_bytes(), digit.map(str::as_bytes)) {
         ([c], _) if c.is_ascii_alphabetic() && (letter.len() < name.len()) == c.is_ascii_uppercase() => one(&letter.to_ascii_uppercase()),
         (_, Some([c])) if c.is_ascii_digit() => one(digit.unwrap_or_default()),
@@ -932,11 +970,11 @@ pub(crate) mod tests {
         bind(s, json!({"command": "pianoRoll.deleteNotes"})).unwrap();
         bind(s, json!({"command": "pianoRoll.moveLeft"})).unwrap();
         assert_eq!(
-            (spelled("Ctrl+a"), spelled("Shift+KeyQ"), spelled("Numpad7"), spelled("Return")),
+            (spelled("Ctrl+a"), spelled("Shift+KeyQ"), spelled("Digit7"), spelled("Return")),
             (Some("Ctrl+A".into()), Some("Shift+Q".into()), Some("7".into()), Some("Enter".into()))
         );
-        // Help is Insert, NumpadEqual is Equals: each takes the key from the command that had it.
-        for (other, holder, own) in [("Help", "pianoRoll.addNote", "Insert"), ("NumpadEqual", "pianoRoll.lengthen", "Equals")] {
+        // Return is Enter, Equal is Equals: each takes the key from the command that had it.
+        for (other, holder, own) in [("Return", "pianoRoll.selectNote", "Enter"), ("Equal", "pianoRoll.lengthen", "Equals")] {
             let out = bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": other})).unwrap();
             assert_eq!((&out["unbound"], shortcut_of("pianoRoll.deleteNotes")), (&json!([holder]), own.to_string()), "{other}");
             bind(s, json!({"command": "pianoRoll.deleteNotes"})).unwrap();
@@ -1043,7 +1081,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!((&out["script_shortcuts"], &out["shortcuts"]), (&json!({"Slower": "Alt+Q"}), &json!({"file.open": "Ctrl+Shift+7"})));
-        for (name, key) in [("Esc", "Escape"), ("ArrowUp", "Up"), ("a", "A"), ("KeyZ", "Z"), ("Numpad3", "3"), ("F12", "F12")] {
+        for (name, key) in [("Esc", "Escape"), ("ArrowUp", "Up"), ("a", "A"), ("KeyZ", "Z"), ("Digit3", "3"), ("Numpad3", "Numpad3"), ("F12", "F12")] {
             assert_eq!(key_named(name), Some(key), "{name}");
         }
         for name in ["Keya", "Key", "aa", "Digit10", "Numpad", "Del"] {
