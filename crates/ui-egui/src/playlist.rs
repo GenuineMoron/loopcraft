@@ -474,8 +474,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                 let carried = ours && craft::ui::runtime::drag::active::<DragPayload>(ui.ctx()).is_some();
                                 if ours && (carried || layer.drop.is_some() || landing.get().is_some()) {
                                     eprintln!(
-                                        "DIAG {test}: carried {carried}, drop {}, landing {:?}, area {area:?}, rows {}, pointer {:?}",
+                                        "DIAG {test}: carried {carried}, drop {}, layer rect {:?} layer {:?}, landing {:?}, area {area:?}, rows {}, pointer {:?}",
                                         layer.drop.is_some(),
+                                        layer.response.rect,
+                                        layer.response.layer_id,
                                         landing.get(),
                                         shown.len(),
                                         ui.ctx().pointer_latest_pos()

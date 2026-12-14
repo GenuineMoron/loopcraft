@@ -74,7 +74,7 @@ use craft::automation::dialogs::dialog_reply;
 use craft::automation::files::pick_method;
 use craft::automation::screenshot::{ScreenshotParams, settle_ms};
 use craft::automation::synthetic::{input_method, is_input_method};
-use craft::ui::runtime::egui::access::Declared;
+use craft::ui::runtime::egui::access::{Declared, is_control};
 use craft::ui::runtime::motion;
 use craft::ui::runtime::windows::WindowHost;
 use egui::{Modifiers, ViewportId};
@@ -266,7 +266,9 @@ fn widgets(host: &WindowHost, p: &Value) -> Result<Value, String> {
         if let Some(value) = tree.value_of(node) {
             widget["value"] = json!(value);
         }
-        if !tree.hinted(node) {
+        // Only a control a user operates has something to hint; a window root, a panel or a
+        // read-out has not.
+        if is_control(&tree, node) && !tree.hinted(node) {
             widget["hint"] = json!(false);
         }
         Some(widget)

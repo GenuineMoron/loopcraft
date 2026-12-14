@@ -146,7 +146,7 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
             match LINKS.iter().find(|link| link.0 == id) {
                 // A link opens its page; it is no command of the session.
                 Some((_, label, url)) => {
-                    if IconButton::new(icon.id()).label(*label).automation_key(id).show(ui).clicked() {
+                    if IconButton::new(icon.id()).label(*label).tooltip("Help: the manual").automation_key(id).show(ui).clicked() {
                         request_open(ui.ctx(), OpenRequest::url(*url, true));
                     }
                 }
@@ -396,6 +396,7 @@ fn master_volume(app: &mut LoopcraftApp, ui: &mut Ui) {
         .fill(DialFill::FromStart)
         .scale(0)
         .value_text(mixer::db_reading(gain))
+        .tooltip("Master volume")
         .automation_key("master.volume")
         .show(ui);
     for (to, key) in gesture::steps(&out.events, "master.volume") {
@@ -448,7 +449,7 @@ fn seek(app: &mut LoopcraftApp, ui: &mut Ui) {
 
 /// The pattern selector: previous, the current pattern's name opening the picker, next, and add.
 fn pattern_selector(app: &mut LoopcraftApp, ui: &mut Ui) {
-    if IconButton::new(Icon::Left.id()).label("Previous pattern").automation_key("pattern.prev").show(ui).clicked() {
+    if IconButton::new(Icon::Left.id()).label("Previous pattern").tooltip("Previous pattern").automation_key("pattern.prev").show(ui).clicked() {
         app.exec("pattern.select", json!({"delta": -1}));
     }
     let name = app.session.project.patterns.get(app.session.pattern).map_or_else(String::new, |pattern| pattern.name.clone());
@@ -457,7 +458,7 @@ fn pattern_selector(app: &mut LoopcraftApp, ui: &mut Ui) {
         .automation_key("pattern.picker")
         .show(ui);
     patterns::picker(app, ui, &opener.response);
-    if IconButton::new(Icon::Right.id()).label("Next pattern").automation_key("pattern.next").show(ui).clicked() {
+    if IconButton::new(Icon::Right.id()).label("Next pattern").tooltip("Next pattern").automation_key("pattern.next").show(ui).clicked() {
         app.exec("pattern.select", json!({"delta": 1}));
     }
     IconButton::command(Icon::Plus.id(), "pattern.add").automation_key("pattern.add").show(ui);

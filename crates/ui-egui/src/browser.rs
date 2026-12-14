@@ -316,6 +316,7 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
         if file_system {
             let key = IconButton::new(Icon::Folder.id())
                 .label("Show the selected file or folder in the file manager")
+                .tooltip("Show the selected file or folder in the file manager")
                 .enabled(place.is_some())
                 .automation_key("browser.reveal");
             reveal |= key.show(ui).clicked();

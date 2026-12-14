@@ -389,8 +389,13 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
             let pressed = ui.ctx().input(|input| input.pointer.any_pressed() || input.pointer.any_released());
             if ours && i == 1 && (pressed || !out.events.is_empty()) {
                 eprintln!(
-                    "DIAG {test}: fader 1 steps {:?}, pointer {:?}, thumb at {} dB, rect {:?}",
+                    "DIAG {test}: time {}, fader 1 steps {:?}, events {}, egui double {}, pressed {} released {}, pointer {:?}, thumb at {} dB, rect {:?}",
+                    ui.ctx().input(|input| input.time),
                     gesture::steps(&out.events, &id("volume")),
+                    out.events.iter().count(),
+                    ui.ctx().input(|input| input.pointer.button_double_clicked(egui::PointerButton::Primary)),
+                    ui.ctx().input(|input| input.pointer.any_pressed()),
+                    ui.ctx().input(|input| input.pointer.any_released()),
                     ui.ctx().pointer_latest_pos(),
                     gain_db(volume),
                     out.response.rect
@@ -712,7 +717,11 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                 list.show_items(ui, &source, &mut |&s, icx| {
                     let key = format!("mixer.slot{s}");
                     let Some(fx) = ins.effects.get(s) else {
-                        return ListRow::new(format!("Slot {}", s + 1)).automation_key(key).cells(icx.cells()).state(icx.row.clone());
+                        return ListRow::new(format!("Slot {}", s + 1))
+                            .tooltip("Empty slot: click to add an effect, or to paste the one copied")
+                            .automation_key(key)
+                            .cells(icx.cells())
+                            .state(icx.row.clone());
                     };
                     let mix = format!("{key}.mix");
                     let dial = AngleDial::new(Bind::given(f64::from(fx.mix)))
@@ -726,6 +735,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                         .automation_key(mix.clone());
                     let (mixes, ctx) = (&mixes, &ctx);
                     ListRow::new(fx.plugin.kind.label())
+                        .tooltip("Effect: click to open, drag to reorder, right-click for presets and more")
                         .automation_key(key.clone())
                         .cells(icx.cells())
                         .state(icx.row.clone())
