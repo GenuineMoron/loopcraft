@@ -716,7 +716,11 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                 list.show_items(ui, &source, &mut |&s, icx| {
                     let key = format!("mixer.slot{s}");
                     let Some(fx) = ins.effects.get(s) else {
-                        return ListRow::new(format!("Slot {}", s + 1)).automation_key(key).cells(icx.cells()).state(icx.row.clone());
+                        return ListRow::new(format!("Slot {}", s + 1))
+                            .automation_key(key)
+                            .tooltip("Empty slot: click to add an effect, or to paste the one copied")
+                            .cells(icx.cells())
+                            .state(icx.row.clone());
                     };
                     let mix = format!("{key}.mix");
                     let dial = AngleDial::new(Bind::given(f64::from(fx.mix)))
@@ -731,6 +735,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                     let (mixes, ctx) = (&mixes, &ctx);
                     ListRow::new(fx.plugin.kind.label())
                         .automation_key(key.clone())
+                        .tooltip("Effect: click to open, drag to reorder, right-click for presets and more")
                         .cells(icx.cells())
                         .state(icx.row.clone())
                         .toggle(ToggleCell::new(ENABLED, ToggleFace::Lamp, ToggleState::of(fx.enabled), "Switch {row} on or off").key(format!("{key}.enabled")))
@@ -919,6 +924,13 @@ mod tests {
             rig.keys("mixer.1.peak").first().map(|key| rig.rect(key)),
             rig.keys("mixer.0.select").first().map(|key| rig.rect(key)),
             rig.app().session.insert
+        );
+        eprintln!(
+            "DIAG strips_hold_peaks_solo_alone_scroll_beside_the_master_and_change_width: screen {:?} effects {:?} add {:?} layout {:?}",
+            rig.h.ctx.screen_rect(),
+            rig.rect("mixer.effects"),
+            rig.rect("mixer.addInsert"),
+            rig.rect("mixer.layout")
         );
         rig.click("mixer.2.select");
         assert_eq!(rig.app().session.insert, 2);

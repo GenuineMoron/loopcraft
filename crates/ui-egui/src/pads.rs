@@ -133,6 +133,15 @@ fn bank(app: &mut LoopcraftApp, ui: &mut Ui, (channel, id): (usize, u32), plugin
             out.response.rect,
             out.response.hovered()
         );
+        let at = ui.input(|i| i.pointer.latest_pos()).unwrap_or_default();
+        eprintln!(
+            "DIAG pads_are_struck_selected_and_edited_from_their_window: layer {:?} mine {:?} dragged {:?} using {} rows {:?}",
+            ui.ctx().layer_id_at(at),
+            ui.layer_id(),
+            ui.ctx().dragged_id(),
+            ui.ctx().is_using_pointer(),
+            out.shown.iter().map(|row| row.rect).take(4).collect::<Vec<_>>()
+        );
     }
     let mut touched = selection.items.first().copied().filter(|pad| *pad != chosen);
     for event in &out.events {
