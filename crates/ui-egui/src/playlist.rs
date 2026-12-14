@@ -11,7 +11,7 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use craft::behavior::ScrollPos;
+use craft::behavior::{GestureId, ScrollPos};
 use craft::behavior::geometry::SnapSuspend;
 use craft::keymap::Mods;
 use craft::time::{Tick, TimeRange};
@@ -143,6 +143,20 @@ pub(crate) struct TrackMenu {
     pub colour: bool,
 }
 
+/// A Paint stroke: the copies it lays go end to end from the first, one a copy's length apart, as
+/// far as the lane's places reach.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Painting {
+    /// The stroke's gesture.
+    gesture: GestureId,
+    /// The first copy's start (ticks).
+    origin: u32,
+    /// A copy's length (ticks).
+    step: u32,
+    /// How many copies from the first the stroke has laid up to, back (negative) or forward.
+    last: i64,
+}
+
 /// The clip menu while it is open: the clip, the song position it was opened at and where it hangs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ClipMenuAt {
@@ -170,6 +184,8 @@ pub(crate) struct View {
     pub dragged: Option<(String, i64, i64)>,
     /// The key of the Alt+wheel turn over a track header in progress, and the pointed track's height when it began.
     pub turn: Option<(String, f32)>,
+    /// The Paint stroke in progress: where it lays its copies.
+    painting: Option<Painting>,
     /// The project whose clips the selection names: kept by the commands that leave the clips in
     /// their places ([`LoopcraftApp::clip_command`]), so that anything else that changes the
     /// clips (a delete, an undo, a command from elsewhere) lets the selection go.
@@ -194,6 +210,7 @@ impl Default for View {
             selected: Vec::new(),
             dragged: None,
             turn: None,
+            painting: None,
             held: Held::default(),
             anchor: None,
             track_menu: None,
@@ -306,16 +323,21 @@ fn ticks(t: Tick) -> u32 {
 /// what the clip plays under it.
 const SLIP: Mods = Mods { cmd: true, alt: true, ..Mods::NONE };
 
-/// The lane for the strip's `tool`: the slicer cuts, the others select and move. Stretch (Shift on
-/// an end) and Slip ([`SLIP`] in the body) are modifiers of the pointer tools, and tools of the
-/// lane, which takes them at its own press; Slip's chord is the more specific, so it goes first.
+/// The lane for the strip's `tool`: the slicer cuts; Draw places on empty space and Paint lays
+/// copies along its drag; Delete and Mute take the clips they cross; Select picks and moves.
+/// Stretch (Shift on an end) and Slip ([`SLIP`] in the body) are modifiers of Draw and Select, and
+/// tools of the lane, which takes them at its own press; Slip's chord is the more specific, so it
+/// goes first.
 fn with_tool<'a>(lane: ClipLane<'a>, tool: Tool) -> ClipLane<'a> {
+    let moving =
+        |lane: ClipLane<'a>, tool: TimelineTool| lane.tool(tool).modifier_tool(SLIP, TimelineTool::Slip).modifier_tool(Mods::SHIFT, TimelineTool::RateStretch);
     match tool {
         Tool::Slice => lane.tool(TimelineTool::Razor),
-        Tool::Draw | Tool::Select => {
-            lane.tool(TimelineTool::Selection).modifier_tool(SLIP, TimelineTool::Slip).modifier_tool(Mods::SHIFT, TimelineTool::RateStretch)
-        }
-        _ => lane.tool(TimelineTool::Selection),
+        Tool::Draw => moving(lane, TimelineTool::Draw),
+        Tool::Paint => lane.tool(TimelineTool::Paint),
+        Tool::Delete => lane.tool(TimelineTool::Delete),
+        Tool::Mute => lane.tool(TimelineTool::Mute),
+        Tool::Select => moving(lane, TimelineTool::Selection),
     }
 }
 

@@ -387,7 +387,24 @@ fn journey_11_a_song_out_as_midi_and_in_again() {
 
     // The same file dragged out of the browser onto the piano roll: its notes for the channel shown, in the pattern shown.
     open_sounds(&mut rig, &dir);
+    diag(&format!(
+        "before F7: piano open {} floating {} view.piano_roll {} front {:?} focused {:?}",
+        rig.app().desk.is_open(crate::Panel::PianoRoll),
+        rig.app().desk.is_floating(crate::Panel::PianoRoll),
+        rig.app().session.view.piano_roll,
+        rig.app().desk.front(),
+        rig.focused()
+    ));
     rig.key("F7");
+    diag(&format!(
+        "after F7: piano open {} floating {} view.piano_roll {} front {:?} focused {:?} piano keys {:?}",
+        rig.app().desk.is_open(crate::Panel::PianoRoll),
+        rig.app().desk.is_floating(crate::Panel::PianoRoll),
+        rig.app().session.view.piano_roll,
+        rig.app().desk.front(),
+        rig.focused(),
+        rig.keys("piano.")
+    ));
     rig.click("pattern.add");
     let (channel, pattern) = (rig.app().session.channel, rig.app().session.pattern);
     assert!(taken(&rig).is_empty() && pattern == song.patterns.len());
@@ -1408,6 +1425,10 @@ fn journey_18_a_hostile_user_in_the_new_windows_with_the_keyboard_too() {
             let left = rig.app().session.history().0;
             if !left.is_empty() {
                 diag(&format!("{pass}, {name}: undo stalls with focus on {:?}, front window {:?}", rig.focused(), rig.app().desk.front_window()));
+                let before = left.len();
+                jab(&mut rig, "ui.key", json!({"key": "Z", "ctrl": true}), 2);
+                let after_key = rig.app().session.history().0.len();
+                diag(&format!("{pass}, {name}: {steps} steps, {before} left; one more Ctrl+Z leaves {after_key}; can undo {}", rig.app().session.can_undo()));
             }
             assert!(left.is_empty(), "{pass}, {name}: Ctrl+Z does not get past {:?} ({})", left.last(), rig.app().status);
             assert!(project(&rig) == original, "{pass}, {name}: undoing {steps} steps is not the project it began with");
