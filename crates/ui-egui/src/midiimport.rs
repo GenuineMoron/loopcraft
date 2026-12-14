@@ -54,11 +54,6 @@ fn import(app: &mut LoopcraftApp, dialog: &Dialog) -> bool {
     app.status.is_empty()
 }
 
-<<<<<<< HEAD
-/// The dialog's rows; what is clicked is applied to its options.
-fn body(ui: &mut Ui, dialog: &mut Dialog) {
-    Text::new(dialog.summary.clone()).shade(Shade::Faint).show(ui);
-=======
 /// What the hint bar says after an import (`file.importMidi`'s answer `out`) when something of
 /// the file was left out or warned about: each count of what was dropped, then the warnings.
 /// None for an import that brought in everything.
@@ -74,25 +69,9 @@ pub(crate) fn report(out: &serde_json::Value) -> Option<String> {
     (!said.is_empty()).then(|| format!("MIDI import: {}", said.join("; ")))
 }
 
-/// Paints the dialog and applies what is clicked to its options. Returns whether the dialog is
-/// done with (imported or cancelled).
-fn body(app: &mut LoopcraftApp, ui: &mut Ui, dialog: &mut Dialog) -> bool {
-    let (rect, _) = ui.allocate_exact_size(SIZE, Sense::hover());
-    let p = ui.painter().clone();
-    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
-    let inner = rect.shrink(PAD);
-    let line = Rect::from_min_max(inner.min + vec2(2.0, 0.0), pos2(inner.right(), inner.top() + 20.0));
-    widgets::label(&p, line, &dialog.summary, 12.0, t::TEXT_DIM());
-    let panel = Rect::from_min_max(pos2(inner.left(), line.bottom() + 4.0), inner.max - vec2(0.0, 36.0));
-    widgets::sunken(&p, panel, 4.0, t::INSET());
-    let mut rows = Rows { area: panel.shrink(10.0), y: panel.top() + 10.0, prefix: "midiImport" };
-
-    // What does not apply to the choices made stays in place, faded and out of reach.
-    let mut off = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    off.disable();
-    let ui = &*ui;
-    let when = |applies: bool| if applies { ui } else { &off };
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
+/// The dialog's rows; what is clicked is applied to its options.
+fn body(ui: &mut Ui, dialog: &mut Dialog) {
+    Text::new(dialog.summary.clone()).shade(Shade::Faint).show(ui);
     let (o, parts) = (&mut dialog.options, &dialog.parts);
     FieldGroup::new("Import options").show(ui, |ui, _| {
         let modes =
@@ -307,13 +286,9 @@ mod tests {
         rig.click("confirm.dontSave");
         let session = &rig.app().session;
         assert_eq!((session.project.channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), session.song_mode), (vec!["Kick", "Lead"], true));
-<<<<<<< HEAD
-        crate::payload::open_file(rig.h.state_mut(), &path, "midi");
-=======
         // (Everything of the file came in: there is nothing to say.)
         assert!(rig.app().notice.is_empty(), "{}", rig.app().notice);
-        rig.h.state_mut().open_file(&path, "midi");
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
+        crate::payload::open_file(rig.h.state_mut(), &path, "midi");
         rig.frames(3);
         rig.click("midiImport.cancel");
         assert!(rig.app().session.view.midi_import.is_none() && !rig.has("midiImport.go") && rig.app().session.project.channels.len() == 2);

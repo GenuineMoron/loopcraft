@@ -38,8 +38,6 @@ enum Chosen {
     ClearRecent,
     /// A generator of the Add menu: a new channel playing it.
     Add(PluginKind),
-    /// One of the user's scripts, by name.
-    Script(String),
     /// Tools ▸ Scripts ▸ Open scripts folder.
     ScriptsFolder,
     /// Help ▸ Check for Updates.
@@ -155,17 +153,16 @@ fn recent(ui: &mut Ui, chosen: &RefCell<Vec<Chosen>>) {
     });
 }
 
-/// Tools ▸ Scripts, below its commands: the user's scripts (`menu.scripts.run.<name>`) and, where
-/// there is a file system to show, the folder they are kept in (`menu.scripts.folder`).
+/// Tools ▸ Scripts, below its commands: the user's scripts (`menu.scripts.run.<name>`), each bound
+/// to its command, so that it shows the script's key and runs as that key does; and, where there is
+/// a file system to show, the folder they are kept in (`menu.scripts.folder`).
 fn scripts(ui: &mut Ui, files: bool, chosen: &RefCell<Vec<Chosen>>) {
     let names = loopcraft_engine::scripts::names();
     if !names.is_empty() {
         let _ = Divider::horizontal().show(ui);
     }
     for name in names {
-        if MenuItem::new(name.clone()).automation_key(format!("menu.scripts.run.{name}")).show(ui).ran {
-            chosen.borrow_mut().push(Chosen::Script(name));
-        }
+        let _ = MenuItem::command(crate::scripts::command(&name)).label(name.clone()).automation_key(format!("menu.scripts.run.{name}")).show(ui);
     }
     if files {
         let _ = Divider::horizontal().show(ui);
@@ -184,12 +181,6 @@ fn apply(app: &mut LoopcraftApp, ui: &Ui, chosen: Chosen) {
         Chosen::Recent(index, false) => drop(app.exec("file.recent", json!({"index": index}))),
         Chosen::ClearRecent => drop(app.exec("file.recent", json!({"clear": true}))),
         Chosen::Add(kind) => drop(app.exec("channel.add", json!({"kind": kind.id()}))),
-        Chosen::Script(name) => {
-            // A failed run opens the output window, so its error shows.
-            if app.exec("script.run", json!({"name": name})).is_none() {
-                app.session.view.tools.script_output = true;
-            }
-        }
         Chosen::ScriptsFolder => match loopcraft_engine::scripts::folder()
             .map_err(|e| e.to_string())
             .and_then(|folder| std::fs::create_dir_all(&folder).map(|()| folder).map_err(|e| e.to_string()))
