@@ -75,8 +75,9 @@ pub(crate) struct State {
     /// drawn); and what the last one found, in seconds.
     pub measuring: Option<f64>,
     pub analysis: Option<std::thread::JoinHandle<Result<f64, String>>>,
-    /// The time of the frame that started the analysis.
-    analysing_since: f64,
+    /// The frame that started the analysis, and the frame now (passes a frame reruns share one).
+    analysing_since: u64,
+    pub frame: u64,
     pub measured: Option<Result<f64, String>>,
 }
 
@@ -211,7 +212,7 @@ impl LoopcraftApp {
     /// a frame after.
     fn end_measurement(&mut self) {
         // Taken up in a frame after the one that started it: a pass the frame reruns is the same frame.
-        if self.rec.analysis.as_ref().is_some_and(std::thread::JoinHandle::is_finished) && self.now > self.rec.analysing_since {
+        if self.rec.analysis.as_ref().is_some_and(std::thread::JoinHandle::is_finished) && self.rec.frame > self.rec.analysing_since {
             let done = self.rec.analysis.take().map(|job| job.join().unwrap_or_else(|_| Err("The measurement failed".into())));
             self.rec.measured = done;
         }
@@ -235,7 +236,7 @@ impl LoopcraftApp {
             })
         };
         match std::thread::Builder::new().name("lc-round-trip".into()).spawn(find) {
-            Ok(job) => (self.rec.analysis, self.rec.analysing_since) = (Some(job), self.now),
+            Ok(job) => (self.rec.analysis, self.rec.analysing_since) = (Some(job), self.rec.frame),
             Err(e) => self.rec.measured = Some(Err(format!("The measurement could not run: {e}"))),
         }
     }

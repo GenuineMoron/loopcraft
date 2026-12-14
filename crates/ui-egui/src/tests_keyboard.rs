@@ -333,7 +333,7 @@ fn ui_widgets_gives_agents_the_values_a_screen_reader_is_told() {
     let value = |id: &str| read(&listed, id);
     eprintln!(
         "DIAG ui_widgets_gives_agents_the_values_a_screen_reader_is_told: {:?}",
-        listed.as_array().into_iter().flatten().filter(|w| w["id"].as_str().is_some_and(|id| id.starts_with("performance."))).collect::<Vec<_>>()
+        listed.as_array().into_iter().flatten().filter(|w| w["id"].as_str().is_some_and(|id| id.starts_with("mixer.1."))).collect::<Vec<_>>()
     );
     for id in ["transport.position", "performance.voices", "mixer.1.volume"] {
         assert!(value(id).is_some_and(|told| !told.trim().is_empty()), "{id} carries its value");

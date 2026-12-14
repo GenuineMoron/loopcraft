@@ -899,7 +899,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let scale: Option<[bool; 12]> = highlighted.map(|(_, tones)| std::array::from_fn(|pc| in_scale(pc as u8, set.root, tones)));
     // A key of a kit is a pad, whatever its colour on a piano: it goes by the pad's name.
     let names = |key: u8| crate::pads::key_pad(&ch.plugin, key);
-    let places = |start: Tick, len: Tick| readout::place(ticks(start), ticks(len), bar);
+    // The cursor has no length and is told as where it stands in beats; a note by its place and length.
+    let beat = project.beat_ticks();
+    let places = |start: Tick, len: Tick| {
+        if ticks(len) == 0 { readout::beat_place(ticks(start), beat, bar) } else { readout::place(ticks(start), ticks(len), bar) }
+    };
     let held: Vec<u8> = app.piano.previewing.filter(|(on, _)| *on == channel).map(|(_, key)| key).into_iter().collect();
     let levels = NoteLevels::new(lane.names().0, lane.bipolar());
     let sweeps = [(Mods::NONE, RulerSpan::InOut)];

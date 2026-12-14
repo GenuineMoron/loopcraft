@@ -1284,6 +1284,7 @@ impl LoopcraftApp {
     /// meters. Once a frame, from `logic`.
     fn begin_frame(&mut self, ctx: &egui::Context) {
         self.now = ctx.input(|i| i.time);
+        self.rec.frame = ctx.cumulative_frame_nr();
         // The spectra are asked for by the analyser editors that are open (`plugin::spectrum`).
         let windows = &self.plugin_windows;
         self.heard.spectra.retain(|(insert, slot, _)| windows.contains(&PluginTarget::Effect(*insert, *slot)));

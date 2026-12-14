@@ -202,7 +202,7 @@ fn performance(app: &mut LoopcraftApp, ui: &mut Ui) {
     let _ = List::<usize>::new("Read-outs").columns(columns).automation_key("performance.readouts").show_items(ui, &Lines(&captions), &mut |key, icx| {
         let (id, caption, value, hint) =
             read_outs.get(*key).map_or(("", "", String::new(), ""), |(id, caption, value, hint)| (*id, *caption, value.clone(), *hint));
-        ListRow::new(caption).cells(icx.cells()).cell(VALUE, value).cell_tip(VALUE, hint).automation_key(format!("performance.{id}"))
+        ListRow::new(caption).cells(icx.cells()).cell(VALUE, value).cell_tip(CAPTION, hint).cell_tip(VALUE, hint).automation_key(format!("performance.{id}"))
     });
 
     let project = app.session.project.clone();
