@@ -38,8 +38,10 @@ const RACK_SHARE: f32 = 0.55;
 const TOOLS_SHARE: f32 = 0.7;
 /// The workspace production placed the windows' first places in: a 1920 by 1080 app window's.
 const HOME_ROOM: egui::Vec2 = vec2(1711.0, 997.0);
-/// How far each next plugin editor opens down and right of the one before (the first at its `first_rect`).
+/// How far each next plugin editor opens down and right of the one before.
 const EDITOR_STEP: f32 = 24.0;
+/// How far up and left of the workspace's centre the first plugin editor's corner is (production's).
+const EDITOR_CENTRE: egui::Vec2 = vec2(220.0, 150.0);
 
 /// Where the panels sit: the framework workspace over the app's panels, the spec model the dock
 /// reads, and what this pass learned of the floating windows.
@@ -52,6 +54,8 @@ pub(crate) struct Desk {
     /// The workspace room of this pass's `show`, which `settle` writes the frames back from; `None`
     /// before the first `show`.
     room: Option<Rect>,
+    /// The browser's docked column as it last showed; `None` while it floats, is closed, or before it shows.
+    browser_column: Option<Rect>,
     /// The floating window in front as this pass's report gave it; `None` before `settle`.
     front_window: Option<FloatingWindow>,
     /// The panel of the floating window in front; `None` before `settle`, or with no group in front.
@@ -289,7 +293,7 @@ impl Desk {
             && let Some(first) = first_rect(panel)
         {
             let n = self.workspace.layout().floating.len() as f32;
-            let at = room.min + first.min.to_vec2() + vec2(EDITOR_STEP, EDITOR_STEP) * n;
+            let at = home_room(self, room).center() - EDITOR_CENTRE + vec2(EDITOR_STEP, EDITOR_STEP) * n;
             self.apply([Action::move_panel(panel, Target::float(Rect::from_min_size(at, first.size())))]);
         }
     }
@@ -421,8 +425,8 @@ fn first_rect(panel: Panel) -> Option<Rect> {
         Panel::PianoRoll => Some(Rect::from_min_size(egui::pos2(271.0, 57.0), vec2(1000.0, 640.0))),
         Panel::Rack => Some(Rect::from_min_size(egui::pos2(108.0, 112.0), vec2(580.0, 290.0))),
         Panel::Browser => None,
-        // The first editor; each next one opens `EDITOR_STEP` down and right of it.
-        Panel::Plugin(_) => Some(Rect::from_min_size(egui::pos2(40.0, 40.0), vec2(400.0, 320.0))),
+        // An editor's size; it opens about the workspace's centre (`Desk::open`).
+        Panel::Plugin(_) => Some(Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(400.0, 320.0))),
     }
 }
 
@@ -433,13 +437,25 @@ const VIEWED: [Panel; 5] = [Panel::Browser, Panel::Playlist, Panel::PianoRoll, P
 /// Where `panel` floats in `room` when it floats: where it was left (`view.frames`), else its
 /// first place, production's scaled to a workspace smaller than a 1920 by 1080 window's. `None` for
 /// a panel with neither.
-fn float_rect(view: &mut loopcraft_engine::View, panel: Panel, room: Rect) -> Option<Rect> {
+fn float_rect(view: &mut loopcraft_engine::View, desk: &Desk, panel: Panel, room: Rect) -> Option<Rect> {
     let kept = frame_field(panel).and_then(|field| field(&mut view.frames).rect);
     if let Some([x, y, w, h]) = kept {
         return Some(Rect::from_min_size(room.min + vec2(x, y), vec2(w, h)));
     }
-    let k = (room.size() / HOME_ROOM).min(egui::Vec2::splat(1.0));
-    first_rect(panel).map(|first| Rect::from_min_size(room.min + first.min.to_vec2() * k, first.size() * k))
+    let home = home_room(desk, room);
+    let k = (home.size() / HOME_ROOM).min(egui::Vec2::splat(1.0));
+    first_rect(panel).map(|first| Rect::from_min_size(home.min + first.min.to_vec2() * k, first.size() * k))
+}
+
+/// The workspace a window's first place is measured in, as production's was: `room` beside the
+/// browser's docked column (as it last showed, else as the layout first gives it), or all of
+/// `room` with the browser closed or floating.
+fn home_room(desk: &Desk, room: Rect) -> Rect {
+    if !desk.is_open(Panel::Browser) || desk.is_floating(Panel::Browser) {
+        return room;
+    }
+    let right = desk.browser_column.map_or(room.left() + room.width() * DOCK_SHARE, |column| column.right());
+    Rect::from_min_max(egui::pos2(right.clamp(room.left(), room.right()), room.top()), room.max)
 }
 
 /// Brings the workspace in line with the view, the one carrier of what is open and what floats:
@@ -460,7 +476,7 @@ fn follow_view(app: &mut LoopcraftApp, room: Rect) {
         }
         let float = *field(&mut app.session.view.floating);
         if float && !app.desk.is_floating(panel) {
-            if let Some(rect) = float_rect(&mut app.session.view, panel, room) {
+            if let Some(rect) = float_rect(&mut app.session.view, &app.desk, panel, room) {
                 app.desk.apply([Action::move_panel(panel, Target::float(rect))]);
             }
         } else if !float && app.desk.is_floating(panel) {
@@ -670,7 +686,11 @@ impl DockPanels<Panel> for Bodies<'_> {
             }
             Panel::Rack => shown_apart(ui, &mut |ui| rack::show(app, ui)),
             Panel::Mixer => shown_apart(ui, &mut |ui| mixer::show(app, ui)),
-            Panel::Browser => shown_apart(ui, &mut |ui| browser::show(app, ui)),
+            Panel::Browser => {
+                // Docked, its column is beside the workspace the windows' first places are measured in.
+                app.desk.browser_column = (!app.desk.is_floating(Panel::Browser)).then(|| ui.max_rect());
+                shown_apart(ui, &mut |ui| browser::show(app, ui));
+            }
             Panel::Plugin(target) => shown_apart(ui, &mut |ui| plugin::editor_body(app, ui, target)),
         }
     }
