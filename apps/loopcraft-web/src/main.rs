@@ -13,6 +13,8 @@
 
 #[cfg(target_arch = "wasm32")]
 mod audio;
+#[cfg(target_arch = "wasm32")]
+mod sight;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -41,7 +43,18 @@ mod web {
             log::warn!("no audio: {e:?}");
         }
         eframe::WebRunner::new()
+<<<<<<< HEAD
             .start(canvas, eframe::WebOptions::default(), Box::new(move |cc| Ok(Box::new(LoopcraftApp::new(session).install(cc)?))))
+=======
+            .start(
+                canvas,
+                eframe::WebOptions::default(),
+                Box::new(move |cc| {
+                    let sight = crate::sight::BrowserSight::new(cc.egui_ctx.clone());
+                    Ok(Box::new(LoopcraftApp::new(session).with_system_settings(Box::new(sight)).with_context(&cc.egui_ctx)))
+                }),
+            )
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
             .await
             .map_err(|e| format!("{e:?}"))
     }

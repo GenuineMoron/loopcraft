@@ -40,11 +40,31 @@
 //! is called. With a device running it skips the song ahead. What follows the playhead is read once
 //! a frame: while recording, advance by less than the pattern at a time, so a wrap is seen.
 //!
+<<<<<<< HEAD
 //! A request by key for a control the window does not show yet is brought into it first: an entry
 //! of the main menu (`menu.<name>.…`) opens its menu, and a row of the scripts output, the welcome
 //! window or the log (`scripts.<n>`, `welcome.<column>.<n>`, `log.<n>`) is scrolled into its list.
 //! The request waits that one pass, then runs; a key still missing is an error. A control that is
 //! in the window but scrolled out of sight is scrolled to by the click itself.
+=======
+//! Modifiers are the booleans `ctrl`, `shift`, `alt`. Input is queued and plays back over the
+//! following frames, one pointer event per frame, exactly as a person's input would arrive. The
+//! second click of a `double` click arrives whole in the frame after the first, so the pair is a
+//! double-click at any frame rate up to a third of a second a frame.
+//!
+//! A `ui.click` by id on a control that a scroll area has out of sight (a row far down a menu or
+//! a list; `ui.widgets` lists those too) scrolls it into sight first, then clicks it and replies.
+//!
+//! Requests are answered in the app's frames. A request no frame takes on within two seconds
+//! (`UNDRAWN_AFTER`) is given up on, and never carried out: the window isn't being drawn, which
+//! is the case on some systems while it is minimised or hidden or the screen is off or locked (a
+//! Wayland compositor sends no frames to a window nobody can see). The reply says so at once
+//! rather than after the 30 s (`ANSWER_WITHIN`) a request that was taken on may take.
+//!
+//! `ui.widgets` is answered after the frame that follows the request: that frame notes the value
+//! each control tells, which no other frame spends anything on (without a screen reader nothing is
+//! told at all), and the list is of the controls as that frame laid them out.
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
 //!
 //! # Ids of menus and lists
 //!
@@ -443,6 +463,7 @@ impl LoopcraftApp {
         unknown(method)
     }
 
+<<<<<<< HEAD
     /// `harness.advance`: plays `seconds` of the song into nothing.
     fn advance(&mut self, p: &Value) -> Result<Value, String> {
         let seconds = p.get("seconds").and_then(Value::as_f64).filter(|s| s.is_finite() && *s >= 0.0).ok_or("'seconds' is required (0 or more)")?;
@@ -455,13 +476,150 @@ impl LoopcraftApp {
             let now = frames.min(block.len() / 2);
             self.session.with_renderer(|r| r.render(&mut block[..now * 2]));
             frames -= now;
+=======
+    pub(crate) fn drain_control(&mut self, ctx: &egui::Context) {
+        self.reveal();
+        if self.reveal.is_some() {
+            ctx.request_repaint();
+        }
+        // The frame just laid out noted the controls' values for these.
+        for ask in std::mem::take(&mut self.widget_asks) {
+            self.answer(&ask.reply, &ask.method, &ask.params);
+        }
+        let requests: Vec<_> = self.control.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for req in requests {
+            // Its requester gave up waiting for a frame (see `ask`): it is not carried out late.
+            if !req.take() {
+                continue;
+            }
+            if req.method == "ui.widgets" {
+                // Answered next frame: this one notes what each control tells (only now, as it costs).
+                self.focus.reading = true;
+                self.widget_asks.push(req);
+                ctx.request_repaint();
+                continue;
+            }
+            if let Some(id) = req.params.get("id").and_then(Value::as_str).filter(|id| req.method == "ui.click" && self.out_of_sight(id)) {
+                // One at a time: a click that still waited is let go, and its requester hears nothing.
+                self.reveal = Some(Reveal { id: id.to_string(), params: req.params, reply: req.reply, seen: None, ready: false, patience: REVEAL_FRAMES });
+                ctx.request_repaint();
+                continue;
+            }
+            if req.method == "ui.screenshot" {
+                // Answered when the frame capture arrives (see `collect_screenshots`).
+                self.shots.push((req.params.get("path").and_then(Value::as_str).unwrap_or("loopcraft.png").to_string(), req.reply));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                continue;
+            }
+            self.answer(&req.reply, &req.method, &req.params);
+            ctx.request_repaint();
+        }
+    }
+
+    pub(crate) fn collect_screenshots(&mut self, ctx: &egui::Context) {
+        if self.shots.is_empty() {
+            return;
+        }
+        let Some(image) = ctx.input(|i| i.events.iter().find_map(|e| if let Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None })) else {
+            ctx.request_repaint();
+            return;
+        };
+        for (path, reply) in self.shots.drain(..) {
+            let saved = image::save_buffer(&path, image.as_raw(), image.width() as u32, image.height() as u32, image::ColorType::Rgba8);
+            let _ = reply.send(match saved {
+                Ok(()) => json!({"ok": true, "result": {"path": path, "width": image.width(), "height": image.height()}}),
+                Err(e) => json!({"ok": false, "error": format!("{path}: {e}")}),
+            });
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
         }
         let (tick, playing) = self.session.with_renderer(|r| (r.pos_ticks(), r.playing));
         Ok(json!({"tick": tick, "playing": playing}))
     }
 }
 
+<<<<<<< HEAD
 /// The reply to a method no part of the table has.
 fn unknown(method: &str) -> Reply {
     Reply::from_result(Err(format!("unknown method '{method}'")))
+=======
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    use loopcraft_engine::Session;
+    use serde_json::{Value, json};
+
+    use crate::rig::{Rig, scratch_data};
+    use crate::{UNDRAWN, ask_within};
+
+    fn rig() -> Rig {
+        scratch_data();
+        Rig::with(Session::default(), 0.25)
+    }
+
+    fn tempo(rig: &Rig) -> f32 {
+        rig.app().session.project.tempo
+    }
+
+    fn set_tempo() -> Value {
+        json!({"command": "transport.tempo", "params": {"bpm": 133}})
+    }
+
+    #[test]
+    fn a_request_no_frame_takes_on_fails_fast_with_the_reason_and_is_never_carried_out() {
+        let mut rig = rig();
+        let before = tempo(&rig);
+        let requests = rig.requests();
+        let started = Instant::now();
+        // No frame runs while it waits, as for a window that isn't being drawn.
+        let asker =
+            std::thread::spawn(move || ask_within(&requests, "engine.execute", set_tempo(), || {}, Duration::from_millis(100), Duration::from_secs(30)));
+        let reply = asker.join().unwrap();
+        assert_eq!(reply, json!({"ok": false, "error": UNDRAWN}));
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+
+        // The window is drawn again: what was given up on does not happen late.
+        rig.frames(3);
+        assert_eq!(tempo(&rig), before);
+        // And the next request is answered as ever.
+        rig.run("transport.tempo", json!({"bpm": 133}));
+        assert_eq!(tempo(&rig), 133.0);
+    }
+
+    #[test]
+    fn a_request_is_answered_by_the_frame_it_wakes() {
+        let mut rig = rig();
+        let requests = rig.requests();
+        let (woke, wakes) = channel();
+        let asker = std::thread::spawn(move || {
+            let wake = move || woke.send(()).unwrap();
+            ask_within(&requests, "engine.execute", set_tempo(), wake, Duration::from_secs(20), Duration::from_secs(30))
+        });
+        wakes.recv().unwrap();
+        rig.frames(1);
+        let reply = asker.join().unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(tempo(&rig), 133.0);
+    }
+
+    #[test]
+    fn a_request_a_frame_took_on_is_waited_for_past_the_limit_for_an_undrawn_window() {
+        let mut rig = rig();
+        let requests = rig.requests();
+        let (woke, wakes) = channel();
+        // `ui.widgets` is taken on by one frame and answered by the next.
+        let asker = std::thread::spawn(move || {
+            let wake = move || woke.send(()).unwrap();
+            ask_within(&requests, "ui.widgets", json!({"prefix": "rack."}), wake, Duration::from_millis(200), Duration::from_secs(30))
+        });
+        wakes.recv().unwrap();
+        rig.frames(1);
+        std::thread::sleep(Duration::from_millis(500));
+        rig.frames(1);
+        let reply = asker.join().unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply["result"].as_array().is_some_and(|widgets| !widgets.is_empty()), "{reply}");
+    }
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
 }

@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+<<<<<<< HEAD
 use craft::audio::ui::step_lane::{BeatGroups, StepCells, StepEdit, StepFace, StepLane, StepValue};
 use craft::behavior::{DropOperation, EditEvents, NavShape, Roving, Sense};
 use craft::ui::buttons::{Button, ButtonOutput, IconButton, ToggleButton};
@@ -26,6 +27,10 @@ use craft::ui::text::{NumberFace, NumberField};
 use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize};
 use egui::{CornerRadius, Pos2, Rect, Response, Ui, pos2, vec2};
 use loopcraft_audio::channel::{MAX_EVENTS, Played, expand};
+=======
+use egui::{Align2, PointerButton, Pos2, Rect, Response, Sense, Ui, pos2, vec2};
+use loopcraft_audio::channel::{MAX_EVENTS, Played, Tone, expand};
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
 use loopcraft_engine::{Session, steps};
 use loopcraft_project::{Channel, ClipSource, Note, PluginKind, Project, ROOT_KEY, STEP, drum_pads};
 use serde_json::{Value, json};
@@ -50,6 +55,18 @@ fn step_mask(notes: &[Note]) -> Option<u64> {
         let bit = 1u64.checked_shl(n.start / STEP).unwrap_or(0);
         (n.len <= STEP && mask & bit == 0).then_some(mask | bit)
     })
+}
+
+/// How many step buttons a row of `pattern` has: one per sixteenth of its length, up to [`MAX_STEPS`].
+pub(crate) fn steps_of(project: &Project, pattern: usize) -> u32 {
+    (project.pattern_len(pattern) / STEP).clamp(1, MAX_STEPS)
+}
+
+/// Whether the rack can edit a row's `notes` as steps on a row of `steps` buttons (see
+/// [`steps_of`], worked out once per pattern): they are steps (see [`step_mask`]) and each falls
+/// on a button the row has.
+pub(crate) fn fits(steps: u32, notes: &[Note]) -> bool {
+    step_mask(notes).is_some() && notes.iter().all(|n| n.start / STEP < steps)
 }
 
 /// What the graph editor's bars edit.
@@ -103,7 +120,7 @@ impl Graph {
 
 /// The channels the rack shows, by index: all of them, or the ones in the group its filter names
 /// (a group that is gone shows them all).
-fn shown(session: &Session) -> Vec<usize> {
+pub(crate) fn shown(session: &Session) -> Vec<usize> {
     let channels = &session.project.channels;
     let filter = session.view.rack.filter.as_deref().filter(|group| group.is_empty() || channels.iter().any(|c| c.group == *group));
     channels.iter().enumerate().filter(|(_, c)| filter.is_none_or(|group| c.group == group)).map(|(i, _)| i).collect()
@@ -136,12 +153,21 @@ fn sounding(session: &Session, tick: f64) -> Vec<u32> {
                     if together.next().is_some_and(|first| !std::ptr::eq(first, n)) {
                         continue;
                     }
-                    chord.extend(std::iter::once(n).chain(together).take(MAX_CHORD).map(|m| m.key));
-                    chord.sort_unstable();
-                    chord.dedup();
+                    // (Which steps light goes by the keys alone: the tones' filters are left out.)
+                    chord.extend(std::iter::once(n).chain(together).take(MAX_CHORD).map(|m| Tone::of(m.key)));
+                    Tone::order(&mut chord);
                 }
                 let seed = n.start.wrapping_mul(131).wrapping_add(*id);
-                let played = Played { key: n.key, vel: n.vel, pan: n.pan, fine: n.fine.clamp(-100.0, 100.0) / 100.0, len: f64::from(n.len.max(1)), seed };
+                let played = Played {
+                    key: n.key,
+                    vel: n.vel,
+                    pan: n.pan,
+                    fine: n.fine.clamp(-100.0, 100.0) / 100.0,
+                    cutoff: 0.0,
+                    resonance: 0.0,
+                    len: f64::from(n.len.max(1)),
+                    seed,
+                };
                 events.clear();
                 expand(channels, row, &played, &chord, &mut events);
                 // A step lights for a whole sixteenth, however short its note.
@@ -306,6 +332,7 @@ pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     apply(app, ui, acts);
 }
 
+<<<<<<< HEAD
 /// What the rack shows this pass, read from the app before the controls run, so the bodies borrow nothing of it.
 struct RackView {
     project: Arc<Project>,
@@ -344,6 +371,42 @@ impl RackView {
             graph: app.rack_graph,
             kind: app.rack_graph_kind,
             project,
+=======
+pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
+    let project = app.session.project.clone();
+    let pattern = app.session.pattern;
+    let rows = shown(&app.session);
+    let selected = steps::selection(&app.session);
+    // What a row's own controls work on: the selection when the row is part of it.
+    let targets = |i: usize| if selected.contains(&i) { selected.clone() } else { vec![i] };
+    let lit = if app.transport.playing { sounding(&app.session, app.transport.tick) } else { Vec::new() };
+    let panel = ui.clip_rect();
+    ui.painter().rect_filled(panel, 0.0, t::RACK());
+    // One button per sixteenth of the pattern's length, which is whole bars of the time signature;
+    // the panel scrolls when that is wide.
+    let beats = Beats::of(&project);
+    let steps = steps_of(&project, pattern);
+    let width = WIDTH.max(beats.x(steps) + 10.0);
+    // The graph editor is view state of this panel alone, kept in egui's memory under the toggle's
+    // id: whether it is open (a `bool`) and what it edits (a `Graph`). The toggle is painted in the
+    // footer but its click is read here, so the panel is sized for the strip in the same frame.
+    let graph_id = egui::Id::new("rack.graph");
+    let (was_open, kind) = ui.data(|d| (d.get_temp::<bool>(graph_id).unwrap_or(false), d.get_temp::<Graph>(graph_id).unwrap_or_default()));
+    let graph_open = was_open != ui.ctx().read_response(graph_id).is_some_and(|r| r.clicked());
+    let mut graph_kind = kind;
+    let rows_h = rows.len() as f32 * ROW;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, HEAD + rows_h + if graph_open { GRAPH_H } else { 0.0 } + FOOT), Sense::hover());
+    let top = rect.top() + HEAD;
+    let p = ui.painter().clone();
+    let no_notes = Vec::new();
+    let notes_of = |id: u32| project.patterns.get(pattern).and_then(|pat| pat.notes.get(&id)).unwrap_or(&no_notes);
+    let press = Press::read(ui);
+    if graph_open != was_open {
+        ui.data_mut(|d| d.insert_temp(graph_id, graph_open));
+        if graph_open {
+            // The dock sizes the rack for its rows, so bring the strip and the footer into view.
+            ui.scroll_to_rect(Rect::from_x_y_ranges(ui.clip_rect().x_range(), rect.bottom() - GRAPH_H - 38.0..=rect.bottom()), Some(egui::Align::BOTTOM));
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
         }
     }
 
@@ -408,8 +471,46 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
         crate::tests_stack::diag_probe("rack row body");
         let mut acts = Vec::new();
         let id = |what: &str| format!("rack.{i}.{what}");
+<<<<<<< HEAD
         // To a screen reader every control of a row leads with the channel's name.
         let named = |what: &str| format!("{}, {what}", ch.name);
+=======
+        // To a screen reader a row is a group named by its channel, and its controls are named
+        // by what they are within it.
+        let row_rect = Rect::from_x_y_ranges(rect.x_range(), cy - ROW / 2.0..=cy + ROW / 2.0);
+        let row_ui = widgets::group(app, ui, egui::Id::new(("rack.row", ch.id)), row_rect, || format!("{}, channel {}", ch.name, i + 1));
+        let ui = &row_ui;
+
+        let resp = widgets::led(app, ui, &id("mute"), cell(10.0, 15.0, 15.0), project.channel_audible(i), "Mute / solo: click to mute, right-click to solo");
+        widgets::access(app, ui, resp.id, |node| node.set_label("Audible"));
+        app.focus.cell(ui, resp.id, control(0));
+        if resp.clicked() {
+            app.exec("channel.set", json!({"channels": targets(i), "muted": !ch.muted}));
+        }
+        if resp.secondary_clicked() {
+            app.exec("channel.set", json!({"channels": targets(i), "solo": !ch.solo}));
+        }
+        if let Some(v) = widgets::knob(app, ui, &id("pan"), cell(28.0, 17.0, 17.0), (ch.pan + 1.0) / 2.0, 0.5, "Channel panning") {
+            let key = app.drag_key(&id("pan"));
+            app.exec("channel.set", json!({"channel": i, "pan": v * 2.0 - 1.0, "drag": key}));
+        }
+        app.focus.cell(ui, egui::Id::new(id("pan")), control(1).slider());
+        widgets::access(app, ui, egui::Id::new(id("pan")), |node| {
+            node.set_label("Panning");
+            node.set_value(mixer::pan_reading(ch.pan));
+        });
+        mixer::target_menu(app, ui, &id("pan"), json!({"type": "channel-pan", "channel": ch.id}));
+        if let Some(v) = widgets::knob(app, ui, &id("volume"), cell(46.0, 17.0, 17.0), ch.volume, 0.78, "Channel volume") {
+            let key = app.drag_key(&id("volume"));
+            app.exec("channel.set", json!({"channel": i, "volume": v, "drag": key}));
+        }
+        app.focus.cell(ui, egui::Id::new(id("volume")), control(2).slider());
+        widgets::access(app, ui, egui::Id::new(id("volume")), |node| {
+            node.set_label("Volume");
+            node.set_value(format!("{:.0}%", ch.volume * 100.0));
+        });
+        mixer::target_menu(app, ui, &id("volume"), json!({"type": "channel-volume", "channel": ch.id}));
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
 
         let audible = view.project.channel_audible(i);
         let mute = Switch::new(Bind::given(audible))
@@ -428,6 +529,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
             acts.push(Act::Run("channel.set", json!({"channels": view.targets(i), "solo": !ch.solo})));
         }
 
+<<<<<<< HEAD
         let pan = AngleDial::new(Bind::given(f64::from(ch.pan)))
             .label(named("panning"))
             .range(-1.0..=1.0)
@@ -441,6 +543,24 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
             .show(ui);
         for (v, key) in gesture::steps(&pan.events, &id("pan")) {
             acts.push(Act::Run("channel.set", json!({"channel": i, "pan": v, "drag": key})));
+=======
+        let name = cell(108.0, 112.0, 26.0);
+        let hint = "Channel: click to open the instrument, drag up or down to move it, right-click for more";
+        let resp = widgets::hit(app, ui, &id("name"), name, Sense::click_and_drag(), hint);
+        app.focus.cell(ui, resp.id, control(4));
+        widgets::access(app, ui, resp.id, |node| node.set_label("Open instrument"));
+        // The lettering leaves the right end to the light that shows the channel playing.
+        let lettering = p.with_clip_rect(Rect::from_min_max(name.min + vec2(2.0, 2.0), name.max - vec2(14.0, 2.0)));
+        let sink = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
+        // A face of the channel's colour gone most of the way to grey, its colour as a tab; the
+        // channel the rack is on is outlined in the accent.
+        let on = app.session.channel == i;
+        let lift = 0.3 * widgets::hover(&p, &resp) + if on { 0.2 } else { 0.0 };
+        let face = widgets::mix(widgets::mix(t::rgb_of(ch.color), t::RACK_BUTTON(), 0.6), t::HAIRLINE(), lift);
+        widgets::raised(&p, name, 3.0, face, resp.is_pointer_button_down_on());
+        if on {
+            p.rect_stroke(name, t::RADIUS, egui::Stroke::new(1.0, t::ACCENT()), egui::StrokeKind::Inside);
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
         }
         let menu = Menu::context(named("panning"), &pan.response)
             .automation_key(id("pan.menu"))
@@ -490,6 +610,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
             }
         }
 
+<<<<<<< HEAD
         acts.extend(channel_button(ui, view, i, ch));
         Lamp::new(named("playing"), if view.lit.contains(&ch.id) { 1.0 } else { 0.0 }).show(ui);
 
@@ -502,10 +623,37 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
             .tooltip("Channel selector: click to select, Ctrl+click to add or take away, Shift+click up to here, right-click for all")
             .show(ui);
         if let Some(picked) = selection(view, i, &select) {
+=======
+        let select = cell(228.0, 6.0, 22.0);
+        let hint = "Channel selector: click to select, Ctrl+click to add or take away, Shift+click up to here, right-click for all";
+        // The light is narrow; what answers is all the room between the name and the steps.
+        let resp = widgets::hit(app, ui, &id("select"), cell(222.0, STEPS_X - 222.0, 22.0), Sense::click(), hint);
+        app.focus.cell(ui, resp.id, control(5));
+        widgets::access(app, ui, resp.id, |node| {
+            node.set_label("Selected");
+            node.set_toggled(selected.contains(&i).into());
+        });
+        let picked: Option<Vec<usize>> = if resp.secondary_clicked() {
+            // All the rows on show; again, back to this one.
+            Some(if rows.iter().all(|row| selected.contains(row)) { vec![i] } else { rows.clone() })
+        } else if !resp.clicked() {
+            None
+        } else if shift {
+            let (from, to) = (app.session.channel.min(i), app.session.channel.max(i));
+            Some(rows.iter().copied().filter(|row| (from..=to).contains(row)).collect())
+        } else if ctrl {
+            let kept: Vec<usize> = selected.iter().copied().filter(|row| *row != i).collect();
+            Some(if selected.contains(&i) { kept } else { selected.iter().copied().chain([i]).collect() }).filter(|rows| !rows.is_empty())
+        } else {
+            Some(vec![i])
+        };
+        if let Some(picked) = picked {
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
             // The row clicked takes the focus, unless the click took it out of the selection.
             acts.push(Act::Run("channel.selectMany", json!({"channels": picked, "channel": picked.contains(&i).then_some(i)})));
         }
 
+<<<<<<< HEAD
         let notes = view.notes_of(ch.id);
         match step_mask(notes) {
             Some(mask) => {
@@ -520,6 +668,75 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
                         if let StepValue::On(on) = value {
                             acts.push(Act::Run("channel.step", json!({"channel": i, "step": step, "on": on, "drag": key})));
                         }
+=======
+        let notes = notes_of(ch.id);
+        if let Some(mask) = step_mask(notes) {
+            for step in 0..steps {
+                let r = cell(beats.x(step), 13.0, 19.0);
+                if hidden(r.expand(3.0)) && !app.focus.keeps(stepped, Some(step as usize), row) {
+                    continue;
+                }
+                let on = mask >> step & 1 == 1;
+                let resp = widgets::hit(
+                    app,
+                    ui,
+                    &id(&format!("step{step}")),
+                    r,
+                    Sense::click(),
+                    "Step: click or drag across to switch on, with the right button to switch off",
+                );
+                app.focus.cell(ui, resp.id, Cell::at(stepped, step as usize, row).stop(stepped.with(row)).stride(beats.beat));
+                // "Step 5", of 16, on or off, in the row's group.
+                widgets::access(app, ui, resp.id, |node| {
+                    node.set_label(format!("Step {}", step + 1));
+                    node.set_position_in_set(step as usize + 1);
+                    node.set_size_of_set(steps as usize);
+                    node.set_toggled(on.into());
+                });
+                let color = match (on, beats.alt(step)) {
+                    (true, false) => t::STEP_A_ON(),
+                    (true, true) => t::STEP_B_ON(),
+                    (false, false) => t::STEP_A(),
+                    (false, true) => t::STEP_B(),
+                };
+                let near = widgets::hover(&p, &resp);
+                if on {
+                    widgets::lit(&p, r, 2.5, near);
+                } else {
+                    widgets::raised(&p, r, 2.5, widgets::mix(color, t::HAIRLINE(), 0.4 * near), resp.is_pointer_button_down_on());
+                }
+                // A held button paints every step it passes; a click too quick to be seen held still counts.
+                let painted = press.filter(|d| d.began_on(ui, "rack.steps", &resp) && d.swept(r));
+                let want = painted.map(|d| !d.secondary).or_else(|| (resp.clicked() || resp.secondary_clicked()).then(|| resp.clicked()));
+                if want.is_some_and(|want| want != on) {
+                    app.exec("channel.step", json!({"channel": i, "step": step, "on": want, "drag": painted.map(|d| d.key("steps"))}));
+                }
+            }
+        } else {
+            let r = Rect::from_min_max(cell(STEPS_X, 0.0, 22.0).min, pos2(rect.right() - 8.0, cy + 11.0));
+            let resp = widgets::hit(app, ui, &id("notes"), r, Sense::click(), "Click to edit these notes in the piano roll");
+            app.focus.cell(ui, resp.id, Cell::at(stepped, 0, row).stop(stepped.with(row)));
+            widgets::sunken(&p, r, 2.0, t::INSET());
+            mini_notes(&p, r.shrink(2.0), &project, pattern, Some(ch.id), t::rgb_of(ch.color).gamma_multiply(1.4));
+            if resp.clicked() {
+                app.exec("channel.select", json!({"channel": i}));
+                app.exec("view.pianoRoll", json!({"open": true}));
+            }
+        }
+    }
+
+    if graph_open {
+        let strip = Rect::from_min_max(pos2(rect.left() + 8.0, top + 10.0 + rows_h), pos2(rect.right() - 8.0, top + rows_h + GRAPH_H));
+        let (label, param) = graph_kind.names();
+        let kind = Rect::from_min_size(pos2(rect.left() + 108.0, strip.top()), vec2(112.0, 22.0));
+        widgets::text_button(app, ui, "rack.graph.kind", kind, label, false, "What the graph's bars edit");
+        if let Some(resp) = ui.ctx().read_response(egui::Id::new("rack.graph.kind")) {
+            egui::Popup::menu(&resp).show(|ui| {
+                for g in Graph::ALL {
+                    let (label, param) = g.names();
+                    if widgets::menu_item(app, ui, "rack.graph.kind.menu", param, label, true) {
+                        graph_kind = g;
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
                     }
                 }
             }
@@ -889,6 +1106,24 @@ mod tests {
     use crate::rig::Rig;
 
     #[test]
+    fn the_rack_edits_notes_that_are_steps_on_the_buttons_a_row_has() {
+        let mut project = Project::default();
+        // An empty pattern is a bar long: sixteen buttons a row.
+        let steps = steps_of(&project, 0);
+        assert_eq!(steps, 16);
+        let at = |step: u32| Note { start: step * STEP, len: STEP, ..Note::default() };
+        assert!(fits(steps, &[]) && fits(steps, &[at(0), at(15)]));
+        assert!(!fits(steps, &[at(16)]), "past the last button");
+        assert!(!fits(steps, &[Note { len: 2 * STEP, ..at(0) }]), "longer than a step");
+        // A note past the bar makes the pattern longer, and the row with it.
+        project.patterns[0].notes.insert(1, vec![at(16)]);
+        let steps = steps_of(&project, 0);
+        assert_eq!(steps, 32);
+        assert!(fits(steps, &[at(16)]));
+        assert_eq!(steps_of(&project, 99), 16, "a pattern that is not there has a bar's worth");
+    }
+
+    #[test]
     fn the_row_lights_follow_the_notes_under_the_playhead() {
         let mut s = Session::default();
         s.execute("channel.step", &json!({"channel": 0, "step": 4})).unwrap();
@@ -937,10 +1172,35 @@ mod tests {
     fn rows_select_together_move_by_dragging_and_the_footer_sets_the_length() {
         let mut session = Session::default();
         session.view.browser = false;
+<<<<<<< HEAD
         let mut rig = Rig::with(session, 1.0 / 60.0);
         let selected = |rig: &Rig| steps::selection(&rig.app().session);
         let muted = |rig: &Rig| rig.app().session.project.channels.iter().map(|c| c.muted).collect::<Vec<_>>();
         let names = |rig: &Rig| rig.app().session.project.channels.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+=======
+        // (Docked, as wide as its steps need.)
+        crate::rig::tiled(&mut session);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session).with_control(rx));
+        // A control request, then the frames its pointer events take to play back.
+        let mut send = |method: &str, params: Value| {
+            let (reply, replies) = std::sync::mpsc::channel();
+            tx.send(ControlRequest::new(method, params, reply)).unwrap();
+            for _ in 0..24 {
+                for event in h.state_mut().take_synthetic_input() {
+                    h.event(event);
+                }
+                h.step();
+            }
+            let reply = replies.try_recv().unwrap();
+            assert_eq!(reply["ok"], true, "{method}: {reply}");
+            let app = h.state();
+            let project = app.session.project.clone();
+            let rect = |id: &str| app.last_widgets.iter().rev().find(|(widget, _)| widget == id).map(|(_, rect)| *rect);
+            (project, steps::selection(&app.session), rect("rack.2.name"), rect("rack.0.step31").is_some(), rect("rack.1.name").is_some())
+        };
+        let names = |project: &Project| project.channels.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
 
         rig.click("rack.0.select");
         rig.send("ui.click", json!({"id": "rack.2.select", "ctrl": true}));

@@ -6,6 +6,12 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::sync::Arc;
+<<<<<<< HEAD
+=======
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::Duration;
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
 
 use craft::keymap::{Binding, Chord, CommandDef, CommandRef, Key, Keymap, Mods, Overrides, Platform, Scope, Scopes};
 use craft::ui::contract::Tracked;
@@ -23,6 +29,7 @@ mod autocurve;
 mod autoedit;
 mod browser;
 mod composer;
+mod contributors;
 mod control;
 mod controllers;
 mod desk;
@@ -82,8 +89,118 @@ mod welcome;
 mod widgets;
 mod workspace;
 
+<<<<<<< HEAD
 pub(crate) use dialogs::FileDialog;
 pub(crate) use payload::DragPayload;
+=======
+use theme as t;
+use widgets::Icon;
+
+/// One request on the control channel; the reply is `{"ok": true, "result": …}` or
+/// `{"ok": false, "error": "…"}`.
+pub struct ControlRequest {
+    pub method: String,
+    pub params: Value,
+    pub reply: Sender<Value>,
+    /// Set by whichever comes first: the app taking the request on, or its requester giving up
+    /// on it (see [`ask`]). A request given up on is never carried out.
+    taken: Arc<AtomicBool>,
+}
+
+impl ControlRequest {
+    pub fn new(method: impl Into<String>, params: Value, reply: Sender<Value>) -> Self {
+        ControlRequest { method: method.into(), params, reply, taken: Arc::default() }
+    }
+
+    /// The app takes the request on: false when its requester gave up on it first.
+    pub(crate) fn take(&self) -> bool {
+        !self.taken.swap(true, Ordering::AcqRel)
+    }
+}
+
+/// How long a request waits for a frame to take it on. The app answers once a frame, and a frame
+/// comes within a few milliseconds of being asked for, unless the window isn't being drawn.
+pub const UNDRAWN_AFTER: Duration = Duration::from_secs(2);
+
+/// How long a request the app has taken on may take to answer.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+
+/// What a requester hears when no frame took its request on in time.
+pub const UNDRAWN: &str = "the window isn't being drawn (it is minimised or hidden, or the screen is off or locked), so LoopCraft can't answer until it's visible; the request was not carried out";
+
+/// Sends one request to the app and waits for its reply, for a control channel on another thread
+/// than the app's. `wake` asks the app for a frame. A request no frame takes on within
+/// [`UNDRAWN_AFTER`] is given up on, and the reply says why ([`UNDRAWN`]): a window nobody can
+/// see is not drawn on every system (a Wayland compositor sends it no frames), and the app answers
+/// in its frames. One that was taken on is waited for up to [`ANSWER_WITHIN`].
+pub fn ask(requests: &Sender<ControlRequest>, method: &str, params: Value, wake: impl Fn()) -> Value {
+    ask_within(requests, method, params, wake, UNDRAWN_AFTER, ANSWER_WITHIN)
+}
+
+fn ask_within(requests: &Sender<ControlRequest>, method: &str, params: Value, wake: impl Fn(), undrawn: Duration, within: Duration) -> Value {
+    let failed = |error: &str| json!({"ok": false, "error": error});
+    let (reply, replies) = std::sync::mpsc::channel();
+    let request = ControlRequest::new(method, params, reply);
+    let taken = request.taken.clone();
+    if requests.send(request).is_err() {
+        return failed("the app is shutting down");
+    }
+    wake();
+    let unanswered = || failed(&format!("the app did not answer within {} s", within.as_secs()));
+    match replies.recv_timeout(undrawn) {
+        Ok(reply) => return reply,
+        Err(RecvTimeoutError::Disconnected) => return unanswered(),
+        Err(RecvTimeoutError::Timeout) => {}
+    }
+    // No frame took it on: it is withdrawn, unless one does so just now.
+    if !taken.swap(true, Ordering::AcqRel) {
+        return failed(UNDRAWN);
+    }
+    replies.recv_timeout(within.saturating_sub(undrawn)).unwrap_or_else(|_| unanswered())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileDialog {
+    Open,
+    Save,
+    ExportWav,
+    ImportAudio,
+    ImportMidi,
+    ExportMidi,
+    /// A folder to write several files into.
+    ExportFolder,
+    ExportFlac,
+    ExportMp3,
+    ExportOgg,
+    /// A folder to look for installed plugins in.
+    PluginFolder,
+    ExportZip,
+    OpenZip,
+    /// A mixer track state (`.loopmix`) to write, and one to read.
+    SaveMixerState,
+    OpenMixerState,
+    /// A channel state (`.loopchan`) to write, and one to read.
+    SaveChannelState,
+    OpenChannelState,
+}
+
+impl FileDialog {
+    /// The dialog for the state file `command` reads or writes, when a menu runs it: a
+    /// programmatic call names its path.
+    pub(crate) fn of_state(command: &str) -> Option<FileDialog> {
+        Some(match command {
+            "mixer.saveState" => FileDialog::SaveMixerState,
+            "mixer.loadState" => FileDialog::OpenMixerState,
+            "channel.saveState" => FileDialog::SaveChannelState,
+            "channel.loadState" => FileDialog::OpenChannelState,
+            _ => return None,
+        })
+    }
+}
+
+/// Supplied by the host (native dialogs on desktop); returns the chosen path.
+pub type FilePicker = Box<dyn FnMut(FileDialog) -> Option<String>>;
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
 
 pub use loopcraft_engine::recording::TakeFile;
 pub use recording::{InputInfo, Latency, Monitored};
@@ -164,6 +281,36 @@ pub trait AudioSettingsHost {
     /// How late what is played is heard, as far as the open output says.
     fn latency(&self) -> Option<Latency> {
         None
+    }
+}
+
+/// What the operating system's own accessibility settings say, as far as the platform reports
+/// them: `None` is a setting it does not report (or could not be read).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SystemSight {
+    /// A high-contrast mode or "increase contrast" is on.
+    pub high_contrast: Option<bool>,
+    /// How much larger the system draws its text (1.0 is as it comes).
+    pub text_scale: Option<f64>,
+    /// The window system already puts the text size in the window's own scale (X11 desktops that
+    /// turn it into the Xft DPI). The interface is then zoomed only by what the window's scale
+    /// does not carry, so the text size counts once.
+    pub text_scale_in_window: bool,
+    /// Animations are switched off, or "reduce motion" is on.
+    pub reduce_motion: Option<bool>,
+}
+
+/// The system's accessibility settings, supplied by hosts that can read them. Interface scale,
+/// high contrast and reduce motion follow them unless the user chose otherwise in Settings.
+pub trait SystemSettingsHost {
+    /// What the settings say now, when that differs from what was last answered (the first call
+    /// answers whatever is known). Called every frame: reading the system belongs elsewhere.
+    fn poll(&mut self) -> Option<SystemSight>;
+    /// The first reading is still on its way (not: it came, and found nothing). The workspace is
+    /// first drawn once it is in, so it is not first seen at a scale and contrast nobody chose;
+    /// a reader that stalls holds it back for a moment at most.
+    fn waiting(&self) -> bool {
+        false
     }
 }
 
@@ -255,6 +402,7 @@ pub(crate) struct Transport {
     pub tick: f64,
 }
 
+<<<<<<< HEAD
 /// The binding a shortcut as the preferences spell it (`Ctrl+Shift+K`, see
 /// [`control::parse_shortcut`]) stands for on `platform`; `None` for no shortcut, or one the
 /// keymap has no key for.
@@ -292,6 +440,36 @@ fn shortcut_overrides(shortcuts: &std::collections::BTreeMap<String, String>, pl
         overrides.insert(id.clone(), texts);
     }
     overrides
+=======
+/// What is dragged out of the browser (`browser.rs` says what a drop of each does where).
+pub(crate) enum DragPayload {
+    /// A file on disk: its path and kind.
+    File(String, String),
+    Plugin(PluginKind),
+    Pattern(usize),
+    /// An automation clip of the project, by its index.
+    Automation(usize),
+}
+
+/// A drag out of the browser: what it carries, the lettering that follows the pointer, and the
+/// command letting go would run, which the panel under the pointer offers every frame.
+pub(crate) struct Drag {
+    pub payload: DragPayload,
+    label: String,
+    drop: Option<(&'static str, Value)>,
+    /// Whether a panel under the pointer answered this frame, taking the drop or turning it down:
+    /// either way what it covers (a mixer strip behind it) is not offered the drop.
+    claimed: bool,
+    /// The layer the mixer was drawn on this frame: its strips take a drop only where it is in front.
+    mixer: Option<egui::LayerId>,
+}
+
+/// What a keyboard shortcut runs: a command, by id, or one of the user's scripts, by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Bound {
+    Command(&'static str),
+    Script(String),
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
 }
 
 pub struct LoopcraftApp {
@@ -334,9 +512,11 @@ pub struct LoopcraftApp {
     /// Notes held on the typing keyboard and on MIDI inputs: the note, its channel, the tick it
     /// went down and how hard (see [`LoopcraftApp::play`]).
     held: Vec<(u8, usize, f64, Option<f32>)>,
-    /// A MIDI keyboard's sustain pedal is down, and the keys let go while it is, still sounding.
-    pedal: bool,
+    /// The MIDI channels whose sustain pedal is down, and the keys let go while one is, still
+    /// sounding.
+    pedal: Vec<u8>,
     sustained: Vec<u8>,
+<<<<<<< HEAD
     /// The channel a MIDI keyboard's pitch wheel bent, while it is off its middle.
     bent: Option<usize>,
     /// The engine's commands and their bindings, the user's shortcuts over them: what the
@@ -352,6 +532,14 @@ pub struct LoopcraftApp {
     /// once a frame after the UI pass.
     #[cfg(not(target_arch = "wasm32"))]
     file_panels: Option<craft::dialogs::service::FilePanels>,
+=======
+    /// The channel a MIDI keyboard's pitch wheel bent, while it is off its middle, and the MIDI
+    /// channel of that wheel.
+    bent: Option<(usize, u8)>,
+    /// The shortcuts as the preferences have them, most modifiers first, and the preferences
+    /// revision they were read at.
+    bound: (Option<u64>, Vec<(egui::KeyboardShortcut, Bound)>),
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
     recorder: Option<Box<dyn AudioRecorder>>,
     pub(crate) plugin_host: Option<Box<dyn PluginHost>>,
     /// Last frame's answer to "should the audio input be captured now?".
@@ -445,7 +633,7 @@ impl LoopcraftApp {
             lead: LeadIn::None,
             pass: (false, 0.0),
             held: Vec::new(),
-            pedal: false,
+            pedal: Vec::new(),
             sustained: Vec::new(),
             bent: None,
             keymap,
@@ -651,6 +839,14 @@ impl LoopcraftApp {
         self.settings.attach(host);
     }
 
+    /// For hosts that can read the system's accessibility settings: interface scale, high contrast
+    /// and reduce motion follow them, from the first frame and whenever they change, unless the
+    /// user set them in Settings.
+    pub fn with_system_settings(mut self, host: Box<dyn SystemSettingsHost>) -> Self {
+        self.settings.attach_system(host);
+        self
+    }
+
     /// For hosts with MIDI input ports: the ones switched on in the settings play the selected
     /// channel, as the typing keyboard does.
     pub fn attach_midi_input(&mut self, host: Box<dyn midi::MidiInputHost>) {
@@ -663,6 +859,7 @@ impl LoopcraftApp {
         self.settings.attach_midi_output(host);
     }
 
+<<<<<<< HEAD
     /// For hosts that load installed plugins: their editors show from the plugins' windows. Both
     /// the installed plugins and a test's fixture host attach here.
     pub fn attach_plugin_host(&mut self, host: Box<dyn PluginHost>) {
@@ -696,6 +893,22 @@ impl LoopcraftApp {
             states.set(CommandRef::new(c.id), state);
         }
         states
+=======
+    /// Installs the app's fonts and active theme on `ctx` before the first pass so the first
+    /// rendered frame draws the workspace immediately instead of presenting a blank frame.
+    pub fn with_context(mut self, ctx: &egui::Context) -> Self {
+        theme::install_fonts(ctx);
+        theme::set(self.session.view.theme);
+        theme::install(ctx);
+        // The interface scale is LoopCraft's (Settings, or the system's): egui's own zoom keys
+        // would change it behind the setting's back.
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        // Interface scale, high contrast and reduce motion as known now, before the first pass.
+        settings::follow(&mut self, ctx, true);
+        self.styled = true;
+        self.fonts_ready = true;
+        self
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
     }
 
     /// Ends the take and keeps what it captured in the playlist: the channels the input
@@ -823,7 +1036,10 @@ impl LoopcraftApp {
         self.notice.clear();
         match self.session.execute(id, &params) {
             Ok(v) => {
-                self.status.clear();
+                // What the command did but warns about (a file it could not read or play) is shown
+                // as an error would be: the command still did what it could.
+                let warned: Vec<&str> = v["warnings"].as_array().map_or(Vec::new(), |w| w.iter().filter_map(Value::as_str).collect());
+                self.status = warned.join("; ");
                 // A plugin added by hand opens its editor. (A command from outside does not come
                 // this way, and a channel made for a file is not asked to show its knobs.)
                 let added = match id {
@@ -841,6 +1057,14 @@ impl LoopcraftApp {
                 };
                 if let Some(target) = added {
                     self.open_plugin(target);
+                }
+                // What a MIDI import left out of the file is said, however it was started (the
+                // dialog, a drop, a one-part file the dialog imports at once, or after the question
+                // about unsaved work).
+                if matches!(id, "file.importMidi" | "view.midiImport")
+                    && let Some(report) = midiimport::report(&v)
+                {
+                    self.notice = report;
                 }
                 Some(v)
             }
@@ -988,7 +1212,283 @@ impl LoopcraftApp {
 
     /// Opens the one-line prompt; on Enter `command` runs with `params` plus the typed `name`.
     pub(crate) fn ask(&mut self, title: &str, text: &str, command: &'static str, params: Value) {
+<<<<<<< HEAD
         dialogs::ask(self, title, text, command, params);
+=======
+        self.prompt = Some(Prompt { title: title.to_string(), text: text.to_string(), command, params, focused: false });
+    }
+
+    /// Whether `preset.save` with these parameters would replace a preset the user has.
+    fn replaces_preset(&self, p: &Value) -> bool {
+        let (project, session) = (&self.session.project, &self.session);
+        let at = |key: &str, selected: usize| p[key].as_u64().map_or(selected, |i| i as usize);
+        let plugin = if p.get("slot").is_some() {
+            project.mixer.get(at("insert", session.insert)).and_then(|track| track.effects.get(at("slot", 0))).map(|fx| &fx.plugin)
+        } else {
+            project.channels.get(at("channel", session.channel)).map(|channel| &channel.plugin)
+        };
+        plugin.zip(p["name"].as_str()).is_some_and(|(plugin, name)| loopcraft_engine::userpresets::find(plugin.kind, name).is_some())
+    }
+
+    fn show_prompt(&mut self, ctx: &egui::Context) {
+        let Some(mut prompt) = self.prompt.take() else { return };
+        self.focus.dialog(egui::Id::new("prompt"));
+        let mut done = None;
+        egui::Window::new(prompt.title.clone()).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, -60.0]).show(ctx, |ui| {
+            ui.add_space(6.0);
+            let mut shown = egui::TextEdit::singleline(&mut prompt.text).desired_width(260.0).margin(egui::vec2(8.0, 6.0)).show(ui);
+            let edit = shown.response;
+            self.register("prompt.text", edit.rect);
+            if !prompt.focused {
+                // The text comes selected, so that typing replaces it.
+                edit.request_focus();
+                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(prompt.text.chars().count()));
+                shown.state.cursor.set_char_range(Some(all));
+                shown.state.store(ui.ctx(), edit.id);
+                prompt.focused = true;
+            }
+            ui.add_space(6.0);
+            // Used up here: the answer to the prompt is not also the answer to a question it raises.
+            let (enter, escape) = ui.input_mut(|i| [egui::Key::Enter, egui::Key::Escape].map(|key| i.consume_key(egui::Modifiers::NONE, key)).into());
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                let ok = ui.button("   OK   ");
+                self.register("prompt.ok", ok.rect);
+                let cancel = ui.button(" Cancel ");
+                self.register("prompt.cancel", cancel.rect);
+                if ok.clicked() || enter {
+                    done = Some(true);
+                } else if cancel.clicked() || escape {
+                    done = Some(false);
+                }
+            });
+            ui.add_space(6.0);
+        });
+        match done {
+            Some(true) => {
+                prompt.params["name"] = json!(prompt.text.trim());
+                // Saving over a preset of one's own is asked about first.
+                if prompt.command == "preset.save" && self.replaces_preset(&prompt.params) {
+                    self.confirm = Some(Confirm::Replace(prompt.params));
+                } else {
+                    self.exec(prompt.command, prompt.params);
+                }
+            }
+            Some(false) => {}
+            None => self.prompt = Some(prompt),
+        }
+    }
+
+    /// The questions LoopCraft ever interrupts with: unsaved changes before they are lost, renders
+    /// still running, work left behind by a session that ended badly, and a preset about to be saved over.
+    fn show_confirm(&mut self, ctx: &egui::Context) {
+        let Some(confirm) = self.confirm.take() else { return };
+        self.focus.dialog(egui::Id::new("confirm"));
+        let (title, text, buttons): (&str, String, &[&str]) = match &confirm {
+            Confirm::Unsaved(..) => ("Unsaved changes", "This project has changes that are not saved.".into(), &["Save", "Don't save", "Cancel"]),
+            Confirm::Replace(params) => {
+                ("Replace preset?", format!("You already have a preset called \"{}\".", params["name"].as_str().unwrap_or_default()), &["Replace", "Cancel"])
+            }
+            Confirm::Jobs(..) => ("Still rendering", "A render is still running in the background.".into(), &["Wait", "Cancel job", "Keep working"]),
+            Confirm::Recover => {
+                ("Recover your work?", "LoopCraft did not close cleanly last time. The work that was not saved has been kept.".into(), &["Recover", "Discard"])
+            }
+        };
+        let mut picked = None;
+        egui::Window::new(title).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, -40.0]).show(ctx, |ui| {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.label(text);
+                ui.add_space(10.0);
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                for (i, label) in buttons.iter().enumerate() {
+                    let button = ui.button(format!("  {label}  "));
+                    // The padding is for the eye: a screen reader hears the word.
+                    widgets::access(self, ui, button.id, |node| node.set_label(*label));
+                    self.register(&format!("confirm.{}", label.to_lowercase().replace([' ', '\''], "")), button.rect);
+                    if button.clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        });
+        let pressed = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+        if picked.is_none() && pressed(egui::Key::Enter) {
+            picked = Some(0);
+        } else if picked.is_none() && pressed(egui::Key::Escape) {
+            picked = buttons.iter().position(|label| matches!(*label, "Cancel" | "Keep working"));
+        }
+        match (confirm, picked) {
+            (confirm, None) => self.confirm = Some(confirm),
+            (Confirm::Unsaved(then, params), Some(0)) => {
+                self.invoke("file.save");
+                // A cancelled save dialog or a failed save leaves the project dirty: stay put.
+                if !self.session.dirty {
+                    self.invoke_with(&then, params);
+                }
+            }
+            (Confirm::Unsaved(then, params), Some(1)) => {
+                self.confirmed = true;
+                self.invoke_with(&then, params);
+            }
+            (Confirm::Replace(params), Some(0)) => {
+                self.exec("preset.save", params);
+            }
+            (Confirm::Recover, Some(0)) => {
+                self.exec("file.recover", json!({}));
+            }
+            (Confirm::Recover, Some(_)) => {
+                self.exec("file.discardRecovery", json!({}));
+            }
+            // The command runs once the renders have ended (`jobs::show` sees to it), or now without them.
+            (Confirm::Jobs(then, params), Some(0)) => self.jobs.after = Some((then, params)),
+            (Confirm::Jobs(then, params), Some(1)) => {
+                let _ = self.session.cancel_jobs(None);
+                self.invoke_with(&then, params);
+            }
+            (Confirm::Unsaved(..) | Confirm::Replace(_) | Confirm::Jobs(..), Some(_)) => {}
+        }
+    }
+
+    /// Keeps the recovery copy fresh while there is unsaved work.
+    fn autosave(&mut self, ctx: &egui::Context) {
+        let every = self.settings.autosave_secs;
+        let now = ctx.input(|i| i.time);
+        if now - self.last_autosave >= every {
+            self.last_autosave = now;
+            if let Err(e) = self.session.autosave() {
+                self.status = e.to_string();
+            }
+        }
+        if self.session.dirty {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(every));
+        }
+    }
+
+    fn show_about(&mut self, ctx: &egui::Context) {
+        let mut open = self.session.view.about;
+        if !open {
+            return;
+        }
+        let id = egui::Id::new("about");
+        egui::Window::new("About LoopCraft").id(id).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(
+            ctx,
+            |ui| {
+                ui.add_space(8.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new("LoopCraft").font(t::display(26.0)).color(t::ACCENT()));
+                    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                    ui.add_space(6.0);
+                    ui.label("Beats, patterns and songs. Free and open source,");
+                    ui.label("written from scratch in Rust by the ArtCraft team and community.");
+                    ui.add_space(8.0);
+                    for (id, label, url) in LINKS {
+                        let link = ui.link(*label);
+                        self.register(&format!("about.{id}"), link.rect);
+                        if link.clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("MIT OR Apache-2.0. The lettering is Roboto Condensed (SIL OFL 1.1).").color(t::TEXT_DIM()).small());
+                    ui.add_space(8.0);
+                    // What a bug report needs: the version, the system, the audio engine and the size of the project.
+                    let (button, _) = ui.allocate_exact_size(vec2(150.0, 24.0), Sense::hover());
+                    let hint = "Copies the version, the system and the state of the audio engine, for a bug report";
+                    if widgets::text_button(self, ui, "about.diagnostics", button, "Copy diagnostics", false, hint)
+                        && let Some(report) = self.exec("help.diagnostics", json!({}))
+                    {
+                        ui.ctx().copy_text(serde_json::to_string_pretty(&report).unwrap_or_default());
+                        self.notice = "Diagnostics copied".into();
+                    }
+                });
+                let section = ui.collapsing("Contributors", |ui| crate::contributors::show(self, ui));
+                self.register("about.contributors", section.header_response.rect);
+            },
+        );
+        self.session.view.about = open && !self.escaped(ctx, id);
+    }
+
+    /// Files dropped on the window: packages open, and the rest does what it does out of the
+    /// browser (a project opens, a MIDI file is imported, a SoundFont gets its player, audio a sampler).
+    fn dropped_files(&mut self, ctx: &egui::Context) {
+        let paths: Vec<String> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_string_lossy().into_owned()).filter(|p| !p.is_empty()).collect());
+        for path in paths {
+            let file = std::path::Path::new(&path);
+            if file.extension().and_then(|e| e.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
+                self.exec("file.openZip", json!({"path": path}));
+            } else {
+                self.open_file(&path, loopcraft_engine::library::kind_of(file));
+            }
+        }
+    }
+
+    /// Starts a drag out of the browser.
+    pub(crate) fn start_drag(&mut self, payload: DragPayload, label: &str) {
+        self.drag = Some(Drag { payload, label: label.to_string(), drop: None, claimed: false, mixer: None });
+    }
+
+    /// A panel under a drag out of the browser says what letting go there would do. Returns whether
+    /// that is anything, for the panel to mark the place. Nothing means no drop there at all.
+    pub(crate) fn offer_drop(&mut self, offer: impl FnOnce(&DragPayload) -> Option<(&'static str, Value)>) -> bool {
+        let Some(drag) = &mut self.drag else { return false };
+        drag.claimed = true;
+        drag.drop = offer(&drag.payload);
+        drag.drop.is_some()
+    }
+
+    /// The mixer, drawn on `layer` while something is dragged out of the browser: its strips take
+    /// what is let go over them where no other window is in front of it.
+    pub(crate) fn mixer_under_drag(&mut self, layer: egui::LayerId) {
+        if let Some(drag) = &mut self.drag {
+            drag.mixer = Some(layer);
+        }
+    }
+
+    /// The drag out of the browser, once the panels have made their offers: its lettering follows
+    /// the pointer, letting go runs the offer and Esc lets it fall. The mixer makes no offer of
+    /// its own: an effect goes to the track whose controls are under the pointer, unless a panel in
+    /// front of them answered for the place.
+    fn finish_drag(&mut self, ctx: &egui::Context) {
+        let Some(mut drag) = self.drag.take() else { return };
+        let (pos, down, cancel) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.key_pressed(egui::Key::Escape)));
+        let Some(pos) = pos.filter(|_| !cancel) else { return };
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag")));
+        let mut drop = drag.drop.take();
+        // (Docked, the mixer shares the workspace's layer, which no window is over.)
+        let mixer_in_front = drag.mixer.take().is_some_and(|mixer| ctx.layer_id_at(pos).is_none_or(|top| top == mixer));
+        if !std::mem::take(&mut drag.claimed) && mixer_in_front {
+            let strips = self.widgets.iter().filter_map(|(id, rect)| Some((id.strip_prefix("mixer.")?.split('.').next()?.parse::<usize>().ok()?, *rect)));
+            let strip = strips.fold(std::collections::BTreeMap::new(), |mut all, (i, rect)| {
+                all.entry(i).and_modify(|strip: &mut Rect| *strip = strip.union(rect)).or_insert(rect);
+                all
+            });
+            if let Some((insert, rect)) = strip.into_iter().find(|(_, rect)| rect.contains(pos)) {
+                drop = drag.payload.on_mixer(insert);
+                if drop.is_some() {
+                    p.rect_stroke(rect, 3.0, egui::Stroke::new(1.5, t::ACCENT()), egui::StrokeKind::Inside);
+                }
+            }
+        }
+        if !down {
+            if let Some((command, params)) = drop {
+                self.exec(command, params);
+            }
+            return;
+        }
+        ctx.set_cursor_icon(if drop.is_some() { egui::CursorIcon::Copy } else { egui::CursorIcon::NoDrop });
+        let galley = p.layout_no_wrap(drag.label.clone(), t::font(12.0), t::TEXT());
+        let tag = Rect::from_min_size(pos + vec2(14.0, 12.0), galley.size() + vec2(14.0, 8.0));
+        p.rect_filled(tag, 3.0, t::WINDOW_TITLE());
+        p.rect_stroke(tag, 3.0, t::line(if drop.is_some() { t::ACCENT() } else { t::BORDER() }), egui::StrokeKind::Inside);
+        p.galley(tag.min + vec2(7.0, 4.0), galley, t::TEXT());
+        self.drag = Some(drag);
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
     }
 
     pub(crate) fn open_plugin(&mut self, target: PluginTarget) {
@@ -997,6 +1497,53 @@ impl LoopcraftApp {
         }
     }
 
+<<<<<<< HEAD
+=======
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        // A text field keeps every key but the ones with Ctrl; a focused control keeps the bare
+        // keys, which press and adjust it (the rule is `focus`'s).
+        let (typing, focused) = (ctx.text_edit_focused(), ctx.egui_wants_keyboard_input());
+        let revision = prefs::revision();
+        if self.bound.0 != Some(revision) {
+            // The piano roll grid's commands run from its own keys only (`piano`), while it has the keyboard.
+            let everywhere = COMMANDS.iter().filter(|c| !loopcraft_engine::gridkeys::on_grid(c.id));
+            let commands = everywhere.filter_map(|c| Some((control::parse_shortcut(&prefs::shortcut_of(c.id))?, Bound::Command(c.id))));
+            let scripts = prefs::script_shortcuts().into_iter().filter_map(|(name, keys)| Some((control::parse_shortcut(&keys)?, Bound::Script(name))));
+            let mut bound: Vec<_> = commands.chain(scripts).collect();
+            // Most modifiers first: Ctrl+Shift+Z must win over Ctrl+Z.
+            bound.sort_by_key(|(s, _)| std::cmp::Reverse(u8::from(s.modifiers.shift) + u8::from(s.modifiers.alt) + u8::from(s.modifiers.command)));
+            self.bound = (Some(revision), bound);
+        }
+        // A key the typing keyboard plays is the piano's, whatever letter the layout prints on it.
+        let piano = self.piano_keys(ctx);
+        // Lent out while the commands run: they borrow the whole app.
+        let bound = std::mem::take(&mut self.bound.1);
+        for (shortcut, target) in &bound {
+            let shortcut = *shortcut;
+            if !shortcut.modifiers.any() && piano.contains(&shortcut.logical_key) {
+                continue;
+            }
+            // Over the playlist, cut, copy, paste and duplicate are the playlist's; over the audio editor, its own.
+            if let Bound::Command(id) = target
+                && (self.playlist.claims(ctx, id) || audioedit::claims(ctx, id))
+            {
+                continue;
+            }
+            // (A canvas has nothing for Space to press: there it plays, as it does with nothing focused.)
+            let own = focused && !focus::passes(&shortcut) && !(self.focus.on_canvas() && shortcut.logical_key == egui::Key::Space);
+            let kept = if typing { !shortcut.modifiers.command } else { own };
+            if kept || !ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
+                continue;
+            }
+            match target {
+                Bound::Command(id) => self.invoke(id),
+                Bound::Script(name) => scripts::run(self, name),
+            }
+        }
+        self.bound.1 = bound;
+    }
+
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
     /// One event of the note-recording pass (the engine's `recopts` module): everything a take
     /// records is one undo step.
     fn record(&mut self, mut event: Value) {
@@ -1026,17 +1573,20 @@ impl LoopcraftApp {
         let sustained = self.sustained.iter().position(|key| *key == note).map(|at| self.sustained.swap_remove(at));
         if on && sustained.is_some() {
             self.sound(note, false, None);
-        } else if !on && self.pedal && self.held.iter().any(|held| held.0 == note) {
+        } else if !on && !self.pedal.is_empty() && self.held.iter().any(|held| held.0 == note) {
             self.sustained.push(note);
             return;
         }
         self.sound(note, on, vel);
     }
 
-    /// The sustain pedal went down, or came up and ended the keys it held.
-    fn pedal(&mut self, down: bool) {
-        self.pedal = down;
-        if !down {
+    /// The sustain pedal of MIDI channel `channel` went down, or came up: with no pedal down any
+    /// more, the keys they held end.
+    fn pedal(&mut self, channel: u8, down: bool) {
+        self.pedal.retain(|c| *c != channel);
+        if down {
+            self.pedal.push(channel);
+        } else if self.pedal.is_empty() {
             for key in std::mem::take(&mut self.sustained) {
                 self.sound(key, false, None);
             }
@@ -1079,17 +1629,18 @@ impl LoopcraftApp {
     /// Notes from the MIDI inputs play and record as the typing keyboard's do, at their own
     /// velocity through their port's curve (Settings ▸ MIDI), whether or not the typing keyboard
     /// is on. The sustain pedal holds keys let go, the pitch wheel bends the selected channel and
-    /// key pressure goes to its hosted instrument. Controllers move what they are linked to; an
-    /// external clock moves the transport.
+    /// key pressure goes to its hosted instrument. Controllers move what they are linked to (a
+    /// linked wheel or pedal then neither bends nor holds); an external clock moves the transport.
     fn midi_input(&mut self) {
         // The wheel bends the selected channel: one bent before goes back to its middle.
-        if let Some(old) = self.bent.filter(|old| *old != self.session.channel) {
+        if let Some((old, _)) = self.bent.filter(|(old, _)| *old != self.session.channel) {
             self.bent = None;
             self.exec("channel.bend", json!({"channel": old, "amount": 0}));
         }
         // shortcut: notes are taken once a frame, so they sound up to a frame late; hand them to
         // the renderer from the MIDI thread when that is too loose.
-        let (mut moved, mut pressed, mut bend) = (Vec::<midi::MidiControl>::new(), Vec::<(Option<u8>, f32)>::new(), None);
+        let (mut moved, mut pressed, mut bend) = (Vec::<(midi::MidiControl, usize)>::new(), Vec::<(Option<u8>, f32)>::new(), None);
+        let mut routing = None;
         for (port, event) in self.settings.midi_events() {
             match event {
                 midi::MidiEvent::Note(note) if perform::midi(self, note) => {}
@@ -1097,15 +1648,30 @@ impl LoopcraftApp {
                     let vel = prefs::velocity_of(&port).apply(note.vel);
                     self.play(note.key, vel > 0, Some(f32::from(vel) / 127.0));
                 }
-                midi::MidiEvent::Control(control) => match control.pedal() {
-                    Some(down) => self.pedal(down),
-                    // A sweep is many messages: only where each controller stands by now is acted on.
-                    None => {
-                        bend = control.bend().or(bend);
-                        moved.retain(|m| (m.channel, m.cc) != (control.channel, control.cc));
-                        moved.push(control);
+                midi::MidiEvent::Control(control) => {
+                    let routing = routing.get_or_insert_with(|| controllers::Routing::new(self));
+                    let route = routing.route(&self.session.project, &control);
+                    if route.sent {
+                        // A sweep is many messages: only where each controller stands by now is
+                        // acted on, in the order they first moved, as long as nothing is learned
+                        // in between (that can change what the rest of the sweep moves).
+                        let at = (control.channel, control.cc, routing.learned);
+                        match moved.iter_mut().find(|(m, learned)| (m.channel, m.cc, *learned) == at) {
+                            Some(m) => m.0 = control,
+                            None => moved.push((control, routing.learned)),
+                        }
                     }
-                },
+                    match (route.linked, control.pedal()) {
+                        (false, Some(down)) => self.pedal(control.channel, down),
+                        (false, None) => bend = control.bend().map(|amount| (amount, control.channel)).or(bend),
+                        // Taken by a link, the pedal lets go of what it held and the wheel of its bend.
+                        (true, Some(_)) if self.pedal.contains(&control.channel) => self.pedal(control.channel, false),
+                        (true, None) if control.bend().is_some() && self.bent.is_some_and(|(_, wheel)| wheel == control.channel) => {
+                            bend = bend.or(Some((0.0, control.channel)));
+                        }
+                        (true, _) => {}
+                    }
+                }
                 midi::MidiEvent::Pressure { key, value, .. } => {
                     pressed.retain(|p| p.0 != key);
                     pressed.push((key, value));
@@ -1113,21 +1679,33 @@ impl LoopcraftApp {
                 midi::MidiEvent::Sync { message, micros } => controllers::clocked(self, message, micros),
             }
         }
-        if let Some(amount) = bend {
+        if let Some((amount, wheel)) = bend {
             let channel = self.session.channel;
-            self.bent = (amount != 0.0).then_some(channel);
+            self.bent = (amount != 0.0).then_some((channel, wheel));
             self.exec("channel.bend", json!({"channel": channel, "amount": amount, "drag": "wheel"}));
         }
         for (key, amount) in pressed {
             self.exec("channel.pressure", json!({"channel": self.session.channel, "key": key, "amount": amount, "drag": "pressure"}));
         }
-        controllers::moved(self, &moved);
+        controllers::moved(self, &moved.into_iter().map(|(control, _)| control).collect::<Vec<_>>());
     }
 
+<<<<<<< HEAD
     /// What the MIDI keyboards do this frame, and what the hosted plugins left for this thread.
     /// The typing keyboard plays in the root pass, where the keys no component took are known
     /// ([`Self::typing_keyboard`]).
     fn keyboards(&mut self) {
+=======
+    /// What the keyboards do this frame. A shortcut cell that is waiting for its combination
+    /// takes the computer keyboard whole.
+    fn keyboards(&mut self, ctx: &egui::Context) {
+        self.forget_said();
+        if !settings::capture(self, ctx) {
+            self.shortcuts(ctx);
+            focus::keys(self, ctx);
+            self.typing_keyboard(ctx);
+        }
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
         self.midi_input();
         if let Some(host) = self.plugin_host.as_mut() {
             host.idle();
@@ -1135,6 +1713,7 @@ impl LoopcraftApp {
     }
 
     /// The computer keyboard as a two-octave piano for the selected channel: Z S X D C… from C5,
+<<<<<<< HEAD
     /// Q 2 W 3 E… from C6 (see [`Self::play`]). It plays the keys of this pass that no component
     /// claimed (a field being typed in, a focused control and a shortcut keep theirs). A frame's
     /// key events reach only its first pass, so a pass run again plays no key twice.
@@ -1187,6 +1766,48 @@ impl LoopcraftApp {
 
     /// What the renderer reported since the last frame: the transport, the record markers and the
     /// meters. Once a frame, from `logic`.
+=======
+    /// Q 2 W 3 E… from C6 (see [`Self::play`]). The keys are where those are on a US keyboard,
+    /// whatever the system's layout prints on them, so QWERTZ and AZERTY play the same shape.
+    fn typing_keyboard(&mut self, ctx: &egui::Context) {
+        if !self.session.typing_keyboard || ctx.text_edit_focused() {
+            return;
+        }
+        let events: Vec<(u8, bool)> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key { key, physical_key, pressed, repeat: false, modifiers } if !modifiers.any() => {
+                        Some((typing_note(*key, *physical_key)?, *pressed))
+                    }
+                    _ => None,
+                })
+                .collect()
+        });
+        for (offset, pressed) in events {
+            self.play(loopcraft_project::ROOT_KEY + offset, pressed, None);
+        }
+    }
+
+    /// The keys pressed this frame that the typing keyboard plays, by the name they are pressed
+    /// under: a shortcut with no modifier on one of those (L where Colemak prints it on the U
+    /// key) leaves it to the piano.
+    fn piano_keys(&self, ctx: &egui::Context) -> Vec<egui::Key> {
+        if !self.session.typing_keyboard || ctx.text_edit_focused() {
+            return Vec::new();
+        }
+        ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } if !modifiers.any() => typing_note(*key, *physical_key).map(|_| *key),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
     fn begin_frame(&mut self, ctx: &egui::Context) {
         self.now = ctx.input(|i| i.time);
         // The spectra are asked for by the analyser editors that are open (`plugin::spectrum`).
@@ -1266,6 +1887,7 @@ impl LoopcraftApp {
     /// One pass of the root window: the typing keyboard, then the window shell with the desk bar
     /// (the title bar under custom chrome, else the options bar) over the desk.
     fn frame(&mut self, ui: &mut egui::Ui) {
+<<<<<<< HEAD
         #[cfg(test)]
         tests_stack::diag_probe("frame");
         self.typing_keyboard(ui.ctx());
@@ -1282,6 +1904,68 @@ impl LoopcraftApp {
         // nothing twice.
         if !shown.dropped_files.is_empty() {
             dialogs::dropped_files(self, shown.dropped_files);
+=======
+        let ctx = ui.ctx().clone();
+        // Before anything is drawn: the theme's high contrast, reduce motion and scale as the
+        // preferences and the system's settings have them now. The workspace is first drawn once
+        // the system's first answer is in (or has been waited for a moment), and at the scale it
+        // brings: one that arrives in a pass takes from the next, which this pass was not
+        // measured for.
+        let rescaled = settings::follow(self, &ctx, false);
+        if settings::hold_workspace(self, &ctx, rescaled) {
+            return;
+        }
+        self.record_pass();
+        self.keyboards(&ctx);
+        self.midi_output();
+        self.record_audio();
+        let full = ui.max_rect();
+        let (bar, mut ws) = full.split_top_bottom_at_y(full.top() + t::TOOLBAR_H);
+        workspace::desk(ui.painter(), ws);
+        // First, as it is the first thing read: the keyboard walks the controls in the order they are laid out.
+        self.toolbar(ui, bar);
+        if self.session.view.browser {
+            // The browser, then its splitter: 6 points with a dark line down its right side.
+            let width = self.dock.browser_w.clamp(150.0, (ws.width() * 0.5).max(150.0));
+            let (side, rest) = ws.split_left_right_at_x(ws.left() + width);
+            let (side, split) = side.split_left_right_at_x(side.right() - 6.0);
+            ws = rest;
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(side));
+            self.focus.panel();
+            browser::show(self, &mut child, side);
+            let resp = widgets::hit(self, ui, "dock.browser", split, Sense::drag(), "Drag to resize the browser");
+            ui.painter().rect_filled(split, 0.0, t::WORKSPACE());
+            ui.painter().rect_filled(Rect::from_min_max(pos2(split.right() - 2.0, split.top()), split.max), 0.0, t::BORDER());
+            if resp.hovered() || resp.dragged() {
+                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if resp.dragged() {
+                self.dock.browser_w = width + resp.drag_delta().x;
+            }
+        }
+        self.dropped_files(&ctx);
+        // File > Exit run as a command from outside (`invoke` has seen to its own): it gets the
+        // question about unsaved changes too.
+        if std::mem::take(&mut self.session.view.tools.exit) && !self.quit {
+            self.invoke("file.exit");
+        }
+        if self.quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.windows(ui, ws);
+        self.finish_drag(&ctx);
+        self.show_prompt(&ctx);
+        self.show_confirm(&ctx);
+        if self.recovery {
+            self.autosave(&ctx);
+        }
+        self.show_about(&ctx);
+        self.resize_edges(&ctx, full);
+        self.focus.end(&ctx);
+        if let Some(request) = self.focus.wanted() {
+            self.synthetic.push(request);
+            ctx.request_repaint();
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
         }
         // Due screenshots are issued and the input this pass finished replies.
         self.control_pass_end(ui.ctx());
@@ -1355,6 +2039,47 @@ impl eframe::App for LoopcraftApp {
     }
 }
 
+/// The semitone above C5 that a key of the typing keyboard plays: `key` is the name the layout
+/// gives it, `physical` its place on a US keyboard (none for a key sent by name, from the control
+/// channel or a test: its name is its place). `None` for a key that plays nothing, and for a
+/// keypad digit that moves the cursor with Num Lock off (it has a digit's place).
+fn typing_note(key: egui::Key, physical: Option<egui::Key>) -> Option<u8> {
+    use egui::Key as K;
+    let moves = [K::ArrowDown, K::ArrowLeft, K::ArrowRight, K::ArrowUp, K::Home, K::End, K::PageUp, K::PageDown, K::Insert, K::Delete];
+    if moves.contains(&key) {
+        return None;
+    }
+    let key = physical.unwrap_or(key);
+    const KEYS: [(K, u8); 25] = [
+        (K::Z, 0),
+        (K::S, 1),
+        (K::X, 2),
+        (K::D, 3),
+        (K::C, 4),
+        (K::V, 5),
+        (K::G, 6),
+        (K::B, 7),
+        (K::H, 8),
+        (K::N, 9),
+        (K::J, 10),
+        (K::M, 11),
+        (K::Q, 12),
+        (K::Num2, 13),
+        (K::W, 14),
+        (K::Num3, 15),
+        (K::E, 16),
+        (K::R, 17),
+        (K::Num5, 18),
+        (K::T, 19),
+        (K::Num6, 20),
+        (K::Y, 21),
+        (K::Num7, 22),
+        (K::U, 23),
+        (K::I, 24),
+    ];
+    KEYS.iter().find(|(k, _)| *k == key).map(|&(_, offset)| offset)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1412,6 +2137,69 @@ mod tests {
         let mut notes: Vec<_> = project.patterns[0].notes.get(&project.channels[0].id).into_iter().flatten().map(|n| (n.start, n.key, n.len)).collect();
         notes.sort_unstable();
         notes
+    }
+
+    #[test]
+    fn the_typing_keyboard_maps_the_us_rows_and_ignores_every_other_key() {
+        use egui::Key as K;
+        let notes: Vec<_> =
+            [K::Z, K::S, K::X, K::M, K::Q, K::Num2, K::W, K::Y, K::Num7, K::U, K::I].into_iter().map(|key| typing_note(key, Some(key))).collect();
+        assert_eq!(notes, [0, 1, 2, 11, 12, 13, 14, 21, 22, 23, 24].map(Some));
+        for key in [K::A, K::F, K::K, K::L, K::O, K::P, K::Num1, K::Num4, K::Num8, K::Num0, K::Escape, K::Space, K::Enter, K::F1, K::Comma] {
+            assert_eq!((typing_note(key, Some(key)), typing_note(key, None)), (None, None), "{key:?} plays nothing");
+        }
+        // Keypad 2, 3, 6, 7 with Num Lock off move the cursor, though they are where digits are.
+        for (key, place) in [(K::ArrowDown, K::Num2), (K::PageDown, K::Num3), (K::ArrowRight, K::Num6), (K::Home, K::Num7), (K::Delete, K::Z)] {
+            assert_eq!(typing_note(key, Some(place)), None, "{key:?} plays nothing");
+        }
+        // A number-row key plays by its place whatever the layout prints on it (AZERTY's " on 3).
+        assert_eq!(typing_note(K::Num2, Some(K::Num2)), Some(13));
+        assert_eq!(typing_note(K::Quote, Some(K::Num3)), Some(15));
+    }
+
+    #[test]
+    fn the_typing_keyboard_plays_where_the_key_is_whatever_the_layout_prints_on_it() {
+        use egui::Key as K;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_| LoopcraftApp::new(Session::default()));
+        h.run_steps(3);
+        let strike = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, key: K, physical_key: Option<K>| {
+            let stroke = |pressed| egui::Event::Key { key, physical_key, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+            h.event(stroke(true));
+            h.run_steps(2);
+            let held: Vec<u8> = h.state().held.iter().map(|&(note, ..)| note).collect();
+            h.event(stroke(false));
+            h.run_steps(2);
+            assert!(h.state().held.is_empty(), "{key:?} let go ends its note");
+            held
+        };
+        let root = loopcraft_project::ROOT_KEY;
+        // QWERTY: the letter is the place.
+        assert_eq!(strike(&mut h, K::Z, Some(K::Z)), [root]);
+        assert_eq!(strike(&mut h, K::Y, Some(K::Y)), [root + 21]);
+        // QWERTZ prints Y bottom left and Z in the top row: the bottom-left key is still C5, the top-row one A6.
+        assert_eq!(strike(&mut h, K::Y, Some(K::Z)), [root]);
+        assert_eq!(strike(&mut h, K::Z, Some(K::Y)), [root + 21]);
+        // AZERTY prints A where Q is and W where Z is.
+        assert_eq!(strike(&mut h, K::A, Some(K::Q)), [root + 12]);
+        assert_eq!(strike(&mut h, K::W, Some(K::Z)), [root]);
+        // A key sent by name has no place: its name is taken. A key off the piano plays nothing.
+        assert_eq!(strike(&mut h, K::X, None), [root + 2]);
+        assert!(strike(&mut h, K::Q, Some(K::A)).is_empty());
+        assert!(strike(&mut h, K::A, None).is_empty());
+        // Keypad 2 with Num Lock off is Down, not C♯6.
+        assert!(strike(&mut h, K::ArrowDown, Some(K::Num2)).is_empty());
+
+        // Colemak prints L, Pattern / song mode's key, where U is: that key plays B6 and the mode stays.
+        let song = h.state().session.song_mode;
+        assert_eq!(strike(&mut h, K::L, Some(K::U)), [root + 23]);
+        assert_eq!(h.state().session.song_mode, song, "the piano key is not the shortcut");
+        // Where L is on a US keyboard it plays nothing, so it is the shortcut there.
+        assert!(strike(&mut h, K::L, Some(K::L)).is_empty());
+        assert_ne!(h.state().session.song_mode, song);
+        // With the typing keyboard off every key is a shortcut again.
+        h.state_mut().session.typing_keyboard = false;
+        assert!(strike(&mut h, K::L, Some(K::U)).is_empty());
+        assert_eq!(h.state().session.song_mode, song);
     }
 
     #[test]

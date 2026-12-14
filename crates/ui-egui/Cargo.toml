@@ -39,9 +39,13 @@ egui_kittest = { workspace = true, features = ["eframe", "wgpu"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 eframe = { workspace = true, features = ["links"] }
+<<<<<<< HEAD
 # The updater (`craft::update`) downloads and installs, and the native file panels
 # (`craft::dialogs`) show the system's choosers, which the browser cannot.
 craft = { workspace = true, features = ["update", "dialogs"] }
+=======
+craft-update = { git = "https://github.com/storytold/craft-libs", rev = "19c7739dcc45458722cb2c3767f0cf9ea3f9e568" }
+>>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # Unit tests need a Linux window backend without the desktop binary's feature unification.
