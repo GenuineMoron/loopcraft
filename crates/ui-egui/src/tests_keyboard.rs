@@ -25,9 +25,22 @@ fn press(rig: &mut Rig, modifiers: Modifiers, key: Key) {
     rig.frames(8);
 }
 
-/// Puts the keyboard on a control the way a screen reader does.
-fn focus(rig: &mut Rig, role: Role, label: &str) {
-    rig.h.get_by_role_and_label(role, label).focus();
+/// Whether `node` sits in the access group named `group` (a rack row, a mixer strip).
+fn within(node: &egui_kittest::kittest::AccessKitNode<'_>, group: &str) -> bool {
+    let mut up = node.parent();
+    while let Some(parent) = up {
+        if parent.role() == Role::Group && parent.label().as_deref() == Some(group) {
+            return true;
+        }
+        up = parent.parent();
+    }
+    false
+}
+
+/// Puts the keyboard on the control named `label` in the group `group`, the way a screen reader
+/// does.
+fn focus(rig: &mut Rig, role: Role, label: &str, group: &str) {
+    rig.h.get_by(|node| node.role() == role && node.label().as_deref() == Some(label) && within(node, group)).focus();
     rig.frames(3);
 }
 
@@ -36,11 +49,10 @@ fn at(rig: &Rig) -> String {
     rig.focused().unwrap_or_default()
 }
 
-/// Whether the switch of the first channel's row whose name ends in `, step <n>` is on, with its
-/// place in the row: the lane's own label leads the name, so only the step is matched.
+/// Whether step `n` of the first channel's row is on, with its place in the row.
 fn step(rig: &Rig, n: usize) -> (Option<usize>, Option<usize>, Option<Toggled>) {
-    let tail = format!(", step {n}");
-    let node = rig.h.get_by(|node| node.role() == Role::Switch && node.label().is_some_and(|label| label.starts_with("Kick") && label.ends_with(&tail)));
+    let name = format!("Step {n}");
+    let node = rig.h.get_by(|node| node.role() == Role::Switch && node.label().as_deref() == Some(name.as_str()) && within(node, "Kick, channel 1"));
     let node = node.accesskit_node();
     (node.position_in_set(), node.size_of_set(), node.toggled())
 }
@@ -67,7 +79,7 @@ fn the_rack_and_the_mixer_are_grids_and_a_row_is_two_tab_stops() {
     let mut rig = rig();
     let (none, shift, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND);
     // Tab from a row's controls goes to its steps: the rack's rows are two stops each.
-    focus(&mut rig, Role::Switch, "Kick, audible");
+    focus(&mut rig, Role::Switch, "Audible", "Kick, channel 1");
     press(&mut rig, none, Key::Tab);
     assert_eq!(at(&rig), "rack.0.step0");
     // Along the steps: Right a step, Ctrl+Right a beat; the step says where it is in its row.
@@ -97,7 +109,7 @@ fn the_rack_and_the_mixer_are_grids_and_a_row_is_two_tab_stops() {
 
     // The mixer: Left and Right are the same control of the next strip, to the last one, which is scrolled to.
     let last = rig.app().session.project.mixer.len() - 1;
-    focus(&mut rig, Role::Slider, "Insert 1, volume");
+    focus(&mut rig, Role::Slider, "Volume", "Insert 1");
     press(&mut rig, none, Key::ArrowLeft);
     assert_eq!(at(&rig), "mixer.0.volume");
     for _ in 0..last {
@@ -108,7 +120,7 @@ fn the_rack_and_the_mixer_are_grids_and_a_row_is_two_tab_stops() {
     let lane = rig.rect("mixer.scroll");
     assert!(lane.x_range().contains(rig.rect(&fader).center().x), "the strip came into sight: {lane:?}, {:?}", rig.rect(&fader));
     // Off the fader the arrows walk the strip up and down, and Left is the same control of the strip before.
-    focus(&mut rig, Role::Switch, &format!("Insert {last}, audible"));
+    focus(&mut rig, Role::Switch, "Audible", &format!("Insert {last}"));
     press(&mut rig, none, Key::ArrowUp);
     assert_eq!(at(&rig), format!("mixer.{last}.select"));
     press(&mut rig, none, Key::ArrowLeft);

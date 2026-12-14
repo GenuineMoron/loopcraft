@@ -783,7 +783,21 @@ fn curves() -> [(String, Value); 4] {
 /// edit and the app applies it through `options.shortcut`, which also frees the combination from
 /// the command or script that held it.
 fn keyboard_page(app: &mut LoopcraftApp, ui: &mut Ui) {
-    let options = Options::default().with(|o| o.backspace_clears = true);
+    let options = Options::default().with(|o| {
+        o.backspace_clears = true;
+        // Tab, Shift+Tab and Escape take the keyboard off the piano roll's grid: no grid command
+        // can have them, and the page says why.
+        o.accept = Some(Box::new(|def, binding| {
+            if !loopcraft_engine::gridkeys::on_grid(&def.command.id) {
+                return Ok(());
+            }
+            let pressed = binding.trigger.chord.to_egui_shortcut();
+            match loopcraft_engine::gridkeys::reserved(&control::format_shortcut(pressed.modifiers, pressed.logical_key)) {
+                Some(why) => Err(why.to_string()),
+                None => Ok(()),
+            }
+        }));
+    });
     // The page reads the app's keymap while its state is the app's too: the state is lent out for the pass.
     let mut state = std::mem::take(&mut app.settings.shortcuts);
     let out = ShortcutsPage::new(app.keymap()).options(&options).automation_key("settings.keyboard").show(ui, &mut state);

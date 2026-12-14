@@ -288,40 +288,26 @@ fn command_def(command: &loopcraft_engine::Command, platform: Platform) -> Comma
     }
 }
 
-/// What a shortcut of the user's script `name` runs: `script.run` with the script's name.
-fn script_command(name: &str) -> CommandRef {
-    CommandRef::with_params("script.run", json!({"name": name}))
-}
-
-/// One of the user's scripts as the keymap knows it: under Tools ▸ Scripts, with no shortcut
-/// until the user gives it one.
-fn script_def(name: &str) -> CommandDef {
-    CommandDef::new(script_command(name), name, Scope::app()).with_path(vec!["Tools".to_string(), "Scripts".to_string()])
-}
-
-/// Every command the keymap and the app catalog know: the engine's, then the user's scripts (the
-/// ones in the scripts folder and the ones the preferences bind a shortcut to).
-fn catalog_defs(prefs: &prefs::Prefs, platform: Platform) -> Vec<CommandDef> {
-    let mut scripts: std::collections::BTreeSet<String> = loopcraft_engine::scripts::names().into_iter().collect();
-    scripts.extend(prefs.script_shortcuts.keys().cloned());
-    COMMANDS.iter().map(|c| command_def(c, platform)).chain(scripts.iter().map(|name| script_def(name))).collect()
+/// Every command the keymap and the app catalog know: the engine's, then the user's `scripts`
+/// ([`scripts::Listed`]).
+fn catalog_defs(scripts: &[String], platform: Platform) -> Vec<CommandDef> {
+    COMMANDS.iter().map(|c| command_def(c, platform)).chain(scripts::defs(scripts)).collect()
 }
 
 /// The user's shortcuts (the preferences' `shortcuts`, which keep only what differs from a
 /// command's own, and `script_shortcuts`, by script name) as keymap overrides. An empty one is no
 /// shortcut; one the keymap cannot read is left to the command's own.
 fn shortcut_overrides(prefs: &prefs::Prefs, platform: Platform) -> Overrides {
-    let commands = prefs.shortcuts.iter().map(|(id, text)| (id.clone(), scope_of(id), text));
-    let scripts = prefs.script_shortcuts.iter().map(|(name, text)| (script_command(name).key(), Scope::app(), text));
     let mut overrides = Overrides::new();
-    for (key, home, text) in commands.chain(scripts) {
+    for (id, text) in &prefs.shortcuts {
         let texts = match binding_of(text, platform) {
-            Some(binding) => vec![binding.text(&home)],
+            Some(binding) => vec![binding.text(&scope_of(id))],
             None if text.trim().is_empty() => Vec::new(),
             None => continue,
         };
-        overrides.insert(key, texts);
+        overrides.insert(id.clone(), texts);
     }
+    scripts::bind(&prefs.script_shortcuts, platform, &mut overrides);
     overrides
 }
 
@@ -393,9 +379,10 @@ pub struct LoopcraftApp {
     keymap: Keymap,
     /// The same commands as the runtime's app catalog; `None` only if the catalog refused them.
     catalog: Option<AppCatalog>,
-    /// The preferences revision the scripts in the keymap and the catalog were listed at, and the
-    /// catalog's generation (it changes with every listing).
-    listed: (u64, u64),
+    /// The user's scripts the keymap and the catalog list.
+    scripts: scripts::Listed,
+    /// The catalog's generation: it changes with every listing.
+    generation: u64,
     /// The commands' states as the menus and keys show them, handed to the runtime every frame.
     commands: Tracked<CommandStates>,
     /// The app's services (files, jobs), the same `Arc` every frame until a service is switched.
@@ -489,8 +476,10 @@ impl LoopcraftApp {
         rig::scratch_data();
         let platform = Platform::current();
         let prefs = prefs::stored();
-        let listed = (prefs::revision(), 1);
-        let (keymap, catalog, status) = command_tables(catalog_defs(&prefs, platform), listed.1, &prefs, platform);
+        let mut scripts = scripts::Listed::default();
+        scripts.refresh(false, 0.0);
+        let generation = 1;
+        let (keymap, catalog, status) = command_tables(catalog_defs(scripts.names(), platform), generation, &prefs, platform);
         let desk = dock::Desk::from_view(&session.view);
         let app = craft::host::AppInfo { id: "loopcraft", name: "LoopCraft", version: env!("CARGO_PKG_VERSION") };
         LoopcraftApp {
@@ -521,7 +510,8 @@ impl LoopcraftApp {
             bent: None,
             keymap,
             catalog,
-            listed,
+            scripts,
+            generation,
             commands: Tracked::default(),
             host: Arc::new(craft::host::Host::builder(app).build()),
             #[cfg(not(target_arch = "wasm32"))]
@@ -624,9 +614,10 @@ impl LoopcraftApp {
             let prefs = self.session.prefs();
             // The preferences are the one store of the bindings (`options.shortcut` writes them,
             // from the shortcuts page, the CLI and the control channel alike): the keymap takes
-            // them as it is handed over. A change to them lists the scripts again, so a script
-            // given its first shortcut is a command the keymap knows.
-            if prefs::revision() != self.listed.0 {
+            // them as it is handed over. The scripts are listed again when they may have changed
+            // ([`scripts::Listed::refresh`]), so a script given its first shortcut is a command the
+            // keymap knows.
+            if self.scripts.refresh(self.session.view.settings == Some(prefs::Tab::Keyboard), self.now) {
                 self.list_commands(&prefs, platform);
             }
             self.keymap.set_overrides(shortcut_overrides(&prefs, platform));
@@ -698,12 +689,12 @@ impl LoopcraftApp {
         &mut self.keymap
     }
 
-    /// Lists the engine's commands and the user's scripts in the keymap and the app catalog again:
-    /// after a script is saved, renamed or deleted, and whenever the preferences change.
-    pub(crate) fn list_commands(&mut self, prefs: &prefs::Prefs, platform: Platform) {
-        let generation = self.listed.1 + 1;
-        let (keymap, catalog, status) = command_tables(catalog_defs(prefs, platform), generation, prefs, platform);
-        (self.keymap, self.catalog, self.listed) = (keymap, catalog, (prefs::revision(), generation));
+    /// Lists the engine's commands and the user's scripts in the keymap and the app catalog again,
+    /// when the scripts listed changed.
+    fn list_commands(&mut self, prefs: &prefs::Prefs, platform: Platform) {
+        self.generation += 1;
+        let (keymap, catalog, status) = command_tables(catalog_defs(self.scripts.names(), platform), self.generation, prefs, platform);
+        (self.keymap, self.catalog) = (keymap, catalog);
         if !status.is_empty() {
             self.status = status;
         }
@@ -950,6 +941,9 @@ impl LoopcraftApp {
                 if let Some(target) = added {
                     self.open_plugin(target);
                 }
+                if id == "script.save" {
+                    self.scripts.stale();
+                }
                 // What a MIDI import left out of the file is said, however it was started (the
                 // dialog, a drop, a one-part file the dialog imports at once, or after the question
                 // about unsaved work).
@@ -986,10 +980,9 @@ impl LoopcraftApp {
             return;
         }
         let params = if fired.command.params.is_object() { fired.command.params.clone() } else { json!({}) };
-        // A script's shortcut: run as Tools ▸ Scripts runs it, a failure shown in the Script output window.
-        if fired.command.id == "script.run"
-            && let Some(name) = params.get("name").and_then(Value::as_str)
-        {
+        // One of the user's scripts, by its key or its Tools ▸ Scripts row, a failure shown in the
+        // Script output window.
+        if let Some(name) = scripts::named(&fired.command) {
             scripts::run(self, name);
             return;
         }

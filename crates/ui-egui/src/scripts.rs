@@ -401,6 +401,12 @@ impl Listed {
         &self.names
     }
 
+    /// Has the scripts read again at the next [`Self::refresh`]: one was saved, so Tools ▸ Scripts
+    /// lists a row the keymap must know.
+    pub(crate) fn stale(&mut self) {
+        self.read = None;
+    }
+
     /// Reads the scripts again when it is time to (`keyboard`: the Keyboard tab is open, `now`:
     /// the frame's clock); whether the list changed, so that the keymap is built again.
     pub(crate) fn refresh(&mut self, keyboard: bool, now: f64) -> bool {

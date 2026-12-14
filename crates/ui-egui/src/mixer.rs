@@ -432,7 +432,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     // To a screen reader a strip is a group named by its track, and its controls are named by what they are within
     // it: `Volume` in `Insert 3`. `ChannelStrip` publishes that group, named by its `name`.
     let channel_strip = widgets::built_apart(|| {
-        ChannelStrip::new(format!("Mixer track {number}"), name.clone())
+        ChannelStrip::new(name.clone(), name.clone())
             .automation_key(format!("mixer.{i}"))
             .layout(StripLayout::Desk)
             .width(width)
