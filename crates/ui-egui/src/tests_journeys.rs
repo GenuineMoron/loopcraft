@@ -269,8 +269,12 @@ fn journey_2_a_melody_in_the_piano_roll_and_back_through_the_history() {
 
     // F7: the piano roll, on that channel. A point a tick, key 84 in the top row.
     rig.key("F7");
-    let (grid, row) = (rig.rect("piano.grid"), rig.app().session.view.piano.key_height);
-    let at = move |tick: f32, key: f32| pos2(grid.left() + tick, grid.top() + (84.5 - key) * row);
+    let (c5, c6) = (rig.rect("piano.keys.key60"), rig.rect("piano.keys.key72"));
+    let row = (c5.center().y - c6.center().y) / 12.0;
+    let (scroll, px) = (rig.app().piano.scroll(), rig.app().piano.px_per_tick());
+    // The grid begins at the gutter's right edge, on the view's time axis; the rows are spaced as the gutter's two Cs
+    // an octave apart, and key 60's row is the reference for the rest.
+    let at = move |tick: f32, key: f32| pos2(c5.right() + (tick - scroll) * px, c5.center().y - (key - 60.0) * row);
     // The pencil: a click is a note on the grid; with Alt, off it.
     rig.click_at(at(3.0, 60.0), json!({}));
     rig.click_at(at(99.0, 62.0), json!({}));
@@ -308,7 +312,7 @@ fn journey_2_a_melody_in_the_piano_roll_and_back_through_the_history() {
 
     // The lane under the grid: a note's stem dragged down is a softer note.
     let lane = rig.rect("piano.lane");
-    let stem = pos2(grid.left() + 97.0, lane.bottom() - notes(&rig)[0].3 * lane.height());
+    let stem = pos2(at(97.0, 60.0).x, lane.bottom() - notes(&rig)[0].3 * lane.height());
     rig.drag(stem, pos2(stem.x, lane.bottom() - lane.height() * 0.25));
     let vel = notes(&rig)[0].3;
     assert!((0.15..0.35).contains(&vel) && notes(&rig)[1].3 > 0.7, "{vel}");
@@ -426,7 +430,7 @@ fn journey_3_mixing_routing_effects_presets_sidechain_and_automation() {
     rig.key("Escape");
     assert!(rig.app().plugin_windows.is_empty());
     // In the playlist a click on the clip is a point there.
-    let clip = rig.rect(&format!("playlist.clip{bars}"));
+    let clip = rig.rect(&format!("playlist.clip.{bars}"));
     rig.click_at(pos2(clip.center().x, clip.top() + clip.height() * 0.3), json!({}));
     assert!(points(&rig).len() == 3 && points(&rig)[1].1 > dark, "{:?}", points(&rig));
     // A double-click opens the editor (and adds nothing); the line tool lays a ramp from open to shut.
@@ -542,22 +546,22 @@ fn journey_4_audio_from_the_browser_to_an_exported_file() {
     assert!(!rig.app().session.view.browser);
 
     // The handles: a fade in and out dragged along the clip, the gain dragged down (4 pixels a decibel).
-    let shown = rig.rect("playlist.clip0");
+    let shown = rig.rect("playlist.clip.0");
     let per_tick = shown.width() / clip.len as f32;
-    let handle = rig.rect("playlist.clip0.fadeIn").center();
+    let handle = rig.rect("playlist.clip.0.fadeIn").center();
     rig.drag(handle, handle + egui::vec2(96.0 * per_tick, 0.0));
-    let handle = rig.rect("playlist.clip0.fadeOut").center();
+    let handle = rig.rect("playlist.clip.0.fadeOut").center();
     rig.drag(handle, handle - egui::vec2(96.0 * per_tick, 0.0));
-    let handle = rig.rect("playlist.clip0.gain").center();
+    let handle = rig.rect("playlist.clip.0.gain").center();
     rig.drag(handle, handle + egui::vec2(0.0, 24.0));
     let clip = audio(&rig, 0);
     assert!((80..=112).contains(&clip.audio.fade_in) && (80..=112).contains(&clip.audio.fade_out), "{:?}", clip.audio);
     assert!((-6.5..=-5.5).contains(&clip.audio.gain), "{}", clip.audio.gain);
-    rig.double_click("playlist.clip0.gain");
+    rig.double_click("playlist.clip.0.gain");
     assert_eq!(audio(&rig, 0).audio.gain, 0.0, "a double-click on the gain handle is 0 dB");
     // The clip's menu has the gain and the fades' curve too, each in a submenu.
     for (submenu, item) in [("gain", "gain-6"), ("fadeCurve", "curveSCurve")] {
-        for id in ["playlist.clip0.menu".to_string(), format!("playlist.menu.{submenu}"), format!("playlist.menu.{item}")] {
+        for id in ["playlist.clip.0.menu".to_string(), format!("playlist.menu.{submenu}"), format!("playlist.menu.{item}")] {
             rig.click(&id);
         }
     }
@@ -568,14 +572,14 @@ fn journey_4_audio_from_the_browser_to_an_exported_file() {
         "{}",
         rig.app().status
     );
-    rig.double_click("playlist.clip0.gain");
+    rig.double_click("playlist.clip.0.gain");
 
     // A second clip of the sound (the menu's Duplicate), dragged back over the first, and Ctrl+F:
     // the first fades out and the second in over the overlap.
-    rig.click("playlist.clip0.menu");
+    rig.click("playlist.clip.0.menu");
     rig.click("playlist.menu.duplicate");
     assert_eq!((audio(&rig, 1).start, audio(&rig, 1).source.clone()), (clip.len, clip.source.clone()));
-    let second = rig.rect("playlist.clip1");
+    let second = rig.rect("playlist.clip.1");
     let hold = pos2(second.center().x, second.bottom() - 6.0);
     rig.drag(hold, hold - egui::vec2(96.0 * per_tick, 0.0));
     let start = audio(&rig, 1).start;
@@ -585,7 +589,7 @@ fn journey_4_audio_from_the_browser_to_an_exported_file() {
     assert_eq!((a.audio.fade_out, b.audio.fade_in), (clip.len - start, clip.len - start), "{}", rig.app().status);
 
     // Shift+drag on a clip's end stretches it: longer, the same audio.
-    let second = rig.rect("playlist.clip1");
+    let second = rig.rect("playlist.clip.1");
     let end = pos2(second.right() - 1.0, second.bottom() - 6.0);
     rig.send("ui.drag", json!({"from": [end.x, end.y], "to": [end.x + 96.0 * per_tick, end.y], "shift": true}));
     let b = audio(&rig, 1);
@@ -596,7 +600,7 @@ fn journey_4_audio_from_the_browser_to_an_exported_file() {
     let ruler = rig.rect("playlist.ruler");
     rig.click_at(pos2(rig.rect("playlist.grid").left() + 96.0 * per_tick + 1.0, ruler.center().y), json!({}));
     assert_eq!(rig.app().transport.tick, 96.0);
-    let first = rig.rect("playlist.clip0");
+    let first = rig.rect("playlist.clip.0");
     rig.click_at(pos2(first.left() + 6.0, first.bottom() - 6.0), json!({}));
     assert_eq!(rig.app().playlist.selected, [0]);
     chord(&mut rig, "ctrl", "E");
@@ -628,7 +632,7 @@ fn journey_4_audio_from_the_browser_to_an_exported_file() {
     // Consolidate to audio, from the clip's menu: the dialog, a render in the background, and
     // the clip plays the new file.
     let before = rig.app().session.project.clips.len();
-    rig.click("playlist.clip1.menu");
+    rig.click("playlist.clip.1.menu");
     rig.click("playlist.menu.consolidate");
     rig.click("piano.dialog.go");
     finish_jobs(&mut rig);
@@ -1071,7 +1075,7 @@ fn layout_faults(rig: &Rig, size: egui::Vec2) -> Vec<String> {
             "pianoRoll",
             view.piano_roll,
             &["piano.tool.", "piano.channel", "piano.scale.", "piano.ghosts", "piano.stamp", "piano.view", "piano.tools"][..],
-            "piano.grid",
+            "piano",
         ),
     ];
     for ((panel, open, strip, body), floats) in panels.into_iter().zip(floats) {
