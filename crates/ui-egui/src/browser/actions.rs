@@ -28,7 +28,7 @@ const PROCESS: &str = "Process…";
 /// The most rows Back remembers.
 pub(super) const MAX_BACK: usize = 64;
 /// Every section of the tree, by its key in `Browser::closed`: Collapse all closes them all.
-const SECTIONS: [&str; 10] = ["project", "patterns", "history", "channels", "plugins", "generators", "effects", "presets", "files", "favorites"];
+const SECTIONS: [&str; 11] = ["project", "patterns", "automation", "history", "channels", "plugins", "generators", "effects", "presets", "files", "favorites"];
 
 /// Whether the platform has folders to show files in and to write files into: the web build has
 /// none, so its menus leave out Show in file manager and Process….
@@ -188,8 +188,9 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &Ui, node: &Node, act: Act) {
         _ => !open,
     };
     let under = |dir: &str, path: &str| Path::new(dir).starts_with(path);
-    if let (Act::Menu(STAR | UNSTAR), Some((param, key))) = (act, node.star()) {
-        app.exec("browser.favorite", json!({param: key}));
+    if let (Act::Menu(STAR | UNSTAR), Some(star)) = (act, node.star()) {
+        let (command, params) = star.toggle();
+        app.exec(command, params);
         return;
     }
     match (&node.kind, act) {

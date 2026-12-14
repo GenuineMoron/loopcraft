@@ -6,11 +6,12 @@ use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
 use craft::ui::display::Divider;
-use craft::ui::list::{List, ListRow};
+use craft::ui::list::{List, ListRow, RowEvent, TrailingFace, TrailingPart};
 use craft::ui::menu::{Menu, MenuItem};
-use craft::ui::primitives::StrokeWidth;
+use craft::ui::primitives::{IconSpec, StrokeWidth};
 use craft::ui::style::DataColor;
 use egui::{Color32, Ui};
+use loopcraft_engine::prefs;
 use loopcraft_project::Project;
 use serde_json::json;
 
@@ -123,15 +124,34 @@ fn arrangements(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     });
 }
 
+/// The key at the end of a pattern's row that opens the pattern for editing.
+const OPEN: TrailingPart = TrailingPart::new(0);
+
+/// The hints of a picker row and of its open key, `piano` when the user always wants the piano roll
+/// (see [`super::open_pattern`]). The row's gesture to open comes first, so that a narrow hint bar
+/// still shows it and what it does.
+fn open_hints(piano: bool) -> (&'static str, &'static str) {
+    if piano {
+        ("Pattern: double-click (or Enter) to open it in the piano roll, click (or Space) to select it for placing", "Open for editing in the piano roll")
+    } else {
+        (
+            "Pattern: double-click (or Enter) to open its editor, click (or Space) to select it for placing",
+            "Open for editing: in the channel rack when it is only steps, else in the piano roll",
+        )
+    }
+}
+
 /// The pattern picker: a row per pattern, then one per automation clip, each with its colour as a stripe.
 /// A pick makes the pattern the one a click on the grid places (`pattern.select`), or an automation clip
-/// the source of those clicks.
+/// the source of those clicks. A pattern's row opens it for editing on a double-click or Enter, as does
+/// the key at its end (`playlist.pattern<i>.open`).
 pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     // (An automation clip that went away can no longer be the source.)
     app.playlist.source = app.playlist.source.filter(|i| *i < project.automation.len());
     let rows: Vec<Source> = (0..project.patterns.len()).map(Source::Pattern).chain((0..project.automation.len()).map(Source::Automation)).collect();
     let current = app.playlist.source.map_or(Source::Pattern(app.session.pattern), Source::Automation);
     let colour = |[r, g, b]: [u8; 3]| DataColor::new(Color32::from_rgb(r, g, b));
+    let (row_hint, key_hint) = open_hints(prefs::always_piano_roll());
     let events = List::new("Patterns")
         .select(SelectMode::Single)
         .selection(Bind::given(Selection::single(current)))
@@ -141,8 +161,10 @@ pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
                 let pattern = project.patterns.get(i);
                 ListRow::new(pattern.map_or_else(|| "?".to_owned(), |p| p.name.clone()))
                     .stripe(colour(pattern.map_or([90, 90, 90], |p| p.color)), StrokeWidth::Thick)
-                    .tooltip("Pattern: click to select it, then click the grid to place it")
+                    .tooltip(row_hint)
                     .automation_key(format!("playlist.pattern{i}"))
+                    .trailing_part(OPEN, TrailingFace::Icon(IconSpec::svg(Icon::Draw.id())), key_hint)
+                    .trailing_key(format!("playlist.pattern{i}.open"))
             }
             Source::Automation(i) => {
                 let clip = project.automation.get(i);
@@ -153,12 +175,15 @@ pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
             }
         })
         .events;
-    let (mut chosen, mut removed) = (None, None);
+    let (mut chosen, mut removed, mut opened) = (None, None, None);
     for event in events {
         match event {
             CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => chosen = keys.last().copied().or(chosen),
             CollectionEvent::Selection { change: SelectionChange::Toggle(key), .. } => chosen = Some(key),
-            // A click on the row that already is the pick, and Enter or a double click, pick it again.
+            // Enter or a double click on a pattern, or its open key, opens it for editing.
+            CollectionEvent::Activate(Source::Pattern(i)) => opened = Some(i),
+            CollectionEvent::Item(Source::Pattern(i), RowEvent::Trailing { part, .. }) if part == OPEN => opened = Some(i),
+            // A click on the row that already is the pick, and Enter or a double click on an automation clip, pick it again.
             CollectionEvent::Picked { key, .. } | CollectionEvent::Activate(key) => chosen = Some(key),
             CollectionEvent::ContextMenu(request) => {
                 if let Source::Automation(i) = request.key {
@@ -178,5 +203,8 @@ pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     }
     if let Some(i) = removed {
         app.exec("automation.remove", json!({"automation": i}));
+    }
+    if let Some(i) = opened {
+        super::open_pattern(app, project, i);
     }
 }
