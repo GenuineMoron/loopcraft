@@ -838,7 +838,8 @@ mod tests {
         rig.click(&key);
         press(rig, "A", &["ctrl"]);
         rig.text(&value.to_string());
-        rig.key("Enter");
+        // Tab leaves the field with its value; Enter would also be the dialog's OK.
+        rig.key("Tab");
     }
 
     /// The control `key`, which must be on screen.

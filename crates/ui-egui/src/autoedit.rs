@@ -202,6 +202,9 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
 
     // What the line reported: a selection change first, since a drag of a key it picks moves the selection it makes.
     let events = lane.events;
+    if let Some((_, edit)) = &events.line {
+        eprintln!("DIAG the_editor_draws_bends_selects_and_types_levels: line edit {edit:?}");
+    }
     if let Some(now) = events.line_select.and_then(|(_, change)| selection(&selected, change)) {
         app.exec("automation.edit", json!({"select": now}));
     }
@@ -472,6 +475,7 @@ mod tests {
     impl Clip {
         fn of(rig: &Rig) -> Clip {
             let clip = rig.rect("playlist.clip.0");
+            eprintln!("DIAG the_playlist_bends_curves_opens_point_menus_and_the_editor: clip {clip:?} keys {:?}", rig.keys("playlist.clip"));
             let [first, second] = ["kf.0", "kf.1"].map(|key| rig.rect(&format!("playlist.clip0.curve.{key}")).center());
             Clip { left: clip.left(), per_tick: clip.width() / 768.0, low: first.y, per_level: (second.y - first.y) / 0.6 }
         }

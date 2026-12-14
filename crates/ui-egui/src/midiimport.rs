@@ -311,14 +311,7 @@ mod tests {
         // The pointer rests on the row it clicked, which is where the hint bar reads its hint.
         rig.send("ui.move", json!({"id": file}));
         rig.frames(2);
-        eprintln!(
-            "DIAG the_menu_item_opens_the_dialog_and_import_does_what_it_is_set_to: row {:?} hint node {:?} hovered {:?} info {:?}",
-            rig.rect(&file),
-            rig.value("hint"),
-            craft::ui::contract::tooltip::hovered_hint(&rig.h.ctx),
-            rig.app().browser.info
-        );
-        assert_eq!(rig.app().hint(&rig.h.ctx), summary);
+        assert_eq!(rig.value("hint"), Some(summary));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -42,13 +42,6 @@ fn alt_wheel_sets_a_tracks_height_one_undo_step_a_turn_and_a_short_track_keeps_o
 
     // The menu key opens the track's menu, whose heights are the named ones.
     rig.click("playlist.track1.more");
-    eprintln!(
-        "DIAG alt_wheel_sets_a_tracks_height_one_undo_step_a_turn_and_a_short_track_keeps_one_line: menu {:?} more {:?} color {:?} keys {:?}",
-        rig.app().playlist.track_menu.map(|m| (m.track, m.colour)),
-        rig.rect("playlist.track1.more"),
-        rig.rect("playlist.track1.color"),
-        rig.keys("playlist.track1.").into_iter().filter(|k| !k.starts_with("playlist.track1.arm")).collect::<Vec<_>>()
-    );
     rig.click("playlist.track1.menu.height");
     rig.click("playlist.track1.menu.large");
     assert_eq!(heights(&rig)[1], 80.0);
