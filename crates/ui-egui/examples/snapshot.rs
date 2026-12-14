@@ -148,7 +148,8 @@ fn run() -> Result<(), String> {
     let files: Arc<dyn craft::host::Files> = Arc::new(ScriptedFiles::new());
     let mut harness = Harness::builder().with_size(egui::vec2(size.0, size.1)).with_pixels_per_point(scale).wgpu().build_eframe(move |cc| {
         WindowHost::of(&cc.egui_ctx).keep_access_tree();
-        let app = match LoopcraftApp::new(session).install(cc) {
+        // No system to follow: a snapshot looks the same on every machine.
+        let app = match LoopcraftApp::new(session).install(cc, loopcraft_ui_egui::SystemReader::unwatched()) {
             Ok(app) => app.with_custom_chrome(),
             Err(e) => fail(&format!("the framework does not install: {e}")),
         };

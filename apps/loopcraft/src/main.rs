@@ -74,10 +74,22 @@ fn main() -> eframe::Result {
         }
         std::process::exit(i32::from(failed));
     }
+    let interactive = launch_profile::is_interactive(&argv);
     let launch = match launch_profile::prepare_launch(build_flavor::COMPILED, argv) {
         Ok(launch) => launch,
         Err(error) => {
             eprintln!("LoopCraft launch profile: {error}");
+            // The release build has no console on Windows: without a message box it would just vanish.
+            // A plugin scan started by the app itself must not wait on a box nobody asked for.
+            if interactive {
+                // PLAN: craft::dialogs::show_blocking(Message) shows a native message box before any event loop runs (framework item).
+                craft::dialogs::show_blocking(craft::dialogs::Message {
+                    level: craft::dialogs::MessageLevel::Error,
+                    title: "LoopCraft cannot start".into(),
+                    description: launch_profile::failure_message(&error),
+                    buttons: craft::dialogs::MessageButtons::Ok,
+                });
+            }
             std::process::exit(1);
         }
     };
@@ -190,7 +202,12 @@ fn main() -> eframe::Result {
                 let ctx = cc.egui_ctx.clone();
                 craft::host::Wake::new(move || ctx.request_repaint())
             };
-            let mut app = LoopcraftApp::new(session).install(cc)?.with_recovery();
+            // The system's contrast, text size and motion, which the preferences left unset follow.
+            let system = {
+                let ctx = cc.egui_ctx.clone();
+                loopcraft_ui_egui::SystemReader::start(move || ctx.request_repaint())
+            };
+            let mut app = LoopcraftApp::new(session).install(cc, system)?.with_recovery();
             let (wake_in, wake_out) = (wake.clone(), wake.clone());
             app.attach_audio_recorder(Box::new(audio_in::CpalIn::new(input).with_waker(move || wake_in.wake())));
             app.attach_audio_settings(Box::new(audio.with_waker(move || wake_out.wake())));

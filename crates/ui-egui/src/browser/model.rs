@@ -7,7 +7,7 @@ use std::path::Path;
 
 use craft::behavior::{DisplayOrder, ItemSource};
 use loopcraft_engine::{library, presets, userpresets};
-use loopcraft_project::PluginKind;
+use loopcraft_project::{PluginKind, Project};
 use serde_json::{Value, json};
 
 use super::Browser;
@@ -57,6 +57,8 @@ pub(crate) enum Section {
     Project,
     /// The patterns, and MIDI files on disk.
     Patterns,
+    /// The automation clips.
+    Automation,
     /// The undo history.
     History,
     /// The channels.
@@ -141,23 +143,52 @@ pub(crate) enum Act {
     Menu(&'static str),
 }
 
+/// Where a row's star is kept.
+#[derive(Clone, Copy)]
+pub(crate) enum Star<'a> {
+    /// In the user's favourites, as `browser.favorite` names it: a file by its `path`, an
+    /// instrument, an effect or a preset as an `item`.
+    Library(&'static str, &'a str),
+    /// In the project, on the automation clip of this index: the star goes where the clip goes.
+    Clip(usize),
+}
+
+impl Star<'_> {
+    /// The command that stars the row, or takes its star off.
+    pub(crate) fn toggle(self) -> (&'static str, Value) {
+        match self {
+            Star::Library(param, key) => ("browser.favorite", json!({param: key})),
+            Star::Clip(automation) => ("automation.favorite", json!({"automation": automation})),
+        }
+    }
+
+    /// Whether the row is starred: `favorites` are the files starred, `items` the rest.
+    pub(crate) fn on(self, project: &Project, favorites: &[String], items: &[String]) -> bool {
+        match self {
+            Star::Library("path", path) => favorites.iter().any(|f| f == path),
+            Star::Library(_, item) => items.iter().any(|f| f == item),
+            Star::Clip(i) => project.automation.get(i).is_some_and(|clip| clip.favorite),
+        }
+    }
+}
+
 impl Node {
     /// What the user's tags are kept by: a file's path, any other row's id.
     pub(crate) fn key(&self) -> &str {
         if let Kind::File(path, _) = &self.kind { path } else { &self.id }
     }
 
-    /// How `browser.favorite` names the row, for a row that can be starred: a file by its `path`,
-    /// an instrument, an effect or a preset as an `item`.
-    pub(crate) fn star(&self) -> Option<(&'static str, &str)> {
+    /// How the row is starred, for a row that can be.
+    pub(crate) fn star(&self) -> Option<Star<'_>> {
         match &self.kind {
-            Kind::File(path, _) => Some(("path", path)),
-            Kind::Run { command: "channel.add" | "mixer.addEffect" | "preset.apply", .. } => Some(("item", &self.id)),
+            Kind::File(path, _) => Some(Star::Library("path", path)),
+            Kind::Run { command: "channel.add" | "mixer.addEffect" | "preset.apply", .. } => Some(Star::Library("item", &self.id)),
+            Kind::Run { command: "automation.edit", params, .. } => params["automation"].as_u64().map(|i| Star::Clip(i as usize)),
             _ => None,
         }
     }
 
-    /// Whether the row is a thing the user can tag: a file, a pattern, a channel, a plugin or a preset (no step of the history).
+    /// Whether the row is a thing the user can tag: a file, a pattern, an automation clip, a channel, a plugin or a preset (no step of the history).
     pub(crate) fn taggable(&self) -> bool {
         matches!(&self.kind, Kind::File(..)) || matches!(&self.kind, Kind::Run { command, .. } if *command != "edit.step")
     }
@@ -171,6 +202,7 @@ impl Node {
             Kind::File(path, _) => path,
             Kind::Run { command, .. } => match *command {
                 "pattern.select" => "Pattern: click to select it, or drag it onto the playlist",
+                "automation.edit" => "Automation clip: click to edit its curve, or drag it onto the playlist",
                 "channel.select" => "Channel: click to select it",
                 "edit.step" => "History: click to go back or forward to this step",
                 "channel.add" => "Instrument: click to add it as a channel, or drag it onto the channel rack",
@@ -184,7 +216,7 @@ impl Node {
     }
 
     /// What dragging the row out of the browser carries: an audio file, a SoundFont or a MIDI
-    /// file, a plugin or a pattern. The other rows stay where they are.
+    /// file, a plugin, a pattern or an automation clip. The other rows stay where they are.
     pub(crate) fn payload(&self) -> Option<DragPayload> {
         match &self.kind {
             Kind::File(path, kind) if matches!(kind.as_str(), "audio" | "soundfont" | "midi") => Some(DragPayload::File(path.clone(), kind.clone())),
@@ -192,6 +224,7 @@ impl Node {
                 params["kind"].as_str().and_then(PluginKind::from_id).map(DragPayload::Plugin)
             }
             Kind::Run { command: "pattern.select", params, .. } => params["pattern"].as_u64().map(|i| DragPayload::Pattern(i as usize)),
+            Kind::Run { command: "automation.edit", params, .. } => params["automation"].as_u64().map(|i| DragPayload::Automation(i as usize)),
             _ => None,
         }
     }
@@ -372,7 +405,8 @@ pub(crate) fn build(app: &LoopcraftApp, browser: &Browser) -> Tree {
 }
 
 /// The Favourites tab: the files starred, then the instruments, effects and presets, in the
-/// order they were starred, each as the other tabs show it.
+/// order they were starred, then the open project's starred automation clips, each as the other
+/// tabs show it.
 fn starred(app: &LoopcraftApp, browser: &Browser, favorites: &[String]) -> Tree {
     let mut tree = Tree::new(browser, &[]);
     for path in favorites {
@@ -381,12 +415,20 @@ fn starred(app: &LoopcraftApp, browser: &Browser, favorites: &[String]) -> Tree 
     // Everything there is, every section open, as the place to find the rest in.
     let mut everything = nodes(app, browser, Tab::All, &[], &[]).nodes;
     for item in library::favorite_items() {
-        if let Some(at) = everything.iter().position(|node| node.id == item && node.star().is_some()) {
+        if let Some(at) = everything.iter().position(|node| node.id == item && matches!(node.star(), Some(Star::Library(..)))) {
             tree.nodes.push(Node { depth: 0, ..everything.swap_remove(at) });
         }
     }
+    // A clip's star is kept in the project, on the clip.
+    let project = &app.session.project;
+    for node in everything {
+        let starred = matches!(node.star(), Some(Star::Clip(i)) if project.automation.get(i).is_some_and(|clip| clip.favorite));
+        if starred {
+            tree.nodes.push(Node { depth: 0, ..node });
+        }
+    }
     if tree.nodes.is_empty() {
-        let note = if tree.narrowed() { "Nothing matches" } else { "Star a file, an instrument, an effect or a preset to keep it here" };
+        let note = if tree.narrowed() { "Nothing matches" } else { "Star a file, an instrument, an effect, a preset or an automation clip to keep it here" };
         tree.fixed("browser.favorites.none".into(), 0, (None, Section::Dim), note, None, Kind::Note);
     }
     tree
@@ -405,6 +447,14 @@ fn nodes(app: &LoopcraftApp, browser: &Browser, tab: Tab, closed: &[&'static str
             for (i, pat) in project.patterns.iter().enumerate() {
                 let look = (Some(Icon::Pattern), Section::Patterns);
                 tree.leaf(format!("browser.pattern{i}"), 2, look, &pat.name, app.session.pattern == i, run("pattern.select", json!({"pattern": i})));
+            }
+        }
+        // The automation clips: a click opens one in its editor, a drag places it on the playlist.
+        if !project.automation.is_empty() && tree.folder("automation", 1, "Automation clips", Section::Automation) {
+            let editing = app.session.view.automation.clip;
+            for (i, clip) in project.automation.iter().enumerate() {
+                let look = (Some(Icon::Automation), Section::Automation);
+                tree.leaf(format!("browser.automation{i}"), 2, look, &clip.name, editing == Some(i), run("automation.edit", json!({"automation": i})));
             }
         }
         // Undo history: every step by name. Click one to return to just after it. A search is

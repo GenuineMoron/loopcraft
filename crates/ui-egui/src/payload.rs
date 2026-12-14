@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use loopcraft_project::PluginKind;
+use loopcraft_project::{PluginKind, Project};
 use serde_json::{Value, json};
 
 use crate::LoopcraftApp;
@@ -16,6 +16,8 @@ pub(crate) enum DragPayload {
     Plugin(PluginKind),
     /// A pattern of the project, by index.
     Pattern(usize),
+    /// An automation clip of the project, by index.
+    Automation(usize),
 }
 
 /// The `channel.add` parameters of a channel that plays the file at `path`: a sampler for audio,
@@ -50,12 +52,23 @@ impl DragPayload {
         (kind == "midi").then_some(("file.importMidi", params))
     }
 
-    /// On the piano roll: a MIDI file's notes go into the pattern shown, for `channel`. A file of
-    /// several tracks opens the import dialog set to that, to choose one or all.
-    pub(crate) fn on_piano(&self, channel: usize) -> Option<(&'static str, Value)> {
+    /// On the piano roll showing `pattern` for `channel`, at `tick`: a MIDI file's notes go in
+    /// from there (a file of several tracks opens the import dialog set to that, to choose one or
+    /// all), and so do the notes a pattern holds for the channel. A pattern with none is nothing
+    /// to it.
+    pub(crate) fn on_piano(&self, project: &Project, channel: usize, pattern: usize, tick: u32) -> Option<(&'static str, Value)> {
         match self {
+            // The channel goes by its id too, so that the dialog keeps to it while the rack changes.
             DragPayload::File(path, kind) if kind == "midi" => {
-                Some(("view.midiImport", json!({"path": path, "mode": "intoPattern", "channel": channel, "choose": true})))
+                let id = project.channels.get(channel)?.id;
+                let params =
+                    json!({"path": path, "mode": "intoPattern", "channel": channel, "channel_id": id, "pattern": pattern, "tick": tick, "choose": true});
+                Some(("view.midiImport", params))
+            }
+            DragPayload::Pattern(from) => {
+                let id = project.channels.get(channel)?.id;
+                let holds = project.patterns.get(*from)?.notes.get(&id).is_some_and(|notes| !notes.is_empty());
+                holds.then(|| ("note.pastePattern", json!({"from": from, "channel": channel, "pattern": pattern, "start": tick})))
             }
             _ => None,
         }
@@ -91,13 +104,25 @@ impl DragPayload {
         }
     }
 
-    /// On the playlist grid: an audio file becomes a channel and its clip, a pattern a clip of it,
-    /// a MIDI file channels and the clips of its patterns from there on.
+    /// On the playlist grid: an audio file becomes a channel and its clip, a pattern or an
+    /// automation clip a clip of it, a MIDI file channels and the clips of its patterns from there on.
     pub(crate) fn on_playlist(&self, track: usize, tick: u32) -> Option<(&'static str, Value)> {
         match self {
             DragPayload::File(_, kind) if kind == "midi" => self.midi(json!({"tick": tick, "track": track})),
             DragPayload::File(path, kind) if kind == "audio" => Some(("record.import", json!({"path": path, "tick": tick, "track": track}))),
             DragPayload::Pattern(pattern) => Some(("playlist.addClip", json!({"pattern": pattern, "track": track, "start": tick}))),
+            DragPayload::Automation(automation) => Some(("playlist.addClip", json!({"automation": automation, "track": track, "start": tick}))),
+            _ => None,
+        }
+    }
+
+    /// On the editor of a `kind` effect in `slot` of mixer track `insert`: an audio file becomes
+    /// the file it plays (a convolution reverb's impulse response).
+    pub(crate) fn on_effect(&self, kind: PluginKind, insert: usize, slot: usize) -> Option<(&'static str, Value)> {
+        match self {
+            DragPayload::File(path, file) if kind.takes_file() && file == "audio" => {
+                Some(("mixer.effect", json!({"insert": insert, "slot": slot, "sample": path})))
+            }
             _ => None,
         }
     }

@@ -25,7 +25,7 @@ use craft::ui::style::{DataColor, StyleCx};
 use craft::ui::text::{NumberFace, NumberField};
 use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize};
 use egui::{CornerRadius, Pos2, Rect, Response, Ui, pos2, vec2};
-use loopcraft_audio::channel::{MAX_EVENTS, Played, expand};
+use loopcraft_audio::channel::{MAX_EVENTS, Played, Tone, expand};
 use loopcraft_engine::{Session, steps};
 use loopcraft_project::{Channel, ClipSource, Note, PluginKind, Project, ROOT_KEY, STEP, drum_pads};
 use serde_json::{Value, json};
@@ -50,6 +50,18 @@ fn step_mask(notes: &[Note]) -> Option<u64> {
         let bit = 1u64.checked_shl(n.start / STEP).unwrap_or(0);
         (n.len <= STEP && mask & bit == 0).then_some(mask | bit)
     })
+}
+
+/// How many step buttons a row of `pattern` has: one per sixteenth of its length, up to [`MAX_STEPS`].
+pub(crate) fn steps_of(project: &Project, pattern: usize) -> u32 {
+    (project.pattern_len(pattern) / STEP).clamp(1, MAX_STEPS)
+}
+
+/// Whether the rack can edit a row's `notes` as steps on a row of `steps` buttons (see
+/// [`steps_of`], worked out once per pattern): they are steps (see [`step_mask`]) and each falls
+/// on a button the row has.
+pub(crate) fn fits(steps: u32, notes: &[Note]) -> bool {
+    step_mask(notes).is_some() && notes.iter().all(|n| n.start / STEP < steps)
 }
 
 /// What the graph editor's bars edit.
@@ -103,7 +115,7 @@ impl Graph {
 
 /// The channels the rack shows, by index: all of them, or the ones in the group its filter names
 /// (a group that is gone shows them all).
-fn shown(session: &Session) -> Vec<usize> {
+pub(crate) fn shown(session: &Session) -> Vec<usize> {
     let channels = &session.project.channels;
     let filter = session.view.rack.filter.as_deref().filter(|group| group.is_empty() || channels.iter().any(|c| c.group == *group));
     channels.iter().enumerate().filter(|(_, c)| filter.is_none_or(|group| c.group == group)).map(|(i, _)| i).collect()
@@ -136,12 +148,21 @@ fn sounding(session: &Session, tick: f64) -> Vec<u32> {
                     if together.next().is_some_and(|first| !std::ptr::eq(first, n)) {
                         continue;
                     }
-                    chord.extend(std::iter::once(n).chain(together).take(MAX_CHORD).map(|m| m.key));
-                    chord.sort_unstable();
-                    chord.dedup();
+                    // (Which steps light goes by the keys alone: the tones' filters are left out.)
+                    chord.extend(std::iter::once(n).chain(together).take(MAX_CHORD).map(|m| Tone::of(m.key)));
+                    Tone::order(&mut chord);
                 }
                 let seed = n.start.wrapping_mul(131).wrapping_add(*id);
-                let played = Played { key: n.key, vel: n.vel, pan: n.pan, fine: n.fine.clamp(-100.0, 100.0) / 100.0, len: f64::from(n.len.max(1)), seed };
+                let played = Played {
+                    key: n.key,
+                    vel: n.vel,
+                    pan: n.pan,
+                    fine: n.fine.clamp(-100.0, 100.0) / 100.0,
+                    cutoff: 0.0,
+                    resonance: 0.0,
+                    len: f64::from(n.len.max(1)),
+                    seed,
+                };
                 events.clear();
                 expand(channels, row, &played, &chord, &mut events);
                 // A step lights for a whole sixteenth, however short its note.
@@ -345,7 +366,7 @@ impl RackView {
             channel: app.session.channel,
             groups: steps::groups(&project).iter().map(|group| group.to_string()).collect(),
             // One step per sixteenth of the pattern's length, which is whole bars of the time signature.
-            steps: (project.pattern_len(pattern) / STEP).clamp(1, MAX_STEPS),
+            steps: steps_of(&project, pattern),
             beats: BeatGroups::new(beat, bar),
             graph: app.rack_graph,
             kind: app.rack_graph_kind,
@@ -409,25 +430,27 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
     #[cfg(test)]
     crate::tests_stack::diag_probe("rack row");
-    let shown = built_apart(|| Row::new().align(RowAlign::Center)).show(ui, |ui, _| {
+    // To a screen reader a row is a group named by its channel, and its controls are named by what they are within it:
+    // `Volume` in `Kick, channel 1`.
+    let group = format!("{}, channel {}", ch.name, i + 1);
+    // PLAN: F6 — the container prop that publishes a container as an access group named by its label.
+    let shown = built_apart(|| Row::new().align(RowAlign::Center).access_group(group)).show(ui, |ui, _| {
         #[cfg(test)]
         crate::tests_stack::diag_probe("rack row body");
         let mut acts = Vec::new();
         let id = |what: &str| format!("rack.{i}.{what}");
-        // To a screen reader every control of a row leads with the channel's name.
-        let named = |what: &str| format!("{}, {what}", ch.name);
 
         let audible = view.project.channel_audible(i);
         let mute = Switch::new(Bind::given(audible))
             .look(SwitchLook::Lamp)
-            .label(named("audible"))
+            .label("Audible")
             .automation_key(id("mute"))
             .tooltip("Mute: click to mute, right-click to solo")
             .show(ui);
         if mute.value().is_some() {
             acts.push(Act::Run("channel.set", json!({"channels": view.targets(i), "muted": !ch.muted})));
         }
-        let solo = Menu::context(named("solo"), &mute.response)
+        let solo = Menu::context("Solo", &mute.response)
             .automation_key(id("mute.menu"))
             .show(ui, |ui, _| MenuItem::new(if ch.solo { "Unsolo" } else { "Solo" }).automation_key(id("mute.menu.solo")).show(ui).ran);
         if solo.inner.unwrap_or(false) {
@@ -435,7 +458,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
         }
 
         let pan = AngleDial::new(Bind::given(f64::from(ch.pan)))
-            .label(named("panning"))
+            .label("Panning")
             .range(-1.0..=1.0)
             .step(0.01)
             .drag(DialDrag::Relative)
@@ -448,13 +471,13 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
         for (v, key) in gesture::steps(&pan.events, &id("pan")) {
             acts.push(Act::Run("channel.set", json!({"channel": i, "pan": v, "drag": key})));
         }
-        let menu = Menu::context(named("panning"), &pan.response)
+        let menu = Menu::context("Panning", &pan.response)
             .automation_key(id("pan.menu"))
             .show(ui, |ui, _| mixer::target_menu(ui, &id("pan"), json!({"type": "channel-pan", "channel": ch.id})));
         acts.extend(menu.inner.flatten().map(|(command, params)| Act::Run(command, params)));
 
         let volume = AngleDial::new(Bind::given(f64::from(ch.volume)))
-            .label(named("volume"))
+            .label("Volume")
             .range(0.0..=1.0)
             .step(0.01)
             .drag(DialDrag::Relative)
@@ -467,7 +490,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
         for (v, key) in gesture::steps(&volume.events, &id("volume")) {
             acts.push(Act::Run("channel.set", json!({"channel": i, "volume": v, "drag": key})));
         }
-        let menu = Menu::context(named("volume"), &volume.response)
+        let menu = Menu::context("Volume", &volume.response)
             .automation_key(id("volume.menu"))
             .show(ui, |ui, _| mixer::target_menu(ui, &id("volume"), json!({"type": "channel-volume", "channel": ch.id})));
         acts.extend(menu.inner.flatten().map(|(command, params)| Act::Run(command, params)));
@@ -478,7 +501,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
             ui,
             |overrides| overrides.wheel = Some(WheelScope::Free),
             |ui| {
-                NumberField::new(named("mixer track"), Bind::given(Some(ch.insert as f64)))
+                NumberField::new("Target mixer track",Bind::given(Some(ch.insert as f64)))
                     .range(0.0..=last as f64)
                     .step(1.0)
                     .floor_text("—")
@@ -497,10 +520,10 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
         }
 
         acts.extend(channel_button(ui, view, i, ch));
-        Lamp::new(named("playing"), if view.lit.contains(&ch.id) { 1.0 } else { 0.0 }).show(ui);
+        Lamp::new("Playing", if view.lit.contains(&ch.id) { 1.0 } else { 0.0 }).show(ui);
 
         let on = view.selected.contains(&i);
-        let select = Button::new(named("selected"))
+        let select = Button::new("Selected")
             .painted("")
             .tight()
             .selected(on)
@@ -516,7 +539,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
         match step_mask(notes) {
             Some(mask) => {
                 let bools: Vec<bool> = (0..view.steps).map(|step| mask >> step & 1 == 1).collect();
-                let lane = StepLane::new(format!("{}, channel {}", ch.name, i + 1), StepCells::Toggles(&bools))
+                let lane = StepLane::new("Steps", StepCells::Toggles(&bools))
                     .beats(view.beats)
                     .automation_key(format!("rack.{i}"))
                     .tooltip("Step: click or drag across to switch on, with the right button to switch off")
@@ -533,8 +556,8 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
                 let project = Arc::clone(&view.project);
                 let (pattern, color) = (view.pattern, egui::Color32::from(widgets::srgba_of(ch.color)));
                 let aspect = ThumbAspect::from_ratio(view.steps as f32 / 4.0);
-                let miniature = Picture::painter(named("notes"), aspect, move |cx, rect| mini_notes(cx, rect, &project, pattern, Some(ch.id), color));
-                let notes = Button::new(named("notes"))
+                let miniature = Picture::painter("Notes", aspect, move |cx, rect| mini_notes(cx, rect, &project, pattern, Some(ch.id), color));
+                let notes = Button::new("Notes")
                     .painted("")
                     .picture(aspect, miniature)
                     .automation_key(id("notes"))
@@ -587,7 +610,7 @@ fn selection(view: &RackView, i: usize, select: &ButtonOutput) -> Option<Vec<usi
 /// the line shows (a `RowMove` drag that the rack's grid takes), and a right-click opens the row menu.
 fn channel_button(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
     let mut acts = Vec::new();
-    let name = Button::new(format!("{}, channel {}", ch.name, i + 1))
+    let name = Button::new("Open instrument")
         .painted(ch.name.clone())
         .selected(view.channel == i)
         .drag_source(RowMove(i), DragPreview::Named(ch.name.clone().into()))
@@ -893,6 +916,24 @@ pub(crate) fn mini_notes(cx: &ContentPainterCx<'_>, rect: Rect, project: &Arc<Pr
 mod tests {
     use super::*;
     use crate::rig::Rig;
+
+    #[test]
+    fn the_rack_edits_notes_that_are_steps_on_the_buttons_a_row_has() {
+        let mut project = Project::default();
+        // An empty pattern is a bar long: sixteen buttons a row.
+        let steps = steps_of(&project, 0);
+        assert_eq!(steps, 16);
+        let at = |step: u32| Note { start: step * STEP, len: STEP, ..Note::default() };
+        assert!(fits(steps, &[]) && fits(steps, &[at(0), at(15)]));
+        assert!(!fits(steps, &[at(16)]), "past the last button");
+        assert!(!fits(steps, &[Note { len: 2 * STEP, ..at(0) }]), "longer than a step");
+        // A note past the bar makes the pattern longer, and the row with it.
+        project.patterns[0].notes.insert(1, vec![at(16)]);
+        let steps = steps_of(&project, 0);
+        assert_eq!(steps, 32);
+        assert!(fits(steps, &[at(16)]));
+        assert_eq!(steps_of(&project, 99), 16, "a pattern that is not there has a bar's worth");
+    }
 
     #[test]
     fn the_row_lights_follow_the_notes_under_the_playhead() {

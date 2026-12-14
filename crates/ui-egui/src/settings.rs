@@ -5,13 +5,16 @@
 //! The window owns no settings. Every control sends `options.set`, so a person, an agent and the
 //! saved file all go through the same validation; what the engine then holds is applied here once
 //! per change (see [`follow`]), whether it came from this window or from a command. Scale,
-//! contrast and motion are read from the preferences by the root env each frame, not here.
+//! contrast and motion are read from the preferences by the root env each frame, not here: each
+//! one not set (`null`) follows the system's own setting, as the framework reads it.
 
 use std::collections::BTreeSet;
 
 use craft::audio::ui::meter::{LevelMeter, MeterZones};
-use craft::behavior::{Axis, DragModifier, DragModifiers, EditEvent};
+use craft::behavior::{Axis, DragModifier, DragModifiers, EditEvent, MotionMode};
+use craft::keymap::CommandRef;
 use craft::menu::shortcuts::{BindingEdit, DialogState, Options, ShortcutsPage};
+use craft::theme::Contrast;
 use craft::theme::variant::Tone;
 use craft::theme_store::ui::{ThemeChip, ThemeChipLook};
 use craft::ui::buttons::{Button, ToggleButton};
@@ -22,7 +25,7 @@ use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::preferences::{PageSpec, PrefValue, PreferencesLayout, PreferencesModel, PreferencesPage, PreferencesState};
 use craft::ui::pickers::{Select, SelectLook};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Label, RootEnv, system_text_scale};
 use craft::ui::style::SurfaceKind;
 use craft::ui::text::{NumberFace, NumberField};
 use egui::Ui;
@@ -32,7 +35,7 @@ use serde_json::{Value, json};
 
 use crate::midi::{MidiEvent, MidiInputHost, MidiOutputHost};
 use crate::theme as t;
-use crate::{AudioSettingsHost, LoopcraftApp, control};
+use crate::{AudioSettingsHost, LoopcraftApp, control, scripts};
 
 /// How long the test tone sounds, in seconds.
 const TONE: f64 = 0.4;
@@ -337,6 +340,45 @@ fn lamp_row(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, caption: &'static str
     let on = current[key] == true;
     if Field::new(caption).show(ui, |ui, _| switched(ui, id, None, on, hint)).inner.unwrap_or(false) {
         app.exec("options.set", json!({key: !on}));
+    }
+}
+
+/// A captioned lamp over the setting `key`, which follows the system's own while it is not set
+/// (`null`): the lamp shows `on`, what applies, and pressed sets the other. Beside it a second
+/// lamp, `<id>.system`, hands the setting back to the system, or keeps what applies as set.
+fn follow_row(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, (key, caption): (&str, &'static str), current: &Value, on: bool, hint: &'static str) {
+    let follows = current[key].is_null();
+    let pressed = Field::new(caption)
+        .show(ui, |ui, _| {
+            Row::new()
+                .show(ui, |ui, _| {
+                    let lamp = switched(ui, id, None, on, hint);
+                    let told = format!("{caption} follows the system: as the operating system's own accessibility setting says, and whenever it changes");
+                    // A lamp shows no text: its label is its name, which says whose it is.
+                    let follow = Switch::new(Bind::given(follows))
+                        .look(SwitchLook::Lamp)
+                        .label(format!("Follow system for {}", caption.to_lowercase()))
+                        .tooltip(told)
+                        .automation_key(format!("{id}.system"))
+                        .show(ui)
+                        .value()
+                        .is_some();
+                    // Its state in words as well as in light.
+                    let state = Text::new(if follows { "Follow system: on" } else { "Follow system: off" });
+                    let state = if follows { state } else { state.shade(Shade::Muted) };
+                    state.show(ui);
+                    (lamp, follow)
+                })
+                .inner
+        })
+        .inner
+        .flatten();
+    let Some((lamp, follow)) = pressed else { return };
+    if lamp {
+        app.exec("options.set", json!({key: !on}));
+    }
+    if follow {
+        app.exec("options.set", json!({key: if follows { json!(on) } else { Value::Null }}));
     }
 }
 
@@ -736,9 +778,10 @@ fn curves() -> [(String, Value); 4] {
     [("Linear", Linear), ("Soft", Soft), ("Hard", Hard), ("Fixed", Fixed)].map(|(name, curve)| (name.to_string(), json!(curve)))
 }
 
-/// Every command with its shortcut. A cell records the next combination pressed; the page reports
-/// each edit and the app applies it through `options.shortcut`, which also frees the combination
-/// from the command that held it.
+/// Every command with its shortcut, then the user's scripts under Tools > Scripts (the keymap's
+/// rows, [`scripts::defs`]). A cell records the next combination pressed; the page reports each
+/// edit and the app applies it through `options.shortcut`, which also frees the combination from
+/// the command or script that held it.
 fn keyboard_page(app: &mut LoopcraftApp, ui: &mut Ui) {
     let options = Options::default().with(|o| o.backspace_clears = true);
     // The page reads the app's keymap while its state is the app's too: the state is lent out for the pass.
@@ -761,32 +804,56 @@ fn keyboard_page(app: &mut LoopcraftApp, ui: &mut Ui) {
             BindingEdit::Default => None,
             _ => continue,
         };
-        set_shortcut(app, &edit.command.id, shortcut);
+        set_shortcut(app, &edit.command, shortcut);
     }
     if out.reset_all {
         app.exec("options.resetShortcuts", json!({}));
     }
 }
 
-/// Gives `command` the shortcut spelled `keys` (`""` for none, `None` for its own), and says in
-/// the notice which commands it was taken from.
-fn set_shortcut(app: &mut LoopcraftApp, command: &str, keys: Option<String>) {
-    let params = match &keys {
-        Some(keys) => json!({"command": command, "shortcut": keys}),
-        None => json!({"command": command}),
+/// Gives `command` (an engine command, or one of the user's scripts) the shortcut spelled `keys`
+/// (`""` for none, `None` for its own: a script has none), and says in the notice what it was
+/// taken from. (A combination refused, Tab on a piano roll grid command or a clipboard key for a
+/// script, says why in the hint bar.)
+fn set_shortcut(app: &mut LoopcraftApp, command: &CommandRef, keys: Option<String>) {
+    let mut params = match scripts::named(command) {
+        Some(name) => json!({"script": name}),
+        None => json!({"command": command.id}),
     };
-    let taken = app.exec("options.shortcut", params).map(|out| out["unbound"].clone());
-    let labels: Vec<&str> =
-        taken.iter().filter_map(Value::as_array).flatten().filter_map(|id| COMMANDS.iter().find(|c| Some(c.id) == id.as_str())).map(|c| c.label).collect();
+    if let Some(keys) = &keys {
+        params["shortcut"] = json!(keys);
+    }
+    let Some(out) = app.exec("options.shortcut", params) else { return };
+    let label = |id: &Value| COMMANDS.iter().find(|c| Some(c.id) == id.as_str()).map(|c| c.label);
+    let commands = out["unbound"].as_array().into_iter().flatten().filter_map(label).map(str::to_string);
+    let named = out["unbound_scripts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|name| format!("the script {name}"));
+    let labels: Vec<String> = commands.chain(named).collect();
+    let mut said = Vec::new();
     if !labels.is_empty() {
-        let keys = keys.unwrap_or_else(|| prefs::shortcut_of(command));
-        app.notice = format!("{keys} was the shortcut of {}: it has none now", labels.join(", "));
+        let keys = keys.unwrap_or_else(|| prefs::shortcut_of(&command.id));
+        said.push(format!("{keys} was the shortcut of {}: it has none now", labels.join(", ")));
+    }
+    // A piano roll grid shortcut can also take a second combination of another grid command (a move's with Ctrl, Backspace, +).
+    for shadow in out["shadowed"].as_array().into_iter().flatten() {
+        if let (Some(combination), Some(name)) = (shadow["shortcut"].as_str(), label(&shadow["command"])) {
+            said.push(format!("on the piano roll grid {combination} no longer runs {name}"));
+        }
+    }
+    if !said.is_empty() {
+        app.notice = said.join("; ");
     }
 }
 
 fn general_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
-    let scales: Vec<(String, Value)> = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0].iter().map(|s| (format!("{:.0}%", s * 100.0), json!(s))).collect();
-    choice_row(app, ui, "settings.general.scale", "Interface scale", "ui_scale", current, &scales, "The size of everything on screen");
+    // The last follows the system's text size (after the sizes, so that each keeps its row key).
+    let system = system_text_scale(ui.ctx()).map_or(1.0, |scale| f64::from(scale).clamp(0.5, 2.5));
+    let scales: Vec<(String, Value)> = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0]
+        .iter()
+        .map(|s| (format!("{:.0}%", s * 100.0), json!(s)))
+        .chain(std::iter::once((format!("Follow system ({:.0}%)", system * 100.0), Value::Null)))
+        .collect();
+    let hint = "Interface scale: the size of everything on screen; Follow system takes the operating system's text size";
+    choice_row(app, ui, "settings.general.scale", "Interface scale", "ui_scale", current, &scales, hint);
     let every: Vec<(String, Value)> =
         [5u32, 15, 30, 60, 120, 300].iter().map(|s| (if *s < 60 { format!("Every {s} seconds") } else { format!("Every {} min", s / 60) }, json!(s))).collect();
     choice_row(app, ui, "settings.general.autosave", "Recovery copy", "autosave_secs", current, &every, "How often unsaved work is copied for recovery");
@@ -810,10 +877,16 @@ fn general_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     lamp_row(app, ui, "settings.general.reopen", "Reopen last project", "reopen_last", current, hint);
     let hint = "When LoopCraft starts without a project: show the welcome window (Help ▸ Welcome)";
     lamp_row(app, ui, "settings.general.welcome", "Welcome on start", "show_welcome", current, hint);
+    let hint = "A double-click on a pattern opens the piano roll, even when the pattern is only steps (off: those open in the channel rack)";
+    lamp_row(app, ui, "settings.general.alwaysPianoRoll", "Always open piano roll", "always_piano_roll", current, hint);
+    // Each lamp shows what applies: what is set, else what the system says.
+    let applied = t::root_env(&app.session.prefs(), RootEnv::new()).resolved(ui.ctx());
     let hint = "High contrast: stronger lettering and outlines around every control, in the theme you use";
-    lamp_row(app, ui, "settings.general.highContrast", "High contrast", "high_contrast", current, hint);
+    let high_contrast = applied.contrast == Contrast::High;
+    follow_row(app, ui, "settings.general.highContrast", ("high_contrast", "High contrast"), current, high_contrast, hint);
     let hint = "Reduce motion: nothing fades or eases in, lists do not scroll smoothly, and the meters do not fall back slowly";
-    lamp_row(app, ui, "settings.general.reduceMotion", "Reduce motion", "reduce_motion", current, hint);
+    let reduce_motion = applied.motion != MotionMode::Full;
+    follow_row(app, ui, "settings.general.reduceMotion", ("reduce_motion", "Reduce motion"), current, reduce_motion, hint);
 }
 
 /// The three themes as miniatures, each in its own colours; the chosen one is outlined. A pick
@@ -854,9 +927,33 @@ mod tests {
     use super::*;
     use crate::rig::{Rig, sandbox};
 
+    /// The control-channel key press of the shortcut spelled `keys`.
+    fn stroke(keys: &str) -> Value {
+        let parsed = control::parse_shortcut(keys).unwrap_or_else(|| panic!("{keys} is no shortcut"));
+        json!({"key": parsed.logical_key.name(), "ctrl": parsed.modifiers.command, "shift": parsed.modifiers.shift, "alt": parsed.modifiers.alt})
+    }
+
     #[test]
     fn a_shortcut_cell_takes_the_next_combination_without_running_anything() {
+        use egui::Key;
         let dir = sandbox("keys");
+        // The keys the preferences take are this keyboard's, each by the one name a cell writes, so
+        // two spellings that differ are two different keys.
+        let names: Vec<&str> = Key::ALL.iter().map(|key| key.name()).collect();
+        assert_eq!(prefs::KEYS, names.as_slice());
+        for name in prefs::KEYS {
+            assert_eq!(Key::from_name(name).map(Key::name), Some(*name));
+        }
+        // The other names this keyboard knows a key by are read as that key, as it reads them.
+        for (alias, key) in prefs::KEY_ALIASES {
+            assert_eq!(Key::from_name(alias).map(Key::name), Some(*key), "{alias}");
+        }
+        let forms = |name: &str| {
+            [name.to_lowercase(), name.to_uppercase(), format!("Key{name}"), format!("Digit{name}"), format!("Numpad{name}"), format!("Arrow{name}")]
+        };
+        for form in prefs::KEYS.iter().flat_map(|name| forms(name)) {
+            assert_eq!(prefs::key_named(&form), Key::from_name(&form).map(Key::name), "{form}");
+        }
         // What a cell would write is what the commands already say: conflicts are found by spelling.
         for c in COMMANDS.iter().filter(|c| !c.shortcut.is_empty()) {
             let parsed = control::parse_shortcut(c.shortcut).unwrap_or_else(|| panic!("{}: {} is no shortcut", c.id, c.shortcut));
@@ -874,8 +971,7 @@ mod tests {
         // neither command runs.
         rig.run("options.keyboard", json!({}));
         rig.click("settings.keyboard.cell.options.metronome");
-        let parsed = control::parse_shortcut(&old).unwrap_or_else(|| panic!("{old} is no shortcut"));
-        let press = json!({"key": parsed.logical_key.name(), "ctrl": parsed.modifiers.command, "shift": parsed.modifiers.shift, "alt": parsed.modifiers.alt});
+        let press = stroke(&old);
         rig.send("ui.key", press.clone());
         assert_eq!((prefs::shortcut_of("options.metronome"), prefs::shortcut_of("options.typingKeyboard")), (old.clone(), String::new()));
         assert_eq!(switches(&rig), before, "neither command ran");
@@ -884,11 +980,11 @@ mod tests {
 
         // From then on the dispatcher follows it, and the metronome's old combination does nothing.
         rig.click("settings.close");
-        rig.send("ui.key", press);
+        rig.send("ui.key", press.clone());
         assert_eq!(switches(&rig), (before.0, !before.1));
         let own = COMMANDS.iter().find(|c| c.id == "options.metronome").map(|c| c.shortcut).unwrap_or_default();
-        if let Some(own) = control::parse_shortcut(own) {
-            rig.send("ui.key", json!({"key": own.logical_key.name(), "ctrl": own.modifiers.command, "shift": own.modifiers.shift, "alt": own.modifiers.alt}));
+        if control::parse_shortcut(own).is_some() {
+            rig.send("ui.key", stroke(own));
             assert_eq!(switches(&rig), (before.0, !before.1), "the old combination is no one's");
         }
 
@@ -898,6 +994,64 @@ mod tests {
         rig.send("ui.key", json!({"key": "Z"}));
         assert_eq!(prefs::shortcut_of("transport.panic"), "Z");
         assert!(rig.app().held.is_empty() && rig.app().session.with_renderer(|r| r.voice_count()) == 0, "no note was played");
+
+        // The rows of the tab narrowed to the one named `label`.
+        let find = |rig: &mut Rig, label: &str| {
+            rig.click("settings.keyboard.search");
+            rig.send("ui.key", json!({"key": "A", "ctrl": true}));
+            rig.text(label);
+        };
+        let label_of = |id: &str| COMMANDS.iter().find(|c| c.id == id).map(|c| c.label).unwrap_or_default();
+
+        // A piano roll grid command: one of another grid command's second combinations moves to
+        // it, and the notice says so; Tab stays the grid's own, so the shortcut stays.
+        find(&mut rig, label_of("pianoRoll.addNote"));
+        rig.click("settings.keyboard.cell.pianoRoll.addNote");
+        rig.send("ui.key", stroke("Ctrl+Alt+Right"));
+        assert_eq!(prefs::shortcut_of("pianoRoll.addNote"), "Ctrl+Alt+Right");
+        let notice = rig.app().notice.clone();
+        assert!(notice.contains("Ctrl+Alt+Right") && notice.contains(label_of("pianoRoll.moveRight")), "{notice}");
+        rig.run("options.shortcut", json!({"command": "pianoRoll.addNote"}));
+        find(&mut rig, label_of("pianoRoll.deleteNotes"));
+        let own = prefs::shortcut_of("pianoRoll.deleteNotes");
+        rig.click("settings.keyboard.cell.pianoRoll.deleteNotes");
+        rig.key("Tab");
+        assert_eq!(prefs::shortcut_of("pianoRoll.deleteNotes"), own, "Tab is refused");
+
+        // A script's cell takes a combination the same way, from the command that had it, and
+        // gives it up to a command the same way. A script saved meanwhile has its row once the tab opens.
+        rig.run("script.save", json!({"name": "Faster", "text": "transport.tempo {\"bpm\": 150}"}));
+        rig.click("settings.close");
+        rig.run("options.keyboard", json!({}));
+        find(&mut rig, "Faster");
+        rig.click(&format!("settings.keyboard.cell.{}", scripts::command("Faster").key()));
+        rig.send("ui.key", press.clone());
+        assert!(rig.app().status.is_empty(), "{}", rig.app().status);
+        assert_eq!((prefs::script_shortcut("Faster"), prefs::shortcut_of("options.metronome")), (old.clone(), String::new()));
+        let notice = rig.app().notice.clone();
+        assert!(notice.contains(&old) && notice.contains(label_of("options.metronome")), "{notice}");
+        assert!(rig.app().session.project.tempo != 150.0, "nothing ran on the way in");
+        find(&mut rig, label_of("options.metronome"));
+        rig.click("settings.keyboard.cell.options.metronome");
+        rig.send("ui.key", press);
+        assert!(prefs::script_shortcuts().is_empty() && rig.app().notice.contains("the script Faster"), "{}", rig.app().notice);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// High contrast handed back to the system follows it; taken over again, it keeps what applied
+    /// as set. The interface scale's list says it follows the system.
+    #[test]
+    fn a_setting_handed_back_to_the_system_follows_it_and_taken_over_keeps_what_applied() {
+        let dir = sandbox("follow-system");
+        let mut rig = Rig::with(loopcraft_engine::Session::default(), 0.01);
+        rig.run("options.general", json!({}));
+        assert!(rig.value("settings.general.scale").is_some_and(|shown| shown.contains("Follow system")), "{:?}", rig.value("settings.general.scale"));
+        rig.run("options.set", json!({"high_contrast": false}));
+        rig.click("settings.general.highContrast.system");
+        assert_eq!(prefs::stored().high_contrast, None, "handed back");
+        rig.click("settings.general.highContrast.system");
+        assert_eq!(prefs::stored().high_contrast, Some(false), "taken over as it stood");
+        rig.run("options.set", json!({"high_contrast": null}));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1028,12 +1182,133 @@ mod tests {
         // The wheel bends the selected channel and lets it go when another is selected; pressure goes to it too.
         let last = |app: &LoopcraftApp| app.session.log().back().map(|line| (line.command.clone(), line.params.clone())).unwrap_or_default();
         play(&mut app, "Keys", [0xE0, 0x7F, 0x7F]);
-        assert_eq!((app.bent, last(&app).0.as_str()), (Some(0), "channel.bend"));
+        assert_eq!((app.bent, last(&app).0.as_str()), (Some((0, 0)), "channel.bend"));
         play(&mut app, "Keys", [0xA0, 60, 127]);
         assert_eq!(last(&app), ("channel.pressure".to_string(), json!({"channel": 0, "key": 60, "amount": 1.0, "drag": "pressure"}).to_string()));
         app.session.channel = 1;
         app.midi_input();
         assert_eq!((app.bent, last(&app)), (None, ("channel.bend".to_string(), json!({"channel": 0, "amount": 0}).to_string())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_wheel_bends_held_voices_and_the_pedal_holds_them_unless_a_controller_link_takes_them() {
+        use loopcraft_project::{PITCH_BEND, TEMPO_RANGE};
+        let dir = sandbox("midi-bend");
+        let ports = Ports::default();
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+        app.attach_midi_input(Box::new(ports.clone()));
+        let play = |app: &mut LoopcraftApp, message| {
+            ports.sent.borrow_mut().push(("Keys", message));
+            app.midi_input();
+        };
+        // The pitch of what the renderer plays next, from the rising zero crossings of its left side.
+        let hz = |app: &LoopcraftApp| {
+            app.session.with_renderer(|r| {
+                let mut out = vec![0.0; 44032];
+                out.chunks_mut(512).for_each(|block| r.render(block));
+                let left: Vec<f32> = out.iter().step_by(2).skip(2205).copied().collect();
+                left.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32 * r.sample_rate() / left.len() as f32
+            })
+        };
+        let near = |hz: f32, want: f32| (hz / want - 1.0).abs() < 0.03;
+        app.exec("options.set", json!({"midi_inputs": ["Keys"]}));
+        follow(&mut app);
+        // A plain sine an octave either way of the wheel, selected.
+        app.exec("channel.add", json!({"kind": "fm"}));
+        let ch = app.session.channel;
+        app.exec("channel.param", json!({"param": "amount", "value": 0.0}));
+        app.exec("channel.settings", json!({"bend_range": 12}));
+
+        play(&mut app, [0x90, 69, 127]);
+        assert!(near(hz(&app), 440.0), "{}", hz(&app));
+        play(&mut app, [0xE0, 0x7F, 0x7F]);
+        assert!(near(hz(&app), 880.0), "all the way up bends the held voice the range: {}", hz(&app));
+        play(&mut app, [0xE0, 0, 0x20]);
+        assert!(near(hz(&app), 311.13), "half way down, six semitones: {}", hz(&app));
+
+        // The pedal holds the key let go; lifted, it lets it go.
+        play(&mut app, [0xB0, 64, 127]);
+        play(&mut app, [0x80, 69, 0]);
+        assert_eq!((app.held.len(), app.sustained.as_slice()), (1, &[69][..]));
+        play(&mut app, [0xB0, 64, 0]);
+        assert!(app.held.is_empty() && app.sustained.is_empty());
+
+        // Linked while the wheel is bent and the pedal down, the wheel moves the tempo and the pedal the
+        // channel's volume. Taking over, the wheel lets the bend go and the pedal what it held, recorded that long.
+        app.recording = true;
+        app.transport = crate::Transport { playing: true, tick: 0.0 };
+        play(&mut app, [0x90, 69, 127]);
+        play(&mut app, [0xB0, 64, 127]);
+        app.transport.tick = 24.0;
+        play(&mut app, [0x80, 69, 0]);
+        app.exec("controller.link", json!({"target": {"type": "tempo"}, "cc": PITCH_BEND}));
+        app.exec("controller.link", json!({"target": {"type": "channel-volume", "channel": ch + 1}, "cc": 64}));
+        app.exec("options.midiRemote", json!({"on": true}));
+        play(&mut app, [0xE0, 0x7F, 0x7F]);
+        assert_eq!((app.session.project.tempo, app.bent), (TEMPO_RANGE.1, None));
+        assert!(near(hz(&app), 440.0), "the held voice is back in the middle: {}", hz(&app));
+        app.transport.tick = 48.0;
+        play(&mut app, [0xB0, 64, 0]);
+        assert!(app.session.project.channels[ch].volume == 0.0 && app.pedal.is_empty() && app.held.is_empty() && app.sustained.is_empty());
+        let notes: Vec<_> = app.session.project.patterns[0].notes.values().flatten().map(|n| (n.key, n.start, n.len)).collect();
+        assert_eq!(notes, [(69, 0, 48)], "held until the pedal came up");
+        app.recording = false;
+        hz(&app);
+        play(&mut app, [0xB0, 64, 127]);
+        play(&mut app, [0x90, 60, 127]);
+        assert!(near(hz(&app), 261.63), "a new note is not bent: {}", hz(&app));
+        play(&mut app, [0x80, 60, 0]);
+        assert!(app.session.project.channels[ch].volume == 1.0 && app.pedal.is_empty() && app.held.is_empty(), "the key was let go, not held");
+
+        // In one poll, a knob that a waiting link learns does not take the unlinked pedal and wheel after it.
+        app.exec("controller.learn", json!({"target": {"type": "channel-pan", "channel": ch + 1}}));
+        ports.sent.borrow_mut().extend([("Keys", [0xB0, 10, 0]), ("Keys", [0xB1, 64, 127]), ("Keys", [0xE1, 0x7F, 0x7F])]);
+        app.midi_input();
+        assert!(app.session.project.controllers.iter().any(|l| (l.channel, l.cc) == (0, 10)));
+        assert_eq!((app.pedal.as_slice(), app.bent), (&[1][..], Some((ch, 1))));
+
+        // The linked pedal and wheel on MIDI channel 1 move their parameters, and leave the unlinked
+        // ones on channel 2 holding and bending.
+        play(&mut app, [0x90, 62, 127]);
+        play(&mut app, [0x80, 62, 0]);
+        play(&mut app, [0xB0, 64, 0]);
+        play(&mut app, [0xE0, 0, 0x40]);
+        assert!(app.session.project.channels[ch].volume == 0.0 && app.session.project.tempo < TEMPO_RANGE.1);
+        assert_eq!((app.pedal.as_slice(), app.sustained.as_slice(), app.bent), (&[1][..], &[62][..], Some((ch, 1))));
+
+        // The pedal learns the volume it is linked to, and with multilink on, tweaked, the volume
+        // waits for a controller again. In one poll the pedal moves it, a knob relearns it, and the
+        // pedal after the knob plays.
+        app.exec("controller.learn", json!({"target": {"type": "channel-volume", "channel": ch + 1}}));
+        play(&mut app, [0xB0, 64, 127]);
+        app.exec("options.multilink", json!({"on": true}));
+        app.exec("channel.set", json!({"channel": ch, "volume": 0.5}));
+        assert_eq!(app.session.controllers.learning.len(), 1);
+        ports.sent.borrow_mut().extend([("Keys", [0xB0, 64, 0]), ("Keys", [0xB0, 11, 127]), ("Keys", [0xB0, 64, 127])]);
+        app.midi_input();
+        app.exec("options.multilink", json!({"on": false}));
+        let linked: Vec<_> = app.session.project.controllers.iter().map(|l| (l.channel, l.cc)).collect();
+        assert!(linked.contains(&(0, 11)) && !linked.contains(&(0, 64)), "{linked:?}");
+        assert_eq!((app.pedal.as_slice(), app.session.project.channels[ch].volume), (&[1, 0][..], 1.0));
+        // One pedal coming up leaves what the other still holds.
+        play(&mut app, [0xB1, 64, 0]);
+        assert_eq!((app.pedal.as_slice(), app.sustained.as_slice()), (&[0][..], &[62][..]));
+        play(&mut app, [0xB0, 64, 0]);
+        play(&mut app, [0xE1, 0, 0x40]);
+        assert!(app.pedal.is_empty() && app.sustained.is_empty() && app.held.is_empty() && app.bent.is_none());
+
+        // A parameter that waited but has left the project links nothing: the pedal it took still holds.
+        let gone = serde_json::from_value(json!({"type": "channel-pan", "channel": 99})).unwrap_or(loopcraft_project::Target::Tempo);
+        app.session.controllers.learning.push_back(gone);
+        play(&mut app, [0xB2, 64, 127]);
+        assert!(app.session.controllers.learning.is_empty() && !app.session.project.controllers.iter().any(|l| l.channel == 2));
+        assert_eq!(app.pedal, [2]);
+        play(&mut app, [0xB2, 64, 0]);
+        // Remote control off, they play again.
+        app.exec("options.midiRemote", json!({"on": false}));
+        play(&mut app, [0xE0, 0x7F, 0x7F]);
+        assert_eq!(app.bent, Some((ch, 0)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

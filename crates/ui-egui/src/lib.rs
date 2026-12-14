@@ -85,6 +85,8 @@ mod workspace;
 pub(crate) use dialogs::FileDialog;
 pub(crate) use payload::DragPayload;
 
+/// The reader of the system's appearance a host hands [`LoopcraftApp::install`].
+pub use craft::platform::appearance::SystemReader;
 pub use loopcraft_engine::recording::TakeFile;
 pub use recording::{InputInfo, Latency, Monitored};
 
@@ -264,10 +266,19 @@ fn binding_of(text: &str, platform: Platform) -> Option<Binding> {
     Some(Binding::new(Chord::new(Mods::from_egui(&shortcut.modifiers, platform), key)))
 }
 
-/// An engine command as the keymap knows it: in the app scope, under its menu path, bound to its
-/// own shortcut.
+/// The keymap scope of the piano roll's grid: its body's command scope (`piano::PianoCommand`).
+const PIANO_ROLL: &str = "pianoRoll";
+
+/// Where the engine command `id` fires: the grid's commands (`gridkeys`) only in the piano roll,
+/// which runs them at its cursor, so their keys are free everywhere else; the rest anywhere.
+fn scope_of(id: &str) -> Scope {
+    if loopcraft_engine::gridkeys::on_grid(id) { Scope::new(PIANO_ROLL).unwrap_or_else(Scope::app) } else { Scope::app() }
+}
+
+/// An engine command as the keymap knows it: in its scope, under its menu path, bound to its own
+/// shortcut.
 fn command_def(command: &loopcraft_engine::Command, platform: Platform) -> CommandDef {
-    let mut def = CommandDef::new(CommandRef::new(command.id), command.label, Scope::app());
+    let mut def = CommandDef::new(CommandRef::new(command.id), command.label, scope_of(command.id));
     if !command.menu.is_empty() {
         def = def.with_path(command.menu.split('/').map(str::to_string).collect());
     }
@@ -277,21 +288,57 @@ fn command_def(command: &loopcraft_engine::Command, platform: Platform) -> Comma
     }
 }
 
+/// What a shortcut of the user's script `name` runs: `script.run` with the script's name.
+fn script_command(name: &str) -> CommandRef {
+    CommandRef::with_params("script.run", json!({"name": name}))
+}
+
+/// One of the user's scripts as the keymap knows it: under Tools ▸ Scripts, with no shortcut
+/// until the user gives it one.
+fn script_def(name: &str) -> CommandDef {
+    CommandDef::new(script_command(name), name, Scope::app()).with_path(vec!["Tools".to_string(), "Scripts".to_string()])
+}
+
+/// Every command the keymap and the app catalog know: the engine's, then the user's scripts (the
+/// ones in the scripts folder and the ones the preferences bind a shortcut to).
+fn catalog_defs(prefs: &prefs::Prefs, platform: Platform) -> Vec<CommandDef> {
+    let mut scripts: std::collections::BTreeSet<String> = loopcraft_engine::scripts::names().into_iter().collect();
+    scripts.extend(prefs.script_shortcuts.keys().cloned());
+    COMMANDS.iter().map(|c| command_def(c, platform)).chain(scripts.iter().map(|name| script_def(name))).collect()
+}
+
 /// The user's shortcuts (the preferences' `shortcuts`, which keep only what differs from a
-/// command's own) as keymap overrides. An empty one is no shortcut; one the keymap cannot read is
-/// left to the command's own.
-fn shortcut_overrides(shortcuts: &std::collections::BTreeMap<String, String>, platform: Platform) -> Overrides {
-    let home = Scope::app();
+/// command's own, and `script_shortcuts`, by script name) as keymap overrides. An empty one is no
+/// shortcut; one the keymap cannot read is left to the command's own.
+fn shortcut_overrides(prefs: &prefs::Prefs, platform: Platform) -> Overrides {
+    let commands = prefs.shortcuts.iter().map(|(id, text)| (id.clone(), scope_of(id), text));
+    let scripts = prefs.script_shortcuts.iter().map(|(name, text)| (script_command(name).key(), Scope::app(), text));
     let mut overrides = Overrides::new();
-    for (id, text) in shortcuts {
+    for (key, home, text) in commands.chain(scripts) {
         let texts = match binding_of(text, platform) {
             Some(binding) => vec![binding.text(&home)],
             None if text.trim().is_empty() => Vec::new(),
             None => continue,
         };
-        overrides.insert(id.clone(), texts);
+        overrides.insert(key, texts);
     }
     overrides
+}
+
+/// The keymap and the runtime's app catalog of `defs`, at catalog generation `generation`, with
+/// the user's shortcuts over them; and what to tell when the catalog refused them.
+fn command_tables(defs: Vec<CommandDef>, generation: u64, prefs: &prefs::Prefs, platform: Platform) -> (Keymap, Option<AppCatalog>, String) {
+    // The panels' command sets (playlist, piano roll, audio and automation editors) are joined to
+    // this catalog by the runtime, under their own scopes, from their derive.
+    let scopes = Scopes::new().with_labelled_panel(PIANO_ROLL, "Piano roll");
+    let keymap = Keymap::new(defs.clone(), scopes, platform).with_overrides(shortcut_overrides(prefs, platform));
+    // A refused catalog leaves every engine shortcut and menu state out: the hint well says why.
+    // Alt+F8 is the browser's key, as in every version of the app: the framework's keyboard
+    // resize of a floating window gives it up (its title-row menu still offers Size).
+    match AppCatalog::new(defs, generation) {
+        Ok(catalog) => (keymap, Some(catalog.replace_defaults(WindowCommand::Size.id(), Vec::new())), String::new()),
+        Err(error) => (keymap, None, format!("The commands' shortcuts and menu states are not available: {error}")),
+    }
 }
 
 pub struct LoopcraftApp {
@@ -334,16 +381,21 @@ pub struct LoopcraftApp {
     /// Notes held on the typing keyboard and on MIDI inputs: the note, its channel, the tick it
     /// went down and how hard (see [`LoopcraftApp::play`]).
     held: Vec<(u8, usize, f64, Option<f32>)>,
-    /// A MIDI keyboard's sustain pedal is down, and the keys let go while it is, still sounding.
-    pedal: bool,
+    /// The MIDI channels whose sustain pedal is down, and the keys let go while one is, still
+    /// sounding.
+    pedal: Vec<u8>,
     sustained: Vec<u8>,
-    /// The channel a MIDI keyboard's pitch wheel bent, while it is off its middle.
-    bent: Option<usize>,
-    /// The engine's commands and their bindings, the user's shortcuts over them: what the
-    /// shortcuts page shows ([`LoopcraftApp::keymap`]) and the runtime fires.
+    /// The channel a MIDI keyboard's pitch wheel bent, while it is off its middle, and the MIDI
+    /// channel of that wheel.
+    bent: Option<(usize, u8)>,
+    /// The engine's commands and the user's scripts with their bindings, the user's shortcuts over
+    /// them: what the shortcuts page shows ([`LoopcraftApp::keymap`]) and the runtime fires.
     keymap: Keymap,
-    /// The engine's commands as the runtime's app catalog; `None` only if the catalog refused them.
+    /// The same commands as the runtime's app catalog; `None` only if the catalog refused them.
     catalog: Option<AppCatalog>,
+    /// The preferences revision the scripts in the keymap and the catalog were listed at, and the
+    /// catalog's generation (it changes with every listing).
+    listed: (u64, u64),
     /// The commands' states as the menus and keys show them, handed to the runtime every frame.
     commands: Tracked<CommandStates>,
     /// The app's services (files, jobs), the same `Arc` every frame until a service is switched.
@@ -407,17 +459,9 @@ impl LoopcraftApp {
         #[cfg(test)]
         rig::scratch_data();
         let platform = Platform::current();
-        let defs: Vec<CommandDef> = COMMANDS.iter().map(|c| command_def(c, platform)).collect();
-        // The panels' command sets (playlist, piano roll, audio and automation editors) are joined to
-        // this catalog by the runtime, under their own scopes, from their derive.
-        let keymap = Keymap::new(defs.clone(), Scopes::new(), platform).with_overrides(shortcut_overrides(&prefs::stored().shortcuts, platform));
-        // A refused catalog leaves every engine shortcut and menu state out: the hint well says why.
-        // Alt+F8 is the browser's key, as in every version of the app: the framework's keyboard
-        // resize of a floating window gives it up (its title-row menu still offers Size).
-        let (catalog, status) = match AppCatalog::new(defs, 1) {
-            Ok(catalog) => (Some(catalog.replace_defaults(WindowCommand::Size.id(), Vec::new())), String::new()),
-            Err(error) => (None, format!("The commands' shortcuts and menu states are not available: {error}")),
-        };
+        let prefs = prefs::stored();
+        let listed = (prefs::revision(), 1);
+        let (keymap, catalog, status) = command_tables(catalog_defs(&prefs, platform), listed.1, &prefs, platform);
         let desk = dock::Desk::from_view(&session.view);
         let app = craft::host::AppInfo { id: "loopcraft", name: "LoopCraft", version: env!("CARGO_PKG_VERSION") };
         LoopcraftApp {
@@ -443,11 +487,12 @@ impl LoopcraftApp {
             lead: LeadIn::None,
             pass: (false, 0.0),
             held: Vec::new(),
-            pedal: false,
+            pedal: Vec::new(),
             sustained: Vec::new(),
             bent: None,
             keymap,
             catalog,
+            listed,
             commands: Tracked::default(),
             host: Arc::new(craft::host::Host::builder(app).build()),
             #[cfg(not(target_arch = "wasm32"))]
@@ -495,21 +540,31 @@ impl LoopcraftApp {
     }
 
     /// Installs the framework runtime and the app's glyphs on the eframe context, chained after
-    /// [`LoopcraftApp::new`]: the one install body, `install_on` with the host's window system.
-    pub fn install(self, cc: &eframe::CreationContext<'_>) -> Result<Self, craft::ui::InstallError> {
+    /// [`LoopcraftApp::new`]: the one install body with the host's window system, and `system`, the
+    /// reader of the system's contrast, text size and motion, which the preferences the user left
+    /// unset follow (`SystemReader::start` in a window; `SystemReader::unwatched` where every
+    /// machine must draw alike).
+    pub fn install(self, cc: &eframe::CreationContext<'_>, system: SystemReader) -> Result<Self, craft::ui::InstallError> {
         #[cfg(not(target_arch = "wasm32"))]
         let windows = embed::listed_monitors(cc);
         // The running platform's services: in the browser it answers none and lists no monitors.
         #[cfg(target_arch = "wasm32")]
         let windows: Arc<dyn craft::window::system::WindowSystem> = Arc::new(craft::window::system::SystemWindows);
-        self.install_on(&cc.egui_ctx, windows)
+        self.install_with(&cc.egui_ctx, windows, system)
     }
 
-    /// The install body: runs `embed::install` with the app's spec and fonts on `ctx`, then
-    /// registers the glyphs before the first pass. It installs no root values: the root env goes
-    /// in every frame through [`LoopcraftApp::before_input`].
+    /// The install body on a bare context with no system to follow (the perf rig, the install
+    /// test): every machine draws them alike.
     pub(crate) fn install_on(self, ctx: &egui::Context, windows: Arc<dyn craft::window::system::WindowSystem>) -> Result<Self, craft::ui::InstallError> {
-        let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::current(), windows).app_id(APP_ID);
+        self.install_with(ctx, windows, SystemReader::unwatched())
+    }
+
+    /// Runs `embed::install` with the app's spec and fonts on `ctx`, then registers the glyphs
+    /// before the first pass. It installs no root values: the root env goes in every frame through
+    /// [`LoopcraftApp::before_input`].
+    fn install_with(self, ctx: &egui::Context, windows: Arc<dyn craft::window::system::WindowSystem>, system: SystemReader) -> Result<Self, craft::ui::InstallError> {
+        // PLAN: F4 — the framework holds the first workspace pass for the reader's first answer (≤1 s) and turns egui's keyboard zoom off.
+        let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::current(), windows).app_id(APP_ID).system(system);
         // In the browser the page opens links itself.
         #[cfg(not(target_arch = "wasm32"))]
         let spec = spec.open_links(craft::platform::open::open_external);
@@ -534,8 +589,12 @@ impl LoopcraftApp {
             let prefs = self.session.prefs();
             // The preferences are the one store of the bindings (`options.shortcut` writes them,
             // from the shortcuts page, the CLI and the control channel alike): the keymap takes
-            // them as it is handed over.
-            self.keymap.set_overrides(shortcut_overrides(&prefs.shortcuts, platform));
+            // them as it is handed over. A change to them lists the scripts again, so a script
+            // given its first shortcut is a command the keymap knows.
+            if prefs::revision() != self.listed.0 {
+                self.list_commands(&prefs, platform);
+            }
+            self.keymap.set_overrides(shortcut_overrides(&prefs, platform));
             // Written only when they changed: a write moves the revision every reader of the states
             // runs again on.
             let states = self.command_states();
@@ -547,6 +606,13 @@ impl LoopcraftApp {
             let mut commands = CommandInput::new().states(&self.commands).overrides(Arc::new(self.keymap.overrides().clone()));
             if let Some(catalog) = &self.catalog {
                 commands = commands.catalog(catalog.clone());
+            }
+            // A key the typing keyboard plays is the piano's, whatever letter the layout prints on
+            // it: no bare shortcut fires on it, and the root pass plays it (`typing_keyboard`).
+            // Shortcuts with a modifier, and keys off the piano, keep theirs.
+            if self.session.typing_keyboard {
+                // PLAN: F1 — `CommandInput::claim_plain(fn(egui::Key, Option<egui::Key>) -> bool)`: an unmodified key event the predicate takes (logical key, physical key) fires no bare chord and stays in `unclaimed_events`.
+                commands = commands.claim_plain(|key, physical| typing_note(key, physical).is_some());
             }
             FrameInput::new(theme::root_env(&prefs, RootEnv::new())).commands(commands).host(self.host.clone())
         });
@@ -596,6 +662,17 @@ impl LoopcraftApp {
     /// The app's keymap, for the live shortcuts page.
     pub(crate) fn keymap(&mut self) -> &mut Keymap {
         &mut self.keymap
+    }
+
+    /// Lists the engine's commands and the user's scripts in the keymap and the app catalog again:
+    /// after a script is saved, renamed or deleted, and whenever the preferences change.
+    pub(crate) fn list_commands(&mut self, prefs: &prefs::Prefs, platform: Platform) {
+        let generation = self.listed.1 + 1;
+        let (keymap, catalog, status) = command_tables(catalog_defs(prefs, platform), generation, prefs, platform);
+        (self.keymap, self.catalog, self.listed) = (keymap, catalog, (prefs::revision(), generation));
+        if !status.is_empty() {
+            self.status = status;
+        }
     }
 
     /// Replaces the file service of the app's host: the platform service, or a scripted one.
@@ -803,7 +880,10 @@ impl LoopcraftApp {
         self.notice.clear();
         match self.session.execute(id, &params) {
             Ok(v) => {
-                self.status.clear();
+                // What the command did but warns about (a file it could not read or play) is shown
+                // as an error would be: the command still did what it could.
+                let warned: Vec<&str> = v["warnings"].as_array().map_or(Vec::new(), |w| w.iter().filter_map(Value::as_str).collect());
+                self.status = warned.join("; ");
                 // A plugin added by hand opens its editor. (A command from outside does not come
                 // this way, and a channel made for a file is not asked to show its knobs.)
                 let added = match id {
@@ -821,6 +901,14 @@ impl LoopcraftApp {
                 };
                 if let Some(target) = added {
                     self.open_plugin(target);
+                }
+                // What a MIDI import left out of the file is said, however it was started (the
+                // dialog, a drop, a one-part file the dialog imports at once, or after the question
+                // about unsaved work).
+                if matches!(id, "file.importMidi" | "view.midiImport")
+                    && let Some(report) = midiimport::report(&v)
+                {
+                    self.notice = report;
                 }
                 Some(v)
             }
@@ -849,8 +937,19 @@ impl LoopcraftApp {
         if !matches!(fired.phase, FirePhase::Press | FirePhase::Repeat) {
             return;
         }
+        let params = if fired.command.params.is_object() { fired.command.params.clone() } else { json!({}) };
+        // A script's shortcut: run as Tools ▸ Scripts runs it, a failure shown in the Script output window.
+        if fired.command.id == "script.run"
+            && let Some(name) = params.get("name").and_then(Value::as_str)
+        {
+            scripts::run(self, name);
+            return;
+        }
+        // The grid's commands are the piano roll's, which runs them at its cursor (`piano`).
+        if loopcraft_engine::gridkeys::on_grid(&fired.command.id) {
+            return;
+        }
         if let Some(command) = COMMANDS.iter().find(|c| c.id == fired.command.id) {
-            let params = if fired.command.params.is_object() { fired.command.params.clone() } else { json!({}) };
             self.invoke_with(command.id, params);
         }
     }
@@ -1020,17 +1119,20 @@ impl LoopcraftApp {
         let sustained = self.sustained.iter().position(|key| *key == note).map(|at| self.sustained.swap_remove(at));
         if on && sustained.is_some() {
             self.sound(note, false, None);
-        } else if !on && self.pedal && self.held.iter().any(|held| held.0 == note) {
+        } else if !on && !self.pedal.is_empty() && self.held.iter().any(|held| held.0 == note) {
             self.sustained.push(note);
             return;
         }
         self.sound(note, on, vel);
     }
 
-    /// The sustain pedal went down, or came up and ended the keys it held.
-    fn pedal(&mut self, down: bool) {
-        self.pedal = down;
-        if !down {
+    /// The sustain pedal of MIDI channel `channel` went down, or came up: with no pedal down any
+    /// more, the keys they held end.
+    fn pedal(&mut self, channel: u8, down: bool) {
+        self.pedal.retain(|c| *c != channel);
+        if down {
+            self.pedal.push(channel);
+        } else if self.pedal.is_empty() {
             for key in std::mem::take(&mut self.sustained) {
                 self.sound(key, false, None);
             }
@@ -1073,17 +1175,18 @@ impl LoopcraftApp {
     /// Notes from the MIDI inputs play and record as the typing keyboard's do, at their own
     /// velocity through their port's curve (Settings ▸ MIDI), whether or not the typing keyboard
     /// is on. The sustain pedal holds keys let go, the pitch wheel bends the selected channel and
-    /// key pressure goes to its hosted instrument. Controllers move what they are linked to; an
-    /// external clock moves the transport.
+    /// key pressure goes to its hosted instrument. Controllers move what they are linked to (a
+    /// linked wheel or pedal then neither bends nor holds); an external clock moves the transport.
     fn midi_input(&mut self) {
         // The wheel bends the selected channel: one bent before goes back to its middle.
-        if let Some(old) = self.bent.filter(|old| *old != self.session.channel) {
+        if let Some((old, _)) = self.bent.filter(|(old, _)| *old != self.session.channel) {
             self.bent = None;
             self.exec("channel.bend", json!({"channel": old, "amount": 0}));
         }
         // shortcut: notes are taken once a frame, so they sound up to a frame late; hand them to
         // the renderer from the MIDI thread when that is too loose.
-        let (mut moved, mut pressed, mut bend) = (Vec::<midi::MidiControl>::new(), Vec::<(Option<u8>, f32)>::new(), None);
+        let (mut moved, mut pressed, mut bend) = (Vec::<(midi::MidiControl, usize)>::new(), Vec::<(Option<u8>, f32)>::new(), None);
+        let mut routing = None;
         for (port, event) in self.settings.midi_events() {
             match event {
                 midi::MidiEvent::Note(note) if perform::midi(self, note) => {}
@@ -1091,15 +1194,30 @@ impl LoopcraftApp {
                     let vel = prefs::velocity_of(&port).apply(note.vel);
                     self.play(note.key, vel > 0, Some(f32::from(vel) / 127.0));
                 }
-                midi::MidiEvent::Control(control) => match control.pedal() {
-                    Some(down) => self.pedal(down),
-                    // A sweep is many messages: only where each controller stands by now is acted on.
-                    None => {
-                        bend = control.bend().or(bend);
-                        moved.retain(|m| (m.channel, m.cc) != (control.channel, control.cc));
-                        moved.push(control);
+                midi::MidiEvent::Control(control) => {
+                    let routing = routing.get_or_insert_with(|| controllers::Routing::new(self));
+                    let route = routing.route(&self.session.project, &control);
+                    if route.sent {
+                        // A sweep is many messages: only where each controller stands by now is
+                        // acted on, in the order they first moved, as long as nothing is learned
+                        // in between (that can change what the rest of the sweep moves).
+                        let at = (control.channel, control.cc, routing.learned);
+                        match moved.iter_mut().find(|(m, learned)| (m.channel, m.cc, *learned) == at) {
+                            Some(m) => m.0 = control,
+                            None => moved.push((control, routing.learned)),
+                        }
                     }
-                },
+                    match (route.linked, control.pedal()) {
+                        (false, Some(down)) => self.pedal(control.channel, down),
+                        (false, None) => bend = control.bend().map(|amount| (amount, control.channel)).or(bend),
+                        // Taken by a link, the pedal lets go of what it held and the wheel of its bend.
+                        (true, Some(_)) if self.pedal.contains(&control.channel) => self.pedal(control.channel, false),
+                        (true, None) if control.bend().is_some() && self.bent.is_some_and(|(_, wheel)| wheel == control.channel) => {
+                            bend = bend.or(Some((0.0, control.channel)));
+                        }
+                        (true, _) => {}
+                    }
+                }
                 midi::MidiEvent::Pressure { key, value, .. } => {
                     pressed.retain(|p| p.0 != key);
                     pressed.push((key, value));
@@ -1107,15 +1225,15 @@ impl LoopcraftApp {
                 midi::MidiEvent::Sync { message, micros } => controllers::clocked(self, message, micros),
             }
         }
-        if let Some(amount) = bend {
+        if let Some((amount, wheel)) = bend {
             let channel = self.session.channel;
-            self.bent = (amount != 0.0).then_some(channel);
+            self.bent = (amount != 0.0).then_some((channel, wheel));
             self.exec("channel.bend", json!({"channel": channel, "amount": amount, "drag": "wheel"}));
         }
         for (key, amount) in pressed {
             self.exec("channel.pressure", json!({"channel": self.session.channel, "key": key, "amount": amount, "drag": "pressure"}));
         }
-        controllers::moved(self, &moved);
+        controllers::moved(self, &moved.into_iter().map(|(control, _)| control).collect::<Vec<_>>());
     }
 
     /// What the MIDI keyboards do this frame, and what the hosted plugins left for this thread.
@@ -1129,53 +1247,26 @@ impl LoopcraftApp {
     }
 
     /// The computer keyboard as a two-octave piano for the selected channel: Z S X D C… from C5,
-    /// Q 2 W 3 E… from C6 (see [`Self::play`]). It plays the keys of this pass that no component
-    /// claimed (a field being typed in, a focused control and a shortcut keep theirs). A frame's
-    /// key events reach only its first pass, so a pass run again plays no key twice.
+    /// Q 2 W 3 E… from C6 (see [`Self::play`]). The keys are where those are on a US keyboard,
+    /// whatever the system's layout prints on them, so QWERTZ and AZERTY play the same shape
+    /// ([`typing_note`]). It plays the keys of this pass that no component claimed (a field being
+    /// typed in and a focused control keep theirs, and so does a shortcut with a modifier; a bare
+    /// one gives a piano key up, see [`Self::before_input`]). A frame's key events reach only its
+    /// first pass, so a pass run again plays no key twice.
     fn typing_keyboard(&mut self, ctx: &egui::Context) {
-        use egui::Key as K;
-        const KEYS: [(K, u8); 25] = [
-            (K::Z, 0),
-            (K::S, 1),
-            (K::X, 2),
-            (K::D, 3),
-            (K::C, 4),
-            (K::V, 5),
-            (K::G, 6),
-            (K::B, 7),
-            (K::H, 8),
-            (K::N, 9),
-            (K::J, 10),
-            (K::M, 11),
-            (K::Q, 12),
-            (K::Num2, 13),
-            (K::W, 14),
-            (K::Num3, 15),
-            (K::E, 16),
-            (K::R, 17),
-            (K::Num5, 18),
-            (K::T, 19),
-            (K::Num6, 20),
-            (K::Y, 21),
-            (K::Num7, 22),
-            (K::U, 23),
-            (K::I, 24),
-        ];
         // A field being typed in keeps its keys.
         if !self.session.typing_keyboard || ctx.text_edit_focused() {
             return;
         }
-        let events: Vec<(K, bool)> = craft::ui::runtime::keys::unclaimed_events(ctx)
+        let events: Vec<(u8, bool)> = craft::ui::runtime::keys::unclaimed_events(ctx)
             .into_iter()
             .filter_map(|e| match e {
-                egui::Event::Key { key, pressed, repeat: false, modifiers, .. } if !modifiers.any() => Some((key, pressed)),
+                egui::Event::Key { key, physical_key, pressed, repeat: false, modifiers } if !modifiers.any() => Some((typing_note(key, physical_key)?, pressed)),
                 _ => None,
             })
             .collect();
-        for (key, pressed) in events {
-            if let Some((_, offset)) = KEYS.iter().find(|(k, _)| *k == key) {
-                self.play(loopcraft_project::ROOT_KEY + offset, pressed, None);
-            }
+        for (offset, pressed) in events {
+            self.play(loopcraft_project::ROOT_KEY + offset, pressed, None);
         }
     }
 
@@ -1199,7 +1290,10 @@ impl LoopcraftApp {
         (self.lead, self.recording) = (self.heard.lead, self.session.live.armed);
         self.meters.resize(self.heard.peaks.len(), [0.0; 2]);
         // The meters fall back slowly, unless motion is reduced: then they show the level as it is.
-        let fall = if prefs::stored().reduce_motion { 0.0 } else { 0.86 };
+        let mut motion = RootEnv::new();
+        motion.motion = theme::motion(&self.session.prefs());
+        let reduced = motion.resolved(ctx).motion != craft::behavior::MotionMode::Full;
+        let fall = if reduced { 0.0 } else { 0.86 };
         for (m, p) in self.meters.iter_mut().zip(&self.heard.peaks) {
             for (m, p) in m.iter_mut().zip(p) {
                 *m = if playing { p.max(*m * fall) } else { *m * fall };
@@ -1363,6 +1457,47 @@ impl eframe::App for LoopcraftApp {
     }
 }
 
+/// The semitone above C5 that a key of the typing keyboard plays: `key` is the name the layout
+/// gives it, `physical` its place on a US keyboard (none for a key sent by name, from the control
+/// channel or a test: its name is its place). `None` for a key that plays nothing, and for a
+/// keypad digit that moves the cursor with Num Lock off (it has a digit's place).
+fn typing_note(key: egui::Key, physical: Option<egui::Key>) -> Option<u8> {
+    use egui::Key as K;
+    let moves = [K::ArrowDown, K::ArrowLeft, K::ArrowRight, K::ArrowUp, K::Home, K::End, K::PageUp, K::PageDown, K::Insert, K::Delete];
+    if moves.contains(&key) {
+        return None;
+    }
+    let key = physical.unwrap_or(key);
+    const KEYS: [(K, u8); 25] = [
+        (K::Z, 0),
+        (K::S, 1),
+        (K::X, 2),
+        (K::D, 3),
+        (K::C, 4),
+        (K::V, 5),
+        (K::G, 6),
+        (K::B, 7),
+        (K::H, 8),
+        (K::N, 9),
+        (K::J, 10),
+        (K::M, 11),
+        (K::Q, 12),
+        (K::Num2, 13),
+        (K::W, 14),
+        (K::Num3, 15),
+        (K::E, 16),
+        (K::R, 17),
+        (K::Num5, 18),
+        (K::T, 19),
+        (K::Num6, 20),
+        (K::Y, 21),
+        (K::Num7, 22),
+        (K::U, 23),
+        (K::I, 24),
+    ];
+    KEYS.iter().find(|(k, _)| *k == key).map(|&(_, offset)| offset)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1423,6 +1558,70 @@ mod tests {
     }
 
     #[test]
+    fn the_typing_keyboard_maps_the_us_rows_and_ignores_every_other_key() {
+        use egui::Key as K;
+        let notes: Vec<_> =
+            [K::Z, K::S, K::X, K::M, K::Q, K::Num2, K::W, K::Y, K::Num7, K::U, K::I].into_iter().map(|key| typing_note(key, Some(key))).collect();
+        assert_eq!(notes, [0, 1, 2, 11, 12, 13, 14, 21, 22, 23, 24].map(Some));
+        for key in [K::A, K::F, K::K, K::L, K::O, K::P, K::Num1, K::Num4, K::Num8, K::Num0, K::Escape, K::Space, K::Enter, K::F1, K::Comma] {
+            assert_eq!((typing_note(key, Some(key)), typing_note(key, None)), (None, None), "{key:?} plays nothing");
+        }
+        // Keypad 2, 3, 6, 7 with Num Lock off move the cursor, though they are where digits are.
+        for (key, place) in [(K::ArrowDown, K::Num2), (K::PageDown, K::Num3), (K::ArrowRight, K::Num6), (K::Home, K::Num7), (K::Delete, K::Z)] {
+            assert_eq!(typing_note(key, Some(place)), None, "{key:?} plays nothing");
+        }
+        // A number-row key plays by its place whatever the layout prints on it (AZERTY's " on 3).
+        assert_eq!(typing_note(K::Num2, Some(K::Num2)), Some(13));
+        assert_eq!(typing_note(K::Quote, Some(K::Num3)), Some(15));
+    }
+
+    #[test]
+    fn the_typing_keyboard_plays_where_the_key_is_whatever_the_layout_prints_on_it() {
+        use egui::Key as K;
+        let mut rig = rig::Rig::with(Session::default(), 1.0 / 60.0);
+        rig.frames(3);
+        // Each stroke through the app's pre-input step, as a window runs it: the keymap fires there.
+        let strike = |rig: &mut rig::Rig, key: K, physical_key: Option<K>| {
+            let stroke = |pressed| egui::Event::Key { key, physical_key, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+            rig.h.event(stroke(true));
+            rig.frames(2);
+            let held: Vec<u8> = rig.app().held.iter().map(|&(note, ..)| note).collect();
+            rig.h.event(stroke(false));
+            rig.frames(2);
+            assert!(rig.app().held.is_empty(), "{key:?} let go ends its note");
+            held
+        };
+        let root = loopcraft_project::ROOT_KEY;
+        // QWERTY: the letter is the place.
+        assert_eq!(strike(&mut rig,K::Z, Some(K::Z)), [root]);
+        assert_eq!(strike(&mut rig,K::Y, Some(K::Y)), [root + 21]);
+        // QWERTZ prints Y bottom left and Z in the top row: the bottom-left key is still C5, the top-row one A6.
+        assert_eq!(strike(&mut rig,K::Y, Some(K::Z)), [root]);
+        assert_eq!(strike(&mut rig,K::Z, Some(K::Y)), [root + 21]);
+        // AZERTY prints A where Q is and W where Z is.
+        assert_eq!(strike(&mut rig,K::A, Some(K::Q)), [root + 12]);
+        assert_eq!(strike(&mut rig,K::W, Some(K::Z)), [root]);
+        // A key sent by name has no place: its name is taken. A key off the piano plays nothing.
+        assert_eq!(strike(&mut rig,K::X, None), [root + 2]);
+        assert!(strike(&mut rig,K::Q, Some(K::A)).is_empty());
+        assert!(strike(&mut rig,K::A, None).is_empty());
+        // Keypad 2 with Num Lock off is Down, not C♯6.
+        assert!(strike(&mut rig,K::ArrowDown, Some(K::Num2)).is_empty());
+
+        // Colemak prints L, Pattern / song mode's key, where U is: that key plays B6 and the mode stays.
+        let song = rig.app().session.song_mode;
+        assert_eq!(strike(&mut rig,K::L, Some(K::U)), [root + 23]);
+        assert_eq!(rig.app().session.song_mode, song, "the piano key is not the shortcut");
+        // Where L is on a US keyboard it plays nothing, so it is the shortcut there.
+        assert!(strike(&mut rig,K::L, Some(K::L)).is_empty());
+        assert_ne!(rig.app().session.song_mode, song);
+        // With the typing keyboard off every key is a shortcut again.
+        rig.h.state_mut().session.typing_keyboard = false;
+        assert!(strike(&mut rig,K::L, Some(K::U)).is_empty());
+        assert_eq!(rig.app().session.song_mode, song);
+    }
+
+    #[test]
     fn charcoal_is_the_default_theme_and_every_theme_draws_the_whole_desk() {
         use loopcraft_engine::Theme;
         assert_eq!((Session::default().view.theme, loopcraft_engine::prefs::Prefs::default().theme), (Theme::Charcoal, Theme::Charcoal));
@@ -1436,7 +1635,6 @@ mod tests {
             rig.h.set_size(egui::vec2(1600.0, 900.0));
             rig.frames(4);
             // The desk bar, the panels' tools and the dock's own keys (a tab, a group's menu).
-            eprintln!("DIAG charcoal_is_the_default_theme_and_every_theme_draws_the_whole_desk: {theme:?} panel keys {:?}", rig.keys("panel."));
             for id in ["transport.play", "master.volume", "piano.tool.draw", "rack.filter", "rack.swing", "panel.pianoRoll.tab", "panel.mixer.menu"] {
                 assert!(rig.has(id), "{theme:?}: {id} is not drawn");
             }

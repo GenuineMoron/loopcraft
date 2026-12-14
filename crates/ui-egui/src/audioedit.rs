@@ -647,6 +647,7 @@ fn keys(app: &mut LoopcraftApp, ui: &mut Ui, state: &State, index: usize) -> Ask
     let extra = [
         ("tempo", "Tempo", "Find the tempo of the selection, or of the whole sample, from its hits"),
         ("pads", "To pads", "Make a Drum Pads channel with a pad for each stretch between the markers"),
+        ("slicer", "To slicer", "Make a Slicer channel that starts a slice at each marker"),
     ];
     let second: Vec<_> = PROCESSES.iter().copied().chain(extra).collect();
     let mut asked = None;
@@ -672,6 +673,7 @@ fn keys(app: &mut LoopcraftApp, ui: &mut Ui, state: &State, index: usize) -> Ask
         asked = Some(match op {
             "tempo" => ("audio.tempo", params),
             "pads" => ("audio.markersToPads", json!({})),
+            "slicer" => ("audio.markersToSlicer", json!({})),
             _ => ("audio.op", params),
         });
     }

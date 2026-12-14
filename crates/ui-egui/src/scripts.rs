@@ -3,10 +3,14 @@
 //! completes a command id, Up and Down go through what was typed, and the line under the prompt
 //! names what the command takes. What ran, what was typed and the macro recorded are the engine's
 //! (`loopcraft_engine::scripts`); only the prompt's own state is kept here, on the app.
+//!
+//! Each of the user's scripts is a row of the keymap too ([`defs`]), under Tools ▸ Scripts: its
+//! key, its menu row and its line in the Keyboard tab are that row's, and running it is [`run`].
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use craft::behavior::{ColumnKey, ColumnWidth, Selection, SelectionChange, keyed};
+use craft::keymap::{CommandDef, CommandRef, Overrides, Platform, Scope};
 use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarKind, StatusMessage};
 use craft::ui::buttons::{Button, ToggleButton};
@@ -21,8 +25,8 @@ use craft::ui::runtime::env::Label;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{SelectableText, TextField};
 use egui::Ui;
-use loopcraft_engine::COMMANDS;
 use loopcraft_engine::scripts::{Console, Entry};
+use loopcraft_engine::{COMMANDS, prefs};
 use serde_json::json;
 
 use crate::LoopcraftApp;
@@ -331,10 +335,110 @@ fn footer(ui: &mut Ui, console: &Console) -> Footer {
     pressed
 }
 
+/// Runs the user's script `name`, as one undo step; a failure shows in the Script output window.
+/// Tools ▸ Scripts and the script's keyboard shortcut both fire its command ([`command`]), and the
+/// app runs every such command here.
+pub(crate) fn run(app: &mut LoopcraftApp, name: &str) {
+    if app.exec("script.run", json!({"name": name})).is_none() {
+        app.session.view.tools.script_output = true;
+    }
+}
+
+/// The command that runs the user's script `name`: `script.run` with the script's name. It is the
+/// script's row in the keymap ([`defs`]), what its key fires and what its Tools ▸ Scripts row is
+/// bound to.
+pub(crate) fn command(name: &str) -> CommandRef {
+    CommandRef::with_params("script.run", json!({"name": name}))
+}
+
+/// The script `command` runs, when it is a script's own command ([`command`]).
+pub(crate) fn named(command: &CommandRef) -> Option<&str> {
+    if command.id != "script.run" {
+        return None;
+    }
+    command.params.get("name")?.as_str()
+}
+
+/// The keymap's rows for the user's scripts `names`: one each, named by the script, under
+/// Tools ▸ Scripts in the app scope. A script has no key of its own.
+pub(crate) fn defs(names: &[String]) -> Vec<CommandDef> {
+    names.iter().map(|name| CommandDef::new(command(name), name.clone(), Scope::app()).with_path(vec![MENU.0.into(), MENU.1.into(), name.clone()])).collect()
+}
+
+/// The keys bound to the user's scripts (the preferences' `script_shortcuts`), added to
+/// `overrides` under each script's command. One the keymap cannot read is left out: the script
+/// then has none.
+pub(crate) fn bind(shortcuts: &BTreeMap<String, String>, platform: Platform, overrides: &mut Overrides) {
+    let home = Scope::app();
+    for (name, text) in shortcuts {
+        if let Some(binding) = crate::binding_of(text, platform) {
+            overrides.insert(command(name).key(), vec![binding.text(&home)]);
+        }
+    }
+}
+
+/// Where the user's scripts are in the menus and in the Keyboard tab.
+const MENU: (&str, &str) = ("Tools", "Scripts");
+/// While the Keyboard tab is open, the most often the scripts folder is read again, in seconds.
+const RELIST_SECS: f64 = 1.0;
+
+/// The user's scripts as the keymap lists them ([`defs`]). They are read as the app starts, when
+/// the preferences change (a key bound to a script, or taken from one), as the Keyboard tab opens,
+/// and at most every [`RELIST_SECS`] while it stays open: a script saved meanwhile gets its row
+/// there.
+#[derive(Default)]
+pub(crate) struct Listed {
+    names: Vec<String>,
+    /// The preferences revision and the time (seconds) they were last read at.
+    read: Option<(u64, f64)>,
+    /// The Keyboard tab was open when they were last looked at.
+    keyboard: bool,
+}
+
+impl Listed {
+    /// The scripts, in the order Tools ▸ Scripts lists them.
+    pub(crate) fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// Reads the scripts again when it is time to (`keyboard`: the Keyboard tab is open, `now`:
+    /// the frame's clock); whether the list changed, so that the keymap is built again.
+    pub(crate) fn refresh(&mut self, keyboard: bool, now: f64) -> bool {
+        let opened = keyboard && !std::mem::replace(&mut self.keyboard, keyboard);
+        let revision = prefs::revision();
+        let due = match self.read {
+            None => true,
+            Some((seen, at)) => seen != revision || opened || (keyboard && now - at >= RELIST_SECS),
+        };
+        if !due {
+            return false;
+        }
+        self.read = Some((revision, now));
+        let names = listed();
+        if names == self.names {
+            return false;
+        }
+        self.names = names;
+        true
+    }
+}
+
+/// Every one of the user's scripts, however many (the menu lists so many; a key may be bound to
+/// any), and every script a key is bound to, in the order the menu lists them. A folder that
+/// cannot be read through gives the menu's.
+fn listed() -> Vec<String> {
+    let mut names: BTreeSet<String> = loopcraft_engine::scripts::all_names().unwrap_or_else(|| loopcraft_engine::scripts::names().into_iter().collect());
+    names.extend(prefs::script_shortcuts().into_keys());
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use egui::vec2;
     use loopcraft_engine::Session;
+    use serde_json::Value;
 
     use super::*;
     use crate::rig::Rig;
@@ -416,6 +520,102 @@ mod tests {
         assert!(!COMMANDS.iter().any(|c| none.contains(c.id)), "{none}");
         assert!(!offer("").is_empty());
         assert_ne!(none, offer(""));
+    }
+
+    /// A script bound in the preferences runs from its keys pressed on the control channel, as one
+    /// undo step, and the next start of the app still has it bound.
+    #[test]
+    fn a_script_runs_by_its_shortcut_and_keeps_it_across_a_restart() {
+        use crate::rig::{Rig, sandbox};
+        let dir = sandbox("script-keys");
+        let press = |rig: &mut Rig| rig.send("ui.key", json!({"key": "D", "ctrl": true, "shift": true}));
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        let tempo = rig.app().session.project.tempo;
+        rig.run("script.save", json!({"name": "Double time", "text": "transport.tempo {\"bpm\": 174}\ntransport.tempo {\"bpm\": 175}"}));
+        rig.run("options.shortcut", json!({"script": "Double time", "shortcut": "Ctrl+Shift+D"}));
+        press(&mut rig);
+        assert_eq!(rig.app().session.project.tempo, 175.0, "{}", rig.app().status);
+        // The same run as Tools ▸ Scripts: all of it is one undo step.
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.tempo, tempo);
+        // A script that is gone says why where scripts say it, and changes nothing.
+        std::fs::remove_file(loopcraft_engine::scripts::folder().unwrap().join("Double time.loopscript")).unwrap();
+        press(&mut rig);
+        assert!(rig.app().session.view.tools.script_output && rig.app().session.project.tempo == tempo);
+        drop(rig);
+
+        // The next start reads the binding from disk; the script is back by then.
+        Session::default().execute("script.save", &json!({"name": "Double time", "text": "transport.tempo {\"bpm\": 99}"})).unwrap();
+        loopcraft_engine::prefs::reload();
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        assert_eq!(loopcraft_engine::prefs::script_shortcuts().get("Double time").map(String::as_str), Some("Ctrl+Shift+D"));
+        press(&mut rig);
+        assert_eq!(rig.app().session.project.tempo, 99.0);
+
+        // A combination a command has cannot be given to a script behind the editor's back: the
+        // command keeps it, before and after the next start.
+        let out = rig.run("options.set", json!({"script_shortcuts": {"Double time": "Ctrl+M"}}));
+        assert_eq!(out["script_shortcuts"], json!({}));
+        drop(rig);
+        loopcraft_engine::prefs::reload();
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.send("ui.key", json!({"key": "M", "ctrl": true}));
+        assert!(rig.app().session.metronome && rig.app().session.project.tempo != 99.0, "Ctrl+M is the metronome's");
+        drop(rig);
+        // Nor under another name of the same key, written into the file by hand.
+        std::fs::write(dir.join("prefs.json"), br#"{"version": 3, "script_shortcuts": {"Double time": "Ctrl+KeyM"}}"#).unwrap();
+        loopcraft_engine::prefs::reload();
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        assert!(loopcraft_engine::prefs::script_shortcuts().is_empty());
+        rig.send("ui.key", json!({"key": "M", "ctrl": true}));
+        assert!(rig.app().session.metronome && rig.app().session.project.tempo != 99.0, "Ctrl+M is still the metronome's");
+        drop(rig);
+        // A command's key kept under another name by an earlier version still runs it, and is
+        // kept in its one spelling from then on.
+        std::fs::write(dir.join("prefs.json"), br#"{"version": 3, "shortcuts": {"options.metronome": "Ctrl+Shift+KeyQ"}}"#).unwrap();
+        loopcraft_engine::prefs::reload();
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        assert_eq!(loopcraft_engine::prefs::shortcut_of("options.metronome"), "Ctrl+Shift+Q");
+        rig.send("ui.key", json!({"key": "Q", "ctrl": true, "shift": true}));
+        assert!(rig.app().session.metronome, "{}", rig.app().status);
+        rig.run("options.set", json!({"ui_scale": 1.0}));
+        let saved: Value = serde_json::from_slice(&std::fs::read(dir.join("prefs.json")).unwrap()).unwrap();
+        assert_eq!(saved["shortcuts"], json!({"options.metronome": "Ctrl+Shift+Q"}));
+        drop(rig);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each script's row in the Keyboard tab has controls of its own, whatever its name: a script
+    /// called `Faster.reset` is no part of the row of `Faster`, and each binds and resets its own.
+    #[test]
+    fn script_rows_of_the_keyboard_tab_are_told_and_pressed_apart() {
+        use crate::rig::{Rig, sandbox};
+        let dir = sandbox("script-rows");
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        for name in ["Faster", "Faster.reset"] {
+            rig.run("script.save", json!({"name": name, "text": "transport.stop"}));
+        }
+        rig.run("options.shortcut", json!({"script": "Faster", "shortcut": "Ctrl+Shift+Y"}));
+        rig.run("options.keyboard", json!({}));
+        rig.click("settings.keyboard.search");
+        rig.text("Faster");
+        let cell = |name: &str| format!("settings.keyboard.cell.{}", command(name).key());
+        let reset = |name: &str| format!("{}.reset", cell(name));
+        let listed = rig.keys("settings.keyboard.cell.");
+        assert!(listed.contains(&cell("Faster")) && listed.contains(&cell("Faster.reset")), "{listed:?}");
+        // Only a script with a key has a reset.
+        assert!(listed.contains(&reset("Faster")) && !listed.contains(&reset("Faster.reset")), "{listed:?}");
+
+        // The cell of `Faster.reset` takes keys for that script alone; the reset of `Faster` clears `Faster` alone.
+        rig.click(&cell("Faster.reset"));
+        rig.send("ui.key", json!({"key": "U", "ctrl": true, "shift": true}));
+        let key = loopcraft_engine::prefs::script_shortcut;
+        assert_eq!((key("Faster"), key("Faster.reset")), ("Ctrl+Shift+Y".to_string(), "Ctrl+Shift+U".to_string()));
+        rig.click(&reset("Faster"));
+        assert_eq!((key("Faster"), key("Faster.reset")), (String::new(), "Ctrl+Shift+U".to_string()));
+        assert!(!rig.keys("settings.keyboard.cell.").contains(&reset("Faster")));
+        drop(rig);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A macro recorded from clicks in the window replays on a new project to the same project.

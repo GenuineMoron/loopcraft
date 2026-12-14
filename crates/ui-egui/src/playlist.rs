@@ -31,13 +31,13 @@ use craft::ui::menu::{Menu, MenuRow, menu_rows};
 use craft::ui::runtime::commands::{CommandScope, CommandState, EditCommands};
 use craft::ui::runtime::env::{Env, with_env};
 use egui::{Pos2, Rect, Response, Ui, Vec2};
-use loopcraft_engine::Held;
-use loopcraft_project::{ClipSource, MAX_TICK, Project};
+use loopcraft_engine::{Held, prefs};
+use loopcraft_project::{Channel, ClipSource, MAX_TICK, Project};
 use serde_json::{Value, json};
 
 use crate::grid::{self, MusicGrid};
 use crate::widgets::built_apart;
-use crate::{DragPayload, LoopcraftApp, markerlane, overview, tempolane};
+use crate::{DragPayload, LoopcraftApp, Panel, markerlane, overview, rack, tempolane};
 
 pub(crate) use loopcraft_engine::views::Tool;
 
@@ -261,6 +261,35 @@ pub(crate) fn clip_name(project: &Project, source: &ClipSource) -> (String, [u8;
         ClipSource::Audio { channel } => project.channels.iter().find(|c| c.id == *channel).map_or(("?".into(), [90, 90, 90]), |c| (c.name.clone(), c.color)),
         ClipSource::Automation { index } => project.automation.get(*index).map_or(("?".into(), [90, 90, 90]), |a| (a.name.clone(), a.color)),
     }
+}
+
+/// Opens a pattern for editing and brings its editor forward: what a double-click on a pattern clip
+/// or a picker row (or Enter on one, or the row's open key) does. One with notes the channel rack
+/// cannot edit as steps (melodic notes, or steps past the last button a row has) opens in the piano
+/// roll, on the first channel that has such notes; one the rack can edit opens there, unless the
+/// user always wants the piano roll (then on the first channel with notes). Without notes on any
+/// channel the selected one stays. A rack whose group filter hides every channel with notes in the
+/// pattern shows them all.
+fn open_pattern(app: &mut LoopcraftApp, project: &Project, index: usize) {
+    app.playlist.source = None;
+    app.exec("pattern.select", json!({"pattern": index}));
+    let notes = project.patterns.get(index).map(|pat| &pat.notes);
+    let of = |ch: &Channel| notes.and_then(|n| n.get(&ch.id)).filter(|n| !n.is_empty());
+    // How many step buttons a rack row has: once for the pattern, not for every channel it plays.
+    let steps = rack::steps_of(project, index);
+    let melodic = project.channels.iter().position(|ch| of(ch).is_some_and(|n| !rack::fits(steps, n)));
+    let played: Vec<usize> = project.channels.iter().enumerate().filter(|(_, ch)| of(ch).is_some()).map(|(i, _)| i).collect();
+    if let Some(channel) = melodic.or_else(|| played.first().copied()) {
+        app.exec("channel.select", json!({"channel": channel}));
+    }
+    if melodic.is_some() || prefs::always_piano_roll() {
+        app.show_window(Panel::PianoRoll);
+        return;
+    }
+    if !played.is_empty() && !rack::shown(&app.session).iter().any(|i| played.contains(i)) {
+        app.exec("channel.filter", json!({}));
+    }
+    app.show_window(Panel::Rack);
 }
 
 /// Framework time of song position `t`.

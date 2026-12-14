@@ -8,8 +8,7 @@
 use std::sync::{Arc, OnceLock};
 
 use craft::audio::ui::meter::MeterLook;
-use craft::behavior::MotionMode;
-use craft::theme::{ContrastChoice, ModeChoice, ThemeDef, ThemeId};
+use craft::theme::{ContrastChoice, ModeChoice, MotionChoice, ThemeDef, ThemeId};
 use craft::timeline::ui::TransportLook;
 use craft::ui::fonts::{EmbeddedFace, Emoji, FontRef, LanguageScripts, UiFonts, emoji_icon_font, noto_emoji};
 use craft::ui::runtime::drag::DragBadgeLook;
@@ -44,17 +43,34 @@ pub fn fonts<'a>(scripts: &'a dyn LanguageScripts) -> UiFonts<'a> {
     fonts.emoji(emoji).craft_faces(CRAFT_FONTS)
 }
 
+/// The motion the preferences ask for: reduced, full, or (left unset) the system's.
+pub fn motion(prefs: &Prefs) -> MotionChoice {
+    match prefs.reduce_motion {
+        Some(true) => MotionChoice::Reduced,
+        Some(false) => MotionChoice::Full,
+        None => MotionChoice::System,
+    }
+}
+
 /// The root env the preferences ask for: the library theme and its mode, contrast, motion, scale,
 /// no tooltips, and the app-wide looks (the drag badge's landing edge, the desk meter, the
-/// sequencer transport).
+/// sequencer transport). Contrast, motion and scale the user left unset follow the system's.
 pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     let (theme, dark) = library(prefs.theme);
     let mut env = base
         .mode(if dark { ModeChoice::Dark } else { ModeChoice::Light })
-        .contrast(if prefs.high_contrast { ContrastChoice::High } else { ContrastChoice::Standard })
-        .motion(if prefs.reduce_motion { MotionMode::Reduced } else { MotionMode::Full })
-        .scale(Scale::new(prefs.ui_scale as f32))
+        .contrast(match prefs.high_contrast {
+            Some(true) => ContrastChoice::High,
+            Some(false) => ContrastChoice::Standard,
+            None => ContrastChoice::System,
+        })
         .tooltips(false);
+    env.motion = motion(prefs);
+    env = match prefs.ui_scale {
+        Some(scale) => env.scale(Scale::new(scale as f32)),
+        // PLAN: F4 adds `RootEnv::system_scale()`: the scale follows the OS text scale (`system_text_scale`), 1 where it gives none.
+        None => env.system_scale(),
+    };
     if let Some(theme) = theme {
         env = env.library_theme(Arc::clone(theme));
     }

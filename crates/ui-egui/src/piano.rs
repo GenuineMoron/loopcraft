@@ -17,11 +17,11 @@ use std::sync::Arc;
 use craft::audio::ui::piano_keys::PianoKeys;
 use craft::audio::ui::piano_roll::{NoteEdit, NoteLevels, NoteTool, PianoNote, PianoRoll, PianoRollOutput};
 use craft::behavior::geometry::SnapSuspend;
-use craft::behavior::{EditEvents, SelectionChange};
+use craft::behavior::{EditEvent, EditEvents, SelectionChange};
 use craft::keymap::Mods;
 use craft::time::{Tick, TimeRange};
-use craft::timeline::ui::{RangeGrab, RulerSpan, TimeKeys, TimeMark, TimeMarkLook, TimelineRuler, TimelineView};
-use craft::timeline::{FollowMode, SnapTargets, TimeDivisions, TimeView};
+use craft::timeline::ui::{RangeGrab, RulerSpan, TimeAxis, TimeKeys, TimeMark, TimeMarkLook, TimelineRuler, TimelineView, time_axis};
+use craft::timeline::{FollowMode, SnapTargets, TimeDivisions, TimeView, snap_floor};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{
@@ -31,9 +31,11 @@ use craft::ui::display::Text;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuRow, menu_rows};
 use craft::ui::pickers::Select;
+use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::commands::{CommandState, EditCommands};
 use craft::ui::runtime::drag;
-use egui::{Pos2, Rect, Ui};
+use craft::ui::runtime::env::Env;
+use egui::{Pos2, Rect, Ui, pos2};
 use loopcraft_engine::Held;
 use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale};
 use loopcraft_engine::views::Tool;
@@ -151,6 +153,136 @@ impl PianoCommand {
     }
 }
 
+/// The grid's commands from the keyboard, each the engine's command of the same id
+/// ([`loopcraft_engine::gridkeys`]) run at the roll's cursor: on the selection when there is one,
+/// else on the notes that sound under the cursor. Taken in the roll's command scope, so their keys
+/// work only there, and rebound like every command (the preferences keep a binding under the
+/// engine's id). The moves with Ctrl go a bar or an octave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "pianoRoll", scope = "pianoRoll")]
+enum GridCommand {
+    // PLAN: F3 gives a set's command the catalog id it answers to (`id = ".."`), so each grid key is the engine's command under its one id in the keymap, the shortcuts page and `prefs.shortcuts`.
+    #[command(id = "pianoRoll.addNote", label = "Add note at cursor", default = "Insert")]
+    AddNote,
+    #[command(id = "pianoRoll.selectNote", label = "Select note at cursor", default = "Enter")]
+    SelectNote,
+    #[command(id = "pianoRoll.moveLeft", label = "Move notes left", default = "Alt+Left")]
+    MoveLeft,
+    #[command(id = "pianoRoll.moveRight", label = "Move notes right", default = "Alt+Right")]
+    MoveRight,
+    #[command(id = "pianoRoll.moveUp", label = "Move notes up", default = "Alt+Up")]
+    MoveUp,
+    #[command(id = "pianoRoll.moveDown", label = "Move notes down", default = "Alt+Down")]
+    MoveDown,
+    #[command(label = "Move notes left a bar", default = "Cmd+Alt+Left")]
+    MoveLeftBar,
+    #[command(label = "Move notes right a bar", default = "Cmd+Alt+Right")]
+    MoveRightBar,
+    #[command(label = "Move notes up an octave", default = "Cmd+Alt+Up")]
+    MoveUpOctave,
+    #[command(label = "Move notes down an octave", default = "Cmd+Alt+Down")]
+    MoveDownOctave,
+    #[command(id = "pianoRoll.lengthen", label = "Lengthen notes", default = "=", default = "+")]
+    Lengthen,
+    #[command(id = "pianoRoll.shorten", label = "Shorten notes", default = "-")]
+    Shorten,
+    #[command(id = "pianoRoll.deleteNotes", label = "Delete notes at cursor", default = "Delete", default = "Backspace")]
+    DeleteNotes,
+}
+
+impl GridCommand {
+    const ALL: [GridCommand; 13] = [
+        GridCommand::AddNote,
+        GridCommand::SelectNote,
+        GridCommand::MoveLeft,
+        GridCommand::MoveRight,
+        GridCommand::MoveUp,
+        GridCommand::MoveDown,
+        GridCommand::MoveLeftBar,
+        GridCommand::MoveRightBar,
+        GridCommand::MoveUpOctave,
+        GridCommand::MoveDownOctave,
+        GridCommand::Lengthen,
+        GridCommand::Shorten,
+        GridCommand::DeleteNotes,
+    ];
+
+    /// The engine command it runs, and what it is given beside the cursor and the selection: the
+    /// grid a move or a stretch goes by (`step` or a `bar`), the semitones a move goes, and for
+    /// a note written the length new notes get (`len`).
+    fn engine(self, step: u32, bar: u32, len: u32) -> (&'static str, Value) {
+        match self {
+            GridCommand::AddNote => ("pianoRoll.addNote", json!({"len": len})),
+            GridCommand::SelectNote => ("pianoRoll.selectNote", json!({"len": len})),
+            GridCommand::MoveLeft => ("pianoRoll.moveLeft", json!({"grid": step})),
+            GridCommand::MoveRight => ("pianoRoll.moveRight", json!({"grid": step})),
+            GridCommand::MoveUp => ("pianoRoll.moveUp", json!({"semitones": 1})),
+            GridCommand::MoveDown => ("pianoRoll.moveDown", json!({"semitones": 1})),
+            GridCommand::MoveLeftBar => ("pianoRoll.moveLeft", json!({"grid": bar})),
+            GridCommand::MoveRightBar => ("pianoRoll.moveRight", json!({"grid": bar})),
+            GridCommand::MoveUpOctave => ("pianoRoll.moveUp", json!({"semitones": 12})),
+            GridCommand::MoveDownOctave => ("pianoRoll.moveDown", json!({"semitones": 12})),
+            GridCommand::Lengthen => ("pianoRoll.lengthen", json!({"grid": step})),
+            GridCommand::Shorten => ("pianoRoll.shorten", json!({"grid": step})),
+            GridCommand::DeleteNotes => ("pianoRoll.deleteNotes", json!({})),
+        }
+    }
+}
+
+/// Runs the grid command `command` at the roll's cursor in `pattern` for `channel`, brings the
+/// selection and the cursor in line with what it did, and says that: "Note added", "2 notes
+/// moved", "Cannot move further". A note written is the selection, so the keys after it act on it
+/// alone; a move takes the cursor along with the notes.
+fn grid_command(app: &mut LoopcraftApp, ctx: &egui::Context, command: GridCommand, (channel, pattern): (usize, usize), (step, bar): (u32, u32)) {
+    let (tick, key) = (ticks(app.piano.cursor.0), app.piano.cursor.1);
+    let (id, mut params) = command.engine(step, bar, app.piano.note_len);
+    (params["channel"], params["pattern"], params["start"], params["key"]) = (json!(channel), json!(pattern), json!(tick), json!(key));
+    let writes = matches!(command, GridCommand::AddNote | GridCommand::SelectNote);
+    if !writes && !app.piano.selected.is_empty() {
+        params["indexes"] = json!(app.piano.selected);
+    }
+    let Some(out) = app.exec(id, params) else { return };
+    let picked = indexes_of(&out);
+    let count = |n: usize| if n == 1 { "1 note".to_string() } else { format!("{n} notes") };
+    let lengthen = command == GridCommand::Lengthen;
+    let said = match command {
+        _ if writes => {
+            app.piano.selected = picked.clone();
+            if out["added"] == true { "Note added".to_string() } else { format!("{} selected", count(picked.len())) }
+        }
+        GridCommand::DeleteNotes => {
+            app.piano.selected.clear();
+            match out["removed"].as_u64().unwrap_or(0) as usize {
+                0 => "No note here".to_string(),
+                n => format!("{} deleted", count(n)),
+            }
+        }
+        // With no note to stretch, the notes drawn next are.
+        GridCommand::Lengthen | GridCommand::Shorten if picked.is_empty() => {
+            let by = if lengthen { i64::from(step) } else { -i64::from(step) };
+            app.piano.note_len = (i64::from(app.piano.note_len) + by).clamp(i64::from(step), i64::from(MAX_TICK)) as u32;
+            format!("New notes {} long", readout::length(app.piano.note_len, bar))
+        }
+        // Told by what changed: at the shortest, or at the end of the grid, nothing did.
+        GridCommand::Lengthen | GridCommand::Shorten => match (out["changed"].as_u64().unwrap_or(0) as usize, out["lens"].as_array().map(Vec::as_slice)) {
+            (0, _) => format!("Cannot {} further", if lengthen { "lengthen" } else { "shorten" }),
+            (_, Some([len])) => format!("Note {} long", readout::length(len.as_u64().unwrap_or(0) as u32, bar)),
+            (changed, _) => format!("{} {}", count(changed), if lengthen { "lengthened" } else { "shortened" }),
+        },
+        _ if picked.is_empty() => "No note here".to_string(),
+        _ if out["moved"] != true => "Cannot move further".to_string(),
+        _ => {
+            let (dtick, dkey) = (out["dstart"].as_i64().unwrap_or(0), out["dkey"].as_i64().unwrap_or(0));
+            let to = (i64::from(tick) + dtick).clamp(0, i64::from(MAX_TICK)) as u32;
+            app.piano.cursor = (at(to), (i64::from(key) + dkey).clamp(0, 127) as u8);
+            format!("{} moved", count(picked.len()))
+        }
+    };
+    // The selection names the notes as this command left them.
+    app.piano.held.keep(&app.session.project);
+    announce(ctx, said, Politeness::Polite);
+}
+
 /// What the lane under the grid edits.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Lane {
@@ -158,10 +290,12 @@ pub(crate) enum Lane {
     Velocity,
     Pan,
     Fine,
+    Cutoff,
+    Resonance,
 }
 
 impl Lane {
-    const ALL: [Lane; 3] = [Lane::Velocity, Lane::Pan, Lane::Fine];
+    const ALL: [Lane; 5] = [Lane::Velocity, Lane::Pan, Lane::Fine, Lane::Cutoff, Lane::Resonance];
 
     /// The label and the automation name, which is also the level's name in the note tools.
     fn names(self) -> (&'static str, &'static str) {
@@ -169,10 +303,12 @@ impl Lane {
             Lane::Velocity => ("Velocity", "velocity"),
             Lane::Pan => ("Pan", "pan"),
             Lane::Fine => ("Fine pitch", "fine"),
+            Lane::Cutoff => ("Filter cutoff", "cutoff"),
+            Lane::Resonance => ("Resonance", "resonance"),
         }
     }
 
-    /// Pan and pitch rest in the middle of the lane.
+    /// Pan, pitch and the filter rest in the middle of the lane.
     fn bipolar(self) -> bool {
         self != Lane::Velocity
     }
@@ -183,6 +319,8 @@ impl Lane {
             Lane::Velocity => n.vel,
             Lane::Pan => (n.pan + 1.0) / 2.0,
             Lane::Fine => (n.fine + 100.0) / 200.0,
+            Lane::Cutoff => (n.cutoff + 1.0) / 2.0,
+            Lane::Resonance => (n.resonance + 1.0) / 2.0,
         }
     }
 
@@ -192,6 +330,8 @@ impl Lane {
             Lane::Velocity => ("note.set", json!({"index": index, "vel": frac})),
             Lane::Pan => ("note.set", json!({"index": index, "pan": frac * 2.0 - 1.0})),
             Lane::Fine => ("note.fine", json!({"indexes": [index], "cents": (frac * 200.0 - 100.0).round()})),
+            Lane::Cutoff => ("note.set", json!({"index": index, "cutoff": frac * 2.0 - 1.0})),
+            Lane::Resonance => ("note.set", json!({"index": index, "resonance": frac * 2.0 - 1.0})),
         }
     }
 }
@@ -463,7 +603,7 @@ fn open_props(app: &mut LoopcraftApp, notes: &[Note]) {
     };
     match one {
         Some(n) => {
-            let own = json!({"velocity": n.vel, "pan": n.pan, "fine": n.fine, "start": n.start, "len": n.len, "muted": n.muted, "slide": n.slide});
+            let own = json!({"velocity": n.vel, "pan": n.pan, "fine": n.fine, "cutoff": n.cutoff, "resonance": n.resonance, "start": n.start, "len": n.len, "muted": n.muted, "slide": n.slide});
             pianotools::open(app, PROPS, &own);
         }
         None => pianotools::open(app, PROPS_MANY, &Value::Null),
@@ -655,22 +795,37 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 }
 
-/// The browser's drop on the piano roll: what [`DragPayload::on_piano`] runs for the channel shown.
-struct PianoDrop {
+/// The browser's drop on the piano roll: what [`DragPayload::on_piano`] runs for the channel and
+/// the pattern shown, its start on the grid line at or before the pointer (Alt places freely). The
+/// target covers the whole roll, so what it turns down over the keys or the ruler reaches nothing
+/// behind it.
+struct PianoDrop<'a> {
+    project: &'a Project,
     channel: usize,
-    /// The roll's body, where the drop goes.
-    rect: Rect,
+    pattern: usize,
+    /// Where a drop lands: the part of the roll under its ruler, from the time area's left edge.
+    grid: Rect,
+    /// The time axis the roll showed.
+    axis: TimeAxis,
+    targets: &'a SnapTargets,
 }
 
-impl DropTarget<DragPayload> for PianoDrop {
-    type Drop = (&'static str, Value);
+impl DropTarget<DragPayload> for PianoDrop<'_> {
+    /// The command, and the time it lands at.
+    type Drop = ((&'static str, Value), Tick);
 
-    fn accept(&self, payload: &DragPayload, _: Pos2, _: DropOperation) -> Option<Self::Drop> {
-        payload.on_piano(self.channel)
+    fn accept(&self, payload: &DragPayload, at: Pos2, _: DropOperation) -> Option<Self::Drop> {
+        if !self.grid.contains(at) {
+            return None;
+        }
+        let t = snap_floor(self.targets, self.axis.tick_at(at.x, self.grid.left()));
+        Some((payload.on_piano(self.project, self.channel, self.pattern, ticks(t))?, t))
     }
 
-    fn mark(&self, _: &Self::Drop) -> DropMark {
-        DropMark::Into(self.rect)
+    /// The grid outlined, and the line the drop starts on.
+    fn mark(&self, (_, t): &Self::Drop) -> DropMark {
+        let x = self.axis.x_of(*t, self.grid.left());
+        DropMark::region_at(self.grid, pos2(x, self.grid.top()), pos2(x, self.grid.bottom()))
     }
 }
 
@@ -702,7 +857,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.piano.selected.clear();
     }
     if app.piano.selected_in != (channel, pattern) {
-        app.piano.selected.clear();
+        // A Shift range on the cursor belongs to the notes it was made on: on others the next one
+        // starts where the cursor is.
+        (app.piano.selected, app.piano.anchor) = (Vec::new(), None);
         app.piano.selected_in = (channel, pattern);
     }
     app.piano.selected.retain(|i| *i < notes.len());
@@ -760,8 +917,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let lanes = lane_rows(lane);
 
     let mut report: Option<PianoRollOutput> = None;
+    let mut axis: Option<TimeAxis> = None;
     let mut fired: Vec<Pick> = Vec::new();
     let mut unhandled: Vec<craft::ui::runtime::commands::Fired> = Vec::new();
+    let mut keyed: Vec<GridCommand> = Vec::new();
     let View { view, top_key, cursor, anchor, .. } = &mut app.piano;
     let body = crate::widgets::built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(<PianoCommand as CommandSet>::SCOPE)).show(ui, |ui, cx| {
         #[cfg(test)]
@@ -769,11 +928,17 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         for command in PianoCommand::ALL {
             cx.publish(command, CommandState::new().enabled(true));
         }
+        for command in GridCommand::ALL {
+            cx.publish(command, CommandState::new().enabled(true));
+        }
         cx.publish(EditCommands::SelectAll, CommandState::new().enabled(true));
         cx.publish(EditCommands::Delete, CommandState::new().enabled(true));
         // Each command is taken once, whichever run of the body takes it.
         while let Some((command, _)) = cx.take_command::<PianoCommand>() {
             fired.push(command.pick(step, bar, grid));
+        }
+        while let Some((command, _)) = cx.take_command::<GridCommand>() {
+            keyed.push(command);
         }
         while let Some((command, taken)) = cx.take_command::<EditCommands>() {
             match command {
@@ -821,9 +986,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 Some(keys) => roll.show_keys(keys),
                 None => roll,
             };
-            Some(roll.show(ui))
+            let roll = roll.show(ui);
+            let env = Env::of(ui);
+            Some((roll, time_axis(&env.view())))
         });
-        shown.settle(|_, out| report = out.take());
+        shown.settle(|_, out| (report, axis) = out.take().map_or((None, None), |(roll, shown_axis)| (Some(roll), shown_axis)));
         if let Some(roll) = &report {
             let menu = Menu::context("Note tools", &roll.response).automation_key("piano.menu").show(ui, |ui, _| tools_menu(ui, grid, menu_scale));
             fired.extend(menu.inner.flatten());
@@ -834,9 +1001,17 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
         }
     });
-    // A file from the browser dropped anywhere on the roll.
+    // A pattern or a MIDI file from the browser, dropped on the grid: under the ruler, from where
+    // its time starts.
     let zone = body.output.rect.intersect(ui.clip_rect());
-    let dropped = drag::zone_target(ui, ui.id().with("piano.drop"), DropZone::new(ui.layer_id(), zone), &PianoDrop { channel, rect: zone });
+    let axis = axis.unwrap_or_else(|| TimeAxis::new(app.piano.view, grid::format(), end));
+    let ruler = report.as_ref().and_then(|roll| roll.ruler.as_ref()).map(|ruler| ruler.playhead.response.rect);
+    let landing = ruler.map_or(Rect::NOTHING, |ruler| Rect::from_min_max(pos2(axis.time_rect(ruler).left(), ruler.bottom()), zone.max).intersect(zone));
+    let target = PianoDrop { project: &project, channel, pattern, grid: landing, axis, targets: &targets };
+    let dropped = drag::zone_target(ui, ui.id().with("piano.drop"), DropZone::new(ui.layer_id(), zone), &target);
+    for command in keyed {
+        grid_command(app, ui.ctx(), command, (channel, pattern), (step, bar));
+    }
 
     if let Some(mut out) = report {
         if let Some(ruler) = out.ruler.take() {
@@ -859,7 +1034,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     for taken in &unhandled {
         app.run_fired(taken);
     }
-    if let Some((command, params)) = dropped {
+    if let Some(((command, params), _)) = dropped {
         app.exec(command, params);
     }
 }
@@ -880,6 +1055,12 @@ fn applied(app: &mut LoopcraftApp, out: PianoRollOutput, (channel, notes): (usiz
         _ => {}
     }
     if let Some(event) = out.edit {
+        // The roll previews a resize while it is held; it lands once, when let go of intact.
+        if let EditEvent::Commit { after: NoteEdit::Resize { note, notes, dlen, .. }, .. }
+        | EditEvent::Set { after: NoteEdit::Resize { note, notes, dlen, .. }, .. } = &event
+        {
+            resize(app, channel, *note, notes, *dlen);
+        }
         let mut events = EditEvents::new();
         events.push(event);
         for (edit, key) in crate::gesture::steps(&events, "note") {
@@ -923,9 +1104,6 @@ fn applied(app: &mut LoopcraftApp, out: PianoRollOutput, (channel, notes): (usiz
             params["drag"] = json!(gesture::drag_key("place", press));
             app.exec("note.add", params);
         }
-    }
-    if let Some((t, key)) = out.activate {
-        app.exec("note.add", json!({"channel": channel, "start": ticks(t), "key": key, "len": app.piano.note_len}));
     }
     if let Some(id) = out.open {
         app.piano.selected = app.piano.group(id as usize);
@@ -973,25 +1151,32 @@ fn edited(app: &mut LoopcraftApp, channel: usize, edit: NoteEdit, key: Option<St
             }
             app.exec("note.edit", params);
         }
-        NoteEdit::Resize { note, len } => {
-            let len = ticks(len).max(1);
-            app.piano.note_len = len;
-            let mut params = json!({"channel": channel, "index": note, "len": len});
-            if let Some(key) = key {
-                params["drag"] = json!(key);
-            }
-            app.exec("note.set", params);
-        }
-        // With nothing selected or under the cursor, + and − lengthen the notes drawn next.
-        NoteEdit::Lengthen { notes, by } if notes.is_empty() => {
-            let step = i64::from(tool_grid(app, &app.session.project.clone()));
-            app.piano.note_len = (i64::from(app.piano.note_len) + delta(by)).clamp(step, i64::from(MAX_TICK)) as u32;
-        }
-        NoteEdit::Lengthen { notes, by } => {
-            app.exec("note.edit", json!({"channel": channel, "indexes": notes, "dlen": delta(by)}));
-        }
+        // A resize lands whole on its release ([`resize`]); its other steps are the roll's preview.
         _ => {}
     }
+}
+
+/// Lands the resize the roll reports let go of: `dlen` more on each of `notes` (what it took hold
+/// of: the selection when the grabbed `note` was in it, that note alone otherwise), as one command
+/// and one undo step, none of them shorter than a grid cell. The grabbed note's new length is the
+/// one new notes get.
+// PLAN: F2 `NoteEdit::Resize { note, notes, dlen }`: the grabbed note, the notes the resize took hold of, and the total change of length, reported with the gesture's phases (Commit or a one-pass Set on an intact release; Cancel on Escape or a lost keyboard).
+fn resize(app: &mut LoopcraftApp, channel: usize, note: u64, notes: &[u64], dlen: Tick) {
+    let dlen = delta(dlen);
+    if notes.is_empty() || dlen == 0 {
+        return;
+    }
+    let project = app.session.project.clone();
+    let shortest = app.snap_grid(STEP, project.bar_ticks()).max(1);
+    let indexes: Vec<usize> = notes.iter().map(|id| *id as usize).collect();
+    app.exec("note.edit", json!({"channel": channel, "indexes": indexes, "dlen": dlen, "shortest": shortest}));
+    let id = app.session.project.channels.get(channel).map(|ch| ch.id);
+    let grabbed = id.and_then(|id| shown(&app.session.project, app.session.pattern, id)).and_then(|notes| notes.get(note as usize)).map(|n| n.len);
+    if let Some(len) = grabbed {
+        app.piano.note_len = len;
+    }
+    // The selection names the notes as the resize left them.
+    app.piano.held.keep(&app.session.project);
 }
 
 #[cfg(test)]
@@ -1225,5 +1410,33 @@ mod tests {
         assert_eq!(notes(&rig).iter().map(|n| n.start).collect::<Vec<_>>(), starts, "no note moved");
         assert!(rig.app().piano.cursor.0 > cursor.0, "the cursor went a step later");
         assert_eq!(rig.app().piano.selected, [0], "and selects the note it swept over");
+    }
+
+    /// Guards how a resize lands: once, on release, as one `note.edit` on every note it took hold
+    /// of (the whole selection, each by as much), one undo step, and never shorter than a grid cell.
+    #[test]
+    fn a_resize_lands_once_on_the_whole_selection_and_stops_at_a_grid_cell() {
+        let mut rig = rig();
+        for (start, key) in [(0, 60), (192, 64)] {
+            rig.run("note.add", json!({"start": start, "key": key, "len": 96}));
+        }
+        rig.h.state_mut().piano.selected = vec![0, 1];
+        rig.frames(1);
+        // The first note's right edge, dragged out to the second note's start.
+        let edge = |rig: &Rig| {
+            let note = rig.rect("piano.note0");
+            pos2(note.right() - 1.0, note.center().y)
+        };
+        let before = steps(&rig);
+        rig.drag(edge(&rig), cell(&rig, 192, 60));
+        let lens: Vec<u32> = notes(&rig).iter().map(|n| n.len).collect();
+        assert!(lens[0] > 96 && lens[0] == lens[1], "both selected notes grew, by as much: {lens:?}");
+        assert_eq!(steps(&rig), before + 1, "as one undo step");
+        // Alone, and dragged back onto its start, the grabbed note keeps a grid cell.
+        rig.h.state_mut().piano.selected.clear();
+        rig.frames(1);
+        rig.drag(edge(&rig), cell(&rig, 0, 60));
+        let cell_len = rig.app().snap_grid(STEP, rig.app().session.project.bar_ticks()).max(1);
+        assert_eq!(notes(&rig).iter().map(|n| n.len).collect::<Vec<_>>(), [cell_len, lens[1]], "the other note is left alone");
     }
 }

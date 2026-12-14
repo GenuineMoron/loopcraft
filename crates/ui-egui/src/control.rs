@@ -46,6 +46,10 @@
 //! The request waits that one pass, then runs; a key still missing is an error. A control that is
 //! in the window but scrolled out of sight is scrolled to by the click itself.
 //!
+//! Requests are answered in the app's frames. One that no frame takes on in time (the window isn't
+//! being drawn: minimised, hidden, the screen off or locked) is answered with the reason and never
+//! carried out late; the framework's channel keeps those deadlines (`craft::automation::control`).
+//!
 //! # Ids of menus and lists
 //!
 //! The entries of an open menu or list are controls too, listed by `ui.widgets` while it is open:

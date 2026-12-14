@@ -317,7 +317,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let switches = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
         let out = Switch::new(Bind::given(audible))
             .look(SwitchLook::Lamp)
-            .label(format!("{name}, audible"))
+            .label("Audible")
             .tooltip("Mute: click to mute, Ctrl+click to solo this track alone, right-click for the track menu and Solo")
             .automation_key(id("mute"))
             .show(ui);
@@ -345,7 +345,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
                     .drag(DialDrag::Relative)
                     .sweep(270.0)
                     .fill(DialFill::FromCentre)
-                    .label(format!("{name}, panning"))
+                    .label("Panning")
                     .value_text(pan_reading(pan))
                     .tooltip("Mixer track panning")
                     .automation_key(id("pan"))
@@ -364,7 +364,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let value = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
         let clipped = held > 1.0;
         let hint = if clipped { "Peak: this track went over 0 dB and clips; click to reset" } else { "Peak level since the last reset, in dB: click to reset" };
-        let mut button = Button::new(db(held)).automation_key(id("peak")).tooltip(hint).description(format!("{name}, peak {}", db(held)));
+        let mut button = Button::new(db(held)).automation_key(id("peak")).tooltip(hint).description(format!("Peak {}", db(held)));
         if clipped {
             button = button.variant(Variant::look(Emphasis::Solid, Tone::Bad));
         }
@@ -375,7 +375,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let fader = |ui: &mut Ui| {
         #[cfg(test)]
         crate::tests_stack::diag_probe("mixer strip fader");
-        let out = Fader::new(format!("{name}, volume"), Bind::given(gain_db(volume)), FLOOR_DB..=top_db())
+        let out = Fader::new("Volume",Bind::given(gain_db(volume)), FLOOR_DB..=top_db())
             .automation_key(id("volume"))
             .scale(SliderScale::custom(db_position, db_at))
             .marks(MARKS.to_vec())
@@ -418,12 +418,15 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
                 overrides.values.set(MeterLook::Desk);
             },
             |ui| {
-                MeterBridge::new(format!("{name}, level"), &levels).range(-48.0..=6.0).zones(MeterZones::new(WARN_DB, 0.0)).show(ui);
+                MeterBridge::new("Level",&levels).range(-48.0..=6.0).zones(MeterZones::new(WARN_DB, 0.0)).show(ui);
             },
         );
     };
     let routing = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| send(ui, desk, i);
 
+    // To a screen reader a strip is a group named by its track, and its controls are named by what they are within
+    // it: `Volume` in `Insert 3`.
+    // PLAN: F6 — `ChannelStrip` publishes the strip as an access group named by its `name`.
     let channel_strip = widgets::built_apart(|| {
         ChannelStrip::new(format!("Mixer track {number}"), name.clone())
             .automation_key(format!("mixer.{i}"))
@@ -563,7 +566,8 @@ fn send(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     if i == 0 {
         let out = Switch::new(Bind::given(src.to_master))
             .look(SwitchLook::Lamp)
-            .label(format!("{name} to master"))
+            // In the master's group: where it goes is the group, what comes is the name.
+            .label(format!("Route from {name}"))
             .tooltip(format!("{name} to master: click to switch the route on or off, right-click for routing"))
             .automation_key(id.clone())
             .show(ui);

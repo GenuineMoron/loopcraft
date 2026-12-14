@@ -37,6 +37,7 @@ use craft::ui::tabs::{Tab as TabFace, TabKind, TabStrip};
 use craft::ui::text::TextField;
 use egui::{Ui, vec2};
 use loopcraft_engine::library;
+use loopcraft_project::Project;
 use serde_json::json;
 
 mod actions;
@@ -44,7 +45,7 @@ pub(crate) mod model;
 
 use actions::Choice;
 pub(crate) use model::Tab;
-use model::{Act, Kind, Node, Section, Tree};
+use model::{Act, Kind, Node, Section, Star, Tree};
 
 use crate::glyphs::Icon;
 use crate::widgets::menu_id;
@@ -119,18 +120,16 @@ fn tone(section: Section) -> Tone {
         Section::Patterns | Section::History => Tone::Warn,
         Section::Channels => Tone::Info,
         Section::Plugins => Tone::Bad,
-        Section::Effects => Tone::Good,
+        // Production's automation tint is a yellow green: the green tone is the closest.
+        Section::Effects | Section::Automation => Tone::Good,
         Section::Files | Section::Dim => Tone::Neutral,
     }
 }
 
-/// Whether `node` is starred: a file among the `favorites`, a plugin or preset among the `items`.
-fn is_favorite(node: &Node, favorites: &[String], items: &[String]) -> bool {
-    match node.star() {
-        Some(("path", path)) => favorites.iter().any(|f| f == path),
-        Some((_, item)) => items.iter().any(|f| f == item),
-        None => false,
-    }
+/// Whether `node` is starred: a file among the `favorites`, a plugin or preset among the `items`,
+/// an automation clip by its own star in the `project`.
+fn is_favorite(project: &Project, node: &Node, favorites: &[String], items: &[String]) -> bool {
+    node.star().is_some_and(|star| star.on(project, favorites, items))
 }
 
 /// The row of `node`, keyed by its id. Its tooltip is where a file is, or what the file auditioned
@@ -400,6 +399,7 @@ fn act_on(app: &mut LoopcraftApp, ui: &Ui, tree: &Tree, last: &mut Option<String
 fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, reveal: Option<String>) -> Vec<(String, Act)> {
     let favorites = library::favorites();
     let items = library::favorite_items();
+    let project = Arc::clone(&app.session.project);
     let info = app.browser.info.clone();
     let carried: Arc<Vec<(String, DragPayload)>> = Arc::new(tree.nodes().iter().filter_map(|node| Some((node.id.clone(), node.payload()?))).collect());
     let selection = app.browser.cursor.clone().map_or_else(Selection::default, Selection::single);
@@ -417,7 +417,7 @@ fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, reveal: Option<St
     // PLAN: `Tree::get` scans every row; browser-w4's `build` should keep a key-to-position index for `get` and `index_of`.
     let out = list.show_items(ui, tree, &mut |key, icx| {
         let Some(node) = tree.get(key) else { return ListRow::new("") };
-        row(node, is_favorite(node, &favorites, &items), info.as_ref()).state(icx.row.clone())
+        row(node, is_favorite(&project, node, &favorites, &items), info.as_ref()).state(icx.row.clone())
     });
 
     let mut acts = Vec::new();
@@ -441,8 +441,8 @@ fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, reveal: Option<St
             }
             CollectionEvent::Activate(key) => acts.push((key.clone(), Act::Open)),
             CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if *part == STAR => {
-                if let Some((param, star)) = tree.get(key).and_then(Node::star) {
-                    app.exec("browser.favorite", json!({param: star}));
+                if let Some((command, params)) = tree.get(key).and_then(Node::star).map(Star::toggle) {
+                    app.exec(command, params);
                 }
             }
             _ => {}
@@ -451,7 +451,7 @@ fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, reveal: Option<St
     acts.retain(|(key, act)| !(*act == Act::Click && opened.contains(&key)));
     if let Some(request) = &out.menu
         && let Some(node) = tree.get(&request.key)
-        && let Some(act) = actions::menu(app, ui, &out.response, node, is_favorite(node, &favorites, &items))
+        && let Some(act) = actions::menu(app, ui, &out.response, node, is_favorite(&project, node, &favorites, &items))
     {
         acts.push((node.id.clone(), act));
     }

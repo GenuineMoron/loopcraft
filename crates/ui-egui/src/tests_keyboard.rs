@@ -185,6 +185,43 @@ fn notes_are_written_selected_moved_and_removed_with_the_piano_rolls_cursor() {
     assert_eq!(rig.app().piano.cursor, cursor);
 }
 
+/// Guards the grid keys being the engine's `pianoRoll.*` commands taken in the roll's scope: each
+/// key is one undo step, a key rebound in the preferences moves the command (the old key edits no
+/// more), and off the grid a key the grid shares is the app's again (Alt+Left, the previous marker).
+#[test]
+fn the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_only_on_it() {
+    let mut rig = rig();
+    let (none, alt) = (Modifiers::NONE, Modifiers::ALT);
+    let steps = |rig: &Rig| rig.app().session.history().0.len();
+    rig.run("view.pianoRoll", json!({"open": true}));
+    rig.h.get_by_label_contains("Piano roll,").focus();
+    rig.frames(3);
+    for (modifiers, key) in [(none, Key::Insert), (none, Key::Equals), (alt, Key::ArrowRight), (none, Key::Delete)] {
+        let before = steps(&rig);
+        press(&mut rig, modifiers, key);
+        assert_eq!(steps(&rig), before + 1, "{key:?} is one undo step");
+    }
+    assert!(notes(&rig).is_empty(), "written, lengthened, moved and deleted");
+
+    // Rebound, the old key writes nothing and the new one writes the note.
+    rig.run("options.shortcut", json!({"command": "pianoRoll.addNote", "shortcut": "Ctrl+J"}));
+    press(&mut rig, none, Key::Insert);
+    assert!(notes(&rig).is_empty(), "Insert is no longer the command's");
+    press(&mut rig, Modifiers::COMMAND, Key::J);
+    assert_eq!(notes(&rig).len(), 1, "the new key writes the note");
+    rig.run("options.resetShortcuts", json!({}));
+
+    // Off the grid, Alt+Left jumps to the previous marker and moves no note.
+    rig.run("marker.add", json!({"tick": 0}));
+    rig.run("transport.seek", json!({"tick": 768}));
+    press(&mut rig, none, Key::Tab);
+    assert_ne!(at(&rig), "piano");
+    let before = notes(&rig);
+    press(&mut rig, alt, Key::ArrowLeft);
+    assert_eq!(notes(&rig), before);
+    assert!(rig.app().transport.tick < 768.0, "the song position went back to the marker");
+}
+
 #[test]
 fn clips_are_placed_selected_moved_and_removed_with_the_playlists_cursor() {
     let mut rig = rig();
