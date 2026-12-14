@@ -459,7 +459,6 @@ mod tests {
         fn state(&self) -> &loopcraft_engine::autoedit::State {
             &self.h.state().session.view.automation
         }
-
     }
 
     /// Where the playlist draws a tick and a level, read off the clip on the starting curve: the clip spans the

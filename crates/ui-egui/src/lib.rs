@@ -909,7 +909,8 @@ impl LoopcraftApp {
         {
             return false;
         }
-        floating_front_to_back(ctx).first().copied() == Some(FloatingWindow::Dialog(id)) && with_window_intents(ctx, false, |window| window.take(Intent::Cancel))
+        floating_front_to_back(ctx).first().copied() == Some(FloatingWindow::Dialog(id))
+            && with_window_intents(ctx, false, |window| window.take(Intent::Cancel))
     }
 
     /// Enter is the primary button of the tool window in front, for the windows that have one.

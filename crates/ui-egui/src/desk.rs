@@ -317,12 +317,7 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
                 .tooltip(MONITOR_HINT)
                 .show(ui);
 
-            toggled |= Button::new(reading.clone())
-                .description(summary.clone())
-                .tooltip(MONITOR_HINT)
-                .automation_key("monitor.load")
-                .show(ui)
-                .clicked();
+            toggled |= Button::new(reading.clone()).description(summary.clone()).tooltip(MONITOR_HINT).automation_key("monitor.load").show(ui).clicked();
             if !details {
                 Text::new(memory.clone()).shade(Shade::Faint).automation_key("monitor.memory").show(ui);
                 // The graph leaves first when the row is short: it ranks below the monitor.

@@ -357,7 +357,8 @@ fn header(app: &mut LoopcraftApp, ui: &mut Ui, well: &Well<'_>, found: bool) {
         }
     });
     if load {
-        let then = if well.field == "path" { Then::Run(well.load.0, well.load.1.clone(), false) } else { Then::Set(well.load.0, well.load.1.clone(), well.field) };
+        let then =
+            if well.field == "path" { Then::Run(well.load.0, well.load.1.clone(), false) } else { Then::Set(well.load.0, well.load.1.clone(), well.field) };
         app.pick(FileDialog::ImportAudio, then);
     }
     if let (true, Some(params)) = (edit, &well.edit) {

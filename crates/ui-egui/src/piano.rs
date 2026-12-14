@@ -759,7 +759,10 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
             .automation_key("piano.channel")
             .tooltip("The channel being edited: pick another to edit its notes without leaving the piano roll")
             .show(ui);
-        Select::new("Scale root", Bind::bound(&mut piano.root), &roots).automation_key("piano.scale.root").tooltip("Scale root: pick the key the scale starts on").show(ui);
+        Select::new("Scale root", Bind::bound(&mut piano.root), &roots)
+            .automation_key("piano.scale.root")
+            .tooltip("Scale root: pick the key the scale starts on")
+            .show(ui);
         Select::new("Scale", Bind::bound(&mut piano.scale), &kinds)
             .automation_key("piano.scale.kind")
             .tooltip("Scale highlight: pick a scale. Its notes light up on the keys and rows")
@@ -780,14 +783,18 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
             .automation_key("piano.stamp")
             .tooltip("Stamp: the draw tool lays down this chord, or a run up the highlighted scale, from the key you click")
             .show(ui);
-        let opener = Button::new("View").automation_key("piano.view").tooltip("View: zoom to the pattern or the selection, key height, velocity shading").show(ui);
+        let opener =
+            Button::new("View").automation_key("piano.view").tooltip("View: zoom to the pattern or the selection, key height, velocity shading").show(ui);
         viewed = Menu::new("View")
             .rows_key(Some("piano.view".into()))
             .opened_by(&opener.response, Trigger::Press)
             .show(ui, |ui, _| menu_rows(ui, &views))
             .inner
             .flatten();
-        let opener = Button::new("Tools").automation_key("piano.tools").tooltip("Note tools: they act on the selection, else the time selection, else every note").show(ui);
+        let opener = Button::new("Tools")
+            .automation_key("piano.tools")
+            .tooltip("Note tools: they act on the selection, else the time selection, else every note")
+            .show(ui);
         let shown = Menu::new("Note tools")
             .rows_key(Some("piano.menu".into()))
             .opened_by(&opener.response, Trigger::Press)
