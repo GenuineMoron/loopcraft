@@ -642,7 +642,6 @@ fn keys(app: &mut LoopcraftApp, ui: &mut Ui, state: &State, index: usize) -> Ask
         ("slicer", "To slicer", "Make a Slicer channel that starts a slice at each marker"),
     ];
     let second: Vec<_> = PROCESSES.iter().copied().chain(extra).collect();
-<<<<<<< HEAD
     let mut asked = None;
     for ops in [EDITS.to_vec(), second] {
         let pressed = Row::new()
@@ -661,34 +660,12 @@ fn keys(app: &mut LoopcraftApp, ui: &mut Ui, state: &State, index: usize) -> Ask
         if state.selection.is_none() && matches!(op, "trim" | "delete" | "cut" | "copy" | "repair") {
             app.status = format!("{caption}: drag over the waveform first to select what to {}", caption.to_lowercase());
             continue;
-=======
-    for (keys, ops) in [(keys1, first), (keys2, second)] {
-        let pitch = (keys.width() + 4.0) / ops.len().max(1) as f32;
-        for (n, (op, caption, hint)) in ops.into_iter().enumerate() {
-            let key = Rect::from_min_size(keys.min + vec2(pitch * n as f32, 0.0), vec2(pitch - 4.0, ROW));
-            if !widgets::text_button(app, ui, &format!("audioedit.op.{op}"), key, caption, false, hint) {
-                continue;
-            }
-            if state.selection.is_none() && matches!(op, "trim" | "delete" | "cut" | "copy" | "repair") {
-                app.status = format!("{caption}: drag over the waveform first to select what to {}", caption.to_lowercase());
-                continue;
-            }
-            let mut params = here(edit_params(state, op));
-            if let Some((from, to)) = state.selection {
-                (params["from"], params["to"]) = (json!(from), json!(to));
-            }
-            asked = Some(match op {
-                "tempo" => ("audio.tempo", params),
-                "pads" => ("audio.markersToPads", json!({})),
-                "slicer" => ("audio.markersToSlicer", json!({})),
-                _ => ("audio.op", params),
-            });
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
         }
         let params = op_params(state, index, op);
         asked = Some(match op {
             "tempo" => ("audio.tempo", params),
             "pads" => ("audio.markersToPads", json!({})),
+            "slicer" => ("audio.markersToSlicer", json!({})),
             _ => ("audio.op", params),
         });
     }

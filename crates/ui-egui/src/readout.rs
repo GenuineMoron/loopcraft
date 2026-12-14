@@ -18,10 +18,17 @@ pub fn beat_place(tick: u32, beat: u32, bar: u32) -> String {
 /// A zero `bar` counts as one tick, so nothing divides by zero.
 pub fn place(tick: u32, len: u32, bar: u32) -> String {
     let (bar, step) = (bar.max(1), loopcraft_project::STEP);
-    let long = match len {
-        len if len % bar == 0 => format!("{} bars", len / bar),
-        len if len % step == 0 => format!("{} steps", len / step),
-        len => format!("{len} ticks"),
+    format!("bar {} step {}, {}", tick / bar + 1, tick % bar / step + 1, length(len, bar))
+}
+
+/// How long `len` ticks are, in the words of the grid: `1 bar`, `3 steps`, `5 ticks`. A zero
+/// `bar` counts as one tick, so nothing divides by zero.
+pub fn length(len: u32, bar: u32) -> String {
+    let (bar, step) = (bar.max(1), loopcraft_project::STEP);
+    let (count, unit) = match len {
+        len if len % bar == 0 => (len / bar, "bar"),
+        len if len % step == 0 => (len / step, "step"),
+        len => (len, "tick"),
     };
-    format!("bar {} step {}, {long}", tick / bar + 1, tick % bar / step + 1)
+    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
 }
