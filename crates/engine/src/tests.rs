@@ -380,7 +380,6 @@ fn editing_several_notes_at_once() {
     }
 }
 
-<<<<<<< HEAD
 /// A note drag sends `note.edit` with the total since the press on every pass: the engine applies
 /// it to the notes as the drag found them, so a total that went past a clamp edge and came back
 /// lands where the total says, not where the clamped steps would add up to.
@@ -404,7 +403,8 @@ fn a_drag_of_notes_moves_by_its_total_from_where_it_began() {
     assert_eq!(s.history().0.len(), steps + 1, "the drag is one undo step");
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(s.project.patterns[0].notes[&1], original, "and its undo gives the notes back as they were");
-=======
+}
+
 #[test]
 fn a_patterns_notes_for_the_channel_paste_into_another_at_a_tick_in_one_step() {
     let mut s = Session::default();
@@ -426,7 +426,6 @@ fn a_patterns_notes_for_the_channel_paste_into_another_at_a_tick_in_one_step() {
         assert!(s.execute("note.pastePattern", &bad).is_err(), "{bad}");
     }
     assert!(Arc::ptr_eq(&s.project, &before) || *s.project == *before);
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
 }
 
 fn notes_in(s: &Session, pattern: usize) -> Vec<(u32, u8, u32)> {

@@ -178,11 +178,7 @@ pub const CORE: &[Command] = &[
         "Change notes",
         "",
         "",
-<<<<<<< HEAD
-        "channel?, pattern?, indexes? (all when omitted), dstart?, dkey?, dlen? (deltas; under a drag key, totals since the drag began), vel?, quantize? (grid in ticks)",
-=======
-        "channel?, pattern?, indexes? (all when omitted), dstart?, dkey?, dlen? (deltas), shortest? (ticks: no note ends up shorter), vel?, quantize? (grid in ticks)",
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
+        "channel?, pattern?, indexes? (all when omitted), dstart?, dkey?, dlen? (deltas; under a drag key, totals since the drag began), shortest? (ticks: no note ends up shorter), vel?, quantize? (grid in ticks)",
         note_edit,
     )),
     cmd("note.removeMany", "Delete notes", "", "", "channel?, pattern?, indexes? (all when omitted)", note_remove_many),
@@ -1465,7 +1461,21 @@ fn automation_remove(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-<<<<<<< HEAD
+/// Stars an automation clip for the browser's Favourites, or takes its star off. The star is the
+/// clip's own, so it moves with it when an earlier clip is deleted.
+fn automation_favorite(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = p.get("automation").and_then(whole).ok_or_else(|| Error::BadParam("'automation' (a non-negative integer) is required".into()))?;
+    let starred = s.project.automation.get(i).ok_or_else(|| missing("automation clip", i))?.favorite;
+    let on = match p.get("on") {
+        None => !starred,
+        Some(on) => on.as_bool().ok_or_else(|| Error::BadParam("'on' must be true or false".into()))?,
+    };
+    if let Some(clip) = s.edit().automation.get_mut(i) {
+        clip.favorite = on;
+    }
+    Ok(json!({"automation": i, "on": on}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1492,19 +1502,4 @@ mod tests {
         let shorter = lens(&s);
         assert!(shorter[0] == 96 && shorter[1] == 48, "a shortening stops at a cell, or at a clip already shorter: {shorter:?}");
     }
-=======
-/// Stars an automation clip for the browser's Favourites, or takes its star off. The star is the
-/// clip's own, so it moves with it when an earlier clip is deleted.
-fn automation_favorite(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = p.get("automation").and_then(whole).ok_or_else(|| Error::BadParam("'automation' (a non-negative integer) is required".into()))?;
-    let starred = s.project.automation.get(i).ok_or_else(|| missing("automation clip", i))?.favorite;
-    let on = match p.get("on") {
-        None => !starred,
-        Some(on) => on.as_bool().ok_or_else(|| Error::BadParam("'on' must be true or false".into()))?,
-    };
-    if let Some(clip) = s.edit().automation.get_mut(i) {
-        clip.favorite = on;
-    }
-    Ok(json!({"automation": i, "on": on}))
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
 }
