@@ -274,6 +274,7 @@ fn presets(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, t
 fn display(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, place: Place, plugin: &Plugin, tag: &str) {
     match (plugin.kind, place) {
         (PluginKind::DrumPads, Place::Channel(i)) => pads::section(app, ui, i, plugin, tag),
+        (PluginKind::Convolution, Place::Effect(..)) => plots::impulse_well(app, ui, place, plugin, tag),
         (PluginKind::ParametricEq, _) => plots::equalizer(app, ui, place, plugin, tag),
         (PluginKind::Analyser, Place::Effect(..)) => plots::spectrum(app, ui, place, plugin, tag),
         (PluginKind::Loudness | PluginKind::Tuner, Place::Effect(insert, slot)) => readings(app, ui, (insert, slot), plugin),

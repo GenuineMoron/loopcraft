@@ -671,7 +671,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
     let insert = desk.selected;
     let Some(ins) = desk.project.mixer.get(insert) else { return };
     let count = ins.effects.len();
-    widgets::built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::DockColumn)).gap(Gap::Tight)).show(ui, |ui, _| {
+    widgets::built_apart(|| Stack::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::DockColumn)).gap(Gap::Tight)).show(ui, |ui, _| {
         #[cfg(test)]
         crate::tests_stack::diag_probe("mixer effects body");
         widgets::built_apart(|| Row::new().fill_width().gap(Gap::Tight)).show(ui, |ui, _| {

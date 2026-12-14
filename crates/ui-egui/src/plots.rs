@@ -106,6 +106,7 @@ pub(crate) fn sample_well(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, pl
         reversed: false,
         trim,
         load: ("channel.sample", json!({"channel": channel})),
+        field: "path",
         edit: (plugin.kind == PluginKind::Sampler).then(|| json!({"channel": channel})),
     };
     let found = if font { app.session.soundfont(&plugin.sample).is_some() } else { buf.is_some() };
@@ -147,7 +148,31 @@ pub(crate) fn pad_well(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, plugi
         reversed: plugin.get(base + dp::REVERSE) >= 0.5,
         trim: Some((a.min(b), a.max(b))),
         load: ("pads.load", json!({"channel": channel, "pad": pad})),
+        field: "path",
         edit: Some(json!({"channel": channel, "pad": pad})),
+    };
+    header(app, ui, &well, buf.is_some());
+    strip(app, ui, target, plugin, buf.as_ref(), &well);
+}
+
+/// The convolution reverb's impulse response: the file's name (the hint while it has none, so the
+/// synthesised space plays), which loads another file when clicked, and its waveform.
+pub(crate) fn impulse_well(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, plugin: &Plugin, tag: &str) {
+    let Place::Effect(insert, slot) = target else { return };
+    let buf = app.session.sample(&plugin.sample).cloned();
+    let well = Well {
+        key: tag.to_owned(),
+        file: &plugin.sample,
+        number: None,
+        hint: "Click to load an impulse response",
+        grips: Vec::new(),
+        regions: Vec::new(),
+        marks: Vec::new(),
+        reversed: false,
+        trim: None,
+        load: ("mixer.effect", json!({"insert": insert, "slot": slot})),
+        field: "sample",
+        edit: None,
     };
     header(app, ui, &well, buf.is_some());
     strip(app, ui, target, plugin, buf.as_ref(), &well);
@@ -307,6 +332,8 @@ struct Well<'a> {
     trim: Option<(f32, f32)>,
     /// The command a picked file runs, with its parameters but the path.
     load: (&'static str, Value),
+    /// The parameter of that command which names the picked file.
+    field: &'static str,
     /// The `audio.edit` parameters of a well whose sample the audio editor opens.
     edit: Option<Value>,
 }
@@ -330,7 +357,8 @@ fn header(app: &mut LoopcraftApp, ui: &mut Ui, well: &Well<'_>, found: bool) {
         }
     });
     if load {
-        app.pick(FileDialog::ImportAudio, Then::Run(well.load.0, well.load.1.clone(), false));
+        let then = if well.field == "path" { Then::Run(well.load.0, well.load.1.clone(), false) } else { Then::Set(well.load.0, well.load.1.clone(), well.field) };
+        app.pick(FileDialog::ImportAudio, then);
     }
     if let (true, Some(params)) = (edit, &well.edit) {
         app.exec("audio.edit", params.clone());

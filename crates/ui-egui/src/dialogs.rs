@@ -115,6 +115,9 @@ pub(crate) enum Then {
     /// `bool` is `confirmed`: the guard (jobs, unsaved work) was passed before the pick, so the
     /// run is not asked twice.
     Run(&'static str, Value, bool),
+    /// Sets the named field of the parameters (a command that names its file otherwise than
+    /// `path`: `mixer.effect`'s `sample`) to the picked file and runs the command.
+    Set(&'static str, Value, &'static str),
     /// Sets `params["path"]` to the folder and runs the command.
     Folder(&'static str, Value),
     /// Finishes an export with the picked path.
@@ -516,6 +519,10 @@ fn run_then(app: &mut LoopcraftApp, then: Then, path: PathBuf) {
             // `invoke_with` takes this word once, for this call only.
             app.pending.confirmed = confirmed;
             app.invoke_with(id, params);
+        }
+        Then::Set(id, mut params, field) => {
+            set_param(&mut params, field, json!(text));
+            app.exec(id, params);
         }
         Then::Folder(id, mut params) => {
             set_param(&mut params, "path", json!(text));
