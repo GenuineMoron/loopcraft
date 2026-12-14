@@ -8,6 +8,7 @@ use loopcraft_engine::Session;
 use loopcraft_project::STEP;
 use serde_json::json;
 
+use crate::browser::Tab;
 use crate::rig::{Rig, sandbox};
 use crate::{LoopcraftApp, PluginTarget, mixer};
 
@@ -105,38 +106,36 @@ fn a_double_click_does_what_the_hints_promise() {
     assert!((now - param.default).abs() <= (param.max - param.min).abs() * 1e-4, "{}: {now}, not {}", param.id, param.default);
 }
 
+/// Guards the pitch a click and a drag find once the rows are scrolled part of a row: both halves
+/// of a row that shows a note's pitch are that pitch, as the eye reads it.
 #[test]
-<<<<<<< HEAD
-fn a_double_click_opens_a_notes_properties() {
-=======
 fn drawing_and_dragging_follow_the_visible_pitch_after_a_partial_row_scroll() {
     let mut session = bare();
-    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view };
+    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view.clone() };
     session.execute("note.add", &json!({"start": 96, "len": 48, "key": 72})).unwrap();
     session.view.floating.piano_roll = true;
     let mut rig = Rig::windows(session, PACE, |app| app);
-    let row = rig.app().session.view.piano.key_height;
     let before = rig.rect("piano.note0");
-    rig.send("ui.scroll", json!({"id": "piano.grid", "dy": row / 2.0}));
+    let row = before.height();
+    rig.send("ui.scroll", json!({"id": "piano", "dy": row / 2.0}));
 
-    // Use the drawn note as the reference for both halves of the row.
+    // The drawn note is the reference for both halves of its row.
     let note = rig.rect("piano.note0");
     let shift = note.top() - before.top();
-    assert!(shift > 0.0 && shift < row);
+    assert!(shift > 0.0 && shift < row, "scrolled part of a row: {shift} of {row}");
     let lower = note.center() + egui::vec2(0.0, note.height() / 4.0);
     let upper = note.center() - egui::vec2(0.0, note.height() / 4.0);
-    rig.click_at(upper + egui::vec2(192.0, 0.0), json!({}));
-    rig.click_at(lower + egui::vec2(288.0, 0.0), json!({}));
+    rig.click_at(upper + egui::vec2(note.width() * 3.0, 0.0), json!({}));
+    rig.click_at(lower + egui::vec2(note.width() * 5.0, 0.0), json!({}));
     assert_eq!(notes(&rig).iter().map(|n| n.1).collect::<Vec<_>>(), [72, 72, 72]);
 
-    rig.drag(lower, lower + egui::vec2(96.0, 0.0));
+    rig.drag(lower, lower + egui::vec2(note.width() * 2.0, 0.0));
     let moved = notes(&rig);
-    assert!(moved[0].0 > 96 && moved[0].1 == 72, "a horizontal drag keeps the pitch");
+    assert!(moved[0].0 > 96 && moved.iter().all(|n| n.1 == 72), "a level drag keeps the pitch: {moved:?}");
 }
 
 #[test]
-fn a_double_click_opens_a_notes_properties_and_maximises_the_window() {
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
+fn a_double_click_opens_a_notes_properties() {
     let mut session = bare();
     session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view.clone() };
     session.execute("note.add", &json!({"start": 96, "len": 96, "key": 72})).unwrap();
@@ -344,10 +343,11 @@ fn a_pattern_or_a_midi_file_dropped_on_the_piano_roll_lands_on_the_grid_line_in_
         let project = &rig.app().session.project;
         project.patterns[1].notes.get(&project.channels[0].id).into_iter().flatten().map(|n| (n.start, n.key)).collect::<Vec<_>>()
     };
-    // The view starts out a point a tick: the pointer at tick 400 lands on the step line at 384.
+    // The point of `tick` on the grid, whose time starts at the keys' right edge: the pointer at
+    // tick 400 lands on the step line at 384.
     let at = |rig: &Rig, tick: f32| {
-        let grid = rig.rect("piano.grid");
-        json!([grid.left() + tick, grid.center().y])
+        let (keys, piano) = (rig.rect("piano.keys"), &rig.app().piano);
+        json!([keys.right() + (tick - piano.scroll()) * piano.px_per_tick(), keys.center().y])
     };
 
     // A pattern pastes its notes for this channel, its start on the line dropped on.
@@ -360,11 +360,10 @@ fn a_pattern_or_a_midi_file_dropped_on_the_piano_roll_lands_on_the_grid_line_in_
     // A MIDI file's notes go in the same way.
     let folder = dir.to_string_lossy().into_owned();
     rig.run("browser.addFolder", json!({"path": folder}));
-    rig.h.state_mut().browser_tab = 3;
+    rig.h.state_mut().browser.tab = Tab::Files;
     rig.frames(3);
-    let row = |rig: &Rig, tail: &str| rig.app().last_widgets.iter().map(|(id, _)| id.clone()).find(|id| id.starts_with("browser.") && id.ends_with(tail));
-    rig.click(&row(&rig, &format!("browser.dir.{folder}")).expect("the folder is listed"));
-    let riff = row(&rig, "riff.mid").expect("the file is listed");
+    rig.click(&format!("browser.dir.{folder}"));
+    let riff = rig.keys("browser.").into_iter().find(|key| key.ends_with("riff.mid")).expect("the file is listed");
     rig.send("ui.drag", json!({"from": riff, "to": at(&rig, 200.0)}));
     // (The kick's channel takes them on its drum key, as any import into it does.)
     let starts: Vec<u32> = shown(&rig).iter().map(|(start, _)| *start).collect();
@@ -374,7 +373,7 @@ fn a_pattern_or_a_midi_file_dropped_on_the_piano_roll_lands_on_the_grid_line_in_
     assert_eq!(shown(&rig), [(384, 60), (480, 64)], "one undo step takes it back");
 
     // A pattern that holds nothing for the channel shown is nothing to the roll.
-    rig.h.state_mut().browser_tab = 0;
+    rig.h.state_mut().browser.tab = Tab::All;
     rig.run("channel.select", json!({"channel": 1}));
     rig.frames(3);
     let before = rig.app().session.project.clone();
@@ -395,20 +394,19 @@ fn what_the_piano_roll_turns_down_does_not_fall_through_to_a_mixer_behind_it() {
     rig.frames(2);
     rig.run("view.pianoRoll", json!({"open": true}));
     // The effects at the top of the Plugins tab, whatever else the plugin database lists.
-    rig.h.state_mut().browser_tab = 2;
-    rig.h.state_mut().browser_closed.extend(["generators", "presets"]);
+    rig.h.state_mut().browser.tab = Tab::Plugins;
+    rig.h.state_mut().browser.closed.extend(["generators", "presets"]);
     rig.frames(3);
-    // Points of the piano roll's grid, keyboard and ruler, each with a mixer strip's controls behind it.
+    // Points of the piano roll (its grid), its keyboard and its ruler, each with a mixer strip's controls behind it.
     let strip = |id: &str| id.strip_prefix("mixer.")?.split('.').next()?.parse::<usize>().ok();
-    let points: Vec<(&str, usize, serde_json::Value)> = ["piano.grid", "piano.keys", "piano.ruler"]
+    let controls = rig.keys("mixer.");
+    let points: Vec<(&str, usize, serde_json::Value)> = ["piano", "piano.keys", "piano.ruler"]
         .into_iter()
         .map(|part| {
             let over = rig.rect(part);
-            let (insert, behind) = rig
-                .app()
-                .last_widgets
+            let (insert, behind) = controls
                 .iter()
-                .find_map(|(id, rect)| Some((strip(id)?, rect.intersect(over))).filter(|(_, both)| both.is_positive()))
+                .find_map(|id| Some((strip(id)?, rig.rect(id).intersect(over))).filter(|(_, both)| both.is_positive()))
                 .unwrap_or_else(|| panic!("{part} covers no mixer strip"));
             (part, insert, json!([behind.center().x, behind.center().y]))
         })
@@ -957,8 +955,9 @@ fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
     rig.run("help.about", json!({}));
     rig.click("help.about.diagnostics");
     assert_eq!(rig.app().notice, "Diagnostics copied");
-    rig.click("about.contributors");
-    assert!(rig.app().last_widgets.iter().any(|(id, _)| id.starts_with("about.contributor.")));
+    // The bundled contributors are listed: their tab shows the list's own controls.
+    rig.click("about.tab.contributors");
+    assert!(rig.has("about.credits.sort"), "the contributors are listed");
 }
 
 #[test]
