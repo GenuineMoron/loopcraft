@@ -378,6 +378,13 @@ fn what_the_piano_roll_turns_down_does_not_fall_through_to_a_mixer_behind_it() {
     // Points of the piano roll (its grid), its keyboard and its ruler, each with a mixer strip's controls behind it.
     let strip = |id: &str| id.strip_prefix("mixer.")?.split('.').next()?.parse::<usize>().ok();
     let controls = rig.keys("mixer.");
+    eprintln!(
+        "DIAG what_the_piano_roll_turns_down_does_not_fall_through_to_a_mixer_behind_it: piano {:?} keys {:?} ruler {:?} strips {:?}",
+        rig.rect("piano"),
+        rig.rect("piano.keys"),
+        rig.rect("piano.ruler"),
+        controls.iter().filter(|id| strip(id).is_some()).map(|id| (id.clone(), rig.rect(id))).collect::<Vec<_>>()
+    );
     let points: Vec<(&str, usize, serde_json::Value)> = ["piano", "piano.keys", "piano.ruler"]
         .into_iter()
         .map(|part| {
@@ -932,7 +939,8 @@ fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
     assert_eq!((rig.app().session.project.arrangement, rig.app().session.project.markers.len()), (0, 2));
 
     rig.run("help.about", json!({}));
-    rig.click("help.about.diagnostics");
+    // The framework's About dialog keys itself `about`, so its footer action is `about.diagnostics` (L-123).
+    rig.click("about.diagnostics");
     assert_eq!(rig.app().notice, "Diagnostics copied");
     // The bundled contributors are listed: their tab shows the list's own controls.
     rig.click("about.tab.contributors");
