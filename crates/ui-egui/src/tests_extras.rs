@@ -43,8 +43,10 @@ fn alt_wheel_sets_a_tracks_height_one_undo_step_a_turn_and_a_short_track_keeps_o
     // The menu key opens the track's menu, whose heights are the named ones.
     rig.click("playlist.track1.more");
     eprintln!(
-        "DIAG alt_wheel_sets_a_tracks_height_one_undo_step_a_turn_and_a_short_track_keeps_one_line: menu {:?} keys {:?}",
-        rig.app().playlist.track_menu.is_some(),
+        "DIAG alt_wheel_sets_a_tracks_height_one_undo_step_a_turn_and_a_short_track_keeps_one_line: menu {:?} more {:?} color {:?} keys {:?}",
+        rig.app().playlist.track_menu.map(|m| (m.track, m.colour)),
+        rig.rect("playlist.track1.more"),
+        rig.rect("playlist.track1.color"),
         rig.keys("playlist.track1.").into_iter().filter(|k| !k.starts_with("playlist.track1.arm")).collect::<Vec<_>>()
     );
     rig.click("playlist.track1.menu.height");
@@ -61,7 +63,8 @@ fn a_marker_tab_jumps_the_playhead_and_drags_on_the_grid_in_one_undo_step() {
     // The lane lies between the ruler and the first track.
     let tab = rig.rect("playlist.marker.0");
     assert!(tab.top() >= rig.rect("playlist.ruler").bottom() - 0.5 && tab.bottom() <= rig.rect("playlist.track0.name").top() + 0.5);
-    rig.click("playlist.marker.0");
+    // A pointer click seeks; the control's node click is the flag's key activation, which opens it.
+    rig.click_at(tab.center(), json!({}));
     assert_eq!(rig.app().transport.tick, 768.0);
     // Two beats and a little later: on the nearest beat of the grid.
     let beat = rig.app().playlist.px_per_tick() * 96.0;

@@ -191,7 +191,14 @@ fn clips_are_placed_selected_moved_and_removed_with_the_playlists_cursor() {
     let (none, shift, alt, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND);
     let tick = |ticks: i64| Tick(ticks);
     let clips = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start, c.len)).collect::<Vec<_>>();
-    rig.send("ui.focus", json!({"id": "playlist.grid"}));
+    // The grid's cursor is a part of the playlist's view, which Tab reaches as a user does.
+    for _ in 0..80 {
+        if at(&rig) == "playlist.grid" {
+            break;
+        }
+        rig.key("Tab");
+    }
+    assert_eq!(at(&rig), "playlist.grid", "Tab reaches the grid");
     rig.frames(3);
     // The cursor starts on the first track at the song's start; Enter places the selected pattern there.
     assert_eq!((at(&rig), rig.value("playlist.grid").as_deref()), ("playlist.grid".to_string(), Some("track 1, bar 1 beat 1")));

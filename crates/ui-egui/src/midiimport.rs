@@ -217,6 +217,13 @@ mod tests {
         rig.click(&row(&rig, &format!("browser.dir.{folder}")));
         rig.click(&row(&rig, "tune.mid"));
         let summary = rig.run("file.midiInfo", json!({"path": path}))["summary"].as_str().unwrap_or_default().to_string();
+        eprintln!(
+            "DIAG the_menu_item_opens_the_dialog_and_import_does_what_it_is_set_to: info {:?} status {:?} notice {:?} hovered {:?}",
+            rig.app().browser.info,
+            rig.app().status,
+            rig.app().notice,
+            craft::ui::contract::tooltip::hovered_hint(&rig.h.ctx)
+        );
         assert_eq!(rig.app().hint(&rig.h.ctx), summary);
         std::fs::remove_dir_all(&dir).unwrap();
     }

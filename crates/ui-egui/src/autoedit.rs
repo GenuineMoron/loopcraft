@@ -196,6 +196,12 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
             lane
         });
     let Some(lane) = shown.inner else { return };
+    eprintln!(
+        "DIAG the_editor_draws_bends_selects_and_types_levels: avail {:?} time_area {:?} lane {:?}",
+        ui.available_size(),
+        lane.time_area,
+        lane.response.rect
+    );
 
     // What the line reported: a selection change first, since a drag of a key it picks moves the selection it makes.
     let events = lane.events;
@@ -455,10 +461,12 @@ mod tests {
             &self.h.state().session.view.automation
         }
 
-        /// Where the playlist draws it: the clip spans the curve's two bars, its levels the clip's height.
+        /// Where the playlist draws it: the clip spans the curve's two bars, its levels the line's band,
+        /// which lies under the clip's name.
         fn in_playlist(&self, tick: f32, level: f32) -> Pos2 {
-            let clip = self.rect("playlist.clip.0");
-            pos2(clip.left() + tick * clip.width() / 768.0, clip.bottom() - level * clip.height())
+            let (clip, band) = (self.rect("playlist.clip.0"), self.rect("playlist.clip0.curve"));
+            eprintln!("DIAG the_playlist_bends_curves_opens_point_menus_and_the_editor: clip {clip:?} band {band:?}");
+            pos2(clip.left() + tick * clip.width() / 768.0, band.bottom() - level * band.height())
         }
     }
 
