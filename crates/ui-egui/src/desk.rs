@@ -254,6 +254,9 @@ fn position(app: &mut LoopcraftApp, ui: &mut Ui) {
     });
 }
 
+/// The hint of the engine's load well: its read-out, bar and graph.
+const MONITOR_HINT: &str = "Engine load: the share of its time the audio thread takes and its last 15 seconds, the memory the app holds, the dropouts heard. Click for the voices and the frame rate";
+
 /// The output monitor: the scope trace, the master's peak lanes, and the engine's load well.
 fn monitor(app: &mut LoopcraftApp, ui: &mut Ui) {
     let scope = &app.heard.scope;
@@ -305,11 +308,18 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut toggled = false;
     built_apart(|| Stack::new().surface(SurfaceKind::Sunken)).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
-            LevelMeter::new("Load", used).range(0.0..=1.0).zones(MeterZones::new(WARN, 1.0)).axis(Axis::Y).automation_key("monitor.load.bar").show(ui);
+            // The monitor was one control in production, with one hint: its bar and graph tell it too.
+            LevelMeter::new("Load", used)
+                .range(0.0..=1.0)
+                .zones(MeterZones::new(WARN, 1.0))
+                .axis(Axis::Y)
+                .automation_key("monitor.load.bar")
+                .tooltip(MONITOR_HINT)
+                .show(ui);
 
             toggled |= Button::new(reading.clone())
                 .description(summary.clone())
-                .tooltip("Engine load: the share of its time the audio thread takes and its last 15 seconds, the memory the app holds, the dropouts heard. Click for the voices and the frame rate")
+                .tooltip(MONITOR_HINT)
                 .automation_key("monitor.load")
                 .show(ui)
                 .clicked();
@@ -319,7 +329,7 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
                 built_apart(|| Row::new().fit_rank(0)).show(ui, |ui, _| {
                     #[cfg(test)]
                     crate::tests_stack::diag_probe("desk load graph body");
-                    LoadHistory::new("Load", app.load_meter.readings()).warn_above(WARN).automation_key("monitor.graph").show(ui);
+                    LoadHistory::new("Load", app.load_meter.readings()).warn_above(WARN).automation_key("monitor.graph").tooltip(MONITOR_HINT).show(ui);
                 });
             }
             if dropouts > 0 {
