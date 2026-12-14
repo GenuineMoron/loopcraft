@@ -86,7 +86,7 @@ fn a_double_click_does_what_the_hints_promise() {
     assert_eq!((project.tracks[1].name.as_str(), project.markers[0].name.as_str()), ("", "Drop"));
 
     // An automation clip opens in its editor, and the point the first click added is taken back.
-    let clip = rig.rect("playlist.clip0");
+    let clip = rig.rect("playlist.clip.0");
     let empty = pos2(clip.left() + clip.width() * 0.25, clip.bottom() - 6.0);
     rig.click_at(empty, json!({"double": true}));
     let app = rig.app();
@@ -142,33 +142,6 @@ fn a_double_click_opens_a_notes_properties() {
     let mut rig = rig(session);
 
     // The note is a node of the roll's grid, keyed by its place in the pattern.
-    eprintln!(
-        "DIAG a_double_click_opens_a_notes_properties: piano {:?} keys {:?} top {} kh {} floating {:?} front {:?} piano keys {:?}",
-        rig.has("piano").then(|| rig.rect("piano")),
-        rig.has("piano.keys").then(|| rig.rect("piano.keys")),
-        rig.app().piano.top_key,
-        rig.app().session.view.piano.key_height,
-        rig.app().session.view.floating,
-        rig.app().desk.front(),
-        rig.keys("piano.note")
-    );
-    let widgets = rig.send("ui.widgets", json!({}));
-    let below: Vec<String> = widgets
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|w| w["y"].as_f64().is_some_and(|y| y > 380.0))
-        .take(30)
-        .map(|w| format!("{} @{},{} {}x{}", w["id"], w["x"], w["y"], w["w"], w["h"]))
-        .collect();
-    let panels: Vec<String> = widgets
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|w| w["id"].as_str().is_some_and(|id| id.starts_with("panel.") || id.starts_with("piano.lane") || id == "piano.ruler"))
-        .map(|w| format!("{} @{},{} {}x{}", w["id"], w["x"], w["y"], w["w"], w["h"]))
-        .collect();
-    eprintln!("DIAG a_double_click_opens_a_notes_properties: size {:?}, below the roll {below:?}, panels {panels:?}", rig.size());
     rig.double_click("piano.note0");
     let app = rig.app();
     assert_eq!(app.session.view.piano.dialog.as_ref().map(|dialog| dialog.tool.as_str()), Some(crate::pianotools::PROPS), "{}", app.status);
@@ -234,20 +207,7 @@ fn the_menus_the_pattern_picker_and_long_lists_are_reached_by_id() {
     let project = rig.app().session.project.clone();
     assert_eq!((project.channels.len(), project.channels[channels].plugin.kind.id()), (channels + 1, "pluck"));
     assert_eq!(rig.app().plugin_windows, [PluginTarget::Channel(project.channels[channels].id)], "an instrument added by hand shows its editor");
-    eprintln!(
-        "DIAG the_menus_the_pattern_picker_and_long_lists_are_reached_by_id: before Escape focused {:?}, front {:?}, front window {:?}, popups {}",
-        rig.focused(),
-        rig.app().desk.front(),
-        rig.app().desk.front_window(),
-        craft::ui::runtime::overlay::open_popups(&rig.h.ctx).len()
-    );
     rig.key("Escape");
-    eprintln!(
-        "DIAG the_menus_the_pattern_picker_and_long_lists_are_reached_by_id: after Escape focused {:?}, windows {:?}, front {:?}",
-        rig.focused(),
-        rig.app().plugin_windows,
-        rig.app().desk.front()
-    );
     assert!(rig.app().plugin_windows.is_empty());
 
     rig.click("pattern.picker");
@@ -336,24 +296,7 @@ fn a_browser_item_dropped_on_a_track_header_lands_on_that_track_at_the_playhead(
     session.execute("transport.seek", &json!({"tick": 768})).unwrap();
     let mut rig = rig(session);
     rig.frames(2);
-    eprintln!(
-        "DIAG a_browser_item_dropped_on_a_track_header_lands_on_that_track_at_the_playhead: from {:?} to {:?}, tick {}, floating {:?}, front {:?}, windows {:?}, rack step {:?}, mixer {:?}",
-        rig.has("browser.pattern0").then(|| rig.rect("browser.pattern0")),
-        rig.has("playlist.track2.name").then(|| rig.rect("playlist.track2.name")),
-        rig.app().transport.tick,
-        rig.app().session.view.floating,
-        rig.app().desk.front(),
-        craft::ui::runtime::egui::areas::floating_front_to_back(&rig.h.ctx),
-        rig.has("rack.0.step0").then(|| rig.rect("rack.0.step0")),
-        rig.has("mixer.0.volume").then(|| rig.rect("mixer.0.volume"))
-    );
     rig.send("ui.drag", json!({"from": "browser.pattern0", "to": "playlist.track2.name"}));
-    eprintln!(
-        "DIAG a_browser_item_dropped_on_a_track_header_lands_on_that_track_at_the_playhead: after the drag clips {:?}, status {:?}, playlist keys {:?}",
-        rig.app().session.project.clips.len(),
-        rig.app().status,
-        rig.keys("playlist.clip")
-    );
     let project = rig.app().session.project.clone();
     let placed: Vec<_> = project.clips.iter().map(|clip| (clip.track, clip.start, clip.source.clone())).collect();
     assert_eq!(placed, [(2, 768, loopcraft_project::ClipSource::Pattern { index: 0 })], "{}", rig.app().status);
@@ -907,7 +850,9 @@ fn the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu() {
     let mut rig = rig(session);
     let names = |rig: &Rig| rig.app().session.project.patterns.iter().map(|p| p.name.clone()).collect::<String>();
     let line = |rig: &mut Rig, n: usize| {
+        eprintln!("DIAG the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu: before the opener click, line {n}, keys {:?}", rig.keys("pattern.picker"));
         rig.click("pattern.picker");
+        eprintln!("DIAG the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu: after the opener click, keys {:?}, names {}", rig.keys("pattern.picker"), names(&*rig));
         rig.rect(&format!("pattern.picker.{n}")).center()
     };
 
@@ -1072,7 +1017,7 @@ fn an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels() {
     // A bounce from the clip menu: the clip is audio once the render is done.
     rig.run("channel.step", json!({"channel": 0, "step": 0}));
     rig.run("playlist.addClip", json!({"start": 0}));
-    let menu = rig.rect("playlist.clip0.menu").center();
+    let menu = rig.rect("playlist.clip.0.menu").center();
     rig.click_at(menu, json!({}));
     answer(&rig);
     rig.click("playlist.menu.consolidate");

@@ -328,6 +328,7 @@ pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     let _ = ToggleButton::new("Graph editor: velocity, pan, pitch and shift of the selected channel's steps", Bind::bound(&mut app.rack_graph))
         .icon(Icon::Mixer.id())
         .icon_only()
+        .tooltip("Graph editor: velocity, pan, pitch and shift of the selected channel's steps")
         .automation_key("rack.graph")
         .show(ui);
     apply(app, ui, acts);
@@ -757,7 +758,7 @@ fn graph(ui: &mut Ui, view: &RackView) -> Vec<Act> {
 
 /// The footer: the button that adds a channel, with its menu of instruments.
 fn footer(ui: &mut Ui) -> Vec<Act> {
-    let add = IconButton::new(Icon::Plus.id()).label("Add a channel").automation_key("rack.add").show(ui);
+    let add = IconButton::new(Icon::Plus.id()).label("Add a channel").tooltip("Add a channel").automation_key("rack.add").show(ui);
     let menu = Menu::new("Add a channel").automation_key("rack.add.menu").opened_by(&add.response, Trigger::Press).show(ui, |ui, _| {
         let mut kind = None;
         for k in loopcraft_engine::workspace::visible_kinds().iter().filter(|k| k.is_generator()) {

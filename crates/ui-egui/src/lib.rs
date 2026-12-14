@@ -448,6 +448,35 @@ pub struct LoopcraftApp {
     pub(crate) pending: dialogs::Pending,
 }
 
+/// What the commands the desk's keys run say they do: the key's hover text and the hint well's
+/// line while the pointer is on it, and the second line of their menu items' tooltips.
+const COMMAND_HINTS: &[(&str, &str)] = &[
+    ("options.project", "Project settings: name the project"),
+    ("options.metronome", "Metronome"),
+    ("options.startOnInput", "Start on input: recording waits for the first note or sound"),
+    ("options.precount", "Recording precount: a bar is counted in before recording"),
+    ("options.blendNotes", "Blend recorded notes: a new take adds to the notes already there"),
+    ("options.loopRecord", "Loop record: the pattern keeps looping while recording"),
+    ("transport.panic", "Stop sound"),
+    ("edit.undo", "Undo"),
+    ("edit.redo", "Redo"),
+    ("edit.cut", "Cut the selected notes"),
+    ("options.recordAudio", "Record audio input: recording takes the audio input into the playlist"),
+    ("file.save", "Save the project"),
+    ("file.export", "Export the song as a WAV file"),
+    ("options.files", "Project info and file settings"),
+    ("options.typingKeyboard", "Typing keyboard to piano"),
+    ("options.stepEdit", "Step edit: notes played while recording is armed go in at the cursor, which steps on"),
+    ("pattern.add", "New pattern"),
+    ("view.playlist", "View playlist"),
+    ("view.pianoRoll", "View piano roll"),
+    ("view.channelRack", "View channel rack"),
+    ("view.mixer", "View mixer"),
+    ("view.browser", "View browser"),
+    ("view.pluginPicker", "Plugin picker"),
+    ("tools.browserFind", "Search"),
+];
+
 impl LoopcraftApp {
     /// Show the last update's result once the native window begins drawing.
     #[cfg(not(target_arch = "wasm32"))]
@@ -740,12 +769,16 @@ impl LoopcraftApp {
                 _ => true,
             };
             let tweaked = session.controllers.last_tweaked.as_ref().filter(|_| c.id == "tools.lastTweaked");
-            if checked.is_none() && enabled && tweaked.is_none() {
+            let hint = COMMAND_HINTS.iter().find(|(id, _)| *id == c.id).map(|(_, hint)| *hint);
+            if checked.is_none() && enabled && tweaked.is_none() && hint.is_none() {
                 continue;
             }
             let mut state = CommandState::new().enabled(enabled);
             if let Some(on) = checked {
                 state = state.checked(on);
+            }
+            if let Some(hint) = hint {
+                state = state.hint(hint);
             }
             if let Some(tweak) = tweaked {
                 state = state.title(format!("{}: {}", c.label, tweak.label));
