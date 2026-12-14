@@ -21,7 +21,7 @@ use craft::timeline::ui::{
     AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, DropPreview, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerSpan, TimeKeys,
     TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView, TimelineWords, TopStrip, TrackRow, TrackStack,
 };
-use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, ValueLineInfo, snap_floor};
+use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{
     Bind, CollectionEvent, CollectionResponse, CommandSet, Commands as _, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
@@ -483,6 +483,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             let lanes: Vec<_> = datas.iter().map(|data| (data.clips(), data.content())).collect();
                             // Closures of a concrete type (no drop code), so the rows can borrow them for the data's own borrow.
                             let lines: Vec<_> = datas.iter().map(|data| move |id| data.line_of(id)).collect();
+                            let hints: Vec<_> = datas.iter().map(|data| move |id| data.hint_of(id)).collect();
                             let source = Tracks::new(&infos);
                             let columns = header.for_tracks(&infos);
                             let stack = built_apart(|| {
@@ -502,7 +503,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     .panel_key(Some("playlist"))
                                     .clip_menu(ClipMenu::NameBand)
                                     .content(content.clone())
-                                    .lines(&lines[row], None);
+                                    .lines(&lines[row], None)
+                                    .hints(&hints[row]);
                                 TrackRow::new(&infos[row], icx.cells().to_vec(), lane, false, false).automation_key(format!("playlist.track{row}"))
                             });
                             // The rows as they were laid out, for the drop layer and the view's overlay.

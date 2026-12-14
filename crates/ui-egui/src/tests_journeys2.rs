@@ -387,28 +387,11 @@ fn journey_11_a_song_out_as_midi_and_in_again() {
 
     // The same file dragged out of the browser onto the piano roll: its notes for the channel shown, in the pattern shown.
     open_sounds(&mut rig, &dir);
-    diag(&format!(
-        "before F7: piano open {} floating {} view.piano_roll {} front {:?} focused {:?}",
-        rig.app().desk.is_open(crate::Panel::PianoRoll),
-        rig.app().desk.is_floating(crate::Panel::PianoRoll),
-        rig.app().session.view.piano_roll,
-        rig.app().desk.front(),
-        rig.focused()
-    ));
     rig.key("F7");
-    diag(&format!(
-        "after F7: piano open {} floating {} view.piano_roll {} front {:?} focused {:?} piano keys {:?}",
-        rig.app().desk.is_open(crate::Panel::PianoRoll),
-        rig.app().desk.is_floating(crate::Panel::PianoRoll),
-        rig.app().session.view.piano_roll,
-        rig.app().desk.front(),
-        rig.focused(),
-        rig.keys("piano.")
-    ));
     rig.click("pattern.add");
     let (channel, pattern) = (rig.app().session.channel, rig.app().session.pattern);
     assert!(taken(&rig).is_empty() && pattern == song.patterns.len());
-    let (from, to) = (listed(&rig, "song.mid"), rig.rect("piano.grid").center());
+    let (from, to) = (listed(&rig, "song.mid"), rig.rect("piano").center());
     rig.send("ui.drag", json!({"from": from, "to": [to.x, to.y]}));
     // (A file of several tracks: the dialog asks which. All of them, as it stands.)
     assert!(rig.has("midiImport.part") && rig.has("midiImport.mode.pattern"), "{} {:?}", rig.app().status, seen(&rig, "midiImport."));
@@ -467,7 +450,7 @@ fn journey_12_an_arrangement_through_changes_of_metre_and_tempo() {
     rig.pick(at(770.0), "playlist.tempo.menu", "tempo");
     let points = |rig: &Rig| rig.app().session.project.automation[0].points.iter().map(|p| (p.tick, p.value)).collect::<Vec<_>>();
     assert!(points(&rig).len() == 3 && points(&rig)[1].0 == 768 && points(&rig).iter().all(|p| p.1 == points(&rig)[0].1), "{:?}", points(&rig));
-    let clip = rig.rect("playlist.clip8");
+    let clip = rig.rect("playlist.clip.8");
     rig.click_at(pos2(at(1536.0).x, clip.top() + clip.height() * 0.25), json!({}));
     let tempo = |rig: &Rig, tick: f64| loopcraft_engine::midiio::tempo_at(&rig.app().session.project, tick);
     assert!(points(&rig).len() == 4 && tempo(&rig, 1536.0) > tempo(&rig, 700.0) + 20.0, "{:?} {}", points(&rig), tempo(&rig, 1536.0));
@@ -555,7 +538,7 @@ fn type_into(rig: &mut Rig, field: &str, value: f64) {
 
 /// Opens the menu of clip `clip` of the playlist (Alt+right-click, which a clip of any width takes) and picks `item`.
 fn clip_menu(rig: &mut Rig, clip: usize, item: &str) {
-    let shown = rig.rect(&format!("playlist.clip{clip}"));
+    let shown = rig.rect(&format!("playlist.clip.{clip}"));
     rig.click_at(pos2(shown.left() + shown.width().min(10.0) / 2.0, shown.bottom() - 5.0), json!({"button": "secondary", "alt": true}));
     rig.click(&format!("playlist.menu.{item}"));
 }
@@ -574,12 +557,12 @@ fn journey_13_audio_edited_in_the_arrangement() {
     let left = rig.rect("playlist.grid").left();
     rig.send("ui.drag", json!({"from": file, "to": [left + 3.0, track(&rig, 0)]}));
     let whole = clip(&rig, 0);
-    let ppt = rig.rect("playlist.clip0").width() / whole.len as f32;
+    let ppt = rig.rect("playlist.clip.0").width() / whole.len as f32;
     assert!(matches!(whole.source, ClipSource::Audio { .. }) && whole.len > 300, "{whole:?} {}", rig.app().status);
 
     // A second clip of it (Duplicate), dragged back over the end of the first: Crossfade, from the menu.
     clip_menu(&mut rig, 0, "duplicate");
-    let second = rig.rect("playlist.clip1");
+    let second = rig.rect("playlist.clip.1");
     let hold = pos2(second.center().x, second.bottom() - 6.0);
     rig.drag(hold, hold - vec2(96.0 * ppt, 0.0));
     let overlap = whole.len - clip(&rig, 1).start;
@@ -589,7 +572,7 @@ fn journey_13_audio_edited_in_the_arrangement() {
     assert_eq!((clip(&rig, 0).audio.fade_out, clip(&rig, 1).audio.fade_in), (overlap, overlap), "{}", rig.app().status);
 
     // Shift+drag on its end stretches the second clip; its menu's dialog tunes it three semitones up.
-    let second = rig.rect("playlist.clip1");
+    let second = rig.rect("playlist.clip.1");
     let end = pos2(second.right() - 1.0, second.bottom() - 6.0);
     rig.send("ui.drag", json!({"from": [end.x, end.y], "to": [end.x + 96.0 * ppt, end.y], "shift": true}));
     let stretched = clip(&rig, 1);
@@ -602,7 +585,7 @@ fn journey_13_audio_edited_in_the_arrangement() {
     assert_eq!((f64::from(tuned.audio.transpose), tuned.audio.stretch, tuned.len), (up, stretched.audio.stretch, stretched.len), "{}", rig.app().status);
 
     // Split at the playhead: the ruler sets it (in song mode), Ctrl+E cuts the selected clip there.
-    let first = rig.rect("playlist.clip0");
+    let first = rig.rect("playlist.clip.0");
     rig.click("transport.mode");
     rig.click_at(pos2(left + 192.0 * ppt + 1.0, rig.rect("playlist.ruler").center().y), json!({}));
     rig.click_at(pos2(first.left() + 6.0, first.bottom() - 6.0), json!({}));
@@ -876,21 +859,8 @@ fn journey_15_recording_with_its_options() {
     // The count-in, from the Options menu by keys: Record armed (Shift+R), Space: a bar is counted while the song waits.
     by_keys(&mut rig, "options", "menu.options.precount");
     assert!(options(&rig).precount, "{}", rig.app().status);
-    eprintln!("DIAG journey_15_recording_with_its_options: after by_keys focus {:?}", rig.focused());
     chord(&mut rig, "shift", "R");
-    eprintln!(
-        "DIAG journey_15_recording_with_its_options: after Shift+R armed {} focus {:?} status {:?}",
-        rig.app().session.live.armed,
-        rig.focused(),
-        rig.app().status
-    );
     rig.key("Space");
-    eprintln!(
-        "DIAG journey_15_recording_with_its_options: after Space playing {} lead {:?} focus {:?}",
-        rig.app().transport.playing,
-        rig.app().lead,
-        rig.focused()
-    );
     assert_eq!((advance(&mut rig, 3.0), rig.app().lead), (0, LeadIn::Count));
     assert_eq!((advance(&mut rig, 1.5), rig.app().lead), (48, LeadIn::None));
     hold(&mut rig, "X", 1.0);
@@ -1118,9 +1088,11 @@ fn journey_16_templates_patterns_markers_demos_and_recent_projects() {
 }
 
 /// Presses `key` (with `held`) until the keyboard is on a control whose id starts with `prefix`; panics with where it went.
+/// Presses `held`+`key` until focus is on the control `prefix`, or, for a prefix ending in a dot, on one under it.
 fn walk(rig: &mut Rig, held: &str, key: &str, prefix: &str) {
     let mut went = vec![on(rig)];
-    while !went.last().is_some_and(|id| id.starts_with(prefix)) {
+    let reached = |id: &String| id == prefix || (prefix.ends_with('.') && id.starts_with(prefix));
+    while !went.last().is_some_and(reached) {
         assert!(went.len() < 60, "{held}+{key} never reaches {prefix}: {went:?}");
         chord(rig, held, key);
         went.push(on(rig));
@@ -1161,7 +1133,7 @@ fn journey_17_the_keyboard_alone_from_a_beat_to_an_exported_song() {
     rig.key("F7");
     // (The piano roll shares its place with the playlist: Ctrl+F6 lands on its tab, the one in front.)
     walk(&mut rig, "ctrl", "F6", "panel.pianoRoll.tab");
-    walk(&mut rig, "", "Tab", "piano.grid");
+    walk(&mut rig, "", "Tab", "piano");
     for rise in [2, 2, 3, 0] {
         rig.key("Enter");
         for _ in 0..4 {
@@ -1486,7 +1458,7 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     let lead = project.patterns.iter().position(|p| p.name == "Lead").unwrap();
     let clip = project.clips.iter().position(|c| c.source == ClipSource::Pattern { index: lead }).unwrap();
     assert!(!view(&rig).piano_roll);
-    rig.send("ui.click", json!({"id": format!("playlist.clip{clip}"), "double": true}));
+    rig.send("ui.click", json!({"id": format!("playlist.clip.{clip}"), "double": true}));
     // The first channel with notes in a pattern; with `melodic`, the first with notes the channel rack cannot edit as steps.
     let first = |pat: usize, melodic: bool| {
         project.channels.iter().position(|ch| {
@@ -1496,7 +1468,7 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     let app = rig.app();
     assert!(app.session.view.piano_roll && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
     assert_eq!((app.session.pattern, Some(app.session.channel)), (lead, first(lead, true)));
-    assert!(rig.has("piano.grid"));
+    assert!(rig.has("piano"));
 
     // So does a double-click on a pattern's row in the picker beside the playlist, for a pattern
     // with melodic notes. One that is only steps opens in the channel rack instead.
@@ -1584,7 +1556,7 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     panel_row(&mut rig, "pianoRoll", "close");
     rig.run("playlist.addClip", json!({"track": 5, "start": 0, "pattern": long}));
     let clip = rig.app().session.project.clips.iter().position(|c| c.source == ClipSource::Pattern { index: long }).unwrap();
-    rig.send("ui.click", json!({"id": format!("playlist.clip{clip}"), "double": true}));
+    rig.send("ui.click", json!({"id": format!("playlist.clip.{clip}"), "double": true}));
     let app = rig.app();
     assert!(app.session.view.piano_roll && !app.session.view.channel_rack && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
     assert_eq!((app.session.pattern, app.session.channel), (long, channel));
