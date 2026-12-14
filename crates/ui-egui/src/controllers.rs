@@ -6,7 +6,6 @@
 //! (`loopcraft_engine::controllers`, `controllers` in `engine.inspect`); here is only what the
 //! frontend has to remember from one frame to the next.
 
-<<<<<<< HEAD
 use craft::audio::ui::pads::{Pad, PadEvent, PadGrid, PadOrder, pad_key};
 use craft::audio::ui::piano_keys::{KeyEdge, PianoKeys, PianoKeysAxis};
 use craft::behavior::keyed;
@@ -18,11 +17,7 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow};
 use egui::Ui;
-use loopcraft_engine::controllers::{Switches, source_name, target_name};
-=======
-use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use loopcraft_engine::controllers::{Controllers, Switches, relink, source_name, target_name};
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
 use loopcraft_project::{ClipSource, ControllerLink, Project, ROOT_KEY};
 use serde_json::json;
