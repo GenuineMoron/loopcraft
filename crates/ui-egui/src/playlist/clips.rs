@@ -24,7 +24,7 @@ use loopcraft_project::{CLIP_GAIN_DB, Clip, ClipSource, FadeCurve, PPQ, Project}
 use serde_json::{Value, json};
 
 use super::ClipMenuAt;
-use crate::{LoopcraftApp, Panel, autocurve, gesture, grid, plots, rack};
+use crate::{LoopcraftApp, autocurve, gesture, grid, plots, rack};
 
 /// The clip menu's rows are `playlist.menu.<item>`; an automation point's are `playlist.point.<item>`.
 const MENU: &str = "playlist.menu";
@@ -435,22 +435,13 @@ fn handle(app: &mut LoopcraftApp, clip: usize, edit: &EditEvent<ClipHandleEdit>)
     }
 }
 
-/// A double click on clip `clip`: a pattern opens in the piano roll on the first channel with
-/// notes in it (else the selected one) and brings the roll forward; a sound opens in the audio
-/// editor; a curve opens in the automation editor, and the point its first click added goes again.
+/// A double click on clip `clip`: a pattern opens in its editor ([`super::open_pattern`]); a sound
+/// opens in the audio editor; a curve opens in the automation editor, and the point its first click
+/// added goes again.
 fn open(app: &mut LoopcraftApp, project: &Project, clip: usize) {
     let Some(source) = project.clips.get(clip).map(|c| c.source.clone()) else { return };
     match source {
-        ClipSource::Pattern { index } => {
-            app.playlist.source = None;
-            app.exec("pattern.select", json!({"pattern": index}));
-            let notes = project.patterns.get(index).map(|pat| &pat.notes);
-            let played = project.channels.iter().position(|ch| notes.and_then(|n| n.get(&ch.id)).is_some_and(|n| !n.is_empty()));
-            if let Some(channel) = played {
-                app.exec("channel.select", json!({"channel": channel}));
-            }
-            app.desk.show_window(Panel::PianoRoll);
-        }
+        ClipSource::Pattern { index } => super::open_pattern(app, project, index),
         ClipSource::Audio { channel } => {
             if let Some(at) = project.channels.iter().position(|ch| ch.id == channel) {
                 app.exec("audio.edit", json!({"channel": at}));

@@ -206,7 +206,6 @@ fn strip_width(layout: MixerLayout) -> StripWidth {
 
 /// The mixer panel's body, as the dock shows it.
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
-<<<<<<< HEAD
     let project = app.session.project.clone();
     let selected = app.session.insert;
     let reveal = app.mixer.reveal.take();
@@ -237,255 +236,6 @@ fn apply(app: &mut LoopcraftApp, acts: Vec<Act>) {
             Act::ClearHeld(i) => {
                 if let Some(held) = app.mixer.held.get_mut(i) {
                     *held = 0.0;
-=======
-    let rect = ui.available_rect_before_wrap();
-    ui.allocate_rect(rect, Sense::hover());
-    app.mixer_under_drag(ui.layer_id());
-    let p = ui.painter().clone();
-    p.rect_filled(rect, 0.0, t::MIXER());
-    let (strips, fx) = rect.split_left_right_at_x(rect.right() - FX_W);
-    let m = metrics(app.session.view.mixer_layout);
-    let (count, selected) = (app.session.project.mixer.len(), app.session.insert);
-    // The master is pinned; the lane beside it holds the other strips, as far as they are scrolled.
-    let lane = Rect::from_min_max(pos2(strips.left() + m.master + GAP, strips.top()), pos2(strips.right(), strips.bottom() - SCROLL_H));
-    let (page, total) = (lane.width().max(1.0), m.strip * count.saturating_sub(1) as f32);
-    // The strip an arrow sends the keyboard to comes into sight before the strips are laid out,
-    // as the selected one does when it changes.
-    let heading = app.focus.heading(grid()).map(|(strip, _)| strip).filter(|strip| *strip < count);
-    let state = &mut app.mixer;
-    let selected_now = (std::mem::replace(&mut state.shown, (selected, m.strip)) != (selected, m.strip)).then_some(selected);
-    for strip in heading.into_iter().chain(selected_now).filter(|strip| *strip > 0) {
-        let x = m.strip * (strip - 1) as f32;
-        state.scroll = state.scroll.max(x + m.strip - page).min(x);
-    }
-    if ui.rect_contains_pointer(lane) && !egui::Popup::is_any_open(ui.ctx()) {
-        // There is nothing to scroll up and down here: the wheel goes along the strips either way.
-        let delta = ui.input(|i| i.smooth_scroll_delta);
-        state.scroll -= delta.x + delta.y;
-    }
-    state.scroll = state.scroll.clamp(0.0, (total - page).max(0.0));
-    let scroll = state.scroll;
-
-    strip(app, ui, 0, Rect::from_min_size(strips.min, vec2(m.master, lane.height())), &m);
-    let mut lane_ui = ui.new_child(egui::UiBuilder::new().max_rect(lane));
-    lane_ui.set_clip_rect(lane.intersect(ui.clip_rect()));
-    let left_of = |i: usize| lane.left() - scroll + m.strip * i.saturating_sub(1) as f32;
-    for i in 1..count {
-        let strip_rect = Rect::from_min_size(pos2(left_of(i), lane.top()), vec2(m.strip, lane.height()));
-        if lane_ui.is_rect_visible(strip_rect) {
-            strip(app, &mut lane_ui, i, strip_rect, &m);
-        }
-    }
-    // Where a cable meets strip `i`, and whether that strip is in sight.
-    let foot = |i: usize| {
-        let x = if i == 0 { strips.left() + m.master / 2.0 } else { left_of(i) + m.strip / 2.0 };
-        (if i == 0 { x } else { x.clamp(lane.left(), lane.right()) }, i == 0 || lane.x_range().contains(x))
-    };
-    cables(app, &p.with_clip_rect(strips), foot, lane.bottom());
-
-    let rail = Rect::from_min_max(lane.left_bottom(), strips.max);
-    p.rect_filled(Rect::from_min_max(pos2(strips.left(), lane.bottom()), strips.max), 0.0, t::INSET());
-    if let Some(to) = widgets::scrollbar(app, ui, &p, "mixer.scroll", rail, scroll, page, total, "Scroll through the mixer tracks") {
-        app.mixer.scroll = to;
-    }
-    effects(app, ui, fx);
-}
-
-fn strip(app: &mut LoopcraftApp, ui: &mut Ui, i: usize, rect: Rect, m: &Metrics) {
-    let project = app.session.project.clone();
-    let Some(ins) = project.mixer.get(i) else { return };
-    // To a screen reader a strip is a group named by its track, and its controls are named by
-    // what they are within it: `Volume` in `Insert 3`.
-    let strip_ui = widgets::group(app, ui, egui::Id::new(("mixer.strip", i)), rect, || insert_name(&app.session, i));
-    let ui = &strip_ui;
-    let p = ui.painter().clone();
-    let selected = app.session.insert == i;
-    let id = |what: &str| format!("mixer.{i}.{what}");
-    let base = if selected { t::MIXER_SELECTED() } else { t::MIXER() };
-    p.rect_filled(rect.shrink2(vec2(0.5, 0.0)), 0.0, base);
-    p.line_segment([rect.right_top(), rect.right_bottom()], line(t::BORDER()));
-
-    let head = Rect::from_min_size(rect.min, vec2(rect.width(), m.head));
-    let head_resp = widgets::hit(
-        app,
-        ui,
-        &id("select"),
-        head,
-        Sense::click(),
-        "Mixer track: click to select and see its effects, double-click to rename, right-click to move, copy, save or delete it",
-    );
-    app.focus.cell(ui, head_resp.id, cell(i, 0));
-    widgets::access(app, ui, head_resp.id, |node| {
-        node.set_label("Select track");
-        node.set_selected(selected);
-    });
-    if head_resp.clicked() {
-        app.exec("mixer.select", json!({"insert": i}));
-    }
-    head_menu(app, &head_resp, i);
-    // The track's number on its colour: lettered to read on whatever colour that is.
-    let cap = if selected { t::LED() } else { t::rgb_of(ins.color) };
-    widgets::raised(&p, Rect::from_min_size(rect.min, vec2(rect.width(), 16.0)).shrink(1.0), 2.0, cap.gamma_multiply(0.8), false);
-    let number = if i == 0 { "M".to_string() } else { i.to_string() };
-    p.text(pos2(rect.center().x, rect.top() + 8.0), Align2::CENTER_CENTER, number, font(10.0), widgets::ink(cap));
-    let name_color = if project.insert_audible(i) { t::TEXT() } else { t::TEXT_DIM() };
-    if m.large {
-        widgets::label(&p, Rect::from_min_max(head.min + vec2(4.0, 17.0), head.max - vec2(3.0, 0.0)), &insert_name(&app.session, i), 11.0, name_color);
-    } else {
-        let galley = p.layout_no_wrap(insert_name(&app.session, i), font(11.0), name_color);
-        // Rotated a quarter turn: reads bottom to top.
-        let text_pos = pos2(rect.center().x - galley.size().y / 2.0, (head.bottom() - 2.0).min(rect.top() + 20.0 + galley.size().x.min(64.0)));
-        p.with_clip_rect(head).add(egui::epaint::TextShape::new(text_pos, galley, t::TEXT()).with_angle(-FRAC_PI_2));
-    }
-
-    let cx = rect.center().x;
-    let resp = widgets::led(
-        app,
-        ui,
-        &id("mute"),
-        Rect::from_center_size(pos2(cx, head.bottom() + 9.0), vec2(13.0, 13.0)),
-        project.insert_audible(i),
-        "Mute / solo: click to mute, right-click to solo, Ctrl+click to solo this track alone",
-    );
-    app.focus.cell(ui, resp.id, cell(i, 1));
-    widgets::access(app, ui, resp.id, |node| node.set_label("Audible"));
-    if resp.clicked() {
-        if i > 0 && ui.input(|input| input.modifiers.command) {
-            app.exec("mixer.soloOnly", json!({"insert": i}));
-        } else {
-            app.exec("mixer.set", json!({"insert": i, "muted": !ins.muted}));
-        }
-    }
-    if resp.secondary_clicked() && i > 0 {
-        app.exec("mixer.set", json!({"insert": i, "solo": !ins.solo}));
-    }
-    if let Some(v) = widgets::knob(
-        app,
-        ui,
-        &id("pan"),
-        Rect::from_center_size(pos2(cx, head.bottom() + 32.0), vec2(26.0, 26.0)),
-        (ins.pan + 1.0) / 2.0,
-        0.5,
-        "Mixer track panning",
-    ) {
-        let key = app.drag_key(&id("pan"));
-        app.exec("mixer.set", json!({"insert": i, "pan": v * 2.0 - 1.0, "drag": key}));
-    }
-    app.focus.cell(ui, egui::Id::new(id("pan")), cell(i, 2).slider());
-    widgets::access(app, ui, egui::Id::new(id("pan")), |node| {
-        node.set_label("Panning");
-        node.set_value(pan_reading(ins.pan));
-    });
-    target_menu(app, ui, &id("pan"), json!({"type": "insert-pan", "insert": i}));
-
-    let top = head.bottom() + 50.0;
-    let travel = Rect::from_min_max(pos2(rect.left() + 5.0, top + PEAK_H + 3.0), pos2(rect.right() - 5.0, rect.bottom() - SEND_H));
-    if travel.height() < 20.0 {
-        return;
-    }
-    let held = peak(app, ui, i, Rect::from_min_max(pos2(rect.left() + 3.0, top), pos2(rect.right() - 3.0, top + PEAK_H)));
-    app.focus.cell(ui, egui::Id::new(id("peak")), cell(i, 3));
-    send(app, ui, i, pos2(cx, rect.bottom() - SEND_H + 12.0));
-    let slot = Rect::from_min_max(pos2(travel.left() + 6.0, travel.top()), pos2(travel.left() + 9.0, travel.bottom()));
-    widgets::sunken(&p, slot.expand2(vec2(1.0, 0.0)), 1.0, t::FADER_SLOT());
-    // Scale marks every 6 dB, longer at unity.
-    let span = travel.height() - 10.0;
-    for db in [6.0f32, 0.0, -6.0, -12.0, -18.0, -24.0, -36.0, -48.0] {
-        let y = travel.bottom() - 5.0 - span * gain_to_fader(10f32.powf(db / 20.0));
-        let len = if db == 0.0 { 5.0 } else { 3.0 };
-        p.line_segment([pos2(slot.left() - 2.0 - len, y), pos2(slot.left() - 2.0, y)], line(t::TEXT_DIM().gamma_multiply(if db == 0.0 { 0.9 } else { 0.45 })));
-    }
-    let meter = Rect::from_min_max(pos2(travel.right() - m.meter, travel.top()), travel.right_bottom());
-    widgets::meter(&p, meter, app.meters.get(i).copied().unwrap_or_default());
-    let meter_y = |db: f32| meter.bottom() - 1.0 - (meter.height() - 2.0) * widgets::meter_frac(db);
-    // The peak held, as a line across the meter.
-    if held > 1e-4 {
-        let stroke = line(if held > 1.0 { t::RECORD() } else { t::TEXT() });
-        p.hline(meter.shrink(1.0).x_range(), meter_y(20.0 * held.log10()), stroke);
-    }
-    if i == 0 || m.large {
-        // A dB scale beside the meter, where the strip is wide enough to leave room for one.
-        for db in [0.0f32, 6.0, 12.0, 18.0, 24.0, 36.0] {
-            let y = meter_y(-db);
-            p.line_segment([pos2(meter.left() - 3.0, y), pos2(meter.left() - 1.0, y)], line(t::TEXT_DIM().gamma_multiply(0.6)));
-            p.text(pos2(meter.left() - 4.0, y), Align2::RIGHT_CENTER, db.to_string(), font(8.0), t::TEXT_DIM());
-        }
-    }
-    let fader = Rect::from_min_max(travel.min, pos2(meter.left() - 2.0, travel.bottom()));
-    let reading = format!("Mixer track volume: {} dB (drag, with Alt for fine steps; double-click for 0 dB)", db(ins.volume));
-    let resp = widgets::hit(app, ui, &id("volume"), fader, Sense::click_and_drag(), &reading);
-    app.focus.cell(ui, resp.id, cell(i, 4).slider());
-    let tools = || {
-        let [automate, link] = target_items(json!({"type": "insert-volume", "insert": i}));
-        [automate, link, ("Reset this track", "mixer.reset", json!({"insert": i}))]
-    };
-    if let Some((command, params)) = menu(app, &resp, &id("volume"), tools) {
-        app.exec(command, params);
-    }
-    let pos = gain_to_fader(ins.volume);
-    let cap = Rect::from_center_size(pos2(slot.center().x, travel.bottom() - 5.0 - span * pos), vec2(15.0, 13.0));
-    let cap_color = widgets::tint(if i == 0 { t::LED() } else { t::FADER_CAP() }, 0.3 * widgets::hover(&p, &resp));
-    p.rect_filled(cap.translate(vec2(0.0, 2.0)), 2.0, egui::Color32::from_black_alpha(80));
-    widgets::raised(&p, cap, 2.0, cap_color, false);
-    for dy in [-2.5, 0.0, 2.5] {
-        p.line_segment([cap.left_center() + vec2(2.5, dy), cap.right_center() + vec2(-2.5, dy)], line(widgets::tint(cap_color, -0.45)));
-    }
-    if resp.is_pointer_button_down_on() && ui.input(|input| input.pointer.primary_down()) {
-        // The level reads beside the cap while it is held, wherever the pointer strays.
-        app.hint = reading;
-        let tip = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("mixer.reading")));
-        let galley = tip.layout_no_wrap(format!("{} dB", db(ins.volume)), font(11.0), t::TEXT());
-        let tag = Rect::from_min_size(pos2(cap.right() + 6.0, cap.center().y - galley.size().y / 2.0 - 3.0), galley.size() + vec2(10.0, 6.0));
-        tip.rect_filled(tag, 3.0, t::INSET_DARK());
-        tip.rect_stroke(tag, 3.0, line(t::BORDER()), egui::StrokeKind::Inside);
-        tip.galley(tag.min + vec2(5.0, 3.0), galley, t::TEXT());
-    }
-    widgets::access(app, ui, resp.id, |node| {
-        focus::slider(node, pos, Some(db_reading(ins.volume)));
-        node.set_label("Volume");
-    });
-    let new = if resp.double_clicked() {
-        Some(0.8)
-    } else if let Some(nudge) = app.focus.nudge(ui, &resp) {
-        Some(nudge.of(pos, 0.8))
-    } else if ui.input(|input| input.modifiers.alt) {
-        // A tenth of the travel for the same way of the pointer, from where the cap is.
-        widgets::drag_amount(ui, &resp, span * 10.0).map(|by| pos + by)
-    } else {
-        resp.interact_pointer_pos().filter(|_| resp.dragged()).map(|ptr| (travel.bottom() - 5.0 - ptr.y) / span)
-    };
-    if let Some(pos) = new {
-        let key = app.drag_key(&id("volume"));
-        app.exec("mixer.set", json!({"insert": i, "volume": fader_to_gain(pos), "drag": key}));
-    }
-}
-
-/// The right-click menu of strip `i`'s name plate (a double-click renames too): what is done to a
-/// mixer track as a whole.
-fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
-    let project = app.session.project.clone();
-    let Some(ins) = project.mixer.get(i) else { return };
-    let last = project.mixer.len().saturating_sub(1);
-    let menu = format!("mixer.{i}.menu");
-    let (mut rename, mut color, mut picked) = (resp.double_clicked(), None, None);
-    resp.context_menu(|ui| {
-        rename |= widgets::menu_item(app, ui, &menu, "rename", "Rename…", true);
-        color = widgets::color_menu(app, ui, &menu, ins.color, "Mixer track colour");
-        ui.separator();
-        let channel = app.session.channel;
-        let routed = project.channels.get(channel);
-        let route = routed.map_or_else(|| "Route selected channel here".to_string(), |ch| format!("Route {} here", ch.name));
-        if widgets::menu_item(app, ui, &menu, "routeChannel", &route, routed.is_some_and(|ch| ch.insert != i)) {
-            picked = Some(("channel.set", json!({"channel": channel, "insert": i})));
-        }
-        let entry = widgets::sub_menu(ui, "Copy state to", |ui| {
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                for to in (0..=last).filter(|to| *to != i) {
-                    let name = insert_name(&app.session, to);
-                    if widgets::menu_item(app, ui, &menu, &format!("copyTo{to}"), &name, true) {
-                        picked = Some(("mixer.duplicate", json!({"insert": i, "to": to})));
-                    }
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
                 }
             }
             Act::Rename(i) => {
@@ -567,7 +317,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let switches = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
         let out = Switch::new(Bind::given(audible))
             .look(SwitchLook::Lamp)
-            .label(format!("{name}, audible"))
+            .label("Audible")
             .tooltip("Mute: click to mute, Ctrl+click to solo this track alone, right-click for the track menu and Solo")
             .automation_key(id("mute"))
             .show(ui);
@@ -595,7 +345,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
                     .drag(DialDrag::Relative)
                     .sweep(270.0)
                     .fill(DialFill::FromCentre)
-                    .label(format!("{name}, panning"))
+                    .label("Panning")
                     .value_text(pan_reading(pan))
                     .tooltip("Mixer track panning")
                     .automation_key(id("pan"))
@@ -614,7 +364,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let value = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
         let clipped = held > 1.0;
         let hint = if clipped { "Peak: this track went over 0 dB and clips; click to reset" } else { "Peak level since the last reset, in dB: click to reset" };
-        let mut button = Button::new(db(held)).automation_key(id("peak")).tooltip(hint).description(format!("{name}, peak {}", db(held)));
+        let mut button = Button::new(db(held)).automation_key(id("peak")).tooltip(hint).description(format!("Peak {}", db(held)));
         if clipped {
             button = button.variant(Variant::look(Emphasis::Solid, Tone::Bad));
         }
@@ -625,7 +375,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let fader = |ui: &mut Ui| {
         #[cfg(test)]
         crate::tests_stack::diag_probe("mixer strip fader");
-        let out = Fader::new(format!("{name}, volume"), Bind::given(gain_db(volume)), FLOOR_DB..=top_db())
+        let out = Fader::new("Volume",Bind::given(gain_db(volume)), FLOOR_DB..=top_db())
             .automation_key(id("volume"))
             .scale(SliderScale::custom(db_position, db_at))
             .marks(MARKS.to_vec())
@@ -653,12 +403,15 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
                 overrides.values.set(MeterLook::Desk);
             },
             |ui| {
-                MeterBridge::new(format!("{name}, level"), &levels).range(-48.0..=6.0).zones(MeterZones::new(WARN_DB, 0.0)).show(ui);
+                MeterBridge::new("Level",&levels).range(-48.0..=6.0).zones(MeterZones::new(WARN_DB, 0.0)).show(ui);
             },
         );
     };
     let routing = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| send(ui, desk, i);
 
+    // To a screen reader a strip is a group named by its track, and its controls are named by what they are within
+    // it: `Volume` in `Insert 3`.
+    // PLAN: F6 — `ChannelStrip` publishes the strip as an access group named by its `name`.
     let channel_strip = widgets::built_apart(|| {
         ChannelStrip::new(format!("Mixer track {number}"), name.clone())
             .automation_key(format!("mixer.{i}"))
@@ -796,24 +549,15 @@ fn send(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let name = name_of(desk.project, from);
     let only = ("Route to this track only", "mixer.routeTo", json!({"insert": from, "to": i}), true);
     if i == 0 {
-<<<<<<< HEAD
         let out = Switch::new(Bind::given(src.to_master))
             .look(SwitchLook::Lamp)
-            .label(format!("{name} to master"))
+            // In the master's group: where it goes is the group, what comes is the name.
+            .label(format!("Route from {name}"))
             .tooltip(format!("{name} to master: click to switch the route on or off, right-click for routing"))
             .automation_key(id.clone())
             .show(ui);
         if let Some(on) = out.events.landed() {
             desk.exec("mixer.route", json!({"insert": from, "to_master": *on}));
-=======
-        let lamp = Rect::from_center_size(center, vec2(13.0, 13.0));
-        let resp = widgets::led(app, ui, &id, lamp, src.to_master, &format!("{name} to master: click to switch the route on or off, right-click for routing"));
-        app.focus.cell(ui, resp.id, cell(i, 5));
-        // In the master's group: where it goes is the group, what comes is the name.
-        widgets::access(app, ui, resp.id, |node| node.set_label(format!("Route from {name}")));
-        if resp.clicked() {
-            app.exec("mixer.route", json!({"insert": from, "to_master": !src.to_master}));
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
         }
         let shown = Menu::context("Routing", &out.response).automation_key(menu.clone()).show(ui, |ui, _| menu_items(ui, &menu, [only.clone()]));
         if let Some((command, params)) = shown.inner.flatten() {

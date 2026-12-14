@@ -1356,7 +1356,7 @@ fn journey_18_a_hostile_user_in_the_new_windows_with_the_keyboard_too() {
             // PLAN: the sheet reads `prefs::with`, which is crate-private to the engine; `prefs::stored` reads the same store.
             let prefs = loopcraft_engine::prefs::stored();
             let scaled = rig.rect("settings.general.scale");
-            assert!(prefs.high_contrast && prefs.ui_scale == 2.0, "{}", rig.app().status);
+            assert!(prefs.high_contrast == Some(true) && prefs.ui_scale == Some(2.0), "{}", rig.app().status);
             assert!(scaled.height() > plain.height() && scaled.width() > plain.width(), "the scale reaches the screen: {plain:?} then {scaled:?}");
             rig.key("Escape");
         }
@@ -1459,7 +1459,7 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
 
     // So does a double-click on a pattern's row in the picker beside the playlist, for a pattern
     // with melodic notes. One that is only steps opens in the channel rack instead.
-    rig.click("panel.pianoRoll.close");
+    panel_row(&mut rig, "pianoRoll", "close");
     assert!(!view(&rig).piano_roll);
     let tune = (0..project.patterns.len()).find(|&i| i != lead && first(i, true).is_some()).unwrap();
     let beat = (0..project.patterns.len()).find(|&i| first(i, false).is_some() && first(i, true).is_none()).unwrap();
@@ -1471,12 +1471,12 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     let app = rig.app();
     assert!(app.session.view.piano_roll && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
     assert_eq!((app.session.pattern, Some(app.session.channel)), (tune, first(tune, true)));
-    rig.click("panel.pianoRoll.close");
+    panel_row(&mut rig, "pianoRoll", "close");
     open(&mut rig, beat);
     let app = rig.app();
     assert!(app.session.view.channel_rack && !app.session.view.piano_roll && front(&rig) == Some(Panel::Rack), "{}", app.status);
     assert_eq!((app.session.pattern, Some(app.session.channel)), (beat, first(beat, false)));
-    rig.click("panel.channelRack.close");
+    panel_row(&mut rig, "channelRack", "close");
 
     // With the piano roll always wanted (Settings ▸ General), steps open there too.
     rig.run("options.set", json!({"always_piano_roll": true}));
@@ -1485,14 +1485,14 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     assert!(app.session.view.piano_roll && !app.session.view.channel_rack && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
     assert_eq!((app.session.pattern, Some(app.session.channel)), (beat, first(beat, false)));
     rig.run("options.set", json!({"always_piano_roll": false}));
-    rig.click("panel.pianoRoll.close");
+    panel_row(&mut rig, "pianoRoll", "close");
 
     // The hints of a row and of its open key lead with the gesture that opens the pattern and name
     // the editor it opens in, as the preference has it.
     let hint = |rig: &mut Rig, id: String| {
         rig.send("ui.move", json!({"id": id}));
         rig.frames(2);
-        rig.app().hint.clone()
+        rig.app().hint(&rig.h.ctx)
     };
     for piano in [false, true] {
         rig.run("options.set", json!({"always_piano_roll": piano}));
@@ -1512,7 +1512,7 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     let app = rig.app();
     assert!(app.session.view.channel_rack && !app.session.view.piano_roll && front(&rig) == Some(Panel::Rack), "{}", app.status);
     assert_eq!((app.session.pattern, app.session.channel), (empty, selected));
-    rig.click("panel.channelRack.close");
+    panel_row(&mut rig, "channelRack", "close");
 
     // A rack whose group filter hides every channel with notes in the pattern shows them all; one
     // that shows such a channel is left as it is.
@@ -1521,12 +1521,12 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     rig.run("channel.filter", json!({"group": "Elsewhere"}));
     open(&mut rig, beat);
     assert_eq!(view(&rig).rack.filter, None);
-    rig.click("panel.channelRack.close");
+    panel_row(&mut rig, "channelRack", "close");
     let group = rig.app().session.project.channels[first(beat, false).unwrap()].group.clone();
     rig.run("channel.filter", json!({"group": group.clone()}));
     open(&mut rig, beat);
     assert_eq!(view(&rig).rack.filter, Some(group));
-    rig.click("panel.channelRack.close");
+    panel_row(&mut rig, "channelRack", "close");
     rig.run("channel.filter", json!({}));
 
     // Steps past the last button a rack row has cannot be edited there: such a pattern opens in the
@@ -1540,7 +1540,7 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     let app = rig.app();
     assert!(app.session.view.piano_roll && !app.session.view.channel_rack && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
     assert_eq!((app.session.pattern, app.session.channel), (long, channel));
-    rig.click("panel.pianoRoll.close");
+    panel_row(&mut rig, "pianoRoll", "close");
     rig.run("playlist.addClip", json!({"track": 5, "start": 0, "pattern": long}));
     let clip = rig.app().session.project.clips.iter().position(|c| c.source == ClipSource::Pattern { index: long }).unwrap();
     rig.send("ui.click", json!({"id": format!("playlist.clip{clip}"), "double": true}));
