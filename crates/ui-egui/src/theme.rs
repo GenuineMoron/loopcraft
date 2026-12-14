@@ -68,7 +68,7 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     env.motion = motion(prefs);
     env = match prefs.ui_scale {
         Some(scale) => env.scale(Scale::new(scale as f32)),
-        // PLAN: F4 adds `RootEnv::system_scale()`: the scale follows the OS text scale (`system_text_scale`), 1 where it gives none.
+        // The OS text scale, 1 where it gives none.
         None => env.system_scale(),
     };
     if let Some(theme) = theme {

@@ -135,11 +135,10 @@ fn bank(app: &mut LoopcraftApp, ui: &mut Ui, (channel, id): (usize, u32), plugin
         );
         let at = ui.input(|i| i.pointer.latest_pos()).unwrap_or_default();
         eprintln!(
-            "DIAG pads_are_struck_selected_and_edited_from_their_window: layer {:?} mine {:?} dragged {:?} using {} rows {:?}",
+            "DIAG pads_are_struck_selected_and_edited_from_their_window: layer {:?} mine {:?} dragged {:?} rows {:?}",
             ui.ctx().layer_id_at(at),
             ui.layer_id(),
             ui.ctx().dragged_id(),
-            ui.ctx().is_using_pointer(),
             out.shown.iter().map(|row| row.rect).take(4).collect::<Vec<_>>()
         );
     }

@@ -434,8 +434,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
     // To a screen reader a row is a group named by its channel, and its controls are named by what they are within it:
     // `Volume` in `Kick, channel 1`.
     let group = format!("{}, channel {}", ch.name, i + 1);
-    // PLAN: F6 — the container prop that publishes a container as an access group named by its label.
-    let shown = built_apart(|| Row::new().align(RowAlign::Center).access_group(group)).show(ui, |ui, _| {
+    let shown = built_apart(|| Row::new().align(RowAlign::Center).label(group)).show(ui, |ui, _| {
         #[cfg(test)]
         crate::tests_stack::diag_probe("rack row body");
         let mut acts = Vec::new();
@@ -502,7 +501,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
             ui,
             |overrides| overrides.wheel = Some(WheelScope::Free),
             |ui| {
-                NumberField::new("Target mixer track",Bind::given(Some(ch.insert as f64)))
+                NumberField::new("Target mixer track", Bind::given(Some(ch.insert as f64)))
                     .range(0.0..=last as f64)
                     .step(1.0)
                     .floor_text("—")
@@ -540,7 +539,8 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
         match step_mask(notes) {
             Some(mask) => {
                 let bools: Vec<bool> = (0..view.steps).map(|step| mask >> step & 1 == 1).collect();
-                let lane = StepLane::new("Steps", StepCells::Toggles(&bools))
+                // Unlabelled: its steps are "Step n" in the row's group.
+                let lane = StepLane::new("", StepCells::Toggles(&bools))
                     .beats(view.beats)
                     .automation_key(format!("rack.{i}"))
                     .tooltip("Step: click or drag across to switch on, with the right button to switch off")

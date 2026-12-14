@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use craft::keymap::{Binding, Chord, CommandDef, CommandRef, Key, Keymap, Mods, Overrides, Platform, Scope, Scopes};
 use craft::ui::contract::Tracked;
-use craft::ui::runtime::commands::{AppCatalog, CommandInput, CommandSet as _, CommandState, CommandStates, FirePhase, WindowCommand};
+use craft::ui::runtime::commands::{AppCatalog, CommandInput, CommandSet as _, CommandState, CommandStates, FirePhase, PlayedKeys, WindowCommand};
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::FrameInput;
 use craft::ui::shell::{AppShell, embed};
@@ -591,8 +591,14 @@ impl LoopcraftApp {
     /// Runs `embed::install` with the app's spec and fonts on `ctx`, then registers the glyphs
     /// before the first pass. It installs no root values: the root env goes in every frame through
     /// [`LoopcraftApp::before_input`].
-    fn install_with(self, ctx: &egui::Context, windows: Arc<dyn craft::window::system::WindowSystem>, system: SystemReader) -> Result<Self, craft::ui::InstallError> {
-        // PLAN: F4 — the framework holds the first workspace pass for the reader's first answer (≤1 s) and turns egui's keyboard zoom off.
+    fn install_with(
+        self,
+        ctx: &egui::Context,
+        windows: Arc<dyn craft::window::system::WindowSystem>,
+        system: SystemReader,
+    ) -> Result<Self, craft::ui::InstallError> {
+        // The install waits up to a second for the reader's first answer, so the first frame is
+        // drawn in the system's contrast, motion and text scale.
         let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::current(), windows).app_id(APP_ID).system(system);
         // In the browser the page opens links itself.
         #[cfg(not(target_arch = "wasm32"))]
@@ -640,8 +646,7 @@ impl LoopcraftApp {
             // it: no bare shortcut fires on it, and the root pass plays it (`typing_keyboard`).
             // Shortcuts with a modifier, and keys off the piano, keep theirs.
             if self.session.typing_keyboard {
-                // PLAN: F1 — `CommandInput::claim_plain(fn(egui::Key, Option<egui::Key>) -> bool)`: an unmodified key event the predicate takes (logical key, physical key) fires no bare chord and stays in `unclaimed_events`.
-                commands = commands.claim_plain(|key, physical| typing_note(key, physical).is_some());
+                commands = commands.played_keys(PlayedKeys::new(|key, physical| typing_note(key, physical).is_some()));
             }
             FrameInput::new(theme::root_env(&prefs, RootEnv::new())).commands(commands).host(self.host.clone())
         });
@@ -1304,7 +1309,9 @@ impl LoopcraftApp {
         let events: Vec<(u8, bool)> = craft::ui::runtime::keys::unclaimed_events(ctx)
             .into_iter()
             .filter_map(|e| match e {
-                egui::Event::Key { key, physical_key, pressed, repeat: false, modifiers } if !modifiers.any() => Some((typing_note(key, physical_key)?, pressed)),
+                egui::Event::Key { key, physical_key, pressed, repeat: false, modifiers } if !modifiers.any() => {
+                    Some((typing_note(key, physical_key)?, pressed))
+                }
                 _ => None,
             })
             .collect();
@@ -1637,31 +1644,31 @@ mod tests {
         };
         let root = loopcraft_project::ROOT_KEY;
         // QWERTY: the letter is the place.
-        assert_eq!(strike(&mut rig,K::Z, Some(K::Z)), [root]);
-        assert_eq!(strike(&mut rig,K::Y, Some(K::Y)), [root + 21]);
+        assert_eq!(strike(&mut rig, K::Z, Some(K::Z)), [root]);
+        assert_eq!(strike(&mut rig, K::Y, Some(K::Y)), [root + 21]);
         // QWERTZ prints Y bottom left and Z in the top row: the bottom-left key is still C5, the top-row one A6.
-        assert_eq!(strike(&mut rig,K::Y, Some(K::Z)), [root]);
-        assert_eq!(strike(&mut rig,K::Z, Some(K::Y)), [root + 21]);
+        assert_eq!(strike(&mut rig, K::Y, Some(K::Z)), [root]);
+        assert_eq!(strike(&mut rig, K::Z, Some(K::Y)), [root + 21]);
         // AZERTY prints A where Q is and W where Z is.
-        assert_eq!(strike(&mut rig,K::A, Some(K::Q)), [root + 12]);
-        assert_eq!(strike(&mut rig,K::W, Some(K::Z)), [root]);
+        assert_eq!(strike(&mut rig, K::A, Some(K::Q)), [root + 12]);
+        assert_eq!(strike(&mut rig, K::W, Some(K::Z)), [root]);
         // A key sent by name has no place: its name is taken. A key off the piano plays nothing.
-        assert_eq!(strike(&mut rig,K::X, None), [root + 2]);
-        assert!(strike(&mut rig,K::Q, Some(K::A)).is_empty());
-        assert!(strike(&mut rig,K::A, None).is_empty());
+        assert_eq!(strike(&mut rig, K::X, None), [root + 2]);
+        assert!(strike(&mut rig, K::Q, Some(K::A)).is_empty());
+        assert!(strike(&mut rig, K::A, None).is_empty());
         // Keypad 2 with Num Lock off is Down, not C♯6.
-        assert!(strike(&mut rig,K::ArrowDown, Some(K::Num2)).is_empty());
+        assert!(strike(&mut rig, K::ArrowDown, Some(K::Num2)).is_empty());
 
         // Colemak prints L, Pattern / song mode's key, where U is: that key plays B6 and the mode stays.
         let song = rig.app().session.song_mode;
-        assert_eq!(strike(&mut rig,K::L, Some(K::U)), [root + 23]);
+        assert_eq!(strike(&mut rig, K::L, Some(K::U)), [root + 23]);
         assert_eq!(rig.app().session.song_mode, song, "the piano key is not the shortcut");
         // Where L is on a US keyboard it plays nothing, so it is the shortcut there.
-        assert!(strike(&mut rig,K::L, Some(K::L)).is_empty());
+        assert!(strike(&mut rig, K::L, Some(K::L)).is_empty());
         assert_ne!(rig.app().session.song_mode, song);
         // With the typing keyboard off every key is a shortcut again.
         rig.h.state_mut().session.typing_keyboard = false;
-        assert!(strike(&mut rig,K::L, Some(K::U)).is_empty());
+        assert!(strike(&mut rig, K::L, Some(K::U)).is_empty());
         assert_eq!(rig.app().session.song_mode, song);
     }
 

@@ -161,7 +161,6 @@ impl PianoCommand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "pianoRoll", scope = "pianoRoll")]
 enum GridCommand {
-    // PLAN: F3 gives a set's command the catalog id it answers to (`id = ".."`), so each grid key is the engine's command under its one id in the keymap, the shortcuts page and `prefs.shortcuts`.
     #[command(id = "pianoRoll.addNote", label = "Add note at cursor", default = "Insert")]
     AddNote,
     #[command(id = "pianoRoll.selectNote", label = "Select note at cursor", default = "Enter")]
@@ -1060,10 +1059,8 @@ fn applied(app: &mut LoopcraftApp, out: PianoRollOutput, (channel, notes): (usiz
     }
     if let Some(event) = out.edit {
         // The roll previews a resize while it is held; it lands once, when let go of intact.
-        if let EditEvent::Commit { after: NoteEdit::Resize { note, notes, dlen, .. }, .. }
-        | EditEvent::Set { after: NoteEdit::Resize { note, notes, dlen, .. }, .. } = &event
-        {
-            resize(app, channel, *note, notes, *dlen);
+        if let EditEvent::Commit { after: NoteEdit::Resize { notes, dlen, least }, .. } = &event {
+            resize(app, channel, notes, *dlen, *least);
         }
         let mut events = EditEvents::new();
         events.push(event);
@@ -1161,23 +1158,22 @@ fn edited(app: &mut LoopcraftApp, channel: usize, edit: NoteEdit, key: Option<St
 }
 
 /// Lands the resize the roll reports let go of: `dlen` more on each of `notes` (what it took hold
-/// of: the selection when the grabbed `note` was in it, that note alone otherwise), as one command
-/// and one undo step, none of them shorter than a grid cell. The grabbed note's new length is the
-/// one new notes get.
-// PLAN: F2 `NoteEdit::Resize { note, notes, dlen }`: the grabbed note, the notes the resize took hold of, and the total change of length, reported with the gesture's phases (Commit or a one-pass Set on an intact release; Cancel on Escape or a lost keyboard).
-fn resize(app: &mut LoopcraftApp, channel: usize, note: u64, notes: &[u64], dlen: Tick) {
+/// of: the selection when the grabbed note was in it, that note alone otherwise), as one command
+/// and one undo step, none of them shorter than `least` (the grid cell at the grabbed note's
+/// start). A note resized alone gives its new length to the notes placed next.
+fn resize(app: &mut LoopcraftApp, channel: usize, notes: &[u64], dlen: Tick, least: Tick) {
     let dlen = delta(dlen);
     if notes.is_empty() || dlen == 0 {
         return;
     }
-    let project = app.session.project.clone();
-    let shortest = app.snap_grid(STEP, project.bar_ticks()).max(1);
     let indexes: Vec<usize> = notes.iter().map(|id| *id as usize).collect();
-    app.exec("note.edit", json!({"channel": channel, "indexes": indexes, "dlen": dlen, "shortest": shortest}));
-    let id = app.session.project.channels.get(channel).map(|ch| ch.id);
-    let grabbed = id.and_then(|id| shown(&app.session.project, app.session.pattern, id)).and_then(|notes| notes.get(note as usize)).map(|n| n.len);
-    if let Some(len) = grabbed {
-        app.piano.note_len = len;
+    app.exec("note.edit", json!({"channel": channel, "indexes": indexes, "dlen": dlen, "shortest": delta(least).max(1)}));
+    if let [note] = notes {
+        let id = app.session.project.channels.get(channel).map(|ch| ch.id);
+        let resized = id.and_then(|id| shown(&app.session.project, app.session.pattern, id)).and_then(|notes| notes.get(*note as usize)).map(|n| n.len);
+        if let Some(len) = resized {
+            app.piano.note_len = len;
+        }
     }
     // The selection names the notes as the resize left them.
     app.piano.held.keep(&app.session.project);

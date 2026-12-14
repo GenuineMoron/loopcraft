@@ -686,26 +686,23 @@ mod tests {
             r.note_on(0, 60, 1.0);
             r.render(&mut vec![0.0; 2 * r.sample_rate() as usize]);
         });
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(vec2(1400.0, 860.0))
-            .build_eframe(|cc| LoopcraftApp::new(session).install(cc).expect("the app installs"));
-        h.run_steps(3);
-        assert!(h.state().heard.spectra.is_empty(), "nothing is asked for while no meter is shown");
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        assert!(rig.app().heard.spectra.is_empty(), "nothing is asked for while no meter is shown");
         for slot in 0..3 {
-            h.state_mut().open_plugin(PluginTarget::Effect(0, slot));
+            rig.h.state_mut().open_plugin(PluginTarget::Effect(0, slot));
         }
-        h.run_steps(3);
+        rig.frames(3);
         // The reverb measures nothing and asks for nothing.
-        let heard = &h.state().heard.spectra;
+        let heard = &rig.app().heard.spectra;
         assert_eq!(
             heard.iter().map(|(insert, slot, read)| (*insert, *slot, read.len())).collect::<Vec<_>>(),
             [(0, 0, loudness::READINGS), (0, 1, tuner::READINGS)]
         );
         assert!(heard[0].2[2] > -60.0 && heard[0].2[2] < 0.0 && heard[0].2[3] > -30.0, "the drum's loudness and peak: {:?}", heard[0].2);
         // Closed, they are no longer asked for.
-        h.state_mut().plugin_windows.clear();
-        h.run_steps(2);
-        assert!(h.state().heard.spectra.is_empty());
+        rig.h.state_mut().plugin_windows.clear();
+        rig.frames(2);
+        assert!(rig.app().heard.spectra.is_empty());
     }
 
     #[test]

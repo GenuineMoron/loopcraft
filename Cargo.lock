@@ -4300,6 +4300,7 @@ version = "0.1.1"
 dependencies = [
  "cc",
  "clap-sys",
+ "libc",
  "libloading 0.8.9",
  "log",
  "loopcraft-audio",

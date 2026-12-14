@@ -375,7 +375,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let fader = |ui: &mut Ui| {
         #[cfg(test)]
         crate::tests_stack::diag_probe("mixer strip fader");
-        let out = Fader::new("Volume",Bind::given(gain_db(volume)), FLOOR_DB..=top_db())
+        let out = Fader::new("Volume", Bind::given(gain_db(volume)), FLOOR_DB..=top_db())
             .automation_key(id("volume"))
             .scale(SliderScale::custom(db_position, db_at))
             .marks(MARKS.to_vec())
@@ -423,15 +423,14 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
                 overrides.values.set(MeterLook::Desk);
             },
             |ui| {
-                MeterBridge::new("Level",&levels).range(-48.0..=6.0).zones(MeterZones::new(WARN_DB, 0.0)).show(ui);
+                MeterBridge::new("Level", &levels).range(-48.0..=6.0).zones(MeterZones::new(WARN_DB, 0.0)).show(ui);
             },
         );
     };
     let routing = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| send(ui, desk, i);
 
     // To a screen reader a strip is a group named by its track, and its controls are named by what they are within
-    // it: `Volume` in `Insert 3`.
-    // PLAN: F6 — `ChannelStrip` publishes the strip as an access group named by its `name`.
+    // it: `Volume` in `Insert 3`. `ChannelStrip` publishes that group, named by its `name`.
     let channel_strip = widgets::built_apart(|| {
         ChannelStrip::new(format!("Mixer track {number}"), name.clone())
             .automation_key(format!("mixer.{i}"))
@@ -933,7 +932,7 @@ mod tests {
         );
         eprintln!(
             "DIAG strips_hold_peaks_solo_alone_scroll_beside_the_master_and_change_width: screen {:?} effects {:?} add {:?} layout {:?}",
-            rig.h.ctx.screen_rect(),
+            rig.h.ctx.content_rect(),
             rig.rect("mixer.effects"),
             rig.rect("mixer.addInsert"),
             rig.rect("mixer.layout")

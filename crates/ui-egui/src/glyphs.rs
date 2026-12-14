@@ -67,6 +67,7 @@ pub enum Icon {
     Effect,
     History,
     Audio,
+    Automation,
 }
 
 /// An SVG document of the set: the 24-unit square, no fill, the ink's stroke two units wide with
@@ -98,7 +99,7 @@ macro_rules! glyphs {
         }
 
         /// Each glyph's name and document, in the order of [`Icon`].
-        const DOCUMENTS: [(&str, &[u8]); 51] = [$(($name, svg!($($part),*)),)*];
+        const DOCUMENTS: [(&str, &[u8]); 52] = [$(($name, svg!($($part),*)),)*];
     };
 }
 
@@ -291,6 +292,8 @@ glyphs! {
     History => "loopcraft-history" [r#"<circle cx="12" cy="12" r="9"/>"#, r#"<path d="M12 12 V6 M12 12 H17" stroke-width="1.5"/>"#],
     // Audio: the bars of a waveform.
     Audio => "loopcraft-audio" [r#"<path d="M2 9 V15 M7 4 V20 M12 7 V17 M17 2 V22 M22 8 V16"/>"#],
+    // Automation: a rising curve between two points.
+    Automation => "loopcraft-automation" [r#"<path d="M6 16.2 Q12 16.2 18 7.8"/>"#, r#"<circle cx="6" cy="16.2" r="1.9" fill="black" stroke="none"/>"#, r#"<circle cx="18" cy="7.8" r="1.9" fill="black" stroke="none"/>"#],
 }
 
 /// The set the framework draws the glyphs from, its documents stroked two units wide.

@@ -79,16 +79,12 @@ fn main() -> eframe::Result {
         Ok(launch) => launch,
         Err(error) => {
             eprintln!("LoopCraft launch profile: {error}");
-            // The release build has no console on Windows: without a message box it would just vanish.
-            // A plugin scan started by the app itself must not wait on a box nobody asked for.
+            // A person who started the app is told what to do about it. A plugin scan started by
+            // the app itself, and a script asking for help or the version, need only the error.
+            // The release build has no console on Windows: this belongs in a message box shown
+            // before the event loop, which the framework's dialogs do not offer yet (Q231).
             if interactive {
-                // PLAN: craft::dialogs::show_blocking(Message) shows a native message box before any event loop runs (framework item).
-                craft::dialogs::show_blocking(craft::dialogs::Message {
-                    level: craft::dialogs::MessageLevel::Error,
-                    title: "LoopCraft cannot start".into(),
-                    description: launch_profile::failure_message(&error),
-                    buttons: craft::dialogs::MessageButtons::Ok,
-                });
+                eprintln!("{}", launch_profile::failure_message(&error));
             }
             std::process::exit(1);
         }
