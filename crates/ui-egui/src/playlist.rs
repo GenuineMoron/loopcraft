@@ -11,8 +11,8 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use craft::behavior::{GestureId, ScrollPos};
 use craft::behavior::geometry::SnapSuspend;
+use craft::behavior::{GestureId, ScrollPos};
 use craft::keymap::Mods;
 use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::cell_cursor::{self, CellMove};

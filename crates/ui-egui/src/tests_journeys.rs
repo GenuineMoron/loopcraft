@@ -1275,7 +1275,10 @@ fn tool_windows_and_dialogs_fit_a_1920x1080_window_at_twice_the_interface_scale(
                 diag(&format!(
                     "{what}: wheel at {over:?} over {:?}; hidden rects {:?}",
                     controls(rig, &[prefix]).first().map(|(id, rect)| (id.clone(), *rect)),
-                    before.iter().map(|id| (id.clone(), tree.find_key(id).into_iter().map(|node| tree.bounds_of(node)).collect::<Vec<_>>())).collect::<Vec<_>>()
+                    before
+                        .iter()
+                        .map(|id| (id.clone(), tree.find_key(id).into_iter().map(|node| tree.bounds_of(node)).collect::<Vec<_>>()))
+                        .collect::<Vec<_>>()
                 ));
                 faults.push(format!("{what}: {before:?} stay out of sight when the window is scrolled"));
             }

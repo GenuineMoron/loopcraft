@@ -852,7 +852,11 @@ fn the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu() {
     let line = |rig: &mut Rig, n: usize| {
         eprintln!("DIAG the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu: before the opener click, line {n}, keys {:?}", rig.keys("pattern.picker"));
         rig.click("pattern.picker");
-        eprintln!("DIAG the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu: after the opener click, keys {:?}, names {}", rig.keys("pattern.picker"), names(&*rig));
+        eprintln!(
+            "DIAG the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu: after the opener click, keys {:?}, names {}",
+            rig.keys("pattern.picker"),
+            names(&*rig)
+        );
         rig.rect(&format!("pattern.picker.{n}")).center()
     };
 
