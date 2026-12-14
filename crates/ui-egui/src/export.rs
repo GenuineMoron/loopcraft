@@ -269,7 +269,8 @@ mod tests {
         rig.files().queue(Picked::Paths(vec![stems.clone()]));
         rig.click("export.go");
         rig.frames(3);
-        assert!(rig.app().session.jobs.busy() && !stems.exists(), "started, not yet made");
+        // (The folder is made as the job starts; what it renders is not there yet.)
+        assert!(rig.app().session.jobs.busy() && !stems.join("01 Kick.wav").exists(), "started, not yet made");
         while rig.app().session.jobs.busy() {
             rig.h.state_mut().session.poll_jobs();
         }
