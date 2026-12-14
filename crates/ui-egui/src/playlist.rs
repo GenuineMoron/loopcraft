@@ -840,7 +840,8 @@ mod tests {
         rig.click(&key);
         press(rig, "A", &["ctrl"]);
         rig.text(&value.to_string());
-        rig.key("Enter");
+        // Tab leaves the field with its value; Enter would also be the dialog's OK.
+        rig.key("Tab");
     }
 
     /// The control `key`, which must be on screen.
@@ -932,7 +933,8 @@ mod tests {
         drag_with(&mut rig, middle, vec2(400.0, 0.0), &["ctrl", "alt"]);
         assert_eq!((audio(&rig, 0).start, audio(&rig, 0).offset), (384, 0));
 
-        // The gain handle: down is quieter, a double click is back at 0 dB.
+        // The gain handle: down is quieter, a double click is back at 0 dB. The handles are the Select tool's.
+        rig.click("playlist.tool.select");
         let gain = format!("{}.gain", clip_key(0));
         let handle = on_screen(&rig, &gain).center();
         rig.drag(handle, handle + vec2(0.0, 20.0));

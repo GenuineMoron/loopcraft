@@ -240,17 +240,17 @@ fn clips_are_placed_selected_moved_and_removed_with_the_playlists_cursor() {
     let (none, shift, alt, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND);
     let tick = |ticks: i64| Tick(ticks);
     let clips = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start, c.len)).collect::<Vec<_>>();
-    // The grid's cursor is a part of the playlist's view, which Tab reaches as a user does.
+    // The grid's cursor lives on the playlist's track stack, which is the stop Tab reaches.
     for _ in 0..80 {
-        if at(&rig) == "playlist.grid" {
+        if at(&rig) == "playlist.tracks" {
             break;
         }
         rig.key("Tab");
     }
-    assert_eq!(at(&rig), "playlist.grid", "Tab reaches the grid");
+    assert_eq!(at(&rig), "playlist.tracks", "Tab reaches the track stack");
     rig.frames(3);
     // The cursor starts on the first track at the song's start; Enter places the selected pattern there.
-    assert_eq!((at(&rig), rig.value("playlist.grid").as_deref()), ("playlist.grid".to_string(), Some("track 1, bar 1 beat 1")));
+    assert_eq!((at(&rig), rig.value("playlist.grid").as_deref()), ("playlist.tracks".to_string(), Some("track 1, bar 1 beat 1")));
     press(&mut rig, none, Key::Enter);
     assert_eq!(clips(&rig), [(0, 0, 384)]);
     // Down is a track, Right a beat, Ctrl+Right a bar.

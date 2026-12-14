@@ -1052,7 +1052,8 @@ mod tests {
         assert!(session.project.channels[index].plugin.sample == "pad.wav" && !session.history().0.contains(&"Apply edits"), "nothing written yet");
 
         // Ctrl+Z with focus in the editor steps back in its own edits; its redo key steps on.
-        rig.click("audioedit.wave");
+        rig.send("ui.focus", json!({"id": "audioedit.play"}));
+        eprintln!("DIAG the_editor_selects_by_dragging_and_its_keys_edit_the_selection_until_applied: focus {:?}", rig.focused());
         let steps = rig.app().session.history().0.len();
         rig.send("ui.key", json!({"key": "Z", "ctrl": true}));
         assert_eq!((rig.app().session.editor_audio().unwrap().frames(), editor(&rig).undone.len()), (8000, 1));

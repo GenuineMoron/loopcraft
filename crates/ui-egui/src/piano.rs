@@ -938,6 +938,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         cx.publish(EditCommands::Delete, CommandState::new().enabled(true));
         // Each command is taken once, whichever run of the body takes it.
         while let Some((command, _)) = cx.take_command::<PianoCommand>() {
+            eprintln!("DIAG a_note_opens_its_properties_and_the_tools_keep_to_the_time_selection: took {command:?}");
             fired.push(command.pick(step, bar, grid));
         }
         while let Some((command, _)) = cx.take_command::<GridCommand>() {
@@ -1201,14 +1202,6 @@ mod tests {
     /// Where `key` at `tick` is on the grid: the key's row in the gutter, and the tick on the
     /// view's axis from the gutter's right edge, where the grid begins.
     fn cell(rig: &Rig, tick: u32, key: u8) -> Pos2 {
-        eprintln!(
-            "DIAG the_stamp_draws_a_chord_as_one_step_and_drawn_notes_snap_to_the_scale: piano {:?} keys {:?} size {:?} top {} kh {}",
-            rig.rect("piano"),
-            rig.rect("piano.keys"),
-            rig.size(),
-            rig.app().piano.top_key,
-            rig.app().session.view.piano.key_height
-        );
         let row = rig.rect(&format!("piano.keys.key{key}"));
         let view = &rig.app().piano;
         pos2(row.right() + (tick as f32 - view.scroll()) * view.px_per_tick(), row.center().y)
@@ -1255,12 +1248,8 @@ mod tests {
         rig.click(&format!("piano.dialog.{field}"));
         press(rig, "A", &["ctrl"]);
         rig.text(&value.to_string());
-        rig.key("Enter");
-        eprintln!(
-            "DIAG a_note_opens_its_properties_and_the_tools_keep_to_the_time_selection: after {field} dialog {:?} keys {:?}",
-            rig.app().session.view.piano.dialog,
-            rig.keys("piano.dialog")
-        );
+        // Tab leaves the field with its value; Enter would also be the dialog's OK.
+        rig.key("Tab");
     }
 
     /// Picks `option` (`keep`, `on`, `off`) of the dialog's choice `field`.
@@ -1319,7 +1308,6 @@ mod tests {
         }
         // Alt+click: the note's own values, to set.
         let own = notes(&rig)[1].clone();
-        eprintln!("DIAG a_note_opens_its_properties_and_the_tools_keep_to_the_time_selection: keys {:?}", rig.keys("piano"));
         rig.click_at(rig.rect("piano.note1").center(), json!({"alt": true}));
         let dialog = rig.app().session.view.piano.dialog.clone().expect("the properties are open");
         assert_eq!((dialog.tool.as_str(), &dialog.params["start"], &dialog.params["muted"]), (PROPS, &json!(own.start), &json!(false)));

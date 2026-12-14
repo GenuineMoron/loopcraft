@@ -162,13 +162,14 @@ pub(super) fn toggled(app: &mut LoopcraftApp, project: &Project, edit: &craft::b
 pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, track: usize) {
     let Some(row) = project.tracks.get(track) else { return };
     let colour_only = app.playlist.track_menu.as_ref().is_some_and(|open| open.colour);
+    let menu = format!("playlist.track{track}.menu");
     let on = |key: &str, value: Value| json!({"track": track, key: value});
     let mut rename = false;
     let mut action: Option<(&'static str, Value)> = None;
     if !colour_only {
-        rename = MenuItem::new("Rename…").automation_key("rename").show(ui).ran;
+        rename = MenuItem::new("Rename…").automation_key(format!("{menu}.rename")).show(ui).ran;
     }
-    if let Some(color) = widgets::color_menu(ui, &format!("playlist.track{track}.menu"), row.color) {
+    if let Some(color) = widgets::color_menu(ui, &menu, row.color) {
         action = Some(("playlist.track", on("color", json!(color))));
     }
     if !colour_only {
@@ -198,16 +199,16 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, track
         for group in groups {
             Divider::horizontal().show(ui);
             for (item, label, enabled, command, params) in group {
-                if MenuItem::new(label).enabled(enabled).automation_key(item).show(ui).ran {
+                if MenuItem::new(label).enabled(enabled).automation_key(format!("{menu}.{item}")).show(ui).ran {
                     action = Some((command, params));
                 }
             }
         }
         Divider::horizontal().show(ui);
         // The heights by name; Alt+wheel over the track gives any other.
-        Menu::submenu_row_keyed(ui, "Height", "height", true, None, |ui, _| {
+        Menu::submenu_row_keyed(ui, "Height", format!("{menu}.height"), true, None, |ui, _| {
             for (name, points) in TRACK_HEIGHTS {
-                let item = MenuItem::new(title(name)).radio_mark(row.height == points).automation_key(format!("height.{name}"));
+                let item = MenuItem::new(title(name)).radio_mark(row.height == points).automation_key(format!("{menu}.{name}"));
                 if item.show(ui).ran {
                     action = Some(("playlist.trackHeight", json!({"track": track, "height": points})));
                 }
