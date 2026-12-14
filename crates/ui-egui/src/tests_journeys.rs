@@ -1152,16 +1152,6 @@ fn journey_7_window_management_at_three_sizes_in_three_themes() {
             let mut note =
                 |rig: &Rig, what: &str| faults.extend(layout_faults(rig, size).into_iter().map(|fault| format!("{theme} {width}x{height} {what}: {fault}")));
             note(&rig, "docked, playlist");
-            if !rig.has("panel.pianoRoll.tab") {
-                diag(&format!(
-                    "{theme} {width}x{height}: no piano roll tab; panel keys {:?} piano open {} settings {:?} focused {:?} front {:?}",
-                    rig.keys("panel."),
-                    rig.app().desk.is_open(crate::Panel::PianoRoll),
-                    rig.keys("settings.").first(),
-                    rig.focused(),
-                    rig.app().desk.front()
-                ));
-            }
             rig.click("panel.pianoRoll.tab");
             note(&rig, "docked, piano roll");
             rig.click("panel.playlist.tab");
@@ -1431,13 +1421,6 @@ fn journey_8_a_hostile_user_breaks_nothing_and_undo_goes_all_the_way_back() {
             jab(&mut rig, "ui.key", json!({"key": "Z", "ctrl": true}), 2);
         }
         let left = rig.app().session.history().0;
-        if !left.is_empty() {
-            diag(&format!("{name}: undo stalls with focus on {:?}, front window {:?}", rig.focused(), rig.app().desk.front_window()));
-            let before = left.len();
-            jab(&mut rig, "ui.key", json!({"key": "Z", "ctrl": true}), 2);
-            let after_key = rig.app().session.history().0.len();
-            diag(&format!("{name}: {steps} steps, {before} left; one more Ctrl+Z leaves {after_key}; can undo {}", rig.app().session.can_undo()));
-        }
         assert!(left.is_empty(), "{name}: Ctrl+Z does not get past {:?} ({})", left.last(), rig.app().status);
         assert!(project(&rig) == original, "{name}: undoing {steps} steps is not the project it began with");
     }

@@ -904,9 +904,22 @@ impl LoopcraftApp {
         front == Some(FloatingWindow::Dialog(id)) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
     }
 
-    /// Escape closes the tool window in front: every such window asks this of itself once shown.
+    /// Escape closes the tool window in front: every such window asks this of itself once shown. The
+    /// key is the window's Cancel intent, an Escape no component took (the key stage keeps it out of
+    /// egui's events), as a plugin editor's is (`Desk::settle`); a layer that takes keys (a menu, a
+    /// dialog, a picker) or a drag in flight has the better claim.
     pub(crate) fn escaped(&self, ctx: &egui::Context, id: egui::Id) -> bool {
-        self.keyed(ctx, id, egui::Key::Escape)
+        use craft::ui::runtime::egui::areas::{FloatingWindow, floating_front_to_back};
+        use craft::ui::runtime::keys::{Intent, with_window_intents};
+        use craft::ui::runtime::overlay::{OpenFilter, any_open, open_popups};
+        if craft::ui::runtime::drag::active::<DragPayload>(ctx).is_some()
+            || any_open(ctx, OpenFilter::Modal)
+            || !open_popups(ctx).is_empty()
+            || self.dialogs.shows_modal()
+        {
+            return false;
+        }
+        floating_front_to_back(ctx).first().copied() == Some(FloatingWindow::Dialog(id)) && with_window_intents(ctx, false, |window| window.take(Intent::Cancel))
     }
 
     /// Enter is the primary button of the tool window in front, for the windows that have one.
