@@ -13,13 +13,11 @@
 
 #[cfg(target_arch = "wasm32")]
 mod audio;
-#[cfg(target_arch = "wasm32")]
-mod sight;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
     use loopcraft_engine::Session;
-    use loopcraft_ui_egui::LoopcraftApp;
+    use loopcraft_ui_egui::{LoopcraftApp, SystemReader};
     use wasm_bindgen::JsCast;
 
     const CANVAS_ID: &str = "loopcraft_canvas";
@@ -43,18 +41,16 @@ mod web {
             log::warn!("no audio: {e:?}");
         }
         eframe::WebRunner::new()
-<<<<<<< HEAD
-            .start(canvas, eframe::WebOptions::default(), Box::new(move |cc| Ok(Box::new(LoopcraftApp::new(session).install(cc)?))))
-=======
             .start(
                 canvas,
                 eframe::WebOptions::default(),
                 Box::new(move |cc| {
-                    let sight = crate::sight::BrowserSight::new(cc.egui_ctx.clone());
-                    Ok(Box::new(LoopcraftApp::new(session).with_system_settings(Box::new(sight)).with_context(&cc.egui_ctx)))
+                    // The browser's contrast and motion preferences, which the settings left unset follow.
+                    let ctx = cc.egui_ctx.clone();
+                    let system = SystemReader::start(move || ctx.request_repaint());
+                    Ok(Box::new(LoopcraftApp::new(session).install(cc, system)?))
                 }),
             )
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
             .await
             .map_err(|e| format!("{e:?}"))
     }

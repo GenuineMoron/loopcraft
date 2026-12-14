@@ -6,6 +6,7 @@
 //! each pick answer once from the file service, so a second pass in the same frame applies nothing again.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use craft::host::{PickRequest, Picked};
@@ -14,7 +15,7 @@ use craft::ui::dialog::{
     CloseAnswer, CloseScope, DialogId, DialogResult, DialogStack, HostedUnsavedChangesDialog, PromptChoice, RecoveredDocument, RecoveryAnswer, RecoveryDialog,
     StackDialog, StandardPrompt, UnsavedChangesDialog, dialog_id,
 };
-use craft::ui::patterns::form_dialogs::{AboutInfo, AboutLink, Credits, FormDialog, HostedAbout};
+use craft::ui::patterns::form_dialogs::{AboutInfo, AboutLink, Contributor, Credits, FormDialog, HostedAbout, ModelCredit};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
@@ -294,6 +295,36 @@ fn project_name(app: &LoopcraftApp) -> String {
         .unwrap_or_else(|| "Untitled project".to_owned())
 }
 
+/// About ▸ Contributors: the project's contributors as the bundled snapshot lists them
+/// (`contributors/contributors.json`), each by `@login` with a link to their profile. A snapshot
+/// that does not read lists no one.
+fn credits() -> Credits {
+    static CREDITS: LazyLock<Credits> = LazyLock::new(|| {
+        let snapshot: Value = serde_json::from_str(include_str!("../../../contributors/contributors.json")).unwrap_or_default();
+        let count = |entry: &Value, key: &str| entry[key].as_u64().unwrap_or(0);
+        let text = |entry: &Value, key: &str| entry[key].as_str().unwrap_or_default().to_owned();
+        let contributors: Vec<Contributor> = snapshot["contributors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let login = entry["login"].as_str()?;
+                Some(
+                    Contributor::new(login.to_owned())
+                        .profile(format!("https://github.com/{login}"))
+                        .counts(count(entry, "prs"), count(entry, "commits"))
+                        .lines(count(entry, "lines_added"), count(entry, "lines_deleted"))
+                        .binary(count(entry, "binary_added"), count(entry, "binary_deleted"))
+                        .active(text(entry, "first_commit"), text(entry, "last_commit")),
+                )
+            })
+            .collect();
+        // People only: the Models tab lists none.
+        Credits::new(contributors, Vec::<ModelCredit>::new(), count(&snapshot, "commits"))
+    });
+    CREDITS.clone()
+}
+
 /// Opens or closes the About dialog as `session.view.about` says, so the command and the dialog
 /// agree.
 fn sync_about(app: &mut LoopcraftApp) {
@@ -309,7 +340,7 @@ fn sync_about(app: &mut LoopcraftApp) {
         .built_with("MIT OR Apache-2.0. The lettering is Roboto Condensed (SIL OFL 1.1).");
         // PLAN: the About dialog sets no automation key of its own (ui-patterns about.rs), so the button is keyed by its part `diagnostics` under the dialog's key, not necessarily `about.diagnostics` (tests_agent.rs:822 reads it).
         let diagnostics = FooterButton::new("Copy diagnostics", DialogRole::Other).key("diagnostics");
-        app.dialogs.open(HostedAbout::new(info, Credits::default()).action(diagnostics));
+        app.dialogs.open(HostedAbout::new(info, credits()).action(diagnostics));
     } else if !app.session.view.about && open {
         if let Some(id) = app.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some("help.about")).map(|d| d.id) {
             app.dialogs.close_by_id(id);

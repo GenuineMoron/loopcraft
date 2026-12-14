@@ -76,7 +76,8 @@ impl Rig {
         let h = harness.build_eframe(move |cc| {
             // The tree is kept from the first frame on, so every read below has one.
             WindowHost::of(&cc.egui_ctx).keep_access_tree();
-            let mut app = host(LoopcraftApp::new(session).install(cc).expect("the framework installs on a fresh context"));
+            // No system to follow: every machine draws the tests alike.
+            let mut app = host(LoopcraftApp::new(session).install(cc, crate::SystemReader::unwatched()).expect("the framework installs on a fresh context"));
             app.attach_control(ControlChannel::new(rx), None);
             app.attach_files(given);
             app
@@ -114,21 +115,10 @@ impl Rig {
     }
 
     /// Sends a control request; its reply comes once frames have run.
-<<<<<<< HEAD
     pub fn post(&self, method: &str, params: Value) -> Receiver<Value> {
         let (request, replies) = ControlRequest::new(method, params);
         self.tx.send(request).expect("the app holds the control channel");
-=======
-    pub fn post(&self, method: &str, params: Value) -> std::sync::mpsc::Receiver<Value> {
-        let (reply, replies) = channel();
-        self.tx.send(ControlRequest::new(method, params, reply)).unwrap();
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
         replies
-    }
-
-    /// The control channel, for a requester on another thread (as the desktop app's are).
-    pub fn requests(&self) -> Sender<ControlRequest> {
-        self.tx.clone()
     }
 
     /// A control request, then the frames its pointer events take to play back. The reply, whole.
