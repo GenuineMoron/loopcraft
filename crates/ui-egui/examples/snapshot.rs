@@ -148,7 +148,8 @@ fn run() -> Result<(), String> {
     let files: Arc<dyn craft::host::Files> = Arc::new(ScriptedFiles::new());
     let mut harness = Harness::builder().with_size(egui::vec2(size.0, size.1)).with_pixels_per_point(scale).wgpu().build_eframe(move |cc| {
         WindowHost::of(&cc.egui_ctx).keep_access_tree();
-        let app = match LoopcraftApp::new(session).install(cc) {
+        // No system to follow: a snapshot looks the same on every machine.
+        let app = match LoopcraftApp::new(session).install(cc, loopcraft_ui_egui::SystemReader::unwatched()) {
             Ok(app) => app.with_custom_chrome(),
             Err(e) => fail(&format!("the framework does not install: {e}")),
         };
@@ -167,7 +168,6 @@ fn run() -> Result<(), String> {
         if method == "snap" {
             return snap(&mut harness, params["path"].as_str().unwrap_or("snap.png"));
         }
-<<<<<<< HEAD
         // A step a fixture answers is the fixture's; the rest go to the app's control channel.
         let mut handled = audio.as_mut().and_then(|fixture| fixture.handle(harness.state_mut(), &method, &params));
         if handled.is_none() {
@@ -180,10 +180,6 @@ fn run() -> Result<(), String> {
         }
         let (request, replies) = ControlRequest::new(method.clone(), params);
         tx.send(request).map_err(|e| e.to_string())?;
-=======
-        let (reply, replies) = mpsc::channel();
-        tx.send(ControlRequest::new(method.clone(), params, reply)).map_err(|e| e.to_string())?;
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
         settle(&mut harness);
         println!("{}", json!({"method": method, "reply": replies.try_recv().unwrap_or(json!({"ok": false, "error": "no reply"}))}));
         Ok(())

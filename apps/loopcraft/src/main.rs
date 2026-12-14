@@ -25,7 +25,6 @@ mod midi_in;
 mod midi_out;
 mod plugins;
 mod profile_root;
-mod system_settings;
 
 /// Whether LoopCraft draws its own title bar and window buttons: always on Windows, never on macOS
 /// (the system's traffic lights and title bar stay). On Linux and the BSDs the suite's shared rule
@@ -38,87 +37,11 @@ fn custom_chrome() -> bool {
     !craft::window::Choice::probe(craft::window::Prefix::new("LOOPCRAFT")).frame().decorations()
 }
 
-<<<<<<< HEAD
 /// A bad control configuration on the command line: worded as the suite's apps word usage errors,
 /// and the exit status they give for one.
 fn usage_error(error: impl std::fmt::Display) -> ! {
     eprintln!("error: {error}\n\nFor more information, try '--help'.");
     std::process::exit(USAGE_EXIT_CODE);
-=======
-fn pick_file(dialog: FileDialog) -> Option<String> {
-    let audio = loopcraft_audiofile::EXTENSIONS;
-    let picked = match dialog {
-        FileDialog::Open => rfd::FileDialog::new().add_filter("LoopCraft project", &[PROJECT_EXTENSION]).pick_file(),
-        FileDialog::Save => {
-            rfd::FileDialog::new().add_filter("LoopCraft project", &[PROJECT_EXTENSION]).set_file_name(format!("untitled.{PROJECT_EXTENSION}")).save_file()
-        }
-        FileDialog::ExportWav => rfd::FileDialog::new().add_filter("WAV audio", &["wav"]).set_file_name("song.wav").save_file(),
-        FileDialog::ImportAudio => rfd::FileDialog::new().add_filter("Audio", audio).add_filter("SoundFont", &["sf2"]).pick_file(),
-        FileDialog::ImportMidi => rfd::FileDialog::new().add_filter("MIDI file", &["mid", "midi"]).pick_file(),
-        FileDialog::ExportFolder | FileDialog::PluginFolder => rfd::FileDialog::new().pick_folder(),
-        FileDialog::ExportMidi => rfd::FileDialog::new().add_filter("MIDI file", &["mid"]).set_file_name("song.mid").save_file(),
-        FileDialog::ExportFlac => rfd::FileDialog::new().add_filter("FLAC audio", &["flac"]).set_file_name("song.flac").save_file(),
-        FileDialog::ExportMp3 => rfd::FileDialog::new().add_filter("MP3 audio", &["mp3"]).set_file_name("song.mp3").save_file(),
-        FileDialog::ExportOgg => rfd::FileDialog::new().add_filter("Ogg Vorbis audio", &["ogg"]).set_file_name("song.ogg").save_file(),
-        FileDialog::ExportZip => rfd::FileDialog::new().add_filter("Zipped loop package", &["zip"]).set_file_name("song.zip").save_file(),
-        FileDialog::OpenZip => rfd::FileDialog::new().add_filter("Zipped loop package", &["zip"]).pick_file(),
-        FileDialog::SaveMixerState => {
-            rfd::FileDialog::new().add_filter("Mixer track state", &[MIXER_STATE_EXTENSION]).set_file_name(format!("track.{MIXER_STATE_EXTENSION}")).save_file()
-        }
-        FileDialog::OpenMixerState => rfd::FileDialog::new().add_filter("Mixer track state", &[MIXER_STATE_EXTENSION]).pick_file(),
-        FileDialog::SaveChannelState => rfd::FileDialog::new()
-            .add_filter("Channel state", &[CHANNEL_STATE_EXTENSION])
-            .set_file_name(format!("channel.{CHANNEL_STATE_EXTENSION}"))
-            .save_file(),
-        FileDialog::OpenChannelState => rfd::FileDialog::new().add_filter("Channel state", &[CHANNEL_STATE_EXTENSION]).pick_file(),
-    };
-    picked.map(|p| p.to_string_lossy().into_owned())
-}
-
-/// One control connection: JSON lines in, JSON lines out, each request answered by the UI thread.
-fn serve_connection(stream: TcpStream, requests: Sender<ControlRequest>, ctx: egui::Context) -> std::io::Result<()> {
-    let mut writer = stream.try_clone()?;
-    for line in BufReader::new(stream).lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(message) => {
-                let method = message["method"].as_str().unwrap_or_default();
-                let params = message.get("params").cloned().unwrap_or(json!({}));
-                // Fails fast, with the reason, while the window isn't being drawn.
-                let mut reply = loopcraft_ui_egui::ask(&requests, method, params, || ctx.request_repaint());
-                reply["id"] = message.get("id").cloned().unwrap_or(Value::Null);
-                reply
-            }
-            Err(e) => json!({"ok": false, "error": format!("not JSON: {e}")}),
-        };
-        writeln!(writer, "{reply}")?;
-    }
-    Ok(())
-}
-
-/// Listens on localhost only: the control channel can do anything the user can.
-fn start_control(port: u16, requests: Sender<ControlRequest>, ctx: egui::Context) {
-    let listener = match TcpListener::bind(("127.0.0.1", port)) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("loopcraft: control channel: cannot listen on port {port}: {e}");
-            return;
-        }
-    };
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let (requests, ctx) = (requests.clone(), ctx.clone());
-            std::thread::spawn(move || {
-                if let Err(e) = serve_connection(stream, requests, ctx) {
-                    log::debug!("control connection ended: {e}");
-                }
-            });
-        }
-    });
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
 }
 
 /// The app icon for the window, taskbar and Dock (assets/app-icon, regenerated by
@@ -159,12 +82,13 @@ fn main() -> eframe::Result {
             // The release build has no console on Windows: without a message box it would just vanish.
             // A plugin scan started by the app itself must not wait on a box nobody asked for.
             if interactive {
-                rfd::MessageDialog::new()
-                    .set_level(rfd::MessageLevel::Error)
-                    .set_title("LoopCraft cannot start")
-                    .set_description(launch_profile::failure_message(&error))
-                    .set_buttons(rfd::MessageButtons::Ok)
-                    .show();
+                // PLAN: craft::dialogs::show_blocking(Message) shows a native message box before any event loop runs (framework item).
+                craft::dialogs::show_blocking(craft::dialogs::Message {
+                    level: craft::dialogs::MessageLevel::Error,
+                    title: "LoopCraft cannot start".into(),
+                    description: launch_profile::failure_message(&error),
+                    buttons: craft::dialogs::MessageButtons::Ok,
+                });
             }
             std::process::exit(1);
         }
@@ -272,31 +196,22 @@ fn main() -> eframe::Result {
         app_title,
         options,
         Box::new(move |cc| {
-<<<<<<< HEAD
             // Threads that hear from the outside (audio devices opening, plugin scans, MIDI ports, file
             // choosers) wake the window.
             let wake = {
                 let ctx = cc.egui_ctx.clone();
                 craft::host::Wake::new(move || ctx.request_repaint())
             };
-            let mut app = LoopcraftApp::new(session).install(cc)?.with_recovery();
+            // The system's contrast, text size and motion, which the preferences left unset follow.
+            let system = {
+                let ctx = cc.egui_ctx.clone();
+                loopcraft_ui_egui::SystemReader::start(move || ctx.request_repaint())
+            };
+            let mut app = LoopcraftApp::new(session).install(cc, system)?.with_recovery();
             let (wake_in, wake_out) = (wake.clone(), wake.clone());
             app.attach_audio_recorder(Box::new(audio_in::CpalIn::new(input).with_waker(move || wake_in.wake())));
             app.attach_audio_settings(Box::new(audio.with_waker(move || wake_out.wake())));
             app.attach_plugin_host(Box::new(plugins::Plugins));
-=======
-            let wake_in = cc.egui_ctx.clone();
-            let wake_out = cc.egui_ctx.clone();
-            let display = raw_window_handle::HasDisplayHandle::display_handle(cc).ok().map(|handle| handle.as_raw());
-            let mut app = LoopcraftApp::new(session)
-                .with_file_picker(Box::new(pick_file))
-                .with_audio_recorder(Box::new(audio_in::CpalIn::new(input).with_waker(move || wake_in.request_repaint())))
-                .with_audio_settings(Box::new(audio.with_waker(move || wake_out.request_repaint())))
-                .with_system_settings(Box::new(system_settings::SystemSettings::new(cc.egui_ctx.clone(), display)))
-                .with_context(&cc.egui_ctx)
-                .with_plugin_host(Box::new(plugins::Plugins))
-                .with_recovery();
->>>>>>> c4fd5e6ee77b5313330cd9a9e65bea6f89b2d4f4
             if !nightly {
                 app.show_update_outcome_on_start();
             }
