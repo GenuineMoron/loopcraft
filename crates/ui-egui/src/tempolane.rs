@@ -203,6 +203,12 @@ mod tests {
         rig.double_click("playlist.tempo.signature.marker.0");
         rig.text("7/8");
         rig.key("Enter");
+        eprintln!(
+            "DIAG the_lane_shows_adds_moves_and_changes_signatures_and_adds_tempo_changes: keys {:?} lane {:?} prompt {}",
+            rig.keys("playlist.tempo"),
+            rig.rect("playlist.tempo"),
+            rig.has("prompt.text")
+        );
         rig.double_click(&format!("playlist.tempo.signature.marker.{}", super::OWN.0));
         rig.text("2/4");
         rig.key("Enter");

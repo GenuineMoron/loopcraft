@@ -211,6 +211,7 @@ fn body(
             cx.publish(EditCommands::Paste, CommandState::new().enabled(true));
             // Each command is taken once, so the measuring run and the real run do not repeat it.
             while let Some((command, _)) = cx.take_command::<EditCommands>() {
+                eprintln!("DIAG the_editor_selects_by_dragging_and_its_keys_edit_the_selection_until_applied: took {command:?} edits {}", state.edits.len());
                 asked = match command {
                     EditCommands::Undo => Some(("audio.undo", json!({}))),
                     EditCommands::Redo => Some(("audio.redo", json!({}))),

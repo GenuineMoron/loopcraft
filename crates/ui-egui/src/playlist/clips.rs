@@ -434,7 +434,14 @@ fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, shift: bool)
         if let Some(key) = &key {
             params.insert("drag".into(), json!(key));
         }
-        if app.clip_command(command, Value::Object(params)).is_some() {
+        #[cfg(test)]
+        let sent = shift.then(|| Value::Object(params.clone()));
+        let done = app.clip_command(command, Value::Object(params)).is_some();
+        #[cfg(test)]
+        if let Some(sent) = sent {
+            eprintln!("DIAG an_audio_clip_is_stretched_slipped_faded_and_crossed_over_by_hand: sent {command} {sent} done {done} status {:?}", app.status);
+        }
+        if done {
             app.playlist.dragged = key.map(|key| (key, total.0, total.1));
         }
     }

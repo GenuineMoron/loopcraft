@@ -1254,6 +1254,11 @@ mod tests {
         press(rig, "A", &["ctrl"]);
         rig.text(&value.to_string());
         rig.key("Enter");
+        eprintln!(
+            "DIAG a_note_opens_its_properties_and_the_tools_keep_to_the_time_selection: after {field} dialog {:?} keys {:?}",
+            rig.app().session.view.piano.dialog,
+            rig.keys("piano.dialog")
+        );
     }
 
     /// Picks `option` (`keep`, `on`, `off`) of the dialog's choice `field`.
