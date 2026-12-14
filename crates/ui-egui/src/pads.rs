@@ -10,9 +10,9 @@
 
 use craft::audio::ui::pads::{Pad, PadEvent, PadGrid, PadOrder, pad_key};
 use craft::behavior::{Selection, keyed};
-use craft::ui::contract::{Bind, CollectionEvent, DropAt, DropKind, DropPlace, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, DropAt, DropKind, DropPlace, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::display::Divider;
-use craft::ui::layout_components::Row;
+use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
 use egui::Ui;
 use loopcraft_project::{ClipSource, ParamDesc, Plugin, PluginKind, Project, STEP, drum_pads as dp};
@@ -98,7 +98,7 @@ pub(crate) fn section(app: &mut LoopcraftApp, ui: &mut Ui, channel: usize, plugi
     let project = app.session.project.clone();
     let Some(id) = project.channels.get(channel).map(|c| c.id) else { return };
     let lit = sounding(app, &project, channel, id);
-    Row::new().fill_width().show(ui, |ui, _| {
+    Stack::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
         bank(app, ui, (channel, id), plugin, tag, lit);
         plots::pad_well(app, ui, Place::Channel(channel), plugin, tag);
     });
@@ -124,24 +124,6 @@ fn bank(app: &mut LoopcraftApp, ui: &mut Ui, (channel, id): (usize, u32), plugin
         .takes_drop(DropKind::new(DropPlace::Onto, takes))
         .show_items(ui, &source, &mut |pad, _| face(plugin, tag, *pad, lit & (1u16 << *pad) != 0));
     // A click picks a pad; a strike or a menu request names it below.
-    #[cfg(test)]
-    if ui.input(|i| i.pointer.any_down()) {
-        eprintln!(
-            "DIAG pads_are_struck_selected_and_edited_from_their_window: bank events {} pos {:?} pad3 {:?} shown {:?}",
-            out.events.len(),
-            ui.input(|i| i.pointer.latest_pos()),
-            out.response.rect,
-            out.response.hovered()
-        );
-        let at = ui.input(|i| i.pointer.latest_pos()).unwrap_or_default();
-        eprintln!(
-            "DIAG pads_are_struck_selected_and_edited_from_their_window: layer {:?} mine {:?} dragged {:?} rows {:?}",
-            ui.ctx().layer_id_at(at),
-            ui.layer_id(),
-            ui.ctx().dragged_id(),
-            out.shown.iter().map(|row| row.rect).take(4).collect::<Vec<_>>()
-        );
-    }
     let mut touched = selection.items.first().copied().filter(|pad| *pad != chosen);
     for event in &out.events {
         match event {
@@ -288,14 +270,7 @@ mod tests {
         // higher the press, the harder.
         let mut press = |at: egui::Pos2| {
             let done = rig.post("ui.drag", json!({"from": [at.x, at.y], "to": [at.x + 2.0, at.y]}));
-            for frame in 0..5 {
-                rig.frames(1);
-                eprintln!(
-                    "DIAG pads_are_struck_selected_and_edited_from_their_window: frame {frame} held {:?} pressed {:?}",
-                    rig.app().held,
-                    rig.h.ctx.input(|i| i.pointer.any_down())
-                );
-            }
+            rig.frames(5);
             let held = rig.app().held.clone();
             rig.frames(20);
             assert!(done.try_recv().is_ok_and(|reply| reply["ok"] == true) && rig.app().held.is_empty(), "the key is let go");

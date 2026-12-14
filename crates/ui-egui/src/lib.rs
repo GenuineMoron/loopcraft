@@ -885,28 +885,32 @@ impl LoopcraftApp {
         }
         // A picker or a dialog over the desk is a modal layer: no flag of the app's is read. (Not
         // `OpenFilter::Keys`, which counts a floating dock panel too.)
-        #[cfg(test)]
-        eprintln!(
-            "DIAG pads_scenes_and_stops_launch_from_the_window: gate wants {} modal {} popups {} dialogs {}",
-            ctx.egui_wants_keyboard_input(),
-            any_open(ctx, OpenFilter::Modal),
-            open_popups(ctx).len(),
-            self.dialogs.shows_modal()
-        );
         if ctx.egui_wants_keyboard_input() || any_open(ctx, OpenFilter::Modal) || !open_popups(ctx).is_empty() || self.dialogs.shows_modal() {
             return false;
         }
         // The window in front, from the framework's report of the floating windows shown in this
         // pass, front first (a tool window is in it as a modeless dialog, by its own id).
         let front = floating_front_to_back(ctx).first().copied();
-        #[cfg(test)]
-        eprintln!("DIAG pads_scenes_and_stops_launch_from_the_window: id {id:?} front {front:?} all {:?}", floating_front_to_back(ctx));
         front == Some(FloatingWindow::Dialog(id)) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
     }
 
     /// Escape closes the tool window in front: every such window asks this of itself once shown.
+    /// The key stage keeps Escape out of the leftover events (a focused button lends it as the
+    /// window's Cancel intent), so `keyed`'s key press cannot see it: the intent, taken once, is
+    /// the window's Escape, under the same claims `keyed` weighs.
     pub(crate) fn escaped(&self, ctx: &egui::Context, id: egui::Id) -> bool {
-        self.keyed(ctx, id, egui::Key::Escape)
+        use craft::ui::runtime::egui::areas::{FloatingWindow, floating_front_to_back};
+        use craft::ui::runtime::overlay::{OpenFilter, any_open, open_popups};
+        if craft::ui::runtime::drag::active::<DragPayload>(ctx).is_some()
+            || ctx.egui_wants_keyboard_input()
+            || any_open(ctx, OpenFilter::Modal)
+            || !open_popups(ctx).is_empty()
+            || self.dialogs.shows_modal()
+            || floating_front_to_back(ctx).first().copied() != Some(FloatingWindow::Dialog(id))
+        {
+            return false;
+        }
+        craft::ui::runtime::keys::with_window_intents(ctx, false, |window| window.take(craft::ui::runtime::keys::Intent::Cancel))
     }
 
     /// Enter is the primary button of the tool window in front, for the windows that have one.
