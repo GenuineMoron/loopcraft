@@ -141,7 +141,12 @@ fn row<'r>(node: &Node, favorite: bool, info: Option<&(String, String)>) -> List
         _ => node.hint().to_string(),
     };
     // `List::current` marks one key, and the tree has several current rows (the pattern, the channel, the history step), so each takes the row's highlight look.
-    let mut row = ListRow::new(node.text.clone()).tone(tone(node.section)).highlight(node.current).tooltip(hint).automation_key(node.id.clone());
+    // A row stands at its depth in the tree, a folder as a group of the rows under it.
+    let mut row =
+        ListRow::new(node.text.clone()).depth(node.depth).tone(tone(node.section)).highlight(node.current).tooltip(hint).automation_key(node.id.clone());
+    if let Some(open) = node.open {
+        row = row.group(open);
+    }
     if let Some(icon) = node.icon {
         row = row.icon(IconSpec::svg(icon.id()));
     }
@@ -506,7 +511,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
-    use egui::{Key, Pos2, pos2, vec2};
+    use egui::{Key, Pos2, pos2};
     use loopcraft_engine::Session;
     use loopcraft_project::{ClipSource, PluginKind};
     use serde_json::json;
@@ -657,7 +662,9 @@ mod tests {
         rig.drag(centre(&rig, "browser.plugin.pluck"), centre(&rig, "mixer.2.volume"));
         let project = rig.app().session.project.clone();
         assert_eq!((project.channels.len(), project.mixer[2].effects.len()), (9, 1));
-        rig.drag(centre(&rig, "browser.plugin.pluck"), centre(&rig, "rack.0.name") + vec2(0.0, -14.0));
+        // At the top of the first row: the line over it.
+        let over = pos2(centre(&rig, "rack.0.name").x, rig.rect("rack.0.name").top() + 1.0);
+        rig.drag(centre(&rig, "browser.plugin.pluck"), over);
         assert_eq!((names(&rig).len(), names(&rig)[0].as_str()), (10, "Pluck"));
         let _ = std::fs::remove_dir_all(dir);
     }
