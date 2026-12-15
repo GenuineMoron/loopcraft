@@ -142,12 +142,8 @@ fn row<'r>(node: &Node, favorite: bool, info: Option<&(String, String)>) -> List
     };
     // `List::current` marks one key, and the tree has several current rows (the pattern, the channel, the history step), so each takes the row's highlight look.
     // A row stands at its depth in the tree, a folder as a group of the rows under it.
-    let mut row = ListRow::new(node.text.clone())
-        .depth(node.depth)
-        .tone(tone(node.section))
-        .highlight(node.current)
-        .tooltip(hint)
-        .automation_key(node.id.clone());
+    let mut row =
+        ListRow::new(node.text.clone()).depth(node.depth).tone(tone(node.section)).highlight(node.current).tooltip(hint).automation_key(node.id.clone());
     if let Some(open) = node.open {
         row = row.group(open);
     }
