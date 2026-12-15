@@ -1202,9 +1202,7 @@ fn journey_7_window_management_at_three_sizes_in_three_themes() {
         let size = egui::vec2(width, height);
         faults.extend(layout_faults(&rig, size).into_iter().map(|fault| format!("windows {width}x{height}: {fault}")));
         for key in ["F9", "F7"] {
-            eprintln!("DIAG journey_7_window_management_at_three_sizes_in_three_themes: before {key}: front {:?} window {:?} mixer {} piano {}", rig.app().desk.front(), rig.app().desk.front_window(),rig.app().session.view.mixer, rig.app().session.view.piano_roll);
             rig.key(key);
-            eprintln!("DIAG journey_7_window_management_at_three_sizes_in_three_themes: after {key}: front {:?} window {:?} mixer {} piano {}", rig.app().desk.front(), rig.app().desk.front_window(),rig.app().session.view.mixer, rig.app().session.view.piano_roll);
         }
         assert!(rig.app().session.view.mixer && rig.app().session.view.piano_roll);
         faults.extend(layout_faults(&rig, size).into_iter().map(|fault| format!("windows {width}x{height}, all open: {fault}")));
