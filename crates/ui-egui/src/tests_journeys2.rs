@@ -1428,6 +1428,14 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     assert!(v.layout == loopcraft_engine::views::Layout::Windows && !v.floating.playlist && v.floating.channel_rack && !v.mixer && v.playlist);
     assert_eq!(front(&rig), Some(Panel::Rack));
 
+    // In this layout the active roll is docked and fills the workspace.
+    let roll_in_front = |rig: &Rig| {
+        rig.app().session.view.piano_roll
+            && !rig.app().desk.is_floating(Panel::PianoRoll)
+            && rig.app().desk.front_window().is_none()
+            && rig.has("piano")
+    };
+
     // A window key brings a covered window forward, hides the one in front, and shows a hidden one in front.
     // (The playlist stays docked and maximised: forward is no floating window covering it, L-189a.)
     rig.click("view.playlist");
@@ -1466,7 +1474,7 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
         })
     };
     let app = rig.app();
-    assert!(app.session.view.piano_roll && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
+    assert!(roll_in_front(&rig), "{}", app.status);
     assert_eq!((app.session.pattern, Some(app.session.channel)), (lead, first(lead, true)));
     assert!(rig.has("piano"));
 
@@ -1482,7 +1490,7 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     };
     open(&mut rig, tune);
     let app = rig.app();
-    assert!(app.session.view.piano_roll && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
+    assert!(roll_in_front(&rig), "{}", app.status);
     assert_eq!((app.session.pattern, Some(app.session.channel)), (tune, first(tune, true)));
     panel_row(&mut rig, "pianoRoll", "close");
     open(&mut rig, beat);
@@ -1495,7 +1503,7 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     rig.run("options.set", json!({"always_piano_roll": true}));
     open(&mut rig, beat);
     let app = rig.app();
-    assert!(app.session.view.piano_roll && !app.session.view.channel_rack && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
+    assert!(roll_in_front(&rig) && !app.session.view.channel_rack, "{}", app.status);
     assert_eq!((app.session.pattern, Some(app.session.channel)), (beat, first(beat, false)));
     rig.run("options.set", json!({"always_piano_roll": false}));
     panel_row(&mut rig, "pianoRoll", "close");
@@ -1551,14 +1559,14 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     }
     open(&mut rig, long);
     let app = rig.app();
-    assert!(app.session.view.piano_roll && !app.session.view.channel_rack && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
+    assert!(roll_in_front(&rig) && !app.session.view.channel_rack, "{}", app.status);
     assert_eq!((app.session.pattern, app.session.channel), (long, channel));
     panel_row(&mut rig, "pianoRoll", "close");
     rig.run("playlist.addClip", json!({"track": 5, "start": 0, "pattern": long}));
     let clip = rig.app().session.project.clips.iter().position(|c| c.source == ClipSource::Pattern { index: long }).unwrap();
     rig.send("ui.click", json!({"id": format!("playlist.clip.{clip}"), "double": true}));
     let app = rig.app();
-    assert!(app.session.view.piano_roll && !app.session.view.channel_rack && front(&rig) == Some(Panel::PianoRoll), "{}", app.status);
+    assert!(roll_in_front(&rig) && !app.session.view.channel_rack, "{}", app.status);
     assert_eq!((app.session.pattern, app.session.channel), (long, channel));
     let _ = std::fs::remove_dir_all(dir);
 }
