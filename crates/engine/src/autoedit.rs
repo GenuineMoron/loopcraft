@@ -641,16 +641,6 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
             });
         }
     }
-    if id.starts_with("channel.set") {
-        let target = controllers::target_of(s, id, p);
-        eprintln!(
-            "DIAG journey_15_recording_with_its_options: {id} song_mode {} playing {:?} armed {} target {target:?} level {:?}",
-            s.song_mode,
-            s.with_renderer(|r| r.playing),
-            s.live.armed,
-            target.as_ref().and_then(|t| s.project.automation_level(t)),
-        );
-    }
     if id != "automation.record"
         && s.record.record_automation
         && s.live.armed
