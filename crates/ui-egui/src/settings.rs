@@ -255,12 +255,23 @@ fn caption(tab: Tab) -> &'static str {
     }
 }
 
+/// What a tab's hint says.
+fn tab_hint(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Audio => "Audio settings",
+        Tab::Midi => "MIDI settings",
+        Tab::General => "General settings",
+        Tab::Keyboard => "Keyboard settings",
+        Tab::Theme => "Theme settings",
+    }
+}
+
 /// The five pages over the app: each is drawn by the app, and each control sends its command.
 struct Pages<'a>(&'a mut LoopcraftApp);
 
 impl PreferencesModel for Pages<'_> {
     fn pages(&self) -> Vec<PageSpec<'_>> {
-        Tab::ALL.into_iter().map(|tab| PageSpec::custom(tab.id(), caption(tab))).collect()
+        Tab::ALL.into_iter().map(|tab| PageSpec::custom(tab.id(), caption(tab)).hint(tab_hint(tab))).collect()
     }
 
     /// Every row is the app's own: nothing reaches the page's rows.
