@@ -227,6 +227,14 @@ impl Desk {
     /// workspace and specs, then what it changed written back to the view as a drag's change is
     /// (`write_back`), so `session.view` stays the one carrier of what floats and is open. `None`
     /// for a method that is not a dock method.
+    /// The framework's dock methods are native only (the web build has no control server).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn dock_method(_: &mut LoopcraftApp, _: &str, _: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
+        None
+    }
+
+    /// See the wasm twin above: on native targets the framework's method runs.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn dock_method(app: &mut LoopcraftApp, method: &str, params: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
         let before = states(&app.desk.workspace);
         let opened_before: Vec<Panel> = app.desk.workspace.layout().panels().into_iter().copied().collect();
