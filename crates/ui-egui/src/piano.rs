@@ -51,6 +51,8 @@ use crate::{DragPayload, LoopcraftApp, gesture, glyphs, readout};
 pub(crate) const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 /// How far a press of the View menu's key-height entries goes.
 const KEY_ZOOM: f32 = 1.25;
+/// The roll's opening zoom, production's: a point a tick, so a bar of 4/4 is 384 points wide.
+const POINTS_PER_TICK: f32 = 1.0;
 
 /// Each tool with its automation name and hint.
 const TOOLS: [(Tool, &str, &str); 6] = [
@@ -407,7 +409,7 @@ struct Fit {
 impl Default for View {
     fn default() -> Self {
         View {
-            view: TimeView::default(),
+            view: TimeView { start: at(0), points_per_second: f64::from(POINTS_PER_TICK) / at(1).seconds() },
             top_key: 84.0,
             note_len: STEP * 2,
             previewing: None,
@@ -721,14 +723,13 @@ impl LoopcraftApp {
     }
 }
 
-/// The piano roll panel's header controls: the tools, the channel, the scale, the ghost notes, the
-/// stamp, the view and the note tools, on a tool bar as the playlist's are: when the header is too
-/// narrow for them the bar narrows its selects, then scrolls.
+/// The piano roll panel's header controls, the strip's first row: the tools, the channel, the scale
+/// and the ghost notes, on a tool bar as the playlist's are: when the header is too narrow for them
+/// the bar narrows its selects, then scrolls. The stamp, the view and the note tools are the
+/// second row, at the top of the pane ([`strip`]).
 pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let channel = app.session.channel;
-    let grid = tool_grid(app, &project);
-    let set = app.session.view.piano.clone();
     let tools: Vec<Entry<Tool>> = TOOLS.iter().map(|(tool, name, hint)| Entry::new(*tool, *hint).icon(glyphs::tool_icon(*tool).id()).key(*name)).collect();
     let channels: Vec<Entry<usize>> = project.channels.iter().enumerate().map(|(i, c)| Entry::new(i, c.name.clone()).key(i.to_string())).collect();
     // PLAN: the sheet keeps `cycled` (click for the next root or scale, right-click for the one before); the root and the scale are `Select`s by decision, so it has no caller left and goes, as `caption_key` does.
@@ -737,46 +738,10 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     let kinds: Vec<Entry<String>> = std::iter::once(Entry::new(String::new(), "Scale: Off").key("0"))
         .chain(SCALES.iter().enumerate().map(|(i, scale)| Entry::new(scale.0.to_owned(), title(scale.0)).key((i + 1).to_string())))
         .collect();
-    let stamp_name = |kind: &str| match kind {
-        "" => "Stamp: Off".to_owned(),
-        STAMP_RUN => "Stamp: Scale run".to_owned(),
-        chord => format!("Stamp: {}", title(chord)),
-    };
-    let stamps: Vec<Entry<String>> = [""]
-        .into_iter()
-        .chain(CHORDS.iter().map(|c| c.0))
-        .chain([STAMP_RUN])
-        .enumerate()
-        .map(|(n, kind)| Entry::new(kind.to_owned(), stamp_name(kind)).key(n.to_string()))
-        .collect();
-    let views = [
-        MenuRow::Entry(Entry::new(ViewPick::Zoom(true), "Zoom to pattern").key("fit")),
-        MenuRow::Entry(Entry::new(ViewPick::Zoom(false), "Zoom to selection").key("selection")),
-        MenuRow::Shortcut(Entry::new(ViewPick::Keys(KEY_ZOOM), "Taller keys").key("taller"), "Ctrl+Alt+scroll".into()),
-        MenuRow::Entry(Entry::new(ViewPick::Keys(1.0 / KEY_ZOOM), "Shorter keys").key("shorter")),
-        MenuRow::Entry(Entry::new(ViewPick::Shade, "Velocity shading").key("shade").checked(set.velocity_shade)),
-        MenuRow::Entry(Entry::new(ViewPick::ClearRange, "Clear the time selection").key("clearRange").enabled(set.range.is_some())),
-    ];
-    let scale = set.highlighted().map(|(kind, _)| (set.root, kind));
-
     let mut chosen = channel;
-    let mut picks: Vec<Pick> = Vec::new();
-    let mut viewed = None;
     let piano = &mut app.session.view.piano;
     Bar::new("Piano roll tools", BarKind::Tool).show(ui, |ui, _| {
-        // A body may run twice in a pass: only the last run's picks count.
-        picks.clear();
         Segmented::new("Tool", Bind::bound(&mut piano.tool), &tools).automation_key("piano.tool").show(ui);
-        // The kind of note drawn: one of the two, or plain notes with both off.
-        ToggleButton::new("Slide", Bind::bound(&mut piano.slide))
-            .automation_key("piano.slide")
-            .tooltip("Slide: the notes drawn and painted glide the notes sounding under them to their pitch, and start no sound")
-            .show(ui);
-        ToggleButton::new("Portamento", Bind::bound(&mut piano.porta))
-            .painted("Porta")
-            .automation_key("piano.porta")
-            .tooltip("Portamento: the notes drawn and painted glide in from the note played before them, over the channel's Porta time")
-            .show(ui);
         Select::new("Channel", Bind::bound(&mut chosen), &channels)
             .automation_key("piano.channel")
             .tooltip("The channel being edited: pick another to edit its notes without leaving the piano roll")
@@ -801,6 +766,44 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
             .automation_key("piano.ghosts.lock")
             .tooltip("Ghost lock: ghost notes cannot be grabbed. Unlocked, a click on one edits its channel")
             .show(ui);
+    });
+    if chosen != channel {
+        app.exec("channel.select", json!({"channel": chosen}));
+    }
+}
+
+/// The piano roll strip's second row, at the top of the pane under its header: the stamp, the view and the note tools.
+fn strip(app: &mut LoopcraftApp, ui: &mut Ui) {
+    let project = app.session.project.clone();
+    let grid = tool_grid(app, &project);
+    let set = app.session.view.piano.clone();
+    let stamp_name = |kind: &str| match kind {
+        "" => "Stamp: Off".to_owned(),
+        STAMP_RUN => "Stamp: Scale run".to_owned(),
+        chord => format!("Stamp: {}", title(chord)),
+    };
+    let stamps: Vec<Entry<String>> = [""]
+        .into_iter()
+        .chain(CHORDS.iter().map(|c| c.0))
+        .chain([STAMP_RUN])
+        .enumerate()
+        .map(|(n, kind)| Entry::new(kind.to_owned(), stamp_name(kind)).key(n.to_string()))
+        .collect();
+    let views = [
+        MenuRow::Entry(Entry::new(ViewPick::Zoom(true), "Zoom to pattern").key("fit")),
+        MenuRow::Entry(Entry::new(ViewPick::Zoom(false), "Zoom to selection").key("selection")),
+        MenuRow::Shortcut(Entry::new(ViewPick::Keys(KEY_ZOOM), "Taller keys").key("taller"), "Ctrl+Alt+scroll".into()),
+        MenuRow::Entry(Entry::new(ViewPick::Keys(1.0 / KEY_ZOOM), "Shorter keys").key("shorter")),
+        MenuRow::Entry(Entry::new(ViewPick::Shade, "Velocity shading").key("shade").checked(set.velocity_shade)),
+        MenuRow::Entry(Entry::new(ViewPick::ClearRange, "Clear the time selection").key("clearRange").enabled(set.range.is_some())),
+    ];
+    let scale = set.highlighted().map(|(kind, _)| (set.root, kind));
+    let mut picks: Vec<Pick> = Vec::new();
+    let mut viewed = None;
+    let piano = &mut app.session.view.piano;
+    Bar::new("Piano roll options", BarKind::Tool).show(ui, |ui, _| {
+        // A body may run twice in a pass: only the last run's picks count.
+        picks.clear();
         Select::new("Stamp", Bind::bound(&mut piano.stamp), &stamps)
             .automation_key("piano.stamp")
             .lists_every_option()
@@ -823,6 +826,16 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
             .opened_by(&opener.response, Trigger::Press)
             .show(ui, |ui, _| tools_menu(ui, grid, scale));
         picks.extend(shown.inner.flatten());
+        // The kind of note drawn: one of the two, or plain notes with both off.
+        ToggleButton::new("Slide", Bind::bound(&mut piano.slide))
+            .automation_key("piano.slide")
+            .tooltip("Slide: the notes drawn and painted glide the notes sounding under them to their pitch, and start no sound")
+            .show(ui);
+        ToggleButton::new("Portamento", Bind::bound(&mut piano.porta))
+            .painted("Porta")
+            .automation_key("piano.porta")
+            .tooltip("Portamento: the notes drawn and painted glide in from the note played before them, over the channel's Porta time")
+            .show(ui);
     });
     // Slide and portamento take over from each other: the one switched on turns the other off.
     let piano = &mut app.session.view.piano;
@@ -832,9 +845,6 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
         } else {
             piano.porta = false;
         }
-    }
-    if chosen != channel {
-        app.exec("channel.select", json!({"channel": chosen}));
     }
     match viewed {
         Some(ViewPick::Zoom(whole)) => zoom(app, whole),
@@ -908,6 +918,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         Text::new("Add a channel to edit its notes").show(ui);
         return;
     };
+    // The strip's second row, over the roll.
+    strip(app, ui);
     let notes = shown(&project, pattern, ch.id).map_or(&[][..], Vec::as_slice);
     if app.piano.held.stale(&project, |then, now| shown(then, pattern, ch.id) == shown(now, pattern, ch.id)) {
         app.piano.selected.clear();
