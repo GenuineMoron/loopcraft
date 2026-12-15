@@ -121,7 +121,7 @@ fn body(ui: &mut Ui, dialog: &mut Dialog) {
         };
         Field::new("Take").id_salt("part").enabled(choosing).show(ui, |ui, _| {
             let hint = "Click for the next: every part of the file merged, or one track or channel of it";
-            if Button::new(caption.clone()).automation_key("midiImport.part").description(hint).show(ui).clicked() {
+            if Button::new(caption.clone()).automation_key("midiImport.part").tooltip(hint).show(ui).clicked() {
                 o.part = match o.part {
                     None => Some(0),
                     Some(part) => Some(part + 1).filter(|next| *next < parts.len()),

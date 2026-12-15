@@ -89,8 +89,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let estimate = estimate(app, &options);
     let mut open = true;
     let buttons = [
-        FooterButton::new("Cancel", DialogRole::Cancel).key("cancel"),
-        FooterButton::new("Export…", DialogRole::Accept).key("go").enabled(estimate.is_ok()).stays_open(true),
+        FooterButton::new("Cancel", DialogRole::Cancel).key("cancel").tooltip("Close without exporting"),
+        FooterButton::new("Export…", DialogRole::Accept)
+            .key("go")
+            .enabled(estimate.is_ok())
+            .stays_open(true)
+            .tooltip("Choose where to save, then export in the background"),
     ];
     let shown = widgets::tool_window("export", "Export", &mut open).buttons(buttons).show(ui, |ui, _| body(ui, &mut options, &estimate));
     if !open {
@@ -113,7 +117,7 @@ where
     let entries: Vec<Entry<T>> =
         choices.iter().map(|(choice, id, name)| Entry::new(choice.clone(), name.to_string()).full_key(format!("{prefix}.{key}.{id}"))).collect();
     Field::new(caption.to_string()).id_salt(key).enabled(applies).show(ui, |ui, _| {
-        Segmented::new(caption.to_string(), Bind::bound(&mut *value), &entries).look(SegmentedLook::Buttons).description(hint.to_string()).show(ui);
+        Segmented::new(caption.to_string(), Bind::bound(&mut *value), &entries).look(SegmentedLook::Buttons).tooltip(hint.to_string()).show(ui);
     });
 }
 
@@ -124,7 +128,7 @@ pub(crate) fn lamp(ui: &mut Ui, prefix: &str, key: &str, caption: &str, value: &
             .look(SwitchLook::Lamp)
             .label(caption.to_string())
             .automation_key(format!("{prefix}.{key}"))
-            .description(hint.to_string())
+            .tooltip(hint.to_string())
             .show(ui);
     });
 }

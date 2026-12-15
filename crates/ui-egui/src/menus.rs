@@ -53,8 +53,15 @@ pub(crate) fn menu_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
     let files = Env::of(ui).view().shell().caps.contains(Caps::FILE_SYSTEM);
     {
         let chosen = &chosen;
-        let titles = MENUS.iter().map(|&(top, key)| MenuTitle::new(top, move |ui: &mut Ui| menu(ui, top, key, files, chosen)).automation_key(key)).collect();
-        let _ = MenuBar::new("Main menu", titles).tooltip("Click a menu to open it; Alt and its first letter open it from the keyboard").show(ui);
+        let titles = MENUS
+            .iter()
+            .map(|&(top, key)| {
+                MenuTitle::new(top, move |ui: &mut Ui| menu(ui, top, key, files, chosen))
+                    .automation_key(key)
+                    .hint(format!("Open the {top} menu; Alt+{} opens it from the keyboard", top.chars().next().unwrap_or_default()))
+            })
+            .collect();
+        let _ = MenuBar::new("Main menu", titles).show(ui);
     }
     for chosen in chosen.into_inner() {
         apply(app, ui, chosen);

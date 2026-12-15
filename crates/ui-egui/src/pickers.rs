@@ -199,7 +199,7 @@ fn performance(app: &mut LoopcraftApp, ui: &mut Ui) {
         ColumnSpec::new(CAPTION, Label::Empty, ColumnWidth::fill(CAPTION_SHARE)),
         ColumnSpec::new(VALUE, Label::Empty, ColumnWidth::fill(1.0 - CAPTION_SHARE)),
     ];
-    let _ = List::<usize>::new("Read-outs").columns(columns).automation_key("performance.readouts").show_items(ui, &Lines(&captions), &mut |key, icx| {
+    let _ = List::<usize>::new("Read-outs").columns(columns).tooltip("How hard the engine is working").automation_key("performance.readouts").show_items(ui, &Lines(&captions), &mut |key, icx| {
         let (id, caption, value, hint) =
             read_outs.get(*key).map_or(("", "", String::new(), ""), |(id, caption, value, hint)| (*id, *caption, value.clone(), *hint));
         ListRow::new(caption).cells(icx.cells()).cell(VALUE, value).tooltip(hint).automation_key(format!("performance.{id}"))
@@ -222,6 +222,7 @@ fn performance(app: &mut LoopcraftApp, ui: &mut Ui) {
         .selection(Bind::given(selection))
         .columns(columns)
         .empty("No effects in the mixer")
+        .tooltip("The mixer tracks that hold effects: click one to select it")
         .automation_key("performance.list")
         .show_items(ui, &Lines(&names), &mut |key, icx| {
             let (insert, count) = busy.get(*key).copied().unwrap_or_default();
@@ -244,10 +245,10 @@ fn performance(app: &mut LoopcraftApp, ui: &mut Ui) {
 fn toolbars(app: &mut LoopcraftApp, ui: &mut Ui) {
     let names: Vec<String> = views::TOOLBARS.iter().map(|(_, name)| (*name).to_string()).collect();
     let flipped: Cell<Option<&'static str>> = Cell::new(None);
-    let _ = List::<usize>::new("Toolbars").automation_key("toolbars.list").show_items(ui, &Lines(&names), &mut |key, _| {
+    let _ = List::<usize>::new("Toolbars").tooltip("The toolbar's groups: switch one on to show it").automation_key("toolbars.list").show_items(ui, &Lines(&names), &mut |key, _| {
         let (id, name) = views::TOOLBARS.get(*key).copied().unwrap_or(("", ""));
         let on = loopcraft_engine::prefs::toolbar_shown(id);
-        let switch = Switch::new(Bind::given(on)).label(name).automation_key(format!("toolbars.{id}"));
+        let switch = Switch::new(Bind::given(on)).label(name).tooltip("Show this group on the toolbar").automation_key(format!("toolbars.{id}"));
         let flipped = &flipped;
         ListRow::new(name).trailing_field(switch, move |edit| {
             if edit.value().is_some() {
@@ -273,7 +274,7 @@ fn log(app: &mut LoopcraftApp, ui: &mut Ui) {
     ];
     // A scripted click on a line scrolled out of sight scrolls the list to it first.
     let reveal = app.control.as_ref().and_then(|control| control.revealing()).and_then(|id| id.strip_prefix("log.")?.parse::<usize>().ok());
-    let list = List::<usize>::new("Debugging log").columns(columns).empty("No command has run yet.").automation_key("log.list");
+    let list = List::<usize>::new("Debugging log").columns(columns).empty("No command has run yet.").tooltip("The commands that ran last, newest first").automation_key("log.list");
     let list = if let Some(key) = reveal { list.reveal(key) } else { list };
     let _ = list.show_items(ui, &Lines(&commands), &mut |key, icx| {
         let Some(entry) = entries.get(*key) else { return ListRow::new("") };
@@ -297,7 +298,7 @@ fn log(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut clear = false;
     let _ = Row::new().show(ui, |ui, _| {
         let _ = Text::new(count.clone()).show(ui);
-        clear |= Button::new("Clear").automation_key("log.clear").show(ui).clicked();
+        clear |= Button::new("Clear").tooltip("Forget the commands listed here").automation_key("log.clear").show(ui).clicked();
     });
     if clear {
         app.exec("options.log", json!({"clear": true}));

@@ -128,6 +128,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
             let out = NumberField::new("Backups kept", Bind::given(Some(f64::from(keep))))
                 .range(0.0..=f64::from(engine::workspace::MAX_BACKUPS))
                 .format(|n| if n < 1.0 { "None".to_string() } else { format!("{} of each project", n.round() as u32) })
+                .tooltip("How many earlier saves of each project stay in the backup folder")
                 .automation_key("files.keep")
                 .show(ui);
             if let Some(Some(n)) = out.edit.events.committed() {
@@ -147,6 +148,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
                     let n = n.round() as u32;
                     if n < 60 { format!("Every {n} seconds") } else { format!("Every {} min", n / 60) }
                 })
+                .tooltip("How often unsaved work is copied for recovery")
                 .automation_key("files.autosave")
                 .show(ui);
             if let Some(Some(n)) = out.edit.events.committed() {
@@ -174,7 +176,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
             let _ = out;
         });
         Field::new(Label::Empty).show(ui, |ui, _| {
-            let add = Button::new("Add folder…").automation_key("files.folders.add").show(ui);
+            let add = Button::new("Add folder…").tooltip("Add a folder to the browser").automation_key("files.folders.add").show(ui);
             if clicked(&add) {
                 ask.add_folder = true;
             }

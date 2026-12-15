@@ -374,6 +374,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Alt takes edits off the grid.
     targets.suspend(SnapSuspend::Alt.is_held(mods, platform));
     let tool = app.session.view.arrange.tool;
+    // What the tool does on the grid: the hint of the tracks, and of each part of a clip without its own.
+    let tool_hint = strip::TOOLS.iter().find(|(t, ..)| *t == tool).map_or("", |(.., hint)| *hint);
 
     // In pattern mode the playlist shows no playhead.
     let song_mode = app.session.song_mode;
@@ -494,6 +496,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     .tracks(&infos)
                                     .scroll(Bind::bound(&mut scroll))
                                     .cursor(Bind::bound(&mut cursor))
+                                    .tooltip(tool_hint)
                                     .automation_key("playlist.tracks")
                             });
                             let out = stack.show_items(ui, &source, &mut |key, icx| {
@@ -507,7 +510,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     .clip_menu(ClipMenu::NameBand)
                                     .content(content.clone())
                                     .lines(&lines[row], None)
-                                    .hints(&hints[row]);
+                                    .hints(&hints[row])
+                                    .tooltip(tool_hint);
                                 TrackRow::new(&infos[row], icx.cells().to_vec(), lane, false, false).automation_key(format!("playlist.track{row}"))
                             });
                             // The rows as they were laid out, for the drop layer and the view's overlay.

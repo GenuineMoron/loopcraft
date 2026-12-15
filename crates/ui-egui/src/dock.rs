@@ -741,6 +741,14 @@ impl DockPanels<Panel> for Bodies<'_> {
         }
     }
 
+    fn source_hint(&self, source: &SourceKind<Panel>) -> Option<craft::ui::runtime::env::Label> {
+        match source {
+            SourceKind::Divider(DividerKind::ColumnEdge(Panel::Browser)) => Some("Drag to resize the browser".into()),
+            SourceKind::Divider(_) => Some("Drag to resize the panels".into()),
+            _ => None,
+        }
+    }
+
     fn menu_key(&self, panel: &Panel) -> Option<Arc<str>> {
         Some(format!("panel.{}.menu", key_id(*panel)).into())
     }
