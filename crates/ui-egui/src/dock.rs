@@ -397,7 +397,9 @@ fn tab_behind(node: &Node<Panel>, panel: Panel) -> bool {
     match node {
         Node::Split { first, second, .. } => tab_behind(first, panel) || tab_behind(second, panel),
         Node::Tabs { panels, active, .. } => panels.iter().position(|shown| *shown == panel).is_some_and(|at| at != *active),
-        Node::Dock { columns, .. } => columns.iter().flat_map(|column| &column.groups).any(|group| group.panels.contains(&panel) && group.active_panel() != Some(&panel)),
+        Node::Dock { columns, .. } => {
+            columns.iter().flat_map(|column| &column.groups).any(|group| group.panels.contains(&panel) && group.active_panel() != Some(&panel))
+        }
         _ => false,
     }
 }

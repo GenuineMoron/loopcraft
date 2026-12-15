@@ -308,7 +308,12 @@ fn journey_10_sound_design_in_the_sampler() {
         if id == "presets.menu.own0" {
             let before = rig.has(&format!("{other}.presets.menu.own0.load"));
             rig.frames(30);
-            eprintln!("DIAG journey_10_sound_design_in_the_sampler: after own0 click load={before}, after 30 frames {} keys {:?} own {:?}", rig.has(&format!("{other}.presets.menu.own0.load")), rig.keys(&format!("{other}.presets.menu")), userpresets::of(PluginKind::Sampler));
+            eprintln!(
+                "DIAG journey_10_sound_design_in_the_sampler: after own0 click load={before}, after 30 frames {} keys {:?} own {:?}",
+                rig.has(&format!("{other}.presets.menu.own0.load")),
+                rig.keys(&format!("{other}.presets.menu")),
+                userpresets::of(PluginKind::Sampler)
+            );
         }
     }
     assert_eq!(plugin(&rig, second).params, plugin(&rig, first).params, "{}", rig.app().status);
@@ -1378,7 +1383,10 @@ fn journey_18_a_hostile_user_in_the_new_windows_with_the_keyboard_too() {
             let scaled = rig.rect("settings.general.scale");
             assert!(prefs.high_contrast == Some(true) && prefs.ui_scale == Some(2.0), "{}", rig.app().status);
             let share_after = scaled.width() / rig.h.ctx.content_rect().width();
-            assert!(share_after > share_before * 1.5, "the scale reaches the screen: {plain:?} then {scaled:?}, {share_before} then {share_after} of the screen's width");
+            assert!(
+                share_after > share_before * 1.5,
+                "the scale reaches the screen: {plain:?} then {scaled:?}, {share_before} then {share_after} of the screen's width"
+            );
             rig.key("Escape");
         }
         for (name, open, prefixes) in &rounds {
