@@ -785,18 +785,6 @@ fn journey_14_mixing_in_depth() {
     for step in [4, 12] {
         rig.click(&format!("rack.1.step{step}"));
     }
-    if !rig.has("mixer.1.select") {
-        diag(&format!(
-            "before the clap: mixer open {} floating {} front {:?} windows {:?} focused {:?} selects {:?} panels {:?}",
-            rig.app().desk.is_open(crate::Panel::Mixer),
-            rig.app().desk.is_floating(crate::Panel::Mixer),
-            rig.app().desk.front(),
-            rig.app().plugin_windows,
-            rig.focused(),
-            rig.keys("mixer.").into_iter().filter(|key| key.ends_with(".select")).collect::<Vec<_>>(),
-            rig.keys("panel.")
-        ));
-    }
     rig.click("mixer.1.select");
     add_effect(&mut rig, 0, "widener");
     turn(&mut rig, "plugin.Effect(1, 0).gain", 0.6);

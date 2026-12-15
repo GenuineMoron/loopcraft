@@ -294,7 +294,7 @@ impl Desk {
     }
 
     /// Opens `panel` where it was closed, else in its place in the layout; a plugin editor floats
-    /// about the centre of `room`'s workspace, each next one down and right of the one before. An open panel stays where it is.
+    /// at its first place in `room`. An open panel stays where it is.
     fn open(&mut self, panel: Panel, room: Rect) {
         if self.is_open(panel) {
             return;
@@ -307,12 +307,11 @@ impl Desk {
         self.apply([action]);
         if let Panel::Plugin(_) = panel
             && !self.is_floating(panel)
+            && let Some(first) = first_rect(panel)
         {
-            // Only the corner matters: the editor's window is its body's size (`PanelSpec::float_fits_content`). The
-            // layout takes a floating rect only with a size, so it gets the least one.
             let n = self.workspace.layout().floating.len() as f32;
             let at = home_room(self, room).center() - EDITOR_CENTRE + vec2(EDITOR_STEP, EDITOR_STEP) * n;
-            self.apply([Action::move_panel(panel, Target::float(Rect::from_min_size(at, egui::Vec2::splat(1.0))))]);
+            self.apply([Action::move_panel(panel, Target::float(Rect::from_min_size(at, first.size())))]);
         }
     }
 
@@ -447,15 +446,16 @@ fn frame_field(panel: Panel) -> Option<fn(&mut Frames) -> &mut Frame> {
 /// Where `panel` floats until it is moved, from the workspace's top left corner, in the workspace
 /// of a 1920 by 1080 app window (`HOME_ROOM`): production's first places, the rack's at the size it
 /// asked for (the dock's limits keep it usable). The browser has none: it docks in its column, and
-/// only a drag floats it, where the dock places it. A plugin editor has none either: it opens about
-/// the workspace's centre (`Desk::open`) at its body's size.
+/// only a drag floats it, where the dock places it.
 fn first_rect(panel: Panel) -> Option<Rect> {
     match panel {
         Panel::Playlist => Some(Rect::from_min_size(egui::pos2(484.0, 18.0), vec2(1126.0, 378.0))),
         Panel::Mixer => Some(Rect::from_min_size(egui::pos2(22.0, 482.0), vec2(1552.0, 435.0))),
         Panel::PianoRoll => Some(Rect::from_min_size(egui::pos2(271.0, 57.0), vec2(1000.0, 640.0))),
         Panel::Rack => Some(Rect::from_min_size(egui::pos2(108.0, 112.0), vec2(580.0, 290.0))),
-        Panel::Browser | Panel::Plugin(_) => None,
+        Panel::Browser => None,
+        // An editor's size; it opens about the workspace's centre (`Desk::open`).
+        Panel::Plugin(_) => Some(Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(400.0, 320.0))),
     }
 }
 
@@ -518,11 +518,13 @@ fn follow_view(app: &mut LoopcraftApp, room: Rect) {
             app.desk.apply(action);
         }
     }
-    // A command that ran earlier in this frame's passes (a mixer track moved from its menu) may have moved or removed an
-    // editor's plugin: each editor follows it first, or closes with it, before its panel opens.
-    plugin::follow_windows(app);
-    for target in app.plugin_windows.clone() {
-        app.desk.open(Panel::Plugin(target), room);
+    let targets = app.plugin_windows.clone();
+    for target in targets {
+        if plugin::title(app, target).is_none() {
+            app.plugin_windows.retain(|open| *open != target);
+        } else {
+            app.desk.open(Panel::Plugin(target), room);
+        }
     }
     let gone: Vec<Panel> = app
         .desk

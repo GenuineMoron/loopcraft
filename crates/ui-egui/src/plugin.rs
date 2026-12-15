@@ -91,8 +91,7 @@ fn located(project: &Project, target: PluginTarget) -> Option<(Place, &Plugin)> 
 }
 
 /// Runs the follow and retain step of the open plugin windows without drawing, once per frame
-/// before the desk and again in each pass of the desk (`dock::follow_view`), which a command run in
-/// an earlier pass of the frame may have changed: when the project changed, by whatever path, every window follows its plugin
+/// before the desk: when the project changed, by whatever path, every window follows its plugin
 /// or closes with it, and a window whose plugin has gone closes. The page an editor shows moves
 /// with it. The dock group follows its panel, `Panel::Plugin(target)`, so no position is kept here.
 pub(crate) fn follow_windows(app: &mut LoopcraftApp) {
@@ -128,12 +127,13 @@ pub(crate) fn title(app: &LoopcraftApp, target: PluginTarget) -> Option<String> 
 
 /// The floating-group body of `Panel::Plugin(target)`: the preset button, the plugin's own display,
 /// the page tabs, the parameter cells and, for an instrument, its channel's settings. A target
-/// whose plugin is not there shows nothing until the follow step moves or closes its window.
+/// whose plugin has gone closes its window.
 pub(crate) fn editor_body(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTarget) {
     let project = app.session.project.clone();
-    // A command earlier in this pass moved or removed the plugin: the follow step (`follow_windows`) moves the window
-    // with it or closes it.
-    let Some((place, plugin)) = located(&project, target) else { return };
+    let Some((place, plugin)) = located(&project, target) else {
+        app.plugin_windows.retain(|open| *open != target);
+        return;
+    };
     let tag = format!("plugin.{place:?}");
     if let Some(hosted) = plugin.hosted.as_deref() {
         return installed(app, ui, &tag, hosted);
