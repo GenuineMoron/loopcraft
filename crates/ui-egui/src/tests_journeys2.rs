@@ -1510,7 +1510,7 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     let hint = |rig: &mut Rig, id: String| {
         rig.send("ui.move", json!({"id": id}));
         rig.frames(2);
-        rig.app().hint(&rig.h.ctx)
+        rig.rendered_hint()
     };
     for piano in [false, true] {
         rig.run("options.set", json!({"always_piano_roll": piano}));

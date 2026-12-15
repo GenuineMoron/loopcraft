@@ -236,6 +236,11 @@ impl Rig {
         tree.find_key(key).into_iter().rev().find_map(|node| tree.value_of(node)).map(str::to_owned)
     }
 
+    /// Text shown in the desk's hint well in the last rendered frame.
+    pub fn rendered_hint(&self) -> String {
+        self.value("hint").expect("the desk shows its hint well")
+    }
+
     /// How many nodes the access tree reports.
     pub fn nodes(&self) -> usize {
         self.tree().node_count()
