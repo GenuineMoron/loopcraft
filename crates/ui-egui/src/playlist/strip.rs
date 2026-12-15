@@ -1,6 +1,7 @@
 //! The playlist header strip: its tool buttons and the pattern picker.
 
 use craft::behavior::{Selection, SelectionChange, keyed};
+use craft::theme::Variant;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Segmented;
@@ -78,11 +79,12 @@ pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
             ("playlist.zoom.fit", "FIT", "Zoom to fit the song", "playlist.zoomFit"),
             ("playlist.zoom.selection", "SEL", "Zoom to the selected clips or time", "playlist.zoomSelection"),
         ] {
-            if Button::new(caption).tooltip(label).automation_key(key).show(ui).clicked() {
+            if Button::new(caption).variant(Variant::GHOST).tooltip(label).automation_key(key).show(ui).clicked() {
                 app.exec(command, json!({"clips": selected}));
             }
         }
         let lane = ToggleButton::new("BPM", Bind::given(app.session.view.arrange.tempo_lane))
+            .variant(Variant::GHOST)
             .tooltip("Tempo and time signature lane: the tempo along the song and its changes of signature, under the ruler")
             .automation_key("playlist.tempoLane")
             .show(ui);
@@ -99,7 +101,12 @@ pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
 /// `arrangement.*` command.
 fn arrangements(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     const KEY: &str = "playlist.arrangement";
-    let opener = Button::new("ARR").tooltip("Arrangements: show and play another version of the song, or make one").automation_key(KEY).show(ui);
+    let opener = Button::new("ARR")
+        .variant(Variant::GHOST)
+        .trailing_icon(Icon::Down.id())
+        .tooltip("Arrangements: show and play another version of the song, or make one")
+        .automation_key(KEY)
+        .show(ui);
     let (current, count) = (project.arrangement, project.arrangements.len());
     Menu::new("Arrangements").rows_key(Some(KEY.into())).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
         for (n, arrangement) in project.arrangements.iter().enumerate() {
