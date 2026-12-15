@@ -28,6 +28,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<(&'static str,
         .search(IconPickerSearch::KeepsQuery)
         .query(Bind::bound(&mut app.session.view.tools.search))
         .empty("No instrument or effect has that in its name.")
+        // Production's picker: five tiles a row, which size the dialog.
+        .columns(5)
         .automation_key("picker")
         .show(ui);
     drop(out);
