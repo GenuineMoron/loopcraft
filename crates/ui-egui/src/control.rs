@@ -371,7 +371,8 @@ impl LoopcraftApp {
         control.channel.poll_held(&self.dialogs);
         control.channel.poll_access_trees(ctx);
         if let Some(request) = control.held.take() {
-            let strip = matches!(NodeTarget::from_params(&request.params), Ok(Some(NodeTarget::Key(key))) if matches!(Reveal::of(&key), Some(Reveal::Strip(_))));
+            let strip =
+                matches!(NodeTarget::from_params(&request.params), Ok(Some(NodeTarget::Key(key))) if matches!(Reveal::of(&key), Some(Reveal::Strip(_))));
             if host.injected_idle() && !(strip && self.mixer.revealing()) {
                 let reply = self.answer(&request, &host, ctx, &mut control);
                 control.channel.settle(request, reply, None, settle);
