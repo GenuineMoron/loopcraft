@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use craft::behavior::geometry::SnapSuspend;
-use craft::behavior::{GestureId, ScrollPos};
+use craft::behavior::{ColumnWidth, GestureId, ScrollPos};
 use craft::keymap::Mods;
 use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::cell_cursor::{self, CellMove};
@@ -49,6 +49,10 @@ mod tracks;
 /// The playlist panel's command scope: its own chords and the standard edit keys go to it while
 /// the focus is inside it.
 pub(crate) const SCOPE: CommandScope = CommandScope::new("playlist");
+
+/// The track headers' width, in control heights: a long track name elides in it instead of
+/// widening the column.
+const HEADER_CONTROLS: f32 = 4.0;
 
 /// The points a tick of song is drawn across in a new playlist.
 const ZOOM_AT_START: f64 = 0.165;
@@ -429,7 +433,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         },
         |ui| {
             let words = Env::of(ui).words::<TimelineWords>();
-            let header = HeaderColumns::measure(ui, &infos, None, 0.0);
+            // One header width whatever the tracks' names, which elide in it (production's `HEAD_W`).
+            let header = HeaderColumns::measure(ui, &infos, Some(ColumnWidth::Controls(HEADER_CONTROLS)), 0.0);
             built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
                 built_apart(|| Row::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
                     // The picker is a narrow column beside the arrangement, as production's was, whatever its rows' names.
@@ -437,7 +442,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
                         #[cfg(test)]
                         crate::tests_stack::diag_probe("playlist timeline stack body");
-                        overview::show(app, ui, &project, (ui.available_width() - header.extent()).max(0.0));
+                        // Over the time area only, as the ruler: its window lines up with the lanes under it.
+                        let shown_width = (ui.available_width() - header.extent()).max(0.0);
+                        TopStrip::new(header.extent()).show(ui, |ui, _| {
+                            Stack::new().show(ui, |_, _| {});
+                            Stack::new().fill_width().show(ui, |ui, _| overview::show(app, ui, &project, shown_width));
+                        });
                         // The overview may have moved the view: the timeline starts from where it left it.
                         (view, cursor, scroll) = (app.playlist.view, app.playlist.cursor, app.playlist.track_scroll);
                         let timeline = built_apart(|| {
