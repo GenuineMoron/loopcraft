@@ -159,6 +159,7 @@ pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     let events = List::new("Patterns")
         .select(SelectMode::Single)
         .selection(Bind::given(Selection::single(current)))
+        .tooltip("Pattern: click to select it, then click the grid to place it")
         .automation_key("playlist")
         .show_items(ui, &keyed(&rows, |row| *row), &mut |row, _| match *row {
             Source::Pattern(i) => {
