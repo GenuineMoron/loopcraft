@@ -430,7 +430,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         |ui| {
             let words = Env::of(ui).words::<TimelineWords>();
             let header = HeaderColumns::measure(ui, &infos, None, 0.0);
-            built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(SCOPE)).show(ui, |ui, cx| {
+            built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
                 built_apart(|| Row::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
                     // The picker is a narrow column beside the arrangement, as production's was, whatever its rows' names.
                     built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::SideMenu))).show(ui, |ui, _| strip::picker(app, ui, &project));
@@ -481,6 +481,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     }
                                 });
                             });
+                            // The scope stands inside the view, whose own takes − and = as zoom: the keys the
+                            // tracks' focus holds are the playlist's first.
+                            built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(SCOPE)).show(ui, |ui, cx| {
                             let datas: Vec<clips::ClipLaneData> = (0..infos.len()).map(|track| clips::lane_data(app, &project, track)).collect();
                             let lanes: Vec<_> = datas.iter().map(|data| (data.clips(), data.content())).collect();
                             // Closures of a concrete type (no drop code), so the rows can borrow them for the data's own borrow.
@@ -539,24 +542,25 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                 dropped = layer.drop;
                             }
                             stack_out = Some(out);
+                            // Taken once whichever run of the body takes it, after the tracks showed, so a paste
+                            // reads the row under the pointer of this pass.
+                            for command in PlaylistCommand::ALL {
+                                cx.publish(command, CommandState::new().enabled(true));
+                            }
+                            for command in EDITS {
+                                cx.publish(command, CommandState::new().enabled(true));
+                            }
+                            while let Some((command, _)) = cx.take_command::<PlaylistCommand>() {
+                                fired.push(Fired::Own(command));
+                            }
+                            while let Some((command, taken)) = cx.take_command::<EditCommands>() {
+                                fired.push(if EDITS.contains(&command) { Fired::Edit(command) } else { Fired::App(taken) });
+                            }
+                            });
                         });
                         app.playlist.view = view;
                     });
                 });
-                // Taken once whichever run of the body takes it, after the tracks showed, so a paste
-                // reads the row under the pointer of this pass.
-                for command in PlaylistCommand::ALL {
-                    cx.publish(command, CommandState::new().enabled(true));
-                }
-                for command in EDITS {
-                    cx.publish(command, CommandState::new().enabled(true));
-                }
-                while let Some((command, _)) = cx.take_command::<PlaylistCommand>() {
-                    fired.push(Fired::Own(command));
-                }
-                while let Some((command, taken)) = cx.take_command::<EditCommands>() {
-                    fired.push(if EDITS.contains(&command) { Fired::Edit(command) } else { Fired::App(taken) });
-                }
             });
         },
     );

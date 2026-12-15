@@ -321,7 +321,7 @@ fn rows(tool: &Tool) -> Vec<Param> {
                 ),
                 Input::Fixed => return None,
             };
-            Some(Param::new(*key, *caption, kind).tooltip(hint))
+            Some(Param::new(*key, *caption, kind).tooltip(hint).choice_submits_on_enter(true))
         })
         .collect()
 }
