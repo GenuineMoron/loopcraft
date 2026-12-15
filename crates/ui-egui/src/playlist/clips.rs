@@ -34,6 +34,11 @@ const CLIP_GAINS: [f32; 6] = [-12.0, -6.0, -3.0, 0.0, 3.0, 6.0];
 /// The cut at which a clip's gain line has reached the foot of the clip: the gain handle's 0 to 1
 /// position runs from 0 dB at the top to this at the foot.
 const GAIN_FLOOR: f32 = -24.0;
+/// The decibels a point of vertical drag on a clip's gain handle is worth.
+const GAIN_PER_POINT: f32 = 0.25;
+/// The points of drag that take a gain handle from the top of its range to [`GAIN_FLOOR`], whatever
+/// the clip's height (the lane's `gain_reach`).
+pub(super) const GAIN_REACH: f32 = -GAIN_FLOOR / GAIN_PER_POINT;
 /// How far an Alt-drag on a fade handle goes up or down before the fade bends, in the −1 to 1
 /// travel the lane reports (6 points of a snap reach of about 12): up bends it to equal power,
 /// down to an S, and inside the band it is a straight line.
