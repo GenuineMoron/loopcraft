@@ -259,7 +259,8 @@ fn the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_
 fn clips_are_placed_selected_moved_and_removed_with_the_playlists_cursor() {
     let mut rig = rig();
     let (none, shift, alt, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND);
-    let tick = |ticks: i64| Tick(ticks);
+    // The playlist's cursor is on the framework's time axis, in the app's ticks scaled by the grid.
+    let tick = |ticks: i64| crate::grid::tick(ticks as f32);
     let clips = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start, c.len)).collect::<Vec<_>>();
     // The grid's cursor lives on the playlist's track stack, which is the stop Tab reaches.
     for _ in 0..80 {
@@ -271,14 +272,14 @@ fn clips_are_placed_selected_moved_and_removed_with_the_playlists_cursor() {
     assert_eq!(at(&rig), "playlist.tracks", "Tab reaches the track stack");
     rig.frames(3);
     // The cursor starts on the first track at the song's start; Enter places the selected pattern there.
-    assert_eq!((at(&rig), rig.value("playlist.grid").as_deref()), ("playlist.tracks".to_string(), Some("track 1, bar 1 beat 1")));
+    assert_eq!((at(&rig), rig.value("playlist.tracks").as_deref()), ("playlist.tracks".to_string(), Some("track 1, bar 1 beat 1")));
     press(&mut rig, none, Key::Enter);
     assert_eq!(clips(&rig), [(0, 0, 384)]);
     // Down is a track, Right a beat, Ctrl+Right a bar.
     press(&mut rig, none, Key::ArrowDown);
     press(&mut rig, ctrl, Key::ArrowRight);
     press(&mut rig, none, Key::ArrowRight);
-    assert_eq!((rig.app().playlist.cursor, rig.value("playlist.grid").as_deref()), ((tick(480), TrackId(1)), Some("track 2, bar 2 beat 2")));
+    assert_eq!((rig.app().playlist.cursor, rig.value("playlist.tracks").as_deref()), ((tick(480), TrackId(1)), Some("track 2, bar 2 beat 2")));
     press(&mut rig, none, Key::Insert);
     assert_eq!(clips(&rig), [(0, 0, 384), (1, 480, 384)]);
     // Shift and the arrows select what lies between; Alt and the arrows take the selection along.

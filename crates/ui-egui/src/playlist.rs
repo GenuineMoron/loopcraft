@@ -486,8 +486,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             let hints: Vec<_> = datas.iter().map(|data| move |id| data.hint_of(id)).collect();
                             let source = Tracks::new(&infos);
                             let columns = header.for_tracks(&infos);
+                            let beat = project.beat_ticks();
+                            let spoken = |at: Tick, track: TrackId| format!("track {}, {}", track.0 + 1, crate::readout::beat_place(ticks(at), beat, bar));
                             let stack = built_apart(|| {
                                 TrackStack::new("Tracks", &columns, &words)
+                                    .cursor_words(&spoken)
                                     .tracks(&infos)
                                     .scroll(Bind::bound(&mut scroll))
                                     .cursor(Bind::bound(&mut cursor))
