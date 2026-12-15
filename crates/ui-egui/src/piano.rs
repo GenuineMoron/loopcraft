@@ -991,7 +991,6 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         cx.publish(EditCommands::Delete, CommandState::new().enabled(true));
         // Each command is taken once, whichever run of the body takes it.
         while let Some((command, _)) = cx.take_command::<PianoCommand>() {
-            eprintln!("DIAG a_note_opens_its_properties_and_the_tools_keep_to_the_time_selection: took {command:?}");
             fired.push(command.pick(step, bar, grid));
         }
         while let Some((command, _)) = cx.take_command::<GridCommand>() {
@@ -1418,18 +1417,7 @@ mod tests {
         let before = notes(&rig);
         type_into(&mut rig, "start", step_of(PROPS_MANY, "start"));
         choose(&mut rig, "muted", "on");
-        eprintln!(
-            "DIAG a_note_opens_its_properties_and_the_tools_keep_to_the_time_selection: before Enter focus {:?} dialog {:?}",
-            rig.focused(),
-            rig.app().session.view.piano.dialog
-        );
         press(&mut rig, "Enter", &[]);
-        eprintln!(
-            "DIAG a_note_opens_its_properties_and_the_tools_keep_to_the_time_selection: after Enter focus {:?} dialog {:?} status {:?}",
-            rig.focused(),
-            rig.app().session.view.piano.dialog,
-            rig.app().status
-        );
         let after = notes(&rig);
         for i in [0, 3] {
             assert!(after[i].start > before[i].start && after[i].muted, "selected note {i} later and muted");

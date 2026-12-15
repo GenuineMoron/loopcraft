@@ -383,7 +383,7 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, _: &mut BodyCx<'_>, project: 
         if let Some(on) = on.value() {
             set(app, json!({"on": on}));
         }
-        let shapes: Vec<Entry<usize>> = LfoShape::ALL.iter().enumerate().map(|(n, shape)| Entry::new(n, shape.label())).collect();
+        let shapes: Vec<Entry<usize>> = LfoShape::ALL.iter().enumerate().map(|(n, shape)| Entry::new(n, shape.label()).key(n.to_string())).collect();
         let current = LfoShape::ALL.iter().position(|shape| *shape == lfo.shape).unwrap_or_default();
         let picked = Select::new("LFO shape", Bind::given(current), &shapes).automation_key("autoprops.lfo.shape").tooltip("The LFO's wave").show(ui);
         if let Some(shape) = picked.value().and_then(|n| LfoShape::ALL.get(*n)) {
@@ -408,7 +408,7 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, _: &mut BodyCx<'_>, project: 
     // Rate, depth and phase.
     let _ = Row::new().show(ui, |ui, _| {
         if lfo.sync {
-            let beats: Vec<Entry<usize>> = LFO_BEATS.iter().enumerate().map(|(n, beats)| Entry::new(n, beats_label(*beats))).collect();
+            let beats: Vec<Entry<usize>> = LFO_BEATS.iter().enumerate().map(|(n, beats)| Entry::new(n, beats_label(*beats)).key(n.to_string())).collect();
             let current = LFO_BEATS.iter().position(|beats| *beats == lfo.beats).unwrap_or_default();
             let picked =
                 Select::new("Rate", Bind::given(current), &beats).automation_key("autoprops.lfo.beats").tooltip("How long one cycle of the LFO takes").show(ui);
@@ -645,7 +645,9 @@ mod tests {
         assert_eq!(rig.ticks().len(), 3);
         let other = clip.at(576.0, 0.9);
         eprintln!(
-            "DIAG the_playlist_bends_curves_opens_point_menus_and_the_editor: other {other:?} clip {:?} empty {empty:?} keys {:?}",
+            "DIAG the_playlist_bends_curves_opens_point_menus_and_the_editor: other {other:?} points {:?} line at 576 {:?} clip {:?} empty {empty:?} keys {:?}",
+            rig.clip().points,
+            rig.clip().curve_at(576.0),
             rig.rect("playlist.clip.0"),
             rig.keys("playlist.clip0")
         );
