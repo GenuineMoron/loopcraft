@@ -211,6 +211,23 @@ fn the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_
     for (modifiers, key) in [(none, Key::Insert), (none, Key::Equals), (alt, Key::ArrowRight), (none, Key::Delete)] {
         let before = steps(&rig);
         press(&mut rig, modifiers, key);
+        eprintln!(
+            "DIAG the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_only_on_it: {key:?} steps {before} -> {} status {:?} notes {:?} focus {:?}",
+            steps(&rig),
+            rig.app().status,
+            notes(&rig),
+            rig.focused()
+        );
+        if key == Key::Equals {
+            for probe in [Key::Equals, Key::Minus] {
+                let b = steps(&rig);
+                for pressed in [true, false] {
+                    rig.h.event(Event::Key { key: probe, physical_key: Some(probe), pressed, repeat: false, modifiers: none });
+                }
+                rig.frames(8);
+                eprintln!("DIAG the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_only_on_it: probe {probe:?} steps {b} -> {} notes {:?}", steps(&rig), notes(&rig));
+            }
+        }
         assert_eq!(steps(&rig), before + 1, "{key:?} is one undo step");
     }
     assert!(notes(&rig).is_empty(), "written, lengthened, moved and deleted");
