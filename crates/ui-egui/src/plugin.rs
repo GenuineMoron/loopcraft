@@ -447,6 +447,9 @@ fn cell(ui: &mut Ui, id: &str, d: &ParamDesc, value: f32, whole: bool) -> Turned
         let text = if whole || value.abs() >= 100.0 { format!("{value:.0}") } else { format!("{value:.2}") };
         let turn = Bind::given(f64::from(taper.turn(value))).reset(f64::from(taper.turn(d.default)));
         let edit = ParamCell::new(d.name, ParamControl::Dial(turn, 0.0..=1.0)).value_text(text).automation_key(id).show(ui);
+        if edit.events.iter().count() > 0 {
+            eprintln!("DIAG journey_10_sound_design_in_the_sampler: cell {id} events {} value {value}", edit.events.iter().count());
+        }
         let steps = gesture::steps::<f64>(&edit.events, id).into_iter().map(|(turn, key)| (taper.value(turn as f32), key)).collect();
         Turned { response: Some(edit.response), steps }
     } else {

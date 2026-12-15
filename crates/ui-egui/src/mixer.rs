@@ -382,6 +382,9 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
             .floor_text(Label::from("-∞"))
             .reset(0.0)
             .show(ui);
+        if i == 2 && out.events.iter().count() > 0 {
+            eprintln!("DIAG a_macro_recorded_from_the_ui_replays_to_the_same_project: fader events {}", out.events.iter().count());
+        }
         for (value, drag) in gesture::steps(&out.events, &id("volume")) {
             desk.exec("mixer.set", with_drag(json!({"insert": i, "volume": db_gain(value)}), drag));
         }
