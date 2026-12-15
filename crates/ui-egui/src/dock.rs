@@ -140,11 +140,13 @@ impl Desk {
         let mut shown = Arc::clone(&app.desk.workspace);
         let specs = std::mem::take(&mut app.desk.specs);
         let raise = app.desk.raise.take();
+        let windows = app.desk.layout == Layout::Windows;
         let output = {
             let mut bodies = Bodies { app: &mut *app };
             // Every window has its panel menu (undock or dock, close), as every production window had its float and
-            // close buttons.
-            let config = DockConfig::default().panel_menu_always(true);
+            // close buttons. In the Windows layout a window's menu also minimizes it to its title bar, as production's
+            // windows did there (and only there).
+            let config = DockConfig::default().panel_menu_always(true).group_order_items(windows);
             let mut area = DockArea::new("Workspace", Bind::bound(&mut shown), &specs, &mut bodies, config);
             if let Some(panel) = raise {
                 area = area.raise(panel);
@@ -542,6 +544,16 @@ fn write_back(app: &mut LoopcraftApp, before: &[(Panel, bool, Option<(Rect, bool
         }
         if let Some(field) = floating_field(panel) {
             *field(&mut app.session.view.floating) = floating.is_some();
+        }
+        // A window the dock floated in this pass (its menu's Float) floats where it was left (`view.frames`), as one
+        // the view floats does (`float_rect`); only a window with no place kept takes the dock's.
+        let kept = frame_field(panel).and_then(|field| field(&mut app.session.view.frames).rect);
+        if let (Some((rect, _)), None, Some([x, y, w, h])) = (floating, then.2, kept) {
+            let kept = Rect::from_min_size(room.min + vec2(x, y), vec2(w, h));
+            if kept != rect {
+                app.desk.apply([Action::move_floating(panel, kept)]);
+            }
+            continue;
         }
         if let (Some(field), Some((rect, folded))) = (frame_field(panel), floating) {
             let frame = field(&mut app.session.view.frames);
