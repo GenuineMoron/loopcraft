@@ -416,7 +416,9 @@ fn the_keyboard_reaches_the_last_installed_instrument_of_the_add_menu() {
     assert!(at(&rig) == "menu.add.installed.59" && in_sight(&rig, "menu.add.installed.59"), "{}", at(&rig));
     rig.key("Home");
     let first = at(&rig);
-    assert!(first.starts_with("menu.add.") && !first.starts_with("menu.add.installed") && in_sight(&rig, &first), "{first}");
+    // The Add menu opens with the catalog's Browse presets row, as production's (catalog.rs, production lib.rs:1760);
+    // its key is the command's (L-209).
+    assert!(first == "menu.view.presets" && in_sight(&rig, &first), "{first}");
     rig.key("End");
     let channels = rig.app().session.project.channels.len();
     rig.key("Enter");
