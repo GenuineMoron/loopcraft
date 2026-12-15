@@ -147,7 +147,9 @@ impl Desk {
             // close buttons. In the Windows layout a window's menu also minimizes it to its title bar, as production's
             // windows did there (and only there).
             // A window's title bar only moves it, as production's header did: windows dock from their menu.
-            let config = DockConfig::default().panel_menu_always(true).group_order_items(windows).title_bar_docks(false);
+            // Each panel's header is its bold title, with no tab strip, and a window of one panel is one
+            // title band with its title centred, as production's were.
+            let config = DockConfig::default().panel_menu_always(true).group_order_items(windows).title_bar_docks(false).titled_headers(true);
             let mut area = DockArea::new("Workspace", Bind::bound(&mut shown), &specs, &mut bodies, config);
             if let Some(panel) = raise {
                 area = area.raise(panel);
@@ -245,6 +247,13 @@ impl Desk {
             write_back(app, &before, &opened_before, room);
         }
         Some(result)
+    }
+
+    /// The workspace the windows over the desk open in, as production's was: this pass's room
+    /// beside the browser's docked column (all of it with the browser closed or floating); `None`
+    /// before the dock first shows.
+    pub(crate) fn home(&self) -> Option<Rect> {
+        self.room.map(|room| home_room(self, room))
     }
 
     /// Whether `panel` is open, docked or floating.
@@ -384,11 +393,11 @@ fn tiled(open: &mut impl FnMut(Panel) -> bool) -> Option<Node<Panel>> {
     }
 }
 
-/// What may happen to `panel`: the browser takes no other panel as a tab, and a plugin editor
-/// takes none either.
+/// What may happen to `panel`: the browser and a plugin editor take no other panel as a tab, and
+/// neither folds (production's browser column had no fold arrow, its editor band only its close).
 fn permissions(panel: &Panel) -> Permissions {
     match panel {
-        Panel::Browser | Panel::Plugin(_) => Permissions::ALL.accepts_tabs(false),
+        Panel::Browser | Panel::Plugin(_) => Permissions::ALL.accepts_tabs(false).collapses(false),
         _ => Permissions::ALL,
     }
 }

@@ -40,6 +40,9 @@
     "surface.panel": "#272c36",
     "surface.raised": "#2e343f",
     "surface.sunken": "#1a1e26",
+    "text.on_strong": "#160a30",
+    "data.key_white": "#e8ecf1",
+    "data.key_black": "#2c323d",
     "text.muted": "#a6aebd",
     "text.normal": "#e4e9f1"
   },

@@ -50,6 +50,9 @@
     "surface.panel": "#f1f3f7",
     "surface.raised": "#e5e9ef",
     "surface.sunken": "#dee2e9",
+    "text.on_strong": "#0e041e",
+    "data.key_white": "#fcfcfd",
+    "data.key_black": "#3a404c",
     "text.muted": "#545c6a",
     "text.normal": "#1b1f27"
   },
@@ -67,6 +70,9 @@
     "surface.panel": "#181b22",
     "surface.raised": "#1f232b",
     "surface.sunken": "#0f1116",
+    "text.on_strong": "#160a30",
+    "data.key_white": "#dce1e8",
+    "data.key_black": "#1e222a",
     "text.muted": "#969faf",
     "text.normal": "#e4e9f1"
   },

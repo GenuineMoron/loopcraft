@@ -10,7 +10,7 @@ use std::borrow::Cow;
 
 use craft::theme::{ColorTokens, Srgba};
 use craft::ui::choice::{RadioGroup, Swatch};
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, LabelScheme, LeastWidth, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
 use craft::ui::primitives::FacePaint;
@@ -34,28 +34,44 @@ const TOUCH_UP: f32 = 300.0;
 /// Where the performance pads open, from the workspace's top left corner.
 const PERFORM_AT: egui::Vec2 = vec2(90.0, 70.0);
 
-/// A tone's colour in the theme in force, from its semantic tokens: the desk is the window
-/// background, a panel the panel surface, a well the sunken surface, deep the canvas around a
-/// document, accent the selected-state tint and mint the good status's tint.
-fn tone_color(colors: &ColorTokens, tone: Tone) -> Color32 {
-    let rgba = match tone {
-        Tone::Desk => colors.surface.background,
-        Tone::Panel => colors.surface.panel,
-        Tone::Well => colors.surface.sunken,
-        Tone::Deep => colors.surface.canvas,
-        Tone::Accent => colors.state.selected,
-        Tone::Mint => colors.status.good.bg,
-    };
+/// How far the accent tone and the mint tone are the desk moved towards the accent.
+const ACCENT_TINT: f32 = 0.16;
+const MINT_TINT: f32 = 0.14;
+/// How far the shade's top is lifted towards light and its foot lowered towards dark.
+const SHADE_TOP: f32 = 0.06;
+const SHADE_FOOT: f32 = 0.14;
+/// How far the grid's lines are the desk moved towards the lettering: lighter on a dark desk,
+/// darker on a light one, and brighter with high contrast's lettering.
+const GRID_INK: f32 = 0.09;
+
+/// A token as egui's colour.
+fn color(rgba: craft::theme::Rgba) -> Color32 {
     Color32::from(Srgba::from(rgba))
 }
 
-/// Fills `rect` with `base` in a style; the grid's lines are `cell` apart, in the theme's divider colour.
+/// A tone's colour in the theme in force, from its semantic tokens: the desk is the window
+/// background, a panel the panel surface, a well the sunken surface, deep the canvas around a
+/// document, and accent and mint the desk tinted towards the accent (mint the fainter).
+fn tone_color(colors: &ColorTokens, tone: Tone) -> Color32 {
+    let desk = color(colors.surface.background);
+    match tone {
+        Tone::Desk => desk,
+        Tone::Panel => color(colors.surface.panel),
+        Tone::Well => color(colors.surface.sunken),
+        Tone::Deep => color(colors.surface.canvas),
+        Tone::Accent => desk.lerp_to_gamma(color(colors.accent.solid), ACCENT_TINT),
+        Tone::Mint => desk.lerp_to_gamma(color(colors.accent.solid), MINT_TINT),
+    }
+}
+
+/// Fills `rect` with `base` in a style: shade is a gradient from `base` lifted at the top to
+/// `base` lowered at the foot; the grid's lines are `cell` apart, `base` towards the lettering.
 fn paint(p: &egui::Painter, colors: &ColorTokens, rect: Rect, style: Backdrop, base: Color32, cell: f32) {
     if style == Backdrop::Shade {
-        // From the tone at the top to the sunken surface at the foot.
-        let foot = Color32::from(Srgba::from(colors.surface.sunken));
+        let top = base.lerp_to_gamma(Color32::WHITE, SHADE_TOP);
+        let foot = base.lerp_to_gamma(Color32::BLACK, SHADE_FOOT);
         let mut mesh = egui::Mesh::default();
-        for (at, color) in [(rect.left_top(), base), (rect.right_top(), base), (rect.right_bottom(), foot), (rect.left_bottom(), foot)] {
+        for (at, color) in [(rect.left_top(), top), (rect.right_top(), top), (rect.right_bottom(), foot), (rect.left_bottom(), foot)] {
             mesh.colored_vertex(at, color);
         }
         mesh.add_triangle(0, 1, 2);
@@ -65,7 +81,8 @@ fn paint(p: &egui::Painter, colors: &ColorTokens, rect: Rect, style: Backdrop, b
     }
     p.rect_filled(rect, 0.0, base);
     if style == Backdrop::Grid {
-        let (p, ink) = (p.with_clip_rect(rect), egui::Stroke::new(1.0, Color32::from(Srgba::from(colors.line.divider))));
+        let ink = base.lerp_to_gamma(color(colors.text.normal), GRID_INK);
+        let (p, ink) = (p.with_clip_rect(rect), egui::Stroke::new(1.0, ink));
         for n in 1..=(rect.width() / cell) as usize {
             p.vline(rect.left() + n as f32 * cell, rect.y_range(), ink);
         }
@@ -88,12 +105,14 @@ pub fn kind_label(kind: PluginKind) -> Cow<'static, str> {
     if engine::is_favorite(kind) { format!("★ {}", kind.label()).into() } else { kind.label().into() }
 }
 
-/// The windows over the workspace `ui` has (its `max_rect`) that the view has open: the
-/// workspace's own settings window, Settings, the remote control, the touch controller and the
-/// performance pads. Each opens at production's first place (the middle of the workspace unless
-/// said) and closing one writes its open state back.
+/// The windows over the workspace (beside the browser's docked column, `Desk::home`) that the
+/// view has open: the workspace's own settings window, Settings, the remote control, the touch
+/// controller and the performance pads. Each opens at production's first place (the middle of the
+/// workspace unless said) and closing one writes its open state back.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
-    let room = ui.max_rect();
+    // Production's workspace: beside the browser's docked column, under the desk bar.
+    let room = app.desk.home().unwrap_or_else(|| ui.max_rect());
+    let middle = room.center();
     if let Some(window) = app.session.view.workspace {
         let (key, title) = match window {
             Window::Files => ("workspace.files", "File settings"),
@@ -101,7 +120,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             Window::Background => ("workspace.background", "Background"),
         };
         let mut open = true;
-        let shown = widgets::tool_window(key, title, &mut open).show(ui, |ui, _| match window {
+        let window_shown = widgets::tool_window(key, title, &mut open).first_place(middle, Align2::CENTER_CENTER);
+        let shown = window_shown.show(ui, |ui, _| match window {
             Window::Files => file_settings::body(app, ui),
             Window::Plugins => plugin_manage::body(app, ui),
             Window::Background => background(app, ui),
@@ -115,7 +135,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     if app.session.view.settings.is_some() {
         let mut open = true;
-        let shown = widgets::tool_window("settings", "Settings", &mut open).show(ui, |ui, _| settings::body(app, ui));
+        let window = widgets::tool_window("settings", "Settings", &mut open).first_place(middle, Align2::CENTER_CENTER);
+        let shown = window.show(ui, |ui, _| settings::body(app, ui));
         open &= !app.escaped(ui.ctx(), shown.output.response.id);
         if !open {
             app.session.view.settings = None;
@@ -170,7 +191,10 @@ fn background(app: &mut LoopcraftApp, ui: &mut Ui) {
     let base = tone_color(&colors, tone);
     let mut picked_style = None;
     let mut picked_tone = None;
-    let _ = FieldGroup::new("Background").show(ui, |ui, _| {
+    // Production's settings rows: the caption in a column at the start, the choices sharing the
+    // rest of the row in equal cells, in a window a dialog's width (production's was a fixed 340).
+    let group = FieldGroup::new("Background").labels(LabelScheme::Inspector).sizing(Sizing::RoleWidth(LeastWidth::Dialog));
+    let _ = group.show(ui, |ui, _| {
         let _ = Field::new("Style").show(ui, |ui, _| {
             let group = RadioGroup::new("Style", Bind::given(style)).show(ui, |ui, _| {
                 let _ = Row::new().show(ui, |ui, _| {
@@ -181,6 +205,7 @@ fn background(app: &mut LoopcraftApp, ui: &mut Ui) {
                         let _ = Swatch::new(option.id(), srgba(base))
                             .face(face)
                             .caption(option.id().to_uppercase())
+                            .sizing(Sizing::FillWidth)
                             .tooltip("How the desk behind the windows is painted")
                             .automation_key(format!("background.style.{}", option.id()))
                             .member(option)
@@ -196,6 +221,7 @@ fn background(app: &mut LoopcraftApp, ui: &mut Ui) {
                     for option in Tone::ALL {
                         let id = option.id();
                         let _ = Swatch::new(id, srgba(tone_color(&colors, option)))
+                            .sizing(Sizing::FillWidth)
                             .tooltip(format!("The desk's colour: {id}, as the theme has it"))
                             .automation_key(format!("background.tone.{id}"))
                             .member(option)
