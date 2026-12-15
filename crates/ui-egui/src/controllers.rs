@@ -12,10 +12,11 @@ use craft::behavior::keyed;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, ButtonOutput};
 use craft::ui::choice::{Switch, SwitchLook};
-use craft::ui::contract::{Bind, CollectionEvent, Props, SelectMode, Show, ShowCollection, ShowContainer, Sizing};
+use craft::ui::contract::{Bind, CollectionEvent, Pad as Inset, Props, SelectMode, Show, ShowCollection, ShowContainer, Sizing};
 use craft::ui::display::{Shade, Text};
-use craft::ui::layout_components::Row;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow};
+use craft::ui::style::SurfaceKind;
 use egui::Ui;
 use loopcraft_engine::controllers::{Controllers, Switches, relink, source_name, target_name};
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
@@ -287,12 +288,16 @@ pub(crate) fn body_remote(app: &mut LoopcraftApp, ui: &mut Ui) {
         ),
     ];
 
+    // Each switch is a form lamp with its caption after it, the two sharing the row equally.
     let mut flipped = [false; 2];
-    Row::new().show(ui, |ui, _| {
+    Row::new().fill_width().show(ui, |ui, _| {
         for (n, (key, _, caption, on, hint)) in switches.iter().enumerate() {
-            let mut value = *on;
-            Switch::new(Bind::bound(&mut value)).look(SwitchLook::Lamp).label(*caption).tooltip(*hint).automation_key(*key).show(ui);
-            flipped[n] = value != *on;
+            Row::new().fill_width().show(ui, |ui, _| {
+                let mut value = *on;
+                Switch::new(Bind::bound(&mut value)).look(SwitchLook::FieldLamp).label(*caption).tooltip(*hint).automation_key(*key).show(ui);
+                Text::new(*caption).show(ui);
+                flipped[n] = value != *on;
+            });
         }
     });
     for ((_, command, ..), flipped) in switches.iter().zip(flipped) {
@@ -362,25 +367,34 @@ fn touch_release(app: &mut LoopcraftApp, note: u8) {
 pub(crate) fn body_touch(app: &mut LoopcraftApp, ui: &mut Ui) {
     let notes: Vec<u8> = (ROOT_KEY..ROOT_KEY + PADS).collect();
     let sounding: Vec<u8> = app.held.iter().map(|held| held.0).chain(app.controllers.touch).collect();
-    let (pads, keys) = Row::new()
+    // The pads and the keys in one well, the keys as tall as the pads.
+    let (pads, keys) = Stack::new()
+        .surface(SurfaceKind::Sunken)
+        .pad(Inset::Control)
         .show(ui, |ui, _| {
-            let pads = PadGrid::new("Pads")
-                .tooltip("Press a pad to play the selected channel, harder the lower you press")
-                .automation_key("touch.pads")
-                .in_columns(PAD_COLUMNS)
-                .order(PadOrder::BottomUp)
-                .show_items(ui, &keyed(&notes, |note| *note), &mut |note, _| {
-                    Pad::new(piano::key_name(*note)).lit(sounding.contains(note)).automation_key(pad_key("touch.pads", usize::from(*note - ROOT_KEY)))
-                });
-            let keys = PianoKeys::new("Keys", ROOT_KEY..=ROOT_KEY + KEYS - 1)
-                .automation_key("touch")
-                .tooltip("Press a key to play the selected channel, harder the further along it you press")
-                .axis(PianoKeysAxis::Horizontal)
-                .held(&sounding)
-                .show(ui);
-            (pads.events, keys.edges)
+            Row::new()
+                .show(ui, |ui, _| {
+                    let pads = PadGrid::new("Pads")
+                        .tooltip("Press a pad to play the selected channel, harder the lower you press")
+                        .automation_key("touch.pads")
+                        .in_columns(PAD_COLUMNS)
+                        .order(PadOrder::BottomUp)
+                        .show_items(ui, &keyed(&notes, |note| *note), &mut |note, _| {
+                            Pad::new(piano::key_name(*note)).lit(sounding.contains(note)).automation_key(pad_key("touch.pads", usize::from(*note - ROOT_KEY)))
+                        });
+                    let keys = PianoKeys::new("Keys", ROOT_KEY..=ROOT_KEY + KEYS - 1)
+                        .automation_key("touch")
+                        .tooltip("Press a key to play the selected channel, harder the further along it you press")
+                        .axis(PianoKeysAxis::Horizontal)
+                        .held(&sounding)
+                        .sizing(Sizing::FillHeight)
+                        .show(ui);
+                    (pads.events, keys.edges)
+                })
+                .inner
         })
         .inner
+        .flatten()
         .unwrap_or_default();
     for event in pads {
         match event {

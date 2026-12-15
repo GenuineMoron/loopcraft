@@ -17,12 +17,14 @@ use std::collections::HashMap;
 use craft::audio::ui::launcher::{ClipLauncher, LauncherEvent, LauncherScene, LauncherSlot, LauncherTrack, SlotState};
 use craft::theme::{Rgba, Srgba};
 use craft::ui::buttons::{Button, SwitchMeaning, ToggleButton};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Pad, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
-use craft::ui::layout_components::Row;
+use craft::ui::layout::RowAlign;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::derived::derived;
+use craft::ui::style::SurfaceKind;
 use egui::Ui;
 use loopcraft_engine::perform::{Grid, LaunchMode, Quantize};
 use serde_json::{Value, json};
@@ -38,7 +40,9 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut asked: Vec<(&'static str, Value)> = Vec::new();
 
     // The bar.
-    let quantize_entries: Vec<Entry<Quantize>> = Quantize::ALL.iter().enumerate().map(|(i, q)| Entry::new(*q, q.label()).key(i.to_string())).collect();
+    // The field says what it sets: `Launch: 1 bar`.
+    let quantize_entries: Vec<Entry<Quantize>> =
+        Quantize::ALL.iter().enumerate().map(|(i, q)| Entry::new(*q, format!("Launch: {}", q.label())).key(i.to_string())).collect();
     let channel_entries: Vec<Entry<u8>> = (0..=16u8)
         .map(|channel| {
             let label = if channel == 0 { "MIDI pads: off".to_string() } else { format!("MIDI pads: ch {channel}") };
@@ -58,7 +62,6 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
         {
             asked.push(("perform.stop", json!({})));
         }
-        Text::new("Launch").shade(Shade::Muted).show(ui);
         let picked = Select::new("Launch quantisation", Bind::bound(&mut quantize), &quantize_entries)
             .automation_key("perform.quantize")
             .tooltip("Launch quantisation: the line a launch, a stop or a scene waits for")
@@ -86,7 +89,12 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     if grid.tracks.is_empty() {
-        Text::new("The playlist has no clips to launch yet").shade(Shade::Muted).show(ui);
+        // Centred in a well, where the pads would be.
+        Stack::new().fill_width().surface(SurfaceKind::Sunken).pad(Pad::Roomy).show(ui, |ui, _| {
+            Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                Text::new("The playlist has no clips to launch yet").shade(Shade::Muted).show(ui);
+            });
+        });
     } else {
         let bars = project.bars();
         let scenes: Vec<LauncherScene> = grid
