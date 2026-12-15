@@ -1092,7 +1092,7 @@ fn applied(app: &mut LoopcraftApp, out: PianoRollOutput, (channel, notes): (usiz
     }
     if let Some(event) = out.edit {
         // The roll previews a resize while it is held; it lands once, when let go of intact.
-        if let EditEvent::Commit { after: NoteEdit::Resize { notes, dlen, least }, .. } = &event {
+        if let EditEvent::Commit { after: NoteEdit::Resize { notes, dlen, least, .. }, .. } = &event {
             resize(app, channel, notes, *dlen, *least);
         }
         let mut events = EditEvents::new();
