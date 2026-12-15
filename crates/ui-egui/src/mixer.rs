@@ -439,6 +439,12 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     if let Some(head) = &out.head {
         strip_menu(ui, desk, i, head, &id("menu"));
     }
+    // Only the run that lays the strip out for real is a drop target. A sizing run measures it at
+    // no size, and the target it registered would take the owner's ordinal, so the real run's
+    // target would change ordinal from pass to pass and never be handed the drop it won.
+    if ui.is_sizing_pass() {
+        return;
+    }
     let zone = DropZone::new(ui.layer_id(), out.response.rect);
     if let Some((command, params)) = drag::zone_target(ui, out.response.id.with("drop"), zone, &StripDrop { insert: i, rect: out.response.rect }) {
         desk.exec(command, params);
