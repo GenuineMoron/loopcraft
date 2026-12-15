@@ -31,7 +31,7 @@ use craft::timeline::ui::{
 };
 use craft::timeline::{FrameRate, Marker, MarkerId, TimeDisplay, TimeDivisions, TimeFormat, TimeRange, TimeView, ValueKey, ValueLineInfo};
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
-use craft::ui::contract::{Bind, CommandSet as _, Commands as _, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, CommandSet as _, Commands as _, Entry, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::layout_components::{Row, Stack};
@@ -145,12 +145,17 @@ fn secs_label(frames: usize, rate: f64) -> String {
 }
 
 /// A drop-down keyed `audioedit.<key>` named `caption` over `options`, showing `current`: the
-/// option picked this pass.
+/// option picked this pass. As wide as its widest option up to a field length, so a row of them
+/// fits the editor's width.
 fn choose<T: Copy + PartialEq>(ui: &mut Ui, key: &str, caption: &str, current: T, options: &[T], label: impl Fn(T) -> String, hint: &str) -> Option<T> {
     let entries: Vec<Entry<usize>> = options.iter().enumerate().map(|(n, option)| Entry::new(n, label(*option))).collect();
     let was = options.iter().position(|option| *option == current);
     let mut at = was.unwrap_or(usize::MAX);
-    Select::new(caption.to_owned(), Bind::bound(&mut at), &entries).automation_key(format!("audioedit.{key}")).tooltip(hint.to_owned()).show(ui);
+    Select::new(caption.to_owned(), Bind::bound(&mut at), &entries)
+        .sizing(Sizing::Content)
+        .automation_key(format!("audioedit.{key}"))
+        .tooltip(hint.to_owned())
+        .show(ui);
     if Some(at) == was { None } else { options.get(at).copied() }
 }
 

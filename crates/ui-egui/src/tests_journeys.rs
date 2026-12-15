@@ -229,7 +229,7 @@ fn journey_1_a_first_beat_from_an_empty_project() {
     // File > New is an empty project again; File > Recent brings the saved one back as it was.
     rig.click("menu.file");
     rig.click("menu.file.new");
-    assert!(!rig.has("confirm.dontsave") && rig.app().session.project.clips.is_empty() && rig.app().session.path.is_none());
+    assert!(!rig.has("confirm.dontSave") && rig.app().session.project.clips.is_empty() && rig.app().session.path.is_none());
     for id in ["menu.file", "menu.file.sub.recent", "menu.file.recent.0"] {
         rig.click(id);
     }
@@ -971,9 +971,9 @@ fn journey_6_the_keyboard_alone() {
     assert!(dir.join("picked 1.loopproj").is_file() && !rig.app().session.dirty, "{}", rig.app().status);
     rig.key("F4");
     chord(&mut rig, "ctrl", "N");
-    assert!(rig.has("confirm.dontsave"));
+    assert!(rig.has("confirm.dontSave"));
     rig.key("Escape");
-    assert!(!rig.has("confirm.dontsave") && rig.app().session.project.patterns.len() == 3);
+    assert!(!rig.has("confirm.dontSave") && rig.app().session.project.patterns.len() == 3);
     let _ = std::fs::remove_dir_all(dir);
 }
 
