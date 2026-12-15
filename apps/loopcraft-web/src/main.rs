@@ -1,8 +1,8 @@
 //! LoopCraft in the browser.
 //!
-//! Runs the same [`loopcraft_ui_egui::LoopcraftApp`] as the desktop app through eframe's web
+//! Runs the same `loopcraft_ui_egui::LoopcraftApp` as the desktop app through eframe's web
 //! runner (wgpu: WebGPU where available, WebGL2 otherwise), with sound through Web Audio
-//! ([`audio`]). Build with `trunk build --release` from this directory; see `docs/web.md`.
+//! (`audio`). Build with `trunk build --release` from this directory; see `docs/web.md`.
 //!
 //! Differences from the desktop app, for now: no file dialogs (so no open, save, import or
 //! export), and no control channel (browsers can't listen on sockets).

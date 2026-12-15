@@ -2,7 +2,7 @@
 //!
 //! The editor works on the sample of a sampler channel (or of one pad of a Drum Pads channel) and
 //! never on the user's file. Its edits (`loopcraft_dsp::edit`, `audio.op`) make a chain of their
-//! own, kept in memory with its own undo and redo ([`crate::audiochain`]): nothing is written
+//! own, kept in memory with its own undo and redo (`crate::audiochain`): nothing is written
 //! while the sample is being worked on. Applying the chain (`audio.commit`, or closing the editor
 //! with edits in it) writes one new WAV into the recordings folder, `<name> edit <n>.wav`, with
 //! the gain envelope drawn over it, and points the channel at it, as one undo step of the

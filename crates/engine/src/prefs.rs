@@ -530,7 +530,7 @@ pub fn key_named(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether `keys` (spelled as [`spelled`] spells them) is a combination the desktop's window
+/// Whether `keys` (spelled as `spelled` spells them) is a combination the desktop's window
 /// system turns into copy, cut or paste before any shortcut sees it as keys: Ctrl with C, X or V
 /// (whatever else is held), Ctrl or Shift with Insert, Shift with Delete, and the Copy, Cut and
 /// Paste keys. The commands that are bound to them by default (Edit ▸ Copy, Cut, Paste) are the
