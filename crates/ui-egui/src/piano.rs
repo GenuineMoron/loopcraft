@@ -388,6 +388,9 @@ pub(crate) struct View {
     /// Where a selection made with Shift and the arrows began: the roll's `cursor_anchor`, held
     /// here from one key press to the next.
     anchor: Option<(Tick, u8)>,
+    /// Whether the roll's grid held the key focus in the last pass: the grid's keys are its own only there (on the
+    /// ruler, say, Alt+Left is the app's again).
+    on_grid: bool,
     /// What the View menu asked to show; `show` takes it once and hands it to the view and the
     /// roll, which alone know the grid's width and its rows.
     fit: Option<Fit>,
@@ -414,6 +417,7 @@ impl Default for View {
             lane: Lane::default(),
             cursor: (Tick(0), loopcraft_project::ROOT_KEY),
             anchor: None,
+            on_grid: false,
             fit: None,
         }
     }
@@ -977,42 +981,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut fired: Vec<Pick> = Vec::new();
     let mut unhandled: Vec<craft::ui::runtime::commands::Fired> = Vec::new();
     let mut keyed: Vec<GridCommand> = Vec::new();
+    let on_grid = app.piano.on_grid;
     let View { view, top_key, cursor, anchor, .. } = &mut app.piano;
-    let body = crate::widgets::built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(<PianoCommand as CommandSet>::SCOPE)).show(ui, |ui, cx| {
+    let body = crate::widgets::built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
         #[cfg(test)]
         crate::tests_stack::diag_probe("piano roll body");
-        for command in PianoCommand::ALL {
-            cx.publish(command, CommandState::new().enabled(true));
-        }
-        for command in GridCommand::ALL {
-            cx.publish(command, CommandState::new().enabled(true));
-        }
-        cx.publish(EditCommands::SelectAll, CommandState::new().enabled(true));
-        cx.publish(EditCommands::Delete, CommandState::new().enabled(true));
-        // Each command is taken once, whichever run of the body takes it.
-        while let Some((command, _)) = cx.take_command::<PianoCommand>() {
-            fired.push(command.pick(step, bar, grid));
-        }
-        while let Some((command, _)) = cx.take_command::<GridCommand>() {
-            keyed.push(command);
-        }
-        let raw: Vec<String> = ui.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { .. } | egui::Event::Text(_))).map(|e| format!("{e:?}")).collect());
-        if !raw.is_empty() {
-            eprintln!(
-                "DIAG the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_only_on_it: pass events {raw:?} unclaimed {} keyed {keyed:?} holds {:?} sizing {}",
-                craft::ui::runtime::keys::unclaimed_events(ui.ctx()).len(),
-                [craft::keymap::Key::Equals, craft::keymap::Key::Insert, craft::keymap::Key::Delete].map(|k| craft::ui::runtime::keys::focus_holds(ui.ctx(), craft::keymap::Chord::plain(k))),
-                ui.is_sizing_pass()
-            );
-        }
-        while let Some((command, taken)) = cx.take_command::<EditCommands>() {
-            match command {
-                EditCommands::SelectAll => fired.push(Pick::SelectAll),
-                EditCommands::Delete => fired.push(Pick::Erase),
-                // Undo, Redo and the rest are the app's.
-                _ => unhandled.push(taken),
-            }
-        }
         let timeline = TimelineView::new("Piano roll", Bind::bound(&mut *view), grid::format(), end)
             .divisions(Arc::clone(&divisions))
             .time_keys(TimeKeys::Cells)
@@ -1023,6 +996,33 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             None => timeline,
         };
         let mut shown = timeline.show(ui, |ui, _| {
+            // The roll's commands are taken in a scope inside the time view's own, which binds `=` and `-` to zoom: the
+            // inner scope wins them.
+            crate::widgets::built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(<PianoCommand as CommandSet>::SCOPE))
+                .show(ui, |ui, cx| {
+            for command in PianoCommand::ALL {
+                cx.publish(command, CommandState::new().enabled(true));
+            }
+            for command in GridCommand::ALL {
+                cx.publish(command, CommandState::new().enabled(on_grid));
+            }
+            cx.publish(EditCommands::SelectAll, CommandState::new().enabled(true));
+            cx.publish(EditCommands::Delete, CommandState::new().enabled(true));
+            // Each command is taken once, whichever run of the body takes it.
+            while let Some((command, _)) = cx.take_command::<PianoCommand>() {
+                fired.push(command.pick(step, bar, grid));
+            }
+            while let Some((command, _)) = cx.take_command::<GridCommand>() {
+                keyed.push(command);
+            }
+            while let Some((command, taken)) = cx.take_command::<EditCommands>() {
+                match command {
+                    EditCommands::SelectAll => fired.push(Pick::SelectAll),
+                    EditCommands::Delete => fired.push(Pick::Erase),
+                    // Undo, Redo and the rest are the app's.
+                    _ => unhandled.push(taken),
+                }
+            }
             let ruler = TimelineRuler::new("Ruler", Bind::given(playhead))
                 .automation_key("piano.ruler")
                 .tooltip("Ruler: click to place the step-edit cursor, drag to select a stretch of time for the note tools and Select all. The flag marks the pattern's end")
@@ -1065,6 +1065,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let roll = roll.show(ui);
             let env = Env::of(ui);
             Some((roll, time_axis(&env.view())))
+                })
+                .inner
+                .flatten()
         });
         shown.settle(|_, out| (report, axis) = out.take().map_or((None, None), |(roll, shown_axis)| (Some(roll), shown_axis)));
         if let Some(roll) = &report {
@@ -1079,6 +1082,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     });
     // A pattern or a MIDI file from the browser, dropped on the grid: under the ruler, from where
     // its time starts.
+    app.piano.on_grid = report.as_ref().is_some_and(|roll| craft::ui::runtime::focus::is_focused(ui.ctx(), roll.response.id));
     let zone = body.output.rect.intersect(ui.clip_rect());
     let axis = axis.unwrap_or_else(|| TimeAxis::new(app.piano.view, grid::format(), end));
     let ruler = report.as_ref().and_then(|roll| roll.ruler.as_ref()).map(|ruler| ruler.playhead.response.rect);

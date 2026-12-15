@@ -1365,6 +1365,9 @@ fn journey_18_a_hostile_user_in_the_new_windows_with_the_keyboard_too() {
             resize(&mut rig, 1920.0, 1080.0);
             menu(&mut rig, "options", "options.general");
             let plain = rig.rect("settings.general.scale");
+            // The interface is drawn at 2 pixels per point: the screen holds half the points, so a control of the same size in
+            // points takes twice its share of the screen's width.
+            let share_before = plain.width() / rig.h.ctx.content_rect().width();
             rig.click("settings.general.highContrast");
             rig.click("settings.general.scale");
             rig.click("settings.general.scale.7");
@@ -1374,7 +1377,8 @@ fn journey_18_a_hostile_user_in_the_new_windows_with_the_keyboard_too() {
             let prefs = loopcraft_engine::prefs::stored();
             let scaled = rig.rect("settings.general.scale");
             assert!(prefs.high_contrast == Some(true) && prefs.ui_scale == Some(2.0), "{}", rig.app().status);
-            assert!(scaled.height() > plain.height() && scaled.width() > plain.width(), "the scale reaches the screen: {plain:?} then {scaled:?}");
+            let share_after = scaled.width() / rig.h.ctx.content_rect().width();
+            assert!(share_after > share_before * 1.5, "the scale reaches the screen: {plain:?} then {scaled:?}, {share_before} then {share_after} of the screen's width");
             rig.key("Escape");
         }
         for (name, open, prefixes) in &rounds {

@@ -4,7 +4,6 @@
 //! answers its keys is the framework's, tried in its own suites; these trials check what the app
 //! chose and what it does with the keys it is handed.
 
-use craft::time::Tick;
 use craft::timeline::TrackId;
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Key, Modifiers};
@@ -129,7 +128,8 @@ fn the_rack_and_the_mixer_are_grids_and_a_row_is_two_tab_stops() {
 fn notes_are_written_selected_moved_and_removed_with_the_piano_rolls_cursor() {
     let mut rig = rig();
     let (none, shift, alt, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::COMMAND);
-    let tick = |ticks: u32| Tick(i64::from(ticks));
+    // The roll's cursor is on the framework's time axis, in the app's ticks scaled by the grid.
+    let tick = |ticks: u32| crate::grid::tick(ticks as f32);
     rig.run("view.pianoRoll", json!({"open": true}));
     rig.send("ui.focus", json!({"id": "piano"}));
     rig.frames(3);
