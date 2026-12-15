@@ -19,7 +19,7 @@ use craft::timeline::ui::cell_cursor::{self, CellMove};
 use craft::timeline::ui::stack::{LANE, Tracks};
 use craft::timeline::ui::{
     AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, DropPreview, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerSpan, TimeKeys,
-    TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView, TimelineWords, TopStrip, TrackRow, TrackStack,
+    TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView, TimelineWords, TopStrip, TrackRow, TrackStack, ValueTool,
 };
 use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
 use craft::ui::contract::overlay::Anchor;
@@ -333,7 +333,8 @@ fn with_tool<'a>(lane: ClipLane<'a>, tool: Tool) -> ClipLane<'a> {
         |lane: ClipLane<'a>, tool: TimelineTool| lane.tool(tool).modifier_tool(SLIP, TimelineTool::Slip).modifier_tool(Mods::SHIFT, TimelineTool::RateStretch);
     match tool {
         Tool::Slice => lane.tool(TimelineTool::Razor),
-        Tool::Draw => moving(lane, TimelineTool::Draw),
+        // The pencil on a curve's clip: a click on it adds a point, a drag draws.
+        Tool::Draw => moving(lane, TimelineTool::Draw).line_tool(ValueTool::Draw),
         Tool::Paint => lane.tool(TimelineTool::Paint),
         Tool::Delete => lane.tool(TimelineTool::Delete),
         Tool::Mute => lane.tool(TimelineTool::Mute),

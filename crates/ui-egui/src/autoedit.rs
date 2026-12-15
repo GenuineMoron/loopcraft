@@ -16,7 +16,7 @@ use craft::timeline::{ClipId, FollowMode, TimeDivisions, TrackId, ValueLineInfo}
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Switch, SwitchLook};
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, BodyCx, Commands as _, Entry, LeastWidth, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft::ui::contract::{Bind, BodyCx, Commands as _, Entry, LeastHeight, LeastWidth, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
 use craft::ui::display::Text;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
@@ -47,6 +47,8 @@ const CURVE_DRAG: &str = "autoedit";
 const LFO_DRAG: &str = "lfo";
 /// The size of the editor's body.
 const EDITOR_SIZE: egui::Vec2 = egui::vec2(940.0, 430.0);
+/// The least height of the editor's well, in points: the window less its two bars.
+const WELL_HEIGHT: f32 = 330.0;
 /// The one track of the lane the curve is the line of.
 const CURVE_TRACK: TrackId = TrackId(0);
 
@@ -174,9 +176,12 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
     // The view draws the playhead over the curve's time area, which the lane reports.
     let overlay = Overlay::default();
     // The window is as wide as its content, which a filling lane does not give: the well names its width.
-    let well = Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(EDITOR_SIZE.x as u16))).show(ui, |ui, _| {
+    // Nor does it give a height: the line the well stands in is as high as the well should be.
+    let row = Row::new().least_height(LeastHeight::Points(WELL_HEIGHT)).show(ui, |ui, _| {
+        Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(EDITOR_SIZE.x as u16))).show(ui, |ui, _| {
         TimelineView::new("Automation", Bind::kept(), grid::format(), grid::tick(total))
             .plain()
+            .sizing(Sizing::Fill)
             .bar()
             .fitted(Bind::kept().reset(true))
             .divisions(divisions.clone())
@@ -197,14 +202,12 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
                 overlay.panes(lane.time_area, lane.time_area.left());
                 lane
             })
+        })
     });
-    let Some(lane) = well.inner.and_then(|shown| shown.inner) else { return };
+    let Some(lane) = row.inner.and_then(|well| well.inner).and_then(|shown| shown.inner) else { return };
 
     // What the line reported: a selection change first, since a drag of a key it picks moves the selection it makes.
     let events = lane.events;
-    if let Some((_, edit)) = &events.line {
-        eprintln!("DIAG the_editor_draws_bends_selects_and_types_levels: line edit {edit:?}");
-    }
     if let Some(now) = events.line_select.and_then(|(_, change)| selection(&selected, change)) {
         app.exec("automation.edit", json!({"select": now}));
     }
@@ -474,7 +477,6 @@ mod tests {
     impl Clip {
         fn of(rig: &Rig) -> Clip {
             let clip = rig.rect("playlist.clip.0");
-            eprintln!("DIAG the_playlist_bends_curves_opens_point_menus_and_the_editor: clip {clip:?} keys {:?}", rig.keys("playlist.clip"));
             let [first, second] = ["kf.0", "kf.1"].map(|key| rig.rect(&format!("playlist.clip0.curve.{key}")).center());
             Clip { left: clip.left(), per_tick: clip.width() / 768.0, low: first.y, per_level: (second.y - first.y) / 0.6 }
         }
@@ -496,7 +498,6 @@ mod tests {
 
     impl Place {
         fn of(rig: &Rig) -> Place {
-            eprintln!("DIAG the_editor_draws_bends_selects_and_types_levels: keys {:?}", rig.keys("autoedit"));
             let [first, second, third] = ["kf.0", "kf.1", "kf.2"].map(|key| rig.rect(&format!("autoedit.curve.{key}")).center());
             Place { zero: first.x, per_tick: (third.x - first.x) / 768.0, low: first.y, per_level: (second.y - first.y) / 0.6 }
         }
@@ -523,7 +524,6 @@ mod tests {
 
         // The handle half way along a stretch bends it: the curve follows the pointer. A right-click straightens it.
         let (from, to) = (rig.rect("autoedit.curve.bend.0").center(), place.at(240.0, 0.25));
-        eprintln!("DIAG the_editor_draws_bends_selects_and_types_levels: handle {from:?} computed {:?}", place.at(240.0, 0.35));
         rig.drag(from, to);
         assert!(rig.clip().points[0].tension > 0.2 && close(rig.clip().curve_at(240.0).unwrap(), 0.25), "{:?}", rig.clip().points[0]);
         rig.click_at(to, json!({"button": "secondary"}));
@@ -633,6 +633,11 @@ mod tests {
         rig.click_at(empty, json!({}));
         assert_eq!(rig.ticks().len(), 3);
         let other = clip.at(576.0, 0.9);
+        eprintln!(
+            "DIAG the_playlist_bends_curves_opens_point_menus_and_the_editor: other {other:?} clip {:?} empty {empty:?} keys {:?}",
+            rig.rect("playlist.clip.0"),
+            rig.keys("playlist.clip0")
+        );
         for click in 0..2 {
             // Each event takes a frame: the clicks are a twentieth of a second apart.
             rig.h.event(egui::Event::PointerMoved(other));

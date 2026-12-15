@@ -203,13 +203,20 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
             // The tension that puts the middle of the stretch where the pointer is.
             let mid = if rise.abs() > 1e-3 { (position - a.value) / rise } else { 0.5 + (a.value - position) * SLIDER };
             let params = json!({"automation": automation, "index": segment, "tension": AutoPoint::tension_for(mid)});
-            eprintln!("DIAG the_editor_draws_bends_selects_and_types_levels: bend {segment} to {position} mid {mid} params {params} drag {drag:?}");
             app.exec("automation.shape", merged(params, &drag));
         }
         // Delete on a focused key.
         ValueLineEdit::DeleteKey { at: gone, .. } => {
             if let Some(index) = points.iter().position(|point| grid::tick(point.tick as f32) + origin == *gone) {
-                app.exec("automation.removePoint", json!({"automation": automation, "index": index}));
+                match host {
+                    // A key of the editor's selection takes the whole selection with it.
+                    LineHost::Editor { selected, .. } if selected.contains(&index) => {
+                        app.exec("automation.removePoints", json!({"automation": automation}));
+                    }
+                    _ => {
+                        app.exec("automation.removePoint", json!({"automation": automation, "index": index}));
+                    }
+                }
             }
         }
         ValueLineEdit::Stroke { points: stroke, .. } => {
