@@ -325,7 +325,7 @@ pub(crate) fn body_remote(app: &mut LoopcraftApp, ui: &mut Ui) {
         .show_items(ui, &keyed(&order, |n| *n), &mut |n, _| {
             let n = *n;
             let (source, target) = links.get(n).cloned().unwrap_or_default();
-            ListRow::new(target).detail(source).automation_key(format!("remote.{n}")).trailing_field(
+            ListRow::new(target).detail(source).tooltip("A parameter linked to a controller, and the controller that moves it").automation_key(format!("remote.{n}")).trailing_field(
                 Button::new("Remove").automation_key(format!("remote.{n}.remove")).tooltip("Remove this link"),
                 move |out: ButtonOutput| {
                     if out.clicks > 0 {

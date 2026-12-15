@@ -1032,8 +1032,16 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 .snap(&targets);
             let keys = PianoKeys::new("Keys", 0..=127).names(&names).held(&held).automation_key("piano.keys").tooltip("Keyboard: press to hear a note");
             let corner = Button::new(lane.names().0).automation_key("piano.lane.kind").tooltip("What the lane's stems edit, and the tools that shape it: an LFO, scaling");
+            // Grid: what the pointer does depends on the tool; Ctrl+drag always selects.
+            let tool_hint = TOOLS.iter().find(|(tool, ..)| *tool == set.tool).map_or("", |(.., hint)| *hint);
+            let grid_hint = format!(
+                "{tool_hint}. Double-click or Alt+click a note for its properties, right-click it to delete it, right-click empty space for the note tools. Ctrl+drag selects, \
+                 Shift+click adds to the selection, Alt ignores snap. Ctrl+Up/Down moves the selection an octave, Shift+Up/Down a semitone, Shift+Left/Right a grid \
+                 step, Ctrl+Left/Right a bar"
+            );
             let roll = PianoRoll::new("Piano roll", &rolled[..], Bind::bound(&mut *top_key))
                 .automation_key("piano")
+                .tooltip(grid_hint)
                 // Its editing keys are the grid's commands (`GridCommand`), rebound like any.
                 .edit_keys(EditKeys::Commands)
                 .sizing(Sizing::Fill)

@@ -511,9 +511,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     .gain_reach(Some(clips::GAIN_REACH))
                                     .content(content.clone())
                                     .lines(&lines[row], None)
-                                    .hints(&hints[row])
-                                    .tooltip(tool_hint);
-                                TrackRow::new(&infos[row], icx.cells().to_vec(), lane, false, false).automation_key(format!("playlist.track{row}"))
+                                    .hints(&hints[row]);
+                                // The lane's parts are the row's (the row draws the lane), so the row
+                                // carries the tool's hint: a clip's menu arrow and handles say it too.
+                                TrackRow::new(&infos[row], icx.cells().to_vec(), lane, false, false)
+                                    .automation_key(format!("playlist.track{row}"))
+                                    .tooltip(tool_hint)
                             });
                             // The rows as they were laid out, for the drop layer and the view's overlay.
                             let area = out.response.rect;
