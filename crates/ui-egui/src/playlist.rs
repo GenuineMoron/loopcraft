@@ -505,6 +505,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     .selection(&selection)
                                     .panel_key(Some("playlist"))
                                     .clip_menu(ClipMenu::NameBand)
+                                    .gain_reach(Some(clips::GAIN_REACH))
                                     .content(content.clone())
                                     .lines(&lines[row], None)
                                     .hints(&hints[row]);
