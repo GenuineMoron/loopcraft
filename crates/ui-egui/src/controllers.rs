@@ -317,18 +317,23 @@ pub(crate) fn body_remote(app: &mut LoopcraftApp, ui: &mut Ui) {
     let removed = std::cell::Cell::new(None);
     let removed = &removed;
     let order: Vec<usize> = (0..links.len()).collect();
-    List::new("Links").tooltip("The parameters linked to a controller").automation_key("remote.list").select(SelectMode::None).sizing(Sizing::Content).show_items(ui, &keyed(&order, |n| *n), &mut |n, _| {
-        let n = *n;
-        let (source, target) = links.get(n).cloned().unwrap_or_default();
-        ListRow::new(target).detail(source).automation_key(format!("remote.{n}")).trailing_field(
-            Button::new("Remove").automation_key(format!("remote.{n}.remove")).tooltip("Remove this link"),
-            move |out: ButtonOutput| {
-                if out.clicks > 0 {
-                    removed.set(Some(n));
-                }
-            },
-        )
-    });
+    List::new("Links")
+        .tooltip("The parameters linked to a controller")
+        .automation_key("remote.list")
+        .select(SelectMode::None)
+        .sizing(Sizing::Content)
+        .show_items(ui, &keyed(&order, |n| *n), &mut |n, _| {
+            let n = *n;
+            let (source, target) = links.get(n).cloned().unwrap_or_default();
+            ListRow::new(target).detail(source).automation_key(format!("remote.{n}")).trailing_field(
+                Button::new("Remove").automation_key(format!("remote.{n}.remove")).tooltip("Remove this link"),
+                move |out: ButtonOutput| {
+                    if out.clicks > 0 {
+                        removed.set(Some(n));
+                    }
+                },
+            )
+        });
     if let Some(link) = removed.get() {
         app.exec("controller.unlink", json!({"link": link}));
     }
@@ -358,16 +363,20 @@ pub(crate) fn body_touch(app: &mut LoopcraftApp, ui: &mut Ui) {
     let sounding: Vec<u8> = app.held.iter().map(|held| held.0).chain(app.controllers.touch).collect();
     let (pads, keys) = Row::new()
         .show(ui, |ui, _| {
-            let pads = PadGrid::new("Pads").tooltip("Press a pad to play the selected channel, harder the lower you press").automation_key("touch.pads").in_columns(PAD_COLUMNS).order(PadOrder::BottomUp).show_items(
-                ui,
-                &keyed(&notes, |note| *note),
-                &mut |note, _| {
+            let pads = PadGrid::new("Pads")
+                .tooltip("Press a pad to play the selected channel, harder the lower you press")
+                .automation_key("touch.pads")
+                .in_columns(PAD_COLUMNS)
+                .order(PadOrder::BottomUp)
+                .show_items(ui, &keyed(&notes, |note| *note), &mut |note, _| {
                     Pad::new(piano::key_name(*note)).lit(sounding.contains(note)).automation_key(pad_key("touch.pads", usize::from(*note - ROOT_KEY)))
-                },
-            );
-            let keys = PianoKeys::new("Keys", ROOT_KEY..=ROOT_KEY + KEYS - 1).automation_key("touch")
+                });
+            let keys = PianoKeys::new("Keys", ROOT_KEY..=ROOT_KEY + KEYS - 1)
+                .automation_key("touch")
                 .tooltip("Press a key to play the selected channel, harder the further along it you press")
-                .axis(PianoKeysAxis::Horizontal).held(&sounding).show(ui);
+                .axis(PianoKeysAxis::Horizontal)
+                .held(&sounding)
+                .show(ui);
             (pads.events, keys.edges)
         })
         .inner

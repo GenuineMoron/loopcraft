@@ -1163,8 +1163,7 @@ fn applied(app: &mut LoopcraftApp, out: PianoRollOutput, (channel, notes): (usiz
     let run_scale = highlighted.map_or("major", |(name, _)| name);
     for (t, key, press) in out.place {
         // Of the kind the draw mode says: plain, slide or portamento notes.
-        let mut params =
-            json!({"channel": channel, "start": ticks(t), "key": in_key(key), "len": app.piano.note_len, "slide": set.slide, "porta": set.porta});
+        let mut params = json!({"channel": channel, "start": ticks(t), "key": in_key(key), "len": app.piano.note_len, "slide": set.slide, "porta": set.porta});
         if stamping {
             // A stamp is one undo step, and stays selected so a drag moves all of it.
             (params["kind"], params["scale"]) = (json!(set.stamp), json!(run_scale));

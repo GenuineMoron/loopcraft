@@ -198,7 +198,8 @@ enum Pick {
 /// The rows of control `n`'s menu `menu`: link to the last tweaked parameter (named), unlink,
 /// rename, the other kinds it can be made, and remove.
 fn control_menu(ui: &mut Ui, tweaked: Option<&str>, menu: &str, n: usize, control: &SurfaceControl) -> Option<Pick> {
-    let item = |ui: &mut Ui, key: &str, label: String, enabled: bool| MenuItem::new(label).enabled(enabled).automation_key(format!("{menu}.{key}")).show(ui).ran;
+    let item =
+        |ui: &mut Ui, key: &str, label: String, enabled: bool| MenuItem::new(label).enabled(enabled).automation_key(format!("{menu}.{key}")).show(ui).ran;
     let mut picked = None;
     let link = tweaked.map_or_else(|| "Link to last tweaked parameter".to_string(), |label| format!("Link to {label}"));
     if item(ui, "link", link, tweaked.is_some()) {

@@ -351,14 +351,13 @@ fn header(app: &mut LoopcraftApp, ui: &mut Ui, well: &Well<'_>, found: bool) {
     let title = well.number.map_or_else(|| title.clone(), |pad| format!("{}  {title}", pad + 1));
     let (mut load, mut edit) = (false, false);
     Row::new().fill_width().show(ui, |ui, _| {
-        load =
-            Button::new(title.clone())
-                .automation_key(format!("{}.sample", well.key))
-                .variant(Variant::look(Emphasis::Ghost, Tone::Accent))
-                .tooltip(well.hint)
-                .show(ui)
-                .clicks
-                > 0;
+        load = Button::new(title.clone())
+            .automation_key(format!("{}.sample", well.key))
+            .variant(Variant::look(Emphasis::Ghost, Tone::Accent))
+            .tooltip(well.hint)
+            .show(ui)
+            .clicks
+            > 0;
         if found && well.edit.is_some() {
             edit = Button::new("Edit")
                 .automation_key(format!("{}.edit", well.key))

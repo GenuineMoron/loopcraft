@@ -307,10 +307,9 @@ fn rows(tool: &Tool) -> Vec<Param> {
         .iter()
         .filter_map(|(key, caption, input)| {
             let (kind, hint) = match *input {
-                Input::Number(min, max, start, step) => (
-                    ParamKind::number(Some(min), Some(max), start, step, if step >= 1.0 { 0 } else { 2 }),
-                    "Drag to change, click to type a value".to_string(),
-                ),
+                Input::Number(min, max, start, step) => {
+                    (ParamKind::number(Some(min), Some(max), start, step, if step >= 1.0 { 0 } else { 2 }), "Drag to change, click to type a value".to_string())
+                }
                 Input::Choice(names) => (
                     ParamKind::choice(names.iter().map(|name| option(name, piano::title(name))).collect(), names.first().map(|name| name.to_string())),
                     format!("{caption}: pick one"),
