@@ -7,23 +7,23 @@
 //! `loopcraft_engine::views`); nothing here keeps state of its own.
 
 use std::borrow::Cow;
-use std::cell::Cell;
 
 use craft::audio::ui::meter::{LevelMeter, MeterZones};
 use craft::behavior::{Axis, ColumnKey, ColumnWidth, DisplayOrder, ItemSource, SelectionChange};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
-use craft::ui::choice::Switch;
 use craft::ui::contract::overlay::{Dismiss, Outside};
-use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{
+    Bind, CollectionEvent, ColumnSpec, LeastWidth, Pad, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn,
+};
 use craft::ui::dialog::Dialog;
-use craft::ui::display::Text;
-use craft::ui::layout_components::Row;
-use craft::ui::list::{CellStatus, List, ListRow, RowEvent};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::list::{CellStatus, List, ListRow, RowEvent, ToggleCell, ToggleFace, ToggleState};
 use craft::ui::runtime::env::{Label, with_env};
 use craft::ui::runtime::focus::Initial;
 use craft::ui::runtime::overlay::Backdrop;
-use craft::ui::style::ModalBackdrop;
+use craft::ui::style::{ModalBackdrop, SurfaceKind};
 use craft::ui::text::TextField;
 use egui::{Align2, Ui, vec2};
 use loopcraft_engine::views::{self, Arrange, Picker, Tools};
@@ -44,6 +44,7 @@ const VALUE: ColumnKey = ColumnKey::new("value");
 const COMMAND: ColumnKey = ColumnKey::new("command");
 const PARAMS: ColumnKey = ColumnKey::new("params");
 const OUTCOME: ColumnKey = ColumnKey::new("outcome");
+const SHOWN: ColumnKey = ColumnKey::new("shown");
 
 /// The tool windows, in the order they cascade.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +132,11 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, tool: Tool) {
     }
 }
 
+/// The sunken inset a tool window's lists stand in, a dialog's width wide.
+fn inset() -> Stack<'static> {
+    Stack::new().surface(SurfaceKind::Sunken).pad(Pad::Control).sizing(Sizing::RoleWidth(LeastWidth::Dialog))
+}
+
 /// The lines of a list, keyed by their place.
 struct Lines<'a>(&'a [String]);
 
@@ -172,7 +178,6 @@ fn picked(events: &[CollectionEvent<usize, RowEvent>]) -> Option<usize> {
 fn performance(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (load, voices, rate) = (app.heard.load, app.heard.voices, app.heard.sample_rate);
     let average = format!("{:.0}%", load.average * 100.0);
-    let _ = LevelMeter::new("Audio load", load.average).range(0.0..=1.0).zones(MeterZones::new(WARN, 1.0)).axis(Axis::X).show(ui);
 
     let block_ms = load.block as f32 * 1000.0 / rate.max(1.0);
     let output = if load.block == 0 { format!("{rate:.0} Hz") } else { format!("{rate:.0} Hz, {} frames ({block_ms:.1} ms)", load.block) };
@@ -201,72 +206,120 @@ fn performance(app: &mut LoopcraftApp, ui: &mut Ui) {
         ColumnSpec::new(CAPTION, Label::Empty, ColumnWidth::fill(CAPTION_SHARE)),
         ColumnSpec::new(VALUE, Label::Empty, ColumnWidth::fill(1.0 - CAPTION_SHARE)),
     ];
-    let _ = List::<usize>::new("Read-outs").columns(columns).tooltip("How hard the engine is working").automation_key("performance.readouts").show_items(
-        ui,
-        &Lines(&captions),
-        &mut |key, icx| {
-            let (id, caption, value, hint) =
-                read_outs.get(*key).map_or(("", "", String::new(), ""), |(id, caption, value, hint)| (*id, *caption, value.clone(), *hint));
-            ListRow::new(caption).cells(icx.cells()).cell(VALUE, value).tooltip(hint).automation_key(format!("performance.{id}"))
-        },
-    );
-
     let project = app.session.project.clone();
     let busy: Vec<(usize, usize)> = project.mixer.iter().enumerate().filter(|(_, m)| !m.effects.is_empty()).map(|(i, m)| (i, m.effects.len())).collect();
     let names: Vec<String> = busy.iter().map(|(insert, _)| mixer::insert_name(&app.session, *insert)).collect();
-    if !busy.is_empty() {
-        let _ = Text::new("Effects by mixer track").show(ui);
-    }
     let current = busy.iter().position(|(insert, _)| *insert == app.session.insert);
     let selection = craft::behavior::Selection::new(current.into_iter().collect(), current, current);
-    let columns = vec![
-        ColumnSpec::new(CAPTION, Label::Empty, ColumnWidth::fill(CAPTION_SHARE)),
-        ColumnSpec::new(VALUE, Label::Empty, ColumnWidth::fill(1.0 - CAPTION_SHARE)),
-    ];
-    let shown = List::<usize>::new("Effects by mixer track")
-        .select(SelectMode::Single)
-        .selection(Bind::given(selection))
-        .columns(columns)
-        .empty("No effects in the mixer")
-        .tooltip("The mixer tracks that hold effects: click one to select it")
-        .automation_key("performance.list")
-        .show_items(ui, &Lines(&names), &mut |key, icx| {
-            let (insert, count) = busy.get(*key).copied().unwrap_or_default();
-            let effects = format!("{count} effect{}", if count == 1 { "" } else { "s" });
-            ListRow::new(names.get(*key).cloned().unwrap_or_default())
-                .cells(icx.cells())
-                .state(icx.row.clone())
-                .cell(VALUE, effects)
-                .tooltip("Select this mixer track")
-                .automation_key(format!("performance.insert{insert}"))
-        });
-    if let Some((insert, _)) = picked(&shown.events).and_then(|key| busy.get(key).copied()) {
+    let mut chosen = None;
+    // The load bar, the read-outs and the effects by mixer track, in one inset.
+    inset().show(ui, |ui, _| {
+        let _ = LevelMeter::new("Audio load", load.average).range(0.0..=1.0).zones(MeterZones::new(WARN, 1.0)).axis(Axis::X).show(ui);
+        let _ = List::<usize>::new("Read-outs")
+            .columns(columns.clone())
+            .tooltip("How hard the engine is working")
+            .automation_key("performance.readouts")
+            .show_items(ui, &Lines(&captions), &mut |key, icx| {
+                let (id, caption, value, hint) =
+                    read_outs.get(*key).map_or(("", "", String::new(), ""), |(id, caption, value, hint)| (*id, *caption, value.clone(), *hint));
+                ListRow::new(caption).cells(icx.cells()).cell(VALUE, value).tooltip(hint).automation_key(format!("performance.{id}"))
+            });
+        if !busy.is_empty() {
+            let _ = Text::new("Effects by mixer track").show(ui);
+        }
+        let shown = List::<usize>::new("Effects by mixer track")
+            .select(SelectMode::Single)
+            .selection(Bind::given(selection.clone()))
+            .columns(columns.clone())
+            .empty("No effects in the mixer")
+            .tooltip("The mixer tracks that hold effects: click one to select it")
+            .automation_key("performance.list")
+            .show_items(ui, &Lines(&names), &mut |key, icx| {
+                let (insert, count) = busy.get(*key).copied().unwrap_or_default();
+                let effects = format!("{count} effect{}", if count == 1 { "" } else { "s" });
+                ListRow::new(names.get(*key).cloned().unwrap_or_default())
+                    .cells(icx.cells())
+                    .state(icx.row.clone())
+                    .cell(VALUE, effects)
+                    .cell_muted(VALUE)
+                    .tooltip("Select this mixer track")
+                    .automation_key(format!("performance.insert{insert}"))
+            });
+        chosen = picked(&shown.events).and_then(|key| busy.get(key).copied()).or(chosen);
+    });
+    if let Some((insert, _)) = chosen {
         app.exec("mixer.select", json!({"insert": insert}));
     }
     // The read-outs move while nothing else does.
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
 }
 
-/// A switch per toolbar group: the ones on are on the toolbar.
+/// The toolbar's groups, each with whether it shows: the lamp column reads it.
+struct Groups {
+    names: Vec<String>,
+    shown: Vec<bool>,
+}
+
+impl DisplayOrder<usize> for Groups {
+    fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.names.len()).then_some(*key)
+    }
+
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        self.names.get(at).map(|name| Cow::Borrowed(name.as_str()))
+    }
+}
+
+impl ItemSource<usize> for Groups {
+    fn toggled(&self, at: usize, _column: &ColumnKey) -> bool {
+        self.shown.get(at).copied().unwrap_or(false)
+    }
+
+    fn toggle_enabled(&self, at: usize, _column: &ColumnKey) -> bool {
+        at < self.shown.len()
+    }
+}
+
+/// A lamp before each toolbar group's name, in an inset: the ones lit are on the toolbar.
 fn toolbars(app: &mut LoopcraftApp, ui: &mut Ui) {
-    let names: Vec<String> = views::TOOLBARS.iter().map(|(_, name)| (*name).to_string()).collect();
-    let flipped: Cell<Option<&'static str>> = Cell::new(None);
-    let _ = List::<usize>::new("Toolbars").tooltip("The toolbar's groups: switch one on to show it").automation_key("toolbars.list").show_items(
-        ui,
-        &Lines(&names),
-        &mut |key, _| {
-            let (id, name) = views::TOOLBARS.get(*key).copied().unwrap_or(("", ""));
-            let on = loopcraft_engine::prefs::toolbar_shown(id);
-            let switch = Switch::new(Bind::given(on)).label(name).tooltip("Show this group on the toolbar").automation_key(format!("toolbars.{id}"));
-            let flipped = &flipped;
-            ListRow::new(name).trailing_field(switch, move |edit| {
-                if edit.value().is_some() {
-                    flipped.set(Some(id));
-                }
-            })
-        },
-    );
-    if let Some(group) = flipped.get() {
+    let groups = Groups {
+        names: views::TOOLBARS.iter().map(|(_, name)| (*name).to_string()).collect(),
+        shown: views::TOOLBARS.iter().map(|(id, _)| loopcraft_engine::prefs::toolbar_shown(id)).collect(),
+    };
+    let columns = vec![ColumnSpec::toggle(SHOWN, Label::Empty, ToggleColumn::default()), ColumnSpec::new(CAPTION, Label::Empty, ColumnWidth::fill(1.0))];
+    let mut flipped = None;
+    inset().show(ui, |ui, _| {
+        let shown = List::<usize>::new("Toolbars")
+            .select(SelectMode::None)
+            .header(false)
+            .columns(columns.clone())
+            .tooltip("The toolbar's groups: light one to show it")
+            .automation_key("toolbars.list")
+            .show_items(ui, &groups, &mut |key, icx| {
+                let (id, name) = views::TOOLBARS.get(*key).copied().unwrap_or(("", ""));
+                let on = groups.shown.get(*key).copied().unwrap_or(false);
+                let lamp = ToggleCell::new(SHOWN, ToggleFace::Lamp, ToggleState::of(on), "Show {row} on the toolbar")
+                    .tooltip("Show this group on the toolbar")
+                    .key(format!("toolbars.{id}"));
+                ListRow::new(name).cells(icx.cells()).state(icx.row.clone()).toggle(lamp)
+            });
+        for event in &shown.events {
+            if let CollectionEvent::Toggle(edit) = event
+                && let Some(cell) = edit.landed()
+            {
+                flipped = views::TOOLBARS.get(cell.key).map(|(id, _)| *id);
+            }
+        }
+    });
+    if let Some(group) = flipped {
         app.exec("view.toolbars", json!({"group": group}));
     }
 }
@@ -284,35 +337,39 @@ fn log(app: &mut LoopcraftApp, ui: &mut Ui) {
     ];
     // A scripted click on a line scrolled out of sight scrolls the list to it first.
     let reveal = app.control.as_ref().and_then(|control| control.revealing()).and_then(|id| id.strip_prefix("log.")?.parse::<usize>().ok());
-    let list = List::<usize>::new("Debugging log")
-        .columns(columns)
-        .empty("No command has run yet.")
-        .tooltip("The commands that ran last, newest first")
-        .automation_key("log.list");
-    let list = if let Some(key) = reveal { list.reveal(key) } else { list };
-    let _ = list.show_items(ui, &Lines(&commands), &mut |key, icx| {
-        let Some(entry) = entries.get(*key) else { return ListRow::new("") };
-        let outcome = entry.error.clone().unwrap_or_else(|| "ok".to_string());
-        // The whole of a line that does not fit reads in its tip.
-        let whole = format!("{} {}: {outcome}", entry.command, entry.params);
-        let row = ListRow::new(commands.get(*key).cloned().unwrap_or_default())
-            .cells(icx.cells())
-            .cell(PARAMS, entry.params.clone())
-            .cell(OUTCOME, outcome)
-            .cell_tip(PARAMS, whole.clone())
-            .tooltip(whole)
-            .automation_key(format!("log.{key}"));
-        match &entry.error {
-            Some(error) => row.cell_status(OUTCOME, CellStatus::new(Tone::Bad, error.clone())),
-            None => row,
-        }
-    });
     let failed = entries.iter().filter(|e| e.error.is_some()).count();
     let count = format!("{} command{}, {failed} failed", entries.len(), if entries.len() == 1 { "" } else { "s" });
     let mut clear = false;
-    let _ = Row::new().show(ui, |ui, _| {
-        let _ = Text::new(count.clone()).show(ui);
-        clear |= Button::new("Clear").tooltip("Forget the commands listed here").automation_key("log.clear").show(ui).clicked();
+    // The lines and, under them, how many there are and Clear at the end, in one inset.
+    inset().show(ui, |ui, _| {
+        let list = List::<usize>::new("Debugging log")
+            .columns(columns.clone())
+            .empty("No command has run yet.")
+            .tooltip("The commands that ran last, newest first")
+            .automation_key("log.list");
+        let list = if let Some(key) = reveal { list.reveal(key) } else { list };
+        let _ = list.show_items(ui, &Lines(&commands), &mut |key, icx| {
+            let Some(entry) = entries.get(*key) else { return ListRow::new("") };
+            // The whole of a line that does not fit reads in its tip.
+            let outcome = entry.error.clone().unwrap_or_else(|| "ok".to_string());
+            let whole = format!("{} {}: {outcome}", entry.command, entry.params);
+            let row = ListRow::new(commands.get(*key).cloned().unwrap_or_default())
+                .cells(icx.cells())
+                .cell(PARAMS, entry.params.clone())
+                .cell_muted(PARAMS)
+                .cell(OUTCOME, outcome)
+                .cell_tip(PARAMS, whole.clone())
+                .tooltip(whole)
+                .automation_key(format!("log.{key}"));
+            match &entry.error {
+                Some(error) => row.cell_status(OUTCOME, CellStatus::new(Tone::Bad, error.clone())),
+                None => row,
+            }
+        });
+        Row::new().fill_width().show(ui, |ui, _| {
+            Text::new(count.clone()).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
+            clear |= Button::new("Clear").tooltip("Forget the commands listed here").automation_key("log.clear").show(ui).clicked();
+        });
     });
     if clear {
         app.exec("options.log", json!({"clear": true}));
