@@ -580,7 +580,10 @@ fn journey_13_audio_edited_in_the_arrangement() {
     clip_menu(&mut rig, 1, "pitch");
     let up = 3.0 * step_of("clipPitch", "transpose");
     type_into(&mut rig, "transpose", up);
-    rig.click("piano.dialog.go");
+    assert!(rig.has("piano.dialog.go"), "committing the transpose field keeps the pitch dialog open");
+    assert_eq!(clip(&rig, 1).audio.transpose, stretched.audio.transpose, "the field commit leaves the clip unchanged");
+    rig.key("Enter");
+    assert!(!rig.has("piano.dialog.go"), "a second Enter applies the pitch dialog");
     let tuned = clip(&rig, 1);
     assert_eq!((f64::from(tuned.audio.transpose), tuned.audio.stretch, tuned.len), (up, stretched.audio.stretch, stretched.len), "{}", rig.app().status);
 
@@ -1392,16 +1395,9 @@ fn journey_18_a_hostile_user_in_the_new_windows_with_the_keyboard_too() {
             assert!(steps < 200, "{pass}, {name}: {steps} undo steps");
             edits += steps;
             for _ in 0..steps {
-                jab(&mut rig, "ui.key", json!({"key": "Z", "ctrl": true}), 2);
+                chord(&mut rig, "ctrl", "Z");
             }
             let left = rig.app().session.history().0;
-            if !left.is_empty() {
-                diag(&format!("{pass}, {name}: undo stalls with focus on {:?}, front window {:?}", rig.focused(), rig.app().desk.front_window()));
-                let before = left.len();
-                jab(&mut rig, "ui.key", json!({"key": "Z", "ctrl": true}), 2);
-                let after_key = rig.app().session.history().0.len();
-                diag(&format!("{pass}, {name}: {steps} steps, {before} left; one more Ctrl+Z leaves {after_key}; can undo {}", rig.app().session.can_undo()));
-            }
             assert!(left.is_empty(), "{pass}, {name}: Ctrl+Z does not get past {:?} ({})", left.last(), rig.app().status);
             assert!(project(&rig) == original, "{pass}, {name}: undoing {steps} steps is not the project it began with");
         }
