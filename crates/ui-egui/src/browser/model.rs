@@ -45,6 +45,7 @@ pub(crate) enum Tab {
     Favorites,
 }
 
+#[cfg(test)]
 impl Tab {
     /// Every tab, in the order the tab row shows them.
     pub const ALL: [Tab; 5] = [Tab::All, Tab::Project, Tab::Plugins, Tab::Files, Tab::Favorites];

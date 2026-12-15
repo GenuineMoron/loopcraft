@@ -331,7 +331,7 @@ fn info(ui: &mut Ui, state: &State, channel: &Channel, buf: &Arc<AudioBuffer>, i
         .selection
         .map_or(String::new(), |(from, to)| format!("  ·  selected {} – {} ({})", secs_label(from, rate), secs_label(to, rate), secs_label(to - from, rate)));
     // The levels the measure after the strip kept for this selection: none until a selection gesture has ended.
-    let levels = levels_key(buf, state.selection).and_then(|key| derived_kept::<_, Measured>(ui.ctx(), egui::Id::new(LEVELS), &key));
+    let levels = levels_key(buf, state.selection).and_then(|key| derived_kept::<_, Measured>(ui.ctx(), egui::Id::unique(LEVELS), &key));
     let levels = match (levels, state.selection) {
         (Some(held), _) => {
             let Levels { peak, rms, lufs } = held.1;
@@ -385,7 +385,7 @@ fn levels_key(buf: &Arc<AudioBuffer>, selection: Option<(usize, usize)>) -> Opti
 fn measure(ui: &Ui, buf: &Arc<AudioBuffer>, selection: Option<(usize, usize)>) {
     if let Some(key) = levels_key(buf, selection) {
         let (from, to) = (key.2, key.3);
-        derived(ui.ctx(), egui::Id::new(LEVELS), &key, || (Arc::clone(buf), edit::levels(buf, from, to)));
+        derived(ui.ctx(), egui::Id::unique(LEVELS), &key, || (Arc::clone(buf), edit::levels(buf, from, to)));
     }
 }
 
@@ -498,7 +498,7 @@ fn timeline(
             let hop = if per_point >= 2.0 { 1usize << (per_point.log2().floor() as u32).min(24) } else { 1 };
             let traced = (!state.spectrogram).then(|| {
                 let key = (Arc::as_ptr(buf) as usize, frames, hop, state.summed);
-                derived(ui.ctx(), egui::Id::new("audioedit.peaks"), &key, || peaks(buf, hop, state.summed))
+                derived(ui.ctx(), egui::Id::unique("audioedit.peaks"), &key, || peaks(buf, hop, state.summed))
             });
             let lane_refs: Vec<&[(f32, f32)]> = traced.as_ref().map(|p| p.lanes.iter().map(Vec::as_slice).collect()).unwrap_or_default();
             let painted = state.spectrogram.then(|| axis.map(|axis| spectrum(ui, buf, lanes, state.summed, axis))).flatten().unwrap_or_default();
@@ -864,7 +864,7 @@ fn spectrum(ui: &Ui, buf: &Arc<AudioBuffer>, lanes: usize, summed: bool, axis: c
                 let levels = vec![FLOOR_DB; CHUNK * SPECTRUM_ROWS];
                 Mutex::new(Chunk { _audio: Arc::clone(buf), spectrogram: Spectrogram::new(buf.sample_rate, SPECTRUM_ROWS), levels, next: 0 })
             };
-            let held = derived(ui.ctx(), egui::Id::new("audioedit.spectrum").with((chunk, what)), &key, make);
+            let held = derived(ui.ctx(), egui::Id::unique("audioedit.spectrum").with((chunk, what)), &key, make);
             let mut c = held.lock().unwrap_or_else(PoisonError::into_inner);
             let (mut samples, mut column) = (vec![0.0f32; Spectrogram::SIZE], [0.0f32; SPECTRUM_ROWS]);
             while c.next < CHUNK && budget > 0 {

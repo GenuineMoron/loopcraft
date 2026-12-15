@@ -156,16 +156,6 @@ fn page_of(app: &LoopcraftApp, target: PluginTarget, plugin: &Plugin) -> usize {
     app.plugin_pages.get(&target).copied().unwrap_or(0).min(plugin.kind.pages().len().saturating_sub(1))
 }
 
-/// The name of the page the editor of the plugin at `place` shows; `None` for a plugin without
-/// pages. The envelope plot ([`plots::envelope`]) draws the envelope this page shapes.
-pub(crate) fn shown_page(app: &LoopcraftApp, place: Place, plugin: &Plugin) -> Option<&'static str> {
-    let target = match place {
-        Place::Channel(i) => PluginTarget::Channel(app.session.project.channels.get(i)?.id),
-        Place::Effect(i, s) => PluginTarget::Effect(i, s),
-    };
-    plugin.kind.pages().get(page_of(app, target, plugin)).map(|(name, _)| *name)
-}
-
 /// The command that sets a parameter of `target`, without the `param`/`value` fields.
 fn param_command(target: Place) -> (&'static str, Value) {
     match target {

@@ -196,7 +196,7 @@ fn music_lines(meter: &Meter, steps: bool, range: TimeRange, per_tick: f64, gap:
         // Powers of two, so a numbered bar starts a phrase whenever phrase starts are numbered.
         let every = ((gap / wide).ceil().max(1.0) as u32).next_power_of_two();
         let numbered = numbered_every(wide, u64::from(every), room);
-        if bar % every == 0 && start >= from {
+        if bar.is_multiple_of(every) && start >= from {
             let line = Division::new(at(start), 0);
             let labelled = numbered.is_some_and(|n| u64::from(bar) % n == 0);
             lines.push(if labelled { line.label(bar.saturating_add(1).to_string()) } else { line });
@@ -215,7 +215,7 @@ fn music_lines(meter: &Meter, steps: bool, range: TimeRange, per_tick: f64, gap:
                     break;
                 }
                 if t >= from {
-                    lines.push(Division::new(at(t), if (t - start) % s.beat.max(1) == 0 { 1 } else { 2 }));
+                    lines.push(Division::new(at(t), if (t - start).is_multiple_of(s.beat.max(1)) { 1 } else { 2 }));
                 }
             }
         }
@@ -262,9 +262,9 @@ fn sample_bar_lines(rate: u32, bar: f64, beat: f64, range: TimeRange, pps: f64, 
     let mut n = (from / bar).floor() as u64;
     while (n as f64) * bar <= to {
         let start = n as f64 * bar;
-        if n % every == 0 && start >= from {
+        if n.is_multiple_of(every) && start >= from {
             let line = Division::new(on_frame(rate, start), 0);
-            lines.push(if numbered.is_some_and(|every| n % every == 0) { line.label((n + 1).to_string()) } else { line });
+            lines.push(if numbered.is_some_and(|every| n.is_multiple_of(every)) { line.label((n + 1).to_string()) } else { line });
         }
         if beat * pps >= gap {
             for k in 1..beats {

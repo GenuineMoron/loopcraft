@@ -69,7 +69,6 @@ fn chip(rgb: Rgb) -> Srgba {
 
 /// The list that drops down from the selector's button `opener`, and the menu of the row
 /// right-clicked in it. The popup keeps its own open state; a click on the opener opens it.
-
 pub fn picker(app: &mut LoopcraftApp, ui: &mut Ui, opener: &Response) {
     let patterns = &app.session.project.patterns;
     let names: Vec<String> = patterns.iter().map(|pattern| pattern.name.clone()).collect();

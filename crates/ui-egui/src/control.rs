@@ -99,7 +99,6 @@ pub(crate) struct Control {
 }
 
 /// The most `harness.advance` plays in one request.
-
 const MAX_ADVANCE_SECS: f64 = 60.0;
 
 /// The window the control channel drives: the app's main window.

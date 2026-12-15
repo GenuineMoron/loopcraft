@@ -376,7 +376,7 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, buf
     let secs = seconds(buf).max(1e-3);
     let width = ui.available_width().max(1.0);
     let sample = (well.file, app.session.sample_revision(well.file));
-    let peaks = kept_peaks(ui, ui.id().with((well.key.as_str(), "peaks")), sample, buf, width as usize);
+    let peaks = kept_peaks(ui, ui.scope_id().with((well.key.as_str(), "peaks")), sample, buf, width as usize);
     let at = |share: f64| Tick::from_seconds_f64(share.clamp(0.0, 1.0) * secs);
     let regions: Vec<WaveRegion> = well
         .regions

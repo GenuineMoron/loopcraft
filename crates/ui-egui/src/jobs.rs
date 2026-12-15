@@ -95,7 +95,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
                 job.label.clone(),
                 "",
                 "",
-                RenderStatus::working(Some(job.progress.clamp(0.0, 1.0) as f32), detail),
+                RenderStatus::working(Some(job.progress.clamp(0.0, 1.0)), detail),
             )
             .automation_key(format!("jobs.{}", job.id)),
         );

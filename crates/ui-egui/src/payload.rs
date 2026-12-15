@@ -116,17 +116,6 @@ impl DragPayload {
         }
     }
 
-    /// On the editor of a `kind` effect in `slot` of mixer track `insert`: an audio file becomes
-    /// the file it plays (a convolution reverb's impulse response).
-    pub(crate) fn on_effect(&self, kind: PluginKind, insert: usize, slot: usize) -> Option<(&'static str, Value)> {
-        match self {
-            DragPayload::File(path, file) if kind.takes_file() && file == "audio" => {
-                Some(("mixer.effect", json!({"insert": insert, "slot": slot, "sample": path})))
-            }
-            _ => None,
-        }
-    }
-
     /// On a mixer track: an effect joins its chain.
     pub(crate) fn on_mixer(&self, insert: usize) -> Option<(&'static str, Value)> {
         match self {
