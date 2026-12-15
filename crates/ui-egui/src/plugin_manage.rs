@@ -67,12 +67,12 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
     scan(app, ui);
 }
 
-/// The list of one section: a star column, the name and a lamp column for "on offer".
-fn list<'a>(label: &'static str, name_header: &'static str) -> List<'a, usize> {
+/// The list of one section: a star column, the name and a lamp column for "on offer", each header with its long name.
+fn list<'a>(label: &'static str, name_header: &'static str, name_tip: &'static str, offer_tip: &'static str) -> List<'a, usize> {
     List::<usize>::new(label).natural_height(true).columns(vec![
-        ColumnSpec::toggle(FAVORITE, Label::Empty, ToggleColumn::sweepable()).icon(IconId::new("star")),
-        ColumnSpec::new(NAME, name_header, ColumnWidth::fill(1.0)),
-        ColumnSpec::toggle(SHOWN, "on offer", ToggleColumn::sweepable()),
+        ColumnSpec::toggle(FAVORITE, Label::Empty, ToggleColumn::sweepable()).icon(IconId::new("star")).tip("Starred plugins are listed first"),
+        ColumnSpec::new(NAME, name_header, ColumnWidth::fill(1.0)).tip(name_tip),
+        ColumnSpec::toggle(SHOWN, "on offer", ToggleColumn::sweepable()).tip(offer_tip),
     ])
 }
 
@@ -127,10 +127,11 @@ fn built_ins(app: &mut LoopcraftApp, ui: &mut Ui) {
             })
             .collect(),
     );
-    let out = list("Built-in plugins", "Built-in (★ listed first)")
-        .tooltip("Offer this plugin in the pickers, the browser and the menus, and star the ones listed first")
-        .automation_key("plugins.list")
-        .show_items(ui, &lines, &mut |key, icx| row(&lines.0[*key], icx));
+    let out =
+        list("Built-in plugins", "Built-in (★ listed first)", "LoopCraft's own instruments and effects", "On offer in the pickers, the browser and the menus")
+            .tooltip("Offer this plugin in the pickers, the browser and the menus, and star the ones listed first")
+            .automation_key("plugins.list")
+            .show_items(ui, &lines, &mut |key, icx| row(&lines.0[*key], icx));
     toggles(app, &out.events, |n| PluginKind::ALL.get(n).map(|kind| ("kind", json!(kind.id()))));
 }
 
@@ -154,7 +155,7 @@ fn installed(app: &mut LoopcraftApp, ui: &mut Ui) {
             })
             .collect(),
     );
-    let out = list("Installed plugins", "Installed (CLAP and VST3)")
+    let out = list("Installed plugins", "Installed (CLAP and VST3)", "The CLAP and VST3 plugins installed on this computer", "On offer in the plugin picker")
         .empty("No installed plugins were found yet.")
         .tooltip("Offer this plugin in the plugin picker, and star the ones listed first")
         .automation_key("plugins.installed")
