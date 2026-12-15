@@ -66,6 +66,19 @@ impl Line {
             None => info,
         }
     }
+
+    /// The line with its trace held at the last point's level on to `end`, as a curve plays on past its last point:
+    /// the editor shows that tail, a playlist clip ends at its own edge.
+    pub(crate) fn held_to(mut self, end: Tick) -> Line {
+        for trace in std::iter::once(&mut self.trace).chain(self.heard.as_mut()) {
+            if let Some(&(at, level)) = trace.last()
+                && at < end
+            {
+                trace.push((end, level));
+            }
+        }
+        self
+    }
 }
 
 /// The line of automation clip `automation`, keyed `key`, with the curve's time `origin` ticks along its host's axis

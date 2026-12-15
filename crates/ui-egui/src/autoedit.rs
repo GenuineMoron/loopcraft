@@ -12,17 +12,19 @@ use std::sync::Arc;
 use craft::behavior::{EditEvents, SelectionChange};
 use craft::time::Tick;
 use craft::timeline::ui::{ClipLane, ContextTarget, Overlay, TimelineRuler, TimelineTool, TimelineView, ValueTool};
-use craft::timeline::{ClipId, FollowMode, TimeDivisions, TrackId, ValueLineInfo};
+use craft::timeline::{ClipId, FollowMode, TimeDivisions, TimeView, TrackId, ValueLineInfo};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Switch, SwitchLook};
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, BodyCx, Commands as _, Entry, LeastHeight, LeastWidth, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
-use craft::ui::display::Text;
+use craft::ui::contract::{Bind, BodyCx, Commands as _, Entry, LeastHeight, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::commands::{CommandState, EditCommands};
 use craft::ui::runtime::env::Label;
+use craft::ui::style::{SurfaceKind, TypeRole};
 use craft::ui::value_drag::{AngleDial, DialDrag, DialFill};
 use egui::Ui;
 use loopcraft_engine::autoedit::{Tool, readout};
@@ -45,10 +47,12 @@ const LEVELS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 /// The merge key of the editor's line edits and of the LFO dials' drags.
 const CURVE_DRAG: &str = "autoedit";
 const LFO_DRAG: &str = "lfo";
-/// The size of the editor's body.
-const EDITOR_SIZE: egui::Vec2 = egui::vec2(940.0, 430.0);
+/// The width of the editor's body, in points, where the window has the room.
+const EDITOR_WIDTH: u16 = 940;
 /// The least height of the editor's well, in points: the window less its two bars.
 const WELL_HEIGHT: f32 = 330.0;
+/// The height of the clip properties' preview well, in points.
+const PREVIEW_HEIGHT: f32 = 72.0;
 /// The one track of the lane the curve is the line of.
 const CURVE_TRACK: TrackId = TrackId(0);
 
@@ -72,11 +76,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         };
         let title = format!("{title}: {}", auto.name);
         let mut open = true;
-        // The editor is a fixed well, as it always was: its curve fills what the window gives it.
-        let shown = tool_window(key, &title, &mut open).show(ui, |ui, cx| match key {
-            "autoedit" => ui.allocate_ui(EDITOR_SIZE, |ui| body(app, ui, cx, &project, clip, auto)).inner,
-            _ => body(app, ui, cx, &project, clip, auto),
-        });
+        // The editor's well and keys name its width, at most the editor's own and less where the window has less room.
+        let shown = tool_window(key, &title, &mut open).show(ui, |ui, cx| body(app, ui, cx, &project, clip, auto));
         open &= !app.escaped(ui.ctx(), shown.output.response.id);
         if !open {
             if key == "autoedit" {
@@ -164,7 +165,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
     // than four bars; the view keeps its zoom and scroll per clip from there.
     let played = project.clips.iter().filter(|c| c.source == ClipSource::Automation { index: clip }).map(|c| c.offset.saturating_add(c.len)).max();
     let total = auto.end().max(played.unwrap_or(0)).max(4 * bar_ticks) as f32 * 1.03;
-    let line = autocurve::line(project, clip, "autoedit.curve", Tick::ZERO);
+    let line = autocurve::line(project, clip, "autoedit.curve", Tick::ZERO).held_to(grid::tick(total));
     let info = line.info().selected(&selected);
     let levels: Vec<(f32, Label)> = LEVELS.iter().map(|level| (*level, Label::from(readout(project, &auto.target, *level)))).collect();
     // The playhead, while the song is inside a clip that plays this curve.
@@ -180,12 +181,14 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
     // The window is as wide as its content, which a filling lane does not give: the well names its width.
     // Nor does it give a height: the line the well stands in is as high as the well should be.
     let row = Row::new().least_height(LeastHeight::Points(WELL_HEIGHT)).show(ui, |ui, _| {
-        Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(EDITOR_SIZE.x as u16))).show(ui, |ui, _| {
-            TimelineView::new("Automation", Bind::kept(), grid::format(), grid::tick(total))
+        Stack::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::Points(EDITOR_WIDTH))).show(ui, |ui, _| {
+            // A kept view reads as nothing until it has a value, and a view with none neither fits nor zooms.
+            TimelineView::new("Automation", Bind::kept().reset(TimeView::default()), grid::format(), grid::tick(total))
                 .plain()
                 .sizing(Sizing::Fill)
                 .bar()
                 .fitted(Bind::kept().reset(true))
+                .fit_origin(Tick::ZERO)
                 .divisions(divisions.clone())
                 .level_scale(&levels)
                 .follow(FollowMode::None, false, playhead)
@@ -274,38 +277,44 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
         }
         None => format!("{} points", auto.points.len()),
     };
-    let _ = Row::new().show(ui, |ui, _| {
-        for (id, caption, tip, command, params) in &edits {
-            if Button::new(*caption).automation_key(format!("autoedit.{id}")).tooltip(*tip).show(ui).clicked() {
-                app.exec(command, of(clip, params.clone()));
-            }
-        }
-        let picked = Select::new("Simplify tolerance", Bind::given(tolerance), &tolerances)
-            .automation_key("autoedit.tolerance")
-            .tooltip("How far off the curve Simplify lets a point be")
-            .show(ui);
-        if let Some(tolerance) = picked.value().and_then(|n| TOLERANCES.get(*n)) {
-            app.exec("automation.edit", json!({"tolerance": tolerance}));
-        }
-        let scale = Button::new("Scale levels")
-            .automation_key("autoedit.scale")
-            .tooltip("Scale levels: makes the curve's swings about its middle larger or smaller")
-            .show(ui);
-        let _ = Menu::new("Scale levels").opened_by(&scale.response, Trigger::Press).show(ui, |ui, _| {
-            for (n, levels) in SCALES.iter().enumerate() {
-                if MenuItem::new(percent(*levels)).automation_key(format!("autoedit.scale.{n}")).show(ui).ran {
-                    app.exec("automation.scale", of(clip, json!({"levels": levels})));
+    // The edits from the start; what the pointer is on and the LFO key at the end.
+    let _ = Row::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::Points(EDITOR_WIDTH))).align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+        let _ = Row::new().show(ui, |ui, _| {
+            for (id, caption, tip, command, params) in &edits {
+                if Button::new(*caption).automation_key(format!("autoedit.{id}")).tooltip(*tip).show(ui).clicked() {
+                    app.exec(command, of(clip, params.clone()));
                 }
             }
+            let picked = Select::new("Simplify tolerance", Bind::given(tolerance), &tolerances)
+                .automation_key("autoedit.tolerance")
+                .tooltip("How far off the curve Simplify lets a point be")
+                .show(ui);
+            if let Some(tolerance) = picked.value().and_then(|n| TOLERANCES.get(*n)) {
+                app.exec("automation.edit", json!({"tolerance": tolerance}));
+            }
+            let scale = Button::new("Scale levels")
+                .popup(PopupKind::Menu)
+                .automation_key("autoedit.scale")
+                .tooltip("Scale levels: makes the curve's swings about its middle larger or smaller")
+                .show(ui);
+            let _ = Menu::new("Scale levels").opened_by(&scale.response, Trigger::Press).show(ui, |ui, _| {
+                for (n, levels) in SCALES.iter().enumerate() {
+                    if MenuItem::new(percent(*levels)).automation_key(format!("autoedit.scale.{n}")).show(ui).ran {
+                        app.exec("automation.scale", of(clip, json!({"levels": levels})));
+                    }
+                }
+            });
         });
-        let lfo = ToggleButton::new("LFO…", Bind::given(auto.lfo.on))
-            .automation_key("autoedit.lfo")
-            .tooltip("The clip's properties: an LFO on top of the drawn curve")
-            .show(ui);
-        if lfo.clicks > 0 {
-            app.exec("automation.props", of(clip, json!({})));
-        }
-        let _ = Text::new(reading.clone()).show(ui);
+        let _ = Row::new().show(ui, |ui, _| {
+            let _ = Text::new(reading.clone()).show(ui);
+            let lfo = ToggleButton::new("LFO…", Bind::given(auto.lfo.on))
+                .automation_key("autoedit.lfo")
+                .tooltip("The clip's properties: an LFO on top of the drawn curve")
+                .show(ui);
+            if lfo.clicks > 0 {
+                app.exec("automation.props", of(clip, json!({})));
+            }
+        });
     });
 }
 
@@ -333,7 +342,7 @@ fn knob_hz(at: f32) -> f32 {
 /// double click sets back to `default`.
 fn dial(ui: &mut Ui, key: &str, name: &str, at: f32, default: f32, shown: &str, tip: &str) -> EditEvents<f64> {
     let cell = Stack::new().show(ui, |ui, _| {
-        let _ = Text::new(name.to_owned()).show(ui);
+        let _ = Text::new(name.to_owned()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         let turned = AngleDial::new(Bind::given(f64::from(at)).reset(f64::from(default)))
             .label(name.to_owned())
             .range(0.0..=1.0)
@@ -345,7 +354,7 @@ fn dial(ui: &mut Ui, key: &str, name: &str, at: f32, default: f32, shown: &str, 
             .automation_key(key.to_owned())
             .tooltip(tip.to_owned())
             .show(ui);
-        let _ = Text::new(shown.to_owned()).show(ui);
+        let _ = Text::new(shown.to_owned()).role(TypeRole::Caption).show(ui);
         turned.events
     });
     cell.inner.unwrap_or_else(EditEvents::new)
@@ -358,24 +367,33 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, _: &mut BodyCx<'_>, project: 
     // What the song hears, over the drawn curve: the whole clip at a glance.
     let line = autocurve::line(project, clip, "autoprops.preview", Tick::ZERO);
     let length = auto.end().max(project.bar_ticks());
-    let _ = TimelineView::new("Preview", Bind::kept(), grid::format(), grid::tick(length as f32))
-        .strip()
-        .fitted(Bind::given(true))
-        .id_salt(("autoprops", clip))
-        .show(ui, |ui, _| {
-            ClipLane::new(&[])
-                .track(CURVE_TRACK)
-                .tool(None)
-                .lines(&no_clip_line, Some(line.info()))
-                .label("Automation curve")
-                .tooltip("What the song hears: the drawn curve, with the LFO over it while it is on")
-                .show(ui)
-        });
+    // In a recessed well across the window, as the editor's own well.
+    let well = Stack::new().surface(SurfaceKind::Well).fill_width();
+    let _ = well.show(ui, |ui, _| {
+        Row::new().fill_width().least_height(LeastHeight::Points(PREVIEW_HEIGHT)).show(ui, |ui, _| {
+            TimelineView::new("Preview", Bind::kept().reset(TimeView::default()), grid::format(), grid::tick(length as f32))
+                .plain()
+                .sizing(Sizing::Fill)
+                .fitted(Bind::given(true))
+                .fit_origin(Tick::ZERO)
+                .id_salt(("autoprops", clip))
+                .show(ui, |ui, _| {
+                    ClipLane::new(&[])
+                        .track(CURVE_TRACK)
+                        .tool(None)
+                        .lines(&no_clip_line, Some(line.info()))
+                        .label("Automation curve")
+                        .tooltip("What the song hears: the drawn curve, with the LFO over it while it is on")
+                        .sizing(Sizing::Fill)
+                        .show(ui)
+                })
+        })
+    });
 
-    // The LFO: its switch and wave, and how it is timed.
+    // The LFO: its lamp and wave, and how it is timed.
     let _ = Row::new().show(ui, |ui, _| {
         let on = Switch::new(Bind::given(lfo.on))
-            .look(SwitchLook::Lamp)
+            .look(SwitchLook::FieldLamp)
             .label("LFO")
             .automation_key("autoprops.lfo.on")
             .tooltip("LFO: an oscillation on top of the drawn curve")
@@ -383,6 +401,8 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, _: &mut BodyCx<'_>, project: 
         if let Some(on) = on.value() {
             set(app, json!({"on": on}));
         }
+        // The lamp shows no text of its own.
+        let _ = Text::new("LFO").show(ui);
         let shapes: Vec<Entry<usize>> = LfoShape::ALL.iter().enumerate().map(|(n, shape)| Entry::new(n, shape.label()).key(n.to_string())).collect();
         let current = LfoShape::ALL.iter().position(|shape| *shape == lfo.shape).unwrap_or_default();
         let picked = Select::new("LFO shape", Bind::given(current), &shapes).automation_key("autoprops.lfo.shape").tooltip("The LFO's wave").show(ui);
@@ -405,14 +425,16 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, _: &mut BodyCx<'_>, project: 
         }
     });
 
-    // Rate, depth and phase.
-    let _ = Row::new().show(ui, |ui, _| {
+    // Rate, depth and phase: three captioned cells across the window.
+    let _ = Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
         if lfo.sync {
             let beats: Vec<Entry<usize>> = LFO_BEATS.iter().enumerate().map(|(n, beats)| Entry::new(n, beats_label(*beats)).key(n.to_string())).collect();
             let current = LFO_BEATS.iter().position(|beats| *beats == lfo.beats).unwrap_or_default();
-            let picked =
-                Select::new("Rate", Bind::given(current), &beats).automation_key("autoprops.lfo.beats").tooltip("How long one cycle of the LFO takes").show(ui);
-            if let Some(beats) = picked.value().and_then(|n| LFO_BEATS.get(*n)) {
+            let picked = Stack::new().show(ui, |ui, _| {
+                let _ = Text::new("Rate").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                Select::new("Rate", Bind::given(current), &beats).automation_key("autoprops.lfo.beats").tooltip("How long one cycle of the LFO takes").show(ui)
+            });
+            if let Some(beats) = picked.inner.as_ref().and_then(|picked| picked.value()).and_then(|n| LFO_BEATS.get(*n)) {
                 set(app, json!({"beats": beats}));
             }
         } else {
