@@ -179,29 +179,29 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
     // Nor does it give a height: the line the well stands in is as high as the well should be.
     let row = Row::new().least_height(LeastHeight::Points(WELL_HEIGHT)).show(ui, |ui, _| {
         Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(EDITOR_SIZE.x as u16))).show(ui, |ui, _| {
-        TimelineView::new("Automation", Bind::kept(), grid::format(), grid::tick(total))
-            .plain()
-            .sizing(Sizing::Fill)
-            .bar()
-            .fitted(Bind::kept().reset(true))
-            .divisions(divisions.clone())
-            .level_scale(&levels)
-            .follow(FollowMode::None, false, playhead)
-            .overlay(&overlay)
-            .id_salt(("autoedit", clip))
-            .show(ui, |ui, _| {
-                let _ = TimelineRuler::new("Bars", Bind::given(playhead.unwrap_or(Tick::ZERO))).hide_playhead(playhead.is_none()).show(ui);
-                let lane = ClipLane::new(&[])
-                    .track(CURVE_TRACK)
-                    .tool(TimelineTool::Selection)
-                    .line_tool(tool)
-                    .lines(&no_clip_line, Some(info.clone()))
-                    .label("Automation curve")
-                    .sizing(Sizing::Fill)
-                    .show(ui);
-                overlay.panes(lane.time_area, lane.time_area.left());
-                lane
-            })
+            TimelineView::new("Automation", Bind::kept(), grid::format(), grid::tick(total))
+                .plain()
+                .sizing(Sizing::Fill)
+                .bar()
+                .fitted(Bind::kept().reset(true))
+                .divisions(divisions.clone())
+                .level_scale(&levels)
+                .follow(FollowMode::None, false, playhead)
+                .overlay(&overlay)
+                .id_salt(("autoedit", clip))
+                .show(ui, |ui, _| {
+                    let _ = TimelineRuler::new("Bars", Bind::given(playhead.unwrap_or(Tick::ZERO))).hide_playhead(playhead.is_none()).show(ui);
+                    let lane = ClipLane::new(&[])
+                        .track(CURVE_TRACK)
+                        .tool(TimelineTool::Selection)
+                        .line_tool(tool)
+                        .lines(&no_clip_line, Some(info.clone()))
+                        .label("Automation curve")
+                        .sizing(Sizing::Fill)
+                        .show(ui);
+                    overlay.panes(lane.time_area, lane.time_area.left());
+                    lane
+                })
         })
     });
     let Some(lane) = row.inner.and_then(|well| well.inner).and_then(|shown| shown.inner) else { return };

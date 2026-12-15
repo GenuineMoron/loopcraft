@@ -212,10 +212,15 @@ fn header(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<String> {
 /// The row of tabs, each a glyph: a click shows its tab.
 fn tabs(app: &mut LoopcraftApp, ui: &mut Ui) {
     let shown = TABS.iter().position(|(tab, ..)| *tab == app.browser.tab).unwrap_or(0);
-    let out = TabStrip::new("Browser tabs").kind(TabKind::Icon).shown(shown).tooltip("The browser's views: click one to show it").automation_key("browser.tabs").show_items(ui, &Tabs, &mut |key, _| {
-        let Some(&(_, id, name, icon, hint)) = TABS.get(*key) else { return TabFace::new("") };
-        TabFace::new(name).icon(icon.id()).tooltip(hint).automation_key(format!("browser.tab.{id}"))
-    });
+    let out = TabStrip::new("Browser tabs")
+        .kind(TabKind::Icon)
+        .shown(shown)
+        .tooltip("The browser's views: click one to show it")
+        .automation_key("browser.tabs")
+        .show_items(ui, &Tabs, &mut |key, _| {
+            let Some(&(_, id, name, icon, hint)) = TABS.get(*key) else { return TabFace::new("") };
+            TabFace::new(name).icon(icon.id()).tooltip(hint).automation_key(format!("browser.tab.{id}"))
+        });
     // A click (or Space or Enter on the lead) selects a tab; the overflow menu picks one.
     let selected = out.response.events.iter().rev().find_map(|event| match event {
         CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => keys.last().copied(),

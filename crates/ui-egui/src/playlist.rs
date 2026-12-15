@@ -24,7 +24,8 @@ use craft::timeline::ui::{
 use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{
-    Bind, CollectionEvent, CollectionResponse, CommandSet, Commands as _, Entry, LeastWidth, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    Bind, CollectionEvent, CollectionResponse, CommandSet, Commands as _, Entry, LeastWidth, Props as _, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing,
 };
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuRow, menu_rows};

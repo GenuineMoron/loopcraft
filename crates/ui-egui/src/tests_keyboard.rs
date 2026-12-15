@@ -225,7 +225,11 @@ fn the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_
                     rig.h.event(Event::Key { key: probe, physical_key: Some(probe), pressed, repeat: false, modifiers: none });
                 }
                 rig.frames(8);
-                eprintln!("DIAG the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_only_on_it: probe {probe:?} steps {b} -> {} notes {:?}", steps(&rig), notes(&rig));
+                eprintln!(
+                    "DIAG the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_only_on_it: probe {probe:?} steps {b} -> {} notes {:?}",
+                    steps(&rig),
+                    notes(&rig)
+                );
             }
         }
         assert_eq!(steps(&rig), before + 1, "{key:?} is one undo step");
