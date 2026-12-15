@@ -308,11 +308,10 @@ impl Desk {
         if let Panel::Plugin(_) = panel
             && !self.is_floating(panel)
         {
-            // Only the corner matters: the editor's window is its body's size (`PanelSpec::float_fits_content`). The
-            // layout takes a floating rect only with a size, so it gets the least one.
+            // Only the corner matters: the editor's window is its body's size (`PanelSpec::float_fits_content`).
             let n = self.workspace.layout().floating.len() as f32;
             let at = home_room(self, room).center() - EDITOR_CENTRE + vec2(EDITOR_STEP, EDITOR_STEP) * n;
-            self.apply([Action::move_panel(panel, Target::float(Rect::from_min_size(at, egui::Vec2::splat(1.0))))]);
+            self.apply([Action::move_panel(panel, Target::float(Rect::from_min_size(at, egui::Vec2::ZERO)))]);
         }
     }
 
