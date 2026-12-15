@@ -57,9 +57,25 @@ pub struct State {
     /// The insert the strip row scrolls into view when it is next shown: the mixer asks once, where it changes the
     /// selected insert, so the strips otherwise stay where the user scrolls them.
     reveal: Option<usize>,
+    /// Whether the strip row, when it last ran, was still bringing the strip it was asked for into view
+    /// (`StripRowOutput::revealing`).
+    revealing: bool,
 }
 
 impl State {
+    /// Asks the strip row to bring insert `i` into view when it next runs, as a click by key on one of
+    /// its controls needs (`control.rs`).
+    pub(crate) fn reveal(&mut self, i: usize) {
+        self.reveal = Some(i);
+    }
+
+    /// Whether a strip asked for is still on its way into view: the strip row took the ask and has not
+    /// run the strip in view yet. An ask the row has not taken (the mixer has not run since) is nothing
+    /// to wait for.
+    pub(crate) fn revealing(&self) -> bool {
+        self.reveal.is_none() && self.revealing
+    }
+
     /// Takes this frame's meter levels into the peaks held.
     pub(crate) fn hold(&mut self, meters: &[[f32; 2]]) {
         self.held.resize(meters.len(), 0.0);
@@ -212,17 +228,22 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let selected = app.session.insert;
     // The ask stays through a sizing run, which registers no reveal: the real run asks the strip row.
-    let reveal = if ui.is_sizing_pass() { app.mixer.reveal } else { app.mixer.reveal.take() };
+    let sizing = ui.is_sizing_pass();
+    let reveal = if sizing { app.mixer.reveal } else { app.mixer.reveal.take() };
     let mut search = std::mem::take(&mut app.mixer.search);
     let acts = RefCell::new(Vec::new());
     let layout = app.session.view.mixer_layout;
     let desk = Desk { project: &project, selected, channel: app.session.channel, held: &app.mixer.held, meters: &app.meters, layout, acts: &acts };
+    let mut revealing = None;
     widgets::built_apart(|| Row::new().sizing(Sizing::Fill).gap(Gap::None)).show(ui, |ui, _| {
         #[cfg(test)]
         crate::tests_stack::diag_probe("mixer row body");
-        strips(ui, &desk, reveal);
+        revealing = Some(strips(ui, &desk, reveal));
         effects(ui, &desk, layout, &mut search);
     });
+    if !sizing && let Some(revealing) = revealing {
+        app.mixer.revealing = revealing;
+    }
     app.mixer.search = search;
     apply(app, acts.into_inner());
 }
@@ -275,13 +296,14 @@ fn routes_of(project: &Project, from: usize) -> Vec<StripRoute> {
     sends.chain(master).collect()
 }
 
-fn strips(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>) {
+/// The strip row, scrolling insert `reveal` into view: whether it is still on its way there.
+fn strips(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>) -> bool {
     let ids: Vec<u64> = (0..desk.project.mixer.len()).map(strip_id).collect();
     let mut row = StripRow::new("Mixer").automation_key("mixer").fixed(1).routes(routes_of(desk.project, desk.selected));
     if let Some(selected) = reveal {
         row = row.reveal(strip_id(selected));
     }
-    row.show(ui, &ids, |ui, i| strip(ui, desk, i));
+    row.show(ui, &ids, |ui, i| strip(ui, desk, i)).revealing
 }
 
 /// A drop of the browser's payload on a strip: an effect joins the track's chain. The target

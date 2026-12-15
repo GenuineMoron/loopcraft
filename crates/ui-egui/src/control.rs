@@ -113,6 +113,9 @@ enum Reveal {
     Menu(String),
     /// A row of one of the [`LIST_ROWS`] lists: the list scrolls to it ([`Control::revealing`]).
     Row,
+    /// A control of mixer strip `n` (`mixer.<n>.…`) scrolled out of the strip row: the row scrolls to it
+    /// (`mixer::State::reveal`), and the request waits while it is on its way (`mixer::State::revealing`).
+    Strip(usize),
 }
 
 impl Reveal {
@@ -122,6 +125,10 @@ impl Reveal {
         if let Some(rest) = key.strip_prefix("menu.") {
             let (name, _) = rest.split_once('.')?;
             return Some(Reveal::Menu(format!("menu.{name}")));
+        }
+        if let Some(rest) = key.strip_prefix("mixer.") {
+            let (n, _) = rest.split_once('.')?;
+            return n.parse().ok().map(Reveal::Strip);
         }
         let row = key.rsplit('.').next().is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
         (row && LIST_ROWS.iter().any(|prefix| key.starts_with(prefix))).then_some(Reveal::Row)
@@ -147,7 +154,7 @@ fn needs_reveal(request: &ControlRequest, host: &WindowHost) -> Option<Reveal> {
     }
     match Reveal::of(&key)? {
         Reveal::Menu(title) => (!tree.find_key(&title).is_empty()).then_some(Reveal::Menu(title)),
-        Reveal::Row => Some(Reveal::Row),
+        reveal @ (Reveal::Row | Reveal::Strip(_)) => Some(reveal),
     }
 }
 
@@ -350,7 +357,8 @@ impl LoopcraftApp {
     ///
     /// A request whose control must first be revealed waits in `held`, and nothing behind it runs
     /// meanwhile. It runs at the first later call that finds no injected input still queued: a list
-    /// row a pass later (the list scrolled to it in the pass that held it), a menu entry once the
+    /// row a pass later (the list scrolled to it in the pass that held it), a mixer strip's control
+    /// once the strip row no longer reports it on its way into view, a menu entry once the
     /// click on its title, which starts in the next pass, has been applied. Each call takes only
     /// the requests that arrived since the one before, so a frame that runs a second pass applies
     /// nothing twice; the second pass only counts as the pass a held request waits.
@@ -363,7 +371,8 @@ impl LoopcraftApp {
         control.channel.poll_held(&self.dialogs);
         control.channel.poll_access_trees(ctx);
         if let Some(request) = control.held.take() {
-            if host.injected_idle() {
+            let strip = matches!(NodeTarget::from_params(&request.params), Ok(Some(NodeTarget::Key(key))) if matches!(Reveal::of(&key), Some(Reveal::Strip(_))));
+            if host.injected_idle() && !(strip && self.mixer.revealing()) {
                 let reply = self.answer(&request, &host, ctx, &mut control);
                 control.channel.settle(request, reply, None, settle);
             } else {
@@ -377,6 +386,10 @@ impl LoopcraftApp {
             let held = match &reveal {
                 Some(Reveal::Menu(title)) => matches!(input_reply("ui.click", &json!({"id": title}), &host), Some(Reply::AfterInput)),
                 Some(Reveal::Row) => true,
+                Some(Reveal::Strip(n)) => {
+                    self.mixer.reveal(*n);
+                    true
+                }
                 None => false,
             };
             if held {
