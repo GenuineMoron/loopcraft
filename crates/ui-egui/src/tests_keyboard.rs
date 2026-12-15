@@ -69,11 +69,6 @@ fn notes(rig: &Rig) -> Vec<(u32, u8, u32)> {
     notes
 }
 
-/// The text the hint well shows this frame.
-fn hint(rig: &Rig) -> String {
-    rig.app().hint(&rig.h.ctx)
-}
-
 #[test]
 fn the_rack_and_the_mixer_are_grids_and_a_row_is_two_tab_stops() {
     let mut rig = rig();
@@ -211,27 +206,6 @@ fn the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_
     for (modifiers, key) in [(none, Key::Insert), (none, Key::Equals), (alt, Key::ArrowRight), (none, Key::Delete)] {
         let before = steps(&rig);
         press(&mut rig, modifiers, key);
-        eprintln!(
-            "DIAG the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_only_on_it: {key:?} steps {before} -> {} status {:?} notes {:?} focus {:?}",
-            steps(&rig),
-            rig.app().status,
-            notes(&rig),
-            rig.focused()
-        );
-        if key == Key::Equals {
-            for probe in [Key::Equals, Key::Minus] {
-                let b = steps(&rig);
-                for pressed in [true, false] {
-                    rig.h.event(Event::Key { key: probe, physical_key: Some(probe), pressed, repeat: false, modifiers: none });
-                }
-                rig.frames(8);
-                eprintln!(
-                    "DIAG the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_only_on_it: probe {probe:?} steps {b} -> {} notes {:?}",
-                    steps(&rig),
-                    notes(&rig)
-                );
-            }
-        }
         assert_eq!(steps(&rig), before + 1, "{key:?} is one undo step");
     }
     assert!(notes(&rig).is_empty(), "written, lengthened, moved and deleted");
@@ -330,7 +304,7 @@ fn read_outs_are_told_small_controls_answer_around_their_drawing_and_an_automati
     // While the pointer rests on a read-out, the hint well names it.
     rig.h.event(Event::PointerMoved(rig.rect("performance.voices").center()));
     rig.frames(3);
-    assert!(hint(&rig).starts_with("Voices"), "{}", hint(&rig));
+    assert!(rig.rendered_hint().starts_with("Voices"), "{}", rig.rendered_hint());
     rig.run("view.performanceMonitor", json!({}));
 
     // Nothing in a rack row answers where its neighbour does.
@@ -347,7 +321,7 @@ fn read_outs_are_told_small_controls_answer_around_their_drawing_and_an_automati
     let mut hover = |clip: usize| {
         rig.h.event(Event::PointerMoved(rig.rect(&format!("playlist.clip.{clip}")).center()));
         rig.frames(3);
-        hint(&rig)
+        rig.rendered_hint()
     };
     let (drawn_in, drawn) = (hover(curve), hover(pattern));
     assert!(!drawn_in.is_empty() && drawn_in != drawn, "automation clip: {drawn_in:?}, pattern clip: {drawn:?}");

@@ -976,8 +976,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let raw: Vec<String> = ui.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { .. } | egui::Event::Text(_))).map(|e| format!("{e:?}")).collect());
         if !raw.is_empty() {
             eprintln!(
-                "DIAG the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_only_on_it: pass events {raw:?} unclaimed {} keyed {keyed:?} sizing {}",
+                "DIAG the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_only_on_it: pass events {raw:?} unclaimed {} keyed {keyed:?} holds {:?} sizing {}",
                 craft::ui::runtime::keys::unclaimed_events(ui.ctx()).len(),
+                [craft::keymap::Key::Equals, craft::keymap::Key::Insert, craft::keymap::Key::Delete].map(|k| craft::ui::runtime::keys::focus_holds(ui.ctx(), craft::keymap::Chord::plain(k))),
                 ui.is_sizing_pass()
             );
         }
