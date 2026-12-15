@@ -8,13 +8,14 @@
 use std::fmt::Display;
 
 use craft::ui::buttons::Button;
-use craft::ui::choice::{Segmented, Switch, SwitchLook};
-use craft::ui::contract::{Bind, BodyCx, Entry, Props as _, Show as _, ShowContainer as _, SideLabel};
+use craft::ui::choice::{Segmented, SegmentedLook, Switch, SwitchLook};
+use craft::ui::contract::{Bind, BodyCx, Entry, LabelScheme, LeastWidth, Pad, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::{Shade, Text};
-use craft::ui::form::FieldGroup;
-use craft::ui::layout_components::Row;
+use craft::ui::form::{Field, FieldGroup};
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::pickers::Select;
 use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::style::SurfaceKind;
 use craft::ui::text::TextField;
 use egui::Ui;
 use loopcraft_engine::composer::{self, Harmony, PROGRESSIONS, RiffParams};
@@ -63,12 +64,24 @@ fn buttons(go: (&'static str, &'static str), leave: (&'static str, &'static str)
     ]
 }
 
+/// A generator's settings: labels in their own column at the rows' start, each control filling the column after it,
+/// a column a dialog's width wide (the window takes its size from its content, so the equal cells have room).
+fn form(name: &'static str) -> FieldGroup {
+    FieldGroup::new(name).labels(LabelScheme::Inspector).sizing(Sizing::RoleWidth(LeastWidth::Dialog))
+}
+
+/// The sunken inset a generator's settings stand in, over the window's footer.
+fn inset(ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
+    Stack::new().surface(SurfaceKind::Sunken).pad(Pad::Control).show(ui, |ui, _| body(ui));
+}
+
 /// A section's heading. With `dice` (a key and a hint) it has a button that throws them:
 /// returns whether that was clicked. The button is `<prefix>.<key>`.
 fn section(ui: &mut Ui, prefix: &str, name: &str, dice: Option<(&str, &'static str)>) -> bool {
     let mut thrown = false;
-    Row::new().show(ui, |ui, _| {
-        Text::new(name.to_uppercase()).shade(Shade::Muted).show(ui);
+    // The dice stand at the heading's end, the name taking the room before them.
+    Row::new().fill_width().show(ui, |ui, _| {
+        Text::new(name.to_uppercase()).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
         if let Some((key, hint)) = dice {
             thrown = Button::new("Throw dice").automation_key(format!("{prefix}.{key}")).tooltip(hint).show(ui).clicked();
         }
@@ -92,7 +105,11 @@ where
 {
     let entries: Vec<Entry<T>> = choices.iter().map(|(choice, name)| Entry::new(*choice, *name).key(choice.to_string())).collect();
     let before = *value;
-    let row = Segmented::new(caption, Bind::bound(&mut *value), &entries).automation_key(format!("{prefix}.{key}")).tooltip(hint);
+    let row = Segmented::new(caption, Bind::bound(&mut *value), &entries)
+        .look(SegmentedLook::Buttons)
+        .sizing(Sizing::FillWidth)
+        .automation_key(format!("{prefix}.{key}"))
+        .tooltip(hint);
     cx.labelled(ui, key, caption.into(), SideLabel::new(), row);
     *value != before
 }
@@ -138,12 +155,9 @@ fn harmony(ui: &mut Ui, cx: &mut BodyCx<'_>, prefix: &str, h: &mut Harmony, seed
         *seed = composer::roll(*seed);
         h.progression = composer::thrown(*seed).to_string();
     }
-    let keys: Vec<Entry<usize>> = NOTE_NAMES.iter().enumerate().map(|(n, name)| Entry::new(n, *name).key(n.to_string())).collect();
-    if let Some(root) = choose(ui, cx, (prefix, "root"), "Key", (keys, Some(usize::from(h.root)), String::new()), "The note the scale starts on")
-        .and_then(|n| u8::try_from(n).ok())
-    {
-        h.root = root;
-    }
+    // The key is a row of the twelve notes, as the other choices are.
+    let keys: Vec<(u8, &'static str)> = (0..).zip(NOTE_NAMES).collect();
+    pick(ui, cx, (prefix, "root"), "Key", &mut h.root, &keys, "The note the scale starts on");
     let scales: Vec<Entry<usize>> = SCALES.iter().enumerate().map(|(n, scale)| Entry::new(n, title(scale.0)).key(scale.0)).collect();
     let current = SCALES.iter().position(|scale| scale.0 == h.scale);
     let picked = choose(ui, cx, (prefix, "scale"), "Scale", (scales, current, title(&h.scale)), "Every note written is in this scale");
@@ -186,7 +200,9 @@ fn chords(app: &mut LoopcraftApp, ui: &mut Ui) {
         })
         .buttons(buttons(("Write", "Write the chords, as one step to undo"), ("Close", "Close without writing")))
         .show(ui, |ui, _| {
-            FieldGroup::new("Chord progression").show(ui, |ui, cx| harmony(ui, cx, "chords", &mut h, None));
+            inset(ui, |ui| {
+                form("Chord progression").show(ui, |ui, cx| harmony(ui, cx, "chords", &mut h, None));
+            });
         });
     let done = answer(shown.output.picked, shown.output.closed.is_some() || !open);
     // A progression that cannot be written keeps the window open on the reason (in the status).
@@ -213,13 +229,22 @@ fn riff_rows(ui: &mut Ui, cx: &mut BodyCx<'_>, p: &mut RiffParams) {
     pick(ui, cx, ("riff", "gate"), "Gate", &mut p.gate, &gates, "How much of its step a note sounds for");
 
     section(ui, "riff", "Mirror", None);
-    for (key, name, on, hint) in [
-        ("flipTime", "Flip in time", &mut p.flip_time, "Plays the riff backwards"),
-        ("flipPitch", "Flip in pitch", &mut p.flip_pitch, "Turns the riff upside down, within the scale"),
-    ] {
-        let lamp = Switch::new(Bind::bound(on)).look(SwitchLook::Lamp).automation_key(format!("riff.{key}")).tooltip(hint);
-        cx.labelled(ui, key, name.into(), SideLabel::new(), lamp);
-    }
+    // One Flip row: two lamps side by side, each with its caption after it.
+    let (flip_time, flip_pitch) = (&mut p.flip_time, &mut p.flip_pitch);
+    Field::new("Flip").show(ui, |ui, _| {
+        Row::new().fill_width().show(ui, |ui, _| {
+            for (key, name, on, hint) in [
+                ("flipTime", "In time", &mut *flip_time, "Plays the riff backwards"),
+                ("flipPitch", "In pitch", &mut *flip_pitch, "Turns the riff upside down, within the scale"),
+            ] {
+                Row::new().fill_width().show(ui, |ui, _| {
+                    let lamp = Switch::new(Bind::bound(on)).look(SwitchLook::FieldLamp).label(format!("Flip {}", name.to_lowercase()));
+                    lamp.automation_key(format!("riff.{key}")).tooltip(hint).show(ui);
+                    Text::new(name).show(ui);
+                });
+            }
+        });
+    });
 
     if section(ui, "riff", "Levels", Some(("dice.levels", "Throws other velocities"))) {
         p.level_seed = composer::roll(p.level_seed);
@@ -249,10 +274,12 @@ fn riff(app: &mut LoopcraftApp, ui: &mut Ui) {
         })
         .buttons(buttons(("Accept", "Keep the riff: one step to undo"), ("Cancel", "Take the riff back out and close")))
         .show(ui, |ui, _| {
-            Row::new().show(ui, |ui, _| {
-                let RiffParams { harmony: h, seed, .. } = &mut p;
-                FieldGroup::new("Progression").show(ui, |ui, cx| harmony(ui, cx, "riff", h, Some(&mut *seed)));
-                FieldGroup::new("Riff").show(ui, |ui, cx| riff_rows(ui, cx, &mut p));
+            inset(ui, |ui| {
+                Row::new().show(ui, |ui, _| {
+                    let RiffParams { harmony: h, seed, .. } = &mut p;
+                    form("Progression").show(ui, |ui, cx| harmony(ui, cx, "riff", h, Some(&mut *seed)));
+                    form("Riff").show(ui, |ui, cx| riff_rows(ui, cx, &mut p));
+                });
             });
         });
     let done = answer(sat.output.picked, sat.output.closed.is_some() || !open);
