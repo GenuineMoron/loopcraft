@@ -429,16 +429,6 @@ fn master_pitch(app: &mut LoopcraftApp, ui: &mut Ui) {
         .tooltip(format!("Master pitch: {reading}. Drag to tune every instrument (audio clips keep theirs), double-click to reset"))
         .automation_key(ID)
         .show(ui);
-    if ui.input(|input| input.pointer.any_down() || input.pointer.any_released()) {
-        eprintln!(
-            "DIAG the_master_pitch_knob_tunes_by_drag_and_resets_on_a_double_click: rect {:?} pointer {:?} down {} events {} steps {:?}",
-            out.response.rect,
-            ui.ctx().pointer_latest_pos(),
-            ui.input(|input| input.pointer.any_down()),
-            out.events.iter().count(),
-            gesture::steps(&out.events, ID)
-        );
-    }
     for (to, key) in gesture::steps(&out.events, ID) {
         let cents = ((to as f32 * 2.0 - 1.0) * MASTER_PITCH).round();
         app.exec(ID, keyed(json!({"cents": cents}), key));

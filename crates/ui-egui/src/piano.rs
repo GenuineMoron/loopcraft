@@ -969,6 +969,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         while let Some((command, _)) = cx.take_command::<GridCommand>() {
             keyed.push(command);
         }
+        let raw: Vec<String> = ui.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { .. } | egui::Event::Text(_))).map(|e| format!("{e:?}")).collect());
+        if !raw.is_empty() {
+            eprintln!(
+                "DIAG the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_only_on_it: pass events {raw:?} unclaimed {} keyed {keyed:?} sizing {}",
+                craft::ui::runtime::keys::unclaimed_events(ui.ctx()).len(),
+                ui.is_sizing_pass()
+            );
+        }
         while let Some((command, taken)) = cx.take_command::<EditCommands>() {
             match command {
                 EditCommands::SelectAll => fired.push(Pick::SelectAll),
