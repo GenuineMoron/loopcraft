@@ -518,13 +518,11 @@ fn follow_view(app: &mut LoopcraftApp, room: Rect) {
             app.desk.apply(action);
         }
     }
-    let targets = app.plugin_windows.clone();
-    for target in targets {
-        if plugin::title(app, target).is_none() {
-            app.plugin_windows.retain(|open| *open != target);
-        } else {
-            app.desk.open(Panel::Plugin(target), room);
-        }
+    // A command that ran earlier in this frame's passes (a mixer track moved from its menu) may have moved or removed an
+    // editor's plugin: each editor follows it first, or closes with it, before its panel opens.
+    plugin::follow_windows(app);
+    for target in app.plugin_windows.clone() {
+        app.desk.open(Panel::Plugin(target), room);
     }
     let gone: Vec<Panel> = app
         .desk
@@ -588,8 +586,7 @@ fn write_back(app: &mut LoopcraftApp, before: &[(Panel, bool, Option<(Rect, bool
         }
     }
     let layout = app.desk.workspace.layout();
-    let closed: Vec<Panel> = opened_before.iter().filter(|panel| !layout.contains(panel)).copied().collect();
-    app.plugin_windows.retain(|target| !closed.contains(&Panel::Plugin(*target)));
+    let closed: Vec<Panel> = opened_before.iter().filter(|panel| !layout.contains(panel)).copied().collect();    app.plugin_windows.retain(|target| !closed.contains(&Panel::Plugin(*target)));
 }
 
 /// View ▸ Close all unfocused windows: every floating window goes but the one in front (`front`,
