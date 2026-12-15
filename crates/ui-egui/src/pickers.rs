@@ -336,7 +336,7 @@ fn overlay(app: &mut LoopcraftApp, ui: &mut Ui) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::rig::Rig;
     use crate::{Panel, PluginTarget};
@@ -351,28 +351,65 @@ mod tests {
         Rig::with(session, 0.25)
     }
 
-    #[test]
-    fn an_installed_plugin_is_picked_like_a_built_in_one_and_its_window_offers_its_editor() {
+    /// The installed plugins the tests see, the same in each (they share the list): Keys first,
+    /// then more pads than a menu has room for.
+    pub(crate) fn installed() {
         use loopcraft_engine::hosting::{Found, set_installed};
-        let keys = Found {
+        let found = |n: usize, name: String| Found {
             format: loopcraft_project::Format::Clap,
-            path: "c:/plugins/maker.clap".into(),
-            id: "maker.keys".into(),
-            name: "Keys".into(),
+            path: format!("c:/plugins/maker{n}.clap"),
+            id: format!("maker.{n}"),
+            name,
             vendor: "Maker".into(),
             instrument: true,
         };
+<<<<<<< HEAD
         set_installed(vec![keys]);
         let mut rig = rig();
         rig.run("view.pluginPicker", json!({"search": "keys"}));
         rig.click("picker.installed.0");
         let session = &rig.app().session;
+=======
+        set_installed(std::iter::once(found(0, "Keys".into())).chain((1..60).map(|n| found(n, format!("Pad {n}")))).collect());
+    }
+
+    #[test]
+    fn an_installed_plugin_is_picked_like_a_built_in_one_and_its_window_offers_its_editor() {
+        installed();
+        let mut h = harness();
+        run(&mut h, "view.pluginPicker", json!({"search": "keys"}));
+        click(&mut h, "picker.installed.0");
+        let session = &h.state().session;
+>>>>>>> 0af1bfcd1e28567f1970bfdafb92eea58a83d032
         let added = session.project.channels.last().unwrap();
         assert_eq!((added.plugin.kind, added.plugin.name(), session.view.tools.picker), (PluginKind::HostedInstrument, "Keys", None));
         // Its window opened on what it is; this build loads no plugins, and says so when asked for the editor.
         let editor = rig.keys("plugin.").into_iter().find(|key| key.ends_with(".editor")).unwrap();
         rig.click(&editor);
         assert!(rig.app().status.contains("not loaded"), "{}", rig.app().status);
+    }
+
+    #[test]
+    fn the_add_menus_offer_installed_instruments() {
+        installed();
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut rig = crate::rig::Rig::with(session, 0.25);
+        // The last of a list longer than the menu has room for lies past its end, and is scrolled
+        // to before it is clicked.
+        for (menu, entry, name) in [("rack.add", "rack.add.menu.installed.0", "Keys"), ("menu.add", "menu.add.installed.59", "Pad 59")] {
+            let channels = rig.app().session.project.channels.len();
+            rig.click(menu);
+            if name == "Pad 59" {
+                let (first, last) = (rig.rect("menu.add.installed.0"), rig.rect(entry));
+                assert!(last.top() - first.top() > 320.0, "the list runs past the menu's room");
+            }
+            rig.click(entry);
+            let project = &rig.app().session.project;
+            let added = project.channels.last().unwrap();
+            assert_eq!((project.channels.len(), added.plugin.kind, added.plugin.name()), (channels + 1, PluginKind::HostedInstrument, name), "{menu}");
+            rig.key("Escape");
+        }
     }
 
     #[test]

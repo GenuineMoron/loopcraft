@@ -195,6 +195,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             ("len", "Length (ticks)", Input::Number(1.0, TICKS, 24.0, 6.0)),
             ("muted", "Muted", Input::Maybe),
             ("slide", "Slide", Input::Maybe),
+            ("porta", "Portamento", Input::Maybe),
         ],
     },
     Tool {
@@ -212,6 +213,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             ("len", "Length (ticks)", Input::Number(-TICKS, TICKS, 0.0, 6.0)),
             ("muted", "Muted", Input::Maybe),
             ("slide", "Slide", Input::Maybe),
+            ("porta", "Portamento", Input::Maybe),
         ],
     },
 ];
