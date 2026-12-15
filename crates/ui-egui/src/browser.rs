@@ -212,7 +212,7 @@ fn header(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<String> {
 /// The row of tabs, each a glyph: a click shows its tab.
 fn tabs(app: &mut LoopcraftApp, ui: &mut Ui) {
     let shown = TABS.iter().position(|(tab, ..)| *tab == app.browser.tab).unwrap_or(0);
-    let out = TabStrip::new("Browser tabs").kind(TabKind::Icon).shown(shown).automation_key("browser.tabs").show_items(ui, &Tabs, &mut |key, _| {
+    let out = TabStrip::new("Browser tabs").kind(TabKind::Icon).shown(shown).tooltip("The browser's views: click one to show it").automation_key("browser.tabs").show_items(ui, &Tabs, &mut |key, _| {
         let Some(&(_, id, name, icon, hint)) = TABS.get(*key) else { return TabFace::new("") };
         TabFace::new(name).icon(icon.id()).tooltip(hint).automation_key(format!("browser.tab.{id}"))
     });
@@ -411,6 +411,7 @@ fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, reveal: Option<St
         .keyboard_lead(Bind::bound(&mut app.browser.cursor))
         .drag_payload(move |drag: &ListDrag<String>| carried.iter().find(|(id, _)| *id == drag.grabbed).map(|(_, payload)| payload.clone()))
         .sizing(Sizing::Fill)
+        .tooltip("Click a row to open it or use it, drag it onto a channel, the playlist or a mixer track; right-click it for more")
         .automation_key("browser.tree");
     if let Some(key) = reveal {
         list = list.reveal(key);

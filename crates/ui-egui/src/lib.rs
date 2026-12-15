@@ -12,7 +12,7 @@ use craft::ui::contract::Tracked;
 use craft::ui::runtime::commands::{AppCatalog, CommandInput, CommandSet as _, CommandState, CommandStates, FirePhase, PlayedKeys, WindowCommand};
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::FrameInput;
-use craft::ui::shell::{AppShell, embed};
+use craft::ui::shell::{AppShell, Slot, SlotSize, embed, slots};
 use loopcraft_engine::views::Layout;
 use loopcraft_engine::{COMMANDS, Held, Session, Snapshot, prefs, recopts::LeadIn};
 use loopcraft_project::STEP;
@@ -1407,9 +1407,11 @@ impl LoopcraftApp {
         self.typing_keyboard(ui.ctx());
         let chrome = self.chrome;
         let shell = widgets::built_apart(|| {
+            // The desk is two rows: both its slots are as tall as the bar, where the slots' defaults
+            // are one bar's height and would cut the second row off.
             AppShell::new(WindowKey::main())
-                .title_bar_if(
-                    chrome,
+                .title(
+                    Slot::new(slots::TITLE).visible(chrome).reveal_if(chrome).size(SlotSize::Content),
                     |_| None,
                     |ui, _, app: &mut LoopcraftApp| {
                         #[cfg(test)]
@@ -1417,7 +1419,11 @@ impl LoopcraftApp {
                         desk::desk_bar(app, ui)
                     },
                 )
-                .options_bar(!chrome, |_| None, |ui, _, app: &mut LoopcraftApp| desk::desk_bar(app, ui))
+                .top(
+                    Slot::new(slots::OPTIONS).visible(!chrome).reveal().label("Options").size(SlotSize::Content),
+                    |_| None,
+                    |ui, _, app: &mut LoopcraftApp| desk::desk_bar(app, ui),
+                )
                 .body(|ui, _, app: &mut LoopcraftApp| {
                     #[cfg(test)]
                     tests_stack::diag_probe("shell body");
