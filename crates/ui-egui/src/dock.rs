@@ -68,6 +68,9 @@ pub(crate) struct Desk {
     /// shown tells covered from in front, so the area raises it in the pass after, which the pass
     /// that found it requests at once (`DockArea::raise`).
     raise: Option<Panel>,
+    /// Where each plugin editor's body last showed: a window that fits its content has no size of its own in the
+    /// layout, so View ▸ Align all channel editors measures the editors by their bodies.
+    editor_bodies: Vec<(Panel, Rect)>,
 }
 
 impl Desk {
@@ -623,7 +626,16 @@ fn align_editors(app: &mut LoopcraftApp, room: Rect, gap: f32) {
         .iter()
         .filter_map(|target| {
             let panel = Panel::Plugin(*target);
-            layout.floating.iter().find(|window| window.contains(&panel)).map(|window| (panel, window.rect.size()))
+            let window = layout.floating.iter().find(|window| window.contains(&panel))?;
+            // The window is its body and the frame about it: the title row above, the body's inset at the sides and foot.
+            let size = match app.desk.editor_bodies.iter().find(|(shown, _)| *shown == panel) {
+                Some((_, body)) => {
+                    let inset = (body.left() - window.rect.left()).max(0.0);
+                    vec2(body.width() + 2.0 * inset, (body.bottom() - window.rect.top()).max(0.0) + inset)
+                }
+                None => window.rect.size(),
+            };
+            Some((panel, size))
         })
         .collect();
     let cell = editors.iter().fold(egui::Vec2::ZERO, |cell, (_, size)| cell.max(*size)) + vec2(gap, gap);
@@ -725,7 +737,13 @@ impl DockPanels<Panel> for Bodies<'_> {
                 app.desk.browser_column = (!app.desk.is_floating(Panel::Browser)).then(|| ui.max_rect());
                 shown_apart(ui, &mut |ui| browser::show(app, ui));
             }
-            Panel::Plugin(target) => shown_apart(ui, &mut |ui| plugin::editor_body(app, ui, target)),
+            Panel::Plugin(target) => {
+                shown_apart(ui, &mut |ui| plugin::editor_body(app, ui, target));
+                let body = ui.min_rect();
+                let bodies = &mut app.desk.editor_bodies;
+                bodies.retain(|(panel, _)| *panel != Panel::Plugin(target));
+                bodies.push((Panel::Plugin(target), body));
+            }
         }
     }
 

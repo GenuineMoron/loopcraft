@@ -395,8 +395,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let body = Stack::new().fill().show(ui, |ui, _| {
         #[cfg(test)]
         crate::tests_stack::diag_probe("rack stack body");
-        // The rows scroll; the footer stays at the panel's foot, in reach however short the window.
-        let rows = Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+        // The rows scroll both ways (a long row of steps is reached sideways, and steps out of sight are not described);
+        // the footer stays at the panel's foot, in reach however short the window.
+        let rows = Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
             let mut acts = Vec::new();
             let grid = RackGrid::new().show(ui, |ui, _| {
                 #[cfg(test)]
