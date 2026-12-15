@@ -784,6 +784,7 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
             .show(ui);
         Select::new("Stamp", Bind::bound(&mut piano.stamp), &stamps)
             .automation_key("piano.stamp")
+            .lists_every_option()
             .tooltip("Stamp: the draw tool lays down this chord, or a run up the highlighted scale, from the key you click")
             .show(ui);
         let opener =
