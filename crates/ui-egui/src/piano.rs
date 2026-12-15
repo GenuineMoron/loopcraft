@@ -22,13 +22,13 @@ use craft::keymap::Mods;
 use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::{RangeGrab, RulerSpan, TimeAxis, TimeKeys, TimeMark, TimeMarkLook, TimelineRuler, TimelineView, time_axis};
 use craft::timeline::{FollowMode, SnapTargets, TimeDivisions, TimeView, snap_floor};
+use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{
     Bind, CommandSet, Commands as _, DropMark, DropOperation, DropTarget, DropZone, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger,
 };
 use craft::ui::display::Text;
-use craft::ui::bars::{Bar, BarKind};
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuRow, menu_rows};
 use craft::ui::pickers::Select;
