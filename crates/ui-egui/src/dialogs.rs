@@ -15,7 +15,7 @@ use craft::ui::dialog::{
     CloseAnswer, CloseScope, DialogId, DialogResult, DialogStack, HostedUnsavedChangesDialog, PromptChoice, RecoveredDocument, RecoveryAnswer, RecoveryDialog,
     StackDialog, StandardPrompt, UnsavedChangesDialog, dialog_id,
 };
-use craft::ui::patterns::form_dialogs::{AboutInfo, AboutLink, Contributor, Credits, FormDialog, HostedAbout, ModelCredit};
+use craft::ui::patterns::form_dialogs::{AboutColumn, AboutInfo, AboutLayout, AboutLink, Contributor, Credits, FormDialog, HostedAbout, ModelCredit};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
@@ -342,7 +342,8 @@ fn sync_about(app: &mut LoopcraftApp) {
         let info = AboutInfo::new(
             "LoopCraft",
             "Beats, patterns and songs. Free and open source, written from scratch in Rust by the ArtCraft team and community.",
-            format!("Version {}", env!("CARGO_PKG_VERSION")),
+            // The dialog words the line ("Version {version}"): the number alone.
+            env!("CARGO_PKG_VERSION"),
         )
         .links(links)
         .built_with("MIT OR Apache-2.0. The lettering is Roboto Condensed (SIL OFL 1.1).");
@@ -350,7 +351,9 @@ fn sync_about(app: &mut LoopcraftApp) {
         let diagnostics = FooterButton::new("Copy diagnostics", DialogRole::Other)
             .key("diagnostics")
             .tooltip("Copies the version, the system and the state of the audio engine, for a bug report");
-        app.dialogs.open(HostedAbout::new(info, credits()).modeless().action(diagnostics));
+        // Production's About is one centred column: the name, the version, the blurb, the links one to a line, the licence.
+        let about = HostedAbout::new(info, credits()).layout(AboutLayout::Column).column(AboutColumn::Centred);
+        app.dialogs.open(about.modeless().action(diagnostics));
     } else if !app.session.view.about
         && open
         && let Some(id) = app.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some("help.about")).map(|d| d.id)

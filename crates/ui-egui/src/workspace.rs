@@ -133,15 +133,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     }
 
-    if app.session.view.settings.is_some() {
-        let mut open = true;
-        let window = widgets::tool_window("settings", "Settings", &mut open).first_place(middle, Align2::CENTER_CENTER);
-        let shown = window.show(ui, |ui, _| settings::body(app, ui));
-        open &= !app.escaped(ui.ctx(), shown.output.response.id);
-        if !open {
-            app.session.view.settings = None;
-        }
-    }
+    settings::show(app, ui, middle);
 
     if app.session.view.remote_control {
         let mut open = true;

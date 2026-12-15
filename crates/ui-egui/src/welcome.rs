@@ -11,8 +11,9 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::sync::Arc;
 
-use craft::behavior::{ColumnWidth, keyed};
-use craft::ui::choice::Switch;
+use craft::behavior::{ColumnWidth, Selection, keyed};
+use craft::theme::variant::Tone;
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Gap, LeastWidth, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
@@ -31,6 +32,8 @@ use crate::LoopcraftApp;
 const COLUMNS: [(&str, &str, f32); 3] = [("start", "START", 0.26), ("recent", "RECENT", 0.36), ("learn", "LEARN", 0.38)];
 /// The columns' widths, from their shares in [`COLUMNS`].
 static GRID: [ColumnWidth; 3] = [ColumnWidth::fill(COLUMNS[0].2), ColumnWidth::fill(COLUMNS[1].2), ColumnWidth::fill(COLUMNS[2].2)];
+/// The heading row: the name at the start of the window, the version at its end.
+static HEAD: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Content];
 /// The links of the Learn column, by their id in [`LINKS`]: the manual, the community, the website.
 const LEARN: [&str; 3] = ["help.tutorials", "help.discord", "help.website"];
 
@@ -129,14 +132,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // reached while it stays open.
     Dialog::new("Welcome")
         .modeless()
-        .title_note(concat!("LoopCraft ", env!("CARGO_PKG_VERSION")))
         .opened(Bind::bound(&mut open))
         .closable(true)
         .least_width(LeastWidth::WideDialog)
         .automation_key("welcome")
         .footer(|ui, _| {
             let mut on = shows_on_start;
-            Switch::new(Bind::bound(&mut on))
+            // Production's box at the footer's start, not a switch.
+            Checkbox::new(Bind::bound(&mut on))
                 .label("Show welcome on start")
                 .tooltip("Show this window when LoopCraft starts without a project")
                 .automation_key("welcome.onStart")
@@ -146,6 +149,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
         })
         .show(ui, |ui, _| {
+            // The name in the accent display face, the version muted at the end.
+            Grid::new(&HEAD).fill_width().cells(CellAlign::Center).show(ui, |ui, _| {
+                Text::new("LoopCraft").role(TypeRole::Display).tone(Tone::Accent).show(ui);
+                Text::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).shade(Shade::Muted).show(ui);
+            });
             Grid::new(&GRID).fill_width().gap(Gap::Section).cells(CellAlign::Top).show(ui, |ui, _| {
                 for (column, (((id, title, _), entries), lead)) in COLUMNS.into_iter().zip(&columns).zip(leads.iter_mut()).enumerate() {
                     Stack::new().fill_width().id_salt(id).show(ui, |ui, _| {
@@ -153,9 +161,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                         // Rows are keyed by their place in the column, so `welcome.<id>.<n>` names the n-th line.
                         let lines: Vec<usize> = (0..entries.len()).collect();
                         let source = keyed(&lines, |n| *n);
+                        // The line the keys are on shows selected, as production's highlight did.
+                        let selected = lead.map_or_else(Selection::default, Selection::single);
                         let list = List::<usize>::new(title)
                             .id_salt(id)
-                            .select(SelectMode::None)
+                            .select(SelectMode::Single)
+                            .selection(Bind::given(selected))
                             .activate(ActivateOn::Click)
                             .empty("Nothing opened or saved yet")
                             .keyboard_lead(Bind::bound(lead));
@@ -191,5 +202,28 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     if let Some(entry) = chosen.get().and_then(|(column, line)| columns.get(column)?.get(line)) {
         go(app, ui.ctx(), entry);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use loopcraft_engine::Session;
+    use serde_json::json;
+
+    use crate::rig::Rig;
+
+    #[test]
+    fn the_welcome_window_opened_from_help_takes_the_arrows_and_enter() {
+        let names = |rig: &Rig| rig.app().session.project.channels.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        let mut wanted = Rig::with(Session::default(), 0.01);
+        wanted.run("file.newFromTemplate", json!({"template": "drum-machine-bass"}));
+        // Opened by Help ▸ Welcome over a project: the keys reach its Start column at once.
+        let mut rig = Rig::with(Session::default(), 0.01);
+        rig.run("help.welcome", json!({"open": true}));
+        rig.frames(2);
+        rig.key("ArrowDown");
+        rig.key("Enter");
+        assert!(!rig.app().session.view.welcome, "Enter opens the line the arrow moved to");
+        assert_eq!(names(&rig), names(&wanted), "the second line is the Drum machine + bass template");
     }
 }

@@ -8,22 +8,23 @@
 //! contrast and motion are read from the preferences by the root env each frame, not here: each
 //! one not set (`null`) follows the system's own setting, as the framework reads it.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use craft::audio::ui::meter::{LevelMeter, MeterZones};
-use craft::behavior::{Axis, DragModifier, DragModifiers, EditEvent, MotionMode};
+use craft::behavior::{Axis, ColumnWidth, DragModifier, DragModifiers, EditEvent, MotionMode};
 use craft::keymap::CommandRef;
 use craft::menu::shortcuts::{BindingEdit, DialogState, Options, ShortcutsPage};
 use craft::theme::Contrast;
 use craft::theme::variant::Tone;
 use craft::theme_store::ui::{ThemeChip, ThemeChipLook};
 use craft::ui::buttons::{Button, ToggleButton};
-use craft::ui::choice::{RadioGroup, Switch, SwitchLook};
-use craft::ui::contract::{Bind, Entry, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::choice::{RadioGroup, Segmented, SegmentedLook, Switch, SwitchLook};
+use craft::ui::contract::{Bind, Entry, LabelScheme, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Shade, Text};
-use craft::ui::form::Field;
-use craft::ui::layout_components::{Row, Stack};
-use craft::ui::patterns::preferences::{PageSpec, PrefValue, PreferencesLayout, PreferencesModel, PreferencesPage, PreferencesState};
+use craft::ui::form::{Field, FieldGroup};
+use craft::ui::layout::CellAlign;
+use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::pickers::{Select, SelectLook};
 use craft::ui::runtime::env::{Label, RootEnv, system_text_scale};
 use craft::ui::style::SurfaceKind;
@@ -61,8 +62,6 @@ pub(crate) struct State {
     pub autosave_secs: f64,
     /// The test tone that is sounding: when to end it, and its channel.
     tone: Option<(f64, usize)>,
-    /// The tabbed page's state: which tab it shows is written from `view.settings` each pass.
-    page: PreferencesState,
     /// The Keyboard tab's search, scroll and the cell that is recording.
     shortcuts: DialogState,
     /// The number being scrubbed (keyed by its control) and the value it shows until the scrub
@@ -87,7 +86,6 @@ impl State {
             devices: None,
             autosave_secs: f64::from(prefs::Prefs::default().autosave_secs),
             tone: None,
-            page: PreferencesState::default(),
             shortcuts: DialogState::default(),
             number_preview: None,
         }
@@ -210,37 +208,72 @@ pub(crate) fn follow(app: &mut LoopcraftApp) {
     }
 }
 
-/// The Settings tool-window body: the tabbed preferences page and the Reset/Close footer.
+/// The footer's grid: Reset to defaults at the start, Close at the end.
+static FOOT: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Content];
+
+/// The Settings tool window while the view has it open: the tabbed page over a footer pinned to
+/// the window's foot (Reset to defaults at the start, Close at the end), so a long page (the
+/// Keyboard tab's every command) scrolls inside and never pushes the footer out of reach.
+/// It opens first in the workspace's `middle` (production's first place).
+pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, middle: egui::Pos2) {
+    if app.session.view.settings.is_none() {
+        return;
+    }
+    let mut open = true;
+    let (reset, close) = (Cell::new(false), Cell::new(false));
+    let window = crate::widgets::tool_window("settings", "Settings", &mut open).first_place(middle, egui::Align2::CENTER_CENTER).footer(|ui, _| {
+        Grid::new(&FOOT).fill_width().cells(CellAlign::Center).show(ui, |ui, _| {
+            reset.set(
+                reset.get()
+                    | (Button::new("Reset to defaults").tooltip("Puts every setting back as it came").automation_key("settings.reset").show(ui).clicks > 0),
+            );
+            close.set(close.get() | (Button::new("Close").tooltip("Close the settings").automation_key("settings.close").show(ui).clicks > 0));
+        });
+    });
+    let shown = window.show(ui, |ui, _| body(app, ui));
+    open &= !app.escaped(ui.ctx(), shown.output.response.id);
+    if reset.get() {
+        app.exec("options.reset", json!({}));
+    }
+    if !open || close.get() {
+        app.session.view.settings = None;
+    }
+}
+
+/// The Settings tool-window body: the tabbed preferences page.
 ///
 /// Controls act on what their output reports. A body can run twice in a pass (a measuring run,
 /// then the real one), and only the real run senses input, so an action is taken once.
-pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
+fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
     let Some(tab) = app.session.view.settings else { return };
-    // The page binds its state while the pages borrow the app: it is lent out for the pass.
-    let mut state = std::mem::take(&mut app.settings.page);
-    state.selected = tab.id().to_string();
-    let _ = PreferencesPage::new(Bind::bound(&mut state)).layout(PreferencesLayout::Tabs).automation_key("settings").show(ui, &mut Pages(&mut *app));
-    // A tab press lands in the bound state; the tab shown is the session's, so it goes through the command.
-    let pressed = Tab::ALL.into_iter().find(|other| *other != tab && other.id() == state.selected);
-    app.settings.page = state;
-    if let Some(other) = pressed {
+    // The tabs are a row of equal buttons across the window, the shown one lit, as production's
+    // were; each is `settings.tab.<id>`.
+    let tabs: Vec<Entry<Tab>> = Tab::ALL.into_iter().map(|tab| Entry::new(tab, caption(tab)).key(tab.id()).description(tab_hint(tab))).collect();
+    let pressed = Segmented::new("Settings pages", Bind::given(tab), &tabs)
+        .look(SegmentedLook::Buttons)
+        .sizing(Sizing::FillWidth)
+        .automation_key("settings.tab")
+        .show(ui)
+        .value()
+        .copied();
+    // The shown page in a sunken panel that takes the window's room, so a long one scrolls inside it.
+    Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Regular).label(caption(tab)).show(ui, |ui, _| {
+        let current = json!(app.session.prefs());
+        // A form page's labels stand in one column at the start, with no colon, and each control fills the rest.
+        let form = |ui: &mut Ui, page: &mut dyn FnMut(&mut Ui)| {
+            FieldGroup::new(caption(tab)).labels(LabelScheme::Inspector).show(ui, |ui, _| page(ui));
+        };
+        match tab {
+            Tab::Audio => form(ui, &mut |ui| audio_page(app, ui, &current)),
+            Tab::Midi => midi_page(app, ui, &current),
+            Tab::General => form(ui, &mut |ui| general_page(app, ui, &current)),
+            Tab::Keyboard => keyboard_page(app, ui),
+            Tab::Theme => theme_page(app, ui),
+        }
+    });
+    // The tab shown is the session's, so a press goes through the command.
+    if let Some(other) = pressed.filter(|other| *other != tab) {
         app.exec(&format!("options.{}", other.id()), json!({}));
-    }
-
-    let (reset, close) = Row::new()
-        .fill_width()
-        .show(ui, |ui, _| {
-            let reset = Button::new("Reset to defaults").tooltip("Puts every setting back as it came").automation_key("settings.reset").show(ui).clicks > 0;
-            let close = Button::new("Close").tooltip("Close the settings").automation_key("settings.close").show(ui).clicks > 0;
-            (reset, close)
-        })
-        .inner
-        .unwrap_or_default();
-    if reset {
-        app.exec("options.reset", json!({}));
-    }
-    if close {
-        app.session.view.settings = None;
     }
 }
 
@@ -264,39 +297,6 @@ fn tab_hint(tab: Tab) -> &'static str {
         Tab::Keyboard => "Keyboard settings",
         Tab::Theme => "Theme settings",
     }
-}
-
-/// The five pages over the app: each is drawn by the app, and each control sends its command.
-struct Pages<'a>(&'a mut LoopcraftApp);
-
-impl PreferencesModel for Pages<'_> {
-    fn pages(&self) -> Vec<PageSpec<'_>> {
-        Tab::ALL.into_iter().map(|tab| PageSpec::custom(tab.id(), caption(tab)).hint(tab_hint(tab))).collect()
-    }
-
-    /// Every row is the app's own: nothing reaches the page's rows.
-    fn set(&mut self, _: &str, _: PrefValue) {}
-
-    fn custom_row(&mut self, _: &mut Ui, _: &str) -> bool {
-        false
-    }
-
-    /// The edits go to the engine as commands; the page keeps no draft, so nothing changes in it.
-    fn custom_page(&mut self, ui: &mut Ui, page: &str) -> bool {
-        let Some(tab) = Tab::ALL.into_iter().find(|tab| tab.id() == page) else { return false };
-        let current = json!(self.0.session.prefs());
-        match tab {
-            Tab::Audio => audio_page(self.0, ui, &current),
-            Tab::Midi => midi_page(self.0, ui, &current),
-            Tab::General => general_page(self.0, ui, &current),
-            Tab::Keyboard => keyboard_page(self.0, ui),
-            Tab::Theme => theme_page(self.0, ui),
-        }
-        false
-    }
-
-    /// Reset to defaults is the footer's, over every page at once.
-    fn reset_page(&mut self, _: &str) {}
 }
 
 /// The entries of a drop-down, keyed `0..n` so that the rows are `<id>.<n>`.
@@ -338,7 +338,8 @@ fn choice_row(
 
 /// A lamp switch showing `on`; whether it was pressed this pass.
 fn switched(ui: &mut Ui, id: &str, label: Option<&'static str>, on: bool, hint: &'static str) -> bool {
-    let switch = Switch::new(Bind::given(on)).look(SwitchLook::Lamp).tooltip(hint).automation_key(id.to_owned());
+    // Production's 20 px form lamp at the start of the field column.
+    let switch = Switch::new(Bind::given(on)).look(SwitchLook::FieldLamp).tooltip(hint).automation_key(id.to_owned());
     let switch = match label {
         Some(label) => switch.label(label),
         None => switch,
@@ -367,7 +368,7 @@ fn follow_row(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, (key, caption): (&s
                     let told = format!("{caption} follows the system: as the operating system's own accessibility setting says, and whenever it changes");
                     // A lamp shows no text: its label is its name, which says whose it is.
                     let follow = Switch::new(Bind::given(follows))
-                        .look(SwitchLook::Lamp)
+                        .look(SwitchLook::FieldLamp)
                         .label(format!("Follow system for {}", caption.to_lowercase()))
                         .tooltip(told)
                         .automation_key(format!("{id}.system"))
@@ -956,6 +957,23 @@ mod tests {
     fn stroke(keys: &str) -> Value {
         let parsed = control::parse_shortcut(keys).unwrap_or_else(|| panic!("{keys} is no shortcut"));
         json!({"key": parsed.logical_key.name(), "ctrl": parsed.modifiers.command, "shift": parsed.modifiers.shift, "alt": parsed.modifiers.alt})
+    }
+
+    #[test]
+    fn the_keyboard_tab_lists_every_command_inside_the_window_and_keeps_its_footer_in_reach() {
+        let mut rig = Rig::with(loopcraft_engine::Session::default(), 0.01);
+        rig.run("options.keyboard", json!({}));
+        rig.frames(4);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, rig.size());
+        // The list of every command scrolls inside the page: the footer is not pushed off the screen.
+        for id in ["settings.reset", "settings.close", "settings.tab.keyboard", "settings.keyboard.search"] {
+            assert!(rig.has(id) && screen.contains_rect(rig.rect(id)), "{id} at {:?} in {screen:?}", rig.has(id).then(|| rig.rect(id)));
+        }
+        let (window, close) = (rig.rect("settings"), rig.rect("settings.close"));
+        assert!(window.contains_rect(close), "Close at {close:?} is in the window {window:?}");
+        // Close closes.
+        rig.click("settings.close");
+        assert_eq!(rig.app().session.view.settings, None);
     }
 
     #[test]
