@@ -90,14 +90,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
         let percent = if job.stage == "Rendering" { format!(" {:.0}%", job.progress * 100.0) } else { String::new() };
         let detail = format!("{}{percent}  {}:{:02}", job.stage, elapsed / 60, elapsed % 60);
         items.push(
-            RenderQueueItem::new(
-                RenderItemId::new(job.id),
-                job.label.clone(),
-                "",
-                "",
-                RenderStatus::working(Some(job.progress.clamp(0.0, 1.0)), detail),
-            )
-            .automation_key(format!("jobs.{}", job.id)),
+            RenderQueueItem::new(RenderItemId::new(job.id), job.label.clone(), "", "", RenderStatus::working(Some(job.progress.clamp(0.0, 1.0)), detail))
+                .automation_key(format!("jobs.{}", job.id)),
         );
     }
     for (ended, _) in &app.jobs.notices {

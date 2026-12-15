@@ -1430,10 +1430,7 @@ fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
 
     // In this layout the active roll is docked and fills the workspace.
     let roll_in_front = |rig: &Rig| {
-        rig.app().session.view.piano_roll
-            && !rig.app().desk.is_floating(Panel::PianoRoll)
-            && rig.app().desk.front_window().is_none()
-            && rig.has("piano")
+        rig.app().session.view.piano_roll && !rig.app().desk.is_floating(Panel::PianoRoll) && rig.app().desk.front_window().is_none() && rig.has("piano")
     };
 
     // A window key brings a covered window forward, hides the one in front, and shows a hidden one in front.
