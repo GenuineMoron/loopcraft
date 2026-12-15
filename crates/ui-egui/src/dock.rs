@@ -688,7 +688,7 @@ impl PanelSpecs<Panel> for Specs {
             Panel::Browser => browser::spec(),
             Panel::Playlist | Panel::PianoRoll => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(LEFT_RESERVE, 0.0))),
             Panel::Rack | Panel::Mixer => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(SIDE_LEAST, 0.0))),
-            Panel::Plugin(_) => PanelSpec::new(title),
+            Panel::Plugin(_) => PanelSpec::new(title).float_fits_content(),
         }
     }
 
