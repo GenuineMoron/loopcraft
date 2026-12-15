@@ -141,7 +141,7 @@ fn journey_9_a_drum_kit_from_samples() {
     assert!(zip.is_file(), "{}", rig.app().status);
     std::fs::remove_dir_all(&sounds).unwrap();
     menu(&mut rig, "file", "file.new");
-    rig.click("confirm.dontsave");
+    rig.click("confirm.dontSave");
     assert!(rig.app().session.project.channels.len() == 4);
     answer(&rig, &zip);
     menu(&mut rig, "file", "file.openZip");
@@ -361,8 +361,8 @@ fn journey_11_a_song_out_as_midi_and_in_again() {
     // File > New, then File > Import > MIDI file…: the dialog asks how. A project of its own, a
     // channel a track, a pattern every four bars.
     menu(&mut rig, "file", "file.new");
-    if rig.has("confirm.dontsave") {
-        rig.click("confirm.dontsave");
+    if rig.has("confirm.dontSave") {
+        rig.click("confirm.dontSave");
     }
     assert!(rig.app().session.project.clips.is_empty());
     answer(&rig, &file);
@@ -951,19 +951,31 @@ fn journey_15_recording_with_its_options() {
     rig.key("L");
     rig.key("Space");
     let knob = rig.rect("rack.0.volume").center();
-    // The pointer turns the knob down a little each frame while the song plays a twentieth of a second.
-    let turned = rig.post("ui.drag", json!({"from": [knob.x, knob.y], "to": [knob.x, knob.y + 60.0], "steps": 40}));
-    for _ in 0..46 {
+    // The pointer turns the knob down a little each frame while the song plays a twentieth of a second. The pass's
+    // newest point holds the hand's level wherever it is, within a sixteenth of the point before (L-212): the hand
+    // lets go, after forty moves, on the first frame whose point stays, so where the pass ends does not depend on
+    // how the frames fall.
+    let written = |rig: &Rig| rig.app().session.project.automation.first().map_or_else(Vec::new, |clip| clip.points.iter().map(|p| p.tick).collect::<Vec<_>>());
+    // The clip's own last point ends the list; the pass's newest point and the one before it come just before it.
+    let stays = |rig: &Rig| {
+        let t = written(rig);
+        t.len() > 3 && t[t.len() - 2] - t[t.len() - 3] >= 24
+    };
+    rig.send("ui.pointer_down", json!({"x": knob.x, "y": knob.y}));
+    let mut moves = 0;
+    while moves < 40 || !stays(&rig) {
+        assert!(moves < 60, "the pass never ended on a point that stays: {:?}", written(&rig));
         drop(rig.post("harness.advance", json!({"seconds": 0.05})));
         rig.frames(1);
+        moves += 1;
+        rig.send("ui.move", json!({"x": knob.x, "y": knob.y + 1.5 * moves as f32}));
     }
-    rig.frames(4);
-    assert!(turned.try_recv().is_ok_and(|reply| reply["ok"] == true));
+    rig.send("ui.pointer_up", json!({"x": knob.x, "y": knob.y + 1.5 * moves as f32}));
     rig.key("Space");
     let automation = &rig.app().session.project.automation;
     assert_eq!(automation.len(), 1, "{}", rig.app().status);
     let points: Vec<_> = automation[0].points.iter().map(|p| (p.tick, p.value)).collect();
-    let sixteenths = (40.0 * 0.05 / beat(&rig) * 4.0) as usize;
+    let sixteenths = (f64::from(moves) * 0.05 / beat(&rig) * 4.0) as usize;
     assert!(points.len() >= 4 && points.len() <= sixteenths + 3, "{} points for {sixteenths} sixteenths", points.len());
     // (The clip's own last point stays where it was; the last point of the pass holds its level until there.)
     let pass = &points[..points.len() - 1];
@@ -1156,8 +1168,8 @@ fn journey_17_the_keyboard_alone_from_a_beat_to_an_exported_song() {
 
     // A melody on it with the piano roll's cursor: F7, Ctrl+F6 to the panel, Tab to the grid, Enter writes, the arrows move.
     rig.key("F7");
-    // (The piano roll shares its place with the playlist: Ctrl+F6 lands on its tab, the one in front.)
-    walk(&mut rig, "ctrl", "F6", "panel.pianoRoll.tab");
+    // (The piano roll shares its place with the playlist: Ctrl+F6 lands on the first control of the tab in front, L-211.)
+    walk(&mut rig, "ctrl", "F6", "piano.tool.draw");
     walk(&mut rig, "", "Tab", "piano");
     for rise in [2, 2, 3, 0] {
         rig.key("Enter");
@@ -1174,7 +1186,7 @@ fn journey_17_the_keyboard_alone_from_a_beat_to_an_exported_song() {
 
     // Arranged with the playlist's cursor: its tab (the one after the piano roll's, which is in front) brought
     // forward by Enter, the pattern at the start of three bars.
-    walk(&mut rig, "ctrl", "F6", "panel.pianoRoll.tab");
+    walk(&mut rig, "ctrl", "F6", "piano.tool.draw");
     rig.key("Tab");
     assert_eq!(on(&rig), "panel.playlist.tab");
     rig.key("Enter");
