@@ -64,8 +64,11 @@ pub fn color_menu(ui: &mut Ui, menu: &str, current: Rgb) -> Option<String> {
     let selected = SWATCHES.iter().position(|rgb| *rgb == current);
     let mut color = srgba_of(current);
     let mut picked = None;
-    let _row = Menu::submenu_row_keyed(ui, "Color…", format!("{menu}.color"), true, None, |ui, _| {
-        let shown = SwatchPalette::new("Color", Bind::bound(&mut color), &swatches).per_row(SWATCHES_PER_ROW).selected_swatch(selected).show(ui);
+    let key = format!("{menu}.color");
+    let _row = Menu::submenu_row_keyed(ui, "Color…", key.clone(), true, None, |ui, _| {
+        // Each cell is keyed `<menu>.color<n>`, its place in the palette.
+        let palette = SwatchPalette::new("Color", Bind::bound(&mut color), &swatches).per_row(SWATCHES_PER_ROW).selected_swatch(selected);
+        let shown = palette.cell_keys(key.as_str()).show(ui);
         if let Some(rgb) = shown.picked_swatch.and_then(|at| SWATCHES.get(at)) {
             picked = Some(srgba_of(*rgb).to_hex());
             Menu::close_after_pick(ui);
