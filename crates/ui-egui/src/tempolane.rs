@@ -13,6 +13,7 @@ use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Text};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::env::Env;
+use craft::ui::style::TypeRole;
 use egui::Ui;
 use loopcraft_engine::tempolane::tempo_at;
 use loopcraft_engine::views::Snap;
@@ -37,15 +38,19 @@ fn no_clip_line<'a>(_: ClipId) -> Option<ValueLineInfo<'a>> {
     None
 }
 
+/// The lane's read-out, in the header column beside it: the tempo and the signature where the
+/// playhead is (the song's, in song mode).
+pub(crate) fn readout(app: &LoopcraftApp, ui: &mut Ui, project: &Project) {
+    let playhead = if app.session.song_mode { app.transport.tick } else { 0.0 };
+    let bars = project.bars();
+    let there = bars.at(playhead.max(0.0) as Tick);
+    Text::new(format!("{:.1} BPM  {}/{}", tempo_at(project, playhead), there.beats, there.unit)).role(TypeRole::Caption).show(ui);
+}
+
 /// The tempo and signature lane the playlist places in its track stack: reads the time axis from
 /// the `TimelineView` env.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     let bars = project.bars();
-
-    // The read-out: tempo and signature where the playhead is (the song's, in song mode).
-    let playhead = if app.session.song_mode { app.transport.tick } else { 0.0 };
-    let there = bars.at(playhead.max(0.0) as Tick);
-    Text::new(format!("{:.1} BPM  {}/{}", tempo_at(project, playhead), there.beats, there.unit)).show(ui);
 
     flags(app, ui, project, &bars);
 
@@ -91,11 +96,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
 /// The signature flags: the project's own at the start, which only a double click or its menu
 /// changes, then one per signature marker, dragged by bars.
 fn flags(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars: &Bars) {
+    // The lane's flags are in the accent, as the line of the tempo they stand on.
+    let accent = egui::Color32::from(craft::theme::Srgba::from(Env::of(ui).tokens.color.accent.solid));
     let flag = |id: MarkerId, tick: Tick, name: String| craft::timeline::Marker {
         id,
         start: grid::tick(tick as f32),
         name,
         color: markerlane::color(MarkerKind::Signature),
+        custom: Some([accent.r(), accent.g(), accent.b()]),
         ..craft::timeline::Marker::default()
     };
     let own = flag(OWN, 0, format!("{}/{}", bars.base.beats, bars.base.unit));

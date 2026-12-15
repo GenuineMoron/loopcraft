@@ -486,11 +486,16 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     if !marks.is_empty() {
                                         markerlane::show(app, ui, &project, &marks);
                                     }
-                                    if lane_on {
-                                        tempolane::show(app, ui, &project);
-                                    }
                                 });
                             });
+                            // The tempo lane is a row of its own: its read-out in the header column, its
+                            // flags and tempo line over the time area.
+                            if lane_on {
+                                TopStrip::new(header.extent()).show(ui, |ui, _| {
+                                    Stack::new().show(ui, |ui, _| tempolane::readout(app, ui, &project));
+                                    Stack::new().fill_width().show(ui, |ui, _| tempolane::show(app, ui, &project));
+                                });
+                            }
                             // The scope stands inside the view, whose own takes − and = as zoom: the keys the
                             // tracks' focus holds are the playlist's first.
                             built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(SCOPE)).show(ui, |ui, cx| {
