@@ -394,7 +394,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         #[cfg(test)]
         crate::tests_stack::diag_probe("rack stack body");
         let mut acts = Vec::new();
-        let grid = RackGrid::new(view.steps as usize).show(ui, |ui, _| {
+        let grid = RackGrid::new().show(ui, |ui, _| {
             #[cfg(test)]
             crate::tests_stack::diag_probe("rack grid body");
             let mut acts = Vec::new();
@@ -441,6 +441,8 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
         let mut acts = Vec::new();
         let id = |what: &str| format!("rack.{i}.{what}");
 
+        let controls = Row::new().align(RowAlign::Center).roving(Roving::new(NavShape::Flat).grid_row("rack.controls").vertical_members(true).keeps_lead_moves()).show(ui, |ui, _| {
+        let mut acts = Vec::new();
         let audible = view.project.channel_audible(i);
         let mute = Switch::new(Bind::given(audible))
             .look(SwitchLook::Lamp)
@@ -536,6 +538,11 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
             acts.push(Act::Run("channel.selectMany", json!({"channels": picked, "channel": picked.contains(&i).then_some(i)})));
         }
 
+        acts
+        });
+        acts.extend(controls.inner.unwrap_or_default());
+        let steps = Row::new().align(RowAlign::Center).roving(Roving::new(NavShape::Flat).grid_row("rack.steps").keeps_lead_moves()).show(ui, |ui, _| {
+        let mut acts = Vec::new();
         let notes = view.notes_of(ch.id);
         match step_mask(notes) {
             Some(mask) => {
@@ -571,6 +578,9 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
                 }
             }
         }
+        acts
+        });
+        acts.extend(steps.inner.unwrap_or_default());
         acts
     });
     let mut acts = shown.inner.unwrap_or_default();
@@ -861,9 +871,8 @@ struct RackGrid {
 }
 
 impl RackGrid {
-    fn new(steps: usize) -> Self {
-        let roving = Roving::new(NavShape::bounded_grid(steps)).row_stops(true).vertical_members(true).keeps_lead_moves();
-        RackGrid { common: Common::new(), props: ContainerProps::new().roving(roving).body_gap(Gap::None) }.label("Channel rack")
+    fn new() -> Self {
+        RackGrid { common: Common::new(), props: ContainerProps::new().body_gap(Gap::None) }.label("Channel rack")
     }
 }
 

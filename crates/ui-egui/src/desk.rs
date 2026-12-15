@@ -384,7 +384,7 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     // well shows this frame's hint.
     let hint = app.hint(ui.ctx());
     // No minimum width: the well takes whatever room the row leaves, down to nothing.
-    Text::new(hint).sizing(Sizing::FillWidth).automation_key("hint").show(ui);
+    Text::new(hint).sizing(Sizing::FillWidth).elide(craft::ui::display::Elide::End).automation_key("hint").show(ui);
 }
 
 /// The master volume dial, on the mixer's fader scale; a drag is one undo step.
