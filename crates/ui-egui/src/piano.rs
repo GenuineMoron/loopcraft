@@ -28,7 +28,8 @@ use craft::ui::contract::{
     Bind, CommandSet, Commands as _, DropMark, DropOperation, DropTarget, DropZone, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger,
 };
 use craft::ui::display::Text;
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::bars::{Bar, BarKind};
+use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuRow, menu_rows};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::access::{Politeness, announce};
@@ -712,8 +713,8 @@ impl LoopcraftApp {
 }
 
 /// The piano roll panel's header controls: the tools, the channel, the scale, the ghost notes, the
-/// stamp, the view and the note tools. When the header is too narrow for them
-/// the header's own overflow takes the rest.
+/// stamp, the view and the note tools, on a tool bar as the playlist's are: when the header is too
+/// narrow for them the bar narrows its selects, then scrolls.
 pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let channel = app.session.channel;
@@ -753,7 +754,7 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut picks: Vec<Pick> = Vec::new();
     let mut viewed = None;
     let piano = &mut app.session.view.piano;
-    Row::new().show(ui, |ui, _| {
+    Bar::new("Piano roll tools", BarKind::Tool).show(ui, |ui, _| {
         // A body may run twice in a pass: only the last run's picks count.
         picks.clear();
         Segmented::new("Tool", Bind::bound(&mut piano.tool), &tools).automation_key("piano.tool").show(ui);

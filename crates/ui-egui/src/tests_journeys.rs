@@ -1407,7 +1407,7 @@ fn journey_8_a_hostile_user_breaks_nothing_and_undo_goes_all_the_way_back() {
         assert!(steps < 200, "{name}: {steps} undo steps: more than the history keeps");
         edits += steps;
         for _ in 0..steps {
-            jab(&mut rig, "ui.key", json!({"key": "Z", "ctrl": true}), 2);
+            chord(&mut rig, "ctrl", "Z");
         }
         let left = rig.app().session.history().0;
         assert!(left.is_empty(), "{name}: Ctrl+Z does not get past {:?} ({})", left.last(), rig.app().status);
