@@ -1,9 +1,10 @@
 //! The plugins in use, as a tool window body.
 
 use craft::behavior::{ColumnKey, ColumnWidth};
-use craft::ui::contract::{ActivateOn, CollectionEvent, ColumnSpec, Props as _, ShowCollection as _};
+use craft::ui::contract::{ActivateOn, CollectionEvent, ColumnSpec, Pad, Props as _, ShowCollection as _};
 use craft::ui::list::{List, ListRow};
 use craft::ui::runtime::env::Label;
+use craft::ui::style::SurfaceKind;
 use egui::Ui;
 
 use crate::plugin_manage::{Line, Lines};
@@ -41,6 +42,9 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui, tool: pickers::Tool) {
     let out = List::<usize>::new(pickers_title(generators))
         .header(false)
         .natural_height(true)
+        // The rows in an inset well, as production's list stood.
+        .surface(SurfaceKind::Well)
+        .pad(Pad::Control)
         .activate(ActivateOn::Click)
         .empty(empty)
         .columns(vec![ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0))])
@@ -51,7 +55,9 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui, tool: pickers::Tool) {
             ListRow::new(line.name.clone())
                 .cells(icx.cells())
                 .state(icx.row.clone())
+                // One line each: the plugin dim at the row's end, as production listed them.
                 .detail(line.detail.clone())
+                .detail_after()
                 .selected(open.get(*key).copied().unwrap_or(false))
                 .tooltip("Open this plugin's editor")
                 .automation_key(line.key.clone())

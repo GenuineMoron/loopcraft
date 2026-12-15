@@ -4,15 +4,21 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use craft::behavior::{DisplayOrder, ItemSource};
+use craft::behavior::{ColumnWidth, DisplayOrder, ItemSource};
 use craft::host::PickRequest;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, clicked};
+use craft::ui::contract::{
+    ActivateOn, Bind, CollectionEvent, LabelScheme, Pad, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+};
+use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
+use craft::ui::layout::CellAlign;
+use craft::ui::layout_components::{Grid, Row};
 use craft::ui::list::{List, ListRow};
 use craft::ui::patterns::form_dialogs::{PathAction, PathRow, PathRowLook};
-use craft::ui::runtime::env::Label;
-use craft::ui::text::NumberField;
+use craft::ui::runtime::env::with_env;
+use craft::ui::style::SurfaceKind;
+use craft::ui::text::{NumberField, NumberLook};
 use egui::Ui;
 use loopcraft_engine::{self as engine, library, workspace::Backup};
 use serde_json::{Value, json};
@@ -70,6 +76,54 @@ fn text(path: &Option<PathBuf>) -> String {
     path.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// The hint row over the search folders: the hint, then Add folder… at the end.
+static HINT_ROW: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Content];
+
+/// Production's stepper: `−`, the value in the interface face, `+`. The field still takes typing,
+/// arrows and the wheel; `next` gives the value a step down (`-1.0`) or up (`1.0`) from a value.
+/// The value to write, once it lands.
+#[allow(clippy::too_many_arguments)]
+fn stepper(
+    ui: &mut Ui,
+    key: &str,
+    caption: &'static str,
+    value: f64,
+    (least, most): (f64, f64),
+    next: &dyn Fn(f64, f64) -> f64,
+    format: &dyn Fn(f64) -> String,
+    hint: &'static str,
+) -> Option<f64> {
+    Row::new()
+        .fill_width()
+        .show(ui, |ui, _| {
+            let down = Button::new("−").enabled(value > least).tooltip(hint).automation_key(format!("{key}.down")).show(ui);
+            let typed = with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(NumberLook::Inline);
+                },
+                |ui| {
+                    NumberField::new(caption, Bind::given(Some(value)))
+                        .range(least..=most)
+                        .stepper(|value, direction, _| next(value, f64::from(direction)))
+                        .format(format)
+                        .sizing(Sizing::FillWidth)
+                        .tooltip(hint)
+                        .automation_key(key.to_owned())
+                        .show(ui)
+                },
+            );
+            let up = Button::new("+").enabled(value < most).tooltip(hint).automation_key(format!("{key}.up")).show(ui);
+            match (clicked(&down), clicked(&up)) {
+                (true, _) => Some(next(value, -1.0)),
+                (_, true) => Some(next(value, 1.0)),
+                _ => typed.edit.events.committed().copied().flatten(),
+            }
+        })
+        .inner
+        .flatten()
+}
+
 /// The File settings tool-window body: `Location` rows, number fields with formatted text,
 /// search folders and backups lists.
 pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
@@ -84,7 +138,8 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut ask = Asks::default();
     let removed: RefCell<Vec<String>> = RefCell::new(Vec::new());
 
-    FieldGroup::new("File settings").show(ui, |ui, _| {
+    // Production's form: labels in one column at the start, with no colon; each control fills the rest.
+    FieldGroup::new("File settings").labels(LabelScheme::Inspector).show(ui, |ui, _| {
         Field::new("User data").show(ui, |ui, _| {
             let actions = if text(&data).is_empty() { Vec::new() } else { vec![PathAction::Open] };
             let row = PathRow::new("User data", Bind::given(text(&data)))
@@ -125,43 +180,52 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
         });
 
         Field::new("Backups kept").show(ui, |ui, _| {
-            let out = NumberField::new("Backups kept", Bind::given(Some(f64::from(keep))))
-                .range(0.0..=f64::from(engine::workspace::MAX_BACKUPS))
-                .format(|n| if n < 1.0 { "None".to_string() } else { format!("{} of each project", n.round() as u32) })
-                .tooltip("How many earlier saves of each project stay in the backup folder")
-                .automation_key("files.keep")
-                .show(ui);
-            if let Some(Some(n)) = out.edit.events.committed() {
+            let most = f64::from(engine::workspace::MAX_BACKUPS);
+            let next = |value: f64, direction: f64| (value + direction).clamp(0.0, most);
+            let format = |n: f64| if n < 1.0 { "None".to_string() } else { format!("{} of each project", n.round() as u32) };
+            let hint = "How many earlier saves of each project stay in the backup folder";
+            if let Some(n) = stepper(ui, "files.keep", "Backups kept", f64::from(keep), (0.0, most), &next, &format, hint) {
                 ask.commands.push(("options.set", json!({"backups_keep": n.round() as u32})));
             }
         });
 
         Field::new("Recovery copy").show(ui, |ui, _| {
             let last = EVERY.len() - 1;
-            let out = NumberField::new("Recovery copy", Bind::given(Some(f64::from(secs))))
-                .range(f64::from(EVERY[0])..=f64::from(EVERY[last]))
-                .stepper(|value, direction, _| {
-                    let at = EVERY.iter().position(|s| f64::from(*s) >= value).unwrap_or(last);
-                    f64::from(EVERY[at.saturating_add_signed(direction as isize).min(last)])
-                })
-                .format(|n| {
-                    let n = n.round() as u32;
-                    if n < 60 { format!("Every {n} seconds") } else { format!("Every {} min", n / 60) }
-                })
-                .tooltip("How often unsaved work is copied for recovery")
-                .automation_key("files.autosave")
-                .show(ui);
-            if let Some(Some(n)) = out.edit.events.committed() {
+            let next = |value: f64, direction: f64| {
+                let at = EVERY.iter().position(|s| f64::from(*s) >= value).unwrap_or(last);
+                f64::from(EVERY[at.saturating_add_signed(direction as isize).min(last)])
+            };
+            let format = |n: f64| {
+                let n = n.round() as u32;
+                if n < 60 { format!("Every {n} seconds") } else { format!("Every {} min", n / 60) }
+            };
+            let range = (f64::from(EVERY[0]), f64::from(EVERY[last]));
+            if let Some(n) =
+                stepper(ui, "files.autosave", "Recovery copy", f64::from(secs), range, &next, &format, "How often unsaved work is copied for recovery")
+            {
                 ask.commands.push(("options.set", json!({"autosave_secs": n.round() as u32})));
             }
         });
 
+        // What the browser lists, with Add folder… at the row's end, over the folders' well.
         Field::new("Search folders").show(ui, |ui, _| {
+            Grid::new(&HINT_ROW).fill_width().cells(CellAlign::Center).show(ui, |ui, _| {
+                Text::new("What the browser lists and searches").shade(Shade::Muted).show(ui);
+                let add = Button::new("Add folder…").tooltip("Add a folder to the browser").automation_key("files.folders.add").show(ui);
+                if clicked(&add) {
+                    ask.add_folder = true;
+                }
+            });
+        });
+        {
             let removed = &removed;
-            let out = List::<usize>::new("Search folders").empty("No folders yet.").natural_height(true).select(SelectMode::None).show_items(
-                ui,
-                &Rows(folders.len()),
-                &mut |key, _| {
+            let out = List::<usize>::new("Search folders")
+                .empty("No folders yet.")
+                .natural_height(true)
+                .surface(SurfaceKind::Well)
+                .pad(Pad::Control)
+                .select(SelectMode::None)
+                .show_items(ui, &Rows(folders.len()), &mut |key, _| {
                     let path = folders.get(*key).cloned().unwrap_or_default();
                     let target = path.clone();
                     ListRow::new(path)
@@ -171,21 +235,18 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
                             }
                         })
                         .trailing_key(format!("files.folder{key}.remove"))
-                },
-            );
+                });
             let _ = out;
-        });
-        Field::new(Label::Empty).show(ui, |ui, _| {
-            let add = Button::new("Add folder…").tooltip("Add a folder to the browser").automation_key("files.folders.add").show(ui);
-            if clicked(&add) {
-                ask.add_folder = true;
-            }
-        });
+        }
 
-        Field::new("Backups, newest first").show(ui, |ui, _| {
+        // The backups under their caption, in a well of their own.
+        Text::new("Backups, newest first").show(ui);
+        {
             let out = List::<usize>::new("Backups")
                 .empty("None yet: each save keeps the version it replaces.")
                 .natural_height(true)
+                .surface(SurfaceKind::Well)
+                .pad(Pad::Control)
                 .select(SelectMode::Single)
                 .selection(Bind::kept())
                 .activate(ActivateOn::Click)
@@ -203,7 +264,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
                     ask.restore = Some(backup.name.clone());
                 }
             }
-        });
+        }
     });
 
     for (id, params) in ask.commands {
