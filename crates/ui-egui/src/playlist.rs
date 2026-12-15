@@ -18,7 +18,7 @@ use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::cell_cursor::{self, CellMove};
 use craft::timeline::ui::stack::{LANE, Tracks};
 use craft::timeline::ui::{
-    AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, FadeSnap, DropPreview, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerSpan, TimeKeys,
+    AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, DropPreview, FadeSnap, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerSpan, TimeKeys,
     TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView, TimelineWords, TopStrip, TrackRow, TrackStack, ValueTool,
 };
 use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
