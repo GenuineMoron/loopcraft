@@ -2,7 +2,7 @@
 //! a loader per entry (live, failed or stopped) and the answer of `open_editor`. Selected by
 //! `--plugin-fixture <json>` and attached with `attach_plugin_host`.
 
-use loopcraft_audio::hosted::{self, Loader, Note, Plugin};
+use loopcraft_audio::hosted::{self, Loader, Note, Plugin, Transport};
 use loopcraft_engine::hosting::{self, Found};
 use loopcraft_project::{Format, Hosted};
 use loopcraft_ui_egui::PluginHost;
@@ -30,7 +30,7 @@ impl Load {
 struct Silent(u64);
 
 impl Plugin for Silent {
-    fn process(&mut self, _: &[Note], _: &mut [f32], _: &mut [f32]) {}
+    fn process(&mut self, _: &[Note], _: &Transport, _: &mut [f32], _: &mut [f32]) {}
 
     fn handle(&self) -> u64 {
         self.0
