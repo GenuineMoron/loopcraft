@@ -1,7 +1,7 @@
 //! The plugin picker overlay.
 
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::Bind;
 use craft::ui::pickers::{IconPicker, IconPickerGroup, IconPickerItem, IconPickerSearch};
 use craft::ui::tile_grid::GlyphLayout;
 use egui::Ui;

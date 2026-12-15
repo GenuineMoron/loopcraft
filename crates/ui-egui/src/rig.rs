@@ -249,7 +249,6 @@ impl Rig {
 
     /// The root viewport's access tree of the last frame, for what the reads above do not cover
     /// (whether a node is clipped, its role, the bounds of every node of a key).
-
     pub fn tree(&self) -> AccessTree {
         WindowHost::of(&self.h.ctx).access_tree_view(ViewportId::ROOT).expect("the rig keeps the access tree from its first frame")
     }

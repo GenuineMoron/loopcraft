@@ -256,6 +256,7 @@ impl Desk {
 
     /// The floating window in front (a dock group, a tool window or a dialog), the first of this
     /// pass's report; `None` before `settle` in the pass, or with no floating window.
+    #[cfg(test)]
     pub(crate) fn front_window(&self) -> Option<FloatingWindow> {
         self.front_window
     }

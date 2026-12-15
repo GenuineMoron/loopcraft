@@ -415,11 +415,13 @@ impl Default for View {
 
 impl View {
     /// The first tick the grid shows.
+    #[cfg(test)]
     pub fn scroll(&self) -> f32 {
         grid::app_tick(self.view.start)
     }
 
     /// Points a tick.
+    #[cfg(test)]
     pub fn px_per_tick(&self) -> f32 {
         (self.view.points_per_second * grid::tick(1.0).seconds()) as f32
     }
@@ -575,7 +577,7 @@ fn tools_menu(ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick>
     pick = menu_rows(ui, &rows).or(pick);
     let mut moves: Vec<MenuRow<Pick>> = TRANSPOSE
         .iter()
-        .map(|(_, semitones, id, label)| item(Pick::Run("note.transpose", json!({"semitones": semitones})), &format!("transpose.{id}"), *label))
+        .map(|(_, semitones, id, label)| item(Pick::Run("note.transpose", json!({"semitones": semitones})), &format!("transpose.{id}"), label))
         .collect();
     moves.extend(dialog_item("transpose", ""));
     Menu::submenu_row_keyed(ui, "Transpose", "piano.menu.transpose", true, None, |ui, _| {
@@ -990,7 +992,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             .time_keys(TimeKeys::Cells)
             .follow(FollowMode::Page, playing, playhead)
             .marks(&marks[..]);
-        let timeline = match fit_span.clone() {
+        let timeline = match fit_span {
             Some(range) => timeline.show_range(range),
             None => timeline,
         };
@@ -1052,7 +1054,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let ruler = report.as_ref().and_then(|roll| roll.ruler.as_ref()).map(|ruler| ruler.playhead.response.rect);
     let landing = ruler.map_or(Rect::NOTHING, |ruler| Rect::from_min_max(pos2(axis.time_rect(ruler).left(), ruler.bottom()), zone.max).intersect(zone));
     let target = PianoDrop { project: &project, channel, pattern, grid: landing, axis, targets: &targets };
-    let dropped = drag::zone_target(ui, ui.id().with("piano.drop"), DropZone::new(ui.layer_id(), zone), &target);
+    let dropped = drag::zone_target(ui, ui.scope_id().with("piano.drop"), DropZone::new(ui.layer_id(), zone), &target);
     for command in keyed {
         grid_command(app, ui.ctx(), command, (channel, pattern), (step, bar));
     }
@@ -1180,21 +1182,18 @@ fn applied(app: &mut LoopcraftApp, out: PianoRollOutput, (channel, notes): (usiz
 
 /// Runs one step of a note edit; `key` is the drag's undo merge key, none for a step of its own.
 fn edited(app: &mut LoopcraftApp, channel: usize, edit: NoteEdit, key: Option<String>) {
-    match edit {
-        // The roll reports the move since the press: under the drag's key the engine applies it to
-        // the notes as the drag found them.
-        NoteEdit::Move { notes, dt, dkey } => {
-            if notes.is_empty() {
-                return;
-            }
-            let mut params = json!({"channel": channel, "indexes": notes, "dstart": delta(dt), "dkey": i64::from(dkey)});
-            if let Some(key) = key {
-                params["drag"] = json!(key);
-            }
-            app.exec("note.edit", params);
+    // The roll reports the move since the press: under the drag's key the engine applies it to
+    // the notes as the drag found them. A resize lands whole on its release ([`resize`]); its other
+    // steps are the roll's preview.
+    if let NoteEdit::Move { notes, dt, dkey } = edit {
+        if notes.is_empty() {
+            return;
         }
-        // A resize lands whole on its release ([`resize`]); its other steps are the roll's preview.
-        _ => {}
+        let mut params = json!({"channel": channel, "indexes": notes, "dstart": delta(dt), "dkey": i64::from(dkey)});
+        if let Some(key) = key {
+            params["drag"] = json!(key);
+        }
+        app.exec("note.edit", params);
     }
 }
 

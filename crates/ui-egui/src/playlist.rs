@@ -222,12 +222,8 @@ impl Default for View {
 }
 
 impl View {
-    /// The first tick the grid shows.
-    pub fn scroll(&self) -> f32 {
-        grid::app_tick(self.view.start)
-    }
-
     /// Points a tick.
+    #[cfg(test)]
     pub fn px_per_tick(&self) -> f32 {
         (self.view.points_per_second * grid::tick(1.0).seconds()) as f32
     }

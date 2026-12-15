@@ -7,9 +7,8 @@
 //! The transport's Play, Stop and Record, and the solid parts of a few others, are filled parts.
 //! Unclassed parts take the ink of the control that shows the glyph.
 
-use craft::behavior::{IconId, PaintedCursor};
+use craft::behavior::IconId;
 use craft::ui::primitives::{AppIcons, register_app_icons};
-use egui::{Pos2, Vec2, vec2};
 use loopcraft_engine::views::Tool;
 
 /// The app's glyphs: the transport, window, editing and file glyphs, then the six the browser's
@@ -18,7 +17,6 @@ use loopcraft_engine::views::Tool;
 pub enum Icon {
     Play,
     Stop,
-    Record,
     Playlist,
     PianoRoll,
     Rack,
@@ -99,7 +97,7 @@ macro_rules! glyphs {
         }
 
         /// Each glyph's name and document, in the order of [`Icon`].
-        const DOCUMENTS: [(&str, &[u8]); 52] = [$(($name, svg!($($part),*)),)*];
+        const DOCUMENTS: [(&str, &[u8]); 51] = [$(($name, svg!($($part),*)),)*];
     };
 }
 
@@ -107,7 +105,6 @@ macro_rules! glyphs {
 glyphs! {
     Play => "loopcraft-play" [r#"<path d="M6.6 4.8 L19.2 12 L6.6 19.2 Z" fill="black" stroke="none"/>"#],
     Stop => "loopcraft-stop" [r#"<rect x="6" y="6" width="12" height="12" rx="1.5" fill="black" stroke="none"/>"#],
-    Record => "loopcraft-record" [r#"<circle cx="12" cy="12" r="6.6" fill="black" stroke="none"/>"#],
     // Clips laid along two tracks.
     Playlist => "loopcraft-playlist" [
         r#"<rect x="1.8" y="3.6" width="12" height="7.2" rx="1.44"/>"#,
@@ -315,55 +312,4 @@ pub fn tool_icon(tool: Tool) -> Icon {
         Tool::Slice => Icon::Slice,
         Tool::Select => Icon::Select,
     }
-}
-
-/// Where the bristles of the paint tool's brush end, in its glyph's −1..1 square.
-const BRUSH_TIP: Vec2 = vec2(-0.57, 0.57);
-
-/// Where a tool touches the grid, in its glyph's −1..1 square: the pencil's point, the brush's
-/// bristles, the middle of the others.
-fn tool_tip(tool: Tool) -> Vec2 {
-    match tool {
-        Tool::Draw => vec2(-0.8, 0.8),
-        Tool::Paint => BRUSH_TIP,
-        Tool::Delete | Tool::Mute | Tool::Slice | Tool::Select => Vec2::ZERO,
-    }
-}
-
-/// The pointer as the tool in hand: the tool's glyph as strokes, 24 points across, with its tip
-/// on the pointer (the hotspot is the origin of the strokes).
-pub fn tool_cursor(tool: Tool) -> PaintedCursor {
-    // Half the glyph's side, in points.
-    const HALF: f32 = 12.0;
-    let tip = tool_tip(tool);
-    let at = |(x, y): (f32, f32)| Pos2::new((x - tip.x) * HALF, (y - tip.y) * HALF);
-    let open = |points: &[(f32, f32)]| points.iter().copied().map(at).collect::<Vec<Pos2>>();
-    let closed = |points: &[(f32, f32)]| {
-        let mut ring = open(points);
-        if let Some(first) = ring.first().copied() {
-            ring.push(first);
-        }
-        ring
-    };
-    let frame = |x0: f32, y0: f32, x1: f32, y1: f32| closed(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]);
-    let strokes = match tool {
-        Tool::Draw => vec![closed(&[(0.4, -0.8), (0.8, -0.4), (-0.25, 0.65), (-0.8, 0.8), (-0.65, 0.25)]), open(&[(-0.65, 0.25), (-0.25, 0.65)])],
-        Tool::Paint => {
-            // Drawn upright, then turned an eighth of a turn, as the glyph is.
-            let turn = |x: f32, y: f32| ((x - y) * std::f32::consts::FRAC_1_SQRT_2, (x + y) * std::f32::consts::FRAC_1_SQRT_2);
-            let quad = |x: f32, top: f32, foot: f32, bottom: f32| [turn(-x, top), turn(x, top), turn(foot, bottom), turn(-foot, bottom)];
-            vec![closed(&quad(0.13, -1.0, 0.13, -0.2)), closed(&quad(0.5, -0.2, 0.5, 0.08)), closed(&quad(0.5, 0.16, 0.42, 0.8))]
-        }
-        Tool::Delete => vec![open(&[(-0.6, -0.6), (0.6, 0.6)]), open(&[(-0.6, 0.6), (0.6, -0.6)])],
-        Tool::Mute => vec![
-            closed(&[(-0.9, -0.25), (-0.5, -0.25), (-0.05, -0.7), (-0.05, 0.7), (-0.5, 0.25), (-0.9, 0.25)]),
-            open(&[(0.3, -0.3), (0.9, 0.3)]),
-            open(&[(0.3, 0.3), (0.9, -0.3)]),
-        ],
-        Tool::Slice => vec![frame(-0.9, -0.3, -0.3, 0.3), frame(0.3, -0.3, 0.9, 0.3), open(&[(0.0, -0.85), (0.0, 0.85)])],
-        Tool::Select => {
-            [(-0.8, -0.65), (0.8, -0.65), (0.8, 0.65), (-0.8, 0.65)].into_iter().map(|(x, y)| open(&[(x * 0.35, y), (x, y), (x, y * 0.25)])).collect()
-        }
-    };
-    PaintedCursor::strokes(strokes)
 }

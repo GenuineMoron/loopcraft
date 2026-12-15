@@ -350,10 +350,11 @@ fn sync_about(app: &mut LoopcraftApp) {
         // PLAN: the About dialog sets no automation key of its own (ui-patterns about.rs), so the button is keyed by its part `diagnostics` under the dialog's key, not necessarily `about.diagnostics` (tests_agent.rs:822 reads it).
         let diagnostics = FooterButton::new("Copy diagnostics", DialogRole::Other).key("diagnostics");
         app.dialogs.open(HostedAbout::new(info, credits()).modeless().action(diagnostics));
-    } else if !app.session.view.about && open {
-        if let Some(id) = app.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some("help.about")).map(|d| d.id) {
-            app.dialogs.close_by_id(id);
-        }
+    } else if !app.session.view.about
+        && open
+        && let Some(id) = app.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some("help.about")).map(|d| d.id)
+    {
+        app.dialogs.close_by_id(id);
     }
 }
 

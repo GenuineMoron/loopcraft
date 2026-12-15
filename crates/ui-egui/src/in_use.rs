@@ -1,6 +1,6 @@
 //! The plugins in use, as a tool window body.
 
-use craft::behavior::{ColumnKey, ColumnWidth, IconId as _};
+use craft::behavior::{ColumnKey, ColumnWidth};
 use craft::ui::contract::{ActivateOn, CollectionEvent, ColumnSpec, Props as _, ShowCollection as _};
 use craft::ui::list::{List, ListRow};
 use craft::ui::runtime::env::Label;

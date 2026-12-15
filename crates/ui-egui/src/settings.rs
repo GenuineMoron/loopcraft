@@ -404,7 +404,7 @@ fn readout(
         .step(unit)
         .scrub_step(unit * 0.5)
         .pointer_modifiers(DragModifiers::new(Some(DragModifier::Shift), None))
-        .format(|value| show(value))
+        .format(show)
         .tooltip(hint)
         .automation_key(id.to_owned())
         .show(ui);

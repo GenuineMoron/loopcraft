@@ -574,6 +574,7 @@ impl LoopcraftApp {
 
     /// The install body on a bare context with no system to follow (the perf rig, the install
     /// test): every machine draws them alike.
+    #[cfg(test)]
     pub(crate) fn install_on(self, ctx: &egui::Context, windows: Arc<dyn craft::window::system::WindowSystem>) -> Result<Self, craft::ui::InstallError> {
         self.install_with(ctx, windows, SystemReader::unwatched())
     }
@@ -860,12 +861,14 @@ impl LoopcraftApp {
     /// removes it once the last of them has one): a control's key is its `automation_key`, read
     /// from the access tree, so nothing is recorded here.
     // PLAN: sh.A4 removes the widget list this wrote into, and note 6 keeps `register`/`register_in` until the integration step; until then they record nothing.
+    #[allow(dead_code, reason = "kept for later, per the PLAN note above: removed with sh.A5 / the integration step")]
     pub(crate) fn register(&mut self, id: &str, rect: egui::Rect) {
         let _ = (id, rect);
     }
 
     /// As [`Self::register`], for a control laid out by `ui`: the access tree says whether a
     /// scroll area has it out of sight.
+    #[allow(dead_code, reason = "kept for later, per the PLAN note on `register`: removed with sh.A5 / the integration step")]
     pub(crate) fn register_in(&mut self, ui: &egui::Ui, id: &str, rect: egui::Rect) {
         let _ = ui;
         self.register(id, rect);
@@ -876,6 +879,7 @@ impl LoopcraftApp {
     /// keys: a menu, a dialog, a picker; a drag in flight). The key is used up, so one press reaches
     /// one window. A frame's key events reach only its first pass, so a pass run again sees no key.
     /// Kept for the tool windows that still ask it until sh.A5 removes it.
+    #[allow(dead_code, reason = "kept for later, per its doc: the tool windows may still ask it until sh.A5 removes it")]
     pub(crate) fn keyed(&self, ctx: &egui::Context, id: egui::Id, key: egui::Key) -> bool {
         use craft::ui::runtime::egui::areas::{FloatingWindow, floating_front_to_back};
         use craft::ui::runtime::overlay::{OpenFilter, any_open, open_popups};
@@ -914,6 +918,7 @@ impl LoopcraftApp {
     }
 
     /// Enter is the primary button of the tool window in front, for the windows that have one.
+    #[allow(dead_code, reason = "the Enter form of `keyed`, which is kept until sh.A5 removes it")]
     pub(crate) fn entered(&self, ctx: &egui::Context, id: egui::Id) -> bool {
         self.keyed(ctx, id, egui::Key::Enter)
     }

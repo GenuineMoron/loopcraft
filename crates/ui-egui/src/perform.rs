@@ -33,7 +33,7 @@ use crate::{LoopcraftApp, midi, playlist, widgets};
 /// pads, or a message while the playlist has no clips.
 pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
-    let grid = derived(ui.ctx(), egui::Id::new("perform.grid"), &app.session.revision, || Grid::of(&project));
+    let grid = derived(ui.ctx(), egui::Id::unique("perform.grid"), &app.session.revision, || Grid::of(&project));
     let perform = app.session.perform.clone();
     let mut asked: Vec<(&'static str, Value)> = Vec::new();
 

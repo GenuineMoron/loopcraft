@@ -440,7 +440,7 @@ fn master_pitch(app: &mut LoopcraftApp, ui: &mut Ui) {
 fn seek(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = &app.session.project;
     let len = if app.session.song_mode { project.song_len() } else { project.pattern_len(app.session.pattern) }.max(1) as f64;
-    let tick = f64::from(app.transport.tick).clamp(0.0, len);
+    let tick = app.transport.tick.clamp(0.0, len);
     let out = Slider::new(Bind::given(tick), 0.0..=len)
         .label("Song position")
         .tooltip("Song position: drag or click to move the playhead")

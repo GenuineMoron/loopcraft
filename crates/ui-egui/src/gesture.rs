@@ -55,7 +55,7 @@ mod tests {
         assert_ne!(steps(&other, "rack.0.volume").first().and_then(|(_, k)| k.clone()), key, "another gesture has another key");
 
         for before in [None, Some(Mixed::Mixed)] {
-            let cancelled: EditEvents<f64> = EditEvent::cancel(id, CancelReason::Escape, before.clone()).into();
+            let cancelled: EditEvents<f64> = EditEvent::cancel(id, CancelReason::Escape, before).into();
             assert!(steps(&cancelled, "rack.0.volume").is_empty(), "a cancel from {before:?} runs nothing");
         }
     }

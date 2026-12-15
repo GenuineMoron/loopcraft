@@ -5,7 +5,6 @@
 
 /// The readings the load graph keeps, one column each, and how far apart they are taken.
 pub const READINGS: usize = 30;
-const EVERY_SECS: f64 = 0.5;
 /// Above this share of its time the audio thread is close to dropping out: the warning tone.
 pub const WARN: f32 = 0.8;
 
@@ -13,8 +12,7 @@ pub const WARN: f32 = 0.8;
 pub(crate) struct LoadMeter {
     /// The last readings of the load, oldest first.
     readings: Vec<f32>,
-    /// When the last was taken (on egui's clock), and the memory the app held then, in MB.
-    taken: f64,
+    /// The memory the app held at the last reading, in MB.
     memory: Option<f64>,
     /// The well shows the voices, the sample rate and the frame rate instead of the load.
     pub details: bool,
@@ -22,29 +20,11 @@ pub(crate) struct LoadMeter {
 
 impl Default for LoadMeter {
     fn default() -> Self {
-        LoadMeter { readings: Vec::with_capacity(READINGS), taken: f64::NEG_INFINITY, memory: None, details: false }
+        LoadMeter { readings: Vec::with_capacity(READINGS), memory: None, details: false }
     }
 }
 
 impl LoadMeter {
-    /// Keeps `load` as the newest reading; the oldest goes once there are [`READINGS`].
-    pub fn push(&mut self, load: f32) {
-        if self.readings.len() == READINGS {
-            self.readings.remove(0);
-        }
-        self.readings.push(load);
-    }
-
-    /// Takes a reading of `load`, and of the memory, when [`EVERY_SECS`] have passed since the last.
-    /// A second pass of a frame reads the same `now`, so it takes no second reading.
-    pub(crate) fn sample(&mut self, now: f64, load: f32) {
-        if now - self.taken >= EVERY_SECS {
-            self.taken = now;
-            self.push(load);
-            self.memory = loopcraft_engine::memory_mb();
-        }
-    }
-
     /// The last readings, oldest first: what the load graph draws.
     pub fn readings(&self) -> &[f32] {
         &self.readings
