@@ -20,7 +20,9 @@ use craft::ui::dialog::Dialog;
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::list::{CellStatus, List, ListRow, RowEvent};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Label, with_env};
+use craft::ui::runtime::overlay::Backdrop;
+use craft::ui::style::ModalBackdrop;
 use craft::ui::runtime::focus::Initial;
 use craft::ui::text::TextField;
 use egui::{Align2, Ui, vec2};
@@ -324,19 +326,32 @@ fn overlay(app: &mut LoopcraftApp, ui: &mut Ui) {
     let Some(picker) = app.session.view.tools.picker else { return };
     let title = if picker == Picker::Plugin { "Plugin picker" } else { "Project picker" };
     let mut open = true;
-    let mut shown = Dialog::new(title)
-        .opened(Bind::bound(&mut open))
-        .overlay(|overlay| overlay.dismiss(Dismiss::new().outside(Outside::Close)))
-        .automation_key("picker.panel")
-        .show(ui, |ui, _| match picker {
-            Picker::Plugin => plugin_picker::show(app, ui),
-            Picker::Project => {
-                let _ =
-                    TextField::new("Search", Bind::bound(&mut app.session.view.tools.search)).placeholder("Search…").limit(Some(views::MAX_SEARCH)).show(ui);
-                let query = app.session.view.tools.search.trim().to_lowercase();
-                project_picker::body(app, ui, &query)
-            }
-        });
+    // The plugin picker shades the whole window behind it (black at about 40%), as production's did.
+    let backdrop = if picker == Picker::Plugin { ModalBackdrop::Shade(102) } else { ModalBackdrop::default() };
+    let mut shown = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(backdrop);
+        },
+        |ui| {
+            Dialog::new(title)
+                .opened(Bind::bound(&mut open))
+                .overlay(|overlay| overlay.dismiss(Dismiss::new().outside(Outside::Close)))
+                .backdrop(Backdrop::Scrim)
+                .automation_key("picker.panel")
+                .show(ui, |ui, _| match picker {
+                    Picker::Plugin => plugin_picker::show(app, ui),
+                    Picker::Project => {
+                        let _ = TextField::new("Search", Bind::bound(&mut app.session.view.tools.search))
+                            .placeholder("Search…")
+                            .limit(Some(views::MAX_SEARCH))
+                            .show(ui);
+                        let query = app.session.view.tools.search.trim().to_lowercase();
+                        project_picker::body(app, ui, &query)
+                    }
+                })
+        },
+    );
     // The body may run twice in a pass; the pick is the real run's, taken once.
     let pick: Option<(&'static str, Value)> = shown.settle(|_, pick| pick.take()).flatten();
     if let Some((command, params)) = pick {
