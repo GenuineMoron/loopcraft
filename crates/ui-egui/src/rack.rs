@@ -268,7 +268,9 @@ pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
     let entries: Vec<Entry<usize>> = options.iter().enumerate().map(|(n, label)| Entry::new(n, label.clone()).key(n.to_string())).collect();
     let filter = Select::new("Channel group", Bind::given(current), &entries).automation_key("rack.filter").tooltip(hint).show(ui);
-    if let Some(n) = filter.value().copied().filter(|n| *n != current) {
+    // Only a committed pick filters: the rows the keys pass through in the open list are proposals, and Escape puts
+    // the value back.
+    if let Some(n) = filter.events.committed().copied().filter(|n| *n != current) {
         let group = match n {
             0 => json!({}),
             1 => json!({"group": ""}),
@@ -414,7 +416,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             ui.allocate_space(egui::vec2(ui.available_width(), height));
                             continue;
                         }
-                        acts.extend(row(ui, &view, i, ch));
+                        // A row's pan and volume knobs are icon sized, as small as production's.
+                        let row_acts = with_env(
+                            ui,
+                            |overrides| {
+                                overrides.values.set(DialSize::Icon);
+                            },
+                            |ui| row(ui, &view, i, ch),
+                        );
+                        acts.extend(row_acts);
                         if row_height.is_none() {
                             row_height = Some((ui.cursor().top() - top).max(1.0));
                         }
@@ -747,7 +757,7 @@ fn graph(ui: &mut Ui, view: &RackView) -> Vec<Act> {
         let current = Graph::ALL.iter().position(|g| *g == kind).unwrap_or(0);
         let entries: Vec<Entry<usize>> = Graph::ALL.iter().enumerate().map(|(n, g)| Entry::new(n, g.names().0).key(g.names().1)).collect();
         let picked = Select::new("What the graph's bars edit", Bind::given(current), &entries).automation_key("rack.graph.kind").show(ui);
-        if let Some(g) = picked.value().copied().filter(|n| *n != current).and_then(|n| Graph::ALL.get(n)) {
+        if let Some(g) = picked.events.committed().copied().filter(|n| *n != current).and_then(|n| Graph::ALL.get(n)) {
             acts.push(Act::Graph(*g));
         }
         let channel = view.channel;
