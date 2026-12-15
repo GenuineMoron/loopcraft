@@ -26,15 +26,16 @@ use craft::theme::variant::Tone;
 use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
-use craft::ui::display::{Shade, Text};
+use craft::ui::contract::{Bind, LeastWidth, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::runtime::env::with_env;
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::shell::TitleBar;
-use craft::ui::style::SurfaceKind;
+use craft::ui::style::{SurfaceKind, TypeRole};
 use craft::ui::text::{NumberFace, NumberField, StepArrows};
-use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, Slider};
+use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize, Slider};
 use egui::Ui;
 use loopcraft_engine::{LINKS, prefs};
 use loopcraft_project::{MASTER_PITCH, STEP, TEMPO_RANGE};
@@ -47,6 +48,9 @@ use crate::{LoopcraftApp, gesture, menus, mixer, patterns};
 
 /// The sweep of the desk's dials, in degrees: production's knob travel.
 const DIAL_SWEEP: f64 = 270.0;
+
+/// The project well's width in points: production's, so the bar's groups keep their places.
+const PROJECT_WELL: u16 = 305;
 
 /// The scale dots round the pitch dial: production's 20 ticks.
 const PITCH_DOTS: u8 = 20;
@@ -166,12 +170,15 @@ fn project_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     let title = &app.session.project.title;
     let title = if title.is_empty() { "New project".to_owned() } else { title.clone() };
     let file = format!("[{file}]{dirty}");
-    Row::new().show(ui, |ui, _| {
-        built_apart(|| Stack::new().surface(SurfaceKind::Sunken)).show(ui, |ui, _| {
-            Text::new(file.clone()).shade(Shade::Faint).automation_key("project.file").show(ui);
-            Text::new(title.clone()).automation_key("project.title").show(ui);
+    // One width whatever the names: a long one is cut, and the groups after it never move.
+    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(PROJECT_WELL))).surface(SurfaceKind::Sunken)).show(ui, |ui, _| {
+        built_apart(|| Row::new().fill_width()).show(ui, |ui, _| {
+            built_apart(|| Stack::new().sizing(Sizing::FillWidth)).show(ui, |ui, _| {
+                Text::new(file.clone()).shade(Shade::Faint).elide(Elide::End).automation_key("project.file").show(ui);
+                Text::new(title.clone()).elide(Elide::End).automation_key("project.title").show(ui);
+            });
+            IconButton::command(Icon::Settings.id(), "options.project").automation_key("options.project").show(ui);
         });
-        IconButton::command(Icon::Settings.id(), "options.project").automation_key("options.project").show(ui);
     });
 }
 
@@ -212,6 +219,8 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
         .scrub_axis(Axis::Y)
         .face(NumberFace::SplitFraction)
         .step_arrows(StepArrows::Trailing)
+        // Always the thousandths: `126.000`, `60.500`.
+        .fixed_decimals(3)
         .commit_decimals(3)
         .tooltip("Tempo: drag up or down, right-click to tap it in or automate it")
         .automation_key("transport.tempo")
@@ -245,8 +254,10 @@ fn position(app: &mut LoopcraftApp, ui: &mut Ui) {
     let metre = if app.session.song_mode { *bars.at(tick) } else { bars.base };
     let time = format!("{}:{:02}:{:02}", metre.bar_of(tick) + 1, metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
     built_apart(|| Stack::new().surface(SurfaceKind::Sunken)).show(ui, |ui, _| {
-        Text::new("B:S:T").shade(Shade::Faint).show(ui);
+        Text::new("B:S:T").role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+        // The bar's display: the largest figures in it.
         Text::new(time.clone())
+            .role(TypeRole::Heading)
             .tone(Tone::Accent)
             .tooltip("Position: where the playhead is, as bar, step and tick")
             .automation_key("transport.position")
@@ -342,9 +353,18 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
 fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     menus::menu_bar(app, ui);
     group(ui, "volume", Some(3), |ui| {
-        master_volume(app, ui);
-        // The pitch ranks below its group, so it leaves before the volume does.
-        built_apart(|| Row::new().fit_rank(2)).show(ui, |ui, _| master_pitch(app, ui));
+        // The dials are knobs of the bar's row, not the standard dial a panel stands alone.
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(DialSize::Small);
+            },
+            |ui| {
+                master_volume(app, ui);
+                // The pitch ranks below its group, so it leaves before the volume does.
+                built_apart(|| Row::new().fit_rank(2)).show(ui, |ui, _| master_pitch(app, ui));
+            },
+        );
     });
     group(ui, "seek", Some(0), |ui| seek(app, ui));
     group(ui, "modes", Some(1), |ui| {
@@ -382,9 +402,49 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     });
     // Read where it is shown: a hint written later in the pass reruns the pass (sh.A9), so the
     // well shows this frame's hint.
-    let hint = app.hint(ui.ctx());
+    let (hint, ink) = hint_line(app, ui.ctx());
     // No minimum width: the well takes whatever room the row leaves, down to nothing.
-    Text::new(hint).sizing(Sizing::FillWidth).elide(craft::ui::display::Elide::End).automation_key("hint").show(ui);
+    built_apart(|| Stack::new().surface(SurfaceKind::Sunken).sizing(Sizing::FillWidth)).show(ui, |ui, _| {
+        let text = Text::new(hint.clone()).sizing(Sizing::FillWidth).elide(Elide::End).automation_key("hint");
+        match ink {
+            HintInk::Tone(tone) => text.tone(tone),
+            HintInk::Shade(shade) => text.shade(shade),
+        }
+        .show(ui);
+    });
+}
+
+/// How the hint well letters its line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HintInk {
+    /// An error in the bad tone, the lead-in in the accent.
+    Tone(Tone),
+    /// A notice or a hint in the normal shade, the song time at rest in the faint one.
+    Shade(Shade),
+}
+
+/// The hint well's line and its ink: the last error, a notice, the lead-in, what the hovered
+/// control does (its tooltip or command hint, whether or not tooltips show); at rest, how far into
+/// the song the playhead is. In that priority.
+fn hint_line(app: &LoopcraftApp, ctx: &egui::Context) -> (String, HintInk) {
+    let lead = match app.lead {
+        crate::LeadIn::None => "",
+        crate::LeadIn::Count => "Counting in: recording starts after one bar",
+        crate::LeadIn::Input => "Waiting for input: the first note or sound starts recording",
+    };
+    if !app.status.is_empty() {
+        (app.status.clone(), HintInk::Tone(Tone::Bad))
+    } else if !app.notice.is_empty() {
+        (app.notice.clone(), HintInk::Shade(Shade::Normal))
+    } else if !lead.is_empty() {
+        (lead.to_string(), HintInk::Tone(Tone::Accent))
+    } else if let Some(hovered) = craft::ui::contract::tooltip::hovered_hint(ctx) {
+        (hovered.to_string(), HintInk::Shade(Shade::Normal))
+    } else {
+        let secs = app.session.secs_at(app.transport.tick);
+        let time = format!("{}:{:02}:{:02}", (secs / 60.0) as u32, (secs % 60.0) as u32, (secs.fract() * 100.0) as u32);
+        (time, HintInk::Shade(Shade::Faint))
+    }
 }
 
 /// The master volume dial, on the mixer's fader scale; a drag is one undo step.
