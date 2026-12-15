@@ -54,6 +54,10 @@ pub(crate) struct Rig {
     tx: Sender<ControlRequest>,
     files: Arc<ScriptedFiles>,
     size: Vec2,
+    /// Seconds from one frame to the next.
+    step: f32,
+    /// The time the next frame runs at, in seconds.
+    clock: f64,
 }
 
 impl Rig {
@@ -86,7 +90,9 @@ impl Rig {
             app.attach_files(given);
             app
         });
-        let mut rig = Rig { h: Box::new(h), tx, files, size };
+        // The clock goes on from the frames the harness ran while it was built.
+        let clock = h.ctx.input(|input| input.time) + f64::from(step);
+        let mut rig = Rig { h: Box::new(h), tx, files, size, step, clock };
         rig.frames(3);
         rig
     }
@@ -101,6 +107,11 @@ impl Rig {
         for _ in 0..n {
             let ctx = self.h.ctx.clone();
             let mut raw = std::mem::take(self.h.input_mut());
+            // The frame's time, as a window's clock gives it: one step a frame. Left unset, egui
+            // adds a step for each pass, so a frame that runs its pass again ages twice and the two
+            // clicks of a double-click land further apart than a person's.
+            raw.time = Some(self.clock);
+            self.clock += f64::from(self.step);
             self.h.state_mut().before_input(&ctx, &mut raw);
             *self.h.input_mut() = raw;
             crate::tests_stack::diag_probe("rig step");
