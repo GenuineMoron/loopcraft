@@ -812,9 +812,6 @@ impl RowDrop {
     fn line_mark(&self, y: f32) -> DropMark {
         DropMark::line(pos2(self.rect.left(), y), pos2(self.rect.right(), y))
     }
-    if let Some(plugin) = installed {
-        app.exec("plugin.addInstalled", json!({"plugin": plugin}));
-    }
 }
 
 impl DropTarget<DragPayload> for RowDrop {
