@@ -252,6 +252,11 @@ impl Desk {
         self.workspace.layout().contains(&panel)
     }
 
+    /// Whether `panel` is a docked tab that another tab of its group covers: a window key brings it forward.
+    pub(crate) fn behind_tab(&self, panel: Panel) -> bool {
+        self.workspace.layout().root.as_ref().is_some_and(|root| tab_behind(root, panel))
+    }
+
     /// Whether `panel` floats in a window of its own.
     pub(crate) fn is_floating(&self, panel: Panel) -> bool {
         floats(self.workspace.layout(), panel)
@@ -384,6 +389,16 @@ fn permissions(panel: &Panel) -> Permissions {
     match panel {
         Panel::Browser | Panel::Plugin(_) => Permissions::ALL.accepts_tabs(false),
         _ => Permissions::ALL,
+    }
+}
+
+/// Whether `panel` is a tab of a docked group that another tab of the group covers.
+fn tab_behind(node: &Node<Panel>, panel: Panel) -> bool {
+    match node {
+        Node::Split { first, second, .. } => tab_behind(first, panel) || tab_behind(second, panel),
+        Node::Tabs { panels, active, .. } => panels.iter().position(|shown| *shown == panel).is_some_and(|at| at != *active),
+        Node::Dock { columns, .. } => columns.iter().flat_map(|column| &column.groups).any(|group| group.panels.contains(&panel) && group.active_panel() != Some(&panel)),
+        _ => false,
     }
 }
 

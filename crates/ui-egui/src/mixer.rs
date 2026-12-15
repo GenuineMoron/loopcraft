@@ -211,7 +211,8 @@ fn strip_width(layout: MixerLayout, master: bool) -> StripWidth {
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let selected = app.session.insert;
-    let reveal = app.mixer.reveal.take();
+    // The ask stays through a sizing run, which registers no reveal: the real run asks the strip row.
+    let reveal = if ui.is_sizing_pass() { app.mixer.reveal } else { app.mixer.reveal.take() };
     let mut search = std::mem::take(&mut app.mixer.search);
     let acts = RefCell::new(Vec::new());
     let layout = app.session.view.mixer_layout;
@@ -932,14 +933,6 @@ mod tests {
         }
         let selected = rig.app().session.insert;
         assert_eq!(selected, 2 + 40, "each added track is selected");
-        eprintln!(
-            "DIAG strips_hold_peaks_solo_alone_scroll_beside_the_master_and_change_width: volume {} strip1 {} scroll {:?} selects {:?} count/reveal {:?}",
-            rig.has(&format!("mixer.{selected}.volume")),
-            rig.has("mixer.1.select"),
-            rig.rect("mixer.scroll"),
-            rig.keys("mixer").iter().filter(|key| key.ends_with(".select")).collect::<Vec<_>>(),
-            (rig.app().session.project.mixer.len(), rig.app().mixer.reveal)
-        );
         assert!(rig.has(&format!("mixer.{selected}.volume")) && !rig.has("mixer.1.select"));
         assert_eq!(rig.rect("mixer.0.select"), master);
         assert!(rig.rect(&format!("mixer.{selected}.select")).left() > master.right());

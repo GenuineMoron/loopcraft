@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 use craft::audio::ui::meter::MeterLook;
 use craft::theme::{ContrastChoice, ModeChoice, MotionChoice, ThemeDef, ThemeId};
 use craft::timeline::ui::TransportLook;
+use craft::ui::value_drag::DialTravel;
 use craft::ui::fonts::{EmbeddedFace, Emoji, FontRef, LanguageScripts, UiFonts, emoji_icon_font, noto_emoji};
 use craft::ui::runtime::drag::DragBadgeLook;
 use craft::ui::runtime::env::{RootEnv, Scale};
@@ -79,7 +80,7 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     env.values.set(NumberEnter::EndsEdit);
     // Escape in a field gives the keyboard back to the window (the typing keyboard, the shortcuts), as it always did.
     env.escape_leaves_fields = true;
-    env.values.set(DragBadgeLook::Status).set(MeterLook::Desk).set(TransportLook::Sequencer);
+    env.values.set(DragBadgeLook::Status).set(MeterLook::Desk).set(TransportLook::Sequencer).set(DialTravel::Points(140));
     env
 }
 
