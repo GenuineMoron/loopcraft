@@ -24,7 +24,7 @@ use craft::timeline::ui::{
 use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{
-    Bind, CollectionEvent, CollectionResponse, CommandSet, Commands as _, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    Bind, CollectionEvent, CollectionResponse, CommandSet, Commands as _, Entry, LeastWidth, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuRow, menu_rows};
@@ -432,7 +432,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let header = HeaderColumns::measure(ui, &infos, None, 0.0);
             built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(SCOPE)).show(ui, |ui, cx| {
                 built_apart(|| Row::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
-                    strip::picker(app, ui, &project);
+                    // The picker is a narrow column beside the arrangement, as production's was, whatever its rows' names.
+                    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::SideMenu))).show(ui, |ui, _| strip::picker(app, ui, &project));
                     built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
                         #[cfg(test)]
                         crate::tests_stack::diag_probe("playlist timeline stack body");
