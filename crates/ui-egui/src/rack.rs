@@ -10,7 +10,9 @@ use craft::audio::ui::step_lane::{BeatGroups, StepCells, StepEdit, StepFace, Ste
 use craft::behavior::{DropOperation, EditEvents, NavShape, Roving, Sense};
 use craft::ui::buttons::{Button, ButtonOutput, IconButton, ToggleButton};
 use craft::ui::choice::{GroupStyle, Switch, SwitchLook};
-use craft::ui::contract::{Bind, Common, Component, Container, ContainerProps, Cx, Entry, Gap, Props as _, Role, Scroll, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{
+    Bind, Common, Component, Container, ContainerProps, Cx, Entry, Gap, Props as _, Role, Scroll, Show as _, ShowContainer as _, Trigger,
+};
 use craft::ui::display::{Divider, Lamp, Picture};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
@@ -395,36 +397,36 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         crate::tests_stack::diag_probe("rack stack body");
         // The rows scroll; the footer stays at the panel's foot, in reach however short the window.
         let rows = Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
-        let mut acts = Vec::new();
-        let grid = RackGrid::new().show(ui, |ui, _| {
-            #[cfg(test)]
-            crate::tests_stack::diag_probe("rack grid body");
             let mut acts = Vec::new();
-            // Only the rows in sight are built and described: the first row measures the height every row has,
-            // and a row wholly out of the visible region is left as that much room.
-            let mut row_height: Option<f32> = None;
-            for &i in &view.rows {
-                if let Some(ch) = view.project.channels.get(i) {
-                    let (top, view_rect) = (ui.cursor().top(), ui.clip_rect());
-                    if let Some(height) = row_height
-                        && (top > view_rect.bottom() || top + height < view_rect.top())
-                    {
-                        ui.allocate_space(egui::vec2(ui.available_width(), height));
-                        continue;
-                    }
-                    acts.extend(row(ui, &view, i, ch));
-                    if row_height.is_none() {
-                        row_height = Some((ui.cursor().top() - top).max(1.0));
+            let grid = RackGrid::new().show(ui, |ui, _| {
+                #[cfg(test)]
+                crate::tests_stack::diag_probe("rack grid body");
+                let mut acts = Vec::new();
+                // Only the rows in sight are built and described: the first row measures the height every row has,
+                // and a row wholly out of the visible region is left as that much room.
+                let mut row_height: Option<f32> = None;
+                for &i in &view.rows {
+                    if let Some(ch) = view.project.channels.get(i) {
+                        let (top, view_rect) = (ui.cursor().top(), ui.clip_rect());
+                        if let Some(height) = row_height
+                            && (top > view_rect.bottom() || top + height < view_rect.top())
+                        {
+                            ui.allocate_space(egui::vec2(ui.available_width(), height));
+                            continue;
+                        }
+                        acts.extend(row(ui, &view, i, ch));
+                        if row_height.is_none() {
+                            row_height = Some((ui.cursor().top() - top).max(1.0));
+                        }
                     }
                 }
+                acts
+            });
+            acts.extend(grid.inner.into_iter().flatten());
+            if view.graph {
+                acts.extend(graph(ui, &view));
             }
             acts
-        });
-        acts.extend(grid.inner.into_iter().flatten());
-        if view.graph {
-            acts.extend(graph(ui, &view));
-        }
-        acts
         });
         let mut acts = rows.inner.unwrap_or_default();
         acts.extend(footer(ui));

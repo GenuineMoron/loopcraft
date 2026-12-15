@@ -586,7 +586,8 @@ fn write_back(app: &mut LoopcraftApp, before: &[(Panel, bool, Option<(Rect, bool
         }
     }
     let layout = app.desk.workspace.layout();
-    let closed: Vec<Panel> = opened_before.iter().filter(|panel| !layout.contains(panel)).copied().collect();    app.plugin_windows.retain(|target| !closed.contains(&Panel::Plugin(*target)));
+    let closed: Vec<Panel> = opened_before.iter().filter(|panel| !layout.contains(panel)).copied().collect();
+    app.plugin_windows.retain(|target| !closed.contains(&Panel::Plugin(*target)));
 }
 
 /// View ▸ Close all unfocused windows: every floating window goes but the one in front (`front`,
