@@ -305,6 +305,11 @@ fn journey_10_sound_design_in_the_sampler() {
     assert!(plugin(&rig, second).params != plugin(&rig, first).params);
     for id in ["presets", "presets.menu.own0", "presets.menu.own0.load"] {
         rig.click(&format!("{other}.{id}"));
+        if id == "presets.menu.own0" {
+            let before = rig.has(&format!("{other}.presets.menu.own0.load"));
+            rig.frames(30);
+            eprintln!("DIAG journey_10_sound_design_in_the_sampler: after own0 click load={before}, after 30 frames {} keys {:?} own {:?}", rig.has(&format!("{other}.presets.menu.own0.load")), rig.keys(&format!("{other}.presets.menu")), userpresets::of(PluginKind::Sampler));
+        }
     }
     assert_eq!(plugin(&rig, second).params, plugin(&rig, first).params, "{}", rig.app().status);
     let _ = std::fs::remove_dir_all(dir);

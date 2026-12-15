@@ -1046,7 +1046,7 @@ impl LoopcraftApp {
         // covers it hides the floating window in front; the desk decides both once every floating
         // window of the pass has shown (`Desk::settle`). On a hidden window, or a docked one nothing
         // covers, it shows or hides it as the command does.
-        let covered = |desk: &dock::Desk, panel: Panel| desk.is_floating(panel) || desk.front().is_some_and(|front| front != panel);
+        let covered = |desk: &dock::Desk, panel: Panel| desk.is_floating(panel) || desk.behind_tab(panel) || desk.front().is_some_and(|front| front != panel);
         if let Some(panel) =
             Panel::of_command(id).filter(|panel| self.session.view.layout == Layout::Windows && self.desk.is_open(*panel) && covered(&self.desk, *panel))
         {
