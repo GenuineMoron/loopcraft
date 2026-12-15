@@ -18,7 +18,7 @@ use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::cell_cursor::{self, CellMove};
 use craft::timeline::ui::stack::{LANE, Tracks};
 use craft::timeline::ui::{
-    AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, DropPreview, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerSpan, TimeKeys,
+    AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, FadeSnap, DropPreview, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerSpan, TimeKeys,
     TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView, TimelineWords, TopStrip, TrackRow, TrackStack, ValueTool,
 };
 use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
@@ -509,6 +509,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     .panel_key(Some("playlist"))
                                     .clip_menu(ClipMenu::NameBand)
                                     .gain_reach(Some(clips::GAIN_REACH))
+                                    // A fade's end follows the pointer, on a frame, not the grid (production's fades).
+                                    .fade_snap(FadeSnap::Frames)
                                     .content(content.clone())
                                     .lines(&lines[row], None)
                                     .hints(&hints[row]);
