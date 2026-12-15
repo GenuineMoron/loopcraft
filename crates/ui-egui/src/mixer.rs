@@ -181,7 +181,7 @@ struct Desk<'a> {
     channel: usize,
     held: &'a [f32],
     meters: &'a [[f32; 2]],
-    width: StripWidth,
+    layout: MixerLayout,
     acts: &'a RefCell<Vec<Act>>,
 }
 
@@ -195,12 +195,15 @@ impl Desk<'_> {
     }
 }
 
-/// The strip width of a mixer layout; the master is always [`StripWidth::Large`].
-fn strip_width(layout: MixerLayout) -> StripWidth {
-    match layout {
-        MixerLayout::Compact => StripWidth::Narrow,
-        MixerLayout::Wide => StripWidth::Wide,
-        MixerLayout::Large => StripWidth::Large,
+/// The strip width of a mixer layout, for the master or for an insert.
+fn strip_width(layout: MixerLayout, master: bool) -> StripWidth {
+    match (layout, master) {
+        (MixerLayout::Compact, false) => StripWidth::Narrow,
+        (MixerLayout::Compact, true) => StripWidth::MasterNarrow,
+        (MixerLayout::Wide, false) => StripWidth::Wide,
+        (MixerLayout::Wide, true) => StripWidth::MasterWide,
+        (MixerLayout::Large, false) => StripWidth::Large,
+        (MixerLayout::Large, true) => StripWidth::MasterLarge,
     }
 }
 
@@ -212,8 +215,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut search = std::mem::take(&mut app.mixer.search);
     let acts = RefCell::new(Vec::new());
     let layout = app.session.view.mixer_layout;
-    let desk =
-        Desk { project: &project, selected, channel: app.session.channel, held: &app.mixer.held, meters: &app.meters, width: strip_width(layout), acts: &acts };
+    let desk = Desk { project: &project, selected, channel: app.session.channel, held: &app.mixer.held, meters: &app.meters, layout, acts: &acts };
     widgets::built_apart(|| Row::new().sizing(Sizing::Fill).gap(Gap::None)).show(ui, |ui, _| {
         #[cfg(test)]
         crate::tests_stack::diag_probe("mixer row body");
@@ -307,8 +309,8 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let id = |what: &str| format!("mixer.{i}.{what}");
     let name = name_of(desk.project, i);
     let number = if i == 0 { "M".to_string() } else { i.to_string() };
-    let width = if i == 0 { StripWidth::Large } else { desk.width };
-    let turn = if width == StripWidth::Large { NameTurn::Level } else { NameTurn::Upward };
+    let width = strip_width(desk.layout, i == 0);
+    let turn = if desk.layout == MixerLayout::Large { NameTurn::Level } else { NameTurn::Upward };
     let audible = desk.project.insert_audible(i);
     let held = desk.held.get(i).copied().unwrap_or(0.0);
     let (muted, pan, volume) = (ins.muted, ins.pan, ins.volume);
@@ -364,7 +366,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let value = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
         let clipped = held > 1.0;
         let hint = if clipped { "Peak: this track went over 0 dB and clips; click to reset" } else { "Peak level since the last reset, in dB: click to reset" };
-        let mut button = Button::new(db(held)).automation_key(id("peak")).tooltip(hint).description(format!("Peak {}", db(held)));
+        let mut button = Button::new(db(held)).tight().automation_key(id("peak")).tooltip(hint).description(format!("Peak {}", db(held)));
         if clipped {
             button = button.variant(Variant::look(Emphasis::Solid, Tone::Bad));
         }
