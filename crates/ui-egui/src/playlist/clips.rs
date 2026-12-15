@@ -287,24 +287,35 @@ pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEve
     if let Some(clip) = opened {
         open(app, project, clip);
     }
+    if event.line.is_some() || event.open.is_some() {
+        eprintln!(
+            "DIAG the_playlist_bends_curves_opens_point_menus_and_the_editor: open {:?} line {:?} added {:?} points {}",
+            event.open,
+            event.line,
+            app.curves.added,
+            app.session.project.automation.first().map_or(0, |a| a.points.len())
+        );
+    }
     let curve_opened = opened.is_some_and(|i| matches!(project.clips.get(i).map(|c| &c.source), Some(ClipSource::Automation { .. })));
     if let Some((LineOwner::Clip(id), edit)) = &event.line
         && let Some(clip) = on_track(*id)
         && let Some(c) = project.clips.get(clip)
         && let ClipSource::Automation { index } = c.source
     {
-        let adds = matches!(edit.value().or(edit.landed()), Some(ValueLineEdit::AddKey { .. }));
-        if !(curve_opened && adds) {
+        // The point a click adds: the pencil's one-point stroke, or a key added.
+        let added = match (edit, edit.value().or(edit.landed())) {
+            (_, Some(ValueLineEdit::AddKey { at, .. })) => Some(*at),
+            (EditEvent::Set { .. }, Some(ValueLineEdit::Stroke { points, .. })) => points.first().filter(|_| points.len() == 1).map(|(at, _)| *at),
+            _ => None,
+        };
+        if !(curve_opened && added.is_some()) {
             // A gesture's steps share its merge key; a lone `Set` is its own step.
             let key = edit.id().map(|id| gesture::drag_key("curve", id)).unwrap_or_default();
             autocurve::apply(app, index, edit, &key, curve_origin(c));
-            app.curves.added = match edit.landed() {
-                Some(ValueLineEdit::AddKey { at, .. }) => {
-                    let now = app.session.project.clone();
-                    now.clips.get(clip).and_then(|c| point_at(&now, c, index, *at)).map(|point| (index, point))
-                }
-                _ => None,
-            };
+            app.curves.added = added.and_then(|at| {
+                let now = app.session.project.clone();
+                now.clips.get(clip).and_then(|c| point_at(&now, c, index, at)).map(|point| (index, point))
+            });
         }
     } else if event.select.is_some() && opened.is_none() {
         // Any other click lets the added point be: only the click just before a double click takes it back.
@@ -517,8 +528,8 @@ fn open(app: &mut LoopcraftApp, project: &Project, clip: usize) {
 /// Opens the menu a context request on track `track` asks for, hung from `rect`: on a clip's body
 /// or edge (its secondary click, or its menu key) the clip menu, opened at the grid line nearest
 /// the time the lane reports for the request (`at`; at the playhead for a request with no
-/// pointer); on a key or a bend of an automation clip's curve the menu of that point, or of the
-/// point the bent stretch follows.
+/// pointer); on a key of an automation clip's curve the menu of that point, and on a bend's handle
+/// no menu: the stretch is straightened.
 fn context(app: &mut LoopcraftApp, project: &Project, target: &ContextTarget, rect: Rect, at: Option<Tick>, track: usize) {
     let owner = |line: &LineOwner| match line {
         LineOwner::Clip(id) => Some(id.0 as usize),
@@ -535,7 +546,11 @@ fn context(app: &mut LoopcraftApp, project: &Project, target: &ContextTarget, re
         ContextTarget::Bend { line, segment, .. } => {
             let Some(clip) = owner(line) else { return };
             let Some(ClipSource::Automation { index }) = project.clips.get(clip).map(|c| c.source.clone()) else { return };
-            (clip, Some((index, *segment)))
+            // A right-click on a bend's handle straightens its stretch, as in the automation editor; it opens no menu.
+            if project.clips.get(clip).is_some_and(|c| c.track == track) {
+                autocurve::straighten(app, index, *segment);
+            }
+            return;
         }
         _ => return,
     };
