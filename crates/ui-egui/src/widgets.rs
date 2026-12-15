@@ -9,6 +9,7 @@ use craft::ui::dialog::Dialog;
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::Initial;
 use egui::Ui;
 use loopcraft_project::Rgb;
 use serde_json::{Value, json};
@@ -126,7 +127,9 @@ pub(crate) fn shown_apart(ui: &mut Ui, show: &mut dyn FnMut(&mut Ui)) {
 /// it opens in the middle of the window; a caller whose window opens elsewhere passes
 /// `Dialog::first_place`. The caller adds a footer or buttons and shows it.
 pub fn tool_window<'a>(key: &str, title: &str, open: &'a mut bool) -> Dialog<'a> {
-    Dialog::new(title.to_owned()).modeless().resizable(false).opened(Bind::bound(open)).automation_key(key.to_owned())
+    // Modeless: no field takes the focus as the window opens (Escape would only leave it); the window's first
+    // control does, so Escape closes the window. A window that opens to be typed in asks for its field.
+    Dialog::new(title.to_owned()).modeless().resizable(false).opened(Bind::bound(open)).automation_key(key.to_owned()).initial_focus(Initial::Control)
 }
 
 #[cfg(test)]
