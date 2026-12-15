@@ -174,7 +174,6 @@ pub(crate) fn ask(app: &mut LoopcraftApp, title: &str, text: &str, command: &'st
     if app.dialogs.get_mut::<AskDialog>().is_some() && app.pending.prompt.as_ref().is_some_and(|(asked, with)| *asked == command && *with == params) {
         return;
     }
-    eprintln!("DIAG the_lane_shows_adds_moves_and_changes_signatures_and_adds_tempo_changes: ask {title} {text} {command} {params}");
     app.dialogs.open(AskDialog { title: title.to_owned(), text: text.to_owned(), select: true });
     app.pending.prompt = Some((command, params));
 }

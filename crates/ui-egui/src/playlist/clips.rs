@@ -295,15 +295,6 @@ pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEve
     if let Some(clip) = opened {
         open(app, project, clip);
     }
-    if event.line.is_some() || event.open.is_some() {
-        eprintln!(
-            "DIAG the_playlist_bends_curves_opens_point_menus_and_the_editor: open {:?} line {:?} added {:?} points {}",
-            event.open,
-            event.line,
-            app.curves.added,
-            app.session.project.automation.first().map_or(0, |a| a.points.len())
-        );
-    }
     let curve_opened = opened.is_some_and(|i| matches!(project.clips.get(i).map(|c| &c.source), Some(ClipSource::Automation { .. })));
     if let Some((LineOwner::Clip(id), edit)) = &event.line
         && let Some(clip) = on_track(*id)

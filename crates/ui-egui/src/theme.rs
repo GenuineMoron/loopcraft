@@ -132,6 +132,36 @@ mod tests {
         assert!(missing.is_empty(), "no glyph for {:?} in {face:?}", missing.escape_unicode().to_string());
     }
 
+    /// The favourite star and a Japanese name lay out with the faces the build embedded, with
+    /// craft-fonts (`CRAFT_FONTS_DIR`, how releases and the look captures build) or without:
+    /// a missing glyph would panic here, as it does under egui_kittest.
+    #[test]
+    fn the_star_and_names_in_other_scripts_lay_out_with_the_embedded_faces() {
+        let ctx = egui::Context::default();
+        ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
+        fonts(&I18nScripts).system_fonts(SystemFonts::Off).install(&ctx);
+        let text = if CRAFT_FONTS.is_empty() { "\u{2605} Lead" } else { "\u{2605} \u{97f3}\u{697d}" };
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.label(text);
+                ui.label(egui::RichText::new(text).font(egui::FontId::new(12.0, FontRef::proportional().family())));
+            })
+            .textures_delta
+            .clear();
+        }
+    }
+
+    /// The app draws its favourite star in the plugin manager under egui_kittest, which panics on
+    /// a glyph no face has, with the faces the build embedded.
+    #[test]
+    fn the_plugin_managers_favourite_star_draws_in_the_running_app() {
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 0.25);
+        rig.run("options.plugins", serde_json::json!({"open": true}));
+        rig.click("plugins.sampler.favorite");
+        rig.frames(3);
+        assert!(rig.has("plugins.sampler.favorite"), "the plugin manager stays open with its star");
+    }
+
     #[test]
     fn lettering_and_marks_stand_out_from_what_they_are_on_in_every_theme() {
         for (name, bytes) in [("loopcraft-charcoal.json", CHARCOAL_FILE), ("loopcraft-desk.json", DESK_FILE)] {
