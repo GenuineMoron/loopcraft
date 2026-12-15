@@ -348,6 +348,15 @@ pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEve
         // A clip's linked partners come with it unless Cmd or Ctrl was held at the pick.
         app.playlist.selected = if event.unlinked { picked } else { loopcraft_engine::workspace::grouped(project, picked) };
     }
+    // A click on a clip's edge (the lane's edit point there) picks the clip, with its group, as a click on its body
+    // does; with Shift the selection stays as it is (production's press on a clip, edges included).
+    if let Some((point, shift)) = &event.edit_point
+        && !*shift
+        && let Some(i) = Some(point.clip.0 as usize).filter(|i| project.clips.get(*i).is_some())
+        && !app.playlist.selected.contains(&i)
+    {
+        app.playlist.selected = loopcraft_engine::workspace::grouped(project, vec![i]);
+    }
     if let Some((target, rect, _)) = &event.context {
         context(app, project, target, *rect, event.context_at, track);
     }
