@@ -205,6 +205,10 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
             let params = json!({"automation": automation, "index": segment, "tension": AutoPoint::tension_for(mid)});
             app.exec("automation.shape", merged(params, &drag));
         }
+        // A key the line adds where it was clicked (the pencil's click on a clip's body or name band): a point there.
+        ValueLineEdit::AddKey { at: added, position, .. } => {
+            app.exec("automation.point", json!({"automation": automation, "tick": at(*added), "value": position.clamp(0.0, 1.0)}));
+        }
         // Delete on a focused key.
         ValueLineEdit::DeleteKey { at: gone, .. } => {
             if let Some(index) = points.iter().position(|point| grid::tick(point.tick as f32) + origin == *gone) {
