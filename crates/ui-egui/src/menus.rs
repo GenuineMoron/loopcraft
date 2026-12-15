@@ -38,6 +38,9 @@ enum Chosen {
     ClearRecent,
     /// A generator of the Add menu: a new channel playing it.
     Add(PluginKind),
+    /// An installed instrument of the Add menu, as `plugin.addInstalled` names it: a new channel
+    /// playing it.
+    AddInstalled(serde_json::Value),
     /// Tools ▸ Scripts ▸ Open scripts folder.
     ScriptsFolder,
     /// Help ▸ Check for Updates.
@@ -47,7 +50,7 @@ enum Chosen {
 
 /// The main menu bar. A catalog command's row is bound to its command (`menu.<command id>`), a
 /// submenu head is `menu.<top>.sub.<name>`, a recent project `menu.file.recent.<n>`, a generator
-/// `menu.add.<kind>` and a link `menu.<link id>`.
+/// `menu.add.<kind>`, an installed instrument `menu.add.installed.<n>` and a link `menu.<link id>`.
 pub(crate) fn menu_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
     let chosen = RefCell::new(Vec::new());
     let files = Env::of(ui).view().shell().caps.contains(Caps::FILE_SYSTEM);
@@ -100,10 +103,15 @@ fn menu(ui: &mut Ui, top: &str, key: &str, files: bool, chosen: &RefCell<Vec<Cho
             if let Some(c) = COMMANDS.iter().find(|c| c.id == "view.pluginPicker") {
                 command_row(ui, c, c.label);
             }
+            // The instruments, built in and installed, as one list (the menu scrolls when it is
+            // taller than the window).
             for kind in loopcraft_engine::workspace::visible_kinds().into_iter().filter(|k| k.is_generator()) {
                 if MenuItem::new(workspace::kind_label(kind).into_owned()).automation_key(format!("{key}.{}", kind.id())).show(ui).ran {
                     chosen.borrow_mut().push(Chosen::Add(kind));
                 }
+            }
+            if let Some(plugin) = widgets::installed_instruments(ui, key) {
+                chosen.borrow_mut().push(Chosen::AddInstalled(plugin));
             }
         }
         "Help" => {
@@ -181,6 +189,7 @@ fn apply(app: &mut LoopcraftApp, ui: &Ui, chosen: Chosen) {
         Chosen::Recent(index, false) => drop(app.exec("file.recent", json!({"index": index}))),
         Chosen::ClearRecent => drop(app.exec("file.recent", json!({"clear": true}))),
         Chosen::Add(kind) => drop(app.exec("channel.add", json!({"kind": kind.id()}))),
+        Chosen::AddInstalled(plugin) => drop(app.exec("plugin.addInstalled", json!({"plugin": plugin}))),
         Chosen::ScriptsFolder => match loopcraft_engine::scripts::folder()
             .map_err(|e| e.to_string())
             .and_then(|folder| std::fs::create_dir_all(&folder).map(|()| folder).map_err(|e| e.to_string()))

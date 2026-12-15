@@ -80,11 +80,9 @@ impl Rig {
     /// As [`Rig::windows`], in a window of `size` points shown at `scale` pixels a point.
     pub fn sized(session: Session, step: f32, size: egui::Vec2, scale: f32, host: impl FnOnce(LoopcraftApp) -> LoopcraftApp + 'static) -> Rig {
         let (tx, rx) = channel();
-<<<<<<< HEAD
         let files = Arc::new(ScriptedFiles::new());
         let given: Arc<dyn craft::host::Files> = files.clone();
-        let size = vec2(1400.0, 900.0);
-        let harness = Harness::builder().with_size(size).with_step_dt(step);
+        let harness = Harness::builder().with_size(size).with_pixels_per_point(scale).with_step_dt(step);
         crate::tests_stack::diag_probe("rig windows");
         let h = harness.build_eframe(move |cc| {
             crate::tests_stack::diag_probe("rig app create");
@@ -99,10 +97,6 @@ impl Rig {
         // The clock goes on from the frames the harness ran while it was built.
         let clock = h.ctx.input(|input| input.time) + f64::from(step);
         let mut rig = Rig { h: Box::new(h), tx, files, size, step, clock };
-=======
-        let harness = Harness::builder().with_size(size).with_pixels_per_point(scale).with_step_dt(step);
-        let mut rig = Rig { h: harness.build_eframe(|_| host(LoopcraftApp::new(session).with_control(rx))), tx };
->>>>>>> 0af1bfcd1e28567f1970bfdafb92eea58a83d032
         rig.frames(3);
         rig
     }

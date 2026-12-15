@@ -346,3 +346,80 @@ fn ui_widgets_gives_agents_the_values_a_screen_reader_is_told() {
     assert!(listed.as_array().into_iter().flatten().any(|w| w["id"] == "transport.play"), "the play key is listed");
     assert_eq!(value("transport.play"), None, "a button has no value");
 }
+
+/// Guards the grid keys writing the kind of note the draw mode says: Insert and Enter write a
+/// portamento note or a slide note as the Porta and Slide switches stand, and Enter on a note
+/// selects it and writes nothing.
+#[test]
+fn insert_and_enter_write_the_kind_of_note_the_draw_mode_says() {
+    let mut rig = rig();
+    let none = Modifiers::NONE;
+    rig.run("view.pianoRoll", json!({"open": true}));
+    rig.send("ui.focus", json!({"id": "piano"}));
+    rig.frames(3);
+    let kinds = |rig: &Rig| {
+        let project = &rig.app().session.project;
+        project.patterns[0].notes.get(&project.channels[0].id).into_iter().flatten().map(|n| (n.start, n.slide, n.porta)).collect::<Vec<_>>()
+    };
+    // (What the channel had is left as it is.)
+    let kit = kinds(&rig);
+    rig.h.state_mut().session.view.piano.porta = true;
+    press(&mut rig, none, Key::Insert);
+    let piano = &mut rig.h.state_mut().session.view.piano;
+    (piano.porta, piano.slide) = (false, true);
+    press(&mut rig, none, Key::ArrowRight);
+    press(&mut rig, none, Key::ArrowRight);
+    press(&mut rig, none, Key::Enter);
+    let written: Vec<_> = kinds(&rig).into_iter().filter(|k| !kit.contains(k)).collect();
+    assert_eq!(written, [(0, false, true), (2 * TICKS, true, false)]);
+    // On a note, Enter selects it and writes nothing.
+    press(&mut rig, none, Key::ArrowLeft);
+    press(&mut rig, none, Key::ArrowLeft);
+    press(&mut rig, none, Key::Enter);
+    assert_eq!(kinds(&rig).len(), kit.len() + 2);
+    assert_eq!(rig.app().piano.selected.len(), 1);
+}
+
+/// Guards the draw mode's switches being told as switches: Porta, by its full name, says it is off,
+/// then on once clicked.
+#[test]
+fn the_kinds_of_note_drawn_say_whether_they_are_on() {
+    let mut rig = rig();
+    rig.run("view.pianoRoll", json!({"open": true}));
+    let told = |rig: &Rig| rig.h.get_by(|node| node.label().as_deref() == Some("Portamento")).accesskit_node().toggled();
+    assert_eq!(told(&rig), Some(Toggled::False));
+    rig.click("piano.porta");
+    assert!(rig.app().session.view.piano.porta && told(&rig) == Some(Toggled::True));
+}
+
+/// Guards the Add menu's installed instruments being reached by keys: End goes to the last one,
+/// far down a list longer than the window, which is brought into sight, and Enter adds it; Home
+/// goes back to the menu's first row, a built-in entry, in sight again.
+#[test]
+fn the_keyboard_reaches_the_last_installed_instrument_of_the_add_menu() {
+    crate::pickers::tests::installed();
+    let mut rig = rig();
+    rig.key("F10");
+    for _ in 0..8 {
+        if at(&rig) == "menu.add" {
+            break;
+        }
+        rig.key("ArrowRight");
+    }
+    rig.key("ArrowDown");
+    // Shown, and not cut by the menu's scrolling.
+    let in_sight = |rig: &Rig, key: &str| {
+        let tree = rig.tree();
+        tree.find_key(key).into_iter().next().is_some_and(|node| !tree.clipped(node))
+    };
+    rig.key("End");
+    assert!(at(&rig) == "menu.add.installed.59" && in_sight(&rig, "menu.add.installed.59"), "{}", at(&rig));
+    rig.key("Home");
+    let first = at(&rig);
+    assert!(first.starts_with("menu.add.") && !first.starts_with("menu.add.installed") && in_sight(&rig, &first), "{first}");
+    rig.key("End");
+    let channels = rig.app().session.project.channels.len();
+    rig.key("Enter");
+    let project = &rig.app().session.project;
+    assert_eq!((project.channels.len(), project.channels.last().map(|c| c.plugin.name())), (channels + 1, Some("Pad 59")));
+}

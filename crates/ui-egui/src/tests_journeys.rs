@@ -1167,7 +1167,7 @@ fn journey_7_window_management_at_three_sizes_in_three_themes() {
             rig.key("F7");
             rig.click("panel.playlist.tab");
             // The tool windows and dialogs, one at a time, each opened from its menu and closed by Escape.
-            let windows: [(&str, &str, fn(&loopcraft_engine::View) -> bool); 10] = [
+            let windows: [(&str, &str, fn(&loopcraft_engine::View) -> bool); 11] = [
                 ("file", "", |view| view.export.is_some()),
                 ("options", "options.audio", |view| view.settings.is_some()),
                 ("options", "options.files", |view| view.workspace.is_some()),
@@ -1176,6 +1176,7 @@ fn journey_7_window_management_at_three_sizes_in_three_themes() {
                 ("view", "view.touchController", |view| view.touch_controller),
                 ("tools", "tools.riffMachine", |view| view.composer.riff.is_some()),
                 ("tools", "tools.chordProgression", |view| view.composer.chords.is_some()),
+                ("tools", "tools.controlCreator", |view| view.control_creator),
                 ("help", "help.welcome", |view| view.welcome),
                 ("help", "help.about", |view| view.about),
             ];

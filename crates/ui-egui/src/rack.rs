@@ -586,7 +586,6 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
     acts
 }
 
-<<<<<<< HEAD
 /// The rows the selector's click picks, or `None` when it was not clicked: right-click picks all the rows on show (again,
 /// back to this one), Shift+click the rows from the focused one to this, Ctrl+click adds or takes this one away (never
 /// leaving none), and a plain click this one alone.
@@ -758,34 +757,20 @@ fn graph(ui: &mut Ui, view: &RackView) -> Vec<Act> {
     shown.inner.unwrap_or_default()
 }
 
-/// The footer: the button that adds a channel, with its menu of instruments.
+/// The footer: the button that adds a channel, with its menu of instruments, built in and installed
+/// (the menu scrolls when they are more than the window has room for).
 fn footer(ui: &mut Ui) -> Vec<Act> {
     let add = IconButton::new(Icon::Plus.id()).label("Add a channel").tooltip("Add a channel").automation_key("rack.add").show(ui);
     let menu = Menu::new("Add a channel").automation_key("rack.add.menu").opened_by(&add.response, Trigger::Press).show(ui, |ui, _| {
-        let mut kind = None;
+        let mut act = None;
         for k in loopcraft_engine::workspace::visible_kinds().iter().filter(|k| k.is_generator()) {
             if MenuItem::new(k.label()).automation_key(format!("rack.add.menu.{}", k.id())).show(ui).ran {
-                kind = Some(*k);
+                act = Some(Act::Run("channel.add", json!({"kind": k.id()})));
             }
         }
-        kind
-=======
-    let add = Rect::from_min_max(pos2(rect.left() + 108.0, rect.bottom() - 30.0), pos2(rect.left() + 220.0, rect.bottom() - 9.0));
-    let resp = widgets::icon_button(app, ui, "rack.add", add, Icon::Plus, false, t::TEXT(), "Add a channel");
-    let (mut kind, mut installed) = (None, None);
-    // A click on the list's scroll bar must not close it: its entries close it when chosen.
-    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        widgets::menu_scroll(ui, "rack.add.menu", |ui| {
-            for k in loopcraft_engine::workspace::visible_kinds().iter().filter(|k| k.is_generator()) {
-                if widgets::menu_item(app, ui, "rack.add.menu", k.id(), k.label(), true) {
-                    kind = Some(*k);
-                }
-            }
-            installed = widgets::installed_instruments(app, ui, "rack.add.menu");
-        });
->>>>>>> 0af1bfcd1e28567f1970bfdafb92eea58a83d032
+        widgets::installed_instruments(ui, "rack.add.menu").map(|plugin| Act::Run("plugin.addInstalled", json!({"plugin": plugin}))).or(act)
     });
-    menu.inner.flatten().map(|k| Act::Run("channel.add", json!({"kind": k.id()}))).into_iter().collect()
+    menu.inner.flatten().into_iter().collect()
 }
 
 /// A row dragged by its channel button: the channel's index.

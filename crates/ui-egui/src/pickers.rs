@@ -363,24 +363,16 @@ pub(crate) mod tests {
             vendor: "Maker".into(),
             instrument: true,
         };
-<<<<<<< HEAD
-        set_installed(vec![keys]);
-        let mut rig = rig();
-        rig.run("view.pluginPicker", json!({"search": "keys"}));
-        rig.click("picker.installed.0");
-        let session = &rig.app().session;
-=======
         set_installed(std::iter::once(found(0, "Keys".into())).chain((1..60).map(|n| found(n, format!("Pad {n}")))).collect());
     }
 
     #[test]
     fn an_installed_plugin_is_picked_like_a_built_in_one_and_its_window_offers_its_editor() {
         installed();
-        let mut h = harness();
-        run(&mut h, "view.pluginPicker", json!({"search": "keys"}));
-        click(&mut h, "picker.installed.0");
-        let session = &h.state().session;
->>>>>>> 0af1bfcd1e28567f1970bfdafb92eea58a83d032
+        let mut rig = rig();
+        rig.run("view.pluginPicker", json!({"search": "keys"}));
+        rig.click("picker.installed.0");
+        let session = &rig.app().session;
         let added = session.project.channels.last().unwrap();
         assert_eq!((added.plugin.kind, added.plugin.name(), session.view.tools.picker), (PluginKind::HostedInstrument, "Keys", None));
         // Its window opened on what it is; this build loads no plugins, and says so when asked for the editor.
@@ -401,13 +393,35 @@ pub(crate) mod tests {
             let channels = rig.app().session.project.channels.len();
             rig.click(menu);
             if name == "Pad 59" {
-                let (first, last) = (rig.rect("menu.add.installed.0"), rig.rect(entry));
-                assert!(last.top() - first.top() > 320.0, "the list runs past the menu's room");
+                let tree = rig.tree();
+                let cut = tree.find_key(entry).into_iter().next().is_some_and(|node| tree.clipped(node));
+                assert!(cut, "the list runs past the menu's room");
             }
             rig.click(entry);
             let project = &rig.app().session.project;
             let added = project.channels.last().unwrap();
             assert_eq!((project.channels.len(), added.plugin.kind, added.plugin.name()), (channels + 1, PluginKind::HostedInstrument, name), "{menu}");
+            rig.key("Escape");
+        }
+    }
+
+    /// Guards the Add menus in a window too short for them (1024 × 600 at 200 %: the built-in
+    /// instruments alone are taller than the window): both still reach and add the last installed
+    /// instrument.
+    #[test]
+    fn a_window_too_short_for_the_add_menus_still_reaches_every_instrument() {
+        installed();
+        let mut session = Session::default();
+        session.view.browser = false;
+        crate::rig::tiled(&mut session);
+        let mut rig = Rig::sized(session, 1.0 / 60.0, vec2(512.0, 300.0), 2.0, |app| app);
+        for (menu, entry) in [("rack.add", "rack.add.menu.installed.59"), ("menu.add", "menu.add.installed.59")] {
+            let channels = rig.app().session.project.channels.len();
+            rig.click(menu);
+            assert!(rig.has(entry), "{entry}");
+            rig.click(entry);
+            let project = &rig.app().session.project;
+            assert_eq!((project.channels.len(), project.channels.last().map(|c| c.plugin.name())), (channels + 1, Some("Pad 59")), "{menu}");
             rig.key("Escape");
         }
     }
