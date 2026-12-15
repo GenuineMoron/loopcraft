@@ -663,29 +663,6 @@ impl LoopcraftApp {
         self.control = Some(control::Control::new(channel));
     }
 
-    /// The status line text: the last error, a notice, the lead-in, what the hovered control does
-    /// (its tooltip or command hint, whether or not tooltips show); at rest, how far into the song
-    /// the playhead is. In that priority.
-    pub(crate) fn hint(&self, ctx: &egui::Context) -> String {
-        let lead = match self.lead {
-            LeadIn::None => "",
-            LeadIn::Count => "Counting in: recording starts after one bar",
-            LeadIn::Input => "Waiting for input: the first note or sound starts recording",
-        };
-        if !self.status.is_empty() {
-            self.status.clone()
-        } else if !self.notice.is_empty() {
-            self.notice.clone()
-        } else if !lead.is_empty() {
-            lead.to_string()
-        } else if let Some(hovered) = craft::ui::contract::tooltip::hovered_hint(ctx) {
-            hovered.to_string()
-        } else {
-            let secs = self.session.secs_at(self.transport.tick);
-            format!("{}:{:02}:{:02}", (secs / 60.0) as u32, (secs % 60.0) as u32, (secs.fract() * 100.0) as u32)
-        }
-    }
-
     /// The app's keymap, for the live shortcuts page.
     pub(crate) fn keymap(&mut self) -> &mut Keymap {
         &mut self.keymap

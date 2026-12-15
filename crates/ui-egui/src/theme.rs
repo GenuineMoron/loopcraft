@@ -10,7 +10,11 @@ use std::sync::{Arc, OnceLock};
 use craft::audio::ui::meter::MeterLook;
 use craft::theme::{ContrastChoice, ModeChoice, MotionChoice, ThemeDef, ThemeId};
 use craft::timeline::ui::TransportLook;
+use craft::ui::buttons::ActiveLook;
+use craft::ui::controls::disclosure::SubmenuArrow;
 use craft::ui::fonts::{EmbeddedFace, Emoji, FontRef, LanguageScripts, UiFonts, emoji_icon_font, noto_emoji};
+use craft::ui::list::CommandHighlight;
+use craft::ui::menu::{MenuIcons, MenuMnemonics, MenuShortcutType};
 use craft::ui::runtime::drag::DragBadgeLook;
 use craft::ui::runtime::env::{RootEnv, Scale};
 use craft::ui::text::NumberEnter;
@@ -81,6 +85,15 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     // Escape in a field gives the keyboard back to the window (the typing keyboard, the shortcuts), as it always did.
     env.escape_leaves_fields = true;
     env.values.set(DragBadgeLook::Status).set(MeterLook::Desk).set(TransportLook::Sequencer).set(DialTravel::Points(140));
+    // What is on is a solid accent key; menus are quiet text: a grey highlight, no icons, no
+    // underlined letters, slanted dim shortcuts and the stroked submenu arrow.
+    env.values
+        .set(ActiveLook::Solid)
+        .set(CommandHighlight::Hover)
+        .set(MenuIcons::Hidden)
+        .set(MenuShortcutType::Slanted)
+        .set(MenuMnemonics::Hidden)
+        .set(SubmenuArrow::Chevron);
     env
 }
 
