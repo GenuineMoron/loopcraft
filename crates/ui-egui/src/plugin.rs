@@ -438,6 +438,9 @@ struct Turned {
     steps: Vec<(f32, Option<String>)>,
 }
 
+/// The units a dial's 0..1 turn is given in: the dial snaps to whole units.
+const TURN_UNITS: f64 = 1000.0;
+
 /// One parameter's cell, `id` naming its gesture: a dial over its range, its value under it, or
 /// for a parameter with choices a button showing the chosen one that steps through them. `whole`
 /// values show and step as whole numbers.
@@ -445,16 +448,15 @@ fn cell(ui: &mut Ui, id: &str, d: &ParamDesc, value: f32, whole: bool) -> Turned
     if d.choices.is_empty() {
         let taper = Taper::of(d);
         let text = if whole || value.abs() >= 100.0 { format!("{value:.0}") } else { format!("{value:.2}") };
-        let turn = Bind::given(f64::from(taper.turn(value))).reset(f64::from(taper.turn(d.default)));
-        let edit = ParamCell::new(d.name, ParamControl::Dial(turn, 0.0..=1.0))
+        // The framework's cell snaps its dial to whole units of the range, so the 0..1 turn is given in
+        // thousandths: a unit is a thousandth of the dial's travel.
+        let turn = Bind::given(f64::from(taper.turn(value)) * TURN_UNITS).reset(f64::from(taper.turn(d.default)) * TURN_UNITS);
+        let edit = ParamCell::new(d.name, ParamControl::Dial(turn, 0.0..=TURN_UNITS))
             .value_text(text)
             .tooltip(format!("{}: drag, double-click to reset", d.name))
             .automation_key(id)
             .show(ui);
-        if edit.events.iter().count() > 0 {
-            eprintln!("DIAG journey_10_sound_design_in_the_sampler: cell {id} events {} value {value}", edit.events.iter().count());
-        }
-        let steps = gesture::steps::<f64>(&edit.events, id).into_iter().map(|(turn, key)| (taper.value(turn as f32), key)).collect();
+        let steps = gesture::steps::<f64>(&edit.events, id).into_iter().map(|(turn, key)| (taper.value((turn / TURN_UNITS) as f32), key)).collect();
         Turned { response: Some(edit.response), steps }
     } else {
         let choices: Vec<Label> = d.choices.iter().map(|choice| Label::from(*choice)).collect();
