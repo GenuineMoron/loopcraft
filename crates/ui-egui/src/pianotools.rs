@@ -306,18 +306,23 @@ fn rows(tool: &Tool) -> Vec<Param> {
     tool.fields
         .iter()
         .filter_map(|(key, caption, input)| {
-            let kind = match *input {
-                Input::Number(min, max, start, step) => ParamKind::number(Some(min), Some(max), start, step, if step >= 1.0 { 0 } else { 2 }),
-                Input::Choice(names) => {
-                    ParamKind::choice(names.iter().map(|name| option(name, piano::title(name))).collect(), names.first().map(|name| name.to_string()))
-                }
-                Input::Switch => ParamKind::bool(false),
-                Input::Maybe => {
-                    ParamKind::choice(vec![option("keep", "Keep".into()), option("on", "On".into()), option("off", "Off".into())], Some("keep".to_string()))
-                }
+            let (kind, hint) = match *input {
+                Input::Number(min, max, start, step) => (
+                    ParamKind::number(Some(min), Some(max), start, step, if step >= 1.0 { 0 } else { 2 }),
+                    "Drag to change, click to type a value".to_string(),
+                ),
+                Input::Choice(names) => (
+                    ParamKind::choice(names.iter().map(|name| option(name, piano::title(name))).collect(), names.first().map(|name| name.to_string())),
+                    format!("{caption}: pick one"),
+                ),
+                Input::Switch => (ParamKind::bool(false), format!("{caption}: on or off")),
+                Input::Maybe => (
+                    ParamKind::choice(vec![option("keep", "Keep".into()), option("on", "On".into()), option("off", "Off".into())], Some("keep".to_string())),
+                    format!("{caption}: keep it as it is, or turn it on or off"),
+                ),
                 Input::Fixed => return None,
             };
-            Some(Param::new(*key, *caption, kind))
+            Some(Param::new(*key, *caption, kind).tooltip(hint))
         })
         .collect()
 }

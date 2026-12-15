@@ -75,8 +75,8 @@ pub(super) struct ClipLaneData {
     track: usize,
     shown: Vec<Shown>,
     lines: Vec<(ClipId, autocurve::Line)>,
-    /// The strip's tool is the pencil, under which an automation clip is drawn in.
-    drawing: bool,
+    /// The strip's tool: under the pencil an automation clip is drawn in.
+    tool: Tool,
     /// Clip pairs (fading out, fading in) that cross over: the second starts inside the first,
     /// which fades out into it.
     crossings: Vec<(usize, usize)>,
@@ -116,9 +116,12 @@ impl ClipLaneData {
     }
 
     /// The hint of clip `clip` while the pointer is on it: under the pencil, how an automation
-    /// clip's curve is drawn; `None` for any other clip, which shows the lane's own hint.
+    /// clip's curve is drawn; on any other clip, what the strip's tool does to it.
     pub(super) fn hint_of(&self, clip: ClipId) -> Option<Label> {
-        (self.drawing && self.lines.iter().any(|(id, _)| *id == clip)).then(|| Label::from(CURVE_HINT))
+        if self.tool == Tool::Draw && self.lines.iter().any(|(id, _)| *id == clip) {
+            return Some(Label::from(CURVE_HINT));
+        }
+        super::strip::TOOLS.iter().find(|(tool, ..)| *tool == self.tool).map(|(.., hint)| Label::from(*hint))
     }
 
     /// What the lane paints inside each clip, over the fill and under the name.
@@ -256,8 +259,8 @@ pub(super) fn lane_data(app: &mut LoopcraftApp, project: &Project, track: usize)
             crossings.push((a.0, b));
         }
     }
-    let drawing = app.session.view.arrange.tool == Tool::Draw;
-    ClipLaneData { project: app.session.project.clone(), track, shown, lines, drawing, crossings }
+    let tool = app.session.view.arrange.tool;
+    ClipLaneData { project: app.session.project.clone(), track, shown, lines, tool, crossings }
 }
 
 /// Where automation clip `clip` puts its curve's start on the lane's axis: the clip's start less

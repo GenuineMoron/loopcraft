@@ -128,7 +128,9 @@ fn built_ins(app: &mut LoopcraftApp, ui: &mut Ui) {
             .collect(),
     );
     let out =
-        list("Built-in plugins", "Built-in (★ listed first)").automation_key("plugins.list").show_items(ui, &lines, &mut |key, icx| row(&lines.0[*key], icx));
+        list("Built-in plugins", "Built-in (★ listed first)")
+        .tooltip("Offer this plugin in the pickers, the browser and the menus, and star the ones listed first")
+        .automation_key("plugins.list").show_items(ui, &lines, &mut |key, icx| row(&lines.0[*key], icx));
     toggles(app, &out.events, |n| PluginKind::ALL.get(n).map(|kind| ("kind", json!(kind.id()))));
 }
 
@@ -154,6 +156,7 @@ fn installed(app: &mut LoopcraftApp, ui: &mut Ui) {
     );
     let out = list("Installed plugins", "Installed (CLAP and VST3)")
         .empty("No installed plugins were found yet.")
+        .tooltip("Offer this plugin in the plugin picker, and star the ones listed first")
         .automation_key("plugins.installed")
         .show_items(ui, &lines, &mut |key, icx| row(&lines.0[*key], icx));
     toggles(app, &out.events, |n| (n < found.len()).then(|| ("installed", json!(n))));
@@ -167,7 +170,7 @@ fn folders(app: &mut LoopcraftApp, ui: &mut Ui) {
         let dropped = ui
             .horizontal(|ui| {
                 Text::new(folder.clone()).show(ui);
-                Button::new("×").automation_key(format!("plugins.folder.{n}.remove")).show(ui).clicked()
+                Button::new("×").tooltip("Stop looking in this folder").automation_key(format!("plugins.folder.{n}.remove")).show(ui).clicked()
             })
             .inner;
         if dropped {
@@ -193,8 +196,17 @@ fn scan(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
     let (add, rescan) = ui
         .horizontal(|ui| {
-            let add = Button::new("Add folder…").automation_key("plugins.addFolder").show(ui).clicked();
-            let rescan = Button::new("Rescan").enabled(!status.busy).automation_key("plugins.rescan").show(ui).clicked();
+            let add = Button::new("Add folder…")
+                .tooltip("Look for installed plugins in a folder of your own too")
+                .automation_key("plugins.addFolder")
+                .show(ui)
+                .clicked();
+            let rescan = Button::new("Rescan")
+                .enabled(!status.busy)
+                .tooltip("Look for installed plugins again: each file is opened by a process of its own, so a plugin that crashes is only left out")
+                .automation_key("plugins.rescan")
+                .show(ui)
+                .clicked();
             Text::new(said).automation_key("plugins.scanStatus").tooltip(hint).show(ui);
             (add, rescan)
         })

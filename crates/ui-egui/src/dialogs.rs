@@ -348,7 +348,9 @@ fn sync_about(app: &mut LoopcraftApp) {
         .links(links)
         .built_with("MIT OR Apache-2.0. The lettering is Roboto Condensed (SIL OFL 1.1).");
         // PLAN: the About dialog sets no automation key of its own (ui-patterns about.rs), so the button is keyed by its part `diagnostics` under the dialog's key, not necessarily `about.diagnostics` (tests_agent.rs:822 reads it).
-        let diagnostics = FooterButton::new("Copy diagnostics", DialogRole::Other).key("diagnostics");
+        let diagnostics = FooterButton::new("Copy diagnostics", DialogRole::Other)
+            .key("diagnostics")
+            .tooltip("Copies the version, the system and the state of the audio engine, for a bug report");
         app.dialogs.open(HostedAbout::new(info, credits()).modeless().action(diagnostics));
     } else if !app.session.view.about
         && open

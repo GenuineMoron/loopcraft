@@ -241,6 +241,7 @@ pub(crate) fn equalizer(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, plug
         .collect();
     let shown = ResponsePlot::new("Equalizer", PlotAxis::LogFrequency, -EQ_DB..=EQ_DB)
         .automation_key(format!("{tag}.response"))
+        .tooltip("Drag a band: frequency and gain. Wheel or Shift+drag: Q. Double-click: reset the band")
         .kind(PlotKind::Editor)
         .y_step(12.0)
         .curve(PlotCurve::new(move |hz| Some(f64::from(response(hz as f32))), revision(&plugin.params)))
@@ -351,9 +352,20 @@ fn header(app: &mut LoopcraftApp, ui: &mut Ui, well: &Well<'_>, found: bool) {
     let (mut load, mut edit) = (false, false);
     Row::new().fill_width().show(ui, |ui, _| {
         load =
-            Button::new(title.clone()).automation_key(format!("{}.sample", well.key)).variant(Variant::look(Emphasis::Ghost, Tone::Accent)).show(ui).clicks > 0;
+            Button::new(title.clone())
+                .automation_key(format!("{}.sample", well.key))
+                .variant(Variant::look(Emphasis::Ghost, Tone::Accent))
+                .tooltip(well.hint)
+                .show(ui)
+                .clicks
+                > 0;
         if found && well.edit.is_some() {
-            edit = Button::new("Edit").automation_key(format!("{}.edit", well.key)).show(ui).clicks > 0;
+            edit = Button::new("Edit")
+                .automation_key(format!("{}.edit", well.key))
+                .tooltip("Open the sample in the audio editor: trim, fade, reverse, normalise…")
+                .show(ui)
+                .clicks
+                > 0;
         }
     });
     if load {
@@ -422,6 +434,7 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, buf
         .show(ui, |ui, _| {
             WaveformStrip::new("Sample", data)
                 .automation_key(strip_key.as_str())
+                .tooltip("Drag a handle to move it, double-click it to reset")
                 .tool(WaveTool::View)
                 .in_out(in_out)
                 .reversed(well.reversed)

@@ -76,6 +76,7 @@ fn column(ui: &mut Ui, column: &Column, query: &str) -> Option<(&'static str, Va
             .activate(ActivateOn::Click)
             .selection(Bind::given(Selection::single(column.current)))
             .filter(query, move |index| vec![Label::from(name(index))])
+            .tooltip(format!("The project's {}s: click one to select it", column.key))
             .automation_key(format!("picker.{}s", column.key))
             .show_items(ui, &source, &mut |index, _| {
                 let (name, color) = column.rows.get(*index).map_or_else(|| (String::new(), [0; 3]), |row| (row.1.clone(), row.2));

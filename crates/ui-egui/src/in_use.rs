@@ -44,6 +44,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui, tool: pickers::Tool) {
         .activate(ActivateOn::Click)
         .empty(empty)
         .columns(vec![ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0))])
+        .tooltip(if generators { "The project's instruments: click one to open its editor" } else { "The project's effects: click one to open its editor" })
         .automation_key(format!("{prefix}.list"))
         .show_items(ui, &source, &mut |key, icx| {
             let line = &source.0[*key];

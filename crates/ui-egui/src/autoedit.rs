@@ -173,6 +173,8 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
     let playhead = under.filter(|_| app.session.song_mode).map(|c| grid::tick((song - f64::from(c.start) + f64::from(c.offset)) as f32));
     let divisions: Arc<dyn TimeDivisions> = Arc::new(MusicGrid::pattern(project, app.session.view.snap));
     let tool = line_tool(state.tool);
+    let tip = Tool::ALL.iter().find(|(t, ..)| *t == state.tool).map_or("", |(.., tip)| *tip);
+    let curve_hint = format!("{tip}. Drag a stretch's handle to bend it. Right-click a point for its menu, a handle to straighten it. Ctrl+scroll zooms");
     // The view draws the playhead over the curve's time area, which the lane reports.
     let overlay = Overlay::default();
     // The window is as wide as its content, which a filling lane does not give: the well names its width.
@@ -197,6 +199,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
                         .line_tool(tool)
                         .lines(&no_clip_line, Some(info.clone()))
                         .label("Automation curve")
+                        .tooltip(curve_hint.clone())
                         .sizing(Sizing::Fill)
                         .show(ui);
                     overlay.panes(lane.time_area, lane.time_area.left());
@@ -359,7 +362,15 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, _: &mut BodyCx<'_>, project: 
         .strip()
         .fitted(Bind::given(true))
         .id_salt(("autoprops", clip))
-        .show(ui, |ui, _| ClipLane::new(&[]).track(CURVE_TRACK).tool(None).lines(&no_clip_line, Some(line.info())).label("Automation curve").show(ui));
+        .show(ui, |ui, _| {
+            ClipLane::new(&[])
+                .track(CURVE_TRACK)
+                .tool(None)
+                .lines(&no_clip_line, Some(line.info()))
+                .label("Automation curve")
+                .tooltip("What the song hears: the drawn curve, with the LFO over it while it is on")
+                .show(ui)
+        });
 
     // The LFO: its switch and wave, and how it is timed.
     let _ = Row::new().show(ui, |ui, _| {
