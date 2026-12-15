@@ -18,9 +18,9 @@ use craft::ui::contract::{
     ActivateOn, Bind, CollectionEvent, ColumnSpec, Gap, LeastWidth, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
     Sizing, ToggleColumn, clicked,
 };
-use craft::ui::display::{Divider, Lamp, Text};
+use craft::ui::display::{Badge, BadgeShape, Divider, Lamp, Text};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::{List, ListRow, ToggleCell, ToggleFace, ToggleState};
+use craft::ui::list::{List, ListRow, RowInk, ToggleCell, ToggleFace, ToggleState};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::drag::{self, DropMark, DropTarget, DropZone};
@@ -39,8 +39,10 @@ use crate::{DragPayload, FileDialog, LoopcraftApp, PluginTarget, gesture, widget
 const SLOTS: usize = 10;
 /// The fader's floor: below it the readout says "-∞" and the command sets silence.
 const FLOOR_DB: f64 = -96.0;
-/// The labelled marks of a strip's fader, in dB: every 6 dB near unity, wider apart below.
-const MARKS: [f64; 7] = [0.0, -6.0, -12.0, -18.0, -24.0, -36.0, -48.0];
+/// The labelled marks of a strip's fader, in dB, production's scale: every 6 dB near unity, then -36.
+const MARKS: [f64; 6] = [0.0, -6.0, -12.0, -18.0, -24.0, -36.0];
+/// The marks a strip too short for every label keeps first.
+const THIN_MARKS: [f64; 3] = [0.0, -12.0, -24.0];
 /// The meter's warning zone starts where production's amber started (70% of -48..+6 dB); the bad
 /// zone at full scale.
 const WARN_DB: f32 = -10.2;
@@ -317,6 +319,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let (muted, pan, volume) = (ins.muted, ins.pan, ins.volume);
 
     let head_number = number.clone();
+    let selected = desk.selected == i;
     let switches = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
         let out = Switch::new(Bind::given(audible))
             .look(SwitchLook::Lamp)
@@ -367,10 +370,9 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let value = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
         let clipped = held > 1.0;
         let hint = if clipped { "Peak: this track went over 0 dB and clips; click to reset" } else { "Peak level since the last reset, in dB: click to reset" };
-        let mut button = Button::new(db(held)).tight().automation_key(id("peak")).tooltip(hint).description(format!("Peak {}", db(held)));
-        if clipped {
-            button = button.variant(Variant::look(Emphasis::Solid, Tone::Bad));
-        }
+        // A plain figure, without a frame, until the track clips.
+        let look = if clipped { Variant::look(Emphasis::Solid, Tone::Bad) } else { Variant::look(Emphasis::Ghost, Tone::Neutral) };
+        let button = Button::new(db(held)).tight().variant(look).automation_key(id("peak")).tooltip(hint).description(format!("Peak {}", db(held)));
         if button.show(ui).clicked() {
             desk.act(Act::ClearHeld(i));
         }
@@ -382,6 +384,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
             .automation_key(id("volume"))
             .scale(SliderScale::custom(db_position, db_at))
             .marks(MARKS.to_vec())
+            .thin_marks(THIN_MARKS.to_vec())
             .floor_text(Label::from("-∞"))
             .reset(0.0)
             .show(ui);
@@ -421,8 +424,10 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
             .width(width)
             .name_turn(turn)
             .selected(desk.selected == i)
+            // The track's number on a cap, lit in the accent on the selected track.
             .head(move |ui, _| {
-                Text::new(head_number.clone()).show(ui);
+                let look = if selected { Variant::look(Emphasis::Solid, Tone::Accent) } else { Variant::look(Emphasis::Filled, Tone::Neutral) };
+                Badge::new(head_number.clone()).shape(BadgeShape::Tag).variant(look).show(ui);
             })
             .switches(switches)
             .pan(pan_region)
@@ -668,6 +673,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
         widgets::built_apart(|| Row::new().fill_width().gap(Gap::Tight)).show(ui, |ui, _| {
             Text::new(format!("Mixer – {}", name_of(desk.project, insert))).show(ui);
             let add = IconButton::new(IconSpec::svg(IconId::new("plus")))
+                .variant(Variant::look(Emphasis::Outline, Tone::Neutral))
                 .label("Add a mixer track after this one")
                 .tooltip("Add a mixer track after this one")
                 .automation_key("mixer.addInsert")
@@ -676,13 +682,13 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                 desk.act(Act::Renumber);
                 desk.exec("mixer.addInsert", json!({"after": insert}));
             }
-            // The caption names the width a click goes to.
-            let next = match layout {
-                MixerLayout::Compact => "Wide",
-                MixerLayout::Wide => "Large",
-                MixerLayout::Large => "Compact",
+            // The caption names the width the strips have; a click goes to the next.
+            let caption = match layout {
+                MixerLayout::Compact => "Compact",
+                MixerLayout::Wide => "Wide",
+                MixerLayout::Large => "Large",
             };
-            let width = Button::new(next).tooltip("Strip width: compact, wide, or large with taller meters").automation_key("mixer.layout").show(ui);
+            let width = Button::new(caption).tooltip("Strip width: compact, wide, or large with taller meters").automation_key("mixer.layout").show(ui);
             if width.clicked() {
                 desk.exec("mixer.layout", json!({}));
             }
@@ -713,6 +719,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                     let key = format!("mixer.slot{s}");
                     let Some(fx) = ins.effects.get(s) else {
                         return ListRow::new(format!("Slot {}", s + 1))
+                            .ink(RowInk::Muted)
                             .automation_key(key)
                             .tooltip("Empty slot: click to add an effect, or to paste the one copied")
                             .cells(icx.cells())
@@ -729,8 +736,9 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                         .tooltip(format!("Effect mix: {:.0}% of the signal goes through the effect", fx.mix * 100.0))
                         .automation_key(mix.clone());
                     let (mixes, ctx) = (&mixes, &ctx);
+                    // A bypassed effect's name is dimmed.
                     ListRow::new(fx.plugin.kind.label())
-                        .tooltip("Effect: click to open, drag to reorder, right-click for presets and more")
+                        .ink(if fx.enabled { RowInk::Normal } else { RowInk::Muted })
                         .automation_key(key.clone())
                         .tooltip("Effect: click to open, drag to reorder, right-click for presets and more")
                         .cells(icx.cells())
