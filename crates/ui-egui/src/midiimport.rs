@@ -4,16 +4,16 @@
 //! Import runs `file.importMidi` with them.
 
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Shade, Text};
-use craft::ui::form::{Field, FieldGroup};
+use craft::ui::form::Field;
 use craft::ui::sections::{DialogRole, FooterButton};
 use egui::Ui;
 use loopcraft_engine::midiio::{Dialog, Mode, Patterns, Split};
 use serde_json::json;
 
 use crate::LoopcraftApp;
-use crate::export::{lamp, pick};
+use crate::export::{form, lamp, pick};
 use crate::widgets;
 
 /// Opens the dialog on the MIDI file at `path`: set to make a project of it when the open one is
@@ -73,7 +73,7 @@ pub(crate) fn report(out: &serde_json::Value) -> Option<String> {
 fn body(ui: &mut Ui, dialog: &mut Dialog) {
     Text::new(dialog.summary.clone()).shade(Shade::Faint).show(ui);
     let (o, parts) = (&mut dialog.options, &dialog.parts);
-    FieldGroup::new("Import options").show(ui, |ui, _| {
+    form(ui, "Import options", |ui, _| {
         let modes =
             [(Mode::NewProject, "new", "New project"), (Mode::AppendChannels, "append", "Add to project"), (Mode::IntoPattern, "pattern", "Into pattern")];
         let hint = "A project of its own, channels and clips added to this one, or notes for the selected channel in the selected pattern";
@@ -121,7 +121,7 @@ fn body(ui: &mut Ui, dialog: &mut Dialog) {
         };
         Field::new("Take").id_salt("part").enabled(choosing).show(ui, |ui, _| {
             let hint = "Click for the next: every part of the file merged, or one track or channel of it";
-            if Button::new(caption.clone()).automation_key("midiImport.part").tooltip(hint).show(ui).clicked() {
+            if Button::new(caption.clone()).sizing(Sizing::FillWidth).automation_key("midiImport.part").tooltip(hint).show(ui).clicked() {
                 o.part = match o.part {
                     None => Some(0),
                     Some(part) => Some(part + 1).filter(|next| *next < parts.len()),

@@ -7,10 +7,12 @@ use std::path::PathBuf;
 
 use craft::theme::variant::Tone;
 use craft::ui::choice::{Segmented, SegmentedLook, Switch, SwitchLook};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, BodyCx, Entry, LabelScheme, LeastWidth, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
+use craft::ui::layout_components::Stack;
 use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::style::SurfaceKind;
 use egui::Ui;
 use loopcraft_engine::package::{Format, Range, RenderOptions, Split, Tail};
 use serde_json::json;
@@ -108,8 +110,21 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 }
 
-/// One row of choices: a caption and a segmented row of buttons with the current one lit, each button keyed
-/// `<prefix>.<key>.<id>`. A row that does not apply keeps its value and is out of reach.
+/// A dialog's options in a sunken inset: labels in their own column at the rows' start, each control filling the
+/// column after it, a dialog's width wide (the window takes its size from its content, so the equal cells have room).
+pub(crate) fn form(ui: &mut Ui, name: &'static str, body: impl FnOnce(&mut Ui, &mut BodyCx<'_>)) {
+    let mut body = Some(body);
+    Stack::new().surface(SurfaceKind::Sunken).pad(Pad::Control).show(ui, |ui, _| {
+        FieldGroup::new(name).labels(LabelScheme::Inspector).sizing(Sizing::RoleWidth(LeastWidth::Dialog)).show(ui, |ui, cx| {
+            if let Some(body) = body.take() {
+                body(ui, cx);
+            }
+        });
+    });
+}
+
+/// One row of choices: a caption and a segmented row of equal buttons across the field, the current one lit, each
+/// button keyed `<prefix>.<key>.<id>`. A row that does not apply keeps its value and is out of reach.
 pub(crate) fn pick<T>(ui: &mut Ui, prefix: &str, key: &str, caption: &str, value: &mut T, choices: &[(T, &str, &str)], hint: &str, applies: bool)
 where
     T: Clone + PartialEq + Send + Sync + 'static,
@@ -117,15 +132,19 @@ where
     let entries: Vec<Entry<T>> =
         choices.iter().map(|(choice, id, name)| Entry::new(choice.clone(), name.to_string()).full_key(format!("{prefix}.{key}.{id}"))).collect();
     Field::new(caption.to_string()).id_salt(key).enabled(applies).show(ui, |ui, _| {
-        Segmented::new(caption.to_string(), Bind::bound(&mut *value), &entries).look(SegmentedLook::Buttons).tooltip(hint.to_string()).show(ui);
+        Segmented::new(caption.to_string(), Bind::bound(&mut *value), &entries)
+            .look(SegmentedLook::Buttons)
+            .sizing(Sizing::FillWidth)
+            .tooltip(hint.to_string())
+            .show(ui);
     });
 }
 
-/// One on/off row: a caption and a lamp keyed `<prefix>.<key>`.
+/// One on/off row: a caption and a lamp at the field's start, keyed `<prefix>.<key>`.
 pub(crate) fn lamp(ui: &mut Ui, prefix: &str, key: &str, caption: &str, value: &mut bool, hint: &str, applies: bool) {
     Field::new(caption.to_string()).id_salt(key).enabled(applies).show(ui, |ui, _| {
         Switch::new(Bind::bound(&mut *value))
-            .look(SwitchLook::Lamp)
+            .look(SwitchLook::FieldLamp)
             .label(caption.to_string())
             .automation_key(format!("{prefix}.{key}"))
             .tooltip(hint.to_string())
@@ -159,7 +178,7 @@ fn estimate(app: &LoopcraftApp, o: &RenderOptions) -> Result<String, &'static st
 
 /// The dialog's rows; what is clicked is applied to `o`.
 fn body(ui: &mut Ui, o: &mut RenderOptions, estimate: &Result<String, &'static str>) {
-    FieldGroup::new("Export options").show(ui, |ui, _| {
+    form(ui, "Export options", |ui, _| {
         let formats = [
             (Format::Wav, "wav", "WAV"),
             (Format::Flac, "flac", "FLAC"),
