@@ -52,6 +52,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui, tool: pickers::Tool) {
                 .state(icx.row.clone())
                 .detail(line.detail.clone())
                 .selected(open.get(*key).copied().unwrap_or(false))
+                .tooltip("Open this plugin's editor")
                 .automation_key(line.key.clone())
         });
     for event in out.events {

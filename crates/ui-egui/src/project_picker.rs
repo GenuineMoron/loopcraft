@@ -79,7 +79,7 @@ fn column(ui: &mut Ui, column: &Column, query: &str) -> Option<(&'static str, Va
             .automation_key(format!("picker.{}s", column.key))
             .show_items(ui, &source, &mut |index, _| {
                 let (name, color) = column.rows.get(*index).map_or_else(|| (String::new(), [0; 3]), |row| (row.1.clone(), row.2));
-                ListRow::new(name.clone()).label_chip(chip(color), name).automation_key(format!("picker.{}{index}", column.key))
+                ListRow::new(name.clone()).label_chip(chip(color), name).tooltip("Select it").automation_key(format!("picker.{}{index}", column.key))
             });
         // The selection shows the session's current item and moves only with it: a pick is a click, which activates.
         out.events.iter().find_map(|event| match event {

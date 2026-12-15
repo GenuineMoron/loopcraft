@@ -230,6 +230,7 @@ fn performance(app: &mut LoopcraftApp, ui: &mut Ui) {
                 .cells(icx.cells())
                 .state(icx.row.clone())
                 .cell(VALUE, effects)
+                .tooltip("Select this mixer track")
                 .automation_key(format!("performance.insert{insert}"))
         });
     if let Some((insert, _)) = picked(&shown.events).and_then(|key| busy.get(key).copied()) {
@@ -283,7 +284,8 @@ fn log(app: &mut LoopcraftApp, ui: &mut Ui) {
             .cells(icx.cells())
             .cell(PARAMS, entry.params.clone())
             .cell(OUTCOME, outcome)
-            .cell_tip(PARAMS, whole)
+            .cell_tip(PARAMS, whole.clone())
+            .tooltip(whole)
             .automation_key(format!("log.{key}"));
         match &entry.error {
             Some(error) => row.cell_status(OUTCOME, CellStatus::new(Tone::Bad, error.clone())),
