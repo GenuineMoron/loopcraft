@@ -13,6 +13,7 @@ use craft::timeline::ui::TransportLook;
 use craft::ui::fonts::{EmbeddedFace, Emoji, FontRef, LanguageScripts, UiFonts, emoji_icon_font, noto_emoji};
 use craft::ui::runtime::drag::DragBadgeLook;
 use craft::ui::runtime::env::{RootEnv, Scale};
+use craft::ui::text::NumberEnter;
 use loopcraft_engine::Theme;
 use loopcraft_engine::prefs::Prefs;
 
@@ -74,6 +75,8 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     if let Some(theme) = theme {
         env = env.library_theme(Arc::clone(theme));
     }
+    // Enter in a number field first ends the typing; the next one answers the dialog around it.
+    env.values.set(NumberEnter::EndsEdit);
     // Escape in a field gives the keyboard back to the window (the typing keyboard, the shortcuts), as it always did.
     env.escape_leaves_fields = true;
     env.values.set(DragBadgeLook::Status).set(MeterLook::Desk).set(TransportLook::Sequencer);
