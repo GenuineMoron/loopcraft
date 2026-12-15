@@ -850,13 +850,7 @@ fn the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu() {
     let mut rig = rig(session);
     let names = |rig: &Rig| rig.app().session.project.patterns.iter().map(|p| p.name.clone()).collect::<String>();
     let line = |rig: &mut Rig, n: usize| {
-        eprintln!("DIAG the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu: before the opener click, line {n}, keys {:?}", rig.keys("pattern.picker"));
         rig.click("pattern.picker");
-        eprintln!(
-            "DIAG the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu: after the opener click, keys {:?}, names {}",
-            rig.keys("pattern.picker"),
-            names(&*rig)
-        );
         rig.rect(&format!("pattern.picker.{n}")).center()
     };
 
@@ -870,7 +864,6 @@ fn the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu() {
     let at = line(&mut rig, 1);
     rig.click_at(at, json!({"button": "secondary"}));
     rig.click("pattern.picker.menu.color");
-    eprintln!("DIAG the_pattern_list_reorders_by_drag_and_its_lines_have_a_menu: menu keys {:?}", rig.keys("pattern.picker.menu"));
     // The swatch cells are the members of the row's collection, in palette order.
     let cell = rig.keys("pattern.picker.menu.color").into_iter().find(|key| key != "pattern.picker.menu.color").expect("the swatch cells are listed");
     rig.click(&cell);
