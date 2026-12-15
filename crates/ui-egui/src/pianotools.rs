@@ -328,9 +328,12 @@ fn rows(tool: &Tool) -> Vec<Param> {
 
 /// The form of `tool` over the values the host keeps. OK is Apply and the second button Close.
 fn build<'b>(tool: &'static Tool, fields: &'b mut DialogFields) -> ParamDialog<'b> {
+    let what = if on_clips(tool) { "clips" } else { "notes" };
     ParamDialog::new(DIALOG_KEY, tool.label, rows(tool))
         .values(Bind::bound(fields))
         .ok_key("go")
+        .ok_hint(format!("Change the {what}, as one step to undo (Enter)"))
+        .cancel_hint(format!("Close without changing the {what} (Escape)"))
         .ok_label(Label::from("Apply"))
         .cancel_label(Label::from("Close"))
 }
