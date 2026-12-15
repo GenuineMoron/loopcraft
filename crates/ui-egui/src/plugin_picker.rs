@@ -31,6 +31,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<(&'static str,
         // Production's picker: five tiles a row, which size the dialog.
         .columns(5)
         .automation_key("picker")
+        .tooltip("Click a plugin to add it: an instrument as a channel, an effect to the selected mixer track")
         .show(ui);
     drop(out);
     Some(match chosen? {
