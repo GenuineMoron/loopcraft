@@ -8,15 +8,17 @@
 use std::sync::{Arc, OnceLock};
 
 use craft::audio::ui::meter::MeterLook;
-use craft::theme::{ContrastChoice, ModeChoice, MotionChoice, ThemeDef, ThemeId};
+use craft::theme::{AppSizes, ContrastChoice, ModeChoice, MotionChoice, ThemeDef, ThemeId};
 use craft::timeline::ui::TransportLook;
 use craft::ui::buttons::ActiveLook;
 use craft::ui::controls::disclosure::SubmenuArrow;
 use craft::ui::fonts::{EmbeddedFace, Emoji, FontRef, LanguageScripts, UiFonts, emoji_icon_font, noto_emoji};
-use craft::ui::list::CommandHighlight;
+use craft::ui::list::{ChosenOption, CommandHighlight};
 use craft::ui::menu::{MenuIcons, MenuMnemonics, MenuShortcutType};
+use craft::ui::pickers::PickListWidth;
 use craft::ui::runtime::drag::DragBadgeLook;
 use craft::ui::runtime::env::{RootEnv, Scale};
+use craft::ui::style::ModalBackdrop;
 use craft::ui::text::NumberEnter;
 use craft::ui::value_drag::DialTravel;
 use loopcraft_engine::Theme;
@@ -32,6 +34,14 @@ static CRAFT_FONTS: &[EmbeddedFace] = include!(concat!(env!("OUT_DIR"), "/craft_
 const CHARCOAL_FILE: &[u8] = include_bytes!("../themes/loopcraft-charcoal.json");
 /// Dark and Light: one theme in its two modes.
 const DESK_FILE: &[u8] = include_bytes!("../themes/loopcraft-desk.json");
+/// The app's own base sizes over the size set's (a menu as narrow as its rows).
+const SIZES_FILE: &[u8] = include_bytes!("../themes/loopcraft-sizes.json");
+
+/// The parsed [`SIZES_FILE`], once.
+fn sizes() -> Arc<AppSizes> {
+    static SIZES: OnceLock<Arc<AppSizes>> = OnceLock::new();
+    Arc::clone(SIZES.get_or_init(|| Arc::new(AppSizes::parse_or_default(SIZES_FILE))))
+}
 
 /// The font stack with the app face and the craft faces, for `embed::install`. Dense panels need
 /// narrow letters, so Roboto Condensed leads the interface family; the medium weight of headers
@@ -72,6 +82,7 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
         })
         .tooltips(false);
     env.motion = motion(prefs);
+    env.sizes = sizes();
     env = match prefs.ui_scale {
         Some(scale) => env.scale(Scale::new(scale as f32)),
         // The OS text scale, 1 where it gives none.
@@ -85,15 +96,21 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     // Escape in a field gives the keyboard back to the window (the typing keyboard, the shortcuts), as it always did.
     env.escape_leaves_fields = true;
     env.values.set(DragBadgeLook::Status).set(MeterLook::Desk).set(TransportLook::Sequencer).set(DialTravel::Points(140));
-    // What is on is a solid accent key; menus are quiet text: a grey highlight, no icons, no
-    // underlined letters, slanted dim shortcuts and the stroked submenu arrow.
+    // One accent for what is on: an on key, tool or picked segment is a solid accent tile.
+    env.values.set(ActiveLook::Solid);
+    // Prompts and dialogs stand on their own shadow; the window behind them is not dimmed.
+    env.values.set(ModalBackdrop::Clear);
+    // Quiet text menus: the hover tint (no accent fill), no row icons, slanted dim shortcuts, no
+    // underlined letters, a stroked `›` for a submenu; pick lists mark their choice with a radio
+    // and are as wide as their rows.
     env.values
-        .set(ActiveLook::Solid)
         .set(CommandHighlight::Hover)
         .set(MenuIcons::Hidden)
         .set(MenuShortcutType::Slanted)
         .set(MenuMnemonics::Hidden)
-        .set(SubmenuArrow::Chevron);
+        .set(SubmenuArrow::Chevron)
+        .set(ChosenOption::Radio)
+        .set(PickListWidth::Content);
     env
 }
 
@@ -173,6 +190,14 @@ mod tests {
         rig.click("plugins.sampler.favorite");
         rig.frames(3);
         assert!(rig.has("plugins.sampler.favorite"), "the plugin manager stays open with its star");
+    }
+
+    /// The app's sizes file names only base values the size set has, in range: a bad one would
+    /// be dropped silently at run time.
+    #[test]
+    fn the_app_sizes_file_parses() {
+        let sizes = AppSizes::parse(SIZES_FILE).unwrap_or_else(|errors| panic!("loopcraft-sizes.json does not parse:\n{errors}"));
+        assert!(!sizes.is_empty(), "the sizes file sets its overrides");
     }
 
     #[test]
