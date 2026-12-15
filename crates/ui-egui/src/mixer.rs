@@ -695,6 +695,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                         .activate(ActivateOn::Click)
                         .menu_on_click(true)
                         .reorder(ReorderRule::new())
+                        .tooltip("Effect: click to open, drag to reorder, right-click for presets and more")
                         .automation_key("mixer.effects")
                 });
                 list.show_items(ui, &source, &mut |&s, icx| {

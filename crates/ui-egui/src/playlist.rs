@@ -464,6 +464,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     let mut ruler = TimelineRuler::new("Song position", Bind::given(playhead.unwrap_or(Tick::ZERO)))
                                         .hide_playhead(playhead.is_none())
                                         .automation_key("playlist.ruler")
+                                        .tooltip("Song position: click or drag (Alt: off the grid). Ctrl+drag sets the loop region, Shift+drag selects time (right-click it to cut, copy, paste or delete it); Ctrl+click and Shift+click clear them. Right-click adds a time marker")
                                         .sweeps(&SWEEPS)
                                         .snap(&targets)
                                         .in_out(in_out);
