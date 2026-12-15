@@ -146,7 +146,8 @@ impl Desk {
             // Every window has its panel menu (undock or dock, close), as every production window had its float and
             // close buttons. In the Windows layout a window's menu also minimizes it to its title bar, as production's
             // windows did there (and only there).
-            let config = DockConfig::default().panel_menu_always(true).group_order_items(windows);
+            // A window's title bar only moves it, as production's header did: windows dock from their menu.
+            let config = DockConfig::default().panel_menu_always(true).group_order_items(windows).title_bar_docks(false);
             let mut area = DockArea::new("Workspace", Bind::bound(&mut shown), &specs, &mut bodies, config);
             if let Some(panel) = raise {
                 area = area.raise(panel);
@@ -554,11 +555,9 @@ fn write_back(app: &mut LoopcraftApp, before: &[(Panel, bool, Option<(Rect, bool
         if let Some(field) = floating_field(panel) {
             *field(&mut app.session.view.floating) = floating.is_some();
         }
-        // A window the dock floated in this pass (its menu's Float) floats where it was left (`view.frames`), as one
-        // the view floats does (`float_rect`); only a window with no place kept takes the dock's.
-        let kept = frame_field(panel).and_then(|field| field(&mut app.session.view.frames).rect);
-        if let (Some((rect, _)), None, Some([x, y, w, h])) = (floating, then.2, kept) {
-            let kept = Rect::from_min_size(room.min + vec2(x, y), vec2(w, h));
+        // A window the dock floated in this pass (its menu's Float) floats where it was left (`view.frames`), else at
+        // its first place, as one the view floats does (`float_rect`), not at the size of the slot it left.
+        if let (Some((rect, _)), None, Some(kept)) = (floating, then.2, float_rect(&mut app.session.view, &app.desk, panel, room)) {
             if kept != rect {
                 app.desk.apply([Action::move_floating(panel, kept)]);
             }
