@@ -797,10 +797,12 @@ fn curves() -> [(String, Value); 4] {
 fn keyboard_page(app: &mut LoopcraftApp, ui: &mut Ui) {
     let options = Options::default().with(|o| {
         o.backspace_clears = true;
-        // Tab, Shift+Tab and Escape take the keyboard off the piano roll's grid: no grid command
-        // can have them, and the page says why.
+        // Tab, Shift+Tab and Escape take the keyboard off the piano roll's grid and the
+        // playlist's: no command of either grid can have them, and the page says why.
         o.accept = Some(Box::new(|def, binding| {
-            if !loopcraft_engine::gridkeys::on_grid(&def.command.id) {
+            let id = def.command.id.as_str();
+            let playlist_grid = loopcraft_engine::COMMANDS.iter().any(|c| c.id == id && c.scope == loopcraft_engine::PLAYLIST_GRID);
+            if !loopcraft_engine::gridkeys::on_grid(id) && !playlist_grid {
                 return Ok(());
             }
             let pressed = binding.trigger.chord.to_egui_shortcut();
@@ -901,7 +903,7 @@ fn general_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     lamp_row(app, ui, "settings.general.metronome", "Metronome", "metronome", current, "A click on every beat while playing");
     let hint = "When LoopCraft starts: open the project you last opened or saved, instead of a new one";
     lamp_row(app, ui, "settings.general.reopen", "Reopen last project", "reopen_last", current, hint);
-    let hint = "When LoopCraft starts without a project: show the welcome window (Help ▸ Welcome)";
+    let hint = "When LoopCraft starts without a project: show the welcome window (Help > Welcome)";
     lamp_row(app, ui, "settings.general.welcome", "Welcome on start", "show_welcome", current, hint);
     let hint = "A double-click on a pattern opens the piano roll, even when the pattern is only steps (off: those open in the channel rack)";
     lamp_row(app, ui, "settings.general.alwaysPianoRoll", "Always open piano roll", "always_piano_roll", current, hint);

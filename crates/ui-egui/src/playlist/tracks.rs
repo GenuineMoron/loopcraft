@@ -1,8 +1,10 @@
-//! Track header data for the playlist's track stack, and the commands its events run.
+//! Track header data for the playlist's track stack (the tracks and the header rows of their
+//! groups), and the commands its events run.
 
 use craft::behavior::EditEvents;
+use craft::time::TimeRange;
 use craft::timeline::ui::stack::{LOCK, MUTE, TrackEvent};
-use craft::timeline::{ActionId, ActionKind, TrackAction, TrackId, TrackInfo, TrackKind};
+use craft::timeline::{ActionId, ActionKind, GroupEvent, GroupId, TrackAction, TrackGroupInfo, TrackId, TrackInfo, TrackKind};
 use craft::ui::contract::{Props as _, Show as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
@@ -10,9 +12,9 @@ use egui::Ui;
 use loopcraft_project::{Project, TRACK_HEIGHTS};
 use serde_json::{Value, json};
 
-use super::TrackMenu;
+use super::{GroupMenu, TrackMenu};
 use super::strip::title;
-use crate::{LoopcraftApp, gesture, widgets};
+use crate::{LoopcraftApp, gesture, grid, widgets};
 
 /// What a header shows of a track.
 struct Row {
@@ -22,11 +24,25 @@ struct Row {
     height: f32,
 }
 
-/// Owns the track names and actions that each `craft::timeline::TrackInfo` borrows.
+/// What the header row of a group of tracks shows: its fold arrow, name and mute light in the
+/// header column, and over the lanes, while it is folded, where its tracks' clips lie.
+struct GroupRow {
+    id: u32,
+    name: String,
+    color: [u8; 3],
+    folded: bool,
+    muted: bool,
+    tracks: Vec<TrackId>,
+    overview: Vec<TimeRange>,
+}
+
+/// Owns the track names and actions that each `craft::timeline::TrackInfo` borrows, and the
+/// groups' header rows.
 pub(super) struct TrackRows {
     names: Vec<String>,
     actions: Vec<[TrackAction<'static>; 2]>,
     rows: Vec<Row>,
+    groups: Vec<GroupRow>,
 }
 
 impl TrackRows {
@@ -59,6 +75,29 @@ impl TrackRows {
             })
             .collect()
     }
+
+    /// The header row of each group, above its first track (`playlist.group<id>`, its parts
+    /// `.fold`, `.name` and `.mute`). The stack lays out no track of a folded group, and its cell
+    /// cursor and drops step over them and over the header rows.
+    // PLAN: F4 group header rows (L-227): `TrackGroupInfo` built as below, given to `TrackStack::groups`; the final shape is the framework agent's.
+    pub(super) fn group_infos(&self) -> Vec<TrackGroupInfo<'_>> {
+        self.groups
+            .iter()
+            .map(|group| {
+                TrackGroupInfo::new(GroupId(u64::from(group.id)), &group.name, &group.tracks)
+                    .custom(Some(group.color))
+                    .folded(group.folded)
+                    .muted(group.muted)
+                    .overview(&group.overview)
+                    .automation_key(format!("playlist.group{}", group.id))
+            })
+            .collect()
+    }
+}
+
+/// Whether track `track` is in sight: not in a folded group.
+pub(super) fn in_sight(project: &Project, track: usize) -> bool {
+    !project.group_of(track).is_some_and(|group| group.folded)
 }
 
 /// The name a track's header shows: its own, or `Track <n>`.
@@ -75,7 +114,7 @@ pub(super) fn rows(project: &Project, armed: Option<usize>) -> TrackRows {
     let actions = (0..project.tracks.len())
         .map(|i| {
             [
-                TrackAction::new(ActionId::new("more"), "more", "Track menu: rename, colour, mute, solo, lock, freeze, height, insert, delete, move"),
+                TrackAction::new(ActionId::new("more"), "more", "Track menu: rename, colour, mute, solo, lock, freeze, height, mixer track, insert, delete, move, group"),
                 TrackAction::new(
                     ActionId::new("arm"),
                     "circle_filled",
@@ -87,7 +126,67 @@ pub(super) fn rows(project: &Project, armed: Option<usize>) -> TrackRows {
         })
         .collect();
     let rows = project.tracks.iter().map(|track| Row { color: track.color, muted: track.muted, locked: track.locked, height: track.height }).collect();
-    TrackRows { names, actions, rows }
+    let groups = project
+        .track_groups
+        .iter()
+        .filter_map(|group| {
+            let tracks: Vec<TrackId> =
+                project.tracks.iter().enumerate().filter(|(_, track)| track.group == group.id).map(|(i, _)| TrackId(i as u64)).collect();
+            if tracks.is_empty() {
+                return None;
+            }
+            // Where the group's clips lie, which its header row shows while the group is folded.
+            let overview = if group.folded {
+                let on = |track: usize| project.tracks.get(track).is_some_and(|t| t.group == group.id);
+                project
+                    .clips
+                    .iter()
+                    .filter(|clip| on(clip.track) && !clip.frozen_original())
+                    .map(|clip| TimeRange::from_bounds(grid::tick(clip.start as f32), grid::tick(clip.end() as f32)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Some(GroupRow { id: group.id, name: group.name.clone(), color: group.color, folded: group.folded, muted: group.muted, tracks, overview })
+        })
+        .collect();
+    TrackRows { names, actions, rows, groups }
+}
+
+/// Runs what a group's header row reported: its fold arrow folds or unfolds the group, its mute
+/// light mutes or unmutes every track of it, its name renames it (a double click or Enter) and
+/// opens its menu (a secondary click), hung from `at`.
+// PLAN: F4 reports a header row's event on the item of the group's first track (`TrackEvent::group`).
+pub(super) fn group_event(app: &mut LoopcraftApp, project: &Project, event: &GroupEvent) {
+    let Some(group) = project.track_groups.iter().find(|group| u64::from(group.id) == event.group().0) else { return };
+    match *event {
+        GroupEvent::Fold { .. } => drop(app.exec("playlist.trackGroup", json!({"group": group.id, "folded": !group.folded}))),
+        GroupEvent::Mute { .. } => drop(app.exec("playlist.trackGroup", json!({"group": group.id, "muted": !group.muted}))),
+        GroupEvent::Rename { .. } => app.ask("Rename group", &group.name, "playlist.trackGroup", json!({"group": group.id})),
+        GroupEvent::Menu { at, .. } => app.playlist.group_menu = Some(GroupMenu { group: group.id, at }),
+    }
+}
+
+/// The menu of a group's header row (`playlist.group<id>.menu.<item>`): rename, its colour,
+/// ungroup. The caller keys the menu `playlist.group<id>.menu`.
+pub(super) fn group_menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, id: u32) {
+    let Some(group) = project.track_groups.iter().find(|group| group.id == id) else { return };
+    let menu = format!("playlist.group{id}.menu");
+    let rename = MenuItem::new("Rename…").automation_key(format!("{menu}.rename")).show(ui).ran;
+    let mut action: Option<(&'static str, Value)> = None;
+    if let Some(color) = widgets::color_menu(ui, &menu, group.color) {
+        action = Some(("playlist.trackGroup", json!({"group": id, "color": color})));
+    }
+    Divider::horizontal().show(ui);
+    if MenuItem::new("Ungroup").automation_key(format!("{menu}.ungroup")).show(ui).ran {
+        action = Some(("playlist.ungroupTracks", json!({"group": id})));
+    }
+    if rename {
+        app.ask("Rename group", &group.name, "playlist.trackGroup", json!({"group": id}));
+    }
+    if let Some((command, params)) = action {
+        app.exec(command, params);
+    }
 }
 
 /// Runs the command of a track header event.
@@ -195,6 +294,27 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, track
                 ("moveUp", "Move up", track > 0, "playlist.moveTrack", on("to", json!(track.saturating_sub(1)))),
                 ("moveDown", "Move down", track + 1 < project.tracks.len(), "playlist.moveTrack", on("to", json!(track + 1))),
             ],
+            // A track not in a group starts one with the track below; one in a group takes the track
+            // below into it from the group's last track, or leaves the group with all the others.
+            match project.group_of(track) {
+                None => vec![
+                    ("group", "Group with the track below", track + 1 < project.tracks.len(), "playlist.groupTracks", json!({"from": track, "to": track + 1})),
+                    ("ungroup", "Ungroup", false, "playlist.ungroupTracks", Value::Null),
+                ],
+                Some(group) => {
+                    let ends = project.tracks.get(track + 1).is_some_and(|below| below.group != group.id);
+                    vec![
+                        (
+                            "groupBelow",
+                            "Take the track below into the group",
+                            ends,
+                            "playlist.groupTracks",
+                            json!({"from": track + 1, "to": track + 1, "group": group.id}),
+                        ),
+                        ("ungroup", "Ungroup", true, "playlist.ungroupTracks", json!({"group": group.id})),
+                    ]
+                }
+            },
         ];
         for group in groups {
             Divider::horizontal().show(ui);
@@ -211,6 +331,19 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, track
                 let item = MenuItem::new(title(name)).radio_mark(row.height == points).automation_key(format!("{menu}.{name}"));
                 if item.show(ui).ran {
                     action = Some(("playlist.trackHeight", json!({"track": track, "height": points})));
+                }
+            }
+        });
+        // The mixer track audio dropped or recorded on the track plays into: None, then the master
+        // and the inserts. (A long list scrolls in the submenu, and reopened it shows the focused row.)
+        Menu::submenu_row_keyed(ui, "Mixer track", format!("{menu}.mixer"), true, None, |ui, _| {
+            for at in std::iter::once(None).chain((0..project.mixer.len()).map(Some)) {
+                let (item, label) = match at {
+                    Some(at) => (at.to_string(), format!("{at} {}", crate::mixer::insert_name(&app.session, at))),
+                    None => ("none".to_owned(), "None".to_owned()),
+                };
+                if MenuItem::new(label).radio_mark(row.insert == at).automation_key(format!("{menu}.mixer.{item}")).show(ui).ran {
+                    action = Some(("playlist.track", on("insert", json!(at))));
                 }
             }
         });

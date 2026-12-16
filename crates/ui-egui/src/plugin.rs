@@ -137,7 +137,7 @@ pub(crate) fn editor_body(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTar
     let Some((place, plugin)) = located(&project, target) else { return };
     let tag = format!("plugin.{place:?}");
     if let Some(hosted) = plugin.hosted.as_deref() {
-        return installed(app, ui, &tag, hosted);
+        return installed(app, ui, place, &tag, hosted);
     }
     let _ = widgets::built_apart(|| Stack::new().gap(Gap::Stack)).show(ui, |ui, _| {
         #[cfg(test)]
@@ -162,6 +162,14 @@ fn param_command(target: Place) -> (&'static str, Value) {
     match target {
         Place::Channel(i) => ("channel.param", json!({"channel": i})),
         Place::Effect(i, s) => ("mixer.effect", json!({"insert": i, "slot": s})),
+    }
+}
+
+/// What an automation clip of the parameter `id` of the installed plugin in `target` drives.
+fn plugin_param_target(project: &Project, target: Place, id: u32) -> Value {
+    match target {
+        Place::Channel(i) => json!({"type": "channel-plugin-param", "channel": project.channels.get(i).map(|c| c.id), "id": id}),
+        Place::Effect(i, s) => json!({"type": "effect-plugin-param", "insert": i, "slot": s, "id": id}),
     }
 }
 
@@ -572,9 +580,10 @@ fn channel_settings(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, inde
     });
 }
 
-/// An installed plugin's editor: what it is, whether it plays, and the button that shows its own
-/// editor, where its knobs are.
-fn installed(app: &mut LoopcraftApp, ui: &mut Ui, tag: &str, hosted: &Hosted) {
+/// An installed plugin's editor: what it is, whether it plays, the parameters it lets automation
+/// drive (a pick makes a clip of one, on the playlist) and the button that shows its own editor,
+/// where its knobs are.
+fn installed(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, tag: &str, hosted: &Hosted) {
     let made = if hosted.vendor.is_empty() { hosted.format.label().to_string() } else { format!("{} · {}", hosted.vendor, hosted.format.label()) };
     // The copy the song plays, and what became of it.
     let hosts = app.session.with_renderer(|r| r.hosts());
@@ -588,10 +597,39 @@ fn installed(app: &mut LoopcraftApp, ui: &mut Ui, tag: &str, hosted: &Hosted) {
         };
         (status, handle.is_some_and(|handle| host.is_some_and(|host| host.editor_open(handle))))
     };
+    // Those of the copy of this very plugin: until it is loaded, none (not the parameters of one the channel or slot
+    // had before under the same uid).
+    let (ids, names): (Vec<u32>, Vec<String>) =
+        hosts.params_of(hosted).unwrap_or_default().iter().filter(|param| param.automatable).map(|param| (param.id, param.name.clone())).unzip();
+    let automate = format!("{tag}.automate");
     let _ = widgets::built_apart(|| Stack::new().pad(Pad::Regular)).show(ui, |ui, _| {
         Text::new(hosted.name.clone()).role(TypeRole::Title).show(ui);
         Text::new(made.clone()).shade(Shade::Muted).show(ui);
         Text::new(status.clone()).shade(Shade::Muted).show(ui);
+        if names.is_empty() {
+            Text::new("No parameters to automate").shade(Shade::Muted).show(ui);
+        } else {
+            let list = Button::new("Automate a parameter…")
+                .trailing_icon(Icon::Down.id())
+                .popup(PopupKind::Menu)
+                .automation_key(automate.clone())
+                .sizing(Sizing::FillWidth)
+                .tooltip("Make an automation clip of one of the plugin's parameters")
+                .show(ui);
+            // However many it lists, each can be reached: the menu scrolls.
+            let mut picked = None;
+            let _ = Menu::new("Automate a parameter").opened_by(&list.response, Trigger::Press).show(ui, |ui, _| {
+                for (n, name) in names.iter().enumerate() {
+                    if MenuItem::new(name.clone()).automation_key(format!("{automate}.{n}")).show(ui).ran {
+                        picked = Some(n);
+                    }
+                }
+            });
+            if let Some(&param) = picked.and_then(|n| ids.get(n)) {
+                let target = plugin_param_target(&app.session.project, place, param);
+                app.exec("automation.add", json!({"target": target, "place": true}));
+            }
+        }
         let button = Button::new(if open { "Editor shown" } else { "Show editor" })
             .automation_key(format!("{tag}.editor"))
             .sizing(Sizing::FillWidth)

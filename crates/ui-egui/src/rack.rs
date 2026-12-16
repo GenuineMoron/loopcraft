@@ -162,6 +162,7 @@ fn sounding(session: &Session, tick: f64) -> Vec<u32> {
                     fine: n.fine.clamp(-100.0, 100.0) / 100.0,
                     cutoff: 0.0,
                     resonance: 0.0,
+                    release: 0.0,
                     len: f64::from(n.len.max(1)),
                     seed,
                     porta: false,
@@ -659,6 +660,7 @@ fn channel_button(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<A
         .show(ui, |ui, _| row_menu(ui, view, i, ch, &menu));
     match picked.inner.flatten() {
         Some(RowPick::Run(command, params)) => acts.push(Act::Menu { channel: i, command, params }),
+        Some(RowPick::Rack(command, params)) => acts.push(Act::Run(command, params)),
         Some(RowPick::Rename) => acts.push(Act::Ask { title: "Rename channel", text: ch.name.clone(), command: "channel.set", params: json!({"channel": i}) }),
         Some(RowPick::NewGroup) => {
             acts.push(Act::Ask { title: "New channel group", text: String::new(), command: "channel.group", params: json!({"channels": view.targets(i)}) })
@@ -670,7 +672,10 @@ fn channel_button(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<A
 
 /// What the row menu picked.
 enum RowPick {
+    /// A command on the row's channel, which is selected first.
     Run(&'static str, Value),
+    /// A command on the rack as a whole, run with the selection as it is.
+    Rack(&'static str, Value),
     Rename,
     NewGroup,
 }
@@ -728,13 +733,17 @@ fn row_menu(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, menu: &str) ->
         ("Clone", "channel.clone", json!({"channels": targets})),
         ("Delete", "channel.remove", json!({"channels": targets})),
         ("", "", json!(null)),
+        ("Sort by name", "channel.sort", json!({"by": "name"})),
+        ("Sort by mixer track", "channel.sort", json!({"by": "insert"})),
+        ("", "", json!(null)),
         ("Save state…", "channel.saveState", json!({"channel": i})),
         ("Load state…", "channel.loadState", json!({"channel": i})),
     ] {
         if label.is_empty() {
             Divider::horizontal().show(ui);
         } else if item(ui, &widgets::menu_id(label), label) {
-            picked = Some(RowPick::Run(command, params));
+            // A sort orders the whole rack: the focused channel and the selection stay as they were.
+            picked = Some(if command == "channel.sort" { RowPick::Rack(command, params) } else { RowPick::Run(command, params) });
         }
     }
     // A kit comes apart into a sampler channel a pad.
@@ -1081,6 +1090,28 @@ mod tests {
         let starts: Vec<u32> = project.patterns[0].notes[&project.channels[0].id].iter().map(|n| n.start).collect();
         assert_eq!(starts, [0], "the last step of the 3/4 bar wraps to the first");
         assert!(!rig.has("rack.0.menu.rotateRight"), "choosing an item closes the menu");
+    }
+
+    #[test]
+    fn rack_menu_sorts_keep_the_focused_and_selected_channels() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("channel.set", json!({"channel": 0, "insert": 5}));
+        rig.run("channel.selectMany", json!({"channels": [0, 2], "channel": 0}));
+        let ids = |s: &Session| s.project.channels.iter().map(|ch| ch.id).collect::<Vec<_>>();
+        let original = ids(&rig.app().session);
+        let check_selection = |s: &Session| {
+            assert_eq!(s.project.channels[s.channel].id, original[0]);
+            assert_eq!(s.view.rack.selected, [original[0], original[2]]);
+        };
+        // The menu opens on a row that is not selected: the sort leaves the selection alone.
+        for (item, order) in [("sortByName", [1, 2, 0, 3]), ("sortByMixerTrack", [1, 2, 3, 0])] {
+            rig.pick(rig.rect("rack.1.name").center(), "rack.1.menu", item);
+            assert_eq!(ids(&rig.app().session), order.map(|i| original[i]));
+            check_selection(&rig.app().session);
+            rig.run("edit.undo", json!({}));
+            assert_eq!(ids(&rig.app().session), original);
+            check_selection(&rig.app().session);
+        }
     }
 
     #[test]

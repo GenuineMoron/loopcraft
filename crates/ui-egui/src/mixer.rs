@@ -1,7 +1,7 @@
-//! The mixer: a strip per insert (number and name, mute, pan, peak readout, fader, meter, and at
-//! its foot the send it receives from the selected insert) and the selected insert's effect rack
-//! on the right. The master's strip stays put at the left while the others scroll; cables along
-//! the foot of the strips show where the selected insert goes.
+//! The mixer: a strip per insert (number and name, mute, pan, stereo width, peak readout, fader,
+//! meter, and at its foot the send it receives from the selected insert) and the selected insert's
+//! effect rack on the right. The master's strip stays put at the left while the others scroll;
+//! cables along the foot of the strips show where the selected insert goes.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -338,7 +338,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let turn = if desk.layout == MixerLayout::Large { NameTurn::Level } else { NameTurn::Upward };
     let audible = desk.project.insert_audible(i);
     let held = desk.held.get(i).copied().unwrap_or(0.0);
-    let (muted, pan, volume) = (ins.muted, ins.pan, ins.volume);
+    let (muted, pan, stereo, volume) = (ins.muted, ins.pan, ins.width, ins.volume);
 
     let head_number = number.clone();
     let selected = desk.selected == i;
@@ -387,6 +387,31 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
         let menu = Menu::context("Panning", &out.response).automation_key(format!("{}.menu", id("pan")));
         if let Some((command, params)) = menu.show(ui, |ui, _| target_menu(ui, &id("pan"), target.clone())).inner.flatten() {
             desk.exec(command, params);
+        }
+    };
+    let width_region = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
+        let out = with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(DialSize::Small);
+            },
+            |ui| {
+                // A double click goes back to the width as it comes, as an undo step of its own.
+                AngleDial::new(Bind::given(f64::from(stereo)).reset(1.0))
+                    .range(0.0..=2.0)
+                    .step(0.01)
+                    .drag(DialDrag::Relative)
+                    .sweep(270.0)
+                    .fill(DialFill::FromCentre)
+                    .label("Stereo width")
+                    .value_text(format!("{:.1}%", stereo * 100.0))
+                    .tooltip("Stereo width (double-click for 100%)")
+                    .automation_key(id("width"))
+                    .show(ui)
+            },
+        );
+        for (value, drag) in gesture::steps(&out.events, &id("width")) {
+            desk.exec("mixer.set", with_drag(json!({"insert": i, "width": value as f32}), drag));
         }
     };
     let value = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
@@ -454,6 +479,8 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
             })
             .switches(switches)
             .pan(pan_region)
+            // PLAN: F3 (L-229) names the desk region under pan that a short strip leaves out first; `width_dial` is the name assumed here.
+            .width_dial(width_region)
             .value(value)
             .fader_meter(fader_meter(fader, bridge))
             .routing(routing)
@@ -545,6 +572,18 @@ fn strip_menu(ui: &mut Ui, desk: &Desk<'_>, i: usize, opener: &Response, menu: &
             for to in (0..=last).filter(|to| *to != i) {
                 if item(ui, menu, &format!("copyTo{to}"), name_of(desk.project, to), true) {
                     picked = Some(("mixer.duplicate", json!({"insert": i, "to": to})));
+                }
+            }
+        });
+        if MenuItem::new("Reverse polarity").check(ins.invert).automation_key(format!("{menu}.polarity")).show(ui).ran {
+            picked = Some(("mixer.set", json!({"insert": i, "invert": !ins.invert})));
+        }
+        // The presets of the width dial, which a strip too short for it leaves to this menu.
+        Menu::submenu_row_keyed(ui, "Stereo width", format!("{menu}.width"), true, None, |ui, _| {
+            for (label, width) in [("Mono", 0.0), ("50%", 0.5), ("100%", 1.0), ("150%", 1.5), ("200%", 2.0)] {
+                let row = MenuItem::new(label).radio_mark((ins.width - width).abs() < 1e-3);
+                if row.automation_key(format!("{menu}.width{}", (width * 100.0) as u32)).show(ui).ran {
+                    picked = Some(("mixer.set", json!({"insert": i, "width": width})));
                 }
             }
         });
@@ -967,6 +1006,58 @@ mod tests {
         assert!(rig.has(&format!("mixer.{selected}.volume")) && !rig.has("mixer.1.select"));
         assert_eq!(rig.rect("mixer.0.select"), master);
         assert!(rig.rect(&format!("mixer.{selected}.select")).left() > master.right());
+    }
+
+    #[test]
+    fn stereo_width_knob_adjusts_between_presets_resets_and_reads_the_saved_value() {
+        let dir = crate::rig::sandbox("mixer-width");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("width.loopproj");
+        let mut rig = rig();
+        let id = "mixer.1.width";
+        let knob = rig.rect(id).center();
+        rig.drag(knob, knob - egui::vec2(0.0, 20.0));
+        let width = rig.app().session.project.mixer[1].width;
+        assert!(width > 1.0 && width < 1.5, "{width}");
+        // The reset is an undo step of its own, apart from the drag's.
+        rig.double_click(id);
+        assert_eq!(rig.app().session.project.mixer[1].width, 1.0);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.mixer[1].width, width);
+        rig.run("file.save", json!({"path": path}));
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.mixer[1].width, 1.0);
+        rig.run("file.open", json!({"path": path}));
+        assert_eq!(rig.value(id), Some(format!("{:.1}%", width * 100.0)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn short_docked_strips_keep_the_fader_and_send_usable() {
+        let mut rig = rig();
+        rig.run("view.channelRack", json!({"open": false}));
+        rig.run("mixer.select", json!({"insert": 1}));
+        // The docked mixer gets shorter until its strips leave the width dial out: that goes first.
+        while rig.has("mixer.2.width") && rig.size().y > 240.0 {
+            let size = rig.size() - egui::vec2(0.0, 20.0);
+            rig.set_size(size);
+            rig.frames(3);
+        }
+        assert!(!rig.has("mixer.2.width"), "a short strip leaves the width dial out");
+        let apart = |a: Rect, b: Rect| {
+            let shared = a.intersect(b);
+            shared.width() <= 0.0 || shared.height() <= 0.0
+        };
+        for (layout, target) in [("compact", 2), ("wide", 3)] {
+            rig.run("mixer.layout", json!({"layout": layout}));
+            let [fader, peak, send] = ["volume", "peak", "send"].map(|part| rig.rect(&format!("mixer.{target}.{part}")));
+            assert!(apart(fader, peak) && apart(fader, send) && apart(peak, send), "{layout}: {fader:?} {peak:?} {send:?}");
+            let before = rig.app().session.project.mixer[target].volume;
+            rig.drag(fader.center(), fader.center() + egui::vec2(0.0, 10.0));
+            assert!(rig.app().session.project.mixer[target].volume < before, "{layout}: the fader still moves");
+            rig.click(&format!("mixer.{target}.send"));
+            assert!(rig.app().session.project.mixer[1].sends.iter().any(|s| s.to == target && s.level > 0.0), "{layout}: the send still connects");
+        }
     }
 
     #[test]

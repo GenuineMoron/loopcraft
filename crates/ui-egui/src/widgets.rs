@@ -1,16 +1,18 @@
 //! The app's glue over the framework's components: the automation ids of menu entries, the colours
 //! a channel or a track can be given and the menu that offers them, the installed instruments the
-//! Add menus offer, and the one way a tool window is configured.
+//! Add menus offer, an editor's own snap picker, and the one way a tool window is configured.
 
 use craft::color_ui::ui::SwatchPalette;
 use craft::theme::{Rgba, Srgba};
-use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::Initial;
 use egui::Ui;
+use loopcraft_engine::views::Snap;
 use loopcraft_project::Rgb;
 use serde_json::{Value, json};
 
@@ -118,6 +120,25 @@ pub(crate) fn built_apart<T>(build: impl FnOnce() -> T) -> T {
 #[inline(never)]
 pub(crate) fn shown_apart(ui: &mut Ui, show: &mut dyn FnMut(&mut Ui)) {
     show(ui)
+}
+
+/// The settings an editor's own snap picker offers after Main.
+const SNAPS: [Snap; 5] = [Snap::Auto, Snap::Step, Snap::Beat, Snap::Bar, Snap::None];
+
+/// An editor's own snap picker keyed `key`, its entries `<key>.0` (Main, shown as "Main: <main>"
+/// while `local` is `None` and the editor follows the toolbar's `main`) to `<key>.5`. Returns the
+/// pick (`Some(None)` for Main) for the caller to run as `<key> {snap}`: the picker and its command
+/// share an id.
+pub(crate) fn snap_picker(ui: &mut Ui, key: &str, main: Snap, local: Option<Snap>) -> Option<Option<Snap>> {
+    let entries: Vec<Entry<usize>> = std::iter::once(Entry::new(0, "Main").closed_label(format!("Main: {}", main.label())).key("0"))
+        .chain(SNAPS.iter().enumerate().map(|(n, snap)| Entry::new(n + 1, snap.label()).key((n + 1).to_string())))
+        .collect();
+    let current = local.and_then(|snap| SNAPS.iter().position(|s| *s == snap)).map_or(0, |at| at + 1);
+    let picked = Select::new("Snap", Bind::given(current), &entries)
+        .automation_key(key.to_owned())
+        .tooltip("Snap in this window: a grid of its own, or Main to follow the toolbar's")
+        .show(ui);
+    picked.value().map(|n| n.checked_sub(1).and_then(|at| SNAPS.get(at)).copied())
 }
 
 /// A tool window as all of them are: modeless (the workspace behind it stays live), titled `title`,

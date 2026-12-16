@@ -40,13 +40,13 @@ use craft::ui::runtime::env::Env;
 use egui::{Pos2, Rect, Ui, pos2};
 use loopcraft_engine::Held;
 use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale};
-use loopcraft_engine::views::Tool;
+use loopcraft_engine::views::{Snap, Tool};
 use loopcraft_project::{MAX_TICK, Note, Project, STEP};
 use serde_json::{Value, json};
 
 use crate::grid::{self, MusicGrid};
 use crate::pianotools::{self, PROPS, PROPS_MANY};
-use crate::{DragPayload, LoopcraftApp, gesture, glyphs, readout};
+use crate::{DragPayload, LoopcraftApp, export, gesture, glyphs, readout, widgets};
 
 pub(crate) const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 /// How far a press of the View menu's key-height entries goes.
@@ -61,7 +61,7 @@ const TOOLS: [(Tool, &str, &str); 6] = [
     (Tool::Delete, "delete", "Delete: click or drag over notes to remove them"),
     (Tool::Mute, "mute", "Mute: click a note to silence it or bring it back"),
     (Tool::Select, "select", "Select: drag a box around notes, click one to pick it"),
-    (Tool::Slice, "slice", "Slice: click a note to cut it in two"),
+    (Tool::Slice, "slice", "Slice: click a note to cut it in two, or drag up or down across notes to cut them all"),
 ];
 
 /// Semitone moves of the selection: the command that carries the shortcut, the semitones, the
@@ -303,10 +303,11 @@ pub(crate) enum Lane {
     Fine,
     Cutoff,
     Resonance,
+    Release,
 }
 
 impl Lane {
-    const ALL: [Lane; 5] = [Lane::Velocity, Lane::Pan, Lane::Fine, Lane::Cutoff, Lane::Resonance];
+    const ALL: [Lane; 6] = [Lane::Velocity, Lane::Pan, Lane::Fine, Lane::Cutoff, Lane::Resonance, Lane::Release];
 
     /// The label and the automation name, which is also the level's name in the note tools.
     fn names(self) -> (&'static str, &'static str) {
@@ -316,10 +317,11 @@ impl Lane {
             Lane::Fine => ("Fine pitch", "fine"),
             Lane::Cutoff => ("Filter cutoff", "cutoff"),
             Lane::Resonance => ("Resonance", "resonance"),
+            Lane::Release => ("Release", "release"),
         }
     }
 
-    /// Pan, pitch and the filter rest in the middle of the lane.
+    /// Pan, pitch, the filter and the release rest in the middle of the lane.
     fn bipolar(self) -> bool {
         self != Lane::Velocity
     }
@@ -332,6 +334,7 @@ impl Lane {
             Lane::Fine => (n.fine + 100.0) / 200.0,
             Lane::Cutoff => (n.cutoff + 1.0) / 2.0,
             Lane::Resonance => (n.resonance + 1.0) / 2.0,
+            Lane::Release => (n.release + 1.0) / 2.0,
         }
     }
 
@@ -343,6 +346,7 @@ impl Lane {
             Lane::Fine => ("note.fine", json!({"indexes": [index], "cents": (frac * 200.0 - 100.0).round()})),
             Lane::Cutoff => ("note.set", json!({"index": index, "cutoff": frac * 2.0 - 1.0})),
             Lane::Resonance => ("note.set", json!({"index": index, "resonance": frac * 2.0 - 1.0})),
+            Lane::Release => ("note.set", json!({"index": index, "release": frac * 2.0 - 1.0})),
         }
     }
 }
@@ -361,6 +365,8 @@ enum Pick {
     Erase,
     /// What the lane edits.
     Lane(Lane),
+    /// The displayed score, to a MIDI file the host asks where to write.
+    ExportMidi,
 }
 
 /// What was picked from the View menu.
@@ -497,9 +503,19 @@ fn shown(project: &Project, pattern: usize, channel: u32) -> Option<&Vec<Note>> 
     project.patterns.get(pattern)?.notes.get(&channel)
 }
 
+/// The snap the roll works to: its own, or the toolbar's while it follows that (Main).
+fn roll_snap(app: &LoopcraftApp) -> Snap {
+    app.session.view.piano.snap.unwrap_or(app.session.view.snap)
+}
+
+/// The roll's snap grid in ticks where a bar is `bar` ticks: a step under Auto.
+fn snap_step(app: &LoopcraftApp, bar: u32) -> u32 {
+    grid::snap_cell(roll_snap(app), STEP, app.session.project.beat_ticks(), bar)
+}
+
 /// The grid the note tools work on: the snap grid, or steps when snap is off.
 fn tool_grid(app: &LoopcraftApp, project: &Project) -> u32 {
-    match app.snap_grid(STEP, project.bar_ticks()) {
+    match snap_step(app, project.bar_ticks()) {
         1 => STEP,
         grid => grid,
     }
@@ -536,8 +552,13 @@ fn keyed(pick: Pick, id: &str, label: &'static str, keys: &'static str) -> MenuR
 
 /// The note tools: what a right-click on the roll and the strip's Tools key open, as rows of the
 /// menu they show in. The quick ones work on `grid`; `scale` is the highlighted scale, as its root
-/// and name.
-fn tools_menu(ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick> {
+/// and name; the score export leads them where the host has a file picker (`can_export`).
+fn tools_menu(ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>, can_export: bool) -> Option<Pick> {
+    let mut pick = None;
+    if can_export {
+        let score = [item(Pick::ExportMidi, "exportMidi", "Export score as MIDI…"), MenuRow::Entry(Entry::separator())];
+        pick = menu_rows(ui, &score);
+    }
     let on_grid = json!({"grid": grid});
     let quick = [
         keyed(Pick::Run("note.quantize", on_grid.clone()), "quantize", "Quantize", "Ctrl+Q"),
@@ -545,7 +566,7 @@ fn tools_menu(ui: &mut Ui, grid: u32, scale: Option<(u8, &str)>) -> Option<Pick>
         keyed(Pick::Run("note.chop", on_grid), "chop", "Chop", "Ctrl+U"),
         item(Pick::Run("note.glue", json!({})), "glue", "Glue"),
     ];
-    let mut pick = menu_rows(ui, &quick);
+    pick = menu_rows(ui, &quick).or(pick);
     let chords: Vec<MenuRow<Pick>> = CHORDS
         .iter()
         .map(|(kind, _)| MenuRow::Entry(Entry::new(Pick::Run("note.chord", json!({"kind": kind})), title(kind)).key(format!("chord.{kind}"))))
@@ -620,7 +641,7 @@ fn open_props(app: &mut LoopcraftApp, notes: &[Note]) {
     };
     match one {
         Some(n) => {
-            let own = json!({"velocity": n.vel, "pan": n.pan, "fine": n.fine, "cutoff": n.cutoff, "resonance": n.resonance, "start": n.start, "len": n.len, "muted": n.muted, "slide": n.slide, "porta": n.porta});
+            let own = json!({"velocity": n.vel, "pan": n.pan, "fine": n.fine, "cutoff": n.cutoff, "resonance": n.resonance, "release": n.release, "start": n.start, "len": n.len, "muted": n.muted, "slide": n.slide, "porta": n.porta});
             pianotools::open(app, PROPS, &own);
         }
         None => pianotools::open(app, PROPS_MANY, &Value::Null),
@@ -652,6 +673,7 @@ fn run(app: &mut LoopcraftApp, pick: Pick) {
             }
         }
         Pick::Lane(lane) => app.piano.lane = lane,
+        Pick::ExportMidi => export::piano_score(app),
     }
 }
 
@@ -735,7 +757,7 @@ impl LoopcraftApp {
 pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let project = app.session.project.clone();
     let channel = app.session.channel;
-    let (grid, step, bar) = (tool_grid(app, &project), app.snap_grid(STEP, project.bar_ticks()), project.bar_ticks());
+    let (grid, step, bar) = (tool_grid(app, &project), snap_step(app, project.bar_ticks()), project.bar_ticks());
     let mut taken = Taken::default();
     roll_commands(cx, app.piano.on_grid, (step, bar, grid), &mut taken);
     let tools: Vec<Entry<Tool>> = TOOLS.iter().map(|(tool, name, hint)| Entry::new(*tool, *hint).icon(glyphs::tool_icon(*tool).id()).key(*name)).collect();
@@ -782,7 +804,8 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     taken.run_all(app, ui.ctx(), (channel, pattern), (step, bar));
 }
 
-/// The piano roll strip's second row, at the top of the pane under its header: the stamp, the view and the note tools.
+/// The piano roll strip's second row, at the top of the pane under its header: the stamp, the view, the note tools, the
+/// kind of note drawn and the roll's own snap.
 fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let project = app.session.project.clone();
     let channel = app.session.channel;
@@ -811,8 +834,10 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let scale = set.highlighted().map(|(kind, _)| (set.root, kind));
     let mut picks: Vec<Pick> = Vec::new();
     let mut viewed = None;
+    let mut snapped = None;
     let mut taken = Taken::default();
-    let (on_grid, step, bar) = (app.piano.on_grid, app.snap_grid(STEP, project.bar_ticks()), project.bar_ticks());
+    let (on_grid, step, bar) = (app.piano.on_grid, snap_step(app, project.bar_ticks()), project.bar_ticks());
+    let (main, can_export) = (app.session.view.snap, app.host.files().can_pick());
     let piano = &mut app.session.view.piano;
     // The row is in the body's instance of the roll's command scope, so the roll's keys act from its controls (L-213).
     roll_commands(cx, on_grid, (step, bar, grid), &mut taken);
@@ -839,7 +864,7 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let shown = Menu::new("Note tools")
             .rows_key(Some("piano.menu".into()))
             .opened_by(&opener.response, Trigger::Press)
-            .show(ui, |ui, _| tools_menu(ui, grid, scale));
+            .show(ui, |ui, _| tools_menu(ui, grid, scale, can_export));
         picks.extend(shown.inner.flatten());
         // The kind of note drawn: one of the two, or plain notes with both off.
         ToggleButton::new("Slide", Bind::bound(&mut piano.slide))
@@ -851,7 +876,11 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             .automation_key("piano.porta")
             .tooltip("Portamento: the notes drawn and painted glide in from the note played before them, over the channel's Porta time")
             .show(ui);
+        snapped = widgets::snap_picker(ui, "piano.snap", main, set.snap);
     });
+    if let Some(snap) = snapped {
+        app.exec("piano.snap", json!({"snap": snap}));
+    }
     // Slide and portamento take over from each other: the one switched on turns the other off.
     let piano = &mut app.session.view.piano;
     if piano.slide && piano.porta {
@@ -1010,11 +1039,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let set = app.session.view.piano.clone();
     let bar = project.bar_ticks();
     let grid = tool_grid(app, &project);
-    let step = app.snap_grid(STEP, bar);
+    let step = snap_step(app, bar);
     let highlighted = set.highlighted();
     let lane = app.piano.lane;
+    let can_export = app.host.files().can_pick();
 
-    let divisions: Arc<dyn TimeDivisions> = Arc::new(MusicGrid::pattern(&project, app.session.view.snap));
+    let divisions: Arc<dyn TimeDivisions> = Arc::new(MusicGrid::pattern(&project, roll_snap(app)));
     let mut targets = SnapTargets::new();
     targets.grid(Arc::clone(&divisions));
     // Alt places freely.
@@ -1136,7 +1166,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         });
         shown.settle(|_, out| (report, axis) = out.take().map_or((None, None), |(roll, shown_axis)| (Some(roll), shown_axis)));
         if let Some(roll) = &report {
-            let menu = Menu::context("Note tools", &roll.response).automation_key("piano.menu").show(ui, |ui, _| tools_menu(ui, grid, menu_scale));
+            let menu = Menu::context("Note tools", &roll.response).automation_key("piano.menu").show(ui, |ui, _| tools_menu(ui, grid, menu_scale, can_export));
             taken.fired.extend(menu.inner.flatten());
             if let Some(corner) = &roll.lane_corner {
                 let menu =
@@ -1257,8 +1287,21 @@ fn applied(app: &mut LoopcraftApp, out: PianoRollOutput, (channel, notes): (usiz
     if let Some(id) = out.mute {
         app.exec("note.mute", json!({"channel": channel, "indexes": app.piano.group(id as usize)}));
     }
-    if let Some((id, t)) = out.slice {
-        app.exec("note.slice", json!({"channel": channel, "indexes": [id], "tick": ticks(t)}));
+    // A click cuts the note it lands on, a drag up or down every note of the rows it spans: one step to undo. The roll
+    // names the notes as this pass showed them, and a key in the same frame (Delete) may have taken some away since:
+    // the cut goes to the notes still there, at their places now.
+    if let Some((ids, t)) = out.slice {
+        let project = &app.session.project;
+        let live = project.channels.get(channel).and_then(|c| shown(project, app.session.pattern, c.id)).map_or(&[][..], Vec::as_slice);
+        let mut indexes: Vec<usize> = Vec::with_capacity(ids.len());
+        for note in ids.iter().filter_map(|id| notes.get(*id as usize)) {
+            if let Some((i, _)) = live.iter().enumerate().find(|(i, n)| *n == note && !indexes.contains(i)) {
+                indexes.push(i);
+            }
+        }
+        if !indexes.is_empty() {
+            app.exec("note.slice", json!({"channel": channel, "indexes": indexes, "tick": ticks(t)}));
+        }
     }
     if let Some(other) = out.ghost.filter(|_| !set.ghost_lock) {
         app.exec("channel.select", json!({"channel": other}));
@@ -1603,7 +1646,201 @@ mod tests {
         rig.h.state_mut().piano.selected.clear();
         rig.frames(1);
         rig.drag(edge(&rig), cell(&rig, 0, 60));
-        let cell_len = rig.app().snap_grid(STEP, rig.app().session.project.bar_ticks()).max(1);
+        let cell_len = snap_step(rig.app(), rig.app().session.project.bar_ticks()).max(1);
         assert_eq!(notes(&rig).iter().map(|n| n.len).collect::<Vec<_>>(), [cell_len, lens[1]], "the other note is left alone");
+    }
+
+    /// The selected channel's notes as (start, length, key), in stored order.
+    fn placed(rig: &Rig) -> Vec<(u32, u32, u8)> {
+        notes(rig).iter().map(|n| (n.start, n.len, n.key)).collect()
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+    }
+
+    /// A press at the first of `path`, then a move through the rest of it, a frame each, the button still down.
+    fn hold_through(rig: &mut Rig, path: &[Pos2]) {
+        for (n, at) in path.iter().enumerate() {
+            rig.h.event(egui::Event::PointerMoved(*at));
+            if n == 0 {
+                rig.h.event(button(*at, true));
+            }
+            rig.frames(1);
+        }
+    }
+
+    /// Guards the chord slice as the app runs it: what the roll reports is one `note.slice` of every note the cut
+    /// crosses, one undo step; a click still cuts the one note it lands on.
+    #[test]
+    fn a_slice_dragged_across_a_chord_cuts_every_note_of_the_pitches_it_spans_in_one_step() {
+        let mut rig = rig();
+        // A chord, a note in its range that ends on the cut, and one above it.
+        let chord = [(0, 192, 60), (0, 192, 64), (0, 192, 67), (0, 96, 62), (0, 192, 72)];
+        for (start, len, key) in chord {
+            rig.run("note.add", json!({"start": start, "key": key, "len": len}));
+        }
+        rig.click("piano.tool.slice");
+        // Down from above the chord to below it, let go halfway along it (on the grid line nearest).
+        rig.drag(cell(&rig, 100, 68), cell(&rig, 97, 59));
+        let cut = [(0, 96, 60), (0, 96, 64), (0, 96, 67), (0, 96, 62), (0, 192, 72), (96, 96, 60), (96, 96, 64), (96, 96, 67)];
+        assert_eq!(placed(&rig), cut);
+        assert_eq!(rig.app().session.history().0.last(), Some(&"Slice notes"));
+        rig.run("edit.undo", json!({}));
+        assert_eq!(placed(&rig), chord, "one undo puts the chord back");
+        // A click still cuts the one note it lands on.
+        rig.click_at(cell(&rig, 48, 72), json!({}));
+        assert_eq!(placed(&rig)[4..], [(0, 48, 72), (48, 144, 72)]);
+    }
+
+    /// Guards the rows a slice reaches: released in the level lane under the grid, it cuts the rows down to the
+    /// lowest in sight, and a note on a row out of sight keeps its length.
+    #[test]
+    fn a_slice_released_in_the_lane_cuts_only_visible_pitch_rows() {
+        let mut rig = rig();
+        let gutter = rig.rect("piano.keys");
+        let in_sight = |rig: &Rig, key: u8| {
+            let id = format!("piano.keys.key{key}");
+            rig.has(&id) && {
+                let row = rig.rect(&id);
+                row.top() < gutter.bottom() && row.bottom() > gutter.top()
+            }
+        };
+        let low = (1..=125).find(|key| in_sight(&rig, *key)).expect("a row in sight");
+        let (mid, high, hidden) = (low + 1, low + 2, low - 1);
+        for key in [high, mid, low, hidden] {
+            rig.run("note.add", json!({"start": 0, "key": key, "len": 192}));
+        }
+        rig.click("piano.tool.slice");
+        let original = placed(&rig);
+        let from = cell(&rig, 96, high + 1);
+        let to = pos2(from.x, rig.rect("piano.lane").center().y);
+        rig.drag(from, to);
+        assert_eq!(placed(&rig), [(0, 96, high), (0, 96, mid), (0, 96, low), (0, 192, hidden), (96, 96, high), (96, 96, mid), (96, 96, low)]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(placed(&rig), original);
+    }
+
+    /// Guards the indexes a slice cuts at: a Delete in the frame of the release takes a note out first, and the cut
+    /// goes to the chord's notes at their places after it.
+    #[test]
+    fn a_slice_released_with_delete_cuts_the_surviving_chord_at_its_live_indexes() {
+        let mut rig = rig();
+        for key in [55, 60, 64, 67, 72] {
+            rig.run("note.add", json!({"start": 0, "key": key, "len": 192}));
+        }
+        rig.click("piano.tool.slice");
+        rig.h.state_mut().piano.selected = vec![0];
+        let path = [cell(&rig, 96, 68), cell(&rig, 96, 59)];
+        hold_through(&mut rig, &path);
+        let delete = egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        rig.h.event(delete);
+        rig.h.event(button(path[1], false));
+        rig.frames(2);
+        assert_eq!(placed(&rig), [(0, 96, 60), (0, 96, 64), (0, 96, 67), (0, 192, 72), (96, 96, 60), (96, 96, 64), (96, 96, 67)]);
+    }
+
+    /// Guards the roll's own snap: it follows the toolbar's until a grid of its own is picked, and again once Main is.
+    #[test]
+    fn the_piano_roll_snaps_to_its_own_grid_or_follows_the_toolbar() {
+        let mut rig = rig();
+        rig.h.state_mut().session.view.snap = Snap::Bar;
+        rig.frames(2);
+        rig.click_at(cell(&rig, 411, 60), json!({}));
+        assert_eq!(notes(&rig).last().map(|n| n.start), Some(384), "following the toolbar: on the bar");
+        // Its own grid: a step after the bar line, while the toolbar stays on bars.
+        rig.click("piano.snap");
+        rig.click("piano.snap.2");
+        assert_eq!((rig.app().session.view.piano.snap, rig.app().session.view.snap), (Some(Snap::Step), Snap::Bar));
+        rig.click_at(cell(&rig, 411, 64), json!({}));
+        assert_eq!(notes(&rig).last().map(|n| n.start), Some(408));
+        // Back on Main, the toolbar's later changes reach it.
+        rig.click("piano.snap");
+        rig.click("piano.snap.0");
+        rig.h.state_mut().session.view.snap = Snap::Beat;
+        rig.frames(2);
+        assert_eq!(rig.app().session.view.piano.snap, None);
+        rig.click_at(cell(&rig, 900, 67), json!({}));
+        assert_eq!(notes(&rig).last().map(|n| n.start), Some(864));
+    }
+
+    #[test]
+    fn score_export_is_hidden_without_a_file_picker() {
+        let mut rig = rig();
+        rig.h.state_mut().attach_files(Arc::new(craft::host::NoPickFiles::default()));
+        rig.frames(1);
+        rig.click("piano.tools");
+        assert!(rig.has("piano.menu.quantize"));
+        assert!(!rig.has("piano.menu.exportMidi"));
+    }
+
+    /// Guards what the score export writes: the displayed channel's notes of the displayed pattern, whatever is
+    /// selected, with the rest before its first note, and nothing of the project changed.
+    #[test]
+    fn the_tools_menu_exports_the_displayed_score_with_its_leading_rest() {
+        let mut rig = rig();
+        let app = rig.h.state_mut();
+        app.exec("pattern.add", json!({})).unwrap();
+        let pattern = app.session.pattern;
+        app.session.execute("channel.add", &json!({"kind": "triple-osc", "name": "Melody"})).unwrap();
+        let melody = app.session.channel;
+        for (start, len, key, vel) in [(120, 96, 72, 90_u8), (144, 24, 72, 80), (240, 24, 76, 64)] {
+            app.exec("note.add", json!({"start": start, "len": len, "key": key, "vel": f32::from(vel) / 127.0})).unwrap();
+        }
+        app.session.execute("channel.add", &json!({"kind": "pluck", "name": "Bass"})).unwrap();
+        app.exec("note.add", json!({"start": 0, "key": 36})).unwrap();
+        let source = app.session.project.patterns[pattern].clone();
+        let path = std::env::temp_dir().join(format!("loopcraft-piano-score-{}", std::process::id()));
+        rig.files().queue(craft::host::Picked::Paths(vec![path.clone()]));
+        rig.frames(2);
+        rig.click("piano.channel");
+        rig.click(&format!("piano.channel.{melody}"));
+        rig.h.state_mut().piano.selected = vec![1];
+        rig.click("piano.tools");
+        rig.click("piano.menu.exportMidi");
+        rig.frames(3);
+
+        let path = path.with_extension("mid");
+        let app = rig.h.state_mut();
+        app.exec("pattern.add", json!({})).unwrap();
+        app.exec("file.importMidi", json!({"path": path, "mode": "intoPattern", "channel": melody})).unwrap();
+        let imported = &app.session.project.patterns[app.session.pattern].notes;
+        let id = app.session.project.channels[melody].id;
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[&id], source.notes[&id]);
+        assert_eq!(app.session.project.patterns[pattern], source);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// Guards the score export's report: what it leaves out is named in the hint bar, and an export with nothing to
+    /// write leaves the file there as it was.
+    #[test]
+    fn score_export_reports_omissions_and_preserves_the_file_when_no_notes_can_be_written() {
+        let mut rig = rig();
+        let path = std::env::temp_dir().join(format!("loopcraft-score-omissions-{}.mid", std::process::id()));
+        let app = rig.h.state_mut();
+        app.exec("note.add", json!({"start": 0, "key": 60})).unwrap();
+        app.exec("note.add", json!({"start": 48, "key": 62})).unwrap();
+        app.exec("note.mute", json!({"indexes": [1]})).unwrap();
+        app.exec("note.add", json!({"start": 96, "key": 64, "slide": true})).unwrap();
+
+        rig.files().queue(craft::host::Picked::Paths(vec![path.clone()]));
+        rig.click("piano.tools");
+        rig.click("piano.menu.exportMidi");
+        rig.frames(3);
+        let hint = &rig.app().status;
+        assert!(hint.contains("muted notes (1)") && hint.contains("slide notes (1)"), "{hint}");
+        assert_eq!(rig.h.state_mut().exec("file.midiInfo", json!({"path": path})).unwrap()["notes"], 1);
+        let saved = std::fs::read(&path).unwrap();
+
+        rig.h.state_mut().exec("note.mute", json!({"indexes": [0]})).unwrap();
+        rig.files().queue(craft::host::Picked::Paths(vec![path.clone()]));
+        rig.click("piano.tools");
+        rig.click("piano.menu.exportMidi");
+        rig.frames(3);
+        let hint = &rig.app().status;
+        assert!(hint.contains("No exportable notes") && hint.contains("muted notes (2)") && hint.contains("slide notes (1)"), "{hint}");
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        std::fs::remove_file(path).unwrap();
     }
 }

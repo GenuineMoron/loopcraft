@@ -589,6 +589,73 @@ fn presets_of_ones_own_are_saved_asked_about_loaded_renamed_and_deleted_in_the_p
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The names a screen reader reads for the controls keyed `key`.
+fn names(rig: &Rig, key: &str) -> Vec<String> {
+    let tree = rig.tree();
+    tree.find_key(key).into_iter().filter_map(|node| tree.name_of(node).map(str::to_owned)).collect()
+}
+
+/// Guards File ▸ New from template's list of the user's own templates (`menus::templates`): listed
+/// under the starters, each named, opened by its exact name (not the built-in project of that
+/// name), and through the unsaved-work question.
+#[test]
+fn ones_own_templates_are_listed_under_the_starters_and_ask_about_unsaved_work_first() {
+    let mut rig = rig(bare());
+    let tempo = |rig: &Rig| rig.app().session.project.tempo;
+    // Two of the user's: one named as the built-in empty project, which it must not open.
+    for (bpm, name) in [(64, "empty"), (93, "Slow jam")] {
+        rig.run("transport.tempo", json!({"bpm": bpm}));
+        rig.run("file.saveAsTemplate", json!({"name": name}));
+    }
+    let sub = format!("menu.file.sub.{}", crate::widgets::menu_id("New from template"));
+    choose(&mut rig, &["menu.file", &sub]);
+    assert!(rig.has("menu.file.newFromTemplate.mixing"), "the starters stay");
+    assert!(rig.has("menu.file.template.0") && rig.has("menu.file.template.1") && !rig.has("menu.file.template.2"));
+    assert!(rig.rect("menu.file.template.0").top() > rig.rect("menu.file.newFromTemplate.mixing").top(), "under the starters");
+    let mut named: Vec<String> = ["menu.file.template.0", "menu.file.template.1"].into_iter().flat_map(|key| names(&rig, key)).collect();
+    named.sort_unstable();
+    assert_eq!(named, ["Slow jam", "empty"], "each is named for a screen reader");
+    // The open project has unsaved work: choosing one asks first, and Cancel keeps it.
+    rig.click("menu.file.template.0");
+    assert!(rig.has("confirm.dontSave") && tempo(&rig) == 93.0);
+    rig.key("Escape");
+    assert!(tempo(&rig) == 93.0 && rig.app().session.dirty);
+    // Don't save opens the user's template of that name, not the built-in empty project, untitled.
+    choose(&mut rig, &["menu.file", &sub, "menu.file.template.0"]);
+    rig.click("confirm.dontSave");
+    let session = &rig.app().session;
+    assert_eq!((session.project.tempo, session.path.is_none(), session.dirty), (64.0, true, false), "{}", rig.app().status);
+    // With nothing to lose the other opens at once.
+    choose(&mut rig, &["menu.file", &sub, "menu.file.template.1"]);
+    assert!(!rig.has("confirm.cancel") && tempo(&rig) == 93.0, "{}", rig.app().status);
+}
+
+/// Guards that every template of a long list stays reachable in a short window: the list is in the
+/// submenu (`menus::templates`), whose popup scrolls, and the last opens its own file. (The scroll
+/// bar's click keeping the menu open is the framework popup's trial.)
+#[test]
+fn a_long_list_of_ones_own_templates_scrolls_inside_a_short_window() {
+    let mut rig = Rig::sized(bare(), PACE, egui::vec2(1000.0, 420.0), 1.0, |app| app);
+    for n in 0..30 {
+        rig.run("transport.tempo", json!({"bpm": 60 + n}));
+        rig.run("file.saveAsTemplate", json!({"name": format!("Take {n:02}")}));
+    }
+    let sub = format!("menu.file.sub.{}", crate::widgets::menu_id("New from template"));
+    choose(&mut rig, &["menu.file", &sub]);
+    let window = rig.h.ctx.content_rect();
+    let first = rig.rect("menu.file.template.0");
+    assert!(window.contains(first.center()), "{first:?} in {window:?}");
+    let tree = rig.tree();
+    assert!(tree.find_key("menu.file.template.29").into_iter().all(|node| tree.clipped(node)), "the last is below the fold");
+    // The last is scrolled to and opened, from a project at a tempo of its own.
+    rig.run("transport.tempo", json!({"bpm": 140}));
+    rig.click("menu.file.template.29");
+    if rig.has("confirm.dontSave") {
+        rig.click("confirm.dontSave");
+    }
+    assert_eq!(rig.app().session.project.tempo, 89.0, "{}", rig.app().status);
+}
+
 #[test]
 fn a_dropped_project_a_backup_and_a_recent_project_ask_about_unsaved_work_first() {
     let dir = sandbox("unsaved");
@@ -1023,4 +1090,144 @@ fn an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels() {
     let clips = rig.app().session.project.clips.clone();
     assert!(clips.len() == 1 && matches!(clips[0].source, loopcraft_project::ClipSource::Audio { .. }), "{} {clips:?}", rig.app().status);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The piano roll open, floating, on two notes, in the rig, and the middle of its grid.
+fn clipboard_rig() -> (Rig, egui::Pos2) {
+    let mut session = bare();
+    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view.clone() };
+    session.view.floating.piano_roll = true;
+    session.execute("note.add", &json!({"start": 0, "len": 48, "key": 60})).unwrap();
+    session.execute("note.add", &json!({"start": 96, "len": 48, "key": 64})).unwrap();
+    let rig = Rig::windows(session, PACE, |app| app);
+    let grid = rig.rect("piano").center();
+    (rig, grid)
+}
+
+/// `events` in one batch as the window sends them, the frames that follow run.
+fn native(rig: &mut Rig, events: Vec<egui::Event>) {
+    rig.h.input_mut().events.extend(events);
+    rig.frames(4);
+}
+
+/// The window system's letting go of `key` (a key of the keyboard: it has a physical key).
+fn released(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers }
+}
+
+/// Guards the piano roll's end of the window system's clipboard gestures (Ctrl/Cmd+C, X and V
+/// arrive as copy, cut and paste, their presses lost): a copy and a paste over the grid paste the
+/// copied notes, a paste with only an image on the clipboard pastes them too, once, and a cut
+/// takes the pasted notes, which the paste selected. (Which editor a gesture reaches, and that a
+/// key let go of alone stands for nothing, are the framework's.)
+#[test]
+fn the_window_systems_copy_and_paste_copy_and_paste_notes() {
+    use egui::{Event, Key, Modifiers};
+    let (mut rig, grid) = clipboard_rig();
+    let count = |rig: &Rig| notes(rig).len();
+    let cmd = Modifiers::COMMAND;
+    native(&mut rig, vec![Event::PointerMoved(grid)]);
+    native(&mut rig, vec![Event::ModifiersChanged(cmd), Event::Copy, released(Key::C, cmd)]);
+    native(&mut rig, vec![Event::Paste(crate::CLIPBOARD_TEXT.into()), released(Key::V, cmd)]);
+    assert_eq!(count(&rig), 4, "the copied notes were pasted");
+    let image = Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE)));
+    native(&mut rig, vec![image, released(Key::V, cmd)]);
+    assert_eq!(count(&rig), 6, "a paste with an image on the clipboard pastes the notes, once");
+    native(&mut rig, vec![Event::Cut, released(Key::X, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
+    assert_eq!(count(&rig), 4, "the pasted notes, selected, were cut");
+}
+
+/// Guards the audio editor's end of two gestures in one batch: a cut and a paste over the wave
+/// are both done, in that order, each one edit: the selection goes, and comes back at the cursor.
+#[test]
+fn a_cut_and_a_paste_in_a_batch_both_edit_the_audio() {
+    use egui::{Event, Key, Modifiers};
+    let mut session = bare();
+    session.jobs.sliced = true;
+    let wave = (0..8000).map(|i| (i as f32 * 0.02).sin() * 0.5).collect::<Vec<f32>>();
+    session.add_sample("pad.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![wave.clone(), wave] });
+    let mut rig = Rig::windows(session, PACE, |app| app);
+    let added = rig.h.state_mut().exec("channel.add", json!({"kind": "sampler", "name": "Pad", "sample": "pad.wav"})).unwrap();
+    rig.h.state_mut().exec("audio.edit", json!({"channel": added["channel"]})).unwrap();
+    rig.frames(3);
+    rig.h.state_mut().session.view.audio_editor.selection = Some((2000, 6000));
+    let wave = rig.rect("audioedit.wave").center();
+    native(&mut rig, vec![Event::PointerMoved(wave)]);
+    let cmd = Modifiers::COMMAND;
+    let batch = vec![
+        Event::ModifiersChanged(cmd),
+        Event::Cut,
+        released(Key::X, cmd),
+        Event::Paste(crate::CLIPBOARD_TEXT.into()),
+        released(Key::V, cmd),
+        Event::ModifiersChanged(Modifiers::NONE),
+    ];
+    native(&mut rig, batch);
+    let app = rig.app();
+    let edits = &app.session.view.audio_editor.edits;
+    assert_eq!(edits.len(), 2, "{edits:?} ({})", app.status);
+    assert_eq!(app.session.editor_audio().map(|a| a.frames()), Some(8000), "{edits:?}");
+}
+
+/// A pattern with a note in the floating piano roll and a selected clip in the playlist beside
+/// it: the rig, the middle of the clip (clear of the piano roll's window) and the middle of the
+/// piano roll.
+fn clip_and_notes() -> (Rig, egui::Pos2, egui::Pos2) {
+    let mut session = bare();
+    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: true, piano_roll: true, ..session.view.clone() };
+    session.view.floating.piano_roll = true;
+    let mut rig = Rig::windows(session, PACE, |app| app);
+    rig.run("channel.step", json!({"channel": 0, "step": 0}));
+    rig.run("note.add", json!({"start": 0, "len": 48, "key": 60}));
+    // (Right of the piano roll's window, which floats over the start of the song.)
+    rig.run("playlist.addClip", json!({"start": 15 * 384}));
+    rig.h.state_mut().playlist.selected = vec![0];
+    rig.frames(2);
+    let (clip, piano) = (rig.rect("playlist.clip.0"), rig.rect("piano"));
+    assert!(!piano.contains(clip.center()), "the clip's middle is clear of the piano roll: {clip:?}, {piano:?}");
+    (rig, clip.center(), piano.center())
+}
+
+/// Guards the playlist's end of a cut gesture: a cut over the selected clip cuts it, as one undo
+/// step, and leaves the piano roll's notes alone, though the pointer moved onto the piano roll in
+/// the same batch. (The other orders of pointer and gesture are the framework's trial.)
+#[test]
+fn a_cut_goes_to_the_editor_it_came_over() {
+    use egui::{Event, Key, Modifiers};
+    let cmd = Modifiers::COMMAND;
+    let (mut rig, over, piano) = clip_and_notes();
+    let notes = rig.app().session.project.patterns[0].notes.clone();
+    native(&mut rig, vec![Event::PointerMoved(over)]);
+    let undo = rig.app().session.undo.len();
+    let batch = vec![Event::ModifiersChanged(cmd), Event::Cut, released(Key::X, cmd), Event::PointerMoved(piano), Event::ModifiersChanged(Modifiers::NONE)];
+    native(&mut rig, batch);
+    let session = &rig.app().session;
+    assert!(session.project.clips.is_empty(), "the selected clip was cut");
+    assert_eq!(session.project.patterns[0].notes, notes, "the notes stay");
+    assert_eq!(session.undo.len(), undo + 1, "one undo step");
+}
+
+/// Guards the copy marker (`LoopcraftApp::exec`, [`crate::CLIPBOARD_TEXT`]): only a copy or cut
+/// that took something leaves text on the system clipboard, through the installed clipboard, in
+/// the frame it ran in, so the next Ctrl+V comes back as a paste; one of an empty pattern leaves
+/// what another app put there.
+#[test]
+fn only_a_copy_that_took_something_leaves_text_on_the_clipboard() {
+    let mut session = bare();
+    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view.clone() };
+    let mut rig = Rig::windows(session, PACE, |app| app);
+    let marked = |rig: &Rig| {
+        let commands = &rig.h.output().platform_output.commands;
+        commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(text) if text == crate::CLIPBOARD_TEXT))
+    };
+    let copies = |rig: &mut Rig, command: &str| {
+        rig.h.state_mut().invoke(command);
+        rig.frames(1);
+        marked(rig)
+    };
+    assert!(!copies(&mut rig, "edit.copy") && !copies(&mut rig, "edit.cut"), "an empty pattern copies nothing");
+    rig.run("note.add", json!({"start": 0, "len": 48, "key": 60}));
+    assert!(copies(&mut rig, "edit.copy"), "Edit > Copy took a note");
+    rig.frames(1);
+    assert!(!marked(&rig), "the frame put the text there and is done");
 }

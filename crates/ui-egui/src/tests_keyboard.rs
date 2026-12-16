@@ -283,6 +283,71 @@ fn clips_are_placed_selected_moved_and_removed_with_the_playlists_cursor() {
     assert!(!rig.app().transport.playing);
 }
 
+/// Tabs to the playlist's track stack, the stop of its cell cursor.
+fn to_tracks(rig: &mut Rig) {
+    for _ in 0..80 {
+        if at(rig) == "playlist.tracks" {
+            break;
+        }
+        rig.key("Tab");
+    }
+    assert_eq!(at(rig), "playlist.tracks", "Tab reaches the track stack");
+    rig.frames(3);
+}
+
+/// Guards the grid step of the playlist's keys being the beat and the bar of the signature in
+/// force at the cursor, not the song's first.
+#[test]
+fn playlist_edits_follow_the_signature_at_the_cursor() {
+    let mut rig = rig();
+    rig.run("marker.signature", json!({"bar": 2, "name": "7/8"}));
+    to_tracks(&mut rig);
+    let (none, alt, ctrl) = (Modifiers::NONE, Modifiers::ALT, Modifiers::COMMAND);
+    press(&mut rig, ctrl, Key::ArrowRight);
+    press(&mut rig, none, Key::Enter);
+    let len = rig.app().session.project.clips[0].len;
+    // An eighth is the beat of 7/8, and its bar is seven of them.
+    press(&mut rig, alt, Key::ArrowRight);
+    assert_eq!(rig.app().session.project.clips[0].start, 384 + 48);
+    press(&mut rig, ctrl | alt, Key::ArrowRight);
+    assert_eq!(rig.app().session.project.clips[0].start, 384 + 48 + 336);
+    press(&mut rig, none, Key::Minus);
+    assert_eq!(rig.app().session.project.clips[0].len, len - 48);
+}
+
+/// Guards the grid's keys and the pointer leaving a folded group's tracks alone: a cursor left on a
+/// track as it folded works from the track shown below, and Shift and the arrows select only what
+/// is in sight.
+#[test]
+fn the_playlists_cursor_and_pointer_never_edit_a_folded_groups_tracks() {
+    let mut rig = rig();
+    let clips = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start)).collect::<Vec<_>>();
+    rig.run("playlist.addClip", json!({"track": 1, "start": 0}));
+    rig.run("playlist.groupTracks", json!({"from": 1, "to": 2}));
+    to_tracks(&mut rig);
+    press(&mut rig, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(rig.app().playlist.cursor.1, TrackId(1));
+    // Folded under the cursor: Delete takes nothing out of sight, and Enter places on the track
+    // shown below, where the cursor goes.
+    rig.run("playlist.trackGroup", json!({"group": 1, "folded": true}));
+    press(&mut rig, Modifiers::NONE, Key::Delete);
+    assert_eq!(clips(&rig), [(1, 0)]);
+    press(&mut rig, Modifiers::NONE, Key::Enter);
+    assert_eq!((clips(&rig), rig.app().playlist.cursor.1), (vec![(1, 0), (3, 0)], TrackId(3)));
+    press(&mut rig, Modifiers::SHIFT, Key::ArrowUp);
+    assert!(!rig.app().playlist.selected.contains(&0), "{:?}", rig.app().playlist.selected);
+
+    // With every track folded away, a click on the grid places nothing.
+    let last = rig.app().session.project.tracks.len() - 1;
+    rig.run("playlist.ungroupTracks", json!({"group": 1}));
+    rig.run("playlist.groupTracks", json!({"from": 0, "to": last}));
+    rig.run("playlist.trackGroup", json!({"group": 1, "folded": true}));
+    rig.frames(2);
+    let grid = rig.rect("playlist.grid");
+    rig.click_at(grid.center(), json!({}));
+    assert_eq!(clips(&rig), [(1, 0), (3, 0)]);
+}
+
 #[test]
 fn read_outs_are_told_small_controls_answer_around_their_drawing_and_an_automation_clip_says_how_it_is_drawn_in() {
     let mut rig = rig();

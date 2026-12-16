@@ -115,7 +115,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
             .enumerate()
             .map(|(row, &track)| {
                 let lane = app.heard.lanes.get(track).copied().unwrap_or_default();
-                let muted = project.tracks.get(track).is_some_and(|t| t.muted);
+                let muted = !project.track_audible(track);
                 (0..grid.columns.len())
                     .map(|column| {
                         let clip = grid.cell(row, column)?;

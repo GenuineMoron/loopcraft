@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use craft::keymap::{Binding, Chord, CommandDef, CommandRef, Key, Keymap, Mods, Overrides, Platform, Scope, Scopes};
 use craft::ui::contract::Tracked;
-use craft::ui::runtime::commands::{AppCatalog, CommandInput, CommandSet as _, CommandState, CommandStates, FirePhase, PlayedKeys, WindowCommand};
+use craft::ui::runtime::commands::{
+    AppCatalog, ClipItem, ClipboardHandle, CommandInput, CommandSet as _, CommandState, CommandStates, FirePhase, PlayedKeys, WindowCommand,
+};
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::FrameInput;
 use craft::ui::shell::{AppShell, Slot, SlotSize, embed, slots};
@@ -133,6 +135,11 @@ pub trait AudioRecorder {
 
 /// How loud the audio input has to get to start a song that waits for it.
 const INPUT_THRESHOLD: f32 = 0.05;
+
+/// What a copy or cut of ours leaves on the system clipboard: the window system turns Ctrl+V into
+/// a paste only while the clipboard holds something, so copied notes and clips paste back whatever
+/// the clipboard held before.
+pub(crate) const CLIPBOARD_TEXT: &str = "LoopCraft selection";
 
 /// A take that began while the song waited for its input, from where the input was first heard:
 /// the wait is not part of the take.
@@ -270,10 +277,25 @@ fn binding_of(text: &str, platform: Platform) -> Option<Binding> {
 /// The keymap scope of the piano roll's grid: its body's command scope (`piano::PianoCommand`).
 const PIANO_ROLL: &str = "pianoRoll";
 
-/// Where the engine command `id` fires: the grid's commands (`gridkeys`) only in the piano roll,
-/// which runs them at its cursor, so their keys are free everywhere else; the rest anywhere.
+/// Where the engine command `id` fires: the piano grid's commands (`gridkeys`) only in the piano
+/// roll and the playlist grid's (`Command::scope` [`loopcraft_engine::PLAYLIST_GRID`]) only in the
+/// playlist, each of which runs them at its cursor, so their keys are free everywhere else; the
+/// rest anywhere.
 fn scope_of(id: &str) -> Scope {
-    if loopcraft_engine::gridkeys::on_grid(id) { Scope::new(PIANO_ROLL).unwrap_or_else(Scope::app) } else { Scope::app() }
+    let panel = if loopcraft_engine::gridkeys::on_grid(id) {
+        Some(PIANO_ROLL)
+    } else if COMMANDS.iter().any(|c| c.id == id && c.scope == loopcraft_engine::PLAYLIST_GRID) {
+        Some(playlist::SCOPE.name())
+    } else {
+        None
+    };
+    panel.map_or_else(Scope::app, |name| Scope::new(name).unwrap_or_else(Scope::app))
+}
+
+/// Whether the engine command `id` belongs to a panel's grid, which runs it at its cursor: its
+/// shortcut fires there, never as a plain command ([`LoopcraftApp::run_fired`]).
+fn on_a_grid(id: &str) -> bool {
+    loopcraft_engine::gridkeys::on_grid(id) || COMMANDS.iter().any(|c| c.id == id && !c.scope.is_empty())
 }
 
 /// An engine command as the keymap knows it: in its scope, under its menu path, bound to its own
@@ -317,7 +339,7 @@ fn shortcut_overrides(prefs: &prefs::Prefs, platform: Platform) -> Overrides {
 fn command_tables(defs: Vec<CommandDef>, generation: u64, prefs: &prefs::Prefs, platform: Platform) -> (Keymap, Option<AppCatalog>, String) {
     // The panels' command sets (playlist, piano roll, audio and automation editors) are joined to
     // this catalog by the runtime, under their own scopes, from their derive.
-    let scopes = Scopes::new().with_labelled_panel(PIANO_ROLL, "Piano roll");
+    let scopes = Scopes::new().with_labelled_panel(PIANO_ROLL, "Piano roll").with_labelled_panel(playlist::SCOPE.name(), "Playlist");
     let keymap = Keymap::new(defs.clone(), scopes, platform).with_overrides(shortcut_overrides(prefs, platform));
     // A refused catalog leaves every engine shortcut and menu state out: the hint well says why.
     // Alt+F8 is the browser's key, as in every version of the app: the framework's keyboard
@@ -418,6 +440,9 @@ pub struct LoopcraftApp {
     /// The pad each drum kit shows (by channel id), and the pad copied (channel id and pad).
     pub(crate) pad_selected: std::collections::HashMap<u32, usize>,
     pub(crate) pad_copied: Option<(u32, usize)>,
+    /// Whether a copy or cut of this pass took something: the end of the pass leaves
+    /// [`CLIPBOARD_TEXT`] on the clipboard for it.
+    copied: bool,
     /// The panels and floating groups, through the framework dock.
     pub(crate) desk: dock::Desk,
     /// The browser panel's state.
@@ -533,6 +558,7 @@ impl LoopcraftApp {
             plugin_pages: Default::default(),
             pad_selected: Default::default(),
             pad_copied: None,
+            copied: false,
             desk,
             browser: Default::default(),
             welcome_leads: welcome::LEADS_ON_OPEN,
@@ -906,6 +932,15 @@ impl LoopcraftApp {
         self.notice.clear();
         match self.session.execute(id, &params) {
             Ok(v) => {
+                // A copy or cut that took something leaves text on the system clipboard (at the
+                // end of the pass), so that the paste that follows reaches us: a window system
+                // drops a paste on an empty clipboard.
+                let cuts = matches!(params["op"].as_str(), Some("copy" | "cut"));
+                let copies = matches!(id, "edit.copy" | "edit.cut" | "playlist.copyClips" | "playlist.cutClips" | "playlist.copyTime" | "playlist.cutTime")
+                    || (id == "audio.op" && cuts);
+                if copies && v["copied"].as_u64() != Some(0) {
+                    self.copied = true;
+                }
                 // What the command did but warns about (a file it could not read or play) is shown
                 // as an error would be: the command still did what it could.
                 let warned: Vec<&str> = v["warnings"].as_array().map_or(Vec::new(), |w| w.iter().filter_map(Value::as_str).collect());
@@ -973,8 +1008,9 @@ impl LoopcraftApp {
             scripts::run(self, name);
             return;
         }
-        // The grid's commands are the piano roll's, which runs them at its cursor (`piano`).
-        if loopcraft_engine::gridkeys::on_grid(&fired.command.id) {
+        // A grid's commands are its panel's (the piano roll's, the playlist's), which runs them at
+        // its cursor (`piano`, `playlist`).
+        if on_a_grid(&fired.command.id) {
             return;
         }
         if let Some(command) = COMMANDS.iter().find(|c| c.id == fired.command.id) {
@@ -1420,6 +1456,10 @@ impl LoopcraftApp {
         // nothing twice.
         if !shown.dropped_files.is_empty() {
             dialogs::dropped_files(self, shown.dropped_files);
+        }
+        // What a copy of this pass took is ours; the clipboard holds the marker text for it.
+        if std::mem::take(&mut self.copied) {
+            ClipboardHandle::of(ui.ctx()).put(&[ClipItem::Text(CLIPBOARD_TEXT.into())]);
         }
         // Due screenshots are issued and the input this pass finished replies.
         self.control_pass_end(ui.ctx());

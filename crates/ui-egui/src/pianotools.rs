@@ -52,7 +52,7 @@ pub(crate) const PROPS_MANY: &str = "propsMany";
 const TICKS: f64 = 1e6;
 const GRID: (&str, &str, Input) = ("grid", "Grid (ticks)", Input::Number(1.0, 384.0, 24.0, 6.0));
 const SEED: (&str, &str, Input) = ("seed", "Seed", Input::Number(0.0, 9999.0, 1.0, 1.0));
-const LEVEL: (&str, &str, Input) = ("field", "Level", Input::Choice(&["velocity", "pan", "fine", "cutoff", "resonance"]));
+const LEVEL: (&str, &str, Input) = ("field", "Level", Input::Choice(&["velocity", "pan", "fine", "cutoff", "resonance", "release"]));
 const TIMING: f64 = 96.0;
 /// What a clip tool works on: handed over as the dialog opens, and not shown.
 const CLIP: (&str, &str, Input) = ("clip", "", Input::Fixed);
@@ -149,6 +149,8 @@ pub(crate) const TOOLS: &[Tool] = &[
         fields: &[
             CLIPS,
             ("background", "", Input::Fixed),
+            // (As the playlist shows them: a folded group's clips are out of reach.)
+            ("inSight", "", Input::Fixed),
             ("tail", "Tail (seconds)", Input::Number(0.0, 60.0, 0.0, 0.5)),
             ("effects", "Through effects", Input::Switch),
         ],
@@ -191,6 +193,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             ("fine", "Fine pitch (cents)", Input::Number(-100.0, 100.0, 0.0, 5.0)),
             ("cutoff", "Filter cutoff", Input::Number(-1.0, 1.0, 0.0, 0.05)),
             ("resonance", "Resonance", Input::Number(-1.0, 1.0, 0.0, 0.05)),
+            ("release", "Release", Input::Number(-1.0, 1.0, 0.0, 0.05)),
             ("start", "Start (ticks)", Input::Number(0.0, TICKS, 0.0, 6.0)),
             ("len", "Length (ticks)", Input::Number(1.0, TICKS, 24.0, 6.0)),
             ("muted", "Muted", Input::Maybe),
@@ -209,6 +212,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             ("fine", "Fine pitch (cents)", Input::Number(-200.0, 200.0, 0.0, 5.0)),
             ("cutoff", "Filter cutoff", Input::Number(-2.0, 2.0, 0.0, 0.05)),
             ("resonance", "Resonance", Input::Number(-2.0, 2.0, 0.0, 0.05)),
+            ("release", "Release", Input::Number(-2.0, 2.0, 0.0, 0.05)),
             ("start", "Start (ticks)", Input::Number(-TICKS, TICKS, 0.0, 6.0)),
             ("len", "Length (ticks)", Input::Number(-TICKS, TICKS, 0.0, 6.0)),
             ("muted", "Muted", Input::Maybe),
@@ -414,4 +418,30 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
 /// Whether the tool is one of the playlist's, on clips, not one of the piano roll's, on notes.
 fn on_clips(tool: &Tool) -> bool {
     !tool.command.starts_with("note.")
+}
+
+#[cfg(test)]
+mod tests {
+    use loopcraft_engine::Session;
+    use serde_json::json;
+
+    use crate::rig::Rig;
+
+    /// Scale levels and the LFO offer every level a note has, the release among them, and a pick of each is the
+    /// level the tool will work on.
+    #[test]
+    fn every_level_of_scale_levels_and_the_lfo_has_a_button_its_name_fits_and_picks_it() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        for id in ["scaleLevels", "lfo"] {
+            super::open(rig.h.state_mut(), id, &json!({}));
+            rig.frames(2);
+            for name in ["velocity", "pan", "fine", "cutoff", "resonance", "release"] {
+                rig.click("piano.dialog.field");
+                rig.click(&format!("piano.dialog.field.{name}"));
+                let picked = rig.app().session.view.piano.dialog.as_ref().map(|d| d.params["field"].clone());
+                assert_eq!(picked, Some(json!(name)), "{id}");
+            }
+            rig.key("Escape");
+        }
+    }
 }

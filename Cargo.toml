@@ -126,7 +126,7 @@ tracked = ["egui", "eframe", "craft"]
 
 [workspace.metadata.cl.expected_features]
 egui = ["bytemuck", "default", "default_fonts"]
-eframe = ["accesskit", "default_fonts", "links", "wayland", "wgpu", "wgpu_no_default_features", "x11"]
+eframe = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "wgpu_no_default_features", "x11"]
 craft = ["keymap", "quit", "ui", "ui-app", "window"]
 
 # BEGIN port-kit framework patch

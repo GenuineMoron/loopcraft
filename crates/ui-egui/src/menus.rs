@@ -1,5 +1,6 @@
-//! The main menu bar: the eight menus of the command catalog, File ▸ Recent, the Add menu's
-//! generators, Tools ▸ Scripts and the Help menu's update check and links.
+//! The main menu bar: the eight menus of the command catalog, File ▸ Recent, the user's templates
+//! under File ▸ New from template, the Add menu's generators, Tools ▸ Scripts and the Help menu's
+//! update check and links.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -36,6 +37,9 @@ enum Chosen {
     Recent(usize, bool),
     /// File ▸ Recent ▸ Clear list.
     ClearRecent,
+    /// One of the user's own templates under File ▸ New from template, by the name
+    /// `file.templates` lists it under.
+    Template(String),
     /// A generator of the Add menu: a new channel playing it.
     Add(PluginKind),
     /// An installed instrument of the Add menu, as `plugin.addInstalled` names it: a new channel
@@ -98,6 +102,9 @@ fn menu(ui: &mut Ui, top: &str, key: &str, files: bool, chosen: &RefCell<Vec<Cho
                     }
                     if (top, sub) == ("Tools", "Scripts") {
                         scripts(ui, files, chosen);
+                    }
+                    if (top, sub) == ("File", "New from template") {
+                        templates(ui, chosen);
                     }
                 });
             }
@@ -187,6 +194,21 @@ fn scripts(ui: &mut Ui, files: bool, chosen: &RefCell<Vec<Chosen>>) {
     }
 }
 
+/// File ▸ New from template, below the starters: the user's own templates, read from the templates
+/// folder while the submenu is open, in the order `file.templates` lists them
+/// (`menu.file.template.<n>`). However many there are, the submenu scrolls inside the window.
+fn templates(ui: &mut Ui, chosen: &RefCell<Vec<Chosen>>) {
+    let yours = loopcraft_engine::bounce::templates();
+    if !yours.is_empty() {
+        let _ = Divider::horizontal().show(ui);
+    }
+    for (n, name) in yours.into_iter().enumerate() {
+        if MenuItem::new(name.clone()).automation_key(format!("menu.file.template.{n}")).show(ui).ran {
+            chosen.borrow_mut().push(Chosen::Template(name));
+        }
+    }
+}
+
 /// Does what a row asked for.
 fn apply(app: &mut LoopcraftApp, ui: &Ui, chosen: Chosen) {
     match chosen {
@@ -195,6 +217,9 @@ fn apply(app: &mut LoopcraftApp, ui: &Ui, chosen: Chosen) {
         // One that is gone is taken off the list, and the hint bar says so.
         Chosen::Recent(index, false) => drop(app.exec("file.recent", json!({"index": index}))),
         Chosen::ClearRecent => drop(app.exec("file.recent", json!({"clear": true}))),
+        // It replaces the open project, so unsaved work is asked about first. `own` opens the
+        // user's file of exactly that name, even one called basic or empty as a starter is.
+        Chosen::Template(name) => app.invoke_with("file.newFromTemplate", json!({"template": name, "own": true})),
         Chosen::Add(kind) => drop(app.exec("channel.add", json!({"kind": kind.id()}))),
         Chosen::AddInstalled(plugin) => drop(app.exec("plugin.addInstalled", json!({"plugin": plugin}))),
         Chosen::ScriptsFolder => match loopcraft_engine::scripts::folder()

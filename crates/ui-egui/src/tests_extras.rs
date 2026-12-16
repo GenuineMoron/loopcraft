@@ -1,5 +1,5 @@
-//! The playlist's track heights by Alt+wheel and its marker lane; the browser's favourites, tags,
-//! Back and Collapse all.
+//! The playlist's track heights by Alt+wheel, its marker lane and its groups of tracks; the
+//! browser's favourites, tags, Back and Collapse all.
 
 use egui::{pos2, vec2};
 use loopcraft_engine::{Session, library};
@@ -153,4 +153,87 @@ fn back_returns_to_the_row_selected_before_and_collapse_all_closes_every_folder(
     rig.click("browser.options");
     rig.click("browser.options.menu.plugins");
     assert_eq!(rig.app().browser.tab, Tab::Plugins);
+}
+
+#[test]
+fn tracks_grouped_from_their_menu_fold_under_a_header_row_that_mutes_and_ungroups_them() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    rig.run("channel.step", json!({"channel": 0, "step": 0}));
+    rig.run("playlist.addClip", json!({"track": 2, "start": 0}));
+    rig.frames(2);
+    let below = rig.rect("playlist.track3.name");
+    rig.pick(rig.rect("playlist.track1.name").center(), "playlist.track1.menu", "group");
+    rig.pick(rig.rect("playlist.track2.name").center(), "playlist.track2.menu", "groupBelow");
+    let project = |rig: &Rig| rig.app().session.project.clone();
+    assert_eq!(project(&rig).tracks[..5].iter().map(|t| t.group).collect::<Vec<_>>(), [0, 1, 1, 1, 0]);
+    rig.frames(2);
+    // The header row sits above the group's first track, and pushes the tracks down by its height.
+    let row = rig.rect("playlist.group1.name");
+    assert!(row.bottom() <= rig.rect("playlist.track1.name").top() + 0.5 && row.top() >= rig.rect("playlist.track0.name").bottom() - 0.5);
+    let pushed = rig.rect("playlist.track3.name");
+    assert!(pushed.top() > below.top(), "the header row pushes the tracks below it down: {pushed:?} {below:?}");
+
+    // Folded, its tracks and their clips go out of sight, and the track below comes up under the row.
+    let before = rig.rect("playlist.track4.name");
+    rig.click("playlist.group1.fold");
+    assert!(project(&rig).track_groups[0].folded);
+    rig.frames(2);
+    assert!(!rig.has("playlist.track1.name") && !rig.has("playlist.track3.name") && !rig.has("playlist.clip.0"));
+    let (row, next) = (rig.rect("playlist.group1.name"), rig.rect("playlist.track4.name"));
+    assert!(next.top() >= row.bottom() - 0.5 && next.top() < before.top(), "{next:?} comes up under {row:?}");
+    rig.click("playlist.group1.mute");
+    assert!(project(&rig).track_groups[0].muted && !project(&rig).track_audible(2));
+    rig.click("playlist.group1.fold");
+    rig.frames(2);
+    assert!(rig.has("playlist.track2.name") && rig.has("playlist.clip.0"));
+    rig.pick(rig.rect("playlist.group1.name").center(), "playlist.group1.menu", "ungroup");
+    assert!(project(&rig).track_groups.is_empty() && project(&rig).track_audible(2));
+}
+
+#[test]
+fn a_folded_groups_tracks_stay_hidden_above_the_header_row_of_the_group_after_it() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    rig.run("channel.step", json!({"channel": 0, "step": 0}));
+    rig.run("playlist.addClip", json!({"track": 2, "start": 0}));
+    rig.run("playlist.groupTracks", json!({"from": 1, "to": 2}));
+    rig.run("playlist.groupTracks", json!({"from": 3, "to": 4}));
+    rig.frames(2);
+    // A track ends where its own height does: the next group's header row is not part of it.
+    let (clip, second) = (rig.rect("playlist.clip.0"), rig.rect("playlist.group2.name"));
+    assert!(clip.bottom() <= second.top(), "{clip:?} runs into {second:?}");
+    rig.click("playlist.group1.fold");
+    rig.frames(2);
+    assert!(!rig.has("playlist.clip.0") && !rig.has("playlist.track2.name"));
+    // The next group's header row comes up right under the folded one: no row of the folded group between them.
+    let (first, after) = (rig.rect("playlist.group1.name"), rig.rect("playlist.group2.name"));
+    assert!(after.top() >= first.bottom() - 0.5 && after.top() < second.top(), "{first:?} {after:?}");
+    assert!(!rig.has("playlist.track1.name"));
+}
+
+#[test]
+fn a_folded_groups_clips_are_out_of_reach_of_the_selection_and_of_what_is_put_down() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    rig.run("channel.step", json!({"channel": 0, "step": 0}));
+    rig.run("playlist.addClip", json!({"track": 1, "start": 0}));
+    rig.run("playlist.groupTracks", json!({"from": 1, "to": 2}));
+    rig.frames(2);
+    // A selected clip leaves the selection as its group folds, so Delete cannot reach it.
+    rig.h.state_mut().playlist.selected = vec![0];
+    rig.run("playlist.trackGroup", json!({"group": 1, "folded": true}));
+    rig.frames(2);
+    assert!(rig.app().playlist.selected.is_empty());
+    // A click on the folded group's overview puts nothing down, on it or on a track beside it; one
+    // on a lane in sight does.
+    let (grid, header, lane) = (rig.rect("playlist.grid"), rig.rect("playlist.group1.name"), rig.rect("playlist.track3.name"));
+    let clips = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| c.track).collect::<Vec<_>>();
+    rig.click_at(pos2(grid.left() + 200.0, header.center().y), json!({}));
+    assert_eq!(clips(&rig), [1]);
+    rig.click_at(pos2(grid.left() + 200.0, lane.center().y), json!({}));
+    assert_eq!(clips(&rig), [1, 3]);
+    // Ctrl+A over the grid selects only the clips in sight.
+    rig.h.event(egui::Event::PointerMoved(pos2(grid.left() + 400.0, lane.center().y)));
+    rig.frames(2);
+    rig.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    rig.frames(2);
+    assert_eq!(rig.app().playlist.selected, [1]);
 }

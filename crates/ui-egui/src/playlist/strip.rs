@@ -17,8 +17,8 @@ use loopcraft_project::Project;
 use serde_json::json;
 
 use super::Tool;
-use crate::LoopcraftApp;
 use crate::glyphs::{self, Icon};
+use crate::{LoopcraftApp, widgets};
 
 /// Each tool with its automation name and hint.
 pub(super) const TOOLS: [(Tool, &str, &str); 6] = [
@@ -43,7 +43,8 @@ pub(super) fn title(name: &str) -> String {
     letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
-/// The tool buttons: the tools, Follow, the zooms, the tempo lane and the arrangement menu.
+/// The tool buttons: the tools, Follow, the zooms, the tempo lane, the arrangement menu and the
+/// snap picker. A narrow window wraps them under the title (the bar's own wrap).
 pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let selected = app.playlist.selected.clone();
@@ -80,7 +81,7 @@ pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
             ("playlist.zoom.selection", "SEL", "Zoom to the selected clips or time", "playlist.zoomSelection"),
         ] {
             if Button::new(caption).variant(Variant::GHOST).tooltip(label).automation_key(key).show(ui).clicked() {
-                app.exec(command, json!({"clips": selected}));
+                app.exec(command, json!({"clips": selected, "inSight": true}));
             }
         }
         let lane = ToggleButton::new("BPM", Bind::given(app.session.view.arrange.tempo_lane))
@@ -93,6 +94,11 @@ pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
 
         arrangements(app, ui, &project);
+
+        // The playlist's own snap, or Main: the toolbar's.
+        if let Some(snap) = widgets::snap_picker(ui, "playlist.snap", app.session.view.snap, app.session.view.arrange.snap) {
+            app.exec("playlist.snap", json!({"snap": snap}));
+        }
     });
 }
 

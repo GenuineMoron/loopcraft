@@ -230,9 +230,12 @@ impl ClipLaneData {
 /// with its sample and its handles; an automation clip with its curve, from where the clip's
 /// trim puts the curve's start on the song's axis.
 pub(super) fn lane_data(app: &mut LoopcraftApp, project: &Project, track: usize) -> ClipLaneData {
-    let track_muted = project.tracks.get(track).is_some_and(|row| row.muted);
+    // A muted group mutes its tracks, unless a solo of the track holds.
+    let track_muted = !project.track_audible(track);
+    // A folded group's tracks show no clips.
+    let in_sight = super::tracks::in_sight(project, track);
     let (mut shown, mut lines) = (Vec::new(), Vec::new());
-    for (i, clip) in project.clips.iter().enumerate().filter(|(_, clip)| clip.track == track && !clip.frozen_original()) {
+    for (i, clip) in project.clips.iter().enumerate().filter(|(_, clip)| in_sight && clip.track == track && !clip.frozen_original()) {
         let (mut name, color) = super::clip_name(project, &clip.source);
         if clip.audio.gain != 0.0 {
             name = format!("{name}  {:+.1} dB", clip.audio.gain);
@@ -337,7 +340,7 @@ pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEve
             _ => {}
         }
         // A clip's linked partners come with it unless Cmd or Ctrl was held at the pick.
-        app.playlist.selected = if event.unlinked { picked } else { loopcraft_engine::workspace::grouped(project, picked) };
+        app.playlist.selected = if event.unlinked { picked } else { loopcraft_engine::workspace::grouped(project, picked, true) };
     }
     // A click on a clip's edge (the lane's edit point there) picks the clip, with its group, as a click on its body
     // does; with Shift the selection stays as it is (production's press on a clip, edges included).
@@ -346,7 +349,7 @@ pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEve
         && let Some(i) = Some(point.clip.0 as usize).filter(|i| project.clips.get(*i).is_some())
         && !app.playlist.selected.contains(&i)
     {
-        app.playlist.selected = loopcraft_engine::workspace::grouped(project, vec![i]);
+        app.playlist.selected = loopcraft_engine::workspace::grouped(project, vec![i], true);
     }
     if let Some((target, rect, _)) = &event.context {
         context(app, project, target, *rect, event.context_at, track);
@@ -390,10 +393,10 @@ fn lay(app: &mut LoopcraftApp, event: &TrackEvent, track: usize) {
     };
     if let Some((clips, key)) = taken(event.erase.as_slice()) {
         app.playlist.selected.clear();
-        app.exec("playlist.removeClips", json!({"clips": clips, "drag": key}));
+        app.exec("playlist.removeClips", json!({"clips": clips, "drag": key, "inSight": true}));
     }
     if let Some((clips, key)) = taken(event.mute.as_slice()) {
-        app.clip_command("playlist.muteClips", json!({"clips": clips, "drag": key}));
+        app.clip_command("playlist.muteClips", json!({"clips": clips, "drag": key, "inSight": true}));
     }
 }
 
@@ -418,6 +421,8 @@ fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, shift: bool)
                 params.insert("clips".into(), json!(clips));
                 params.insert("dstart".into(), json!(d - done_t));
                 params.insert("dtrack".into(), json!(k - done_k));
+                // (Grouped clips on a folded group's tracks stay where they are.)
+                params.insert("inSight".into(), json!(true));
                 ("playlist.moveClips", (d, k))
             }
             ClipEdit::Trim { clip, edge, kind, delta, .. } => {
@@ -603,26 +608,28 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip:
         MenuItem::new(label.to_owned()).automation_key(format!("{MENU}.{id}")).enabled(enabled).show(ui).ran
     };
     if item(ui, "mute", if c.muted { "Unmute" } else { "Mute" }, true) {
-        action = Some(("playlist.muteClips", json!({"clips": group, "muted": !c.muted})));
+        action = Some(("playlist.muteClips", json!({"clips": group, "muted": !c.muted, "inSight": true})));
     }
     if item(ui, "duplicate", "Duplicate", true) {
-        action = Some(("playlist.duplicateClips", json!({"clips": group})));
+        action = Some(("playlist.duplicateClips", json!({"clips": group, "inSight": true})));
     }
     let cut = [tick, playhead].into_iter().find(|at| *at > c.start && *at < c.end());
     if item(ui, "slice", if cut == Some(tick) { "Slice here" } else { "Slice at the playhead" }, cut.is_some()) {
         action = Some(("playlist.sliceClip", json!({"clip": clip, "tick": cut})));
     }
     if item(ui, "split", "Split selected at the playhead", true) {
-        action = Some(("playlist.split", json!({"clips": group, "tick": playhead})));
+        action = Some(("playlist.split", json!({"clips": group, "tick": playhead, "inSight": true})));
     }
-    if matches!(c.source, ClipSource::Pattern { .. }) && item(ui, "unique", "Make unique", true) {
+    // A pattern clip gets a pattern of its own, an audio clip a sampler channel of its own; a
+    // frozen track's audio stands for clips and is not made unique.
+    if matches!(c.source, ClipSource::Pattern { .. } | ClipSource::Audio { .. }) && item(ui, "unique", "Make unique", c.audio.frozen == 0) {
         action = Some(("playlist.makeUnique", json!({"clip": clip})));
     }
     if item(ui, "group", "Group", group.len() > 1) {
-        action = Some(("playlist.group", json!({"clips": group})));
+        action = Some(("playlist.group", json!({"clips": group, "inSight": true})));
     }
     if item(ui, "ungroup", "Ungroup", c.group != 0) {
-        action = Some(("playlist.ungroup", json!({"clips": [clip]})));
+        action = Some(("playlist.ungroup", json!({"clips": [clip], "inSight": true})));
     }
     if !matches!(c.source, ClipSource::Automation { .. }) && item(ui, "consolidate", "Consolidate selected clips to audio…", true) {
         dialog = Some(("consolidate", json!({"clips": group, "effects": true})));
@@ -709,7 +716,8 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip:
         crate::pianotools::open(app, tool, &given);
     }
     if alike {
-        app.playlist.selected = project.clips.iter().enumerate().filter(|(_, other)| other.source == c.source).map(|(i, _)| i).collect();
+        let alike = |other: &Clip| other.source == c.source && super::tracks::in_sight(project, other.track);
+        app.playlist.selected = project.clips.iter().enumerate().filter(|(_, other)| alike(other)).map(|(i, _)| i).collect();
     }
 }
 

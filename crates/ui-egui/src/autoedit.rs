@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use craft::behavior::{EditEvents, SelectionChange};
 use craft::time::Tick;
-use craft::timeline::ui::{ClipLane, ContextTarget, Overlay, TimelineRuler, TimelineTool, TimelineView, ValueTool};
+use craft::timeline::ui::{ClipLane, ContextTarget, Overlay, PressView, TimelineRuler, TimelineTool, TimelineView, ValueTool};
 use craft::timeline::{ClipId, FollowMode, TimeDivisions, TimeView, TrackId, ValueLineInfo};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Switch, SwitchLook};
@@ -145,7 +145,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
     let bar_ticks = project.bar_ticks().max(1);
     let grid_ticks = if state.snap { app.snap_grid(STEP, bar_ticks) } else { 1 };
 
-    // The bar: the tools and snap.
+    // The bar: the tools, snap and slide.
     let _ = Row::new().show(ui, |ui, _| {
         for (tool, id, caption, tip) in Tool::ALL {
             let pressed = ToggleButton::new(caption, Bind::given(state.tool == tool)).automation_key(format!("autoedit.tool.{id}")).tooltip(tip).show(ui);
@@ -159,6 +159,13 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
             .show(ui);
         if let Some(on) = snap.value() {
             app.exec("automation.edit", json!({"snap": on}));
+        }
+        let slide = ToggleButton::new("Slide", Bind::given(state.slide))
+            .automation_key("autoedit.slide")
+            .tooltip("A dragged point takes the later ones along")
+            .show(ui);
+        if let Some(on) = slide.value() {
+            app.exec("automation.edit", json!({"slide": on}));
         }
     });
 
@@ -190,6 +197,8 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
                 .bar()
                 .fitted(Bind::kept().reset(true))
                 .fit_origin(Tick::ZERO)
+                // A slid point lengthens the curve, and the refit would move the axis under the held pointer.
+                .press_view(PressView::Held)
                 .divisions(divisions.clone())
                 .level_scale(&levels)
                 .follow(FollowMode::None, false, playhead)
@@ -533,8 +542,14 @@ mod tests {
 
     impl Place {
         fn of(rig: &Rig) -> Place {
-            let [first, second, third] = ["kf.0", "kf.1", "kf.2"].map(|key| rig.rect(&format!("autoedit.curve.{key}")).center());
-            Place { zero: first.x, per_tick: (third.x - first.x) / 768.0, low: first.y, per_level: (second.y - first.y) / 0.6 }
+            Place::by(rig, 2, 768.0)
+        }
+
+        /// As [`Place::of`] on a curve whose first two keys are at levels 0.2 and 0.8, its time axis given by the
+        /// first key, at tick 0, and key `n`, at `tick`.
+        fn by(rig: &Rig, n: usize, tick: f32) -> Place {
+            let [first, second, last] = [0, 1, n].map(|key| rig.rect(&format!("autoedit.curve.kf.{key}")).center());
+            Place { zero: first.x, per_tick: (last.x - first.x) / tick, low: first.y, per_level: (second.y - first.y) / 0.6 }
         }
 
         fn at(&self, tick: f32, level: f32) -> Pos2 {
@@ -544,6 +559,48 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.02
+    }
+
+    /// A held Select drag of a lone point with Slide on lengthens the curve past the view's fit: the axis keeps still
+    /// under the pointer until the release, so the point lands where the pointer is; one undo step takes it back.
+    #[test]
+    fn select_slides_a_single_point_without_refitting_under_the_held_pointer() {
+        let mut rig = Rig::new();
+        rig.run("automation.points", json!({"automation": 0, "points": [[0, 0.2], [768, 0.8], [1536, 0.4]]}));
+        rig.run("automation.edit", json!({"automation": 0, "tool": "select"}));
+        rig.click("autoedit.slide");
+        assert!(rig.state().slide);
+        let place = Place::by(&rig, 2, 1536.0);
+        let (from, to) = (place.at(768.0, 0.8), place.at(1152.0, 0.8));
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        rig.h.event(egui::Event::PointerMoved(from));
+        rig.h.event(button(from, true));
+        rig.frames(1);
+        rig.h.event(egui::Event::PointerMoved(to));
+        rig.frames(4);
+        assert_eq!(rig.ticks(), [0, 1152, 1920]);
+        assert_eq!(rig.state().selected, [1]);
+        rig.h.event(button(to, false));
+        rig.frames(2);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.ticks(), [0, 768, 1536]);
+    }
+
+    /// An undo that takes away a selected point leaves one selected point standing: a drag of it slides, as a lone
+    /// point's does.
+    #[test]
+    fn select_slides_the_remaining_selected_point_after_undo() {
+        let mut rig = Rig::new();
+        rig.run("automation.points", json!({"automation": 0, "points": [[0, 0.2], [48, 0.8], [96, 0.4], [144, 0.6]]}));
+        rig.run("automation.point", json!({"automation": 0, "tick": 192, "value": 0.3}));
+        rig.run("automation.edit", json!({"automation": 0, "tool": "select", "slide": true, "select": [1, 4]}));
+        let place = Place::by(&rig, 4, 192.0);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.state().selected, [1, 4]);
+        rig.drag(place.at(48.0, 0.8), place.at(72.0, 0.8));
+        assert_eq!(rig.ticks(), [0, 72, 120, 168]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.ticks(), [0, 48, 96, 144]);
     }
 
     #[test]
@@ -556,6 +613,13 @@ mod tests {
         assert!(rig.ticks() == [0, 384, 768, 1152] && close(rig.clip().points[3].value, 0.6), "{:?}", rig.clip().points);
         rig.drag(place.at(384.0, 0.8), place.at(470.0, 0.5));
         assert!(rig.ticks()[1] == 480 && close(rig.clip().points[1].value, 0.5), "{:?}", rig.clip().points);
+        // Slide: the points after a dragged one go along with it.
+        rig.click("autoedit.slide");
+        rig.drag(place.at(480.0, 0.5), place.at(576.0, 0.5));
+        assert_eq!((rig.ticks(), rig.state().slide), (vec![0, 576, 864, 1248], true));
+        rig.run("edit.undo", json!({}));
+        rig.click("autoedit.slide");
+        assert!(rig.ticks() == [0, 480, 768, 1152] && !rig.state().slide, "{:?}", rig.ticks());
 
         // The handle half way along a stretch bends it: the curve follows the pointer. A right-click straightens it.
         let (from, to) = (rig.rect("autoedit.curve.bend.0").center(), place.at(240.0, 0.25));
