@@ -22,18 +22,20 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::host::PickRequest;
 use craft::theme::TypeRole;
-use craft::theme::variant::Tone;
+use craft::theme::Variant;
+use craft::theme::variant::{Emphasis, Tone};
 use craft::time::Tick;
-use craft::timeline::ui::view::TimeCommand;
 use craft::timeline::ui::{
     DragEvent, MarkerEdit, MarkerGestures, MarkerStrip, RulerWithMarkers, TimelineRuler, TimelineView, ValueLineEdit, WaveContent, WaveData, WaveStroke,
     WaveTool, WaveformStrip, WheelScroll, time_axis,
 };
 use craft::timeline::{FrameRate, Marker, MarkerId, TimeDisplay, TimeDivisions, TimeFormat, TimeRange, TimeView, ValueKey, ValueLineInfo};
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
-use craft::ui::contract::{Bind, CommandSet as _, Commands as _, Entry, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
+use craft::ui::contract::{Bind, CommandSet as _, Commands as _, Entry, LeastHeight, LeastWidth, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft::ui::dialog::{DialogResult, dialog_id};
+use craft::ui::display::Shade;
 use craft::ui::display::Text;
+use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, PathRow, PathRowLook};
 use craft::ui::pickers::Select;
@@ -52,6 +54,9 @@ use crate::LoopcraftApp;
 use crate::glyphs::Icon;
 use crate::grid::MusicGrid;
 
+/// The width of the editor's body where the window has the room, and the height of its waveform well, in points.
+const EDITOR_WIDTH: u16 = 1000;
+const WAVE_HEIGHT: f32 = 340.0;
 /// What the keys can be set to.
 const PEAKS_DB: [f32; 6] = [0.0, -0.3, -1.0, -3.0, -6.0, -12.0];
 const GAINS_DB: [f32; 8] = [-12.0, -6.0, -3.0, -1.0, 1.0, 3.0, 6.0, 12.0];
@@ -79,6 +84,14 @@ const SPECTRUM_LABELS_HZ: [f32; 3] = [100.0, 1000.0, 10000.0];
 
 /// What the editor asks of the engine when its pass is done: a command and its parameters.
 type Asked = Option<(&'static str, Value)>;
+
+/// A zoom key of the bar, for the time view to take in the same pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Zoom {
+    In,
+    Out,
+    Fit,
+}
 
 /// The editor's own chords, beside the framework's edit commands its scope takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, craft::ui::contract::CommandSet)]
@@ -144,13 +157,14 @@ fn secs_label(frames: usize, rate: f64) -> String {
     format!("{:.3} s", frames as f64 / rate)
 }
 
-/// A drop-down keyed `audioedit.<key>` named `caption` over `options`, showing `current`: the
+/// A drop-down keyed `audioedit.<key>` named `caption` (shown before it) over `options`, showing `current`: the
 /// option picked this pass. As wide as its widest option up to a field length, so a row of them
 /// fits the editor's width.
 fn choose<T: Copy + PartialEq>(ui: &mut Ui, key: &str, caption: &str, current: T, options: &[T], label: impl Fn(T) -> String, hint: &str) -> Option<T> {
     let entries: Vec<Entry<usize>> = options.iter().enumerate().map(|(n, option)| Entry::new(n, label(*option))).collect();
     let was = options.iter().position(|option| *option == current);
     let mut at = was.unwrap_or(usize::MAX);
+    Text::new(caption.to_owned()).shade(Shade::Muted).show(ui);
     Select::new(caption.to_owned(), Bind::bound(&mut at), &entries)
         .sizing(Sizing::Content)
         .automation_key(format!("audioedit.{key}"))
@@ -228,9 +242,10 @@ fn body(
             while let Some((EditorCommand::Redo, _)) = cx.take_command::<EditorCommand>() {
                 asked = Some(("audio.redo", json!({})));
             }
-            let bar = toolbar(app, ui, state, (index, frames), pending);
+            let mut zoom = None;
+            let bar = toolbar(app, ui, state, (index, frames), pending, &mut zoom);
             let readout = info(ui, state, channel, buf, index);
-            let wave = timeline(app, ui, state, project, (index, channel), buf, pending);
+            let wave = timeline(app, ui, state, project, (index, channel), buf, (pending, zoom));
             let keys = keys(app, ui, state, index);
             settings(ui, state, project);
             bar.or(readout).or(wave).or(keys).or(asked)
@@ -240,11 +255,13 @@ fn body(
 }
 
 /// The bar: audition, zoom, the editor's own undo, how it shows and what is done with the edits.
-fn toolbar(app: &mut LoopcraftApp, ui: &mut Ui, state: &mut State, (index, frames): (usize, usize), pending: bool) -> Asked {
+fn toolbar(app: &mut LoopcraftApp, ui: &mut Ui, state: &mut State, (index, frames): (usize, usize), pending: bool, zoom: &mut Option<Zoom>) -> Asked {
     let playing = app.session.with_renderer(|r| r.preview_pos()).is_some();
-    Row::new()
-        .show(ui, |ui, _| {
-            let mut asked = None;
+    // Audition, zoom, undo and the view from the start; what is done with the edits at the end.
+    let bar = Row::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::Points(EDITOR_WIDTH))).align(RowAlign::SpaceBetween);
+    bar.show(ui, |ui, _| {
+        let mut asked = None;
+        let _ = Row::new().show(ui, |ui, _| {
             let play = IconButton::new(Icon::Play.id()).label("Play").selected(playing).automation_key("audioedit.play");
             if clicked(&play.tooltip("Play the selection, or from the cursor on").show(ui)) {
                 // Its own range: the selection as the editor has it, not as the session last saw it.
@@ -254,10 +271,16 @@ fn toolbar(app: &mut LoopcraftApp, ui: &mut Ui, state: &mut State, (index, frame
             if clicked(&IconButton::new(Icon::Stop.id()).label("Stop").automation_key("audioedit.stop").tooltip("Stop playing").show(ui)) {
                 asked = Some(("audio.preview", json!({"stop": true})));
             }
-            // The zoom keys are the time view's own commands: the view the strip shows zooms.
-            for (command, key) in [(TimeCommand::ZoomOut, "audioedit.zoomOut"), (TimeCommand::ZoomIn, "audioedit.zoomIn"), (TimeCommand::Fit, "audioedit.fit")]
-            {
-                Button::command(command).automation_key(key).show(ui);
+            // The zoom keys act on the view the editor keeps; the view's own keys (with focus in it) zoom it too.
+            let keys = [
+                (Zoom::Out, "audioedit.zoomOut", "−", "Zoom out about the cursor"),
+                (Zoom::In, "audioedit.zoomIn", "+", "Zoom in about the cursor"),
+                (Zoom::Fit, "audioedit.fit", "Fit", "Show the whole sample"),
+            ];
+            for (asked, key, caption, hint) in keys {
+                if clicked(&Button::new(caption).automation_key(key).tooltip(hint).show(ui)) {
+                    *zoom = Some(asked);
+                }
             }
             let undo = state.edits.last().map(|e| format!("Undo {e}"));
             let redo = state.undone.first().map(|e| format!("Redo {e}"));
@@ -303,6 +326,8 @@ fn toolbar(app: &mut LoopcraftApp, ui: &mut Ui, state: &mut State, (index, frame
             if clicked(&marker.show(ui)) {
                 asked = Some(("audio.marker", json!({"at": state.cursor})));
             }
+        });
+        let _ = Row::new().show(ui, |ui, _| {
             let revert = Button::new("Revert").automation_key("audioedit.revert").tooltip("Drop the edits and the gain envelope: the sample as it was opened");
             if clicked(&revert.show(ui)) {
                 asked = Some(("audio.revert", json!({})));
@@ -311,13 +336,16 @@ fn toolbar(app: &mut LoopcraftApp, ui: &mut Ui, state: &mut State, (index, frame
                 .selected(pending)
                 .automation_key("audioedit.apply")
                 .tooltip("Write the edits, under the gain envelope, as one new file the channel plays: one step to undo");
+            // Edits waiting to be applied light the key in the accent.
+            let apply = if pending { apply.variant(Variant::look(Emphasis::Solid, Tone::Accent)) } else { apply };
             if clicked(&apply.show(ui)) {
                 asked = Some(("audio.commit", json!({})));
             }
-            asked
-        })
-        .inner
-        .flatten()
+        });
+        asked
+    })
+    .inner
+    .flatten()
 }
 
 /// What is open, what is selected and how loud it is, and what has not been applied; the stretch
@@ -427,14 +455,32 @@ fn timeline(
     project: &Project,
     (index, channel): (usize, &Channel),
     buf: &Arc<AudioBuffer>,
-    pending: bool,
+    (pending, zoom): (bool, Option<Zoom>),
 ) -> Asked {
     let (frames, rate) = (buf.frames(), buf.sample_rate.max(1));
     let format = TimeFormat::timecode(FrameRate::new(i64::from(rate), 1)).display(TimeDisplay::Seconds);
     let end = tick_of(frames, rate);
     let mut fitted = state.zoom <= 0.0;
-    let zoom = if fitted { TimeView::default().points_per_second } else { f64::from(rate) / state.zoom };
-    let mut view = TimeView::new(tick_of(state.scroll as usize, rate), zoom);
+    let mut view =
+        TimeView::new(tick_of(state.scroll as usize, rate), if fitted { TimeView::default().points_per_second } else { f64::from(rate) / state.zoom });
+    // A zoom key: about the cursor, which stays where it is on screen; from the fit, in to the middle half of the
+    // sample, as the fit's zoom is the view's own.
+    let cursor = tick_of(state.cursor, rate);
+    let mut shown = None;
+    match zoom {
+        Some(Zoom::Fit) => fitted = true,
+        Some(Zoom::In) if fitted => {
+            let quarter = Tick::from_seconds_f64(end.seconds() / 4.0);
+            shown = Some(TimeRange::from_bounds(quarter, end - quarter));
+        }
+        Some(step @ (Zoom::In | Zoom::Out)) if !fitted => {
+            let factor = if step == Zoom::In { 2.0 } else { 0.5 };
+            let before = (cursor - view.start).seconds() * view.points_per_second;
+            view.points_per_second = (view.points_per_second * factor).clamp(TimeView::MIN_ZOOM, TimeView::MAX_ZOOM);
+            view.start = (cursor - Tick::from_seconds_f64(before / view.points_per_second)).max(Tick::ZERO);
+        }
+        _ => {}
+    }
     // PLAN: review-1 #8: production also drew the song's bar lines over the wave, with "bar N" labels in seconds mode (old `audioedit.rs:449-460`); the view draws one set of divisions (the ruler's), so the song's bars show only under the Bars key.
     let grid: Arc<dyn TimeDivisions> = Arc::new(if state.bars { MusicGrid::sample_bars(project, rate) } else { MusicGrid::seconds(rate) });
     let playing = app.session.with_renderer(|r| r.preview_pos());
@@ -466,12 +512,22 @@ fn timeline(
     if playing.is_some() {
         ui.ctx().request_repaint();
     }
-    let asked = TimelineView::new("Sample", Bind::bound(&mut view), format, end)
-        .strip()
-        .fitted(Bind::bound(&mut fitted))
-        .divisions(grid)
-        .wheel_scroll(WheelScroll::Time)
-        .show(ui, |ui, _| {
+    // The well takes the editor's width where the window has it, and its own height: a strip alone is a control high.
+    let well = Row::new().least_height(LeastHeight::Points(WAVE_HEIGHT)).sizing(Sizing::RoleWidthAtMost(LeastWidth::Points(EDITOR_WIDTH)));
+    let asked = well.show(ui, |ui, _| {
+        let time = TimelineView::new("Sample", Bind::bound(&mut view), format, end)
+            .strip()
+            .sizing(Sizing::Fill)
+            .fitted(Bind::bound(&mut fitted))
+            .divisions(grid.clone())
+            .wheel_scroll(WheelScroll::Time)
+            // The fit shows the sample whole and no more, however short.
+            .fit_origin(Tick::ZERO);
+        let time = match shown {
+            Some(range) => time.show_range(range),
+            None => time,
+        };
+        time.show(ui, |ui, _| {
             let mut asked: Asked = None;
             let env = Env::of(ui);
             let axis = time_axis(&env.view());
@@ -574,7 +630,8 @@ fn timeline(
                 state.envelope.retain(|(point, _)| *point != frame);
             }
             asked
-        });
+        })
+    });
     // A user zoom or scroll writes `fitted` off; the view's own fit sets it again.
     if fitted {
         (state.zoom, state.scroll) = (0.0, 0.0);
@@ -582,7 +639,7 @@ fn timeline(
         state.zoom = f64::from(rate) / view.points_per_second;
         state.scroll = frame_of(view.start, rate) as f64;
     }
-    asked.inner.flatten()
+    asked.inner.and_then(|shown| shown.inner).flatten()
 }
 
 /// The screen x of frame `frame` of audio at `rate`, on `axis`.
@@ -657,11 +714,14 @@ fn keys(app: &mut LoopcraftApp, ui: &mut Ui, state: &State, index: usize) -> Ask
     let second: Vec<_> = PROCESSES.iter().copied().chain(extra).collect();
     let mut asked = None;
     for ops in [EDITS.to_vec(), second] {
+        // Each row's keys share the editor's width in equal cells.
         let pressed = Row::new()
+            .sizing(Sizing::RoleWidthAtMost(LeastWidth::Points(EDITOR_WIDTH)))
             .show(ui, |ui, _| {
                 let mut pressed = None;
                 for (op, caption, hint) in &ops {
-                    if clicked(&Button::new(*caption).automation_key(format!("audioedit.op.{op}")).tooltip(*hint).show(ui)) {
+                    let key = Button::new(*caption).sizing(Sizing::FillWidth).automation_key(format!("audioedit.op.{op}")).tooltip(*hint);
+                    if clicked(&key.show(ui)) {
                         pressed = Some((*op, *caption));
                     }
                 }

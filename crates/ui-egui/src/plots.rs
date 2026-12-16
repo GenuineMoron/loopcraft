@@ -19,7 +19,7 @@ use craft::theme::variant::{Emphasis, Tone};
 use craft::timeline::ui::{RegionLook, TimelineView, WaveData, WaveGrip, WaveRegion, WaveTool, WaveformStrip};
 use craft::timeline::{Tick, TimeFormat, TimeRange, TimeView};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, LeastHeight, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::primitives::ContentPainterCx;
@@ -34,6 +34,8 @@ use crate::dialogs::Then;
 use crate::plugin::{Place, set_param};
 use crate::{FileDialog, LoopcraftApp, PluginTarget, gesture, pads};
 
+/// The height of a sample well, in points.
+const SAMPLE_WELL_HEIGHT: f32 = 60.0;
 /// The equaliser's level axis: ±18 dB, a grid line every 12.
 const EQ_DB: f64 = 18.0;
 /// The sample rate the equaliser's curve is drawn for: across the audible band it looks alike at any real one.
@@ -389,9 +391,12 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, buf
     let sample = (well.file, app.session.sample_revision(well.file));
     let peaks = kept_peaks(ui, ui.scope_id().with((well.key.as_str(), "peaks")), sample, buf, width as usize);
     let at = |share: f64| Tick::from_seconds_f64(share.clamp(0.0, 1.0) * secs);
-    let regions: Vec<WaveRegion> = well
-        .regions
+    // What the trim leaves out is shaded at either end; what plays shows clear.
+    let trimmed = well.trim.into_iter().flat_map(|(from, to)| [(0.0, f64::from(from)), (f64::from(to), 1.0)]).filter(|(from, to)| from < to);
+    let trimmed: Vec<Region> = trimmed.map(|(from, to)| Region { from, to, look: RegionLook::Band, caption: None }).collect();
+    let regions: Vec<WaveRegion> = trimmed
         .iter()
+        .chain(&well.regions)
         .map(|region| {
             let shown = WaveRegion::new(TimeRange::from_bounds(at(region.from), at(region.to)), region.look);
             match region.caption {
@@ -420,29 +425,30 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, buf
         })
         .collect();
     let mut values: Vec<f64> = well.grips.iter().map(|grip| f64::from(plugin.get(grip.param).clamp(0.0, 1.0))).collect();
-    let in_out = well.trim.map_or((None, None), |(from, to)| (Some(at(f64::from(from))), Some(at(f64::from(to)))));
     let end = Tick::from_seconds_f64(secs);
     // The well always shows the whole sample: the view is fitted each pass and kept by no one.
     let (mut view, mut fitted) = (TimeView::fit(TimeRange::from_bounds(Tick::ZERO, end), width, 0.0), true);
     let data = WaveData::buckets(&peaks, secs / peaks.len().max(1) as f64, Tick::ZERO);
     let strip_key = format!("{}.wave", well.key);
-    let shown = TimelineView::new("Sample", Bind::bound(&mut view), TimeFormat::default(), end)
-        .strip()
-        .fitted(Bind::bound(&mut fitted))
-        .fit_origin(Tick::ZERO)
-        .show(ui, |ui, _| {
-            WaveformStrip::new("Sample", data)
-                .automation_key(strip_key.as_str())
-                .tooltip("Drag a handle to move it, double-click it to reset")
-                .tool(WaveTool::View)
-                .in_out(in_out)
-                .reversed(well.reversed)
-                .regions(&regions)
-                .marks(&marks)
-                .grips(&grips, Bind::bound(&mut values))
-                .show(ui)
-        });
-    let Some(out) = shown.inner else { return };
+    let shown = Row::new().fill_width().least_height(LeastHeight::Points(SAMPLE_WELL_HEIGHT)).show(ui, |ui, _| {
+        TimelineView::new("Sample", Bind::bound(&mut view), TimeFormat::default(), end)
+            .strip()
+            .sizing(Sizing::Fill)
+            .fitted(Bind::bound(&mut fitted))
+            .fit_origin(Tick::ZERO)
+            .show(ui, |ui, _| {
+                WaveformStrip::new("Sample", data)
+                    .automation_key(strip_key.as_str())
+                    .tooltip("Drag a handle to move it, double-click it to reset")
+                    .tool(WaveTool::View)
+                    .reversed(well.reversed)
+                    .regions(&regions)
+                    .marks(&marks)
+                    .grips(&grips, Bind::bound(&mut values))
+                    .show(ui)
+            })
+    });
+    let Some(out) = shown.inner.and_then(|view| view.inner) else { return };
     for (n, (grip, key)) in well.grips.iter().zip(&keys).enumerate() {
         let Some(d) = params.get(grip.param) else { continue };
         let mut events = craft::behavior::EditEvents::default();
