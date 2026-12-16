@@ -19,7 +19,7 @@ use craft::timeline::ui::stack::{LANE, Tracks};
 use craft::timeline::ui::{
     AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, DropPreview, FadeSnap, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerLook, RulerSpan,
     TimeBand, TimeBandLook, TimeKeys, TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView, TimelineWords,
-    TopStrip, TrackRow, TrackStack, ValueTool,
+    TopStrip, TrackGroup, TrackRow, TrackStack, ValueTool,
 };
 use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
 use craft::ui::contract::overlay::Anchor;
@@ -494,7 +494,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let selection: Vec<ClipId> = app.playlist.selected.iter().map(|i| ClipId(*i as u64)).collect();
     let track_rows = tracks::rows(&project, app.session.view.arrange.armed);
     let infos: Vec<TrackInfo<'_>> = track_rows.infos();
-    let groups = track_rows.group_infos();
+    let groups = track_rows.groups();
     let cursor_before = app.playlist.cursor;
 
     // Where a drop would land: the grid line under the pointer over a lane, else (over a header)
@@ -603,7 +603,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             // Closures of a concrete type (no drop code), so the rows can borrow them for the data's own borrow.
                             let lines: Vec<_> = datas.iter().map(|data| move |id| data.line_of(id)).collect();
                             let hints: Vec<_> = datas.iter().map(|data| move |id| data.hint_of(id)).collect();
-                            let source = Tracks::new(&infos);
+                            let source = Tracks::new(&infos).groups(&groups);
                             let columns = header.for_tracks(&infos);
                             // The place in the bars and beats of the signature in force there.
                             let bars = project.bars();
@@ -623,6 +623,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     .automation_key("playlist.tracks")
                             });
                             let out = stack.show_items(ui, &source, &mut |key, icx| {
+                                if let Some(group) = TrackGroup::find(&groups, *key) {
+                                    let id = tracks::group_at(&groups, *key).unwrap_or_default();
+                                    return TrackRow::group(group, icx.cells().to_vec()).automation_key(format!("playlist.group{id}"));
+                                }
                                 let row = infos.iter().position(|track| track.id == *key).unwrap_or(0);
                                 let (clips, content) = &lanes[row];
                                 let lane = with_tool(ClipLane::new(clips), tool)
@@ -643,11 +647,13 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     .automation_key(format!("playlist.track{row}"))
                                     .tooltip(tool_hint)
                             });
-                            // The rows as they were laid out, for the drop layer and the view's overlay.
+                            // The tracks' rows as they were laid out, for the drop layer and the view's overlay:
+                            // a group's header row takes no drop.
                             let area = out.response.rect;
                             let shown: Vec<TimelineRow> = out
                                 .shown
                                 .iter()
+                                .filter(|row| TrackGroup::find(&groups, row.key).is_none())
                                 .filter_map(|row| {
                                     let lane = row.cells.iter().find(|(column, _)| *column == LANE)?.1;
                                     let kind = infos.iter().find(|track| track.id == row.key).map_or(TrackKind::Audio, |track| track.kind);
@@ -686,10 +692,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     );
     (app.playlist.view, app.playlist.cursor, app.playlist.track_scroll) = (view, cursor, scroll);
 
-    let hovered = stack_out.as_ref().and_then(|out| out.hovered).map(|track| track.0 as usize);
+    let hovered = stack_out.as_ref().and_then(|out| out.hovered).filter(|key| TrackGroup::find(&groups, *key).is_none()).map(|track| track.0 as usize);
     let stack_response = stack_out.as_ref().map(|out| out.response.clone());
     if let Some(out) = stack_out {
-        lane_events(app, &project, out, mods.shift);
+        lane_events(app, &project, &groups, out, mods.shift);
     }
     if cursor_before != app.playlist.cursor {
         cursor_moved(app, &project, cursor_before, &*divisions, mods);
@@ -709,23 +715,37 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     menus(app, ui, &project, stack_response.as_ref(), ruler_response.as_ref());
 }
 
-/// Hands each track's event to the header and lane hosts (a group's header row reports on its
-/// first track), and takes the stack's menu requests. The cell cursor's keys are the grid's
-/// commands ([`PlaylistCommand`]).
-fn lane_events(app: &mut LoopcraftApp, project: &Project, out: CollectionResponse<TrackId, craft::timeline::ui::stack::TrackEvent>, shift: bool) {
+/// Hands each track's event to the header and lane hosts and each group header row's to the
+/// group's, and takes the stack's menu requests. The cell cursor's keys are the grid's commands
+/// ([`PlaylistCommand`]).
+fn lane_events(
+    app: &mut LoopcraftApp,
+    project: &Project,
+    groups: &[TrackGroup<'_>],
+    out: CollectionResponse<TrackId, craft::timeline::ui::stack::TrackEvent>,
+    shift: bool,
+) {
     for event in out.events {
         match event {
-            CollectionEvent::Item(track, event) => {
-                let row = track.0 as usize;
-                tracks::events(app, project, &event, row);
-                clips::events(app, project, &event, row, shift);
-                if let Some(group) = &event.group {
-                    tracks::group_event(app, project, group);
+            CollectionEvent::Item(key, event) => match tracks::group_at(groups, key) {
+                Some(group) => {
+                    if let Some(action) = event.group {
+                        tracks::group_event(app, project, group, action);
+                    }
                 }
-            }
-            CollectionEvent::Toggle(edit) => tracks::toggled(app, project, &edit),
+                None => {
+                    let row = key.0 as usize;
+                    tracks::events(app, project, &event, row);
+                    clips::events(app, project, &event, row, shift);
+                }
+            },
+            CollectionEvent::Toggle(edit) => tracks::toggled(app, project, groups, &edit),
             CollectionEvent::ContextMenu(request) => {
                 let at = request.pointer.unwrap_or(request.at);
+                if let Some(group) = tracks::group_at(groups, request.key) {
+                    app.playlist.group_menu = Some(GroupMenu { group, at: Rect::from_min_size(at, Vec2::ZERO) });
+                    continue;
+                }
                 app.playlist.track_menu = Some(TrackMenu { track: request.key.0 as usize, at: Rect::from_min_size(at, Vec2::ZERO), colour: false });
             }
             _ => {}
@@ -969,7 +989,7 @@ mod tests {
     /// gives where the last clip starts.
     fn draw_at(rig: &mut Rig, tick: f32) -> Option<u32> {
         let (grid, y) = (on_screen(rig, "playlist.grid"), on_screen(rig, "playlist.track0.name").center().y);
-        let from = ticks(rig.app().playlist.view.view.start) as f32;
+        let from = ticks(rig.app().playlist.view.start) as f32;
         rig.click_at(Pos2::new(grid.left() + (tick - from) * rig.app().playlist.px_per_tick() + 1.0, y), json!({}));
         rig.app().session.project.clips.last().map(|c| c.start)
     }

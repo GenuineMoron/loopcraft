@@ -1198,13 +1198,13 @@ fn a_cut_goes_to_the_editor_it_came_over() {
     let (mut rig, over, piano) = clip_and_notes();
     let notes = rig.app().session.project.patterns[0].notes.clone();
     native(&mut rig, vec![Event::PointerMoved(over)]);
-    let undo = rig.app().session.undo.len();
+    let undo = rig.app().session.history().0.len();
     let batch = vec![Event::ModifiersChanged(cmd), Event::Cut, released(Key::X, cmd), Event::PointerMoved(piano), Event::ModifiersChanged(Modifiers::NONE)];
     native(&mut rig, batch);
     let session = &rig.app().session;
     assert!(session.project.clips.is_empty(), "the selected clip was cut");
     assert_eq!(session.project.patterns[0].notes, notes, "the notes stay");
-    assert_eq!(session.undo.len(), undo + 1, "one undo step");
+    assert_eq!(session.history().0.len(), undo + 1, "one undo step");
 }
 
 /// Guards the copy marker (`LoopcraftApp::exec`, [`crate::CLIPBOARD_TEXT`]): only a copy or cut

@@ -4,7 +4,8 @@
 use craft::behavior::EditEvents;
 use craft::time::TimeRange;
 use craft::timeline::ui::stack::{LOCK, MUTE, TrackEvent};
-use craft::timeline::{ActionId, ActionKind, GroupEvent, GroupId, TrackAction, TrackGroupInfo, TrackId, TrackInfo, TrackKind};
+use craft::timeline::ui::{GroupAction, TrackGroup};
+use craft::timeline::{ActionId, ActionKind, TrackAction, TrackId, TrackInfo, TrackKind};
 use craft::ui::contract::{Props as _, Show as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
@@ -15,6 +16,20 @@ use serde_json::{Value, json};
 use super::{GroupMenu, TrackMenu};
 use super::strip::title;
 use crate::{LoopcraftApp, gesture, grid, widgets};
+
+/// The first stack key of the groups' header rows: group `id`'s header row is `GROUP_KEYS + id`, a
+/// key no track (keyed by its index) uses.
+const GROUP_KEYS: u64 = 1 << 32;
+
+/// The stack key of group `id`'s header row.
+fn header_key(id: u32) -> TrackId {
+    TrackId(GROUP_KEYS + u64::from(id))
+}
+
+/// The group whose header row is stack row `key`, when `key` is one of `groups`' header rows.
+pub(super) fn group_at(groups: &[TrackGroup<'_>], key: TrackId) -> Option<u32> {
+    TrackGroup::find(groups, key).and_then(|group| u32::try_from(group.key().0.saturating_sub(GROUP_KEYS)).ok())
+}
 
 /// What a header shows of a track.
 struct Row {
@@ -76,20 +91,18 @@ impl TrackRows {
             .collect()
     }
 
-    /// The header row of each group, above its first track (`playlist.group<id>`, its parts
-    /// `.fold`, `.name` and `.mute`). The stack lays out no track of a folded group, and its cell
-    /// cursor and drops step over them and over the header rows.
-    // PLAN: F4 group header rows (L-227): `TrackGroupInfo` built as below, given to `TrackStack::groups`; the final shape is the framework agent's.
-    pub(super) fn group_infos(&self) -> Vec<TrackGroupInfo<'_>> {
+    /// The header row of each group, above its first track (keyed `playlist.group<id>` by the row
+    /// closure; its parts `.fold`, `.name` and `.mute`). The stack lays out no track of a folded
+    /// group, and its cell cursor and drops step over them and over the header rows.
+    pub(super) fn groups(&self) -> Vec<TrackGroup<'_>> {
         self.groups
             .iter()
             .map(|group| {
-                TrackGroupInfo::new(GroupId(u64::from(group.id)), &group.name, &group.tracks)
-                    .custom(Some(group.color))
+                TrackGroup::new(header_key(group.id), &group.name, &group.tracks)
+                    .custom(group.color)
                     .folded(group.folded)
                     .muted(group.muted)
                     .overview(&group.overview)
-                    .automation_key(format!("playlist.group{}", group.id))
             })
             .collect()
     }
@@ -153,17 +166,15 @@ pub(super) fn rows(project: &Project, armed: Option<usize>) -> TrackRows {
     TrackRows { names, actions, rows, groups }
 }
 
-/// Runs what a group's header row reported: its fold arrow folds or unfolds the group, its mute
-/// light mutes or unmutes every track of it, its name renames it (a double click or Enter) and
-/// opens its menu (a secondary click), hung from `at`.
-// PLAN: F4 reports a header row's event on the item of the group's first track (`TrackEvent::group`).
-pub(super) fn group_event(app: &mut LoopcraftApp, project: &Project, event: &GroupEvent) {
-    let Some(group) = project.track_groups.iter().find(|group| u64::from(group.id) == event.group().0) else { return };
-    match *event {
-        GroupEvent::Fold { .. } => drop(app.exec("playlist.trackGroup", json!({"group": group.id, "folded": !group.folded}))),
-        GroupEvent::Mute { .. } => drop(app.exec("playlist.trackGroup", json!({"group": group.id, "muted": !group.muted}))),
-        GroupEvent::Rename { .. } => app.ask("Rename group", &group.name, "playlist.trackGroup", json!({"group": group.id})),
-        GroupEvent::Menu { at, .. } => app.playlist.group_menu = Some(GroupMenu { group: group.id, at }),
+/// Runs what group `id`'s header row reported: its fold arrow folds or unfolds the group, and its
+/// name opens its menu (rename, colour, ungroup), hung from the name. Its mute light is the
+/// stack's `MUTE` toggle ([`toggled`]).
+pub(super) fn group_event(app: &mut LoopcraftApp, project: &Project, id: u32, action: GroupAction) {
+    let Some(group) = project.track_groups.iter().find(|group| group.id == id) else { return };
+    match action {
+        GroupAction::Fold => drop(app.exec("playlist.trackGroup", json!({"group": group.id, "folded": !group.folded}))),
+        GroupAction::Menu(at) => app.playlist.group_menu = Some(GroupMenu { group: group.id, at }),
+        _ => {}
     }
 }
 
@@ -232,26 +243,33 @@ fn height_turn(app: &mut LoopcraftApp, turn: &EditEvents<(f32, bool)>, track: us
     }
 }
 
-/// Runs the mute and lock switch edits that the stack reports as `CollectionEvent::Toggle`. A sweep across
-/// several rows is one undo step.
-pub(super) fn toggled(app: &mut LoopcraftApp, project: &Project, edit: &craft::behavior::EditEvent<craft::ui::contract::ToggleEdit<craft::timeline::TrackId>>) {
+/// Runs the mute and lock switch edits that the stack reports as `CollectionEvent::Toggle`: a track's, or the
+/// mute of a group's header row (one of `groups`), which mutes or unmutes the group. A sweep across several
+/// rows is one undo step.
+pub(super) fn toggled(
+    app: &mut LoopcraftApp,
+    project: &Project,
+    groups: &[TrackGroup<'_>],
+    edit: &craft::behavior::EditEvent<craft::ui::contract::ToggleEdit<craft::timeline::TrackId>>,
+) {
     let mut events = EditEvents::new();
     events.push(edit.clone());
     for (switch, drag) in gesture::steps(&events, "trackSwitch") {
-        let track = switch.key.0 as usize;
         let field = match &switch.column {
             column if *column == MUTE => "muted",
             column if *column == LOCK => "locked",
             _ => continue,
         };
-        if track >= project.tracks.len() {
-            continue;
-        }
-        let mut params = json!({"track": track, field: switch.on});
+        let track = switch.key.0 as usize;
+        let (command, mut params) = match group_at(groups, switch.key) {
+            Some(group) => ("playlist.trackGroup", json!({"group": group, field: switch.on})),
+            None if track < project.tracks.len() => ("playlist.track", json!({"track": track, field: switch.on})),
+            None => continue,
+        };
         if let Some(key) = drag {
             params["drag"] = json!(key);
         }
-        app.exec("playlist.track", params);
+        app.exec(command, params);
     }
 }
 

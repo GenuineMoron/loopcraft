@@ -478,9 +478,11 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
                 Badge::new(head_number.clone()).shape(BadgeShape::Tag).variant(look).show(ui);
             })
             .switches(switches)
-            .pan(pan_region)
-            // PLAN: F3 (L-229) names the desk region under pan that a short strip leaves out first; `width_dial` is the name assumed here.
-            .width_dial(width_region)
+            // PLAN: F3 under_pan
+            .pan(move |ui, cx| {
+                pan_region(ui, cx);
+                width_region(ui, cx);
+            })
             .value(value)
             .fader_meter(fader_meter(fader, bridge))
             .routing(routing)
