@@ -136,7 +136,18 @@ fn back_returns_to_the_row_selected_before_and_collapse_all_closes_every_folder(
 
     rig.click("browser.collapse");
     let folders = rig.keys("browser.folder.");
-    assert_eq!(folders, ["browser.folder.project", "browser.folder.plugins", "browser.folder.files"]);
+    // Each folder row and its disclosure, which the framework keys `<row>.toggle` (L-177: readers take framework keys).
+    assert_eq!(
+        folders,
+        [
+            "browser.folder.project",
+            "browser.folder.project.toggle",
+            "browser.folder.plugins",
+            "browser.folder.plugins.toggle",
+            "browser.folder.files",
+            "browser.folder.files.toggle"
+        ]
+    );
     assert!(!rig.has("browser.channel0"));
     // The options menu shows a tab, and lists what the keys do.
     rig.click("browser.options");

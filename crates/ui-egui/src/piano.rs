@@ -27,14 +27,14 @@ use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{
-    Bind, CommandSet, Commands, DropMark, DropOperation, DropTarget, DropZone, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger,
+    Bind, BodyCx, CommandSet, Commands, DropMark, DropOperation, DropTarget, DropZone, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger,
 };
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuRow, menu_rows};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::access::{Politeness, announce};
-use craft::ui::runtime::commands::{CommandState, EditCommands};
+use craft::ui::runtime::commands::{CommandScope, CommandState, EditCommands};
 use craft::ui::runtime::drag;
 use craft::ui::runtime::env::Env;
 use egui::{Pos2, Rect, Ui, pos2};
@@ -77,6 +77,10 @@ const TRANSPOSE: [(PianoCommand, i32, &str, &str); 4] = [
 /// whether it goes a bar (Ctrl) rather than a grid step (Shift).
 const NUDGES: [(PianoCommand, i64, bool); 4] =
     [(PianoCommand::StepLeft, -1, false), (PianoCommand::StepRight, 1, false), (PianoCommand::BarLeft, -1, true), (PianoCommand::BarRight, 1, true)];
+
+/// The roll's command scope. The dock shows the panel, its header tools included, as an instance of
+/// it, so the roll's keys act from every control of the panel (L-213).
+pub(crate) const SCOPE: CommandScope = <PianoCommand as CommandSet>::SCOPE;
 
 /// The piano roll's own chords, taken in its command scope while focus is in the roll: the
 /// nudges and transposes of [`NUDGES`] and [`TRANSPOSE`], and the note tools' shortcuts. Ctrl is the
@@ -726,10 +730,14 @@ impl LoopcraftApp {
 /// The piano roll panel's header controls, the strip's first row: the tools, the channel, the scale
 /// and the ghost notes, on a tool bar as the playlist's are: when the header is too narrow for them
 /// the bar narrows its selects, then scrolls. The stamp, the view and the note tools are the
-/// second row, at the top of the pane ([`strip`]).
-pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
+/// second row, at the top of the pane ([`strip`]). `cx` is the header's instance of the roll's
+/// command scope: what is fired at it with focus on a tool, this runs as the body does.
+pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let project = app.session.project.clone();
     let channel = app.session.channel;
+    let (grid, step, bar) = (tool_grid(app, &project), app.snap_grid(STEP, project.bar_ticks()), project.bar_ticks());
+    let mut taken = Taken::default();
+    roll_commands(cx, app.piano.on_grid, (step, bar, grid), &mut taken);
     let tools: Vec<Entry<Tool>> = TOOLS.iter().map(|(tool, name, hint)| Entry::new(*tool, *hint).icon(glyphs::tool_icon(*tool).id()).key(*name)).collect();
     let channels: Vec<Entry<usize>> = project.channels.iter().enumerate().map(|(i, c)| Entry::new(i, c.name.clone()).key(i.to_string())).collect();
     // PLAN: the sheet keeps `cycled` (click for the next root or scale, right-click for the one before); the root and the scale are `Select`s by decision, so it has no caller left and goes, as `caption_key` does.
@@ -770,10 +778,12 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     if chosen != channel {
         app.exec("channel.select", json!({"channel": chosen}));
     }
+    let pattern = app.session.pattern;
+    taken.run_all(app, ui.ctx(), (channel, pattern), (step, bar));
 }
 
 /// The piano roll strip's second row, at the top of the pane under its header: the stamp, the view and the note tools.
-fn strip(app: &mut LoopcraftApp, ui: &mut Ui) {
+fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let project = app.session.project.clone();
     let channel = app.session.channel;
     let grid = tool_grid(app, &project);
@@ -804,45 +814,43 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut taken = Taken::default();
     let (on_grid, step, bar) = (app.piano.on_grid, app.snap_grid(STEP, project.bar_ticks()), project.bar_ticks());
     let piano = &mut app.session.view.piano;
-    // This row is an instance of the roll's command scope too, so the roll's keys act from its controls (L-213).
-    Stack::new().command_scope(<PianoCommand as CommandSet>::SCOPE).show(ui, |ui, cx| {
-        roll_commands(cx, on_grid, (step, bar, grid), &mut taken);
-        Bar::new("Piano roll options", BarKind::Tool).show(ui, |ui, _| {
-            // A body may run twice in a pass: only the last run's picks count.
-            picks.clear();
-            Select::new("Stamp", Bind::bound(&mut piano.stamp), &stamps)
-                .automation_key("piano.stamp")
-                .lists_every_option()
-                .tooltip("Stamp: the draw tool lays down this chord, or a run up the highlighted scale, from the key you click")
-                .show(ui);
-            let opener =
-                Button::new("View").automation_key("piano.view").tooltip("View: zoom to the pattern or the selection, key height, velocity shading").show(ui);
-            viewed = Menu::new("View")
-                .rows_key(Some("piano.view".into()))
-                .opened_by(&opener.response, Trigger::Press)
-                .show(ui, |ui, _| menu_rows(ui, &views))
-                .inner
-                .flatten();
-            let opener = Button::new("Tools")
-                .automation_key("piano.tools")
-                .tooltip("Note tools: they act on the selection, else the time selection, else every note")
-                .show(ui);
-            let shown = Menu::new("Note tools")
-                .rows_key(Some("piano.menu".into()))
-                .opened_by(&opener.response, Trigger::Press)
-                .show(ui, |ui, _| tools_menu(ui, grid, scale));
-            picks.extend(shown.inner.flatten());
-            // The kind of note drawn: one of the two, or plain notes with both off.
-            ToggleButton::new("Slide", Bind::bound(&mut piano.slide))
-                .automation_key("piano.slide")
-                .tooltip("Slide: the notes drawn and painted glide the notes sounding under them to their pitch, and start no sound")
-                .show(ui);
-            ToggleButton::new("Portamento", Bind::bound(&mut piano.porta))
-                .painted("Porta")
-                .automation_key("piano.porta")
-                .tooltip("Portamento: the notes drawn and painted glide in from the note played before them, over the channel's Porta time")
-                .show(ui);
-        });
+    // The row is in the body's instance of the roll's command scope, so the roll's keys act from its controls (L-213).
+    roll_commands(cx, on_grid, (step, bar, grid), &mut taken);
+    Bar::new("Piano roll options", BarKind::Tool).show(ui, |ui, _| {
+        // A body may run twice in a pass: only the last run's picks count.
+        picks.clear();
+        Select::new("Stamp", Bind::bound(&mut piano.stamp), &stamps)
+            .automation_key("piano.stamp")
+            .lists_every_option()
+            .tooltip("Stamp: the draw tool lays down this chord, or a run up the highlighted scale, from the key you click")
+            .show(ui);
+        let opener =
+            Button::new("View").automation_key("piano.view").tooltip("View: zoom to the pattern or the selection, key height, velocity shading").show(ui);
+        viewed = Menu::new("View")
+            .rows_key(Some("piano.view".into()))
+            .opened_by(&opener.response, Trigger::Press)
+            .show(ui, |ui, _| menu_rows(ui, &views))
+            .inner
+            .flatten();
+        let opener = Button::new("Tools")
+            .automation_key("piano.tools")
+            .tooltip("Note tools: they act on the selection, else the time selection, else every note")
+            .show(ui);
+        let shown = Menu::new("Note tools")
+            .rows_key(Some("piano.menu".into()))
+            .opened_by(&opener.response, Trigger::Press)
+            .show(ui, |ui, _| tools_menu(ui, grid, scale));
+        picks.extend(shown.inner.flatten());
+        // The kind of note drawn: one of the two, or plain notes with both off.
+        ToggleButton::new("Slide", Bind::bound(&mut piano.slide))
+            .automation_key("piano.slide")
+            .tooltip("Slide: the notes drawn and painted glide the notes sounding under them to their pitch, and start no sound")
+            .show(ui);
+        ToggleButton::new("Portamento", Bind::bound(&mut piano.porta))
+            .painted("Porta")
+            .automation_key("piano.porta")
+            .tooltip("Portamento: the notes drawn and painted glide in from the note played before them, over the channel's Porta time")
+            .show(ui);
     });
     // Slide and portamento take over from each other: the one switched on turns the other off.
     let piano = &mut app.session.view.piano;
@@ -866,10 +874,8 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui) {
     for pick in picks {
         run(app, pick);
     }
-    for command in std::mem::take(&mut taken.keyed) {
-        grid_command(app, ui.ctx(), command, (channel, app.session.pattern), (step, bar));
-    }
-    taken.run(app);
+    let pattern = app.session.pattern;
+    taken.run_all(app, ui.ctx(), (channel, pattern), (step, bar));
 }
 
 /// What one instance of the roll's command scope took this pass.
@@ -892,6 +898,15 @@ impl Taken {
         for fired in &self.unhandled {
             app.run_fired(fired);
         }
+    }
+
+    /// Runs the cursor's edits on the notes of `channel` in `pattern`, then the rest ([`Taken::run`]):
+    /// for an instance outside the grid, where no pass of the grid's comes between.
+    fn run_all(mut self, app: &mut LoopcraftApp, ctx: &egui::Context, (channel, pattern): (usize, usize), (step, bar): (u32, u32)) {
+        for command in std::mem::take(&mut self.keyed) {
+            grid_command(app, ctx, command, (channel, pattern), (step, bar));
+        }
+        self.run(app);
     }
 }
 
@@ -971,8 +986,8 @@ fn lane_rows(lane: Lane) -> Vec<MenuRow<Pick>> {
 }
 
 /// The piano roll panel's body: the roll with its ruler on the pattern's time axis, in the roll's
-/// command scope.
-pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
+/// command scope. `cx` is the body's instance of that scope, which the strip takes from.
+pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let project = app.session.project.clone();
     let (channel, pattern) = (app.session.channel, app.session.pattern);
     let Some(ch) = project.channels.get(channel) else {
@@ -980,7 +995,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         return;
     };
     // The strip's second row, over the roll.
-    strip(app, ui);
+    strip(app, ui, cx);
     let notes = shown(&project, pattern, ch.id).map_or(&[][..], Vec::as_slice);
     if app.piano.held.stale(&project, |then, now| shown(then, pattern, ch.id) == shown(now, pattern, ch.id)) {
         app.piano.selected.clear();
@@ -1068,7 +1083,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         };
         let mut shown = timeline.show(ui, |ui, _| {
             // The grid's instance of the roll's scope sits inside the time view's own scope, which binds `=` and `-` to
-            // zoom: the inner scope wins them, for Lengthen and Shorten. The tools row is the scope's other instance.
+            // zoom: the inner scope wins them, for Lengthen and Shorten. The panel's body and header are its other instances.
             crate::widgets::built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(<PianoCommand as CommandSet>::SCOPE))
                 .show(ui, |ui, cx| {
             roll_commands(cx, on_grid, (step, bar, grid), &mut taken);
