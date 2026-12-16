@@ -61,6 +61,13 @@ pub(super) fn diag(what: &str) {
     eprintln!("DIAG {test}: {what}");
 }
 
+/// The key that picks the menu row keyed `key` at once: its access letter, as the access tree tells it (L-192).
+pub(super) fn letter_of(rig: &Rig, key: &str) -> String {
+    let tree = rig.tree();
+    let letter = tree.find_key(key).into_iter().find_map(|node| tree.access_key_of(node));
+    letter.map(|letter| letter.to_ascii_uppercase().to_string()).unwrap_or_else(|| panic!("{key} has no access letter"))
+}
+
 /// The answer of the next file dialog the app opens: `path`, as the user would pick it (a save
 /// adds its file type's extension to a name without one).
 pub(super) fn answer(rig: &Rig, path: &std::path::Path) {
@@ -815,10 +822,9 @@ fn journey_6_the_keyboard_alone() {
     rig.key("ArrowLeft");
     chord(&mut rig, "shift", "F10");
     assert_eq!(on(&rig), "rack.2.menu.rename");
-    rig.key("R");
-    rig.key("R");
-    assert_eq!(on(&rig), "rack.2.menu.rotateRight");
-    rig.key("Enter");
+    // A row's own letter picks it at once (L-192): Rotate right's.
+    let letter = letter_of(&rig, "rack.2.menu.rotateRight");
+    rig.key(&letter);
     assert!(!rig.has("rack.2.menu.rotateRight") && steps(&rig, 0, 2) == [1, 3, 5, 7], "{:?} {}", steps(&rig, 0, 2), rig.app().status);
     chord(&mut rig, "ctrl", "Z");
 
@@ -828,8 +834,8 @@ fn journey_6_the_keyboard_alone() {
     assert!(rig.app().session.live.armed, "Shift+R arms Record");
     chord(&mut rig, "shift", "R");
     assert!(!rig.app().session.live.armed);
-    // The menu bar: F10 puts the keyboard on it, the arrows go along it and into a menu, a letter
-    // goes to an entry, Enter chooses it. Options > Step edit, and off again by its key.
+    // The menu bar: F10 puts the keyboard on it, the arrows go along it and into a menu, an entry's
+    // own letter chooses it (L-192). Options > Step edit, and off again by its key.
     rig.key("F10");
     assert_eq!(on(&rig), "menu.file");
     for _ in 0..5 {
@@ -838,13 +844,8 @@ fn journey_6_the_keyboard_alone() {
     assert_eq!(on(&rig), "menu.options");
     rig.key("ArrowDown");
     assert!(rig.has("menu.options.stepEdit") && on(&rig).starts_with("menu.options."), "{}", on(&rig));
-    for _ in 0..4 {
-        if on(&rig) != "menu.options.stepEdit" {
-            rig.key("S");
-        }
-    }
-    assert_eq!(on(&rig), "menu.options.stepEdit");
-    rig.key("Enter");
+    let letter = letter_of(&rig, "menu.options.stepEdit");
+    rig.key(&letter);
     assert!(rig.app().session.record.step_edit && !rig.has("menu.options.stepEdit") && on(&rig) == "menu.options", "{}", on(&rig));
     chord(&mut rig, "ctrl", "E");
     assert!(!rig.app().session.record.step_edit, "Ctrl+E is Step edit");
@@ -852,15 +853,19 @@ fn journey_6_the_keyboard_alone() {
     // riff machine opens from it and closes by Escape.
     rig.key("ArrowRight");
     rig.key("ArrowDown");
-    rig.key("M");
+    for _ in 0..30 {
+        if on(&rig) == "menu.tools.sub.macros" {
+            break;
+        }
+        rig.key("ArrowDown");
+    }
     assert_eq!(on(&rig), "menu.tools.sub.macros");
     rig.key("ArrowRight");
     assert_eq!(on(&rig), "menu.transport.cancelRecording");
     rig.key("Escape");
     assert!(on(&rig) == "menu.tools.sub.macros" && !rig.has("menu.transport.cancelRecording") && rig.has("menu.tools.riffMachine"), "{}", on(&rig));
-    rig.key("R");
-    assert_eq!(on(&rig), "menu.tools.riffMachine");
-    rig.key("Enter");
+    let letter = letter_of(&rig, "menu.tools.riffMachine");
+    rig.key(&letter);
     assert!(rig.app().session.view.composer.riff.is_some(), "{}", rig.app().status);
     rig.key("Escape");
     assert!(rig.app().session.view.composer.riff.is_none());

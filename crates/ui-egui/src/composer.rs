@@ -65,9 +65,11 @@ fn buttons(go: (&'static str, &'static str), leave: (&'static str, &'static str)
 }
 
 /// A generator's settings: labels in their own column at the rows' start, each control filling the column after it,
-/// a column a dialog's width wide (the window takes its size from its content, so the equal cells have room).
+/// a column a dialog's width wide (the window takes its size from its content, so the equal cells have room). Where
+/// the window is held narrower than that (the riff machine's two columns at a large interface scale), the columns
+/// share the room it has.
 fn form(name: &'static str) -> FieldGroup {
-    FieldGroup::new(name).labels(LabelScheme::Inspector).sizing(Sizing::RoleWidth(LeastWidth::Dialog))
+    FieldGroup::new(name).labels(LabelScheme::Inspector).sizing(Sizing::RoleWidthAtMost(LeastWidth::Dialog))
 }
 
 /// The sunken inset a generator's settings stand in, over the window's footer.
