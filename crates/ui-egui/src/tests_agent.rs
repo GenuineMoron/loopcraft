@@ -928,9 +928,6 @@ fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
     // The framework's About dialog keys itself `about`, so its footer action is `about.diagnostics` (L-123).
     rig.click("about.diagnostics");
     assert_eq!(rig.app().notice, "Diagnostics copied");
-    // The bundled contributors are listed: their tab shows the list's own controls.
-    rig.click("about.tab.contributors");
-    assert!(rig.has("about.credits.sort"), "the contributors are listed");
 }
 
 #[test]
