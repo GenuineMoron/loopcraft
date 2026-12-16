@@ -732,7 +732,7 @@ fn journey_14_mixing_in_depth() {
             rig.focused()
         ));
     }
-    let fader = rig.rect("mixer.3.volume").center();
+    let fader = rig.rect("mixer.3.volume.thumb").center();
     rig.drag(fader, fader - vec2(0.0, 3.0));
     let link = mixer(&rig, 1).effects[0].link.clone();
     assert!(matches!(link, Some(Target::InsertVolume { insert: 3 })) && rig.app().session.controllers.linking.is_none(), "{link:?} {}", rig.app().status);
@@ -1184,13 +1184,11 @@ fn journey_17_the_keyboard_alone_from_a_beat_to_an_exported_song() {
     assert_eq!(melody, [(0, 60), (96, 62), (192, 64), (288, 67)], "{}", rig.app().status);
     rig.key("Escape");
 
-    // Arranged with the playlist's cursor: its tab (the one after the piano roll's, which is in front) brought
-    // forward by Enter, the pattern at the start of three bars.
-    walk(&mut rig, "ctrl", "F6", "piano.tool.draw");
-    rig.key("Tab");
-    assert_eq!(on(&rig), "panel.playlist.tab");
-    rig.key("Enter");
-    walk(&mut rig, "", "Tab", "playlist.grid");
+    // Arranged with the playlist's cursor: Ctrl+F6 on to the playlist, covered by the piano roll, brings it
+    // forward onto its first control (L-214); Tab to its tracks (the stop of the cell cursor), the pattern at the
+    // start of three bars.
+    walk(&mut rig, "ctrl", "F6", "playlist.");
+    walk(&mut rig, "", "Tab", "playlist.tracks");
     for _ in 0..3 {
         rig.key("Enter");
         chord(&mut rig, "ctrl", "ArrowRight");

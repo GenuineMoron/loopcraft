@@ -394,7 +394,8 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
         let hint = if clipped { "Peak: this track went over 0 dB and clips; click to reset" } else { "Peak level since the last reset, in dB: click to reset" };
         // A plain figure, without a frame, until the track clips.
         let look = if clipped { Variant::look(Emphasis::Solid, Tone::Bad) } else { Variant::look(Emphasis::Ghost, Tone::Neutral) };
-        let button = Button::new(db(held)).tight().variant(look).automation_key(id("peak")).tooltip(hint).description(format!("Peak {}", db(held)));
+        let button =
+            Button::new(db(held)).tight().variant(look).automation_key(id("peak")).tooltip(hint).description(format!("Peak {}", db(held))).value(db(held));
         if button.show(ui).clicked() {
             desk.act(Act::ClearHeld(i));
         }

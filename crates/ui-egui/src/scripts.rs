@@ -641,7 +641,7 @@ mod tests {
             rig.click(step);
         }
         rig.run("view.mixer", json!({"open": true}));
-        let fader = rig.rect("mixer.2.volume");
+        let fader = rig.rect("mixer.2.volume.thumb");
         rig.drag(fader.center(), fader.center() - vec2(0.0, 24.0));
         let stopped = rig.run("script.stop", json!({}));
         let text = stopped["text"].as_str().unwrap().to_string();

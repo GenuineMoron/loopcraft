@@ -62,7 +62,7 @@ fn a_double_click_does_what_the_hints_promise() {
     let mut rig = rig(session);
 
     // The fader goes to 0 dB.
-    rig.double_click("mixer.1.volume");
+    rig.double_click("mixer.1.volume.thumb");
     let volume = rig.app().session.project.mixer[1].volume;
     assert!((volume - mixer::fader_to_gain(0.8)).abs() < 1e-6 && (volume - 1.0).abs() < 1e-6, "{volume}");
 

@@ -7,7 +7,7 @@
 //! `marker.set`, `marker.remove`, `playlist.tempoChange`, `playlist.editTempo`).
 
 use craft::behavior::EditEvent;
-use craft::timeline::ui::{ClipLane, MarkerEdit, MarkerGestures, MarkerStrip, time_axis};
+use craft::timeline::ui::{ClipLane, MarkerEdit, MarkerGestures, MarkerRow, MarkerStrip, time_axis};
 use craft::timeline::{ClipId, LineInk, MarkerId, TrackId, ValueLineInfo};
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Text};
@@ -52,8 +52,6 @@ pub(crate) fn readout(app: &LoopcraftApp, ui: &mut Ui, project: &Project) {
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     let bars = project.bars();
 
-    flags(app, ui, project, &bars);
-
     // The tempo over the times the view shows, between the lowest and the highest of it, read every few points of
     // the view's zoom.
     let readings: Vec<(craft::time::Tick, f64)> = time_axis(&Env::of(ui).view())
@@ -72,6 +70,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     let line = ValueLineInfo::new(&trace, &[], "playlist.tempo.line").name("Tempo").trace(&trace).ink(LineInk::Accent);
     // The lane's one track names the gap a right-click opens its menu on, and hosts the tempo as the track's line.
     let lane = ClipLane::new(&[]).track(TrackId(0)).tool(None).lines(&no_clip_line, Some(line)).automation_key("playlist.tempo").tooltip(LANE_HINT).show(ui);
+    // The signature flags stand over the lane, in its row: only their tags take presses, so the
+    // lane between them keeps its menu.
+    flags(app, ui, project, &bars, lane.response.rect);
 
     // The lane's menu, at the time it was opened at: the lane holds it while the menu is open.
     let Some((_, Some(at))) = &lane.context_held else { return };
@@ -93,9 +94,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     });
 }
 
-/// The signature flags: the project's own at the start, which only a double click or its menu
-/// changes, then one per signature marker, dragged by bars.
-fn flags(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars: &Bars) {
+/// The signature flags over the lane at `lane`: the project's own at the start, which only a
+/// double click or its menu changes, then one per signature marker, dragged by bars.
+fn flags(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars: &Bars, lane: egui::Rect) {
     // The lane's flags are in the accent, as the line of the tempo they stand on.
     let accent = egui::Color32::from(craft::theme::Srgba::from(Env::of(ui).tokens.color.accent.solid));
     let flag = |id: MarkerId, tick: Tick, name: String| craft::timeline::Marker {
@@ -110,8 +111,14 @@ fn flags(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars: &Bars) {
     let changes = project.markers.iter().enumerate().filter(|(_, m)| m.kind == MarkerKind::Signature);
     let shown: Vec<craft::timeline::Marker> = std::iter::once(own).chain(changes.map(|(i, m)| flag(MarkerId(i as u64), m.tick, m.name.clone()))).collect();
     let targets = markerlane::song_targets(project, Snap::Bar, false);
-    let out =
-        MarkerStrip::new("Time signatures", &shown).gestures(MarkerGestures::Point).marker_keys(FLAGS).fixed(&[OWN]).snap(&targets).tooltip(FLAG_HINT).show(ui);
+    let out = MarkerStrip::new("Time signatures", &shown)
+        .gestures(MarkerGestures::Point)
+        .row(MarkerRow::OverLane)
+        .marker_keys(FLAGS)
+        .fixed(&[OWN])
+        .snap(&targets)
+        .tooltip(FLAG_HINT)
+        .show_at(ui, lane);
     let name_of = |id: MarkerId| shown.iter().find(|m| m.id == id).map(|m| m.name.clone());
     for edit in &out.edits {
         if let MarkerEdit::Open(id) = edit
