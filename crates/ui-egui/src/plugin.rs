@@ -12,17 +12,17 @@
 
 use craft::audio::ui::controls::{ParamCell, ParamControl};
 use craft::behavior::{ColumnWidth, SelectionChange, keyed};
+use craft::theme::Variant;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Gap, Pad, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger};
-use craft::ui::controls::disclosure::Disclosure;
 use craft::ui::display::{Divider, Elide, Picture, PictureSize, Shade, Text};
 use craft::ui::layout::{CellAlign, GridFit, RowAlign, empty_cell};
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
-use craft::ui::primitives::{HAlign, PaintShape, StrokeWidth};
+use craft::ui::primitives::{PaintShape, StrokeWidth};
 use craft::ui::runtime::env::Label;
 use craft::ui::style::{SurfaceKind, TypeRole};
 use craft::ui::tabs::{Tab, TabKind, TabStrip, TabWidth};
@@ -30,6 +30,7 @@ use egui::{CornerRadius, Rect, Response, Ui, pos2, vec2};
 use loopcraft_project::{ChannelSettings, Hosted, ParamDesc, Plugin, PluginKind, Project, envelope_controller, loudness, parametric_eq as peq, tuner};
 use serde_json::{Value, json};
 
+use crate::glyphs::Icon;
 use crate::{LoopcraftApp, PluginTarget, gesture, mixer, pads, plots, widgets};
 use loopcraft_engine::userpresets;
 
@@ -202,17 +203,25 @@ fn grid(shape: &[usize], columns: usize, count: usize) -> Vec<(usize, usize)> {
 fn presets(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, tag: &str) {
     let kind = plugin.kind;
     let factory: Vec<&'static str> = loopcraft_engine::presets::of(kind).map(|preset| preset.name).collect();
-    let button = Button::new("Presets")
-        .automation_key(format!("{tag}.presets"))
-        .popup(PopupKind::Menu)
-        .align(HAlign::Start)
-        .sizing(Sizing::FillWidth)
-        .tooltip("Presets: click to choose one, or to save these settings as your own")
-        .show(ui);
+    let count = factory.len() + userpresets::of(kind).len();
+    // A bar across the window: what it is at the start, how many there are to choose from at the end.
+    let mut opener = None;
+    header_bar(ui, "PRESETS", |ui| {
+        let button = Button::new("Presets")
+            .painted(format!("{count} to choose from"))
+            .trailing_icon(Icon::Down.id())
+            .automation_key(format!("{tag}.presets"))
+            .popup(PopupKind::Menu)
+            .variant(Variant::GHOST)
+            .tooltip("Presets: click to choose one, or to save these settings as your own")
+            .show(ui);
+        opener = Some(button.response);
+    });
+    let Some(opener) = opener else { return };
     // What was picked: a preset to load, or one of the user's to rename or delete, or to save one.
     let (mut chosen, mut renamed, mut deleted, mut save) = (None::<String>, None::<String>, None::<String>, false);
     let menu = format!("{tag}.presets.menu");
-    let _ = Menu::new("Presets").automation_key(menu.clone()).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
+    let _ = Menu::new("Presets").automation_key(menu.clone()).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
         for name in &factory {
             if MenuItem::new(*name).automation_key(format!("{menu}.{}", widgets::menu_id(name))).show(ui).ran {
                 chosen = Some(name.to_string());
@@ -285,17 +294,38 @@ fn link_row(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, (insert, slo
         None => Text::new("Nothing yet").shade(Shade::Muted),
     };
     let mut what = Some(what);
-    let _ = widgets::built_apart(|| Row::new().fill_width().align(RowAlign::Start)).show(ui, |ui, _| {
-        let button =
-            Button::new("Link to…").automation_key(format!("{tag}.link")).tooltip("Link to…: click, then move a knob or fader. Right-click unlinks").show(ui);
-        if button.clicked() {
-            app.exec("mixer.linkEffect", json!({"insert": insert, "slot": slot, "learn": !waiting}));
-        } else if button.context {
-            app.exec("mixer.linkEffect", json!({"insert": insert, "slot": slot, "clear": true}));
-        }
-        if let Some(what) = what.take() {
-            what.elide(Elide::End).show(ui);
-        }
+    // A bar across the window: the key at the start, what it drives at the end.
+    let _ = widgets::built_apart(|| Stack::new().surface(SurfaceKind::Raised).fill_width()).show(ui, |ui, _| {
+        let _ = widgets::built_apart(|| Row::new().fill_width().align(RowAlign::SpaceBetween)).show(ui, |ui, _| {
+            let button = Button::new("Link to…")
+                .painted("LINK TO…")
+                .automation_key(format!("{tag}.link"))
+                .variant(Variant::GHOST)
+                .tooltip("Link to…: click, then move a knob or fader. Right-click unlinks")
+                .show(ui);
+            if button.clicked() {
+                app.exec("mixer.linkEffect", json!({"insert": insert, "slot": slot, "learn": !waiting}));
+            } else if button.context {
+                app.exec("mixer.linkEffect", json!({"insert": insert, "slot": slot, "clear": true}));
+            }
+            if let Some(what) = what.take() {
+                what.show(ui);
+            }
+        });
+    });
+}
+
+/// A bar across the window, on the raised surface: `caption` in small capitals at the start, then what `end` shows at
+/// the end (the control the bar opens).
+fn header_bar(ui: &mut Ui, caption: &'static str, end: impl FnOnce(&mut Ui)) {
+    let mut end = Some(end);
+    let _ = widgets::built_apart(|| Stack::new().surface(SurfaceKind::Raised).fill_width()).show(ui, |ui, _| {
+        let _ = widgets::built_apart(|| Row::new().fill_width().align(RowAlign::SpaceBetween)).show(ui, |ui, _| {
+            Text::new(caption).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            if let Some(end) = end.take() {
+                end(ui);
+            }
+        });
     });
 }
 
@@ -318,7 +348,7 @@ fn parameters(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Pl
     };
     if !pages.is_empty() {
         let order: Vec<usize> = (0..pages.len()).collect();
-        let strip = TabStrip::new("Pages").kind(TabKind::Text).width(TabWidth::Even).shown(page).show_items(ui, &keyed(&order, |n| *n), &mut |n, _| {
+        let strip = TabStrip::new("Pages").kind(TabKind::Filled).width(TabWidth::Even).shown(page).show_items(ui, &keyed(&order, |n| *n), &mut |n, _| {
             let name = pages.get(*n).map_or("", |(name, _)| *name);
             Tab::new(name).automation_key(format!("{tag}.page.{}", name.to_lowercase())).tooltip(format!("{name}: show these settings"))
         });
@@ -509,17 +539,21 @@ fn channel_settings(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, inde
         (true, true) => "Hide".to_string(),
         (true, false) => "Polyphony, cut, arpeggio, echo, time, tuning".to_string(),
     };
-    let _ = widgets::built_apart(|| Row::new().fill_width().align(RowAlign::Start)).show(ui, |ui, _| {
-        let edit = Disclosure::new(Bind::given(open))
-            .label("Channel settings")
-            .automation_key(format!("{tag}.channel"))
-            .tooltip("Channel settings: polyphony, cut groups, arpeggiator, echoes, timing, tuning and levels. Click to show or hide")
-            .show(ui);
-        if edit.events.committed().is_some() {
-            app.exec("view.channelSettings", json!({}));
-        }
-        Text::new("Channel").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-        Text::new(summary.clone()).elide(Elide::End).show(ui);
+    // A bar across the foot of the window, which shows or hides them: its name at the start, what is in there at the end.
+    let _ = widgets::built_apart(|| Stack::new().surface(SurfaceKind::Raised).fill_width()).show(ui, |ui, _| {
+        let _ = widgets::built_apart(|| Row::new().fill_width().align(RowAlign::SpaceBetween)).show(ui, |ui, _| {
+            let edit = Button::new("Channel settings")
+                .painted("CHANNEL")
+                .expanded(open)
+                .automation_key(format!("{tag}.channel"))
+                .variant(Variant::GHOST)
+                .tooltip("Channel settings: polyphony, cut groups, arpeggiator, echoes, timing, tuning and levels. Click to show or hide")
+                .show(ui);
+            if edit.clicked() {
+                app.exec("view.channelSettings", json!({}));
+            }
+            Text::new(summary.clone()).elide(Elide::End).show(ui);
+        });
     });
     if !open {
         return;
