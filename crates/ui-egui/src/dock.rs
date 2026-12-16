@@ -704,7 +704,9 @@ impl PanelSpecs<Panel> for Specs {
         let title = self.titles.iter().find(|(titled, _)| titled == panel).map_or_else(String::new, |(_, title)| title.clone());
         match panel {
             Panel::Browser => browser::spec(),
-            Panel::Playlist | Panel::PianoRoll => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(LEFT_RESERVE, 0.0))),
+            Panel::Playlist => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(LEFT_RESERVE, 0.0))),
+            // The roll's keys act from every control of its panel, the header's tools included (L-213).
+            Panel::PianoRoll => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(LEFT_RESERVE, 0.0))).command_scope(Some(piano::SCOPE)),
             Panel::Rack | Panel::Mixer => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(SIDE_LEAST, 0.0))),
             Panel::Plugin(_) => PanelSpec::new(title).float_fits_content(),
         }
@@ -721,7 +723,7 @@ struct Bodies<'a> {
 }
 
 impl DockPanels<Panel> for Bodies<'_> {
-    fn body(&mut self, panel: &Panel, ui: &mut Ui, _: &mut BodyCx<'_>) {
+    fn body(&mut self, panel: &Panel, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let app = &mut *self.app;
         #[cfg(test)]
         crate::tests_stack::diag_probe(match panel {
@@ -735,7 +737,7 @@ impl DockPanels<Panel> for Bodies<'_> {
         match *panel {
             Panel::Playlist => shown_apart(ui, &mut |ui| playlist::show(app, ui)),
             Panel::PianoRoll => {
-                shown_apart(ui, &mut |ui| piano::show(app, ui));
+                shown_apart(ui, &mut |ui| piano::show(app, ui, cx));
                 // What the roll did to the notes itself, it has brought its selection in line with.
                 app.piano.held.keep(&app.session.project);
             }
@@ -756,13 +758,15 @@ impl DockPanels<Panel> for Bodies<'_> {
         }
     }
 
-    fn group_header(&mut self, panels: &[Panel], active: usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
+    /// A panel whose spec names a command scope has its header shown as an instance of the scope:
+    /// what is fired at it reaches `cx`, which the panel's tools take from.
+    fn group_header(&mut self, panels: &[Panel], active: usize, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         #[cfg(test)]
         crate::tests_stack::diag_probe("dock group header");
         let app = &mut *self.app;
         match panels.get(active) {
             Some(Panel::Playlist) => shown_apart(ui, &mut |ui| playlist::tools(app, ui)),
-            Some(Panel::PianoRoll) => shown_apart(ui, &mut |ui| piano::tools(app, ui)),
+            Some(Panel::PianoRoll) => shown_apart(ui, &mut |ui| piano::tools(app, ui, cx)),
             Some(Panel::Rack) => shown_apart(ui, &mut |ui| rack::tools(app, ui)),
             _ => {}
         }
