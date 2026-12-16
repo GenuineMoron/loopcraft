@@ -15,7 +15,9 @@ use craft::ui::dialog::{
     CloseAnswer, CloseScope, DialogId, DialogResult, DialogStack, HostedUnsavedChangesDialog, PromptChoice, RecoveredDocument, RecoveryAnswer, RecoveryDialog,
     StackDialog, StandardPrompt, UnsavedChangesDialog, dialog_id,
 };
-use craft::ui::patterns::form_dialogs::{AboutColumn, AboutInfo, AboutLayout, AboutLink, Contributor, Credits, FormDialog, HostedAbout, ModelCredit};
+use craft::ui::patterns::form_dialogs::{
+    AboutColumn, AboutInfo, AboutLayout, AboutLink, AboutPages, Contributor, Credits, FormDialog, HostedAbout, ModelCredit,
+};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
@@ -351,8 +353,9 @@ fn sync_about(app: &mut LoopcraftApp) {
         let diagnostics = FooterButton::new("Copy diagnostics", DialogRole::Other)
             .key("diagnostics")
             .tooltip("Copies the version, the system and the state of the audio engine, for a bug report");
-        // Production's About is one centred column: the name, the version, the blurb, the links one to a line, the licence.
-        let about = HostedAbout::new(info, credits()).layout(AboutLayout::Column).column(AboutColumn::Centred);
+        // Production's About is one page, one centred column: the name, the version, the blurb, the links one to a
+        // line, the licence.
+        let about = HostedAbout::new(info, credits()).layout(AboutLayout::Column).column(AboutColumn::Centred).pages(AboutPages::Single);
         app.dialogs.open(about.modeless().action(diagnostics));
     } else if !app.session.view.about
         && open

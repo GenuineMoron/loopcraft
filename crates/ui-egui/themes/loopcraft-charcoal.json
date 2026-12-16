@@ -43,6 +43,7 @@
     "text.on_strong": "#160a30",
     "data.key_white": "#e8ecf1",
     "data.key_black": "#2c323d",
+    "data.playhead": "#ff9654",
     "text.muted": "#a6aebd",
     "text.normal": "#e4e9f1"
   },

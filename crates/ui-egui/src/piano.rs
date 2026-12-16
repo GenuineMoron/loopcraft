@@ -21,7 +21,7 @@ use craft::behavior::geometry::SnapSuspend;
 use craft::behavior::{EditEvent, EditEvents, SelectionChange};
 use craft::keymap::Mods;
 use craft::time::{Tick, TimeRange};
-use craft::timeline::ui::{RangeGrab, RulerSpan, TimeAxis, TimeKeys, TimeMark, TimeMarkLook, TimelineRuler, TimelineView, time_axis};
+use craft::timeline::ui::{RangeGrab, RulerLook, RulerSpan, TimeAxis, TimeKeys, TimeMark, TimeMarkLook, TimelineRuler, TimelineView, time_axis};
 use craft::timeline::{FollowMode, SnapTargets, TimeDivisions, TimeView, snap_floor};
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, ToggleButton};
@@ -1073,6 +1073,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 .show(ui, |ui, cx| {
             roll_commands(cx, on_grid, (step, bar, grid), &mut taken);
             let ruler = TimelineRuler::new("Ruler", Bind::given(playhead))
+                .look(RulerLook::Music)
                 .automation_key("piano.ruler")
                 .tooltip("Ruler: click to place the step-edit cursor, drag to select a stretch of time for the note tools and Select all. The flag marks the pattern's end")
                 .sweeps(&sweeps)

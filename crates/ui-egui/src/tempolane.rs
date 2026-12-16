@@ -8,7 +8,7 @@
 
 use craft::behavior::EditEvent;
 use craft::timeline::ui::{ClipLane, MarkerEdit, MarkerGestures, MarkerStrip, time_axis};
-use craft::timeline::{ClipId, MarkerId, TrackId, ValueLineInfo};
+use craft::timeline::{ClipId, LineInk, MarkerId, TrackId, ValueLineInfo};
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Text};
 use craft::ui::menu::{Menu, MenuItem};
@@ -69,7 +69,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     let (low, high) = readings.iter().fold((f64::MAX, f64::MIN), |(low, high), (_, bpm)| (low.min(*bpm), high.max(*bpm)));
     let position = |bpm: f64| if high - low < 1e-6 { 0.5 } else { ((bpm - low) / (high - low)) as f32 };
     let trace: Vec<(craft::time::Tick, f32)> = readings.iter().map(|(at, bpm)| (*at, position(*bpm))).collect();
-    let line = ValueLineInfo::new(&trace, &[], "playlist.tempo.line").name("Tempo").trace(&trace);
+    let line = ValueLineInfo::new(&trace, &[], "playlist.tempo.line").name("Tempo").trace(&trace).ink(LineInk::Accent);
     // The lane's one track names the gap a right-click opens its menu on, and hosts the tempo as the track's line.
     let lane = ClipLane::new(&[]).track(TrackId(0)).tool(None).lines(&no_clip_line, Some(line)).automation_key("playlist.tempo").tooltip(LANE_HINT).show(ui);
 

@@ -53,6 +53,7 @@
     "text.on_strong": "#0e041e",
     "data.key_white": "#fcfcfd",
     "data.key_black": "#3a404c",
+    "data.playhead": "#bc4e12",
     "text.muted": "#545c6a",
     "text.normal": "#1b1f27"
   },
@@ -73,6 +74,7 @@
     "text.on_strong": "#160a30",
     "data.key_white": "#dce1e8",
     "data.key_black": "#1e222a",
+    "data.playhead": "#ff9654",
     "text.muted": "#969faf",
     "text.normal": "#e4e9f1"
   },
