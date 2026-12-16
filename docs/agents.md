@@ -339,7 +339,8 @@ again. A request that was taken on may take up to 30 s to answer. The headless M
   the cursor (`tick`, `track`), with tracks numbered from zero. Omit `clips` to edit the clips
   under the cursor, or supply a nonempty list of clip indexes. A null selection is rejected.
   Moves and trims take a grid `step` in ticks and return the new cursor position. `engine.commands` gives their `scope`,
-  `playlist.grid`: their shortcuts work only there, and `options.shortcut` takes a combination
+  `playlist.grid`: their shortcuts work only while the playlist's tracks (`playlist.tracks`)
+  have the keyboard, and `options.shortcut` takes a combination
   only from a command of the same scope.
 - The performance monitor's read-outs are controls of their own: `performance.load`,
   `performance.peak`, `performance.voices`, `performance.output`, `performance.contended` and

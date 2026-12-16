@@ -198,12 +198,17 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
     match edit {
         ValueLineEdit::MoveKey { to, position, index, .. } => match host {
             // The point held goes under the pointer and the rest of the selection with it.
-            LineHost::Editor { tool: Tool::Select, selected } => {
+            LineHost::Editor { tool: Tool::Select, selected } if !(app.session.view.automation.slide && selected.len() == 1) => {
                 let Some(point) = selected.get(*index).and_then(|i| points.get(*i)) else { return };
                 let (dtick, dvalue) = (i64::from(at(*to)) - i64::from(point.tick), position - point.value);
                 if (dtick, dvalue) != (0, 0.0) {
                     app.exec("automation.movePoints", merged(json!({"automation": automation, "dtick": dtick, "dvalue": dvalue}), &drag));
                 }
+            }
+            // With Slide on, a lone point held moves as one point does, and automation.point takes the later ones along.
+            LineHost::Editor { tool: Tool::Select, selected } => {
+                let Some(&point) = selected.get(*index) else { return };
+                app.exec("automation.point", merged(json!({"automation": automation, "index": point, "tick": at(*to), "value": position}), &drag));
             }
             _ => {
                 let params = json!({"automation": automation, "index": index, "tick": at(*to), "value": position});
