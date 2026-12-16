@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use craft::audio::ui::controls::Fader;
 use craft::audio::ui::meter::{ChannelLevel, MeterBridge, MeterLook, MeterZones};
 use craft::audio::ui::mixer::{ChannelStrip, NameTurn, RouteKind, StripLayout, StripRoute, StripRow, StripWidth, fader_meter};
-use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, DropOperation, EditEvent, IconId, ItemSource};
+use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, DropOperation, EditEvent, IconId, ItemSource, NavShape, Roving};
 use craft::theme::Variant;
 use craft::theme::variant::{Emphasis, Tone};
 use craft::ui::buttons::{Button, IconButton};
@@ -301,11 +301,17 @@ fn routes_of(project: &Project, from: usize) -> Vec<StripRoute> {
 /// The strip row, scrolling insert `reveal` into view: whether it is still on its way there.
 fn strips(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>) -> bool {
     let ids: Vec<u64> = (0..desk.project.mixer.len()).map(strip_id).collect();
-    let mut row = StripRow::new("Mixer").automation_key("mixer").fixed(1).routes(routes_of(desk.project, desk.selected));
-    if let Some(selected) = reveal {
-        row = row.reveal(strip_id(selected));
-    }
-    row.show(ui, &ids, |ui, i| strip(ui, desk, i)).revealing
+    let mut revealing = false;
+    // The strips are one spatial group (L-234): Left and Right go to the same control of the strip beside, while a
+    // fader keeps Up and Down.
+    widgets::built_apart(|| Stack::new().sizing(Sizing::Fill).roving(Roving::new(NavShape::Spatial))).show(ui, |ui, _| {
+        let mut row = StripRow::new("Mixer").automation_key("mixer").fixed(1).routes(routes_of(desk.project, desk.selected));
+        if let Some(selected) = reveal {
+            row = row.reveal(strip_id(selected));
+        }
+        revealing = row.show(ui, &ids, |ui, i| strip(ui, desk, i)).revealing;
+    });
+    revealing
 }
 
 /// A drop of the browser's payload on a strip: an effect joins the track's chain. The target

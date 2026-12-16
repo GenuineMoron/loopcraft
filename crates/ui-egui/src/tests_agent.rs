@@ -1116,16 +1116,17 @@ fn released(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
 }
 
 /// Guards the piano roll's end of the window system's clipboard gestures (Ctrl/Cmd+C, X and V
-/// arrive as copy, cut and paste, their presses lost): a copy and a paste over the grid paste the
-/// copied notes, a paste with only an image on the clipboard pastes them too, once, and a cut
-/// takes the pasted notes, which the paste selected. (Which editor a gesture reaches, and that a
-/// key let go of alone stands for nothing, are the framework's.)
+/// arrive as copy, cut and paste, their presses lost): with the grid focused, a copy and a paste
+/// paste the copied notes, a paste with only an image on the clipboard pastes them too, once, and
+/// a cut takes the pasted notes, which the paste selected. (That a gesture goes to the focused
+/// editor (L-235), and that a key let go of alone stands for nothing, are the framework's.)
 #[test]
 fn the_window_systems_copy_and_paste_copy_and_paste_notes() {
     use egui::{Event, Key, Modifiers};
     let (mut rig, grid) = clipboard_rig();
     let count = |rig: &Rig| notes(rig).len();
     let cmd = Modifiers::COMMAND;
+    rig.send("ui.focus", json!({"id": "piano"}));
     native(&mut rig, vec![Event::PointerMoved(grid)]);
     native(&mut rig, vec![Event::ModifiersChanged(cmd), Event::Copy, released(Key::C, cmd)]);
     native(&mut rig, vec![Event::Paste(crate::CLIPBOARD_TEXT.into()), released(Key::V, cmd)]);
@@ -1137,8 +1138,9 @@ fn the_window_systems_copy_and_paste_copy_and_paste_notes() {
     assert_eq!(count(&rig), 4, "the pasted notes, selected, were cut");
 }
 
-/// Guards the audio editor's end of two gestures in one batch: a cut and a paste over the wave
-/// are both done, in that order, each one edit: the selection goes, and comes back at the cursor.
+/// Guards the audio editor's end of two gestures in one batch: with the editor focused, a cut and
+/// a paste are both done, in that order, each one edit: the selection goes, and comes back at the
+/// cursor.
 #[test]
 fn a_cut_and_a_paste_in_a_batch_both_edit_the_audio() {
     use egui::{Event, Key, Modifiers};
@@ -1152,6 +1154,7 @@ fn a_cut_and_a_paste_in_a_batch_both_edit_the_audio() {
     rig.frames(3);
     rig.h.state_mut().session.view.audio_editor.selection = Some((2000, 6000));
     let wave = rig.rect("audioedit.wave").center();
+    rig.send("ui.focus", json!({"id": "audioedit.play"}));
     native(&mut rig, vec![Event::PointerMoved(wave)]);
     let cmd = Modifiers::COMMAND;
     let batch = vec![
@@ -1188,15 +1191,17 @@ fn clip_and_notes() -> (Rig, egui::Pos2, egui::Pos2) {
     (rig, clip.center(), piano.center())
 }
 
-/// Guards the playlist's end of a cut gesture: a cut over the selected clip cuts it, as one undo
-/// step, and leaves the piano roll's notes alone, though the pointer moved onto the piano roll in
-/// the same batch. (The other orders of pointer and gesture are the framework's trial.)
+/// Guards the playlist's end of a cut gesture: with the playlist's tracks focused, a cut cuts the
+/// selected clip, as one undo step, and leaves the piano roll's notes alone, though the pointer
+/// moved onto the piano roll in the same batch: a clipboard gesture goes to the focused editor
+/// (L-235). (The other orders of pointer and gesture are the framework's trial.)
 #[test]
-fn a_cut_goes_to_the_editor_it_came_over() {
+fn a_cut_goes_to_the_focused_editor() {
     use egui::{Event, Key, Modifiers};
     let cmd = Modifiers::COMMAND;
     let (mut rig, over, piano) = clip_and_notes();
     let notes = rig.app().session.project.patterns[0].notes.clone();
+    rig.send("ui.focus", json!({"id": "playlist.tracks"}));
     native(&mut rig, vec![Event::PointerMoved(over)]);
     let undo = rig.app().session.history().0.len();
     let batch = vec![Event::ModifiersChanged(cmd), Event::Cut, released(Key::X, cmd), Event::PointerMoved(piano), Event::ModifiersChanged(Modifiers::NONE)];

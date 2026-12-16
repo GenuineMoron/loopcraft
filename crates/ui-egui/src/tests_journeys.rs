@@ -835,7 +835,9 @@ fn journey_6_the_keyboard_alone() {
     chord(&mut rig, "shift", "R");
     assert!(!rig.app().session.live.armed);
     // The menu bar: F10 puts the keyboard on it, the arrows go along it and into a menu, an entry's
-    // own letter chooses it (L-192). Options > Step edit, and off again by its key.
+    // own letter chooses it (L-192). Options > Step edit, and off again by its key. The pick gives the keyboard
+    // back to the control that held it before the menu bar took it (L-230).
+    let before = on(&rig);
     rig.key("F10");
     assert_eq!(on(&rig), "menu.file");
     for _ in 0..5 {
@@ -846,12 +848,16 @@ fn journey_6_the_keyboard_alone() {
     assert!(rig.has("menu.options.stepEdit") && on(&rig).starts_with("menu.options."), "{}", on(&rig));
     let letter = letter_of(&rig, "menu.options.stepEdit");
     rig.key(&letter);
-    assert!(rig.app().session.record.step_edit && !rig.has("menu.options.stepEdit") && on(&rig) == "menu.options", "{}", on(&rig));
+    assert!(rig.app().session.record.step_edit && !rig.has("menu.options.stepEdit") && on(&rig) == before, "{} after, {before} before", on(&rig));
     chord(&mut rig, "ctrl", "E");
     assert!(!rig.app().session.record.step_edit, "Ctrl+E is Step edit");
-    // Tools is the next menu: its Macros are a submenu (Right goes in, Escape comes out), and the
+    // Tools is the menu after Options: its Macros are a submenu (Right goes in, Escape comes out), and the
     // riff machine opens from it and closes by Escape.
-    rig.key("ArrowRight");
+    rig.key("F10");
+    for _ in 0..6 {
+        rig.key("ArrowRight");
+    }
+    assert_eq!(on(&rig), "menu.tools");
     rig.key("ArrowDown");
     for _ in 0..30 {
         if on(&rig) == "menu.tools.sub.macros" {
