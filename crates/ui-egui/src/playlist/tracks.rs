@@ -13,8 +13,8 @@ use egui::Ui;
 use loopcraft_project::{Project, TRACK_HEIGHTS};
 use serde_json::{Value, json};
 
-use super::{GroupMenu, TrackMenu};
 use super::strip::title;
+use super::{GroupMenu, TrackMenu};
 use crate::{LoopcraftApp, gesture, grid, widgets};
 
 /// The first stack key of the groups' header rows: group `id`'s header row is `GROUP_KEYS + id`, a
@@ -127,7 +127,11 @@ pub(super) fn rows(project: &Project, armed: Option<usize>) -> TrackRows {
     let actions = (0..project.tracks.len())
         .map(|i| {
             [
-                TrackAction::new(ActionId::new("more"), "more", "Track menu: rename, colour, mute, solo, lock, freeze, height, mixer track, insert, delete, move, group"),
+                TrackAction::new(
+                    ActionId::new("more"),
+                    "more",
+                    "Track menu: rename, colour, mute, solo, lock, freeze, height, mixer track, insert, delete, move, group",
+                ),
                 TrackAction::new(
                     ActionId::new("arm"),
                     "circle_filled",
@@ -143,8 +147,7 @@ pub(super) fn rows(project: &Project, armed: Option<usize>) -> TrackRows {
         .track_groups
         .iter()
         .filter_map(|group| {
-            let tracks: Vec<TrackId> =
-                project.tracks.iter().enumerate().filter(|(_, track)| track.group == group.id).map(|(i, _)| TrackId(i as u64)).collect();
+            let tracks: Vec<TrackId> = project.tracks.iter().enumerate().filter(|(_, track)| track.group == group.id).map(|(i, _)| TrackId(i as u64)).collect();
             if tracks.is_empty() {
                 return None;
             }
