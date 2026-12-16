@@ -32,6 +32,7 @@ use loopcraft_project::{AutomationClip, ClipSource, LFO_BEATS, LFO_HZ_RANGE, Lfo
 use serde_json::{Value, json};
 
 use crate::autocurve::{self, LineHost};
+use crate::glyphs::Icon;
 use crate::grid::{self, MusicGrid};
 use crate::widgets::tool_window;
 use crate::{LoopcraftApp, gesture};
@@ -293,6 +294,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
                 app.exec("automation.edit", json!({"tolerance": tolerance}));
             }
             let scale = Button::new("Scale levels")
+                .trailing_icon(Icon::Down.id())
                 .popup(PopupKind::Menu)
                 .automation_key("autoedit.scale")
                 .tooltip("Scale levels: makes the curve's swings about its middle larger or smaller")

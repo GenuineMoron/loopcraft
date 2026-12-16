@@ -10,9 +10,9 @@
 
 use craft::audio::ui::pads::{Pad, PadEvent, PadGrid, PadOrder, pad_key};
 use craft::behavior::{Selection, keyed};
-use craft::ui::contract::{Bind, CollectionEvent, DropAt, DropKind, DropPlace, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, CollectionEvent, DropAt, DropKind, DropPlace, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::Divider;
-use craft::ui::layout_components::Stack;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
 use egui::Ui;
 use loopcraft_project::{ClipSource, ParamDesc, Plugin, PluginKind, Project, STEP, drum_pads as dp};
@@ -98,9 +98,10 @@ pub(crate) fn section(app: &mut LoopcraftApp, ui: &mut Ui, channel: usize, plugi
     let project = app.session.project.clone();
     let Some(id) = project.channels.get(channel).map(|c| c.id) else { return };
     let lit = sounding(app, &project, channel, id);
-    Stack::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
-        bank(app, ui, (channel, id), plugin, tag, lit);
-        plots::pad_well(app, ui, Place::Channel(channel), plugin, tag);
+    // The pads at the start and the sample of the pad they show beside them, sharing the row.
+    Row::new().fill_width().show(ui, |ui, _| {
+        Stack::new().fill().show(ui, |ui, _| bank(app, ui, (channel, id), plugin, tag, lit));
+        Stack::new().fill().show(ui, |ui, _| plots::pad_well(app, ui, Place::Channel(channel), plugin, tag));
     });
 }
 

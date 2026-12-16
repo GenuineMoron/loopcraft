@@ -20,11 +20,12 @@ use craft::timeline::ui::{RegionLook, TimelineView, WaveData, WaveGrip, WaveRegi
 use craft::timeline::{Tick, TimeFormat, TimeRange, TimeView};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, LeastHeight, Props as _, Show as _, ShowContainer as _, Sizing};
-use craft::ui::display::{Elide, Shade, Text};
-use craft::ui::layout_components::Row;
+use craft::ui::display::{Elide, Text};
+use craft::ui::layout::RowAlign;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::derived::derived;
-use craft::ui::style::TypeRole;
+use craft::ui::style::{SurfaceKind, TextInk, TypeRole};
 use egui::{Rect, Shape, Stroke, Ui, pos2};
 use loopcraft_dsp::{AudioBuffer, gain_to_db};
 use loopcraft_project::{Plugin, PluginKind, analyser, drum_pads as dp, parametric_eq as peq, sampler, soundfont};
@@ -211,7 +212,8 @@ pub(crate) fn spectrum(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, plugi
         .automation_key(format!("{tag}.spectrum"))
         .kind(PlotKind::Editor)
         .y_step(20.0)
-        .curve(PlotCurve::new(move |hz| loudest_near(&db, bin_hz, hz), changed))
+        // Silence, and what is not measured yet, lies on the floor.
+        .curve(PlotCurve::new(move |hz| Some(loudest_near(&db, bin_hz, hz).unwrap_or(-range).max(-range)), changed))
         .show(ui);
     // The display falls back after the sound has stopped: keep drawing until it is down.
     if sounding {
@@ -352,23 +354,31 @@ fn header(app: &mut LoopcraftApp, ui: &mut Ui, well: &Well<'_>, found: bool) {
     };
     let title = well.number.map_or_else(|| title.clone(), |pad| format!("{}  {title}", pad + 1));
     let (mut load, mut edit) = (false, false);
-    Row::new().fill_width().show(ui, |ui, _| {
-        load = Button::new(title.clone())
-            .automation_key(format!("{}.sample", well.key))
-            .variant(Variant::look(Emphasis::Ghost, Tone::Accent))
-            .tooltip(well.hint)
-            .show(ui)
-            .clicks
-            > 0;
-        if found && well.edit.is_some() {
-            edit = Button::new("Edit")
-                .automation_key(format!("{}.edit", well.key))
-                .tooltip("Open the sample in the audio editor: trim, fade, reverse, normalise…")
-                .show(ui)
-                .clicks
-                > 0;
-        }
-    });
+    let key = format!("{}.sample", well.key);
+    if found {
+        // The file's name at the start, `Edit` at the end.
+        Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+            load =
+                Button::new(title.clone()).automation_key(key.clone()).variant(Variant::look(Emphasis::Ghost, Tone::Accent)).tooltip(well.hint).show(ui).clicks
+                    > 0;
+            if well.edit.is_some() {
+                edit = Button::new("Edit")
+                    .automation_key(format!("{}.edit", well.key))
+                    .tooltip("Open the sample in the audio editor: trim, fade, reverse, normalise…")
+                    .show(ui)
+                    .clicks
+                    > 0;
+            }
+        });
+    } else {
+        // No sample to show: the well holds what a click on it does, once, in its middle.
+        let _ = Stack::new().surface(SurfaceKind::Well).fill_width().show(ui, |ui, _| {
+            Row::new().fill_width().least_height(LeastHeight::Points(SAMPLE_WELL_HEIGHT)).align(RowAlign::Center).show(ui, |ui, _| {
+                let hint = Button::new(title.clone()).automation_key(key.clone()).variant(Variant::GHOST).ink(TextInk::Muted).tooltip(well.hint);
+                load = hint.show(ui).clicks > 0;
+            })
+        });
+    }
     if load {
         let then =
             if well.field == "path" { Then::Run(well.load.0, well.load.1.clone(), false) } else { Then::Set(well.load.0, well.load.1.clone(), well.field) };
@@ -380,12 +390,9 @@ fn header(app: &mut LoopcraftApp, ui: &mut Ui, well: &Well<'_>, found: bool) {
 }
 
 /// The well's waveform: a display-only strip fitted to the sample, its regions, marks and grips; each grip's drag sets
-/// its parameter, one undo step a press. Nothing while there is no sample.
+/// its parameter, one undo step a press. Nothing while there is no sample: the header's empty well says so.
 fn strip(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, buf: Option<&Arc<AudioBuffer>>, well: &Well<'_>) {
-    let Some(buf) = buf else {
-        Text::new(if well.file.is_empty() { well.hint } else { "Sample not found" }).shade(Shade::Muted).show(ui);
-        return;
-    };
+    let Some(buf) = buf else { return };
     let secs = seconds(buf).max(1e-3);
     let width = ui.available_width().max(1.0);
     let sample = (well.file, app.session.sample_revision(well.file));
