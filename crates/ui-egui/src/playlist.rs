@@ -18,8 +18,9 @@ use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::cell_cursor::{self, CellMove};
 use craft::timeline::ui::stack::{LANE, Tracks};
 use craft::timeline::ui::{
-    AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, DropPreview, FadeSnap, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerSpan, TimeKeys,
-    TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView, TimelineWords, TopStrip, TrackRow, TrackStack, ValueTool,
+    AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, DropPreview, FadeSnap, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerLook, RulerSpan,
+    TimeBand, TimeBandLook, TimeKeys, TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView, TimelineWords,
+    TopStrip, TrackRow, TrackStack, ValueTool,
 };
 use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
 use craft::ui::contract::overlay::Anchor;
@@ -394,6 +395,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let time = app.session.view.arrange.time;
     let in_out = time.map_or((None, None), |(from, to)| (Some(at(from)), Some(at(to) - at(1))));
     let loop_range = app.session.loop_range.map(|(from, to)| TimeRange::from_bounds(at(from), at(to)));
+    // The loop and the time selection shade the lanes under the ruler's own bands.
+    let bands: Vec<TimeBand> = loop_range
+        .map(|range| TimeBand::new(range, TimeBandLook::Loop))
+        .into_iter()
+        .chain(time.map(|(from, to)| TimeBand::new(TimeRange::from_bounds(at(from), at(to)), TimeBandLook::Selection)))
+        .collect();
     let selection: Vec<ClipId> = app.playlist.selected.iter().map(|i| ClipId(*i as u64)).collect();
     let track_rows = tracks::rows(&project, app.session.view.arrange.armed);
     let infos: Vec<TrackInfo<'_>> = track_rows.infos();
@@ -456,6 +463,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                 .header_extent(header.extent())
                                 .divisions(Arc::clone(&divisions))
                                 .division_look(DivisionLook::Phrases)
+                                .bands(&bands)
                                 .alt_wheel(AltWheel::Pane)
                                 .time_keys(TimeKeys::Cells)
                                 .follow(follow, playing, playhead)
@@ -473,6 +481,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                 Stack::new().show(ui, |_, _| {});
                                 Stack::new().fill_width().show(ui, |ui, _| {
                                     let mut ruler = TimelineRuler::new("Song position", Bind::given(playhead.unwrap_or(Tick::ZERO)))
+                                        .look(RulerLook::Music)
                                         .hide_playhead(playhead.is_none())
                                         .automation_key("playlist.ruler")
                                         .tooltip("Song position: click or drag (Alt: off the grid). Ctrl+drag sets the loop region, Shift+drag selects time (right-click it to cut, copy, paste or delete it); Ctrl+click and Shift+click clear them. Right-click adds a time marker")

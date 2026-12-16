@@ -76,6 +76,9 @@ fn text(path: &Option<PathBuf>) -> String {
     path.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// The hint of a folder's Open button.
+const SHOW_FOLDER: &str = "Show this folder in the file manager";
+
 /// The hint row over the search folders: the hint, then Add folder… at the end.
 static HINT_ROW: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Content];
 
@@ -146,6 +149,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
                 .look(PathRowLook::Location)
                 .placeholder("Not available")
                 .actions(actions)
+                .action_tooltip(PathAction::Open, SHOW_FOLDER)
                 .automation_key("files.data")
                 .show(ui);
             if row.action == Some(PathAction::Open) {
@@ -165,8 +169,11 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
                 .look(PathRowLook::Location)
                 .placeholder("Not available")
                 .actions(actions)
+                .action_tooltip(PathAction::Open, SHOW_FOLDER)
+                .action_tooltip(PathAction::Reset, "Keep the backups in the user data folder again")
                 .pick(PickRequest::folder("backups").title("Backup folder"))
                 .button("Choose…")
+                .browse_tooltip("Keep the backups in another folder")
                 .automation_key("files.backup")
                 .show(ui);
             if let Some(path) = row.picked {

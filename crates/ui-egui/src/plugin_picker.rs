@@ -22,7 +22,7 @@ enum Pick {
 // PLAN: contract row rm.A9 still names `query: &str`; L-66 drops it.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<(&'static str, Value)> {
     let insert = app.session.insert;
-    let groups = groups();
+    let groups = groups(&crate::mixer::insert_name(&app.session, insert));
     let mut chosen: Option<Pick> = None;
     let out = IconPicker::new("Plugins", Bind::bound(&mut chosen), &groups)
         .search(IconPickerSearch::KeepsQuery)
@@ -42,7 +42,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<(&'static str,
 }
 
 /// The four groups: built-in instruments and effects, then the installed ones the host found, the favourites first.
-fn groups() -> Vec<IconPickerGroup<Pick>> {
+/// Each cell's hint says where it goes: an instrument as a channel, an effect on `track`, the selected mixer track.
+fn groups(track: &str) -> Vec<IconPickerGroup<Pick>> {
     let kinds = loopcraft_engine::workspace::visible_kinds();
     let installed = loopcraft_engine::hosting::offered();
     let mut groups = Vec::new();
@@ -52,11 +53,17 @@ fn groups() -> Vec<IconPickerGroup<Pick>> {
             .filter(|kind| kind.is_generator() == generators)
             .map(|kind| {
                 let label = workspace::kind_label(*kind).into_owned();
+                let hint = if generators {
+                    format!("Add {} as a channel", kind.label())
+                } else {
+                    format!("Add {} to the selected mixer track ({track})", kind.label())
+                };
                 IconPickerItem::new(Pick::Kind(kind.id().to_string(), generators), label.clone())
                     .glyph(label)
                     .glyph_layout(GlyphLayout::Wide)
                     .lamp(tone)
                     .automation_key(format!("picker.plugin.{}", kind.id()))
+                    .tooltip(hint)
             })
             .collect();
         groups.push(IconPickerGroup::new(title, items));
@@ -67,12 +74,19 @@ fn groups() -> Vec<IconPickerGroup<Pick>> {
             .iter()
             .filter(|(_, f)| f.instrument == instruments)
             .map(|(n, f)| {
+                let made = if f.vendor.is_empty() { String::new() } else { format!(" by {}", f.vendor) };
+                let hint = if instruments {
+                    format!("Add {}{made} ({}) as a channel", f.name, f.format.label())
+                } else {
+                    format!("Add {}{made} ({}) to the selected mixer track ({track})", f.name, f.format.label())
+                };
                 IconPickerItem::new(Pick::Installed(*n), f.name.clone())
                     .glyph(f.name.clone())
                     .glyph_layout(GlyphLayout::Wide)
                     .lamp(tone)
                     .keywords(vec![f.vendor.clone()])
                     .automation_key(format!("picker.installed.{n}"))
+                    .tooltip(hint)
             })
             .collect();
         groups.push(IconPickerGroup::new(title, items));
