@@ -2672,6 +2672,29 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_repeats_the_notes_at_the_width_of_the_ruler_selection() {
+        let mut h = harness();
+        for start in [0, 480, 528] {
+            h.state_mut().exec("note.add", json!({"start": start, "len": 24, "key": 60}));
+        }
+        // The selected notes, repeated at the marked width even though they lie outside it.
+        h.state_mut().session.view.piano.range = Some((0, 384));
+        h.state_mut().piano.selected = vec![1, 2];
+        h.state_mut().invoke("note.duplicate");
+        assert_eq!(notes(&h)[3..], [(864, 24, 60), (912, 24, 60)]);
+        assert_eq!(h.state().piano.selected, [3, 4]);
+        // Nothing selected: the notes in the time selection.
+        h.state_mut().piano.selected.clear();
+        h.state_mut().invoke("note.duplicate");
+        assert_eq!(notes(&h)[5..], [(384, 24, 60)]);
+        // No time selection: the notes' own span, on the step grid.
+        h.state_mut().session.view.piano.range = None;
+        h.state_mut().piano.selected = vec![1, 2];
+        h.state_mut().invoke("note.duplicate");
+        assert_eq!(notes(&h)[6..], [(552, 24, 60), (600, 24, 60)]);
+    }
+
+    #[test]
     fn deleting_space_clears_selection_when_a_note_takes_a_removed_index() {
         let mut h = harness();
         for start in [96, 192] {

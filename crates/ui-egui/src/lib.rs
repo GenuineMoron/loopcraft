@@ -1285,9 +1285,19 @@ impl LoopcraftApp {
             return midiimport::open(self, path);
         }
         // Clipboard commands act on the piano roll's selection (every note when nothing is selected).
-        let on_selection = matches!(id, "edit.copy" | "edit.cut" | "note.duplicate");
+        let on_selection = matches!(id, "edit.copy" | "edit.cut");
         if on_selection && !self.piano.selected.is_empty() {
             params["indexes"] = json!(self.piano.selected);
+        }
+        // Duplicate repeats the selected notes (else those in the time selection) at the time
+        // selection's width, when one is marked on the ruler; else at the notes' own span.
+        if id == "note.duplicate" {
+            if let Some(targets) = self.note_targets() {
+                params["indexes"] = json!(targets);
+            }
+            if let Some((from, to)) = self.session.view.piano.range.filter(|_| params.get("offset").is_none()) {
+                params["offset"] = json!(to.saturating_sub(from));
+            }
         }
         // The playlist's selection is kept here too.
         if id == "playlist.zoomSelection" {
