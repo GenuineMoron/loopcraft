@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
+use loopcraft_audio::ClickSound;
 use loopcraft_engine::prefs::{self, Tab};
 use loopcraft_engine::{COMMANDS, Theme};
 use serde_json::{Value, json};
@@ -1122,6 +1123,9 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
         "The computer keyboard plays the selected channel",
     );
     toggle(app, ui, "settings.general.metronome", rows.next(ui, "Metronome"), "metronome", current, "A click on every beat while playing");
+    let sounds: Vec<(String, Value)> = ClickSound::ALL.iter().map(|s| (format!("{s:?}"), json!(s))).collect();
+    let hint = "What the metronome and the recording count-in click with";
+    choice(app, ui, "settings.general.metronomeSound", rows.next(ui, "Metronome sound"), "metronome_sound", current, &sounds, hint);
     let hint = "When LoopCraft starts: open the project you last opened or saved, instead of a new one";
     toggle(app, ui, "settings.general.reopen", rows.next(ui, "Reopen last project"), "reopen_last", current, hint);
     let hint = "When LoopCraft starts without a project: show the welcome window (Help > Welcome)";
