@@ -5,8 +5,9 @@
 //! notes, else the time selection, else every note.
 //!
 //! The playlist's clip tools that take numbers (consolidating, a clip's pitch and stretch, chopping
-//! and stripping silence) use the same window: their commands are not `note.*`, the clip or clips
-//! they work on ride along as a fixed parameter, and Apply runs the command as the playlist does.
+//! and stripping silence) and its picker's transpose use the same window: their commands are not
+//! `note.*`, the clips or patterns they work on ride along as a fixed parameter, and Apply runs the
+//! command as the playlist does.
 
 use egui::{Rect, Ui, pos2, vec2};
 use loopcraft_engine::pianoroll::{Dialog, SHAPES};
@@ -175,6 +176,13 @@ pub(crate) const TOOLS: &[Tool] = &[
             ("stretch", "Stretch (times)", Input::Number(0.25, 4.0, 1.0, 0.05)),
             ("keep_length", "Keep length", Input::Switch),
         ],
+    },
+    // The playlist picker's: on the patterns picked there.
+    Tool {
+        id: "transposePatterns",
+        label: "Transpose patterns",
+        command: "pattern.transpose",
+        fields: &[("patterns", "", Input::Fixed), ("semitones", "Semitones", Input::Number(-48.0, 48.0, 0.0, 1.0))],
     },
     Tool { id: "fitBars", label: "Fit to bars", command: "playlist.clipProps", fields: &[CLIP, ("bars", "Bars", Input::Number(1.0, 64.0, 1.0, 1.0))] },
     Tool {

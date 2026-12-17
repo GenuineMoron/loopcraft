@@ -25,6 +25,12 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
   them all. A pattern with melodic notes, or with steps past the 64th that the rack's rows can't
   reach, opens in the piano roll on the first channel that has such notes. With
   **Options ▸ General settings ▸ Always open piano roll** on, every pattern opens in the piano roll.
+  <kbd>Ctrl</kbd>+click patterns to pick several, or <kbd>Shift</kbd>+click to pick every one from
+  the selected pattern to the one you click; a plain click picks one again. Right-click a pattern
+  and choose **Transpose…** to move every note of the picked patterns (or of that pattern alone,
+  when it isn't picked) up or down by the semitones you give, as one undo step. Every clip of
+  those patterns plays the change, and the other patterns stay as they are: transpose the melodic
+  patterns split from a pattern and leave the drums alone.
 - **Track headers**: the name, and on a track 40 points tall or more a second line with the menu
   key (**…**), the padlock, the record-arm light and the mute light.
 - **The overview** across the top: the whole song in miniature, each clip a short block in its

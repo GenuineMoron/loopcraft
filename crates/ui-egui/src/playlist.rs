@@ -100,6 +100,11 @@ pub(crate) struct View {
     sweep: widgets::Sweep,
     /// The automation clip a click on the grid places, instead of the selected pattern.
     pub source: Option<usize>,
+    /// The patterns Ctrl+click and Shift+click picked in the picker, for its menu to act on
+    /// together; empty while only the selected pattern is picked.
+    pub picks: Vec<usize>,
+    /// The project whose patterns `picks` names: a change to the list of patterns lets them go.
+    picks_held: Held,
     /// Selected clip indexes, valid for the clips of the project `held` keeps.
     pub selected: Vec<usize>,
     /// The pointer was over the playlist last frame: its keys win over the app's shortcuts.
@@ -138,6 +143,8 @@ impl Default for View {
             drag: None,
             sweep: widgets::Sweep::default(),
             source: None,
+            picks: Vec::new(),
+            picks_held: Held::default(),
             selected: Vec::new(),
             hovered: false,
             seen: 0,
@@ -371,10 +378,13 @@ fn open_pattern(app: &mut LoopcraftApp, project: &Project, index: usize) {
 /// shows it and what it does.
 fn open_hints(piano: bool) -> (&'static str, &'static str) {
     if piano {
-        ("Pattern: double-click (or Enter) to open it in the piano roll, click (or Space) to select it for placing", "Open for editing in the piano roll")
+        (
+            "Pattern: double-click (or Enter) to open it in the piano roll, click (or Space) to select it for placing; Ctrl+click or Shift+click picks several, right-click to transpose",
+            "Open for editing in the piano roll",
+        )
     } else {
         (
-            "Pattern: double-click (or Enter) to open its editor, click (or Space) to select it for placing",
+            "Pattern: double-click (or Enter) to open its editor, click (or Space) to select it for placing; Ctrl+click or Shift+click picks several, right-click to transpose",
             "Open for editing: in the channel rack when it is only steps, else in the piano roll",
         )
     }
@@ -748,6 +758,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let item = |row: usize| focus::Cell::at(listed, 0, row).stop(listed);
     p.rect_filled(picker, 0.0, t::INSET());
     let (row_hint, key_hint) = open_hints(prefs::always_piano_roll());
+    if app.playlist.picks_held.stale(&project, |then, now| then.patterns.iter().map(|p| &p.name).eq(now.patterns.iter().map(|p| &p.name))) {
+        app.playlist.picks.clear();
+    }
+    // The patterns a picker row's Transpose… acts on.
+    let mut transpose = None;
     for (i, pat) in project.patterns.iter().enumerate() {
         let row = Rect::from_min_size(picker.min + vec2(6.0, 6.0 + PICK_ROW * i as f32), vec2(picker.width() - 12.0, PICK_ROW - 3.0));
         if row.bottom() > picker.bottom() {
@@ -758,9 +773,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let enter = ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Enter));
         let resp = widgets::hit(app, ui, &format!("playlist.pattern{i}"), row, Sense::click(), row_hint);
         app.focus.cell(ui, resp.id, item(i));
-        let selected = app.session.pattern == i && app.playlist.source.is_none();
+        let picks = &app.playlist.picks;
+        let selected = if picks.is_empty() { app.session.pattern == i && app.playlist.source.is_none() } else { picks.contains(&i) };
         // To a screen reader the row is the pattern by name, a button that is pressed while the
-        // pattern is the one selected for placing (pressing it selects it).
+        // pattern is the one selected for placing, or one of those picked (pressing it selects it).
         widgets::access(app, ui, resp.id, |node| {
             node.set_label(pat.name.as_str());
             node.set_toggled(selected.into());
@@ -779,10 +795,34 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let keyed = resp.clicked() && !resp.clicked_by(PointerButton::Primary);
         if resp.double_clicked() || keyed && enter || open.clicked() {
             open_pattern(app, &project, i);
+        } else if resp.clicked() && (ctrl || shift) {
+            // Ctrl+click adds or takes away one; Shift+click picks the run from the selected pattern.
+            let (view, from) = (&mut app.playlist, app.session.pattern.min(project.patterns.len() - 1));
+            if shift {
+                view.picks = (from.min(i)..=from.max(i)).collect();
+            } else if let Some(at) = view.picks.iter().position(|p| *p == i) {
+                view.picks.remove(at);
+            } else {
+                if view.picks.is_empty() && from != i {
+                    view.picks.push(from);
+                }
+                view.picks.push(i);
+            }
+            view.picks_held.keep(&project);
         } else if resp.clicked() {
+            app.playlist.picks.clear();
             app.playlist.source = None;
             app.exec("pattern.select", json!({"pattern": i}));
         }
+        resp.context_menu(|ui| {
+            if widgets::menu_item(app, ui, &format!("playlist.pattern{i}.menu"), "transpose", "Transpose…", true) {
+                // The picked patterns when the row is one of them, else the row's alone.
+                transpose = Some(if app.playlist.picks.contains(&i) { app.playlist.picks.clone() } else { vec![i] });
+            }
+        });
+    }
+    if let Some(patterns) = transpose {
+        crate::pianotools::open(app, "transposePatterns", &json!({"patterns": patterns}));
     }
     // Automation clips follow the patterns in the picker.
     app.playlist.source = app.playlist.source.filter(|i| *i < project.automation.len());
@@ -2088,6 +2128,54 @@ mod tests {
         visible_focus(&rig, "none");
         press(&mut rig, Key::Enter);
         assert_eq!(rig.app().session.project.tracks[0].insert, None);
+    }
+
+    #[test]
+    fn the_picker_transposes_the_patterns_picked_together() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        let add = |rig: &mut crate::rig::Rig, name: &str, key: u8| {
+            let i = rig.run("pattern.add", json!({"name": name}))["pattern"].as_u64().unwrap() as usize;
+            rig.run("note.add", json!({"pattern": i, "channel": 0, "start": 0, "key": key}));
+            i
+        };
+        let (bass, drums, lead) = (add(&mut rig, "Bass", 36), add(&mut rig, "Drums", 60), add(&mut rig, "Lead", 72));
+        let key = |rig: &crate::rig::Rig, i: usize| rig.app().session.project.patterns[i].notes.values().flatten().next().unwrap().key;
+        let row = |i: usize| format!("playlist.pattern{i}");
+
+        // Shift+click picks the run from the selected pattern; a plain click lets it go.
+        rig.click(&row(bass));
+        rig.send("ui.click", json!({"id": row(lead), "shift": true}));
+        assert_eq!(rig.app().playlist.picks, [bass, drums, lead]);
+        rig.click(&row(bass));
+        assert!(rig.app().playlist.picks.is_empty());
+
+        // Ctrl+click adds Lead to Bass; the menu of a picked row opens the dialog on both.
+        rig.send("ui.click", json!({"id": row(lead), "ctrl": true}));
+        assert_eq!(rig.app().playlist.picks, [bass, lead]);
+        let open = |rig: &mut crate::rig::Rig| {
+            rig.send("ui.click", json!({"id": row(lead), "button": "secondary"}));
+            rig.click(&format!("{}.menu.transpose", row(lead)));
+            assert_eq!(rig.app().session.view.piano.dialog.as_ref().map(|d| d.params["patterns"].clone()), Some(json!([bass, lead])));
+        };
+        open(&mut rig);
+        // Escape leaves it with nothing changed.
+        let before = rig.app().session.project.clone();
+        rig.key("Escape");
+        assert!(rig.app().session.view.piano.dialog.is_none() && *rig.app().session.project == *before);
+
+        open(&mut rig);
+        rig.click("piano.dialog.semitones.more");
+        rig.click("piano.dialog.semitones.more");
+        rig.click("piano.dialog.go");
+        assert_eq!((key(&rig, bass), key(&rig, drums), key(&rig, lead)), (38, 60, 74));
+        assert_eq!(rig.app().playlist.picks, [bass, lead], "the picks stay for another go");
+        rig.run("edit.undo", json!({}));
+        assert_eq!((key(&rig, bass), key(&rig, lead)), (36, 72), "one undo step");
+
+        // A row that is not picked transposes alone.
+        rig.send("ui.click", json!({"id": row(drums), "button": "secondary"}));
+        rig.click(&format!("{}.menu.transpose", row(drums)));
+        assert_eq!(rig.app().session.view.piano.dialog.as_ref().map(|d| d.params["patterns"].clone()), Some(json!([drums])));
     }
 
     /// A stack of two on the first track, a partial overlap on the second, a pair that only touch on the
