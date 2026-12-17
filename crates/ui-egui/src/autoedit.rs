@@ -732,13 +732,6 @@ mod tests {
         rig.click_at(empty, json!({}));
         assert_eq!(rig.ticks().len(), 3);
         let other = clip.at(576.0, 0.9);
-        eprintln!(
-            "DIAG the_playlist_bends_curves_opens_point_menus_and_the_editor: other {other:?} points {:?} line at 576 {:?} clip {:?} empty {empty:?} keys {:?}",
-            rig.clip().points,
-            rig.clip().curve_at(576.0),
-            rig.rect("playlist.clip.0"),
-            rig.keys("playlist.clip0")
-        );
         for click in 0..2 {
             // Each event takes a frame: the clicks are a twentieth of a second apart.
             rig.h.event(egui::Event::PointerMoved(other));

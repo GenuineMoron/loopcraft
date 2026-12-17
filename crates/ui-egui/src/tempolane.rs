@@ -220,15 +220,6 @@ mod tests {
         rig.click_at(flag, json!({"double": true}));
         rig.text("7/8");
         rig.key("Enter");
-        eprintln!(
-            "DIAG the_lane_shows_adds_moves_and_changes_signatures_and_adds_tempo_changes: keys {:?} lane on {} has {} prompt {} markers {:?} status {:?}",
-            rig.keys("playlist.tempo"),
-            rig.app().session.view.arrange.tempo_lane,
-            rig.has("playlist.tempo"),
-            rig.has("prompt.text"),
-            signatures(&rig),
-            rig.app().status
-        );
         let own = rig.rect(&format!("playlist.tempo.signature.marker.{}", super::OWN.0)).center();
         rig.click_at(own, json!({"double": true}));
         rig.text("2/4");
