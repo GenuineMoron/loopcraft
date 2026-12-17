@@ -484,11 +484,9 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
                 Badge::new(head_number.clone()).shape(BadgeShape::Tag).variant(look).show(ui);
             })
             .switches(switches)
-            // PLAN: F3 under_pan
-            .pan(move |ui, cx| {
-                pan_region(ui, cx);
-                width_region(ui, cx);
-            })
+            .pan(pan_region)
+            // The first region a short strip leaves out; the strip menu's Stereo width submenu carries its presets.
+            .under_pan(width_region)
             .value(value)
             .fader_meter(fader_meter(fader, bridge))
             .routing(routing)
@@ -1061,7 +1059,9 @@ mod tests {
             let [fader, peak, send] = ["volume", "peak", "send"].map(|part| rig.rect(&format!("mixer.{target}.{part}")));
             assert!(apart(fader, peak) && apart(fader, send) && apart(peak, send), "{layout}: {fader:?} {peak:?} {send:?}");
             let before = rig.app().session.project.mixer[target].volume;
-            rig.drag(fader.center(), fader.center() + egui::vec2(0.0, 10.0));
+            // The cap, as a hand grabs it (the fader's rect holds its labelled scale beside the track too).
+            let thumb = rig.rect(&format!("mixer.{target}.volume.thumb")).center();
+            rig.drag(thumb, thumb + egui::vec2(0.0, 10.0));
             assert!(rig.app().session.project.mixer[target].volume < before, "{layout}: the fader still moves");
             rig.click(&format!("mixer.{target}.send"));
             assert!(rig.app().session.project.mixer[1].sends.iter().any(|s| s.to == target && s.level > 0.0), "{layout}: the send still connects");
