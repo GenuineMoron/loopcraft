@@ -482,6 +482,65 @@ mod tests {
     }
 
     #[test]
+    fn loop_recording_over_the_whole_song_makes_a_take_of_each_pass() {
+        let (mut rig, input, dir) = rig("whole-song");
+        // Five seconds once the round trip is cut, each frame saying which it is.
+        let late = (OUT + IN) as usize;
+        let heard = || AudioBuffer { sample_rate: RATE, channels: vec![(0..late + 5 * RATE as usize).map(|n| n.saturating_sub(late) as f32 / 1e6).collect()] };
+        // No End marker: the armed song plays on, and the take is one.
+        record(&mut rig, &input, 0, 5.0, heard());
+        let project = rig.app().session.project.clone();
+        assert_eq!((project.clips.len(), project.clips[0].group, project.clips[0].start), (1, 0, 0));
+        rig.run("edit.undo", json!({}));
+
+        // A one-bar song (two seconds at 120 BPM) that wraps at its end: a take per pass.
+        rig.run("marker.add", json!({"tick": 384, "kind": "end"}));
+        let steps = rig.app().session.history().0.len();
+        record(&mut rig, &input, 0, 5.0, heard());
+        // Each take: where it starts, whether it is muted, its length and the frame it begins with.
+        let takes = |session: &Session| -> Vec<(u32, bool, usize, usize)> {
+            let of = |clip: &loopcraft_project::Clip| {
+                let loopcraft_project::ClipSource::Audio { channel } = clip.source else { panic!("not audio") };
+                let kept = session.sample(&session.project.channels.iter().find(|ch| ch.id == channel).unwrap().plugin.sample).unwrap();
+                (clip.start, clip.muted, kept.frames(), (kept.channels[0][0] * 1e6).round() as usize)
+            };
+            session.project.clips.iter().map(of).collect()
+        };
+        let two = 2 * RATE as usize;
+        assert_eq!(takes(&rig.app().session), [(0, true, two, 0), (0, true, two, two), (0, false, RATE as usize, 2 * two)]);
+        let group = rig.app().session.project.clips[0].group;
+        assert!(group != 0 && rig.app().session.project.clips.iter().all(|clip| clip.group == group));
+        // Cycling the takes plays each pass's audio in turn.
+        rig.run("playlist.useTake", json!({"clip": 2, "step": 1}));
+        assert_eq!(takes(&rig.app().session)[2], (0, false, two, 0));
+        rig.run("playlist.useTake", json!({"clip": 2, "step": 1}));
+        assert_eq!(takes(&rig.app().session)[2], (0, false, two, two));
+        // Saved and opened again, the group and the take that plays are kept.
+        let saved = dir.join("whole.loopproj").to_string_lossy().into_owned();
+        rig.run("file.save", json!({"path": saved}));
+        let mut opened = Session::default();
+        opened.execute("file.open", &json!({"path": saved})).unwrap();
+        assert_eq!(takes(&opened), takes(&rig.app().session));
+        assert!(opened.project.clips.iter().all(|clip| clip.group == group));
+        // One undo of the recording (after the two picks) takes all three away.
+        rig.run("edit.undo", json!({}));
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.history().0.len(), steps + 1);
+        rig.run("edit.undo", json!({}));
+        assert!(rig.app().session.project.clips.is_empty() && rig.app().session.history().0.len() == steps);
+
+        // Loop record off keeps the first pass alone; a loop region still wins over the song's end.
+        rig.run("options.loopRecord", json!({"on": false}));
+        record(&mut rig, &input, 0, 5.0, heard());
+        assert_eq!(takes(&rig.app().session), [(0, false, two, 0)]);
+        rig.run("options.loopRecord", json!({"on": true}));
+        rig.run("transport.loop", json!({"start": 0, "end": 192}));
+        record(&mut rig, &input, 0, 5.0, heard());
+        assert_eq!(rig.app().session.project.clips.len(), 1 + 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn monitoring_follows_the_switch_and_the_input_settings_and_the_meter_shows_clipping() {
         let (mut rig, input, dir) = rig("monitor");
         assert!(input.0.borrow().monitored.is_empty() && !rig.app().session.monitor_input, "off until asked for");

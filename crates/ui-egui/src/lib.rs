@@ -966,9 +966,12 @@ impl LoopcraftApp {
             match self.start_capture() {
                 // Read once the device is open: opening it takes a moment, and the song plays on.
                 Ok(()) => {
-                    let pos = self.session.with_renderer(|r| r.pos_ticks());
+                    // With no loop region or marker, a looping song goes round the whole song (to
+                    // its End marker while Record is armed): each pass is a take, as round a loop.
+                    let (pos, song) = self.session.with_renderer(|r| (r.pos_ticks(), r.song_recording_boundary().filter(|_| r.looping)));
+                    let lap = self.session.looped(pos).or(song.map(|(from, to)| (from.unwrap_or(0), to)));
                     (self.take, self.waited) = (Some(pos), waiting);
-                    (self.rec.started, self.rec.lap, self.rec.clipped) = (self.now, self.session.looped(pos), false);
+                    (self.rec.started, self.rec.lap, self.rec.clipped) = (self.now, lap, false);
                 }
                 Err(e) => self.status = format!("Audio recording did not start: {e}. Choose an input under Options > Audio settings"),
             }
