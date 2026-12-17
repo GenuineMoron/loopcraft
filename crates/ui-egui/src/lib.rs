@@ -1213,7 +1213,7 @@ impl LoopcraftApp {
     pub(crate) fn invoke_with(&mut self, id: &str, mut params: Value) {
         // Anything that throws the open project away asks first when there is unsaved work.
         // (Every demo song and starter template has a command of its own under these two ids.)
-        let discards = matches!(id, "file.new" | "file.open" | "file.revert" | "file.exit" | "file.recent" | "file.restoreBackup")
+        let discards = matches!(id, "file.new" | "file.open" | "file.openZip" | "file.revert" | "file.exit" | "file.recent" | "file.restoreBackup")
             || id.starts_with("file.newFromTemplate")
             || id.starts_with("file.openDemo")
             || (id == "file.importMidi" && params["mode"] == "newProject");
@@ -1537,7 +1537,7 @@ impl LoopcraftApp {
         for path in paths {
             let file = std::path::Path::new(&path);
             if file.extension().and_then(|e| e.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
-                self.exec("file.openZip", json!({"path": path}));
+                self.invoke_with("file.openZip", json!({"path": path}));
             } else {
                 self.open_file(&path, loopcraft_engine::library::kind_of(file));
             }
@@ -4253,6 +4253,16 @@ mod tests {
         drop(&mut app, "another song.loopproj");
         let asked = matches!(&app.confirm, Some(Confirm::Unsaved(then, params)) if then == "file.open" && params["path"] == "another song.loopproj");
         assert!(asked && app.session.project == project && app.session.dirty, "{}", app.status);
+        // So is a package, dropped or opened from the menu: nothing is unpacked until the answer.
+        for (open, path) in [(None, "packaged song.ZIP"), (Some("file.openZip"), "menu.zip"), (Some("file.open"), "open.zip")] {
+            app.confirm = None;
+            match open {
+                Some(id) => app.invoke_with(id, json!({"path": path})),
+                None => drop(&mut app, path),
+            }
+            let asked = matches!(&app.confirm, Some(Confirm::Unsaved(then, params)) if then == open.unwrap_or("file.openZip") && params["path"] == path);
+            assert!(asked && app.session.project == project && app.session.dirty && app.session.can_undo(), "{path}: {}", app.status);
+        }
     }
 
     #[test]
