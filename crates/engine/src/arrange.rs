@@ -110,7 +110,7 @@ pub const COMMANDS: &[Command] = &[
         "playlist.quantizeClips",
         "Quantize clips",
         "",
-        "",
+        "Shift+Q",
         "clips (indexes; each start goes to the playlist snap's nearest line by itself, keeping its length, offset and track)",
         quantize_clips,
     ),
