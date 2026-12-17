@@ -1146,8 +1146,8 @@ fn journey_17_the_keyboard_alone_from_a_beat_to_an_exported_song() {
     by_keys(&mut rig, "options", "menu.options.metronome");
     assert!(rig.app().session.metronome);
 
-    // A beat in the rack: Ctrl+F6 to its panel (onto its first control, the filter: L-188, L-198), Tab to the steps, Enter on each beat.
-    walk(&mut rig, "ctrl", "F6", "rack.filter");
+    // A beat in the rack: Ctrl+F6 to its panel (onto its title, L-233), Tab to the steps, Enter on each beat.
+    walk(&mut rig, "ctrl", "F6", "panel.channelRack.tab");
     walk(&mut rig, "", "Tab", "rack.0.step0");
     for _ in 0..4 {
         rig.key("Enter");
@@ -1168,8 +1168,8 @@ fn journey_17_the_keyboard_alone_from_a_beat_to_an_exported_song() {
 
     // A melody on it with the piano roll's cursor: F7, Ctrl+F6 to the panel, Tab to the grid, Enter writes, the arrows move.
     rig.key("F7");
-    // (The piano roll shares its place with the playlist: Ctrl+F6 lands on the first control of the tab in front, L-211.)
-    walk(&mut rig, "ctrl", "F6", "piano.tool.draw");
+    // (The piano roll shares its place with the playlist: Ctrl+F6 lands on the title of the tab in front, L-211, L-233.)
+    walk(&mut rig, "ctrl", "F6", "panel.pianoRoll.tab");
     walk(&mut rig, "", "Tab", "piano");
     for rise in [2, 2, 3, 0] {
         rig.key("Enter");
@@ -1185,9 +1185,9 @@ fn journey_17_the_keyboard_alone_from_a_beat_to_an_exported_song() {
     rig.key("Escape");
 
     // Arranged with the playlist's cursor: Ctrl+F6 on to the playlist, covered by the piano roll, brings it
-    // forward onto its first control (L-214); Tab to its tracks (the stop of the cell cursor), the pattern at the
+    // forward onto its title (L-214, L-233); Tab to its tracks (the stop of the cell cursor), the pattern at the
     // start of three bars.
-    walk(&mut rig, "ctrl", "F6", "playlist.");
+    walk(&mut rig, "ctrl", "F6", "panel.playlist.tab");
     walk(&mut rig, "", "Tab", "playlist.tracks");
     for _ in 0..3 {
         rig.key("Enter");
@@ -1198,10 +1198,12 @@ fn journey_17_the_keyboard_alone_from_a_beat_to_an_exported_song() {
 
     // The mixer: a fader down by its arrows, and a reverb from an empty slot's list, its first knob turned.
     walk(&mut rig, "ctrl", "F6", "panel.mixer.tab");
+    // (Tab goes from strip to strip; Down walks a strip to its fader, and Right is the same control of the next strip:
+    // L-231, L-234.)
     walk(&mut rig, "", "Tab", "mixer.");
-    walk(&mut rig, "", "ArrowDown", "mixer.");
+    walk(&mut rig, "", "ArrowDown", "mixer.0.volume");
     let before = project(&rig).mixer.clone();
-    walk(&mut rig, "", "Tab", "mixer.1.volume");
+    walk(&mut rig, "", "ArrowRight", "mixer.1.volume");
     for _ in 0..10 {
         rig.key("ArrowDown");
     }
@@ -1608,9 +1610,9 @@ fn journey_20_a_clip_placed_moved_and_trimmed_with_the_keyboard_alone() {
     let (mut rig, dir) = start("journey20", |_| {});
     let clip = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| (c.track, c.start, c.len, c.offset)).collect::<Vec<_>>();
     let cursor = |rig: &Rig| (crate::grid::app_tick(rig.app().playlist.cursor.0).round() as u32, rig.app().playlist.cursor.1.0);
-    // Ctrl+F6 to the playlist, Tab to its tracks (the stop of the cell cursor): the cursor stands on
-    // the first track at the song's start.
-    walk(&mut rig, "ctrl", "F6", "playlist.");
+    // Ctrl+F6 to the playlist (its title, L-233), Tab to its tracks (the stop of the cell cursor): the
+    // cursor stands on the first track at the song's start.
+    walk(&mut rig, "ctrl", "F6", "panel.playlist.tab");
     walk(&mut rig, "", "Tab", "playlist.tracks");
     // Two beats on, Enter places the selected pattern there; Enter on it selects it.
     rig.key("ArrowRight");
@@ -1656,7 +1658,7 @@ fn journey_20_a_clip_placed_moved_and_trimmed_with_the_keyboard_alone() {
 
     // Back on the grid, where the cursor was: Q now shortens the start, Alt+− does nothing, and
     // Q plays no note there.
-    walk(&mut rig, "ctrl", "F6", "playlist.");
+    walk(&mut rig, "ctrl", "F6", "panel.playlist.tab");
     walk(&mut rig, "", "Tab", "playlist.tracks");
     rig.key("Q");
     chord(&mut rig, "alt", "Minus");

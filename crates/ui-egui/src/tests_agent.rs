@@ -1152,9 +1152,9 @@ fn a_cut_and_a_paste_in_a_batch_both_edit_the_audio() {
     let added = rig.h.state_mut().exec("channel.add", json!({"kind": "sampler", "name": "Pad", "sample": "pad.wav"})).unwrap();
     rig.h.state_mut().exec("audio.edit", json!({"channel": added["channel"]})).unwrap();
     rig.frames(3);
+    rig.send("ui.focus", json!({"id": "audioedit.play"}));
     rig.h.state_mut().session.view.audio_editor.selection = Some((2000, 6000));
     let wave = rig.rect("audioedit.wave").center();
-    rig.send("ui.focus", json!({"id": "audioedit.play"}));
     native(&mut rig, vec![Event::PointerMoved(wave)]);
     let cmd = Modifiers::COMMAND;
     let batch = vec![

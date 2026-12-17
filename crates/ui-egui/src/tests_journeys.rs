@@ -778,9 +778,9 @@ fn journey_6_the_keyboard_alone() {
     // order they are laid out (a row of the rack is two stops: its controls, then its steps) and
     // Enter presses the one the keyboard is on. The kick's first step, then every fourth: Ctrl+Right is a beat on.
     let focused = |rig: &Rig, id: &str| rig.focused().as_deref() == Some(id);
-    // Ctrl+F6 lands on a panel's first control, the rack's filter (L-188, L-198).
+    // Ctrl+F6 lands on a panel's title (L-233).
     let mut keys = 0;
-    while !focused(&rig, "rack.filter") {
+    while !focused(&rig, "panel.channelRack.tab") {
         chord(&mut rig, "ctrl", "F6");
         keys += 1;
         assert!(keys < 8, "Ctrl+F6 never reaches the channel rack");

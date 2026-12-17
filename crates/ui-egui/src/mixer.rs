@@ -304,7 +304,7 @@ fn strips(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>) -> bool {
     let mut revealing = false;
     // The strips are one spatial group (L-234): Left and Right go to the same control of the strip beside, while a
     // fader keeps Up and Down.
-    widgets::built_apart(|| Stack::new().sizing(Sizing::Fill).roving(Roving::new(NavShape::Spatial))).show(ui, |ui, _| {
+    widgets::built_apart(|| Row::new().sizing(Sizing::Fill).gap(Gap::None).roving(Roving::new(NavShape::Spatial))).show(ui, |ui, _| {
         let mut row = StripRow::new("Mixer").automation_key("mixer").fixed(1).routes(routes_of(desk.project, desk.selected));
         if let Some(selected) = reveal {
             row = row.reveal(strip_id(selected));
