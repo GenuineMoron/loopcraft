@@ -694,10 +694,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     let hovered = stack_out.as_ref().and_then(|out| out.hovered).filter(|key| TrackGroup::find(&groups, *key).is_none()).map(|track| track.0 as usize);
     let stack_response = stack_out.as_ref().map(|out| out.response.clone());
-    if let Some(out) = stack_out
-        && lane_events(app, &project, &groups, out, mods.shift)
-    {
-        fired.push(Fired::Own(PlaylistCommand::Place));
+    if let Some(out) = stack_out {
+        lane_events(app, &project, &groups, out, mods.shift);
     }
     if cursor_before != app.playlist.cursor {
         cursor_moved(app, &project, cursor_before, &*divisions, mods);
@@ -719,16 +717,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
 /// Hands each track's event to the header and lane hosts and each group header row's to the
 /// group's, and takes the stack's menu requests. The cell cursor's keys are the grid's commands
-/// ([`PlaylistCommand`]); Enter and Insert on it are the stack's activation, which returns true
-/// with the cursor at the activated cell, for the caller to run Place there.
+/// ([`PlaylistCommand`]).
 fn lane_events(
     app: &mut LoopcraftApp,
     project: &Project,
     groups: &[TrackGroup<'_>],
     out: CollectionResponse<TrackId, craft::timeline::ui::stack::TrackEvent>,
     shift: bool,
-) -> bool {
-    let mut activated = false;
+) {
     for event in out.events {
         match event {
             CollectionEvent::Item(key, event) => match tracks::group_at(groups, key) {
@@ -741,10 +737,6 @@ fn lane_events(
                     let row = key.0 as usize;
                     tracks::events(app, project, &event, row);
                     clips::events(app, project, &event, row, shift);
-                    if let Some(at) = event.activate_at {
-                        app.playlist.cursor = (at, key);
-                        activated = true;
-                    }
                 }
             },
             CollectionEvent::Toggle(edit) => tracks::toggled(app, project, groups, &edit),
@@ -759,7 +751,6 @@ fn lane_events(
             _ => {}
         }
     }
-    activated
 }
 
 /// The cell cursor moved from `before` by a key: with Shift it selects the clips between where the

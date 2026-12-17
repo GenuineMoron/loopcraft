@@ -10,7 +10,7 @@ use std::sync::Arc;
 use craft::keymap::{Binding, Chord, CommandDef, CommandRef, Key, Keymap, Mods, Overrides, Platform, Scope, Scopes};
 use craft::ui::contract::Tracked;
 use craft::ui::runtime::commands::{
-    AppCatalog, ClipItem, ClipboardHandle, CommandInput, CommandSet as _, CommandState, CommandStates, FirePhase, PlayedKeys, WindowCommand,
+    AppCatalog, ClipItem, ClipboardHandle, CommandInput, CommandSet as _, CommandState, CommandStates, FirePhase, PlayedKeys, WindowCommand, binds_scoped,
 };
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::FrameInput;
@@ -663,9 +663,14 @@ impl LoopcraftApp {
             }
             // A key the typing keyboard plays is the piano's, whatever letter the layout prints on
             // it: no bare shortcut fires on it, and the root pass plays it (`typing_keyboard`).
-            // Shortcuts with a modifier, and keys off the piano, keep theirs.
+            // Shortcuts with a modifier, and keys off the piano, keep theirs. So does a key that a
+            // command of the focused grid binds (Q given to the playlist's Shorten at the start):
+            // the grid with the keyboard runs its own keys first.
             if self.session.typing_keyboard {
-                commands = commands.played_keys(PlayedKeys::new(|key, physical| typing_note(key, physical).is_some()));
+                let ctx = ctx.clone();
+                commands = commands.played_keys(PlayedKeys::new(move |key, physical| {
+                    typing_note(key, physical).is_some() && !Key::from_egui(key).is_some_and(|key| binds_scoped(&ctx, &Chord::plain(key)))
+                }));
             }
             FrameInput::new(theme::root_env(&prefs, RootEnv::new())).commands(commands).host(self.host.clone())
         });
