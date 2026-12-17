@@ -13,6 +13,8 @@
 //! onto a target's own range (automation clips go the same way). Controller moves, and links
 //! learned from one, are not undo steps: a hardware knob has no "before" to go back to, and a
 //! sweep would bury the history. Undoing an earlier step takes the moves made since with it.
+//! While automation is recorded, a move is written into its parameter's curve as a fader's is
+//! ([`crate::autoedit`]), and the pass is one undo step.
 //!
 //! What another device's clock says arrives as `controller.clock`: its start, continue, stop and
 //! song position move the transport, and the tempo the frontend works out from its clocks
@@ -229,6 +231,23 @@ pub(crate) fn target_of(s: &Session, id: &str, p: &Value) -> Option<Target> {
     })
 }
 
+/// The parameter the command `id` with `p` moved, as recorded automation takes it: what
+/// [`target_of`] names, or what a linked controller moved with remote control on.
+pub(crate) fn moved(s: &Session, id: &str, p: &Value) -> Option<Target> {
+    if id != "controller.input" {
+        return target_of(s, id, p);
+    }
+    if !s.controllers.switches.midi_remote {
+        return None;
+    }
+    linked(&s.project, source(p).ok()?)
+}
+
+/// What the controller `source` (MIDI channel, controller number) is linked to.
+fn linked(project: &Project, source: (u8, u8)) -> Option<Target> {
+    project.controllers.iter().find(|l| (l.channel, l.cc) == source).map(|l| l.target.clone())
+}
+
 /// Follows the command that just ran: a parameter it set is the last tweaked one, and with
 /// multilink on it waits for a controller.
 pub(crate) fn tweaked(s: &mut Session, id: &str, p: &Value) {
@@ -398,11 +417,11 @@ fn input(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(link) = s.controllers.learn(&s.project, (channel, cc)) {
         connect(s, link)?;
     }
-    let Some(target) = s.project.controllers.iter().find(|l| (l.channel, l.cc) == (channel, cc)).map(|l| l.target.clone()) else {
+    let Some(target) = linked(&s.project, (channel, cc)) else {
         return Ok(json!({"linked": false}));
     };
     s.edit().apply_automation(&target, value);
-    // Not an undo step (see the module notes), but still a change worth saving.
+    // Not an undo step (see the module notes) unless automation records it, but still a change worth saving.
     s.dirty = true;
     Ok(json!({"linked": true, "target": target}))
 }

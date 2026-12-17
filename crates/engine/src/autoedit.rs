@@ -6,7 +6,7 @@
 //! out) and `index?` or `indexes?` (the editor's selection, else every point, when left out).
 //!
 //! **Recording.** With `options.recordAutomation` on, Record armed and the song playing, a command
-//! that sets a parameter also writes the parameter's level into its automation clip under the
+//! that sets a parameter (a linked controller's move too) also writes the parameter's level into its automation clip under the
 //! playhead ([`follow`], which `Session::execute` runs after every command; a parameter without a
 //! clip is given one). `automation.record` is the same write by name. Points are thinned as they
 //! are written: none while the level stays within [`EPSILON`] of the last one, and at most one a
@@ -651,7 +651,7 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
     if id != "automation.record"
         && s.record.record_automation
         && s.live.armed
-        && let Some(target) = controllers::target_of(s, id, p)
+        && let Some(target) = controllers::moved(s, id, p)
         && let Some(level) = s.project.automation_level(&target)
         && let Some(song) = playhead(s)
     {
@@ -1146,5 +1146,54 @@ mod tests {
         assert_eq!((s.project.automation[0].clone(), s.project.channels[0].volume), (auto, 0.9));
         run(&mut s, "edit.undo", json!({}));
         assert!(s.project.automation.is_empty() && s.project.channels[0].volume == 0.5);
+    }
+
+    #[test]
+    fn a_linked_controller_moved_while_recording_writes_its_curve() {
+        let mut s = Session::default();
+        run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "len": 4 * 384}));
+        run(&mut s, "transport.mode", json!({"mode": "song"}));
+        run(&mut s, "controller.link", json!({"target": {"type": "channel-volume", "channel": 1}, "cc": 7}));
+        run(&mut s, "options.midiRemote", json!({"on": true}));
+        let mut block = vec![0.0f32; 2 * 480];
+        let knob = |s: &mut Session, value: f32| {
+            run(s, "controller.input", json!({"cc": 7, "value": value}));
+            s.with_renderer(|r| r.pos_ticks())
+        };
+
+        // Without Record automation a move only moves the volume, outside the history.
+        run(&mut s, "transport.record", json!({"on": true}));
+        run(&mut s, "transport.play", json!({}));
+        s.with_renderer(|r| r.render(&mut block));
+        let steps = s.history().0.len();
+        knob(&mut s, 0.4);
+        assert_eq!((s.project.channels[0].volume, s.project.automation.len(), s.history().0.len()), (0.4, 0, steps));
+        run(&mut s, "transport.stop", json!({}));
+
+        // With it, two moves a beat apart are the curve, one undo step.
+        run(&mut s, "options.recordAutomation", json!({"on": true}));
+        run(&mut s, "transport.play", json!({}));
+        s.with_renderer(|r| r.render(&mut block));
+        let steps = s.history().0.len();
+        let first = knob(&mut s, 0.25);
+        while s.with_renderer(|r| r.pos_ticks()) < first + f64::from(loopcraft_project::PPQ) {
+            s.with_renderer(|r| r.render(&mut block));
+        }
+        let second = knob(&mut s, 0.75);
+        run(&mut s, "transport.stop", json!({}));
+        assert!((96.0..120.0).contains(&(second - first)), "{first} {second}");
+        let auto = s.project.automation[0].clone();
+        let at = |tick: f64| auto.curve_at(tick.floor()).unwrap();
+        assert_eq!(auto.target, Target::ChannelVolume { channel: 1 });
+        assert!(close(at(first - 2.0), 0.4) && close(at(first), 0.25) && close(at(second), 0.75), "{:?}", auto.points);
+        assert_eq!(s.history().0.len(), steps + 1);
+
+        // Saved and reopened, the curve is still there; undone, it goes and the link stays.
+        let reopened: Project = serde_json::from_value(serde_json::to_value(&*s.project).unwrap()).unwrap();
+        assert_eq!(reopened.automation[0], auto);
+        run(&mut s, "edit.undo", json!({}));
+        assert!(s.project.automation.is_empty() && s.project.channels[0].volume == 0.4);
+        assert_eq!(s.project.controllers.len(), 1);
     }
 }
