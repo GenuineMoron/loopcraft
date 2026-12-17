@@ -18,7 +18,7 @@ pub const COMMANDS: &[Command] = &[
         "Quick render as audio clip",
         "Patterns/Quick render as audio clip",
         "",
-        "pattern?, tick? (where the clip goes; 0), background?",
+        "pattern?, tick? (where the clip goes; 0), master_fx? (the last choice), background?",
         |s, p| render(s, p, "pattern.quickRender", false),
     ),
     cmd(
@@ -26,12 +26,17 @@ pub const COMMANDS: &[Command] = &[
         "Render as audio clip",
         "Patterns/Render as audio clip",
         "Ctrl+Alt+C",
-        "pattern?, tick?, sample_rate?, tail? (seconds), background? (true answers at once with {job}: see job.list)",
+        "pattern?, tick?, sample_rate?, tail? (seconds), master_fx? (false leaves the master track's effects out; the last choice, which is kept), background? (true answers at once with {job}: see job.list)",
         |s, p| render(s, p, "pattern.render", false),
     ),
-    cmd("pattern.renderAndReplace", "Render and replace", "Patterns/Render and replace", "Ctrl+Alt+R", "pattern?, sample_rate?, tail?, background?", |s, p| {
-        render(s, p, "pattern.renderAndReplace", true)
-    }),
+    cmd(
+        "pattern.renderAndReplace",
+        "Render and replace",
+        "Patterns/Render and replace",
+        "Ctrl+Alt+R",
+        "pattern?, sample_rate?, tail?, master_fx? (as pattern.render), background?",
+        |s, p| render(s, p, "pattern.renderAndReplace", true),
+    ),
     cmd(
         "playlist.consolidate",
         "Consolidate clips to audio",
@@ -63,7 +68,8 @@ pub const COMMANDS: &[Command] = &[
         let (browser, theme, snap, layout) = (s.view.browser, s.view.theme, s.view.snap, s.view.layout);
         let piano = crate::pianoroll::State { dialog: None, ..s.view.piano.clone() };
         let arrange = crate::arrange::State { snap: s.view.arrange.snap, ..Default::default() };
-        s.view = crate::View { browser, theme, snap, piano, arrange, layout, ..crate::View::default() };
+        let composer = crate::composer::State { bypass_master: s.view.composer.bypass_master, ..Default::default() };
+        s.view = crate::View { browser, theme, snap, piano, arrange, layout, composer, ..crate::View::default() };
         if layout == crate::views::Layout::Windows {
             // As windows, the rack floats over the others and the mixer is closed until opened.
             (s.view.floating, s.view.mixer) = (crate::views::Floating::WINDOWS, false);
@@ -93,19 +99,28 @@ fn renders_dir(s: &Session) -> Result<PathBuf> {
     base.map(|dir| dir.join("recordings")).ok_or_else(|| Error::Io("no folder to keep rendered audio in: save the project first".into()))
 }
 
-/// Renders one pattern through the whole mix (so effects are in it), writes it as a WAV and
-/// places it as an audio clip. With `replace`, every playlist clip of the pattern becomes a clip
-/// of the audio instead. `id` is the command this runs as: a render in the background runs it
-/// again to place the audio.
+/// Renders one pattern through the whole mix (so effects are in it, the master's unless
+/// `master_fx` is off: that choice is kept for the next render), writes it as a WAV and places it
+/// as an audio clip. With `replace`, every playlist clip of the pattern becomes a clip of the
+/// audio instead. `id` is the command this runs as: a render in the background runs it again to
+/// place the audio.
 fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result<Value> {
     let pattern = index(p, "pattern", s.pattern)?;
     let name = s.project.patterns.get(pattern).ok_or_else(|| missing("pattern", pattern))?.name.clone();
+    if let Some(on) = flag(p, "master_fx") {
+        s.view.composer.bypass_master = !on;
+    }
+    let bypass_master = s.view.composer.bypass_master;
     let made = jobs::run(s, p, format!("Render {name}"), Some(id), |s| {
         let sample_rate = rate(p);
         let tail = num(p, "tail").unwrap_or(2.0).clamp(0.0, 60.0) as f32;
         let seconds = loopcraft_audio::ticks_to_secs(&s.project, s.project.pattern_len(pattern));
         crate::package::check_length(s, seconds, sample_rate)?;
-        let project = (*s.project).clone();
+        let mut project = (*s.project).clone();
+        // Only the render's copy: the audio plays through the master's effects again.
+        if bypass_master && let Some(master) = project.mixer.first_mut() {
+            master.effects.clear();
+        }
         Ok(RenderJob::audio(Source { project, bank: s.bank(), sample_rate, mode: PlayMode::Pattern(pattern), span: None, tail, seconds }))
     })?;
     let Some(audio) = made.audio else { return Ok(made.value) };

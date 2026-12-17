@@ -271,7 +271,10 @@ Two more ways to make audio from the project:
 - **Patterns ▸ Render and replace** (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd>) also swaps the
   pattern's clips in the playlist for the audio.
 
-Both render in the background too: the clip arrives, as one undo step, when the render is done.
+**Render as audio clip** and **Render and replace** ask first: turn **Master effects** off to leave
+the master track's effects out of the audio, which plays through them again in the playlist (the
+mixer tracks' effects stay in). **Quick render** goes ahead with the last choice. Both render in the
+background too: the clip arrives, as one undo step, when the render is done.
 
 **Tools ▸ Purge unused audio clips** removes sampler channels that were made for audio clips and no
 longer have any.

@@ -224,6 +224,58 @@ fn a_pattern_rendered_in_the_background_is_placed_when_it_is_done() {
 }
 
 #[test]
+fn a_pattern_renders_with_or_without_the_master_effects() {
+    let dir = std::env::temp_dir().join(format!("loopcraft-jobs-master-fx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut s = Session { path: Some(dir.join("song.loopproj").to_str().unwrap().to_string()), ..Session::default() };
+    s.jobs.sliced = true;
+    // A kick through a delay on its mixer track and a reverb on the master, twice in the playlist.
+    s.execute("channel.step", &json!({"channel": 0, "step": 0})).unwrap();
+    s.execute("mixer.addEffect", &json!({"insert": 1, "kind": "delay"})).unwrap();
+    s.execute("mixer.addEffect", &json!({"insert": 0, "kind": "reverb"})).unwrap();
+    for start in [0, 768] {
+        s.execute("playlist.addClip", &json!({"start": start})).unwrap();
+    }
+    let (before, steps) = (s.project.clone(), s.history().0.len());
+    // The pattern as it sounds through the mixer with what `keep` leaves of the effects.
+    let heard = |keep: &dyn Fn(usize) -> bool| {
+        let mut project = (*before).clone();
+        project.mixer.iter_mut().enumerate().filter(|(i, _)| !keep(*i)).for_each(|(_, insert)| insert.effects.clear());
+        loopcraft_audio::render_offline(Arc::new(project), s.bank(), 8000, PlayMode::Pattern(0), 1.0).channels
+    };
+    let (full, unmastered, dry) = (heard(&|_| true), heard(&|i| i != 0), heard(&|_| false));
+    let apart = |a: &[Vec<f32>], b: &[Vec<f32>]| a[0].iter().zip(&b[0]).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+    assert!(apart(&unmastered, &dry) > 1e-3 && apart(&full, &unmastered) > 1e-3, "the delay and the reverb are each audible");
+
+    for (master_fx, expected) in [(false, &unmastered), (true, &full)] {
+        let params = json!({"sample_rate": 8000, "tail": 1, "master_fx": master_fx});
+        let once = s.execute("pattern.renderAndReplace", &params).unwrap();
+        let path = once["path"].as_str().unwrap();
+        assert_eq!(&s.sample(path).unwrap().channels, expected, "master_fx {master_fx}");
+        let id = s.project.channels.last().unwrap().id;
+        let placed: Vec<_> = s.project.clips.iter().map(|c| (c.start, c.source.clone())).collect();
+        assert_eq!(placed, [0, 768].map(|start| (start, ClipSource::Audio { channel: id })), "both clips stay where they were");
+        assert!(s.project.mixer == before.mixer && s.history().0.len() == steps + 1, "the live mixer is untouched; one undo step");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(*s.project, *before);
+
+        // In the background: the same audio, to the byte.
+        let (_, done) = background(&mut s, "pattern.renderAndReplace", &params, |_, _| {});
+        let done = done.unwrap();
+        assert!(done["replaced"] == 2 && std::fs::read(path).unwrap() == std::fs::read(done["path"].as_str().unwrap()).unwrap(), "master_fx {master_fx}");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(*s.project, *before);
+    }
+
+    // The last choice is kept, also when the windows are docked again, and a quick render keeps to it.
+    s.execute("pattern.render", &json!({"sample_rate": 8000, "tail": 1, "master_fx": false})).unwrap();
+    s.execute("view.arrange", &json!({})).unwrap();
+    let quick = s.execute("pattern.quickRender", &json!({"sample_rate": 8000, "tail": 1})).unwrap();
+    assert!(s.view.composer.bypass_master && s.sample(quick["path"].as_str().unwrap()).unwrap().channels == unmastered);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn clips_are_consolidated_to_one_audio_clip() {
     let (mut s, dir) = demo("consolidate");
     let before = s.project.clone();
