@@ -1017,14 +1017,16 @@ fn lane_rows(lane: Lane) -> Vec<MenuRow<Pick>> {
 /// The piano roll panel's body: the roll with its ruler on the pattern's time axis, in the roll's
 /// command scope. `cx` is the body's instance of that scope, which the strip takes from.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-    let project = app.session.project.clone();
-    let (channel, pattern) = (app.session.channel, app.session.pattern);
-    let Some(ch) = project.channels.get(channel) else {
+    if app.session.project.channels.get(app.session.channel).is_none() {
         Text::new("Add a channel to edit its notes").show(ui);
         return;
-    };
-    // The strip's second row, over the roll.
+    }
+    // The strip's second row, over the roll. What its tools and menus run is in the notes the roll
+    // reads after it, so the selection they keep is not taken for one made on other notes.
     strip(app, ui, cx);
+    let project = app.session.project.clone();
+    let (channel, pattern) = (app.session.channel, app.session.pattern);
+    let Some(ch) = project.channels.get(channel) else { return };
     let notes = shown(&project, pattern, ch.id).map_or(&[][..], Vec::as_slice);
     if app.piano.held.stale(&project, |then, now| shown(then, pattern, ch.id) == shown(now, pattern, ch.id)) {
         app.piano.selected.clear();
