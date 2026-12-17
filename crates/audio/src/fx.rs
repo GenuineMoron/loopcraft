@@ -16,7 +16,7 @@ use crate::analyser::Analyser;
 use crate::hosted::Hosts;
 use crate::impulse::Impulses;
 use crate::more::{Ctx, Envelope, More, Song, run};
-use crate::{cost, cutoff_hz, key_ratio};
+use crate::{cost, cutoff_hz, key_ratio, played_tempo};
 
 enum State {
     Reverb(Box<Reverb>),
@@ -476,7 +476,7 @@ impl FxChain {
                     });
                 }
                 (PluginKind::Delay, State::Delay(lines)) => {
-                    let samples = (p(0) * 60.0 / tempo.clamp(10.0, 999.0) * sr).min(sr * MAX_DELAY_SECS - 2.0);
+                    let samples = (p(0) * 60.0 / played_tempo(tempo) * sr).min(sr * MAX_DELAY_SECS - 2.0);
                     let (feedback, wet, ping_pong) = (p(1), p(2), p(3) >= 0.5);
                     let [dl, dr] = lines.as_mut();
                     run(l, r, mix, |_, l, r| {
@@ -646,7 +646,7 @@ impl FxChain {
                     // trails the left, in cycles (half a cycle is a pan, none a tremolo).
                     let (rate, depth, shape, offset) = if kind == PluginKind::AutoPan {
                         let beats = auto_pan::SYNC_BEATS.get(p(auto_pan::SYNC) as usize).copied().unwrap_or(0.0);
-                        let rate = if beats > 0.0 { tempo.clamp(10.0, 999.0) / 60.0 / beats } else { p(auto_pan::RATE) };
+                        let rate = if beats > 0.0 { played_tempo(tempo) / 60.0 / beats } else { p(auto_pan::RATE) };
                         (rate, p(auto_pan::DEPTH), p(auto_pan::SHAPE) as usize, p(auto_pan::PHASE) / 360.0)
                     } else {
                         (p(0), p(1), 0, if p(2) >= 0.5 { 0.5 } else { 0.0 })

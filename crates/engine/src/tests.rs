@@ -367,6 +367,19 @@ fn versions_revert_metronome_and_view() {
 }
 
 #[test]
+fn half_speed_plays_slower_but_never_while_audio_is_captured() {
+    let mut s = Session::default();
+    assert_eq!(run(&mut s, "transport.halfSpeed", json!({}))["on"], true);
+    assert!(s.with_renderer(|r| r.half_speed) && s.checked("transport.halfSpeed") == Some(true) && s.inspect()["transport"]["half_speed"] == true);
+    // Audio takes are cut at the real tempo: armed to record audio in song mode, it plays at full speed.
+    run(&mut s, "tools.recordAudio", json!({}));
+    run(&mut s, "transport.stop", json!({}));
+    assert!(s.half_speed && !s.with_renderer(|r| r.half_speed));
+    run(&mut s, "transport.record", json!({"on": false}));
+    assert!(s.with_renderer(|r| r.half_speed));
+}
+
+#[test]
 fn editing_several_notes_at_once() {
     let mut s = Session::default();
     for (start, key) in [(0, 60), (30, 62), (50, 64), (96, 65)] {

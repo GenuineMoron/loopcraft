@@ -483,7 +483,9 @@ impl Session {
             self.view.rack.selected.retain(|id| now.contains(id));
         }
         audioedit::check(self);
-        let (project, bank, mode, metronome, half_speed) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome, self.half_speed);
+        // Audio takes are cut and placed at the real tempo: Record armed to capture audio plays at full speed.
+        let half_speed = self.half_speed && !(self.live.armed && self.record_audio && self.song_mode);
+        let (project, bank, mode, metronome) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome);
         let lead_in = self.lead_in();
         let performing = (self.perform.on, f64::from(self.perform.home));
         let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));

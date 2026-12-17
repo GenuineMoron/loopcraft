@@ -739,11 +739,16 @@ fn sine(hz: f32, amp: f32, frames: usize) -> Vec<f32> {
 /// `input` on both sides through one effect at 44.1 kHz and 120 BPM, in blocks, with nothing on
 /// the sidechain bus.
 fn through(plugin: Plugin, input: &[f32]) -> [Vec<f32>; 2] {
+    through_at(plugin, input, 120.0)
+}
+
+/// [`through`] with the song at `tempo`.
+fn through_at(plugin: Plugin, input: &[f32], tempo: f32) -> [Vec<f32>; 2] {
     let slot = [EffectSlot { plugin, ..EffectSlot::default() }];
     let (mut l, mut r) = (input.to_vec(), input.to_vec());
     let mut chain = fx::FxChain::default();
     for (l, r) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
-        chain.process(&slot, l, r, &Default::default(), &Default::default(), SR, 120.0);
+        chain.process(&slot, l, r, &Default::default(), &Default::default(), SR, tempo);
     }
     [l, r]
 }
@@ -853,6 +858,9 @@ fn auto_pan_moves_the_sound_between_the_sides_at_its_rate() {
         assert!(rms(&loud[window.clone()]) > 0.45 && rms(&quiet[window.clone()]) < 0.02, "quarter {quarter}");
     }
     assert_eq!(pan(&[(auto_pan::SYNC, 3.0)]), [l, r], "a sweep per beat at 120 BPM is the same two a second");
+    // Half speed at the slowest tempo (5 BPM): a beat is 12 s, as two beats are at 10 BPM.
+    let synced = |beats: f32, tempo: f32| through_at(plugin_with(PluginKind::AutoPan, &[(auto_pan::SYNC, beats)]), &input, tempo);
+    assert!(synced(3.0, 5.0) == synced(4.0, 10.0) && synced(3.0, 5.0) != synced(3.0, 10.0));
     let [l, r] = pan(&[(auto_pan::PHASE, 0.0), (auto_pan::SHAPE, 2.0)]);
     assert!(l == r && l[100] == 0.0 && l[33000] == 0.5, "with no phase offset the sides move together; a square is on or off");
 }

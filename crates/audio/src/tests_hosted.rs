@@ -365,6 +365,35 @@ fn a_hosted_plugin_is_told_the_loop_region_playback_goes_round() {
 }
 
 #[test]
+fn at_half_speed_a_hosted_plugin_is_told_the_slowed_clock_and_tempo_and_loop() {
+    // Beats 4 to 8 at 120 BPM played at half speed: 8 s to 16 s on the playhead's clock.
+    let mut r = clocked_song(91, 8000.0);
+    r.half_speed = true;
+    r.set_loop(Some((4 * PPQ, 8 * PPQ)));
+    r.play();
+    let mut out = vec![0.0; 2 * 256];
+    for _ in 0..(18 * 8000 / 256) {
+        r.render(&mut out);
+    }
+    let told = clocked(91);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    assert!(told.iter().all(|(_, t)| t.tempo == 60.0 && t.cycle.is_some_and(|c| near(c.start_seconds, 8.0) && near(c.end_seconds, 16.0))), "{:?}", told.last());
+    // The first block after the wrap is where the loop says it starts, on the same clock.
+    let wrapped = told.windows(2).find(|w| w[1].1.quarters < w[0].1.quarters).map(|w| w[1].1);
+    assert!(wrapped.is_some_and(|t| near(t.quarters, 4.0) && near(t.seconds, 8.0)), "{wrapped:?}");
+
+    // The slowest tempo a project has, halved, is told as it is played.
+    let mut p = Project { tempo: 10.0, ..project() };
+    p.channels[0].plugin = Plugin::of_hosted(entry("clock", 92), true);
+    let mut r = Renderer::new(Arc::new(p), Arc::new(SampleBank::new()), 8000.0);
+    r.half_speed = true;
+    r.play();
+    r.render(&mut out);
+    let slowest = clocked(92);
+    assert!(!slowest.is_empty() && slowest.iter().all(|(_, t)| t.tempo == 5.0), "{slowest:?}");
+}
+
+#[test]
 fn a_hosted_plugin_is_told_every_frame_played_from_a_seek_half_way_between_two() {
     // Tick 12 at 128 BPM is 2812.5 frames in at 48 kHz: rounded once, then 256 frames a block.
     let mut p = Project { tempo: 128.0, ..project() };

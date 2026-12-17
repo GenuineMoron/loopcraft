@@ -1966,8 +1966,9 @@ impl Renderer {
         transport.cycle = self.loop_region().map(|(start, end)| hosted::Cycle {
             start: quarters(start),
             end: quarters(end),
-            start_seconds: self.tempos.secs(&self.project, start),
-            end_seconds: self.tempos.secs(&self.project, end),
+            // On the playhead's clock, which half speed slows ([`Renderer::anchor`]).
+            start_seconds: self.tempos.secs(&self.project, start) / f64::from(self.speed()),
+            end_seconds: self.tempos.secs(&self.project, end) / f64::from(self.speed()),
         });
         self.transports.push((at, transport));
     }
@@ -2770,7 +2771,7 @@ fn host_transport(pos: f64, metre: &Section, tempo: f32, playing: bool, (secs, s
     let bars = ((pos - from) / len).floor().max(0.0);
     let ppq = f64::from(PPQ);
     let quarters = pos / ppq;
-    let tempo = f64::from(sane_tempo(tempo));
+    let tempo = f64::from(played_tempo(tempo));
     hosted::Transport {
         playing,
         tempo,
@@ -2794,6 +2795,12 @@ pub fn ticks_to_secs(project: &Project, ticks: Tick) -> f64 {
 /// A tempo in a range that playback survives.
 pub(crate) fn sane_tempo(tempo: f32) -> f32 {
     if tempo.is_finite() { tempo.clamp(10.0, 999.0) } else { 130.0 }
+}
+
+/// A tempo playback goes at, in a range it survives: as [`sane_tempo`], down to half its floor
+/// for half speed ([`Renderer::half_speed`]).
+pub(crate) fn played_tempo(tempo: f32) -> f32 {
+    if tempo.is_finite() { tempo.clamp(5.0, 999.0) } else { 130.0 }
 }
 
 /// Whether auditioned audio has frames left to play. Played out, it is kept until the next
