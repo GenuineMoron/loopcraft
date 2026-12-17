@@ -871,10 +871,20 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let Some(next) = cycled(&scale_keys[1], at, SCALES.len() + 1) {
         app.session.view.piano.scale = next.checked_sub(1).and_then(|at| SCALES.get(at)).map_or_else(String::new, |scale| scale.0.to_string());
     }
-    let hint = "Scale snap: notes drawn and moved land on the highlighted scale";
-    if caption_key(app, ui, &p, "piano.scale.snap", cell(38.0), "Snap", set.snap_to_scale, hint).clicked() {
+    let hint = "Scale snap: notes drawn and moved land on the highlighted scale. Right-click to snap notes played on a MIDI or the typing keyboard too";
+    let resp = caption_key(app, ui, &p, "piano.scale.snap", cell(38.0), "Snap", set.snap_to_scale, hint);
+    if resp.clicked() {
         app.session.view.piano.snap_to_scale = !set.snap_to_scale;
     }
+    egui::Popup::context_menu(&resp).show(|ui| {
+        let on = |snaps: bool| if snaps { "on" } else { "off" };
+        if widgets::menu_item(app, ui, "piano.scale.snap", "midi", &format!("MIDI input: {}", on(set.snap_midi)), true) {
+            app.session.view.piano.snap_midi = !set.snap_midi;
+        }
+        if widgets::menu_item(app, ui, "piano.scale.snap", "typing", &format!("Typing keyboard: {}", on(set.snap_typing)), true) {
+            app.session.view.piano.snap_typing = !set.snap_typing;
+        }
+    });
     cell(8.0);
     let ghosts_on = set.ghosts;
     if caption_key(app, ui, &p, "piano.ghosts", cell(54.0), "Ghosts", ghosts_on, "Ghost notes: show the pattern's other channels faintly behind the grid")

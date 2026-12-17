@@ -686,6 +686,9 @@ pub struct LoopcraftApp {
     /// sounding.
     pedal: Vec<u8>,
     sustained: Vec<u8>,
+    /// Keys down on the typing keyboard (`true`) and on MIDI inputs, and the note each plays (see
+    /// [`LoopcraftApp::in_key`]).
+    keyed: Vec<(bool, u8, u8)>,
     /// The channel a MIDI keyboard's pitch wheel bent, while it is off its middle, and the MIDI
     /// channel of that wheel.
     bent: Option<(usize, u8)>,
@@ -790,6 +793,7 @@ impl LoopcraftApp {
             held: Vec::new(),
             pedal: Vec::new(),
             sustained: Vec::new(),
+            keyed: Vec::new(),
             bent: None,
             bound: (None, Vec::new()),
             recorder: None,
@@ -1653,6 +1657,23 @@ impl LoopcraftApp {
         self.sound(note, on, vel);
     }
 
+    /// The note a key of the typing keyboard (`typing`) or of a MIDI input plays: pressed, the
+    /// nearest of the piano roll's highlighted scale when that input snaps to it; let go, the one
+    /// its press played, whatever the scale is by then. `None` lets go of nothing, as another key
+    /// held down plays the same note.
+    fn in_key(&mut self, typing: bool, key: u8, on: bool) -> Option<u8> {
+        let played = self.keyed.iter().position(|k| (k.0, k.1) == (typing, key)).map(|at| self.keyed.swap_remove(at).2);
+        if !on {
+            let played = played.unwrap_or(key);
+            return (!self.keyed.iter().any(|k| k.2 == played)).then_some(played);
+        }
+        let piano = &self.session.view.piano;
+        let snaps = if typing { piano.snap_typing } else { piano.snap_midi };
+        let note = piano.highlighted().filter(|_| snaps).map_or(key, |(_, tones)| loopcraft_engine::pianoroll::nearest_in_scale(key, piano.root, tones));
+        self.keyed.push((typing, key, note));
+        Some(note)
+    }
+
     /// The sustain pedal of MIDI channel `channel` went down, or came up: with no pedal down any
     /// more, the keys they held end.
     fn pedal(&mut self, channel: u8, down: bool) {
@@ -1719,7 +1740,9 @@ impl LoopcraftApp {
                 midi::MidiEvent::Note(note) if perform::midi(self, note) => {}
                 midi::MidiEvent::Note(note) => {
                     let vel = prefs::velocity_of(&port).apply(note.vel);
-                    self.play(note.key, vel > 0, Some(f32::from(vel) / 127.0));
+                    if let Some(key) = self.in_key(false, note.key, vel > 0) {
+                        self.play(key, vel > 0, Some(f32::from(vel) / 127.0));
+                    }
                 }
                 midi::MidiEvent::Control(control) => {
                     let routing = routing.get_or_insert_with(|| controllers::Routing::new(self));
@@ -1794,7 +1817,9 @@ impl LoopcraftApp {
                 .collect()
         });
         for (offset, pressed) in events {
-            self.play(loopcraft_project::ROOT_KEY + offset, pressed, None);
+            if let Some(key) = self.in_key(true, loopcraft_project::ROOT_KEY + offset, pressed) {
+                self.play(key, pressed, None);
+            }
         }
     }
 
@@ -3398,6 +3423,43 @@ mod tests {
         // The ramp reaches the threshold at its 25th frame.
         assert_eq!(app.session.sample(&take.plugin.sample).unwrap().frames(), 480 - 25);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn keys_of_an_input_that_snaps_to_the_scale_sound_record_and_let_go_on_it() {
+        let (mut app, _) = app("scale-input");
+        let piano = &mut app.session.view.piano;
+        (piano.scale, piano.snap_midi) = ("major".into(), true);
+        // As the MIDI input and the typing keyboard hand their keys on.
+        let key = |app: &mut LoopcraftApp, typing: bool, key: u8, on: bool| {
+            if let Some(note) = app.in_key(typing, key, on) {
+                app.play(note, on, None);
+            }
+        };
+        let held = |app: &LoopcraftApp| app.held.iter().map(|h| h.0).collect::<Vec<_>>();
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        // F# is not in C major: only the MIDI keyboard's moves, to F.
+        key(&mut app, false, 66, true);
+        key(&mut app, true, 66, true);
+        assert_eq!(held(&app), [65, 66]);
+        advance(&mut app, 12000);
+        // In D major F# is: letting go still ends the F that sounds, and F is what is recorded.
+        app.session.view.piano.root = 2;
+        key(&mut app, false, 66, false);
+        key(&mut app, true, 66, false);
+        assert!(app.held.is_empty() && app.keyed.is_empty());
+        assert_eq!(notes(&app), [(0, 65, 48), (0, 66, 48)]);
+
+        // Two keys on one note: it sounds until the last of them is let go.
+        app.session.view.piano.root = 0;
+        for (input, on) in [(61, true), (60, true), (61, false)] {
+            key(&mut app, false, input, on);
+        }
+        assert_eq!(held(&app), [60]);
+        key(&mut app, false, 60, false);
+        assert!(app.held.is_empty() && app.keyed.is_empty());
     }
 
     #[test]

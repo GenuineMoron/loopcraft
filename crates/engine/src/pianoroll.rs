@@ -953,6 +953,10 @@ pub struct State {
     pub stamp: String,
     /// Notes drawn and moved land on the highlighted scale.
     pub snap_to_scale: bool,
+    /// Notes played on a MIDI keyboard sound and record on the highlighted scale.
+    pub snap_midi: bool,
+    /// Notes played on the typing keyboard sound and record on the highlighted scale.
+    pub snap_typing: bool,
     /// Ghost notes cannot be grabbed. Unlocked, a click on one edits its channel.
     pub ghost_lock: bool,
     /// Notes are filled by how hard they are played.
@@ -984,6 +988,8 @@ impl Default for State {
         State {
             stamp: String::new(),
             snap_to_scale: false,
+            snap_midi: false,
+            snap_typing: false,
             ghost_lock: true,
             velocity_shade: true,
             key_height: 13.0,
