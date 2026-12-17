@@ -172,8 +172,9 @@ fn silent(l: &[f32], r: &[f32]) -> bool {
     l.iter().chain(r).all(|x| x.abs() <= SILENT)
 }
 
-/// Longest delay time kept in memory, in seconds.
-const MAX_DELAY_SECS: f32 = 8.0;
+/// Longest delay time kept in memory, in seconds: a beat at the slowest tempo played (5 BPM, a
+/// 10 BPM song at half speed: [`crate::played_tempo`]) is 12, and a little room.
+const MAX_DELAY_SECS: f32 = 12.5;
 
 /// The most a transient shaper moves the level either way, in dB.
 const SHAPER_DB: f32 = 12.0;

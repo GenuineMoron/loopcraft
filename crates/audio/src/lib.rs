@@ -580,14 +580,16 @@ pub struct Renderer {
     /// Where the time of a tick of the song is read off (as staged with the project: [`TempoMap`]).
     tempos: Arc<TempoMap>,
     /// The song's clock as the hosted plugins are told it: the seconds from the start of the song
-    /// to the playhead at `clock_at` in `clock_mode`. Read off [`TempoMap`] where the playhead lands
-    /// (a seek, a wrap, a jump), and while the song stands; moved on by the frames played from there.
+    /// to the playhead at `clock_at` in `clock_mode` at half speed or not (`clock_half`). Read off
+    /// [`TempoMap`] where the playhead lands (a seek, a wrap, a jump), where the speed changes, and
+    /// while the song stands; moved on by the frames played from there.
     /// The same clock in frames at the render's rate (`clock_frames`), rounded where it is read off
     /// the map and moved on by whole frames, so a plugin counting samples sees each one played.
     secs: f64,
     clock_frames: i64,
     clock_at: f64,
     clock_mode: PlayMode,
+    clock_half: bool,
     /// The block's tempo, for the transports [`Renderer::advance`] notes.
     block_tempo: f32,
     /// The tempo a song that ran to its end (it does not loop) last played at: hosted plugins are
@@ -767,6 +769,7 @@ impl Renderer {
             // Read off the map at the first block.
             clock_at: f64::NAN,
             clock_mode: PlayMode::Pattern(0),
+            clock_half: false,
             block_tempo: 130.0,
             ended_tempo: None,
             // One for each part of a block the callback renders ([`hosted::MAX_BLOCK`] at most, and
@@ -1916,7 +1919,7 @@ impl Renderer {
     /// Reads the song's clock off the tempo map where the playhead is, unless it is where the clock
     /// last got to by playing ([`Renderer::secs`]).
     fn anchor(&mut self) {
-        if self.clock_at != self.pos || self.clock_mode != self.mode {
+        if self.clock_at != self.pos || self.clock_mode != self.mode || self.clock_half != self.half_speed {
             self.secs = match self.mode {
                 PlayMode::Song => self.tempos.secs(&self.project, self.pos),
                 PlayMode::Pattern(_) => self.pos / f64::from(PPQ) * 60.0 / f64::from(sane_tempo(self.project.tempo)),
@@ -1924,7 +1927,7 @@ impl Renderer {
             // Rounded to a frame once, here: from here on whole frames are added to it.
             // (A float cast to an integer saturates, and is 0 for what is not a number.)
             self.clock_frames = (self.secs * f64::from(self.sample_rate)).round() as i64;
-            (self.clock_at, self.clock_mode) = (self.pos, self.mode);
+            (self.clock_at, self.clock_mode, self.clock_half) = (self.pos, self.mode, self.half_speed);
         }
     }
 

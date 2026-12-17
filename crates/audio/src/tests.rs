@@ -916,6 +916,17 @@ fn ping_pong_delay_alternates_sides() {
 }
 
 #[test]
+fn a_one_beat_delay_repeats_a_beat_later_at_the_slowest_tempo_played() {
+    // 5 BPM, a 10 BPM song at half speed: a beat is 12 s.
+    let mut input = vec![0.0; (13.0 * SR) as usize];
+    input[0] = 1.0;
+    let [out, _] = through_at(plugin_with(PluginKind::Delay, &[(0, 1.0), (1, 0.0), (2, 1.0), (3, 0.0)]), &input, 5.0);
+    let beat = (12.0 * SR) as usize;
+    let loudest = |x: &[f32]| x.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(loudest(&out[100..beat - 100]) < 1e-6 && loudest(&out[beat - 20..beat + 20]) > 0.03, "{}", loudest(&out[100..beat - 100]));
+}
+
+#[test]
 fn every_effect_is_finite_at_default_and_extreme_settings_and_the_master_stays_within_full_scale() {
     let frames = 11025;
     let mut noise = loopcraft_dsp::Noise::default();
