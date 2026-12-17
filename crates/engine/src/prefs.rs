@@ -29,6 +29,7 @@ pub const COMMANDS: &[Command] = &[
          input_channel (the first input channel recorded, counted from 0), input_stereo (it and the next one, as a stereo pair), \
          mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
          monitor_track (the mixer track Options > Monitor input plays through; 0 = master), \
+         metronome_track (the mixer track the metronome plays through, its fader, mute and effects and all; 0 = straight to the output), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5; null = the system's text scale), autosave_secs (5–3600), default_tempo (10–522), \
          midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         always_piano_roll (a double-click on a pattern opens the piano roll even when the pattern is only steps), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
         set,
@@ -157,6 +158,9 @@ pub struct Prefs {
     pub record_offset_ms: f64,
     /// The mixer track the monitored input plays through; 0 is the master.
     pub monitor_track: u32,
+    /// The mixer track the metronome plays through; 0 plays it straight to the output, past every
+    /// fader and meter.
+    pub metronome_track: u32,
     /// The size of everything on screen; `None` follows the system's text scale.
     pub ui_scale: Option<f64>,
     /// Seconds between recovery copies of unsaved work.
@@ -217,6 +221,7 @@ impl Default for Prefs {
             mono_files: true,
             record_offset_ms: 0.0,
             monitor_track: 0,
+            metronome_track: 0,
             ui_scale: None,
             autosave_secs: 15,
             default_tempo: f64::from(Project::default().tempo),
@@ -570,6 +575,7 @@ impl Prefs {
         self.input_channel = self.input_channel.min(MAX_INPUT_CHANNEL);
         self.record_offset_ms = finite(self.record_offset_ms, 0.0, -MAX_OFFSET_MS, MAX_OFFSET_MS);
         self.monitor_track = self.monitor_track.min(loopcraft_project::MAX_INSERTS as u32);
+        self.metronome_track = self.metronome_track.min(loopcraft_project::MAX_INSERTS as u32);
         self.ui_scale = self.ui_scale.filter(|scale| scale.is_finite()).map(|scale| scale.clamp(0.5, 2.5));
         self.autosave_secs = self.autosave_secs.clamp(5, 3600);
         self.default_tempo = finite(self.default_tempo, defaults.default_tempo, 10.0, 522.0);
@@ -1367,6 +1373,13 @@ pub(crate) mod tests {
         // The existing option commands and the preferences are one state.
         next.execute("options.metronome", &json!({"on": false})).unwrap();
         assert_eq!(next.execute("options.get", &json!({})).unwrap()["metronome"], false);
+        // The metronome's track reaches the renderer; 0 is straight to the output.
+        assert_eq!(next.execute("options.set", &json!({"metronome_track": 3})).unwrap()["metronome_track"], 3);
+        assert_eq!(next.with_renderer(|r| r.metronome_track), Some(3));
+        next.execute("options.set", &json!({"metronome_track": 99999})).unwrap();
+        assert_eq!(next.with_renderer(|r| r.metronome_track), Some(loopcraft_project::MAX_INSERTS));
+        next.execute("options.set", &json!({"metronome_track": 0})).unwrap();
+        assert_eq!(next.with_renderer(|r| r.metronome_track), None);
 
         // Clamping; 0 stays "device default".
         let before = revision();

@@ -642,6 +642,25 @@ fn rescan(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect) {
     }
 }
 
+/// The mixer tracks to pick for the setting `key`, track 0 named `zero`; a saved one that is not
+/// in this project stays on show, saying it plays as `zero` does.
+fn tracks(app: &LoopcraftApp, current: &Value, key: &str, zero: &str) -> Vec<(String, Value)> {
+    let name = |i: usize, name: &str| {
+        if i == 0 {
+            zero.to_string()
+        } else if name.is_empty() {
+            format!("Insert {i}")
+        } else {
+            name.to_string()
+        }
+    };
+    let mut tracks: Vec<(String, Value)> = app.session.project.mixer.iter().enumerate().map(|(i, insert)| (name(i, &insert.name), json!(i))).collect();
+    if let Some(gone) = current[key].as_u64().filter(|track| *track as usize >= tracks.len()) {
+        tracks.push((format!("Insert {gone} (not here: {})", zero.to_lowercase()), json!(gone)));
+    }
+    tracks
+}
+
 fn audio(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     let listed = listed(&mut app.settings);
     let (outputs, inputs) = (devices("System default", &listed[0]), devices("System default", &listed[1]));
@@ -840,19 +859,7 @@ fn recording(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) 
         app.exec("options.monitorInput", json!({}));
     }
     let (through, meter) = row.with_min_x(lamp.right() + 6.0).split_left_right_at_x(lamp.right() + 6.0 + 124.0);
-    let name = |i: usize, name: &str| {
-        if i == 0 {
-            "Master".to_string()
-        } else if name.is_empty() {
-            format!("Insert {i}")
-        } else {
-            name.to_string()
-        }
-    };
-    let mut tracks: Vec<(String, Value)> = app.session.project.mixer.iter().enumerate().map(|(i, insert)| (name(i, &insert.name), json!(i))).collect();
-    if let Some(gone) = current["monitor_track"].as_u64().filter(|track| *track as usize >= tracks.len()) {
-        tracks.push((format!("Insert {gone} (not here: master)"), json!(gone)));
-    }
+    let tracks = tracks(app, current, "monitor_track", "Master");
     choice(
         app,
         ui,
@@ -1121,7 +1128,12 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
         current,
         "The computer keyboard plays the selected channel",
     );
-    toggle(app, ui, "settings.general.metronome", rows.next(ui, "Metronome"), "metronome", current, "A click on every beat while playing");
+    let row = rows.next(ui, "Metronome");
+    toggle(app, ui, "settings.general.metronome", row, "metronome", current, "A click on every beat while playing");
+    let through = Rect::from_min_size(row.min + vec2(row.height() + 6.0, 0.0), vec2(124.0, row.height()));
+    let tracks = tracks(app, current, "metronome_track", "Output");
+    let hint = "The mixer track the click plays through, its fader, mute and effects and all (Output: straight out, past the mixer)";
+    choice(app, ui, "settings.general.metronomeTrack", through, "metronome_track", current, &tracks, hint);
     let hint = "When LoopCraft starts: open the project you last opened or saved, instead of a new one";
     toggle(app, ui, "settings.general.reopen", rows.next(ui, "Reopen last project"), "reopen_last", current, hint);
     let hint = "When LoopCraft starts without a project: show the welcome window (Help > Welcome)";

@@ -526,6 +526,9 @@ pub struct Renderer {
     pub scope: Vec<f32>,
     /// Click on every beat while playing (higher on the bar).
     pub metronome: bool,
+    /// The mixer track the clicks play through, its fader, mute and effects and all (zero is the
+    /// master); `None`, or a track that is not there, plays them straight to the output.
+    pub metronome_track: Option<usize>,
     /// Sounding clicks: frames until it starts, seconds elapsed, pitch.
     clicks: Vec<(usize, f32, f32)>,
     /// The lead-in [`Renderer::play`] starts with.
@@ -732,6 +735,7 @@ impl Renderer {
             held: Vec::new(),
             scope: Vec::with_capacity(SCOPE),
             metronome: false,
+            metronome_track: None,
             clicks: Vec::with_capacity(MAX_CLICKS),
             lead_in: LeadIn::None,
             lead: None,
@@ -796,6 +800,11 @@ impl Renderer {
     /// render cuts that much from its start.
     pub fn latency(&self) -> usize {
         self.pdc.output.get(self.output_insert.unwrap_or(0)).copied().unwrap_or(0)
+    }
+
+    /// The mixer track the metronome plays through in this block, if it is one that is there.
+    fn click_track(&self) -> Option<usize> {
+        self.metronome_track.filter(|track| *track < self.mix.bufs.len())
     }
 
     /// Follows the output device's rate. Sounding notes are dropped: their pitch is rate-bound. So
@@ -1774,8 +1783,9 @@ impl Renderer {
         while at < t1 {
             let metre = metre(at);
             let high = (at - f64::from(metre.tick)) % f64::from(metre.len) == 0.0;
-            // As late as the mix is, so a click still falls on its beat.
-            self.clicks.push((self.latency() + frame + ((at - t0) / tps) as usize, 0.0, if high { 1760.0 } else { 880.0 }));
+            // As late as the mix is, so a click still falls on its beat (a track delays its own).
+            let late = if self.click_track().is_some() { 0 } else { self.latency() };
+            self.clicks.push((late + frame + ((at - t0) / tps) as usize, 0.0, if high { 1760.0 } else { 880.0 }));
             at += f64::from(metre.beat);
         }
     }
@@ -2535,6 +2545,13 @@ impl Renderer {
             bend[0] = bend[1];
         }
         self.play_hosted(channels, frames, inserts, tempo);
+        // A metronome given a track is played into it as a note is.
+        let click_track = self.click_track();
+        if let Some(track) = click_track
+            && let Some([l, r]) = self.mix.bufs.get_mut(track)
+        {
+            ring(&mut self.clicks, l, r, self.sample_rate);
+        }
         // What is played straight into a track waits for what reaches it late over the sends.
         for (hold, buf) in self.pdc.direct.iter_mut().zip(self.mix.bufs.iter_mut()) {
             hold.delay(buf);
@@ -2648,19 +2665,10 @@ impl Renderer {
             return unstaged;
         }
         let [l, r] = master;
-        // The metronome goes straight to the output: it is never part of the mix or its meters.
-        let dt = 1.0 / self.sample_rate;
-        self.clicks.retain_mut(|(delay, t, hz)| {
-            let start = (*delay).min(frames);
-            *delay -= start;
-            for (l, r) in l.iter_mut().zip(r.iter_mut()).skip(start) {
-                let s = (*t * *hz * std::f32::consts::TAU).sin() * (-*t * 90.0).exp() * 0.35;
-                *l += s;
-                *r += s;
-                *t += dt;
-            }
-            *t < 0.08
-        });
+        // Otherwise the metronome goes straight to the output: never part of the mix or its meters.
+        if click_track.is_none() {
+            ring(&mut self.clicks, l, r, self.sample_rate);
+        }
         // So does a browser preview.
         let step = 1.0 / f64::from(self.sample_rate);
         if let Some((audio, at)) = self.preview.as_mut().filter(|preview| unplayed(preview)) {
@@ -2685,6 +2693,22 @@ impl Renderer {
 /// memory is 32 bits): what bounds its memory and its time, whatever the length of the song comes
 /// to. Callers refuse a longer range first.
 pub const MAX_RENDER_FRAMES: usize = if cfg!(target_pointer_width = "64") { 1 << 28 } else { 1 << 25 };
+
+/// Adds the sounding `clicks` (see [`Renderer::metronome`]) into a block, keeping those not yet over.
+fn ring(clicks: &mut Vec<(usize, f32, f32)>, l: &mut [f32], r: &mut [f32], sample_rate: f32) {
+    let (frames, dt) = (l.len(), 1.0 / sample_rate);
+    clicks.retain_mut(|(delay, t, hz)| {
+        let start = (*delay).min(frames);
+        *delay -= start;
+        for (l, r) in l.iter_mut().zip(r.iter_mut()).skip(start) {
+            let s = (*t * *hz * std::f32::consts::TAU).sin() * (-*t * 90.0).exp() * 0.35;
+            *l += s;
+            *r += s;
+            *t += dt;
+        }
+        *t < 0.08
+    });
+}
 
 /// Ends the gate of `v`'s note where another note cuts `v` off (a mono or polyphony limit, a cut
 /// or choke group, a closed hat): the Envelope Controllers let go of a note as it stops sounding.

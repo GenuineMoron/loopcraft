@@ -484,6 +484,7 @@ impl Session {
         let lead_in = self.lead_in();
         let performing = (self.perform.on, f64::from(self.perform.home));
         let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));
+        let metronome_track = Some(prefs::with(|p| p.metronome_track as usize)).filter(|track| *track > 0);
         // Staged again while what it was staged from was swapped out meanwhile (plugins the worker
         // finished loading, which plan other delays; a device that opened at another rate).
         let (stretched, impulses, (hosts, rate), _replaced) = loop {
@@ -495,6 +496,7 @@ impl Session {
             let installed = self.with_renderer(|r| {
                 let staged = staged.take_if(|staged| r.current(staged))?;
                 r.metronome = metronome;
+                r.metronome_track = metronome_track;
                 r.set_monitor(monitor);
                 r.lead_in = lead_in;
                 r.set_loop(loop_range);
