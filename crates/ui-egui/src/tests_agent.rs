@@ -1200,6 +1200,37 @@ fn the_window_systems_copy_and_paste_copy_and_paste_notes() {
     assert_eq!(rig.h.ctx.input(|i| i.modifiers), Modifiers::NONE);
 }
 
+/// A paste into the piano roll lands at its first visible bar: scrolled so bar 3 starts at the
+/// left edge, notes copied from 0 and 48 come back selected at 768 and 816, and a save keeps both.
+#[test]
+fn a_paste_lands_at_the_first_visible_bar() {
+    use egui::{Event, Key, Modifiers};
+    let mut session = bare();
+    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view };
+    session.execute("note.add", &json!({"start": 0, "len": 24, "key": 60})).unwrap();
+    session.execute("note.add", &json!({"start": 48, "len": 24, "key": 64})).unwrap();
+    let mut rig = Rig::windows(session, PACE, |app| app);
+    let cmd = Modifiers::COMMAND;
+    native(&mut rig, vec![Event::ModifiersChanged(cmd), Event::Copy, released(Key::C, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
+    rig.h.state_mut().piano.scroll = 768.0;
+    native(&mut rig, vec![Event::Paste(crate::CLIPBOARD_TEXT.into()), released(Key::V, cmd)]);
+    let placed = vec![(0, 60, 24), (48, 64, 24), (768, 60, 24), (816, 64, 24)];
+    assert_eq!(notes(&rig), placed);
+    let project = &rig.app().session.project;
+    let pasted = &project.patterns[0].notes[&project.channels[0].id];
+    let selected: Vec<u32> = rig.app().piano.selected.iter().map(|&i| pasted[i].start).collect();
+    assert_eq!(selected, [768, 816], "the copies are selected");
+
+    let dir = sandbox("paste-bar");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("song.loopproj").to_string_lossy().into_owned();
+    rig.run("file.save", json!({"path": path}));
+    rig.run("file.new", json!({}));
+    assert!(notes(&rig).is_empty());
+    rig.run("file.open", json!({"path": path}));
+    assert_eq!(notes(&rig), placed, "the originals and the copy were saved");
+}
+
 /// With an image and no text on the system clipboard (another app copied one), Ctrl+V (Cmd)
 /// comes as a paste of the image: it pastes the copied notes, once a press, whether the key or
 /// Ctrl is let go of first.

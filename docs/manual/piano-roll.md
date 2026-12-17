@@ -50,7 +50,8 @@ With notes selected:
 - <kbd>Shift</kbd>+<kbd>Up</kbd> / <kbd>Down</kbd> moves them a semitone,
   <kbd>Ctrl</kbd>+<kbd>Up</kbd> / <kbd>Down</kbd> an octave.
 - <kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>Ctrl</kbd>+<kbd>V</kbd> copy, cut and
-  paste. Paste puts the notes back where they were copied from, so move them afterwards.
+  paste. Paste places the notes at the first bar visible at the left edge, selected, so scroll
+  to where the copy should go before pasting.
 - <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates them right after themselves. With nothing selected it
   duplicates the whole pattern's notes, doubling its length.
 - <kbd>Delete</kbd> removes them.

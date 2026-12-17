@@ -1289,6 +1289,11 @@ impl LoopcraftApp {
         if on_selection && !self.piano.selected.is_empty() {
             params["indexes"] = json!(self.piano.selected);
         }
+        // A paste into the open piano roll lands at its first visible bar, so scrolling places it.
+        if id == "edit.paste" && self.session.view.piano_roll && params.get("start").is_none() {
+            let bar = self.session.project.bar_ticks().max(1);
+            params["start"] = json!((self.piano.scroll as u32).div_ceil(bar).saturating_mul(bar));
+        }
         // The playlist's selection is kept here too.
         if id == "playlist.zoomSelection" {
             params["clips"] = json!(self.playlist.selected);
