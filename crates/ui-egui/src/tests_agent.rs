@@ -1200,8 +1200,9 @@ fn the_window_systems_copy_and_paste_copy_and_paste_notes() {
     assert_eq!(rig.h.ctx.input(|i| i.modifiers), Modifiers::NONE);
 }
 
-/// A paste into the piano roll lands at its first visible bar: scrolled so bar 3 starts at the
-/// left edge, notes copied from 0 and 48 come back selected at 768 and 816, and a save keeps both.
+/// A paste into the piano roll lands at the bar at the left edge of its grid: scrolled to bar 3,
+/// on its first tick or partway in, notes copied from 0 and 48 come back selected at 768 and 816.
+/// With the grid minimised they keep their places; a save keeps them all.
 #[test]
 fn a_paste_lands_at_the_first_visible_bar() {
     use egui::{Event, Key, Modifiers};
@@ -1212,14 +1213,31 @@ fn a_paste_lands_at_the_first_visible_bar() {
     let mut rig = Rig::windows(session, PACE, |app| app);
     let cmd = Modifiers::COMMAND;
     native(&mut rig, vec![Event::ModifiersChanged(cmd), Event::Copy, released(Key::C, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
-    rig.h.state_mut().piano.scroll = 768.0;
-    native(&mut rig, vec![Event::Paste(crate::CLIPBOARD_TEXT.into()), released(Key::V, cmd)]);
-    let placed = vec![(0, 60, 24), (48, 64, 24), (768, 60, 24), (816, 64, 24)];
+    let selected = |rig: &Rig| {
+        let project = &rig.app().session.project;
+        let notes = &project.patterns[0].notes[&project.channels[0].id];
+        rig.app().piano.selected.iter().map(|&i| notes[i].start).collect::<Vec<u32>>()
+    };
+    for scroll in [768.0, 800.0] {
+        rig.h.state_mut().piano.scroll = scroll;
+        native(&mut rig, vec![Event::Paste(crate::CLIPBOARD_TEXT.into()), released(Key::V, cmd)]);
+        assert_eq!(selected(&rig), [768, 816], "scrolled to {scroll}: the copies are selected at bar 3");
+    }
+
+    // Minimised, the grid shows no bar: Edit > Paste puts the notes back where they were copied
+    // from. Restored, it places them at the bar in view again.
+    rig.h.state_mut().win_frame(crate::Panel::PianoRoll).minimised = true;
+    rig.frames(3);
+    rig.h.state_mut().invoke("edit.paste");
+    assert_eq!(selected(&rig), [0, 48], "a hidden grid places nothing");
+    rig.h.state_mut().win_frame(crate::Panel::PianoRoll).minimised = false;
+    rig.frames(3);
+    rig.h.state_mut().invoke("edit.paste");
+    assert_eq!(selected(&rig), [768, 816], "the restored grid places the paste again");
+    let (first, second) = ((0, 60, 24), (48, 64, 24));
+    let (bar3_first, bar3_second) = ((768, 60, 24), (816, 64, 24));
+    let placed = vec![first, first, second, second, bar3_first, bar3_first, bar3_first, bar3_second, bar3_second, bar3_second];
     assert_eq!(notes(&rig), placed);
-    let project = &rig.app().session.project;
-    let pasted = &project.patterns[0].notes[&project.channels[0].id];
-    let selected: Vec<u32> = rig.app().piano.selected.iter().map(|&i| pasted[i].start).collect();
-    assert_eq!(selected, [768, 816], "the copies are selected");
 
     let dir = sandbox("paste-bar");
     std::fs::create_dir_all(&dir).unwrap();
