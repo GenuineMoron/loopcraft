@@ -623,6 +623,9 @@ pub struct LoopcraftApp {
     /// Which of `widgets` / `last_widgets` (by place) a scroll area has scrolled out of sight.
     clipped: Vec<usize>,
     last_clipped: Vec<usize>,
+    /// The piano roll's grid was in sight last frame (not folded, behind a tab or covered by
+    /// another window): a paste then lands at the bar at its left edge.
+    piano_grid_shown: bool,
     /// A copy or cut this frame took something ([`Self::clipboard_keys`]).
     copied: bool,
     /// What was held as the last frame ended ([`Self::clipboard_input`]).
@@ -744,6 +747,7 @@ impl LoopcraftApp {
             spare_ids: Vec::new(),
             clipped: Vec::new(),
             last_clipped: Vec::new(),
+            piano_grid_shown: false,
             copied: false,
             clipboard_held: egui::Modifiers::NONE,
             unhinted: Vec::new(),
@@ -1290,10 +1294,8 @@ impl LoopcraftApp {
             params["indexes"] = json!(self.piano.selected);
         }
         // A paste lands at the bar at the left edge of the piano roll's grid, so scrolling places it;
-        // with the grid not on screen (minimised, behind another tab) the notes keep their places.
-        let grid_shown =
-            || self.last_widgets.iter().rposition(|(w, r)| w == "piano.grid" && r.is_positive()).is_some_and(|at| !self.last_clipped.contains(&at));
-        if id == "edit.paste" && params.get("start").is_none() && grid_shown() {
+        // with the grid out of sight the notes keep their places.
+        if id == "edit.paste" && params.get("start").is_none() && self.piano_grid_shown {
             let bar = self.session.project.bar_ticks().max(1);
             params["start"] = json!(self.piano.scroll as u32 / bar * bar);
         }
@@ -1868,6 +1870,14 @@ impl LoopcraftApp {
         std::mem::swap(&mut self.last_widgets, &mut self.widgets);
         self.last_clipped.clear();
         std::mem::swap(&mut self.last_clipped, &mut self.clipped);
+        // In sight: drawn with room, not scrolled away, and some of it not under another window.
+        let grid = self.last_widgets.iter().enumerate().rev().find(|(at, (w, r))| w == "piano.grid" && r.is_positive() && !self.last_clipped.contains(at));
+        let others: Vec<_> = Panel::ALL.into_iter().filter(|p| *p != Panel::PianoRoll).map(Panel::layer).collect();
+        let parts = [1.0 / 6.0, 0.5, 5.0 / 6.0];
+        self.piano_grid_shown = grid.is_some_and(|(_, (_, r))| {
+            let points = parts.map(|x| parts.map(|y| r.lerp_inside(vec2(x, y))));
+            points.as_flattened().iter().any(|p| ctx.layer_id_at(*p).is_none_or(|top| !others.contains(&top)))
+        });
         self.last_unhinted.clear();
         std::mem::swap(&mut self.last_unhinted, &mut self.unhinted);
         self.hint_shown = std::mem::take(&mut self.hint);

@@ -1202,12 +1202,15 @@ fn the_window_systems_copy_and_paste_copy_and_paste_notes() {
 
 /// A paste into the piano roll lands at the bar at the left edge of its grid: scrolled to bar 3,
 /// on its first tick or partway in, notes copied from 0 and 48 come back selected at 768 and 816.
-/// With the grid minimised they keep their places; a save keeps them all.
+/// With the grid minimised or under a maximised playlist they keep their places; a save keeps
+/// them all.
 #[test]
 fn a_paste_lands_at_the_first_visible_bar() {
     use egui::{Event, Key, Modifiers};
     let mut session = bare();
     session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view };
+    session.view.layout = loopcraft_engine::views::Layout::Windows;
+    session.view.floating.playlist = false;
     session.execute("note.add", &json!({"start": 0, "len": 24, "key": 60})).unwrap();
     session.execute("note.add", &json!({"start": 48, "len": 24, "key": 64})).unwrap();
     let mut rig = Rig::windows(session, PACE, |app| app);
@@ -1224,19 +1227,27 @@ fn a_paste_lands_at_the_first_visible_bar() {
         assert_eq!(selected(&rig), [768, 816], "scrolled to {scroll}: the copies are selected at bar 3");
     }
 
-    // Minimised, the grid shows no bar: Edit > Paste puts the notes back where they were copied
-    // from. Restored, it places them at the bar in view again.
-    rig.h.state_mut().win_frame(crate::Panel::PianoRoll).minimised = true;
+    // Out of sight, the grid shows no bar: Edit > Paste puts the notes back where they were
+    // copied from. In sight again, it places them at the bar at its left edge.
+    let paste = |rig: &mut Rig| {
+        rig.h.state_mut().invoke("edit.paste");
+        rig.frames(3);
+        selected(rig)
+    };
+    rig.click("panel.pianoRoll.minimize");
+    assert!(rig.app().session.view.frames.piano_roll.minimised);
+    assert_eq!(paste(&mut rig), [0, 48], "a minimised grid places nothing");
+    rig.click("panel.pianoRoll.minimize");
+    assert_eq!(paste(&mut rig), [768, 816], "the restored grid places the paste again");
+    rig.h.state_mut().show_window(crate::Panel::Playlist);
     rig.frames(3);
-    rig.h.state_mut().invoke("edit.paste");
-    assert_eq!(selected(&rig), [0, 48], "a hidden grid places nothing");
-    rig.h.state_mut().win_frame(crate::Panel::PianoRoll).minimised = false;
+    assert_eq!(paste(&mut rig), [0, 48], "a grid under the maximised playlist places nothing");
+    rig.h.state_mut().show_window(crate::Panel::PianoRoll);
     rig.frames(3);
-    rig.h.state_mut().invoke("edit.paste");
-    assert_eq!(selected(&rig), [768, 816], "the restored grid places the paste again");
+    assert_eq!(paste(&mut rig), [768, 816], "the grid brought to the front places the paste again");
     let (first, second) = ((0, 60, 24), (48, 64, 24));
     let (bar3_first, bar3_second) = ((768, 60, 24), (816, 64, 24));
-    let placed = vec![first, first, second, second, bar3_first, bar3_first, bar3_first, bar3_second, bar3_second, bar3_second];
+    let placed = [vec![first; 3], vec![second; 3], vec![bar3_first; 4], vec![bar3_second; 4]].concat();
     assert_eq!(notes(&rig), placed);
 
     let dir = sandbox("paste-bar");
