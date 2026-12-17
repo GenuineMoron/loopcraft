@@ -14,7 +14,6 @@ use craft::ui::contract::{
     Bind, Common, Component, Container, ContainerProps, Cx, Entry, Gap, Props as _, Role, Scroll, Show as _, ShowContainer as _, Trigger,
 };
 use craft::ui::display::{Divider, Lamp, Picture};
-use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, MenuItem};
@@ -454,116 +453,113 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
     // To a screen reader a row is a group named by its channel, and its controls are named by what they are within it:
     // `Volume` in `Kick, channel 1`.
     let group = format!("{}, channel {}", ch.name, i + 1);
-    let shown = built_apart(|| Row::new().align(RowAlign::Center).label(group)).show(ui, |ui, _| {
+    let shown = built_apart(|| Row::new().label(group)).show(ui, |ui, _| {
         #[cfg(test)]
         crate::tests_stack::diag_probe("rack row body");
         let mut acts = Vec::new();
         let id = |what: &str| format!("rack.{i}.{what}");
 
-        let controls = Row::new()
-            .align(RowAlign::Center)
-            .roving(Roving::new(NavShape::Flat).grid_row("rack.controls").vertical_members(true).keeps_lead_moves())
-            .show(ui, |ui, _| {
-                let mut acts = Vec::new();
-                let audible = view.project.channel_audible(i);
-                let mute = Switch::new(Bind::given(audible))
-                    .look(SwitchLook::Lamp)
-                    .label("Audible")
-                    .automation_key(id("mute"))
-                    .tooltip("Mute: click to mute, right-click to solo")
-                    .show(ui);
-                if mute.value().is_some() {
-                    acts.push(Act::Run("channel.set", json!({"channels": view.targets(i), "muted": !ch.muted})));
-                }
-                let solo = Menu::context("Solo", &mute.response)
-                    .automation_key(id("mute.menu"))
-                    .show(ui, |ui, _| MenuItem::new(if ch.solo { "Unsolo" } else { "Solo" }).automation_key(id("mute.menu.solo")).show(ui).ran);
-                if solo.inner.unwrap_or(false) {
-                    acts.push(Act::Run("channel.set", json!({"channels": view.targets(i), "solo": !ch.solo})));
-                }
+        let controls = Row::new().roving(Roving::new(NavShape::Flat).grid_row("rack.controls").vertical_members(true).keeps_lead_moves()).show(ui, |ui, _| {
+            let mut acts = Vec::new();
+            let audible = view.project.channel_audible(i);
+            let mute = Switch::new(Bind::given(audible))
+                .look(SwitchLook::Lamp)
+                .label("Audible")
+                .automation_key(id("mute"))
+                .tooltip("Mute: click to mute, right-click to solo")
+                .show(ui);
+            if mute.value().is_some() {
+                acts.push(Act::Run("channel.set", json!({"channels": view.targets(i), "muted": !ch.muted})));
+            }
+            let solo = Menu::context("Solo", &mute.response)
+                .automation_key(id("mute.menu"))
+                .show(ui, |ui, _| MenuItem::new(if ch.solo { "Unsolo" } else { "Solo" }).automation_key(id("mute.menu.solo")).show(ui).ran);
+            if solo.inner.unwrap_or(false) {
+                acts.push(Act::Run("channel.set", json!({"channels": view.targets(i), "solo": !ch.solo})));
+            }
 
-                let pan = AngleDial::new(Bind::given(f64::from(ch.pan)))
-                    .label("Panning")
-                    .range(-1.0..=1.0)
-                    .step(0.01)
-                    .drag(DialDrag::Relative)
-                    .sweep(135.0)
-                    .fill(DialFill::FromCentre)
-                    .value_text(mixer::pan_reading(ch.pan))
-                    .automation_key(id("pan"))
-                    .tooltip("Channel panning")
-                    .show(ui);
-                for (v, key) in gesture::steps(&pan.events, &id("pan")) {
-                    acts.push(Act::Run("channel.set", json!({"channel": i, "pan": v, "drag": key})));
+            let pan = AngleDial::new(Bind::given(f64::from(ch.pan)))
+                .label("Panning")
+                .range(-1.0..=1.0)
+                .step(0.01)
+                .drag(DialDrag::Relative)
+                .sweep(135.0)
+                .fill(DialFill::FromCentre)
+                .value_text(mixer::pan_reading(ch.pan))
+                .automation_key(id("pan"))
+                .tooltip("Channel panning")
+                .show(ui);
+            for (v, key) in gesture::steps(&pan.events, &id("pan")) {
+                acts.push(Act::Run("channel.set", json!({"channel": i, "pan": v, "drag": key})));
+            }
+            let menu = Menu::context("Panning", &pan.response)
+                .automation_key(id("pan.menu"))
+                .show(ui, |ui, _| mixer::target_menu(ui, &id("pan"), json!({"type": "channel-pan", "channel": ch.id})));
+            acts.extend(menu.inner.flatten().map(|(command, params)| Act::Run(command, params)));
+
+            let volume = AngleDial::new(Bind::given(f64::from(ch.volume)))
+                .label("Volume")
+                .range(0.0..=1.0)
+                .step(0.01)
+                .drag(DialDrag::Relative)
+                .sweep(135.0)
+                .fill(DialFill::FromStart)
+                .value_text(format!("{:.0}%", ch.volume * 100.0))
+                .automation_key(id("volume"))
+                .tooltip("Channel volume")
+                .show(ui);
+            for (v, key) in gesture::steps(&volume.events, &id("volume")) {
+                acts.push(Act::Run("channel.set", json!({"channel": i, "volume": v, "drag": key})));
+            }
+            let menu = Menu::context("Volume", &volume.response)
+                .automation_key(id("volume.menu"))
+                .show(ui, |ui, _| mixer::target_menu(ui, &id("volume"), json!({"type": "channel-volume", "channel": ch.id})));
+            acts.extend(menu.inner.flatten().map(|(command, params)| Act::Run(command, params)));
+
+            let last = view.project.mixer.len().saturating_sub(1);
+            // The wheel turns the routing box under the pointer, focused or not.
+            let insert = with_env(
+                ui,
+                |overrides| overrides.wheel = Some(WheelScope::Free),
+                |ui| {
+                    NumberField::new("Target mixer track", Bind::given(Some(ch.insert as f64)))
+                        .range(0.0..=last as f64)
+                        .step(1.0)
+                        .floor_text("—")
+                        .face(NumberFace::Readout)
+                        .scrub_axis(craft::behavior::Axis::Y)
+                        .automation_key(id("insert"))
+                        .tooltip("Target mixer track: drag up or down, or turn the wheel; — is the master")
+                        .show(ui)
+                },
+            );
+            for (v, key) in gesture::steps(&insert.edit.events, &id("insert")) {
+                let target = v.map(|v| (v.round().max(0.0) as usize).min(last));
+                if let Some(target) = target.filter(|target| *target != ch.insert) {
+                    acts.push(Act::Run("channel.set", json!({"channel": i, "insert": target, "drag": key})));
                 }
-                let menu = Menu::context("Panning", &pan.response)
-                    .automation_key(id("pan.menu"))
-                    .show(ui, |ui, _| mixer::target_menu(ui, &id("pan"), json!({"type": "channel-pan", "channel": ch.id})));
-                acts.extend(menu.inner.flatten().map(|(command, params)| Act::Run(command, params)));
+            }
 
-                let volume = AngleDial::new(Bind::given(f64::from(ch.volume)))
-                    .label("Volume")
-                    .range(0.0..=1.0)
-                    .step(0.01)
-                    .drag(DialDrag::Relative)
-                    .sweep(135.0)
-                    .fill(DialFill::FromStart)
-                    .value_text(format!("{:.0}%", ch.volume * 100.0))
-                    .automation_key(id("volume"))
-                    .tooltip("Channel volume")
-                    .show(ui);
-                for (v, key) in gesture::steps(&volume.events, &id("volume")) {
-                    acts.push(Act::Run("channel.set", json!({"channel": i, "volume": v, "drag": key})));
-                }
-                let menu = Menu::context("Volume", &volume.response)
-                    .automation_key(id("volume.menu"))
-                    .show(ui, |ui, _| mixer::target_menu(ui, &id("volume"), json!({"type": "channel-volume", "channel": ch.id})));
-                acts.extend(menu.inner.flatten().map(|(command, params)| Act::Run(command, params)));
+            acts.extend(channel_button(ui, view, i, ch));
+            Lamp::new("Playing", if view.lit.contains(&ch.id) { 1.0 } else { 0.0 }).show(ui);
 
-                let last = view.project.mixer.len().saturating_sub(1);
-                // The wheel turns the routing box under the pointer, focused or not.
-                let insert = with_env(
-                    ui,
-                    |overrides| overrides.wheel = Some(WheelScope::Free),
-                    |ui| {
-                        NumberField::new("Target mixer track", Bind::given(Some(ch.insert as f64)))
-                            .range(0.0..=last as f64)
-                            .step(1.0)
-                            .floor_text("—")
-                            .face(NumberFace::Readout)
-                            .scrub_axis(craft::behavior::Axis::Y)
-                            .automation_key(id("insert"))
-                            .tooltip("Target mixer track: drag up or down, or turn the wheel; — is the master")
-                            .show(ui)
-                    },
-                );
-                for (v, key) in gesture::steps(&insert.edit.events, &id("insert")) {
-                    let target = v.map(|v| (v.round().max(0.0) as usize).min(last));
-                    if let Some(target) = target.filter(|target| *target != ch.insert) {
-                        acts.push(Act::Run("channel.set", json!({"channel": i, "insert": target, "drag": key})));
-                    }
-                }
+            let on = view.selected.contains(&i);
+            let select = Button::new("Selected")
+                .painted("")
+                .tight()
+                .selected(on)
+                .automation_key(id("select"))
+                .tooltip("Channel selector: click to select, Ctrl+click to add or take away, Shift+click up to here, right-click for all")
+                .show(ui);
+            if let Some(picked) = selection(view, i, &select) {
+                // The row clicked takes the focus, unless the click took it out of the selection.
+                acts.push(Act::Run("channel.selectMany", json!({"channels": picked, "channel": picked.contains(&i).then_some(i)})));
+            }
 
-                acts.extend(channel_button(ui, view, i, ch));
-                Lamp::new("Playing", if view.lit.contains(&ch.id) { 1.0 } else { 0.0 }).show(ui);
-
-                let on = view.selected.contains(&i);
-                let select = Button::new("Selected")
-                    .painted("")
-                    .tight()
-                    .selected(on)
-                    .automation_key(id("select"))
-                    .tooltip("Channel selector: click to select, Ctrl+click to add or take away, Shift+click up to here, right-click for all")
-                    .show(ui);
-                if let Some(picked) = selection(view, i, &select) {
-                    // The row clicked takes the focus, unless the click took it out of the selection.
-                    acts.push(Act::Run("channel.selectMany", json!({"channels": picked, "channel": picked.contains(&i).then_some(i)})));
-                }
-
-                acts
-            });
+            acts
+        });
         acts.extend(controls.inner.unwrap_or_default());
-        let steps = Row::new().align(RowAlign::Center).roving(Roving::new(NavShape::Flat).grid_row("rack.steps").keeps_lead_moves()).show(ui, |ui, _| {
+        let steps = Row::new().roving(Roving::new(NavShape::Flat).grid_row("rack.steps").keeps_lead_moves()).show(ui, |ui, _| {
             let mut acts = Vec::new();
             let notes = view.notes_of(ch.id);
             match step_mask(notes) {
@@ -760,7 +756,7 @@ fn row_menu(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, menu: &str) ->
 
 /// The graph editor: what the bars edit, then a bar per step of the selected channel.
 fn graph(ui: &mut Ui, view: &RackView) -> Vec<Act> {
-    let shown = built_apart(|| Row::new().align(RowAlign::Center)).show(ui, |ui, _| {
+    let shown = built_apart(Row::new).show(ui, |ui, _| {
         let mut acts = Vec::new();
         let kind = view.kind;
         // The entries stand for the kinds by their place in `Graph::ALL`.
