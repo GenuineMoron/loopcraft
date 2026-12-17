@@ -25,6 +25,8 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
   them all. A pattern with melodic notes, or with steps past the 64th that the rack's rows can't
   reach, opens in the piano roll on the first channel that has such notes. With
   **Options ▸ General settings ▸ Always open piano roll** on, every pattern opens in the piano roll.
+  A pattern clip opens the piano roll at the pattern's first bar; with **Piano roll at clicked bar**
+  on, it opens at the bar of the pattern under the pointer, counting what the clip trims off its start.
 - **Track headers**: the name, and on a track 40 points tall or more a second line with the menu
   key (**…**), the padlock, the record-arm light and the mute light.
 - **The overview** across the top: the whole song in miniature, each clip a short block in its
