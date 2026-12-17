@@ -15,8 +15,8 @@ use craft::theme::variant::{Emphasis, Tone};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Switch, SwitchLook};
 use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, ColumnSpec, Gap, LeastWidth, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
-    Sizing, ToggleColumn, clicked,
+    ActivateOn, Bind, CollectionEvent, ColumnSpec, Gap, LeadOnOpen, LeastWidth, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing, ToggleColumn, clicked,
 };
 use craft::ui::display::{Badge, BadgeShape, Divider, Lamp, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -774,6 +774,8 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                 let list = widgets::built_apart(|| {
                     List::<usize>::new("Effects")
                         .select(SelectMode::None)
+                        // A rack selects nothing, so the keyboard arrives on its first slot.
+                        .lead_on_open(LeadOnOpen::First)
                         .header(false)
                         .natural_height(true)
                         .columns(columns.clone())
