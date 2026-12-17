@@ -620,7 +620,7 @@ pub(crate) fn clip_name(project: &Project, source: &ClipSource) -> (String, [u8;
 
 /// The arrangement key of the title bar (`playlist.arrangement`). Its menu lists the arrangements
 /// with the current one marked (`….<n>` shows another), then makes a new one, clones, renames,
-/// moves or deletes the current one: each an `arrangement.*` command.
+/// moves or deletes the current one, or layers another into it: each an `arrangement.*` command.
 fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, project: &Project) {
     const MENU: &str = "playlist.arrangement";
     let hint = "Arrangements: show and play another version of the song, or make one";
@@ -651,6 +651,22 @@ fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, p
         if widgets::menu_item(app, ui, MENU, "rename", "Rename…", true) {
             let name = project.arrangements.get(current).map_or("", |a| a.name.as_str());
             app.ask("Rename arrangement", name, "arrangement.rename", json!({}));
+        }
+        // Another arrangement's clips laid over this one's, from the time selection's start or the song's.
+        if count < 2 {
+            return;
+        }
+        let mut layer = None;
+        let entry = widgets::sub_menu(ui, "Layer in", |ui| {
+            for (n, arrangement) in project.arrangements.iter().enumerate().filter(|(n, _)| *n != current) {
+                if widgets::menu_item(app, ui, MENU, &format!("layer{n}"), &arrangement.name, true) {
+                    layer = Some(n);
+                }
+            }
+        });
+        widgets::submenu(app, ui, &format!("{MENU}.layer"), "Layer in", &entry);
+        if let Some(n) = layer {
+            app.exec("arrangement.layer", json!({"arrangement": n}));
         }
     });
 }
