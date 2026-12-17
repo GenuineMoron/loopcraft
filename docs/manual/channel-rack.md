@@ -84,6 +84,7 @@ Right-click a channel's name.
 |---|---|
 | Rename…, Color… | The name and the colour of the row |
 | Move to group | Files the channel into a group, or makes a new one |
+| Receive notes from | Binds the channel to a MIDI keyboard (an input switched on in Settings ▸ MIDI), on all its MIDI channels or one of them: that keyboard then plays and records this channel whichever row is selected. **Selected channel** undoes it. Keyboards bound to nothing play the selected channel. Saved with the project |
 | Piano roll | Opens the channel's notes |
 | Fill each 2 steps, Fill each 4 steps | Lights every second or fourth step |
 | Rotate left, Rotate right | Moves the steps round by one; the bar wraps |

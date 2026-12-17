@@ -680,12 +680,13 @@ pub struct LoopcraftApp {
     /// The note-recording pass as the last frame saw it: whether one ran, and where the playhead was.
     pass: (bool, f64),
     /// Notes held on the typing keyboard and on MIDI inputs: the note, its channel, the tick it
-    /// went down and how hard (see [`LoopcraftApp::play`]).
-    held: Vec<(u8, usize, f64, Option<f32>)>,
+    /// went down, how hard, and the channel its keyboard is bound to (none follows the focus; see
+    /// [`LoopcraftApp::play_on`]).
+    held: Vec<(u8, usize, f64, Option<f32>, Option<usize>)>,
     /// The MIDI channels whose sustain pedal is down, and the keys let go while one is, still
-    /// sounding.
+    /// sounding (with the channel their keyboard is bound to).
     pedal: Vec<u8>,
-    sustained: Vec<u8>,
+    sustained: Vec<(u8, Option<usize>)>,
     /// The channel a MIDI keyboard's pitch wheel bent, while it is off its middle, and the MIDI
     /// channel of that wheel.
     bent: Option<(usize, u8)>,
@@ -1643,14 +1644,20 @@ impl LoopcraftApp {
     /// (and recording) until the pedal lifts ([`Self::pedal`]); struck again, it ends and starts
     /// over. `vel` (0–1) is how hard the key was struck; keys with no touch leave it to the engine.
     fn play(&mut self, note: u8, on: bool, vel: Option<f32>) {
-        let sustained = self.sustained.iter().position(|key| *key == note).map(|at| self.sustained.swap_remove(at));
+        self.play_on(None, note, on, vel);
+    }
+
+    /// [`Self::play`] from a MIDI keyboard bound to rack channel `bound` (`Some`), which takes the
+    /// note whichever channel is selected. Its keys are told from the same keys of other keyboards.
+    fn play_on(&mut self, bound: Option<usize>, note: u8, on: bool, vel: Option<f32>) {
+        let sustained = self.sustained.iter().position(|key| *key == (note, bound)).map(|at| self.sustained.swap_remove(at));
         if on && sustained.is_some() {
-            self.sound(note, false, None);
-        } else if !on && !self.pedal.is_empty() && self.held.iter().any(|held| held.0 == note) {
-            self.sustained.push(note);
+            self.sound(bound, note, false, None);
+        } else if !on && !self.pedal.is_empty() && self.held.iter().any(|held| (held.0, held.4) == (note, bound)) {
+            self.sustained.push((note, bound));
             return;
         }
-        self.sound(note, on, vel);
+        self.sound(bound, note, on, vel);
     }
 
     /// The sustain pedal of MIDI channel `channel` went down, or came up: with no pedal down any
@@ -1660,8 +1667,8 @@ impl LoopcraftApp {
         if down {
             self.pedal.push(channel);
         } else if self.pedal.is_empty() {
-            for key in std::mem::take(&mut self.sustained) {
-                self.sound(key, false, None);
+            for (key, bound) in std::mem::take(&mut self.sustained) {
+                self.sound(bound, key, false, None);
             }
         }
     }
@@ -1670,18 +1677,18 @@ impl LoopcraftApp {
     /// pattern playing, what is played is written into that pattern, snapped to the grid; what
     /// else a key does while recording (starting a song that waits for input, step edit) is the
     /// engine's `record.key`.
-    fn sound(&mut self, note: u8, on: bool, vel: Option<f32>) {
+    fn sound(&mut self, bound: Option<usize>, note: u8, on: bool, vel: Option<f32>) {
         let (tick, rolling, now) = (self.transport.tick, self.rolling(), self.now);
         let grid = self.snap_grid(STEP, self.session.project.bar_ticks());
         let key = |channel: usize| json!({"channel": channel, "key": note, "on": on, "vel": vel, "seconds": now, "grid": grid});
-        match (on, self.held.iter().position(|h| h.0 == note)) {
+        match (on, self.held.iter().position(|h| (h.0, h.4) == (note, bound))) {
             (true, None) => {
-                let channel = self.session.channel;
+                let channel = bound.unwrap_or(self.session.channel);
                 self.exec("record.key", key(channel));
-                self.held.push((note, channel, tick, vel));
+                self.held.push((note, channel, tick, vel, bound));
             }
             (false, Some(at)) => {
-                let (note, channel, start, vel) = self.held.remove(at);
+                let (note, channel, start, vel, _) = self.held.remove(at);
                 self.exec("record.key", key(channel));
                 if self.recording && rolling {
                     if self.session.song_mode {
@@ -1701,7 +1708,8 @@ impl LoopcraftApp {
 
     /// Notes from the MIDI inputs play and record as the typing keyboard's do, at their own
     /// velocity through their port's curve (Settings ▸ MIDI), whether or not the typing keyboard
-    /// is on. The sustain pedal holds keys let go, the pitch wheel bends the selected channel and
+    /// is on, on the channel that receives notes from their port and MIDI channel (Receive notes
+    /// from, in a rack row's menu) or else the selected one. The sustain pedal holds keys let go, the pitch wheel bends the selected channel and
     /// key pressure goes to its hosted instrument. Controllers move what they are linked to (a
     /// linked wheel or pedal then neither bends nor holds); an external clock moves the transport.
     fn midi_input(&mut self) {
@@ -1719,7 +1727,8 @@ impl LoopcraftApp {
                 midi::MidiEvent::Note(note) if perform::midi(self, note) => {}
                 midi::MidiEvent::Note(note) => {
                     let vel = prefs::velocity_of(&port).apply(note.vel);
-                    self.play(note.key, vel > 0, Some(f32::from(vel) / 127.0));
+                    let bound = self.session.project.input_channel(&port, note.channel);
+                    self.play_on(bound, note.key, vel > 0, Some(f32::from(vel) / 127.0));
                 }
                 midi::MidiEvent::Control(control) => {
                     let routing = routing.get_or_insert_with(|| controllers::Routing::new(self));

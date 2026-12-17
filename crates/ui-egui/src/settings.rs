@@ -1529,6 +1529,52 @@ mod tests {
     }
 
     #[test]
+    fn a_keyboard_bound_to_a_channel_plays_it_while_another_has_focus() {
+        let dir = sandbox("midi-bound");
+        let ctx = egui::Context::default();
+        let ports = Ports::default();
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
+        let play = |app: &mut LoopcraftApp, port, message| {
+            ports.sent.borrow_mut().push((port, message));
+            app.midi_input();
+        };
+        let notes = |app: &LoopcraftApp, channel: usize| {
+            let id = app.session.project.channels[channel].id;
+            app.session.project.patterns[0].notes.get(&id).into_iter().flatten().map(|n| (n.key, n.start, n.len)).collect::<Vec<_>>()
+        };
+        app.exec("options.set", json!({"midi_inputs": ["Keys", "Pads"]}));
+        sync(&mut app, &ctx);
+        // Keys (on MIDI channel 2 only) is bound to the bass, row 1; the piano, row 3, has focus.
+        let (bass, piano) = (1, 3);
+        app.exec("channel.input", json!({"channel": bass, "port": "Keys", "midiChannel": 2}));
+        app.exec("channel.select", json!({"channel": piano}));
+        app.recording = true;
+        app.transport = crate::Transport { playing: true, tick: 0.0 };
+
+        // The same key on both keyboards, and on Keys' other MIDI channel: each ends on its own release.
+        play(&mut app, "Keys", [0x91, 60, 100]);
+        play(&mut app, "Pads", [0x90, 60, 100]);
+        app.transport.tick = 24.0;
+        play(&mut app, "Keys", [0x81, 60, 0]);
+        assert_eq!((app.held.len(), notes(&app, bass)), (1, vec![(60, 0, 24)]));
+        app.transport.tick = 48.0;
+        play(&mut app, "Keys", [0x90, 62, 100]);
+        app.transport.tick = 72.0;
+        play(&mut app, "Pads", [0x80, 60, 0]);
+        play(&mut app, "Keys", [0x80, 62, 0]);
+        assert!(app.held.is_empty());
+        assert_eq!((notes(&app, bass), notes(&app, piano)), (vec![(60, 0, 24)], vec![(60, 0, 72), (62, 48, 24)]));
+
+        // The binding is kept in the project file.
+        let path = dir.join("bound.loopproj").to_string_lossy().into_owned();
+        app.exec("file.save", json!({"path": path}));
+        app.exec("channel.input", json!({"channel": bass, "port": ""}));
+        app.exec("file.open", json!({"path": path}));
+        assert_eq!(app.session.project.input_channel("Keys", 1), Some(bass));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_wheel_bends_held_voices_and_the_pedal_holds_them_unless_a_controller_link_takes_them() {
         use loopcraft_project::{PITCH_BEND, TEMPO_RANGE};
         let dir = sandbox("midi-bend");
@@ -1567,7 +1613,7 @@ mod tests {
         // The pedal holds the key let go; lifted, it lets it go.
         play(&mut app, [0xB0, 64, 127]);
         play(&mut app, [0x80, 69, 0]);
-        assert_eq!((app.held.len(), app.sustained.as_slice()), (1, &[69][..]));
+        assert_eq!((app.held.len(), app.sustained.as_slice()), (1, &[(69, None)][..]));
         play(&mut app, [0xB0, 64, 0]);
         assert!(app.held.is_empty() && app.sustained.is_empty());
 
@@ -1612,7 +1658,7 @@ mod tests {
         play(&mut app, [0xB0, 64, 0]);
         play(&mut app, [0xE0, 0, 0x40]);
         assert!(app.session.project.channels[ch].volume == 0.0 && app.session.project.tempo < TEMPO_RANGE.1);
-        assert_eq!((app.pedal.as_slice(), app.sustained.as_slice(), app.bent), (&[1][..], &[62][..], Some((ch, 1))));
+        assert_eq!((app.pedal.as_slice(), app.sustained.as_slice(), app.bent), (&[1][..], &[(62, None)][..], Some((ch, 1))));
 
         // The pedal learns the volume it is linked to, and with multilink on, tweaked, the volume
         // waits for a controller again. In one poll the pedal moves it, a knob relearns it, and the
@@ -1630,7 +1676,7 @@ mod tests {
         assert_eq!((app.pedal.as_slice(), app.session.project.channels[ch].volume), (&[1, 0][..], 1.0));
         // One pedal coming up leaves what the other still holds.
         play(&mut app, [0xB1, 64, 0]);
-        assert_eq!((app.pedal.as_slice(), app.sustained.as_slice()), (&[0][..], &[62][..]));
+        assert_eq!((app.pedal.as_slice(), app.sustained.as_slice()), (&[0][..], &[(62, None)][..]));
         play(&mut app, [0xB0, 64, 0]);
         play(&mut app, [0xE1, 0, 0x40]);
         assert!(app.pedal.is_empty() && app.sustained.is_empty() && app.held.is_empty() && app.bent.is_none());

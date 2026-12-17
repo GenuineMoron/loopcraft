@@ -8,7 +8,7 @@
 //! commands work on when they are given no channel), its groups and the filter that shows one, and
 //! the length a pattern is set to.
 
-use loopcraft_project::{MAX_PATTERN_BARS, Note, ROOT_KEY, STEP};
+use loopcraft_project::{MAX_PATTERN_BARS, Note, NoteInput, ROOT_KEY, STEP};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -112,6 +112,22 @@ fn group(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"group": name, "channels": list}))
 }
 
+fn input(s: &mut Session, p: &Value) -> Result<Value> {
+    let port: String =
+        text(p, "port").ok_or_else(|| Error::BadParam("'port' (a MIDI input's name; empty is none) is required".into()))?.chars().take(256).collect();
+    let midi = match num(p, "midiChannel") {
+        None => None,
+        Some(m) if (1.0..=16.0).contains(&m) && m.fract() == 0.0 => Some(m as u8 - 1),
+        Some(m) => return Err(Error::BadParam(format!("'midiChannel' must be a whole number from 1 to 16, not {m}"))),
+    };
+    let input = (!port.is_empty()).then_some(NoteInput { port, channel: midi });
+    let list = targets(s, p)?;
+    for &i in &list {
+        s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))?.input.clone_from(&input);
+    }
+    Ok(json!({"input": input, "channels": list}))
+}
+
 fn filter(s: &mut Session, p: &Value) -> Result<Value> {
     let group = match p.get("group") {
         None | Some(Value::Null) => None,
@@ -142,6 +158,14 @@ pub const COMMANDS: &[Command] = &[
         select_many,
     )),
     cmd("channel.group", "Move channels to group", "", "", "channel?, channels?, group (a name; empty is unsorted; a new name makes the group)", group),
+    cmd(
+        "channel.input",
+        "Receive notes from",
+        "",
+        "",
+        "channel?, channels?, port (a MIDI input's name; empty follows the focused channel again), midiChannel? (1–16; every channel when omitted)",
+        input,
+    ),
     no_history(cmd(
         "channel.filter",
         "Show channel group",
@@ -450,6 +474,27 @@ mod tests {
         // Groups are project data: they come back from the file.
         let json = serde_json::to_string(&*s.project).unwrap();
         assert_eq!(serde_json::from_str::<loopcraft_project::Project>(&json).unwrap().channels[3].group, "Drums");
+    }
+
+    #[test]
+    fn a_channel_receives_notes_from_its_own_keyboard_and_keeps_it_in_the_file() {
+        let mut s = Session::default();
+        assert_eq!(run(&mut s, "channel.input", json!({"channel": 2, "port": "Keys", "midiChannel": 3}))["input"], json!({"port": "Keys", "channel": 2}));
+        run(&mut s, "channel.input", json!({"channel": 1, "port": "Keys"}));
+        // A port's own MIDI channel goes to the first row listening to it; any other to the row taking all of them.
+        assert_eq!((s.project.input_channel("Keys", 2), s.project.input_channel("Keys", 0), s.project.input_channel("Pads", 0)), (Some(1), Some(1), None));
+        run(&mut s, "channel.input", json!({"channel": 1, "port": ""}));
+        assert_eq!((s.project.input_channel("Keys", 2), s.project.input_channel("Keys", 0)), (Some(2), None));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project.input_channel("Keys", 0), Some(1));
+        for bad in [json!({}), json!({"port": "Keys", "midiChannel": 0}), json!({"port": "Keys", "midiChannel": 1.5}), json!({"channel": 9, "port": "Keys"})] {
+            assert!(s.execute("channel.input", &bad).is_err(), "{bad}");
+        }
+        // The assignment is project data: it comes back from the file, and a channel without one writes none.
+        let json = serde_json::to_string(&*s.project).unwrap();
+        let back = serde_json::from_str::<loopcraft_project::Project>(&json).unwrap();
+        assert_eq!((back.input_channel("Keys", 2), back.channels[0].input.clone()), (Some(1), None));
+        assert_eq!(json.matches("\"input\"").count(), 2);
     }
 
     #[test]
