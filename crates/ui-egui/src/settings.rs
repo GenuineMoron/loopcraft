@@ -7,11 +7,14 @@
 //! saved file all go through the same validation; what the engine then holds is applied here once
 //! per change (see [`sync`]), whether it came from this window or from a command.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use loopcraft_engine::prefs::{self, Tab};
 use loopcraft_engine::{COMMANDS, Theme};
+use loopcraft_midi::sync::SyncMessage;
+use loopcraft_project::PITCH_BEND;
 use serde_json::{Value, json};
 
 use crate::midi::{MidiEvent, MidiInputHost, MidiOutputHost};
@@ -47,6 +50,8 @@ pub(crate) struct State {
     midi: Option<Box<dyn MidiInputHost>>,
     /// The MIDI input ports last handed to the host to open.
     midi_applied: Option<BTreeSet<String>>,
+    /// The last [`HEARD`] messages from the MIDI inputs, oldest first, as the MIDI tab's monitor lists them.
+    heard: VecDeque<(Arc<str>, MidiEvent)>,
     midi_out: Option<Box<dyn MidiOutputHost>>,
     /// The MIDI output port last handed to the host to open.
     midi_out_applied: Option<String>,
@@ -96,6 +101,7 @@ impl State {
             said: None,
             midi: None,
             midi_applied: None,
+            heard: VecDeque::new(),
             midi_out: None,
             midi_out_applied: None,
             system_host: None,
@@ -148,9 +154,18 @@ impl State {
         self.host.as_ref().and_then(|host| host.latency())
     }
 
-    /// What arrived on the MIDI inputs since the last frame.
-    pub fn midi_events(&mut self) -> Vec<(std::sync::Arc<str>, MidiEvent)> {
-        self.midi.as_mut().map(|host| host.poll()).unwrap_or_default()
+    /// What arrived on the MIDI inputs since the last frame. The monitor keeps it too, before
+    /// anything acts on it.
+    pub fn midi_events(&mut self) -> Vec<(Arc<str>, MidiEvent)> {
+        let events = self.midi.as_mut().map(|host| host.poll()).unwrap_or_default();
+        // The clock comes 24 times a beat: listed, it would push out everything else.
+        for (port, event) in events.iter().filter(|(_, event)| !matches!(event, MidiEvent::Sync { message: SyncMessage::Clock, .. })) {
+            if self.heard.len() == HEARD {
+                self.heard.pop_front();
+            }
+            self.heard.push_back((port.clone(), *event));
+        }
+        events
     }
 
     /// Sends one message to the MIDI output port, where there is one.
@@ -890,6 +905,7 @@ fn midi(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, current: &Value) {
         .collect();
     let (head, rest) = area.split_top_bottom_at_y(area.top() + LINE);
     let (body, foot) = rest.split_top_bottom_at_y(rest.bottom() - 30.0);
+    let (body, monitor) = body.split_top_bottom_at_y(body.top() + 4.0 * LINE);
     let about = match (&app.settings.midi, ports.is_empty()) {
         (None, _) => "This version of LoopCraft has no MIDI input.",
         (_, true) => "No MIDI input ports found. Connect a keyboard, then rescan.",
@@ -926,6 +942,7 @@ fn midi(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, current: &Value) {
             }
         }
     });
+    heard(app, ui, monitor);
     let (output, at) = foot.with_min_y(foot.bottom() - 24.0).split_left_right_at_fraction(0.5);
     let hint = "The MIDI output port: notes and clock go there when Options > Enable MIDI output and Enable MIDI master sync are on";
     choice(app, ui, "settings.midi.output", output.shrink2(vec2(3.0, 0.0)), "midi_output_port", current, &devices("No MIDI output", &outputs), hint);
@@ -934,6 +951,55 @@ fn midi(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, current: &Value) {
 
 /// The width of a MIDI input's velocity curve and its amount.
 const VELOCITY_W: f32 = 156.0;
+/// How many messages the MIDI monitor keeps.
+const HEARD: usize = 64;
+/// The height of a line of the MIDI monitor.
+const HEARD_LINE: f32 = 18.0;
+
+/// The MIDI monitor: the latest messages from the inputs switched on, in the order they arrived,
+/// the newest at the bottom, each with its port and MIDI channel. Only listed: whatever they play
+/// or record has happened already.
+fn heard(app: &mut LoopcraftApp, ui: &Ui, area: Rect) {
+    let p = ui.painter();
+    let (head, well) = area.split_top_bottom_at_y(area.top() + LINE);
+    widgets::label(p, head, "Incoming MIDI: what arrives, newest last, whether or not it plays", 12.0, t::TEXT_DIM());
+    let well = well.with_max_y(well.bottom() - 6.0);
+    widgets::sunken(p, well, 3.0, t::INSET_DARK());
+    app.register("settings.midi.monitor", well);
+    let inner = well.shrink2(vec2(8.0, 3.0));
+    if app.settings.heard.is_empty() {
+        widgets::label(p, inner.with_max_y(inner.top() + HEARD_LINE), "Play a key or move a control on a port that is switched on", 11.0, t::TEXT_DIM());
+        return;
+    }
+    let fit = (inner.height() / HEARD_LINE).floor() as usize;
+    let shown = app.settings.heard.iter().skip(app.settings.heard.len().saturating_sub(fit));
+    for (n, (port, event)) in shown.enumerate() {
+        let line = Rect::from_min_size(pos2(inner.left(), inner.top() + HEARD_LINE * n as f32), vec2(inner.width(), HEARD_LINE));
+        let (from, rest) = line.split_left_right_at_x(line.left() + 120.0);
+        let (channel, what) = rest.split_left_right_at_x(rest.left() + 44.0);
+        let (on, said) = describe(event);
+        widgets::label(p, from.with_max_x(from.right() - 6.0), port, 11.0, t::TEXT_DIM());
+        widgets::label(p, channel, &on.map(|c| format!("Ch {}", c + 1)).unwrap_or_default(), 11.0, t::TEXT_DIM());
+        widgets::label(p, what, &said, 11.0, t::TEXT());
+    }
+}
+
+/// A message as the MIDI monitor lists it: its MIDI channel (none for sync), and what it says in
+/// the numbers the device sent.
+fn describe(event: &MidiEvent) -> (Option<u8>, String) {
+    let key = |key: u8| format!("{} ({key})", crate::piano::key_name(key));
+    let byte = |value: f32| (value * 127.0).round() as u8;
+    match *event {
+        MidiEvent::Note(note) if note.vel == 0 => (Some(note.channel), format!("Note off {}", key(note.key))),
+        MidiEvent::Note(note) => (Some(note.channel), format!("Note on {} vel {}", key(note.key), note.vel)),
+        MidiEvent::Control(control) if control.cc == PITCH_BEND => (Some(control.channel), format!("Pitch bend {}", (control.value * 16383.0).round() as u16)),
+        MidiEvent::Control(control) => (Some(control.channel), format!("CC {} = {}", control.cc, byte(control.value))),
+        MidiEvent::Pressure { channel, key: Some(at), value } => (Some(channel), format!("Key pressure {} = {}", key(at), byte(value))),
+        MidiEvent::Pressure { channel, key: None, value } => (Some(channel), format!("Channel pressure = {}", byte(value))),
+        MidiEvent::Sync { message: SyncMessage::Position(at), .. } => (None, format!("Song position {at}")),
+        MidiEvent::Sync { message, .. } => (None, format!("{message:?}")),
+    }
+}
 
 fn curves() -> [(String, Value); 4] {
     use prefs::VelocityCurve::*;
@@ -1415,7 +1481,8 @@ mod tests {
                 .borrow_mut()
                 .drain(..)
                 .filter(|(port, _)| open.contains(*port))
-                .filter_map(|(port, message)| Some((port.into(), MidiEvent::parse(&message)?)))
+                // A sync message takes its first byte alone.
+                .filter_map(|(port, message)| Some((port.into(), MidiEvent::parse(&message).or_else(|| MidiEvent::parse_at(&message[..1], 0))?)))
                 .collect()
         }
     }
@@ -1473,6 +1540,60 @@ mod tests {
         app.settings.rescan();
         sync(&mut app, &ctx);
         assert!(ports.open.borrow().contains("Pads") && listed(&mut app.settings)[2] == ["Keys", "Pads"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_midi_monitor_lists_what_arrives_in_order_and_leaves_the_score_alone() {
+        let dir = sandbox("midi-monitor");
+        let ctx = egui::Context::default();
+        let ports = Ports::default();
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
+        app.exec("options.set", json!({"midi_inputs": ["Keys"]}));
+        sync(&mut app, &ctx);
+        let before = json!(app.session.project);
+        let listed = |app: &LoopcraftApp| -> Vec<(String, Option<u8>, String)> {
+            app.settings.heard.iter().map(|(port, event)| (port.to_string(), describe(event).0, describe(event).1)).collect()
+        };
+
+        // Record disarmed: a note on, controller 74 (linked to nothing), a message on the port that
+        // is off, and a note off, all in one frame.
+        assert!(!app.recording);
+        for (port, message) in [("Keys", [0x92, 60, 100]), ("Keys", [0xB2, 74, 64]), ("Pads", [0x90, 64, 100]), ("Keys", [0x82, 60, 0])] {
+            ports.sent.borrow_mut().push((port, message));
+        }
+        app.midi_input();
+        let keys = || "Keys".to_string();
+        assert_eq!(
+            listed(&app),
+            [(keys(), Some(2), "Note on C5 (60) vel 100".into()), (keys(), Some(2), "CC 74 = 64".into()), (keys(), Some(2), "Note off C5 (60)".into())]
+        );
+        assert_eq!(json!(app.session.project), before, "the score is untouched");
+
+        // The rest of what is taken reads in the device's own numbers; the clock is not listed.
+        let others = [
+            (MidiEvent::parse(&[0xE0, 0, 64]).unwrap(), Some(0), "Pitch bend 8192"),
+            (MidiEvent::Pressure { channel: 1, key: Some(61), value: 1.0 }, Some(1), "Key pressure C#5 (61) = 127"),
+            (MidiEvent::Pressure { channel: 15, key: None, value: 0.0 }, Some(15), "Channel pressure = 0"),
+            (MidiEvent::Sync { message: SyncMessage::Start, micros: 0 }, None, "Start"),
+            (MidiEvent::Sync { message: SyncMessage::Position(16), micros: 0 }, None, "Song position 16"),
+        ];
+        for (event, channel, said) in others {
+            assert_eq!(describe(&event), (channel, said.to_string()));
+        }
+        for message in [[0xF8, 0, 0]; 3] {
+            ports.sent.borrow_mut().push(("Keys", message));
+        }
+        assert_eq!(app.settings.midi_events().len(), 3, "clocks are delivered");
+        assert_eq!(app.settings.heard.len(), 3, "but not listed");
+
+        // It keeps the latest few, oldest first.
+        for key in 0..HEARD as u8 + 10 {
+            ports.sent.borrow_mut().push(("Keys", [0x90, key, 1]));
+        }
+        app.settings.midi_events();
+        let heard = listed(&app);
+        assert_eq!((heard.len(), heard[0].2.as_str(), heard[HEARD - 1].2.as_str()), (HEARD, "Note on A#0 (10) vel 1", "Note on C#6 (73) vel 1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

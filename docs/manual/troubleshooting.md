@@ -50,6 +50,11 @@ Work down the list.
 
 - Switch its port on under **Options ▸ MIDI settings**; **Rescan devices** after plugging it in. A
   port that is switched on but unplugged is shown as "not connected".
+- **Incoming MIDI** below the ports lists the latest messages from the ports switched on, in the
+  order they arrived: the port, the MIDI channel and the message (note on or off with its key and
+  velocity, controller number and value, pitch bend, pressure, start, stop, song position). Press
+  a key or move a knob: nothing listed means nothing arrives. The clock is not listed, and listing
+  changes nothing in the project.
 - It plays the channel selected in the rack.
 - Its knobs do nothing until you [link them](automation.md#midi-controller-links), and
   **Options ▸ Enable MIDI remote control** must be on.
