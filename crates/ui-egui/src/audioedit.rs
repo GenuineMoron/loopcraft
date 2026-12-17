@@ -85,6 +85,27 @@ const SPECTRUM_LABELS_HZ: [f32; 3] = [100.0, 1000.0, 10000.0];
 /// What the editor asks of the engine when its pass is done: a command and its parameters.
 type Asked = Option<(&'static str, Value)>;
 
+/// An edit command the editor's scope took. Several can come in one pass (a cut and a paste the window system sent
+/// together); each runs after the pass, in order, on the editor as the one before it left it.
+#[derive(Clone, Copy)]
+enum Taken {
+    Undo,
+    Redo,
+    /// An `audio.op` over the editor's selection (or at its cursor).
+    Op(&'static str),
+}
+
+impl Taken {
+    /// The command and its parameters, for channel `index` with the editor as `state` holds it now.
+    fn command(self, state: &State, index: usize) -> (&'static str, Value) {
+        match self {
+            Taken::Undo => ("audio.undo", json!({})),
+            Taken::Redo => ("audio.redo", json!({})),
+            Taken::Op(op) => ("audio.op", op_params(state, index, op)),
+        }
+    }
+}
+
 /// A zoom key of the bar, for the time view to take in the same pass.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Zoom {
@@ -138,12 +159,19 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let dialog = crate::widgets::tool_window("audioedit", "Audio editor", &mut open)
         .show(ui, |ui, _| body(app, ui, &mut state, &project, (index, channel), &buf, pending));
     open &= !app.escaped(ui.ctx(), dialog.output.response.id);
-    let asked = dialog.inner.flatten();
+    let (asked, taken) = dialog.inner.unwrap_or_default();
     if state != shown {
         app.session.view.audio_editor = state;
     }
-    let asked = if open { asked } else { Some(("audio.edit", json!({"open": false}))) };
+    if !open {
+        app.exec("audio.edit", json!({"open": false}));
+        return;
+    }
     if let Some((command, params)) = asked {
+        app.exec(command, params);
+    }
+    for taken in taken {
+        let (command, params) = taken.command(&app.session.view.audio_editor, index);
         app.exec(command, params);
     }
 }
@@ -211,7 +239,7 @@ fn body(
     (index, channel): (usize, &Channel),
     buf: &Arc<AudioBuffer>,
     pending: bool,
-) -> Asked {
+) -> (Asked, Vec<Taken>) {
     let frames = buf.frames();
     // An undo may have brought back a shorter file than the selection was made in.
     state.selection = state.selection.map(|(from, to)| (from.min(frames), to.min(frames))).filter(|(from, to)| from < to);
@@ -219,7 +247,7 @@ fn body(
     Stack::new()
         .command_scope(EditorCommand::SCOPE)
         .show(ui, |ui, cx| {
-            let mut asked: Asked = None;
+            let mut taken = Vec::new();
             // The chords the scope takes while focus is inside it, each as the editor's own state allows.
             let selected = state.selection.is_some();
             cx.publish(EditCommands::Undo, CommandState::new().enabled(!state.edits.is_empty()));
@@ -230,17 +258,17 @@ fn body(
             cx.publish(EditCommands::Paste, CommandState::new().enabled(true));
             // Each command is taken once, so the measuring run and the real run do not repeat it.
             while let Some((command, _)) = cx.take_command::<EditCommands>() {
-                asked = match command {
-                    EditCommands::Undo => Some(("audio.undo", json!({}))),
-                    EditCommands::Redo => Some(("audio.redo", json!({}))),
-                    EditCommands::Cut => Some(("audio.op", op_params(state, index, "cut"))),
-                    EditCommands::Copy => Some(("audio.op", op_params(state, index, "copy"))),
-                    EditCommands::Paste => Some(("audio.op", op_params(state, index, "paste"))),
-                    _ => asked,
-                };
+                taken.extend(match command {
+                    EditCommands::Undo => Some(Taken::Undo),
+                    EditCommands::Redo => Some(Taken::Redo),
+                    EditCommands::Cut => Some(Taken::Op("cut")),
+                    EditCommands::Copy => Some(Taken::Op("copy")),
+                    EditCommands::Paste => Some(Taken::Op("paste")),
+                    _ => None,
+                });
             }
             while let Some((EditorCommand::Redo, _)) = cx.take_command::<EditorCommand>() {
-                asked = Some(("audio.redo", json!({})));
+                taken.push(Taken::Redo);
             }
             let mut zoom = None;
             let bar = toolbar(app, ui, state, (index, frames), pending, &mut zoom);
@@ -248,10 +276,10 @@ fn body(
             let wave = timeline(app, ui, state, project, (index, channel), buf, (pending, zoom));
             let keys = keys(app, ui, state, index);
             settings(ui, state, project);
-            bar.or(readout).or(wave).or(keys).or(asked)
+            (bar.or(readout).or(wave).or(keys), taken)
         })
         .inner
-        .flatten()
+        .unwrap_or_default()
 }
 
 /// The bar: audition, zoom, the editor's own undo, how it shows and what is done with the edits.
