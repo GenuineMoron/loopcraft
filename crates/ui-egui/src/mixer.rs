@@ -120,7 +120,9 @@ pub(crate) fn menu<const N: usize>(
     resp.context_menu(|ui| {
         let menu = format!("{id}.menu");
         for (label, command, params) in items() {
-            if widgets::menu_item(app, ui, &menu, &widgets::menu_id(label), label, true) {
+            // A switch is ticked while it is on.
+            let row = widgets::MenuRow::new(label).mark(app.session.checked(command).map_or(widgets::Mark::None, widgets::Mark::Tick));
+            if widgets::menu_entry(app, ui, &menu, &widgets::menu_id(label), label, row, true) {
                 picked = Some((command, params));
             }
         }

@@ -111,6 +111,10 @@ pub const CORE: &[Command] = &[
         s.metronome = flag(p, "on").unwrap_or(!s.metronome);
         Ok(json!({"on": s.metronome}))
     }),
+    cmd("transport.halfSpeed", "Half speed", "", "", "on? (toggles when omitted)", |s, p| {
+        s.half_speed = flag(p, "on").unwrap_or(!s.half_speed);
+        Ok(json!({"on": s.half_speed}))
+    }),
     cmd("options.typingKeyboard", "Typing keyboard to piano", "Options/Typing keyboard to piano", "Ctrl+T", "on? (toggles when omitted)", |s, p| {
         s.typing_keyboard = flag(p, "on").unwrap_or(!s.typing_keyboard);
         Ok(json!({"on": s.typing_keyboard}))

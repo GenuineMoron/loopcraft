@@ -338,6 +338,8 @@ pub struct Session {
     pub insert: usize,
     pub song_mode: bool,
     pub metronome: bool,
+    /// Playback goes at half the project's tempo, which stays as it is. Never saved.
+    pub half_speed: bool,
     /// The region (start, end) in ticks that song-mode playback loops over.
     pub loop_range: Option<(u32, u32)>,
     /// The computer keyboard plays the selected channel.
@@ -414,6 +416,7 @@ impl Session {
             insert: 0,
             song_mode: false,
             metronome: false,
+            half_speed: false,
             loop_range: None,
             typing_keyboard: true,
             record_audio: false,
@@ -480,7 +483,7 @@ impl Session {
             self.view.rack.selected.retain(|id| now.contains(id));
         }
         audioedit::check(self);
-        let (project, bank, mode, metronome) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome);
+        let (project, bank, mode, metronome, half_speed) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome, self.half_speed);
         let lead_in = self.lead_in();
         let performing = (self.perform.on, f64::from(self.perform.home));
         let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));
@@ -495,6 +498,7 @@ impl Session {
             let installed = self.with_renderer(|r| {
                 let staged = staged.take_if(|staged| r.current(staged))?;
                 r.metronome = metronome;
+                r.half_speed = half_speed;
                 r.set_monitor(monitor);
                 r.lead_in = lead_in;
                 r.set_loop(loop_range);
@@ -759,7 +763,7 @@ impl Session {
         json!({
             "project": &*self.project,
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert},
-            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.looped(pos).map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": loopcraft_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
+            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.looped(pos).map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "half_speed": self.half_speed, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": loopcraft_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
             "options": self.options(),
             "controllers": &self.controllers,
             "view": &self.view,

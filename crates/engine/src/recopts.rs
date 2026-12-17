@@ -371,6 +371,7 @@ impl Session {
             "options.punch" => o.punch,
             "options.monitorInput" => self.monitor_input,
             "options.metronome" => self.metronome,
+            "transport.halfSpeed" => self.half_speed,
             "options.typingKeyboard" => self.typing_keyboard,
             "options.recordAudio" => self.record_audio,
             "perform.toggle" => self.perform.on,

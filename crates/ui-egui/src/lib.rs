@@ -2269,8 +2269,14 @@ impl LoopcraftApp {
         }
         if row.group(&p, "tempo") {
             let tempo = row.slot(tempo_width(&ctx), 0.0).shrink2(vec2(0.0, 2.0));
-            let resp =
-                widgets::hit(self, ui, "transport.tempo", tempo, Sense::click_and_drag(), "Tempo: drag up or down, right-click to tap it in or automate it");
+            let resp = widgets::hit(
+                self,
+                ui,
+                "transport.tempo",
+                tempo,
+                Sense::click_and_drag(),
+                "Tempo: drag up or down, right-click to tap it in, play at half speed or automate it",
+            );
             widgets::sunken(&p, tempo, 5.0, t::INSET_DARK());
             // Whole beats large, the thousandths small, and a mark that it turns up and down.
             let (whole, fraction) = tempo_lettering(&ctx, project.tempo);
@@ -2285,7 +2291,7 @@ impl LoopcraftApp {
             }
             let tools = || {
                 let [automate, link] = mixer::target_items(json!({"type": "tempo"}));
-                [("Tap tempo", "view.tempoTapper", json!({})), automate, link]
+                [("Tap tempo", "view.tempoTapper", json!({})), ("Half speed", "transport.halfSpeed", json!({})), automate, link]
             };
             match mixer::menu(self, &resp, "transport.tempo", tools) {
                 // The tap is timed by `invoke`.
@@ -3430,6 +3436,42 @@ mod tests {
         assert_eq!((project.channels.len(), take.name.as_str(), clip.start), (channels + 1, "Take 1", 0));
         // The ramp reaches the threshold at its 25th frame.
         assert_eq!(app.session.sample(&take.plugin.sample).unwrap().frames(), 480 - 25);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_part_recorded_at_half_speed_plays_back_in_time_at_the_tempo_it_was_saved_with() {
+        let (mut app, dir) = app("half-speed");
+        assert_eq!(app.exec("transport.halfSpeed", json!({})), Some(json!({"on": true})));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        // Two strikes a second (48000 frames) apart, at half of 120 BPM: a quarter note apart.
+        for key in [60, 62] {
+            app.play(key, true, None);
+            advance(&mut app, 4800);
+            app.play(key, false, None);
+            advance(&mut app, 48000 - 4800);
+        }
+        assert_eq!(notes(&app), [(0, 60, STEP), (BEAT, 62, STEP)]);
+        assert_eq!((app.session.project.tempo, app.session.inspect()["transport"]["half_speed"].clone()), (120.0, json!(true)));
+        app.exec("transport.stop", json!({}));
+        app.exec("transport.record", json!({"on": false}));
+
+        // At full speed the second strike comes half a second (24000 frames) after the first.
+        app.exec("transport.halfSpeed", json!({"on": false}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 24000);
+        assert_eq!(app.transport.tick, f64::from(BEAT));
+        app.exec("transport.stop", json!({}));
+
+        // Half speed is no part of the project: saved on and opened again, the tempo is 120 BPM.
+        app.exec("transport.halfSpeed", json!({"on": true}));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(app.exec("file.save", json!({})).is_some(), "{}", app.status);
+        let mut reopened = Session::default();
+        reopened.execute("file.open", &json!({"path": app.session.path})).unwrap();
+        assert!(reopened.project.tempo == 120.0 && !reopened.half_speed && notes(&LoopcraftApp::new(reopened)) == [(0, 60, STEP), (BEAT, 62, STEP)]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
