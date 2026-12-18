@@ -69,6 +69,7 @@ struct Shown {
 /// [`line_of`](Self::line_of), [`hint_of`](Self::hint_of) and [`content`](Self::content).
 pub(super) struct ClipLaneData {
     project: Arc<Project>,
+    revision: u64,
     track: usize,
     shown: Vec<Shown>,
     lines: Vec<(ClipId, autocurve::Line)>,
@@ -146,7 +147,7 @@ impl ClipLaneData {
                 ClipSource::Pattern { index: pattern } if pattern < self.project.patterns.len() => {
                     let len = self.project.pattern_len(pattern);
                     let inner = Rect::from_min_size(pos2(picture.left() - clip.offset as f32 * ppt, picture.top()), vec2(len as f32 * ppt, picture.height()));
-                    rack::mini_notes(cx, inner, &self.project, pattern, None, cx.ink().gamma_multiply(0.85));
+                    rack::mini_notes(cx, inner, &self.project, self.revision, pattern, rack::NotePreview::Clip(index), cx.ink().gamma_multiply(0.85));
                 }
                 ClipSource::Audio { .. } => self.paint_audio(cx, face, index, clip, ppt),
                 _ => {}
@@ -263,7 +264,7 @@ pub(super) fn lane_data(app: &mut LoopcraftApp, project: &Project, track: usize)
         }
     }
     let tool = app.session.view.arrange.tool;
-    ClipLaneData { project: app.session.project.clone(), track, shown, lines, tool, crossings }
+    ClipLaneData { project: app.session.project.clone(), revision: app.session.revision, track, shown, lines, tool, crossings }
 }
 
 /// Where automation clip `clip` puts its curve's start on the lane's axis: the clip's start less

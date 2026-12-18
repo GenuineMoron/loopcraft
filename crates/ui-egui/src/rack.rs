@@ -339,6 +339,7 @@ pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
 /// What the rack shows this pass, read from the app before the controls run, so the bodies borrow nothing of it.
 struct RackView {
     project: Arc<Project>,
+    revision: u64,
     pattern: usize,
     /// The channels on show, by index.
     rows: Vec<usize>,
@@ -363,6 +364,7 @@ impl RackView {
         let bar = (project.bar_ticks() / STEP).max(1) as usize;
         RackView {
             pattern,
+            revision: app.session.revision,
             rows: shown(&app.session),
             selected: steps::selection(&app.session),
             lit: if app.transport.playing { sounding(&app.session, app.transport.tick) } else { Vec::new() },
@@ -396,7 +398,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // the footer stays at the panel's foot, in reach however short the window.
         let rows = Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
             let mut acts = Vec::new();
-            let mut controls_width = None;
+            let mut graph_lead = ColumnWidth::Content;
             let grid = RackGrid::new().show(ui, |ui, _| {
                 let mut acts = Vec::new();
                 // Only the rows in sight are built and described: the first row measures the height every row has,
@@ -417,7 +419,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             |overrides| {
                                 overrides.values.set(DialSize::Icon);
                             },
-                            |ui| row(ui, &view, i, ch, &mut controls_width),
+                            |ui| row(ui, &view, i, ch, &mut graph_lead),
                         );
                         acts.extend(row_acts);
                         if row_height.is_none() {
@@ -429,7 +431,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             });
             acts.extend(grid.inner.into_iter().flatten());
             if view.graph {
-                acts.extend(graph(ui, &view, controls_width));
+                acts.extend(graph(ui, &view, graph_lead));
             }
             acts
         });
@@ -441,7 +443,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 }
 
 /// One row of the rack: channel `i`'s controls, then its steps or its notes' miniature.
-fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, controls_width: &mut Option<LeastWidth>) -> Vec<Act> {
+fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut ColumnWidth) -> Vec<Act> {
     // To a screen reader a row is a group named by its channel, and its controls are named by what they are within it:
     // `Volume` in `Kick, channel 1`.
     let group = format!("{}, channel {}", ch.name, i + 1);
@@ -551,10 +553,6 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, controls_width: &mu
 
             acts
         });
-        // The graph's step cells must line up with these toggles at every density.
-        if controls.output.rect.is_positive() {
-            *controls_width = Some(LeastWidth::Points(controls.output.rect.width().round() as u16));
-        }
         acts.extend(controls.inner.unwrap_or_default());
         let steps = Row::new().roving(Roving::new(NavShape::Flat).grid_row("rack.steps").keeps_lead_moves()).show(ui, |ui, _| {
             let mut acts = Vec::new();
@@ -585,7 +583,9 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, controls_width: &mu
                     let lane = StepLane::new("", StepCells::Toggles(&cells)).measure_in(ui, Proposal::Ideal);
                     let aspect = ThumbAspect::of_size(lane.x, lane.y);
                     let notes = Grid::of_columns(vec![ColumnWidth::Fixed(lane.x)]).fit(GridFit::Fixed).show(ui, |ui, _| {
-                        let miniature = Picture::painter("Notes", aspect, |cx, rect| mini_notes(cx, rect, &project, pattern, Some(ch.id), color));
+                        let miniature = Picture::painter("Notes", aspect, |cx, rect| {
+                            mini_notes(cx, rect, &project, view.revision, pattern, NotePreview::Channel(ch.id), color);
+                        });
                         Button::new("Notes")
                             .picture_face(miniature)
                             .sizing(Sizing::FillWidth)
@@ -602,6 +602,12 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, controls_width: &mu
             }
             acts
         });
+        // Keep the space before the step lane, including the inter-group gap and fractional
+        // points. A row may run in either direction or sit partly outside its scroll view.
+        if view.graph && steps.output.rect.is_positive() && controls.output.rect.is_positive() {
+            let lanes = steps.output.rect;
+            *graph_lead = ColumnWidth::Fixed(controls.output.rect.union(lanes).width() - lanes.width());
+        }
         acts.extend(steps.inner.unwrap_or_default());
         acts
     });
@@ -762,18 +768,17 @@ fn row_menu(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, menu: &str) ->
 }
 
 /// The graph editor: what the bars edit, then a bar per step of the selected channel.
-fn graph(ui: &mut Ui, view: &RackView, controls_width: Option<LeastWidth>) -> Vec<Act> {
-    let shown = built_apart(Row::new).show(ui, |ui, _| {
+fn graph(ui: &mut Ui, view: &RackView, graph_lead: ColumnWidth) -> Vec<Act> {
+    // Both columns keep their width in the horizontal scroll, as the note preview does.
+    let grid = built_apart(|| Grid::of_columns(vec![graph_lead, ColumnWidth::Content]).fit(GridFit::Fixed).gap(Gap::None));
+    let shown = grid.show(ui, |ui, _| {
         let mut acts = Vec::new();
         let kind = view.kind;
         // The entries stand for the kinds by their place in `Graph::ALL`.
         let current = Graph::ALL.iter().position(|g| *g == kind).unwrap_or(0);
         let entries: Vec<Entry<usize>> = Graph::ALL.iter().enumerate().map(|(n, g)| Entry::new(n, g.names().0).key(g.names().1)).collect();
-        let column = controls_width.map_or_else(Stack::new, |width| Stack::new().width(width));
-        let picked = column.show(ui, |ui, _| {
-            Select::new("What the graph's bars edit", Bind::given(current), &entries).automation_key("rack.graph.kind").show(ui).events.committed().copied()
-        });
-        if let Some(g) = picked.inner.flatten().filter(|n| *n != current).and_then(|n| Graph::ALL.get(n)) {
+        let picked = Select::new("What the graph's bars edit", Bind::given(current), &entries).automation_key("rack.graph.kind").show(ui);
+        if let Some(g) = picked.events.committed().copied().filter(|n| *n != current).and_then(|n| Graph::ALL.get(n)) {
             acts.push(Act::Graph(*g));
         }
         let channel = view.channel;
@@ -932,30 +937,48 @@ impl Component for RackGrid {
 
 impl Container for RackGrid {}
 
-/// The notes of a pattern (every channel's, or only `channel`'s) drawn to fit `rect`: time across, pitch (over the
-/// notes' own range) up, in `color` (the channel's colour in the rack, the text ink in the playlist). A settled region
-/// replays its paint, so nothing is cached here.
-pub(crate) fn mini_notes(cx: &ContentPainterCx<'_>, rect: Rect, project: &Arc<Project>, pattern: usize, channel: Option<u32>, color: egui::Color32) {
-    let notes: Vec<&Note> = project
-        .patterns
-        .get(pattern)
-        .into_iter()
-        .flat_map(|pat| &pat.notes)
-        .filter(|(id, _)| channel.is_none_or(|only| only == **id))
-        .flat_map(|(_, notes)| notes)
-        .collect();
-    let len = project.pattern_len(pattern).max(1) as f32;
-    let (lo, hi) = notes.iter().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.key), hi.max(n.key)));
-    let span = f32::from(hi.saturating_sub(lo)).max(1.0) + 1.0;
-    let h = (rect.height() / span).clamp(1.0, 4.0);
+/// Each rack channel and playlist clip keeps its own picture, even when several show the same pattern.
+#[derive(Clone, Copy, Debug, Hash)]
+pub(crate) enum NotePreview {
+    Channel(u32),
+    Clip(usize),
+}
+
+/// Draws a pattern as one mesh. The full pitch range holds still as the clip scrolls or is trimmed,
+/// but only notes reaching the visible part of the picture need triangles.
+pub(crate) fn mini_notes(cx: &ContentPainterCx<'_>, rect: Rect, project: &Project, revision: u64, pattern: usize, preview: NotePreview, color: egui::Color32) {
+    let Some(pat) = project.patterns.get(pattern) else { return };
     cx.clipped(rect, |cx| {
         cx.with_draw(|draw| {
-            for n in &notes {
-                let x = rect.left() + rect.width() * n.start as f32 / len;
-                let w = (rect.width() * n.len as f32 / len - 1.0).max(1.5);
-                let y = rect.bottom() - (f32::from(n.key.saturating_sub(lo)) + 1.0) / span * rect.height();
-                draw.data_fill(&PaintShape::Rect(Rect::from_min_size(pos2(x, y), vec2(w, h)), CornerRadius::ZERO), DataColor::new(color));
+            let visible = draw.clip_rect();
+            if !visible.is_positive() {
+                return;
             }
+            let id = egui::Id::unique("pattern.notes").with(preview);
+            draw.kept_mesh(id, &(revision, pattern, rect, visible, color), |mesh| {
+                let notes = pat
+                    .notes
+                    .iter()
+                    .filter(|(id, _)| match preview {
+                        NotePreview::Channel(only) => only == **id,
+                        NotePreview::Clip(_) => true,
+                    })
+                    .flat_map(|(_, notes)| notes);
+                let len = project.pattern_len(pattern).max(1) as f32;
+                let (lo, hi) = notes.clone().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.key), hi.max(n.key)));
+                let span = f32::from(hi.saturating_sub(lo)).max(1.0) + 1.0;
+                let h = (rect.height() / span).clamp(1.0, 4.0);
+                let seen = visible.expand(draw.feather_reach());
+                for n in notes {
+                    let x = rect.left() + rect.width() * n.start as f32 / len;
+                    let w = (rect.width() * n.len as f32 / len - 1.0).max(1.5);
+                    let y = rect.bottom() - (f32::from(n.key.saturating_sub(lo)) + 1.0) / span * rect.height();
+                    let mark = Rect::from_min_size(pos2(x, y), vec2(w, h));
+                    if seen.intersects(mark) {
+                        mesh.data_fill(&PaintShape::Rect(mark, CornerRadius::ZERO), DataColor::new(color));
+                    }
+                }
+            });
         });
     });
 }
@@ -1054,7 +1077,8 @@ mod tests {
         rig.click("rack.graph");
         rig.frames(3);
         let graph = rig.rect("rack.graph.bars");
-        assert!((graph.left() - rig.rect(&format!("rack.{next}.step0")).left()).abs() < 1.0, "the bars line up with the steps");
+        let first = rig.rect(&format!("rack.{next}.step0"));
+        assert!((graph.left() - first.left()).abs() < 1.0, "the bars line up with the steps: graph {graph:?}, first step {first:?}");
         assert!(graph.top() >= rig.rect(&format!("rack.{next}.name")).bottom());
         assert!(graph.bottom() <= rig.rect("rack.add").top(), "the graph must clear the footer");
     }
