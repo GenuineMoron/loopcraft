@@ -30,7 +30,8 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
   and choose **Transpose…** to move every note of the picked patterns (or of that pattern alone,
   when it isn't picked) up or down by the semitones you give, as one undo step. Every clip of
   those patterns plays the change, and the other patterns stay as they are: transpose the melodic
-  patterns split from a pattern and leave the drums alone.
+  patterns split from a pattern and leave the drums alone. If you edit the project before applying
+  the transpose, the dialog closes. Reopen it from the patterns you want to change.
 - **Track headers**: the name, and on a track 40 points tall or more a second line with the menu
   key (**…**), the padlock, the record-arm light and the mute light.
 - **The overview** across the top: the whole song in miniature, each clip a short block in its
@@ -50,13 +51,15 @@ Any kind of clip can go on any track.
 | Paint | Drag to lay copies of the selected pattern end to end along a track |
 | Delete | Click or drag over clips to remove them |
 | Mute | Click a clip to mute or unmute it |
-| Slice | Click a clip to cut it in two at the grid |
+| Slice | Click a clip to cut it in two at the grid. Drag up or down across lanes to cut every clip you cross (and no other clip of its group) at the grid line nearest where you let go; <kbd>Esc</kbd> calls the stroke off. The cuts undo together |
 | Select | Drag a box around clips, click one to pick it, drag the selection to move it |
 
 With any tool:
 
 - Right-click a clip to delete it; drag with the right button to delete every clip you pass over (only those: not the rest of their groups).
 - <kbd>Shift</kbd>+click adds a clip to the selection; <kbd>Shift</kbd>+drag drags a copy.
+  Hold <kbd>Shift</kbd>+<kbd>V</kbd> while you drag a pattern clip to drop a copy with its own copy of the pattern, so
+  you can edit it without changing the other clips. The copy keeps the clip's trim, and undo removes the clip and the pattern together.
 - <kbd>Ctrl</kbd>+click slices a clip; <kbd>Ctrl</kbd>+drag on empty space selects.
 - <kbd>Alt</kbd> while dragging leaves the grid.
 - <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>C</kbd>, <kbd>V</kbd> cut, copy and paste the selected clips;
@@ -362,6 +365,10 @@ in a bar of the signature at the playhead).
   are; one that lands inside a bar moves on to the next bar line.
 
 ## Time selection
+
+<kbd>Ctrl</kbd>+<kbd>Enter</kbd> (<kbd>Cmd</kbd>+<kbd>Return</kbd> on macOS) over the playlist
+selects the time from the earliest start of the selected clips to the latest end; with no clips
+selected, it selects the stretch in view. The clips, the zoom and the loop region stay as they are.
 
 Right-click the selected stretch of the ruler.
 

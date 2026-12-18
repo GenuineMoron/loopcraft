@@ -1,6 +1,6 @@
 //! `pattern.transpose` on several patterns at once: the picker's multi-pattern transpose.
 
-use loopcraft_engine::{Session, autosave};
+use loopcraft_engine::Session;
 use loopcraft_project::{ClipSource, Project};
 use serde_json::{Value, json};
 
@@ -23,9 +23,7 @@ fn add_pattern(s: &mut Session, name: &str, notes: &[u8]) -> usize {
 
 #[test]
 fn transposes_the_picked_patterns_once_each_in_one_undo_step() {
-    let dir = std::env::temp_dir().join(format!("loopcraft-pattern-transpose-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    autosave::set_data_dir(dir.join("data"));
+    let dir = super::root().join("out");
     let mut s = Session::default();
     let bass = add_pattern(&mut s, "Bass", &[36, 43]);
     let drums = add_pattern(&mut s, "Drums", &[60, 62]);
@@ -67,5 +65,4 @@ fn transposes_the_picked_patterns_once_each_in_one_undo_step() {
     let mut opened = Session::default();
     run(&mut opened, "file.open", json!({"path": path}));
     assert_eq!((keys(&opened.project, bass), keys(&opened.project, lead), keys(&opened.project, drums)), (vec![38, 45], vec![74, 127], vec![60, 62]));
-    let _ = std::fs::remove_dir_all(&dir);
 }
