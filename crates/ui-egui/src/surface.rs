@@ -146,7 +146,6 @@ fn cell(ui: &mut Ui, session: &Session, tweaked: Option<&str>, n: usize, control
                     .label(control.name.clone())
                     .axis(Axis::Y)
                     .thumb(SliderThumb::Cap)
-                    .fill(true)
                     .step(step)
                     .value_text(percent)
                     .automation_key(key.clone())

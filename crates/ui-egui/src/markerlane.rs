@@ -5,23 +5,19 @@
 //! is a command (`transport.seek`, `marker.set`, `marker.remove`, `playlist.quantizeJumps`). A
 //! change of time signature is a flag of the tempo and signature lane while that shows.
 
-use std::sync::Arc;
-
 use craft::behavior::EditEvent;
-use craft::behavior::geometry::SnapSuspend;
 use craft::timeline::ui::{MarkerEdit, MarkerGestures, MarkerStrip};
-use craft::timeline::{MarkerColor, MarkerId, SnapTargets, TimeView, snap_time};
+use craft::timeline::{MarkerColor, MarkerId, SnapTargets};
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
 use egui::Ui;
-use loopcraft_engine::views::Snap;
 use loopcraft_project::perform::Quantize;
 use loopcraft_project::{MarkerKind, Project};
 use serde_json::json;
 
 use crate::LoopcraftApp;
-use crate::grid::{self, MusicGrid};
+use crate::grid;
 
 /// The keys of the marker menu's rows: `playlist.marker.menu.<item>`.
 const MENU: &str = "playlist.marker.menu";
@@ -48,27 +44,9 @@ pub(crate) fn color(kind: MarkerKind) -> MarkerColor {
     })
 }
 
-/// The snap targets of a marker drag on the song: the cells `snap` picks on the song's grid,
-/// none while `free` (Alt held).
-pub(crate) fn song_targets(project: &Project, snap: Snap, free: bool) -> SnapTargets {
-    let mut targets = SnapTargets::new();
-    targets.grid(Arc::new(MusicGrid::song(project, snap)));
-    targets.suspend(free);
-    targets
-}
-
-/// The project tick a dragged marker lands on: `at` on the nearer edge of its cell in `targets`,
-/// or `at` itself while they are suspended. The strip's own preview leaves the grid to the host.
-// PLAN: `MarkerStrip::settle` (fw `ui/markers.rs:333`) copies only the targets' times and drops their grid, so the
-// strip's preview does not quantise; the host quantises the committed start here (owner editors-w1).
-pub(crate) fn landing(targets: &SnapTargets, at: craft::time::Tick, view: &TimeView) -> u32 {
-    let (at, _) = snap_time(targets, at, view, 0.0);
-    grid::app_tick(at).round().max(0.0) as u32
-}
-
 /// The marker lane the playlist places in its track stack: reads the time axis from the
 /// `TimelineView` env and snaps to the song grid.
-pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, marks: &[usize]) {
+pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, marks: &[usize], targets: &SnapTargets) {
     let markers: Vec<craft::timeline::Marker> = marks
         .iter()
         .filter_map(|&i| {
@@ -82,10 +60,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, marks
             })
         })
         .collect();
-    // Alt takes the drag off the grid.
-    let free = SnapSuspend::Alt.is_held(craft::ui::runtime::pointer::mods(ui.ctx()), craft::keymap::egui::platform(ui.ctx()));
-    let targets = song_targets(project, app.session.view.snap, free);
-    let out = MarkerStrip::new("Markers", &markers).gestures(MarkerGestures::Point).marker_keys("playlist").snap(&targets).tooltip(HINT).show(ui);
+    let out = MarkerStrip::new("Markers", &markers).gestures(MarkerGestures::Point).marker_keys("playlist").snap(targets).tooltip(HINT).show(ui);
     let at = |id: MarkerId| usize::try_from(id.0).ok().and_then(|i| Some((i, project.markers.get(i)?)));
     for edit in &out.edits {
         match edit {
@@ -100,6 +75,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, marks
                     app.ask(title, &marker.name, "marker.set", json!({"marker": i}));
                 }
             }
+            MarkerEdit::Delete(id) => {
+                if let Some((i, _)) = at(*id) {
+                    app.exec("marker.remove", json!({"marker": i}));
+                    return;
+                }
+            }
             _ => {}
         }
     }
@@ -108,7 +89,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, marks
     if let Some(EditEvent::Commit { after, .. }) = &out.span
         && let Some((i, marker)) = at(after.id)
     {
-        let tick = landing(&targets, after.start, &app.playlist.view);
+        // Commit the position the strip previewed, even if Alt was released before the pointer.
+        let tick = grid::app_tick(after.start).round().max(0.0) as u32;
         if tick != marker.tick {
             app.exec("marker.set", json!({"marker": i, "tick": tick}));
         }

@@ -95,7 +95,7 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     env.values.set(NumberEnter::EndsEdit);
     // Escape in a field gives the keyboard back to the window (the typing keyboard, the shortcuts), as it always did.
     env.escape_leaves_fields = true;
-    env.values.set(DragBadgeLook::Status).set(MeterLook::Desk).set(TransportLook::Sequencer).set(DialTravel::Points(140));
+    env.values.set(DragBadgeLook::Status).set(MeterLook::Desk).set(TransportLook::Sequencer).set(DialTravel::Fixed(140));
     // One accent for what is on: an on key, tool or picked segment is a solid accent tile.
     env.values.set(ActiveLook::Solid);
     // Prompts and dialogs stand on their own shadow; the window behind them is not dimmed.

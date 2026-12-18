@@ -294,6 +294,23 @@ type Look = (Option<Icon>, Section);
 /// position in the rows, its key the row's id.
 pub(crate) struct Tree {
     nodes: Vec<Node>,
+    positions: HashMap<String, usize>,
+}
+
+impl Tree {
+    /// The first visible occurrence, including when two open folders list the same path.
+    pub(crate) fn position(&self, id: &str) -> Option<usize> {
+        self.positions.get(id).copied()
+    }
+
+    pub(crate) fn get(&self, id: &str) -> Option<&Node> {
+        self.nodes.get(self.position(id)?)
+    }
+}
+
+/// Rows in progress. Build the index only after pruning and ordering the visible rows.
+struct Builder {
+    nodes: Vec<Node>,
     /// What is searched for, trimmed and in lower case; empty shows everything.
     query: String,
     closed: Vec<&'static str>,
@@ -302,19 +319,9 @@ pub(crate) struct Tree {
     filter: Vec<String>,
 }
 
-impl Tree {
-    fn new(browser: &Browser, closed: &[&'static str]) -> Tree {
-        Tree { nodes: Vec::new(), query: browser.query.trim().to_lowercase(), closed: closed.to_vec(), tags: library::tags(), filter: browser.filter.to_vec() }
-    }
-
-    /// The rows, top to bottom.
-    pub(crate) fn nodes(&self) -> &[Node] {
-        &self.nodes
-    }
-
-    /// The row with the id `id`, if this pass shows it.
-    pub(crate) fn get(&self, id: &str) -> Option<&Node> {
-        self.nodes.iter().find(|node| node.id == id)
+impl Builder {
+    fn new(browser: &Browser, closed: &[&'static str]) -> Self {
+        Self { nodes: Vec::new(), query: browser.query.trim().to_lowercase(), closed: closed.to_vec(), tags: library::tags(), filter: browser.filter.to_vec() }
     }
 
     /// Whether a search or tags narrow the tree: then every section is open, and the empty ones go.
@@ -399,22 +406,24 @@ pub(crate) fn file_name(path: &str) -> &str {
 /// are `browser.found` as it is: the panel brings it up to date before it builds.
 pub(crate) fn build(app: &LoopcraftApp, browser: &Browser) -> Tree {
     let favorites = library::favorites();
-    if browser.tab == Tab::Favorites {
-        return starred(app, browser, &favorites);
+    let rows = if browser.tab == Tab::Favorites { starred(app, browser, &favorites) } else { nodes(app, browser, browser.tab, &browser.closed, &favorites) };
+    let mut positions = HashMap::with_capacity(rows.len());
+    for (at, row) in rows.iter().enumerate() {
+        positions.entry(row.id.clone()).or_insert(at);
     }
-    nodes(app, browser, browser.tab, &browser.closed, &favorites)
+    Tree { nodes: rows, positions }
 }
 
 /// The Favourites tab: the files starred, then the instruments, effects and presets, in the
 /// order they were starred, then the open project's starred automation clips, each as the other
 /// tabs show it.
-fn starred(app: &LoopcraftApp, browser: &Browser, favorites: &[String]) -> Tree {
-    let mut tree = Tree::new(browser, &[]);
+fn starred(app: &LoopcraftApp, browser: &Browser, favorites: &[String]) -> Vec<Node> {
+    let mut tree = Builder::new(browser, &[]);
     for path in favorites {
         tree.file("favorite", 0, file_name(path), path, library::kind_of(Path::new(path)));
     }
     // Everything there is, every section open, as the place to find the rest in.
-    let mut everything = nodes(app, browser, Tab::All, &[], &[]).nodes;
+    let mut everything = nodes(app, browser, Tab::All, &[], &[]);
     for item in library::favorite_items() {
         if let Some(at) = everything.iter().position(|node| node.id == item && matches!(node.star(), Some(Star::Library(..)))) {
             tree.nodes.push(Node { depth: 0, ..everything.swap_remove(at) });
@@ -432,14 +441,14 @@ fn starred(app: &LoopcraftApp, browser: &Browser, favorites: &[String]) -> Tree 
         let note = if tree.narrowed() { "Nothing matches" } else { "Star a file, an instrument, an effect, a preset or an automation clip to keep it here" };
         tree.fixed("browser.favorites.none".into(), 0, (None, Section::Dim), note, None, Kind::Note);
     }
-    tree
+    tree.nodes
 }
 
 /// The tree of `tab` (any but Favourites) with the sections `closed` closed and the files
 /// `favorites` in the Favourites folder.
-fn nodes(app: &LoopcraftApp, browser: &Browser, tab: Tab, closed: &[&'static str], favorites: &[String]) -> Tree {
+fn nodes(app: &LoopcraftApp, browser: &Browser, tab: Tab, closed: &[&'static str], favorites: &[String]) -> Vec<Node> {
     let project = &app.session.project;
-    let mut tree = Tree::new(browser, closed);
+    let mut tree = Builder::new(browser, closed);
     let searching = !tree.query.is_empty();
     let filtering = !tree.filter.is_empty();
     let run = |command, params| Kind::Run { command, params, menu: "" };
@@ -550,7 +559,7 @@ fn nodes(app: &LoopcraftApp, browser: &Browser, tab: Tab, closed: &[&'static str
             tree.fixed("browser.found.none".into(), 0, (None, Section::Dim), "Nothing matches", None, Kind::Note);
         }
     }
-    tree
+    tree.nodes
 }
 
 impl DisplayOrder<String> for Tree {
@@ -560,6 +569,10 @@ impl DisplayOrder<String> for Tree {
 
     fn key(&self, at: usize) -> String {
         self.nodes.get(at).map(|node| node.id.clone()).unwrap_or_default()
+    }
+
+    fn index_of(&self, key: &String) -> Option<usize> {
+        self.position(key)
     }
 
     fn depth(&self, at: usize) -> usize {

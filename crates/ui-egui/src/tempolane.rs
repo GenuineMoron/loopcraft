@@ -16,7 +16,6 @@ use craft::ui::runtime::env::Env;
 use craft::ui::style::TypeRole;
 use egui::Ui;
 use loopcraft_engine::tempolane::tempo_at;
-use loopcraft_engine::views::Snap;
 use loopcraft_project::{Bars, MarkerKind, Project, Tick};
 use serde_json::json;
 
@@ -110,21 +109,29 @@ fn flags(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars: &Bars, la
     let own = flag(OWN, 0, format!("{}/{}", bars.base.beats, bars.base.unit));
     let changes = project.markers.iter().enumerate().filter(|(_, m)| m.kind == MarkerKind::Signature);
     let shown: Vec<craft::timeline::Marker> = std::iter::once(own).chain(changes.map(|(i, m)| flag(MarkerId(i as u64), m.tick, m.name.clone()))).collect();
-    let targets = markerlane::song_targets(project, Snap::Bar, false);
+    // A change moves in bars of the preceding meter. Give moved_to the raw position,
+    // since snapping to the current song grid first can put it a bar away.
     let out = MarkerStrip::new("Time signatures", &shown)
         .gestures(MarkerGestures::Point)
         .row(MarkerRow::OverLane)
         .marker_keys(FLAGS)
         .fixed(&[OWN])
-        .snap(&targets)
         .tooltip(FLAG_HINT)
         .show_at(ui, lane);
     let name_of = |id: MarkerId| shown.iter().find(|m| m.id == id).map(|m| m.name.clone());
     for edit in &out.edits {
-        if let MarkerEdit::Open(id) = edit
-            && let Some(name) = name_of(*id)
-        {
-            change(app, *id, &name);
+        match edit {
+            MarkerEdit::Open(id) => {
+                if let Some(name) = name_of(*id) {
+                    change(app, *id, &name);
+                }
+            }
+            // The first flag is the project's meter, not a removable marker.
+            MarkerEdit::Delete(id) if *id != OWN => {
+                app.exec("marker.remove", json!({"marker": id.0}));
+                return;
+            }
+            _ => {}
         }
     }
     // One undo step a drag, applied on its release; a press that never moved commits no span.

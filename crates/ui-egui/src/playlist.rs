@@ -583,7 +583,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     }
                                     ruler_out = Some(ruler.show(ui));
                                     if !marks.is_empty() {
-                                        markerlane::show(app, ui, &project, &marks);
+                                        markerlane::show(app, ui, &project, &marks, &targets);
                                     }
                                 });
                             });

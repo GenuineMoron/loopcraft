@@ -3,7 +3,7 @@
 //! effect goes onto the selected mixer track, an audio file is auditioned (and loaded on a
 //! double-click). With the tree or the search field holding the keys, the arrow keys walk the rows
 //! and Enter loads. Audio files, SoundFonts, plugins and patterns can be dragged out, onto the
-//! channel rack, the playlist or a mixer track: [`DragPayload`]'s methods say what a drop does
+//! channel rack, the playlist or a mixer track: [`crate::DragPayload`]'s methods say what a drop does
 //! where.
 //!
 //! Its title bar has the options menu, Collapse all and Back (to the row selected before). Any
@@ -47,9 +47,9 @@ use actions::Choice;
 pub(crate) use model::Tab;
 use model::{Act, Kind, Node, Section, Star, Tree};
 
+use crate::LoopcraftApp;
 use crate::glyphs::Icon;
 use crate::widgets::menu_id;
-use crate::{DragPayload, LoopcraftApp};
 
 /// The browser's state on one carrier: the tab, the closed sections, the cursor row, the selected
 /// file's facts, the open folders' entries, the search and its reply, the last audition's note,
@@ -351,7 +351,7 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
 /// none shown.
 fn step(tree: &Tree, cursor: Option<&str>, up: bool) -> Option<String> {
     let last = tree.len().checked_sub(1)?;
-    let at = cursor.and_then(|key| tree.nodes().iter().position(|node| node.id == key));
+    let at = cursor.and_then(|key| tree.position(key));
     let to = match at {
         Some(at) if up => at.saturating_sub(1),
         Some(at) => (at + 1).min(last),
@@ -407,27 +407,27 @@ fn act_on(app: &mut LoopcraftApp, ui: &Ui, tree: &Tree, last: &mut Option<String
 /// The tree as one list: rows keyed by their ids, the cursor as the keyboard's lead, the rows that
 /// drag carrying their payloads, and `reveal` brought into view. Returns what was done to which
 /// rows, in order; a star clicked and a tag picked from a row's menu are done here.
-fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, reveal: Option<String>) -> Vec<(String, Act)> {
+fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Arc<Tree>, reveal: Option<String>) -> Vec<(String, Act)> {
     let favorites = library::favorites();
     let items = library::favorite_items();
     let project = Arc::clone(&app.session.project);
     let info = app.browser.info.clone();
-    let carried: Arc<Vec<(String, DragPayload)>> = Arc::new(tree.nodes().iter().filter_map(|node| Some((node.id.clone(), node.payload()?))).collect());
+    // The drag callback owns a handle to the same rows and builds only the grabbed payload.
+    let carried = Arc::clone(tree);
     let selection = app.browser.cursor.clone().map_or_else(Selection::default, Selection::single);
     let mut list = List::<String>::new("Browser")
         .tree(true)
         .select(SelectMode::Single)
         .selection(Bind::given(selection))
         .keyboard_lead(Bind::bound(&mut app.browser.cursor))
-        .drag_payload(move |drag: &ListDrag<String>| carried.iter().find(|(id, _)| *id == drag.grabbed).map(|(_, payload)| payload.clone()))
+        .drag_payload(move |drag: &ListDrag<String>| carried.get(&drag.grabbed)?.payload())
         .sizing(Sizing::Fill)
         .tooltip("Click a row to open it or use it, drag it onto a channel, the playlist or a mixer track; right-click it for more")
         .automation_key("browser.tree");
     if let Some(key) = reveal {
         list = list.reveal(key);
     }
-    // PLAN: `Tree::get` scans every row; browser-w4's `build` should keep a key-to-position index for `get` and `index_of`.
-    let out = list.show_items(ui, tree, &mut |key, icx| {
+    let out = list.show_items(ui, tree.as_ref(), &mut |key, icx| {
         let Some(node) = tree.get(key) else { return ListRow::new("") };
         row(node, is_favorite(&project, node, &favorites, &items), info.as_ref()).state(icx.row.clone())
     });
@@ -486,7 +486,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // cursor that moved tells the panel over the footer about its file.
         let before = app.browser.cursor.clone();
         let mut last = before.clone();
-        let tree = build(app);
+        let tree = Arc::new(build(app));
         let acts = tree_list(app, ui, &tree, reveal);
         details(app, ui);
         let typed = footer(app, ui, &tree, asked.focus);

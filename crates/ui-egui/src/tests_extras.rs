@@ -66,6 +66,11 @@ fn a_marker_tab_jumps_the_playhead_and_drags_on_the_grid_in_one_undo_step() {
     assert_eq!(rig.app().session.project.markers[0].tick, 960);
     rig.run("edit.undo", json!({}));
     assert_eq!(rig.app().session.project.markers[0].tick, 768, "the whole drag is one step");
+    // A local playlist grid overrides the toolbar for markers as well as clips.
+    rig.run("playlist.snap", json!({"snap": "bar"}));
+    let from = rig.rect("playlist.marker.0").center();
+    rig.drag(from, from + vec2(3.0 * beat, 0.0));
+    assert_eq!(rig.app().session.project.markers[0].tick, 768 + rig.app().session.project.bar_ticks());
     // A right-click opens its menu.
     rig.pick(rig.rect("playlist.marker.0").center(), "playlist.marker.menu", "delete");
     assert!(rig.app().session.project.markers.is_empty());

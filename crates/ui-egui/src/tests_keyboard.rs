@@ -69,6 +69,32 @@ fn notes(rig: &Rig) -> Vec<(u32, u8, u32)> {
 }
 
 #[test]
+fn deleting_a_focused_flag_removes_only_its_marker_and_leaves_the_initial_meter() {
+    let mut rig = rig();
+    rig.run("marker.add", json!({"tick": 192, "name": "Verse"}));
+    rig.run("marker.signature", json!({"bar": 2, "numerator": 3}));
+    rig.click("playlist.tempoLane");
+    let focus_flag = |rig: &mut Rig, name: &str| {
+        rig.h.get_by(|node| node.role() == Role::ListBoxOption && node.label().is_some_and(|label| label.starts_with(name))).focus();
+        rig.frames(3);
+    };
+    let before = rig.app().session.project.markers.clone();
+    focus_flag(&mut rig, "4/4,");
+    rig.key("Delete");
+    assert_eq!(rig.app().session.project.markers, before);
+    focus_flag(&mut rig, "3/4,");
+    assert_eq!(at(&rig), "playlist.tempo.signature.marker.1");
+    rig.key("Backspace");
+    assert_eq!(rig.app().session.project.markers, before[..1]);
+    focus_flag(&mut rig, "Verse,");
+    assert_eq!(at(&rig), "playlist.marker.0");
+    rig.key("Delete");
+    assert!(rig.app().session.project.markers.is_empty());
+    rig.run("edit.undo", json!({}));
+    assert_eq!(rig.app().session.project.markers, before[..1]);
+}
+
+#[test]
 fn the_rack_and_the_mixer_are_grids_and_a_row_is_two_tab_stops() {
     let mut rig = rig();
     let (none, shift, ctrl) = (Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND);

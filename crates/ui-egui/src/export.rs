@@ -12,6 +12,7 @@ use craft::ui::contract::{Bind, BodyCx, Entry, LabelScheme, LeastWidth, Pad, Pro
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Stack;
+use craft::ui::runtime::focus::Initial;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::style::SurfaceKind;
 use egui::Ui;
@@ -118,7 +119,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             .stays_open(true)
             .tooltip("Choose where to save, then export in the background"),
     ];
-    let shown = widgets::tool_window("export", "Export", &mut open).buttons(buttons).show(ui, |ui, _| body(ui, &mut options, &estimate));
+    // Enter after the export shortcut should ask for the destination. If there is
+    // nothing to render, start in the options so the keyboard can change the range.
+    let initial = if estimate.is_ok() { Initial::Default } else { Initial::Control };
+    let shown = widgets::tool_window("export", "Export", &mut open).initial_focus(initial).buttons(buttons).show(ui, |ui, _| body(ui, &mut options, &estimate));
     if !open {
         app.session.view.export = None;
         return;
@@ -290,6 +294,21 @@ mod tests {
 
     use super::*;
     use crate::rig::{Rig, sandbox};
+
+    #[test]
+    fn enter_after_the_export_shortcut_asks_for_a_destination_and_cancel_keeps_the_options() {
+        sandbox("export-keys");
+        let mut rig = Rig::with(Session::default(), 0.05);
+        rig.run("channel.step", json!({"channel": 0, "step": 0}));
+        rig.send("ui.key", json!({"key": "R", "ctrl": true}));
+        let options = rig.app().session.view.export.expect("the shortcut opens export");
+        assert_eq!(rig.focused().as_deref(), Some("export.go"));
+        rig.key("Enter");
+        assert_eq!(rig.files().requests().len(), 1);
+        assert_eq!(rig.app().session.view.export, Some(options));
+        rig.key("Escape");
+        assert!(rig.app().session.view.export.is_none());
+    }
 
     #[test]
     fn export_items_open_the_dialog_and_export_asks_for_the_path_then_runs_the_command() {

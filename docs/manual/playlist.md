@@ -15,7 +15,8 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
   <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>), **BPM**, which shows the
   [tempo and signature lane](#tempo-and-time-signature) under the ruler, and **ARR**, the
   [arrangements](#arrangements), then the snap box: **Main** (the default) follows the toolbar's
-  snap, or pick a grid of the playlist's own for clips, which leaves the piano roll's as it is. In a narrow window the snap box moves below the title bar. The title says which arrangement the playlist shows.
+  snap. Pick a separate grid for playlist clips and time markers without changing the piano roll.
+  In a narrow window the snap box moves below the title bar. The title says which arrangement the playlist shows.
 - **The list at the left**: the project's patterns, and under them its automation clips. Click one
   to select it (<kbd>Space</kbd> from the keyboard); the draw and paint tools then place it.
   Double-click a pattern, here or as a clip in the playlist, to open it for editing
@@ -242,9 +243,12 @@ Use it to save processor load on a finished track.
 ### Time markers
 
 While the song has markers, a lane under the ruler shows each as a tab in the colour of what it
-does, with a line down the grid. Click a tab to jump to it, drag it to move the marker (on the
-grid; <kbd>Alt</kbd>: off it; the whole drag is one step to undo), double-click it to rename it,
-right-click it for its menu.
+does, with a line down the grid. Click a tab to jump to it. As you drag it, the tab shows where
+the marker will land on the playlist grid. Hold <kbd>Alt</kbd> to move it freely. The whole drag
+is one step to undo. Double-click the tab to rename the marker or right-click it for its menu.
+
+With a marker or time signature flag focused, press <kbd>Enter</kbd> to edit it or
+<kbd>Delete</kbd> or <kbd>Backspace</kbd> to remove it. The initial time signature stays in place.
 
 ### What a marker does
 

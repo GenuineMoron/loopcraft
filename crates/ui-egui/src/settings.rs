@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 use craft::audio::ui::meter::{LevelMeter, MeterZones};
 use craft::behavior::{Axis, ColumnWidth, DragModifier, DragModifiers, EditEvent, MotionMode};
-use craft::keymap::CommandRef;
+use craft::keymap::{CommandRef, Trigger};
 use craft::menu::shortcuts::{BindingEdit, DialogState, Options, ShortcutsPage};
 use craft::theme::Contrast;
 use craft::theme::variant::Tone;
@@ -790,6 +790,18 @@ fn curves() -> [(String, Value); 4] {
     [("Linear", Linear), ("Soft", Soft), ("Hard", Hard), ("Fixed", Fixed)].map(|(name, curve)| (name.to_string(), json!(curve)))
 }
 
+/// The engine stores keyboard combinations only. Reject unsupported triggers before a
+/// recording can displace the shortcut already assigned to a command.
+fn shortcut_text(trigger: &Trigger) -> Result<String, String> {
+    let chord = trigger.single_chord().ok_or_else(|| "Choose a keyboard shortcut that uses a single press".to_string())?;
+    let pressed = chord.to_egui_shortcut();
+    // On macOS the engine spells Command as Ctrl and has no spelling for Control.
+    if pressed.modifiers.ctrl {
+        return Err("Control is not a shortcut modifier here; use ⌘".to_string());
+    }
+    Ok(control::format_shortcut(pressed.modifiers, pressed.logical_key))
+}
+
 /// Every command with its shortcut, then the user's scripts under Tools > Scripts (the keymap's
 /// rows, [`scripts::defs`]). A cell records the next combination pressed; the page reports each
 /// edit and the app applies it through `options.shortcut`, which also frees the combination from
@@ -800,13 +812,13 @@ fn keyboard_page(app: &mut LoopcraftApp, ui: &mut Ui) {
         // Tab, Shift+Tab and Escape take the keyboard off the piano roll's grid and the
         // playlist's: no command of either grid can have them, and the page says why.
         o.accept = Some(Box::new(|def, binding| {
+            let shortcut = shortcut_text(&binding.trigger)?;
             let id = def.command.id.as_str();
             let playlist_grid = loopcraft_engine::COMMANDS.iter().any(|c| c.id == id && c.scope == loopcraft_engine::PLAYLIST_GRID);
             if !loopcraft_engine::gridkeys::on_grid(id) && !playlist_grid {
                 return Ok(());
             }
-            let pressed = binding.trigger.chord.to_egui_shortcut();
-            match loopcraft_engine::gridkeys::reserved(&control::format_shortcut(pressed.modifiers, pressed.logical_key)) {
+            match loopcraft_engine::gridkeys::reserved(&shortcut) {
                 Some(why) => Err(why.to_string()),
                 None => Ok(()),
             }
@@ -818,15 +830,13 @@ fn keyboard_page(app: &mut LoopcraftApp, ui: &mut Ui) {
     app.settings.shortcuts = state;
     for edit in out.edits {
         let shortcut = match &edit.to {
-            BindingEdit::Set { to, .. } => {
-                let pressed = to.trigger.chord.to_egui_shortcut();
-                // macOS's Control key has no spelling here (Ctrl is its Command key): it binds nothing.
-                if pressed.modifiers.ctrl && !pressed.modifiers.command {
-                    app.notice = "Control is not a shortcut modifier here; use ⌘".to_string();
+            BindingEdit::Set { to, .. } => match shortcut_text(&to.trigger) {
+                Ok(keys) => Some(keys),
+                Err(why) => {
+                    app.notice = why;
                     continue;
                 }
-                Some(control::format_shortcut(pressed.modifiers, pressed.logical_key))
-            }
+            },
             // One shortcut a command: removing it and clearing the command both leave it with none.
             BindingEdit::Remove(_) | BindingEdit::Clear => Some(String::new()),
             BindingEdit::Default => None,
@@ -976,6 +986,21 @@ mod tests {
         // Close closes.
         rig.click("settings.close");
         assert_eq!(rig.app().session.view.settings, None);
+    }
+
+    #[test]
+    fn shortcut_edits_do_not_convert_unsupported_gestures_into_single_presses() {
+        use craft::keymap::{Button, Chord, Click, Mods};
+        let chord = Chord::parse("Cmd+Shift+K").unwrap();
+        assert_eq!(shortcut_text(&Trigger::single(chord)).unwrap(), "Ctrl+Shift+K");
+        for gesture in [
+            Trigger::hold(chord),
+            Trigger::double(chord),
+            Trigger::click(Click::new(Mods::SHIFT, Button::Primary)),
+            Trigger::single(Chord::parse("Ctrl+Cmd+K").unwrap()),
+        ] {
+            assert!(shortcut_text(&gesture).is_err());
+        }
     }
 
     #[test]
