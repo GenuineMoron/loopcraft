@@ -1,0 +1,34 @@
+name: exact fingerprints (Windows x86_64)
+
+# One-off: the Windows-pinned fingerprints (the demo song, and every instrument and effect) for
+# main and for fix/true-peak-annex2, which changes the Maximizer's detector.
+on:
+  push:
+    branches: [ci/exact-fingerprint]
+
+permissions:
+  contents: read
+
+jobs:
+  fingerprint:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - { name: main, ref: "308cbd3f61624b90cf4b3ba588841ea307a8a2c8" }
+          - { name: true-peak, ref: fix/true-peak-annex2 }
+    name: ${{ matrix.case.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.case.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: fingerprints
+        shell: bash
+        run: |
+          rustc --version
+          cargo test -p loopcraft-audio --lib every_instrument_and_effect_is_what_it_was_bit_for_bit -- --nocapture 2>&1 | tee exact.txt || true
+          cargo test -p loopcraft-engine --lib the_demo_song_renders_what_it_did_bit_for_bit -- --nocapture 2>&1 | tee demo.txt || true
+          echo "RESULT ${{ matrix.case.name }} exact: $(grep -oE 'instruments 0x[0-9a-f]{16}, effects 0x[0-9a-f]{16}, stress 0x[0-9a-f]{16}' exact.txt | tail -1) $(grep -oE 'test result: [a-z]+' exact.txt | tail -1)"
+          echo "RESULT ${{ matrix.case.name }} demo: $(grep -oE '0x[0-9a-f]{16}' demo.txt | tail -1) $(grep -oE 'test result: [a-z]+' demo.txt | tail -1)"
