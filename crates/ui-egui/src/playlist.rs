@@ -118,6 +118,9 @@ pub(crate) struct View {
     pub hovered: bool,
     /// The frame the playlist was last shown in: `hovered` is stale after it.
     seen: u64,
+    /// The visible body used to route keys before the grid is drawn again.
+    body: Rect,
+    quantize_pressed: bool,
     /// The project whose clips the selection names: kept by the commands that leave the clips in
     /// their places ([`LoopcraftApp::clip_command`]), so that anything else that changes the
     /// clips (a delete, an undo, a command from elsewhere) lets the selection go.
@@ -155,6 +158,8 @@ impl Default for View {
             selected: Vec::new(),
             hovered: false,
             seen: 0,
+            body: Rect::NOTHING,
+            quantize_pressed: false,
             held: Held::default(),
             ruler_from: None,
             menu: None,
@@ -170,6 +175,27 @@ impl Default for View {
 }
 
 impl View {
+    /// Take the selected clips' shortcut before focus navigation and the other grid keys.
+    pub(super) fn take_quantize(&mut self, ctx: &egui::Context, capturing: bool) {
+        self.quantize_pressed = false;
+        if capturing || self.selected.is_empty() || ctx.text_edit_focused() || ctx.cumulative_frame_nr() > self.seen + 1 {
+            return;
+        }
+        let Some(grid) = ctx.read_response(egui::Id::unique("playlist.grid")) else { return };
+        if !grid.has_focus() && !ctx.rect_contains_pointer(grid.layer_id, self.body) {
+            return;
+        }
+        let Some(bound) = crate::control::parse_shortcut(&prefs::shortcut_of(QUANTIZE)) else { return };
+        ctx.input_mut(|i| {
+            i.events.retain(|event| {
+                let take = matches!(event, egui::Event::Key { key, modifiers, pressed: true, .. }
+                    if *key == bound.logical_key && focus::same_held(bound.modifiers, *modifiers));
+                self.quantize_pressed |= take;
+                !take
+            });
+        });
+    }
+
     /// Whether the playlist, with the pointer over it, takes the key of the app command `id` for
     /// its clips: cut, copy and paste, and with clips selected the two that duplicate.
     pub fn claims(&self, ctx: &egui::Context, id: &str) -> bool {
@@ -2122,13 +2148,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     app.playlist.hovered = ui.rect_contains_pointer(full);
     app.playlist.seen = ui.ctx().cumulative_frame_nr();
-    // Quantize's key (Shift+Q as it comes) starts the selected clips on the snap grid, under the
-    // pointer or from the focused grid.
-    if (app.playlist.hovered || resp.has_focus())
-        && !ui.ctx().text_edit_focused()
-        && !app.playlist.selected.is_empty()
-        && crate::control::parse_shortcut(&prefs::shortcut_of(QUANTIZE)).is_some_and(|key| ui.input_mut(|i| i.consume_shortcut(&key)))
-    {
+    app.playlist.body = full.intersect(ui.clip_rect());
+    if std::mem::take(&mut app.playlist.quantize_pressed) && !app.playlist.selected.is_empty() {
         app.clip_command(QUANTIZE, json!({"clips": app.playlist.selected}));
     }
     if app.playlist.hovered && !ui.ctx().text_edit_focused() {
@@ -2474,7 +2495,7 @@ mod tests {
             rig.run("playlist.addClip", json!({"track": track, "start": start}));
         }
         rig.run("playlist.snap", json!({"snap": "step"}));
-        rig.run("options.shortcut", json!({"command": QUANTIZE, "shortcut": "Alt+Q"}));
+        rig.run("options.shortcut", json!({"command": QUANTIZE, "shortcut": "Q"}));
         rig.h.get_by_label_contains("Playlist,").focus();
         rig.frames(3);
         rig.send("ui.move", json!({"x": 1.0, "y": 1.0}));
@@ -2489,14 +2510,18 @@ mod tests {
         assert_eq!(rig.app().playlist.selected, [0, 1]);
         press(&mut rig, Modifiers::SHIFT, Key::Q);
         assert_eq!(starts(&rig), [22, 50], "Shift+Q is no longer quantize's");
-        press(&mut rig, Modifiers::ALT, Key::Q);
-        assert_eq!(starts(&rig), [24, 48]);
+        for (binding, modifiers, key) in [("Q", Modifiers::NONE, Key::Q), ("Alt+Right", Modifiers::ALT, Key::ArrowRight), ("F6", Modifiers::NONE, Key::F6)] {
+            rig.run("options.shortcut", json!({"command": QUANTIZE, "shortcut": binding}));
+            press(&mut rig, modifiers, key);
+            assert_eq!(starts(&rig), [24, 48], "{binding} on the focused grid");
+            rig.run("edit.undo", json!({}));
+            rig.h.state_mut().playlist.selected = vec![0, 1];
+        }
         // Under the pointer too, and the default comes back with a reset.
-        rig.run("edit.undo", json!({}));
-        rig.h.state_mut().playlist.selected = vec![0, 1];
+        rig.h.ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("playlist.grid")));
         let over = rig.rect("playlist.grid").center();
         rig.send("ui.move", json!({"x": over.x, "y": over.y}));
-        rig.send("ui.key", json!({"key": "Q", "alt": true}));
+        rig.send("ui.key", json!({"key": "F6"}));
         assert!(rig.app().playlist.hovered);
         assert_eq!(starts(&rig), [24, 48]);
         rig.run("edit.undo", json!({}));

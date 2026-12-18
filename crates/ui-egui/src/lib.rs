@@ -1989,6 +1989,7 @@ impl LoopcraftApp {
 
     fn begin_frame(&mut self, ctx: &egui::Context) {
         self.now = ctx.input(|i| i.time);
+        self.playlist.take_quantize(ctx, self.settings.capture.is_some());
         self.focus.begin(ctx);
         let wanted = self.session.view.theme;
         if !self.styled || wanted != theme::current() {
