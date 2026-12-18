@@ -54,6 +54,8 @@ pub(crate) struct Desk {
     /// The workspace room of this pass's `show`, which `settle` writes the frames back from; `None`
     /// before the first `show`.
     room: Option<Rect>,
+    /// Last share assigned by the initial tiled layout. A user resize takes precedence.
+    rack_share: Option<f32>,
     /// The browser's docked column as it last showed; `None` while it floats, is closed, or before it shows.
     browser_column: Option<Rect>,
     /// The floating window in front as this pass's report gave it; `None` before `settle`.
@@ -77,15 +79,11 @@ impl Desk {
     /// The desk of a saved view: every open panel docked in the view's layout. The floating
     /// windows float in the first pass, where the workspace rect their first places come from is known.
     pub(crate) fn from_view(view: &loopcraft_engine::View) -> Desk {
-        Self::arranged(view, MAX_RACK_SHARE)
-    }
-
-    fn arranged(view: &loopcraft_engine::View, rack_share: f32) -> Desk {
         let layout = view.layout;
         let mut view = view.clone();
         let mut open = |panel: Panel| open_field(panel).is_some_and(|field| *field(&mut view));
         let body = match layout {
-            Layout::Tiled => tiled(&mut open, rack_share),
+            Layout::Tiled => tiled(&mut open),
             Layout::Windows => {
                 let shown: Vec<Panel> = [Panel::Playlist, Panel::Mixer, Panel::PianoRoll, Panel::Rack].into_iter().filter(|panel| open(*panel)).collect();
                 (!shown.is_empty()).then(|| Node::tabs(shown, 0))
@@ -102,7 +100,37 @@ impl Desk {
         } else {
             body
         };
-        Desk { workspace: Arc::new(Workspace::new(DockLayout::new(root, Vec::new()))), layout, ..Desk::default() }
+        let rack_share = (layout == Layout::Tiled).then_some(MAX_RACK_SHARE);
+        Desk { workspace: Arc::new(Workspace::new(DockLayout::new(root, Vec::new()))), layout, rack_share, ..Desk::default() }
+    }
+
+    /// Keep new channels in view while the original splitter is still in use. Only
+    /// the original right-hand column with the rack directly above the mixer qualifies.
+    fn fit_rack(&mut self, ui: &Ui, rows: usize) {
+        let Some(previous) = self.rack_share else { return };
+        let env = Env::of(ui);
+        let style = StyleCx::of_env(ui.ctx(), &env);
+        let wanted = (rows as f32 + 2.0) * style.tokens.size.control.md + 2.0 * style.tokens.space.gap.section;
+        let share = (wanted / ui.max_rect().height().max(1.0)).min(MAX_RACK_SHARE);
+        if share == previous {
+            return;
+        }
+        let Some(mut node) = self.workspace.layout().root.as_ref() else { return };
+        let mut depth = 0;
+        while let Node::Split { axis: Axis::X, second, .. } = node {
+            depth += 1;
+            node = second;
+        }
+        let Node::Split { axis: Axis::Y, size, first, second, .. } = node else { return };
+        if *size != SplitSize::Ratio(previous)
+            || !matches!(first.as_ref(), Node::Tabs { panels, .. } if panels == &[Panel::Rack])
+            || !matches!(second.as_ref(), Node::Tabs { panels, .. } if panels == &[Panel::Mixer])
+        {
+            self.rack_share = None;
+            return;
+        }
+        self.apply([Action::resize_split(vec![true; depth], SplitSize::Ratio(share))]);
+        self.rack_share = Some(share);
     }
 
     /// Shows the dock in `ui`'s room, over the desk's backdrop: the panels, the floating windows
@@ -111,18 +139,13 @@ impl Desk {
     pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let room = ui.max_rect();
         workspace::desk(ui, room);
-        if app.session.view.layout != app.desk.layout || (app.desk.room.is_none() && app.desk.layout == Layout::Tiled) {
-            // Fit the channels, header and footer once, when the room and theme are known.
-            // Subsequent frames belong to the user's splitter, even if they filter the rack.
-            let env = Env::of(ui);
-            let style = StyleCx::of_env(ui.ctx(), &env);
-            let rows = rack::shown(&app.session).len() as f32;
-            let wanted = (rows + 2.0) * style.tokens.size.control.md + 2.0 * style.tokens.space.gap.section;
-            let share = (wanted / room.height().max(1.0)).min(MAX_RACK_SHARE);
-            let fresh = Desk::arranged(&app.session.view, share);
+        if app.session.view.layout != app.desk.layout {
+            let fresh = Desk::from_view(&app.session.view);
             Arc::make_mut(&mut app.desk.workspace).replace(Arc::unwrap_or_clone(fresh.workspace));
             app.desk.layout = fresh.layout;
+            app.desk.rack_share = fresh.rack_share;
         }
+        app.desk.fit_rack(ui, app.session.project.channels.len());
         app.desk.room = Some(room);
         app.desk.front = None;
         app.desk.front_window = None;
@@ -388,11 +411,11 @@ impl Desk {
 
 /// The tiled arrangement of the open panels: the playlist and piano roll as tabs on the left, the
 /// channel rack over the mixer in a column on the right.
-fn tiled(open: &mut impl FnMut(Panel) -> bool, rack_share: f32) -> Option<Node<Panel>> {
+fn tiled(open: &mut impl FnMut(Panel) -> bool) -> Option<Node<Panel>> {
     let main: Vec<Panel> = [Panel::Playlist, Panel::PianoRoll].into_iter().filter(|panel| open(*panel)).collect();
     let mut side = [Panel::Rack, Panel::Mixer].into_iter().filter(|panel| open(*panel)).map(|panel| Node::tabs(vec![panel], 0));
     let side = match (side.next(), side.next()) {
-        (Some(rack), Some(mixer)) => Some(Node::split(Axis::Y, SplitSize::Ratio(rack_share), rack, mixer)),
+        (Some(rack), Some(mixer)) => Some(Node::split(Axis::Y, SplitSize::Ratio(MAX_RACK_SHARE), rack, mixer)),
         (one, _) => one,
     };
     // A window opened with the view comes to the front of its tab group, the piano roll over the playlist.

@@ -1034,6 +1034,15 @@ mod tests {
         let mut taller = Session::default();
         taller.execute("channel.add", &json!({"kind": "pluck"})).unwrap();
         assert!(mixer_top(Session::default()) < mixer_top(taller));
+
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        let before = rig.rect("rack.add");
+        let next = rig.app().session.project.channels.len();
+        rig.run("channel.add", json!({"kind": "pluck"}));
+        rig.frames(3);
+        let footer = rig.rect("rack.add");
+        assert!(footer.top() > before.top());
+        assert!(rig.rect(&format!("rack.{next}.name")).bottom() <= footer.top());
     }
 
     #[test]
