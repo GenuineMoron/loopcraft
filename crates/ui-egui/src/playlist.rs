@@ -1131,6 +1131,12 @@ mod tests {
         let mut rig = Rig::with(session, 1.0 / 60.0);
         rig.click("playlist.tool.select");
         let gain = format!("{}.gain", clip_key(0));
+        // At the initial zoom this short clip is too narrow for three handles.
+        // Zoom in without changing the clip so the drag starts on the real gain control.
+        let narrow = on_screen(&rig, &clip_key(0)).width();
+        rig.h.state_mut().playlist.view = TimeView::new(Tick::ZERO, 2.0 * ZOOM_AT_START / grid::tick(1.0).seconds());
+        rig.frames(3);
+        assert!(on_screen(&rig, &clip_key(0)).width() > narrow);
         for (start, travel, expected) in [(6.0, 20.0, 1.0), (-36.0, -20.0, -31.0), (-44.7, 11.0, -47.5)] {
             rig.run("playlist.clipProps", json!({"clip": 0, "gain": start}));
             assert_eq!(rig.app().session.project.clips[0].audio.gain, start);
