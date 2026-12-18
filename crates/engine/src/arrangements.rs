@@ -2,10 +2,10 @@
 //! markers of its own over the patterns, channels and mixer they share. The playlist shows the
 //! current one, and song playback and export play it ([`loopcraft_project::Arrangement`]).
 
-use loopcraft_project::{Arrangement, Clip, MAX_ARRANGEMENTS, MAX_TICK};
+use loopcraft_project::{Arrangement, MAX_ARRANGEMENTS, MAX_TICK};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, cmd, fits_track, index, missing, text, tick};
+use crate::commands::{Command, cmd, fits_track, index, missing, num, text};
 use crate::{Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
@@ -113,17 +113,25 @@ fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
 /// and the other arrangement is left as it was. A locked track that would take something it does
 /// not hold refuses the whole layer.
 fn layer(s: &mut Session, p: &Value) -> Result<Value> {
-    if p.get("arrangement").is_none() {
+    if p["arrangement"].is_null() {
         return Err(Error::BadParam("'arrangement' is required".into()));
     }
     let i = place(s, p)?;
+    if i == s.project.arrangement {
+        return Err(Error::BadParam("choose another arrangement to layer".into()));
+    }
     let source = s.project.arrangement_at(i).ok_or_else(|| missing("arrangement", i))?;
     if source.clips.is_empty() {
         return Err(Error::BadParam(format!("arrangement {i} has no clips to layer")));
     }
-    let at = tick(p, "at").or(s.view.arrange.time.map(|time| time.0)).unwrap_or(0);
-    let copies: Vec<Clip> = source.clips.into_iter().map(|c| Clip { start: c.start.saturating_add(at).min(MAX_TICK), ..c }).collect();
-    for clip in &copies {
+    let at = num(p, "at").map(|v| v as u32).or(s.view.arrange.time.map(|time| time.0)).unwrap_or(0);
+    let mut copies = source.clips;
+    for clip in &mut copies {
+        clip.start = clip
+            .start
+            .checked_add(at)
+            .filter(|&start| start <= MAX_TICK)
+            .ok_or_else(|| Error::BadParam("a layered clip would start beyond the timeline".into()))?;
         fits_track(&s.project, clip.track, &clip.source)?;
     }
     let project = s.edit();
@@ -277,6 +285,21 @@ mod tests {
         assert!(s.execute("arrangement.layer", &json!({"arrangement": 1})).is_err() && s.execute("arrangement.layer", &json!({"arrangement": 0})).is_ok());
         assert!((*s.project).clone().sanitise().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn layer_rejects_self_and_out_of_range_starts_before_editing() {
+        let mut s = Session::default();
+        run(&mut s, "playlist.addClip", json!({"start": 0}));
+        run(&mut s, "playlist.addClip", json!({"start": 2}));
+        run(&mut s, "arrangement.clone", json!({}));
+        let before = s.project.clone();
+        for params in [json!({"arrangement": 1}), json!({"arrangement": null}), json!({"arrangement": 0, "at": MAX_TICK - 1})] {
+            assert!(s.execute("arrangement.layer", &params).is_err(), "{params}");
+            assert_eq!(s.project, before);
+        }
+        run(&mut s, "arrangement.layer", json!({"arrangement": 0, "at": MAX_TICK - 2}));
+        assert_eq!(s.project.clips[3].start, MAX_TICK);
     }
 
     #[test]

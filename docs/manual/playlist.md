@@ -315,6 +315,13 @@ Each is one step to undo. A pattern, channel or automation clip you delete goes 
 arrangement; a project keeps one arrangement at least, and one from before there were several
 opens as one.
 
+To layer another arrangement over the one shown, choose **ARR ▸ Layer in** and pick the source
+arrangement. The copies keep their tracks and their timing, including any silence before the first
+clip. To place them relative to a bar, <kbd>Shift</kbd>+drag on the ruler first. The start of the
+selection becomes the source arrangement’s bar 1. To layer at the song start, clear the selection
+with <kbd>Shift</kbd>+click on the ruler first. Existing clips stay in place, the source keeps
+its clips, and one undo removes the layer.
+
 ## Tempo and time signature
 
 A song can change its time signature and its tempo as it goes. **BPM** in the tool strip shows a
