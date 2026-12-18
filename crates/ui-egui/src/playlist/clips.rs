@@ -36,9 +36,6 @@ const CLIP_GAINS: [f32; 6] = [-12.0, -6.0, -3.0, 0.0, 3.0, 6.0];
 const GAIN_FLOOR: f32 = -24.0;
 /// The decibels a point of vertical drag on a clip's gain handle is worth.
 const GAIN_PER_POINT: f32 = 0.25;
-/// The points of drag that take a gain handle from the top of its range to [`GAIN_FLOOR`], whatever
-/// the clip's height (the lane's `gain_reach`).
-pub(super) const GAIN_REACH: f32 = -GAIN_FLOOR / GAIN_PER_POINT;
 /// How far an Alt-drag on a fade handle goes up or down before the fade bends, in the −1 to 1
 /// travel the lane reports (6 points of a snap reach of about 12): up bends it to equal power,
 /// down to an S, and inside the band it is a straight line.
@@ -101,7 +98,10 @@ impl ClipLaneData {
                     // The whole sample under an audio clip: the lane's trim and slip stop at it.
                     source: shown.buffer.as_deref().map(|buf| sample_range(project, clip, buf)),
                     handles: audio.then(|| {
-                        ClipHandles::new(gain_position(clip.audio.gain), grid::tick(clip.audio.fade_in as f32), grid::tick(clip.audio.fade_out as f32))
+                        let mut handles =
+                            ClipHandles::new(gain_position(clip.audio.gain), grid::tick(clip.audio.fade_in as f32), grid::tick(clip.audio.fade_out as f32));
+                        handles.gain_origin = Some(clip.audio.gain);
+                        handles
                     }),
                     custom: Some(shown.color),
                     ..Default::default()
@@ -480,11 +480,13 @@ fn handle(app: &mut LoopcraftApp, clip: usize, edit: &EditEvent<ClipHandleEdit>)
         let Some(audio) = app.session.project.clips.get(clip).map(|c| c.audio) else { return };
         let mut params = json!({"clip": clip});
         match step {
-            ClipHandleEdit::Gain(position) => {
-                if (position - gain_position(audio.gain)).abs() <= f32::EPSILON {
+            ClipHandleEdit::GainDrag { origin, points, .. } if points.is_finite() => {
+                // Keep the press value even when the line is pinned to the top or bottom of the clip.
+                let gain = (((origin - points * GAIN_PER_POINT) * 10.0).round() / 10.0).clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1);
+                if gain == audio.gain {
                     continue;
                 }
-                params["gain"] = json!(gain_db(position));
+                params["gain"] = json!(gain);
             }
             ClipHandleEdit::GainReset => {
                 if audio.gain == 0.0 {
@@ -722,16 +724,9 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip:
 }
 
 /// The gain handle's 0 to 1 position for a gain in decibels: 0 dB and louder at the top, the
-/// [`GAIN_FLOOR`] and quieter at the foot. The one map between the two, both ways ([`gain_db`]).
+/// [`GAIN_FLOOR`] and quieter at the foot. Used only for display.
 fn gain_position(db: f32) -> f32 {
     if db.is_finite() { (db / GAIN_FLOOR).clamp(0.0, 1.0) } else { 0.0 }
-}
-
-/// The gain in decibels at a gain handle `position`, to a tenth of a decibel.
-fn gain_db(position: f32) -> f32 {
-    let position = if position.is_finite() { position.clamp(0.0, 1.0) } else { 0.0 };
-    // (+ 0.0 makes the top's −0 a plain 0.)
-    ((position * GAIN_FLOOR * 10.0).round() / 10.0 + 0.0).clamp(CLIP_GAIN_DB.0, CLIP_GAIN_DB.1)
 }
 
 /// The shape an Alt-drag on a fade handle gives the fade: up past [`BEND`] equal power, down past

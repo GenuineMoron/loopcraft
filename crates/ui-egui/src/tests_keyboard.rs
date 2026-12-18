@@ -256,6 +256,20 @@ fn the_grid_keys_are_commands_one_undo_step_each_rebound_like_any_and_the_grids_
     assert!(rig.app().transport.tick < 768.0, "the song position went back to the marker");
 }
 
+/// The pattern picker lies beside the grid in the same playlist. Select All there acts on the
+/// arrangement, even when the clips lie on different tracks.
+#[test]
+fn select_all_over_the_playlist_picker_selects_every_clip() {
+    let mut rig = rig();
+    rig.run("playlist.addClip", json!({"track": 0, "start": 0}));
+    rig.run("playlist.addClip", json!({"track": 1, "start": 384}));
+    rig.click("playlist.pattern0");
+    assert_eq!(rig.app().session.project.clips.len(), 2);
+    assert!(rig.app().playlist.selected.len() < 2);
+    press(&mut rig, Modifiers::COMMAND, Key::A);
+    assert_eq!(rig.app().playlist.selected, [0, 1]);
+}
+
 #[test]
 fn clips_are_placed_selected_moved_and_removed_with_the_playlists_cursor() {
     let mut rig = rig();

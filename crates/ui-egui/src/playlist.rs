@@ -165,6 +165,23 @@ impl PlaylistCommand {
 /// The standard edit commands the panel takes for its clips.
 const EDITS: [EditCommands; 5] = [EditCommands::Cut, EditCommands::Copy, EditCommands::Paste, EditCommands::SelectAll, EditCommands::Delete];
 
+/// Route the picker's shortcuts to the same clip selection as the track stack.
+/// Each scope consumes only commands fired while it owns focus.
+fn take_playlist_commands(cx: &mut craft::ui::contract::BodyCx<'_>, fired: &mut Vec<Fired>) {
+    for command in PlaylistCommand::ALL {
+        cx.publish(command, CommandState::new().enabled(true));
+    }
+    for command in EDITS {
+        cx.publish(command, CommandState::new().enabled(true));
+    }
+    while let Some((command, _)) = cx.take_command::<PlaylistCommand>() {
+        fired.push(Fired::Own(command));
+    }
+    while let Some((command, taken)) = cx.take_command::<EditCommands>() {
+        fired.push(if EDITS.contains(&command) { Fired::Edit(command) } else { Fired::App(taken) });
+    }
+}
+
 /// A command the panel's scope took this pass.
 #[derive(Clone)]
 enum Fired {
@@ -535,7 +552,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
                 built_apart(|| Row::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
                     // The picker is a narrow column beside the arrangement, as production's was, whatever its rows' names.
-                    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::SideMenu))).show(ui, |ui, _| strip::picker(app, ui, &project));
+                    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::SideMenu)).command_scope(SCOPE)).show(ui, |ui, cx| {
+                        strip::picker(app, ui, &project);
+                        take_playlist_commands(cx, &mut fired);
+                    });
                     built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
                         // Over the time area only, as the ruler: its window lines up with the lanes under it.
                         let shown_width = (ui.available_width() - header.extent()).max(0.0);
@@ -634,7 +654,6 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     .selection(&selection)
                                     .panel_key(Some("playlist"))
                                     .clip_menu(ClipMenu::NameBand)
-                                    .gain_reach(Some(clips::GAIN_REACH))
                                     // A fade's end follows the pointer, on a frame, not the grid (production's fades).
                                     .fade_snap(FadeSnap::Frames)
                                     .content(content.clone())
@@ -669,18 +688,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             stack_out = Some(out);
                             // Taken once whichever run of the body takes it, after the tracks showed, so a paste
                             // reads the row under the pointer of this pass.
-                            for command in PlaylistCommand::ALL {
-                                cx.publish(command, CommandState::new().enabled(true));
-                            }
-                            for command in EDITS {
-                                cx.publish(command, CommandState::new().enabled(true));
-                            }
-                            while let Some((command, _)) = cx.take_command::<PlaylistCommand>() {
-                                fired.push(Fired::Own(command));
-                            }
-                            while let Some((command, taken)) = cx.take_command::<EditCommands>() {
-                                fired.push(if EDITS.contains(&command) { Fired::Edit(command) } else { Fired::App(taken) });
-                            }
+                            take_playlist_commands(cx, &mut fired);
                             });
                         });
                         app.playlist.view = view;
@@ -1103,6 +1111,27 @@ mod tests {
         rig.run("playlist.removeClip", json!({"clip": 0}));
         rig.run("playlist.addClip", json!({"start": 1536}));
         assert!(rig.app().session.project.clips.len() == 2 && rig.app().playlist.selected.is_empty());
+    }
+
+    /// A handle pinned to the top or bottom of a clip still starts its drag at the clip's actual
+    /// gain. Four points move one decibel, with the result rounded to a tenth after the drag.
+    #[test]
+    fn a_playlist_gain_drag_starts_at_the_actual_clip_gain() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.add_sample("take.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![vec![0.0; 8000]] });
+        let channel = session.execute("channel.add", &json!({"kind": "sampler", "sample": "take.wav"})).unwrap()["channel"].clone();
+        session.execute("playlist.addClip", &json!({"audio": channel, "start": 384, "len": 192})).unwrap();
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.click("playlist.tool.select");
+        let gain = format!("{}.gain", clip_key(0));
+        for (start, travel, expected) in [(6.0, 20.0, 1.0), (-36.0, -20.0, -31.0), (-44.7, 11.0, -47.5)] {
+            rig.run("playlist.clipProps", json!({"clip": 0, "gain": start}));
+            assert_eq!(rig.app().session.project.clips[0].audio.gain, start);
+            let handle = on_screen(&rig, &gain).center();
+            rig.drag(handle, handle + vec2(0.0, travel));
+            assert_eq!(rig.app().session.project.clips[0].audio.gain, expected, "from {start} dB with {travel} points of travel");
+        }
     }
 
     /// What the host decides for an audio clip: stretch and slip from the modifiers, the handles'
