@@ -29,7 +29,7 @@ pub const COMMANDS: &[Command] = &[
          input_channel (the first input channel recorded, counted from 0), input_stereo (it and the next one, as a stereo pair), \
          mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
          monitor_track (the mixer track Options > Monitor input plays through; 0 = master), \
-         metronome_track (the mixer track the metronome plays through, its fader, mute and effects and all; 0 = straight to the output), \
+         metronome_track (0 = direct output, -1 = master, positive = mixer insert), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5; null = the system's text scale), autosave_secs (5–3600), default_tempo (10–522), \
          midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         always_piano_roll (a double-click on a pattern opens the piano roll even when the pattern is only steps), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
         set,
@@ -158,9 +158,8 @@ pub struct Prefs {
     pub record_offset_ms: f64,
     /// The mixer track the monitored input plays through; 0 is the master.
     pub monitor_track: u32,
-    /// The mixer track the metronome plays through; 0 plays it straight to the output, past every
-    /// fader and meter.
-    pub metronome_track: u32,
+    /// Click destination: 0 keeps direct output, -1 selects the master, positive values select an insert.
+    pub metronome_track: i32,
     /// The size of everything on screen; `None` follows the system's text scale.
     pub ui_scale: Option<f64>,
     /// Seconds between recovery copies of unsaved work.
@@ -575,7 +574,7 @@ impl Prefs {
         self.input_channel = self.input_channel.min(MAX_INPUT_CHANNEL);
         self.record_offset_ms = finite(self.record_offset_ms, 0.0, -MAX_OFFSET_MS, MAX_OFFSET_MS);
         self.monitor_track = self.monitor_track.min(loopcraft_project::MAX_INSERTS as u32);
-        self.metronome_track = self.metronome_track.min(loopcraft_project::MAX_INSERTS as u32);
+        self.metronome_track = self.metronome_track.clamp(-1, loopcraft_project::MAX_INSERTS as i32);
         self.ui_scale = self.ui_scale.filter(|scale| scale.is_finite()).map(|scale| scale.clamp(0.5, 2.5));
         self.autosave_secs = self.autosave_secs.clamp(5, 3600);
         self.default_tempo = finite(self.default_tempo, defaults.default_tempo, 10.0, 522.0);
@@ -1327,6 +1326,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn pattern_export_omits_the_routed_metronome() {
+        let mut s = Session::default();
+        s.execute("note.add", &json!({"channel": 0, "start": 96, "key": 60, "len": 48})).unwrap();
+        let path = autosave::data_dir().unwrap().join("metronome.wav");
+        let export = |s: &mut Session, on| {
+            s.execute("options.set", &json!({"metronome": on, "metronome_track": 2})).unwrap();
+            s.execute("file.export", &json!({"path": path, "mode": "pattern", "bits": 32, "sample_rate": 8000})).unwrap();
+            loopcraft_audiofile::decode(std::fs::read(&path).unwrap(), Some("wav")).unwrap()
+        };
+        let music = export(&mut s, false);
+        let with_click = export(&mut s, true);
+        assert!(music.peak() > 0.01);
+        assert!(with_click == music, "enabling the routed click changed the exported audio");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn preferences_round_trip_clamp_and_survive_bad_input() {
         let path = file().unwrap();
         assert!(path.starts_with(std::env::temp_dir()), "tests never touch the real user folder");
@@ -1349,7 +1365,7 @@ pub(crate) mod tests {
             "high_contrast": true, "reduce_motion": true, "version": PREFS_VERSION,
         });
         // (More than one `json!` takes at once.)
-        let recording = json!({"punch": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "monitor_track": 4});
+        let recording = json!({"punch": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "monitor_track": 4, "metronome_track": -1});
         let sync = json!({"midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30});
         let installed = json!({"plugin_folders": [], "favorite_installed": ["clap:c:/p/keys.clap:keys"], "hidden_installed": []});
         for more in [recording, sync, installed, json!({"always_piano_roll": true})] {
@@ -1364,6 +1380,7 @@ pub(crate) mod tests {
         let mut next = Session::default();
         next.apply_prefs(&stored());
         assert_eq!(json!(next.prefs()), wanted);
+        assert_eq!(next.with_renderer(|r| r.metronome_track), Some(0));
         assert!(!path.with_extension("json.tmp").exists());
         // New projects start at the chosen tempo.
         next.execute("file.new", &json!({})).unwrap();

@@ -570,15 +570,17 @@ fn pick(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: &Value, op
     p.add(egui::Shape::convex_polygon(vec![tip - vec2(4.0, 5.0), tip + vec2(4.0, -5.0), tip], t::TEXT_DIM(), egui::Stroke::NONE));
     let mut picked = None;
     egui::Popup::menu(&resp).show(|ui| {
-        for (n, (name, option)) in options.iter().enumerate() {
-            let item = widgets::menu_row(ui, widgets::MenuRow::new(name.as_str()).mark(widgets::Mark::Radio(option == value)), Sense::click());
-            app.register(&format!("{id}.{n}"), item.rect);
-            app.focus.entry(&item, name, crate::focus::Menu::Item);
-            if item.clicked() {
-                picked = Some(option.clone());
-                ui.close();
+        widgets::menu_scroll(ui, id, |ui| {
+            for (n, (name, option)) in options.iter().enumerate() {
+                let item = widgets::menu_row(ui, widgets::MenuRow::new(name.as_str()).mark(widgets::Mark::Radio(option == value)), Sense::click());
+                app.register_in(ui, &format!("{id}.{n}"), item.rect);
+                app.focus.entry(&item, name, crate::focus::Menu::Item);
+                if item.clicked() {
+                    picked = Some(option.clone());
+                    ui.close();
+                }
             }
-        }
+        });
     });
     picked
 }
@@ -717,7 +719,13 @@ fn audio(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
         recording(app, ui, rows, current);
     }
 
-    let (tone, rescan) = Rect::from_min_size(pos2(rows.left, rows.y), vec2(rows.right - rows.left, 24.0)).split_left_right_at_fraction(0.5);
+    let row = rows.next(ui, "Metronome destination");
+    let (through, actions) = row.split_left_right_at_x(row.left() + 124.0);
+    let mut destinations = tracks(app, current, "metronome_track", "Output");
+    destinations.insert(0, ("Master".into(), json!(-1)));
+    let hint = "Metronome destination: Output bypasses the mixer. Master and inserts apply their fader, mute and effects to the click";
+    choice(app, ui, "settings.audio.metronomeTrack", through, "metronome_track", current, &destinations, hint);
+    let (tone, rescan) = actions.split_left_right_at_fraction(0.44);
     let sounding = app.settings.tone.is_some();
     if text_button(app, ui, "settings.audio.test", tone.shrink2(vec2(3.0, 0.0)), "Test tone", sounding, "Plays a short note on the selected channel")
         && !sounding
@@ -1130,10 +1138,6 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
     );
     let row = rows.next(ui, "Metronome");
     toggle(app, ui, "settings.general.metronome", row, "metronome", current, "A click on every beat while playing");
-    let through = Rect::from_min_size(row.min + vec2(row.height() + 6.0, 0.0), vec2(124.0, row.height()));
-    let tracks = tracks(app, current, "metronome_track", "Output");
-    let hint = "The mixer track the click plays through, its fader, mute and effects and all (Output: straight out, past the mixer)";
-    choice(app, ui, "settings.general.metronomeTrack", through, "metronome_track", current, &tracks, hint);
     let hint = "When LoopCraft starts: open the project you last opened or saved, instead of a new one";
     toggle(app, ui, "settings.general.reopen", rows.next(ui, "Reopen last project"), "reopen_last", current, hint);
     let hint = "When LoopCraft starts without a project: show the welcome window (Help > Welcome)";
@@ -1235,6 +1239,28 @@ mod tests {
 
     use super::*;
     use crate::rig::sandbox;
+
+    #[test]
+    fn audio_settings_can_pick_master_and_the_last_metronome_insert() {
+        let mut session = loopcraft_engine::Session::default();
+        let count = loopcraft_project::MAX_INSERTS;
+        std::sync::Arc::make_mut(&mut session.project).mixer.resize_with(count, Default::default);
+        session.view.settings = Some(Tab::Audio);
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        let picker = "settings.audio.metronomeTrack";
+        rig.click(picker);
+        rig.click(&format!("{picker}.0"));
+        assert_eq!(rig.app().session.prefs().metronome_track, -1);
+        rig.click(picker);
+        let last = format!("{picker}.{count}");
+        let screen = rig.h.ctx.content_rect();
+        assert!(!screen.contains(rig.rect(&last).center()));
+        let over = rig.rect(&format!("{picker}.2")).center();
+        rig.send("ui.scroll", json!({"x": over.x, "y": over.y, "dy": -5000}));
+        assert!(screen.contains(rig.rect(&last).center()));
+        rig.click(&last);
+        assert_eq!(rig.app().session.prefs().metronome_track as usize, count - 1);
+    }
 
     /// One frame of the keyboards in which `key` goes down and comes up again (else pressed once
     /// more it would be a repeat, which a shortcut cell does not take).

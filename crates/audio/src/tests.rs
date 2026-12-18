@@ -198,6 +198,9 @@ fn a_metronome_given_a_track_plays_through_its_fader_and_mute_only() {
     assert_eq!(play(&p, Some(2), true).0, music, "muted, only the music is left");
     // A track that is not there plays the click straight out, as without one.
     assert_eq!(play(&p, Some(999), true).0, play(&p, None, true).0);
+    p.mixer[0].volume = 0.0;
+    assert!(play(&p, Some(0), true).0.iter().all(|&s| s == 0.0), "the master fader controls a click routed to Master");
+    assert!(play(&p, None, true).0.iter().any(|s| s.abs() > 0.01), "Output bypasses the master fader");
 }
 
 #[test]
