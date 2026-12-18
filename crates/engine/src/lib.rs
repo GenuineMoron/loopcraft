@@ -346,7 +346,7 @@ pub struct Session {
     pub together: Vec<usize>,
     pub song_mode: bool,
     pub metronome: bool,
-    /// Last resolved preference and its track instance, retained while deletion can be undone.
+    /// Saved preference and its track instance, retained while deletion can be undone.
     metronome_insert: Option<(i32, u64)>,
     /// The region (start, end) in ticks that song-mode playback loops over.
     pub loop_range: Option<(u32, u32)>,

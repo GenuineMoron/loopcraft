@@ -773,16 +773,24 @@ fn save(prefs: &Prefs) -> Result<()> {
     craft_atomic::atomic_write(&path, &json).map_err(io)
 }
 
-/// Puts the project at `path` first on the list of recent ones, in sessions that keep it. A list
-/// that cannot be written is still good for this run.
-pub(crate) fn remember(s: &Session, path: &str) {
-    if !s.keep_recent {
+/// Remember the click's slot in the mixer just saved or opened, and optionally the recent file.
+pub(crate) fn remember(s: &mut Session, path: &str) {
+    let mut prefs = stored();
+    let slot = s.metronome_slot(prefs.metronome_track);
+    if !s.keep_recent && slot == prefs.metronome_track {
         return;
     }
-    // In full, so that it opens from wherever LoopCraft is started next.
-    let path = std::path::absolute(path).map_or_else(|_| path.to_string(), |full| full.to_string_lossy().into_owned());
-    let mut prefs = stored();
-    prefs.recent_projects.insert(0, path);
+    if slot != prefs.metronome_track {
+        prefs.metronome_track = slot;
+        if let Some((saved, _)) = &mut s.metronome_insert {
+            *saved = slot;
+        }
+    }
+    if s.keep_recent {
+        // In full, so that it opens from wherever LoopCraft is started next.
+        let path = std::path::absolute(path).map_or_else(|_| path.to_string(), |full| full.to_string_lossy().into_owned());
+        prefs.recent_projects.insert(0, path);
+    }
     let prefs = prefs.clamped();
     let _ = save(&prefs);
     store(Some(prefs));
@@ -838,9 +846,14 @@ pub(crate) fn new_project() -> Project {
 
 /// Applies and saves. Preferences that cannot be written (no data folder, a full disk) still
 /// apply for this run; the result says why they will not be remembered.
-fn commit(s: &mut Session, prefs: Prefs) -> Result<Value> {
+fn commit(s: &mut Session, mut prefs: Prefs) -> Result<Value> {
+    // An explicit destination change clears the binding. Other settings must leave the
+    // saved slot alone, even if the open project's edits moved the click elsewhere.
+    if s.metronome_insert.is_some() {
+        prefs.metronome_track = with(|p| p.metronome_track);
+    }
     s.apply_prefs(&prefs);
-    let mut out = json!(prefs);
+    let mut out = json!(s.prefs());
     if let Err(e) = save(&prefs) {
         out["warning"] = json!(format!("not saved: {e}"));
     }
@@ -973,32 +986,28 @@ fn shadowed(prefs: &Prefs, id: &str) -> Vec<(String, &'static str)> {
 }
 
 impl Session {
-    /// Keep the saved mixer slot in step with the chosen insert. History restores its instance
-    /// even when the intervening project had no such track and used direct output.
+    /// Resolve the saved preference against this version of the mixer, including undo states.
+    fn metronome_slot(&self, saved: i32) -> i32 {
+        if let Some((bound, instance)) = self.metronome_insert
+            && bound == saved
+            && self.project.mixer.get(saved as usize).is_none_or(|t| t.instance != instance)
+        {
+            return self.project.mixer.iter().position(|t| t.instance == instance).unwrap_or(0) as i32;
+        }
+        saved
+    }
+
     pub(crate) fn follow_metronome(&mut self) -> i32 {
         let saved = with(|p| p.metronome_track);
-        if let Some((last, instance)) = self.metronome_insert
-            && last == saved
-        {
-            if usize::try_from(saved).ok().and_then(|i| self.project.mixer.get(i)).is_some_and(|t| t.instance == instance) {
-                return saved;
-            }
-            let slot = self.project.mixer.iter().position(|t| t.instance == instance).unwrap_or(0) as i32;
-            if slot != saved {
-                let mut prefs = stored();
-                prefs.metronome_track = slot;
-                let _ = save(&prefs);
-                store(Some(prefs));
-                self.metronome_insert = Some((slot, instance));
-            }
-            return slot;
+        if self.metronome_insert.is_none_or(|(bound, _)| bound != saved) {
+            self.metronome_insert = usize::try_from(saved).ok().filter(|&i| i > 0).and_then(|i| self.project.mixer.get(i)).map(|t| (saved, t.instance));
         }
-        self.metronome_insert = usize::try_from(saved).ok().filter(|&i| i > 0).and_then(|i| self.project.mixer.get(i)).map(|t| (saved, t.instance));
-        saved
+        self.metronome_slot(saved)
     }
 
     /// The preferences as they stand: the saved ones, with this session's theme and options.
     pub fn prefs(&self) -> Prefs {
+        let saved = stored();
         Prefs {
             theme: self.view.theme,
             layout: self.view.layout,
@@ -1007,7 +1016,8 @@ impl Session {
             record_audio: self.record_audio,
             record: self.record,
             controllers: self.controllers.switches,
-            ..stored()
+            metronome_track: self.metronome_slot(saved.metronome_track),
+            ..saved
         }
     }
 
@@ -1496,6 +1506,44 @@ pub(crate) mod tests {
         assert_eq!(s.with_renderer(|r| r.metronome_track), Some(9));
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.with_renderer(|r| r.metronome_track), Some(8));
+    }
+
+    #[test]
+    fn metronome_reverts_with_the_saved_mixer_order() {
+        let mut s = Session::default();
+        let dir = autosave::data_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("click.loopproj");
+        s.execute("mixer.set", &json!({"insert": 5, "name": "Click", "muted": true})).unwrap();
+        s.execute("file.save", &json!({"path": path})).unwrap();
+        s.execute("options.set", &json!({"metronome_track": 5, "metronome": true})).unwrap();
+        let move_click = |s: &mut Session| {
+            s.execute("mixer.moveInsert", &json!({"insert": 5, "to": 3})).unwrap();
+            assert_eq!(s.with_renderer(|r| r.metronome_track), Some(3));
+        };
+        move_click(&mut s);
+        let settings = s.execute("options.set", &json!({"typing_keyboard": false})).unwrap();
+        assert_eq!(settings["metronome_track"], 3);
+        reload();
+        assert_eq!(stored().metronome_track, 5);
+        s.execute("file.revert", &json!({})).unwrap();
+        assert_eq!(s.project.mixer[5].name, "Click");
+        s.with_renderer(|r| {
+            assert_eq!(r.metronome_track, Some(5));
+            assert!(r.metronome);
+            r.play();
+            let mut block = [0.0; 512];
+            r.render(&mut block);
+            assert!(block.iter().all(|&sample| sample == 0.0));
+        });
+
+        move_click(&mut s);
+        s.execute("file.save", &json!({})).unwrap();
+        s.execute("mixer.removeInsert", &json!({"insert": 3})).unwrap();
+        s.execute("file.revert", &json!({})).unwrap();
+        assert_eq!(s.with_renderer(|r| r.metronome_track), Some(3));
+        assert!(s.project.mixer[3].muted);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
