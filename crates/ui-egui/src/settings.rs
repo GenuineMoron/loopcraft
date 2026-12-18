@@ -7,7 +7,7 @@
 //! saved file all go through the same validation; what the engine then holds is applied here once
 //! per change (see [`sync`]), whether it came from this window or from a command.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use loopcraft_engine::prefs::{self, Tab};
@@ -51,8 +51,8 @@ pub(crate) struct State {
     /// (see [`hotplug`]).
     midi_seen: Option<BTreeSet<String>>,
     midi_scan: f64,
-    /// A MIDI input port connected while the app runs and not switched on: a notice offers to.
-    midi_new: Option<String>,
+    /// Newly connected inputs waiting for an Enable or Dismiss response, oldest scan first.
+    midi_pending: VecDeque<String>,
     midi_out: Option<Box<dyn MidiOutputHost>>,
     /// The MIDI output port last handed to the host to open.
     midi_out_applied: Option<String>,
@@ -104,7 +104,7 @@ impl State {
             midi_applied: None,
             midi_seen: None,
             midi_scan: 0.0,
-            midi_new: None,
+            midi_pending: VecDeque::new(),
             midi_out: None,
             midi_out_applied: None,
             system_host: None,
@@ -471,6 +471,7 @@ fn sync(app: &mut LoopcraftApp, ctx: &egui::Context) {
     if app.settings.midi_applied.as_ref() != Some(&prefs.midi_inputs)
         && let Some(midi) = app.settings.midi.as_mut()
     {
+        app.settings.midi_pending.retain(|name| !prefs.midi_inputs.contains(name));
         // A port that is switched on but not connected is no error: it is simply not heard.
         if let Err(e) = midi.open(&prefs.midi_inputs) {
             app.status = format!("MIDI input: {e}");
@@ -545,18 +546,15 @@ fn hotplug(app: &mut LoopcraftApp, ctx: &egui::Context) {
     let Some(seen) = state.midi_seen.replace(ports.clone()).filter(|seen| *seen != ports) else { return };
     // An open Settings window lists the ports anew.
     state.devices = None;
-    if state.midi_new.as_ref().is_some_and(|name| !ports.contains(name)) {
-        state.midi_new = None;
-    }
+    state.midi_pending.retain(|name| ports.contains(name));
     let enabled = app.session.prefs().midi_inputs;
-    let mut arrived = ports.difference(&seen);
-    if arrived.clone().any(|name| enabled.contains(name)) {
-        // The host opened the ports switched on that were there then: open them again.
-        (state.midi_applied, state.seen) = (None, None);
-    }
-    // shortcut: several ports connected at once offer the first, the rest are switched on in Settings.
-    if let Some(name) = arrived.find(|name| !enabled.contains(*name)) {
-        state.midi_new = Some(name.clone());
+    for name in ports.difference(&seen) {
+        if enabled.contains(name) {
+            // Reopen a saved input that was absent when the host last opened the ports.
+            (state.midi_applied, state.seen) = (None, None);
+        } else {
+            state.midi_pending.push_back(name.clone());
+        }
     }
 }
 
@@ -564,15 +562,10 @@ fn hotplug(app: &mut LoopcraftApp, ctx: &egui::Context) {
 /// app runs (`settings.midi.connected`): Enable switches it on beside the ports that are on
 /// already (`settings.midi.connected.enable`), Dismiss leaves it off.
 fn connected(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect) {
-    let Some(name) = app.settings.midi_new.clone() else { return };
-    // Switched on meanwhile (in Settings, by a command): nothing left to offer.
-    if app.settings.midi_applied.as_ref().is_some_and(|on| on.contains(&name)) {
-        app.settings.midi_new = None;
-        return;
-    }
+    let Some(name) = app.settings.midi_pending.front().cloned() else { return };
     let size = vec2(380.0, 58.0);
     let panel = Rect::from_min_size(pos2(workspace.right() - size.x - PAD, workspace.top() + PAD), size);
-    egui::Area::new(egui::Id::unique("settings.midi.connected")).order(egui::Order::Foreground).fixed_pos(panel.min).show(ctx, |ui| {
+    egui::Area::new(egui::Id::unique("settings.midi.connected.area")).order(egui::Order::Foreground).fixed_pos(panel.min).show(ctx, |ui| {
         ui.allocate_exact_size(size, Sense::hover());
         // The panel takes the clicks that land on it.
         ui.interact(panel, egui::Id::unique("settings.midi.connected.panel"), Sense::CLICK);
@@ -585,7 +578,11 @@ fn connected(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect) {
         let title = format!("MIDI keyboard connected: {name}");
         let resp = widgets::hit(app, ui, "settings.midi.connected", top, Sense::hover(), &title);
         // Named whole: a port's name may hold the punctuation a hint's name ends at.
-        widgets::access(app, ui, resp.id, |node| node.set_label(title.as_str()));
+        widgets::access(app, ui, resp.id, |node| {
+            node.clear_label();
+            node.clear_description();
+            node.set_value(title.as_str());
+        });
         widgets::label(&p, top, &title, 12.0, t::TEXT());
         let (text, keys) = bottom.split_left_right_at_x(bottom.right() - 140.0);
         widgets::label(&p, text, "Enable it to play and record with it", 11.0, t::TEXT_DIM());
@@ -593,12 +590,16 @@ fn connected(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect) {
         let hint = "Listen to this MIDI input port, as well as the ones switched on already";
         if text_button(app, ui, "settings.midi.connected.enable", enable.shrink2(vec2(3.0, 0.0)), "Enable", false, hint) {
             let mut wanted = app.session.prefs().midi_inputs;
-            wanted.insert(name);
-            app.exec("options.set", json!({"midi_inputs": wanted}));
-            app.settings.midi_new = None;
+            if wanted.len() >= prefs::MAX_PORTS {
+                app.status = format!("All {} MIDI inputs are enabled. Switch one off in MIDI settings to enable {name}.", prefs::MAX_PORTS);
+            } else {
+                wanted.insert(name);
+                app.exec("options.set", json!({"midi_inputs": wanted}));
+                app.settings.midi_pending.pop_front();
+            }
         }
         if text_button(app, ui, "settings.midi.connected.dismiss", dismiss.shrink2(vec2(3.0, 0.0)), "Dismiss", false, "Leave this port off") {
-            app.settings.midi_new = None;
+            app.settings.midi_pending.pop_front();
         }
     });
 }
@@ -1307,6 +1308,7 @@ mod tests {
     use std::rc::Rc;
 
     use egui::{Event, Key, Modifiers};
+    use egui_kittest::kittest::Queryable;
 
     use super::*;
     use crate::rig::sandbox;
@@ -1564,13 +1566,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn midi_rig(ports: &Ports) -> crate::rig::Rig {
+        let host = ports.clone();
+        // Four frames a second: a scan of the ports every eight.
+        crate::rig::Rig::hosted(loopcraft_engine::Session::default(), 0.25, move |app| app.with_midi_input(Box::new(host)))
+    }
+
     #[test]
     fn a_keyboard_connected_while_the_app_runs_is_named_in_a_notice_that_switches_it_on() {
         let dir = sandbox("midi-hotplug");
         let ports = Ports::default();
-        let host = ports.clone();
-        // Four frames a second: a scan of the ports every eight.
-        let mut rig = crate::rig::Rig::hosted(loopcraft_engine::Session::default(), 0.25, move |app| app.with_midi_input(Box::new(host)));
+        let mut rig = midi_rig(&ports);
         rig.run("options.set", json!({"midi_inputs": ["Keys", "Unplugged"]}));
         let notices = |rig: &crate::rig::Rig| rig.app().last_widgets.iter().filter(|(id, _)| id == "settings.midi.connected").count();
 
@@ -1583,7 +1589,7 @@ mod tests {
         ports.plugged.borrow_mut().push("Synth (USB)".into());
         rig.frames(12);
         assert_eq!(notices(&rig), 1);
-        assert_eq!(rig.app().settings.midi_new.as_deref(), Some("Synth (USB)"));
+        rig.h.get_by_label("MIDI keyboard connected: Synth (USB)");
         assert!(!ports.open.borrow().contains("Synth (USB)"), "not on until asked");
 
         // Enable switches it on beside the ports that were on, and its next note lands in the armed pattern.
@@ -1619,6 +1625,43 @@ mod tests {
         assert_eq!(notices(&rig), 0);
         assert!(!rig.app().session.prefs().midi_inputs.contains("Drums"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn midi_notices_keep_each_keyboard_until_answered_or_disconnected() {
+        let ports = Ports::default();
+        let mut rig = midi_rig(&ports);
+        ports.plugged.borrow_mut().extend(["Bass", "Organ", "Spare"].map(String::from));
+        rig.frames(12);
+        ports.plugged.borrow_mut().retain(|name| name != "Spare");
+        ports.plugged.borrow_mut().push("Accordion".into());
+        rig.frames(12);
+        assert!(rig.app().session.view.settings.is_none());
+        for name in ["Bass", "Organ", "Accordion"] {
+            rig.h.get_by_label(&format!("MIDI keyboard connected: {name}"));
+            rig.click("settings.midi.connected.enable");
+        }
+        assert!(!rig.has("settings.midi.connected"));
+        assert_eq!(*ports.open.borrow(), ["Bass", "Organ", "Accordion"].map(String::from).into());
+    }
+
+    #[test]
+    fn midi_notice_preserves_every_saved_input_at_capacity() {
+        let ports = Ports::default();
+        let mut rig = midi_rig(&ports);
+        let saved: BTreeSet<_> = (0..prefs::MAX_PORTS).map(|i| format!("Keyboard {i}")).collect();
+        rig.run("options.set", json!({"midi_inputs": saved}));
+        ports.plugged.borrow_mut().extend(["Accordion", "Zither"].map(String::from));
+        rig.frames(12);
+        for name in ["Accordion", "Zither"] {
+            rig.click("settings.midi.connected.enable");
+            assert_eq!(rig.app().session.prefs().midi_inputs, saved);
+            assert_eq!(*ports.open.borrow(), saved);
+            assert!(rig.app().status.contains("Switch one off") && rig.app().status.contains(name));
+            rig.h.get_by_label(&format!("MIDI keyboard connected: {name}"));
+            rig.click("settings.midi.connected.dismiss");
+        }
+        assert!(!rig.has("settings.midi.connected"));
     }
 
     #[test]

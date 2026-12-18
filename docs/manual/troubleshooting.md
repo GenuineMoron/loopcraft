@@ -48,8 +48,10 @@ Work down the list.
 
 ## MIDI keyboard does nothing
 
-- Switch its port on under **Options ▸ MIDI settings**; **Rescan devices** after plugging it in. A
-  port that is switched on but unplugged is shown as "not connected".
+- After plugging in the keyboard, wait a few seconds and choose **Enable** on its notification.
+  If the notification is missing, switch its port on under **Options ▸ MIDI settings**. Use
+  **Rescan devices** if the port is missing from the list. A port that is switched on but unplugged
+  is shown as "not connected".
 - It plays the channel selected in the rack.
 - Its knobs do nothing until you [link them](automation.md#midi-controller-links), and
   **Options ▸ Enable MIDI remote control** must be on.
