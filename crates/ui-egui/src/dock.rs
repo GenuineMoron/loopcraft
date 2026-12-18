@@ -145,7 +145,8 @@ impl Desk {
             app.desk.layout = fresh.layout;
             app.desk.rack_share = fresh.rack_share;
         }
-        app.desk.fit_rack(ui, app.session.project.channels.len());
+        // The graph shares the scroll area with the channels and needs a row above the footer.
+        app.desk.fit_rack(ui, app.session.project.channels.len().saturating_add(usize::from(app.rack_graph)));
         app.desk.room = Some(room);
         app.desk.front = None;
         app.desk.front_window = None;

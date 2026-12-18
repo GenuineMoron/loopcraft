@@ -396,6 +396,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // the footer stays at the panel's foot, in reach however short the window.
         let rows = Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
             let mut acts = Vec::new();
+            let mut controls_width = None;
             let grid = RackGrid::new().show(ui, |ui, _| {
                 let mut acts = Vec::new();
                 // Only the rows in sight are built and described: the first row measures the height every row has,
@@ -416,7 +417,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             |overrides| {
                                 overrides.values.set(DialSize::Icon);
                             },
-                            |ui| row(ui, &view, i, ch),
+                            |ui| row(ui, &view, i, ch, &mut controls_width),
                         );
                         acts.extend(row_acts);
                         if row_height.is_none() {
@@ -428,7 +429,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             });
             acts.extend(grid.inner.into_iter().flatten());
             if view.graph {
-                acts.extend(graph(ui, &view));
+                acts.extend(graph(ui, &view, controls_width));
             }
             acts
         });
@@ -440,7 +441,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 }
 
 /// One row of the rack: channel `i`'s controls, then its steps or its notes' miniature.
-fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
+fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, controls_width: &mut Option<LeastWidth>) -> Vec<Act> {
     // To a screen reader a row is a group named by its channel, and its controls are named by what they are within it:
     // `Volume` in `Kick, channel 1`.
     let group = format!("{}, channel {}", ch.name, i + 1);
@@ -550,6 +551,10 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
 
             acts
         });
+        // The graph's step cells must line up with these toggles at every density.
+        if controls.output.rect.is_positive() {
+            *controls_width = Some(LeastWidth::Points(controls.output.rect.width().round() as u16));
+        }
         acts.extend(controls.inner.unwrap_or_default());
         let steps = Row::new().roving(Roving::new(NavShape::Flat).grid_row("rack.steps").keeps_lead_moves()).show(ui, |ui, _| {
             let mut acts = Vec::new();
@@ -757,15 +762,18 @@ fn row_menu(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, menu: &str) ->
 }
 
 /// The graph editor: what the bars edit, then a bar per step of the selected channel.
-fn graph(ui: &mut Ui, view: &RackView) -> Vec<Act> {
+fn graph(ui: &mut Ui, view: &RackView, controls_width: Option<LeastWidth>) -> Vec<Act> {
     let shown = built_apart(Row::new).show(ui, |ui, _| {
         let mut acts = Vec::new();
         let kind = view.kind;
         // The entries stand for the kinds by their place in `Graph::ALL`.
         let current = Graph::ALL.iter().position(|g| *g == kind).unwrap_or(0);
         let entries: Vec<Entry<usize>> = Graph::ALL.iter().enumerate().map(|(n, g)| Entry::new(n, g.names().0).key(g.names().1)).collect();
-        let picked = Select::new("What the graph's bars edit", Bind::given(current), &entries).automation_key("rack.graph.kind").show(ui);
-        if let Some(g) = picked.events.committed().copied().filter(|n| *n != current).and_then(|n| Graph::ALL.get(n)) {
+        let column = controls_width.map_or_else(Stack::new, |width| Stack::new().width(width));
+        let picked = column.show(ui, |ui, _| {
+            Select::new("What the graph's bars edit", Bind::given(current), &entries).automation_key("rack.graph.kind").show(ui).events.committed().copied()
+        });
+        if let Some(g) = picked.inner.flatten().filter(|n| *n != current).and_then(|n| Graph::ALL.get(n)) {
             acts.push(Act::Graph(*g));
         }
         let channel = view.channel;
@@ -1043,6 +1051,12 @@ mod tests {
         let footer = rig.rect("rack.add");
         assert!(footer.top() > before.top());
         assert!(rig.rect(&format!("rack.{next}.name")).bottom() <= footer.top());
+        rig.click("rack.graph");
+        rig.frames(3);
+        let graph = rig.rect("rack.graph.bars");
+        assert!((graph.left() - rig.rect(&format!("rack.{next}.step0")).left()).abs() < 1.0, "the bars line up with the steps");
+        assert!(graph.top() >= rig.rect(&format!("rack.{next}.name")).bottom());
+        assert!(graph.bottom() <= rig.rect("rack.add").top(), "the graph must clear the footer");
     }
 
     #[test]
