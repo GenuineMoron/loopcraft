@@ -13,13 +13,14 @@ use std::sync::{Arc, Mutex};
 use loopcraft_audio::hosted::{Change, Cycle, Note, Param, Plugin as Played, Touch, Transport};
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, BusDirection, BusDirections, BusDirections_, BusInfo, Event, Event_, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler,
-    IComponentTrait, IComponentVtbl, IEditController, IEditControllerTrait, IEventListTrait, IParamValueQueue, IParamValueQueueTrait, IParameterChanges,
-    IParameterChangesTrait, IoMode, MediaType, MediaTypes, MediaTypes_, ParamID, ParamValue, ParameterInfo, ParameterInfo_, ProcessContext, ProcessContext_,
-    ProcessData, ProcessSetup, RoutingInfo, SpeakerArr, SpeakerArrangement, String128, TChar,
+    IComponentTrait, IComponentVtbl, IEditController, IEditControllerTrait, IEventListTrait, IHostApplication, IHostApplicationTrait, IParamValueQueue,
+    IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait, IoMode, MediaType, MediaTypes, MediaTypes_, ParamID, ParamValue, ParameterInfo,
+    ParameterInfo_, ProcessContext, ProcessContext_, ProcessData, ProcessSetup, RoutingInfo, SpeakerArr, SpeakerArrangement, String128, TChar,
 };
 use vst3::Steinberg::{
-    FIDString, FUnknown, FUnknownVtbl, IBStream, IBStreamTrait, IPlugView, IPluginBase, IPluginBaseTrait, IPluginBaseVtbl, IPluginFactory, IPluginFactoryTrait,
-    PClassInfo, PFactoryInfo, TBool, TUID, int32, kInvalidArgument, kNoInterface, kResultFalse, kResultOk, tresult, uint32,
+    FIDString, FUnknown, FUnknownVtbl, IBStream, IBStreamTrait, IPlugView, IPluginBase, IPluginBaseTrait, IPluginBaseVtbl, IPluginFactory,
+    IPluginFactory2Trait, IPluginFactory3, IPluginFactory3Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, PClassInfoW, PFactoryInfo, TBool, TUID, int32,
+    kInvalidArgument, kNoInterface, kResultFalse, kResultOk, tresult, uint32,
 };
 use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
 
@@ -560,6 +561,65 @@ impl IPluginFactoryTrait for Factory {
     }
 }
 
+/// A factory that takes a host context, noting what it is asked and in which order. One that
+/// crashes does so as it is told the host.
+struct Factory3 {
+    inner: Factory,
+    log: Arc<Mutex<Vec<String>>>,
+    crash: bool,
+}
+
+impl Class for Factory3 {
+    type Interfaces = (IPluginFactory3,);
+}
+
+impl IPluginFactoryTrait for Factory3 {
+    unsafe fn getFactoryInfo(&self, info: *mut PFactoryInfo) -> tresult {
+        // SAFETY: the host's pointer, handed on as it came to the factory this one wraps.
+        unsafe { self.inner.getFactoryInfo(info) }
+    }
+    unsafe fn countClasses(&self) -> int32 {
+        self.log.lock().unwrap().push("classes".into());
+        // SAFETY: a call with no arguments to the factory this one wraps.
+        unsafe { self.inner.countClasses() }
+    }
+    unsafe fn getClassInfo(&self, index: int32, info: *mut PClassInfo) -> tresult {
+        // SAFETY: the host's arguments, handed on as they came to the factory this one wraps.
+        unsafe { self.inner.getClassInfo(index, info) }
+    }
+    unsafe fn createInstance(&self, cid: FIDString, iid: FIDString, obj: *mut *mut c_void) -> tresult {
+        // SAFETY: the host's arguments, handed on as they came to the factory this one wraps.
+        unsafe { self.inner.createInstance(cid, iid, obj) }
+    }
+}
+
+impl IPluginFactory2Trait for Factory3 {
+    unsafe fn getClassInfo2(&self, _index: int32, _info: *mut PClassInfo2) -> tresult {
+        kResultFalse
+    }
+}
+
+impl IPluginFactory3Trait for Factory3 {
+    unsafe fn getClassInfoUnicode(&self, _index: int32, _info: *mut PClassInfoW) -> tresult {
+        kResultFalse
+    }
+    unsafe fn setHostContext(&self, context: *mut FUnknown) -> tresult {
+        if self.crash {
+            // SAFETY: none, on purpose: an access violation, as a plugin with a bug makes one, for
+            // the guard to catch. Only the test that runs where calls are guarded asks for it.
+            unsafe { (16 as *mut u8).write_volatile(1) };
+        }
+        let mut name = [0u16; 128];
+        // SAFETY: `context` is null or the host's object, alive for this call; `getName` fills the
+        // 128 characters of `name` it is handed.
+        let asked =
+            unsafe { ComRef::from_raw(context) }.and_then(|c| c.cast::<IHostApplication>()).is_some_and(|host| unsafe { host.getName(&mut name) } == kResultOk);
+        let name = String::from_utf16_lossy(&name[..name.iter().position(|u| *u == 0).unwrap_or(0)]);
+        self.log.lock().unwrap().push(if asked { format!("host {name}") } else { "no host".into() });
+        kResultOk
+    }
+}
+
 /// The stand-ins as the bundle `stand.vst3`, kept loaded by the returned handle.
 fn module() -> Arc<Module> {
     let factory: ComPtr<IPluginFactory> = ComWrapper::new(Factory { noted: false }).to_com_ptr().unwrap();
@@ -793,4 +853,25 @@ fn a_plugin_whose_controller_crashes_telling_its_parameters_does_not_load() {
     assert!(error.contains("was stopped after"), "{error}");
     // The crashed copy is left as it is: nothing lets go of what it holds outside the guard.
     assert!(!BROKEN_RELEASED.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_factory_is_told_the_host_before_it_is_asked_for_its_classes() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let factory: ComPtr<IPluginFactory> = ComWrapper::new(Factory3 { inner: Factory { noted: false }, log: log.clone(), crash: false }).to_com_ptr().unwrap();
+    let _module = Module::with_factory(factory, Path::new("told.vst3"), None).unwrap();
+    assert_eq!(log.lock().unwrap().as_slice(), ["host LoopCraft", "classes"]);
+}
+
+#[test]
+#[cfg(guarded)]
+fn a_factory_that_crashes_as_it_is_told_the_host_is_left_as_it_is() {
+    let _noting = NOTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    RELEASED.lock().unwrap().clear();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let factory: ComPtr<IPluginFactory> = ComWrapper::new(Factory3 { inner: Factory { noted: true }, log, crash: true }).to_com_ptr().unwrap();
+    let error = Module::with_factory(factory, Path::new("crashing.vst3"), Some(Box::new(Closing))).err().unwrap();
+    assert!(error.contains("crashed as it loaded"), "{error}");
+    // Nothing of it is called again: its factory is not released, nor is it told it goes or closed.
+    assert!(RELEASED.lock().unwrap().is_empty());
 }

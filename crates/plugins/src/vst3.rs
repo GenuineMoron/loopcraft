@@ -29,8 +29,8 @@ use vst3::Steinberg::Vst::{
 };
 use vst3::Steinberg::{
     FIDString, FUnknown, IBStream, IBStream_, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory,
-    IPluginFactory2, IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, TUID, ViewRect, int32, int64, kInvalidArgument, kNotImplemented,
-    kPlatformTypeHWND, kPlatformTypeX11EmbedWindowID, kResultFalse, kResultOk, kResultTrue, tresult,
+    IPluginFactory2, IPluginFactory2Trait, IPluginFactory3, IPluginFactory3Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, TUID, ViewRect, int32, int64,
+    kInvalidArgument, kNotImplemented, kPlatformTypeHWND, kPlatformTypeX11EmbedWindowID, kResultFalse, kResultOk, kResultTrue, tresult,
 };
 use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
 
@@ -51,6 +51,8 @@ pub struct Descriptor {
 pub struct Module {
     /// `None` only while the module is let go: released before the bundle is told so.
     factory: Option<ComPtr<IPluginFactory>>,
+    /// The host the factory was told of (`IPluginFactory3::setHostContext`), kept as long as the factory.
+    _host: ComWrapper<Host>,
     pub path: PathBuf,
     pub plugins: Vec<Descriptor>,
     /// The bundle's binary, closed last; `None` for a module that is part of this program (a test's).
@@ -164,6 +166,18 @@ impl Module {
 
     /// The audio classes `factory` offers, as the bundle at `path` whose binary is `library`.
     pub fn with_factory(factory: ComPtr<IPluginFactory>, path: &Path, library: Option<Box<dyn Binary>>) -> Result<Arc<Module>, String> {
+        // A factory that takes a host context is told ours before anything else is asked of it.
+        let host = ComWrapper::new(Host);
+        if let (Some(third), Some(context)) = (factory.cast::<IPluginFactory3>(), host.as_com_ref::<IHostApplication>()) {
+            let context = context.as_ptr().cast::<FUnknown>();
+            // SAFETY: the factory's own call, with our host, which `Module` keeps alive as long as the
+            // factory. A factory that refuses it carries on as one without.
+            if let Err(code) = guard::call(|| unsafe { third.setHostContext(context) }) {
+                // A bundle that crashed is not called again: it stays loaded, as the crash left it.
+                std::mem::forget((third, factory, library, host));
+                return Err(format!("{} crashed as it loaded: {}", path.display(), guard::describe(code)));
+            }
+        }
         let second = factory.cast::<IPluginFactory2>();
         // SAFETY: the factory's own listing, with plain structs it fills.
         let plugins = unsafe {
@@ -195,7 +209,7 @@ impl Module {
                 })
                 .collect()
         };
-        Ok(Arc::new(Module { factory: Some(factory), path: path.to_path_buf(), plugins, library, crashed: AtomicU32::new(0) }))
+        Ok(Arc::new(Module { factory: Some(factory), _host: host, path: path.to_path_buf(), plugins, library, crashed: AtomicU32::new(0) }))
     }
 
     /// An object of class `cid` from the factory, as interface `I`.
