@@ -892,6 +892,9 @@ fn slot_menu(ui: &mut Ui, desk: &Desk<'_>, list: &Response, s: usize, effects: &
             let found: Vec<_> = effect_kinds().filter(|kind| kind.label().to_lowercase().contains(&query)).collect();
             if let Some(first) = found.first().filter(|_| field.submitted) {
                 picked = Some(Act::Exec("mixer.addEffect", json!({"insert": insert, "kind": first.id()})));
+                // The field is no menu row: its pick closes the list as a row's would, or the slot it filled would
+                // show its own menu in its place.
+                Menu::close_after_pick(ui);
             }
             for kind in &found {
                 if item(ui, &menu, kind.id(), crate::workspace::kind_label(*kind).into_owned(), true) {
@@ -1082,7 +1085,7 @@ mod tests {
         assert!(rig.has("mixer.slot0.menu.chorus") && !rig.has("mixer.slot0.menu.reverb"));
         rig.key("Enter");
         assert_eq!(kinds(&rig), ["chorus"]);
-        assert!(!rig.has("mixer.slot0.menu.search"), "the list closes on a pick");
+        assert!(rig.keys("mixer.slot0.menu").is_empty(), "the list closes on a pick: {:?}", rig.keys("mixer.slot0.menu"));
         // The next empty slot's list starts over, and a click takes from it.
         rig.click("mixer.slot1");
         assert_eq!(rig.app().mixer.search, "");
