@@ -6,7 +6,8 @@
 //! squares summed over blocks of 400 ms that start every 100 ms, and for the integrated figure the
 //! blocks under -70 LUFS and those more than 10 LU under the mean of the rest left out (here
 //! counted into bins of a tenth of an LU, so a running song costs no memory). True peak is the highest sample
-//! of the sound at four times the rate, read through the interpolating filter Annex 2 gives. The
+//! of the sound at four times the rate, read through the interpolating filter Annex 2 gives, and
+//! never less than the highest sample itself; the Maximizer reads it closer ([`Detector`]). The
 //! Tuner finds the period by the YIN difference function (de Cheveigné and Kawahara, "YIN, a
 //! fundamental frequency estimator for speech and music", JASA 111, 2002) on a copy thinned to
 //! about 11 kHz, a few lags a frame so that no block pays for a whole measurement.
@@ -33,22 +34,105 @@ const ANNEX_2: [[i16; TAPS]; PHASES] = [
     [-68, 122, -218, 390, -838, 7964, 1125, -487, 272, -161, 90, 14],
 ];
 
-/// The peak of one side between its samples: the last [`TAPS`] samples, read through [`ANNEX_2`].
+/// The last [`TAPS`] samples of one side, held twice over so that they always lie in one piece.
+#[derive(Default)]
+struct Recent {
+    twice: [f32; 2 * TAPS],
+    at: usize,
+}
+
+impl Recent {
+    /// Takes in a sample and answers with the last [`TAPS`], the oldest first.
+    fn push(&mut self, x: f32) -> &[f32] {
+        let x = if x.is_finite() { x } else { 0.0 };
+        for at in [self.at, self.at + TAPS] {
+            if let Some(s) = self.twice.get_mut(at) {
+                *s = x;
+            }
+        }
+        self.at = (self.at + 1) % TAPS;
+        self.twice.get(self.at..self.at + TAPS).unwrap_or_default()
+    }
+}
+
+/// The true peak of the last [`TAPS`] samples as Annex 2 reads it, between the sixth and seventh
+/// newest: the highest of its four phases, and never less than the sixth newest sample. None of
+/// the four phases falls on a sample, so a tone near half the rate whose samples catch its crests
+/// reads lower between them than on them (a ramped 19.2 kHz tone at 48 kHz, a quarter of a dB).
+fn annex_2(recent: &[f32]) -> f32 {
+    let between = ANNEX_2.iter().map(|phase| phase.iter().zip(recent).map(|(w, x)| f32::from(*w) * x).sum::<f32>().abs() / 8192.0);
+    between.fold(recent.get(TAPS / 2).map_or(0.0, |x| x.abs()), f32::max)
+}
+
+/// The peak of one side between its samples, as the Loudness Meter reads it: [`annex_2`].
 #[derive(Default)]
 pub(crate) struct TruePeak {
-    recent: [f32; TAPS],
-    at: usize,
+    recent: Recent,
 }
 
 impl TruePeak {
     /// Takes in a sample and answers with the peak around the sample half the taps back.
     pub fn push(&mut self, x: f32) -> f32 {
-        if let Some(s) = self.recent.get_mut(self.at) {
-            *s = if x.is_finite() { x } else { 0.0 };
-        }
-        self.at = (self.at + 1) % TAPS;
-        let oldest_first = || self.recent.iter().cycle().skip(self.at);
-        ANNEX_2.iter().map(|phase| phase.iter().zip(oldest_first()).map(|(w, x)| f32::from(*w) * x).sum::<f32>().abs() / 8192.0).fold(0.0, f32::max)
+        annex_2(self.recent.push(x))
+    }
+}
+
+/// The points between two samples the Maximizer reads, a 32nd of a sample apart.
+const CLOSE: usize = 32;
+
+/// The peak of one side between its samples, as the Maximizer reads it: never more than a few
+/// hundredths of a dB under the true peak, so that the ceiling holds. Annex 2 is a meter's filter,
+/// and reads a limiter's input too low: its four points a sample fall on none, and its two inner
+/// phases sum to 0.973, so it reads a tone's crest as much as 0.3 dB low (8 kHz at 48 kHz, with
+/// its crests halfway between its samples). So the Maximizer also reads the sound at 32 points a
+/// sample, through a sinc under a Kaiser window (Kaiser, "Nonrecursive digital filter design
+/// using the I0-sinh window function", 1974; beta 3) over the same twelve taps, so it hears a
+/// peak no later, each point's weights summed to one; and it takes the highest of that, Annex 2
+/// and the sample. Of a steady tone, wherever its samples fall, that reads at most 0.02 dB under
+/// its crest up to 5/12 of the rate (20 kHz at 48 kHz), and 0.05 dB up to 20 kHz at 44.1 kHz.
+/// Some steady tones above a quarter of the rate it reads up to a third of a dB high, which only
+/// turns them down further. It reads no less than Annex 2 does, so that a Loudness Meter after
+/// the Maximizer reads its ceiling too.
+pub(crate) struct Detector {
+    recent: Recent,
+    close: [[f32; TAPS]; CLOSE],
+}
+
+impl Default for Detector {
+    fn default() -> Self {
+        const BETA: f64 = 3.0;
+        // I0, the modified Bessel function of the first kind, by its power series: the terms
+        // fall fast for arguments up to BETA.
+        let i0 = |x: f64| {
+            let (mut sum, mut term) = (1.0, 1.0);
+            for k in 1..24 {
+                term *= (x / (2.0 * f64::from(k))).powi(2);
+                sum += term;
+            }
+            sum
+        };
+        let half = (TAPS / 2) as f64;
+        let weight = |point: usize, tap: usize| {
+            let t = tap as f64 - (half - 1.0) - point as f64 / CLOSE as f64;
+            let sinc = if t.abs() < 1e-9 { 1.0 } else { (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t) };
+            let r = t / half;
+            if r.abs() < 1.0 { sinc * i0(BETA * (1.0 - r * r).sqrt()) / i0(BETA) } else { 0.0 }
+        };
+        let close = std::array::from_fn(|point| {
+            let raw: [f64; TAPS] = std::array::from_fn(|tap| weight(point, tap));
+            let sum = raw.iter().sum::<f64>();
+            raw.map(|w| (w / sum) as f32)
+        });
+        Detector { recent: Recent::default(), close }
+    }
+}
+
+impl Detector {
+    /// Takes in a sample and answers with the peak around the sample half the taps back.
+    pub fn push(&mut self, x: f32) -> f32 {
+        let recent = self.recent.push(x);
+        let close = self.close.iter().map(|point| point.iter().zip(recent).map(|(w, x)| w * x).sum::<f32>().abs());
+        close.fold(annex_2(recent), f32::max)
     }
 }
 
@@ -151,7 +235,7 @@ impl Ahead {
 /// the sound by that long (the mixer makes up for it: [`crate::pdc`]) and has the gain glide down
 /// ahead of every peak, the ones between the samples included.
 pub(crate) struct Maximizer {
-    peaks: [TruePeak; 2],
+    peaks: [Detector; 2],
     /// The peak the gain is set by: up at once, down over the release.
     held: f32,
     ahead: Ahead,
