@@ -44,5 +44,6 @@ eframe = { workspace = true, features = ["links"] }
 craft = { workspace = true, features = ["update", "dialogs"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+craft-update = { workspace = true, features = ["screen-testing"] }
 # Unit tests need a Linux window backend without the desktop binary's feature unification.
 eframe = { workspace = true, features = ["x11"] }
