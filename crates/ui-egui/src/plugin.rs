@@ -139,7 +139,8 @@ pub(crate) fn editor_body(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTar
     if let Some(hosted) = plugin.hosted.as_deref() {
         return installed(app, ui, place, &tag, hosted);
     }
-    let _ = widgets::built_apart(|| Stack::new().gap(Gap::Stack)).show(ui, |ui, _| {
+    // Simultaneous editors have separate measurements even when both open on their first page.
+    let _ = widgets::built_apart(|| Stack::new().id_salt(("plugin", target)).gap(Gap::Stack)).show(ui, |ui, _| {
         presets(app, ui, place, plugin, &tag);
         display(app, ui, &project, place, plugin, &tag);
         parameters(app, ui, &project, target, place, plugin, &tag);
@@ -863,6 +864,28 @@ mod tests {
         rig.h.state_mut().plugin_windows.clear();
         rig.frames(2);
         assert!(rig.app().heard.spectra.is_empty());
+    }
+
+    #[test]
+    fn a_kit_opened_over_a_sampler_fits_both_channel_strips() {
+        let mut session = loopcraft_engine::Session::default();
+        session.add_sample("tone", AudioBuffer { sample_rate: 8000, channels: vec![vec![0.25; 800]] });
+        session.execute("channel.add", &json!({"kind": "sampler", "sample": "tone"})).unwrap();
+        let sampler = PluginTarget::Channel(session.project.channels[session.channel].id);
+        session.execute("channel.add", &json!({"kind": "drum-pads"})).unwrap();
+        session.execute("pads.load", &json!({"pad": 0, "path": "tone"})).unwrap();
+        let kit = PluginTarget::Channel(session.project.channels[session.channel].id);
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        for target in [sampler, kit] {
+            rig.h.state_mut().open_plugin(target);
+            rig.frames(3);
+        }
+        for target in [sampler, kit] {
+            let (place, _) = located(&rig.app().session.project, target).unwrap();
+            let panel = rig.rect(&format!("panel.plugin.{target:?}"));
+            let channel = rig.rect(&format!("plugin.{place:?}.channel"));
+            assert!(panel.contains_rect(channel), "{target:?} clips its channel strip: {channel:?} in {panel:?}");
+        }
     }
 
     #[test]
