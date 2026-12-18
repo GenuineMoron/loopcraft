@@ -51,8 +51,10 @@ With notes selected:
   <kbd>Ctrl</kbd>+<kbd>Up</kbd> / <kbd>Down</kbd> an octave.
 - <kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>Ctrl</kbd>+<kbd>V</kbd> copy, cut and
   paste. Paste puts the notes back where they were copied from, so move them afterwards.
-- <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates them right after themselves. With nothing selected it
-  duplicates the whole pattern's notes, doubling its length.
+- <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates the selected notes, or all notes in the current channel
+  and pattern if none are selected. Drag along the ruler to set the repeat interval. Each copy moves
+  forward by the width of that range, even when its source note is outside it. Choose **View ▸ Clear
+  the time selection** to use the span of the copied phrase again, rounded up to the next step if needed.
 - <kbd>Delete</kbd> removes them.
 - <kbd>Ctrl</kbd>+<kbd>A</kbd> selects all, <kbd>Ctrl</kbd>+<kbd>I</kbd> inverts the selection.
 

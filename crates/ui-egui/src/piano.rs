@@ -2674,22 +2674,21 @@ mod tests {
     #[test]
     fn duplicate_repeats_the_notes_at_the_width_of_the_ruler_selection() {
         let mut h = harness();
-        for start in [0, 480, 528] {
+        for start in [480, 528] {
             h.state_mut().exec("note.add", json!({"start": start, "len": 24, "key": 60}));
         }
-        // The selected notes, repeated at the marked width even though they lie outside it.
+        // With nothing selected, both notes repeat even though the ruler range is empty of notes.
         h.state_mut().session.view.piano.range = Some((0, 384));
-        h.state_mut().piano.selected = vec![1, 2];
         h.state_mut().invoke("note.duplicate");
-        assert_eq!(notes(&h)[3..], [(864, 24, 60), (912, 24, 60)]);
-        assert_eq!(h.state().piano.selected, [3, 4]);
-        // Nothing selected: the notes in the time selection.
-        h.state_mut().piano.selected.clear();
+        assert_eq!(notes(&h)[2..], [(864, 24, 60), (912, 24, 60)]);
+        assert_eq!(h.state().piano.selected, [2, 3]);
+        // Repeat again with just the new copies selected.
         h.state_mut().invoke("note.duplicate");
-        assert_eq!(notes(&h)[5..], [(384, 24, 60)]);
+        assert_eq!(notes(&h)[4..], [(1248, 24, 60), (1296, 24, 60)]);
+        assert_eq!(h.state().piano.selected, [4, 5]);
         // No time selection: the notes' own span, on the step grid.
         h.state_mut().session.view.piano.range = None;
-        h.state_mut().piano.selected = vec![1, 2];
+        h.state_mut().piano.selected = vec![0, 1];
         h.state_mut().invoke("note.duplicate");
         assert_eq!(notes(&h)[6..], [(552, 24, 60), (600, 24, 60)]);
     }
