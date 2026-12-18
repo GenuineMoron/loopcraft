@@ -965,13 +965,15 @@ mod tests {
     fn selecting_an_insert_by_command_reveals_its_strip_beside_the_master() {
         let mut rig = rig();
         rig.run("mixer.layout", json!({"layout":"large"}));
+        // Read both strips after the same number of layout frames.
+        rig.frames(4);
         let last = rig.app().session.project.mixer.len() - 1;
         let head = format!("mixer.{last}.select");
         let master = rig.rect("mixer.0.select");
         assert!(!rig.has(&head));
         rig.run("mixer.select", json!({"insert":last}));
         rig.frames(4);
-        assert_eq!(rig.rect("mixer.0.select"), master);
+        assert_eq!(rig.rect("mixer.0.select"), master, "the fixed master moved when the selection scrolled into view");
         assert!(rig.rect("mixer.scroll").x_range().contains(rig.rect(&head).center().x));
     }
 
