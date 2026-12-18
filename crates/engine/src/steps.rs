@@ -104,7 +104,8 @@ fn select_many(s: &mut Session, p: &Value) -> Result<Value> {
 fn group(s: &mut Session, p: &Value) -> Result<Value> {
     // `name` is what the menu's prompt hands over.
     let name = text(p, "group").or_else(|| text(p, "name")).ok_or_else(|| Error::BadParam("'group' (a name; empty is unsorted) is required".into()))?;
-    let name: String = name.trim().chars().take(32).collect();
+    // Cut to 32 characters, then trim again so a cut never leaves a trailing space.
+    let name = name.trim().chars().take(32).collect::<String>().trim_end().to_string();
     let list = targets(s, p)?;
     for &i in &list {
         s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))?.group.clone_from(&name);
@@ -115,10 +116,15 @@ fn group(s: &mut Session, p: &Value) -> Result<Value> {
 fn input(s: &mut Session, p: &Value) -> Result<Value> {
     let port: String =
         text(p, "port").ok_or_else(|| Error::BadParam("'port' (a MIDI input's name; empty is none) is required".into()))?.chars().take(256).collect();
-    let midi = match num(p, "midiChannel") {
-        None => None,
-        Some(m) if (1.0..=16.0).contains(&m) && m.fract() == 0.0 => Some(m as u8 - 1),
-        Some(m) => return Err(Error::BadParam(format!("'midiChannel' must be a whole number from 1 to 16, not {m}"))),
+    let midi = match &p["midiChannel"] {
+        Value::Null => None,
+        value => {
+            let m = value
+                .as_f64()
+                .filter(|m| (1.0..=16.0).contains(m) && m.fract() == 0.0)
+                .ok_or_else(|| Error::BadParam(format!("'midiChannel' must be a whole number from 1 to 16, not {value}")))?;
+            Some(m as u8 - 1)
+        }
     };
     let input = (!port.is_empty()).then_some(NoteInput { port, channel: midi });
     let list = targets(s, p)?;
@@ -157,7 +163,14 @@ pub const COMMANDS: &[Command] = &[
         "channels (indexes; [] leaves only the focused one), channel? (the one to focus)",
         select_many,
     )),
-    cmd("channel.group", "Move channels to group", "", "", "channel?, channels?, group (a name; empty is unsorted; a new name makes the group)", group),
+    cmd(
+        "channel.group",
+        "Move channels to group",
+        "",
+        "",
+        "channel?, channels?, group (a name, cut to 32 characters; empty is unsorted; a new name makes the group)",
+        group,
+    ),
     cmd(
         "channel.input",
         "Receive notes from",
@@ -190,8 +203,15 @@ pub const COMMANDS: &[Command] = &[
     cmd("step.pasteRow", "Paste steps", "", "", "channel?, pattern? (replaces the row's steps)", paste_row),
 ];
 
-fn is_step(n: &Note) -> bool {
+pub(crate) fn is_step(n: &Note) -> bool {
     n.len <= STEP
+}
+
+/// Where the note the rack edits as step `step` is in `notes`: the step in that cell, else the
+/// first note that starts in it.
+pub fn in_cell(notes: &[Note], step: u32) -> Option<usize> {
+    let cell = |n: &Note| n.start / STEP == step;
+    notes.iter().position(|n| cell(n) && is_step(n)).or_else(|| notes.iter().position(cell))
 }
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
@@ -200,7 +220,8 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("'step' must be a whole number from 0 to 4096, not {step}")));
     }
     let step = step as u32;
-    let note = notes_mut(s, p)?.iter_mut().find(|n| n.start / STEP == step).ok_or_else(|| Error::NotFound(format!("step {step} has no note")))?;
+    let notes = notes_mut(s, p)?;
+    let note = in_cell(notes, step).and_then(|at| notes.get_mut(at)).ok_or_else(|| Error::NotFound(format!("step {step} has no note")))?;
     set_f32(p, "velocity", &mut note.vel, 0.0, 1.0);
     set_f32(p, "pan", &mut note.pan, -1.0, 1.0);
     if let Some(pitch) = num(p, "pitch") {
@@ -451,6 +472,15 @@ mod tests {
     }
 
     #[test]
+    fn a_long_group_name_is_cut_without_a_trailing_space() {
+        let mut s = Session::default();
+        // 32 characters end on the space after "never": the cut must not keep it.
+        let got = run(&mut s, "channel.group", json!({"channel": 0, "group": "warm pads and plucks that never quite sit"}));
+        assert_eq!(got["group"], "warm pads and plucks that never");
+        assert_eq!(s.project.channels[0].group, "warm pads and plucks that never");
+    }
+
+    #[test]
     fn groups_file_channels_and_the_filter_shows_one() {
         let mut s = Session::default();
         run(&mut s, "channel.selectMany", json!({"channels": [0, 3]}));
@@ -481,19 +511,26 @@ mod tests {
         let mut s = Session::default();
         assert_eq!(run(&mut s, "channel.input", json!({"channel": 2, "port": "Keys", "midiChannel": 3}))["input"], json!({"port": "Keys", "channel": 2}));
         run(&mut s, "channel.input", json!({"channel": 1, "port": "Keys"}));
-        // A port's own MIDI channel goes to the first row listening to it; any other to the row taking all of them.
-        assert_eq!((s.project.input_channel("Keys", 2), s.project.input_channel("Keys", 0), s.project.input_channel("Pads", 0)), (Some(1), Some(1), None));
+        assert_eq!(s.project.input_channels("Keys", 2), [1, 2]);
+        assert_eq!(s.project.input_channels("Keys", 0), [1]);
+        assert!(s.project.input_channels("Pads", 0).is_empty());
         run(&mut s, "channel.input", json!({"channel": 1, "port": ""}));
-        assert_eq!((s.project.input_channel("Keys", 2), s.project.input_channel("Keys", 0)), (Some(2), None));
+        assert_eq!(s.project.input_channels("Keys", 2), [2]);
         run(&mut s, "edit.undo", json!({}));
-        assert_eq!(s.project.input_channel("Keys", 0), Some(1));
+        assert_eq!(s.project.input_channels("Keys", 0), [1]);
+        for invalid in [json!("2"), json!(true), json!([]), json!(17)] {
+            assert!(matches!(s.execute("channel.input", &json!({"channel": 2, "port": "Pads", "midiChannel": invalid})), Err(Error::BadParam(_))));
+            assert_eq!(s.project.channels[2].input, Some(NoteInput { port: "Keys".into(), channel: Some(2) }));
+        }
+        run(&mut s, "channel.input", json!({"channel": 2, "port": "Keys", "midiChannel": null}));
+        assert_eq!(s.project.input_channels("Keys", 0), [1, 2]);
         for bad in [json!({}), json!({"port": "Keys", "midiChannel": 0}), json!({"port": "Keys", "midiChannel": 1.5}), json!({"channel": 9, "port": "Keys"})] {
             assert!(s.execute("channel.input", &bad).is_err(), "{bad}");
         }
         // The assignment is project data: it comes back from the file, and a channel without one writes none.
         let json = serde_json::to_string(&*s.project).unwrap();
         let back = serde_json::from_str::<loopcraft_project::Project>(&json).unwrap();
-        assert_eq!((back.input_channel("Keys", 2), back.channels[0].input.clone()), (Some(1), None));
+        assert_eq!((back.input_channels("Keys", 2), back.channels[0].input.clone()), (vec![1, 2], None));
         assert_eq!(json.matches("\"input\"").count(), 2);
     }
 

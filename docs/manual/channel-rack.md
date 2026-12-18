@@ -65,6 +65,9 @@ The Patterns menu also has:
 
 - **Find first empty** (<kbd>Shift</kbd>+<kbd>F4</kbd>): selects the first pattern without notes,
   or makes one.
+- **Find next empty** (<kbd>F4</kbd>): selects the next pattern without notes after the selected
+  one, or makes one, and asks for its name. <kbd>Ctrl</kbd>+<kbd>F4</kbd> does the same without
+  asking.
 - **Delete unused**: removes every pattern that has no notes and no playlist clip.
 
 Playlist clips follow their pattern when patterns move or go, and all of this can be undone.
@@ -84,7 +87,7 @@ Right-click a channel's name.
 |---|---|
 | Rename…, Color… | The name and the colour of the row |
 | Move to group | Files the channel into a group, or makes a new one |
-| Receive notes from | Binds the channel to a MIDI keyboard (an input switched on in Settings ▸ MIDI), on all its MIDI channels or one of them: that keyboard then plays and records this channel whichever row is selected. **Selected channel** undoes it. Keyboards bound to nothing play the selected channel. Saved with the project |
+| Receive notes from | Binds the channel to a MIDI keyboard (an input switched on in Settings ▸ MIDI), on all its MIDI channels or one of them: that keyboard then plays and records this channel whichever row is selected. **Selected channel** undoes it. Matching rows play together. Notes with no matching assignment play the selected channel. Saved with the project |
 | Piano roll | Opens the channel's notes |
 | Fill each 2 steps, Fill each 4 steps | Lights every second or fourth step |
 | Rotate left, Rotate right | Moves the steps round by one; the bar wraps |

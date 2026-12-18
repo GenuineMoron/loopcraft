@@ -20,7 +20,7 @@ pub use curve::{AutoPoint, AutomationClip, CurveMode, DEFAULT_STEPS, LFO_BEAT_RA
 pub use hosted::{Format, Hosted};
 pub use plugins::{
     ParamDesc, Plugin, PluginKind, additive, analyser, auto_pan, bass_line, convolution, drum, drum_machine, drum_pads, envelope_controller, formant,
-    freq_shifter, granular, imager, lofi, loudness, maximizer, multiband, osc3, parametric_eq, peak_controller, pitch_shifter, sampler, shaper, slicer,
+    freq_shifter, granular, imager, lofi, loudness, maximizer, multiband, osc3, parametric_eq, peak_controller, piano, pitch_shifter, sampler, shaper, slicer,
     soundfont, strings, stutter, tone_gen, tuner, vocoder, wavetable,
 };
 pub use sanitise::{
@@ -131,10 +131,13 @@ pub struct NoteInput {
 }
 
 impl Project {
-    /// The channel (by index) a note from `port` on MIDI channel `channel` goes to: the first in the
-    /// rack that receives notes from there. None follows the focus.
-    pub fn input_channel(&self, port: &str, channel: u8) -> Option<usize> {
-        self.channels.iter().position(|c| c.input.as_ref().is_some_and(|i| i.port == port && i.channel.is_none_or(|m| m == channel)))
+    /// Rack rows assigned to this MIDI input. An unmatched input follows the focused row.
+    pub fn input_channels(&self, port: &str, channel: u8) -> Vec<usize> {
+        self.channels
+            .iter()
+            .enumerate()
+            .filter_map(|(row, ch)| ch.input.as_ref().filter(|i| i.port == port && i.channel.is_none_or(|m| m == channel)).map(|_| row))
+            .collect()
     }
 }
 
@@ -272,10 +275,13 @@ pub struct AudioProps {
     /// How many times as long the clip plays its sample, at the pitch it has (1 = as it is).
     pub stretch: f32,
     /// The clip's own pitch, in semitones and cents. An unstretched clip is repitched by playing
-    /// its sample faster or slower, so what it plays gets shorter or longer; a stretched one
-    /// keeps its length.
+    /// its sample faster or slower, so what it plays gets shorter or longer; a stretched one, or
+    /// one that keeps its length, keeps its length.
     pub transpose: f32,
     pub fine: f32,
+    /// Repitches through a stretched copy even at a stretch of 1, so the length holds.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_length: bool,
     /// A frozen track: the id of the channel that plays the track's rendered audio (0 = not
     /// frozen). The clip of that channel carries it, and so do the clips it stands for, which
     /// stay in the project muted until the track is unfrozen ([`Clip::frozen_original`]).
@@ -298,6 +304,7 @@ impl Default for AudioProps {
             stretch: 1.0,
             transpose: 0.0,
             fine: 0.0,
+            keep_length: false,
             frozen: 0,
             automation_trimmed: None,
         }
@@ -305,9 +312,10 @@ impl Default for AudioProps {
 }
 
 impl AudioProps {
-    /// Whether the clip plays a stretched copy of its sample.
+    /// Whether the clip plays a stretched copy of its sample: it has a stretch, or keeps its
+    /// length while repitched.
     pub fn stretched(&self) -> bool {
-        self.stretch.is_finite() && self.stretch > 0.0 && self.stretch != 1.0
+        self.stretch.is_finite() && self.stretch > 0.0 && (self.stretch != 1.0 || (self.keep_length && self.pitch() != 1.0))
     }
 
     /// The clip's own pitch as a factor (1 = the sample's).
@@ -1008,6 +1016,10 @@ pub struct Project {
     pub arrangement: usize,
     /// The line a jump in song playback waits for: a jump marker's, and one asked for while the song plays.
     pub jumps: perform::Quantize,
+    /// A pattern clip that starts inside a note plays what is left of it from the clip's start;
+    /// off, only the notes that start inside the clip sound. Left out of the file when off.
+    #[serde(skip_serializing_if = "is_false")]
+    pub play_cut_notes: bool,
 }
 
 /// The note values a beat can be: whole, half, quarter, eighth, sixteenth, thirty-second.
@@ -1042,6 +1054,7 @@ impl Default for Project {
             arrangements: vec![Arrangement { name: "Arrangement 1".into(), ..Arrangement::default() }],
             arrangement: 0,
             jumps: perform::Quantize::None,
+            play_cut_notes: false,
         };
         for (i, (name, kind)) in [("Kick", 0.0), ("Clap", 2.0), ("Hat", 3.0), ("Snare", 1.0)].into_iter().enumerate() {
             let mut plugin = Plugin::new(PluginKind::DrumSynth);
