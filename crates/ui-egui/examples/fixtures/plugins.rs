@@ -2,10 +2,10 @@
 //! a loader per entry (live, failed or stopped) and the answer of `open_editor`. Selected by
 //! `--plugin-fixture <json>` and attached with `attach_plugin_host`.
 
-use loopcraft_audio::hosted::{self, Loader, Note, Plugin, Transport};
+use loopcraft_audio::hosted::{self, Hosts, Loader, Note, Plugin, Transport};
 use loopcraft_engine::hosting::{self, Found};
 use loopcraft_project::{Format, Hosted};
-use loopcraft_ui_egui::PluginHost;
+use loopcraft_ui_egui::{LoopcraftApp, PluginHost};
 use serde_json::Value;
 
 /// What loading one found plugin answers.
@@ -82,6 +82,32 @@ impl PluginHost for FixtureHost {
 
 fn text<'a>(entry: &'a Value, field: &str) -> &'a str {
     entry.get(field).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Drive the demo's installed instrument through the same host and renderer as a real load.
+/// Each snapshot process gets one loader. No installed plugin is opened.
+pub fn native_instance(app: &mut LoopcraftApp, mode: &str) -> Result<(), String> {
+    let project = app.session.project.clone();
+    let mut entries = project.hosted();
+    let entry = entries.next().filter(|_| entries.next().is_none()).ok_or("expected one hosted instrument")?;
+    let load = match mode {
+        "loading" | "ready" | "open-error" => Load::Live,
+        "load-error" => Load::Failed("The instrument could not be loaded".into()),
+        "stopped" => Load::Stopped("The instrument stopped responding".into()),
+        _ => return Err("unknown instrument state".into()),
+    };
+    if !hosted::set_loader(Box::new(FixtureLoader { loads: vec![(entry.id.clone(), load.clone())] })) {
+        return Err("a plugin loader is already installed".into());
+    }
+    let open = if mode == "open-error" { Err("The editor could not open".into()) } else { Ok(()) };
+    app.attach_plugin_host(Box::new(FixtureHost { loads: vec![load], open, opened: Vec::new() }));
+    let mut hosts = Hosts::default();
+    if mode != "loading" {
+        let rate = app.session.with_renderer(|r| r.sample_rate());
+        hosts = Hosts::build(&project, rate, &hosts);
+    }
+    drop(app.session.with_renderer(|r| r.set_hosts(std::sync::Arc::new(hosts))));
+    Ok(())
 }
 
 /// The host the fixture describes, or `None` for a `null` spec.

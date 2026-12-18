@@ -21,7 +21,7 @@ use craft::behavior::geometry::SnapSuspend;
 use craft::behavior::{EditEvent, EditEvents, SelectionChange};
 use craft::keymap::Mods;
 use craft::time::{Tick, TimeRange};
-use craft::timeline::ui::{RangeGrab, RulerLook, RulerSpan, TimeAxis, TimeKeys, TimeMark, TimeMarkLook, TimelineRuler, TimelineView, time_axis};
+use craft::timeline::ui::{RangeGrab, RulerLook, RulerSpan, SweepSnap, TimeAxis, TimeKeys, TimeMark, TimeMarkLook, TimelineRuler, TimelineView, time_axis};
 use craft::timeline::{FollowMode, SnapTargets, TimeDivisions, TimeView, snap_floor};
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, ToggleButton};
@@ -1102,8 +1102,6 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let on_grid = app.piano.on_grid;
     let View { view, top_key, cursor, anchor, .. } = &mut app.piano;
     let body = crate::widgets::built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
-        #[cfg(test)]
-        crate::tests_stack::diag_probe("piano roll body");
         let timeline = TimelineView::new("Piano roll", Bind::bound(&mut *view), grid::format(), end)
             .divisions(Arc::clone(&divisions))
             .time_keys(TimeKeys::Cells)
@@ -1124,6 +1122,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
                 .automation_key("piano.ruler")
                 .tooltip("Ruler: click to place the step-edit cursor, drag to select a stretch of time for the note tools and Select all. The flag marks the pattern's end")
                 .sweeps(&sweeps)
+                .sweep_snap(SweepSnap::Nearest)
                 .in_out(in_out)
                 .snap(&targets);
             let keys = PianoKeys::new("Keys", 0..=127).names(&names).held(&held).automation_key("piano.keys").tooltip("Keyboard: press to hear a note");

@@ -171,7 +171,14 @@ fn main() -> eframe::Result {
     let input = Arc::new(Mutex::new(String::new()));
     let audio = audio_out::AudioHost::new(session.renderer.clone(), input.clone());
 
-    let chrome = custom_chrome();
+    use craft::window::policy::{self, Backend, Frame, TitleBarPref};
+    let pref = if custom_chrome() { TitleBarPref::Integrated } else { TitleBarPref::System };
+    let mut frame = policy::decide_for(craft::window::Prefix::new("LOOPCRAFT"), Backend::from_env(), pref);
+    // This host keeps the system title bar and traffic lights on macOS.
+    if cfg!(target_os = "macos") {
+        frame.frame = Frame::Native;
+    }
+    let chrome = matches!(frame.frame, Frame::Integrated(_));
     let app_title = if nightly { "LoopCraft Nightly" } else { "LoopCraft" };
     let app_id = if nightly { build_flavor::NIGHTLY_APP_ID } else { build_flavor::APP_ID };
     let mut options = eframe::NativeOptions {
@@ -203,7 +210,7 @@ fn main() -> eframe::Result {
                 let ctx = cc.egui_ctx.clone();
                 loopcraft_ui_egui::SystemReader::start(move || ctx.request_repaint())
             };
-            let mut app = LoopcraftApp::new(session).install(cc, system)?.with_recovery();
+            let mut app = LoopcraftApp::new(session).install_framed(cc, system, frame)?.with_recovery();
             let (wake_in, wake_out) = (wake.clone(), wake.clone());
             app.attach_audio_recorder(Box::new(audio_in::CpalIn::new(input).with_waker(move || wake_in.wake())));
             app.attach_audio_settings(Box::new(audio.with_waker(move || wake_out.wake())));
@@ -227,9 +234,6 @@ fn main() -> eframe::Result {
             {
                 app.attach_midi_input(Box::new(midi_in::MidirIn::new(wake)));
                 app.attach_midi_output(Box::new(midi_out::MidirOut::default()));
-            }
-            if chrome {
-                app = app.with_custom_chrome();
             }
             // Localhost only, behind the token: the control channel can do anything the user can.
             // The window host exists once the app is installed on the context.

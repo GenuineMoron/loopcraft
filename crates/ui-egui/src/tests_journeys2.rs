@@ -211,22 +211,9 @@ fn journey_10_sound_design_in_the_sampler() {
     rig.click(&knob("one_shot"));
     rig.click(&knob("loop"));
     for (id, by) in [("start", 0.05), ("end", -0.05), ("loop_start", 0.25), ("loop_end", -0.25), ("crossfade", 0.1)] {
-        let before = get(&rig, id);
         turn(&mut rig, &knob(id), by);
-        diag(&format!(
-            "turn {id} by {by}: rect {:?} value {before} -> {} focus {:?} front {:?}",
-            rig.rect(&knob(id)),
-            get(&rig, id),
-            rig.focused(),
-            rig.app().desk.front()
-        ));
     }
     let near = |rig: &Rig, param: &str, value: f32| (get(rig, param) - value).abs() < 0.04;
-    diag(&format!(
-        "sample page: {:?} status {:?}",
-        ["one_shot", "loop", "start", "end", "loop_start", "loop_end", "crossfade"].map(|param| (param, get(&rig, param))),
-        rig.app().status
-    ));
     assert!(get(&rig, "one_shot") == 0.0 && get(&rig, "loop") == 1.0 && near(&rig, "start", 0.05) && near(&rig, "end", 0.95), "{}", rig.app().status);
     assert!(
         near(&rig, "loop_start", 0.25) && near(&rig, "loop_end", 0.75) && get(&rig, "crossfade") > 20.0,
@@ -662,10 +649,6 @@ fn journey_13_audio_edited_in_the_arrangement() {
 /// The effect list of the selected mixer track's slot `slot`, and `kind` picked in it.
 fn add_effect(rig: &mut Rig, slot: usize, kind: &str) {
     rig.click(&format!("mixer.slot{slot}"));
-    if !rig.has(&format!("mixer.slot{slot}.menu.{kind}")) {
-        let keys = seen(rig, &format!("mixer.slot{slot}.menu"));
-        diag(&format!("add_effect {kind}: not on screen; {} menu keys, last {:?}", keys.len(), keys.iter().rev().take(6).collect::<Vec<_>>()));
-    }
     rig.click(&format!("mixer.slot{slot}.menu.{kind}"));
 }
 
@@ -714,17 +697,6 @@ fn journey_14_mixing_in_depth() {
     // LINK TO…, then the next fader that moves is what it drives: the hats' track ducks under the kick.
     rig.click(&format!("{window}.link"));
     assert_eq!(rig.app().session.controllers.linking, Some((1, 0)));
-    if !rig.has("mixer.3.volume") {
-        let volumes: Vec<String> = rig.keys("mixer.").into_iter().filter(|key| key.ends_with(".volume")).collect();
-        diag(&format!(
-            "after link: volumes {volumes:?} mixer open {} floating {} front {:?} windows {:?} focused {:?}",
-            rig.app().desk.is_open(crate::Panel::Mixer),
-            rig.app().desk.is_floating(crate::Panel::Mixer),
-            rig.app().desk.front(),
-            rig.app().plugin_windows,
-            rig.focused()
-        ));
-    }
     let fader = rig.rect("mixer.3.volume.thumb").center();
     rig.drag(fader, fader - vec2(0.0, 3.0));
     let link = mixer(&rig, 1).effects[0].link.clone();
@@ -777,18 +749,6 @@ fn journey_14_mixing_in_depth() {
     // read-out holds what it reached, in dB, and says that it clipped until it is clicked.
     for step in [4, 12] {
         rig.click(&format!("rack.1.step{step}"));
-    }
-    if !rig.has("mixer.1.select") {
-        diag(&format!(
-            "before the clap: mixer open {} floating {} front {:?} windows {:?} focused {:?} selects {:?} panels {:?}",
-            rig.app().desk.is_open(crate::Panel::Mixer),
-            rig.app().desk.is_floating(crate::Panel::Mixer),
-            rig.app().desk.front(),
-            rig.app().plugin_windows,
-            rig.focused(),
-            rig.keys("mixer.").into_iter().filter(|key| key.ends_with(".select")).collect::<Vec<_>>(),
-            rig.keys("panel.")
-        ));
     }
     rig.click("mixer.1.select");
     add_effect(&mut rig, 0, "widener");
@@ -1020,9 +980,6 @@ fn journey_16_templates_patterns_markers_demos_and_recent_projects() {
         let at = rig.rect(&format!("pattern.picker.{line}")).center();
         rig.click_at(at, json!({"button": "secondary"}));
         for item in opened {
-            if !rig.has(&format!("pattern.picker.menu.{item}")) {
-                diag(&format!("line_menu {item}: not on screen; pattern keys {:?}", seen(rig, "pattern.picker")));
-            }
             rig.click(&format!("pattern.picker.menu.{item}"));
         }
     };
@@ -1443,7 +1400,6 @@ fn journey_18_a_hostile_user_in_the_new_windows_with_the_keyboard_too() {
 #[test]
 fn journey_19_the_windows_layout_and_a_pattern_clip_opened_in_the_piano_roll() {
     use crate::Panel;
-    crate::tests_journeys::diag_panics();
     let dir = crate::rig::sandbox("journey19");
     let mut session = loopcraft_engine::Session::default();
     session.execute("file.openDemo", &json!({})).unwrap();

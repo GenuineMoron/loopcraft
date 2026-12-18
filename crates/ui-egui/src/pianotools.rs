@@ -348,6 +348,7 @@ fn target_line(app: &LoopcraftApp, tool: &Tool, params: &Map<String, Value>) -> 
     match app.note_targets() {
         _ if on_clips(tool) && clips == 1 => "On the clip".to_string(),
         _ if on_clips(tool) => format!("On the {clips} selected clips"),
+        Some(notes) if app.piano.selected.is_empty() && notes.len() == 1 => "On the note in the time selection".to_string(),
         Some(notes) if app.piano.selected.is_empty() => format!("On the {} notes in the time selection", notes.len()),
         Some(notes) if notes.len() == 1 => "On the selected note".to_string(),
         Some(notes) => format!("On the {} selected notes", notes.len()),

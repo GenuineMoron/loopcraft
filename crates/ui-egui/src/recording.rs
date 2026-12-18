@@ -216,7 +216,7 @@ impl LoopcraftApp {
             let done = self.rec.analysis.take().map(|job| job.join().unwrap_or_else(|_| Err("The measurement failed".into())));
             self.rec.measured = done;
         }
-        if !self.rec.measuring.is_some_and(|until| self.now >= until) {
+        if !self.rec.measuring.is_some_and(|until| self.now >= until) || self.recorder.as_ref().is_some_and(|input| !input.measurement_ready()) {
             return;
         }
         self.rec.measuring = None;

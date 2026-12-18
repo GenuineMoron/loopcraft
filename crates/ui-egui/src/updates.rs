@@ -22,6 +22,19 @@ impl Default for Updates {
     }
 }
 
+impl crate::LoopcraftApp {
+    /// Attach a host's updater before the first check. A live check, prompt or installation
+    /// keeps its own updater until the user is done with it.
+    pub fn attach_updater(&mut self, updater: Updater) -> Result<(), String> {
+        let active = &self.updates.updater;
+        if active.is_installing() || active.prompt_open() || *active.status() != Status::Idle || self.dialogs.is_open::<UpdateCheckDialog>() {
+            return Err("an update is already in progress".into());
+        }
+        self.updates.updater = updater;
+        Ok(())
+    }
+}
+
 impl Updates {
     /// Reads what the last update came to, once per launch; a result to report opens the check
     /// dialog on the next pass.
@@ -48,7 +61,9 @@ impl Updates {
     /// The check dialog's answer is taken once, so a second pass in the frame applies nothing again.
     pub fn run(&mut self, dialogs: &mut DialogHost, can_start: bool) -> Action {
         let mut action = self.updater.run(dialogs, can_start);
-        if std::mem::take(&mut self.show_check) && !dialogs.is_open::<UpdateCheckDialog>() {
+        // A check can finish before this first pass. Its release prompt already owns the answer
+        // and needs an empty modal slot, just as when the result arrives a pass later.
+        if std::mem::take(&mut self.show_check) && !self.updater.prompt_open() && !dialogs.is_open::<UpdateCheckDialog>() {
             dialogs.open(UpdateCheckDialog::new(VERSION));
         }
         if let Some(check) = dialogs.get_mut::<UpdateCheckDialog>() {
@@ -94,6 +109,28 @@ pub fn finish_helper() -> Option<Result<(), String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_immediate_offer_is_not_blocked_by_the_check_dialog() {
+        use craft::update::Release;
+        use craft::update::updater::ScreenCheck;
+
+        let check = ScreenCheck::Available { release: Release { tag: "v99.0.0".into(), ..Release::default() }, installs_itself: true };
+        let pins = std::env::temp_dir().join(format!("loopcraft-no-pins-{}", std::process::id())).join("versions.json");
+        let mut updates = Updates { updater: Updater::scripted_for_tests(&APP, VERSION, check).with_pins_path(pins), show_check: false };
+        let mut dialogs = DialogHost::new();
+        updates.check_now();
+        updates.tick(&egui::Context::default());
+        updates.run(&mut dialogs, false);
+        assert!(updates.updater.prompt_open());
+        assert!(!dialogs.is_open::<UpdateCheckDialog>());
+        assert!(updates.updater.request_install(false));
+        assert!(!updates.is_installing(), "unsaved work prevents the install");
+        assert!(updates.updater.status_message().is_some(), "the prompt explains why");
+        assert!(updates.updater.request_install(true));
+        updates.tick(&egui::Context::default());
+        assert!(updates.is_installing(), "the test installer holds the approved operation open");
+    }
 
     #[test]
     fn a_launcher_pin_stops_the_real_check_before_network_access() {

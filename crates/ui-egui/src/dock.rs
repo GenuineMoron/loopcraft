@@ -32,8 +32,8 @@ const SIDE_WIDTH: f32 = 532.0;
 const SIDE_LEAST: f32 = 260.0;
 /// The least the playlist and piano roll keep beside the rack-and-mixer column.
 const LEFT_RESERVE: f32 = 320.0;
-/// The share of the right column the rack takes over the mixer: production's cap on the rack.
-const RACK_SHARE: f32 = 0.55;
+/// Leave space for the mixer even when the rack needs to scroll.
+const MAX_RACK_SHARE: f32 = 0.55;
 /// The most of a crowded header the panel's own tools take; the tabs keep the rest.
 const TOOLS_SHARE: f32 = 0.7;
 /// The workspace production placed the windows' first places in: a 1920 by 1080 app window's.
@@ -77,11 +77,15 @@ impl Desk {
     /// The desk of a saved view: every open panel docked in the view's layout. The floating
     /// windows float in the first pass, where the workspace rect their first places come from is known.
     pub(crate) fn from_view(view: &loopcraft_engine::View) -> Desk {
+        Self::arranged(view, MAX_RACK_SHARE)
+    }
+
+    fn arranged(view: &loopcraft_engine::View, rack_share: f32) -> Desk {
         let layout = view.layout;
         let mut view = view.clone();
         let mut open = |panel: Panel| open_field(panel).is_some_and(|field| *field(&mut view));
         let body = match layout {
-            Layout::Tiled => tiled(&mut open),
+            Layout::Tiled => tiled(&mut open, rack_share),
             Layout::Windows => {
                 let shown: Vec<Panel> = [Panel::Playlist, Panel::Mixer, Panel::PianoRoll, Panel::Rack].into_iter().filter(|panel| open(*panel)).collect();
                 (!shown.is_empty()).then(|| Node::tabs(shown, 0))
@@ -107,8 +111,15 @@ impl Desk {
     pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let room = ui.max_rect();
         workspace::desk(ui, room);
-        if app.session.view.layout != app.desk.layout {
-            let fresh = Desk::from_view(&app.session.view);
+        if app.session.view.layout != app.desk.layout || (app.desk.room.is_none() && app.desk.layout == Layout::Tiled) {
+            // Fit the channels, header and footer once, when the room and theme are known.
+            // Subsequent frames belong to the user's splitter, even if they filter the rack.
+            let env = Env::of(ui);
+            let style = StyleCx::of_env(ui.ctx(), &env);
+            let rows = rack::shown(&app.session).len() as f32;
+            let wanted = (rows + 2.0) * style.tokens.size.control.md + 2.0 * style.tokens.space.gap.section;
+            let share = (wanted / room.height().max(1.0)).min(MAX_RACK_SHARE);
+            let fresh = Desk::arranged(&app.session.view, share);
             Arc::make_mut(&mut app.desk.workspace).replace(Arc::unwrap_or_clone(fresh.workspace));
             app.desk.layout = fresh.layout;
         }
@@ -145,7 +156,7 @@ impl Desk {
         let raise = app.desk.raise.take();
         let windows = app.desk.layout == Layout::Windows;
         let output = {
-            let mut bodies = Bodies { app: &mut *app };
+            let mut bodies = Bodies { app: &mut *app, browser_back: None };
             // Every window has its panel menu (undock or dock, close), as every production window had its float and
             // close buttons. In the Windows layout a window's menu also minimizes it to its title bar, as production's
             // windows did there (and only there).
@@ -157,8 +168,6 @@ impl Desk {
             if let Some(panel) = raise {
                 area = area.raise(panel);
             }
-            #[cfg(test)]
-            crate::tests_stack::diag_probe("dock area show");
             area.show(ui)
         };
         app.desk.workspace = shown;
@@ -379,11 +388,11 @@ impl Desk {
 
 /// The tiled arrangement of the open panels: the playlist and piano roll as tabs on the left, the
 /// channel rack over the mixer in a column on the right.
-fn tiled(open: &mut impl FnMut(Panel) -> bool) -> Option<Node<Panel>> {
+fn tiled(open: &mut impl FnMut(Panel) -> bool, rack_share: f32) -> Option<Node<Panel>> {
     let main: Vec<Panel> = [Panel::Playlist, Panel::PianoRoll].into_iter().filter(|panel| open(*panel)).collect();
     let mut side = [Panel::Rack, Panel::Mixer].into_iter().filter(|panel| open(*panel)).map(|panel| Node::tabs(vec![panel], 0));
     let side = match (side.next(), side.next()) {
-        (Some(rack), Some(mixer)) => Some(Node::split(Axis::Y, SplitSize::Ratio(RACK_SHARE), rack, mixer)),
+        (Some(rack), Some(mixer)) => Some(Node::split(Axis::Y, SplitSize::Ratio(rack_share), rack, mixer)),
         (one, _) => one,
     };
     // A window opened with the view comes to the front of its tab group, the piano roll over the playlist.
@@ -720,20 +729,13 @@ impl PanelSpecs<Panel> for Specs {
 /// What one pass of the dock holds: the app, because a panel body needs it.
 struct Bodies<'a> {
     app: &'a mut LoopcraftApp,
+    /// The browser header and tree share one Back request during this dock pass.
+    browser_back: Option<String>,
 }
 
 impl DockPanels<Panel> for Bodies<'_> {
     fn body(&mut self, panel: &Panel, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let app = &mut *self.app;
-        #[cfg(test)]
-        crate::tests_stack::diag_probe(match panel {
-            Panel::Playlist => "dock body playlist",
-            Panel::PianoRoll => "dock body piano roll",
-            Panel::Rack => "dock body rack",
-            Panel::Mixer => "dock body mixer",
-            Panel::Browser => "dock body browser",
-            Panel::Plugin(_) => "dock body plugin",
-        });
         match *panel {
             Panel::Playlist => shown_apart(ui, &mut |ui| playlist::show(app, ui)),
             Panel::PianoRoll => {
@@ -746,7 +748,7 @@ impl DockPanels<Panel> for Bodies<'_> {
             Panel::Browser => {
                 // Docked, its column is beside the workspace the windows' first places are measured in.
                 app.desk.browser_column = (!app.desk.is_floating(Panel::Browser)).then(|| ui.max_rect());
-                shown_apart(ui, &mut |ui| browser::show(app, ui));
+                shown_apart(ui, &mut |ui| browser::show(app, ui, self.browser_back.as_deref()));
             }
             Panel::Plugin(target) => {
                 shown_apart(ui, &mut |ui| plugin::editor_body(app, ui, target));
@@ -761,10 +763,9 @@ impl DockPanels<Panel> for Bodies<'_> {
     /// A panel whose spec names a command scope has its header shown as an instance of the scope:
     /// what is fired at it reaches `cx`, which the panel's tools take from.
     fn group_header(&mut self, panels: &[Panel], active: usize, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        #[cfg(test)]
-        crate::tests_stack::diag_probe("dock group header");
         let app = &mut *self.app;
         match panels.get(active) {
+            Some(Panel::Browser) => shown_apart(ui, &mut |ui| self.browser_back = browser::header(app, ui)),
             Some(Panel::Playlist) => shown_apart(ui, &mut |ui| playlist::tools(app, ui)),
             Some(Panel::PianoRoll) => shown_apart(ui, &mut |ui| piano::tools(app, ui, cx)),
             Some(Panel::Rack) => shown_apart(ui, &mut |ui| rack::tools(app, ui)),
@@ -772,8 +773,8 @@ impl DockPanels<Panel> for Bodies<'_> {
         }
     }
 
-    fn header_place(&self, _: &[Panel], _: usize) -> HeaderPlace {
-        HeaderPlace::end(TOOLS_SHARE)
+    fn header_place(&self, panels: &[Panel], active: usize) -> HeaderPlace {
+        if panels.get(active) == Some(&Panel::Browser) { HeaderPlace::Start } else { HeaderPlace::end(TOOLS_SHARE) }
     }
 
     fn source_key(&self, source: &SourceKind<Panel>) -> Option<Arc<str>> {

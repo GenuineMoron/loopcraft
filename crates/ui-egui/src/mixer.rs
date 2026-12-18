@@ -18,7 +18,7 @@ use craft::ui::contract::{
     ActivateOn, Bind, CollectionEvent, ColumnSpec, Gap, LeadOnOpen, LeastWidth, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _,
     ShowContainer as _, Sizing, ToggleColumn, clicked,
 };
-use craft::ui::display::{Badge, BadgeShape, Divider, Lamp, Text};
+use craft::ui::display::{Badge, BadgeShape, Divider, Elide, Lamp, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow, RowInk, ToggleCell, ToggleFace, ToggleState};
 use craft::ui::menu::{Menu, MenuItem};
@@ -238,8 +238,6 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let desk = Desk { project: &project, selected, channel: app.session.channel, held: &app.mixer.held, meters: &app.meters, layout, acts: &acts };
     let mut revealing = None;
     widgets::built_apart(|| Row::new().sizing(Sizing::Fill).gap(Gap::None)).show(ui, |ui, _| {
-        #[cfg(test)]
-        crate::tests_stack::diag_probe("mixer row body");
         revealing = Some(strips(ui, &desk, reveal));
         effects(ui, &desk, layout, &mut search);
     });
@@ -334,8 +332,6 @@ impl DropTarget<DragPayload> for StripDrop {
 }
 
 fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
-    #[cfg(test)]
-    crate::tests_stack::diag_probe("mixer strip");
     let Some(ins) = desk.project.mixer.get(i) else { return };
     let id = |what: &str| format!("mixer.{i}.{what}");
     let name = name_of(desk.project, i);
@@ -365,8 +361,6 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
         strip_menu(ui, desk, i, &out.response, &id("mute.menu"));
     };
     let pan_region = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
-        #[cfg(test)]
-        crate::tests_stack::diag_probe("mixer strip pan region");
         let out = with_env(
             ui,
             |overrides| {
@@ -432,8 +426,6 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
         }
     };
     let fader = |ui: &mut Ui| {
-        #[cfg(test)]
-        crate::tests_stack::diag_probe("mixer strip fader");
         let out = Fader::new("Volume", Bind::given(gain_db(volume)), FLOOR_DB..=top_db())
             .automation_key(id("volume"))
             .scale(SliderScale::custom(db_position, db_at))
@@ -649,8 +641,6 @@ fn send(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let (level, keyed) = src.sends.iter().find(|s| s.to == i).map_or((0.0, false), |s| (s.level, s.sidechain));
     let kind = if keyed { "Sidechain" } else { "Send" };
     widgets::built_apart(|| Row::new().gap(Gap::Tight)).show(ui, |ui, _| {
-        #[cfg(test)]
-        crate::tests_stack::diag_probe("mixer strip send row body");
         let out = with_env(
             ui,
             |overrides| {
@@ -733,13 +723,11 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
     let insert = desk.selected;
     let Some(ins) = desk.project.mixer.get(insert) else { return };
     let count = ins.effects.len();
-    // As wide as a large strip (production's effects column was 190 px): a column of the dock's width left the docked
-    // mixer's strips no room beside the master, and a column that shrinks to fit is laid out after the strips took theirs.
-    widgets::built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::StripLarge)).gap(Gap::Tight)).show(ui, |ui, _| {
-        #[cfg(test)]
-        crate::tests_stack::diag_probe("mixer effects body");
+    // The effect names sit between a switch and a mix dial. Reserve a side list beside the scrolling strips,
+    // letting the track name yield to the header controls when the dock narrows.
+    widgets::built_apart(|| Stack::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::SideMenu)).gap(Gap::Tight)).show(ui, |ui, _| {
         widgets::built_apart(|| Row::new().fill_width().gap(Gap::Tight)).show(ui, |ui, _| {
-            Text::new(format!("Mixer – {}", name_of(desk.project, insert))).show(ui);
+            Text::new(format!("Mixer – {}", name_of(desk.project, insert))).elide(Elide::End).show(ui);
             let add = IconButton::new(IconSpec::svg(IconId::new("plus")))
                 .variant(Variant::look(Emphasis::Outline, Tone::Neutral))
                 .label("Add a mixer track after this one")
@@ -1071,6 +1059,22 @@ mod tests {
             rig.click(&format!("mixer.{target}.send"));
             assert!(rig.app().session.project.mixer[1].sends.iter().any(|s| s.to == target && s.level > 0.0), "{layout}: the send still connects");
         }
+    }
+
+    #[test]
+    fn long_track_names_leave_the_effect_rack_controls_inside_the_mixer() {
+        let mut rig = rig();
+        rig.run("mixer.select", json!({"insert": 1}));
+        rig.run("mixer.set", json!({"insert": 1, "name": "Backing vocals and harmonies through the long hall"}));
+        rig.run("mixer.addEffect", json!({"insert": 1, "kind": "delay"}));
+        let panel = rig.rect("panel.mixer");
+        let effects = rig.rect("mixer.effects");
+        for key in ["mixer.addInsert", "mixer.layout", "mixer.slot0.enabled", "mixer.slot0.mix"] {
+            let control = rig.rect(key);
+            assert!(panel.contains_rect(control), "{key} at {control:?} outside {panel:?}");
+            assert!(control.left() >= effects.left() && control.right() <= effects.right(), "{key} at {control:?} outside the column {effects:?}");
+        }
+        assert!(rig.rect("mixer.1.select").right() <= effects.left(), "the first insert fits beside the effects");
     }
 
     #[test]

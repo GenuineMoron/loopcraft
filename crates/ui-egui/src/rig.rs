@@ -83,9 +83,7 @@ impl Rig {
         let files = Arc::new(ScriptedFiles::new());
         let given: Arc<dyn craft::host::Files> = files.clone();
         let harness = Harness::builder().with_size(size).with_pixels_per_point(scale).with_step_dt(step);
-        crate::tests_stack::diag_probe("rig windows");
         let h = harness.build_eframe(move |cc| {
-            crate::tests_stack::diag_probe("rig app create");
             // The tree is kept from the first frame on, so every read below has one.
             WindowHost::of(&cc.egui_ctx).keep_access_tree();
             // No system to follow: every machine draws the tests alike.
@@ -118,7 +116,6 @@ impl Rig {
             self.clock += f64::from(self.step);
             self.h.state_mut().before_input(&ctx, &mut raw);
             *self.h.input_mut() = raw;
-            crate::tests_stack::diag_probe("rig step");
             self.h.step();
         }
     }

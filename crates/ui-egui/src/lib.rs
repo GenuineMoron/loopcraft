@@ -106,6 +106,12 @@ const APP_ID: &str = "ai.storyteller.loopcraft";
 pub trait AudioRecorder {
     fn start(&mut self, file: TakeFile) -> Result<(), String>;
     fn stop(&mut self) -> Result<TakeFile, String>;
+    /// Whether the round-trip take can be read once the listening interval has elapsed.
+    /// Live inputs write as they go. A host delivering a whole block can defer the read
+    /// until that block arrives, without blocking the window.
+    fn measurement_ready(&self) -> bool {
+        true
+    }
     /// The loudest sample (0–1) heard since the last call while the device is open (a take,
     /// monitoring), from hosts that can say: the input meter shows it, and Options ▸ Start on
     /// input lets the song wait for it.
@@ -158,6 +164,12 @@ fn heard(mut audio: loopcraft_dsp::AudioBuffer) -> loopcraft_dsp::AudioBuffer {
 /// output as the preferences ask (falling back where the device will not) and answers with what
 /// was actually opened, for display; an error leaves the app running silent.
 pub trait AudioSettingsHost {
+    /// Stereo peaks measured at the host's output, when it meters the master itself.
+    /// These drive the display only and never feed the playback signal.
+    fn master_levels(&self) -> Option<[f32; 2]> {
+        None
+    }
+
     fn outputs(&self) -> Vec<String>;
     fn inputs(&self) -> Vec<String>;
     fn apply(&mut self, prefs: &loopcraft_engine::prefs::Prefs) -> Result<String, String>;
@@ -596,14 +608,27 @@ impl LoopcraftApp {
         // The running platform's services: in the browser it answers none and lists no monitors.
         #[cfg(target_arch = "wasm32")]
         let windows: Arc<dyn craft::window::system::WindowSystem> = Arc::new(craft::window::system::SystemWindows);
-        self.install_with(&cc.egui_ctx, windows, system)
+        self.install_with(&cc.egui_ctx, windows, system, None)
+    }
+
+    /// Install the same window policy the native host used to choose its decorations.
+    /// An undecorated root needs the framework's integrated caption buttons from the first pass.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn install_framed(
+        mut self,
+        cc: &eframe::CreationContext<'_>,
+        system: SystemReader,
+        decision: craft::window::policy::Decision,
+    ) -> Result<Self, craft::ui::InstallError> {
+        self.chrome = matches!(decision.frame, craft::window::policy::Frame::Integrated(_));
+        self.install_with(&cc.egui_ctx, embed::listed_monitors(cc), system, Some(decision))
     }
 
     /// The install body on a bare context with no system to follow (the perf rig, the install
     /// test): every machine draws them alike.
     #[cfg(test)]
     pub(crate) fn install_on(self, ctx: &egui::Context, windows: Arc<dyn craft::window::system::WindowSystem>) -> Result<Self, craft::ui::InstallError> {
-        self.install_with(ctx, windows, SystemReader::unwatched())
+        self.install_with(ctx, windows, SystemReader::unwatched(), None)
     }
 
     /// Runs `embed::install` with the app's spec and fonts on `ctx`, then registers the glyphs
@@ -614,10 +639,12 @@ impl LoopcraftApp {
         ctx: &egui::Context,
         windows: Arc<dyn craft::window::system::WindowSystem>,
         system: SystemReader,
+        decision: Option<craft::window::policy::Decision>,
     ) -> Result<Self, craft::ui::InstallError> {
         // The install waits up to a second for the reader's first answer, so the first frame is
         // drawn in the system's contrast, motion and text scale.
         let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::current(), windows).app_id(APP_ID).system(system);
+        let spec = if let Some(decision) = decision { spec.frame(decision) } else { spec };
         // In the browser the page opens links itself.
         #[cfg(not(target_arch = "wasm32"))]
         let spec = spec.open_links(craft::platform::open::open_external);
@@ -1310,6 +1337,7 @@ impl LoopcraftApp {
         if record && !self.session.live.armed {
             self.exec("transport.record", json!({"on": true}));
         }
+        self.load_meter.sample(self.now, self.heard.load.average);
         let playing = self.heard.playing;
         self.transport = Transport { playing, tick: self.heard.tick };
         (self.lead, self.recording) = (self.heard.lead, self.session.live.armed);
@@ -1324,10 +1352,22 @@ impl LoopcraftApp {
                 *m = if playing { p.max(*m * fall) } else { *m * fall };
             }
         }
+        if let Some(levels) = self.settings.master_levels() {
+            if let Some(master) = self.meters.first_mut() {
+                *master = levels;
+            } else {
+                self.meters.push(levels);
+            }
+        }
         self.mixer.hold(&self.meters);
         if playing || self.meters.iter().flatten().any(|m| *m > 1e-3) {
             ctx.request_repaint();
         }
+    }
+
+    /// Keys currently down on a channel, with a velocity when the input reports one.
+    pub fn held_keys(&self, channel: usize) -> impl Iterator<Item = (u8, Option<f32>)> + '_ {
+        self.held.iter().filter(move |held| held.1 == channel).map(|held| (held.0, held.3))
     }
 
     /// Opens the workspace window of `panel` and brings it to the front.
@@ -1347,8 +1387,6 @@ impl LoopcraftApp {
     /// dialogs over it. Every pass of the root window.
     #[inline(never)]
     fn desk_body(&mut self, ui: &mut egui::Ui) {
-        #[cfg(test)]
-        tests_stack::diag_probe("desk_body");
         // Each part in a frame of its own (`widgets::shown_apart`): the dock nests every panel,
         // and must not hold the dialogs' frames while it does.
         let parts: [fn(&mut LoopcraftApp, &mut egui::Ui); 13] = [
@@ -1380,8 +1418,6 @@ impl LoopcraftApp {
     /// (the title bar under custom chrome, else the options bar) over the desk.
     #[inline(never)]
     fn frame(&mut self, ui: &mut egui::Ui) {
-        #[cfg(test)]
-        tests_stack::diag_probe("frame");
         self.typing_keyboard(ui.ctx());
         let chrome = self.chrome;
         let shell = widgets::built_apart(|| {
@@ -1391,22 +1427,14 @@ impl LoopcraftApp {
                 .title(
                     Slot::new(slots::TITLE).visible(chrome).reveal_if(chrome).size(SlotSize::Content),
                     |_| None,
-                    |ui, _, app: &mut LoopcraftApp| {
-                        #[cfg(test)]
-                        tests_stack::diag_probe("shell title bar");
-                        desk::desk_bar(app, ui)
-                    },
+                    |ui, _, app: &mut LoopcraftApp| desk::desk_bar(app, ui),
                 )
                 .top(
                     Slot::new(slots::OPTIONS).visible(!chrome).reveal().label("Options").size(SlotSize::Content),
                     |_| None,
                     |ui, _, app: &mut LoopcraftApp| desk::desk_bar(app, ui),
                 )
-                .body(|ui, _, app: &mut LoopcraftApp| {
-                    #[cfg(test)]
-                    tests_stack::diag_probe("shell body");
-                    app.desk_body(ui)
-                })
+                .body(|ui, _, app: &mut LoopcraftApp| app.desk_body(ui))
         });
         let shown = shell.show(ui, self);
         // The OS files dropped on the window that no panel took (`AppShellOutput::dropped_files`,
@@ -1477,8 +1505,6 @@ impl eframe::App for LoopcraftApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        #[cfg(test)]
-        tests_stack::diag_probe("app ui");
         #[cfg(not(target_arch = "wasm32"))]
         embed::before_ui(ui.ctx(), &*frame);
         #[cfg(target_arch = "wasm32")]

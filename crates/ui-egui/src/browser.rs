@@ -24,7 +24,6 @@ use craft::ui::contract::{
     Bind, CollectionEvent, LeadSource, ListDrag, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SizeLimits, Sizing, Tracked,
     Trigger, bind_tracked,
 };
-use craft::ui::display::Text;
 use craft::ui::docking::PanelSpec;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
@@ -187,9 +186,8 @@ impl DisplayOrder<usize> for Tabs {
 
 impl ItemSource<usize> for Tabs {}
 
-/// The title bar: the options key and its menu, Collapse all, Back and the title. Returns the row
-/// Back went to, to bring into view.
-fn header(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<String> {
+/// Tools before the dock's Browser tab. Return the row Back went to so the tree can reveal it.
+pub(crate) fn header(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<String> {
     let (tab, back, tagged) = (app.browser.tab, !app.browser.back.is_empty(), !app.browser.filter.is_empty());
     let mut chosen = None;
     let _ = Row::new().show(ui, |ui, _| {
@@ -209,7 +207,6 @@ fn header(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<String> {
         if before.show(ui).clicked() {
             chosen = Some(Choice::Item("back"));
         }
-        let _ = Text::new("Browser").show(ui);
     });
     chosen.and_then(|choice| actions::choose(app, choice))
 }
@@ -473,13 +470,10 @@ fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Arc<Tree>, reveal: Opti
 /// The browser panel's body, for the dock (`Panel::Browser`): the title bar and the tabs at the
 /// top, the footer and the panel about the selected file at the bottom, the tree between them. The
 /// dock draws the panel's surface and edge.
-pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
+pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, back: Option<&str>) {
     let asked = actions::search_requests(app);
     let _ = Stack::new().fill().show(ui, |ui, _| {
-        let mut reveal = asked.reveal.clone();
-        if let Some(row) = header(app, ui) {
-            reveal = Some(row);
-        }
+        let reveal = back.or(asked.reveal.as_deref()).map(str::to_owned);
         tabs(app, ui);
 
         // The cursor row as the pass began: a row acted on that is not it puts it on Back's list, and a

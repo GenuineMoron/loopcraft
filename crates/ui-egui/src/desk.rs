@@ -60,8 +60,6 @@ const LANE_RANGE: std::ops::RangeInclusive<f32> = -48.0..=6.0;
 /// The desk bar: in the title bar with custom chrome, else in the shell's options bar the hub shows
 /// it in (`ui`). Called once per pass by the hub.
 pub(crate) fn desk_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
-    #[cfg(test)]
-    crate::tests_stack::diag_probe("desk_bar");
     if app.chrome {
         // The title bar owns the window's drag, its double-click maximise and the captions at its end;
         // its Close is only reported, so the app's exit path asks about unsaved changes.
@@ -78,11 +76,7 @@ pub(crate) fn desk_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
 fn rows(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Two rows: `NonZeroU8::MIN` is one, and one more makes the second.
     let two = NonZeroU8::MIN.saturating_add(1);
-    #[cfg(test)]
-    crate::tests_stack::diag_probe("desk rows");
     built_apart(|| Bar::new("Desk", BarKind::Tool).rows(two)).show(ui, |ui, _| {
-        #[cfg(test)]
-        crate::tests_stack::diag_probe("desk bar body");
         built_apart(|| Row::new().fill_width()).show(ui, |ui, _| row_one(app, ui));
         built_apart(|| Row::new().fill_width()).show(ui, |ui, _| row_two(app, ui));
     });
@@ -99,11 +93,7 @@ fn group(ui: &mut Ui, id: &str, rank: Option<u8>, body: impl FnMut(&mut Ui)) {
         Some(rank) => Row::new().fit_rank(rank),
         None => Row::new(),
     });
-    row.show(ui, |ui, _| {
-        #[cfg(test)]
-        crate::tests_stack::diag_probe("desk group body");
-        body(ui)
-    });
+    row.show(ui, |ui, _| body(ui));
 }
 
 /// `params` with the engine's undo merge key, when the edit has one (a one-step `Set` has none).
@@ -308,7 +298,6 @@ fn monitor(app: &mut LoopcraftApp, ui: &mut Ui) {
 fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (load, voices, rate) = (app.heard.load, app.heard.voices, app.heard.sample_rate as u32);
     let dt = ui.input(|i| i.stable_dt);
-    // PLAN: shell-w4 takes the reading once a frame in `begin_frame`: `app.load_meter.sample(now, load.average)`; the well only shows it.
     let used = load.average.clamp(0.0, 1.0);
     let fps = (1.0 / dt.max(1e-3)).round();
     let memory = app.load_meter.memory().map_or_else(|| "\u{2014} MB".to_string(), |mb| format!("{mb:.0} MB"));
@@ -333,8 +322,6 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
                 Text::new(memory.clone()).shade(Shade::Faint).automation_key("monitor.memory").show(ui);
                 // The graph leaves first when the row is short: it ranks below the monitor.
                 built_apart(|| Row::new().fit_rank(0)).show(ui, |ui, _| {
-                    #[cfg(test)]
-                    crate::tests_stack::diag_probe("desk load graph body");
                     LoadHistory::new("Load", app.load_meter.readings()).warn_above(WARN).automation_key("monitor.graph").tooltip(MONITOR_HINT).show(ui);
                 });
             }

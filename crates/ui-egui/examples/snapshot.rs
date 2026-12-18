@@ -40,10 +40,14 @@
 
 #[path = "fixtures/audio.rs"]
 mod audio_fixture;
+#[path = "fixtures/controls.rs"]
+mod controls_fixture;
 #[path = "fixtures/midi.rs"]
 mod midi_fixture;
 #[path = "fixtures/plugins.rs"]
 mod plugin_fixture;
+#[path = "fixtures/updates.rs"]
+mod update_fixture;
 
 use std::io::Write;
 use std::sync::{Arc, mpsc};
@@ -74,14 +78,29 @@ fn fail(message: &str) -> ! {
 
 fn settle(h: &mut Harness<'_, LoopcraftApp>) {
     for _ in 0..SETTLE_FRAMES {
-        // kittest doesn't call `raw_input_hook`; the app's pre-input step runs here, once a frame
-        // before its passes. A frame's events go in together: queued one by one, the harness gives
-        // each a frame of its own, which pulls the two clicks of a double-click too far apart.
-        let ctx = h.ctx.clone();
-        let mut raw = std::mem::take(h.input_mut());
-        h.state_mut().before_input(&ctx, &mut raw);
-        *h.input_mut() = raw;
-        h.step();
+        step(h);
+    }
+}
+
+fn step(h: &mut Harness<'_, LoopcraftApp>) {
+    // kittest doesn't call `raw_input_hook`; the app's pre-input step runs here, once a frame
+    // before its passes. A frame's events go in together: queued one by one, the harness gives
+    // each a frame of its own, which pulls the two clicks of a double-click too far apart.
+    let ctx = h.ctx.clone();
+    let mut raw = std::mem::take(h.input_mut());
+    h.state_mut().before_input(&ctx, &mut raw);
+    *h.input_mut() = raw;
+    h.step();
+    // kittest handles resize requests but has no window manager to acknowledge a
+    // maximize or restore. Report the last command back on the next frame, at
+    // the capture's fixed size, so the shell draws the corresponding caption.
+    if let Some(root) = h.output().viewport_output.get(&egui::ViewportId::ROOT)
+        && let Some(maximized) = root.commands.iter().rev().find_map(|command| match command {
+            egui::ViewportCommand::Maximized(on) => Some(*on),
+            _ => None,
+        })
+    {
+        h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().maximized = Some(maximized);
     }
 }
 
@@ -131,6 +150,32 @@ fn as_control_request(method: &str, params: &Value) -> Option<Result<(&'static s
         "harness.exportWavReply" => answer("save").map(|p| ("ui.pick", p)),
         _ => return None,
     })
+}
+
+/// A scripted chooser cancels before the next frame. Check the request that
+/// actually reached the host, including the project filter and Save As suffix.
+fn check_chooser(picker: &ScriptedFiles, params: &Value) -> Result<Value, String> {
+    use craft::host::PickKind;
+    use loopcraft_engine::PROJECT_EXTENSION;
+
+    let requests = picker.requests();
+    let [request] = requests.as_slice() else {
+        return Err(format!("expected one file chooser, got {}", requests.len()));
+    };
+    let project = request.filters.iter().any(|filter| filter.extensions.iter().any(|ext| ext == PROJECT_EXTENSION));
+    let matches = match params["kind"].as_str() {
+        Some("open") => request.kind == PickKind::Open && project,
+        Some("save") => {
+            let suffix = request.file_name.as_deref().and_then(|name| std::path::Path::new(name).extension());
+            request.kind == PickKind::Save && project && suffix.is_some_and(|ext| ext == PROJECT_EXTENSION)
+        }
+        Some("folder") => request.kind == PickKind::Folder,
+        _ => return Err("expected a chooser kind of open, save or folder".into()),
+    };
+    if !matches {
+        return Err(format!("unexpected {:?} chooser with filters {:?} and name {:?}", request.kind, request.filters, request.file_name));
+    }
+    Ok(json!(true))
 }
 
 /// Answers the look driver's harness steps that set up the engine's plugin catalogue: an installed
@@ -249,17 +294,23 @@ fn run() -> Result<(), String> {
         session.execute("file.openDemo", &json!({})).map_err(|e| e.to_string())?;
     }
     let (tx, rx) = mpsc::channel::<ControlRequest>();
-    let files: Arc<dyn craft::host::Files> = Arc::new(ScriptedFiles::new());
+    let picker = Arc::new(ScriptedFiles::new());
+    let files: Arc<dyn craft::host::Files> = picker.clone();
+    let mut queued_pick = None;
     let mut harness = harness_builder(size, scale).wgpu().build_eframe(move |cc| {
         WindowHost::of(&cc.egui_ctx).keep_access_tree();
         // No system to follow: a snapshot looks the same on every machine.
-        let app = match LoopcraftApp::new(session).install(cc, loopcraft_ui_egui::SystemReader::unwatched()) {
-            Ok(app) => app.with_custom_chrome(),
+        use craft::window::policy::{self, Backend, Desktop, DesktopKind, Os, Runtime, TitleBarPref, WindowKind};
+        let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+        let frame = policy::decide(Os::Linux, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+        let app = match LoopcraftApp::new(session).install_framed(cc, loopcraft_ui_egui::SystemReader::unwatched(), frame) {
+            Ok(app) => app,
             Err(e) => fail(&format!("the framework does not install: {e}")),
         };
         let mut app = if recover { app.with_recovery() } else { app };
         app.attach_control(ControlChannel::new(rx), None);
         app.attach_files(files);
+        update_fixture::install(&mut app);
         if let Some(host) = plugins {
             app.attach_plugin_host(host);
         }
@@ -272,19 +323,104 @@ fn run() -> Result<(), String> {
         if method == "snap" {
             return snap(&mut harness, params["path"].as_str().unwrap_or("snap.png"));
         }
+        if method == "harness.checkRestoreCaption" {
+            use egui::accesskit::Role;
+            use egui_kittest::kittest::Queryable as _;
+            let maximized = harness.input().viewports.get(&egui::ViewportId::ROOT).and_then(|info| info.maximized);
+            let result = if maximized == Some(true) && harness.query_by_role_and_label(Role::Button, "Restore").is_some() {
+                Ok(json!(true))
+            } else {
+                Err(format!("expected the Restore button after maximizing the root window (maximized: {maximized:?})"))
+            };
+            println!("{}", json!({"method": method, "reply": result_reply(result)}));
+            return Ok(());
+        }
+        if method == "harness.checkRecoveryPrompt" {
+            use egui::accesskit::Role;
+            use egui_kittest::kittest::Queryable as _;
+            let can_recover = harness.query_by_role_and_label(Role::Dialog, "Recover Unsaved Work").is_some()
+                && ["Recover", "Discard"].iter().all(|label| harness.query_by_role_and_label(Role::Button, label).is_some());
+            let result = if can_recover { Ok(json!(true)) } else { Err("missing recovery dialog or recovery choices".to_owned()) };
+            println!("{}", json!({"method": method, "reply": result_reply(result)}));
+            return Ok(());
+        }
+        if method == "harness.loadWarning" {
+            for average in [0.25, 0.65, 0.8, 0.9] {
+                harness.state().session.with_renderer(|renderer| {
+                    renderer.load.average = average;
+                    renderer.load.contended = 2;
+                    renderer.load.overruns = 1;
+                });
+                settle(&mut harness);
+            }
+            println!("{}", json!({"method": method, "reply": result_reply(Ok(json!(true)))}));
+            return Ok(());
+        }
         // A step a fixture answers is the fixture's; the rest go to the app's control channel.
-        let mut handled = audio.as_mut().and_then(|fixture| fixture.handle(harness.state_mut(), &method, &params));
+        if let Some(result) = controls_fixture::handle(&mut harness, &method, &params) {
+            println!("{}", json!({"method": method, "reply": result_reply(result)}));
+            return Ok(());
+        }
+        let mut handled = audio.as_mut().and_then(|fixture| fixture.handle(&mut harness, &method, &params));
         if handled.is_none() {
             handled = midi.as_mut().and_then(|fixture| fixture.handle(harness.state_mut(), &method, &params));
         }
         if handled.is_none() {
             handled = catalogue_fixture(&method, &params);
         }
+        if handled.is_none() {
+            handled = update_fixture::handle(&mut harness, &method, &params);
+        }
         if handled.is_none() && method == "harness.updateOutcome" {
             handled = Some(update_outcome(harness.state_mut(), &params));
         }
+        match method.as_str() {
+            "harness.nativeInstance" => {
+                let mode = params["mode"].as_str().unwrap_or_default();
+                handled = Some(plugin_fixture::native_instance(harness.state_mut(), mode).map(|()| json!(true)));
+            }
+            "harness.masterLevels" => {
+                handled = Some(match serde_json::from_value::<[f32; 2]>(params["levels"].clone()) {
+                    Ok(levels) if levels.iter().all(|v| v.is_finite() && *v >= 0.0) => {
+                        audio_fixture::attach_meter(harness.state_mut(), levels);
+                        Ok(json!(levels))
+                    }
+                    _ => Err("expected two finite nonnegative gains".into()),
+                });
+            }
+            "harness.checkPadStrike" => {
+                let note = params["note"].as_u64().filter(|n| (60..=75).contains(n)).ok_or("expected a drum pad note")?;
+                let held = harness.state().held_keys(0).find(|(key, _)| *key == note as u8);
+                let velocity = held.and_then(|(_, velocity)| velocity);
+                let matches = match params["strike"].as_str() {
+                    Some("released") => held.is_none(),
+                    Some("keyboard") => velocity.is_some_and(|v| (v - 0.625).abs() < 0.001),
+                    Some("soft") => velocity.is_some_and(|v| v > 0.0 && v < 0.35),
+                    Some("hard") => velocity.is_some_and(|v| v > 0.9),
+                    _ => false,
+                };
+                handled = Some(if matches { Ok(json!(velocity)) } else { Err(format!("unexpected pad velocity {velocity:?}")) });
+            }
+            "harness.checkChooser" => handled = Some(check_chooser(&picker, &params)),
+            "harness.pluginFolderReply" | "harness.exportFolderReply" | "harness.openProjectReply" | "harness.sampleReply" | "harness.exportWavReply" => {
+                queued_pick = Some((method.clone(), picker.requests().len()));
+            }
+            "harness.checkPluginFolderReply"
+            | "harness.checkExportFolderReply"
+            | "harness.checkOpenProjectReply"
+            | "harness.checkSampleReply"
+            | "harness.checkExportWavReply" => {
+                let expected = method.replace("harness.check", "harness.");
+                let consumed = queued_pick.take().is_some_and(|(name, before)| name.eq_ignore_ascii_case(&expected) && picker.requests().len() > before);
+                handled = Some(if consumed { Ok(json!(true)) } else { Err(format!("{expected} was not consumed")) });
+            }
+            _ => {}
+        }
         if let Some(result) = handled {
-            settle(&mut harness);
+            // Leave a returned sweep queued until the script can hold its analysis.
+            if !matches!(method.as_str(), "harness.returnSweep" | "harness.holdMeasurementAnalysis") {
+                settle(&mut harness);
+            }
             println!("{}", json!({"method": method, "reply": result_reply(result)}));
             return Ok(());
         }

@@ -23,7 +23,6 @@ pub(super) fn start(name: &str, setup: impl FnOnce(&mut Session)) -> (Rig, std::
 
 /// As [`start`], the app set up as its host would (`with_custom_chrome`).
 pub(super) fn start_with(name: &str, setup: impl FnOnce(&mut Session), host: impl FnOnce(LoopcraftApp) -> LoopcraftApp + 'static) -> (Rig, std::path::PathBuf) {
-    diag_panics();
     let dir = sandbox(name);
     std::fs::create_dir_all(dir.join("sounds")).unwrap();
     let mut session = Session::default();
@@ -33,32 +32,6 @@ pub(super) fn start_with(name: &str, setup: impl FnOnce(&mut Session), host: imp
     session.view.browser = false;
     setup(&mut session);
     (Rig::hosted(session, PACE, host), dir)
-}
-
-/// DIAG: a panic's message written straight to stderr, past the test harness's capture, so it
-/// survives a later abort of the test binary.
-pub(super) fn diag_panics() {
-    static HOOK: std::sync::Once = std::sync::Once::new();
-    HOOK.call_once(|| {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            let thread = std::thread::current();
-            let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_string();
-            let message =
-                info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
-            let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
-            let line = format!("DIAG {test}: panicked at {at}: {}\n", message.replace('\n', " | "));
-            let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
-            previous(info);
-        }));
-    });
-}
-
-/// DIAG: a line under the running test's name.
-pub(super) fn diag(what: &str) {
-    let thread = std::thread::current();
-    let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_string();
-    eprintln!("DIAG {test}: {what}");
 }
 
 /// The key that picks the menu row keyed `key` at once: its access letter, as the access tree tells it (L-192).
@@ -702,18 +675,7 @@ fn journey_5_recording_from_the_typing_keyboard() {
     assert_eq!(taken(&rig), [(48, 60, 96)], "{}", rig.app().status);
     assert!(!rig.app().transport.playing && rig.app().recording, "Stop leaves Record armed");
     // The take is one undo step.
-    let steps = rig.app().session.history().0.len();
     chord(&mut rig, "ctrl", "Z");
-    if !taken(&rig).is_empty() {
-        diag(&format!(
-            "after Ctrl+Z focus {:?} history {} -> {} last {:?} taken {:?}",
-            rig.focused(),
-            steps,
-            rig.app().session.history().0.len(),
-            rig.app().session.history().0.last(),
-            taken(&rig)
-        ));
-    }
     assert!(taken(&rig).is_empty());
 
     // Step entry: with the song standing, each key is a note at the cursor a snap step long, a full stop a rest.
@@ -1022,9 +984,6 @@ fn out_of_sight(rig: &Rig, key: &str) -> bool {
 /// the tree only while it is open. `float` is the float toggle: `undock` where the open menu
 /// offers it (the panel is docked), else `dock`.
 pub(super) fn panel_row(rig: &mut Rig, panel: &str, row: &str) {
-    if !rig.has(&format!("panel.{panel}.menu")) {
-        diag(&format!("panel_row {panel} {row}: no menu key; panel keys {:?}", rig.keys("panel.")));
-    }
     rig.click(&format!("panel.{panel}.menu"));
     let row = match row {
         "float" if rig.has(&format!("panel.{panel}.undock")) => "undock",
@@ -1266,15 +1225,6 @@ fn tool_windows_and_dialogs_fit_a_1920x1080_window_at_twice_the_interface_scale(
         if let (false, Some(over)) = (before.is_empty(), over) {
             rig.send("ui.scroll", json!({"x": over.x, "y": over.y, "dx": -4000, "dy": -4000}));
             if before.iter().all(|id| out_of_sight(rig, id)) {
-                let tree = rig.tree();
-                diag(&format!(
-                    "{what}: wheel at {over:?} over {:?}; hidden rects {:?}",
-                    controls(rig, &[prefix]).first().map(|(id, rect)| (id.clone(), *rect)),
-                    before
-                        .iter()
-                        .map(|id| (id.clone(), tree.find_key(id).into_iter().map(|node| tree.bounds_of(node)).collect::<Vec<_>>()))
-                        .collect::<Vec<_>>()
-                ));
                 faults.push(format!("{what}: {before:?} stay out of sight when the window is scrolled"));
             }
         }

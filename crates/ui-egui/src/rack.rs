@@ -7,18 +7,19 @@
 use std::sync::Arc;
 
 use craft::audio::ui::step_lane::{BeatGroups, StepCells, StepEdit, StepFace, StepLane, StepValue};
-use craft::behavior::{DropOperation, EditEvents, NavShape, Roving, Sense};
+use craft::behavior::{ColumnWidth, DropOperation, EditEvents, NavShape, Proposal, Roving, Sense};
 use craft::ui::buttons::{Button, ButtonOutput, IconButton, ToggleButton};
 use craft::ui::choice::{GroupStyle, Switch, SwitchLook};
 use craft::ui::contract::{
-    Bind, Common, Component, Container, ContainerProps, Cx, Entry, Gap, Props as _, Role, Scroll, Show as _, ShowContainer as _, Trigger,
+    Bind, Common, Component, Container, ContainerProps, Cx, Entry, Gap, LeastWidth, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Trigger,
 };
 use craft::ui::display::{Divider, Lamp, Picture};
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout::GridFit;
+use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
-use craft::ui::primitives::{ContentPainterCx, PaintShape};
+use craft::ui::primitives::{ContentPainterCx, HAlign, PaintShape};
 use craft::ui::runtime::drag::{self, DragPreview, DropMark, DropTarget, DropZone};
 use craft::ui::runtime::env::{WheelScope, with_env};
 use craft::ui::runtime::measure;
@@ -41,6 +42,8 @@ use crate::{FileDialog, LoopcraftApp, PluginTarget, gesture, mixer, widgets};
 const LENGTHS: [u32; 5] = [0, 1, 2, 4, 8];
 /// The most steps a row shows (four bars of 4/4); longer patterns are edited in the piano roll.
 const MAX_STEPS: u32 = 64;
+/// Width of the channel name well in the sequencer. A rename never moves the beat columns.
+const CHANNEL_NAME: LeastWidth = LeastWidth::Points(112);
 
 /// The row's lit steps as a bit mask, when its notes are steps: none longer than a step and no
 /// two in one cell, at any key and however late within the cell. `None` means melodic notes,
@@ -247,8 +250,6 @@ fn apply(app: &mut LoopcraftApp, ui: &Ui, acts: Vec<Act>) {
 /// The rack's tools in its group header: the group filter, the swing, the pattern length and the graph editor's
 /// switch.
 pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
-    #[cfg(test)]
-    crate::tests_stack::diag_probe("rack tools");
     let project = app.session.project.clone();
     let pattern = app.session.pattern;
     let groups = steps::groups(&project);
@@ -279,16 +280,12 @@ pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
         acts.push(Act::Run("channel.filter", group));
     }
 
-    #[cfg(test)]
-    crate::tests_stack::diag_probe("rack tools swing");
     let swing = with_env(
         ui,
         |overrides| {
             overrides.values.set(DialSize::Small);
         },
         |ui| {
-            #[cfg(test)]
-            crate::tests_stack::diag_probe("rack tools swing env body");
             AngleDial::new(Bind::given(f64::from(project.swing)))
                 .label("Swing")
                 .range(0.0..=1.0)
@@ -395,15 +392,11 @@ impl RackView {
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let view = RackView::of(app);
     let body = Stack::new().fill().show(ui, |ui, _| {
-        #[cfg(test)]
-        crate::tests_stack::diag_probe("rack stack body");
         // The rows scroll both ways (a long row of steps is reached sideways, and steps out of sight are not described);
         // the footer stays at the panel's foot, in reach however short the window.
         let rows = Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
             let mut acts = Vec::new();
             let grid = RackGrid::new().show(ui, |ui, _| {
-                #[cfg(test)]
-                crate::tests_stack::diag_probe("rack grid body");
                 let mut acts = Vec::new();
                 // Only the rows in sight are built and described: the first row measures the height every row has,
                 // and a row wholly out of the visible region is left as that much room.
@@ -448,14 +441,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
 /// One row of the rack: channel `i`'s controls, then its steps or its notes' miniature.
 fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
-    #[cfg(test)]
-    crate::tests_stack::diag_probe("rack row");
     // To a screen reader a row is a group named by its channel, and its controls are named by what they are within it:
     // `Volume` in `Kick, channel 1`.
     let group = format!("{}, channel {}", ch.name, i + 1);
     let shown = built_apart(|| Row::new().label(group)).show(ui, |ui, _| {
-        #[cfg(test)]
-        crate::tests_stack::diag_probe("rack row body");
         let mut acts = Vec::new();
         let id = |what: &str| format!("rack.{i}.{what}");
 
@@ -527,6 +516,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
                         .step(1.0)
                         .floor_text("—")
                         .face(NumberFace::Readout)
+                        .sizing(Sizing::Content)
                         .scrub_axis(craft::behavior::Axis::Y)
                         .automation_key(id("insert"))
                         .tooltip("Target mixer track: drag up or down, or turn the wheel; — is the master")
@@ -540,8 +530,10 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
                 }
             }
 
-            acts.extend(channel_button(ui, view, i, ch));
-            Lamp::new("Playing", if view.lit.contains(&ch.id) { 1.0 } else { 0.0 }).show(ui);
+            let name = built_apart(|| Stack::new().width(CHANNEL_NAME)).show(ui, |ui, _| channel_button(ui, view, i, ch));
+            acts.extend(name.inner.unwrap_or_default());
+            // The level is reported to assistive technology, but only playback can change it.
+            Lamp::new("Playing", if view.lit.contains(&ch.id) { 1.0 } else { 0.0 }).automation_key(id("playing")).show(ui);
 
             let on = view.selected.contains(&i);
             let select = Button::new("Selected")
@@ -582,15 +574,22 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
                 None => {
                     let project = Arc::clone(&view.project);
                     let (pattern, color) = (view.pattern, egui::Color32::from(widgets::srgba_of(ch.color)));
-                    let aspect = ThumbAspect::from_ratio(view.steps as f32 / 4.0);
-                    let miniature = Picture::painter("Notes", aspect, move |cx, rect| mini_notes(cx, rect, &project, pattern, Some(ch.id), color));
-                    let notes = Button::new("Notes")
-                        .painted("")
-                        .picture(aspect, miniature)
-                        .automation_key(id("notes"))
-                        .tooltip("Click to edit these notes in the piano roll")
-                        .show(ui);
-                    if notes.clicked() {
+                    // The preview occupies the same beats as the rows above and below it. Measure
+                    // the lane at this density instead of guessing a thumbnail aspect from the count.
+                    let cells = vec![false; view.steps as usize];
+                    let lane = StepLane::new("", StepCells::Toggles(&cells)).measure_in(ui, Proposal::Ideal);
+                    let aspect = ThumbAspect::of_size(lane.x, lane.y);
+                    let notes = Grid::of_columns(vec![ColumnWidth::Fixed(lane.x)]).fit(GridFit::Fixed).show(ui, |ui, _| {
+                        let miniature = Picture::painter("Notes", aspect, |cx, rect| mini_notes(cx, rect, &project, pattern, Some(ch.id), color));
+                        Button::new("Notes")
+                            .picture_face(miniature)
+                            .sizing(Sizing::FillWidth)
+                            .automation_key(id("notes"))
+                            .tooltip("Click to edit these notes in the piano roll")
+                            .show(ui)
+                            .clicked()
+                    });
+                    if notes.inner.unwrap_or(false) {
                         acts.push(Act::Run("channel.select", json!({"channel": i})));
                         acts.push(Act::Run("view.pianoRoll", json!({"open": true})));
                     }
@@ -640,8 +639,11 @@ fn selection(view: &RackView, i: usize, select: &ButtonOutput) -> Option<Vec<usi
 /// the line shows (a `RowMove` drag that the rack's grid takes), and a right-click opens the row menu.
 fn channel_button(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
     let mut acts = Vec::new();
-    let name = Button::new("Open instrument")
+    let name = Button::new(format!("{}, channel {}", ch.name, i + 1))
         .painted(ch.name.clone())
+        .sizing(Sizing::FillWidth)
+        .align(HAlign::Start)
+        .tint(widgets::srgba_of(ch.color).into())
         .selected(view.channel == i)
         .drag_source(RowMove(i), DragPreview::Named(ch.name.clone().into()))
         .automation_key(format!("rack.{i}.name"))
@@ -1016,6 +1018,38 @@ mod tests {
         s.execute("channel.settings", &json!({"channel": 0, "echoes": 0, "arp": "up", "arp_rate": "2 steps", "arp_gate": 0.25})).unwrap();
         s.execute("note.set", &json!({"channel": 0, "index": 0, "len": 96})).unwrap();
         assert!(sounding(&s, 2.0) == [ids[0]] && sounding(&s, 50.0) == [ids[0]] && sounding(&s, 97.0).is_empty());
+    }
+
+    #[test]
+    fn a_short_rack_leaves_more_room_for_the_mixer() {
+        let mixer_top = |session: Session| {
+            let last = session.project.channels.len() - 1;
+            let rig = Rig::with(session, 1.0 / 60.0);
+            let bottom = rig.rect(&format!("rack.{last}.name")).bottom();
+            let footer = rig.rect("rack.add");
+            let mixer = rig.rect("mixer.0.select");
+            assert!(bottom <= footer.top() && footer.bottom() <= mixer.top());
+            mixer.top()
+        };
+        let mut taller = Session::default();
+        taller.execute("channel.add", &json!({"kind": "pluck"})).unwrap();
+        assert!(mixer_top(Session::default()) < mixer_top(taller));
+    }
+
+    #[test]
+    fn channel_names_cannot_shift_the_step_or_note_columns() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.execute("channel.set", &json!({"channel": 1, "name": "A long channel name that cannot fit in the rack"})).unwrap();
+        session.execute("note.add", &json!({"channel": 2, "start": 0, "len": 96, "key": 60})).unwrap();
+        let rig = Rig::with(session, 1.0 / 60.0);
+        let first = rig.rect("rack.0.step0");
+        let second = rig.rect("rack.1.step0");
+        assert_eq!(first.x_range(), second.x_range(), "beat columns align across short and long labels");
+        let notes = rig.rect("rack.2.notes");
+        assert_eq!(first.left(), notes.left(), "the piano roll preview starts on the same beat");
+        assert_eq!(rig.rect("rack.0.step15").right(), notes.right(), "the preview spans the bar");
+        assert!(rig.rect("rack.1.name").right() <= rig.rect("rack.1.select").left(), "the name stays clear of the selector");
     }
 
     #[test]

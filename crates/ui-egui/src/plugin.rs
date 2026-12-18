@@ -140,8 +140,6 @@ pub(crate) fn editor_body(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTar
         return installed(app, ui, place, &tag, hosted);
     }
     let _ = widgets::built_apart(|| Stack::new().gap(Gap::Stack)).show(ui, |ui, _| {
-        #[cfg(test)]
-        crate::tests_stack::diag_probe("plugin editor body");
         presets(app, ui, place, plugin, &tag);
         display(app, ui, &project, place, plugin, &tag);
         parameters(app, ui, &project, target, place, plugin, &tag);

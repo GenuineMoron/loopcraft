@@ -6,7 +6,7 @@
 //! (`loopcraft_engine::controllers`, `controllers` in `engine.inspect`); here is only what the
 //! frontend has to remember from one frame to the next.
 
-use craft::audio::ui::pads::{Pad, PadEvent, PadGrid, PadOrder, pad_key};
+use craft::audio::ui::pads::{Pad, PadEvent, PadGrid, PadOrder, PadSlide, pad_key};
 use craft::audio::ui::piano_keys::{KeyEdge, PianoKeys, PianoKeysAxis};
 use craft::behavior::keyed;
 use craft::theme::variant::Tone;
@@ -374,7 +374,9 @@ pub(crate) fn body_touch(app: &mut LoopcraftApp, ui: &mut Ui) {
         .show(ui, |ui, _| {
             Row::new()
                 .show(ui, |ui, _| {
+                    let mut slide = PadSlide::default();
                     let pads = PadGrid::new("Pads")
+                        .slide_with_keys(&mut slide)
                         .tooltip("Press a pad to play the selected channel, harder the lower you press")
                         .automation_key("touch.pads")
                         .in_columns(PAD_COLUMNS)
@@ -386,8 +388,9 @@ pub(crate) fn body_touch(app: &mut LoopcraftApp, ui: &mut Ui) {
                         .automation_key("touch")
                         .tooltip("Press a key to play the selected channel, harder the further along it you press")
                         .axis(PianoKeysAxis::Horizontal)
+                        .with_pads(slide, &pads)
                         .held(&sounding)
-                        .sizing(Sizing::FillHeight)
+                        .sizing(Sizing::Fill)
                         .show(ui);
                     (pads.events, keys.edges)
                 })
@@ -652,6 +655,33 @@ mod tests {
         clocked(&mut app, SyncMessage::Stop, 1_000_000);
         clocked(&mut app, SyncMessage::Position(16), 1_000_000);
         assert_eq!(app.session.with_renderer(|r| (r.playing, r.pos_ticks())), (false, 384.0));
+    }
+
+    #[test]
+    fn a_held_press_slides_from_a_pad_across_white_and_black_keys_and_off() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("view.touchController", json!({}));
+        rig.frames(3);
+        let bank = rig.rect("touch.pads");
+        let white_key = rig.rect("touch.key60");
+        assert!((white_key.top() - bank.top()).abs() <= 1.0 && (white_key.bottom() - bank.bottom()).abs() <= 1.0, "{white_key:?} beside {bank:?}");
+        let strike = |rig: &Rig, note| {
+            let held: Vec<_> = rig.app().held_keys(0).collect();
+            assert_eq!(held.len(), 1);
+            assert_eq!(held[0].0, note);
+            held[0].1.unwrap()
+        };
+        rig.send("ui.click", json!({"id": "touch.pads.pad2", "fy": 0.97, "hold": true}));
+        let pad = strike(&rig, ROOT_KEY + 2);
+        rig.send("ui.move", json!({"id": "touch.key60", "fy": 0.9}));
+        let white = strike(&rig, ROOT_KEY);
+        rig.send("ui.move", json!({"id": "touch.key61", "fy": 0.12}));
+        let black = strike(&rig, ROOT_KEY + 1);
+        assert!(pad > white && white > black);
+        let top = bank.center_top();
+        rig.send("ui.move", json!({"x": top.x, "y": top.y - 8.0}));
+        assert!(rig.app().controllers.touch.is_none() && rig.app().held.is_empty());
+        rig.send("ui.release", json!({}));
     }
 
     #[test]

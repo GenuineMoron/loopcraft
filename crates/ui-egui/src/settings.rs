@@ -70,6 +70,10 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(crate) fn master_levels(&self) -> Option<[f32; 2]> {
+        self.host.as_ref()?.master_levels().filter(|levels| levels.iter().all(|v| v.is_finite() && *v >= 0.0))
+    }
+
     /// Follows the preferences from the next change on; what is saved is not applied (the
     /// snapshot harness and tests look the same on every machine).
     pub fn new() -> Self {

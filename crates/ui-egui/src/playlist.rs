@@ -18,8 +18,8 @@ use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::stack::{LANE, Tracks};
 use craft::timeline::ui::{
     AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, DropPreview, FadeSnap, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerLook, RulerSpan,
-    TimeBand, TimeBandLook, TimeKeys, TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView, TimelineWords,
-    TopStrip, TrackGroup, TrackRow, TrackStack, ValueTool,
+    SweepSnap, TimeBand, TimeBandLook, TimeKeys, TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView,
+    TimelineWords, TopStrip, TrackGroup, TrackRow, TrackStack, ValueTool,
 };
 use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
 use craft::ui::contract::overlay::Anchor;
@@ -537,8 +537,6 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     // The picker is a narrow column beside the arrangement, as production's was, whatever its rows' names.
                     built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::SideMenu))).show(ui, |ui, _| strip::picker(app, ui, &project));
                     built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
-                        #[cfg(test)]
-                        crate::tests_stack::diag_probe("playlist timeline stack body");
                         // Over the time area only, as the ruler: its window lines up with the lanes under it.
                         let shown_width = (ui.available_width() - header.extent()).max(0.0);
                         TopStrip::new(header.extent()).show(ui, |ui, _| {
@@ -565,8 +563,6 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             }
                         });
                         timeline.show(ui, |ui, _| {
-                            #[cfg(test)]
-                            crate::tests_stack::diag_probe("playlist timeline body");
                             TopStrip::new(header.extent()).show(ui, |ui, _| {
                                 Stack::new().show(ui, |_, _| {});
                                 Stack::new().fill_width().show(ui, |ui, _| {
@@ -576,6 +572,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                         .automation_key("playlist.ruler")
                                         .tooltip("Song position: click or drag (Alt: off the grid). Ctrl+drag sets the loop region, Shift+drag selects time (right-click it to cut, copy, paste or delete it); Ctrl+click and Shift+click clear them. Right-click adds a time marker")
                                         .sweeps(&SWEEPS)
+                                        .sweep_snap(SweepSnap::Nearest)
                                         .snap(&targets)
                                         .in_out(in_out);
                                     if let Some(range) = loop_range {
@@ -614,6 +611,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             };
                             let stack = built_apart(|| {
                                 TrackStack::new("Tracks", &columns, &words)
+                                    // Keep the vertical scrollbar outside the editable clip lanes.
+                                    .docked_bar()
                                     .cursor_words(&spoken)
                                     .tracks(&infos)
                                     .groups(&groups)
@@ -992,6 +991,23 @@ mod tests {
         let from = ticks(rig.app().playlist.view.start) as f32;
         rig.click_at(Pos2::new(grid.left() + (tick - from) * rig.app().playlist.px_per_tick() + 1.0, y), json!({}));
         rig.app().session.project.clips.last().map(|c| c.start)
+    }
+
+    #[test]
+    fn scrolling_the_track_rail_with_draw_active_leaves_clips_untouched() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.click("playlist.tool.draw");
+        let before = clips(&rig);
+        let tracks = on_screen(&rig, "playlist.tracks");
+        let rail = |fraction: f32| Pos2::new(tracks.right() - 1.0, tracks.top() + tracks.height() * fraction);
+        let start = rig.app().playlist.track_scroll.y;
+        rig.drag(rail(0.25), rail(0.75));
+        let down = rig.app().playlist.track_scroll.y;
+        assert!(down > start, "dragging the thumb should reveal lower tracks");
+        assert_eq!(clips(&rig), before);
+        rig.click_at(rail(0.1), json!({}));
+        assert!(rig.app().playlist.track_scroll.y < down, "pressing the rail above the thumb should page up");
+        assert_eq!(clips(&rig), before);
     }
 
     /// Guards the playlist's grid being its own snap while it has one, and the toolbar's (as that
