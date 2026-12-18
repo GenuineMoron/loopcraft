@@ -106,11 +106,14 @@ impl Desk {
 
     /// Keep new channels in view while the original splitter is still in use. Only
     /// the original right-hand column with the rack directly above the mixer qualifies.
-    fn fit_rack(&mut self, ui: &Ui, rows: usize) {
+    fn fit_rack(&mut self, ui: &Ui, rows: usize, graph: bool) {
         let Some(previous) = self.rack_share else { return };
         let env = Env::of(ui);
         let style = StyleCx::of_env(ui.ctx(), &env);
-        let wanted = (rows as f32 + 2.0) * style.tokens.size.control.md + 2.0 * style.tokens.space.gap.section;
+        let row = style.tokens.size.control.md;
+        // The graph is a separate row with space above it and before the fixed footer.
+        let extra = if graph { row + 2.0 * style.tokens.space.gap.stack } else { 0.0 };
+        let wanted = (rows as f32 + 2.0) * row + 2.0 * style.tokens.space.gap.section + extra;
         let share = (wanted / ui.max_rect().height().max(1.0)).min(MAX_RACK_SHARE);
         if share == previous {
             return;
@@ -145,8 +148,7 @@ impl Desk {
             app.desk.layout = fresh.layout;
             app.desk.rack_share = fresh.rack_share;
         }
-        // The graph shares the scroll area with the channels and needs a row above the footer.
-        app.desk.fit_rack(ui, app.session.project.channels.len().saturating_add(usize::from(app.rack_graph)));
+        app.desk.fit_rack(ui, app.session.project.channels.len(), app.rack_graph);
         app.desk.room = Some(room);
         app.desk.front = None;
         app.desk.front_window = None;
