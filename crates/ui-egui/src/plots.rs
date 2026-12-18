@@ -17,7 +17,7 @@ use craft::keymap::Mods;
 use craft::theme::Variant;
 use craft::theme::variant::{Emphasis, Tone};
 use craft::timeline::ui::{RegionLook, TimelineView, WaveData, WaveGrip, WaveRegion, WaveTool, WaveformStrip};
-use craft::timeline::{Tick, TimeFormat, TimeRange, TimeView};
+use craft::timeline::{Tick, TimeFormat, TimeRange};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, LeastHeight, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Elide, Text};
@@ -25,6 +25,7 @@ use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::derived::derived;
+use craft::ui::runtime::env::Env;
 use craft::ui::style::{SurfaceKind, TextInk, TypeRole};
 use egui::{Rect, Shape, Stroke, Ui, pos2};
 use loopcraft_dsp::{AudioBuffer, gain_to_db};
@@ -433,15 +434,16 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, buf
         .collect();
     let mut values: Vec<f64> = well.grips.iter().map(|grip| f64::from(plugin.get(grip.param).clamp(0.0, 1.0))).collect();
     let end = Tick::from_seconds_f64(secs);
-    // The well always shows the whole sample: the view is fitted each pass and kept by no one.
-    let (mut view, mut fitted) = (TimeView::fit(TimeRange::from_bounds(Tick::ZERO, end), width, 0.0), true);
     let data = WaveData::buckets(&peaks, secs / peaks.len().max(1) as f64, Tick::ZERO);
     let strip_key = format!("{}.wave", well.key);
     let shown = Row::new().fill_width().least_height(LeastHeight::Points(SAMPLE_WELL_HEIGHT)).show(ui, |ui, _| {
-        TimelineView::new("Sample", Bind::bound(&mut view), TimeFormat::default(), end)
+        // The well always shows the whole sample. Fit to the actual row including the
+        // timeline's end margins so two open sample wells never edit a temporary view.
+        let view = TimelineView::origin_fit(&Env::of(ui).tokens, Tick::ZERO, end, ui.available_width().max(1.0));
+        TimelineView::new("Sample", Bind::given(view), TimeFormat::default(), end)
             .strip()
             .sizing(Sizing::Fill)
-            .fitted(Bind::bound(&mut fitted))
+            .fitted(Bind::given(true))
             .fit_origin(Tick::ZERO)
             .show(ui, |ui, _| {
                 WaveformStrip::new("Sample", data)

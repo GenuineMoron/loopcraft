@@ -351,6 +351,19 @@ fn an_idle_app_stops_painting_and_its_frames_keep_nothing() {
     assert_eq!(rig.repaint, Duration::ZERO);
 }
 
+/// The scaling check below cannot catch extra work on every frame at both project sizes.
+/// Compare the same counts as production, excluding the access tree's unkeyed structural nodes.
+#[test]
+fn a_large_project_stays_within_the_production_frame_budget() {
+    let mut rig = large(false, 1);
+    let frame = rig.step(Vec::new());
+    let keyed = rig.keys("").len();
+    let notes = rig.keys("piano.note").len();
+    assert!((1..15_000).contains(&frame.shapes), "{} shapes, {keyed} keyed controls, {notes} notes", frame.shapes);
+    assert!((1..1_500).contains(&keyed), "{keyed} keyed controls");
+    assert!((1..500).contains(&notes), "{notes} notes of 2000");
+}
+
 #[test]
 fn a_large_project_costs_what_is_in_sight() {
     let (mut one, mut two) = (large(false, 1), large(false, 2));
