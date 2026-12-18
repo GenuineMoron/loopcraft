@@ -322,6 +322,11 @@ fn prune(project: &mut Arc<Project>) {
 const UNDO_LIMIT: usize = 200;
 pub const DEFAULT_SAMPLE_RATE: f32 = 48000.0;
 
+/// Equal-looking tracks and effects can still be different destinations for live audio.
+fn same_project(a: &Arc<Project>, b: &Arc<Project>) -> bool {
+    Arc::ptr_eq(a, b) || (**a == **b && loopcraft_project::same_effects(a, b))
+}
+
 pub struct Session {
     pub project: Arc<Project>,
     /// Earlier states, oldest first, each with the label of the command that left it.
@@ -341,6 +346,8 @@ pub struct Session {
     pub together: Vec<usize>,
     pub song_mode: bool,
     pub metronome: bool,
+    /// Last resolved preference and its track instance, retained while deletion can be undone.
+    metronome_insert: Option<(i32, u64)>,
     /// The region (start, end) in ticks that song-mode playback loops over.
     pub loop_range: Option<(u32, u32)>,
     /// The computer keyboard plays the selected channel.
@@ -418,6 +425,7 @@ impl Session {
             together: Vec::new(),
             song_mode: false,
             metronome: false,
+            metronome_insert: None,
             loop_range: None,
             typing_keyboard: true,
             record_audio: false,
@@ -490,11 +498,11 @@ impl Session {
         let start = if self.record.remember_start { self.live.start } else { 0.0 };
         let performing = (self.perform.on, f64::from(self.perform.home));
         let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));
-        let metronome_track = prefs::with(|p| match p.metronome_track {
+        let metronome_track = match self.follow_metronome() {
             -1 => Some(0),
             0 => None,
             insert => usize::try_from(insert).ok(),
-        });
+        };
         // Staged again while what it was staged from was swapped out meanwhile (plugins the worker
         // finished loading, which plan other delays; a device that opened at another rate).
         let (stretched, impulses, (hosts, rate), _replaced) = loop {
@@ -690,6 +698,7 @@ impl Session {
             r.stop();
         });
         self.cancel_placing_jobs();
+        self.metronome_insert = None;
         self.project = Arc::new(project);
         prune(&mut self.project);
         self.undo.clear();
@@ -745,10 +754,9 @@ impl Session {
         // edit made of it anyway, and only as far as the first difference.) Effects that are the
         // same but not the same ones (a paste over its like, a copy moved past its original) are
         // a change: the renderer tells them apart.
-        if !Arc::ptr_eq(&before, &self.project) && *before == *self.project && loopcraft_project::same_effects(&before, &self.project) {
-            self.project = before.clone();
-        }
-        if !Arc::ptr_eq(&before, &self.project) {
+        if same_project(&before, &self.project) {
+            self.project = before;
+        } else {
             if cmd.history {
                 let drag = pass.or_else(|| params.get("drag").and_then(Value::as_str).map(|d| format!("{id}:{d}")));
                 if drag.is_none() || drag != self.last_drag {
@@ -757,7 +765,7 @@ impl Session {
                         self.undo.remove(0);
                     }
                     self.last_drag = drag;
-                } else if self.undo.last().is_some_and(|(began, _)| **began == *self.project) {
+                } else if self.undo.last().is_some_and(|(began, _)| same_project(began, &self.project)) {
                     // The gesture is back where it began: its step would undo nothing. What it
                     // does next starts a step again.
                     self.undo.pop();

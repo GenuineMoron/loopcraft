@@ -515,7 +515,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // One undo step for all the script did, unless it says otherwise, or it took the project to
     // another file (opened one, saved it under another name): what is undone stays with its file.
     if !script.each && s.path == path {
-        let changed = !Arc::ptr_eq(&before, &s.project) && *before != *s.project;
+        let changed = !crate::same_project(&before, &s.project);
         (s.undo, s.last_drag) = (undo, None);
         if changed {
             s.undo.push((before, LABEL));

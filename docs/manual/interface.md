@@ -192,7 +192,7 @@ The Options menu opens the settings window on one of five tabs.
 | Keyboard | Every command with its shortcut |
 | Theme | Charcoal, Dark, Light |
 
-Under **Options ▸ Audio settings ▸ Metronome destination**, choose **Output** (the default) to bypass the mixer, or choose **Master** or an insert to send the click through that track’s fader, mute and effects. Choose an empty insert to adjust the click independently of your instruments. Offline exports omit the click in every case.
+Under **Options ▸ Audio settings ▸ Metronome destination**, choose **Output** (the default) to bypass the mixer, or choose **Master** or an insert to send the click through that track’s fader, mute and effects. Choose an empty insert to adjust the click independently of your instruments. The click follows its insert when mixer tracks move. Removing that insert sends the click to **Output**. Undo restores its routing. Offline exports omit the click in every case.
 
 **Reset to defaults** at the bottom puts every setting back (the list of recent projects stays). Settings are kept between runs in
 `prefs.json` in the user data folder (see [Troubleshooting](troubleshooting.md)).

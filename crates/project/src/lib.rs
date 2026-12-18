@@ -854,11 +854,13 @@ impl Default for EffectSlot {
     }
 }
 
-/// Whether every mixer track of `a` and `b` holds the same effects in the same order, as the
+/// Whether `a` and `b` hold the same tracks and effects in the same order, as the
 /// renderer knows them ([`EffectSlot::instance`]): where projects that compare equal still differ
 /// for it (a copy and its original moved past each other, a paste over its like).
 pub fn same_effects(a: &Project, b: &Project) -> bool {
-    let same = |x: &Insert, y: &Insert| x.effects.len() == y.effects.len() && x.effects.iter().zip(&y.effects).all(|(s, t)| s.instance == t.instance);
+    let same = |x: &Insert, y: &Insert| {
+        x.instance == y.instance && x.effects.len() == y.effects.len() && x.effects.iter().zip(&y.effects).all(|(s, t)| s.instance == t.instance)
+    };
     a.mixer.len() == b.mixer.len() && a.mixer.iter().zip(&b.mixer).all(|(x, y)| same(x, y))
 }
 
@@ -880,9 +882,12 @@ pub struct Send {
     pub sidechain: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Insert {
+    /// The same track through mixer edits and undo. Like an effect instance, this is never saved.
+    #[serde(skip, default = "next_instance")]
+    pub instance: u64,
     pub name: String,
     pub color: Rgb,
     /// Linear gain; 1.0 = 0 dB.
@@ -900,9 +905,30 @@ pub struct Insert {
     pub sends: Vec<Send>,
 }
 
+impl PartialEq for Insert {
+    fn eq(&self, other: &Self) -> bool {
+        let Insert { instance: _, name, color, volume, pan, invert, width, muted, solo, effects, to_master, sends } = self;
+        (name, color, volume, pan, invert, width, muted, solo, effects, to_master, sends)
+            == (
+                &other.name,
+                &other.color,
+                &other.volume,
+                &other.pan,
+                &other.invert,
+                &other.width,
+                &other.muted,
+                &other.solo,
+                &other.effects,
+                &other.to_master,
+                &other.sends,
+            )
+    }
+}
+
 impl Default for Insert {
     fn default() -> Self {
         Insert {
+            instance: next_instance(),
             name: String::new(),
             color: [86, 98, 108],
             volume: 1.0,
@@ -1023,7 +1049,7 @@ impl Default for Project {
             automation: Vec::new(),
             markers: Vec::new(),
             info: ProjectInfo::default(),
-            mixer: vec![Insert::default(); DEFAULT_INSERTS],
+            mixer: (0..DEFAULT_INSERTS).map(|_| Insert::default()).collect(),
             controllers: Vec::new(),
             surface: Vec::new(),
             arrangements: vec![Arrangement { name: "Arrangement 1".into(), ..Arrangement::default() }],

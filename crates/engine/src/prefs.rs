@@ -43,7 +43,10 @@ pub const COMMANDS: &[Command] = &[
         recent,
     )),
     // The projects worked on are no setting: the list of recent ones stays.
-    cmd("options.reset", "Reset preferences to defaults", "", "", "", |s, _| commit(s, Prefs { recent_projects: recent_projects(), ..Prefs::default() })),
+    cmd("options.reset", "Reset preferences to defaults", "", "", "", |s, _| {
+        s.metronome_insert = None;
+        commit(s, Prefs { recent_projects: recent_projects(), ..Prefs::default() })
+    }),
     cmd(
         "options.shortcut",
         "Change a keyboard shortcut",
@@ -856,6 +859,9 @@ pub(crate) fn set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     fields.extend(given.clone());
     let prefs: Prefs = serde_json::from_value(merged).map_err(|e| Error::BadParam(e.to_string()))?;
+    if given.contains_key("metronome_track") {
+        s.metronome_insert = None;
+    }
     commit(s, prefs.clamped())
 }
 
@@ -967,6 +973,30 @@ fn shadowed(prefs: &Prefs, id: &str) -> Vec<(String, &'static str)> {
 }
 
 impl Session {
+    /// Keep the saved mixer slot in step with the chosen insert. History restores its instance
+    /// even when the intervening project had no such track and used direct output.
+    pub(crate) fn follow_metronome(&mut self) -> i32 {
+        let saved = with(|p| p.metronome_track);
+        if let Some((last, instance)) = self.metronome_insert
+            && last == saved
+        {
+            if usize::try_from(saved).ok().and_then(|i| self.project.mixer.get(i)).is_some_and(|t| t.instance == instance) {
+                return saved;
+            }
+            let slot = self.project.mixer.iter().position(|t| t.instance == instance).unwrap_or(0) as i32;
+            if slot != saved {
+                let mut prefs = stored();
+                prefs.metronome_track = slot;
+                let _ = save(&prefs);
+                store(Some(prefs));
+                self.metronome_insert = Some((slot, instance));
+            }
+            return slot;
+        }
+        self.metronome_insert = usize::try_from(saved).ok().filter(|&i| i > 0).and_then(|i| self.project.mixer.get(i)).map(|t| (saved, t.instance));
+        saved
+    }
+
     /// The preferences as they stand: the saved ones, with this session's theme and options.
     pub fn prefs(&self) -> Prefs {
         Prefs {
@@ -1419,6 +1449,53 @@ pub(crate) mod tests {
         assert_eq!(s.execute("file.recent", &json!({"clear": true})).unwrap(), json!({"recent": []}));
         s.keep_recent = false;
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn metronome_follows_its_insert_through_mixer_edits_and_history() {
+        let mut s = Session::default();
+        s.execute("mixer.set", &json!({"insert": 5, "name": "Click", "volume": 0.25, "muted": true})).unwrap();
+        s.execute("options.set", &json!({"metronome_track": 5})).unwrap();
+        let check = |s: &Session, destination: Option<usize>| {
+            assert_eq!(s.with_renderer(|r| r.metronome_track), destination);
+            assert_eq!(s.prefs().metronome_track, destination.unwrap_or(0) as i32);
+            if let Some(i) = destination {
+                let track = &s.project.mixer[i];
+                assert!(track.name == "Click" && track.muted && track.volume == 0.25);
+                assert!(s.project.channels.iter().all(|channel| channel.insert != i));
+            }
+        };
+        for (cmd, params, destination) in [
+            ("mixer.moveInsert", json!({"insert": 5, "to": 3}), Some(3)),
+            ("mixer.addInsert", json!({"after": 0}), Some(4)),
+            ("edit.undo", json!({}), Some(3)),
+            ("edit.undo", json!({}), Some(5)),
+            ("edit.redo", json!({}), Some(3)),
+            ("edit.redo", json!({}), Some(4)),
+            ("mixer.removeInsert", json!({"insert": 4}), None),
+            ("edit.undo", json!({}), Some(4)),
+            ("edit.redo", json!({}), None),
+        ] {
+            s.execute(cmd, &params).unwrap();
+            check(&s, destination);
+        }
+        // A deliberate choice of Output supersedes the deleted track, even if it comes back.
+        s.execute("options.set", &json!({"metronome_track": 0})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        check(&s, None);
+
+        // Moving identical empty inserts is undoable too.
+        s.execute("options.set", &json!({"metronome_track": 8})).unwrap();
+        for to in [9, 10] {
+            s.execute("mixer.moveInsert", &json!({"to": to, "insert": to - 1, "drag": "move"})).unwrap();
+            assert_eq!(s.with_renderer(|r| r.metronome_track), Some(to));
+        }
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.with_renderer(|r| r.metronome_track), Some(8));
+        s.execute("script.run", &json!({"text": "mixer.moveInsert {\"insert\":8,\"to\":9}"})).unwrap();
+        assert_eq!(s.with_renderer(|r| r.metronome_track), Some(9));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.with_renderer(|r| r.metronome_track), Some(8));
     }
 
     #[test]
