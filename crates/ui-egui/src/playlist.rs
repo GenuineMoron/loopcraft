@@ -551,8 +551,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let header = HeaderColumns::measure(ui, &infos, Some(ColumnWidth::Controls(HEADER_CONTROLS)), 0.0);
             built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
                 built_apart(|| Row::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
-                    // The picker is a narrow column beside the arrangement, as production's was, whatever its rows' names.
-                    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::SideMenu)).command_scope(SCOPE)).show(ui, |ui, cx| {
+                    // Reserve the track headers first. In a narrow tile keep at least half the remaining
+                    // space for the editable lanes, even when the pattern names are long.
+                    let tokens = &Env::of(ui).tokens;
+                    let room = (ui.available_width() - header.extent()).max(0.0);
+                    let picker = LeastWidth::Points(LeastWidth::SideMenu.points(tokens).min(room * 0.4) as u16);
+                    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(picker)).command_scope(SCOPE)).show(ui, |ui, cx| {
                         strip::picker(app, ui, &project);
                         take_playlist_commands(cx, &mut fired);
                     });
@@ -1051,6 +1055,8 @@ mod tests {
         rig.frames(3);
         let (snap, window) = (on_screen(&rig, "playlist.snap"), Rect::from_min_size(Pos2::ZERO, rig.size()));
         assert!(window.contains_rect(snap), "{snap:?} outside {window:?}");
+        let (grid, source) = (on_screen(&rig, "playlist.grid"), on_screen(&rig, "playlist.pattern0"));
+        assert!(grid.width() > source.width(), "the picker {source:?} crowded out the grid {grid:?}");
         for tab in ["panel.playlist.tab", "panel.pianoRoll.tab"] {
             assert!(!snap.intersect(on_screen(&rig, tab)).is_positive(), "the snap picker covers {tab}");
         }

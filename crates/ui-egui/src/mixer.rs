@@ -56,8 +56,9 @@ pub struct State {
     held: Vec<f32>,
     /// What is typed into the effect list of an empty slot.
     search: String,
-    /// The insert the strip row scrolls into view when it is next shown: the mixer asks once, where it changes the
-    /// selected insert, so the strips otherwise stay where the user scrolls them.
+    /// The last selection and layout the row displayed. A selection can also come from outside this panel.
+    shown: Option<(usize, MixerLayout)>,
+    /// Explicit requests from the control channel take priority over bringing the selection into view.
     reveal: Option<usize>,
     /// Whether the strip row, when it last ran, was still bringing the strip it was asked for into view
     /// (`StripRowOutput::revealing`).
@@ -229,12 +230,13 @@ fn strip_width(layout: MixerLayout, master: bool) -> StripWidth {
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let selected = app.session.insert;
+    let layout = app.session.view.mixer_layout;
     // The ask stays through a sizing run, which registers no reveal: the real run asks the strip row.
     let sizing = ui.is_sizing_pass();
     let reveal = if sizing { app.mixer.reveal } else { app.mixer.reveal.take() };
+    let reveal = reveal.or_else(|| (app.mixer.shown != Some((selected, layout))).then_some(selected));
     let mut search = std::mem::take(&mut app.mixer.search);
     let acts = RefCell::new(Vec::new());
-    let layout = app.session.view.mixer_layout;
     let desk = Desk { project: &project, selected, channel: app.session.channel, held: &app.mixer.held, meters: &app.meters, layout, acts: &acts };
     let mut revealing = None;
     widgets::built_apart(|| Row::new().sizing(Sizing::Fill).gap(Gap::None)).show(ui, |ui, _| {
@@ -242,16 +244,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         effects(ui, &desk, layout, &mut search);
     });
     if !sizing && let Some(revealing) = revealing {
+        app.mixer.shown = Some((selected, layout));
         app.mixer.revealing = revealing;
     }
     app.mixer.search = search;
     apply(app, acts.into_inner());
 }
 
-/// Runs what the mixer's controls asked for. A track they select (a click on its head, a track
-/// added or moved) is asked into view in the next pass.
+/// Runs what the mixer's controls asked for.
 fn apply(app: &mut LoopcraftApp, acts: Vec<Act>) {
-    let selected = app.session.insert;
     for act in acts {
         match act {
             Act::Exec(command, params) => {
@@ -271,9 +272,6 @@ fn apply(app: &mut LoopcraftApp, acts: Vec<Act>) {
             Act::Open(insert, slot) => app.open_plugin(PluginTarget::Effect(insert, slot)),
             Act::SavePreset(here) => app.ask("Save preset", "", "preset.save", here),
         }
-    }
-    if app.session.insert != selected {
-        app.mixer.reveal = Some(app.session.insert);
     }
 }
 
@@ -961,6 +959,20 @@ mod tests {
         let mut session = Session::default();
         session.view.browser = false;
         Rig::with(session, 1.0 / 60.0)
+    }
+
+    #[test]
+    fn selecting_an_insert_by_command_reveals_its_strip_beside_the_master() {
+        let mut rig = rig();
+        rig.run("mixer.layout", json!({"layout":"large"}));
+        let last = rig.app().session.project.mixer.len() - 1;
+        let head = format!("mixer.{last}.select");
+        let master = rig.rect("mixer.0.select");
+        assert!(!rig.has(&head));
+        rig.run("mixer.select", json!({"insert":last}));
+        rig.frames(4);
+        assert_eq!(rig.rect("mixer.0.select"), master);
+        assert!(rig.rect("mixer.scroll").x_range().contains(rig.rect(&head).center().x));
     }
 
     #[test]
