@@ -17,7 +17,7 @@ Top row:
   **Link to controller…**.
 - **Metronome** (<kbd>Ctrl</kbd>+<kbd>M</kbd>), **Start on input**, **Recording precount**,
   **Blend recorded notes** and **Loop record** (lit means on), then **Stop sound**
-  (<kbd>Ctrl</kbd>+<kbd>H</kbd>), which silences everything that is ringing.
+  (<kbd>Ctrl</kbd>+<kbd>H</kbd>), which silences everything that is ringing. Right-click **Metronome** to choose its sound.
 - **Song position** in bars, steps and ticks.
 - The output monitor: a scope of the output, the master's peaks, and the engine's load: a bar and
   the share of its time the audio thread takes, a graph of the last 15 seconds of it (turning red
@@ -42,9 +42,11 @@ Bottom row:
   with it; double-click it to go back to 0. Audio clips keep the pitch they were recorded at.
 - **Song position slider**: drag or click to move the playhead along the song (or the pattern).
 - **Typing keyboard to piano** and **Step edit**.
-- **Snap**: what edits align to. Click for the next of Line, Step, Beat, Bar and none.
+- **Snap**: what edits align to. Click for the next of Line, Step, Half beat, Beat, Bar and none.
 - **Pattern selector**: the arrows step through the patterns, the name opens the list, **+** makes
-  a new pattern (<kbd>F4</kbd>). <kbd>F2</kbd> renames the selected pattern. In the list, drag a
+  a new pattern. <kbd>F4</kbd> (or **Find next empty** at the top of the list) selects the next
+  empty pattern after the selected one, or makes one, and asks for its name; <kbd>Ctrl</kbd>+<kbd>F4</kbd>
+  does the same without asking. <kbd>F2</kbd> renames the selected pattern. In the list, drag a
   pattern to another place, or right-click it for its menu: see
   [Managing patterns](channel-rack.md#managing-patterns).
 - **Window buttons**: playlist (<kbd>F5</kbd>), piano roll (<kbd>F7</kbd>), channel rack

@@ -34,6 +34,19 @@ fn notes(rig: &Rig) -> Vec<(u32, u8, u32)> {
 }
 
 #[test]
+fn the_metronome_menu_changes_the_sound_without_toggling_playback_clicks() {
+    use loopcraft_audio::ClickSound;
+    let mut rig = rig(bare());
+    for (enabled, sound) in [(false, ClickSound::Wood), (true, ClickSound::Tick)] {
+        rig.send("ui.click", json!({"id": "options.metronome", "button": "secondary"}));
+        rig.click(&format!("options.metronome.menu.{sound:?}"));
+        assert_eq!(rig.app().session.with_renderer(|r| (r.metronome, r.click_sound)), (enabled, sound));
+        rig.click("options.metronome");
+        assert_eq!(rig.app().session.metronome, !enabled);
+    }
+}
+
+#[test]
 fn a_double_click_does_what_the_hints_promise() {
     let mut session = bare();
     session.execute("mixer.set", &json!({"insert": 1, "volume": 0.3})).unwrap();
@@ -518,8 +531,9 @@ fn a_count_in_comes_before_the_take_and_loop_record_replaces_lap_by_lap() {
 fn step_entry_writes_typed_notes_at_the_cursor_while_the_song_stands() {
     let mut rig = rig(bare());
     rig.run("options.stepEdit", json!({"on": true}));
-    rig.click("snap");
-    rig.click("snap");
+    for _ in 0..3 {
+        rig.click("snap");
+    }
     assert_eq!(rig.app().session.view.snap, loopcraft_engine::views::Snap::Beat);
     rig.key("Z");
     assert!(notes(&rig).is_empty(), "only with Record armed");
