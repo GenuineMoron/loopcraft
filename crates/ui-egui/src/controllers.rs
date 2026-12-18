@@ -6,13 +6,14 @@
 //! (`loopcraft_engine::controllers`, `controllers` in `engine.inspect`); here is only what the
 //! frontend has to remember from one frame to the next.
 
-use craft::audio::ui::pads::{Pad, PadEvent, PadGrid, PadOrder, PadSlide, pad_key};
+use craft::audio::ui::pads::{Pad, PadEvent, PadGrid, PadLayout, PadOrder, PadSlide, pad_key};
 use craft::audio::ui::piano_keys::{KeyEdge, PianoKeys, PianoKeysAxis};
 use craft::behavior::keyed;
+use craft::theme::Size;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, ButtonOutput};
 use craft::ui::choice::{Switch, SwitchLook};
-use craft::ui::contract::{Bind, CollectionEvent, Pad as Inset, Props, SelectMode, Show, ShowCollection, ShowContainer, Sizing};
+use craft::ui::contract::{Bind, CollectionEvent, Pad as Inset, Props, SelectMode, Show, ShowCollection, ShowContainer, Sizing, ThemeScope};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow};
@@ -367,8 +368,9 @@ fn touch_release(app: &mut LoopcraftApp, note: u8) {
 pub(crate) fn body_touch(app: &mut LoopcraftApp, ui: &mut Ui) {
     let notes: Vec<u8> = (ROOT_KEY..ROOT_KEY + PADS).collect();
     let sounding: Vec<u8> = app.held.iter().map(|held| held.0).chain(app.controllers.touch).collect();
-    // The pads and the keys in one well, the keys as tall as the pads.
+    // Give the playing surface finger-sized targets without changing the density of the tool window.
     let (pads, keys) = Stack::new()
+        .theme(ThemeScope::new().density(Size::Comfortable))
         .surface(SurfaceKind::Sunken)
         .pad(Inset::Control)
         .show(ui, |ui, _| {
@@ -382,7 +384,10 @@ pub(crate) fn body_touch(app: &mut LoopcraftApp, ui: &mut Ui) {
                         .in_columns(PAD_COLUMNS)
                         .order(PadOrder::BottomUp)
                         .show_items(ui, &keyed(&notes, |note| *note), &mut |note, _| {
-                            Pad::new(piano::key_name(*note)).lit(sounding.contains(note)).automation_key(pad_key("touch.pads", usize::from(*note - ROOT_KEY)))
+                            Pad::new(piano::key_name(*note))
+                                .layout(PadLayout::Centered)
+                                .lit(sounding.contains(note))
+                                .automation_key(pad_key("touch.pads", usize::from(*note - ROOT_KEY)))
                         });
                     let keys = PianoKeys::new("Keys", ROOT_KEY..=ROOT_KEY + KEYS - 1)
                         .automation_key("touch")

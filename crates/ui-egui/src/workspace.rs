@@ -15,7 +15,7 @@ use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
 use craft::ui::primitives::FacePaint;
 use craft::ui::runtime::env::Env;
-use egui::{Align2, Color32, Rect, Ui, pos2, vec2};
+use egui::{Align2, Color32, Rect, Ui, vec2};
 use loopcraft_engine::workspace::{self as engine, Backdrop, Tone, Window};
 use loopcraft_project::PluginKind;
 use serde_json::json;
@@ -28,9 +28,6 @@ const CELL: f32 = 32.0;
 const SWATCH_CELL: f32 = 8.0;
 /// Where the remote control opens, from the workspace's top left corner.
 const REMOTE_AT: egui::Vec2 = vec2(60.0, 60.0);
-/// Where the touch controller opens: this far left of the workspace's middle, this far above its foot.
-const TOUCH_LEFT: f32 = 320.0;
-const TOUCH_UP: f32 = 300.0;
 /// Where the performance pads open, from the workspace's top left corner.
 const PERFORM_AT: egui::Vec2 = vec2(90.0, 70.0);
 
@@ -147,8 +144,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     if app.session.view.touch_controller {
         let mut open = true;
-        let at = pos2(room.center().x - TOUCH_LEFT, room.bottom() - TOUCH_UP);
-        let window = widgets::tool_window("touch", "Touch controller", &mut open).first_place(at, Align2::LEFT_TOP);
+        // Open across the lower half of the workspace, centred at the playing surface's measured width.
+        let window = widgets::tool_window("touch", "Touch controller", &mut open).first_place(middle, Align2::CENTER_TOP);
         let shown = window.show(ui, |ui, _| controllers::body_touch(app, ui));
         open &= !app.escaped(ui.ctx(), shown.output.response.id);
         if !open {
