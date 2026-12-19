@@ -25,7 +25,7 @@ use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::derived::derived;
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::env::{Env, WheelScope, with_env};
 use craft::ui::style::{SurfaceKind, TextInk, TypeRole};
 use egui::{Rect, Shape, Stroke, Ui, pos2};
 use loopcraft_dsp::{AudioBuffer, gain_to_db};
@@ -33,7 +33,7 @@ use loopcraft_project::{Plugin, PluginKind, analyser, drum_pads as dp, parametri
 use serde_json::{Value, json};
 
 use crate::dialogs::Then;
-use crate::plugin::{Place, set_param};
+use crate::plugin::{Place, heard, set_param};
 use crate::{FileDialog, LoopcraftApp, PluginTarget, gesture, pads};
 
 /// The height of a sample well, in points.
@@ -44,9 +44,8 @@ const EQ_DB: f64 = 18.0;
 const EQ_RATE: f32 = 48000.0;
 /// One octave per 40 points of vertical Shift-drag, regardless of editor height.
 const Q_TRAVEL: u16 = 40;
-/// How far one wheel notch turns a band's Q, in octaves: a notch scrolls about 40 points, and 120 points were an
-/// octave of Q.
-const Q_PER_NOTCH: f64 = 1.0 / 3.0;
+/// The wheel distance in points that doubles a band's Q.
+const Q_WHEEL_OCTAVE: f32 = 120.0;
 /// A 96th of an octave: the spectrum shows the loudest bin this near each frequency where the bins crowd.
 const NEAR: f64 = 1.007_246;
 
@@ -207,9 +206,10 @@ pub(crate) fn envelope(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, plugi
 pub(crate) fn spectrum(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, plugin: &Plugin, tag: &str) {
     let Place::Effect(insert, slot) = target else { return };
     let range = f64::from(plugin.get(analyser::RANGE)).max(1.0);
-    let measured = app.heard.spectra.iter().find(|(i, s, _)| (*i, *s) == (insert, slot)).map(|(.., levels)| levels.as_slice()).unwrap_or(&[]);
+    let rate = app.heard.sample_rate;
+    let measured = heard(app, ui, (insert, slot), loopcraft_engine::SPECTRUM_BINS).unwrap_or(&[]);
     let db: Vec<f64> = measured.iter().map(|level| f64::from(gain_to_db(*level))).collect();
-    let bin_hz = f64::from(app.heard.sample_rate) / 2.0 / db.len().max(1) as f64;
+    let bin_hz = f64::from(rate) / 2.0 / db.len().max(1) as f64;
     let sounding = db.iter().any(|db| *db > -range);
     let changed = revision(measured);
     ResponsePlot::new("Spectrum", PlotAxis::LogFrequency, -range..=0.0)
@@ -249,15 +249,16 @@ pub(crate) fn equalizer(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, plug
                 .width_travel(Q_TRAVEL)
         })
         .collect();
-    let shown = ResponsePlot::new("Equalizer", PlotAxis::LogFrequency, -EQ_DB..=EQ_DB)
+    let plot = ResponsePlot::new("Equalizer", PlotAxis::LogFrequency, -EQ_DB..=EQ_DB)
         .automation_key(format!("{tag}.response"))
         .tooltip("Drag a band: frequency and gain. Wheel or Shift+drag: Q. Double-click: reset the band")
         .kind(PlotKind::Editor)
         .ink(PlotInk::Accent)
         .y_step(12.0)
         .curve(PlotCurve::new(move |hz| Some(f64::from(response(hz as f32))), revision(&plugin.params)))
-        .nodes(nodes)
-        .show(ui);
+        .nodes(nodes);
+    // Only the graph's handles take the wheel on hover. Other controls keep their focus policy.
+    let shown = with_env(ui, |env| env.wheel = Some(WheelScope::Free), |ui| plot.show(ui));
     for ((n, node), key) in shown.nodes.iter().enumerate().zip(&keys) {
         band(app, target, plugin, (n, key), node);
     }
@@ -292,8 +293,11 @@ fn band(app: &mut LoopcraftApp, place: Place, plugin: &Plugin, (n, key): (usize,
             set(app, q, value, drag);
         }
     }
-    if node.wheel != 0 {
-        set(app, q, f64::from(plugin.get(q)) * 2f64.powf(f64::from(node.wheel) * Q_PER_NOTCH), None);
+    if node.wheel_points != 0.0
+        && let Some(d) = params.get(q)
+    {
+        let next = plugin.get(q) * 2f32.powf(node.wheel_points / Q_WHEEL_OCTAVE);
+        set_param(app, place, d.id, next.clamp(d.min, d.max), None);
     }
 }
 
@@ -602,4 +606,40 @@ fn sample_regions(plugin: &Plugin, secs: f64) -> Vec<Region> {
 /// The slicer's cuts, as shares of its sample (`frames` long): where every slice but the first starts.
 fn slice_marks(slices: &[(usize, usize)], frames: usize) -> Vec<f64> {
     slices.iter().skip(1).map(|(from, _)| *from as f64 / frames.max(1) as f64).collect()
+}
+
+#[test]
+fn the_wheel_turns_only_the_hovered_equalizer_band_without_a_click() {
+    let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+    rig.run("mixer.select", json!({"insert": 1}));
+    rig.run("mixer.addEffect", json!({"insert": 1, "kind": "parametric-eq"}));
+    rig.h.state_mut().open_plugin(PluginTarget::Effect(1, 0));
+    rig.frames(4);
+    let q = |rig: &crate::rig::Rig, band: usize| rig.app().session.project.mixer[1].effects[0].plugin.get(peq::Q + band);
+    let (initial, neighbor) = (q(&rig, 0), q(&rig, 1));
+    let node = "plugin.Effect(1, 0).band1";
+    rig.send("ui.scroll", json!({"id": node, "dy": 30.0}));
+    let partial = q(&rig, 0);
+    rig.send("ui.scroll", json!({"id": node, "dy": 90.0}));
+    let full = q(&rig, 0);
+    assert!(initial < partial && partial < full);
+    assert!((full - 2.0 * initial).abs() < 1e-5, "one octave of travel doubles Q");
+    assert_eq!(q(&rig, 1), neighbor);
+}
+
+#[test]
+fn the_analyser_receives_a_live_spectrum_while_open() {
+    let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+    rig.run("channel.add", json!({"kind": "triple-osc", "at": 0}));
+    rig.run("mixer.addEffect", json!({"insert": 0, "kind": "analyser"}));
+    rig.h.state_mut().open_plugin(PluginTarget::Effect(0, 0));
+    rig.run("channel.noteOn", json!({"channel": 0, "key": 69, "vel": 0.8}));
+    rig.send("harness.advance", json!({"seconds": 0.5}));
+    let spectra = &rig.app().heard.spectra;
+    assert!(
+        spectra.iter().any(|(insert, slot, bins)| (*insert, *slot) == (0, 0) && bins.iter().skip(1).any(|level| *level > 0.0)),
+        "the sounding oscillator should reach the open analyser"
+    );
+    rig.run("view.closePlugins", json!({}));
+    assert!(rig.app().heard.spectra.is_empty(), "closing the analyser stops asking for bins");
 }
