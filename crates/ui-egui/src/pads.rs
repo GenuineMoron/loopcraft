@@ -161,7 +161,7 @@ fn bank(app: &mut LoopcraftApp, ui: &mut Ui, (channel, id): (usize, u32), plugin
 fn face(plugin: &Plugin, tag: &str, pad: usize, lit: bool) -> Pad {
     let loaded = plugin.samples.get(pad).is_some_and(|file| !file.is_empty());
     let muted = plugin.get(pad * dp::STRIDE + dp::MUTE) >= 0.5;
-    let mut face = Pad::new((pad + 1).to_string()).automation_key(pad_key(tag, pad)).lit(lit).dim(!loaded || muted);
+    let mut face = Pad::new((pad + 1).to_string()).automation_key(pad_key(tag, pad)).selection_edge().lit(lit).dim(!loaded || muted);
     if loaded {
         face = face.name(dp::label(plugin, pad));
     }
@@ -266,6 +266,9 @@ mod tests {
             assert!(rig.has(&format!("{tag}.{shown}")), "{shown}");
         }
         assert!(!rig.has(&format!("{tag}.pad3.level")));
+        let wave = rig.rect(&format!("{tag}.pad0.wave"));
+        let edit = rig.rect(&format!("{tag}.pad0.edit"));
+        assert!(wave.top() >= edit.bottom() && (wave.bottom() - first.bottom()).abs() <= 1.0, "{edit:?} {wave:?} beside {first:?}");
 
         // Pressing the fourth pad holds its key on the kit's channel until the press ends; the
         // higher the press, the harder.
@@ -324,6 +327,10 @@ mod tests {
         rig.click(&format!("{tag}.pad4"));
         assert_eq!(rig.focused(), Some(format!("{tag}.pad4")));
         assert!(rig.app().held.is_empty() && rig.has(&format!("{tag}.pad4.level")) && !rig.has(&format!("{tag}.pad0.level")));
+        let empty = rig.rect(&format!("{tag}.pad4.sample"));
+        let top = rig.rect(&format!("{tag}.pad12"));
+        let bottom = rig.rect(&format!("{tag}.pad0"));
+        assert!(empty.top() <= top.center().y && empty.bottom() >= bottom.center().y, "{empty:?} beside {top:?} to {bottom:?}");
         // Enter strikes the pad for as long as it is held: a key of the kit's channel goes down
         // and comes up.
         rig.send("ui.key", json!({"key": "Enter", "action": "down"}));

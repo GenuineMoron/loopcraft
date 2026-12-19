@@ -403,10 +403,10 @@ fn parameters(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Pl
     });
 }
 
-/// Keep the caption with its value below each knob. Centre the shorter choice buttons within
-/// the row so their captions line up with the neighbouring knobs' captions.
+/// Dials and choice buttons share the same top line. A dial's value below its caption
+/// must not push a neighbouring choice button down.
 fn parameter_grid(columns: usize, width: ColumnWidth) -> Grid {
-    Grid::of_columns(vec![width; columns]).fit(GridFit::Fixed).cells(CellAlign::Center).gap(Gap::Section)
+    Grid::of_columns(vec![width; columns]).fit(GridFit::Fixed).cells(CellAlign::Top).gap(Gap::Section)
 }
 
 /// The cells of `shown` (indices into the plugin's table) at the column and row `cells` gives each,
@@ -509,7 +509,7 @@ const TURN_UNITS: f64 = 1000.0;
 /// values show and step as whole numbers.
 fn cell(ui: &mut Ui, id: &str, d: &ParamDesc, value: f32, whole: bool) -> Turned {
     // Keep the same pitch across pages and the channel settings. A longer caption or choice
-    // can still widen a cell. The grid's CellAlign centres vertically only.
+    // can still widen a cell. The grid only sets the vertical alignment.
     let width = LeastWidth::StripLarge.points(&Env::of(ui).tokens);
     widgets::built_apart(|| Row::new().least_points(width).align(RowAlign::Center))
         .show(ui, |ui, _| parameter(ui, id, d, value, whole))
@@ -541,6 +541,7 @@ fn parameter(ui: &mut Ui, id: &str, d: &ParamDesc, value: f32, whole: bool) -> T
         let choices: Vec<Label> = d.choices.iter().map(|choice| Label::from(*choice)).collect();
         let at = (if whole { value.round() } else { value }).max(0.0) as usize;
         let edit = ParamCell::new(d.name, ParamControl::Steps(Bind::given(at), &choices))
+            .step_well(LeastWidth::StripLarge)
             .gap(Gap::Tight)
             .layout(ParamLayout::CaptionBelow)
             .tooltip("Click for the next choice, right-click for the previous")
@@ -979,12 +980,27 @@ mod tests {
             assert!(label.top() > knob.bottom() && label.x_range().contains(knob.center().x), "{name}: {label:?} under {knob:?}");
             label
         };
+        let choice = caption("Filter", "filter");
+        let cutoff = caption("Cutoff", "cutoff");
+        assert!((choice.center().y - cutoff.center().y).abs() < 1.0, "captions on one line: {choice:?} and {cutoff:?}");
         let resonance = caption("Resonance", "resonance");
         let track = caption("Key track", "key_track");
         assert!(track.left() - resonance.right() >= resonance.height() / 2.0, "separate captions: {resonance:?} and {track:?}");
         let plot = rig.rect(&key("envelope"));
         assert!(plot.left() > rig.rect(&key("filter_env")).right() && panel.contains_rect(plot));
         assert!(panel.contains_rect(rig.rect(&key("channel"))));
+
+        // The short “Off” choice can be pressed beside the word, a quarter of the way to the next dial.
+        let button = rig.rect(&key("filter"));
+        let dial = rig.rect(&key("cutoff"));
+        let press = button.center() + (dial.center() - button.center()) * 0.25;
+        assert!(panel.contains_rect(button) && button.contains(press) && !button.intersects(dial));
+        let param = PluginKind::Sampler.param_index("filter").unwrap();
+        let before = rig.app().session.project.channels[channel].plugin.get(param);
+        rig.click_at(press, json!({}));
+        assert_ne!(rig.app().session.project.channels[channel].plugin.get(param), before);
+        let changed = rig.rect(&key("filter"));
+        assert!((changed.width() - button.width()).abs() < 1.0 && changed.contains(press), "a longer choice keeps the same target");
     }
 
     #[test]

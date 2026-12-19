@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use craft::audio::ui::launcher::{ClipLauncher, LauncherEvent, LauncherScene, LauncherSlot, LauncherTrack, SlotState};
 use craft::theme::{Rgba, Srgba};
 use craft::ui::buttons::{Button, SwitchMeaning, ToggleButton};
-use craft::ui::contract::{Bind, Entry, Pad, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, LeastWidth, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
@@ -55,6 +55,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut channel = perform.midi.map_or(0u8, |c| c + 1);
     Row::new().show(ui, |ui, _| {
         if Button::new("Stop all")
+            .least_width(LeastWidth::DialogButton)
             .automation_key("perform.stopAll")
             .tooltip("Stop all: every track stops at the next line of the quantisation")
             .show(ui)
@@ -70,12 +71,16 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
             asked.push(("perform.quantize", json!({"value": value})));
         }
         let face = if on { "Recording" } else { "Record" };
-        ToggleButton::new("Record", Bind::bound(&mut on))
-            .painted(face)
-            .meaning(SwitchMeaning::Record)
-            .automation_key("perform.record")
-            .tooltip("Record the performance: what is launched is written into the playlist where it plays, one undo step when recording stops")
-            .show(ui);
+        // Keep the MIDI selector in place when Record changes to Recording.
+        Stack::new().sizing(Sizing::RoleWidth(LeastWidth::DialogButton)).show(ui, |ui, _| {
+            ToggleButton::new("Record", Bind::bound(&mut on))
+                .painted(face)
+                .sizing(Sizing::FillWidth)
+                .meaning(SwitchMeaning::Record)
+                .automation_key("perform.record")
+                .tooltip("Record the performance: what is launched is written into the playlist where it plays, one undo step when recording stops")
+                .show(ui);
+        });
         let picked = Select::new("MIDI pads", Bind::bound(&mut channel), &channel_entries)
             .automation_key("perform.midi")
             .tooltip("The MIDI channel whose notes launch the pads: from C2 (note 36) on, eight to a track")
@@ -278,8 +283,10 @@ mod tests {
         assert_eq!(rig.app().session.perform.mode(2), LaunchMode::Gate);
         rig.click("perform.2.stop");
         assert_eq!(lane(&rig, 2), (None, None), "a stop calls off the launch the track waited for");
+        let channel = rig.rect("perform.midi");
         rig.click("perform.record");
         assert!(rig.app().session.perform.take.is_some());
+        assert_eq!(rig.rect("perform.midi"), channel, "recording keeps the MIDI selector in place");
         rig.click("perform.record");
         assert!(rig.app().session.perform.take.is_none());
         rig.click("perform.stopAll");

@@ -383,12 +383,20 @@ fn header(app: &mut LoopcraftApp, ui: &mut Ui, well: &Well<'_>, found: bool) {
         });
     } else {
         // No sample to show: the well holds what a click on it does, once, in its middle.
-        let _ = Stack::new().surface(SurfaceKind::Well).fill_width().show(ui, |ui, _| {
-            Row::new().fill_width().least_height(LeastHeight::Points(SAMPLE_WELL_HEIGHT)).align(RowAlign::Center).show(ui, |ui, _| {
-                let hint = Button::new(title.clone()).automation_key(key.clone()).variant(Variant::GHOST).ink(TextInk::Muted).tooltip(well.hint);
-                load = hint.show(ui).clicks > 0;
-            })
-        });
+        let frame = Stack::new().surface(SurfaceKind::Well);
+        let hint = || Button::new(title.clone()).automation_key(key.clone()).variant(Variant::GHOST).ink(TextInk::Muted).tooltip(well.hint);
+        if well.number.is_some() {
+            // The whole empty area beside the bank loads a sample onto the selected pad.
+            frame.fill().show(ui, |ui, _| {
+                load = hint().sizing(Sizing::Fill).show(ui).clicks > 0;
+            });
+        } else {
+            frame.fill_width().show(ui, |ui, _| {
+                Row::new().fill_width().least_height(LeastHeight::Points(SAMPLE_WELL_HEIGHT)).align(RowAlign::Center).show(ui, |ui, _| {
+                    load = hint().show(ui).clicks > 0;
+                });
+            });
+        }
     }
     if load {
         let then =
@@ -446,7 +454,10 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, buf
     let end = Tick::from_seconds_f64(secs);
     let data = WaveData::buckets(&peaks, secs / peaks.len().max(1) as f64, Tick::ZERO);
     let strip_key = format!("{}.wave", well.key);
-    let shown = Row::new().fill_width().least_height(LeastHeight::Points(SAMPLE_WELL_HEIGHT)).show(ui, |ui, _| {
+    // Beside a pad bank the strip takes the height left below its title.
+    let row = Row::new().least_height(LeastHeight::Points(SAMPLE_WELL_HEIGHT));
+    let row = if well.number.is_some() { row.fill() } else { row.fill_width() };
+    let shown = row.show(ui, |ui, _| {
         // The well always shows the whole sample. Fit to the actual row including the
         // timeline's end margins so two open sample wells never edit a temporary view.
         let view = TimelineView::origin_fit(&Env::of(ui).tokens, Tick::ZERO, end, ui.available_width().max(1.0));
