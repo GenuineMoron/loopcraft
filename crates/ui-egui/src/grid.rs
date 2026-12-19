@@ -250,27 +250,37 @@ fn second_lines(range: TimeRange, pps: f64, gap: f64, room: f64) -> Vec<Division
     lines
 }
 
-/// The song's bars (level 0, numbered from 1 at least `room` apart) and beats (level 1, while `gap`
-/// apart) over audio, `bar` and `beat` seconds long, each on the nearest frame at `rate`.
+/// The song's bars and beats over audio, each on the nearest frame. The sample ruler labels each beat
+/// as bar.beat when it fits. Further out it numbers bars and keeps the beats as minor ticks.
 fn sample_bar_lines(rate: u32, bar: f64, beat: f64, range: TimeRange, pps: f64, gap: f64, room: f64) -> Vec<Division> {
     let (from, to) = (range.start.seconds().max(0.0), range.end().seconds());
     let wide = bar * pps;
     let every = ((gap / wide).ceil().max(1.0) as u64).next_power_of_two();
     let numbered = numbered_every(wide, every, room);
     let beats = (bar / beat).round().max(1.0) as u64;
+    let label_beats = beats > 1 && beat * pps >= room.max(gap);
     let mut lines = Vec::new();
     let mut n = (from / bar).floor() as u64;
     while (n as f64) * bar <= to {
         let start = n as f64 * bar;
+        let number = n.saturating_add(1);
         if n.is_multiple_of(every) && start >= from {
             let line = Division::new(on_frame(rate, start), 0);
-            lines.push(if numbered.is_some_and(|every| n.is_multiple_of(every)) { line.label((n + 1).to_string()) } else { line });
+            lines.push(if label_beats {
+                line.label(format!("{number}.1"))
+            } else if numbered.is_some_and(|every| n.is_multiple_of(every)) {
+                line.label(number.to_string())
+            } else {
+                line
+            });
         }
         if beat * pps >= gap {
             for k in 1..beats {
                 let t = start + k as f64 * beat;
                 if t >= from && t <= to {
-                    lines.push(Division::new(on_frame(rate, t), 1));
+                    let at = on_frame(rate, t);
+                    // Only a major ruler tick carries a label.
+                    lines.push(if label_beats { Division::new(at, 0).label(format!("{number}.{}", k + 1)) } else { Division::new(at, 1) });
                 }
             }
         }
@@ -338,6 +348,18 @@ mod tests {
     /// The whole project ticks of a range.
     fn ticks(range: craft::time::TimeRange) -> (u32, u32) {
         (app_floor(range.start), app_floor(range.end()))
+    }
+
+    #[test]
+    fn the_sample_ruler_numbers_beats_when_they_fit_and_keeps_their_ticks_when_zoomed_out() {
+        use craft::time::{Tick, TimeRange};
+        let range = TimeRange::from_bounds(Tick::ZERO, Tick::from_seconds_f64(2.0));
+        let ticks = |zoom| super::sample_bar_lines(8000, 2.0, 0.5, range, zoom, 4.0, 80.0);
+        let (near, far) = (ticks(200.0), ticks(80.0));
+        let labels = |lines: &[super::Division]| lines.iter().filter(|line| line.level == 0).filter_map(|line| line.label.clone()).collect::<Vec<_>>();
+        assert_eq!(labels(&near), ["1.1", "1.2", "1.3", "1.4", "2.1"]);
+        assert_eq!(labels(&far), ["1", "2"]);
+        assert!(near.iter().map(|line| line.at).eq(far.iter().map(|line| line.at)));
     }
 
     #[test]

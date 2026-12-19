@@ -39,6 +39,11 @@ fn rows(project: &Project) -> Vec<Vec<OverviewClip>> {
             row.push(OverviewClip::new(range, Color32::from_rgb(r, g, b)).muted(clip.muted));
         }
     }
+    // Give the miniature to the tracks in use. Empty tracks between clips keep their place,
+    // but the unused rows below the arrangement should not squeeze every colour to a hairline.
+    while rows.len() > 1 && rows.last().is_some_and(Vec::is_empty) {
+        rows.pop();
+    }
     rows
 }
 

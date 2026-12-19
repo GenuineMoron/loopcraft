@@ -39,11 +39,12 @@ use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, PathRow, PathRowLook};
 use craft::ui::pickers::Select;
-use craft::ui::primitives::{Draw, TextRun};
+use craft::ui::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
 use craft::ui::runtime::commands::{CommandState, EditCommands};
 use craft::ui::runtime::derived::{derived, derived_kept};
 use craft::ui::runtime::env::{Env, Label};
-use egui::{Color32, Rect, Ui, pos2};
+use craft::ui::style::SurfaceKind;
+use egui::{Color32, CornerRadius, Rect, Ui, pos2};
 use loopcraft_dsp::edit::{self, CURVES, Levels};
 use loopcraft_dsp::{AudioBuffer, FLOOR_DB, LOWEST_HZ, Spectrogram};
 use loopcraft_engine::audioedit::{Batch, EDITS, PROCESSES, State, file_of};
@@ -547,7 +548,8 @@ fn timeline(
         ui.ctx().request_repaint();
     }
     // The well takes the editor's width where the window has it, and its own height: a strip alone is a control high.
-    let well = Row::new().least_height(LeastHeight::Points(WAVE_HEIGHT)).sizing(Sizing::RoleWidthAtMost(LeastWidth::Points(EDITOR_WIDTH)));
+    let well =
+        Row::new().surface(SurfaceKind::Well).least_height(LeastHeight::Points(WAVE_HEIGHT)).sizing(Sizing::RoleWidthAtMost(LeastWidth::Points(EDITOR_WIDTH)));
     let asked = well.show(ui, |ui, _| {
         if let Some(step) = zoom {
             zoom_sample(&mut view, &mut fitted, step, ui.available_width(), end, zoom_limit);
@@ -754,7 +756,7 @@ fn keys(app: &mut LoopcraftApp, ui: &mut Ui, state: &State, index: usize) -> Ask
             .show(ui, |ui, _| {
                 let mut pressed = None;
                 for (op, caption, hint) in &ops {
-                    let key = Button::new(*caption).sizing(Sizing::FillWidth).automation_key(format!("audioedit.op.{op}")).tooltip(*hint);
+                    let key = Button::new(*caption).tight().sizing(Sizing::FillWidth).automation_key(format!("audioedit.op.{op}")).tooltip(*hint);
                     if clicked(&key.show(ui)) {
                         pressed = Some((*op, *caption));
                     }
@@ -901,12 +903,13 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
 }
 
-/// The spectrogram's palette, from the floor to full scale, in the theme's tones: the well's own
-/// colour up through the trace's and the meter's warning tone to the text's.
+/// Follow the waveform's accent through to the loudest bins. Spectral peaks are
+/// signal levels, so they do not use the warning colour reserved for clipping.
 fn spectrum_stops(d: &Draw<'_>) -> [Color32; 5] {
     let well = d.role(|c| c.surface.sunken).egui();
-    let trace = d.role(|c| c.data.green).egui();
-    [well, mix(well, trace, 0.45), trace, d.role(|c| c.status.warn.solid).egui(), d.role(|c| c.text.normal).egui()]
+    let trace = d.role(|c| c.accent.solid).egui();
+    let peak = d.role(|c| c.text.normal).egui();
+    [well, mix(well, trace, 0.45), trace, mix(trace, peak, 0.6), peak]
 }
 
 /// A colour of the palette `stops` for a level in decibels, on a square law so that the quiet half
@@ -935,8 +938,15 @@ fn paint_spectrum(d: &Draw<'_>, painted: &[Shown], lane: usize, rect: Rect, axis
         let up = (hz / LOWEST_HZ).ln() / (nyquist / LOWEST_HZ).ln();
         let y = rect.bottom() - up * rect.height();
         let label = if hz >= 1000.0 { format!("{}k", hz / 1000.0) } else { format!("{hz}") };
-        let run = TextRun::new(label).role(TypeRole::Caption).color(d.role(|c| c.text.faint));
-        d.text_on_centre_line(Rect::from_min_max(pos2(rect.left(), y), pos2(rect.right(), y)), &run);
+        // Give the scale its own background over bright spectral peaks and clear the cursor at the origin.
+        let run = TextRun::new(label).role(TypeRole::Caption).color(d.role(|c| c.text.normal));
+        let size = d.layout(&run, rect.width()).size();
+        let label = Rect::from_min_size(pos2(rect.left() + size.y, y - size.y / 2.0), size);
+        let plate = label.expand(d.width(StrokeWidth::Thin));
+        if rect.contains_rect(plate) {
+            d.fill(&PaintShape::Rect(plate, CornerRadius::ZERO), d.role(|c| c.surface.sunken));
+            d.text(label, &run);
+        }
     }
 }
 
