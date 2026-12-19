@@ -21,7 +21,7 @@ use std::num::NonZeroU8;
 use craft::audio::ui::load::LoadHistory;
 use craft::audio::ui::meter::{LevelMeter, MeterZones};
 use craft::audio::ui::response::{PlotAxis, PlotCurve, PlotInk, PlotKind, ResponsePlot};
-use craft::behavior::{Axis, EditEvent};
+use craft::behavior::{Axis, EditEvent, NavShape, Roving};
 use craft::theme::variant::Tone;
 use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::bars::{Bar, BarKind};
@@ -79,8 +79,10 @@ pub(crate) fn desk_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
 fn rows(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Two rows: `NonZeroU8::MIN` is one, and one more makes the second.
     let two = NonZeroU8::MIN.saturating_add(1);
-    built_apart(|| Bar::new("Desk", BarKind::Tool).rows(two)).show(ui, |ui, _| {
-        built_apart(|| Row::new().fill_width()).show(ui, |ui, _| row_one(app, ui));
+    // Home and End belong to each master dial and the seek slider. A roving group around
+    // both rows would move focus to the first or last button instead.
+    built_apart(|| Bar::new("Desk", BarKind::Tool).rows(two).tab_stops()).show(ui, |ui, _| {
+        built_apart(|| Row::new().fill_width().roving(Roving::new(NavShape::Flat))).show(ui, |ui, _| row_one(app, ui));
         built_apart(|| Row::new().fill_width()).show(ui, |ui, _| row_two(app, ui));
     });
 }
@@ -96,6 +98,11 @@ fn group(ui: &mut Ui, id: &str, rank: Option<u8>, body: impl FnMut(&mut Ui)) {
         Some(rank) => Row::new().fit_rank(rank),
         None => Row::new(),
     });
+    // Keep arrow navigation within the second row's groups of buttons.
+    let row = match id {
+        "modes" | "patterns" | "windows" => row.roving(Roving::new(NavShape::Flat)),
+        _ => row,
+    };
     row.show(ui, |ui, _| body(ui));
 }
 
@@ -127,13 +134,15 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
     group(ui, "position", Some(5), |ui| position(app, ui));
     group(ui, "monitor", Some(1), |ui| monitor(app, ui));
     group(ui, "history", Some(3), |ui| {
-        for (id, icon) in [("edit.undo", Icon::Undo), ("edit.redo", Icon::Redo)] {
-            IconButton::command(icon.id(), id).automation_key(id).show(ui);
+        // The focused editor supplies the command state and may have no hint of its own.
+        // Keep the toolbar's descriptions independent of which editor owns the selection.
+        for (id, icon, hint) in [("edit.undo", Icon::Undo, "Undo"), ("edit.redo", Icon::Redo, "Redo")] {
+            IconButton::command(icon.id(), id).tooltip(hint).automation_key(id).show(ui);
         }
     });
     group(ui, "actions", Some(2), |ui| {
+        IconButton::command(Icon::Cut.id(), "edit.cut").tooltip("Cut the selection").automation_key("edit.cut").show(ui);
         for (id, icon) in [
-            ("edit.cut", Icon::Cut),
             ("options.recordAudio", Icon::Mic),
             ("help.index", Icon::Help),
             ("file.save", Icon::Save),
@@ -255,12 +264,15 @@ fn position(app: &mut LoopcraftApp, ui: &mut Ui) {
     let tick = app.transport.tick.max(0.0) as u32;
     let bars = app.session.project.bars();
     let metre = if app.session.song_mode { *bars.at(tick) } else { bars.base };
-    let time = format!("{}:{:02}:{:02}", metre.bar_of(tick) + 1, metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
-    built_apart(|| Stack::new().surface(SurfaceKind::Background).pad(Pad::Tight)).show(ui, |ui, _| {
+    let time = format!("{}:{:02}:{:02}", metre.bar_of(tick).saturating_add(1), metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
+    built_apart(|| Stack::new().surface(SurfaceKind::Background).pad(Pad::Tight).gap(Gap::None)).show(ui, |ui, _| {
         Text::new("B:S:T").role(TypeRole::Caption).shade(Shade::Faint).show(ui);
-        // The bar's display: the largest figures in it.
+        // Reserve four bar digits so passing a bar boundary does not move the buttons.
+        // Larger counts can still ask the bar for the full reading.
+        let sample = if time.len() <= "8888:88:88".len() { "8888:88:88" } else { &time };
         Text::new(time.clone())
-            .role(TypeRole::Heading)
+            .sample(sample.to_owned())
+            .role(TypeRole::PageTitle)
             .tone(Tone::Accent)
             .tooltip("Position: where the playhead is, as bar, step and tick")
             .automation_key("transport.position")
@@ -491,6 +503,7 @@ fn master_pitch(app: &mut LoopcraftApp, ui: &mut Ui) {
         .label("Master pitch")
         .range(0.0..=1.0)
         .step(1.0 / f64::from(2.0 * MASTER_PITCH))
+        .key_step(0.01)
         .sweep(DIAL_SWEEP)
         .drag(DialDrag::Relative)
         .fill(DialFill::FromCentre)

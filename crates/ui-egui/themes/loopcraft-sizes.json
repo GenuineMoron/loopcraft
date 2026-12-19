@@ -3,6 +3,8 @@
     "size.dialog.table": 684,
     "size.dock.column": 245,
     "size.length.strip_narrow": 40,
-    "size.popup_min": 96
+    "size.popup_min": 96,
+    "typography.page_title.size": 26,
+    "typography.page_title.line_height": 27
   }
 }

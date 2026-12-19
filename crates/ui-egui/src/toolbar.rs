@@ -71,8 +71,24 @@ mod tests {
 
     #[test]
     fn both_master_peaks_are_visible_between_the_scope_and_the_load_bar() {
-        let rig = Rig::sized(Session::default(), 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, |app| app);
+        let plain = Rig::sized(Session::default(), 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, |app| app);
+        check_monitor(&plain);
+
+        // Integrated window controls also consume room on the desk. A four-digit position
+        // must leave both channels visible with the same default project as the snapshot.
+        let mut session = Session::default();
+        session.execute("file.openDemo", &json!({})).unwrap();
+        let mut framed = Rig::sized(session, 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, |app| app.with_custom_chrome());
+        check_monitor(&framed);
+        framed.run("transport.seek", json!({"tick": loopcraft_project::STEP * 16 * 999}));
+        framed.frames(3);
+        check_monitor(&framed);
+    }
+
+    fn check_monitor(rig: &Rig) {
+        let position = rig.rect("transport.position");
         let scope = rig.rect("monitor.scope");
+        assert!(position.right() <= scope.left() && scope.is_positive(), "{position:?} {scope:?}");
         let load = rig.rect("monitor.load.bar");
         let left = rig.rect("monitor.peak.left");
         let right = rig.rect("monitor.peak.right");

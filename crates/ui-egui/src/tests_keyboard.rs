@@ -69,6 +69,68 @@ fn notes(rig: &Rig) -> Vec<(u32, u8, u32)> {
 }
 
 #[test]
+fn the_song_position_keeps_its_place_as_the_bar_count_grows() {
+    let mut rig = rig();
+    rig.set_size(egui::vec2(1600.0, 900.0));
+    rig.frames(3);
+    let first = rig.rect("transport.position");
+    let before = rig.value("transport.position");
+    rig.run("transport.seek", json!({"tick": TICKS * 16 * 999}));
+    rig.frames(3);
+    let later = rig.rect("transport.position");
+    assert_ne!(before, rig.value("transport.position"));
+    assert!((later.right() - first.right()).abs() < 1.0, "{first:?} to {later:?}");
+    assert!(later.height() > rig.rect("project.title").height());
+    assert!(later.bottom() <= rig.rect("master.volume").top());
+    rig.set_size(egui::vec2(960.0, 720.0));
+    rig.frames(3);
+    let tempo = rig.rect("transport.tempo");
+    assert!(rig.rect("transport.play").right() <= tempo.left() && tempo.right() <= rig.size().x);
+    if rig.has("transport.position") {
+        let position = rig.rect("transport.position");
+        assert!(tempo.right() <= position.left() && position.right() <= rig.size().x);
+    }
+}
+
+#[test]
+fn toolbar_edit_hints_survive_focus_in_a_text_field() {
+    let mut rig = rig();
+    rig.set_size(egui::vec2(1600.0, 900.0));
+    rig.run("view.browser", json!({"open": true}));
+    rig.click("browser.search");
+    rig.text("kick");
+    assert_eq!(at(&rig), "browser.search");
+    let controls = rig.send("ui.widgets", json!({"prefix": "edit."}));
+    for id in ["edit.cut", "edit.undo", "edit.redo"] {
+        let button = controls.as_array().unwrap().iter().find(|item| item["id"] == id).unwrap();
+        assert_ne!(button["hint"], false, "{id}");
+    }
+}
+
+#[test]
+fn tab_reaches_master_pitch_and_its_range_keys_keep_focus_on_the_dial() {
+    let mut rig = rig();
+    let pitch = |rig: &Rig| rig.app().session.project.master_pitch;
+    let none = Modifiers::NONE;
+    rig.send("ui.focus", json!({"id": "master.volume"}));
+    press(&mut rig, none, Key::Tab);
+    assert_eq!(at(&rig), "transport.masterPitch");
+    press(&mut rig, none, Key::Home);
+    assert_eq!(at(&rig), "transport.masterPitch");
+    assert_eq!(pitch(&rig), -loopcraft_project::MASTER_PITCH);
+    press(&mut rig, none, Key::End);
+    assert_eq!(at(&rig), "transport.masterPitch");
+    assert_eq!(pitch(&rig), loopcraft_project::MASTER_PITCH);
+    press(&mut rig, none, Key::Delete);
+    assert_eq!(pitch(&rig), 0.0);
+    press(&mut rig, Modifiers::ALT, Key::ArrowUp);
+    let fine = pitch(&rig);
+    press(&mut rig, none, Key::ArrowUp);
+    assert!(fine > 0.0 && fine < pitch(&rig) - fine, "Alt turns the dial by a smaller step");
+    assert_eq!(at(&rig), "transport.masterPitch");
+}
+
+#[test]
 fn deleting_a_focused_flag_removes_only_its_marker_and_leaves_the_initial_meter() {
     let mut rig = rig();
     rig.run("marker.add", json!({"tick": 192, "name": "Verse"}));
