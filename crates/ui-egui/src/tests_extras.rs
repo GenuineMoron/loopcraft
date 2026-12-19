@@ -89,7 +89,13 @@ fn favourites_are_starred_from_a_menu_or_the_star_and_kept_for_a_new_start() {
     let delay = rig.rect("browser.plugin.delay");
     rig.h.event(egui::Event::PointerMoved(delay.center()));
     rig.frames(3);
+    let starred = |rig: &Rig| {
+        let tree = rig.tree();
+        tree.find_key("browser.plugin.delay.star").into_iter().find_map(|node| tree.toggled_of(node))
+    };
+    assert_eq!(starred(&rig), Some(craft::behavior::Mixed::Same(false)));
     rig.click("browser.plugin.delay.star");
+    assert_eq!(starred(&rig), Some(craft::behavior::Mixed::Same(true)));
     assert_eq!(library::favorite_items(), ["browser.plugin.reverb", "browser.plugin.delay"]);
     drop(rig);
 

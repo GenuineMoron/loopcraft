@@ -160,9 +160,9 @@ fn row<'r>(node: &Node, favorite: bool, info: Option<&(String, String)>) -> List
         row = row.ink(RowInk::Muted);
     }
     if node.star().is_some() {
-        let face = TrailingFace::Icon(IconSpec::svg(Icon::Star.id()));
+        let face = TrailingFace::toggle(IconSpec::svg(Icon::Star.id()), favorite);
         row = if favorite {
-            row.trailing_part(STAR, face, "Take it out of the favourites").trailing_key(format!("{}.star", node.id)).trailing_tone(Tone::Accent)
+            row.trailing_part(STAR, face, "Take it out of the favourites").trailing_key(format!("{}.star", node.id))
         } else {
             row.trailing_part_revealed(STAR, face, "Star it: keep it in the Favourites tab").trailing_key(format!("{}.star", node.id))
         };
