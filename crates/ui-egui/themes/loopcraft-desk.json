@@ -56,7 +56,8 @@
     "data.playhead": "#bc4e12",
     "text.muted": "#545c6a",
     "text.normal": "#1b1f27",
-    "line.outline": "#acb3bf",
+    "line.control_edge": "#acb3bf",
+    "line.outline": "#b8bec9",
     "overlay.grid": "#bac0cb"
   },
   "dark": {
@@ -79,7 +80,8 @@
     "data.playhead": "#ff9654",
     "text.muted": "#969faf",
     "text.normal": "#e4e9f1",
-    "line.outline": "#4a5363",
+    "line.control_edge": "#384050",
+    "line.outline": "#404858",
     "overlay.grid": "#050609"
   },
   "high_contrast": {
@@ -93,6 +95,7 @@
       "surface.raised": "#eef1f5",
       "text.muted": "#3e4654",
       "text.normal": "#000000",
+      "line.control_edge": "#5c6474",
       "line.outline": "#5c6474",
       "overlay.grid": "#5c6474"
     },
@@ -106,6 +109,7 @@
       "surface.raised": "#14171d",
       "text.muted": "#c6cdd8",
       "text.normal": "#ffffff",
+      "line.control_edge": "#8a92a0",
       "line.outline": "#8a92a0",
       "overlay.grid": "#8a92a0"
     }
