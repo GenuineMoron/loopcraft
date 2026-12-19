@@ -7,23 +7,24 @@
 use std::sync::Arc;
 
 use craft::audio::ui::step_lane::{BeatGroups, StepCells, StepEdit, StepFace, StepLane, StepValue};
-use craft::behavior::{ColumnWidth, DropOperation, EditEvents, NavShape, Proposal, Roving, Sense};
+use craft::behavior::{ColumnWidth, DropOperation, EditEvents, IconId, NavShape, Proposal, Roving, Sense};
+use craft::theme::{Opacity, Rgba, over};
 use craft::ui::buttons::{Button, ButtonOutput, IconButton, ToggleButton};
 use craft::ui::choice::{GroupStyle, Switch, SwitchLook};
 use craft::ui::contract::{
     Bind, Common, Component, Container, ContainerProps, Cx, Entry, Gap, LeastWidth, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Trigger,
 };
-use craft::ui::display::{Divider, Lamp, Picture};
-use craft::ui::layout::GridFit;
+use craft::ui::display::{Divider, Elide, Lamp, Picture, Shade, Text};
+use craft::ui::layout::{CellAlign, GridFit};
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{ContentPainterCx, HAlign, PaintShape};
 use craft::ui::runtime::drag::{self, DragPreview, DropMark, DropTarget, DropZone};
-use craft::ui::runtime::env::{WheelScope, with_env};
+use craft::ui::runtime::env::{Env, WheelScope, with_env};
 use craft::ui::runtime::measure;
-use craft::ui::style::{DataColor, StyleCx};
+use craft::ui::style::{DataColor, StyleCx, TypeRole};
 use craft::ui::text::{NumberFace, NumberField};
 use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize};
 use egui::{CornerRadius, Pos2, Rect, Response, Ui, pos2, vec2};
@@ -44,6 +45,8 @@ const LENGTHS: [u32; 5] = [0, 1, 2, 4, 8];
 const MAX_STEPS: u32 = 64;
 /// Width of the channel name well in the sequencer. A rename never moves the beat columns.
 const CHANNEL_NAME: LeastWidth = LeastWidth::Points(112);
+/// Space between channels, shared with the tiled dock's height calculation.
+pub(super) const ROW_GAP: Gap = Gap::Stack;
 
 /// The row's lit steps as a bit mask, when its notes are steps: none longer than a step and no
 /// two in one cell, at any key and however late within the cell. `None` means melodic notes,
@@ -404,6 +407,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 // Only the rows in sight are built and described: the first row measures the height every row has,
                 // and a row wholly out of the visible region is left as that much room.
                 let mut row_height: Option<f32> = None;
+                let gap = ROW_GAP.points(ui);
                 for &i in &view.rows {
                     if let Some(ch) = view.project.channels.get(i) {
                         let (top, view_rect) = (ui.cursor().top(), ui.clip_rect());
@@ -423,7 +427,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                         );
                         acts.extend(row_acts);
                         if row_height.is_none() {
-                            row_height = Some((ui.cursor().top() - top).max(1.0));
+                            // allocate_space adds the row gap itself when skipping a channel.
+                            row_height = Some((ui.cursor().top() - top - gap).max(1.0));
                         }
                     }
                 }
@@ -518,6 +523,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
                         .range(0.0..=last as f64)
                         .step(1.0)
                         .floor_text("—")
+                        .look(craft::ui::text::FieldLook::Quiet)
                         .face(NumberFace::Readout)
                         .sizing(Sizing::Content)
                         .scrub_axis(craft::behavior::Axis::Y)
@@ -539,9 +545,8 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
             Lamp::new("Playing", if view.lit.contains(&ch.id) { 1.0 } else { 0.0 }).automation_key(id("playing")).show(ui);
 
             let on = view.selected.contains(&i);
-            let select = Button::new("Selected")
-                .painted("")
-                .tight()
+            let select = IconButton::new(IconId::new(if on { "check" } else { "square" }))
+                .label("Selected")
                 .selected(on)
                 .automation_key(id("select"))
                 .tooltip("Channel selector: click to select, Ctrl+click to add or take away, Shift+click up to here, right-click for all")
@@ -562,6 +567,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
                     let bools: Vec<bool> = (0..view.steps).map(|step| mask >> step & 1 == 1).collect();
                     // Unlabelled: its steps are "Step n" in the row's group.
                     let lane = StepLane::new("", StepCells::Toggles(&bools))
+                        .face(StepFace::InsetToggles)
                         .beats(view.beats)
                         .automation_key(format!("rack.{i}"))
                         .tooltip("Step: click or drag across to switch on, with the right button to switch off")
@@ -616,7 +622,10 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
     if measure::effect(ui.ctx(), "rack::row_drop") {
         let next = view.rows.iter().skip_while(|row| **row != i).nth(1).copied().unwrap_or(i + 1);
         let target = RowDrop { rect: shown.output.rect, channel: i, kind: ch.plugin.kind, next };
-        let (owner, zone) = (shown.output.id.with("drop"), DropZone::new(ui.layer_id(), target.rect));
+        // Each row takes half the gap on either side. Both halves insert at the same
+        // boundary, while the middle that replaces an instrument stays the visible row's.
+        let reach = target.rect.expand2(vec2(0.0, ROW_GAP.points(ui) / 2.0)).intersect(ui.clip_rect());
+        let (owner, zone) = (shown.output.id.with("drop"), DropZone::new(ui.layer_id(), reach));
         let payload = drag::zone_target::<DragPayload, _>(ui, owner, zone, &target);
         let moved = drag::zone_target::<RowMove, _>(ui, owner, zone, &target);
         acts.extend(payload.or(moved).map(|dropped| Act::Run(dropped.command, dropped.params)));
@@ -650,16 +659,21 @@ fn selection(view: &RackView, i: usize, select: &ButtonOutput) -> Option<Vec<usi
 /// the line shows (a `RowMove` drag that the rack's grid takes), and a right-click opens the row menu.
 fn channel_button(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
     let mut acts = Vec::new();
+    // Give Button the final opaque face so it can choose a contrasting label.
+    let surface = StyleCx::of_env(ui.ctx(), &Env::of(ui)).tokens.color.surface.control;
+    let tint = over(Rgba::from(widgets::srgba_of(ch.color)).faded(Opacity::SPAN), surface);
     let name = Button::new(format!("{}, channel {}", ch.name, i + 1))
         .painted(ch.name.clone())
         .sizing(Sizing::FillWidth)
         .align(HAlign::Start)
-        .tint(widgets::srgba_of(ch.color).into())
+        .tint(tint)
         .selected(view.channel == i)
         .drag_source(RowMove(i), DragPreview::Named(ch.name.clone().into()))
         .automation_key(format!("rack.{i}.name"))
-        .tooltip("Channel: click to open the instrument, drag up or down to move it, right-click for more")
-        .show(ui);
+        .tooltip("Channel: click to open the instrument, drag up or down to move it, right-click for more");
+    // The current channel and the multi-selection are independent.
+    let name = if view.channel == i { name.trailing_icon(Icon::Left.id()) } else { name };
+    let name = name.show(ui);
     if name.clicked() {
         acts.push(Act::Open { channel: i, id: ch.id });
     }
@@ -770,25 +784,33 @@ fn row_menu(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, menu: &str) ->
 /// The graph editor: what the bars edit, then a bar per step of the selected channel.
 fn graph(ui: &mut Ui, view: &RackView, graph_lead: ColumnWidth) -> Vec<Act> {
     // Both columns keep their width in the horizontal scroll, as the note preview does.
-    let grid = built_apart(|| Grid::of_columns(vec![graph_lead, ColumnWidth::Content]).fit(GridFit::Fixed).gap(Gap::None));
+    let grid = built_apart(|| Grid::of_columns(vec![graph_lead, ColumnWidth::Content]).fit(GridFit::Fixed).cells(CellAlign::Top).gap(Gap::None));
     let shown = grid.show(ui, |ui, _| {
         let mut acts = Vec::new();
         let kind = view.kind;
         // The entries stand for the kinds by their place in `Graph::ALL`.
         let current = Graph::ALL.iter().position(|g| *g == kind).unwrap_or(0);
         let entries: Vec<Entry<usize>> = Graph::ALL.iter().enumerate().map(|(n, g)| Entry::new(n, g.names().0).key(g.names().1)).collect();
-        let picked = Select::new("What the graph's bars edit", Bind::given(current), &entries).automation_key("rack.graph.kind").show(ui);
-        if let Some(g) = picked.events.committed().copied().filter(|n| *n != current).and_then(|n| Graph::ALL.get(n)) {
+        let channel = view.channel;
+        let selected = view.project.channels.get(channel);
+        let controls = built_apart(|| Stack::new().width(CHANNEL_NAME).gap(Gap::Tight)).show(ui, |ui, _| {
+            let picked = Select::new("What the graph's bars edit", Bind::given(current), &entries).automation_key("rack.graph.kind").show(ui);
+            if let Some(ch) = selected {
+                Text::new(ch.name.clone()).role(TypeRole::Caption).shade(Shade::Muted).elide(Elide::End).automation_key("rack.graph.channel").show(ui);
+            }
+            picked.events.committed().copied().filter(|n| *n != current)
+        });
+        if let Some(g) = controls.inner.flatten().and_then(|n| Graph::ALL.get(n)) {
             acts.push(Act::Graph(*g));
         }
-        let channel = view.channel;
-        let Some(ch) = view.project.channels.get(channel) else { return acts };
+        let Some(ch) = selected else { return acts };
         let notes = view.notes_of(ch.id);
         let values: Vec<Option<f64>> = (0..view.steps).map(|step| notes.iter().find(|n| n.start / STEP == step).map(|n| f64::from(kind.frac(n)))).collect();
         let face = if kind.bipolar() { StepFace::SignedBars } else { StepFace::Bars };
         let lane = StepLane::new(format!("{}, {}", ch.name, kind.names().0), StepCells::Values(&values))
             .beats(view.beats)
             .face(face)
+            .graph_wells()
             .value_range(0.0..=1.0)
             .automation_key("rack.graph.bars")
             .tooltip("Graph: click or drag across the bars to set each step's value")
@@ -913,7 +935,7 @@ struct RackGrid {
 
 impl RackGrid {
     fn new() -> Self {
-        RackGrid { common: Common::new(), props: ContainerProps::new().body_gap(Gap::None) }.label("Channel rack")
+        RackGrid { common: Common::new(), props: ContainerProps::new().body_gap(ROW_GAP) }.label("Channel rack")
     }
 }
 
@@ -1081,6 +1103,14 @@ mod tests {
         assert!((graph.left() - first.left()).abs() < 1.0, "the bars line up with the steps: graph {graph:?}, first step {first:?}");
         assert!(graph.top() >= rig.rect(&format!("rack.{next}.name")).bottom());
         assert!(graph.bottom() <= rig.rect("rack.add").top(), "the graph must clear the footer");
+        assert!(graph.height() > 2.0 * first.height(), "leave room for fine adjustments");
+        let caption = rig.rect("rack.graph.channel");
+        assert!(caption.top() >= rig.rect("rack.graph.kind").bottom() && caption.bottom() <= graph.bottom());
+        for i in [0, next] {
+            rig.click(&format!("rack.{i}.select"));
+            let name = &rig.app().session.project.channels[i].name;
+            assert_eq!(rig.value("rack.graph.channel").as_deref(), Some(name.as_str()));
+        }
     }
 
     #[test]
@@ -1093,6 +1123,8 @@ mod tests {
         let first = rig.rect("rack.0.step0");
         let second = rig.rect("rack.1.step0");
         assert_eq!(first.x_range(), second.x_range(), "beat columns align across short and long labels");
+        assert!(first.bottom() < second.top(), "a visible gap separates neighbouring step lanes");
+        assert!(rig.rect("rack.0.name").bottom() < rig.rect("rack.1.name").top(), "channel faces stay separate");
         let notes = rig.rect("rack.2.notes");
         assert_eq!(first.left(), notes.left(), "the piano roll preview starts on the same beat");
         assert_eq!(rig.rect("rack.0.step15").right(), notes.right(), "the preview spans the bar");

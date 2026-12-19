@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use craft::audio::ui::step_lane::StepLane;
 use craft::behavior::Axis;
 use craft::behavior::dock::{Action, Column, DockEdge, DockPlacement, DockSide, Group, Layout as DockLayout, Node, Permissions, SplitSize, Target, Workspace};
 use craft::ui::contract::{Bind, BodyCx, PlainData, SizeLimits, Tracked};
@@ -112,8 +113,9 @@ impl Desk {
         let style = StyleCx::of_env(ui.ctx(), &env);
         let row = style.tokens.size.control.md;
         // The graph is a separate row with space above it and before the fixed footer.
-        let extra = if graph { row + 2.0 * style.tokens.space.gap.stack } else { 0.0 };
-        let wanted = (rows as f32 + 2.0) * row + 2.0 * style.tokens.space.gap.section + extra;
+        let extra = if graph { StepLane::GRAPH_ROWS * row + 2.0 * style.tokens.space.gap.stack } else { 0.0 };
+        let between = rows.saturating_sub(1) as f32 * rack::ROW_GAP.points(ui);
+        let wanted = (rows as f32 + 2.0) * row + between + 2.0 * style.tokens.space.gap.section + extra;
         let share = (wanted / ui.max_rect().height().max(1.0)).min(MAX_RACK_SHARE);
         if share == previous {
             return;
