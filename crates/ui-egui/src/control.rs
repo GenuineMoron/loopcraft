@@ -242,6 +242,16 @@ fn driver_request<'a>(method: &'a str, params: &Value, host: &WindowHost) -> Res
 /// framework presses a node's place when the request names a fraction of it.
 fn by_own_action_or_at_centre(p: Value, host: &WindowHost) -> Value {
     let Ok(Some(target)) = NodeTarget::from_params(&p) else { return p };
+    // A numbered mixer fader includes its scale, which can put the centre outside the track.
+    // Press the moving cap unless the caller picked a particular place on the control.
+    if let NodeTarget::Key(key) = &target
+        && matches!(Reveal::of(key), Some(Reveal::Strip(_)))
+        && key.ends_with(".volume")
+        && p.get("fx").is_none()
+        && p.get("fy").is_none()
+    {
+        return pointer_at_node(with(p, "id", json!(format!("{key}.thumb"))));
+    }
     let action = if matches!(p.get("button").and_then(Value::as_str), Some("right" | "secondary")) { Declared::ContextMenu } else { Declared::Click };
     let declared = host.access_tree_view(WINDOW).is_some_and(|tree| resolve(&tree, &target, action).is_ok());
     if declared { p } else { pointer_at_node(p) }

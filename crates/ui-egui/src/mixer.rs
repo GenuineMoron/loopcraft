@@ -1126,6 +1126,19 @@ mod tests {
     }
 
     #[test]
+    fn a_click_by_fader_key_reaches_the_cap_beside_the_numbered_scale() {
+        let mut rig = rig();
+        rig.set_size(egui::vec2(1600.0, 900.0));
+        rig.run("mixer.layout", json!({"layout": "wide"}));
+        let volume = |rig: &Rig| rig.app().session.project.mixer[1].volume;
+        let unity = volume(&rig);
+        rig.run("mixer.set", json!({"insert": 1, "volume": 0.3}));
+        assert!(volume(&rig) < unity);
+        rig.double_click("mixer.1.volume");
+        assert_eq!(volume(&rig), unity);
+    }
+
+    #[test]
     fn a_compact_insert_keeps_the_stereo_meter_inside_its_strip_beside_the_fader() {
         let mut rig = rig();
         rig.run("mixer.layout", json!({"layout": "compact"}));
