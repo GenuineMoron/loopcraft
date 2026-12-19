@@ -28,7 +28,7 @@ use craft::ui::runtime::env::{Label, with_env};
 use craft::ui::runtime::measure;
 use craft::ui::style::DataColor;
 use craft::ui::text::TextField;
-use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize, SliderScale};
+use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize, SliderCapLook, SliderScale};
 use egui::{Pos2, Rect, Response, Ui};
 use loopcraft_engine::{MixerLayout, Session, presets, userpresets};
 use loopcraft_project::{EffectSlot, Project};
@@ -438,7 +438,18 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
         // In compact inserts the numbered scale would displace the right meter channel. The
         // fixed master keeps the scale in view even when the inserts scroll.
         let fader = if width == StripWidth::Narrow { fader } else { fader.marks(MARKS.to_vec()).thin_marks(THIN_MARKS.to_vec()) };
-        let out = fader.show(ui);
+        // Keep the master recognisable while the inserts scroll or another strip is selected.
+        let out = if i == 0 {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(SliderCapLook::AccentRidged);
+                },
+                |ui| fader.show(ui),
+            )
+        } else {
+            fader.show(ui)
+        };
         for (value, drag) in gesture::steps(&out.events, &id("volume")) {
             desk.exec("mixer.set", with_drag(json!({"insert": i, "volume": db_gain(value)}), drag));
         }
@@ -789,6 +800,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                     let key = format!("mixer.slot{s}");
                     let Some(fx) = ins.effects.get(s) else {
                         return ListRow::new(format!("Slot {}", s + 1))
+                            .layer(true)
                             .ink(RowInk::Muted)
                             .automation_key(key)
                             .tooltip("Empty slot: click to add an effect, or to paste the one copied")
@@ -809,11 +821,14 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                     let (mixes, ctx) = (&mixes, &ctx);
                     // A bypassed effect's name is dimmed.
                     ListRow::new(fx.plugin.kind.label())
+                        .layer(true)
                         .ink(if fx.enabled { RowInk::Normal } else { RowInk::Muted })
                         .automation_key(key.clone())
                         .tooltip("Effect: click to open, drag to reorder, right-click for presets and more")
                         .cells(icx.cells())
                         .state(icx.row.clone())
+                        // Lift occupied slots, including bypassed ones, above the empty rows.
+                        .striped(true)
                         .toggle(ToggleCell::new(ENABLED, ToggleFace::Lamp, ToggleState::of(fx.enabled), "Switch {row} on or off").key(format!("{key}.enabled")))
                         .trailing_field(dial, move |out| {
                             // The list's measuring run shows the row too; the dial it shows there is not the one on screen.

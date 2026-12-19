@@ -151,7 +151,7 @@ impl Desk {
             app.desk.layout = fresh.layout;
             app.desk.rack_share = fresh.rack_share;
         }
-        app.desk.fit_rack(ui, app.session.project.channels.len(), app.rack_graph);
+        app.desk.fit_rack(ui, rack::shown_count(&app.session), app.rack_graph);
         app.desk.room = Some(room);
         app.desk.front = None;
         app.desk.front_window = None;

@@ -122,10 +122,19 @@ impl Graph {
 
 /// The channels the rack shows, by index: all of them, or the ones in the group its filter names
 /// (a group that is gone shows them all).
-pub(crate) fn shown(session: &Session) -> Vec<usize> {
+fn shown_indices(session: &Session) -> impl Iterator<Item = usize> + '_ {
     let channels = &session.project.channels;
     let filter = session.view.rack.filter.as_deref().filter(|group| group.is_empty() || channels.iter().any(|c| c.group == *group));
-    channels.iter().enumerate().filter(|(_, c)| filter.is_none_or(|group| c.group == group)).map(|(i, _)| i).collect()
+    channels.iter().enumerate().filter(move |(_, c)| filter.is_none_or(|group| c.group == group)).map(|(i, _)| i)
+}
+
+pub(crate) fn shown(session: &Session) -> Vec<usize> {
+    shown_indices(session).collect()
+}
+
+/// The dock and header need only the count. The unfiltered rack needs no scan.
+pub(crate) fn shown_count(session: &Session) -> usize {
+    if session.view.rack.filter.is_none() { session.project.channels.len() } else { shown_indices(session).count() }
 }
 
 /// The most keys of a chord one arpeggio runs over, as the renderer has it.
@@ -264,7 +273,7 @@ pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
     let mut acts = Vec::new();
     // (How many of the channels it shows, when not all, is in its tooltip.)
-    let count = shown(&app.session).len();
+    let count = shown_count(&app.session);
     let hint = if count < project.channels.len() {
         format!("Channel group: the channels the rack shows ({count} of {} channels)", project.channels.len())
     } else {
@@ -542,7 +551,11 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
             let name = built_apart(|| Stack::new().width(CHANNEL_NAME)).show(ui, |ui, _| channel_button(ui, view, i, ch));
             acts.extend(name.inner.unwrap_or_default());
             // The level is reported to assistive technology, but only playback can change it.
-            Lamp::new("Playing", if view.lit.contains(&ch.id) { 1.0 } else { 0.0 }).automation_key(id("playing")).show(ui);
+            Lamp::new("Playing", if view.lit.contains(&ch.id) { 1.0 } else { 0.0 })
+                .tone(craft::theme::variant::Tone::Accent)
+                .dot()
+                .automation_key(id("playing"))
+                .show(ui);
 
             let on = view.selected.contains(&i);
             let select = IconButton::new(IconId::new(if on { "check" } else { "square" }))
@@ -833,7 +846,13 @@ fn graph(ui: &mut Ui, view: &RackView, graph_lead: ColumnWidth) -> Vec<Act> {
 /// The footer: the button that adds a channel, with its menu of instruments, built in and installed
 /// (the menu scrolls when they are more than the window has room for).
 fn footer(ui: &mut Ui) -> Vec<Act> {
-    let add = IconButton::new(Icon::Plus.id()).label("Add a channel").tooltip("Add a channel").automation_key("rack.add").show(ui);
+    let add = Button::new("Add a channel")
+        .icon(Icon::Plus.id())
+        .tight()
+        .sizing(Sizing::RoleWidthAtMost(CHANNEL_NAME))
+        .tooltip("Add a channel")
+        .automation_key("rack.add")
+        .show(ui);
     let menu = Menu::new("Add a channel").automation_key("rack.add.menu").opened_by(&add.response, Trigger::Press).show(ui, |ui, _| {
         let mut act = None;
         for k in loopcraft_engine::workspace::visible_kinds().iter().filter(|k| k.is_generator()) {
@@ -1118,6 +1137,43 @@ mod tests {
             let name = &rig.app().session.project.channels[i].name;
             assert_eq!(rig.value("rack.graph.channel").as_deref(), Some(name.as_str()));
         }
+    }
+
+    #[test]
+    fn the_tiled_rack_follows_its_filter_until_the_split_is_dragged() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("channel.group", json!({"channels": [0], "group": "Drums"}));
+        let filter = |rig: &mut Rig, params| {
+            rig.run("channel.filter", params);
+            rig.frames(3);
+            rig.rect("mixer.0.select").top()
+        };
+        let all = rig.rect("mixer.0.select").top();
+        let drums = filter(&mut rig, json!({"group": "Drums"}));
+        assert!(rig.rect("rack.0.name").bottom() <= rig.rect("rack.add").top());
+        let unsorted = filter(&mut rig, json!({"group": ""}));
+        assert!(drums < unsorted && unsorted < all, "only visible rows take space above the mixer");
+        assert!((filter(&mut rig, json!({})) - all).abs() < 1.0, "clearing the filter restores the original split");
+
+        let tree = rig.tree();
+        let footer = rig.rect("rack.add");
+        let divider = tree
+            .with_role(Role::SPLITTER)
+            .into_iter()
+            .filter_map(|node| tree.bounds_of(node))
+            .find(|rect| {
+                rect.width() > rect.height()
+                    && rect.contains(pos2(footer.center().x, rect.center().y))
+                    && rect.center().y > footer.bottom()
+                    && rect.center().y < all
+            })
+            .expect("the horizontal splitter between the rack footer and the mixer")
+            .center();
+        rig.drag(divider, divider + vec2(0.0, footer.height() * 2.0));
+        rig.frames(3);
+        let manual = rig.rect("mixer.0.select").top();
+        assert!(manual > all, "dragging the splitter made the rack taller");
+        assert!((filter(&mut rig, json!({"group": "Drums"})) - manual).abs() < 1.0, "filtering respects a manual resize");
     }
 
     #[test]
