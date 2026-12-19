@@ -370,7 +370,7 @@ fn dial(ui: &mut Ui, key: &str, name: &str, at: f32, default: f32, shown: &str, 
             .range(0.0..=1.0)
             .step(0.001)
             .drag(DialDrag::Relative)
-            .sweep(270.0)
+            .sweep(135.0)
             .fill(DialFill::FromStart)
             .value_text(shown.to_owned())
             .automation_key(key.to_owned())

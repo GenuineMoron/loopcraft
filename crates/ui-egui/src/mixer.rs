@@ -26,6 +26,7 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::drag::{self, DropMark, DropTarget, DropZone};
 use craft::ui::runtime::env::{Label, with_env};
 use craft::ui::runtime::measure;
+use craft::ui::style::DataColor;
 use craft::ui::text::TextField;
 use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize, SliderScale};
 use egui::{Pos2, Rect, Response, Ui};
@@ -304,7 +305,8 @@ fn strips(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>) -> bool {
     // The strips are one spatial group (L-234): Left and Right go to the same control of the strip beside, while a
     // fader keeps Up and Down.
     widgets::built_apart(|| Row::new().sizing(Sizing::Fill).gap(Gap::None).roving(Roving::new(NavShape::Spatial))).show(ui, |ui, _| {
-        let mut row = StripRow::new("Mixer").automation_key("mixer").fixed(1).routes(routes_of(desk.project, desk.selected));
+        let mut row =
+            StripRow::new("Mixer").automation_key("mixer").fixed(1).strip_width(strip_width(desk.layout, false)).routes(routes_of(desk.project, desk.selected));
         if let Some(selected) = reveal {
             row = row.reveal(strip_id(selected));
         }
@@ -344,6 +346,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
     let (muted, pan, stereo, volume) = (ins.muted, ins.pan, ins.width, ins.volume);
 
     let head_number = number.clone();
+    let track_color = DataColor::new(widgets::srgba_of(ins.color).into());
     let selected = desk.selected == i;
     let switches = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
         let out = Switch::new(Bind::given(audible))
@@ -372,7 +375,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
                     .range(-1.0..=1.0)
                     .step(0.01)
                     .drag(DialDrag::Relative)
-                    .sweep(270.0)
+                    .sweep(135.0)
                     .fill(DialFill::FromCentre)
                     .label("Panning")
                     .value_text(pan_reading(pan))
@@ -402,7 +405,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
                     .range(0.0..=2.0)
                     .step(0.01)
                     .drag(DialDrag::Relative)
-                    .sweep(270.0)
+                    .sweep(135.0)
                     .fill(DialFill::FromCentre)
                     .label("Stereo width")
                     .value_text(format!("{:.1}%", stereo * 100.0))
@@ -479,8 +482,9 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
             .selected(desk.selected == i)
             // The track's number on a cap, lit in the accent on the selected track.
             .head(move |ui, _| {
-                let look = if selected { Variant::look(Emphasis::Solid, Tone::Accent) } else { Variant::look(Emphasis::Filled, Tone::Neutral) };
-                Badge::new(head_number.clone()).shape(BadgeShape::Tag).variant(look).show(ui);
+                let cap = Badge::new(head_number.clone()).shape(BadgeShape::Tag).sizing(Sizing::FillWidth);
+                let cap = if selected { cap.variant(Variant::look(Emphasis::Solid, Tone::Accent)) } else { cap.tint(track_color) };
+                cap.show(ui);
             })
             .switches(switches)
             .pan(pan_region)
@@ -658,7 +662,7 @@ fn send(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
                     .range(0.0..=1.0)
                     .step(0.01)
                     .drag(DialDrag::Relative)
-                    .sweep(270.0)
+                    .sweep(135.0)
                     .fill(DialFill::FromStart)
                     .label(format!("{kind} from {name}"))
                     .tooltip(format!("{kind} from {name}: click to connect, drag for the level, down to zero to disconnect, right-click for routing"))
@@ -795,7 +799,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                         .range(0.0..=1.0)
                         .step(0.01)
                         .drag(DialDrag::Relative)
-                        .sweep(270.0)
+                        .sweep(135.0)
                         .fill(DialFill::FromStart)
                         .label("Effect mix")
                         .tooltip(format!("Effect mix: {:.0}% of the signal goes through the effect", fx.mix * 100.0))
@@ -968,6 +972,21 @@ mod tests {
         let mut session = Session::default();
         session.view.browser = false;
         Rig::with(session, 1.0 / 60.0)
+    }
+
+    #[test]
+    fn selecting_a_visible_insert_keeps_the_strips_beside_it_in_view() {
+        let mut rig = rig();
+        rig.set_size(egui::vec2(1600.0, 900.0));
+        rig.run("mixer.layout", json!({"layout": "compact"}));
+        rig.run("mixer.select", json!({"insert": 1}));
+        rig.frames(4);
+        let before = rig.rect("mixer.1.select");
+        let third = rig.rect("mixer.3.select");
+        assert!(rig.rect("mixer.scroll").x_range().contains(third.right()));
+        rig.run("mixer.select", json!({"insert": 3}));
+        rig.frames(4);
+        assert_eq!(rig.rect("mixer.1.select"), before, "selecting a visible strip must not move its neighbours");
     }
 
     #[test]
