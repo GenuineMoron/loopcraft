@@ -3,8 +3,10 @@
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{CollectionEvent, ColumnSpec, Props as _, Show as _, ShowCollection as _, ToggleColumn};
+use craft::ui::contract::{CollectionEvent, ColumnKind, ColumnSpec, Gap, Props as _, Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn};
 use craft::ui::display::Text;
+use craft::ui::layout::CellAlign;
+use craft::ui::layout_components::{Grid, Stack};
 use craft::ui::list::{List, ListRow, ToggleCell, ToggleFace, ToggleState};
 use craft::ui::runtime::env::Label;
 use egui::Ui;
@@ -61,18 +63,24 @@ impl ItemSource<usize> for Lines {
 /// Options ▸ Manage plugins: every instrument and effect with a star (listed first) and a lamp (lit while it is on
 /// offer in the pickers, the browser and the menus), the folders of one's own, and the look for installed plugins.
 pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
-    built_ins(app, ui);
-    installed(app, ui);
-    folders(app, ui);
-    scan(app, ui);
+    // Keep the scan controls with the installed catalogue, in reach even with a long built-in list.
+    static COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(3.0), ColumnWidth::fill(4.0)];
+    Grid::new(&COLUMNS).fill_width().gap(Gap::Section).cells(CellAlign::Top).show(ui, |ui, _| {
+        built_ins(app, ui);
+        Stack::new().fill_width().show(ui, |ui, _| {
+            installed(app, ui);
+            folders(app, ui);
+            scan(app, ui);
+        });
+    });
 }
 
 /// The list of one section: a star column, the name and a lamp column for "on offer", each header with its long name.
 fn list<'a>(label: &'static str, name_header: &'static str, name_tip: &'static str, offer_tip: &'static str) -> List<'a, usize> {
-    List::<usize>::new(label).natural_height(true).columns(vec![
+    List::<usize>::new(label).max_rows(10).columns(vec![
         ColumnSpec::toggle(FAVORITE, Label::Empty, ToggleColumn::sweepable()).icon(IconId::new("star")).tip("Starred plugins are listed first"),
         ColumnSpec::new(NAME, name_header, ColumnWidth::fill(1.0)).tip(name_tip),
-        ColumnSpec::toggle(SHOWN, "on offer", ToggleColumn::sweepable()).tip(offer_tip),
+        ColumnSpec::new(SHOWN, "on offer", ColumnWidth::Controls(2.5)).kind(ColumnKind::Toggle(ToggleColumn::sweepable())).tip(offer_tip),
     ])
 }
 
@@ -86,6 +94,7 @@ fn row<'a>(line: &Line, icx: &craft::ui::contract::ItemCx<'_, '_, usize>) -> Lis
         .toggle(
             ToggleCell::new(FAVORITE, star, ToggleState::of(line.favorite), "List this plugin first")
                 .key(format!("{}.favorite", line.key))
+                .always_visible()
                 .on_tone(Tone::Accent),
         )
         .toggle(
@@ -218,5 +227,19 @@ fn scan(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     if rescan {
         app.exec("plugin.rescan", json!({}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn plugin_scan_controls_open_beside_the_built_in_list_and_inside_the_window() {
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 0.25);
+        rig.run("options.plugins", serde_json::json!({"open": true}));
+        rig.frames(4);
+        let window = rig.rect("workspace.plugins");
+        let list = rig.rect("plugins.list");
+        let rescan = rig.rect("plugins.rescan");
+        assert!(window.contains_rect(rescan) && list.right() <= rescan.left(), "{window:?} {list:?} {rescan:?}");
     }
 }

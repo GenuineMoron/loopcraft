@@ -1,6 +1,8 @@
 {
   "all": {
+    "size.dialog.table": 684,
     "size.dock.column": 245,
+    "size.length.strip_narrow": 40,
     "size.popup_min": 96
   }
 }

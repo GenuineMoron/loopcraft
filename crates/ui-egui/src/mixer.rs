@@ -234,7 +234,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // The ask stays through a sizing run, which registers no reveal: the real run asks the strip row.
     let sizing = ui.is_sizing_pass();
     let reveal = if sizing { app.mixer.reveal } else { app.mixer.reveal.take() };
-    let reveal = reveal.or_else(|| (app.mixer.shown != Some((selected, layout))).then_some(selected));
+    // The master is fixed. When a project opens on it, reveal the first scrolling insert
+    // instead of leaving the row at the previous project's selection.
+    let target = if selected == 0 && project.mixer.len() > 1 { 1 } else { selected };
+    let reveal = reveal.or_else(|| (app.mixer.shown != Some((selected, layout))).then_some(target));
     let mut search = std::mem::take(&mut app.mixer.search);
     let acts = RefCell::new(Vec::new());
     let desk = Desk { project: &project, selected, channel: app.session.channel, held: &app.mixer.held, meters: &app.meters, layout, acts: &acts };
@@ -424,14 +427,15 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
         }
     };
     let fader = |ui: &mut Ui| {
-        let out = Fader::new("Volume", Bind::given(gain_db(volume)), FLOOR_DB..=top_db())
+        let fader = Fader::new("Volume", Bind::given(gain_db(volume)), FLOOR_DB..=top_db())
             .automation_key(id("volume"))
             .scale(SliderScale::custom(db_position, db_at))
-            .marks(MARKS.to_vec())
-            .thin_marks(THIN_MARKS.to_vec())
             .floor_text(Label::from("-∞"))
-            .reset(0.0)
-            .show(ui);
+            .reset(0.0);
+        // In compact inserts the numbered scale would displace the right meter channel. The
+        // fixed master keeps the scale in view even when the inserts scroll.
+        let fader = if width == StripWidth::Narrow { fader } else { fader.marks(MARKS.to_vec()).thin_marks(THIN_MARKS.to_vec()) };
+        let out = fader.show(ui);
         for (value, drag) in gesture::steps(&out.events, &id("volume")) {
             desk.exec("mixer.set", with_drag(json!({"insert": i, "volume": db_gain(value)}), drag));
         }
@@ -453,7 +457,12 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
                 overrides.values.set(MeterLook::Desk);
             },
             |ui| {
-                MeterBridge::new("Level", &levels).range(-48.0..=6.0).zones(MeterZones::new(WARN_DB, 0.0)).show(ui);
+                MeterBridge::new("Level", &levels)
+                    .automation_key(id("meter"))
+                    .tooltip("Left and right channel levels in dB")
+                    .range(-48.0..=6.0)
+                    .zones(MeterZones::new(WARN_DB, 0.0))
+                    .show(ui);
             },
         );
     };
@@ -978,6 +987,19 @@ mod tests {
     }
 
     #[test]
+    fn a_new_template_shows_the_first_insert_after_scrolling_to_the_last() {
+        let mut rig = rig();
+        rig.run("mixer.layout", json!({"layout":"large"}));
+        let last = rig.app().session.project.mixer.len() - 1;
+        rig.run("mixer.select", json!({"insert": last}));
+        rig.frames(4);
+        assert!(!rig.has("mixer.1.select"));
+        rig.run("file.newFromTemplate", json!({"template": "basic"}));
+        rig.frames(4);
+        assert!(rig.rect("mixer.scroll").x_range().contains(rig.rect("mixer.1.select").center().x));
+    }
+
+    #[test]
     fn strips_hold_peaks_solo_alone_scroll_beside_the_master_and_change_width() {
         let mut rig = rig();
         // A peak is held until its readout is clicked, however the meter falls. (There is a meter
@@ -1043,6 +1065,18 @@ mod tests {
         rig.run("file.open", json!({"path": path}));
         assert_eq!(rig.value(id), Some(format!("{:.1}%", width * 100.0)));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_compact_insert_keeps_the_stereo_meter_inside_its_strip_beside_the_fader() {
+        let mut rig = rig();
+        rig.run("mixer.layout", json!({"layout": "compact"}));
+        rig.run("mixer.select", json!({"insert": 1}));
+        rig.frames(4);
+        let strip = rig.rect("mixer.1.select");
+        let fader = rig.rect("mixer.1.volume");
+        let meter = rig.rect("mixer.1.meter");
+        assert!(fader.right() <= meter.left() && meter.right() <= strip.right(), "{fader:?} and {meter:?} under {strip:?}");
     }
 
     #[test]

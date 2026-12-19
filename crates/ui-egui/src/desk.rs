@@ -426,7 +426,8 @@ fn hint_line(app: &LoopcraftApp, ctx: &egui::Context) -> (String, HintInk) {
     } else if !lead.is_empty() {
         (lead.to_string(), HintInk::Tone(Tone::Accent))
     } else if let Some(hovered) = craft::ui::contract::tooltip::hovered_hint(ctx) {
-        (hovered.to_string(), HintInk::Shade(Shade::Normal))
+        // The toolbar has one line. Keep the details after a tooltip heading visible here too.
+        (hovered.lines().collect::<Vec<_>>().join(" "), HintInk::Shade(Shade::Normal))
     } else {
         let secs = app.session.secs_at(app.transport.tick);
         let time = format!("{}:{:02}:{:02}", (secs / 60.0) as u32, (secs % 60.0) as u32, (secs.fract() * 100.0) as u32);

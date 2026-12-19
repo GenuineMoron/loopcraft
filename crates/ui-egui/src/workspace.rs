@@ -118,6 +118,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         };
         let mut open = true;
         let window_shown = widgets::tool_window(key, title, &mut open).first_place(middle, Align2::CENTER_CENTER);
+        let window_shown = if window == Window::Plugins { window_shown.least_width(LeastWidth::TableDialog) } else { window_shown };
         let shown = window_shown.show(ui, |ui, _| match window {
             Window::Files => file_settings::body(app, ui),
             Window::Plugins => plugin_manage::body(app, ui),
