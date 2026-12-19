@@ -25,9 +25,9 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout::{CellAlign, empty_cell};
 use craft::ui::layout_components::{Grid, Row, Stack};
-use craft::ui::pickers::{Select, SelectLook};
-use craft::ui::runtime::env::{Env, Label, RootEnv, system_text_scale};
-use craft::ui::style::{StyleCx, SurfaceKind};
+use craft::ui::pickers::Select;
+use craft::ui::runtime::env::{Label, RootEnv, system_text_scale};
+use craft::ui::style::SurfaceKind;
 use craft::ui::text::{NumberFace, NumberField};
 use egui::Ui;
 use loopcraft_engine::prefs::{self, Tab};
@@ -260,9 +260,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
         .show(ui)
         .value()
         .copied();
-    // The page sits below its tabs. Separate it from the wells inside it by fill alone,
-    // keeping a distinct edge on the panel when high contrast is active.
-    let page = if StyleCx::of_env(ui.ctx(), &Env::of(ui)).contrast() == Contrast::High { SurfaceKind::Sunken } else { SurfaceKind::Canvas };
+    let page = crate::widgets::form_surface(ui);
     Stack::new().fill().surface(page).pad(Pad::Regular).label(caption(tab)).show(ui, |ui, _| {
         let current = json!(app.session.prefs());
         // A form page's labels stand in one column at the start, with no colon, and each control fills the rest.
@@ -310,19 +308,13 @@ fn entries(options: &[(String, Value)]) -> Vec<Entry<Value>> {
     options.iter().enumerate().map(|(n, (name, value))| Entry::new(value.clone(), name.clone()).key(n.to_string())).collect()
 }
 
-/// Set choices apart from the sunken page. High contrast keeps the field's visible edge,
-/// including when the operating system requested it.
-fn select_look(ui: &Ui) -> SelectLook {
-    if StyleCx::of_env(ui.ctx(), &Env::of(ui)).contrast() == Contrast::High { SelectLook::Field } else { SelectLook::Filled }
-}
-
 /// A drop-down that shows which of `options` is `value`; the one picked from it. A device that is
 /// saved but not plugged in keeps its name on show.
 fn select(ui: &mut Ui, id: &str, caption: &'static str, value: &Value, options: &[(String, Value)], hint: &'static str) -> Option<Value> {
     let entries = entries(options);
     let saved = value.as_str().unwrap_or("?");
     Select::new(caption, Bind::given(value.clone()), &entries)
-        .look(select_look(ui))
+        .look(crate::widgets::form_choice(ui))
         .unlisted_label(Label::from(format!("{saved} (not connected)")))
         .tooltip(hint)
         .automation_key(id.to_owned())
@@ -739,7 +731,7 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
                         let hint =
                             "How hard this keyboard's notes play: Soft makes light touches louder, Hard asks for a firmer strike, Fixed plays every note alike";
                         let curve = Select::new("Velocity curve", Bind::given(json!(velocity.curve)), &choices)
-                            .look(select_look(ui))
+                            .look(crate::widgets::form_choice(ui))
                             .sizing(Sizing::Content)
                             .tooltip(hint)
                             .automation_key(format!("settings.midi.{n}.curve"))

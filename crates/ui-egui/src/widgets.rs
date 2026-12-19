@@ -3,18 +3,29 @@
 //! Add menus offer, an editor's own snap picker, and the one way a tool window is configured.
 
 use craft::color_ui::ui::SwatchPalette;
-use craft::theme::{Rgba, Srgba};
+use craft::theme::{Contrast, Rgba, Srgba};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
-use craft::ui::pickers::Select;
-use craft::ui::runtime::env::Label;
+use craft::ui::pickers::{Select, SelectLook};
+use craft::ui::runtime::env::{Env, Label};
 use craft::ui::runtime::focus::Initial;
+use craft::ui::style::{StyleCx, SurfaceKind};
 use egui::Ui;
 use loopcraft_engine::views::Snap;
 use loopcraft_project::Rgb;
 use serde_json::{Value, json};
+
+/// Separate a form from its wells by fill. Keep the enclosing edge when high contrast is on.
+pub(crate) fn form_surface(ui: &Ui) -> SurfaceKind {
+    if StyleCx::of_env(ui.ctx(), &Env::of(ui)).contrast() == Contrast::High { SurfaceKind::Sunken } else { SurfaceKind::Canvas }
+}
+
+/// The choice face in a form. High contrast also covers the system preference.
+pub(crate) fn form_choice(ui: &Ui) -> SelectLook {
+    if StyleCx::of_env(ui.ctx(), &Env::of(ui)).contrast() == Contrast::High { SelectLook::Field } else { SelectLook::Filled }
+}
 
 /// A menu label as the item part of its automation id: `Rotate left` → `rotateLeft`.
 pub fn menu_id(label: &str) -> String {

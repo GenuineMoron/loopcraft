@@ -9,13 +9,12 @@ use std::fmt::Display;
 
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Segmented, SegmentedLook, Switch, SwitchLook};
-use craft::ui::contract::{Bind, BodyCx, Entry, LabelScheme, LeastWidth, Pad, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
-use craft::ui::display::{Shade, Text};
+use craft::ui::contract::{Bind, BodyCx, Entry, Gap, LabelScheme, LeastWidth, Pad, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::pickers::Select;
 use craft::ui::sections::{DialogRole, FooterButton};
-use craft::ui::style::SurfaceKind;
 use craft::ui::text::TextField;
 use egui::Ui;
 use loopcraft_engine::composer::{self, Harmony, PROGRESSIONS, RiffParams};
@@ -24,7 +23,7 @@ use serde_json::json;
 
 use crate::LoopcraftApp;
 use crate::piano::{NOTE_NAMES, title};
-use crate::widgets::tool_window;
+use crate::widgets::{form_choice, form_surface, tool_window};
 
 /// Longest progression typed.
 const MAX_TYPED: usize = 96;
@@ -72,9 +71,9 @@ fn form(name: &'static str) -> FieldGroup {
     FieldGroup::new(name).labels(LabelScheme::Inspector).sizing(Sizing::RoleWidthAtMost(LeastWidth::Dialog))
 }
 
-/// The sunken inset a generator's settings stand in, over the window's footer.
+/// The inset a generator's settings stand in, over the window's footer.
 fn inset(ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
-    Stack::new().surface(SurfaceKind::Sunken).pad(Pad::Control).show(ui, |ui, _| body(ui));
+    Stack::new().surface(form_surface(ui)).pad(Pad::Control).show(ui, |ui, _| body(ui));
 }
 
 /// A section's heading. With `dice` (a key and a hint) it has a button that throws them:
@@ -144,7 +143,11 @@ fn choose(
 ) -> Option<usize> {
     let mut at = current.unwrap_or(usize::MAX);
     let before = at;
-    let field = Select::new(caption, Bind::bound(&mut at), &entries).unlisted_label(unlisted).automation_key(format!("{prefix}.{key}")).tooltip(hint);
+    let field = Select::new(caption, Bind::bound(&mut at), &entries)
+        .look(form_choice(ui))
+        .unlisted_label(unlisted)
+        .automation_key(format!("{prefix}.{key}"))
+        .tooltip(hint);
     cx.labelled(ui, key, caption.into(), SideLabel::new(), field);
     (at != before).then_some(at)
 }
@@ -277,9 +280,10 @@ fn riff(app: &mut LoopcraftApp, ui: &mut Ui) {
         .buttons(buttons(("Accept", "Keep the riff: one step to undo"), ("Cancel", "Take the riff back out and close")))
         .show(ui, |ui, _| {
             inset(ui, |ui| {
-                Row::new().show(ui, |ui, _| {
+                Row::new().gap(Gap::Item).show(ui, |ui, _| {
                     let RiffParams { harmony: h, seed, .. } = &mut p;
                     form("Progression").show(ui, |ui, cx| harmony(ui, cx, "riff", h, Some(&mut *seed)));
+                    Divider::vertical().show(ui);
                     form("Riff").show(ui, |ui, cx| riff_rows(ui, cx, &mut p));
                 });
             });
