@@ -50,9 +50,9 @@ mod tracks;
 /// the focus is inside it.
 pub(crate) const SCOPE: CommandScope = CommandScope::new("playlist");
 
-/// The track headers' width, in control heights: a long track name elides in it instead of
-/// widening the column.
-const HEADER_CONTROLS: f32 = 4.0;
+/// Reserve the colour strip and a full row of Lock, More, Arm and Mute, even before
+/// the first track is locked. The ruler must stay over the same time when Lock appears.
+const HEADER_CONTROLS: f32 = 4.25;
 
 /// The points a tick of song is drawn across in a new playlist.
 const ZOOM_AT_START: f64 = 0.165;
@@ -1079,6 +1079,16 @@ mod tests {
         let name = on_screen(&rig, "playlist.track0.name").center();
         rig.pick(name, "playlist.track0.menu", "mixer.none");
         assert_eq!(insert(&rig), None);
+    }
+
+    #[test]
+    fn locking_the_first_track_keeps_the_playlist_time_axis_in_place() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        let origin = on_screen(&rig, "playlist.grid").left();
+        rig.run("playlist.track", json!({"track": 0, "locked": true}));
+        rig.frames(3);
+        assert!(rig.app().session.project.tracks[0].locked);
+        assert_eq!(on_screen(&rig, "playlist.grid").left(), origin);
     }
 
     /// The clipboard keys inside the playlist's scope, and the selection that rides out a drag of
