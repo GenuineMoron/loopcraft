@@ -2,9 +2,10 @@
 //! (the project's, and under a tempo automation clip that clip's curve) with the tempo and the
 //! signature at the playhead beside it, and every change of time signature as a flag. Drag a flag
 //! to move the change by bars, double-click it to type another signature, right-click it to
-//! delete it; right-click the lane to add a signature or a tempo change there, or to open the
-//! tempo curve in the automation editor. Everything it does is a command (`marker.signature`,
-//! `marker.set`, `marker.remove`, `playlist.tempoChange`, `playlist.editTempo`).
+//! delete it; right-click the lane to add a signature or a tempo change there, to put the time
+//! selection in a signature, or to open the tempo curve in the automation editor. Everything it
+//! does is a command (`marker.signature`, `playlist.timeSignature`, `marker.set`, `marker.remove`,
+//! `playlist.tempoChange`, `playlist.editTempo`).
 
 use egui::{Align2, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use loopcraft_engine::tempolane::tempo_at;
@@ -71,6 +72,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars:
         if widgets::menu_item(app, ui, "playlist.tempo.menu", "signature", "Add signature change here…", true) {
             let s = bars.at(at);
             app.ask("Time signature", &format!("{}/{}", s.beats, s.unit), "marker.signature", json!({"tick": at}));
+        }
+        // The song after the time selection keeps its signature.
+        let time = app.session.view.arrange.time;
+        if widgets::menu_item(app, ui, "playlist.tempo.menu", "selection", "Set signature of selection…", time.is_some())
+            && let Some((start, end)) = time
+        {
+            let s = bars.at(start);
+            app.ask("Time signature", &format!("{}/{}", s.beats, s.unit), "playlist.timeSignature", json!({"start": start, "end": end}));
         }
         if widgets::menu_item(app, ui, "playlist.tempo.menu", "tempo", "Add tempo change here", true) {
             // On the beat it was opened in.
@@ -228,5 +237,25 @@ mod tests {
         rig.run("marker.signature", json!({"bar": 3, "name": "5/4"}));
         rig.click("playlist.tempoLane");
         assert!(!rig.has("playlist.tempo") && rig.has("playlist.marker0"));
+    }
+
+    #[test]
+    fn the_lane_puts_the_time_selection_in_a_signature() {
+        crate::rig::scratch_data();
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.view.arrange.tempo_lane = true;
+        session.execute("playlist.addClip", &json!({"start": 0, "len": 3072})).unwrap();
+        session.execute("marker.signature", &json!({"tick": 768, "numerator": 3})).unwrap();
+        let mut rig = Rig::with(session, 0.25);
+        let at = rig.rect("playlist.tempo").center();
+        rig.run("playlist.selectTime", json!({"start": 1056, "end": 2208}));
+        rig.pick(at, "playlist.tempo.menu", "selection");
+        assert_eq!(rig.app().prompt.as_ref().map(|prompt| prompt.text.as_str()), Some("3/4"));
+        rig.text("4/4");
+        rig.key("Enter");
+        let markers = &rig.app().session.project.markers;
+        let signatures: Vec<_> = markers.iter().map(|m| (m.tick, m.name.as_str())).collect();
+        assert_eq!(signatures, [(768, "3/4"), (1056, "4/4"), (2208, "3/4")]);
     }
 }
