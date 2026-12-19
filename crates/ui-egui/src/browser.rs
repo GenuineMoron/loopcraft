@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
-use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
+use craft::behavior::{ColumnWidth, DisplayOrder, ItemSource, Selection, SelectionChange};
 use craft::i18n::{TimePrecision, utc_stamp};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
@@ -27,7 +27,7 @@ use craft::ui::contract::{
 use craft::ui::display::Text;
 use craft::ui::docking::PanelSpec;
 use craft::ui::form::{Field, FieldGroup};
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::list::{List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
@@ -289,7 +289,10 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
     let mut picked: Option<Option<String>> = None;
     let mut typed = Typed::default();
     let mut reveal = false;
-    let _ = Row::new().show(ui, |ui, _| {
+    // At the column's least width the search and its actions need a line of their own.
+    // Let the grid stack the two cells when their measured minimums no longer fit.
+    const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
+    let _ = Grid::new(&COLUMNS).sizing(Sizing::FillWidth).show(ui, |ui, _| {
         let opener = Button::new("TAGS")
             .popup(PopupKind::Menu)
             .selected(!filter.is_empty())
@@ -313,32 +316,34 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
         if let Some(chosen) = shown.inner.flatten() {
             picked = Some(chosen);
         }
-        // Use the search field's clear button. Escape also leaves the field so the typing
-        // keyboard works again. The host clears the committed query below.
-        let mut field = TextField::search("Search", bind_tracked!(app.browser.query))
-            .keeps_on_escape()
-            .look(craft::ui::text::FieldLook::Quiet)
-            .placeholder("Search…")
-            .up_down_reports()
-            .submits()
-            .sizing(Sizing::Fill)
-            .tooltip("Search the project, the plugins and your folders")
-            .automation_key("browser.search");
-        if focus {
-            field = field.request_focus(FocusRequest::Take);
-        }
-        let edit = field.show(ui);
-        typed = Typed { up_down: edit.up_down, submitted: edit.submitted, escaped: edit.escaped };
-        // The Find key is Tools ▸ Browser find: its tooltip shows the command's shortcut.
-        let _ = IconButton::command(Icon::Search.id(), "tools.browserFind").label("Search").automation_key("browser.find").show(ui);
-        if file_system {
-            let key = IconButton::new(Icon::Folder.id())
-                .label("Show the selected file or folder in the file manager")
-                .tooltip("Show the selected file or folder in the file manager")
-                .enabled(place.is_some())
-                .automation_key("browser.reveal");
-            reveal |= key.show(ui).clicked();
-        }
+        let _ = Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
+            // Use the search field's clear button. Escape also leaves the field so the typing
+            // keyboard works again. The host clears the committed query below.
+            let mut field = TextField::search("Search", bind_tracked!(app.browser.query))
+                .keeps_on_escape()
+                .look(craft::ui::text::FieldLook::Quiet)
+                .placeholder("Search…")
+                .up_down_reports()
+                .submits()
+                .sizing(Sizing::Fill)
+                .tooltip("Search the project, the plugins and your folders")
+                .automation_key("browser.search");
+            if focus {
+                field = field.request_focus(FocusRequest::Take);
+            }
+            let edit = field.show(ui);
+            typed = Typed { up_down: edit.up_down, submitted: edit.submitted, escaped: edit.escaped };
+            // The Find key is Tools ▸ Browser find: its tooltip shows the command's shortcut.
+            let _ = IconButton::command(Icon::Search.id(), "tools.browserFind").label("Search").automation_key("browser.find").show(ui);
+            if file_system {
+                let key = IconButton::new(Icon::Folder.id())
+                    .label("Show the selected file or folder in the file manager")
+                    .tooltip("Show the selected file or folder in the file manager")
+                    .enabled(place.is_some())
+                    .automation_key("browser.reveal");
+                reveal |= key.show(ui).clicked();
+            }
+        });
     });
     if typed.escaped && !app.browser.query.is_empty() {
         app.browser.query.clear();

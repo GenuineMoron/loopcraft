@@ -140,6 +140,12 @@ fn the_narrowest_browser_keeps_its_header_tools_clear_of_the_title_and_menu() {
         assert!(!tool.intersects(menu) && !tool.intersects(title), "{key} at {tool:?}, menu at {menu:?}, title at {title:?}");
     }
 
+    // The file manager action stays in reach even to the right of the search field.
+    for key in ["browser.tags", "browser.search", "browser.find", "browser.reveal"] {
+        let button = rig.rect(key);
+        assert!(button.is_positive() && tabs.left() <= button.left() && button.right() <= tabs.right(), "{key} at {button:?} outside {tabs:?}");
+    }
+
     // A hit at the button's center must reach Back even with the dock's drag handle beside it.
     rig.click("browser.channel0");
     rig.click("browser.channel1");

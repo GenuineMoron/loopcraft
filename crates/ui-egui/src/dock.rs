@@ -112,8 +112,9 @@ impl Desk {
         let env = Env::of(ui);
         let style = StyleCx::of_env(ui.ctx(), &env);
         let row = style.tokens.size.control.md;
-        // The graph is a separate row with space above it and before the fixed footer.
-        let extra = if graph { StepLane::GRAPH_ROWS * row + 2.0 * style.tokens.space.gap.stack } else { 0.0 };
+        // The scrolling body must clear the fixed footer's row gap even with the graph closed.
+        let gaps = &style.tokens.space.gap;
+        let extra = if graph { StepLane::GRAPH_ROWS * row + 2.0 * gaps.stack } else { gaps.row };
         let between = rows.saturating_sub(1) as f32 * rack::ROW_GAP.points(ui);
         let wanted = (rows as f32 + 2.0) * row + between + 2.0 * style.tokens.space.gap.section + extra;
         let share = (wanted / ui.max_rect().height().max(1.0)).min(MAX_RACK_SHARE);

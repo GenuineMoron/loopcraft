@@ -1082,11 +1082,18 @@ mod tests {
             let footer = rig.rect("rack.add");
             let mixer = rig.rect("mixer.0.select");
             assert!(bottom <= footer.top() && footer.bottom() <= mixer.top());
+            let tree = rig.tree();
+            let insert = format!("rack.{last}.insert");
+            assert!(tree.find_key(&insert).into_iter().any(|node| !tree.clipped(node)), "the last routing field must be fully visible");
             mixer.top()
         };
         let mut taller = Session::default();
         taller.execute("channel.add", &json!({"kind": "pluck"})).unwrap();
-        assert!(mixer_top(Session::default()) < mixer_top(taller));
+        let mut demo = Session::default();
+        demo.execute("file.openDemo", &json!({})).unwrap();
+        let medium = mixer_top(taller);
+        assert!(mixer_top(Session::default()) < medium);
+        assert!(medium < mixer_top(demo));
 
         let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
         let before = rig.rect("rack.add");
