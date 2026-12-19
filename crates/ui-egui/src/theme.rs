@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use craft::audio::ui::meter::MeterLook;
 use craft::theme::{AppSizes, ContrastChoice, ModeChoice, MotionChoice, ThemeDef, ThemeId};
 use craft::timeline::ui::TransportLook;
-use craft::ui::buttons::ActiveLook;
+use craft::ui::buttons::{ActiveLook, PushButtonLook};
 use craft::ui::controls::disclosure::SubmenuArrow;
 use craft::ui::fonts::{EmbeddedFace, Emoji, FontRef, LanguageScripts, UiFonts, emoji_icon_font, noto_emoji};
 use craft::ui::list::{ChosenOption, CommandHighlight};
@@ -20,7 +20,7 @@ use craft::ui::runtime::drag::DragBadgeLook;
 use craft::ui::runtime::env::{RootEnv, Scale};
 use craft::ui::style::ModalBackdrop;
 use craft::ui::text::NumberEnter;
-use craft::ui::value_drag::DialTravel;
+use craft::ui::value_drag::{DialLook, DialTravel, SliderCapLook};
 use loopcraft_engine::Theme;
 use loopcraft_engine::prefs::Prefs;
 
@@ -95,9 +95,14 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     env.values.set(NumberEnter::EndsEdit);
     // Escape in a field gives the keyboard back to the window (the typing keyboard, the shortcuts), as it always did.
     env.escape_leaves_fields = true;
-    env.values.set(DragBadgeLook::Status).set(MeterLook::Desk).set(TransportLook::Sequencer).set(DialTravel::Fixed(140));
+    env.values.set(DragBadgeLook::Status).set(MeterLook::Desk).set(TransportLook::Sequencer);
+    env.values.set(DialLook::Knob).set(DialTravel::Fixed(140)).set(SliderCapLook::Ridged);
     // One accent for what is on: an on key, tool or picked segment is a solid accent tile.
     env.values.set(ActiveLook::Solid);
+    // A filled face separates idle actions without boxing every label in a bright outline.
+    if prefs.high_contrast != Some(true) {
+        env.values.set(PushButtonLook::Filled);
+    }
     // Prompts and dialogs stand on their own shadow; the window behind them is not dimmed.
     env.values.set(ModalBackdrop::Clear);
     // Quiet text menus: the hover tint (no accent fill), no row icons, slanted dim shortcuts, no

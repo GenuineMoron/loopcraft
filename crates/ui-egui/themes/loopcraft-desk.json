@@ -55,7 +55,9 @@
     "data.key_black": "#3a404c",
     "data.playhead": "#bc4e12",
     "text.muted": "#545c6a",
-    "text.normal": "#1b1f27"
+    "text.normal": "#1b1f27",
+    "line.outline": "#acb3bf",
+    "overlay.grid": "#bac0cb"
   },
   "dark": {
     "accent.solid": "#a480ff",
@@ -76,7 +78,9 @@
     "data.key_black": "#1e222a",
     "data.playhead": "#ff9654",
     "text.muted": "#969faf",
-    "text.normal": "#e4e9f1"
+    "text.normal": "#e4e9f1",
+    "line.outline": "#4a5363",
+    "overlay.grid": "#050609"
   },
   "high_contrast": {
     "light": {
@@ -88,7 +92,9 @@
       "surface.lane": "#eceff3",
       "surface.raised": "#eef1f5",
       "text.muted": "#3e4654",
-      "text.normal": "#000000"
+      "text.normal": "#000000",
+      "line.outline": "#5c6474",
+      "overlay.grid": "#5c6474"
     },
     "dark": {
       "accent.solid": "#b89cff",
@@ -99,7 +105,9 @@
       "surface.lane": "#13161b",
       "surface.raised": "#14171d",
       "text.muted": "#c6cdd8",
-      "text.normal": "#ffffff"
+      "text.normal": "#ffffff",
+      "line.outline": "#8a92a0",
+      "overlay.grid": "#8a92a0"
     }
   }
 }

@@ -45,7 +45,9 @@
     "data.key_black": "#2c323d",
     "data.playhead": "#ff9654",
     "text.muted": "#a6aebd",
-    "text.normal": "#e4e9f1"
+    "text.normal": "#e4e9f1",
+    "line.outline": "#5a6476",
+    "overlay.grid": "#0f1217"
   },
   "high_contrast": {
     "dark": {
@@ -57,7 +59,9 @@
       "surface.lane": "#1c2028",
       "surface.raised": "#1c2028",
       "text.muted": "#ced4de",
-      "text.normal": "#ffffff"
+      "text.normal": "#ffffff",
+      "line.outline": "#949caa",
+      "overlay.grid": "#949caa"
     }
   }
 }

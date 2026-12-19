@@ -114,7 +114,7 @@ pub(crate) fn spec() -> PanelSpec {
     PanelSpec::new("Browser").menu_at_start().limits(SizeLimits::at_least(vec2(LEAST_WIDTH, 0.0)))
 }
 
-/// The tone of a section's glyphs: the closest semantic tone to the colour production gave it.
+/// The tone of a section's labels and glyphs: the closest semantic tone to the colour production gave it.
 fn tone(section: Section) -> Tone {
     match section {
         Section::Project | Section::Favorites => Tone::Accent,
@@ -143,8 +143,13 @@ fn row<'r>(node: &Node, favorite: bool, info: Option<&(String, String)>) -> List
     };
     // `List::current` marks one key, and the tree has several current rows (the pattern, the channel, the history step), so each takes the row's highlight look.
     // A row stands at its depth in the tree, a folder as a group of the rows under it.
-    let mut row =
-        ListRow::new(node.text.clone()).depth(node.depth).tone(tone(node.section)).highlight(node.current).tooltip(hint).automation_key(node.id.clone());
+    let mut row = ListRow::new(node.text.clone())
+        .depth(node.depth)
+        .tone(tone(node.section))
+        .ink(RowInk::Tone)
+        .highlight(node.current)
+        .tooltip(hint)
+        .automation_key(node.id.clone());
     if let Some(open) = node.open {
         row = row.group(open);
     }
@@ -312,6 +317,7 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
         // keyboard works again. The host clears the committed query below.
         let mut field = TextField::search("Search", bind_tracked!(app.browser.query))
             .keeps_on_escape()
+            .look(craft::ui::text::FieldLook::Quiet)
             .placeholder("Search…")
             .up_down_reports()
             .submits()

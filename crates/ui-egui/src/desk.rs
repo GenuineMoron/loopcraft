@@ -20,7 +20,7 @@ use std::num::NonZeroU8;
 
 use craft::audio::ui::load::LoadHistory;
 use craft::audio::ui::meter::{LevelMeter, MeterZones};
-use craft::audio::ui::response::{PlotAxis, PlotCurve, PlotKind, ResponsePlot};
+use craft::audio::ui::response::{PlotAxis, PlotCurve, PlotInk, PlotKind, ResponsePlot};
 use craft::behavior::{Axis, EditEvent};
 use craft::theme::variant::Tone;
 use craft::timeline::ui::{TransportBar, TransportButton};
@@ -46,8 +46,8 @@ use crate::toolbar::{WARN, cents};
 use crate::widgets::built_apart;
 use crate::{LoopcraftApp, gesture, menus, mixer, patterns};
 
-/// The sweep of the desk's dials, in degrees: production's knob travel.
-const DIAL_SWEEP: f64 = 270.0;
+/// Degrees either side of noon, for three quarters of a turn in all.
+const DIAL_SWEEP: f64 = 135.0;
 
 /// The project well's width in points: production's, so the bar's groups keep their places.
 const PROJECT_WELL: u16 = 305;
@@ -164,15 +164,18 @@ fn project_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     let title = if title.is_empty() { "New project".to_owned() } else { title.clone() };
     let file = format!("[{file}]{dirty}");
     // One width whatever the names: a long one is cut, and the groups after it never move.
-    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(PROJECT_WELL))).surface(SurfaceKind::Sunken).pad(Pad::Tight)).show(ui, |ui, _| {
-        built_apart(|| Row::new().fill_width()).show(ui, |ui, _| {
-            built_apart(|| Stack::new().sizing(Sizing::FillWidth)).show(ui, |ui, _| {
-                Text::new(file.clone()).shade(Shade::Faint).elide(Elide::End).automation_key("project.file").show(ui);
-                Text::new(title.clone()).elide(Elide::End).automation_key("project.title").show(ui);
+    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(PROJECT_WELL))).surface(SurfaceKind::Background).pad(Pad::Tight)).show(
+        ui,
+        |ui, _| {
+            built_apart(|| Row::new().fill_width()).show(ui, |ui, _| {
+                built_apart(|| Stack::new().sizing(Sizing::FillWidth)).show(ui, |ui, _| {
+                    Text::new(file.clone()).shade(Shade::Faint).elide(Elide::End).automation_key("project.file").show(ui);
+                    Text::new(title.clone()).elide(Elide::End).automation_key("project.title").show(ui);
+                });
+                IconButton::command(Icon::Settings.id(), "options.project").automation_key("options.project").show(ui);
             });
-            IconButton::command(Icon::Settings.id(), "options.project").automation_key("options.project").show(ui);
-        });
-    });
+        },
+    );
 }
 
 /// The transport capsule: the pattern/song switch, Play, Stop, and Record in its own slot. The
@@ -210,6 +213,7 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
         .step(1.0)
         .scrub_step(0.5)
         .scrub_axis(Axis::Y)
+        .look(craft::ui::text::FieldLook::Quiet)
         .face(NumberFace::SplitFraction)
         .step_arrows(StepArrows::Trailing)
         // Always the thousandths: `126.000`, `60.500`.
@@ -246,7 +250,7 @@ fn position(app: &mut LoopcraftApp, ui: &mut Ui) {
     let bars = app.session.project.bars();
     let metre = if app.session.song_mode { *bars.at(tick) } else { bars.base };
     let time = format!("{}:{:02}:{:02}", metre.bar_of(tick) + 1, metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
-    built_apart(|| Stack::new().surface(SurfaceKind::Sunken).pad(Pad::Tight)).show(ui, |ui, _| {
+    built_apart(|| Stack::new().surface(SurfaceKind::Background).pad(Pad::Tight)).show(ui, |ui, _| {
         Text::new("B:S:T").role(TypeRole::Caption).shade(Shade::Faint).show(ui);
         // The bar's display: the largest figures in it.
         Text::new(time.clone())
@@ -283,15 +287,15 @@ fn monitor(app: &mut LoopcraftApp, ui: &mut Ui) {
     );
     ResponsePlot::new("Scope", PlotAxis::Linear(0.0..=last.max(1) as f64), -1.0..=1.0)
         .kind(PlotKind::Trace)
+        .ink(PlotInk::Accent)
         .curve(curve)
         .automation_key("monitor.scope")
         .show(ui);
     // Left over right, each as long as its peak reads on the lanes' scale.
     let [left, right] = app.meters.first().copied().unwrap_or_default();
     // A content-sized stack has no intrinsic width when all its children fill horizontally.
-    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(PEAK_WELL))).surface(SurfaceKind::Sunken).pad(Pad::Tight).gap(Gap::Tight)).show(
-        ui,
-        |ui, _| {
+    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(PEAK_WELL))).surface(SurfaceKind::Background).pad(Pad::Tight).gap(Gap::Tight))
+        .show(ui, |ui, _| {
             for (name, key, level) in [("Left", "monitor.peak.left", left), ("Right", "monitor.peak.right", right)] {
                 LevelMeter::new(name, 20.0 * level.max(1e-6).log10())
                     .axis(Axis::X)
@@ -301,8 +305,7 @@ fn monitor(app: &mut LoopcraftApp, ui: &mut Ui) {
                     .automation_key(key)
                     .show(ui);
             }
-        },
-    );
+        });
     load_well(app, ui);
 }
 
@@ -319,7 +322,7 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     let summary = format!("Load {:.0}%, memory {memory}, dropouts {dropouts}, voices {voices}, {rate} Hz, {fps} fps", used * 100.0);
     let reading = if details { format!("{voices} voices, {rate} Hz, {fps} fps") } else { format!("{:.0}%", used * 100.0) };
     let mut toggled = false;
-    built_apart(|| Stack::new().surface(SurfaceKind::Sunken)).show(ui, |ui, _| {
+    built_apart(|| Stack::new().surface(SurfaceKind::Background)).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             // The monitor was one control in production, with one hint: its bar and graph tell it too.
             LevelMeter::new("Load", used)
@@ -404,7 +407,7 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     // well shows this frame's hint.
     let (hint, ink) = hint_line(app, ui.ctx());
     // No minimum width: the well takes whatever room the row leaves, down to nothing.
-    built_apart(|| Stack::new().surface(SurfaceKind::Sunken).pad(Pad::Control).sizing(Sizing::FillWidth)).show(ui, |ui, _| {
+    built_apart(|| Stack::new().surface(SurfaceKind::Background).pad(Pad::Control).sizing(Sizing::FillWidth)).show(ui, |ui, _| {
         let text = Text::new(hint.clone()).sizing(Sizing::FillWidth).elide(Elide::End).automation_key("hint");
         match ink {
             HintInk::Tone(tone) => text.tone(tone),
