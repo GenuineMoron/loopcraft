@@ -18,8 +18,8 @@ use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::stack::{LANE, Tracks};
 use craft::timeline::ui::{
     AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, DropPreview, FadeSnap, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerLook, RulerSpan,
-    SweepSnap, TimeBand, TimeBandLook, TimeKeys, TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView,
-    TimelineWords, TopStrip, TrackGroup, TrackRow, TrackStack, ValueTool,
+    SweepSnap, TimeBand, TimeBandLook, TimeKeys, TimelineDropLayer, TimelineLook, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool,
+    TimelineView, TimelineWords, TopStrip, TrackGroup, TrackRow, TrackStack, ValueTool,
 };
 use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
 use craft::ui::contract::overlay::Anchor;
@@ -544,6 +544,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         ui,
         |overrides| {
             overrides.values.set(HeaderLayout::NameAbove);
+            overrides.values.set(TimelineLook::Music);
         },
         |ui| {
             let words = Env::of(ui).words::<TimelineWords>();
@@ -635,6 +636,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             };
                             let stack = built_apart(|| {
                                 TrackStack::new("Tracks", &columns, &words)
+                                    .fixed_header()
                                     // Keep the vertical scrollbar outside the editable clip lanes.
                                     .docked_bar()
                                     .cursor_words(&spoken)

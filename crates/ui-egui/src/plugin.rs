@@ -10,7 +10,7 @@
 //! An instrument's editor ends in a strip that opens on its channel's note settings (polyphony, cut
 //! groups, arpeggiator, echoes, timing, tuning and levels), laid out from their table the same way.
 
-use craft::audio::ui::controls::{ParamCell, ParamControl};
+use craft::audio::ui::controls::{ParamCell, ParamControl, ParamLayout};
 use craft::behavior::{ColumnWidth, SelectionChange, keyed};
 use craft::theme::Variant;
 use craft::theme::variant::Tone;
@@ -23,9 +23,10 @@ use craft::ui::list::ThumbAspect;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{PaintShape, StrokeWidth};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Label, with_env};
 use craft::ui::style::{SurfaceKind, TypeRole};
 use craft::ui::tabs::{Tab, TabKind, TabStrip, TabWidth};
+use craft::ui::value_drag::{DialFill, DialSize};
 use egui::{CornerRadius, Rect, Response, Ui, pos2, vec2};
 use loopcraft_project::{ChannelSettings, Hosted, ParamDesc, Plugin, PluginKind, Project, envelope_controller, loudness, parametric_eq as peq, tuner};
 use serde_json::{Value, json};
@@ -143,10 +144,18 @@ pub(crate) fn editor_body(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTar
     let _ = widgets::built_apart(|| Stack::new().id_salt(("plugin", target)).gap(Gap::Stack)).show(ui, |ui, _| {
         presets(app, ui, place, plugin, &tag);
         display(app, ui, &project, place, plugin, &tag);
-        parameters(app, ui, &project, target, place, plugin, &tag);
-        if let Place::Channel(index) = place {
-            channel_settings(app, ui, &project, index, &tag);
-        }
+        with_env(
+            ui,
+            |env| {
+                env.values.set(DialSize::Small);
+            },
+            |ui| {
+                parameters(app, ui, &project, target, place, plugin, &tag);
+                if let Place::Channel(index) = place {
+                    channel_settings(app, ui, &project, index, &tag);
+                }
+            },
+        );
     });
 }
 
@@ -377,12 +386,18 @@ fn parameters(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Pl
     // A page stands in the window its plugin's widest page makes.
     let used = if pages.is_empty() { used } else { used.max(COLUMNS) };
     let named = pages.get(page).map(|(name, _)| *name);
-    let _ = widgets::built_apart(|| Row::new().align(RowAlign::Start)).show(ui, |ui, _| {
+    let _ = widgets::built_apart(|| Row::new().align(RowAlign::Start).gap(Gap::Section)).show(ui, |ui, _| {
         knob_grid(app, ui, project, (place, plugin, tag), named, &shown, &cells, used);
         if !pages.is_empty() {
             plots::envelope(app, ui, place, plugin, tag);
         }
     });
+}
+
+/// Keep the caption with its value below each knob. Centre the shorter choice buttons within
+/// the row so their captions line up with the neighbouring knobs' captions.
+fn parameter_grid(columns: usize, width: ColumnWidth) -> Grid {
+    Grid::of_columns(vec![width; columns]).fit(GridFit::Fixed).cells(CellAlign::Center).gap(Gap::Section)
 }
 
 /// The cells of `shown` (indices into the plugin's table) at the column and row `cells` gives each,
@@ -401,7 +416,10 @@ fn knob_grid(
 ) {
     let kit = plugin.kind == PluginKind::DrumPads;
     let params = plugin.kind.params();
-    let grid = Grid::of_columns(vec![ColumnWidth::Content; columns]).fit(GridFit::Fixed).cells(CellAlign::Top);
+    // Keep each sampler page and the equalizer bands regular. Elsewhere a long entry, such as the
+    // Envelope Controller's channel picker, should widen only its own column.
+    let width = if named.is_some() || plugin.kind == PluginKind::ParametricEq { ColumnWidth::Even } else { ColumnWidth::Content };
+    let grid = parameter_grid(columns, width);
     let grid = match named {
         Some(name) => grid.label(name.to_string()),
         None => grid,
@@ -487,8 +505,14 @@ fn cell(ui: &mut Ui, id: &str, d: &ParamDesc, value: f32, whole: bool) -> Turned
         let text = if whole || value.abs() >= 100.0 { format!("{value:.0}") } else { format!("{value:.2}") };
         // The framework's cell snaps its dial to whole units of the range, so the 0..1 turn is given in
         // thousandths: a unit is a thousandth of the dial's travel.
-        let turn = Bind::given(f64::from(taper.turn(value)) * TURN_UNITS).reset(f64::from(taper.turn(d.default)) * TURN_UNITS);
+        let reset = f64::from(taper.turn(d.default)) * TURN_UNITS;
+        let turn = Bind::given(f64::from(taper.turn(value)) * TURN_UNITS).reset(reset);
+        // A bipolar knob rests at twelve o'clock. Compare after applying the taper, within one dial step.
+        let fill = if (reset - TURN_UNITS / 2.0).abs() < 1.0 { DialFill::FromCentre } else { DialFill::FromStart };
         let edit = ParamCell::new(d.name, ParamControl::Dial(turn, 0.0..=TURN_UNITS))
+            .dial_fill(fill)
+            .gap(Gap::Tight)
+            .layout(ParamLayout::CaptionBelow)
             .value_text(text)
             .tooltip(format!("{}: drag, double-click to reset", d.name))
             .automation_key(id)
@@ -499,6 +523,8 @@ fn cell(ui: &mut Ui, id: &str, d: &ParamDesc, value: f32, whole: bool) -> Turned
         let choices: Vec<Label> = d.choices.iter().map(|choice| Label::from(*choice)).collect();
         let at = (if whole { value.round() } else { value }).max(0.0) as usize;
         let edit = ParamCell::new(d.name, ParamControl::Steps(Bind::given(at), &choices))
+            .gap(Gap::Tight)
+            .layout(ParamLayout::CaptionBelow)
             .tooltip("Click for the next choice, right-click for the previous")
             .automation_key(id)
             .show(ui);
@@ -565,7 +591,7 @@ fn channel_settings(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, inde
     if !open {
         return;
     }
-    let _ = Grid::of_columns(vec![ColumnWidth::Content; COLUMNS]).fit(GridFit::Fixed).cells(CellAlign::Top).show(ui, |ui, _| {
+    let _ = parameter_grid(COLUMNS, ColumnWidth::Even).show(ui, |ui, _| {
         for field in ChannelSettings::FIELDS {
             let id = format!("{tag}.channel.{}", field.desc.id);
             for (value, drag) in cell(ui, &id, &field.desc, (field.get)(&channel.settings), field.whole).steps {
@@ -864,6 +890,43 @@ mod tests {
         rig.h.state_mut().plugin_windows.clear();
         rig.frames(2);
         assert!(rig.app().heard.spectra.is_empty());
+    }
+
+    #[test]
+    fn the_sampler_filter_keeps_its_captions_with_their_knobs_in_a_small_room() {
+        use craft::ui::runtime::access::Role;
+
+        let mut session = loopcraft_engine::Session::default();
+        session.execute("channel.add", &json!({"kind": "sampler"})).unwrap();
+        let target = PluginTarget::Channel(session.project.channels[session.channel].id);
+        let channel = session.channel;
+        let key = |field: &str| format!("plugin.Channel({channel}).{field}");
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        rig.set_size(vec2(960.0, 540.0));
+        rig.h.state_mut().open_plugin(target);
+        rig.frames(3);
+        rig.click(&key("page.filter"));
+        rig.frames(3);
+        let panel = rig.rect(&format!("panel.plugin.{target:?}"));
+        let tree = rig.tree();
+        let caption = |name: &str, field: &str| {
+            let knob = rig.rect(&key(field));
+            let label = tree
+                .with_role(Role::LABEL)
+                .into_iter()
+                .filter(|&node| tree.name_of(node) == Some(name))
+                .filter_map(|node| tree.bounds_of(node))
+                .find(|rect| panel.contains_rect(*rect))
+                .expect("the caption is visible");
+            assert!(label.top() > knob.bottom() && label.x_range().contains(knob.center().x), "{name}: {label:?} under {knob:?}");
+            label
+        };
+        let resonance = caption("Resonance", "resonance");
+        let track = caption("Key track", "key_track");
+        assert!(track.left() - resonance.right() >= resonance.height() / 2.0, "separate captions: {resonance:?} and {track:?}");
+        let plot = rig.rect(&key("envelope"));
+        assert!(plot.left() > rig.rect(&key("filter_env")).right() && panel.contains_rect(plot));
+        assert!(panel.contains_rect(rig.rect(&key("channel"))));
     }
 
     #[test]

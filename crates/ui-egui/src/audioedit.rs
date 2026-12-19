@@ -26,8 +26,8 @@ use craft::theme::Variant;
 use craft::theme::variant::{Emphasis, Tone};
 use craft::time::Tick;
 use craft::timeline::ui::{
-    DragEvent, MarkerEdit, MarkerGestures, MarkerStrip, RulerWithMarkers, TimelineRuler, TimelineView, ValueLineEdit, WaveContent, WaveData, WaveStroke,
-    WaveTool, WaveformStrip, WheelScroll, time_axis,
+    DragEvent, MarkerEdit, MarkerGestures, MarkerStrip, RulerWithMarkers, TimelineRuler, TimelineView, ValueLineEdit, WaveContent, WaveData, WaveInk,
+    WaveStroke, WaveTool, WaveformStrip, WheelScroll, time_axis,
 };
 use craft::timeline::{FrameRate, Marker, MarkerId, TimeDisplay, TimeDivisions, TimeFormat, TimeRange, TimeView, ValueKey, ValueLineInfo};
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
@@ -610,7 +610,7 @@ fn timeline(
                 (WaveTool::Select, "Drag to select, click to put the cursor there, double-click to select everything. Scroll to move along")
             };
             let mut played = playing.map_or(Tick::ZERO, |at| tick_of(state.preview_from + at as usize, rate));
-            let mut strip = WaveformStrip::new("Waveform", data).tool(tool).marks(&marks).automation_key("audioedit.wave").tooltip(hint);
+            let mut strip = WaveformStrip::new("Waveform", data).ink(WaveInk::Accent).tool(tool).marks(&marks).automation_key("audioedit.wave").tooltip(hint);
             strip = match state.selection {
                 Some((from, to)) => strip.selection(TimeRange::from_bounds(tick_of(from, rate), tick_of(to, rate))),
                 None => strip.cursor(tick_of(state.cursor, rate)),

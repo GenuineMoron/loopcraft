@@ -11,12 +11,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
 
-use craft::audio::ui::response::{NodeOutput, PlotAxis, PlotCurve, PlotKind, PlotNode, ResponsePlot};
+use craft::audio::ui::response::{NodeOutput, PlotAxis, PlotCurve, PlotInk, PlotKind, PlotNode, ResponsePlot};
 use craft::behavior::Mixed;
 use craft::keymap::Mods;
 use craft::theme::Variant;
 use craft::theme::variant::{Emphasis, Tone};
-use craft::timeline::ui::{RegionLook, TimelineView, WaveData, WaveGrip, WaveRegion, WaveTool, WaveformStrip};
+use craft::timeline::ui::{RegionLook, TimelineView, WaveData, WaveGrip, WaveInk, WaveRegion, WaveTool, WaveformStrip};
 use craft::timeline::{Tick, TimeFormat, TimeRange};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, LeastHeight, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -42,6 +42,8 @@ const SAMPLE_WELL_HEIGHT: f32 = 60.0;
 const EQ_DB: f64 = 18.0;
 /// The sample rate the equaliser's curve is drawn for: across the audible band it looks alike at any real one.
 const EQ_RATE: f32 = 48000.0;
+/// One octave per 40 points of vertical Shift-drag, regardless of editor height.
+const Q_TRAVEL: u16 = 40;
 /// How far one wheel notch turns a band's Q, in octaves: a notch scrolls about 40 points, and 120 points were an
 /// octave of Q.
 const Q_PER_NOTCH: f64 = 1.0 / 3.0;
@@ -192,6 +194,7 @@ pub(crate) fn envelope(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, plugi
     ResponsePlot::new("Envelope", PlotAxis::Linear(0.0..=stages.total()), 0.0..=1.0)
         .automation_key(format!("{tag}.envelope"))
         .kind(PlotKind::Standard)
+        .ink(PlotInk::Accent)
         .y_labels(false)
         .y_step(0.25)
         .curve(PlotCurve::new(move |secs| Some(stages.level(secs)), revision(&plugin.params)))
@@ -212,6 +215,7 @@ pub(crate) fn spectrum(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, plugi
     ResponsePlot::new("Spectrum", PlotAxis::LogFrequency, -range..=0.0)
         .automation_key(format!("{tag}.spectrum"))
         .kind(PlotKind::Editor)
+        .ink(PlotInk::Accent)
         .y_step(20.0)
         // Silence, and what is not measured yet, lies on the floor.
         .curve(PlotCurve::new(move |hz| Some(loudest_near(&db, bin_hz, hz).unwrap_or(-range).max(-range)), changed))
@@ -242,12 +246,14 @@ pub(crate) fn equalizer(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, plug
                 .automation_key(key.as_str())
                 .step(1.0, 0.1)
                 .width(Bind::bound(width), Mods::SHIFT)
+                .width_travel(Q_TRAVEL)
         })
         .collect();
     let shown = ResponsePlot::new("Equalizer", PlotAxis::LogFrequency, -EQ_DB..=EQ_DB)
         .automation_key(format!("{tag}.response"))
         .tooltip("Drag a band: frequency and gain. Wheel or Shift+drag: Q. Double-click: reset the band")
         .kind(PlotKind::Editor)
+        .ink(PlotInk::Accent)
         .y_step(12.0)
         .curve(PlotCurve::new(move |hz| Some(f64::from(response(hz as f32))), revision(&plugin.params)))
         .nodes(nodes)
@@ -447,6 +453,7 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, buf
             .fit_origin(Tick::ZERO)
             .show(ui, |ui, _| {
                 WaveformStrip::new("Sample", data)
+                    .ink(WaveInk::Accent)
                     .automation_key(strip_key.as_str())
                     .tooltip("Drag a handle to move it, double-click it to reset")
                     .tool(WaveTool::View)
