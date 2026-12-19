@@ -50,11 +50,12 @@ Work down the list.
 
 - Switch its port on under **Options ▸ MIDI settings**; **Rescan devices** after plugging it in. A
   port that is switched on but unplugged is shown as "not connected".
-- **Incoming MIDI** below the ports lists the latest messages from the ports switched on, in the
-  order they arrived: the port, the MIDI channel and the message (note on or off with its key and
-  velocity, controller number and value, pitch bend, pressure, start, stop, song position). Press
-  a key or move a knob: nothing listed means nothing arrives. The clock is not listed, and listing
-  changes nothing in the project.
+- **Incoming MIDI** below the ports lists the last 64 supported messages from enabled inputs in
+  arrival order. Each row shows the source port, the channel when applicable, and the message.
+  Note-on shows the key and velocity. Note-off shows the key. The log also shows controller numbers
+  and values, pitch bend, pressure and transport messages. Scroll up to inspect earlier rows.
+  Play a key or move a knob to check the connection. Clock ticks and unsupported messages such as
+  program changes do not appear. Inspecting the log works with Record disarmed.
 - It plays the channel selected in the rack.
 - Its knobs do nothing until you [link them](automation.md#midi-controller-links), and
   **Options ▸ Enable MIDI remote control** must be on.
