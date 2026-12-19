@@ -120,7 +120,7 @@ enum Zoom {
 #[command(prefix = "audioedit", scope = "audioedit")]
 enum EditorCommand {
     /// Redo the editor's last undone edit: Ctrl+Y beside Ctrl+Shift+Z, as the editor always took it.
-    #[command(label = "Redo edit", default = "Cmd+Y")]
+    #[command(label = "Redo edit", modal = "declared", default = "Cmd+Y")]
     Redo,
 }
 
@@ -1169,6 +1169,14 @@ mod tests {
         rig.send("ui.key", json!({"key": "Z", "ctrl": true}));
         assert_eq!((rig.app().session.editor_audio().unwrap().frames(), editor(&rig).undone.len()), (8000, 1));
         assert_eq!(rig.app().session.history().0.len(), steps, "the project's undo is untouched");
+        // Both redo shortcuts stay inside the focused editor, as does the toolbar button.
+        for shortcut in [json!({"key": "Y", "ctrl": true}), json!({"key": "Z", "ctrl": true, "shift": true})] {
+            rig.send("ui.key", shortcut.clone());
+            assert_eq!(rig.app().session.editor_audio().unwrap().frames(), to - from, "{shortcut}");
+            assert_eq!(rig.app().session.history().0.len(), steps);
+            rig.send("ui.key", json!({"key": "Z", "ctrl": true}));
+            assert_eq!(rig.app().session.editor_audio().unwrap().frames(), 8000);
+        }
         rig.click("audioedit.redo");
         assert_eq!(rig.app().session.editor_audio().unwrap().frames(), to - from);
 
