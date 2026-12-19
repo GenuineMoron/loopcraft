@@ -99,23 +99,14 @@ impl Rig {
         rig
     }
 
-    /// Runs `n` frames, each after the app's pre-input step, as eframe's `raw_input_hook` runs it
-    /// in a window (the harness does not call it): the step hands the runtime the frame's root env
-    /// and applies the control input that is due. It runs once a frame, before the frame's passes,
-    /// so a pass the frame reruns applies no input twice. The events of a frame go in together:
-    /// handed to the harness one by one, each would get a frame of its own, which pulls the two
-    /// clicks of a double-click apart.
+    /// Run each frame with its events together. The eframe harness calls the app's raw input
+    /// hook before the first pass. Queuing events one at a time would give each its own frame
+    /// and pull the clicks of a double-click apart.
     pub fn frames(&mut self, n: usize) {
         for _ in 0..n {
-            let ctx = self.h.ctx.clone();
-            let mut raw = std::mem::take(self.h.input_mut());
-            // The frame's time, as a window's clock gives it: one step a frame. Left unset, egui
-            // adds a step for each pass, so a frame that runs its pass again ages twice and the two
-            // clicks of a double-click land further apart than a person's.
-            raw.time = Some(self.clock);
+            // A second pass in one frame must not age the input clock.
+            self.h.input_mut().time = Some(self.clock);
             self.clock += f64::from(self.step);
-            self.h.state_mut().before_input(&ctx, &mut raw);
-            *self.h.input_mut() = raw;
             self.h.step();
         }
     }

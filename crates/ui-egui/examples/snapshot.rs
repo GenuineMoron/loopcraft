@@ -83,13 +83,7 @@ fn settle(h: &mut Harness<'_, LoopcraftApp>) {
 }
 
 fn step(h: &mut Harness<'_, LoopcraftApp>) {
-    // kittest doesn't call `raw_input_hook`; the app's pre-input step runs here, once a frame
-    // before its passes. A frame's events go in together: queued one by one, the harness gives
-    // each a frame of its own, which pulls the two clicks of a double-click too far apart.
-    let ctx = h.ctx.clone();
-    let mut raw = std::mem::take(h.input_mut());
-    h.state_mut().before_input(&ctx, &mut raw);
-    *h.input_mut() = raw;
+    // The eframe harness calls raw_input_hook once for each frame it runs.
     h.step();
     // kittest handles resize requests but has no window manager to acknowledge a
     // maximize or restore. Report the last command back on the next frame, at

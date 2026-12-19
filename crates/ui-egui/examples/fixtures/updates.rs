@@ -64,11 +64,7 @@ fn answer_offer(harness: &mut Harness<'_, LoopcraftApp>, install: bool) -> Resul
     harness.query_by_label("Installing…").ok_or("update did not start")?;
     // The Craft prompt may be dismissed while the update continues. The application window
     // itself must refuse the OS close request until the worker finishes.
-    let ctx = harness.ctx.clone();
-    let mut raw = std::mem::take(harness.input_mut());
-    raw.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
-    harness.state_mut().before_input(&ctx, &mut raw);
-    *harness.input_mut() = raw;
+    harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
     harness.step();
     let root = harness.output().viewport_output.get(&egui::ViewportId::ROOT).ok_or("missing root window")?;
     if !root.commands.contains(&egui::ViewportCommand::CancelClose) {

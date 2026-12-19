@@ -655,8 +655,8 @@ impl LoopcraftApp {
 
     /// The one pre-input step: runs the commands the last frame fired, hands the runtime this
     /// frame's root env, command states, bindings and host, then queues the control channel's
-    /// input requests. Called once a frame, before its first pass (eframe's `raw_input_hook`, the
-    /// rig, the snapshot example and the perf rig), so nothing here runs twice when a pass reruns.
+    /// input requests. Both the window and the eframe harness use `raw_input_hook` once per
+    /// frame. The perf rig drives the context directly and calls this method itself.
     pub fn before_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let platform = craft::keymap::egui::platform(ctx);
         embed::before_input(ctx, |output| {
