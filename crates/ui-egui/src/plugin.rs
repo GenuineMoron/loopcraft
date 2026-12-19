@@ -15,7 +15,9 @@ use craft::behavior::{ColumnWidth, SelectionChange, keyed};
 use craft::theme::Variant;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, CollectionEvent, Entry, Gap, Pad, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger};
+use craft::ui::contract::{
+    Bind, CollectionEvent, Entry, Gap, LeastWidth, Pad, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger,
+};
 use craft::ui::display::{Divider, Elide, Picture, PictureSize, Shade, Text};
 use craft::ui::layout::{CellAlign, GridFit, RowAlign, empty_cell};
 use craft::ui::layout_components::{Grid, Row, Stack};
@@ -23,7 +25,7 @@ use craft::ui::list::{ChosenOption, ThumbAspect};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{PaintShape, StrokeWidth};
-use craft::ui::runtime::env::{Label, with_env};
+use craft::ui::runtime::env::{Env, Label, with_env};
 use craft::ui::style::{SurfaceKind, TypeRole};
 use craft::ui::tabs::{Tab, TabKind, TabStrip, TabWidth};
 use craft::ui::value_drag::{DialFill, DialSize};
@@ -304,12 +306,6 @@ fn display(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, place: Place,
 fn link_row(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, (insert, slot): (usize, usize), tag: &str) {
     let driven = project.mixer.get(insert).and_then(|track| track.effects.get(slot)?.link.as_ref());
     let waiting = app.session.controllers.linking == Some((insert, slot));
-    let what = match driven {
-        _ if waiting => Text::new("Move a knob or fader").tone(Tone::Accent),
-        Some(driven) => Text::new(loopcraft_engine::controllers::target_name(&app.session, driven)),
-        None => Text::new("Nothing yet").shade(Shade::Muted),
-    };
-    let mut what = Some(what);
     // A bar across the window: the key at the start, what it drives at the end.
     let _ = widgets::built_apart(|| Stack::new().surface(SurfaceKind::Raised).fill_width()).show(ui, |ui, _| {
         let _ = widgets::built_apart(|| Row::new().fill_width().align(RowAlign::SpaceBetween)).show(ui, |ui, _| {
@@ -319,13 +315,17 @@ fn link_row(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, (insert, slo
                 .variant(Variant::GHOST)
                 .tooltip("Link to…: click, then move a knob or fader. Right-click unlinks")
                 .show(ui);
+            // The row can run again after measuring. Build its label on every pass.
+            let what = match driven {
+                _ if waiting => Text::new("Move a knob or fader").tone(Tone::Accent),
+                Some(driven) => Text::new(loopcraft_engine::controllers::target_name(&app.session, driven)),
+                None => Text::new("Nothing yet").shade(Shade::Muted),
+            };
+            what.show(ui);
             if button.clicked() {
                 app.exec("mixer.linkEffect", json!({"insert": insert, "slot": slot, "learn": !waiting}));
             } else if button.context {
                 app.exec("mixer.linkEffect", json!({"insert": insert, "slot": slot, "clear": true}));
-            }
-            if let Some(what) = what.take() {
-                what.show(ui);
             }
         });
     });
@@ -333,14 +333,11 @@ fn link_row(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, (insert, slo
 
 /// A bar across the window, on the raised surface: `caption` in small capitals at the start, then what `end` shows at
 /// the end (the control the bar opens).
-fn header_bar(ui: &mut Ui, caption: &'static str, end: impl FnOnce(&mut Ui)) {
-    let mut end = Some(end);
+fn header_bar(ui: &mut Ui, caption: &'static str, mut end: impl FnMut(&mut Ui)) {
     let _ = widgets::built_apart(|| Stack::new().surface(SurfaceKind::Raised).fill_width()).show(ui, |ui, _| {
         let _ = widgets::built_apart(|| Row::new().fill_width().align(RowAlign::SpaceBetween)).show(ui, |ui, _| {
             Text::new(caption).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-            if let Some(end) = end.take() {
-                end(ui);
-            }
+            end(ui);
         });
     });
 }
@@ -395,7 +392,10 @@ fn parameters(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Pl
     // A page stands in the window its plugin's widest page makes.
     let used = if pages.is_empty() { used } else { used.max(COLUMNS) };
     let named = pages.get(page).map(|(name, _)| *name);
-    let _ = widgets::built_apart(|| Row::new().align(RowAlign::Start).gap(Gap::Section)).show(ui, |ui, _| {
+    // The preset bar, meters and channel summary fill the width this row measures. Even an effect
+    // with one dial needs a dialog's room for the readings above it.
+    let least = LeastWidth::Dialog.points(&Env::of(ui).tokens);
+    let _ = widgets::built_apart(|| Row::new().least_points(least).align(RowAlign::Center).gap(Gap::Section)).show(ui, |ui, _| {
         knob_grid(app, ui, project, (place, plugin, tag), named, &shown, &cells, used);
         if !pages.is_empty() {
             plots::envelope(app, ui, place, plugin, tag);
@@ -425,9 +425,8 @@ fn knob_grid(
 ) {
     let kit = plugin.kind == PluginKind::DrumPads;
     let params = plugin.kind.params();
-    // Keep each sampler page and the equalizer bands regular. Elsewhere a long entry, such as the
-    // Envelope Controller's channel picker, should widen only its own column.
-    let width = if named.is_some() || plugin.kind == PluginKind::ParametricEq { ColumnWidth::Even } else { ColumnWidth::Content };
+    // A long channel picker should widen only its own column.
+    let width = if plugin.kind == PluginKind::EnvelopeController { ColumnWidth::Content } else { ColumnWidth::Even };
     let grid = parameter_grid(columns, width);
     let grid = match named {
         Some(name) => grid.label(name.to_string()),
@@ -509,6 +508,16 @@ const TURN_UNITS: f64 = 1000.0;
 /// for a parameter with choices a button showing the chosen one that steps through them. `whole`
 /// values show and step as whole numbers.
 fn cell(ui: &mut Ui, id: &str, d: &ParamDesc, value: f32, whole: bool) -> Turned {
+    // Keep the same pitch across pages and the channel settings. A longer caption or choice
+    // can still widen a cell. The grid's CellAlign centres vertically only.
+    let width = LeastWidth::StripLarge.points(&Env::of(ui).tokens);
+    widgets::built_apart(|| Row::new().least_points(width).align(RowAlign::Center))
+        .show(ui, |ui, _| parameter(ui, id, d, value, whole))
+        .inner
+        .unwrap_or_else(|| Turned { response: None, steps: Vec::new() })
+}
+
+fn parameter(ui: &mut Ui, id: &str, d: &ParamDesc, value: f32, whole: bool) -> Turned {
     if d.choices.is_empty() {
         let taper = Taper::of(d);
         let text = if whole || value.abs() >= 100.0 { format!("{value:.0}") } else { format!("{value:.2}") };
@@ -899,6 +908,46 @@ mod tests {
         rig.h.state_mut().plugin_windows.clear();
         rig.frames(2);
         assert!(rig.app().heard.spectra.is_empty());
+    }
+
+    #[test]
+    fn the_single_dial_meters_keep_each_reading_visible_under_its_caption() {
+        use craft::ui::runtime::access::Role;
+
+        for (kind, captions) in
+            [("tuner", &["PITCH (Hz)", "NOTE", "CENTS"][..]), ("loudness", &["MOMENTARY", "SHORT-TERM", "INTEGRATED", "TRUE PEAK (dB)"][..])]
+        {
+            let mut session = loopcraft_engine::Session::default();
+            session.execute("mixer.addEffect", &json!({"insert": 0, "kind": kind})).unwrap();
+            let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+            let target = PluginTarget::Effect(0, 0);
+            rig.h.state_mut().open_plugin(target);
+            rig.frames(3);
+            let panel = rig.rect(&format!("panel.plugin.{target:?}"));
+            let tree = rig.tree();
+            let labels = tree.with_role(Role::LABEL);
+            let mut previous = panel.left();
+            for &caption in captions {
+                let bounds = labels
+                    .iter()
+                    .copied()
+                    .filter(|&node| tree.name_of(node) == Some(caption))
+                    .filter_map(|node| tree.bounds_of(node))
+                    .find(|rect| panel.contains_rect(*rect))
+                    .expect("visible meter caption");
+                assert!(bounds.left() > previous, "{caption} overlaps its neighbour in {panel:?}");
+                previous = bounds.right();
+                assert!(
+                    labels
+                        .iter()
+                        .copied()
+                        .filter(|&node| tree.name_of(node) == Some("–"))
+                        .filter_map(|node| tree.bounds_of(node))
+                        .any(|value| panel.contains_rect(value) && value.top() >= bounds.bottom() && bounds.x_range().contains(value.center().x)),
+                    "{caption} has no visible reading"
+                );
+            }
+        }
     }
 
     #[test]

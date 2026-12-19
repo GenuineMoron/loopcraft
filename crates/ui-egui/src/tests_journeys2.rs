@@ -701,6 +701,14 @@ fn journey_14_mixing_in_depth() {
     rig.drag(fader, fader - vec2(0.0, 3.0));
     let link = mixer(&rig, 1).effects[0].link.clone();
     assert!(matches!(link, Some(Target::InsertVolume { insert: 3 })) && rig.app().session.controllers.linking.is_none(), "{link:?} {}", rig.app().status);
+    rig.frames(2);
+    let name = loopcraft_engine::controllers::target_name(&rig.app().session, link.as_ref().unwrap());
+    let tree = rig.tree();
+    let button = rig.rect(&format!("{window}.link"));
+    let shown = tree.keys().into_iter().any(|node| {
+        tree.name_of(node) == Some(name.as_str()) && tree.bounds_of(node).is_some_and(|r| r.left() >= button.right() && button.y_range().contains(r.center().y))
+    });
+    assert!(shown, "the controller's Link row must show its target {name}");
     let (near, far) = bar(&mut rig);
     assert!(near < far * 0.6, "the hat is ducked after the kick: {near} against {far}");
 
