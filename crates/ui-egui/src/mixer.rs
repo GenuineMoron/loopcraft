@@ -24,7 +24,8 @@ use craft::ui::list::{List, ListRow, RowInk, ToggleCell, ToggleFace, ToggleState
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::drag::{self, DropMark, DropTarget, DropZone};
-use craft::ui::runtime::env::{Label, with_env};
+use craft::ui::runtime::env::{Env, Label, with_env};
+use craft::ui::runtime::focus::focus_in_run;
 use craft::ui::runtime::measure;
 use craft::ui::style::DataColor;
 use craft::ui::text::TextField;
@@ -57,8 +58,10 @@ pub struct State {
     held: Vec<f32>,
     /// What is typed into the effect list of an empty slot.
     search: String,
-    /// The last selection and layout the row displayed. A selection can also come from outside this panel.
-    shown: Option<(usize, MixerLayout)>,
+    /// A new selection or a resized dock may put the selected strip beyond the scroll view.
+    shown: Option<(usize, MixerLayout, f32)>,
+    /// Arrow navigation can put the keyboard on a strip without selecting it.
+    focused_strip: Option<usize>,
     /// Explicit requests from the control channel take priority over bringing the selection into view.
     reveal: Option<usize>,
     /// Whether the strip row, when it last ran, was still bringing the strip it was asked for into view
@@ -227,6 +230,20 @@ fn strip_width(layout: MixerLayout, master: bool) -> StripWidth {
     }
 }
 
+/// Leave room for the master, one insert and their dividers before sizing the effects column.
+/// Give the column a definite width so the row cannot shrink it again after laying out the strips.
+fn effects_width(ui: &Ui, layout: MixerLayout) -> LeastWidth {
+    let tokens = &Env::of(ui).tokens;
+    let lengths = &tokens.size.length;
+    let pair = match layout {
+        MixerLayout::Compact => lengths.strip_master_narrow + lengths.strip_narrow,
+        MixerLayout::Wide => lengths.strip_master_wide + lengths.strip_wide,
+        MixerLayout::Large => lengths.strip_master_large + lengths.strip_large,
+    };
+    let room = (ui.available_width() - pair - tokens.space.gap.item).max(0.0);
+    LeastWidth::Points(room.min(LeastWidth::SideMenu.points(tokens)) as u16)
+}
+
 /// The mixer panel's body, as the dock shows it.
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
@@ -238,17 +255,25 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // The master is fixed. When a project opens on it, reveal the first scrolling insert
     // instead of leaving the row at the previous project's selection.
     let target = if selected == 0 && project.mixer.len() > 1 { 1 } else { selected };
-    let reveal = reveal.or_else(|| (app.mixer.shown != Some((selected, layout))).then_some(target));
+    let shown = (selected, layout, ui.available_width());
+    let reveal = reveal.or_else(|| match app.mixer.shown {
+        Some(previous) if previous == shown => None,
+        // Only the width changed. Keep the keyboard in sight even when the effects belong to another strip.
+        Some((i, kind, _)) if (i, kind) == (selected, layout) => app.mixer.focused_strip.filter(|&i| i < project.mixer.len()).or(Some(target)),
+        _ => Some(target),
+    });
+    let width = effects_width(ui, layout);
     let mut search = std::mem::take(&mut app.mixer.search);
     let acts = RefCell::new(Vec::new());
     let desk = Desk { project: &project, selected, channel: app.session.channel, held: &app.mixer.held, meters: &app.meters, layout, acts: &acts };
     let mut revealing = None;
     widgets::built_apart(|| Row::new().sizing(Sizing::Fill).gap(Gap::None)).show(ui, |ui, _| {
         revealing = Some(strips(ui, &desk, reveal));
-        effects(ui, &desk, layout, &mut search);
+        effects(ui, &desk, width, &mut search);
     });
-    if !sizing && let Some(revealing) = revealing {
-        app.mixer.shown = Some((selected, layout));
+    if !sizing && let Some((revealing, focused_strip)) = revealing {
+        app.mixer.shown = Some(shown);
+        app.mixer.focused_strip = focused_strip;
         app.mixer.revealing = revealing;
     }
     app.mixer.search = search;
@@ -298,10 +323,12 @@ fn routes_of(project: &Project, from: usize) -> Vec<StripRoute> {
     sends.chain(master).collect()
 }
 
-/// The strip row, scrolling insert `reveal` into view: whether it is still on its way there.
-fn strips(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>) -> bool {
+/// Whether the strip row is still revealing an insert and which scrolling strip has keyboard focus.
+fn strips(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>) -> (bool, Option<usize>) {
     let ids: Vec<u64> = (0..desk.project.mixer.len()).map(strip_id).collect();
     let mut revealing = false;
+    let mut focused = None;
+    let ctx = ui.ctx().clone();
     // The strips are one spatial group (L-234): Left and Right go to the same control of the strip beside, while a
     // fader keeps Up and Down.
     widgets::built_apart(|| Row::new().sizing(Sizing::Fill).gap(Gap::None).roving(Roving::new(NavShape::Spatial))).show(ui, |ui, _| {
@@ -310,9 +337,16 @@ fn strips(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>) -> bool {
         if let Some(selected) = reveal {
             row = row.reveal(strip_id(selected));
         }
-        revealing = row.show(ui, &ids, |ui, i| strip(ui, desk, i)).revealing;
+        revealing = row
+            .show(ui, &ids, |ui, i| {
+                let (_, ring) = focus_in_run(&ctx, || strip(ui, desk, i));
+                if i != 0 && ring == Some(true) {
+                    focused = Some(i);
+                }
+            })
+            .revealing;
     });
-    revealing
+    (revealing, focused)
 }
 
 /// A drop of the browser's payload on a strip: an effect joins the track's chain. The target
@@ -491,6 +525,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
             .width(width)
             .name_turn(turn)
             .selected(desk.selected == i)
+            .audible(audible)
             // The track's number on a cap, lit in the accent on the selected track.
             .head(move |ui, _| {
                 let cap = Badge::new(head_number.clone()).shape(BadgeShape::Tag).sizing(Sizing::FillWidth);
@@ -742,13 +777,13 @@ impl ItemSource<usize> for Slots<'_> {
 /// The effect rack of the selected insert: a header (its name, a new track, the strip width) over
 /// the ten slots. A click on an effect opens it, a drag moves it up or down the rack, the lamp
 /// switches it on or off and the knob is its mix; the menu of an empty slot lists the effects.
-fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut String) {
+fn effects(ui: &mut Ui, desk: &Desk<'_>, width: LeastWidth, search: &mut String) {
     let insert = desk.selected;
     let Some(ins) = desk.project.mixer.get(insert) else { return };
     let count = ins.effects.len();
     // The effect names sit between a switch and a mix dial. Reserve a side list beside the scrolling strips,
     // letting the track name yield to the header controls when the dock narrows.
-    widgets::built_apart(|| Stack::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::SideMenu)).gap(Gap::Tight)).show(ui, |ui, _| {
+    widgets::built_apart(|| Stack::new().sizing(Sizing::RoleWidth(width)).gap(Gap::Tight)).show(ui, |ui, _| {
         widgets::built_apart(|| Row::new().fill_width().gap(Gap::Tight)).show(ui, |ui, _| {
             Text::new(format!("Mixer – {}", name_of(desk.project, insert))).elide(Elide::End).show(ui);
             let add = IconButton::new(IconSpec::svg(IconId::new("plus")))
@@ -762,7 +797,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                 desk.exec("mixer.addInsert", json!({"after": insert}));
             }
             // The caption names the width the strips have; a click goes to the next.
-            let caption = match layout {
+            let caption = match desk.layout {
                 MixerLayout::Compact => "Compact",
                 MixerLayout::Wide => "Wide",
                 MixerLayout::Large => "Large",
@@ -1181,6 +1216,45 @@ mod tests {
             assert_eq!(rig.value(&key).as_deref(), Some("100%"));
             assert!(rig.app().session.project.mixer[1].sends.iter().any(|s| s.to == target && s.level > 0.0), "{layout}: the send still connects");
         }
+    }
+
+    #[test]
+    fn a_narrow_mixer_keeps_the_selected_strip_and_its_effects_in_reach() {
+        let mut rig = rig();
+        rig.run("mixer.layout", json!({"layout": "compact"}));
+        rig.run("mixer.select", json!({"insert": 3}));
+        rig.run("mixer.addEffect", json!({"insert": 3, "kind": "delay"}));
+        let original = rig.rect("panel.mixer");
+        // Leave the playlist and mixer just enough room for their dock minima.
+        rig.set_size(egui::vec2(584.0, 900.0));
+        rig.frames(4);
+        let panel = rig.rect("panel.mixer");
+        assert!(panel.width() < original.width());
+        let scroll = rig.rect("mixer.scroll");
+        let effects = rig.rect("mixer.effects");
+        let selected = rig.rect("mixer.3.select");
+        assert!(rig.rect("mixer.0.select").right() <= scroll.left() && scroll.right() <= effects.left());
+        assert!(scroll.width() >= selected.width() && scroll.x_range().contains(selected.center().x), "{selected:?} outside {scroll:?}");
+        assert!(panel.contains_rect(effects) && effects.contains_rect(rig.rect("mixer.slot0.mix")));
+    }
+
+    #[test]
+    fn narrowing_the_mixer_keeps_the_keyboard_on_a_different_strip_from_the_selection() {
+        let mut rig = rig();
+        rig.run("mixer.layout", json!({"layout": "compact"}));
+        rig.run("mixer.select", json!({"insert": 1}));
+        rig.send("ui.focus", json!({"id": "mixer.2.volume"}));
+        rig.key("ArrowRight");
+        rig.frames(4);
+        let fader = "mixer.3.volume";
+        assert_eq!(rig.focused().as_deref(), Some(fader));
+        assert_eq!(rig.app().session.insert, 1);
+        rig.set_size(egui::vec2(584.0, 900.0));
+        rig.frames(4);
+        let view = rig.rect("mixer.scroll");
+        assert_eq!(rig.focused().as_deref(), Some(fader));
+        assert!(view.x_range().contains(rig.rect(fader).center().x), "keyboard focus scrolled out of {view:?}");
+        assert_eq!(rig.app().session.insert, 1, "resizing must not select the focused strip");
     }
 
     #[test]
