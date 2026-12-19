@@ -29,8 +29,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) -> Option<(&'static str,
         .search_label("Search plugins")
         .query(Bind::bound(&mut app.session.view.tools.search))
         .empty("No instrument or effect has that in its name.")
-        // Production's picker: five tiles a row, which size the dialog.
+        // Keep the five-column grid, but size a short search to its matches.
         .columns(5)
+        .fit_columns()
         .automation_key("picker")
         .tooltip("Click a plugin to add it: an instrument as a channel, an effect to the selected mixer track")
         .show(ui);

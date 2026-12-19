@@ -55,9 +55,8 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui, tool: pickers::Tool) {
             ListRow::new(line.name.clone())
                 .cells(icx.cells())
                 .state(icx.row.clone())
-                // One line each: the plugin dim at the row's end, as production listed them.
-                .detail(line.detail.clone())
-                .detail_after()
+                // Reserve the trailing edge for the plugin, even with a long channel or insert name.
+                .trailing_named(line.detail.clone(), line.detail.clone())
                 .selected(open.get(*key).copied().unwrap_or(false))
                 .tooltip("Open this plugin's editor")
                 .automation_key(line.key.clone())

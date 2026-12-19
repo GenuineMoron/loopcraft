@@ -393,7 +393,8 @@ fn overlay(app: &mut LoopcraftApp, ui: &mut Ui) {
         |ui| {
             Dialog::new(title)
                 .opened(Bind::bound(&mut open))
-                .overlay(|overlay| overlay.dismiss(Dismiss::new().outside(Outside::Close)))
+                // The backdrop owns the press, even over a control like the File menu.
+                .overlay(|overlay| overlay.dismiss(Dismiss::new().outside(Outside::Absorb)))
                 .backdrop(Backdrop::Scrim)
                 .automation_key("picker.panel")
                 .show(ui, |ui, _| match picker {
@@ -574,6 +575,32 @@ pub(crate) mod tests {
             assert_eq!((project.channels.len(), project.channels.last().map(|c| c.plugin.name())), (channels + 1, Some("Pad 59")), "{menu}");
             rig.key("Escape");
         }
+    }
+
+    #[test]
+    fn the_picker_takes_the_backdrop_press_without_opening_the_menu_under_it() {
+        let mut rig = rig();
+        let file = rig.rect("menu.file").center();
+        rig.run("view.pluginPicker", json!({"open": true}));
+        assert!(!rig.rect("picker.panel").contains(file));
+        rig.click_at(file, json!({}));
+        assert_eq!(rig.app().session.view.tools.picker, None);
+        assert!(!rig.has("menu.file.new"));
+    }
+
+    #[test]
+    fn the_picker_dismisses_over_the_integrated_window_title_bar() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut rig = Rig::sized(session, 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, LoopcraftApp::with_custom_chrome);
+        // The captured press falls in the drag band just above and left of File.
+        let at = egui::pos2(10.0, 60.0);
+        rig.run("view.pluginPicker", json!({"open": true}));
+        assert!(!rig.rect("picker.panel").contains(at));
+        rig.click_at(at, json!({}));
+        assert_eq!(rig.app().session.view.tools.picker, None);
+        assert!(!rig.has("picker.panel"));
+        assert!(!rig.has("menu.file.new"));
     }
 
     #[test]
