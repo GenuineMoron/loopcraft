@@ -665,6 +665,7 @@ fn send(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
                     .sweep(135.0)
                     .fill(DialFill::FromStart)
                     .label(format!("{kind} from {name}"))
+                    .value_text(format!("{:.0}%", level * 100.0))
                     .tooltip(format!("{kind} from {name}: click to connect, drag for the level, down to zero to disconnect, right-click for routing"))
                     .automation_key(id.clone())
                     .show(ui)
@@ -802,6 +803,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                         .sweep(135.0)
                         .fill(DialFill::FromStart)
                         .label("Effect mix")
+                        .value_text(format!("{:.0}%", fx.mix * 100.0))
                         .tooltip(format!("Effect mix: {:.0}% of the signal goes through the effect", fx.mix * 100.0))
                         .automation_key(mix.clone());
                     let (mixes, ctx) = (&mixes, &ctx);
@@ -1123,7 +1125,10 @@ mod tests {
             let thumb = rig.rect(&format!("mixer.{target}.volume.thumb")).center();
             rig.drag(thumb, thumb + egui::vec2(0.0, 10.0));
             assert!(rig.app().session.project.mixer[target].volume < before, "{layout}: the fader still moves");
-            rig.click(&format!("mixer.{target}.send"));
+            let key = format!("mixer.{target}.send");
+            assert_eq!(rig.value(&key).as_deref(), Some("0%"));
+            rig.click(&key);
+            assert_eq!(rig.value(&key).as_deref(), Some("100%"));
             assert!(rig.app().session.project.mixer[1].sends.iter().any(|s| s.to == target && s.level > 0.0), "{layout}: the send still connects");
         }
     }
@@ -1184,6 +1189,7 @@ mod tests {
         rig.drag(knob, knob + egui::vec2(0.0, 70.0));
         let mix = rig.app().session.project.mixer[2].effects[1].mix;
         assert!(mix < before, "{before} → {mix}");
+        assert_eq!(rig.value("mixer.slot1.mix"), Some(format!("{:.0}%", mix * 100.0)));
         rig.run("edit.undo", json!({}));
         assert_eq!(rig.app().session.project.mixer[2].effects[1].mix, before);
         // A click on its name opens the editor, and not the slot's menu.
