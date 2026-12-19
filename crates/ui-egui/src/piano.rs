@@ -1102,7 +1102,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let on_grid = app.piano.on_grid;
     let View { view, top_key, cursor, anchor, .. } = &mut app.piano;
     let body = crate::widgets::built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
+        // The roll paints its own pitch rows and divisions starting after the key gutter.
         let timeline = TimelineView::new("Piano roll", Bind::bound(&mut *view), grid::format(), end)
+            .plain()
+            .bar()
             .divisions(Arc::clone(&divisions))
             .time_keys(TimeKeys::Cells)
             .follow(FollowMode::Page, playing, playhead)

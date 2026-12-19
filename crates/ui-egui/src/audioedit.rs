@@ -301,8 +301,8 @@ fn toolbar(app: &mut LoopcraftApp, ui: &mut Ui, state: &mut State, (index, frame
             }
             // The zoom keys act on the view the editor keeps; the view's own keys (with focus in it) zoom it too.
             let keys = [
-                (Zoom::Out, "audioedit.zoomOut", "−", "Zoom out about the cursor"),
-                (Zoom::In, "audioedit.zoomIn", "+", "Zoom in about the cursor"),
+                (Zoom::Out, "audioedit.zoomOut", "−", "Zoom out about the centre of the view"),
+                (Zoom::In, "audioedit.zoomIn", "+", "Zoom in about the centre of the view"),
                 (Zoom::Fit, "audioedit.fit", "Fit", "Show the whole sample"),
             ];
             for (asked, key, caption, hint) in keys {
@@ -473,6 +473,28 @@ fn peaks(buf: &Arc<AudioBuffer>, hop: usize, summed: bool) -> Peaks {
     Peaks { _audio: Arc::clone(buf), lanes }
 }
 
+/// Toolbar zoom keeps the middle of the visible sample in place, even when the cursor is offscreen.
+fn zoom_sample(view: &mut TimeView, fitted: &mut bool, step: Zoom, width: f32, end: Tick, limit: u32) {
+    if step == Zoom::Fit || end <= Tick::ZERO || !width.is_finite() || width <= 0.0 {
+        *fitted = true;
+        return;
+    }
+    let width = f64::from(width);
+    let fit = width / end.seconds();
+    let before = if *fitted { fit } else { view.points_per_second };
+    let factor = if step == Zoom::In { 2.0 } else { 0.5 };
+    let after = (before * factor).clamp(TimeView::MIN_ZOOM, f64::from(limit.max(1)));
+    if after <= fit {
+        *fitted = true;
+        return;
+    }
+    let centre = if *fitted { end.seconds() / 2.0 } else { view.start.seconds() + width / (2.0 * before) };
+    let span = width / after;
+    *fitted = false;
+    view.start = Tick::from_seconds_f64((centre - span / 2.0).clamp(0.0, (end.seconds() - span).max(0.0)));
+    view.points_per_second = after;
+}
+
 /// The time view: the ruler with the markers over the strip, which selects, draws or shapes the
 /// envelope as the toolbar says. The view's zoom and scroll are the engine state's, read before
 /// the view runs and written back after it.
@@ -491,24 +513,8 @@ fn timeline(
     let mut fitted = state.zoom <= 0.0;
     let mut view =
         TimeView::new(tick_of(state.scroll as usize, rate), if fitted { TimeView::default().points_per_second } else { f64::from(rate) / state.zoom });
-    // A zoom key: about the cursor, which stays where it is on screen; from the fit, in to the middle half of the
-    // sample, as the fit's zoom is the view's own.
-    let cursor = tick_of(state.cursor, rate);
-    let mut shown = None;
-    match zoom {
-        Some(Zoom::Fit) => fitted = true,
-        Some(Zoom::In) if fitted => {
-            let quarter = Tick::from_seconds_f64(end.seconds() / 4.0);
-            shown = Some(TimeRange::from_bounds(quarter, end - quarter));
-        }
-        Some(step @ (Zoom::In | Zoom::Out)) if !fitted => {
-            let factor = if step == Zoom::In { 2.0 } else { 0.5 };
-            let before = (cursor - view.start).seconds() * view.points_per_second;
-            view.points_per_second = (view.points_per_second * factor).clamp(TimeView::MIN_ZOOM, TimeView::MAX_ZOOM);
-            view.start = (cursor - Tick::from_seconds_f64(before / view.points_per_second)).max(Tick::ZERO);
-        }
-        _ => {}
-    }
+    // Up to eight points per sample, including at sample rates above the timeline's default zoom limit.
+    let zoom_limit = rate.saturating_mul(8);
     // PLAN: review-1 #8: production also drew the song's bar lines over the wave, with "bar N" labels in seconds mode (old `audioedit.rs:449-460`); the view draws one set of divisions (the ruler's), so the song's bars show only under the Bars key.
     let grid: Arc<dyn TimeDivisions> = Arc::new(if state.bars { MusicGrid::sample_bars(project, rate) } else { MusicGrid::seconds(rate) });
     let playing = app.session.with_renderer(|r| r.preview_pos());
@@ -543,6 +549,9 @@ fn timeline(
     // The well takes the editor's width where the window has it, and its own height: a strip alone is a control high.
     let well = Row::new().least_height(LeastHeight::Points(WAVE_HEIGHT)).sizing(Sizing::RoleWidthAtMost(LeastWidth::Points(EDITOR_WIDTH)));
     let asked = well.show(ui, |ui, _| {
+        if let Some(step) = zoom {
+            zoom_sample(&mut view, &mut fitted, step, ui.available_width(), end, zoom_limit);
+        }
         let time = TimelineView::new("Sample", Bind::bound(&mut view), format, end)
             .strip()
             .sizing(Sizing::Fill)
@@ -550,11 +559,8 @@ fn timeline(
             .divisions(grid.clone())
             .wheel_scroll(WheelScroll::Time)
             // The fit shows the sample whole and no more, however short.
-            .fit_origin(Tick::ZERO);
-        let time = match shown {
-            Some(range) => time.show_range(range),
-            None => time,
-        };
+            .fit_origin(Tick::ZERO)
+            .zoom_limit(zoom_limit);
         time.show(ui, |ui, _| {
             let mut asked: Asked = None;
             let env = Env::of(ui);
@@ -1102,13 +1108,17 @@ mod tests {
     /// The app with a sampler channel playing a one-second stereo sample, "saved" in a sandbox
     /// folder `name`: the rig, the channel and the folder.
     fn rig(name: &str) -> (Rig, usize, std::path::PathBuf) {
+        rig_at_rate(name, 8000)
+    }
+
+    fn rig_at_rate(name: &str, rate: u32) -> (Rig, usize, std::path::PathBuf) {
         let dir = sandbox(name);
         let mut session = Session::default();
         session.path = Some(dir.join("song.loopproj").to_string_lossy().into_owned());
         session.view.browser = false;
         session.jobs.sliced = true;
-        let wave = |phase: f32| (0..8000).map(|i| (i as f32 * 0.02 + phase).sin() * 0.5).collect();
-        session.add_sample("pad.wav", AudioBuffer { sample_rate: 8000, channels: vec![wave(0.0), wave(1.0)] });
+        let wave = |phase: f32| (0..rate).map(|i| (i as f32 * 0.02 + phase).sin() * 0.5).collect();
+        session.add_sample("pad.wav", AudioBuffer { sample_rate: rate, channels: vec![wave(0.0), wave(1.0)] });
         let mut rig = Rig::with(session, 1.0 / 60.0);
         // The sample is in the bank already: nothing is read from disk.
         let added = rig.run("channel.add", json!({"kind": "sampler", "name": "Pad", "sample": "pad.wav"}));
@@ -1168,6 +1178,26 @@ mod tests {
         assert!(rig.app().session.with_renderer(|r| r.preview_pos()).is_none());
         rig.run("audio.edit", json!({"open": false}));
         assert!(!rig.has("audioedit.wave"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn toolbar_zoom_keeps_the_middle_of_a_high_rate_sample_under_the_pencil() {
+        let (mut rig, index, dir) = rig_at_rate("audioedit-zoom", 48_000);
+        rig.run("audio.edit", json!({"channel": index}));
+        let before = rig.app().session.editor_audio().unwrap();
+        let middle = before.frames() / 2;
+
+        // The cursor is still at the start. Repeated presses should zoom into the middle of the file.
+        for _ in 0..7 {
+            rig.click("audioedit.zoomIn");
+        }
+        rig.click("audioedit.pencil");
+        rig.drag(at(&rig, "audioedit.wave", 0.4, 0.125), at(&rig, "audioedit.wave", 0.6, 0.125));
+        assert_eq!(editor(&rig).edits, ["draw"], "{}", rig.app().status);
+        let after = rig.app().session.editor_audio().unwrap();
+        assert_ne!(after.channels[0][middle], before.channels[0][middle]);
+        assert_eq!(after.channels[1], before.channels[1]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

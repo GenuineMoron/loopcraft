@@ -7,6 +7,7 @@
 //! [`crate::autocurve`]'s data, with the target's level names in the view's level scale, run
 //! through the same [`autocurve::apply_as`] as the playlist's clips.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use craft::behavior::{EditEvents, SelectionChange};
@@ -16,8 +17,11 @@ use craft::timeline::{ClipId, FollowMode, TimeDivisions, TimeView, TrackId, Valu
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Switch, SwitchLook};
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, BodyCx, Commands as _, Entry, LeastHeight, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
-use craft::ui::display::{Shade, Text};
+use craft::ui::contract::{
+    Bind, BodyCx, Commands as _, Entry, FooterSlot, LeastHeight, LeastWidth, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing, Trigger,
+};
+use craft::ui::dialog::ButtonPlace;
+use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
@@ -57,18 +61,16 @@ const PREVIEW_HEIGHT: f32 = 72.0;
 /// The one track of the lane the curve is the line of.
 const CURVE_TRACK: TrackId = TrackId(0);
 
-type Body = fn(&mut LoopcraftApp, &mut Ui, &mut BodyCx<'_>, &Project, usize, &AutomationClip);
+/// The snapped time and optional level under the pointer in this showing of the editor.
+type Reading = Cell<Option<(u32, Option<f32>)>>;
 
 /// The automation editor and the automation clip properties, each a tool window over the
 /// workspace while the session names a clip for it.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let shown = app.session.view.automation.clone();
-    let windows: [(Option<usize>, &str, &str, &str, Body); 2] = [
-        (shown.clip, "autoedit", "Automation editor", "automation.edit", editor),
-        (shown.props, "autoprops", "Automation clip", "automation.props", properties),
-    ];
-    for (clip, key, title, command, body) in windows {
+    let windows = [(shown.clip, "autoedit", "Automation editor", "automation.edit"), (shown.props, "autoprops", "Automation clip", "automation.props")];
+    for (clip, key, title, command) in windows {
         let Some(clip) = clip else { continue };
         // The engine closes both with their clip; this is for a clip that went some other way.
         let Some(auto) = project.automation.get(clip) else {
@@ -77,8 +79,17 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         };
         let title = format!("{title}: {}", auto.name);
         let mut open = true;
-        // The editor's well and keys name its width, at most the editor's own and less where the window has less room.
-        let shown = tool_window(key, &title, &mut open).show(ui, |ui, cx| body(app, ui, cx, &project, clip, auto));
+        let reading = Reading::default();
+        let window = tool_window(key, &title, &mut open);
+        let shown = if key == "autoedit" {
+            // The slot in the tool row is filled after the lane has reported this pass's pointer.
+            window
+                .button_place(ButtonPlace::Body)
+                .footer(|ui, _| show_reading(ui, &project, auto, &reading))
+                .show(ui, |ui, cx| editor(app, ui, cx, &project, clip, auto, &reading))
+        } else {
+            window.show(ui, |ui, _| properties(app, ui, &project, clip, auto))
+        };
         open &= !app.escaped(ui.ctx(), shown.output.response.id);
         if !open {
             if key == "autoedit" {
@@ -138,15 +149,26 @@ fn selection(selected: &[usize], change: SelectionChange<usize>) -> Option<Vec<u
     }
 }
 
-fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Project, clip: usize, auto: &AutomationClip) {
+fn show_reading(ui: &mut Ui, project: &Project, auto: &AutomationClip, reading: &Reading) {
+    let text = match reading.get() {
+        Some((tick, Some(level))) => format!("{}  ·  {}", position(project, tick), readout(project, &auto.target, level)),
+        Some((tick, None)) => position(project, tick),
+        None => format!("{} points", auto.points.len()),
+    };
+    // The dialog measures this slot with unbounded width. Report the text's natural size
+    // directly and keep the trailing value visible when the toolbar is narrow.
+    Text::new(text).automation_key("autoedit.readout").elide(Elide::Start).show(ui);
+}
+
+fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Project, clip: usize, auto: &AutomationClip, reading: &Reading) {
     let state = app.session.view.automation.clone();
     // An undo may have left the selection naming points that are gone.
     let selected: Vec<usize> = state.selected.iter().copied().filter(|i| *i < auto.points.len()).collect();
     let bar_ticks = project.bar_ticks().max(1);
     let grid_ticks = if state.snap { app.snap_grid(STEP, bar_ticks) } else { 1 };
 
-    // The bar: the tools, snap and slide.
-    let _ = Row::new().show(ui, |ui, _| {
+    // The tools, snap and slide leave the rest of the line for the readout.
+    let _ = Row::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::Points(EDITOR_WIDTH))).show(ui, |ui, _| {
         for (tool, id, caption, tip) in Tool::ALL {
             let pressed = ToggleButton::new(caption, Bind::given(state.tool == tool)).automation_key(format!("autoedit.tool.{id}")).tooltip(tip).show(ui);
             if pressed.clicks > 0 && state.tool != tool {
@@ -167,6 +189,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
         if let Some(on) = slide.value() {
             app.exec("automation.edit", json!({"slide": on}));
         }
+        let _ = FooterSlot::new().show(ui);
     });
 
     // The well: the whole curve fits at first, as far as its last point or the longest clip that plays it, and no less
@@ -222,6 +245,8 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
     });
     let Some(lane) = row.inner.and_then(|well| well.inner).and_then(|shown| shown.inner) else { return };
 
+    reading.set(lane.hover.map(|hover| (autocurve::nearest(grid::app_tick(hover.at), grid_ticks), hover.level)));
+
     // What the line reported: a selection change first, since a drag of a key it picks moves the selection it makes.
     let events = lane.events;
     if let Some(now) = events.line_select.and_then(|(_, change)| selection(&selected, change)) {
@@ -259,8 +284,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
         }
     }
 
-    // The keys: an edit each, on the selected points or, with none selected, on the whole curve; and what the pointer
-    // is on, in the target's own units.
+    // Each edit applies to the selected points or, with none selected, to the whole curve.
     let edits = [
         (
             "simplify",
@@ -277,17 +301,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
     ];
     let tolerances: Vec<Entry<usize>> = TOLERANCES.iter().enumerate().map(|(n, tolerance)| Entry::new(n, format!("Within {}", percent(*tolerance)))).collect();
     let tolerance = TOLERANCES.iter().position(|tolerance| *tolerance == state.tolerance).unwrap_or_default();
-    let reading = match lane.hover {
-        Some(hover) => {
-            let at = position(project, autocurve::nearest(grid::app_tick(hover.at), grid_ticks));
-            match hover.level {
-                Some(level) => format!("{at}  ·  {}", readout(project, &auto.target, level)),
-                None => at,
-            }
-        }
-        None => format!("{} points", auto.points.len()),
-    };
-    // The edits from the start; what the pointer is on and the LFO key at the end.
+    // The edits from the start and the LFO key at the end.
     let _ = Row::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::Points(EDITOR_WIDTH))).align(RowAlign::SpaceBetween).show(ui, |ui, _| {
         let _ = Row::new().show(ui, |ui, _| {
             for (id, caption, tip, command, params) in &edits {
@@ -316,16 +330,13 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
                 }
             });
         });
-        let _ = Row::new().show(ui, |ui, _| {
-            let _ = Text::new(reading.clone()).show(ui);
-            let lfo = ToggleButton::new("LFO…", Bind::given(auto.lfo.on))
-                .automation_key("autoedit.lfo")
-                .tooltip("The clip's properties: an LFO on top of the drawn curve")
-                .show(ui);
-            if lfo.clicks > 0 {
-                app.exec("automation.props", of(clip, json!({})));
-            }
-        });
+        let lfo = ToggleButton::new("LFO…", Bind::given(auto.lfo.on))
+            .automation_key("autoedit.lfo")
+            .tooltip("The clip's properties: an LFO on top of the drawn curve")
+            .show(ui);
+        if lfo.clicks > 0 {
+            app.exec("automation.props", of(clip, json!({})));
+        }
     });
 }
 
@@ -371,7 +382,7 @@ fn dial(ui: &mut Ui, key: &str, name: &str, at: f32, default: f32, shown: &str, 
     cell.inner.unwrap_or_else(EditEvents::new)
 }
 
-fn properties(app: &mut LoopcraftApp, ui: &mut Ui, _: &mut BodyCx<'_>, project: &Project, clip: usize, auto: &AutomationClip) {
+fn properties(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usize, auto: &AutomationClip) {
     let lfo = auto.lfo;
     let set = |app: &mut LoopcraftApp, params: Value| app.exec("automation.lfo", of(clip, params));
 
@@ -559,6 +570,28 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.02
+    }
+
+    #[test]
+    fn the_curve_readout_follows_the_pointer_beside_the_tools() {
+        for width in [1280.0, 800.0] {
+            let mut rig = Rig::new();
+            rig.set_size(vec2(width, 640.0));
+            rig.run("automation.edit", json!({"automation": 0}));
+            let idle = rig.value("autoedit.readout").unwrap();
+            let bend = rig.rect("autoedit.curve.bend.0").center();
+            rig.h.event(egui::Event::PointerMoved(bend));
+            rig.frames(1);
+            let reading = rig.value("autoedit.readout").unwrap();
+            assert!(reading.contains("BPM") && reading != idle, "{reading}");
+            let text = rig.rect("autoedit.readout");
+            let slide = rig.rect("autoedit.slide");
+            assert!(slide.right() <= text.left() && slide.y_range().contains(text.center().y) && text.height() <= slide.height(), "{slide:?} {text:?}");
+            assert!(text.right() <= rig.size().x && text.width() > slide.width(), "{width}: {text:?}");
+            rig.h.event(egui::Event::PointerMoved(slide.center()));
+            rig.frames(1);
+            assert_eq!(rig.value("autoedit.readout"), Some(idle));
+        }
     }
 
     /// A held Select drag of a lone point with Slide on lengthens the curve past the view's fit: the axis keeps still
