@@ -46,8 +46,8 @@
     "data.playhead": "#ff9654",
     "text.muted": "#a6aebd",
     "text.normal": "#e4e9f1",
-    "line.control_edge": "#434c5b",
-    "line.outline": "#4d5768",
+    "line.control_edge": "#373f4c",
+    "line.outline": "#434c5b",
     "overlay.grid": "#0f1217"
   },
   "high_contrast": {

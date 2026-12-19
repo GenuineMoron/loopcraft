@@ -46,16 +46,15 @@ fn color(rgba: craft::theme::Rgba) -> Color32 {
     Color32::from(Srgba::from(rgba))
 }
 
-/// A tone's colour in the theme in force, from its semantic tokens: the desk is the window
-/// background, a panel the panel surface, a well the sunken surface, deep the canvas around a
-/// document, and accent and mint the desk tinted towards the accent (mint the fainter).
+/// The well takes the canvas tone and Deep the darker inset in both light and dark themes.
+/// Accent and Mint tint the desk towards the accent, Mint more faintly.
 fn tone_color(colors: &ColorTokens, tone: Tone) -> Color32 {
     let desk = color(colors.surface.background);
     match tone {
         Tone::Desk => desk,
         Tone::Panel => color(colors.surface.panel),
-        Tone::Well => color(colors.surface.sunken),
-        Tone::Deep => color(colors.surface.canvas),
+        Tone::Well => color(colors.surface.canvas),
+        Tone::Deep => color(colors.surface.sunken),
         Tone::Accent => desk.lerp_to_gamma(color(colors.accent.solid), ACCENT_TINT),
         Tone::Mint => desk.lerp_to_gamma(color(colors.accent.solid), MINT_TINT),
     }
@@ -235,6 +234,22 @@ mod tests {
     use super::*;
     use crate::rig::Rig;
     use loopcraft_engine::Session;
+
+    #[test]
+    fn deep_is_darker_than_well_in_each_desk_theme() {
+        use craft::theme::{Appearance, Contrast, Mode, Size, TextSize, relative_luminance};
+
+        for theme in loopcraft_engine::Theme::ALL {
+            let (def, dark) = crate::theme::def(theme).unwrap();
+            let mode = if dark { Mode::Dark } else { Mode::Light };
+            for contrast in [Contrast::Standard, Contrast::High] {
+                let appearance = Appearance { mode, contrast, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
+                let colors = craft::theme::resolve(def, appearance, None).tokens.color;
+                let brightness = |tone| relative_luminance(tone_color(&colors, tone).into());
+                assert!(brightness(Tone::Deep) < brightness(Tone::Well), "{theme:?} {contrast:?}");
+            }
+        }
+    }
 
     /// Only looks: the preferences are one per process, and the settings tests change them.
     #[test]

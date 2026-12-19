@@ -107,6 +107,7 @@ fn stepper(
                 },
                 |ui| {
                     NumberField::new(caption, Bind::given(Some(value)))
+                        .look(craft::ui::text::FieldLook::Quiet)
                         .range(least..=most)
                         .stepper(|value, direction, _| next(value, f64::from(direction)))
                         .format(format)

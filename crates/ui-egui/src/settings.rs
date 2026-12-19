@@ -409,6 +409,7 @@ fn readout(
 ) -> Option<f64> {
     let shown = preview.as_ref().filter(|(at, _)| at == id).map_or(stored, |(_, value)| *value);
     let out = NumberField::new(caption, Bind::given(Some(shown)))
+        .look(craft::ui::text::FieldLook::Quiet)
         .face(NumberFace::Readout)
         .scrub_axis(Axis::Y)
         .range(min..=max)
@@ -803,6 +804,8 @@ fn shortcut_text(trigger: &Trigger) -> Result<String, String> {
 /// the command or script that held it.
 fn keyboard_page(app: &mut LoopcraftApp, ui: &mut Ui) {
     let options = Options::default().with(|o| {
+        // The engine stores a single shortcut. A bound command can replace it or clear it.
+        o.bindings_per_command = 1;
         o.backspace_clears = true;
         // Tab, Shift+Tab and Escape take the keyboard off the piano roll's grid and the
         // playlist's: no command of either grid can have them, and the page says why.
