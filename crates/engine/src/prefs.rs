@@ -24,7 +24,7 @@ pub const COMMANDS: &[Command] = &[
         "Change preferences",
         "",
         "",
-        "any of: theme (charcoal|dark|light), layout (tiled|windows), metronome, typing_keyboard, record_audio, precount, start_on_input, blend_notes, loop_record, record_steps, step_edit, \
+        "any of: theme (charcoal|dark|light), layout (tiled|windows), metronome, typing_keyboard, record_audio, precount, precount_bars (1–4), start_on_input, blend_notes, loop_record, record_steps, step_edit, \
          auto_scroll, smooth_scroll, record_automation, punch, remember_start, output_device, input_device ('' = system default), \
          input_channel (the first input channel recorded, counted from 0), input_stereo (it and the next one, as a stereo pair), \
          mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
@@ -626,6 +626,7 @@ impl Prefs {
         self.record_offset_ms = finite(self.record_offset_ms, 0.0, -MAX_OFFSET_MS, MAX_OFFSET_MS);
         self.monitor_track = self.monitor_track.min(loopcraft_project::MAX_INSERTS as u32);
         self.metronome_track = self.metronome_track.clamp(-1, loopcraft_project::MAX_INSERTS as i32);
+        self.record.precount_bars = self.record.precount_bars.clamp(1, crate::recopts::MAX_PRECOUNT_BARS);
         self.ui_scale = self.ui_scale.filter(|scale| scale.is_finite()).map(|scale| scale.clamp(0.5, 2.5));
         self.autosave_secs = self.autosave_secs.clamp(5, 3600);
         self.default_tempo = finite(self.default_tempo, defaults.default_tempo, 10.0, 522.0);
@@ -777,6 +778,7 @@ fn save(prefs: &Prefs) -> Result<()> {
 pub(crate) fn remember(s: &mut Session, path: &str) {
     let mut prefs = stored();
     let slot = s.metronome_slot(prefs.metronome_track);
+    s.saved_mixer = s.project.mixer.iter().map(|t| t.instance).collect();
     if !s.keep_recent && slot == prefs.metronome_track {
         return;
     }
@@ -847,9 +849,9 @@ pub(crate) fn new_project() -> Project {
 /// Applies and saves. Preferences that cannot be written (no data folder, a full disk) still
 /// apply for this run; the result says why they will not be remembered.
 fn commit(s: &mut Session, mut prefs: Prefs) -> Result<Value> {
-    // An explicit destination change clears the binding. Other settings must leave the
-    // saved slot alone, even if the open project's edits moved the click elsewhere.
-    if s.metronome_insert.is_some() {
+    // An explicit destination change binds its track and gives its saved slot. Other settings
+    // must leave the saved slot alone, even if the open project's edits moved the click elsewhere.
+    if s.metronome_insert.is_some_and(|(saved, _)| saved != prefs.metronome_track) {
         prefs.metronome_track = with(|p| p.metronome_track);
     }
     s.apply_prefs(&prefs);
@@ -871,11 +873,14 @@ pub(crate) fn set(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("unknown setting {}; the settings are {}", unknown.join(", "), known.join(", "))));
     }
     fields.extend(given.clone());
-    let prefs: Prefs = serde_json::from_value(merged).map_err(|e| Error::BadParam(e.to_string()))?;
+    let mut prefs = serde_json::from_value::<Prefs>(merged).map_err(|e| Error::BadParam(e.to_string()))?.clamped();
     if given.contains_key("metronome_track") {
-        s.metronome_insert = None;
+        s.metronome_insert = s.choose_metronome(prefs.metronome_track);
+        if let Some((saved, _)) = s.metronome_insert {
+            prefs.metronome_track = saved;
+        }
     }
-    commit(s, prefs.clamped())
+    commit(s, prefs)
 }
 
 /// The keys a combination stands for where a place runs its own commands (a scope: see
@@ -995,6 +1000,16 @@ impl Session {
             return self.project.mixer.iter().position(|t| t.instance == instance).unwrap_or(0) as i32;
         }
         saved
+    }
+
+    /// The binding for a click the user sends to mixer track `live` as the mixer is now: that
+    /// track, with the slot its file has it at (as opened or last saved), so that reverting unsaved
+    /// moves takes the click back with it. A track the file does not have yet keeps its slot.
+    /// None for the direct output or the master.
+    fn choose_metronome(&self, live: i32) -> Option<(i32, u64)> {
+        let instance = usize::try_from(live).ok().filter(|&i| i > 0).and_then(|i| self.project.mixer.get(i))?.instance;
+        let saved = self.saved_mixer.iter().position(|&t| t == instance).filter(|&i| i > 0).and_then(|i| i32::try_from(i).ok());
+        Some((saved.unwrap_or(live), instance))
     }
 
     pub(crate) fn follow_metronome(&mut self) -> i32 {
@@ -1547,6 +1562,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn metronome_chosen_after_an_unsaved_move_reverts_with_its_track() {
+        let mut s = Session::default();
+        let dir = autosave::data_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("click-chosen.loopproj");
+        s.execute("mixer.set", &json!({"insert": 5, "name": "Click", "muted": true})).unwrap();
+        s.execute("file.save", &json!({"path": path})).unwrap();
+        s.execute("mixer.moveInsert", &json!({"insert": 5, "to": 3})).unwrap();
+        // Chosen where the track is now: it is played there, and remembered where the file has it.
+        let chosen = s.execute("options.set", &json!({"metronome_track": 3, "metronome": true})).unwrap();
+        assert_eq!(chosen["metronome_track"], 3);
+        assert_eq!(s.with_renderer(|r| r.metronome_track), Some(3));
+        assert_eq!(s.execute("options.set", &json!({"typing_keyboard": false})).unwrap()["metronome_track"], 3);
+        reload();
+        assert_eq!(stored().metronome_track, 5);
+        s.execute("file.revert", &json!({})).unwrap();
+        assert_eq!(s.project.mixer[5].name, "Click");
+        s.with_renderer(|r| {
+            assert_eq!(r.metronome_track, Some(5));
+            assert!(r.metronome);
+            r.play();
+            let mut block = [0.0; 512];
+            r.render(&mut block);
+            assert!(block.iter().all(|&sample| sample == 0.0), "the click stays on its muted track");
+        });
+
+        // A track the file does not have yet keeps the slot it was chosen at.
+        s.execute("mixer.addInsert", &json!({"after": 0})).unwrap();
+        s.execute("options.set", &json!({"metronome_track": 1})).unwrap();
+        assert_eq!(stored().metronome_track, 1);
+        assert_eq!(s.with_renderer(|r| r.metronome_track), Some(1));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn pattern_export_omits_the_routed_metronome() {
         let mut s = Session::default();
         s.execute("note.add", &json!({"channel": 0, "start": 96, "key": 60, "len": 48})).unwrap();
@@ -1586,7 +1636,7 @@ pub(crate) mod tests {
             "high_contrast": true, "reduce_motion": true, "version": PREFS_VERSION,
         });
         // (More than one `json!` takes at once.)
-        let recording = json!({"punch": true, "record_steps": true, "smooth_scroll": true, "remember_start": true, "play_on_record": true, "disarm_on_stop": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "monitor_track": 4, "metronome_track": -1});
+        let recording = json!({"precount_bars": 2, "punch": true, "record_steps": true, "smooth_scroll": true, "remember_start": true, "play_on_record": true, "disarm_on_stop": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "monitor_track": 4, "metronome_track": -1});
         let sync = json!({"midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30});
         let installed = json!({"plugin_folders": [], "favorite_installed": ["clap:c:/p/keys.clap:keys"], "hidden_installed": []});
         for more in [recording, sync, installed, json!({"always_piano_roll": true})] {
@@ -1595,6 +1645,7 @@ pub(crate) mod tests {
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
         assert_eq!(s.execute("options.get", &json!({})).unwrap(), wanted);
         assert!(s.metronome && !s.typing_keyboard && s.record_audio && s.view.theme == Theme::Light && s.with_renderer(|r| r.metronome));
+        assert_eq!(s.record.precount_bars, 2);
         assert!(s.record.precount && s.record.step_edit && !s.record.blend_notes && !s.record.auto_scroll && s.record.smooth_scroll && s.record.remember_start);
         assert!(!s.can_undo() && !s.dirty, "preferences are not project edits");
         store(None);
@@ -1628,8 +1679,12 @@ pub(crate) mod tests {
             (&json!(16), &json!(192_000), &json!(2.5), &json!(5), &json!(522.0))
         );
         assert!(revision() > before);
-        let out = next.execute("options.set", &json!({"record_offset_ms": -9999, "input_channel": 999, "monitor_track": 99999})).unwrap();
-        assert_eq!((&out["record_offset_ms"], &out["input_channel"], &out["monitor_track"]), (&json!(-MAX_OFFSET_MS), &json!(63), &json!(126)));
+        let out = next.execute("options.set", &json!({"record_offset_ms": -9999, "input_channel": 999, "monitor_track": 99999, "precount_bars": 9})).unwrap();
+        assert_eq!(
+            (&out["record_offset_ms"], &out["input_channel"], &out["monitor_track"], &out["precount_bars"]),
+            (&json!(-MAX_OFFSET_MS), &json!(63), &json!(126), &json!(4))
+        );
+        assert_eq!(next.execute("options.set", &json!({"precount_bars": 0})).unwrap()["precount_bars"], 1);
         let out = next.execute("options.set", &json!({"buffer_size": 0, "sample_rate": 0, "output_device": "x".repeat(1000)})).unwrap();
         assert_eq!((&out["buffer_size"], &out["sample_rate"], out["output_device"].as_str().unwrap().len()), (&json!(0), &json!(0), MAX_NAME));
 

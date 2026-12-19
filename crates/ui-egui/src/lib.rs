@@ -158,6 +158,8 @@ pub enum FileDialog {
     /// A channel state (`.loopchan`) to write, and one to read.
     SaveChannelState,
     OpenChannelState,
+    /// A SoundFont (`.sf2`) to read.
+    OpenSoundFont,
 }
 
 impl FileDialog {
@@ -1145,6 +1147,11 @@ impl LoopcraftApp {
     /// Runs a command; an error lands in the hint bar instead of interrupting the user.
     pub(crate) fn exec(&mut self, id: &str, params: Value) -> Option<Value> {
         self.notice.clear();
+        // A MIDI import dialog opened on a file, the same one or another, starts afresh: what the
+        // dialog it replaces asked for and has not run is dropped.
+        if id == "view.midiImport" && params.get("path").is_some() {
+            midiimport::drop_asked(self, None);
+        }
         match self.session.execute(id, &params) {
             Ok(v) => {
                 // A copy or cut that took something leaves text on the system clipboard, for the
@@ -2310,7 +2317,7 @@ impl LoopcraftApp {
         let inner = well.shrink2(vec2(8.0, 0.0));
         let lead = match self.lead {
             LeadIn::None => "",
-            LeadIn::Count => "Counting in: recording starts after one bar",
+            LeadIn::Count => "Counting in before recording",
             LeadIn::Input if self.recording => "Waiting for input: the first note or sound starts recording",
             LeadIn::Input => "Waiting for input: the first note starts playback",
         };
@@ -2327,6 +2334,24 @@ impl LoopcraftApp {
             (format!("{}:{:02}:{:02}", (secs / 60.0) as u32, (secs % 60.0) as u32, (secs.fract() * 100.0) as u32), t::TEXT_DIM())
         };
         widgets::label(p, inner, &text, 12.5, color);
+    }
+
+    /// The right-click menu of the count-in switch: how many bars it counts, the one chosen marked.
+    /// Agents click an entry as `options.precount.menu.2Bars`.
+    fn precount_menu(&mut self, resp: &egui::Response) {
+        let chosen = self.session.record.precount_bars;
+        let mut picked = None;
+        resp.context_menu(|ui| {
+            for (bars, label) in [(1, "1 bar"), (2, "2 bars"), (3, "3 bars"), (4, "4 bars")] {
+                let row = widgets::MenuRow::new(label).mark(widgets::Mark::Radio(bars == chosen));
+                if widgets::menu_entry(self, ui, "options.precount.menu", &widgets::menu_id(label), label, row, true) {
+                    picked = Some(bars);
+                }
+            }
+        });
+        if let Some(bars) = picked {
+            self.exec("options.precount", json!({"bars": bars}));
+        }
     }
 
     /// The top bar, two rows read left to right. Row one: the project panel, the transport,
@@ -2459,14 +2484,18 @@ impl LoopcraftApp {
             for (id, glyph, label) in [
                 ("options.metronome", Icon::Metronome, "Metronome"),
                 ("options.startOnInput", Icon::Hourglass, "Start on input: Play waits for the first note (or, recording, a sound)"),
-                ("options.precount", Icon::Stopwatch, "Recording precount: a bar is counted in before recording"),
+                ("options.precount", Icon::Stopwatch, "Recording precount: bars are counted in before recording; right-click to choose how many"),
                 ("options.blendNotes", Icon::Blend, "Blend recorded notes: a new take adds to the notes already there"),
                 ("options.loopRecord", Icon::Loop, "Loop record: the pattern keeps looping while recording"),
                 ("transport.panic", Icon::Panic, "Stop sound"),
             ] {
                 let lit = on(self, id);
-                if widgets::icon_button(self, ui, id, row.key(), glyph, lit, t::KNOB_MARK(), &widgets::shortcut_hint(label, id)).clicked() {
+                let resp = widgets::icon_button(self, ui, id, row.key(), glyph, lit, t::KNOB_MARK(), &widgets::shortcut_hint(label, id));
+                if resp.clicked() {
                     self.exec(id, json!({}));
+                }
+                if id == "options.precount" {
+                    self.precount_menu(&resp);
                 }
             }
         }
