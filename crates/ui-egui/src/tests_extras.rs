@@ -125,6 +125,29 @@ fn the_tags_key_narrows_the_tree_to_what_carries_the_tags_chosen() {
 }
 
 #[test]
+fn the_narrowest_browser_keeps_its_header_tools_clear_of_the_title_and_menu() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    let divider = rig.rect("dock.browser").center();
+    rig.drag(divider, pos2(0.0, divider.y));
+    assert!(rig.rect("dock.browser").center().x < divider.x);
+
+    let menu = rig.rect("panel.browser.menu");
+    let title = rig.rect("panel.browser.tab");
+    let tabs = rig.rect("browser.tabs");
+    for key in ["browser.options", "browser.collapse", "browser.back"] {
+        let tool = rig.rect(key);
+        assert!(tool.is_positive() && tool.bottom() <= tabs.top(), "{key} outside the header at {tool:?}");
+        assert!(!tool.intersects(menu) && !tool.intersects(title), "{key} at {tool:?}, menu at {menu:?}, title at {title:?}");
+    }
+
+    // A hit at the button's center must reach Back even with the dock's drag handle beside it.
+    rig.click("browser.channel0");
+    rig.click("browser.channel1");
+    rig.click_at(rig.rect("browser.back").center(), json!({}));
+    assert_eq!(rig.app().browser.cursor.as_deref(), Some("browser.channel0"));
+}
+
+#[test]
 fn back_returns_to_the_row_selected_before_and_collapse_all_closes_every_folder() {
     let mut rig = Rig::with(Session::default(), STEP);
     let selected = |rig: &Rig| rig.app().browser.cursor.clone();

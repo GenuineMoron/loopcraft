@@ -12,6 +12,7 @@ use craft::ui::contract::{Bind, BodyCx, Entry, LabelScheme, LeastWidth, Pad, Pro
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Stack;
+use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::Initial;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::style::SurfaceKind;
@@ -137,9 +138,13 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 /// A dialog's options in a sunken inset: labels in their own column at the rows' start, each control filling the
 /// column after it, a dialog's width wide (the window takes its size from its content, so the equal cells have room).
 pub(crate) fn form(ui: &mut Ui, name: &'static str, body: impl FnOnce(&mut Ui, &mut BodyCx<'_>)) {
+    options_form(ui, name, LeastWidth::Dialog, body);
+}
+
+fn options_form(ui: &mut Ui, name: &'static str, width: LeastWidth, body: impl FnOnce(&mut Ui, &mut BodyCx<'_>)) {
     let mut body = Some(body);
     Stack::new().surface(SurfaceKind::Sunken).pad(Pad::Control).show(ui, |ui, _| {
-        FieldGroup::new(name).labels(LabelScheme::Inspector).sizing(Sizing::RoleWidth(LeastWidth::Dialog)).show(ui, |ui, cx| {
+        FieldGroup::new(name).labels(LabelScheme::Inspector).sizing(Sizing::RoleWidthAtMost(width)).show(ui, |ui, cx| {
             if let Some(body) = body.take() {
                 body(ui, cx);
             }
@@ -202,7 +207,9 @@ fn estimate(app: &LoopcraftApp, o: &RenderOptions) -> Result<String, &'static st
 
 /// The dialog's rows; what is clicked is applied to `o`.
 fn body(ui: &mut Ui, o: &mut RenderOptions, estimate: &Result<String, &'static str>) {
-    form(ui, "Export options", |ui, _| {
+    // Leave room for the five bitrate buttons with units and the longer split names.
+    let width = LeastWidth::Points(Env::of(ui).tokens.size.dialog.columns.round() as u16);
+    options_form(ui, "Export options", width, |ui, _| {
         let formats = [
             (Format::Wav, "wav", "WAV"),
             (Format::Flac, "flac", "FLAC"),

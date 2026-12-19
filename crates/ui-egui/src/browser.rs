@@ -21,9 +21,10 @@ use craft::i18n::{TimePrecision, utc_stamp};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{
-    Bind, CollectionEvent, LeadSource, ListDrag, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SizeLimits, Sizing, Tracked,
-    Trigger, bind_tracked,
+    Bind, CollectionEvent, LeadSource, ListDrag, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SizeLimits, Sizing,
+    Tracked, Trigger, bind_tracked,
 };
+use craft::ui::display::Text;
 use craft::ui::docking::PanelSpec;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
@@ -109,7 +110,8 @@ const STAR: TrailingPart = TrailingPart::new(0);
 
 /// The dock spec of the browser panel: least width 150.
 pub(crate) fn spec() -> PanelSpec {
-    PanelSpec::new("Browser").limits(SizeLimits::at_least(vec2(LEAST_WIDTH, 0.0)))
+    // The centered dock header can put the title below the tools at the column's least width.
+    PanelSpec::new("Browser").menu_at_start().limits(SizeLimits::at_least(vec2(LEAST_WIDTH, 0.0)))
 }
 
 /// The tone of a section's glyphs: the closest semantic tone to the colour production gave it.
@@ -284,6 +286,7 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
     let mut reveal = false;
     let _ = Row::new().show(ui, |ui, _| {
         let opener = Button::new("TAGS")
+            .popup(PopupKind::Menu)
             .selected(!filter.is_empty())
             .tooltip("Tags: show only what carries the tags you choose (tag a row from its menu)")
             .automation_key("browser.tags")
@@ -305,7 +308,10 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
         if let Some(chosen) = shown.inner.flatten() {
             picked = Some(chosen);
         }
-        let mut field = TextField::new("Search", bind_tracked!(app.browser.query))
+        // Use the search field's clear button. Escape also leaves the field so the typing
+        // keyboard works again. The host clears the committed query below.
+        let mut field = TextField::search("Search", bind_tracked!(app.browser.query))
+            .keeps_on_escape()
             .placeholder("Search…")
             .up_down_reports()
             .submits()
@@ -366,7 +372,9 @@ fn details(app: &LoopcraftApp, ui: &mut Ui) {
         ui,
         |ui, _| {
             for (label, value) in lines {
-                let _ = Field::new(label).value(value).show(ui, |_, _| {});
+                let _ = Field::new(label).value(value).show(ui, |ui, _| {
+                    Text::new(value.to_owned()).show(ui);
+                });
             }
         },
     );
@@ -381,7 +389,13 @@ fn facts(ui: &Ui, tree: &Tree, cursor: Option<&str>) -> Option<About> {
     let modified = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
     Some(About {
         path: path.clone(),
-        date: modified.map_or_else(|| "?".into(), |since| utc_stamp(i64::try_from(since.as_secs()).unwrap_or(i64::MAX), TimePrecision::Minutes)),
+        date: modified.map_or_else(
+            || "?".into(),
+            |since| {
+                let stamp = utc_stamp(i64::try_from(since.as_secs()).unwrap_or(i64::MAX), TimePrecision::Minutes);
+                format!("{stamp} UTC")
+            },
+        ),
         size: meta.map_or_else(|| "?".into(), |m| Env::of(ui).view().units().file_size(m.len())),
     })
 }
@@ -505,6 +519,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, back: Option<&str>) {
 
 #[cfg(test)]
 mod tests {
+    use craft::ui::contract::Role;
     use egui::{Key, Pos2, pos2};
     use loopcraft_engine::Session;
     use loopcraft_project::{ClipSource, PluginKind};
@@ -534,6 +549,25 @@ mod tests {
     fn between(rig: &Rig, above: &str, below: &str) -> Pos2 {
         let (a, b) = (rig.rect(above), rig.rect(below));
         pos2(a.center().x, (a.bottom() + b.top()) / 2.0)
+    }
+
+    #[test]
+    fn the_search_clear_button_restores_the_tree() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("tools.browserFind", json!({}));
+        rig.text("zzzz");
+        assert!(rig.has("browser.found.none"));
+        let tree = rig.tree();
+        let clear = tree
+            .find_key("browser.search")
+            .into_iter()
+            .flat_map(|field| tree.children_of(field))
+            .find(|node| tree.role_of(*node) == Some(Role::BUTTON))
+            .and_then(|node| tree.bounds_of(node))
+            .expect("the nonempty search has a clear button");
+        rig.click_at(clear.center(), json!({}));
+        assert!(rig.app().browser.query.is_empty());
+        assert!(rig.has("browser.folder.project") && !rig.has("browser.found.none"));
     }
 
     #[test]
@@ -603,6 +637,19 @@ mod tests {
         rig.click(&format!("browser.dir.{folder}"));
         let keys = row(&rig, "Keys.sf2");
         rig.click(&keys);
+        // Field values alone announce the file facts without showing them. Each also needs
+        // visible text inside the details panel.
+        let details = rig.rect("browser.about");
+        let about = rig.app().browser.about.as_ref().expect("the selected file has details");
+        let tree = rig.tree();
+        for value in ["Keys", about.date.as_str(), about.size.as_str(), about.path.as_str()] {
+            let shown = tree.keys().into_iter().any(|node| {
+                tree.role_of(node) == Some(Role::LABEL)
+                    && tree.value_of(node) == Some(value)
+                    && tree.bounds_of(node).is_some_and(|rect| rect.is_positive() && details.contains(rect.center()))
+            });
+            assert!(shown, "the selected file's details include {value:?}");
+        }
         let channels = rig.app().session.project.channels.len();
         rig.key("Enter");
         let project = &rig.app().session.project;
