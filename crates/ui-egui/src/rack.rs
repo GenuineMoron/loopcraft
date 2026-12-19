@@ -298,7 +298,7 @@ pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
             overrides.values.set(DialSize::Small);
         },
         |ui| {
-            AngleDial::new(Bind::given(f64::from(project.swing)))
+            AngleDial::new(Bind::given(f64::from(project.swing)).reset(0.0))
                 .label("Swing")
                 .range(0.0..=1.0)
                 .step(0.01)
@@ -484,7 +484,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
                 acts.push(Act::Run("channel.set", json!({"channels": view.targets(i), "solo": !ch.solo})));
             }
 
-            let pan = AngleDial::new(Bind::given(f64::from(ch.pan)))
+            let pan = AngleDial::new(Bind::given(f64::from(ch.pan)).reset(0.0))
                 .label("Panning")
                 .range(-1.0..=1.0)
                 .step(0.01)
@@ -503,7 +503,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
                 .show(ui, |ui, _| mixer::target_menu(ui, &id("pan"), json!({"type": "channel-pan", "channel": ch.id})));
             acts.extend(menu.inner.flatten().map(|(command, params)| Act::Run(command, params)));
 
-            let volume = AngleDial::new(Bind::given(f64::from(ch.volume)))
+            let volume = AngleDial::new(Bind::given(f64::from(ch.volume)).reset(0.78))
                 .label("Volume")
                 .range(0.0..=1.0)
                 .step(0.01)
@@ -1028,6 +1028,27 @@ pub(crate) fn mini_notes(cx: &ContentPainterCx<'_>, rect: Rect, project: &Projec
 mod tests {
     use super::*;
     use crate::rig::Rig;
+
+    #[test]
+    fn double_click_restores_the_rack_dials_and_can_be_undone() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.run("channel.set", json!({"channel": 0, "pan": 0.4, "volume": 0.2}));
+        rig.run("transport.swing", json!({"amount": 0.5}));
+        let before = rig.app().session.project.channels[0].volume;
+        let defaults = Channel::default();
+        rig.double_click("rack.swing");
+        assert_eq!(rig.app().session.project.swing, Project::default().swing);
+        rig.double_click("rack.0.pan");
+        assert_eq!(rig.app().session.project.channels[0].pan, defaults.pan);
+        assert_eq!(rig.app().session.project.channels[0].volume, before);
+        rig.double_click("rack.0.volume");
+        assert_eq!(rig.app().session.project.channels[0].volume, defaults.volume);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.channels[0].volume, before);
+        assert_eq!(rig.app().session.project.channels[0].pan, defaults.pan);
+    }
 
     #[test]
     fn the_rack_edits_notes_that_are_steps_on_the_buttons_a_row_has() {

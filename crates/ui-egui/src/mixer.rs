@@ -669,7 +669,7 @@ fn send(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
                 overrides.values.set(DialSize::Icon);
             },
             |ui| {
-                AngleDial::new(Bind::given(f64::from(level)))
+                AngleDial::new(Bind::given(f64::from(level)).reset(1.0))
                     .range(0.0..=1.0)
                     .step(0.01)
                     .drag(DialDrag::Relative)
@@ -808,7 +808,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, layout: MixerLayout, search: &mut Strin
                             .state(icx.row.clone());
                     };
                     let mix = format!("{key}.mix");
-                    let dial = AngleDial::new(Bind::given(f64::from(fx.mix)))
+                    let dial = AngleDial::new(Bind::given(f64::from(fx.mix)).reset(1.0))
                         .range(0.0..=1.0)
                         .step(0.01)
                         .drag(DialDrag::Relative)
@@ -989,6 +989,28 @@ mod tests {
         let mut session = Session::default();
         session.view.browser = false;
         Rig::with(session, 1.0 / 60.0)
+    }
+
+    #[test]
+    fn double_click_restores_send_and_effect_mix_independently() {
+        let mut rig = rig();
+        rig.set_size(egui::vec2(1600.0, 900.0));
+        rig.run("mixer.select", json!({"insert": 1}));
+        rig.run("mixer.send", json!({"insert": 1, "to": 2, "level": 1.0}));
+        rig.run("mixer.addEffect", json!({"insert": 1, "kind": "delay"}));
+        let send = |rig: &Rig| rig.app().session.project.mixer[1].sends.iter().find(|s| s.to == 2).unwrap().level;
+        let mix = |rig: &Rig| rig.app().session.project.mixer[1].effects[0].mix;
+        let initial = (send(&rig), mix(&rig));
+        rig.run("mixer.send", json!({"insert": 1, "to": 2, "level": 0.4}));
+        rig.run("mixer.effect", json!({"insert": 1, "slot": 0, "mix": 0.3}));
+        let changed = (send(&rig), mix(&rig));
+        assert!(changed.0 < initial.0 && changed.1 < initial.1);
+        rig.double_click("mixer.2.send");
+        assert_eq!((send(&rig), mix(&rig)), (initial.0, changed.1));
+        rig.double_click("mixer.slot0.mix");
+        assert_eq!((send(&rig), mix(&rig)), initial);
+        rig.run("edit.undo", json!({}));
+        assert_eq!((send(&rig), mix(&rig)), (initial.0, changed.1));
     }
 
     #[test]
