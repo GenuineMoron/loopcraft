@@ -1308,6 +1308,12 @@ mod tests {
         // (Each change rounds where the clip starts in its sample to a tick: here 10 has become 11.)
         assert_eq!((len, offset, audio.stretch, audio.transpose, audio.fine), (100, 11, 1.0, 24.0, -7.0));
         assert_eq!((audio.curve_in, audio.curve_out), (loopcraft_project::FadeCurve::EqualPower, loopcraft_project::FadeCurve::SCurve));
+        // Left-edge stretch (`anchor_end`) keeps the end fixed while moving start, and `resample` toggles cleanly.
+        let end = start + len;
+        let (anchored_start, anchored_len, _, audio) = set(json!({"len": 150, "anchor_end": true, "resample": true}));
+        assert_eq!((anchored_start + anchored_len, anchored_len, audio.resample), (end, 150, true));
+        let (reset_start, reset_len, _, audio) = set(json!({"stretch": 1, "anchor_end": true, "resample": false}));
+        assert_eq!((reset_start + reset_len, audio.resample), (end, false));
         assert_eq!(s.inspect()["project"]["clips"][0]["curve_out"], "sCurve");
         assert!(s.execute("playlist.clipProps", &json!({"clip": 0, "curve_in": "bent"})).is_err());
     }
