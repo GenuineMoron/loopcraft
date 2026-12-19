@@ -1114,11 +1114,16 @@ fn set_scale(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!(piano))
 }
 
-/// A physical keyboard. MIDI channels are zero-based.
+/// A physical keyboard, or a note control on screen. MIDI channels are zero-based. Only the
+/// keyboards snap to the scale.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputSource {
     Typing,
     Midi(std::sync::Arc<str>, u8),
+    /// The touch controller's keys.
+    Touch,
+    /// A drum kit's pads.
+    Pad,
 }
 
 impl InputSource {
@@ -1151,7 +1156,7 @@ impl InputKeys {
         self.0.iter().map(|k| k.2).collect::<BTreeSet<_>>().len()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
@@ -1172,6 +1177,7 @@ impl InputKeys {
         let snap = match source {
             InputSource::Typing => piano.snap_typing,
             InputSource::Midi(..) => piano.snap_midi,
+            InputSource::Touch | InputSource::Pad => false,
         };
         let note = piano.highlighted().filter(|_| snap).map_or(key, |(_, tones)| nearest_in_scale(key, piano.root, tones));
         let sounding = self.0.iter().any(|k| k.2 == note);

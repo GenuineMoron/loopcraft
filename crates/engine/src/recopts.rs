@@ -310,6 +310,13 @@ impl HeldChannel {
     }
 }
 
+/// The same sounding channel, even once it is removed.
+impl PartialEq for HeldChannel {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 impl Live {
     pub fn hold_channel(&mut self, id: u32) -> HeldChannel {
         HeldChannel(Arc::downgrade(self.sounding_channels.entry(id).or_insert_with(|| Arc::new(id))))

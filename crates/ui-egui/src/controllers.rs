@@ -8,6 +8,7 @@
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use loopcraft_engine::controllers::{Controllers, Switches, relink, source_name, target_name};
+use loopcraft_engine::pianoroll::InputSource;
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
 use loopcraft_project::{ClipSource, ControllerLink, Project, ROOT_KEY};
 use serde_json::json;
@@ -271,10 +272,10 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     let now = pressed.map(|(note, _)| note);
     if now != app.controllers.touch {
         if let Some(old) = std::mem::replace(&mut app.controllers.touch, now) {
-            app.play(old, false, None);
+            app.input_key(InputSource::Touch, old, false, None);
         }
         if let Some((note, vel)) = pressed {
-            app.play(note, true, Some(vel));
+            app.input_key(InputSource::Touch, note, true, Some(vel));
         }
     }
     if now.is_some() {
