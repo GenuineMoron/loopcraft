@@ -388,7 +388,7 @@ fn at_half_speed_a_hosted_plugin_is_told_the_slowed_clock_and_tempo_and_loop() {
     r.set_loop(Some((4 * PPQ, 8 * PPQ)));
     r.play();
     for half in [false, true, false, true] {
-        r.half_speed = half;
+        r.set_half_speed(half);
         for _ in 0..(3 * 8000 / 256) {
             r.render(&mut out);
         }

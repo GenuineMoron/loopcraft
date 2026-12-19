@@ -916,14 +916,16 @@ fn ping_pong_delay_alternates_sides() {
 }
 
 #[test]
-fn a_one_beat_delay_repeats_a_beat_later_at_the_slowest_tempo_played() {
-    // 5 BPM, a 10 BPM song at half speed: a beat is 12 s.
-    let mut input = vec![0.0; (13.0 * SR) as usize];
-    input[0] = 1.0;
-    let [out, _] = through_at(plugin_with(PluginKind::Delay, &[(0, 1.0), (1, 0.0), (2, 1.0), (3, 0.0)]), &input, 5.0);
-    let beat = (12.0 * SR) as usize;
-    let loudest = |x: &[f32]| x.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-    assert!(loudest(&out[100..beat - 100]) < 1e-6 && loudest(&out[beat - 20..beat + 20]) > 0.03, "{}", loudest(&out[100..beat - 100]));
+fn a_delay_repeats_when_its_beats_say_at_half_speed() {
+    // A beat at 5 BPM (a 10 BPM song at half speed) is 12 s; four at 17.5 BPM (35 BPM halved) are 13.7 s.
+    for (beats, tempo) in [(1.0, 5.0), (4.0, 17.5)] {
+        let mut input = vec![0.0; (14.0 * SR) as usize];
+        input[0] = 1.0;
+        let [out, _] = through_at(plugin_with(PluginKind::Delay, &[(0, beats), (1, 0.0), (2, 1.0), (3, 0.0)]), &input, tempo);
+        let repeat = (beats * 60.0 / tempo * SR) as usize;
+        let loudest = |x: &[f32]| x.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(loudest(&out[100..repeat - 100]) < 1e-6 && loudest(&out[repeat - 20..repeat + 20]) > 0.03, "{beats} beats at {tempo} BPM");
+    }
 }
 
 #[test]

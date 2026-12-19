@@ -16,7 +16,8 @@ Top row:
 - **Tempo**: drag up or down. Right-click for **Tap tempo**, **Half speed**, **Create automation clip** and
   **Link to controller…**. **Half speed** (ticked while on) plays everything at half the tempo
   while the tempo shown and saved stays as it is, so a hard part can be recorded slowly: notes
-  land where they belong at the real tempo. Recording audio plays at full speed. It is not saved
+  land where they belong at the real tempo. Audio clips in the playlist keep to the beat by playing
+  an octave lower. Recording audio plays at full speed. It is not saved
   with the project; turn it off to hear the take at full speed.
 - **Metronome** (<kbd>Ctrl</kbd>+<kbd>M</kbd>), **Start on input**, **Recording precount**,
   **Blend recorded notes** and **Loop record** (lit means on), then **Stop sound**

@@ -526,8 +526,9 @@ pub struct Renderer {
     pub scope: Vec<f32>,
     /// Click on every beat while playing (higher on the bar).
     pub metronome: bool,
-    /// Plays at half the project's tempo, which stays as it is: to record a hard part slowly.
-    pub half_speed: bool,
+    /// Plays at half the project's tempo, which stays as it is: to record a hard part slowly
+    /// ([`Renderer::set_half_speed`]).
+    half_speed: bool,
     /// Sounding clicks: frames until it starts, seconds elapsed, pitch.
     clicks: Vec<(usize, f32, f32)>,
     /// The lead-in [`Renderer::play`] starts with.
@@ -1124,6 +1125,19 @@ impl Renderer {
         tempo * self.speed()
     }
 
+    /// Whether playback goes at half the project's tempo.
+    pub fn half_speed(&self) -> bool {
+        self.half_speed
+    }
+
+    /// Plays at half the project's tempo, or at it again. Changed while playing, what sounds is
+    /// played again from where the song is (as a seek there does), so audio clips go at the new speed.
+    pub fn set_half_speed(&mut self, on: bool) {
+        if on != std::mem::replace(&mut self.half_speed, on) && self.playing {
+            self.seek(self.pos);
+        }
+    }
+
     /// How fast playback goes against the project's tempo ([`Renderer::half_speed`]).
     fn speed(&self) -> f32 {
         if self.half_speed { 0.5 } else { 1.0 }
@@ -1617,7 +1631,10 @@ impl Renderer {
                     let copy = stretched.and_then(|c| self.stretched.own(&c.plugin, &self.bank, &props, sane_tempo(project.tempo))).cloned();
                     // One that is only repitched runs through its sample that much faster.
                     let repitched = !props.stretched() && props.pitch() != 1.0;
-                    let mut into = (from - start + offset) / tps / f64::from(self.sample_rate);
+                    // At half speed it plays an octave down, as slowly as the playhead goes: as far
+                    // into its audio as the project's tempo puts it.
+                    let (speed, slowed) = (self.speed(), self.half_speed);
+                    let mut into = (from - start + offset) / tps / f64::from(self.sample_rate) * f64::from(speed);
                     if repitched {
                         into *= props.pitch();
                     }
@@ -1626,8 +1643,9 @@ impl Renderer {
                     if let (Some(v), Some((copy, secs))) = (voice.as_deref_mut(), own) {
                         v.play_copy(copy, secs);
                     }
-                    if let Some(v) = voice.as_deref_mut().filter(|_| repitched) {
-                        v.tune(props.transpose + props.fine / 100.0);
+                    if let Some(v) = voice.as_deref_mut().filter(|_| repitched || slowed) {
+                        let pitched = if repitched { props.transpose + props.fine / 100.0 } else { 0.0 };
+                        v.tune(pitched + 12.0 * speed.log2());
                     }
                     if let Some(v) = voice.as_deref_mut().filter(|_| starts_now && props.frozen != 0) {
                         v.open();

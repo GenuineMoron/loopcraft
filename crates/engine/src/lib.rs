@@ -500,7 +500,7 @@ impl Session {
             let installed = self.with_renderer(|r| {
                 let staged = staged.take_if(|staged| r.current(staged))?;
                 r.metronome = metronome;
-                r.half_speed = half_speed;
+                r.set_half_speed(half_speed);
                 r.set_monitor(monitor);
                 r.lead_in = lead_in;
                 r.set_loop(loop_range);
