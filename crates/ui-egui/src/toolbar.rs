@@ -70,6 +70,19 @@ mod tests {
     use crate::rig::Rig;
 
     #[test]
+    fn both_master_peaks_are_visible_between_the_scope_and_the_load_bar() {
+        let rig = Rig::sized(Session::default(), 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, |app| app);
+        let scope = rig.rect("monitor.scope");
+        let load = rig.rect("monitor.load.bar");
+        let left = rig.rect("monitor.peak.left");
+        let right = rig.rect("monitor.peak.right");
+        for lane in [left, right] {
+            assert!(lane.is_positive() && scope.right() <= lane.left() && lane.right() <= load.left(), "{scope:?} {lane:?} {load:?}");
+        }
+        assert!(left.bottom() <= right.top(), "{left:?} {right:?}");
+    }
+
+    #[test]
     fn load_graph_follows_the_renderer_and_keeps_only_recent_readings() {
         let mut rig = Rig::with(Session::default(), 1.0);
         let before = rig.app().load_meter.readings().last().copied();

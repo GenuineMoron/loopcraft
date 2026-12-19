@@ -26,7 +26,7 @@ use craft::theme::variant::Tone;
 use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, LeastWidth, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, Gap, LeastWidth, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
@@ -51,6 +51,9 @@ const DIAL_SWEEP: f64 = 270.0;
 
 /// The project well's width in points: production's, so the bar's groups keep their places.
 const PROJECT_WELL: u16 = 305;
+
+/// The output meter slot in the production desk. Both lanes fill the available width.
+const PEAK_WELL: u16 = 77;
 
 /// The scale dots round the pitch dial: production's 20 ticks.
 const PITCH_DOTS: u8 = 20;
@@ -161,7 +164,7 @@ fn project_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     let title = if title.is_empty() { "New project".to_owned() } else { title.clone() };
     let file = format!("[{file}]{dirty}");
     // One width whatever the names: a long one is cut, and the groups after it never move.
-    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(PROJECT_WELL))).surface(SurfaceKind::Sunken)).show(ui, |ui, _| {
+    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(PROJECT_WELL))).surface(SurfaceKind::Sunken).pad(Pad::Tight)).show(ui, |ui, _| {
         built_apart(|| Row::new().fill_width()).show(ui, |ui, _| {
             built_apart(|| Stack::new().sizing(Sizing::FillWidth)).show(ui, |ui, _| {
                 Text::new(file.clone()).shade(Shade::Faint).elide(Elide::End).automation_key("project.file").show(ui);
@@ -243,7 +246,7 @@ fn position(app: &mut LoopcraftApp, ui: &mut Ui) {
     let bars = app.session.project.bars();
     let metre = if app.session.song_mode { *bars.at(tick) } else { bars.base };
     let time = format!("{}:{:02}:{:02}", metre.bar_of(tick) + 1, metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
-    built_apart(|| Stack::new().surface(SurfaceKind::Sunken)).show(ui, |ui, _| {
+    built_apart(|| Stack::new().surface(SurfaceKind::Sunken).pad(Pad::Tight)).show(ui, |ui, _| {
         Text::new("B:S:T").role(TypeRole::Caption).shade(Shade::Faint).show(ui);
         // The bar's display: the largest figures in it.
         Text::new(time.clone())
@@ -285,11 +288,21 @@ fn monitor(app: &mut LoopcraftApp, ui: &mut Ui) {
         .show(ui);
     // Left over right, each as long as its peak reads on the lanes' scale.
     let [left, right] = app.meters.first().copied().unwrap_or_default();
-    built_apart(|| Stack::new().surface(SurfaceKind::Sunken)).show(ui, |ui, _| {
-        for (name, key, level) in [("Left", "monitor.peak.left", left), ("Right", "monitor.peak.right", right)] {
-            LevelMeter::new(name, 20.0 * level.max(1e-6).log10()).axis(Axis::X).range(LANE_RANGE).zones(MeterZones::new(0.0, 0.0)).automation_key(key).show(ui);
-        }
-    });
+    // A content-sized stack has no intrinsic width when all its children fill horizontally.
+    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(PEAK_WELL))).surface(SurfaceKind::Sunken).pad(Pad::Tight).gap(Gap::Tight)).show(
+        ui,
+        |ui, _| {
+            for (name, key, level) in [("Left", "monitor.peak.left", left), ("Right", "monitor.peak.right", right)] {
+                LevelMeter::new(name, 20.0 * level.max(1e-6).log10())
+                    .axis(Axis::X)
+                    .range(LANE_RANGE)
+                    .zones(MeterZones::new(0.0, 0.0))
+                    .tooltip("Master output peak in dB")
+                    .automation_key(key)
+                    .show(ui);
+            }
+        },
+    );
     load_well(app, ui);
 }
 
@@ -391,7 +404,7 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     // well shows this frame's hint.
     let (hint, ink) = hint_line(app, ui.ctx());
     // No minimum width: the well takes whatever room the row leaves, down to nothing.
-    built_apart(|| Stack::new().surface(SurfaceKind::Sunken).sizing(Sizing::FillWidth)).show(ui, |ui, _| {
+    built_apart(|| Stack::new().surface(SurfaceKind::Sunken).pad(Pad::Control).sizing(Sizing::FillWidth)).show(ui, |ui, _| {
         let text = Text::new(hint.clone()).sizing(Sizing::FillWidth).elide(Elide::End).automation_key("hint");
         match ink {
             HintInk::Tone(tone) => text.tone(tone),

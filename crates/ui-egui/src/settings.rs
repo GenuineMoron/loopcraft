@@ -340,21 +340,16 @@ fn choice_row(
     }
 }
 
-/// A lamp switch showing `on`; whether it was pressed this pass.
-fn switched(ui: &mut Ui, id: &str, label: Option<&'static str>, on: bool, hint: &'static str) -> bool {
-    // Production's 20 px form lamp at the start of the field column.
-    let switch = Switch::new(Bind::given(on)).look(SwitchLook::FieldLamp).tooltip(hint).automation_key(id.to_owned());
-    let switch = match label {
-        Some(label) => switch.label(label),
-        None => switch,
-    };
+/// A lamp names itself even inside a row with several controls, where the field cannot label it.
+fn switched(ui: &mut Ui, id: &str, label: impl Into<Label>, on: bool, hint: &'static str) -> bool {
+    let switch = Switch::new(Bind::given(on)).look(SwitchLook::FieldLamp).label(label).tooltip(hint).automation_key(id.to_owned());
     switch.show(ui).value().is_some()
 }
 
 /// A captioned lamp over the boolean setting `key`.
 fn lamp_row(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, caption: &'static str, key: &str, current: &Value, hint: &'static str) {
     let on = current[key] == true;
-    if Field::new(caption).show(ui, |ui, _| switched(ui, id, None, on, hint)).inner.unwrap_or(false) {
+    if Field::new(caption).show(ui, |ui, _| switched(ui, id, caption, on, hint)).inner.unwrap_or(false) {
         app.exec("options.set", json!({key: !on}));
     }
 }
@@ -368,7 +363,7 @@ fn follow_row(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, (key, caption): (&s
         .show(ui, |ui, _| {
             Row::new()
                 .show(ui, |ui, _| {
-                    let lamp = switched(ui, id, None, on, hint);
+                    let lamp = switched(ui, id, caption, on, hint);
                     let told = format!("{caption} follows the system: as the operating system's own accessibility setting says, and whenever it changes");
                     // A lamp shows no text: its label is its name, which says whose it is.
                     let follow = Switch::new(Bind::given(follows))
@@ -551,43 +546,18 @@ fn opened(app: &LoopcraftApp, ui: &mut Ui) {
 /// The recording rows of the Audio tab: which input channels a take is made of, the recording
 /// offset and the measurement that finds it, and input monitoring with the input's meter.
 fn recording_rows(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
-    let (stereo, first, mono) = (current["input_stereo"] == true, current["input_channel"].as_u64().unwrap_or(0) as usize, current["mono_files"] == true);
+    let stereo = current["input_stereo"] == true;
+    let first = current["input_channel"].as_u64().unwrap_or(0) as usize;
     // Every channel the device has, and the chosen one though it has not: a saved choice stays on show.
-    let count = app.rec.input.map_or(2, |input| usize::from(input.channels)).saturating_sub(usize::from(stereo)).max(first + 1);
+    let count = app.rec.input.map_or(2, |input| usize::from(input.channels)).saturating_sub(usize::from(stereo)).max(first.saturating_add(1));
     let channels: Vec<(String, Value)> =
         (0..count).map(|n| (if stereo { format!("Channels {} + {}", n + 1, n + 2) } else { format!("Channel {}", n + 1) }, json!(n))).collect();
-    let picked = Field::new("Input channels")
-        .show(ui, |ui, _| {
-            Row::new()
-                .show(ui, |ui, _| {
-                    let channel = select(
-                        ui,
-                        "settings.audio.channel",
-                        "Input channel",
-                        &current["input_channel"],
-                        &channels,
-                        "The input channel that is recorded and monitored",
-                    );
-                    let pair = switched(ui, "settings.audio.stereo", Some("Stereo pair"), stereo, "Record that channel and the next one as a stereo pair");
-                    let hint = "Keep a take of one channel as a mono file; off, as a stereo file with it on both sides";
-                    let files = switched(ui, "settings.audio.monoFiles", Some("Mono files"), mono, hint);
-                    (channel, pair, files)
-                })
-                .inner
-        })
-        .inner
-        .flatten();
-    if let Some((channel, pair, files)) = picked {
-        if let Some(channel) = channel {
-            app.exec("options.set", json!({"input_channel": channel}));
-        }
-        if pair {
-            app.exec("options.set", json!({"input_stereo": !stereo}));
-        }
-        if files {
-            app.exec("options.set", json!({"mono_files": !mono}));
-        }
-    }
+    let hint = "The input channel that is recorded and monitored";
+    choice_row(app, ui, "settings.audio.channel", "Input channels", "input_channel", current, &channels, hint);
+    let hint = "Record that channel and the next one as a stereo pair";
+    lamp_row(app, ui, "settings.audio.stereo", "Stereo pair", "input_stereo", current, hint);
+    let hint = "Keep a take of one channel as a mono file; off, as a stereo file with it on both sides";
+    lamp_row(app, ui, "settings.audio.monoFiles", "Mono files", "mono_files", current, hint);
 
     // Listening for the sweep, then looking for it in what was heard (off the thread that draws).
     let (listening, finding) = (app.rec.measuring.is_some(), app.rec.analysis.is_some());
@@ -682,7 +652,7 @@ fn recording_rows(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
                 .show(ui, |ui, _| {
                     let hint =
                         "Monitor input: the live input is heard through the mixer track beside this. Use headphones: a microphone near the speakers feeds back";
-                    let monitor = switched(ui, "settings.audio.monitor", None, monitored, hint);
+                    let monitor = switched(ui, "settings.audio.monitor", "Monitor input", monitored, hint);
                     let hint = "The mixer track the monitored input plays through, effects and all";
                     let track = select(ui, "settings.audio.monitorTrack", "Monitor track", &current["monitor_track"], &tracks, hint);
                     LevelMeter::new("Input level", db)
@@ -741,7 +711,7 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
             let asked = Row::new()
                 .fill_width()
                 .show(ui, |ui, _| {
-                    let listen = switched(ui, &format!("settings.midi.{n}"), None, on, "Listen to this MIDI input port");
+                    let listen = switched(ui, &format!("settings.midi.{n}"), name.to_owned(), on, "Listen to this MIDI input port");
                     let caption = if connected { Text::new(name.to_owned()) } else { Text::new(format!("{name} (not connected)")).shade(Shade::Muted) };
                     caption.show(ui);
                     // How hard its notes play: a curve, and how far it bends (or the one velocity of Fixed).
@@ -1119,6 +1089,10 @@ mod tests {
         let dir = sandbox("follow-system");
         let mut rig = Rig::with(loopcraft_engine::Session::default(), 0.01);
         rig.run("options.general", json!({}));
+        let tree = rig.tree();
+        for (key, caption) in [("settings.general.highContrast", "High contrast"), ("settings.general.reduceMotion", "Reduce motion")] {
+            assert!(tree.find_key(key).into_iter().any(|node| tree.name_of(node).is_some_and(|name| name.starts_with(caption))), "{key}");
+        }
         assert!(rig.value("settings.general.scale").is_some_and(|shown| shown.contains("Follow system")), "{:?}", rig.value("settings.general.scale"));
         rig.run("options.set", json!({"high_contrast": false}));
         rig.click("settings.general.highContrast.system");
