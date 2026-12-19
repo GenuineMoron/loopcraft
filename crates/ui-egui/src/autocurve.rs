@@ -67,14 +67,22 @@ impl Line {
         }
     }
 
-    /// The line with its trace held at the last point's level on to `end`, as a curve plays on past its last point:
-    /// the editor shows that tail, a playlist clip ends at its own edge.
-    pub(crate) fn held_to(mut self, end: Tick) -> Line {
-        for trace in std::iter::once(&mut self.trace).chain(self.heard.as_mut()) {
-            if let Some(&(at, level)) = trace.last()
-                && at < end
-            {
-                trace.push((end, level));
+    /// Extend the editor preview to the right edge. Only the drawn level holds after the last
+    /// point. The LFO continues in clip time, including when a placement runs past that point.
+    pub(crate) fn held_to(mut self, end: Tick, auto: &AutomationClip, tempo: f32) -> Line {
+        let Some(&(at, level)) = self.trace.last() else { return self };
+        if at >= end {
+            return self;
+        }
+        self.trace.push((end, level));
+        if let Some(heard) = &mut self.heard {
+            let span = grid::app_tick(end - at);
+            let samples = sample_count(span);
+            for n in 1..=samples {
+                let offset = span * (n as f32 / samples as f32);
+                let tick = f64::from(auto.end()) + f64::from(offset);
+                let x = if n == samples { end } else { at + grid::tick(offset) };
+                heard.push((x, auto.lfo.apply(level, tick, tempo)));
             }
         }
         self
@@ -107,6 +115,11 @@ pub(crate) fn line(project: &Project, automation: usize, key: &str, origin: Tick
     line
 }
 
+/// Keep the same sampling limit for a stretch between points and the editor's tail.
+fn sample_count(span: f32) -> u32 {
+    (span / STEP_TICKS).ceil().clamp(1.0, MAX_SAMPLES) as u32
+}
+
 /// The curve of `auto` from its first point to its last, sampled closely enough in ticks to follow each stretch's
 /// shape (and the LFO's wave): the drawn levels and the levels the song hears at the same ticks, placed `origin` along.
 fn sampled(auto: &AutomationClip, tempo: f32, origin: Tick) -> (Vec<(Tick, f32)>, Vec<(Tick, f32)>) {
@@ -119,7 +132,7 @@ fn sampled(auto: &AutomationClip, tempo: f32, origin: Tick) -> (Vec<(Tick, f32)>
     for pair in auto.points.windows(2) {
         let (Some(a), Some(b)) = (pair.first(), pair.get(1)) else { continue };
         let span = b.tick.saturating_sub(a.tick) as f32;
-        let samples = (span / STEP_TICKS).ceil().clamp(1.0, MAX_SAMPLES) as u32;
+        let samples = sample_count(span);
         // The stretch's end is the next stretch's start: it is sampled there, or as the last point below.
         for n in 0..samples {
             let part = n as f32 / samples as f32;
@@ -341,5 +354,36 @@ pub fn point_menu(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, automation: u
     let _ = Divider::horizontal().show(ui);
     if row(ui, "delete", "Delete", true) {
         app.exec("automation.removePoint", at);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use loopcraft_project::{Lfo, LfoShape};
+
+    #[test]
+    fn the_editor_holds_the_drawn_level_and_keeps_the_lfo_running_after_the_last_point() {
+        for lfo in
+            [Lfo { on: true, sync: false, hz: 3.0, shape: LfoShape::Square, ..Lfo::default() }, Lfo { on: true, sync: true, beats: 0.125, ..Lfo::default() }]
+        {
+            // End the ramp partway through a cycle so restarting the phase also fails.
+            let clip = AutomationClip { points: vec![AutoPoint::at(0, 0.2), AutoPoint::at(51, 0.4)], lfo, ..AutomationClip::default() };
+            let project = Project { tempo: 130.0, automation: vec![clip], ..Project::default() };
+            let auto = &project.automation[0];
+            let end = grid::tick(243.0);
+            let curve = line(&project, 0, "curve", Tick::ZERO).held_to(end, auto, project.tempo);
+            let last = grid::tick(auto.end() as f32);
+            let heard = curve.heard.as_ref().unwrap();
+            assert_eq!(curve.trace.last().copied(), Some((end, auto.points.last().unwrap().value)));
+            assert_eq!(heard.last().map(|p| p.0), Some(end));
+            let mut varies = false;
+            for &(at, level) in heard.iter().filter(|(at, _)| *at > last) {
+                let expected = auto.value_at(f64::from(grid::app_tick(at)), project.tempo).unwrap();
+                assert!((level - expected).abs() < 1e-5, "{lfo:?} at {at:?}");
+                varies |= at < end && (level - heard.last().unwrap().1).abs() > 1e-3;
+            }
+            assert!(varies, "the heard line keeps moving past the last point for {lfo:?}");
+        }
     }
 }

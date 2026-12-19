@@ -88,7 +88,13 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 .footer(|ui, _| show_reading(ui, &project, auto, &reading))
                 .show(ui, |ui, cx| editor(app, ui, cx, &project, clip, auto, &reading))
         } else {
-            window.show(ui, |ui, _| properties(app, ui, &project, clip, auto))
+            window.show(ui, |ui, cx| {
+                properties(app, ui, &project, clip, auto);
+                publish_history(app, cx);
+                while let Some((_, taken)) = cx.take_command::<EditCommands>() {
+                    app.run_fired(&taken);
+                }
+            })
         };
         open &= !app.escaped(ui.ctx(), shown.output.response.id);
         if !open {
@@ -98,6 +104,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.exec(command, json!({"open": false}));
         }
     }
+}
+
+/// A modeless window owns the edit keys while focused. Both windows edit the project's history.
+fn publish_history(app: &LoopcraftApp, cx: &mut BodyCx<'_>) {
+    cx.publish(EditCommands::Undo, CommandState::new().enabled(app.session.can_undo()));
+    cx.publish(EditCommands::Redo, CommandState::new().enabled(app.session.can_redo()));
 }
 
 /// `params` with the clip they are for.
@@ -196,7 +208,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
     // than four bars; the view keeps its zoom and scroll per clip from there.
     let played = project.clips.iter().filter(|c| c.source == ClipSource::Automation { index: clip }).map(|c| c.offset.saturating_add(c.len)).max();
     let total = auto.end().max(played.unwrap_or(0)).max(4 * bar_ticks) as f32 * 1.03;
-    let line = autocurve::line(project, clip, "autoedit.curve", Tick::ZERO).held_to(grid::tick(total));
+    let line = autocurve::line(project, clip, "autoedit.curve", Tick::ZERO).held_to(grid::tick(total), auto, project.tempo);
     let info = line.info().selected(&selected);
     let levels: Vec<(f32, Label)> = LEVELS.iter().map(|level| (*level, Label::from(readout(project, &auto.target, *level)))).collect();
     // The playhead, while the song is inside a clip that plays this curve.
@@ -272,6 +284,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
         app.curves.point = None;
     }
 
+    publish_history(app, cx);
     // Select All and Delete reach the editor through its window's scope, on the whole curve and on the selection.
     cx.publish(EditCommands::SelectAll, CommandState::new().enabled(!auto.points.is_empty()));
     cx.publish(EditCommands::Delete, CommandState::new().enabled(!selected.is_empty()));
@@ -634,6 +647,33 @@ mod tests {
         assert_eq!(rig.ticks(), [0, 72, 120, 168]);
         rig.run("edit.undo", json!({}));
         assert_eq!(rig.ticks(), [0, 48, 96, 144]);
+    }
+
+    #[test]
+    fn undo_and_redo_follow_curve_and_lfo_edits_with_focus_in_each_window() {
+        let mut rig = Rig::new();
+        rig.run("automation.edit", json!({"automation": 0}));
+        let place = Place::of(&rig);
+        let original = rig.clip().points[0].tension;
+        rig.drag(rig.rect("autoedit.curve.bend.0").center(), place.at(192.0, 0.25));
+        let bent = rig.clip().points[0].tension;
+        assert_ne!(bent, original);
+        rig.send("ui.focus", json!({"id": "autoedit.tool.draw"}));
+        rig.send("ui.key", json!({"key": "Z", "ctrl": true}));
+        assert_eq!(rig.clip().points[0].tension, original);
+        rig.send("ui.key", json!({"key": "Z", "ctrl": true, "shift": true}));
+        assert_eq!(rig.clip().points[0].tension, bent);
+
+        rig.click("autoedit.lfo");
+        let on = rig.clip().lfo.on;
+        rig.click("autoprops.lfo.on");
+        assert_ne!(rig.clip().lfo.on, on);
+        rig.send("ui.focus", json!({"id": "autoprops.lfo.on"}));
+        rig.send("ui.key", json!({"key": "Z", "ctrl": true}));
+        assert_eq!(rig.clip().lfo.on, on);
+        assert_eq!(rig.clip().points[0].tension, bent);
+        rig.send("ui.key", json!({"key": "Z", "ctrl": true, "shift": true}));
+        assert_ne!(rig.clip().lfo.on, on);
     }
 
     #[test]
