@@ -252,7 +252,7 @@ In a menu:
 On the bar itself <kbd>←</kbd> and <kbd>→</kbd> go from title to title, and <kbd>↓</kbd>,
 <kbd>Enter</kbd> or <kbd>Space</kbd> opens the menu.
 
-On a knob, a fader, a scroll bar, the tempo or a line on a sample's waveform, the arrow keys change
+On a scroll bar, the tempo or a line on a sample's waveform, the arrow keys change
 the value instead of moving on:
 
 | Key | Change |
@@ -279,10 +279,14 @@ not have to visit every one:
 | The playlist's track headers | One stop for all of them, before the grid. It remembers where you were | <kbd>↑</kbd> <kbd>↓</kbd> from track to track and onto a track group's header row (the playlist scrolls along; a folded group's tracks are stepped over), <kbd>←</kbd> <kbd>→</kbd> along a header: name, menu key, padlock, record-arm light, mute light (a track under 40 points tall has only the name and the mute light), or along a group's row: fold arrow, name, mute light. <kbd>Enter</kbd> on the name renames the track; on the menu key it opens the track's menu; on a light it switches it |
 | The mixer | Every control of a strip, as before | <kbd>←</kbd> <kbd>→</kbd> to the same control of the strip beside it (the mixer scrolls along), <kbd>↑</kbd> <kbd>↓</kbd> along the strip |
 
-A knob or a fader in a grid is turned with <kbd>↑</kbd> and <kbd>↓</kbd> (and
-<kbd>Home</kbd>, <kbd>End</kbd>, <kbd>Delete</kbd>): there <kbd>←</kbd> and <kbd>→</kbd> go on to
-the control beside it, and <kbd>Tab</kbd> or <kbd>Shift</kbd>+<kbd>Tab</kbd> steps off it up or
-down a mixer strip.
+Use the arrows to move between mixer controls. With a knob focused, press <kbd>+</kbd> or
+<kbd>−</kbd> to turn it one step, or <kbd>Page Up</kbd> or <kbd>Page Down</kbd> for a larger
+change. Each press is one undo step. On a mixer fader, <kbd>↑</kbd> and <kbd>↓</kbd> change
+the level and <kbd>←</kbd> and <kbd>→</kbd> move between strips.
+
+Outside a grid, the arrows turn the focused knob. Hold <kbd>Alt</kbd> with an arrow for a finer
+step or <kbd>Shift</kbd> with an arrow for a larger one. With the mouse, hold <kbd>Shift</kbd>
+while dragging a knob for fine control. Double-click a knob or fader cap to restore its default.
 
 ### The piano roll and the playlist
 
