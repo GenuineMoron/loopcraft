@@ -99,6 +99,46 @@ mod tests {
     }
 
     #[test]
+    fn a_slight_master_overload_marks_the_whole_hot_lane_only() {
+        struct Peaks;
+        impl crate::AudioSettingsHost for Peaks {
+            fn master_levels(&self) -> Option<[f32; 2]> {
+                Some([1.0, 1.02])
+            }
+            fn outputs(&self) -> Vec<String> {
+                Vec::new()
+            }
+            fn inputs(&self) -> Vec<String> {
+                Vec::new()
+            }
+            fn apply(&mut self, _: &loopcraft_engine::prefs::Prefs) -> Result<String, String> {
+                Ok(String::new())
+            }
+        }
+
+        fn fill(shape: &egui::Shape, at: egui::Pos2) -> Option<egui::Color32> {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().rev().find_map(|shape| fill(shape, at)),
+                egui::Shape::Rect(rect) if rect.rect.contains(at) && rect.fill.a() > 0 => Some(rect.fill),
+                _ => None,
+            }
+        }
+
+        let rig = Rig::sized(Session::default(), 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, |mut app| {
+            app.attach_audio_settings(Box::new(Peaks));
+            app
+        });
+        // Check well inside the filled portion, away from the short segment over full scale.
+        let ink = |key: &str| {
+            let at = rig.rect(key).center();
+            rig.h.output().shapes.iter().rev().filter(|shape| shape.clip_rect.contains(at)).find_map(|shape| fill(&shape.shape, at)).unwrap()
+        };
+        let left = ink("monitor.peak.left");
+        let right = ink("monitor.peak.right");
+        assert!(left.b() > left.r() && right.r() > right.b(), "full scale {left:?}, over full scale {right:?}");
+    }
+
+    #[test]
     fn load_graph_follows_the_renderer_and_keeps_only_recent_readings() {
         let mut rig = Rig::with(Session::default(), 1.0);
         let before = rig.app().load_meter.readings().last().copied();

@@ -18,8 +18,8 @@ use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::stack::{LANE, Tracks};
 use craft::timeline::ui::{
     AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, DropPreview, FadeSnap, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerLook, RulerSpan,
-    SweepSnap, TimeBand, TimeBandLook, TimeKeys, TimelineDropLayer, TimelineLook, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool,
-    TimelineView, TimelineWords, TopStrip, TrackGroup, TrackRow, TrackStack, ValueTool,
+    SweepSnap, TimeBand, TimeBandLook, TimeKeys, TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView,
+    TimelineWords, TopStrip, TrackGroup, TrackRow, TrackStack, ValueTool,
 };
 use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
 use craft::ui::contract::overlay::Anchor;
@@ -435,6 +435,7 @@ const SLIP: Mods = Mods { cmd: true, alt: true, ..Mods::NONE };
 /// tools of the lane, which takes them at its own press; Slip's chord is the more specific, so it
 /// goes first.
 fn with_tool<'a>(lane: ClipLane<'a>, tool: Tool) -> ClipLane<'a> {
+    let lane = lane.backdrop_cursor(crate::glyphs::tool_cursor(tool));
     let moving =
         |lane: ClipLane<'a>, tool: TimelineTool| lane.tool(tool).modifier_tool(SLIP, TimelineTool::Slip).modifier_tool(Mods::SHIFT, TimelineTool::RateStretch);
     match tool {
@@ -543,8 +544,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     with_env(
         ui,
         |overrides| {
-            overrides.values.set(HeaderLayout::NameAbove);
-            overrides.values.set(TimelineLook::Music);
+            overrides.values.set(HeaderLayout::NameAbove).set(craft::ui::buttons::SwitchTones::RecordOnly);
         },
         |ui| {
             let words = Env::of(ui).words::<TimelineWords>();
@@ -1005,6 +1005,21 @@ mod tests {
         let from = ticks(rig.app().playlist.view.start) as f32;
         rig.click_at(Pos2::new(grid.left() + (tick - from) * rig.app().playlist.px_per_tick() + 1.0, y), json!({}));
         rig.app().session.project.clips.last().map(|c| c.start)
+    }
+
+    #[test]
+    fn the_playlist_grid_shows_the_active_tools_pointer() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        let mut hover = |tool: &str| {
+            rig.click(&format!("playlist.tool.{tool}"));
+            rig.send("ui.move", json!({"id": "playlist.grid"}));
+            rig.h.output().platform_output.cursor_image.clone()
+        };
+        let draw = hover("draw").expect("the pencil reaches the window");
+        let paint = hover("paint").expect("the brush reaches the window");
+        assert_ne!(draw.rgba, paint.rgba, "the pointer changes with the tool");
+        assert!(hover("select").is_none(), "Select clears the tool glyph");
+        assert_eq!(rig.h.output().platform_output.cursor_icon, egui::CursorIcon::Crosshair);
     }
 
     #[test]

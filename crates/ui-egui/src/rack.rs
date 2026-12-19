@@ -280,7 +280,8 @@ pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
         "Channel group: the channels the rack shows".to_string()
     };
     let entries: Vec<Entry<usize>> = options.iter().enumerate().map(|(n, label)| Entry::new(n, label.clone()).key(n.to_string())).collect();
-    let filter = Select::new("Channel group", Bind::given(current), &entries).automation_key("rack.filter").tooltip(hint).show(ui);
+    // Leave room for Swing beside the group name even in a narrow rack header.
+    let filter = Select::new("Channel group", Bind::given(current), &entries).sizing(Sizing::Content).automation_key("rack.filter").tooltip(hint).show(ui);
     // Only a committed pick filters: the rows the keys pass through in the open list are proposals, and Escape puts
     // the value back.
     if let Some(n) = filter.events.committed().copied().filter(|n| *n != current) {
@@ -487,7 +488,8 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
             let pan = AngleDial::new(Bind::given(f64::from(ch.pan)).reset(0.0))
                 .label("Panning")
                 .range(-1.0..=1.0)
-                .step(0.01)
+                .step(0.001)
+                .key_step(0.02)
                 .drag(DialDrag::Relative)
                 .sweep(135.0)
                 .fill(DialFill::FromCentre)

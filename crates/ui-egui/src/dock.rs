@@ -803,7 +803,13 @@ impl DockPanels<Panel> for Bodies<'_> {
     }
 
     fn header_place(&self, panels: &[Panel], active: usize) -> HeaderPlace {
-        if panels.get(active) == Some(&Panel::Browser) { HeaderPlace::Start } else { HeaderPlace::end(TOOLS_SHARE) }
+        match panels.get(active) {
+            Some(Panel::Browser) => HeaderPlace::Start,
+            // The two editor tabs share one row with the editing tools. Keep a majority of the
+            // line for the tools even when a project gives a channel or arrangement a long name.
+            Some(Panel::PianoRoll | Panel::Playlist) => HeaderPlace::end_capped(0.6),
+            _ => HeaderPlace::end(TOOLS_SHARE),
+        }
     }
 
     fn source_key(&self, source: &SourceKind<Panel>) -> Option<Arc<str>> {

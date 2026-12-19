@@ -19,7 +19,7 @@ use std::hash::{Hash as _, Hasher as _};
 use std::num::NonZeroU8;
 
 use craft::audio::ui::load::LoadHistory;
-use craft::audio::ui::meter::{LevelMeter, MeterZones};
+use craft::audio::ui::meter::{LevelMeter, MeterLook, MeterZones};
 use craft::audio::ui::response::{PlotAxis, PlotCurve, PlotInk, PlotKind, ResponsePlot};
 use craft::behavior::{Axis, EditEvent, NavShape, Roving};
 use craft::theme::variant::Tone;
@@ -28,12 +28,13 @@ use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, IconButton, SwitchTones};
 use craft::ui::contract::{Bind, Gap, LeastWidth, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Elide, Shade, Text};
+use craft::ui::layout::RowUnitCount;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::env::with_env;
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::shell::TitleBar;
-use craft::ui::style::{SurfaceKind, TypeRole};
+use craft::ui::style::{GlyphRole, SurfaceKind, TypeRole};
 use craft::ui::text::{NumberFace, NumberField, StepArrows};
 use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize, Slider};
 use egui::Ui;
@@ -83,7 +84,17 @@ fn rows(app: &mut LoopcraftApp, ui: &mut Ui) {
     // both rows would move focus to the first or last button instead.
     built_apart(|| Bar::new("Desk", BarKind::Tool).rows(two).tab_stops()).show(ui, |ui, _| {
         built_apart(|| Row::new().fill_width().roving(Roving::new(NavShape::Flat))).show(ui, |ui, _| row_one(app, ui));
-        built_apart(|| Row::new().fill_width()).show(ui, |ui, _| row_two(app, ui));
+        // Count the window keys at their own width before the lower-ranked groups leave.
+        // Otherwise the keys keep the narrow space left beside the seek slider after it goes.
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(RowUnitCount::Asked);
+            },
+            |ui| {
+                built_apart(|| Row::new().fill_width()).show(ui, |ui, _| row_two(app, ui));
+            },
+        );
     });
 }
 
@@ -103,6 +114,11 @@ fn group(ui: &mut Ui, id: &str, rank: Option<u8>, body: impl FnMut(&mut Ui)) {
         "modes" | "patterns" | "windows" => row.roving(Roving::new(NavShape::Flat)),
         _ => row,
     };
+    // One quiet edge around each cluster. The keys keep their full hit area and their own focus ring.
+    let row = match id {
+        "metronome" | "history" | "actions" | "modes" | "windows" => row.surface(SurfaceKind::Raised).pad(Pad::Tight).gap(Gap::Tight),
+        _ => row,
+    };
     row.show(ui, |ui, _| body(ui));
 }
 
@@ -112,6 +128,11 @@ fn keyed(mut params: Value, key: Option<String>) -> Value {
         map.insert("drag".into(), Value::String(key));
     }
     params
+}
+
+/// Toolbar glyphs use the medium icon in the same button square as other controls.
+fn command_icon(icon: Icon, id: &'static str) -> IconButton<'static> {
+    IconButton::command(icon.id(), id).glyphs(GlyphRole::Tool).automation_key(id)
 }
 
 /// Row one: the project well, then the groups.
@@ -128,7 +149,7 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
             ("options.loopRecord", Icon::Loop),
             ("transport.panic", Icon::Panic),
         ] {
-            IconButton::command(icon.id(), id).automation_key(id).show(ui);
+            command_icon(icon, id).show(ui);
         }
     });
     group(ui, "position", Some(5), |ui| position(app, ui));
@@ -137,11 +158,11 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
         // The focused editor supplies the command state and may have no hint of its own.
         // Keep the toolbar's descriptions independent of which editor owns the selection.
         for (id, icon, hint) in [("edit.undo", Icon::Undo, "Undo"), ("edit.redo", Icon::Redo, "Redo")] {
-            IconButton::command(icon.id(), id).tooltip(hint).automation_key(id).show(ui);
+            command_icon(icon, id).tooltip(hint).show(ui);
         }
     });
     group(ui, "actions", Some(2), |ui| {
-        IconButton::command(Icon::Cut.id(), "edit.cut").tooltip("Cut the selection").automation_key("edit.cut").show(ui);
+        command_icon(Icon::Cut, "edit.cut").tooltip("Cut the selection").show(ui);
         for (id, icon) in [
             ("options.recordAudio", Icon::Mic),
             ("help.index", Icon::Help),
@@ -152,12 +173,12 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
             match LINKS.iter().find(|link| link.0 == id) {
                 // A link opens its page; it is no command of the session.
                 Some((_, label, url)) => {
-                    if IconButton::new(icon.id()).label(*label).tooltip("Help: the manual").automation_key(id).show(ui).clicked() {
+                    if IconButton::new(icon.id()).glyphs(GlyphRole::Tool).label(*label).tooltip("Help: the manual").automation_key(id).show(ui).clicked() {
                         request_open(ui.ctx(), OpenRequest::url(*url, true));
                     }
                 }
                 None => {
-                    IconButton::command(icon.id(), id).automation_key(id).show(ui);
+                    command_icon(icon, id).show(ui);
                 }
             }
         }
@@ -177,11 +198,11 @@ fn project_well(app: &mut LoopcraftApp, ui: &mut Ui) {
         ui,
         |ui, _| {
             built_apart(|| Row::new().fill_width()).show(ui, |ui, _| {
-                built_apart(|| Stack::new().sizing(Sizing::FillWidth)).show(ui, |ui, _| {
+                built_apart(|| Stack::new().sizing(Sizing::FillWidth).gap(Gap::None)).show(ui, |ui, _| {
                     Text::new(file.clone()).shade(Shade::Faint).elide(Elide::End).automation_key("project.file").show(ui);
-                    Text::new(title.clone()).elide(Elide::End).automation_key("project.title").show(ui);
+                    Text::new(title.clone()).role(TypeRole::Heading).elide(Elide::End).automation_key("project.title").show(ui);
                 });
-                IconButton::command(Icon::Settings.id(), "options.project").automation_key("options.project").show(ui);
+                command_icon(Icon::Settings, "options.project").show(ui);
             });
         },
     );
@@ -315,13 +336,23 @@ fn monitor(app: &mut LoopcraftApp, ui: &mut Ui) {
     built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(PEAK_WELL))).surface(SurfaceKind::Background).pad(Pad::Tight).gap(Gap::Tight))
         .show(ui, |ui, _| {
             for (name, key, level) in [("Left", "monitor.peak.left", left), ("Right", "monitor.peak.right", right)] {
-                LevelMeter::new(name, 20.0 * level.max(1e-6).log10())
-                    .axis(Axis::X)
-                    .range(LANE_RANGE)
-                    .zones(MeterZones::new(0.0, 0.0))
-                    .tooltip("Master output peak in dB")
-                    .automation_key(key)
-                    .show(ui);
+                let db = 20.0 * level.max(1e-6).log10();
+                // The desk signals an overload across the whole lane. The first fraction above
+                // the transition (89% of the scale) is too short to show as a separate zone.
+                let hot = db > egui::lerp(LANE_RANGE, 0.89);
+                let meter = LevelMeter::new(name, db).axis(Axis::X).range(LANE_RANGE).automation_key(key);
+                if hot {
+                    let floor = *LANE_RANGE.start();
+                    with_env(
+                        ui,
+                        |env| {
+                            env.values.set(MeterLook::Standard);
+                        },
+                        |ui| meter.zones(MeterZones::new(floor, floor)).tooltip("Master output peak in dB (above full scale)").show(ui),
+                    );
+                } else {
+                    meter.zones(MeterZones::new(0.0, 0.0)).tooltip("Master output peak in dB").show(ui);
+                }
             }
         });
     load_well(app, ui);
@@ -390,7 +421,7 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     group(ui, "seek", Some(0), |ui| seek(app, ui));
     group(ui, "modes", Some(1), |ui| {
         for (id, icon) in [("options.typingKeyboard", Icon::Keyboard), ("options.stepEdit", Icon::StepEdit)] {
-            IconButton::command(icon.id(), id).automation_key(id).show(ui);
+            command_icon(icon, id).show(ui);
         }
     });
     group(ui, "snap", None, |ui| {
@@ -418,7 +449,7 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
         ];
         for (id, icon, open) in windows {
             // An open window shows its key in the accent.
-            IconButton::command(icon.id(), id).selected(open).automation_key(id).show(ui);
+            command_icon(icon, id).selected(open).show(ui);
         }
     });
     // Read where it is shown: a hint written later in the pass reruns the pass (sh.A9), so the
@@ -537,7 +568,14 @@ fn seek(app: &mut LoopcraftApp, ui: &mut Ui) {
 
 /// The pattern selector: previous, the current pattern's name opening the picker, next, and add.
 fn pattern_selector(app: &mut LoopcraftApp, ui: &mut Ui) {
-    if IconButton::new(Icon::Left.id()).label("Previous pattern").tooltip("Previous pattern").automation_key("pattern.prev").show(ui).clicked() {
+    if IconButton::new(Icon::Left.id())
+        .glyphs(GlyphRole::Tool)
+        .label("Previous pattern")
+        .tooltip("Previous pattern")
+        .automation_key("pattern.prev")
+        .show(ui)
+        .clicked()
+    {
         app.exec("pattern.select", json!({"delta": -1}));
     }
     let name = app.session.project.patterns.get(app.session.pattern).map_or_else(String::new, |pattern| pattern.name.clone());
@@ -546,8 +584,9 @@ fn pattern_selector(app: &mut LoopcraftApp, ui: &mut Ui) {
         .automation_key("pattern.picker")
         .show(ui);
     patterns::picker(app, ui, &opener.response);
-    if IconButton::new(Icon::Right.id()).label("Next pattern").tooltip("Next pattern").automation_key("pattern.next").show(ui).clicked() {
+    if IconButton::new(Icon::Right.id()).glyphs(GlyphRole::Tool).label("Next pattern").tooltip("Next pattern").automation_key("pattern.next").show(ui).clicked()
+    {
         app.exec("pattern.select", json!({"delta": 1}));
     }
-    IconButton::command(Icon::Plus.id(), "pattern.add").automation_key("pattern.add").show(ui);
+    command_icon(Icon::Plus, "pattern.add").show(ui);
 }

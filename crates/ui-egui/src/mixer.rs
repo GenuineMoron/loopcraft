@@ -27,7 +27,7 @@ use craft::ui::runtime::drag::{self, DropMark, DropTarget, DropZone};
 use craft::ui::runtime::env::{Env, Label, with_env};
 use craft::ui::runtime::focus::focus_in_run;
 use craft::ui::runtime::measure;
-use craft::ui::style::DataColor;
+use craft::ui::style::{DataColor, SurfaceKind};
 use craft::ui::text::TextField;
 use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize, SliderCapLook, SliderScale};
 use egui::{Pos2, Rect, Response, Ui};
@@ -108,10 +108,13 @@ fn db(gain: f32) -> String {
 
 /// A pan position (-1 to 1) as a screen reader says it: `30% left`.
 pub(crate) fn pan_reading(pan: f32) -> String {
-    match (pan * 100.0).round() as i32 {
-        0 => "Centre".to_string(),
-        left if left < 0 => format!("{}% left", -left),
-        right => format!("{right}% right"),
+    let percent = (pan * 1000.0).round() / 10.0;
+    if percent == 0.0 {
+        "Centre".to_string()
+    } else if percent < 0.0 {
+        format!("{}% left", -percent)
+    } else {
+        format!("{percent}% right")
     }
 }
 
@@ -330,8 +333,9 @@ fn strips(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>) -> (bool, Option<
     let mut focused = None;
     let ctx = ui.ctx().clone();
     // The strips are one spatial group (L-234): Left and Right go to the same control of the strip beside, while a
-    // fader keeps Up and Down.
-    widgets::built_apart(|| Row::new().sizing(Sizing::Fill).gap(Gap::None).roving(Roving::new(NavShape::Spatial))).show(ui, |ui, _| {
+    // fader keeps Up and Down. Leave Home and End to the controls and the scroll owner.
+    // The roving group only knows the strips that have run, and includes the fixed master.
+    widgets::built_apart(|| Row::new().sizing(Sizing::Fill).gap(Gap::None).roving(Roving::new(NavShape::Spatial).home_end(false))).show(ui, |ui, _| {
         let mut row =
             StripRow::new("Mixer").automation_key("mixer").fixed(1).strip_width(strip_width(desk.layout, false)).routes(routes_of(desk.project, desk.selected));
         if let Some(selected) = reveal {
@@ -407,7 +411,8 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize) {
             |ui| {
                 AngleDial::new(Bind::given(f64::from(pan)).reset(0.0))
                     .range(-1.0..=1.0)
-                    .step(0.01)
+                    .step(0.001)
+                    .key_step(0.02)
                     .drag(DialDrag::Relative)
                     .sweep(135.0)
                     .fill(DialFill::FromCentre)
@@ -835,6 +840,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, width: LeastWidth, search: &mut String)
                     let key = format!("mixer.slot{s}");
                     let Some(fx) = ins.effects.get(s) else {
                         return ListRow::new(format!("Slot {}", s + 1))
+                            .row_surface(SurfaceKind::Sunken)
                             .layer(true)
                             .ink(RowInk::Muted)
                             .automation_key(key)
@@ -863,6 +869,7 @@ fn effects(ui: &mut Ui, desk: &Desk<'_>, width: LeastWidth, search: &mut String)
                         .cells(icx.cells())
                         .state(icx.row.clone())
                         // Lift occupied slots, including bypassed ones, above the empty rows.
+                        .row_surface(SurfaceKind::Raised)
                         .striped(true)
                         .toggle(ToggleCell::new(ENABLED, ToggleFace::Lamp, ToggleState::of(fx.enabled), "Switch {row} on or off").key(format!("{key}.enabled")))
                         .trailing_field(dial, move |out| {
@@ -1046,6 +1053,27 @@ mod tests {
         assert_eq!((send(&rig), mix(&rig)), initial);
         rig.run("edit.undo", json!({}));
         assert_eq!((send(&rig), mix(&rig)), (initial.0, changed.1));
+    }
+
+    #[test]
+    fn home_and_end_scroll_the_whole_mixer_without_selecting_an_insert() {
+        let mut rig = rig();
+        rig.run("mixer.select", json!({"insert": 1}));
+        let last = rig.app().session.project.mixer.len() - 1;
+        let visible = |rig: &Rig, index: usize| {
+            let key = format!("mixer.{index}.select");
+            rig.has(&key) && rig.rect("mixer.scroll").x_range().contains(rig.rect(&key).center().x)
+        };
+        let master = rig.rect("mixer.0.select");
+        assert!(visible(&rig, 1) && !visible(&rig, last));
+        rig.send("ui.focus", json!({"id": "mixer.1.peak"}));
+        rig.key("End");
+        assert!(visible(&rig, last) && !visible(&rig, 1), "End must reach the last scrolling strip");
+        assert_eq!(rig.rect("mixer.0.select"), master);
+        assert_eq!(rig.app().session.insert, 1);
+        rig.key("Home");
+        assert!(visible(&rig, 1) && !visible(&rig, last), "Home must return to the first scrolling strip");
+        assert_eq!(rig.app().session.insert, 1);
     }
 
     #[test]

@@ -134,7 +134,7 @@ pub(super) fn rows(project: &Project, armed: Option<usize>) -> TrackRows {
                 ),
                 TrackAction::new(
                     ActionId::new("arm"),
-                    "circle_filled",
+                    if armed == Some(i) { "circle_filled" } else { "circle" },
                     "Arm this track for recording: audio takes land on it, named after it. One track at a time",
                 )
                 .on(armed == Some(i))

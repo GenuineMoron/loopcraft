@@ -44,11 +44,11 @@ pub(super) fn title(name: &str) -> String {
 }
 
 /// The tool buttons: the tools, Follow, the zooms, the tempo lane, the arrangement menu and the
-/// snap picker. A narrow window wraps them under the title (the bar's own wrap).
+/// snap picker. The tool segments keep one line inside a bar, so a narrow header must scroll.
 pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let selected = app.playlist.selected.clone();
-    Bar::new("Playlist tools", BarKind::Tool).wrap().show(ui, |ui, _| {
+    Bar::new("Playlist tools", BarKind::Tool).show(ui, |ui, _| {
         // The tool in hand is view state, so `inspect` shows it.
         let entries: Vec<Entry<Tool>> = TOOLS
             .iter()

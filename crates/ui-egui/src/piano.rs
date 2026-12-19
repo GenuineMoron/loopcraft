@@ -1054,7 +1054,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let rolled: Vec<PianoNote> = notes
         .iter()
         .enumerate()
-        .map(|(i, n)| PianoNote::new(i as u64, at(n.start), at(n.len), n.key).level(lane.frac(n).clamp(0.0, 1.0)).muted(n.muted))
+        .map(|(i, n)| PianoNote::new(i as u64, at(n.start), at(n.len), n.key).level(lane.frac(n).clamp(0.0, 1.0)).velocity(n.vel).muted(n.muted))
         .collect();
     // Ghost notes carry the channel they belong to as their id.
     let ghosts: Vec<PianoNote> = project
@@ -1083,7 +1083,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let held: Vec<u8> = app.piano.previewing.filter(|(on, _)| *on == channel).map(|(_, key)| key).into_iter().collect();
     let levels = NoteLevels::new(lane.names().0, lane.bipolar());
     let sweeps = [(Mods::NONE, RulerSpan::InOut)];
-    let in_out = set.range.map_or((None, None), |(from, to)| (Some(at(from)), Some(at(to) - at(1))));
+    // The pitch grid uses the full span. Only the ruler takes the last included tick as Out.
+    let time_selection = set.range.map(|(from, to)| TimeRange::from_bounds(at(from), at(to)));
+    let in_out = time_selection.map_or((None, None), |span| (Some(span.start), Some(span.end() - at(1))));
     let playing = app.session.record.auto_scroll && !app.session.song_mode && app.transport.playing;
     let playhead = grid::tick(app.transport.tick as f32);
     let end = at(project.pattern_len(pattern));
@@ -1143,18 +1145,24 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
                 .ghosts_pickable(!set.ghost_lock)
                 .selection(&selection[..])
                 .tool(note_tool(set.tool))
+                .grid_cursor(crate::glyphs::tool_cursor(set.tool))
                 .key_height(set.key_height)
                 .snap(&targets)
                 .levels(levels.clone())
                 .cursor(Bind::bound(&mut *cursor))
                 .cursor_anchor(Bind::bound(&mut *anchor))
+                .note_color(egui::Color32::from(widgets::srgba_of(ch.color)))
                 .shade_by_level(set.velocity_shade)
                 .keys(keys)
                 .ruler(ruler)
                 .lane_corner(corner)
                 .places(&places);
+            let roll = match time_selection {
+                Some(span) => roll.time_selection(span),
+                None => roll,
+            };
             let roll = match scale {
-                Some(scale) => roll.scale(scale),
+                Some(scale) => roll.scale(scale).scale_root(set.root),
                 None => roll,
             };
             let roll = match fit_keys.clone() {
@@ -1766,6 +1774,21 @@ mod tests {
         assert_eq!(rig.app().session.view.piano.snap, None);
         rig.click_at(cell(&rig, 900, 67), json!({}));
         assert_eq!(notes(&rig).last().map(|n| n.start), Some(864));
+    }
+
+    #[test]
+    fn a_long_channel_in_the_active_tab_keeps_the_piano_picker_in_reach() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.set_size(egui::vec2(1600.0, 900.0));
+        rig.run("channel.set", json!({"channel": 0, "name": "A long channel name extending past the piano selector"}));
+        rig.run("channel.select", json!({"channel": 0}));
+        rig.run("view.pianoRoll", json!({"open": true}));
+
+        let picker = rig.rect("piano.channel");
+        assert!(picker.right() <= rig.rect("panel.pianoRoll.menu").left());
+        rig.click("piano.channel");
+        rig.click("piano.channel.1");
+        assert_eq!(rig.app().session.channel, 1);
     }
 
     #[test]

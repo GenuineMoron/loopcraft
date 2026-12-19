@@ -97,13 +97,13 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
 /// double click or its menu changes, then one per signature marker, dragged by bars.
 fn flags(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars: &Bars, lane: egui::Rect) {
     // The lane's flags are in the accent, as the line of the tempo they stand on.
-    let accent = egui::Color32::from(craft::theme::Srgba::from(Env::of(ui).tokens.color.accent.solid));
+    let accent = markerlane::accent(ui);
     let flag = |id: MarkerId, tick: Tick, name: String| craft::timeline::Marker {
         id,
         start: grid::tick(tick as f32),
         name,
         color: markerlane::color(MarkerKind::Signature),
-        custom: Some([accent.r(), accent.g(), accent.b()]),
+        custom: Some(accent),
         ..craft::timeline::Marker::default()
     };
     let own = flag(OWN, 0, format!("{}/{}", bars.base.beats, bars.base.unit));

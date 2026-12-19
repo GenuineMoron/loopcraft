@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 
 use craft::audio::ui::meter::MeterLook;
 use craft::theme::{AppSizes, ContrastChoice, ModeChoice, MotionChoice, ThemeDef, ThemeId};
-use craft::timeline::ui::TransportLook;
+use craft::timeline::ui::{TimelineLook, TransportLook};
 use craft::ui::buttons::{ActiveLook, PushButtonLook, TextToggleLook};
 use craft::ui::controls::disclosure::SubmenuArrow;
 use craft::ui::fonts::{EmbeddedFace, Emoji, FontRef, LanguageScripts, UiFonts, emoji_icon_font, noto_emoji};
@@ -95,6 +95,8 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     env.values.set(NumberEnter::EndsEdit);
     // Escape in a field gives the keyboard back to the window (the typing keyboard, the shortcuts), as it always did.
     env.escape_leaves_fields = true;
+    // The arrangement, piano roll and sample editor share the music timeline surfaces.
+    env.values.set(TimelineLook::Music);
     env.values.set(DragBadgeLook::Status).set(MeterLook::Desk).set(TransportLook::Sequencer);
     env.values.set(DialLook::Knob).set(DialTravel::Fixed(140)).set(SliderCapLook::Ridged);
     // Shift gives fine pointer control on the mixer and plugin knobs.

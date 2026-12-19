@@ -93,6 +93,35 @@ fn the_song_position_keeps_its_place_as_the_bar_count_grows() {
 }
 
 #[test]
+fn narrow_toolbars_keep_window_keys_visible_and_reveal_the_focused_playlist_tool() {
+    let mut session = Session::default();
+    session.execute("file.openDemo", &json!({})).unwrap();
+    crate::rig::tiled(&mut session);
+    let mut rig = Rig::sized(session, 1.0 / 60.0, egui::vec2(960.0, 440.0), 1.0, crate::LoopcraftApp::with_custom_chrome);
+    rig.run("view.presets", json!({}));
+    let visible = |rig: &Rig, key: &str| {
+        let tree = rig.tree();
+        tree.find_key(key).into_iter().any(|node| !tree.clipped(node) && tree.bounds_of(node).is_some_and(|rect| rect.is_positive()))
+    };
+    for key in ["view.playlist", "view.pianoRoll", "view.channelRack", "view.mixer", "view.browser", "view.pluginPicker", "rack.filter", "rack.swing"] {
+        assert!(visible(&rig, key), "{key} must fit without scrolling");
+    }
+    assert!(!rig.rect("rack.filter").intersects(rig.rect("rack.swing")));
+
+    // Move from Fit past Selection to the tempo lane. The keyboard must bring the actual
+    // button into view so a pointer press at its centre operates the lane.
+    rig.send("ui.focus", json!({"id": "playlist.zoom.fit"}));
+    press(&mut rig, Modifiers::NONE, Key::ArrowRight);
+    press(&mut rig, Modifiers::NONE, Key::ArrowRight);
+    let lane = "playlist.tempoLane";
+    assert_eq!(at(&rig), lane);
+    assert!(visible(&rig, lane));
+    let before = rig.app().session.view.arrange.tempo_lane;
+    rig.click_at(rig.rect(lane).center(), json!({}));
+    assert_ne!(rig.app().session.view.arrange.tempo_lane, before);
+}
+
+#[test]
 fn toolbar_edit_hints_survive_focus_in_a_text_field() {
     let mut rig = rig();
     rig.set_size(egui::vec2(1600.0, 900.0));
@@ -154,6 +183,43 @@ fn deleting_a_focused_flag_removes_only_its_marker_and_leaves_the_initial_meter(
     assert!(rig.app().session.project.markers.is_empty());
     rig.run("edit.undo", json!({}));
     assert_eq!(rig.app().session.project.markers, before[..1]);
+}
+
+#[test]
+fn the_pan_dials_turn_by_the_same_share_of_their_range_as_rack_volume() {
+    let mut rig = rig();
+    let levels = |rig: &Rig| {
+        let project = &rig.app().session.project;
+        (project.channels[0].volume, project.channels[0].pan, project.mixer[1].pan)
+    };
+    rig.run("channel.set", json!({"channel": 0, "volume": 0.5, "pan": 0.0}));
+    rig.send("ui.focus", json!({"id": "rack.0.pan"}));
+    let centre = rig.value("rack.0.pan");
+    press(&mut rig, Modifiers::ALT, Key::ArrowUp);
+    let fine = levels(&rig).1;
+    assert_ne!(rig.value("rack.0.pan"), centre, "the spoken position follows even a fine turn");
+    rig.run("edit.undo", json!({}));
+
+    // The rack keeps vertical arrows. The mixer uses its arrows to travel along the strip.
+    for (modifier, mixer_key) in [(Modifiers::NONE, Key::Plus), (Modifiers::SHIFT, Key::PageUp)] {
+        let (volume, rack, mixer) = levels(&rig);
+        rig.send("ui.focus", json!({"id": "rack.0.volume"}));
+        press(&mut rig, modifier, Key::ArrowUp);
+        let travel = levels(&rig).0 - volume;
+        rig.send("ui.focus", json!({"id": "rack.0.pan"}));
+        press(&mut rig, modifier, Key::ArrowUp);
+        let before = levels(&rig);
+        rig.send("ui.focus", json!({"id": "mixer.1.pan"}));
+        press(&mut rig, Modifiers::NONE, mixer_key);
+        let after = levels(&rig);
+        assert!(fine > 0.0 && fine < before.1 - rack);
+        assert!(((before.1 - rack) / 2.0 - travel).abs() < f32::EPSILON);
+        assert!(((after.2 - mixer) / 2.0 - travel).abs() < f32::EPSILON);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(levels(&rig), before, "undo keeps the preceding rack edit");
+        rig.run("edit.redo", json!({}));
+        assert_eq!(levels(&rig), after);
+    }
 }
 
 #[test]

@@ -7,8 +7,9 @@
 //! The transport's Play, Stop and Record, and the solid parts of a few others, are filled parts.
 //! Unclassed parts take the ink of the control that shows the glyph.
 
-use craft::behavior::IconId;
+use craft::behavior::{Cursor, CursorIcon, IconId, PaintedCursor};
 use craft::ui::primitives::{AppIcons, register_app_icons};
+use egui::Vec2;
 use loopcraft_engine::views::Tool;
 
 /// The app's glyphs: the transport, window, editing and file glyphs, then the six the browser's
@@ -300,6 +301,18 @@ static ICONS: AppIcons = AppIcons::new("loopcraft", Some(2.0), &DOCUMENTS);
 /// calls it); calling it again changes nothing.
 pub fn register() {
     register_app_icons(&ICONS);
+}
+
+/// The working point in the glyph's 24-unit box is the pencil tip, the middle of the brush's
+/// bristle edge or the centre of the mark. Select uses the system crosshair.
+pub fn tool_cursor(tool: Tool) -> Cursor {
+    let hotspot = match tool {
+        Tool::Draw => Vec2::new(2.4, 21.6),
+        Tool::Paint => Vec2::new(5.16, 18.84),
+        Tool::Delete | Tool::Mute | Tool::Slice => Vec2::splat(12.0),
+        Tool::Select => return CursorIcon::Crosshair.into(),
+    };
+    PaintedCursor::tool(tool_icon(tool).id(), hotspot, None).into()
 }
 
 /// The glyph of an editor's tool: one mapping for the piano roll's and the playlist's tool bars.

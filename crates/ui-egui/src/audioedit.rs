@@ -527,11 +527,18 @@ fn timeline(
         let slicers = project.channels.iter().filter(|c| c.plugin.kind == PluginKind::Slicer && c.plugin.sample == file);
         slicers.flat_map(|slicer| app.session.slice_frames(&slicer.plugin).into_iter().skip(1)).map(|(from, _)| tick_of(from, rate)).collect()
     };
+    let accent = crate::markerlane::accent(ui);
     let markers: Vec<Marker> = state
         .markers
         .iter()
         .enumerate()
-        .map(|(n, at)| Marker { id: MarkerId(n as u64), start: tick_of(*at, rate), name: format!("Marker {}", n + 1), ..Marker::default() })
+        .map(|(n, at)| Marker {
+            id: MarkerId(n as u64),
+            start: tick_of(*at, rate),
+            name: format!("Marker {}", n + 1),
+            custom: Some(accent),
+            ..Marker::default()
+        })
         .collect();
     // The engine has no command to move a marker: the flags take no drag.
     let fixed: Vec<MarkerId> = markers.iter().map(|m| m.id).collect();
@@ -611,14 +618,15 @@ fn timeline(
             } else {
                 (WaveTool::Select, "Drag to select, click to put the cursor there, double-click to select everything. Scroll to move along")
             };
-            let mut played = playing.map_or(Tick::ZERO, |at| tick_of(state.preview_from + at as usize, rate));
+            // The strip always paints its playhead. At rest it follows the ruler's edit cursor.
+            let cursor = tick_of(state.cursor, rate);
+            let played = playing.map_or(cursor, |at| tick_of(state.preview_from.saturating_add(at as usize), rate));
             let mut strip = WaveformStrip::new("Waveform", data).ink(WaveInk::Accent).tool(tool).marks(&marks).automation_key("audioedit.wave").tooltip(hint);
-            strip = match state.selection {
-                Some((from, to)) => strip.selection(TimeRange::from_bounds(tick_of(from, rate), tick_of(to, rate))),
-                None => strip.cursor(tick_of(state.cursor, rate)),
-            };
-            if playing.is_some() {
-                strip = strip.playhead(Bind::bound(&mut played));
+            strip = strip.playhead(Bind::given(played));
+            if let Some((from, to)) = state.selection {
+                strip = strip.selection(TimeRange::from_bounds(tick_of(from, rate), tick_of(to, rate)));
+            } else if playing.is_some() {
+                strip = strip.cursor(cursor);
             }
             if state.show_envelope || !state.envelope.is_empty() {
                 strip = strip.envelope(ValueLineInfo::new(&points, &keys, "audioedit.envelopeLine").name("Gain envelope"));

@@ -11,6 +11,7 @@ use craft::timeline::{MarkerColor, MarkerId, SnapTargets};
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::runtime::env::Env;
 use egui::Ui;
 use loopcraft_project::perform::Quantize;
 use loopcraft_project::{MarkerKind, Project};
@@ -28,8 +29,13 @@ pub(crate) fn shown(project: &Project, tempo_lane: bool) -> Vec<usize> {
     project.markers.iter().enumerate().filter(|(_, m)| !(tempo_lane && m.kind == MarkerKind::Signature)).map(|(i, _)| i).collect()
 }
 
-/// The colour of what a marker does: a label of the framework's palette per kind, so every theme
-/// draws it in its own hues. The kinds differ by name too, so colour is never the only cue.
+/// Plain and sample flags share the signature lane's accent so their narrow tips stand out.
+pub(crate) fn accent(ui: &Ui) -> [u8; 3] {
+    let color = egui::Color32::from(craft::theme::Srgba::from(Env::of(ui).tokens.color.accent.solid));
+    [color.r(), color.g(), color.b()]
+}
+
+/// The framework palette distinguishes the playback actions. Each also has a name.
 pub(crate) fn color(kind: MarkerKind) -> MarkerColor {
     MarkerColor(match kind {
         MarkerKind::Plain => 0,
@@ -47,6 +53,7 @@ pub(crate) fn color(kind: MarkerKind) -> MarkerColor {
 /// The marker lane the playlist places in its track stack: reads the time axis from the
 /// `TimelineView` env and snaps to the song grid.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, marks: &[usize], targets: &SnapTargets) {
+    let plain = accent(ui);
     let markers: Vec<craft::timeline::Marker> = marks
         .iter()
         .filter_map(|&i| {
@@ -56,6 +63,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, marks
                 start: grid::tick(marker.tick as f32),
                 name: marker.name.clone(),
                 color: color(marker.kind),
+                custom: (marker.kind == MarkerKind::Plain).then_some(plain),
                 ..craft::timeline::Marker::default()
             })
         })
