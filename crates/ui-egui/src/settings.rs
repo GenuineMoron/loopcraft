@@ -23,11 +23,11 @@ use craft::ui::choice::{RadioGroup, Segmented, SegmentedLook, Switch, SwitchLook
 use craft::ui::contract::{Bind, Entry, LabelScheme, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
-use craft::ui::layout::CellAlign;
+use craft::ui::layout::{CellAlign, empty_cell};
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::pickers::{Select, SelectLook};
-use craft::ui::runtime::env::{Label, RootEnv, system_text_scale};
-use craft::ui::style::SurfaceKind;
+use craft::ui::runtime::env::{Env, Label, RootEnv, system_text_scale};
+use craft::ui::style::{StyleCx, SurfaceKind};
 use craft::ui::text::{NumberFace, NumberField};
 use egui::Ui;
 use loopcraft_engine::prefs::{self, Tab};
@@ -260,8 +260,10 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
         .show(ui)
         .value()
         .copied();
-    // The shown page in a sunken panel that takes the window's room, so a long one scrolls inside it.
-    Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Regular).label(caption(tab)).show(ui, |ui, _| {
+    // The page sits below its tabs. Separate it from the wells inside it by fill alone,
+    // keeping a distinct edge on the panel when high contrast is active.
+    let page = if StyleCx::of_env(ui.ctx(), &Env::of(ui)).contrast() == Contrast::High { SurfaceKind::Sunken } else { SurfaceKind::Canvas };
+    Stack::new().fill().surface(page).pad(Pad::Regular).label(caption(tab)).show(ui, |ui, _| {
         let current = json!(app.session.prefs());
         // A form page's labels stand in one column at the start, with no colon, and each control fills the rest.
         let form = |ui: &mut Ui, page: &mut dyn FnMut(&mut Ui)| {
@@ -308,13 +310,19 @@ fn entries(options: &[(String, Value)]) -> Vec<Entry<Value>> {
     options.iter().enumerate().map(|(n, (name, value))| Entry::new(value.clone(), name.clone()).key(n.to_string())).collect()
 }
 
+/// Set choices apart from the sunken page. High contrast keeps the field's visible edge,
+/// including when the operating system requested it.
+fn select_look(ui: &Ui) -> SelectLook {
+    if StyleCx::of_env(ui.ctx(), &Env::of(ui)).contrast() == Contrast::High { SelectLook::Field } else { SelectLook::Filled }
+}
+
 /// A drop-down that shows which of `options` is `value`; the one picked from it. A device that is
 /// saved but not plugged in keeps its name on show.
 fn select(ui: &mut Ui, id: &str, caption: &'static str, value: &Value, options: &[(String, Value)], hint: &'static str) -> Option<Value> {
     let entries = entries(options);
     let saved = value.as_str().unwrap_or("?");
     Select::new(caption, Bind::given(value.clone()), &entries)
-        .look(SelectLook::Field)
+        .look(select_look(ui))
         .unlisted_label(Label::from(format!("{saved} (not connected)")))
         .tooltip(hint)
         .automation_key(id.to_owned())
@@ -700,46 +708,67 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
         _ => "Input ports: the ones switched on play the selected channel",
     };
     Text::new(about).shade(Shade::Muted).show(ui);
-    if !ports.is_empty() {
-        Text::new("Velocity").shade(Shade::Muted).show(ui);
-    }
+    // The port names share a column. The heading and the velocity controls start together,
+    // with the amount beside its curve. In a narrow room the grid stacks the two cells.
+    const PORTS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Content];
     Stack::new().scroll(Scroll::vertical()).fill().automation_key("settings.midi.list").show(ui, |ui, _| {
-        for (n, &(name, connected)) in ports.iter().enumerate() {
-            let on = enabled.contains(name);
-            let velocity = prefs::velocity_of(name);
-            let preview = &mut app.settings.number_preview;
-            let asked = Row::new()
-                .fill_width()
-                .show(ui, |ui, _| {
-                    let listen = switched(ui, &format!("settings.midi.{n}"), name.to_owned(), on, "Listen to this MIDI input port");
-                    let caption = if connected { Text::new(name.to_owned()) } else { Text::new(format!("{name} (not connected)")).shade(Shade::Muted) };
-                    caption.show(ui);
-                    // How hard its notes play: a curve, and how far it bends (or the one velocity of Fixed).
-                    let hint =
-                        "How hard this keyboard's notes play: Soft makes light touches louder, Hard asks for a firmer strike, Fixed plays every note alike";
-                    let curve = select(ui, &format!("settings.midi.{n}.curve"), "Velocity curve", &json!(velocity.curve), &curves(), hint);
-                    let amount = (velocity.curve != prefs::VelocityCurve::Linear)
-                        .then(|| {
-                            let hint = "How far the curve bends, or the velocity Fixed plays at. Drag up or down";
-                            let show = |amount: f64| format!("{:.0}%", amount * 100.0);
-                            readout(preview, ui, &format!("settings.midi.{n}.amount"), "Velocity amount", velocity.amount, (0.01, 0.0, 1.0), &show, hint)
-                        })
-                        .flatten();
-                    (listen, curve, amount)
-                })
-                .inner;
-            let Some((listen, curve, amount)) = asked else { continue };
-            if listen {
-                let wanted: Vec<&str> = enabled.iter().copied().filter(|other| *other != name).chain((!on).then_some(name)).collect();
-                app.exec("options.set", json!({"midi_inputs": wanted}));
-            }
-            if let Some(curve) = curve {
-                app.exec("options.velocity", json!({"port": name, "curve": curve}));
-            }
-            if let Some(amount) = amount {
-                app.exec("options.velocity", json!({"port": name, "amount": amount}));
-            }
+        if ports.is_empty() {
+            return;
         }
+        let choices = entries(&curves());
+        Grid::new(&PORTS).fill_width().show(ui, |ui, _| {
+            empty_cell(ui);
+            Text::new("Velocity").shade(Shade::Muted).show(ui);
+            for (n, &(name, connected)) in ports.iter().enumerate() {
+                let on = enabled.contains(name);
+                let velocity = prefs::velocity_of(name);
+                let preview = &mut app.settings.number_preview;
+                let listen = Row::new()
+                    .fill_width()
+                    .show(ui, |ui, _| {
+                        let listen = switched(ui, &format!("settings.midi.{n}"), name.to_owned(), on, "Listen to this MIDI input port");
+                        let caption = if connected { Text::new(name.to_owned()) } else { Text::new(format!("{name} (not connected)")).shade(Shade::Muted) };
+                        caption.sizing(Sizing::FillWidth).show(ui);
+                        listen
+                    })
+                    .inner
+                    .unwrap_or(false);
+                let asked = Row::new()
+                    .wrap(true)
+                    .show(ui, |ui, _| {
+                        let hint =
+                            "How hard this keyboard's notes play: Soft makes light touches louder, Hard asks for a firmer strike, Fixed plays every note alike";
+                        let curve = Select::new("Velocity curve", Bind::given(json!(velocity.curve)), &choices)
+                            .look(select_look(ui))
+                            .sizing(Sizing::Content)
+                            .tooltip(hint)
+                            .automation_key(format!("settings.midi.{n}.curve"))
+                            .show(ui)
+                            .value()
+                            .cloned();
+                        let amount = (velocity.curve != prefs::VelocityCurve::Linear)
+                            .then(|| {
+                                let hint = "How far the curve bends, or the velocity Fixed plays at. Drag up or down";
+                                let show = |amount: f64| format!("{:.0}%", amount * 100.0);
+                                readout(preview, ui, &format!("settings.midi.{n}.amount"), "Velocity amount", velocity.amount, (0.01, 0.0, 1.0), &show, hint)
+                            })
+                            .flatten();
+                        (curve, amount)
+                    })
+                    .inner;
+                let (curve, amount) = asked.unwrap_or_default();
+                if listen {
+                    let wanted: Vec<&str> = enabled.iter().copied().filter(|other| *other != name).chain((!on).then_some(name)).collect();
+                    app.exec("options.set", json!({"midi_inputs": wanted}));
+                }
+                if let Some(curve) = curve {
+                    app.exec("options.velocity", json!({"port": name, "curve": curve}));
+                }
+                if let Some(amount) = amount {
+                    app.exec("options.velocity", json!({"port": name, "amount": amount}));
+                }
+            }
+        });
     });
     let outputs = devices("No MIDI output", &outputs);
     let (output, again) = Row::new()
@@ -943,6 +972,20 @@ mod tests {
     fn stroke(keys: &str) -> Value {
         let parsed = control::parse_shortcut(keys).unwrap_or_else(|| panic!("{keys} is no shortcut"));
         json!({"key": parsed.logical_key.name(), "ctrl": parsed.modifiers.command, "shift": parsed.modifiers.shift, "alt": parsed.modifiers.alt})
+    }
+
+    #[test]
+    fn midi_velocity_controls_line_up_across_port_names_and_leave_room_for_the_amount() {
+        let dir = sandbox("midi-columns");
+        let mut rig = Rig::with(loopcraft_engine::Session::default(), 0.01);
+        rig.run("options.set", json!({"midi_inputs": ["Keyboard with a much longer name", "Pads"]}));
+        rig.run("options.velocity", json!({"port": "Pads", "curve": "fixed", "amount": 0.75}));
+        rig.run("options.midi", json!({}));
+        let (first, second) = (rig.rect("settings.midi.0.curve"), rig.rect("settings.midi.1.curve"));
+        let amount = rig.rect("settings.midi.1.amount");
+        assert!((first.left() - second.left()).abs() < 1.0 && first.bottom() <= second.top(), "{first:?} and {second:?}");
+        assert!(second.right() < amount.left() && rig.rect("settings").contains_rect(amount), "{second:?} beside {amount:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

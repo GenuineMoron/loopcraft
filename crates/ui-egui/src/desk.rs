@@ -25,7 +25,7 @@ use craft::behavior::{Axis, EditEvent};
 use craft::theme::variant::Tone;
 use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::buttons::{Button, IconButton};
+use craft::ui::buttons::{Button, IconButton, SwitchTones};
 use craft::ui::contract::{Bind, Gap, LeastWidth, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -184,14 +184,20 @@ fn transport(app: &mut LoopcraftApp, ui: &mut Ui) {
     let buttons = [TransportButton::Mode, TransportButton::PlayStop, TransportButton::Stop, TransportButton::Record];
     // Play keeps production's key; the other buttons are keyed by their own ids.
     let ids = [(TransportButton::PlayStop, "play")];
-    let out = TransportBar::new("Transport", &buttons)
+    let bar = TransportBar::new("Transport", &buttons)
         .song(app.session.song_mode)
         .playing(app.transport.playing)
         .recording(app.recording)
         .editable(false)
         .ids(&ids)
-        .button_keys("transport")
-        .show(ui);
+        .button_keys("transport");
+    let out = with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(SwitchTones::Status);
+        },
+        |ui| bar.show(ui),
+    );
     let command = match out.pressed {
         // Any click on the switch toggles the mode.
         Some(TransportButton::Mode) => "transport.mode",

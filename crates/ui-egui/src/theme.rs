@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use craft::audio::ui::meter::MeterLook;
 use craft::theme::{AppSizes, ContrastChoice, ModeChoice, MotionChoice, ThemeDef, ThemeId};
 use craft::timeline::ui::TransportLook;
-use craft::ui::buttons::{ActiveLook, PushButtonLook};
+use craft::ui::buttons::{ActiveLook, PushButtonLook, TextToggleLook};
 use craft::ui::controls::disclosure::SubmenuArrow;
 use craft::ui::fonts::{EmbeddedFace, Emoji, FontRef, LanguageScripts, UiFonts, emoji_icon_font, noto_emoji};
 use craft::ui::list::{ChosenOption, CommandHighlight};
@@ -101,7 +101,7 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     env.values.set(ActiveLook::Solid);
     // A filled face separates idle actions without boxing every label in a bright outline.
     if prefs.high_contrast != Some(true) {
-        env.values.set(PushButtonLook::Filled);
+        env.values.set(PushButtonLook::Filled).set(TextToggleLook::default().filled());
     }
     // Prompts and dialogs stand on their own shadow; the window behind them is not dimmed.
     env.values.set(ModalBackdrop::Clear);

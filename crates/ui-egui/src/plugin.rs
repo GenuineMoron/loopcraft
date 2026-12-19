@@ -19,7 +19,7 @@ use craft::ui::contract::{Bind, CollectionEvent, Entry, Gap, Pad, PopupKind, Pro
 use craft::ui::display::{Divider, Elide, Picture, PictureSize, Shade, Text};
 use craft::ui::layout::{CellAlign, GridFit, RowAlign, empty_cell};
 use craft::ui::layout_components::{Grid, Row, Stack};
-use craft::ui::list::ThumbAspect;
+use craft::ui::list::{ChosenOption, ThumbAspect};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{PaintShape, StrokeWidth};
@@ -364,10 +364,19 @@ fn parameters(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: Pl
     };
     if !pages.is_empty() {
         let order: Vec<usize> = (0..pages.len()).collect();
-        let strip = TabStrip::new("Pages").kind(TabKind::Filled).width(TabWidth::Even).shown(page).show_items(ui, &keyed(&order, |n| *n), &mut |n, _| {
-            let name = pages.get(*n).map_or("", |(name, _)| *name);
-            Tab::new(name).automation_key(format!("{tag}.page.{}", name.to_lowercase())).tooltip(format!("{name}: show these settings"))
-        });
+        // The active page uses the desk accent. Keep the radio marks in the preset menu.
+        let strip = with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(ChosenOption::Accent);
+            },
+            |ui| {
+                TabStrip::new("Pages").kind(TabKind::Filled).width(TabWidth::Even).shown(page).show_items(ui, &keyed(&order, |n| *n), &mut |n, _| {
+                    let name = pages.get(*n).map_or("", |(name, _)| *name);
+                    Tab::new(name).automation_key(format!("{tag}.page.{}", name.to_lowercase())).tooltip(format!("{name}: show these settings"))
+                })
+            },
+        );
         for event in strip.response.events {
             let picked = match event {
                 CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => keys.last().copied(),
