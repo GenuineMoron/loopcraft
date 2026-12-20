@@ -140,7 +140,8 @@ fn nudge(s: &mut Session, p: &Value, across: i64, up: i64) -> Result<Value> {
     let semitones = match num(p, "semitones") {
         None => 1,
         Some(n) if !n.is_finite() || n < 0.0 => return Err(crate::Error::BadParam(format!("'semitones' must be 0 or greater, not {n}"))),
-        Some(n) => n.clamp(0.0, MAX_SEMITONES) as i64,
+        Some(0.0) => 0,
+        Some(n) => n.clamp(1.0, MAX_SEMITONES) as i64,
     };
     let (dtick, dkey) = (across * i64::from(grid(p)), up * semitones);
     if dtick == 0 && dkey == 0 {
@@ -365,6 +366,12 @@ mod tests {
         assert_eq!((up["moved"].clone(), up["dkey"].clone()), (json!(false), json!(0)));
         assert!(s.execute("pianoRoll.moveDown", &json!({"start": 192, "key": 60, "semitones": -3})).is_err());
         let id = s.project.channels[s.channel].id;
+        assert_eq!(s.project.patterns[s.pattern].notes[&id][0].key, 60);
+        let frac_up = run(&mut s, "pianoRoll.moveUp", json!({"start": 192, "key": 60, "semitones": 0.5}));
+        assert_eq!((frac_up["moved"].clone(), frac_up["dkey"].clone()), (json!(true), json!(1)));
+        assert_eq!(s.project.patterns[s.pattern].notes[&id][0].key, 61);
+        let frac_down = run(&mut s, "pianoRoll.moveDown", json!({"start": 192, "key": 61, "semitones": 0.5}));
+        assert_eq!((frac_down["moved"].clone(), frac_down["dkey"].clone()), (json!(true), json!(-1)));
         assert_eq!(s.project.patterns[s.pattern].notes[&id][0].key, 60);
     }
 }
