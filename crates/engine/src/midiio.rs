@@ -391,9 +391,20 @@ fn load(path: &str) -> Result<midi::Smf> {
 }
 
 fn project_midi(path: &str, bytes: &[u8]) -> Result<midi::Smf> {
+    Ok(in_order(path, bytes)?.0)
+}
+
+/// The file at `path`, its ticks counted as the project's, and the file's own tick of each of
+/// each track's changes: changes at two of its ticks may meet at one of the project's.
+fn load_in_order(path: &str) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
+    in_order(path, &read_midi_bytes(path)?)
+}
+
+fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
     let mut smf = midi::read(bytes).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    let order = smf.tracks.iter().map(|track| track.changes.iter().map(|c| c.tick).collect()).collect();
     smf.rescale(PPQ as u16);
-    Ok(smf)
+    Ok((smf, order))
 }
 
 fn read_midi_bytes(path: &str) -> Result<Vec<u8>> {
@@ -547,24 +558,25 @@ struct Setup {
     /// (down, up), in order.
     pedal: Vec<(u32, u32)>,
     down: Option<u32>,
-    /// (tick, what) of every pitch-wheel move and bend-range setting, in the track's order.
-    wheel: Vec<(u32, Wheel)>,
-    /// The registered parameter chosen by CC 101 and CC 100, and the bend range data entry
-    /// (CC 6 and CC 38) has set: (semitones, cents).
-    rpn: (Option<u8>, Option<u8>),
-    range: (u8, u8),
+    /// (tick, the file's own tick, what) of every pitch-wheel move, parameter choice and data
+    /// entry, in the track's order. (Which parameter data entry sets is read once the tracks of
+    /// a channel are merged: a track may choose it for another track's data entry.)
+    wheel: Vec<WheelEvent>,
 }
 
-/// A pitch-wheel event: where the wheel is (-8192..=8191, 0 at rest), or the bend range
-/// (registered parameter 0) set to so many semitones.
+/// A pitch-wheel event: where the wheel is (-8192..=8191, 0 at rest), or a parameter number or
+/// data entry control change (CC 6, 38, 98 to 101) and its value.
 #[derive(Clone, Copy)]
 enum Wheel {
     Bend(i16),
-    Range(f32),
+    Control(u8, u8),
 }
 
-/// The bend range a channel has until a file sets one (General MIDI's default), in semitones.
-const DEFAULT_BEND_RANGE: f32 = 2.0;
+/// (tick, the file's own tick, what) of a pitch-wheel event.
+type WheelEvent = (u32, u32, Wheel);
+
+/// The bend range a channel has until a file sets one (General MIDI's default): (semitones, cents).
+const DEFAULT_BEND_RANGE: (u8, u8) = (2, 0);
 
 /// Registered and non-registered parameter numbers and data entry (MIDI 1.0's control changes 6,
 /// 38, 98 to 101).
@@ -575,20 +587,30 @@ const NRPN: u8 = 99;
 const RPN_FINE: u8 = 100;
 const RPN: u8 = 101;
 
-/// Where the wheels `events` (in order of time) bend a channel's pitch, in semitones: from 0 at
-/// the start, a point wherever the bend changes (at one tick, the last stands); and how many
-/// wheel moves there were. A move bends down to its range at -8192 and up to it at 8191.
-fn bends(events: &[(u32, Wheel)]) -> (Vec<(u32, f32)>, usize) {
-    let (mut range, mut wheel, mut moves) = (DEFAULT_BEND_RANGE, 0i16, 0);
+/// Where the wheel `events` of a channel (in the file's order) bend its pitch, in semitones: from
+/// 0 at the start, a point wherever the bend changes (at one tick, the last stands); how many
+/// wheel moves there were; and how many data entries set something other than the bend range
+/// (registered parameter 0, chosen by CC 101 and CC 100). A move bends down to its range at -8192
+/// and up to it at 8191; CC 6 sets the range's semitones (and no cents), CC 38 its cents.
+fn bends(events: &[WheelEvent]) -> (Vec<(u32, f32)>, usize, usize) {
+    let (mut range, mut wheel, mut moves, mut lost) = (DEFAULT_BEND_RANGE, 0i16, 0, 0);
+    let mut chosen: (Option<u8>, Option<u8>) = (None, None);
     let mut curve = vec![(0, 0.0)];
-    for &(tick, event) in events {
+    for &(tick, _, event) in events {
         match event {
             Wheel::Bend(value) => {
                 wheel = value.clamp(-8192, 8191);
                 moves += 1;
             }
-            Wheel::Range(semitones) => range = semitones,
+            Wheel::Control(RPN, value) => chosen.0 = Some(value),
+            Wheel::Control(RPN_FINE, value) => chosen.1 = Some(value),
+            Wheel::Control(n @ (DATA_ENTRY | DATA_ENTRY_FINE), value) if chosen == (Some(0), Some(0)) => {
+                range = if n == DATA_ENTRY { (value, 0) } else { (range.0, value) };
+            }
+            Wheel::Control(DATA_ENTRY | DATA_ENTRY_FINE, _) => lost += 1,
+            Wheel::Control(_, _) => chosen = (None, None),
         }
+        let range = f32::from(range.0) + f32::from(range.1.min(99)) / 100.0;
         let full = if wheel < 0 { 8192.0 } else { 8191.0 };
         let semitones = (f32::from(wheel) / full * range).clamp(-PITCH_RANGE, PITCH_RANGE);
         let tick = tick.min(MAX_TICK);
@@ -599,7 +621,7 @@ fn bends(events: &[(u32, Wheel)]) -> (Vec<(u32, f32)>, usize) {
             curve.push((tick, semitones));
         }
     }
-    (curve, moves)
+    (curve, moves, lost)
 }
 
 /// A controller change: (tick, controller, value).
@@ -727,12 +749,14 @@ struct Feed {
     all: Settled,
     /// The first channel whose playing is the same as this one's.
     class: Stream,
-    /// The pitch-wheel events of every track, in order of time (at one tick, in the order of the
-    /// tracks), until [`Feed::prepare`] makes the bend of them: in semitones, from 0 at the start
-    /// ([`bends`]); and how many wheel moves it has.
-    wheel: Vec<(u32, Wheel)>,
+    /// The pitch-wheel events of every track, in the file's order of time (at one of its ticks, in
+    /// the order of the tracks), until [`Feed::prepare`] makes the bend of them: in semitones, from
+    /// 0 at the start ([`bends`]); how many wheel moves it has; and how many data entries set no
+    /// bend range.
+    wheel: Vec<WheelEvent>,
     bend: Vec<(u32, f32)>,
     moves: usize,
+    entries_lost: usize,
 }
 
 /// The later of two settings (at one tick, `b`, of a later track).
@@ -767,7 +791,7 @@ impl Feed {
         self.rest = Channel::default().volume;
         self.lanes = std::array::from_fn(|lane| Lane::of(&self.play, lane, self.rest));
         self.play = Vec::new();
-        (self.bend, self.moves) = bends(&std::mem::take(&mut self.wheel));
+        (self.bend, self.moves, self.entries_lost) = bends(&std::mem::take(&mut self.wheel));
     }
 
     /// The bend's curve, when the wheel moves the pitch at all.
@@ -875,10 +899,11 @@ impl Setup {
 
 /// What a track says about each of its sixteen channels. The first of each setting is the
 /// channel's; later ones that differ, and everything a project has no place for, are counted.
-/// Volume, pan, expression and modulation are kept only with `controllers`.
-fn setups(track: &midi::Track, end: u32, controllers: bool, r: &mut Report) -> [Setup; 16] {
+/// Volume, pan, expression, modulation and the pitch wheel are kept only with `controllers`.
+/// `source` is the file's own tick of each of the track's changes, where it is known.
+fn setups(track: &midi::Track, source: &[u32], end: u32, controllers: bool, r: &mut Report) -> [Setup; 16] {
     let mut setups: [Setup; 16] = Default::default();
-    for c in &track.changes {
+    for (i, c) in track.changes.iter().enumerate() {
         let Some(setup) = setups.get_mut(usize::from(c.channel & 15)) else { continue };
         let value = c.value.clamp(0, 127) as u8;
         let mut first = |slot: &mut Option<u8>, what: &'static str| r.lost(what, usize::from(*slot.get_or_insert(value) != value));
@@ -899,29 +924,20 @@ fn setups(track: &midi::Track, end: u32, controllers: bool, r: &mut Report) -> [
                 }
                 _ => {}
             },
-            // Choosing a parameter loses nothing; data entry for the bend range sets it, for any
-            // other parameter it is lost.
-            What::Control(RPN) => setup.rpn.0 = Some(value),
-            What::Control(RPN_FINE) => setup.rpn.1 = Some(value),
-            What::Control(NRPN | NRPN_FINE) => {
-                setup.rpn = (None, None);
-                r.lost("other controllers", 1);
-            }
-            What::Control(n @ (DATA_ENTRY | DATA_ENTRY_FINE)) if setup.rpn == (Some(0), Some(0)) => {
-                if n == DATA_ENTRY {
-                    setup.range = (value, 0);
-                } else {
-                    setup.range.1 = value;
+            // Choosing a registered parameter loses nothing; data entry for the bend range sets
+            // it, for any other parameter it is lost ([`bends`] counts it).
+            What::Control(n @ (RPN | RPN_FINE | NRPN | NRPN_FINE | DATA_ENTRY | DATA_ENTRY_FINE)) => {
+                if matches!(n, NRPN | NRPN_FINE) {
+                    r.lost("other controllers", 1);
                 }
-                let semitones = f32::from(setup.range.0) + f32::from(setup.range.1.min(99)) / 100.0;
                 if controllers {
-                    setup.wheel.push((c.tick, Wheel::Range(semitones)));
+                    setup.wheel.push((c.tick, source.get(i).copied().unwrap_or(c.tick), Wheel::Control(n, value)));
                 }
             }
             What::Control(_) => r.lost("other controllers", 1),
             What::Bend => {
                 if controllers {
-                    setup.wheel.push((c.tick, Wheel::Bend(c.value)));
+                    setup.wheel.push((c.tick, source.get(i).copied().unwrap_or(c.tick), Wheel::Bend(c.value)));
                 }
             }
             What::Pressure => r.lost("channel pressure", 1),
@@ -996,12 +1012,15 @@ impl Part {
     fn bend(&self, feeds: &Feeds) -> (Option<Curve>, usize) {
         let lead = self.follows.and_then(|(source, _)| feeds.get(&source));
         let curve = lead.and_then(Feed::bend_curve);
+        // (A channel with no controllers at all is not bent.)
+        let centred = [(0, 0.0)];
+        let lead_bend = lead.map_or(&centred[..], |lead| &lead.bend);
         let others = self
             .sources
             .iter()
             .filter(|(source, notes)| **notes > 0 && self.follows.is_none_or(|(lead, _)| lead != **source))
             .filter_map(|(source, _)| feeds.get(source))
-            .filter(|feed| lead.is_none_or(|lead| lead.bend != feed.bend))
+            .filter(|feed| lead_bend != feed.bend.as_slice())
             .map(|feed| feed.moves)
             .sum();
         (curve, others)
@@ -1045,14 +1064,16 @@ impl Part {
 /// lengthened the notes held under it, and `grid` (ticks, above 1) has moved their starts. With
 /// `controllers`, the file's controllers too (what no part takes of them is counted); without,
 /// none (the dialog lists the parts by name). Only the notes and controllers of the MIDI channels
-/// in `chosen` (bits, the first channel lowest) are taken.
-fn parts(smf: &midi::Smf, split: Split, stem: &str, grid: u32, controllers: bool, chosen: u16, r: &mut Report) -> (Vec<Part>, Feeds) {
+/// in `chosen` (bits, the first channel lowest) are taken. `order` is the file's own tick of each
+/// track's changes ([`load_in_order`]).
+fn parts((smf, order): (&midi::Smf, &[Vec<u32>]), split: Split, stem: &str, grid: u32, controllers: bool, chosen: u16, r: &mut Report) -> (Vec<Part>, Feeds) {
     let chose = |ch: usize| chosen & 1u16.checked_shl(ch as u32).unwrap_or(0) != 0;
     let mut parts: BTreeMap<usize, Part> = BTreeMap::new();
     let mut room = MAX_NOTES;
     // Each track's controllers of a channel; the first note of each channel.
     let mut raw: Vec<(Stream, usize, Vec<Control>)> = Vec::new();
-    let mut wheels: Vec<(Stream, Vec<(u32, Wheel)>)> = Vec::new();
+    // Each channel's pitch-wheel events, of the chosen channels and of the others.
+    let mut wheels: BTreeMap<(bool, Stream), Vec<WheelEvent>> = BTreeMap::new();
     let mut first_notes: BTreeMap<Stream, u32> = BTreeMap::new();
     for (t, track) in smf.tracks.iter().enumerate() {
         // The tracks of a format 2 file are sequences of their own: a channel of one is not of another.
@@ -1063,7 +1084,7 @@ fn parts(smf: &midi::Smf, split: Split, stem: &str, grid: u32, controllers: bool
                 list.push(n);
             }
         }
-        let mut setups = setups(track, smf.ticks, controllers, r);
+        let mut setups = setups(track, order.get(t).map_or(&[], Vec::as_slice), smf.ticks, controllers, r);
         for (ch, (notes, setup)) in by_channel.iter().zip(&mut setups).enumerate() {
             if let Some(first) = notes.iter().map(|n| n.start).min() {
                 let at = first_notes.entry((sequence, ch)).or_insert(first);
@@ -1072,8 +1093,8 @@ fn parts(smf: &midi::Smf, split: Split, stem: &str, grid: u32, controllers: bool
             if !setup.controls.is_empty() && chose(ch) {
                 raw.push(((sequence, ch), t, std::mem::take(&mut setup.controls)));
             }
-            if !setup.wheel.is_empty() && chose(ch) {
-                wheels.push(((sequence, ch), std::mem::take(&mut setup.wheel)));
+            if !setup.wheel.is_empty() {
+                wheels.entry((chose(ch), (sequence, ch))).or_default().append(&mut setup.wheel);
             }
         }
         // A track of several channels names none of them.
@@ -1147,11 +1168,16 @@ fn parts(smf: &midi::Smf, split: Split, stem: &str, grid: u32, controllers: bool
         }
         feed.play.extend(play);
     }
-    for (source, wheel) in wheels {
-        feeds.entry(source).or_default().wheel.extend(wheel);
+    // A channel's wheel events are read in the file's order of time, whichever track they are on
+    // (a sort that keeps the order of events at one of its ticks: the tracks', each in its own).
+    for ((chosen, source), mut wheel) in wheels {
+        wheel.sort_by_key(|w| w.1);
+        if chosen {
+            feeds.entry(source).or_default().wheel = wheel;
+        } else {
+            r.lost("other controllers", bends(&wheel).2);
+        }
     }
-    // (A sort that keeps the order of events at one tick: a track's range before its bends.)
-    feeds.values_mut().for_each(|feed| feed.wheel.sort_by_key(|w| w.0));
     // (The tracks came in order, each in order of time: at one tick, the tracks keep theirs.)
     let mut seen: BTreeMap<(usize, u64), Vec<Stream>> = BTreeMap::new();
     let mut classes = Vec::new();
@@ -1176,6 +1202,7 @@ fn parts(smf: &midi::Smf, split: Split, stem: &str, grid: u32, controllers: bool
     // What no part that brings in notes of a channel takes is counted: all of it, with none; else
     // the settings of other tracks of the controllers every such part's own tracks set.
     for (source, feed) in &feeds {
+        r.lost("other controllers", feed.entries_lost);
         let mut masks = vec![0; feed.settings.len()];
         let mut taken = false;
         for part in parts.values().filter(|part| part.sources.get(source).is_some_and(|notes| *notes > 0)) {
@@ -1386,13 +1413,16 @@ fn place(project: &mut Project, (parts, feeds): (Vec<Part>, &Feeds), file: &Sour
             let Some(scale) = project.automation_scale(&target) else { continue };
             let units = |value: f32| desc.map_or(value, |desc| Scale::linear(desc.min, desc.max).units(value));
             let levels: Vec<(u32, f32)> = points.iter().map(|(tick, value)| (*tick, scale.level(units(*value)))).collect();
-            if let Some((_, first)) = levels.first() {
+            // A controller's first value is the channel's setting; a bend is played, never the
+            // channel's own pitch, so its clip is kept even when it holds one bend throughout.
+            let bend = matches!(target, Target::ChannelPitch { .. });
+            if let Some((_, first)) = levels.first().filter(|_| !bend) {
                 project.apply_automation(&target, *first);
             }
             // (Thinning that left out changes is said, even where what is kept holds still.)
             let name = describe_target(project, &loopcraft_audio::Hosts::default(), &target).map_or_else(|_| String::new(), |(name, _)| name);
             said(&name, had, r);
-            if levels.len() > 1 {
+            if levels.len() > 1 || bend {
                 curves.push((name, target, levels));
             }
         }
@@ -1501,7 +1531,8 @@ fn place(project: &mut Project, (parts, feeds): (Vec<Part>, &Feeds), file: &Sour
     let arranged = if arranged > 0 { arranged } else { whole(end) };
     let fitted = |last: u32| if last < arranged { arranged } else { whole(last.saturating_add(1)) };
     for (name, target, levels) in curves {
-        let changes = levels.len().saturating_sub(1);
+        // (A bend held from the start is one change.)
+        let changes = levels.len().saturating_sub(1).max(1);
         if !steps(project, name, target, levels, &fitted) {
             r.lost("controller changes with no playlist track to play them on", changes);
         }
@@ -1568,19 +1599,19 @@ pub(crate) fn import_midi(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn import(s: &mut Session, path: &str, o: &ImportOptions) -> Result<Value> {
-    let mut smf = load(path)?;
+    let (mut smf, order) = load_in_order(path)?;
     let name = stem(path);
     let mut r = Report { warnings: std::mem::take(&mut smf.warnings), ..Report::default() };
     let split = o.split.unwrap_or(if smf.format == 0 { Split::ByChannel } else { Split::ByTrack });
     // Into a pattern, the part asked for is the one at that place in the dialog's list, which is of
     // every channel: what the chosen ones leave out of the file can move the others up.
     let part = match o.part.filter(|_| o.mode == Mode::IntoPattern) {
-        Some(at) => {
-            Some(parts(&smf, split, &name, 0, false, u16::MAX, &mut Report::default()).0.get(at).map(|part| part.key).ok_or_else(|| missing("part", at))?)
-        }
+        Some(at) => Some(
+            parts((&smf, &[]), split, &name, 0, false, u16::MAX, &mut Report::default()).0.get(at).map(|part| part.key).ok_or_else(|| missing("part", at))?,
+        ),
         None => None,
     };
-    let (mut parts, feeds) = parts(&smf, split, &name, o.quantize, true, o.chosen(), &mut r);
+    let (mut parts, feeds) = parts((&smf, &order), split, &name, o.quantize, true, o.chosen(), &mut r);
     // (Only notes for a pattern are of chosen channels: those of the others may be all there are.)
     if parts.is_empty() && o.chosen() == u16::MAX {
         return Err(Error::Io(format!("{path}: the file holds no notes")));
@@ -1662,7 +1693,7 @@ fn dialog(s: &mut Session, p: &Value) -> Result<Value> {
     let o = shown.filter(|shown| shown.path == path).map_or_else(ImportOptions::default, |shown| shown.options).with(p)?;
     let smf = load(&path)?;
     let split = o.split.unwrap_or(if smf.format == 0 { Split::ByChannel } else { Split::ByTrack });
-    let listed = parts(&smf, split, &stem(&path), 0, false, u16::MAX, &mut Report::default()).0;
+    let listed = parts((&smf, &[]), split, &stem(&path), 0, false, u16::MAX, &mut Report::default()).0;
     if listed.is_empty() {
         return Err(Error::Io(format!("{path}: the file holds no notes")));
     }

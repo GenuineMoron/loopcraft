@@ -289,6 +289,86 @@ fn the_pitch_wheel_becomes_a_curve_on_the_channel_pitch_in_the_bend_range_the_fi
 }
 
 #[test]
+fn a_channel_s_bend_range_and_wheel_are_read_in_the_file_s_order_across_its_tracks() {
+    let dir = folder("bend-order");
+    let wheel = |tick, channel, value| set(tick, channel, What::Bend, value);
+    let control = |tick, channel, n, value| set(tick, channel, What::Control(n), value);
+    let import = |smf: &Smf, name: &str| {
+        let path = saved(&dir, name, smf);
+        let mut s = Session::default();
+        let out = run(&mut s, "file.importMidi", json!({"path": path, "mode": "newProject"}));
+        (s, out)
+    };
+
+    // One track chooses the bend range, another track of the channel sets it to 12 semitones. At
+    // 960 ticks a beat, the file's ticks 960 and 961 meet at the project's 96: the later move in
+    // the file (full up, on the first track) stands over the earlier (full down, on the second).
+    let split = Smf {
+        format: 1,
+        ppq: 960,
+        tracks: vec![
+            Track {
+                notes: vec![note(0, 3840, 60, 100, 0)],
+                changes: vec![control(0, 0, 101, 0), control(0, 0, 100, 0), wheel(961, 0, 8191)],
+                ..Track::default()
+            },
+            Track { changes: vec![control(0, 0, 6, 12), wheel(960, 0, -8192)], ..Track::default() },
+        ],
+        ..Smf::default()
+    };
+    let (s, out) = import(&split, "split.mid");
+    assert_eq!(bend_of(&s.project, 0), Some(vec![(0, 0.0), (96, 12.0)]), "{out}");
+    assert!(out["dropped"].get("other controllers").is_none(), "{out}");
+
+    // Cents alone keep the default two semitones: 2.5 semitones.
+    let cents = Smf {
+        format: 1,
+        ppq: 96,
+        tracks: vec![Track {
+            notes: vec![note(0, 384, 60, 100, 0)],
+            changes: vec![control(0, 0, 101, 0), control(0, 0, 100, 0), control(0, 0, 38, 50), wheel(96, 0, 8191)],
+            ..Track::default()
+        }],
+        ..Smf::default()
+    };
+    assert_eq!(bend_of(&import(&cents, "cents.mid").0.project, 0), Some(vec![(0, 0.0), (96, 2.5)]));
+
+    // A bend held from the start is a clip over the notes, not the channel's own pitch: muted, the
+    // channel plays as it does with no bend.
+    let notes = vec![note(96, 384, 60, 100, 0), note(480, 96, 64, 100, 0)];
+    let held = Smf { format: 1, ppq: 96, tracks: vec![Track { notes: notes.clone(), changes: vec![wheel(0, 0, 8191)], ..Track::default() }], ..Smf::default() };
+    let (mut s, _) = import(&held, "held.mid");
+    assert_eq!(bend_of(&s.project, 0), Some(vec![(0, 2.0)]));
+    let p = s.edit();
+    assert_eq!(p.channels[0].pitch, 0.0, "the channel itself is not bent");
+    let index = p.automation.iter().position(|a| matches!(a.target, Target::ChannelPitch { .. })).unwrap();
+    let clip = p.clips.iter_mut().find(|c| c.source == ClipSource::Automation { index }).unwrap();
+    assert!(clip.start <= 96 && clip.start + clip.len >= 576, "the clip spans the notes");
+    clip.muted = true;
+    let unbent = Smf { format: 1, ppq: 96, tracks: vec![Track { notes, ..Track::default() }], ..Smf::default() };
+    let (plain, _) = import(&unbent, "unbent.mid");
+    let heard = |p: &Project| loopcraft_audio::render_offline(Arc::new(p.clone()), s.bank(), 8000, loopcraft_audio::PlayMode::Song, 0.0).channels;
+    assert_eq!(heard(&s.project), heard(&plain.project), "muted, the bend is gone");
+
+    // A part of two MIDI channels follows the one that plays more notes, which has no controllers;
+    // the other's wheel, held at rest, bends just as it does: nothing is lost.
+    let merged = Smf {
+        format: 1,
+        ppq: 96,
+        tracks: vec![Track {
+            notes: vec![note(0, 96, 60, 100, 0), note(96, 96, 62, 100, 0), note(0, 96, 48, 100, 1)],
+            changes: vec![wheel(0, 1, 0)],
+            ..Track::default()
+        }],
+        ..Smf::default()
+    };
+    let (s, out) = import(&merged, "merged.mid");
+    assert_eq!(s.project.channels.len(), 1, "{out}");
+    assert!(!out["dropped"].to_string().contains("pitch bend"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn the_sustain_pedal_lengthens_the_notes_held_under_it() {
     let dir = folder("pedal");
     let pedal = |tick, value| set(tick, 0, What::Control(cc::SUSTAIN), value);
