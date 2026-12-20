@@ -628,14 +628,8 @@ fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, p
     p.text(key.center() - vec2(5.0, 0.0), Align2::CENTER_CENTER, "ARR", font(10.5), t::TEXT_DIM());
     widgets::caret(p, key.right_center() - vec2(8.0, 0.0), t::TEXT_DIM());
     let (current, count) = (project.arrangement, project.arrangements.len());
-    egui::Popup::menu(&resp).show(|ui| {
-        for (n, arrangement) in project.arrangements.iter().enumerate() {
-            let row = widgets::MenuRow::new(arrangement.name.as_str()).mark(widgets::Mark::Radio(n == current));
-            if widgets::menu_entry(app, ui, MENU, &n.to_string(), &arrangement.name, row, true) {
-                app.exec("arrangement.select", json!({"arrangement": n}));
-            }
-        }
-        ui.separator();
+    // A click on a list's scroll bar must not close it: its entries close it when chosen.
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         let moves = [("left", "Move up", current.checked_sub(1)), ("right", "Move down", Some(current + 1).filter(|to| *to < count))];
         for (item, label, command, params, enabled) in [
             ("add", "New arrangement", "arrangement.add", json!({}), true),
@@ -653,21 +647,27 @@ fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, p
             app.ask("Rename arrangement", name, "arrangement.rename", json!({}));
         }
         // Another arrangement's clips laid over this one's, from the time selection's start or the song's.
-        if count < 2 {
-            return;
+        if count > 1 {
+            let entry = widgets::sub_menu(ui, "Layer in", |ui| {
+                widgets::menu_scroll(ui, "playlist.arrangement.layer", |ui| {
+                    for (n, arrangement) in project.arrangements.iter().enumerate().filter(|(n, _)| *n != current) {
+                        if widgets::menu_item(app, ui, MENU, &format!("layer{n}"), &arrangement.name, true) {
+                            app.exec("arrangement.layer", json!({"arrangement": n}));
+                        }
+                    }
+                });
+            });
+            widgets::submenu(app, ui, &format!("{MENU}.layer"), "Layer in", &entry);
         }
-        let mut layer = None;
-        let entry = widgets::sub_menu(ui, "Layer in", |ui| {
-            for (n, arrangement) in project.arrangements.iter().enumerate().filter(|(n, _)| *n != current) {
-                if widgets::menu_item(app, ui, MENU, &format!("layer{n}"), &arrangement.name, true) {
-                    layer = Some(n);
+        ui.separator();
+        widgets::menu_scroll(ui, MENU, |ui| {
+            for (n, arrangement) in project.arrangements.iter().enumerate() {
+                let row = widgets::MenuRow::new(arrangement.name.as_str()).mark(widgets::Mark::Radio(n == current));
+                if widgets::menu_entry(app, ui, MENU, &n.to_string(), &arrangement.name, row, true) {
+                    app.exec("arrangement.select", json!({"arrangement": n}));
                 }
             }
         });
-        widgets::submenu(app, ui, &format!("{MENU}.layer"), "Layer in", &entry);
-        if let Some(n) = layer {
-            app.exec("arrangement.layer", json!({"arrangement": n}));
-        }
     });
 }
 
