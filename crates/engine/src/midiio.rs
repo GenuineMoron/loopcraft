@@ -405,11 +405,12 @@ fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
     // The reader passes ticks through 960 PPQ, which merges ticks of a finer file: take each
     // track's own ticks from the exact reader when it read the same changes. (The reader puts a
     // stand-in for each polyphonic aftertouch, which the exact reader leaves out: a stand-in takes
-    // the tick of the change before it.)
+    // the tick of the change before it, and a track of nothing but stand-ins is not in the exact
+    // reader's list at all.)
     let exact = midi::read_legacy(bytes).ok();
+    let stand_in = midi::Change { tick: 0, channel: 0, what: What::Control(0), value: 0 };
     let exact_ticks = |t: usize, track: &midi::Track| -> Option<Vec<u32>> {
         let mut theirs = exact.as_ref()?.tracks.get(t)?.changes.iter().peekable();
-        let stand_in = midi::Change { tick: 0, channel: 0, what: What::Control(0), value: 0 };
         let mut spare = track.changes.len().checked_sub(exact.as_ref()?.tracks.get(t)?.changes.len())?;
         let mut ticks = Vec::with_capacity(track.changes.len());
         for c in &track.changes {
@@ -427,8 +428,21 @@ fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
         }
         theirs.next().is_none().then_some(ticks)
     };
-    let order =
-        (smf.tracks.iter().enumerate()).map(|(t, track)| exact_ticks(t, track).unwrap_or_else(|| track.changes.iter().map(|c| c.tick).collect())).collect();
+    let mut theirs = 0;
+    let order = (smf.tracks.iter())
+        .map(|track| {
+            let own = || track.changes.iter().map(|c| c.tick).collect();
+            if let Some(ticks) = exact_ticks(theirs, track) {
+                theirs += 1;
+                ticks
+            } else if track.notes.is_empty() && track.changes.iter().all(|c| *c == stand_in) {
+                own()
+            } else {
+                theirs += 1;
+                own()
+            }
+        })
+        .collect();
     smf.rescale(PPQ as u16);
     Ok((smf, order))
 }
