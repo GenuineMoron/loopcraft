@@ -14,7 +14,8 @@
 //! learned from one, are not undo steps: a hardware knob has no "before" to go back to, and a
 //! sweep would bury the history. Undoing an earlier step takes the moves made since with it.
 //! While automation is recorded, a move is written into its parameter's curve as a fader's is
-//! ([`crate::autoedit`]), and the pass is one undo step.
+//! ([`crate::autoedit`]), and the pass is one undo step. Undoing the pass also removes any
+//! controller link learned during it.
 //!
 //! What another device's clock says arrives as `controller.clock`: its start, continue, stop and
 //! song position move the transport, and the tempo the frontend works out from its clocks

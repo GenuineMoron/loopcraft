@@ -34,6 +34,11 @@ With the draw tool:
 
 - Click the clip to add a point; drag a point to move it. Right-click a point for its menu.
 - Drag the handle in the middle of a stretch to bend it.
+- With **STEP** on in the playlist's title bar, drag across the curve (below the clip's name) to
+  write a point on each grid line you cross, at the height you pass it. While you hold
+  <kbd>Shift</kbd>, the level before each line you cross holds until that line and jumps there. The
+  stroke replaces the points it spans, every clip of the curve shows it, and it is one undo step. A
+  curve holds at most 16384 points: a stroke that would fill it stops there, and the status bar says so.
 
 With the draw or select tool, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+drag inside a trimmed clip slides the curve under it
 without moving the clip: left to play a later part of the curve. It stops where the curve starts and
@@ -115,7 +120,8 @@ the export, the random shape included.
 
 1. Switch on **Options ▸ Record automation**.
 2. Arm **Record** and play the song.
-3. Move a fader or knob.
+3. Move a fader or knob. With **Remote control** on, you can also move a MIDI controller
+   [linked to that parameter](#midi-controller-links).
 
 The move is written as a curve for that parameter, thinned to a point a sixteenth, in a new clip if
 the parameter had none. The whole pass is one undo step.
@@ -137,7 +143,8 @@ controller. From then on that controller moves the parameter. The hint bar says 
   move their parameter instead of holding or bending the notes; unlinked, they keep playing the
   selected channel.
 
-Links are saved with the project. Controller moves are not undo steps.
+Links are saved with the project. Ordinary controller moves stay outside the undo history.
+Moves recorded as automation belong to the pass's single undo step.
 
 ## Known limits
 
@@ -153,5 +160,5 @@ Links are saved with the project. Controller moves are not undo steps.
 - A [Peak Controller](effects.md#peak-controller) and an [Envelope Controller](effects.md#envelope-controller)
   are effects: each drives one control, from the level of its mixer track or from an envelope its
   notes start.
-- Recording automation was checked with a standing playhead only; controller links were checked
-  with simulated controller messages, not hardware.
+- Controller recording was checked during song playback with simulated MIDI messages. Testing
+  with a hardware controller is still pending.
