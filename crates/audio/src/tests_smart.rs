@@ -67,3 +67,32 @@ fn a_delay_is_not_put_to_sleep_before_its_echo() {
     assert!(out[..16000 * 2].iter().rev().take(8000).all(|s| s.abs() <= fx::SILENT), "silence for half a second before the echo");
     assert!(out[16000 * 2..].iter().any(|s| s.abs() > 0.05), "and the echo still plays");
 }
+
+#[test]
+fn a_peak_controller_lets_its_target_back_up_while_its_track_is_quiet() {
+    use loopcraft_project::{Channel, STEP, Target};
+    // One kick that a Peak Controller with a slow release hears, ducking a pad held on track 2.
+    let ducked = |smart_disable: bool| {
+        let mut p = Project { tempo: 120.0, ..Project::default() };
+        let kick = p.channels[0].id;
+        p.patterns[0].notes.insert(kick, vec![Note::default()]);
+        let pad = p.add_channel(Channel { plugin: Plugin::new(PluginKind::TripleOsc), insert: 2, ..Channel::default() }).unwrap();
+        p.patterns[0].notes.insert(p.channels[pad].id, vec![Note { len: 64 * STEP, ..Note::default() }]);
+        let mut follower = Plugin::new(PluginKind::PeakController);
+        for (param, value) in [("release", 1000.0), ("amount", -1.0), ("mute", 1.0)] {
+            assert!(follower.set_by_id(param, value), "{param}");
+        }
+        let link = Some(Target::InsertVolume { insert: 2 });
+        p.mixer[1].effects = vec![EffectSlot { plugin: follower, link, smart_disable, ..EffectSlot::default() }];
+        let mut r = Renderer::new(Arc::new(p), Arc::new(SampleBank::new()), 8000.0);
+        r.looping = false;
+        r.play();
+        (render(&mut r, 6), r.effects_asleep())
+    };
+    let ((plain, _), (smart, asleep)) = (ducked(false), ducked(true));
+    assert_eq!(asleep, 0, "a controller still letting go is not asleep");
+    let energy = |x: &[f32]| x.iter().map(|s| s * s).sum::<f32>();
+    assert!(energy(&plain[8000 * 5..]) > energy(&plain[..4000]) * 2.0, "the pad comes back up as the kick's level is let go");
+    let apart = plain.iter().zip(&smart).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(apart < 1e-4, "smart disable leaves the pad ducked as the kick's track goes quiet: {apart}");
+}

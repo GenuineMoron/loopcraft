@@ -115,6 +115,12 @@ impl State {
         }
     }
 
+    /// Whether a Peak Controller still follows a level down: it brings its target back to its base
+    /// only by hearing the silence, so smart disable does not stand it still before then.
+    fn letting_go(&self) -> bool {
+        matches!(self, State::More(More::Peak(peak)) if peak.level() > SILENT)
+    }
+
     /// Moves an effect at rest on by `frames` of nothing: only where its delay lines write moves.
     fn pass(&mut self, frames: usize) {
         match self {
@@ -351,7 +357,12 @@ impl FxChain {
 
     /// How many of `effects` smart disable has asleep: left out of the render until sound reaches them.
     pub fn asleep(&self, effects: &[EffectSlot]) -> usize {
-        self.quiet.iter().zip(effects).filter(|(quiet, slot)| slot.enabled && slot.smart_disable && **quiet >= sleep_after(slot, self.sample_rate)).count()
+        self.quiet
+            .iter()
+            .zip(&self.slots)
+            .zip(effects)
+            .filter(|((quiet, (_, state)), slot)| slot.enabled && slot.smart_disable && **quiet >= sleep_after(slot, self.sample_rate) && !state.letting_go())
+            .count()
     }
 
     /// What the spectrum analyser in `slot` measures: the level of each bin from 0 Hz to half the
@@ -417,7 +428,7 @@ impl FxChain {
             if slot.smart_disable {
                 if !silent(l, r) || (kind == PluginKind::LoFi && crate::lofi::LoFi::sounds(&slot.plugin, &song)) {
                     *quiet = 0;
-                } else if *quiet >= sleep_after(slot, sr) {
+                } else if *quiet >= sleep_after(slot, sr) && !state.letting_go() {
                     continue;
                 }
             }
