@@ -155,6 +155,13 @@ Double-click or <kbd>Alt</kbd>+click a note, or choose **Tools ▸ Properties…
 cents, filter cutoff and resonance, release, start and length in ticks, and its mute, slide and portamento switches. With several notes selected the
 dialog changes them all by the amounts you set.
 
+The dialog keeps to the notes it was opened on: **Apply** changes those, on their channel, even if you
+select other notes or another channel while it is open. Any edit to the project while it is open
+closes it without changing anything: a note moved, resized, added or deleted (any of them), the rack
+steps filled, a mixer or channel setting changed, **Undo** or **Redo**. Open it again for the new
+values. Notes that look the same can't be told apart, so after an edit the note in its place could be
+another one, even when everything looks as it was.
+
 A note's **Filter cutoff** and **Resonance** run from -1 to 1 and are added to the instrument's own
 cutoff and resonance knobs as the note starts: -0.5 closes the filter half the knob's travel for that
 note alone, 0 leaves it as the knob is. They work on the instruments with a filter (Sampler with its

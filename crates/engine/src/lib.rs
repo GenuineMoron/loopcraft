@@ -756,6 +756,8 @@ impl Session {
             prune(&mut self.project);
             midiio::follow_channel(self);
             self.renumbered(&before, id);
+            // Before the check below, which takes an edit that left the project as it was for none.
+            pianoroll::follow(self);
         }
         // A command that took the project to edit and left it as it was has changed nothing: no
         // undo step, no unsaved work. (The whole project is compared, but only after the copy the

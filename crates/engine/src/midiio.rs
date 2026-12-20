@@ -1708,8 +1708,10 @@ pub(crate) fn follow_patterns(s: &mut Session, now: impl Fn(usize) -> Option<usi
 }
 
 /// After a step of history or another project: the places an open import dialog names (a file
-/// dropped on the piano roll) may now hold other patterns and channels, so it closes.
+/// dropped on the piano roll) may now hold other patterns and channels, so it closes; so may an
+/// open Properties dialog's ([`crate::pianoroll::forget`]).
 pub(crate) fn forget_places(s: &mut Session) {
+    crate::pianoroll::forget(s);
     if s.view.midi_import.as_ref().is_some_and(|dialog| dialog.options.pattern.is_some() || dialog.options.channel_id.is_some()) {
         s.view.midi_import = None;
     }
