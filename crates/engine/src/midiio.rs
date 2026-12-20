@@ -428,14 +428,24 @@ fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
         }
         theirs.next().is_none().then_some(ticks)
     };
+    // A track of nothing but stand-ins reads like one of real Bank Select 0s on the first MIDI
+    // channel: while the reader has tracks more than the exact one, such a track is passed over
+    // when the next track pairs with the exact track instead.
     let mut theirs = 0;
-    let order = (smf.tracks.iter())
-        .map(|track| {
+    let mut extra = smf.tracks.len().saturating_sub(exact.as_ref().map_or(0, |e| e.tracks.len()));
+    let order = (smf.tracks.iter().enumerate())
+        .map(|(i, track)| {
             let own = || track.changes.iter().map(|c| c.tick).collect();
-            if let Some(ticks) = exact_ticks(theirs, track) {
+            let only_stand_ins = track.notes.is_empty() && track.changes.iter().all(|c| *c == stand_in);
+            let next_pairs = || smf.tracks.get(i + 1).is_some_and(|next| exact_ticks(theirs, next).is_some());
+            if only_stand_ins && extra > 0 && next_pairs() {
+                extra -= 1;
+                own()
+            } else if let Some(ticks) = exact_ticks(theirs, track) {
                 theirs += 1;
                 ticks
-            } else if track.notes.is_empty() && track.changes.iter().all(|c| *c == stand_in) {
+            } else if only_stand_ins {
+                extra = extra.saturating_sub(1);
                 own()
             } else {
                 theirs += 1;

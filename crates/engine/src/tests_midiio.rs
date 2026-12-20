@@ -384,6 +384,22 @@ fn a_channel_s_bend_range_and_wheel_are_read_in_the_file_s_order_across_its_trac
     let mut s = Session::default();
     let out = run(&mut s, "file.importMidi", json!({"path": path.to_str().unwrap(), "mode": "newProject"}));
     assert_eq!(bend_of(&s.project, 0), Some(vec![(0, 0.0), (96, 2.0)]), "{out}");
+    // Followed by a track of notes and a real Bank Select 0 (what the stand-in looks like): the
+    // stand-in track does not take that track's place, and the later move still stands.
+    let bytes = [
+        b"MThd".as_slice(),
+        &[0, 0, 0, 6, 0, 1, 0, 4, 0x0F, 0x00],
+        &track(&[0x00, 0x90, 60, 100, 0x9E, 0x00, 0xE0, 0x7F, 0x7F, 0xDA, 0x00, 0x80, 60, 0]),
+        &track(&[0x00, 0xA0, 60, 5]),
+        &track(&[0x00, 0xB0, 0, 0, 0x00, 0x90, 64, 100, 0x9E, 0x00, 0x80, 64, 0]),
+        &track(&[0x9D, 0x7F, 0xE0, 0x00, 0x00]),
+    ]
+    .concat();
+    let path = dir.join("touch-bank.mid");
+    std::fs::write(&path, bytes).unwrap();
+    let mut s = Session::default();
+    let out = run(&mut s, "file.importMidi", json!({"path": path.to_str().unwrap(), "mode": "newProject"}));
+    assert_eq!(bend_of(&s.project, 0), Some(vec![(0, 0.0), (96, 2.0)]), "{out}");
 
     // Cents alone keep the default two semitones: 2.5 semitones.
     let cents = Smf {
