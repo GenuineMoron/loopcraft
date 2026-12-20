@@ -787,9 +787,8 @@ fn revert(s: &mut Session, _: &Value) -> Result<Value> {
     let editor = &mut s.view.audio_editor;
     let dropped = s.editing.work.take().map_or(0, |w| {
         let count = w.steps.len();
-        // The markers go back to where they were on the sample as it was opened.
-        if let Some(first) = w.steps.into_iter().next() {
-            editor.markers = first.marks.0;
+        if let Some(markers) = w.revert_markers() {
+            editor.markers = markers;
         }
         count
     });
