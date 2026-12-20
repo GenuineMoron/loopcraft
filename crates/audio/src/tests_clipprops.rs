@@ -123,3 +123,32 @@ fn at_half_speed_an_audio_clip_keeps_to_the_beats_the_playhead_plays() {
     let heard = [after(&mut r, 0.5), after(&mut r, 1.0)];
     assert!((heard[0] - level(1.75)).abs() < 2e-3 && (heard[1] - level(2.25)).abs() < 2e-3, "{heard:?}");
 }
+
+#[test]
+fn at_half_speed_a_reversed_clip_plays_the_part_of_its_sample_it_shows() {
+    // A level of its own in each second of the sample; the clip shows the middle two (0.2, 0.3),
+    // so reversed it plays 0.3 over its first beat and 0.2 over its second.
+    let marked: Vec<f32> = (0..RATE * 4).map(|i| 0.1 * (i / RATE + 1) as f32).collect();
+    let (project, bank) = song(marked, AudioProps { reversed: true, ..AudioProps::default() });
+    let mut p = (*project).clone();
+    (p.clips[0].offset, p.clips[0].len) = (PPQ, PPQ * 2);
+    let project = Arc::new(p);
+    let level = |beat: f64| if beat < 1.0 { 0.3 } else { 0.2 };
+    // From the start and from seeks into either beat, at full and at half speed (a beat is two seconds).
+    for half in [false, true] {
+        let beat_secs = if half { 2.0 } else { 1.0 };
+        for from in [0.0, 0.5, 1.25] {
+            for at in [0.25, 0.75, 1.5, 1.75].into_iter().filter(|at| *at > from) {
+                let mut r = Renderer::new(project.clone(), bank.clone(), RATE as f32);
+                r.mode = PlayMode::Song;
+                r.set_half_speed(half);
+                r.seek(from * f64::from(PPQ));
+                r.play();
+                let mut out = vec![0.0f32; 2 * ((at - from) * beat_secs * RATE as f64) as usize];
+                r.render(&mut out);
+                let heard = out[out.len() - 2];
+                assert!((heard - level(at)).abs() < 2e-3, "half {half}, from beat {from}, at beat {at}: {heard}");
+            }
+        }
+    }
+}

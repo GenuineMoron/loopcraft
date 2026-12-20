@@ -744,11 +744,17 @@ fn through(plugin: Plugin, input: &[f32]) -> [Vec<f32>; 2] {
 
 /// [`through`] with the song at `tempo`.
 fn through_at(plugin: Plugin, input: &[f32], tempo: f32) -> [Vec<f32>; 2] {
+    through_song(plugin, input, tempo, false)
+}
+
+/// [`through_at`], at half speed when `slowed` (`tempo` is then the halved one).
+fn through_song(plugin: Plugin, input: &[f32], tempo: f32, slowed: bool) -> [Vec<f32>; 2] {
     let slot = [EffectSlot { plugin, ..EffectSlot::default() }];
     let (mut l, mut r) = (input.to_vec(), input.to_vec());
     let mut chain = fx::FxChain::default();
+    let song = crate::more::Song { slowed, ..Default::default() };
     for (l, r) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
-        chain.process(&slot, l, r, &Default::default(), &Default::default(), SR, tempo);
+        chain.process_at(&slot, l, r, &Default::default(), &Default::default(), &Default::default(), &crate::hosted::Sent::NONE, &[], SR, tempo, song);
     }
     [l, r]
 }
@@ -918,13 +924,34 @@ fn ping_pong_delay_alternates_sides() {
 #[test]
 fn a_delay_repeats_when_its_beats_say_at_half_speed() {
     // A beat at 5 BPM (a 10 BPM song at half speed) is 12 s; four at 17.5 BPM (35 BPM halved) are 13.7 s.
-    for (beats, tempo) in [(1.0, 5.0), (4.0, 17.5)] {
+    // At its own tempo a song keeps the 8 s it always had: four beats at 20 BPM repeat at 8 s, not 12.
+    for (beats, tempo, slowed, secs) in [(1.0, 5.0, true, 12.0), (4.0, 17.5, true, 240.0 / 17.5), (4.0, 20.0, false, 8.0)] {
         let mut input = vec![0.0; (14.0 * SR) as usize];
         input[0] = 1.0;
-        let [out, _] = through_at(plugin_with(PluginKind::Delay, &[(0, beats), (1, 0.0), (2, 1.0), (3, 0.0)]), &input, tempo);
-        let repeat = (beats * 60.0 / tempo * SR) as usize;
+        let [out, _] = through_song(plugin_with(PluginKind::Delay, &[(0, beats), (1, 0.0), (2, 1.0), (3, 0.0)]), &input, tempo, slowed);
+        let repeat = (secs * SR) as usize;
         let loudest = |x: &[f32]| x.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(loudest(&out[100..repeat - 100]) < 1e-6 && loudest(&out[repeat - 20..repeat + 20]) > 0.03, "{beats} beats at {tempo} BPM");
+    }
+}
+
+#[test]
+fn half_speed_turned_on_or_off_while_playing_lets_sounding_notes_play_on() {
+    // A pattern note held for four beats, and a key held live, each on a tone of its own.
+    let mut p = Project { tempo: 120.0, ..Project::default() };
+    let tone = || Channel { plugin: plugin_with(PluginKind::Fm, &[(1, 0.0)]), ..Channel::default() };
+    let (pattern, live) = (p.add_channel(tone()).unwrap(), p.add_channel(tone()).unwrap());
+    p.patterns[0].notes = [(p.channels[pattern].id, vec![held(69)])].into();
+    let mut r = Renderer::new(Arc::new(p), bank(), 8000.0);
+    r.mode = PlayMode::Pattern(0);
+    r.note_on(live, 60, 1.0);
+    r.play();
+    let mut block = vec![0.0f32; 2 * 2000];
+    r.render(&mut block);
+    for half in [true, false] {
+        r.set_half_speed(half);
+        r.render(&mut block);
+        assert!(r.voice_count() == 2 && rms(&block[block.len() / 2..]) > 0.05, "half {half}: {} voices", r.voice_count());
     }
 }
 
@@ -1236,6 +1263,107 @@ fn additive_parameters_shape_the_spectrum() {
     assert!(fixed > 0.5 && darker < 0.05 && brighter > fixed && brighter <= 1.01, "{fixed} {darker} {brighter}");
 }
 
+// ---- piano ----
+
+use loopcraft_project::piano;
+
+/// A Piano note at 44.1 kHz: `key` struck at `vel` and held for `gate` frames, left side (at most `max` frames).
+fn piano_voice(set: &[(usize, f32)], key: u8, vel: f32, gate: f64, max: usize) -> Vec<f32> {
+    left(&kit_voice(PluginKind::Piano, set, (key, vel, 0.0), gate, max))
+}
+
+/// The RMS of `x` (at 44.1 kHz) from `from` to `to` seconds.
+fn rms_in(x: &[f32], from: f32, to: f32) -> f32 {
+    rms(&x[(from * SR) as usize..(to * SR) as usize])
+}
+
+/// How bright `x` is: the level of its slope over its own. A sine of `hz` scores `2π hz / sr`.
+fn brightness(x: &[f32]) -> f32 {
+    rms(&x.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>()) / rms(x)
+}
+
+/// A Piano playing `notes` at 120 BPM, its tail rendered for up to `tail` seconds, left side.
+fn piano_song(set: &[(usize, f32)], notes: Vec<Note>, tail: f32) -> Vec<f32> {
+    let mut p = Project { tempo: 120.0, ..Project::default() };
+    let ch = p.add_channel(Channel { plugin: plugin_with(PluginKind::Piano, set), ..Channel::default() }).unwrap();
+    p.patterns[0].notes = [(p.channels[ch].id, notes)].into();
+    render_offline(Arc::new(p), bank(), 44100, PlayMode::Pattern(0), tail).channels.swap_remove(0)
+}
+
+#[test]
+fn a_piano_note_sounds_its_key_with_a_struck_attack_and_a_decaying_body() {
+    let x = piano_voice(&[], 69, 1.0, f64::INFINITY, 3 * 44100);
+    // A4: the fundamental is on 440 Hz, the strongest of the frequencies around it.
+    let steady = &x[8820..8820 + 16384];
+    let loudest = (420u32..=460).max_by(|a, b| windowed_level_at(steady, *a as f32, SR).total_cmp(&windowed_level_at(steady, *b as f32, SR)));
+    assert!(loudest.is_some_and(|hz| hz.abs_diff(440) <= 1), "{loudest:?}");
+    // The upper partials sit a little sharp of the harmonics, as on a stiff string.
+    let second = (875..=895).max_by(|a, b| windowed_level_at(steady, *a as f32, SR).total_cmp(&windowed_level_at(steady, *b as f32, SR)));
+    assert!(second.is_some_and(|hz| (880..=890).contains(&hz)), "{second:?}");
+    // It starts from nothing, is loudest as it is struck, falls fast and then rings on, darker.
+    assert!(x[0].abs() < 0.01 && rms_in(&x, 0.0, 0.002) < rms_in(&x, 0.002, 0.02), "no click as it starts");
+    let (strike, prompt, ring, late) = (rms_in(&x, 0.0, 0.02), rms_in(&x, 0.3, 0.4), rms_in(&x, 1.0, 1.1), rms_in(&x, 2.8, 2.9));
+    assert!(strike > 1.5 * prompt && prompt > 1.2 * ring && ring > 1.5 * late && late > 0.003, "{strike} {prompt} {ring} {late}");
+    assert!(brightness(&x[..4410]) > 1.2 * brightness(&x[2 * 44100..2 * 44100 + 4410]), "the high partials go first");
+    // A high note rings shorter, and once it has died away the voice ends, held or not.
+    let high = piano_voice(&[], 96, 1.0, f64::INFINITY, 20 * 44100);
+    assert!((44100..5 * 44100).contains(&high.len()), "{}", high.len());
+    assert!(piano_voice(&[], 36, 1.0, f64::INFINITY, 10 * 44100).len() == 10 * 44100, "a low one rings on");
+}
+
+#[test]
+fn a_soft_piano_note_is_quieter_and_darker_than_a_hard_one() {
+    // Once the knock has gone, a third of the way through a hard note's brightness at default touch.
+    let bright = |set: &[(usize, f32)], vel: f32| brightness(&piano_voice(set, 60, vel, f64::INFINITY, 44100)[4410..22050]);
+    assert!(bright(&[], 0.3) < 0.9 * bright(&[], 1.0), "{} {}", bright(&[], 0.3), bright(&[], 1.0));
+    let even = [(piano::TOUCH, 0.0)];
+    assert!((bright(&even, 0.3) / bright(&even, 1.0) - 1.0).abs() < 1e-3, "without touch the velocity leaves the tone");
+    // Struck harder, the knock is more of the start.
+    let knock = |vel: f32| {
+        let x = piano_voice(&[], 60, vel, f64::INFINITY, 4410);
+        brightness(&x[..441]) / brightness(&x[2205..])
+    };
+    assert!(knock(1.0) > knock(0.3), "{} {}", knock(1.0), knock(0.3));
+    // Through the mixer a soft note is quieter.
+    let level = |vel: f32| rms_in(&piano_song(&[], vec![Note { key: 60, vel, len: PPQ, ..Note::default() }], 0.0), 0.0, 0.4);
+    assert!(level(0.3) < 0.5 * level(1.0), "{} {}", level(0.3), level(1.0));
+}
+
+#[test]
+fn piano_tone_decay_and_release_do_what_they_say() {
+    let x = |set: &[(usize, f32)], gate: f64| piano_voice(set, 60, 1.0, gate, 10 * 44100);
+    let bright = |tone: f32| brightness(&x(&[(piano::TONE, tone)], f64::INFINITY)[4410..22050]);
+    assert!(bright(1.0) > 1.3 * bright(0.0), "{} {}", bright(1.0), bright(0.0));
+    let at = |decay: f32| rms_in(&x(&[(piano::DECAY, decay)], f64::INFINITY), 1.5, 1.6);
+    assert!(at(16.0) > 3.0 * at(2.0), "{} {}", at(16.0), at(2.0));
+    // Let go after a tenth of a second, the note falls silent over its release.
+    let after = |release: f32| x(&[(piano::RELEASE, release)], 4410.0).len() - 4410;
+    assert!(after(0.05) < 4410 && after(2.0) > 44100, "{} {}", after(0.05), after(2.0));
+    assert!(after(0.05) < after(0.3) && after(0.3) < after(2.0));
+}
+
+#[test]
+fn piano_notes_overlap_repeat_and_release_on_their_own() {
+    let note = |key: u8, start: u32, len: u32| Note { key, start, len, vel: 0.8, ..Note::default() };
+    // A chord whose notes are let go one after another: what plays is each note as if it were alone.
+    let (c, e, g) = (note(60, 0, 4 * PPQ), note(64, 0, PPQ), note(67, 0, 3 * PPQ));
+    let chord = piano_song(&[], vec![c.clone(), e.clone(), g.clone()], 2.0);
+    let alone = [c, e, g].map(|n| piano_song(&[], vec![n], 2.0));
+    let at = |x: &[f32], i: usize| x.get(i).copied().unwrap_or(0.0);
+    let off = (0..chord.len()).map(|i| (at(&chord, i) - alone.iter().map(|x| at(x, i)).sum::<f32>()).abs()).fold(0.0, f32::max);
+    assert!(off < 1e-4 && chord.iter().all(|s| s.is_finite() && s.abs() <= 1.0), "{off}");
+    // E is let go at half a second and is gone 0.6 s later, while G rings on; G is let go at 1.5 s
+    // and C at 2 s, and the render ends (its tail is over once nothing sounds) as C's release does.
+    assert!(rms_in(&alone[1], 1.2, 1.3) == 0.0 && rms_in(&alone[2], 1.2, 1.3) > 0.01 && alone[2].len() < (2.2 * SR) as usize);
+    assert!(rms_in(&chord, 1.7, 1.8) > 0.01 && ((2.5 * SR) as usize..(2.7 * SR) as usize).contains(&chord.len()), "{}", chord.len());
+    // The same key struck again and again: every strike is heard as a new attack over the last one's release.
+    let repeated = piano_song(&[], (0..4).map(|i| note(60, i * PPQ / 2, PPQ / 4)).collect(), 1.0);
+    for strike in 1..4 {
+        let t = 0.25 * strike as f32;
+        assert!(rms_in(&repeated, t, t + 0.02) > 2.0 * rms_in(&repeated, t - 0.02, t), "strike {strike}");
+    }
+}
+
 #[test]
 fn soundfont_plays_the_region_of_the_key_at_its_pitch_and_loops_while_held() {
     let font = |set: &[(usize, f32)], note: (u8, f32, f32), gate: f64| kit_voice(PluginKind::SoundFont, set, note, gate, 44100);
@@ -1355,13 +1483,55 @@ fn the_metronome_accents_the_bar_of_the_time_signature() {
         // Two bars and the downbeat of the third, through the pattern's loop point.
         let (project, tps) = (r.project.clone(), r.ticks_per_sample(120.0));
         r.advance(&project.channels, 2 * bar_frames + 8, tps);
-        let mut starts: Vec<(usize, bool)> = r.clicks.iter().map(|c| (c.0, c.2 > 1000.0)).collect();
-        // A click that lands on the loop point may be counted on both sides of it.
-        starts.dedup_by(|a, b| a.0.abs_diff(b.0) < 4);
+        let starts: Vec<(usize, bool)> = r.clicks.iter().map(|c| (c.0, c.2 > 1000.0)).collect();
         let accents: Vec<usize> = starts.iter().filter(|c| c.1).map(|c| c.0).collect();
         assert_eq!(accents.len(), 3, "{beats_per_bar}/{beat_unit}: {starts:?}");
         assert!(accents.iter().enumerate().all(|(bar, at)| at.abs_diff(bar * bar_frames) < 4), "{beats_per_bar}/{beat_unit}: a bar apart, {accents:?}");
         assert_eq!(starts.len(), 2 * beats_per_bar as usize + 1, "{beats_per_bar}/{beat_unit}: a click on every beat of the signature");
+    }
+}
+
+#[test]
+fn the_metronome_clicks_the_loop_point_once_across_blocks() {
+    let p = Project { tempo: 120.0, ..Project::default() };
+    let mut r = Renderer::new(Arc::new(p), bank(), 44100.0);
+    r.metronome = true;
+    r.play();
+    let (project, tps) = (r.project.clone(), r.ticks_per_sample(120.0));
+    let (mut starts, mut played) = (Vec::new(), 0);
+    // Eight seconds of 512-frame blocks: the one-bar pattern wraps three times, mid-block.
+    while played < 44100 * 8 {
+        r.clicks.clear();
+        r.advance(&project.channels, 512, tps);
+        starts.extend(r.clicks.iter().map(|c| (c.0 + played, c.2 > 1000.0)));
+        played += 512;
+    }
+    // Sixteen beats and the downbeat that starts the fifth pass, in the last block.
+    assert_eq!(starts.len(), 17, "one click a beat: {starts:?}");
+    assert!(starts.windows(2).all(|w| w[1].0.abs_diff(w[0].0 + 22050) < 2), "a beat apart: {starts:?}");
+    assert!(starts.iter().enumerate().all(|(i, c)| c.1 == (i % 4 == 0)), "the bar accented: {starts:?}");
+}
+
+#[test]
+fn the_metronome_clicks_once_at_markers_that_let_playback_continue() {
+    for kind in [MarkerKind::Record, MarkerKind::Jump] {
+        let marker = loopcraft_project::Marker { tick: PPQ, kind, to: 0, ..Default::default() };
+        let p = Arc::new(Project { tempo: 123.0, markers: vec![marker], jumps: loopcraft_project::perform::Quantize::Bar, ..Project::default() });
+        let mut r = Renderer::new(p.clone(), bank(), 44100.0);
+        r.mode = PlayMode::Song;
+        r.loop_range = Some((0.0, f64::from(4 * PPQ)));
+        r.metronome = true;
+        r.seek(f64::from(PPQ - 1));
+        r.play();
+        let tps = r.ticks_per_sample(p.tempo);
+        r.advance(&p.channels, 512, tps);
+        if kind == MarkerKind::Jump {
+            assert_eq!(r.jump, Some((f64::from(4 * PPQ), 0.0)));
+        } else {
+            assert!(r.take_record());
+        }
+        let starts: Vec<_> = r.clicks.iter().map(|click| click.0).collect();
+        assert_eq!(starts, [(1.0 / tps) as usize], "{kind:?}");
     }
 }
 

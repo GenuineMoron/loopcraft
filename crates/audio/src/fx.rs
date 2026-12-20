@@ -172,10 +172,16 @@ fn silent(l: &[f32], r: &[f32]) -> bool {
     l.iter().chain(r).all(|x| x.abs() <= SILENT)
 }
 
-/// Longest delay time kept in memory, in seconds: twice the 8 that a song at its own tempo was
-/// given, so what fits it still fits at half speed ([`crate::Renderer::set_half_speed`]); a beat at the
+/// Longest delay time kept in memory, in seconds: twice the 8 a song at its own tempo may set, so
+/// what fits that still fits at half speed ([`crate::Renderer::set_half_speed`]); a beat at the
 /// slowest tempo played (5 BPM: [`crate::played_tempo`]) is 12.
 const MAX_DELAY_SECS: f32 = 16.0;
+
+/// The longest delay time `song` may set, in frames at `sr`: the whole line only at half speed, so
+/// a project keeps the 8 s it has at its own tempo (and in its exports).
+fn longest_delay(song: Song, sr: f32) -> f32 {
+    sr * MAX_DELAY_SECS * if song.slowed { 1.0 } else { 0.5 } - 2.0
+}
 
 /// The most a transient shaper moves the level either way, in dB.
 const SHAPER_DB: f32 = 12.0;
@@ -478,7 +484,7 @@ impl FxChain {
                     });
                 }
                 (PluginKind::Delay, State::Delay(lines)) => {
-                    let samples = (p(0) * 60.0 / played_tempo(tempo) * sr).min(sr * MAX_DELAY_SECS - 2.0);
+                    let samples = (p(0) * 60.0 / played_tempo(tempo) * sr).min(longest_delay(song, sr));
                     let (feedback, wet, ping_pong) = (p(1), p(2), p(3) >= 0.5);
                     let [dl, dr] = lines.as_mut();
                     run(l, r, mix, |_, l, r| {
