@@ -3049,6 +3049,14 @@ mod tests {
         assert_ne!(app.session.project.tempo, 150.0);
         press(&mut app, &ctx, Key::F5, Modifiers::NONE);
         assert_ne!(serde_json::to_value(&app.session.view).ok(), closed);
+        // Shift counts with Minus too: Undo on Ctrl+Shift+Minus leaves Ctrl+Minus unbound.
+        app.exec("transport.tempo", json!({"bpm": 150}));
+        app.exec("options.shortcut", json!({"command": "edit.undo", "shortcut": "Ctrl+Shift+Minus"}));
+        press(&mut app, &ctx, Key::Minus, ctrl);
+        release(&ctx, Key::Minus);
+        assert_eq!(app.session.project.tempo, 150.0, "Ctrl+Minus is bound to nothing");
+        press(&mut app, &ctx, Key::Minus, ctrl | Modifiers::SHIFT);
+        assert_ne!(app.session.project.tempo, 150.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
