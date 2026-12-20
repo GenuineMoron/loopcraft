@@ -3023,4 +3023,40 @@ mod tests {
         assert_eq!(app.status, "No audio: Host is down");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_combination_bound_to_nothing_runs_nothing_though_it_holds_a_shortcut() {
+        let dir = sandbox("unbound-keys");
+        let ctx = egui::Context::default();
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        app.exec("transport.tempo", json!({"bpm": 150}));
+        // Redo moved to Ctrl+Y: Ctrl+Shift+Z is no one's now, and is not Undo's Ctrl+Z either.
+        app.exec("options.shortcut", json!({"command": "edit.redo", "shortcut": "Ctrl+Y"}));
+        press(&mut app, &ctx, Key::Z, ctrl | Modifiers::SHIFT);
+        release(&ctx, Key::Z);
+        // Nor is Ctrl+Alt+Z, which nothing ever had.
+        press(&mut app, &ctx, Key::Z, ctrl | Modifiers::ALT);
+        release(&ctx, Key::Z);
+        assert_eq!(app.session.project.tempo, 150.0, "an undo the user never asked for");
+        // Shift+F5 is not the playlist's F5.
+        app.exec("view.playlist", json!({"open": false}));
+        let closed = serde_json::to_value(&app.session.view).ok();
+        press(&mut app, &ctx, Key::F5, Modifiers::SHIFT);
+        assert_eq!(serde_json::to_value(&app.session.view).ok(), closed);
+        // The keys themselves still run their commands, with Ctrl and without.
+        press(&mut app, &ctx, Key::Z, ctrl);
+        assert_ne!(app.session.project.tempo, 150.0);
+        press(&mut app, &ctx, Key::F5, Modifiers::NONE);
+        assert_ne!(serde_json::to_value(&app.session.view).ok(), closed);
+        // Shift counts with Minus too: Undo on Ctrl+Shift+Minus leaves Ctrl+Minus unbound.
+        app.exec("transport.tempo", json!({"bpm": 150}));
+        app.exec("options.shortcut", json!({"command": "edit.undo", "shortcut": "Ctrl+Shift+Minus"}));
+        press(&mut app, &ctx, Key::Minus, ctrl);
+        release(&ctx, Key::Minus);
+        assert_eq!(app.session.project.tempo, 150.0, "Ctrl+Minus is bound to nothing");
+        press(&mut app, &ctx, Key::Minus, ctrl | Modifiers::SHIFT);
+        assert_ne!(app.session.project.tempo, 150.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
