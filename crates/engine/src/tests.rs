@@ -474,6 +474,27 @@ fn a_note_index_that_is_not_a_whole_number_picks_no_note() {
 }
 
 #[test]
+fn new_versions_stay_beside_an_extensionless_project_in_a_dotted_folder() {
+    let dir = std::env::temp_dir().join(format!("loopcraft-version-folder-{}", std::process::id()));
+    let songs = dir.join("my.songs");
+    let other = dir.join("my_2.songs");
+    std::fs::create_dir_all(&songs).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.save", json!({"path": songs.join("beat.loopproj")}));
+    std::fs::rename(songs.join("beat.loopproj"), songs.join("beat")).unwrap();
+    std::fs::write(songs.join("beat_2.loopproj"), b"keep").unwrap();
+    run(&mut s, "file.open", json!({"path": songs.join("beat")}));
+    let saved = run(&mut s, "file.saveNewVersion", json!({}));
+    assert_eq!(saved["path"], json!(songs.join("beat_3.loopproj")));
+    assert_eq!(json!(s.path), saved["path"]);
+    assert!(songs.join("beat_3.loopproj").is_file());
+    assert_eq!(std::fs::read(songs.join("beat_2.loopproj")).unwrap(), b"keep");
+    assert!(!other.join("beat").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn concurrent_version_saves_keep_both_projects() {
     let dir = std::env::temp_dir().join(format!("loopcraft-concurrent-versions-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
