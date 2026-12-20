@@ -151,7 +151,9 @@ dialog changes them all by the amounts you set.
 The dialog keeps to the notes it was opened on: **Apply** changes those, on their channel, even if you
 select other notes or another channel while it is open. If those notes change (moved, resized, edited
 another way) or are deleted while it is open, it closes without changing anything; open it again for
-their new values.
+their new values. It also closes when other notes are deleted from that channel in that pattern, when
+the pattern is deleted, and on **Undo** or **Redo**: notes that look the same can't be told apart, so
+the note in its place could be another one.
 
 A note's **Filter cutoff** and **Resonance** run from -1 to 1 and are added to the instrument's own
 cutoff and resonance knobs as the note starts: -0.5 closes the filter half the knob's travel for that

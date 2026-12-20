@@ -786,7 +786,12 @@ fn open_props(app: &mut LoopcraftApp, channel: u32, pattern: usize, notes: &[Not
         ([], None) => (0..notes.len()).collect(),
         (chosen, _) => chosen.to_vec(),
     };
-    let on = loopcraft_engine::pianoroll::Target { channel, pattern, notes: indexes.into_iter().filter_map(|i| Some((i, notes.get(i)?.clone()))).collect() };
+    let on = loopcraft_engine::pianoroll::Target {
+        channel,
+        pattern,
+        notes: indexes.into_iter().filter_map(|i| Some((i, notes.get(i)?.clone()))).collect(),
+        gone: false,
+    };
     if let Some(dialog) = &mut app.session.view.piano.dialog {
         dialog.on = Some(on);
     }
@@ -2887,6 +2892,72 @@ mod tests {
             assert!(h.state().status.contains("closed"), "and says why ({case}): {}", h.state().status);
             assert_eq!(notes(&h), left, "nothing else changes ({case})");
         }
+    }
+
+    #[test]
+    fn properties_closes_once_a_note_alike_may_have_taken_its_place() {
+        let key = |key, pressed, modifiers| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        // Two notes alike, stacked. Properties opens on the first (selected, from the tools menu),
+        // which is then deleted with Delete, and the other slides into its place. Or the first is
+        // deleted before Properties opens on the other, and Ctrl+Z brings the first back into its
+        // place. Either way the note in its place is not the one it was opened on.
+        for (undo, batched) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut h = harness();
+            for _ in 0..2 {
+                h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+            }
+            if undo {
+                h.state_mut().exec("note.remove", json!({"index": 0}));
+            }
+            h.run_steps(2);
+            h.state_mut().piano.selected = vec![0];
+            h.run_steps(1);
+            click(&mut h, "piano.tools");
+            click_tool(&mut h, "Properties… (Alt+click a note)");
+            let case = format!("undo: {undo}, batched: {batched}");
+            assert_eq!(props_dialog(&h), Some((PROPS.to_string(), Some(96))), "its properties ({case})");
+            let events = if undo {
+                let ctrl = Modifiers::COMMAND;
+                vec![egui::Event::ModifiersChanged(ctrl), key(Key::Z, true, ctrl), key(Key::Z, false, ctrl), egui::Event::ModifiersChanged(Modifiers::NONE)]
+            } else {
+                vec![egui::Event::PointerMoved(cell(&h, 20.0, 82)), key(Key::Delete, true, Modifiers::NONE), key(Key::Delete, false, Modifiers::NONE)]
+            };
+            feed(&mut h, events, batched);
+            let left = notes(&h);
+            assert_eq!(left, if undo { vec![(0, 96, 60); 2] } else { vec![(0, 96, 60)] }, "the note is deleted or back ({case})");
+            let vels = vels_of(&h, 0);
+            // Where it stayed open, its Apply wrote onto the note in its place.
+            if props_dialog(&h).is_some() {
+                apply_velocity(&mut h, 0.25);
+            }
+            assert_eq!(vels_of(&h, 0), vels, "every note keeps its values ({case})");
+            assert_eq!(props_dialog(&h), None, "Properties closes ({case})");
+            assert!(h.state().status.contains("closed"), "and says why ({case}): {}", h.state().status);
+        }
+    }
+
+    #[test]
+    fn properties_closes_once_its_pattern_is_deleted_and_a_clone_takes_its_place() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.run_steps(2);
+        let events = alt_click(cell(&h, 40.0, 60));
+        feed(&mut h, events, false);
+        assert_eq!(props_dialog(&h), Some((PROPS.to_string(), Some(96))), "its properties");
+        // The pattern cloned (the clone after it, and in hand), then the pattern deleted, from the
+        // Patterns menu: the clone, and its note alike, take its place.
+        h.state_mut().exec("pattern.clone", json!({}));
+        h.run_steps(1);
+        h.state_mut().exec("pattern.remove", json!({"pattern": 0}));
+        h.run_steps(2);
+        assert_eq!((h.state().session.project.patterns.len(), notes(&h)), (1, vec![(0, 96, 60)]), "the clone is the pattern now");
+        let vels = vels_of(&h, 0);
+        if props_dialog(&h).is_some() {
+            apply_velocity(&mut h, 0.25);
+        }
+        assert_eq!(vels_of(&h, 0), vels, "the clone's note keeps its values");
+        assert_eq!(props_dialog(&h), None, "Properties closes");
+        assert!(h.state().status.contains("closed"), "and says why: {}", h.state().status);
     }
 
     #[test]
