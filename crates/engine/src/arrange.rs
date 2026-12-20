@@ -223,7 +223,7 @@ pub const COMMANDS: &[Command] = &[
         "",
         "",
         "start?, end? (ticks; the time selection when omitted), numerator (1–32), denominator? (1, 2, 4, 8, 16 or 32), or name ('7/8'): the selection, from \
-         and to its nearest bar lines, is in that signature, and the one that was in force at its end comes back there; the changes inside it go",
+         and to its nearest bar lines, is in that signature, and the one that was in force at its start comes back at its end; the changes inside it go",
         signature_time,
     ),
     cmd("marker.remove", "Delete time marker", "", "", "marker", marker_remove),
@@ -922,14 +922,20 @@ fn marker_signature(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"marker": marker, "tick": tick, "bar": there.bar_of(tick) + 1, "numerator": there.beats, "denominator": there.unit}))
 }
 
-/// Puts the time range in the signature `p` names and, at its end, the one in force there before:
-/// the song after the range keeps its metre. The changes of signature inside the range go.
+/// Puts the time range in the signature `p` names and, at its end, the one in force at its start
+/// before: the metre the range interrupts comes back after it. The changes of signature inside the
+/// range go; those after it keep their tick while that is still a bar line.
 fn signature_time(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, to) = time_range(s, p)?;
     let project = s.edit();
     let bars = project.bars();
-    let (start, after) = (bars.round(from), *bars.at(to));
-    project.markers.retain(|m| m.kind != MarkerKind::Signature || m.tick <= start || m.tick > to);
+    let start = bars.round(from);
+    let before = *bars.at(start);
+    let signature = |m: &Marker| m.kind == MarkerKind::Signature;
+    // The changes after the range wait aside, so that no bar map without its end settles them.
+    let (later, rest): (Vec<Marker>, Vec<Marker>) = project.markers.drain(..).partition(|m| signature(m) && m.tick > start && m.tick >= to);
+    project.markers = rest;
+    project.markers.retain(|m| !signature(m) || m.tick <= start);
     let placed = place_marker(project, Marker { tick: start, kind: MarkerKind::Signature, ..Marker::default() }, p)?;
     let start = placed.and_then(|i| project.markers.get(i)).map_or(0, |m| m.tick);
     let bars = project.bars();
@@ -937,14 +943,16 @@ fn signature_time(s: &mut Session, p: &Value) -> Result<Value> {
     // At least a bar long, however short the selection.
     let end = bars.round(to).max(bars.ceil(start + 1));
     // A change of signature from there on is in force after the range already.
-    let changed = project.markers.iter().any(|m| m.kind == MarkerKind::Signature && m.tick > start && m.tick <= end);
-    if !changed && (there.beats, there.unit) != (after.beats, after.unit) {
+    let changed = later.iter().any(|m| m.tick <= end);
+    if !changed && (there.beats, there.unit) != (before.beats, before.unit) {
         place_marker(
             project,
             Marker { tick: end, kind: MarkerKind::Signature, ..Marker::default() },
-            &json!({"numerator": after.beats, "denominator": after.unit}),
+            &json!({"numerator": before.beats, "denominator": before.unit}),
         )?;
     }
+    project.markers.extend(later);
+    project.settle_signatures();
     Ok(json!({"start": start, "end": end, "numerator": there.beats, "denominator": there.unit}))
 }
 
@@ -1884,6 +1892,25 @@ mod tests {
         run(&mut opened, "file.open", json!({"path": path}));
         assert_eq!(signatures(&opened), applied);
         std::fs::remove_dir_all(&dir).ok();
+
+        // The changes after the range keep their ticks, which are bar lines again once 3/4 is back.
+        let mut later = Session::default();
+        for (tick, name) in [(768, "3/4"), (2496, "1/4"), (2592, "7/8")] {
+            run(&mut later, "marker.signature", json!({"tick": tick, "name": name}));
+        }
+        run(&mut later, "playlist.timeSignature", json!({"start": 1056, "end": 2208, "name": "4/4"}));
+        assert_eq!(signatures(&later), [(768, "3/4".to_string()), (1056, "4/4".into()), (2208, "3/4".into()), (2496, "1/4".into()), (2592, "7/8".into())]);
+        // What comes back is the signature the range began in, not a change inside it; one already at the end stays.
+        let mut inside = Session::default();
+        run(&mut inside, "marker.signature", json!({"tick": 768, "numerator": 3}));
+        run(&mut inside, "marker.signature", json!({"tick": 1632, "name": "7/8"}));
+        run(&mut inside, "playlist.timeSignature", json!({"start": 1056, "end": 2208, "name": "4/4"}));
+        assert_eq!(signatures(&inside), applied);
+        let mut ending = Session::default();
+        run(&mut ending, "marker.signature", json!({"tick": 768, "numerator": 3}));
+        run(&mut ending, "marker.signature", json!({"tick": 2208, "name": "5/4"}));
+        run(&mut ending, "playlist.timeSignature", json!({"start": 1056, "end": 2208, "name": "4/4"}));
+        assert_eq!(signatures(&ending), [(768, "3/4".to_string()), (1056, "4/4".into()), (2208, "5/4".into())]);
 
         // From the start of the song it is the project's own signature; a change inside the range goes.
         let mut s = Session::default();

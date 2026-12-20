@@ -180,6 +180,8 @@ mod tests {
     use serde_json::json;
 
     use crate::rig::Rig;
+    use crate::tests_journeys::listen;
+    use crate::tests_journeys2::{click, position};
 
     #[test]
     fn the_lane_shows_adds_moves_and_changes_signatures_and_adds_tempo_changes() {
@@ -247,6 +249,7 @@ mod tests {
         session.view.arrange.tempo_lane = true;
         session.execute("playlist.addClip", &json!({"start": 0, "len": 3072})).unwrap();
         session.execute("marker.signature", &json!({"tick": 768, "numerator": 3})).unwrap();
+        session.execute("transport.mode", &json!({"mode": "song"})).unwrap();
         let mut rig = Rig::with(session, 0.25);
         let at = rig.rect("playlist.tempo").center();
         rig.run("playlist.selectTime", json!({"start": 1056, "end": 2208}));
@@ -257,5 +260,31 @@ mod tests {
         let markers = &rig.app().session.project.markers;
         let signatures: Vec<_> = markers.iter().map(|m| (m.tick, m.name.as_str())).collect();
         assert_eq!(signatures, [(768, "3/4"), (1056, "4/4"), (2208, "3/4")]);
+
+        // The ruler counts three bars of 4/4 from 1056, then bars of 3/4 again from 2208.
+        let (lane, ruler, ppt) = (rig.rect("playlist.tempo"), rig.rect("playlist.ruler").center().y, rig.app().playlist.px_per_tick);
+        let on = |tick: u32| egui::pos2(lane.left() + tick as f32 * ppt + 1.0, ruler);
+        assert!(on(2496).x < lane.right(), "the ruler shows tick 2496: {ppt} points a tick in {lane:?}");
+        for (tick, reads) in [(1056, "4:01:00"), (1440, "5:01:00"), (1824, "6:01:00"), (2208, "7:01:00"), (2496, "8:01:00")] {
+            rig.click_at(on(tick), json!({}));
+            assert_eq!((rig.app().transport.tick, position(&rig).as_str()), (f64::from(tick), reads));
+        }
+        rig.click_at(on(2400), json!({}));
+        assert!(position(&rig).starts_with("7:") && position(&rig) != "7:01:00", "2400 is a beat of bar 7: {}", position(&rig));
+
+        // The metronome is high on those bar lines and low on the beat at 2400.
+        rig.click_at(on(0), json!({}));
+        rig.run("options.set", json!({"metronome": true}));
+        rig.click("transport.play");
+        let song = rig.app().session.project.clone();
+        let secs = |tick: u32| loopcraft_audio::song_secs(&song, f64::from(tick));
+        let heard = listen(&mut rig, secs(2600));
+        rig.click("transport.stop");
+        for bar in [768, 1056, 1440, 1824, 2208, 2496] {
+            assert!(click(&heard, secs(bar)).is_some_and(|hz| hz > 1400.0), "a high click on the bar line at {bar}: {:?}", click(&heard, secs(bar)));
+        }
+        for beat in [1344, 2400] {
+            assert!(click(&heard, secs(beat)).is_some_and(|hz| (600.0..1100.0).contains(&hz)), "a low click at {beat}: {:?}", click(&heard, secs(beat)));
+        }
     }
 }
