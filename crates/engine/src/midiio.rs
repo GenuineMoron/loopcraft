@@ -501,8 +501,9 @@ fn render_preview(smf: &midi::Smf) -> (loopcraft_dsp::AudioBuffer, Vec<String>) 
     (loopcraft_dsp::AudioBuffer { sample_rate: PREVIEW_RATE, channels: vec![out] }, limits)
 }
 
+/// The signature the file starts in: 4/4 unless it sets one at its start.
 fn signature(smf: &midi::Smf) -> (u32, u32) {
-    smf.time_signatures.first().map_or((4, 4), |s| (u32::from(s.beats), s.unit))
+    smf.time_signatures.first().filter(|s| s.tick == 0).map_or((4, 4), |s| (u32::from(s.beats), s.unit))
 }
 
 /// What a file holds, for the browser, the import dialog and agents.
@@ -1219,8 +1220,9 @@ fn place(project: &mut Project, (parts, feeds): (Vec<Part>, &Feeds), file: &Sour
 
     // The signature first: bars are counted by it.
     let ours = (project.beats_per_bar, project.beat_unit);
-    let mut signatures = smf.time_signatures.iter().map(|s| (s.tick, (u32::from(s.beats), s.unit)));
-    let first = signatures.next().map_or((4, 4), |(_, signature)| signature);
+    // (A file with no signature at its start is in 4/4 until its first one.)
+    let mut signatures = smf.time_signatures.iter().map(|s| (s.tick, (u32::from(s.beats), s.unit))).peekable();
+    let first = signatures.next_if(|(tick, _)| *tick == 0).map_or((4, 4), |(_, signature)| signature);
     let fits = |signature: &(u32, u32)| (1..=32).contains(&signature.0) && BEAT_UNITS.contains(&signature.1);
     if new && fits(&first) {
         (project.beats_per_bar, project.beat_unit) = first;

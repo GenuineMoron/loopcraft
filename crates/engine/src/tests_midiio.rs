@@ -1179,6 +1179,26 @@ fn the_signatures_of_a_song_go_out_and_come_back() {
 }
 
 #[test]
+fn a_file_whose_first_signature_comes_later_starts_in_four_four() {
+    let dir = folder("late-signature");
+    // No signature at the start (so 4/4), and 3/4 from bar 3.
+    let late = Smf {
+        ppq: 96,
+        time_signatures: vec![TimeSignature { tick: 768, beats: 3, unit: 4 }],
+        tracks: vec![Track { notes: vec![note(0, 96, 60, 100, 0), note(768, 96, 62, 100, 0)], ..Track::default() }],
+        ..Smf::default()
+    };
+    let path = saved(&dir, "late.mid", &late);
+    let mut s = Session::default();
+    assert_eq!(run(&mut s, "file.midiInfo", json!({"path": path}))["signature"], "4/4");
+    let out = run(&mut s, "file.importMidi", json!({"path": path, "mode": "newProject"}));
+    assert_eq!(s.project.bars().sections().map(|s| (s.tick, s.beats, s.unit)).collect::<Vec<_>>(), [(0, 4, 4), (768, 3, 4)]);
+    assert_eq!((&out["signature"], &out["markers"]), (&json!("4/4"), &json!(1)));
+    sound(&s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn an_export_writes_what_is_written_or_what_is_heard() {
     let dir = folder("export");
     let path = dir.join("out.mid").to_str().unwrap().to_string();
