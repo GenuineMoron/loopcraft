@@ -839,7 +839,8 @@ fn note_add(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn note_at<'a>(s: &'a mut Session, p: &Value) -> Result<(&'a mut Vec<Note>, usize)> {
-    let i = need(p, "index")? as usize;
+    // Not cast: -1 or 1.5 would quietly pick note 0 or 1.
+    let i = p.get("index").and_then(whole_valued).ok_or_else(|| Error::BadParam("'index' (a note index) is required".into()))?;
     let notes = notes_mut(s, p)?;
     if i < notes.len() { Ok((notes, i)) } else { Err(missing("note", i)) }
 }
