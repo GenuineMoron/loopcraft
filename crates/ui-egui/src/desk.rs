@@ -21,7 +21,7 @@ use std::num::NonZeroU8;
 use craft::audio::ui::load::LoadHistory;
 use craft::audio::ui::meter::{LevelMeter, MeterLook, MeterZones};
 use craft::audio::ui::response::{PlotAxis, PlotCurve, PlotInk, PlotKind, ResponsePlot};
-use craft::behavior::{Axis, EditEvent, NavShape, Roving};
+use craft::behavior::{Axis, DragModifier, DragModifiers, EditEvent, NavShape, Roving};
 use craft::theme::variant::Tone;
 use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::bars::{Bar, BarKind};
@@ -116,6 +116,8 @@ fn group(ui: &mut Ui, id: &str, rank: Option<u8>, body: impl FnMut(&mut Ui)) {
     };
     // One quiet edge around each cluster. The keys keep their full hit area and their own focus ring.
     let row = match id {
+        "monitor" => row.surface(SurfaceKind::Background),
+        "patterns" | "volume" => row.gap(Gap::Tight),
         "metronome" | "history" | "actions" | "modes" | "windows" => row.surface(SurfaceKind::Raised).pad(Pad::Tight).gap(Gap::Tight),
         _ => row,
     };
@@ -153,7 +155,15 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     });
     group(ui, "position", Some(5), |ui| position(app, ui));
+    // Rank the history beside the whole monitor. Nesting a ranked graph inside the
+    // ranked monitor loses its width in the options bar used with native frames.
+    let graph = !app.load_meter.details;
     group(ui, "monitor", Some(1), |ui| monitor(app, ui));
+    if graph {
+        group(ui, "monitor", Some(0), |ui| {
+            LoadHistory::new("Load", app.load_meter.readings()).warn_above(WARN).automation_key("monitor.graph").tooltip(MONITOR_HINT).show(ui);
+        });
+    }
     group(ui, "history", Some(3), |ui| {
         // The focused editor supplies the command state and may have no hint of its own.
         // Keep the toolbar's descriptions independent of which editor owns the selection.
@@ -249,13 +259,14 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
         .step(1.0)
         .scrub_step(0.5)
         .scrub_axis(Axis::Y)
+        .pointer_modifiers(DragModifiers::new(Some(DragModifier::Shift), None))
         .look(craft::ui::text::FieldLook::Quiet)
         .face(NumberFace::SplitFraction)
         .step_arrows(StepArrows::Trailing)
         // Always the thousandths: `126.000`, `60.500`.
         .fixed_decimals(3)
         .commit_decimals(3)
-        .tooltip("Tempo: drag up or down, right-click to tap it in or automate it")
+        .tooltip("Tempo. Drag up or down, holding Shift for fine control. Right-click to tap or automate.")
         .automation_key("transport.tempo")
         .show(ui);
     for (to, key) in gesture::steps(&out.edit.events, "tempo") {
@@ -308,10 +319,13 @@ const MONITOR_HINT: &str = "Engine load: the share of its time the audio thread 
 fn monitor(app: &mut LoopcraftApp, ui: &mut Ui) {
     let scope = &app.heard.scope;
     let last = scope.len().saturating_sub(1);
-    // With fewer than two samples the curve has no point and the plot draws its empty state.
-    let samples = if scope.len() > 1 { scope.clone() } else { Vec::new() };
+    let samples = scope.clone();
     let curve = PlotCurve::new(
         move |x: f64| {
+            // Draw the idle baseline until two samples can form a trace.
+            if samples.len() < 2 {
+                return Some(0.0);
+            }
             let at = x.round();
             (at >= 0.0).then(|| samples.get(at as usize).map(|s| f64::from(s.clamp(-1.0, 1.0)))).flatten()
         },
@@ -370,32 +384,25 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     let details = app.load_meter.details;
     let summary = format!("Load {:.0}%, memory {memory}, dropouts {dropouts}, voices {voices}, {rate} Hz, {fps} fps", used * 100.0);
     let reading = if details { format!("{voices} voices, {rate} Hz, {fps} fps") } else { format!("{:.0}%", used * 100.0) };
-    let mut toggled = false;
-    built_apart(|| Stack::new().surface(SurfaceKind::Background)).show(ui, |ui, _| {
-        Row::new().show(ui, |ui, _| {
-            // The monitor was one control in production, with one hint: its bar and graph tell it too.
-            LevelMeter::new("Load", used)
-                .range(0.0..=1.0)
-                .zones(MeterZones::new(WARN, 1.0))
-                .axis(Axis::Y)
-                .automation_key("monitor.load.bar")
-                .tooltip(MONITOR_HINT)
-                .show(ui);
+    // Lay out the readouts directly in the ranked monitor group so the options bar
+    // includes their widths when it measures the first row.
+    // The monitor was one control in production, with one hint: its bar and graph tell it too.
+    LevelMeter::new("Load", used)
+        .range(0.0..=1.0)
+        .zones(MeterZones::new(WARN, 1.0))
+        .axis(Axis::Y)
+        .automation_key("monitor.load.bar")
+        .tooltip(MONITOR_HINT)
+        .show(ui);
 
-            toggled |= Button::new(reading.clone()).description(summary.clone()).tooltip(MONITOR_HINT).automation_key("monitor.load").show(ui).clicked();
-            if !details {
-                Text::new(memory.clone()).shade(Shade::Faint).automation_key("monitor.memory").show(ui);
-                // The graph leaves first when the row is short: it ranks below the monitor.
-                built_apart(|| Row::new().fit_rank(0)).show(ui, |ui, _| {
-                    LoadHistory::new("Load", app.load_meter.readings()).warn_above(WARN).automation_key("monitor.graph").tooltip(MONITOR_HINT).show(ui);
-                });
-            }
-            if dropouts > 0 {
-                let text = format!("{dropouts} dropout{}", if dropouts == 1 { "" } else { "s" });
-                Text::new(text).tone(Tone::Bad).automation_key("monitor.dropouts").show(ui);
-            }
-        });
-    });
+    let toggled = Button::new(reading).description(summary).tooltip(MONITOR_HINT).automation_key("monitor.load").show(ui).clicked();
+    if !details {
+        Text::new(memory).shade(Shade::Faint).automation_key("monitor.memory").show(ui);
+    }
+    if dropouts > 0 {
+        let text = format!("{dropouts} dropout{}", if dropouts == 1 { "" } else { "s" });
+        Text::new(text).tone(Tone::Bad).automation_key("monitor.dropouts").show(ui);
+    }
     if toggled {
         app.load_meter.details = !app.load_meter.details;
     }
@@ -455,8 +462,8 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Read where it is shown: a hint written later in the pass reruns the pass (sh.A9), so the
     // well shows this frame's hint.
     let (hint, ink) = hint_line(app, ui.ctx());
-    // No minimum width: the well takes whatever room the row leaves, down to nothing.
-    built_apart(|| Stack::new().surface(SurfaceKind::Background).pad(Pad::Control).sizing(Sizing::FillWidth)).show(ui, |ui, _| {
+    // The clock shares the last few points of the small desk with the pattern controls.
+    built_apart(|| Stack::new().surface(SurfaceKind::Background).pad(Pad::Tight).sizing(Sizing::FillWidth)).show(ui, |ui, _| {
         let text = Text::new(hint.clone()).sizing(Sizing::FillWidth).elide(Elide::End).automation_key("hint");
         match ink {
             HintInk::Tone(tone) => text.tone(tone),
@@ -505,16 +512,18 @@ fn master_volume(app: &mut LoopcraftApp, ui: &mut Ui) {
     let gain = app.session.project.mixer.first().map_or(1.0, |insert| insert.volume);
     let level = f64::from(mixer::gain_to_fader(gain));
     // Reset to unity gain on the fader's own scale.
+    let reading = mixer::db_reading(gain);
     let out = AngleDial::new(Bind::given(level).reset(f64::from(mixer::gain_to_fader(1.0))))
         .label("Master volume")
         .range(0.0..=1.0)
-        .step(0.01)
+        .step(0.001)
+        .key_step(0.01)
         .sweep(DIAL_SWEEP)
         .drag(DialDrag::Relative)
         .fill(DialFill::FromStart)
         .scale(0)
-        .value_text(mixer::db_reading(gain))
-        .tooltip("Master volume")
+        .tooltip(format!("Master volume: {reading}. Double-click to reset to unity gain"))
+        .value_text(reading)
         .automation_key("master.volume")
         .show(ui);
     for (to, key) in gesture::steps(&out.events, "master.volume") {

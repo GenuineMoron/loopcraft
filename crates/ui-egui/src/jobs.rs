@@ -6,6 +6,7 @@
 //! (`jobs` in `inspect`, `job.list`): this carries them on once a frame and lists them.
 
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use craft::timeline::ui::{RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderQueueStyle, RenderStatus};
@@ -19,11 +20,13 @@ use crate::LoopcraftApp;
 const SHOWN_SECS: f64 = 20.0;
 
 /// The errors of reveal jobs, which end on another thread: `show` takes them into the status line.
+#[cfg(not(target_arch = "wasm32"))]
 struct Reveals {
     sender: Sender<String>,
     receiver: Receiver<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for Reveals {
     fn default() -> Self {
         let (sender, receiver) = channel();
@@ -42,6 +45,7 @@ pub(crate) struct State {
     /// What was asked for while jobs ran and waits for them (opening another project, leaving).
     pub after: Option<(String, Value)>,
     /// What the reveal jobs report.
+    #[cfg(not(target_arch = "wasm32"))]
     reveals: Reveals,
 }
 
@@ -54,6 +58,7 @@ fn file_of(result: &Value) -> Option<&str> {
 /// region `ui.max_rect()`.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
     app.session.poll_jobs();
+    #[cfg(not(target_arch = "wasm32"))]
     while let Ok(text) = app.jobs.reveals.receiver.try_recv() {
         app.status = text;
     }
@@ -102,7 +107,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
                 let file = file_of(result);
                 let folder = file.and_then(|file| Path::new(file).parent()).map(|folder| folder.to_string_lossy().into_owned());
                 let detail = result["warning"].as_str().map(str::to_string).or(folder).unwrap_or_default();
-                RenderQueueItem::new(id, ended.label.clone(), detail, "", RenderStatus::Done).revealable(file.is_some()).automation_key(key)
+                RenderQueueItem::new(id, ended.label.clone(), detail, "", RenderStatus::Done)
+                    .revealable(cfg!(not(target_arch = "wasm32")) && file.is_some())
+                    .automation_key(key)
             }
             Err(why) => RenderQueueItem::new(id, ended.label.clone(), "", "", RenderStatus::failed(why.clone(), None)).automation_key(key),
         });
@@ -160,5 +167,8 @@ pub(crate) fn reveal(app: &mut LoopcraftApp, ui: &egui::Ui, path: &Path) {
         }
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = (app, ui, path);
+    {
+        let _ = (ui, path);
+        app.status = "Opening the file manager requires the desktop app".into();
+    }
 }

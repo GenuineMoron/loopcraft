@@ -38,7 +38,7 @@ use serde_json::{Value, json};
 use crate::autocurve::{self, LineHost};
 use crate::glyphs::Icon;
 use crate::grid::{self, MusicGrid};
-use crate::widgets::tool_window;
+use crate::widgets::{percent, tool_window};
 use crate::{LoopcraftApp, gesture};
 
 /// How far apart the pencil's points are with snap off, and the most it writes in one stretch.
@@ -116,10 +116,6 @@ fn publish_history(app: &LoopcraftApp, cx: &mut BodyCx<'_>) {
 fn of(clip: usize, mut params: Value) -> Value {
     params["automation"] = json!(clip);
     params
-}
-
-fn percent(part: f32) -> String {
-    format!("{}%", (part * 1000.0).round() / 10.0)
 }
 
 /// A tick as the song counts it: `bar 2 · beat 3 · +12`.

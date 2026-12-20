@@ -149,7 +149,7 @@ pub(crate) fn editor_body(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTar
         with_env(
             ui,
             |env| {
-                env.values.set(DialSize::Small);
+                env.values.set(DialSize::Panel);
             },
             |ui| {
                 parameters(app, ui, &project, target, place, plugin, &tag);

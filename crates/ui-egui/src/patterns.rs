@@ -5,11 +5,10 @@
 use std::borrow::Cow;
 
 use craft::behavior::{DisplayOrder, EditEvent, ItemSource, Selection, SelectionChange};
-use craft::theme::Srgba;
 use craft::ui::contract::{
     ActivateOn, Bind, CollectionEvent, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger,
 };
-use craft::ui::list::{List, ListRow};
+use craft::ui::list::List;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::PopupList;
 use egui::{Response, Ui};
@@ -61,12 +60,6 @@ impl DisplayOrder<usize> for Names<'_> {
 
 impl ItemSource<usize> for Names<'_> {}
 
-/// A pattern colour as the framework's colour.
-fn chip(rgb: Rgb) -> Srgba {
-    let [r, g, b] = rgb.map(|c| f32::from(c) / 255.0);
-    Srgba::rgb(r, g, b)
-}
-
 /// The list that drops down from the selector's button `opener`, and the menu of the row
 /// right-clicked in it. The popup keeps its own open state; a click on the opener opens it.
 pub fn picker(app: &mut LoopcraftApp, ui: &mut Ui, opener: &Response) {
@@ -85,7 +78,7 @@ pub fn picker(app: &mut LoopcraftApp, ui: &mut Ui, opener: &Response) {
             .show_items(ui, &Names(&names), &mut |key, _| {
                 let name = names.get(*key).map_or("", String::as_str);
                 let color = colors.get(*key).copied().unwrap_or_default();
-                ListRow::new(name.to_owned()).label_chip(chip(color), name.to_owned()).automation_key(format!("pattern.picker.{key}"))
+                crate::project_picker::picker_row(name.to_owned(), color).automation_key(format!("pattern.picker.{key}"))
             });
         // One choice in a pass: a click both selects and activates the same row.
         let mut pick = None;

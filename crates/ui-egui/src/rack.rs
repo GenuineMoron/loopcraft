@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use craft::audio::ui::step_lane::{BeatGroups, StepCells, StepEdit, StepFace, StepLane, StepValue};
-use craft::behavior::{ColumnWidth, DropOperation, EditEvents, IconId, NavShape, Proposal, Roving, Sense};
-use craft::theme::{Opacity, Rgba, over};
+use craft::behavior::{ColumnWidth, DragModifier, DragModifiers, DropOperation, EditEvents, IconId, NavShape, Proposal, Roving, Sense};
+use craft::theme::{Opacity, Rgba, Srgba, ensure_contrast, over, text_contrast_min};
 use craft::ui::buttons::{Button, ButtonOutput, IconButton, ToggleButton};
 use craft::ui::choice::{GroupStyle, Switch, SwitchLook};
 use craft::ui::contract::{
@@ -299,16 +299,18 @@ pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
             overrides.values.set(DialSize::Small);
         },
         |ui| {
+            let reading = widgets::percent(project.swing);
             AngleDial::new(Bind::given(f64::from(project.swing)).reset(0.0))
                 .label("Swing")
                 .range(0.0..=1.0)
-                .step(0.01)
+                .step(0.001)
+                .key_step(0.01)
                 .drag(DialDrag::Relative)
                 .sweep(135.0)
                 .fill(DialFill::FromStart)
-                .value_text(format!("{:.0}%", project.swing * 100.0))
+                .tooltip(format!("Swing: {reading}. Delay every second step"))
+                .value_text(reading)
                 .automation_key("rack.swing")
-                .tooltip("Swing: how late every second step plays")
                 .show(ui)
         },
     );
@@ -485,6 +487,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
                 acts.push(Act::Run("channel.set", json!({"channels": view.targets(i), "solo": !ch.solo})));
             }
 
+            let reading = mixer::pan_reading(ch.pan);
             let pan = AngleDial::new(Bind::given(f64::from(ch.pan)).reset(0.0))
                 .label("Panning")
                 .range(-1.0..=1.0)
@@ -493,9 +496,9 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
                 .drag(DialDrag::Relative)
                 .sweep(135.0)
                 .fill(DialFill::FromCentre)
-                .value_text(mixer::pan_reading(ch.pan))
+                .tooltip(format!("Channel panning: {reading}"))
+                .value_text(reading)
                 .automation_key(id("pan"))
-                .tooltip("Channel panning")
                 .show(ui);
             for (v, key) in gesture::steps(&pan.events, &id("pan")) {
                 acts.push(Act::Run("channel.set", json!({"channel": i, "pan": v, "drag": key})));
@@ -505,16 +508,18 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
                 .show(ui, |ui, _| mixer::target_menu(ui, &id("pan"), json!({"type": "channel-pan", "channel": ch.id})));
             acts.extend(menu.inner.flatten().map(|(command, params)| Act::Run(command, params)));
 
+            let reading = widgets::percent(ch.volume);
             let volume = AngleDial::new(Bind::given(f64::from(ch.volume)).reset(0.78))
                 .label("Volume")
                 .range(0.0..=1.0)
-                .step(0.01)
+                .step(0.001)
+                .key_step(0.01)
                 .drag(DialDrag::Relative)
                 .sweep(135.0)
                 .fill(DialFill::FromStart)
-                .value_text(format!("{:.0}%", ch.volume * 100.0))
+                .tooltip(format!("Channel volume: {reading}"))
+                .value_text(reading)
                 .automation_key(id("volume"))
-                .tooltip("Channel volume")
                 .show(ui);
             for (v, key) in gesture::steps(&volume.events, &id("volume")) {
                 acts.push(Act::Run("channel.set", json!({"channel": i, "volume": v, "drag": key})));
@@ -538,8 +543,13 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
                         .face(NumberFace::Readout)
                         .sizing(Sizing::Content)
                         .scrub_axis(craft::behavior::Axis::Y)
+                        // A whole track per eight points from the press, in either direction.
+                        .scrub_step(1.0 / 8.0)
+                        .scrub_decimals(0)
+                        .truncate_scrubbed()
+                        .pointer_modifiers(DragModifiers::new(Some(DragModifier::Shift), None))
                         .automation_key(id("insert"))
-                        .tooltip("Target mixer track: drag up or down, or turn the wheel; — is the master")
+                        .tooltip("Target mixer track. Drag up or down, holding Shift for fine control, or turn the wheel. — is the master.")
                         .show(ui)
                 },
             );
@@ -597,7 +607,15 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
                 }
                 None => {
                     let project = Arc::clone(&view.project);
-                    let (pattern, color) = (view.pattern, egui::Color32::from(widgets::srgba_of(ch.color)));
+                    let pattern = view.pattern;
+                    // Keep the original rack's highlight for single-pixel notes. Also
+                    // check it against the actual well for light themes and custom colours.
+                    let env = Env::of(ui);
+                    let style = StyleCx::of_env(ui.ctx(), &env);
+                    let well = style.tokens.color.surface.sunken;
+                    let highlight = egui::Color32::from(widgets::srgba_of(ch.color)).gamma_multiply(1.4);
+                    let ink = ensure_contrast(Rgba::from(highlight), well, text_contrast_min(style.contrast()));
+                    let color = egui::Color32::from(Srgba::from(ink));
                     // The preview occupies the same beats as the rows above and below it. Measure
                     // the lane at this density instead of guessing a thumbnail aspect from the count.
                     let cells = vec![false; view.steps as usize];
@@ -609,6 +627,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
                         });
                         Button::new("Notes")
                             .picture_face(miniature)
+                            .tint(well)
                             .sizing(Sizing::FillWidth)
                             .automation_key(id("notes"))
                             .tooltip("Click to edit these notes in the piano roll")
@@ -1030,6 +1049,34 @@ pub(crate) fn mini_notes(cx: &ContentPainterCx<'_>, rect: Rect, project: &Projec
 mod tests {
     use super::*;
     use crate::rig::Rig;
+
+    #[test]
+    fn routing_waits_for_a_whole_track_and_shift_slows_both_vertical_readouts() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let scrub = |rig: &mut Rig, id: &str, dy: f32, shift: bool| {
+            let at = rig.rect(id).center();
+            rig.send("ui.drag", json!({"from": [at.x, at.y], "to": [at.x, at.y + dy], "shift": shift}));
+        };
+        let route = |rig: &Rig| rig.app().session.project.channels[0].insert;
+        let before = route(&rig);
+        scrub(&mut rig, "rack.0.insert", -7.0, false);
+        assert_eq!(route(&rig), before, "a partial turn must not reroute the channel");
+        scrub(&mut rig, "rack.0.insert", -9.0, false);
+        assert_eq!(route(&rig), before + 1);
+        scrub(&mut rig, "rack.0.insert", 40.0, true);
+        assert_eq!(route(&rig), before + 1, "a half track down with Shift");
+        scrub(&mut rig, "rack.0.insert", 81.0, true);
+        assert_eq!(route(&rig), before, "a whole track down with Shift");
+
+        let start = rig.app().session.project.tempo;
+        scrub(&mut rig, "transport.tempo", 12.5, false);
+        let after = rig.app().session.project.tempo;
+        scrub(&mut rig, "transport.tempo", 12.5, true);
+        let fine = after - rig.app().session.project.tempo;
+        assert!(fine > 0.0 && (fine * 10.0 - (start - after)).abs() < 0.001, "Shift keeps the fractional tempo change: {fine}");
+    }
 
     #[test]
     fn double_click_restores_the_rack_dials_and_can_be_undone() {

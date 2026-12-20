@@ -90,6 +90,9 @@ pub(crate) use payload::DragPayload;
 
 /// The reader of the system's appearance a host hands [`LoopcraftApp::install`].
 pub use craft::platform::appearance::SystemReader;
+/// Expose the installed desk's controls to assistive technology beside the browser canvas.
+#[cfg(target_arch = "wasm32")]
+pub use craft::ui::runtime::egui::plugin::attach_accessibility_canvas;
 pub use loopcraft_engine::recording::TakeFile;
 pub use recording::{InputInfo, Latency, Monitored};
 

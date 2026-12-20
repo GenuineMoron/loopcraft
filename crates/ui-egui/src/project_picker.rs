@@ -2,13 +2,13 @@
 //! a column each, narrowed by the host's search field. A click on a row selects what it names.
 
 use craft::behavior::{Selection, keyed};
-use craft::theme::{Rgba, Srgba};
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::{List, ListRow};
+use craft::ui::list::{List, ListRow, StripeLook};
+use craft::ui::primitives::StrokeWidth;
 use craft::ui::runtime::env::Label;
-use craft::ui::style::TypeRole;
+use craft::ui::style::{DataColor, TypeRole};
 use egui::Ui;
 use loopcraft_project::Rgb;
 use serde_json::{Value, json};
@@ -80,7 +80,7 @@ fn column(ui: &mut Ui, column: &Column, query: &str) -> Option<(&'static str, Va
             .automation_key(format!("picker.{}s", column.key))
             .show_items(ui, &source, &mut |index, _| {
                 let (name, color) = column.rows.get(*index).map_or_else(|| (String::new(), [0; 3]), |row| (row.1.clone(), row.2));
-                ListRow::new(name.clone()).label_chip(chip(color), name).tooltip("Select it").automation_key(format!("picker.{}{index}", column.key))
+                picker_row(name, color).tooltip("Select it").automation_key(format!("picker.{}{index}", column.key))
             });
         // The selection shows the session's current item and moves only with it: a pick is a click, which activates.
         out.events.iter().find_map(|event| match event {
@@ -91,7 +91,8 @@ fn column(ui: &mut Ui, column: &Column, query: &str) -> Option<(&'static str, Va
     shown.inner.flatten()
 }
 
-/// A project colour as the chip's colour.
-fn chip(color: Rgb) -> Srgba {
-    Srgba::from(Rgba::rgb(color[0], color[1], color[2]))
+/// Project and pattern pickers use the same colour cue as the playlist. A short inset
+/// keeps neighbouring rows distinct, even for tracks with the same colour.
+pub(super) fn picker_row(name: String, [r, g, b]: Rgb) -> ListRow<'static> {
+    ListRow::new(name).stripe(DataColor::new(egui::Color32::from_rgb(r, g, b)), StrokeWidth::Heavy).stripe_look(StripeLook::Bar)
 }

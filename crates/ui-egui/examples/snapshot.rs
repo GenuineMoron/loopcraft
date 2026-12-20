@@ -98,8 +98,38 @@ fn step(h: &mut Harness<'_, LoopcraftApp>) {
     }
 }
 
+/// A native window receives the pointer as a separate image. The hotspot and bitmap are
+/// already in physical pixels, so only the pointer position needs the frame's scale.
+fn cursor_pixels(cursor: &egui::CustomCursorImage, at: egui::Pos2, scale: f32) -> impl Iterator<Item = (u32, u32, egui::Color32)> {
+    let [w, h] = cursor.size;
+    let [hx, hy] = cursor.hotspot;
+    let left = i64::from((at.x * scale).floor() as i32) - i64::from(hx);
+    let top = i64::from((at.y * scale).floor() as i32) - i64::from(hy);
+    let points = (0..h).flat_map(move |y| (0..w).map(move |x| (x, y)));
+    points.zip(cursor.rgba.as_chunks::<4>().0).filter_map(move |((x, y), &[r, g, b, a])| {
+        if a == 0 {
+            return None;
+        }
+        let x = u32::try_from(left + i64::from(x)).ok()?;
+        let y = u32::try_from(top + i64::from(y)).ok()?;
+        Some((x, y, egui::Color32::from_rgba_unmultiplied(r, g, b, a)))
+    })
+}
+
 fn snap(h: &mut Harness<'_, LoopcraftApp>, path: &str) -> Result<(), String> {
-    let img = h.render()?;
+    // Keep kittest's synthetic arrow only when there is no window cursor bitmap.
+    h.set_render_cursor(h.output().platform_output.cursor_image.is_none());
+    let mut img = h.render()?;
+    if let Some(cursor) = &h.output().platform_output.cursor_image
+        && let Some(at) = h.ctx.input(|input| input.pointer.hover_pos())
+    {
+        for (x, y, ink) in cursor_pixels(cursor, at, h.output().pixels_per_point) {
+            if let Some(pixel) = img.get_pixel_mut_checked(x, y) {
+                let [r, g, b, a] = pixel.0;
+                pixel.0 = egui::Color32::from_rgba_unmultiplied(r, g, b, a).blend(ink).to_srgba_unmultiplied();
+            }
+        }
+    }
     img.save(path).map_err(|e| format!("{path}: {e}"))?;
     // Every node, not the first page `ui.inspect` gives by default.
     let tree = access::inspect(&WindowHost::of(&h.ctx), egui::ViewportId::ROOT, &json!({"limit": u64::MAX}))?;
@@ -456,6 +486,14 @@ fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cursor_near_the_window_edge_keeps_its_hotspot_and_clips_the_overhang() {
+        let cursor = egui::CustomCursorImage { size: [3, 1], hotspot: [1, 0], rgba: Arc::from([0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 0]) };
+        let at = egui::pos2(0.0, 1.5);
+        let seen: Vec<_> = cursor_pixels(&cursor, at, 2.0).collect();
+        assert_eq!(seen, [(0, 3, egui::Color32::WHITE)], "only the hotspot pixel is visible");
+    }
 
     /// A capture of a character no face has goes on with a box in its place: the look captures
     /// ended at a channel named in a script the build had no face for.

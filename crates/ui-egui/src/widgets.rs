@@ -17,6 +17,11 @@ use loopcraft_engine::views::Snap;
 use loopcraft_project::Rgb;
 use serde_json::{Value, json};
 
+/// Speak tenths of a percent without a trailing zero at whole values.
+pub(crate) fn percent(part: f32) -> String {
+    format!("{}%", (part * 1000.0).round() / 10.0)
+}
+
 /// Separate a form from its wells by fill. Keep the enclosing edge when high contrast is on.
 pub(crate) fn form_surface(ui: &Ui) -> SurfaceKind {
     if StyleCx::of_env(ui.ctx(), &Env::of(ui)).contrast() == Contrast::High { SurfaceKind::Sunken } else { SurfaceKind::Canvas }

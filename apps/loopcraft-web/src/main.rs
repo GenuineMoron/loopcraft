@@ -42,13 +42,18 @@ mod web {
         }
         eframe::WebRunner::new()
             .start(
-                canvas,
+                canvas.clone(),
                 eframe::WebOptions::default(),
                 Box::new(move |cc| {
                     // The browser's contrast and motion preferences, which the settings left unset follow.
                     let ctx = cc.egui_ctx.clone();
                     let system = SystemReader::start(move || ctx.request_repaint());
-                    Ok(Box::new(LoopcraftApp::new(session).install(cc, system)?))
+                    let app = LoopcraftApp::new(session).install(cc, system)?;
+                    // Attach only after installation registers the runtime on this context.
+                    if !loopcraft_ui_egui::attach_accessibility_canvas(&cc.egui_ctx, &canvas) {
+                        log::warn!("Could not expose the desk controls to browser assistive technology");
+                    }
+                    Ok(Box::new(app))
                 }),
             )
             .await

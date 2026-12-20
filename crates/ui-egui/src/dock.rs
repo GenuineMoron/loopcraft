@@ -12,7 +12,8 @@ use std::sync::Arc;
 use craft::audio::ui::step_lane::StepLane;
 use craft::behavior::Axis;
 use craft::behavior::dock::{Action, Column, DockEdge, DockPlacement, DockSide, Group, Layout as DockLayout, Node, Permissions, SplitSize, Target, Workspace};
-use craft::ui::contract::{Bind, BodyCx, PlainData, SizeLimits, Tracked};
+use craft::ui::bars::{Bar, BarKind};
+use craft::ui::contract::{Bind, BodyCx, PlainData, ShowContainer as _, SizeLimits, Tracked};
 use craft::ui::docking::{DividerKind, DockConfig, DockPanels, HeaderPlace, PanelSpec, PanelSpecs, SourceKind};
 use craft::ui::patterns::dock::DockArea;
 use craft::ui::runtime::egui::areas::{FloatingWindow, floating_front_to_back};
@@ -764,6 +765,25 @@ struct Bodies<'a> {
 
 impl DockPanels<Panel> for Bodies<'_> {
     fn body(&mut self, panel: &Panel, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        // With titled headers a single panel takes its title from the floating window. The dock
+        // omits the whole group header in that case, so keep its tools just below the title bar.
+        let panels = std::slice::from_ref(panel);
+        let alone = self
+            .app
+            .desk
+            .workspace
+            .layout()
+            .floating
+            .iter()
+            .any(|window| !window.column.iconic && matches!(window.groups(), [group] if !group.minimized && group.panels.as_slice() == panels));
+        if alone {
+            if *panel == Panel::Rack {
+                // The other panels already supply their own row. The rack uses the header's.
+                Bar::new("Channel rack tools", BarKind::Tool).show(ui, |ui, _| self.group_header(panels, 0, ui, cx));
+            } else {
+                self.group_header(panels, 0, ui, cx);
+            }
+        }
         let app = &mut *self.app;
         match *panel {
             Panel::Playlist => shown_apart(ui, &mut |ui| playlist::show(app, ui)),
@@ -839,5 +859,23 @@ impl DockPanels<Panel> for Bodies<'_> {
 
     fn panel_key(&self, panel: &Panel) -> Option<Arc<str>> {
         Some(format!("panel.{}", key_id(*panel)).into())
+    }
+}
+
+#[test]
+fn floating_panels_keep_their_header_tools() {
+    let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+    rig.key("F7");
+    let tools = [("channelRack", "rack.filter"), ("playlist", "playlist.tool.draw"), ("pianoRoll", "piano.tool.draw"), ("browser", "browser.options")];
+    for (panel, tool) in tools {
+        if !rig.has(&format!("panel.{panel}.menu")) {
+            rig.click(&format!("panel.{panel}.tab"));
+        }
+        crate::tests_journeys::panel_row(&mut rig, panel, "undock");
+        let title = rig.rect(&format!("panel.{panel}.titlebar"));
+        let button = rig.rect(tool);
+        assert!(button.is_positive() && button.center().y > title.bottom(), "{tool} at {button:?}, title at {title:?}");
+        crate::tests_journeys::panel_row(&mut rig, panel, "dock");
+        assert_eq!(rig.tree().find_key(tool).len(), 1, "{tool} is back in the dock header");
     }
 }

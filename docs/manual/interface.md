@@ -13,7 +13,8 @@ Top row:
   names the project.
 - **PAT / SONG**: what Play plays, the selected pattern or the playlist (<kbd>L</kbd>).
 - **Play**, **Stop**, **Record**. <kbd>Space</kbd> plays and stops.
-- **Tempo**: drag up or down. Right-click for **Tap tempo**, **Create automation clip** and
+- Drag **Tempo** up or down. Hold <kbd>Shift</kbd> as you drag for fine control.
+  Right-click for **Tap tempo**, **Create automation clip** and
   **Link to controller…**.
 - **Metronome** (<kbd>Ctrl</kbd>+<kbd>M</kbd>), **Start on input**, **Recording precount**,
   **Blend recorded notes** and **Loop record** (lit means on), then **Stop sound**
@@ -280,13 +281,15 @@ not have to visit every one:
 | The mixer | Every control of a strip, as before | <kbd>←</kbd> <kbd>→</kbd> to the same control of the strip beside it (the mixer scrolls along), <kbd>↑</kbd> <kbd>↓</kbd> along the strip |
 
 Use the arrows to move between mixer controls. With a knob focused, press <kbd>+</kbd> or
-<kbd>−</kbd> to turn it one step, or <kbd>Page Up</kbd> or <kbd>Page Down</kbd> for a larger
-change. Each press is one undo step. On a mixer fader, <kbd>↑</kbd> and <kbd>↓</kbd> change
+<kbd>−</kbd> to turn it one step. On a strip’s pan or stereo width knob, hold <kbd>Alt</kbd>
+with <kbd>+</kbd>, <kbd>=</kbd> or <kbd>−</kbd> for a fine step. Use <kbd>Page Up</kbd> or
+<kbd>Page Down</kbd> for a larger change. Each press is one undo step. On a mixer fader, <kbd>↑</kbd> and <kbd>↓</kbd> change
 the level and <kbd>←</kbd> and <kbd>→</kbd> move between strips.
 
 Outside a grid, the arrows turn the focused knob. Hold <kbd>Alt</kbd> with an arrow for a finer
-step or <kbd>Shift</kbd> with an arrow for a larger one. With the mouse, hold <kbd>Shift</kbd>
-while dragging a knob for fine control. Double-click a knob or fader cap to restore its default.
+step or <kbd>Shift</kbd> with an arrow for a larger one. Drag a knob up to increase its value or down to decrease it.
+Sideways movement has no effect. Hold <kbd>Shift</kbd> as you drag for fine control.
+Double-click a knob or fader cap to restore its default.
 
 ### The piano roll and the playlist
 

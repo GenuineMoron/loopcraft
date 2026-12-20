@@ -99,6 +99,40 @@ mod tests {
     }
 
     #[test]
+    fn the_options_bar_keeps_the_load_toggle_when_memory_is_unavailable() {
+        fn visible_text(shape: &egui::Shape, visible: egui::Rect) -> bool {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| visible_text(shape, visible)),
+                egui::Shape::Text(text) => visible.contains(text.visual_bounding_rect().center()),
+                _ => false,
+            }
+        }
+
+        let mut rig = Rig::sized(Session::default(), 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, |app| app);
+        // Like the browser, use the options bar without integrated chrome and no memory reading.
+        let app = rig.h.state_mut();
+        app.load_meter.memory = None;
+        app.load_meter.taken = app.now;
+        rig.frames(1);
+        let load = rig.rect("monitor.load");
+        let memory = rig.rect("monitor.memory");
+        assert!(load.is_positive() && memory.is_positive() && load.right() <= memory.left());
+        let undo = rig.rect("edit.undo");
+        assert!(rig.has("monitor.graph"), "history missing between memory and Undo: {load:?} {memory:?} {undo:?}");
+        let graph = rig.rect("monitor.graph");
+        assert!(memory.right() <= graph.left() && graph.right() <= undo.left());
+        // A clipped well still exposed its controls to assistive technology. Verify the actual text too.
+        for area in [load, memory] {
+            assert!(
+                rig.h.output().shapes.iter().any(|shape| visible_text(&shape.shape, area.intersect(shape.clip_rect))),
+                "the monitor shows text in {area:?}, with load {load:?}, memory {memory:?}, graph {graph:?}, undo {undo:?}"
+            );
+        }
+        rig.click("monitor.load");
+        assert!(rig.app().load_meter.details && !rig.has("monitor.memory"));
+    }
+
+    #[test]
     fn a_slight_master_overload_marks_the_whole_hot_lane_only() {
         struct Peaks;
         impl crate::AudioSettingsHost for Peaks {

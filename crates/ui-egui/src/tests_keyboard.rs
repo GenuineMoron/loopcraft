@@ -186,6 +186,63 @@ fn deleting_a_focused_flag_removes_only_its_marker_and_leaves_the_initial_meter(
 }
 
 #[test]
+fn the_rack_pan_follows_vertical_travel_even_when_the_pointer_drifts_sideways() {
+    let mut rig = rig();
+    let pan = |rig: &Rig| rig.app().session.project.channels[0].pan;
+    let at = rig.rect("rack.0.pan").center();
+    let start = pan(&rig);
+    let steps = rig.app().session.history().0.len();
+    rig.drag(at, at + egui::vec2(28.0, 0.0));
+    assert_eq!(pan(&rig), start);
+    assert_eq!(rig.app().session.history().0.len(), steps);
+    rig.drag(at, at + egui::vec2(28.0, 28.0));
+    let down = pan(&rig);
+    assert!(down < start);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(pan(&rig), start);
+    rig.drag(at, at + egui::vec2(-28.0, 28.0));
+    assert_eq!(pan(&rig), down);
+}
+
+#[test]
+fn a_fine_dial_edit_can_move_and_report_less_than_one_percent() {
+    let mut rig = rig();
+    let volume = |rig: &Rig| rig.app().session.project.channels[0].volume;
+    let rack = "rack.0.volume";
+    rig.run("channel.set", json!({"channel": 0, "volume": 0.5}));
+    rig.send("ui.focus", json!({"id": rack}));
+    let start = volume(&rig);
+    press(&mut rig, Modifiers::NONE, Key::ArrowUp);
+    let step = volume(&rig) - start;
+    rig.run("edit.undo", json!({}));
+    let from = rig.rect(rack).center();
+    rig.send("ui.drag", json!({"from": rack, "to": [from.x, from.y - 10.0], "shift": true}));
+    let travel = volume(&rig) - start;
+    assert!(travel > 0.0 && travel < step, "the fine drag must reach between ordinary key steps");
+    rig.run("edit.undo", json!({}));
+    assert_eq!(volume(&rig), start);
+
+    let master = "master.volume";
+    rig.send("ui.focus", json!({"id": master}));
+    let unity = rig.value(master);
+    press(&mut rig, Modifiers::ALT, Key::ArrowUp);
+    assert_ne!(rig.value(master), unity, "the spoken master level must change on a fine turn");
+    rig.run("edit.undo", json!({}));
+
+    // A small positive send really does connect the tracks. Its spoken value must distinguish it from off.
+    rig.run("mixer.select", json!({"insert": 1}));
+    let send = "mixer.2.send";
+    rig.send("ui.focus", json!({"id": send}));
+    let off = rig.value(send);
+    assert_eq!(off.as_deref(), Some("0%"));
+    press(&mut rig, Modifiers::ALT, Key::Plus);
+    assert!(rig.app().session.project.mixer[1].sends.iter().any(|s| s.to == 2 && s.level > 0.0 && s.level < step));
+    assert_ne!(rig.value(send), off);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(rig.value(send), off);
+}
+
+#[test]
 fn the_pan_dials_turn_by_the_same_share_of_their_range_as_rack_volume() {
     let mut rig = rig();
     let levels = |rig: &Rig| {
@@ -199,6 +256,15 @@ fn the_pan_dials_turn_by_the_same_share_of_their_range_as_rack_volume() {
     let fine = levels(&rig).1;
     assert_ne!(rig.value("rack.0.pan"), centre, "the spoken position follows even a fine turn");
     rig.run("edit.undo", json!({}));
+
+    // The strip uses all four arrows to navigate. A fine turn is still available from its sign keys.
+    rig.send("ui.focus", json!({"id": "mixer.1.pan"}));
+    let before_fine = levels(&rig);
+    press(&mut rig, Modifiers::ALT, Key::Plus);
+    assert!((levels(&rig).2 - before_fine.2 - fine).abs() < f32::EPSILON, "a mixer fine turn matches the rack");
+    assert_eq!(at(&rig), "mixer.1.pan");
+    press(&mut rig, Modifiers::ALT, Key::Minus);
+    assert_eq!(levels(&rig), before_fine, "an opposite fine turn returns to centre");
 
     // The rack keeps vertical arrows. The mixer uses its arrows to travel along the strip.
     for (modifier, mixer_key) in [(Modifiers::NONE, Key::Plus), (Modifiers::SHIFT, Key::PageUp)] {
