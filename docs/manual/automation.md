@@ -18,8 +18,9 @@ LoopCraft, pick one of its parameters under **Automate a parameter…** instead.
 parameters the plugin lets a host automate, and fills in once the plugin has loaded. The clip starts
 flat at the parameter's default, and its curve spans the parameter's whole range.
 
-The clip appears on the first free playlist track, as long as the song, flat at the control's
-present value. It is also listed under the patterns at the left of the playlist, from where you can
+The clip appears in the playlist on the first unlocked track that plays (neither it nor its track group is muted; a soloed track plays even when its group is muted) and has no
+clips, else the first unlocked track that plays, else the first unlocked track with no clips, else
+the first unlocked track. It is as long as the song, flat at the control's present value. It is also listed under the patterns at the left of the playlist, from where you can
 place it again; right-click it there to delete it.
 
 **Add ▸ Automation for last tweaked parameter** does the same for whatever you moved last.
@@ -53,7 +54,7 @@ The point menu:
 | Mode | The shape of the stretch after this point: **Single curve**, **Hold** (stays until the next point), **Smooth**, **Half sine**, **Stairs**, **Pulse** |
 | Steps | How many stairs or pulses |
 | Reset tension | Straightens the stretch |
-| Type in value… | Sets the point's level in the target's own units: "-6 dB", "50% left", "138 BPM", "on" |
+| Type in value… | Sets the point's level in the target's own units: "-6 dB", "50% left", "138 BPM", "on", or a choice by its name ("High pass", "4 bars"): whatever the point's read-out shows |
 | Copy value, Paste value | |
 | Delete | |
 
