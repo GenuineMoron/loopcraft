@@ -124,7 +124,7 @@ fn a_file_of_two_tracks_and_drums_becomes_three_channels_that_play_as_it_does() 
     assert!(!out["warnings"].to_string().contains("signature"), "{out}");
 
     // The tempo map: the first tempo is the project's, and the changes are steps of a tempo clip.
-    assert_eq!((p.tempo, &out["bpm"], &out["tempo_changes"], p.automation.len()), (120.0, &json!(120.0), &json!(2), 2));
+    assert_eq!((p.tempo, &out["bpm"], &out["tempo_changes"], p.automation.len()), (120.0, &json!(120.0), &json!(2), 3));
     let curve = &p.automation[0];
     assert_eq!(
         (&curve.target, curve.points.iter().map(|pt| (pt.tick, pt.mode)).collect::<Vec<_>>()),
@@ -150,12 +150,141 @@ fn a_file_of_two_tracks_and_drums_becomes_three_channels_that_play_as_it_does() 
     let clips: Vec<_> = p.clips.iter().map(|c| (c.track, c.start, c.len, c.source.clone())).collect();
     assert_eq!(
         clips,
-        [(0, 0, 864, ClipSource::Pattern { index: 0 }), (1, 0, 2016, ClipSource::Automation { index: 0 }), (2, 0, 864, ClipSource::Automation { index: 1 })]
+        [
+            (0, 0, 864, ClipSource::Pattern { index: 0 }),
+            (1, 0, 2016, ClipSource::Automation { index: 0 }),
+            (2, 0, 864, ClipSource::Automation { index: 1 }),
+            (3, 0, 864, ClipSource::Automation { index: 2 })
+        ]
     );
+    // The pad's pitch wheel, 2000 of 8191 up in the default bend range of two semitones, bends its pitch.
+    assert_eq!(bend_of(p, 1), Some(vec![(0, 0.0), (6, 0.488)]));
     assert!(s.song_mode && s.path.is_none() && p.title == "My Song");
 
     // What a project has no place for is counted, not passed over: the SuperSaw has nothing the modulation wheel moves.
-    assert_eq!(out["dropped"], json!({"modulation (CC 1)": 2, "pitch bend": 1, "drum notes of a sound the Drum Machine has no piece for": 1}));
+    assert_eq!(out["dropped"], json!({"modulation (CC 1)": 2, "drum notes of a sound the Drum Machine has no piece for": 1}));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// (tick, semitones) of the channel pitch curve of channel `channel`, if it has one.
+fn bend_of(p: &Project, channel: usize) -> Option<Vec<(u32, f32)>> {
+    let target = Target::ChannelPitch { channel: p.channels.get(channel)?.id };
+    let scale = p.automation_scale(&target)?;
+    let clip = p.automation.iter().find(|a| a.target == target)?;
+    Some(clip.points.iter().map(|pt| (pt.tick, (scale.units(pt.value) * 1000.0).round() / 1000.0)).collect())
+}
+
+#[test]
+fn the_pitch_wheel_becomes_a_curve_on_the_channel_pitch_in_the_bend_range_the_file_sets() {
+    let dir = folder("bend");
+    let wheel = |tick, channel, value| set(tick, channel, What::Bend, value);
+    let control = |tick, channel, n, value| set(tick, channel, What::Control(n), value);
+    let file = Smf {
+        ppq: 192,
+        tracks: vec![
+            Track {
+                name: "Lead".into(),
+                notes: vec![note(0, 768, 60, 100, 0)],
+                changes: vec![
+                    // A bass, on an instrument whose held notes follow the channel's pitch.
+                    set(0, 0, What::Program, 32),
+                    // Registered parameter 0 (the bend range) set to 12 semitones, then deselected.
+                    control(0, 0, 101, 0),
+                    control(0, 0, 100, 0),
+                    control(0, 0, 6, 12),
+                    control(0, 0, 101, 127),
+                    control(0, 0, 100, 127),
+                    // Data entry for no chosen parameter moves nothing a project keeps.
+                    control(0, 0, 6, 64),
+                    wheel(192, 0, 8191),
+                    wheel(384, 0, -4096),
+                    // Two moves at one tick: the last stands.
+                    wheel(576, 0, 100),
+                    wheel(576, 0, 0),
+                ],
+                ..Track::default()
+            },
+            // A channel no notes are brought in for: its wheel is counted.
+            Track { changes: vec![wheel(10, 5, 300), wheel(20, 5, 0)], ..Track::default() },
+        ],
+        ..Smf::default()
+    };
+    let path = saved(&dir, "bend.mid", &file);
+    let mut s = Session::default();
+    let before = s.project.clone();
+    let out = run(&mut s, "file.importMidi", json!({"path": path}));
+    let lead = out["channels"][0].as_u64().unwrap() as usize;
+    sound(&s);
+
+    // At 96 ticks a beat: full up is the 12 semitones the file set, half down is 6 down, then back.
+    let bend = vec![(0, 0.0), (96, 12.0), (192, -6.0), (288, 0.0)];
+    assert_eq!(bend_of(&s.project, lead), Some(bend.clone()));
+    let curve = s.project.automation.iter().find(|a| matches!(a.target, Target::ChannelPitch { .. })).unwrap();
+    assert!(curve.points.iter().all(|pt| pt.mode == CurveMode::Hold), "a file's bends are steps");
+    assert!(s.project.clips.iter().any(|c| matches!(c.source, ClipSource::Automation { .. })));
+    assert!(!out["dropped"].to_string().contains("\"pitch bend\""), "{out}");
+    assert_eq!(out["dropped"]["pitch bend of a MIDI channel no notes are brought in for"], json!(2), "{out}");
+    assert_eq!(out["dropped"]["other controllers"], json!(1), "{out}");
+
+    // It is heard: the song sounds otherwise than with the curve taken out, and stays in range.
+    let heard = |p: Project| loopcraft_audio::render_offline(Arc::new(p), s.bank(), 8000, loopcraft_audio::PlayMode::Song, 0.0);
+    let bent = heard((*s.project).clone());
+    let mut flat = (*s.project).clone();
+    flat.clips.retain(|c| !matches!(c.source, ClipSource::Automation { .. }));
+    let flat = heard(flat);
+    assert!(bent.peak() <= 1.0 && bent.channels.iter().flatten().all(|v| v.is_finite()));
+    assert_ne!(bent.channels[0], flat.channels[0], "the bend changes what is heard");
+
+    // One undo takes it all back; it is still there after a save and a reopen.
+    run(&mut s, "edit.undo", json!({}));
+    assert!(*s.project == *before, "one undo takes the whole import back");
+    run(&mut s, "edit.redo", json!({}));
+    let path_saved = dir.join("bend.loopproj").to_str().unwrap().to_string();
+    run(&mut s, "file.save", json!({"path": path_saved}));
+    let mut reopened = Session::default();
+    run(&mut reopened, "file.open", json!({"path": path_saved}));
+    assert_eq!(bend_of(&reopened.project, lead), Some(bend));
+
+    // Without a range set, the wheel bends two semitones either way.
+    let plain = Smf {
+        ppq: 96,
+        tracks: vec![Track { notes: vec![note(0, 384, 60, 100, 2)], changes: vec![wheel(96, 2, -8192), wheel(192, 2, 4096)], ..Track::default() }],
+        ..Smf::default()
+    };
+    let path = saved(&dir, "plain.mid", &plain);
+    let mut s = Session::default();
+    run(&mut s, "file.importMidi", json!({"path": path, "mode": "newProject"}));
+    assert_eq!(bend_of(&s.project, 0), Some(vec![(0, 0.0), (96, -2.0), (192, 1.0)]));
+
+    // A pattern has no place for it: counted, and no curve.
+    let mut s = Session::default();
+    let out = run(&mut s, "file.importMidi", json!({"path": path, "mode": "intoPattern", "channel": 0}));
+    assert_eq!(out["dropped"]["pitch bend a pattern has no place for"], json!(2), "{out}");
+    assert!(s.project.automation.iter().all(|a| !matches!(a.target, Target::ChannelPitch { .. })));
+
+    // A damaged range (data entry with no parameter number, a range past what a channel bends)
+    // never makes a pitch past the channel's limit.
+    let wild = Smf {
+        ppq: 96,
+        tracks: vec![Track {
+            notes: vec![note(0, 384, 60, 100, 0)],
+            changes: vec![
+                control(0, 0, 6, 127),
+                control(0, 0, 101, 0),
+                control(0, 0, 100, 0),
+                control(0, 0, 6, 127),
+                control(0, 0, 38, 127),
+                wheel(96, 0, 8191),
+            ],
+            ..Track::default()
+        }],
+        ..Smf::default()
+    };
+    let path = saved(&dir, "wild.mid", &wild);
+    let mut s = Session::default();
+    run(&mut s, "file.importMidi", json!({"path": path, "mode": "newProject"}));
+    assert_eq!(bend_of(&s.project, 0), Some(vec![(0, 0.0), (96, loopcraft_project::PITCH_RANGE)]));
+    sound(&s);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

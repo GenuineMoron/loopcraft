@@ -8,9 +8,11 @@
 //! (CC 7 times expression, CC 11) and pan (CC 10) are its settings, and its later changes become
 //! automation clips of steps on them (expression and modulation start at rest and move where the
 //! file moves them); so does modulation (CC 1), on the instrument's parameter it plainly moves (the
-//! Wavetable's LFO depth, the String Ensemble's vibrato depth). A channel's controllers on a track
+//! Wavetable's LFO depth, the String Ensemble's vibrato depth). The pitch wheel becomes a curve of
+//! steps on the channel's pitch, in semitones of the bend range the file sets (registered parameter
+//! 0; two semitones until it does). A channel's controllers on a track
 //! without its notes go to the one part that plays it; a part that merges several MIDI channels
-//! follows the controllers of the one that plays most of its notes. What a project has no place for (pitch bend,
+//! follows the controllers of the one that plays most of its notes. What a project has no place for (
 //! modulation of the other instruments, pressure, other controllers, later program changes) is
 //! counted in the answer's `dropped`, never passed over in silence.
 //!
@@ -34,8 +36,8 @@ use loopcraft_audio::channel::{self, Event, Played, Tone};
 use loopcraft_dsp::SoundFont;
 use loopcraft_midi::{self as midi, What, cc};
 use loopcraft_project::{
-    AudioProps, AutoPoint, AutomationClip, BEAT_UNITS, Channel, Clip, ClipSource, CurveMode, MAX_POINTS, MAX_TICK, Marker, MarkerKind, Note, PPQ, Pattern,
-    Plugin, PluginKind, Project, ROOT_KEY, STEP, Scale, TEMPO_RANGE, Target, drum, drum_machine, soundfont, strings, wavetable,
+    AudioProps, AutoPoint, AutomationClip, BEAT_UNITS, Channel, Clip, ClipSource, CurveMode, MAX_POINTS, MAX_TICK, Marker, MarkerKind, Note, PITCH_RANGE, PPQ,
+    Pattern, Plugin, PluginKind, Project, ROOT_KEY, STEP, Scale, TEMPO_RANGE, Target, drum, drum_machine, soundfont, strings, wavetable,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -545,6 +547,59 @@ struct Setup {
     /// (down, up), in order.
     pedal: Vec<(u32, u32)>,
     down: Option<u32>,
+    /// (tick, what) of every pitch-wheel move and bend-range setting, in the track's order.
+    wheel: Vec<(u32, Wheel)>,
+    /// The registered parameter chosen by CC 101 and CC 100, and the bend range data entry
+    /// (CC 6 and CC 38) has set: (semitones, cents).
+    rpn: (Option<u8>, Option<u8>),
+    range: (u8, u8),
+}
+
+/// A pitch-wheel event: where the wheel is (-8192..=8191, 0 at rest), or the bend range
+/// (registered parameter 0) set to so many semitones.
+#[derive(Clone, Copy)]
+enum Wheel {
+    Bend(i16),
+    Range(f32),
+}
+
+/// The bend range a channel has until a file sets one (General MIDI's default), in semitones.
+const DEFAULT_BEND_RANGE: f32 = 2.0;
+
+/// Registered and non-registered parameter numbers and data entry (MIDI 1.0's control changes 6,
+/// 38, 98 to 101).
+const DATA_ENTRY: u8 = 6;
+const DATA_ENTRY_FINE: u8 = 38;
+const NRPN_FINE: u8 = 98;
+const NRPN: u8 = 99;
+const RPN_FINE: u8 = 100;
+const RPN: u8 = 101;
+
+/// Where the wheels `events` (in order of time) bend a channel's pitch, in semitones: from 0 at
+/// the start, a point wherever the bend changes (at one tick, the last stands); and how many
+/// wheel moves there were. A move bends down to its range at -8192 and up to it at 8191.
+fn bends(events: &[(u32, Wheel)]) -> (Vec<(u32, f32)>, usize) {
+    let (mut range, mut wheel, mut moves) = (DEFAULT_BEND_RANGE, 0i16, 0);
+    let mut curve = vec![(0, 0.0)];
+    for &(tick, event) in events {
+        match event {
+            Wheel::Bend(value) => {
+                wheel = value.clamp(-8192, 8191);
+                moves += 1;
+            }
+            Wheel::Range(semitones) => range = semitones,
+        }
+        let full = if wheel < 0 { 8192.0 } else { 8191.0 };
+        let semitones = (f32::from(wheel) / full * range).clamp(-PITCH_RANGE, PITCH_RANGE);
+        let tick = tick.min(MAX_TICK);
+        if curve.last().is_some_and(|last| last.0 == tick) {
+            curve.pop();
+        }
+        if curve.last().is_none_or(|last| last.1 != semitones) {
+            curve.push((tick, semitones));
+        }
+    }
+    (curve, moves)
 }
 
 /// A controller change: (tick, controller, value).
@@ -672,6 +727,12 @@ struct Feed {
     all: Settled,
     /// The first channel whose playing is the same as this one's.
     class: Stream,
+    /// The pitch-wheel events of every track, in order of time (at one tick, in the order of the
+    /// tracks), until [`Feed::prepare`] makes the bend of them: in semitones, from 0 at the start
+    /// ([`bends`]); and how many wheel moves it has.
+    wheel: Vec<(u32, Wheel)>,
+    bend: Vec<(u32, f32)>,
+    moves: usize,
 }
 
 /// The later of two settings (at one tick, `b`, of a later track).
@@ -706,6 +767,12 @@ impl Feed {
         self.rest = Channel::default().volume;
         self.lanes = std::array::from_fn(|lane| Lane::of(&self.play, lane, self.rest));
         self.play = Vec::new();
+        (self.bend, self.moves) = bends(&std::mem::take(&mut self.wheel));
+    }
+
+    /// The bend's curve, when the wheel moves the pitch at all.
+    fn bend_curve(&self) -> Option<Curve> {
+        self.bend.iter().any(|(_, semitones)| *semitones != 0.0).then(|| thin(self.bend.clone()))
     }
 
     /// Where a part whose notes are on `tracks` starts each controller: at the tracks' own
@@ -832,8 +899,31 @@ fn setups(track: &midi::Track, end: u32, controllers: bool, r: &mut Report) -> [
                 }
                 _ => {}
             },
+            // Choosing a parameter loses nothing; data entry for the bend range sets it, for any
+            // other parameter it is lost.
+            What::Control(RPN) => setup.rpn.0 = Some(value),
+            What::Control(RPN_FINE) => setup.rpn.1 = Some(value),
+            What::Control(NRPN | NRPN_FINE) => {
+                setup.rpn = (None, None);
+                r.lost("other controllers", 1);
+            }
+            What::Control(n @ (DATA_ENTRY | DATA_ENTRY_FINE)) if setup.rpn == (Some(0), Some(0)) => {
+                if n == DATA_ENTRY {
+                    setup.range = (value, 0);
+                } else {
+                    setup.range.1 = value;
+                }
+                let semitones = f32::from(setup.range.0) + f32::from(setup.range.1.min(99)) / 100.0;
+                if controllers {
+                    setup.wheel.push((c.tick, Wheel::Range(semitones)));
+                }
+            }
             What::Control(_) => r.lost("other controllers", 1),
-            What::Bend => r.lost("pitch bend", 1),
+            What::Bend => {
+                if controllers {
+                    setup.wheel.push((c.tick, Wheel::Bend(c.value)));
+                }
+            }
             What::Pressure => r.lost("channel pressure", 1),
         }
     }
@@ -901,6 +991,22 @@ impl Part {
         others
     }
 
+    /// The bend of the channel it follows, and how many wheel moves of the other channels merged
+    /// into it it leaves out (those that do not bend just as that one does).
+    fn bend(&self, feeds: &Feeds) -> (Option<Curve>, usize) {
+        let lead = self.follows.and_then(|(source, _)| feeds.get(&source));
+        let curve = lead.and_then(Feed::bend_curve);
+        let others = self
+            .sources
+            .iter()
+            .filter(|(source, notes)| **notes > 0 && self.follows.is_none_or(|(lead, _)| lead != **source))
+            .filter_map(|(source, _)| feeds.get(source))
+            .filter(|feed| lead.is_none_or(|lead| lead.bend != feed.bend))
+            .map(|feed| feed.moves)
+            .sum();
+        (curve, others)
+    }
+
     /// How many of the changes of the controllers in `only` it takes.
     fn used(&self, feeds: &Feeds, only: u8) -> usize {
         self.uses.iter().filter_map(|source| Some(feeds.get(source)?.used(self.tracks(source), only))).sum()
@@ -946,6 +1052,7 @@ fn parts(smf: &midi::Smf, split: Split, stem: &str, grid: u32, controllers: bool
     let mut room = MAX_NOTES;
     // Each track's controllers of a channel; the first note of each channel.
     let mut raw: Vec<(Stream, usize, Vec<Control>)> = Vec::new();
+    let mut wheels: Vec<(Stream, Vec<(u32, Wheel)>)> = Vec::new();
     let mut first_notes: BTreeMap<Stream, u32> = BTreeMap::new();
     for (t, track) in smf.tracks.iter().enumerate() {
         // The tracks of a format 2 file are sequences of their own: a channel of one is not of another.
@@ -964,6 +1071,9 @@ fn parts(smf: &midi::Smf, split: Split, stem: &str, grid: u32, controllers: bool
             }
             if !setup.controls.is_empty() && chose(ch) {
                 raw.push(((sequence, ch), t, std::mem::take(&mut setup.controls)));
+            }
+            if !setup.wheel.is_empty() && chose(ch) {
+                wheels.push(((sequence, ch), std::mem::take(&mut setup.wheel)));
             }
         }
         // A track of several channels names none of them.
@@ -1037,6 +1147,11 @@ fn parts(smf: &midi::Smf, split: Split, stem: &str, grid: u32, controllers: bool
         }
         feed.play.extend(play);
     }
+    for (source, wheel) in wheels {
+        feeds.entry(source).or_default().wheel.extend(wheel);
+    }
+    // (A sort that keeps the order of events at one tick: a track's range before its bends.)
+    feeds.values_mut().for_each(|feed| feed.wheel.sort_by_key(|w| w.0));
     // (The tracks came in order, each in order of time: at one tick, the tracks keep theirs.)
     let mut seen: BTreeMap<(usize, u64), Vec<Stream>> = BTreeMap::new();
     let mut classes = Vec::new();
@@ -1073,6 +1188,7 @@ fn parts(smf: &midi::Smf, split: Split, stem: &str, grid: u32, controllers: bool
             r.lost("controller changes on other tracks of a MIDI channel whose tracks set their own", untaken);
         } else {
             r.lost("controller changes of a MIDI channel no notes are brought in for", all);
+            r.lost("pitch bend of a MIDI channel no notes are brought in for", feed.moves);
         }
     }
     let mut parts: Vec<Part> = parts.into_values().filter(|part| !part.notes.is_empty()).collect();
@@ -1255,12 +1371,17 @@ fn place(project: &mut Project, (parts, feeds): (Vec<Part>, &Feeds), file: &Sour
         if wheel.is_none() {
             r.lost("modulation (CC 1)", part.used(feeds, WHEEL));
         }
+        // The pitch wheel bends the channel's pitch, in semitones.
+        let (bend, unbent) = part.bend(feeds);
+        r.lost("pitch bend of another MIDI channel merged into a channel", unbent);
+        let bend = bend.map(|curve| (Target::ChannelPitch { channel: id }, curve, None));
         let targets = followed.into_iter().flat_map(|curves| {
             let volume = curves.volume.map(|curve| (Target::ChannelVolume { channel: id }, curve, None));
             let pan = curves.pan.map(|curve| (Target::ChannelPan { channel: id }, curve, None));
             let modulation = wheel.zip(curves.wheel).map(|((param, desc), curve)| (Target::ChannelParam { channel: id, param }, curve, Some(desc)));
             [volume, pan, modulation].into_iter().flatten()
         });
+        let targets = targets.chain(bend);
         for (target, (points, had), desc) in targets {
             let Some(scale) = project.automation_scale(&target) else { continue };
             let units = |value: f32| desc.map_or(value, |desc| Scale::linear(desc.min, desc.max).units(value));
@@ -1422,6 +1543,7 @@ fn into_pattern(s: &mut Session, parts: Vec<Part>, feeds: &Feeds, o: &ImportOpti
         }
     }
     r.lost("controller changes a pattern has no place for", taken.iter().filter_map(|(source, masks)| Some(feeds.get(source)?.count(masks, ALL))).sum());
+    r.lost("pitch bend a pattern has no place for", taken.keys().filter_map(|source| Some(feeds.get(source)?.moves)).sum());
     let mut notes = Vec::new();
     for part in parts {
         let kit = kit && part.drums();
