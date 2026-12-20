@@ -109,7 +109,7 @@ fn reversed_hold_exports_the_tempo_inside_the_stretch() {
 }
 
 #[test]
-fn reversed_pulse_exports_the_tempo_after_the_opening_point() {
+fn reversed_pulse_exports_each_tempo_change() {
     let mut s = Session::default();
     run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 50.0 / 512.0], [24, 170.0 / 512.0]]}));
     run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "pulse", "steps": 2}));
@@ -118,8 +118,11 @@ fn reversed_pulse_exports_the_tempo_after_the_opening_point() {
     let path = folder("reversed-pulse").join("pulse.mid");
     run(&mut s, "file.exportMidi", json!({"path": path, "what": "song"}));
     let smf = midi::read(&std::fs::read(path).unwrap()).unwrap();
-    assert_eq!(smf.tempos[0].tick, 0);
-    assert!((smf.tempos[0].bpm - 180.0).abs() < 0.001);
+    let tempos: Vec<_> = smf.tempos.iter().filter(|t| t.tick < 24).collect();
+    assert_eq!(tempos.iter().map(|t| t.tick).collect::<Vec<_>>(), [0, 6, 12, 18]);
+    for (tempo, bpm) in tempos.iter().zip([180.0, 60.0, 180.0, 60.0]) {
+        assert!((tempo.bpm - bpm).abs() < 0.001);
+    }
 }
 
 #[test]

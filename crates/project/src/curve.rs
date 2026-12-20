@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{PPQ, Rgb, TEMPO_RANGE, Target, Tick};
+use crate::{Clip, PPQ, Rgb, TEMPO_RANGE, Target, Tick};
 
 /// How the curve gets from a point to the next one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,6 +350,41 @@ impl AutomationClip {
     /// The value governing the interval immediately after `tick`, including at a jump.
     pub fn value_after(&self, tick: f64, tempo: f32) -> Option<f32> {
         self.curve_level(tick, true).map(|level| self.lfo.apply(level, tick, tempo))
+    }
+
+    /// Song ticks where a stairs or pulse stretch changes level inside this placement.
+    pub fn step_ticks(&self, clip: &Clip) -> impl Iterator<Item = f64> + '_ {
+        let visible = clip.offset..clip.offset.saturating_add(clip.len);
+        let origin = f64::from(clip.start) - f64::from(clip.offset);
+        let placed = f64::from(clip.start)..f64::from(clip.end());
+        self.points
+            .windows(2)
+            .filter_map(move |pair| match pair {
+                [a, b] if a.mode.stepped() && a.tick < b.tick && a.value != b.value && a.tick < visible.end && b.tick > visible.start => Some((a, b)),
+                _ => None,
+            })
+            .flat_map(|(a, b)| {
+                let reversed = matches!(a.mode, CurveMode::ReversedStairs | CurveMode::ReversedPulse);
+                let pulse = matches!(a.mode, CurveMode::Pulse | CurveMode::ReversedPulse);
+                let tension = if reversed { -a.bend() } else { a.bend() };
+                let steps = a.stairs();
+                let count = if pulse { 2 * steps } else { steps };
+                (1..count).map(move |i| {
+                    let x = if pulse {
+                        let duty = if i % 2 == 1 { 0.5 + 0.45 * tension } else { 0.0 };
+                        (f64::from(i / 2) + f64::from(duty)) / f64::from(steps)
+                    } else {
+                        // Undo the tension bend to locate the evenly spaced levels in time.
+                        let level = f64::from(i) / f64::from(steps);
+                        let power = 1.0 / f64::from(1.0 + 4.0 * tension.abs());
+                        if tension < 0.0 { 1.0 - (1.0 - level).powf(power) } else { level.powf(power) }
+                    };
+                    let elapsed = f64::from(b.tick - a.tick) * x;
+                    if reversed { f64::from(b.tick) - elapsed } else { f64::from(a.tick) + elapsed }
+                })
+            })
+            .map(move |tick| origin + tick)
+            .filter(move |tick| placed.contains(tick))
     }
 
     /// Whether the clip is straight lines between its points and nothing more.

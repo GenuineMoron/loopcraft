@@ -1589,6 +1589,11 @@ fn tempo_map(project: &Project, song: bool) -> Vec<midi::Tempo> {
         let (start, end) = (clip.start, clip.end().min(MAX_TICK));
         ticks.extend([start, end]);
         ticks.extend(auto.points.iter().filter_map(|pt| start.saturating_add(pt.tick).checked_sub(clip.offset)).filter(|tick| (start..end).contains(tick)));
+        for edge in auto.step_ticks(clip).filter(|tick| *tick < f64::from(end)) {
+            // Sample either side at MIDI resolution, including jumps rounded onto a whole tick by the curve.
+            let tick = edge.floor() as u32;
+            ticks.extend([tick, tick.saturating_add(1)]);
+        }
         let bends = auto.lfo.on || auto.points.windows(2).any(|w| matches!(w, [a, b] if !a.mode.held() && a.value != b.value));
         if bends {
             let step = TEMPO_GRID.max(end.saturating_sub(start) / MAX_TEMPO_READINGS);

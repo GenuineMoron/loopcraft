@@ -3072,6 +3072,7 @@ fn tempo_edges(project: &Project) -> Vec<f64> {
         let (start, offset) = (f64::from(clip.start), f64::from(clip.offset));
         edges.extend([start, f64::from(clip.end())]);
         edges.extend(auto.points.iter().map(|pt| start + f64::from(pt.tick) - offset));
+        edges.extend(auto.step_ticks(clip));
         // A tempo curve that bends between its points (a shape, an LFO) is cut into steps, each close to a straight line.
         if !auto.straight() {
             edges.extend((clip.start..clip.end()).step_by(STEP as usize).take(MAX_TEMPO_STEPS).map(f64::from));
@@ -3133,9 +3134,12 @@ impl TempoMap {
 /// The time the song takes from tick `a` to tick `b` where the tempo is a straight line between
 /// them, in minutes times [`PPQ`].
 fn span_time(project: &Project, a: f64, b: f64) -> f64 {
-    // The tempo at the far end read off the line, not at `b` itself: a clip may end there.
-    let from = f64::from(tempo_after(project, a));
-    let to = (2.0 * f64::from(tempo_after(project, (a + b) / 2.0)) - from).max(1.0);
+    // Read inside the interval so rounding at a fractional step cannot select the adjoining tempo.
+    let quarter = (b - a) * 0.25;
+    let left = f64::from(tempo_after(project, a + quarter));
+    let right = f64::from(tempo_after(project, b - quarter));
+    let half_rise = (right - left) * 0.5;
+    let (from, to) = ((left - half_rise).max(1.0), (right + half_rise).max(1.0));
     // Time is the integral of 1 / tempo: a logarithm along a ramp.
     (b - a) * if (to - from).abs() < 1e-9 { 1.0 / from } else { (to / from).ln() / (to - from) }
 }

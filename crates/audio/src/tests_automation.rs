@@ -39,15 +39,36 @@ fn reversed_steps_play_the_tempo_following_each_jump() {
         let points = vec![AutoPoint { mode, steps: 2, ..AutoPoint::at(0, 170.0 / 512.0) }, AutoPoint::at(24, 50.0 / 512.0)];
         p.automation.push(AutomationClip { target: Target::Tempo, points, ..AutomationClip::default() });
         p.clips.push(clip(0, 0, 24, ClipSource::Automation { index: 0 }));
+        let map = TempoMap::of(&p);
         let first_tick = 60.0 / (f64::from(expected[0]) * f64::from(PPQ));
         assert!((song_secs(&p, 1.0) - first_tick).abs() < 1e-9);
-        assert!((TempoMap::of(&p).secs(&p, 1.0) - first_tick).abs() < 1e-9);
+        assert!((map.secs(&p, 1.0) - first_tick).abs() < 1e-9);
+        let duration: f64 = expected.iter().map(|&bpm| 6.0 * 60.0 / (f64::from(bpm) * f64::from(PPQ))).sum();
+        assert!((song_secs(&p, 24.0) - duration).abs() < 1e-9);
+        assert!((map.secs(&p, 24.0) - duration).abs() < 1e-9);
         let mut renderer = looping(Arc::new(p));
         for (tick, bpm) in [0.0, 6.0, 12.0, 18.0].into_iter().zip(expected) {
             renderer.pos = tick;
             assert_eq!(renderer.block_tempo(), bpm);
         }
     }
+}
+
+#[test]
+fn trimmed_tempo_clip_times_a_fractional_stair_transition() {
+    let mut p = Project::default();
+    // In the reflected stretch, the jump occurs at 20 * (1 - sqrt(0.5)).
+    let points =
+        vec![AutoPoint { mode: CurveMode::ReversedStairs, tension: -0.25, steps: 2, ..AutoPoint::at(0, 170.0 / 512.0) }, AutoPoint::at(20, 50.0 / 512.0)];
+    p.automation.push(AutomationClip { target: Target::Tempo, points, ..AutomationClip::default() });
+    let mut placed = clip(0, 8, 10, ClipSource::Automation { index: 0 });
+    placed.offset = 3;
+    p.clips.push(placed);
+    let before_jump = 20.0 * (1.0 - 0.5_f64.sqrt()) - 3.0;
+    let duration = (before_jump * 0.5 + (10.0 - before_jump)) / f64::from(PPQ);
+    let expected = ticks_to_secs(&p, 8) + duration;
+    assert!((song_secs(&p, 18.0) - expected).abs() < 1e-9);
+    assert!((TempoMap::of(&p).secs(&p, 18.0) - expected).abs() < 1e-9);
 }
 
 /// Two bars of a kick and a bass line through a distortion that sends on to another mixer track,
