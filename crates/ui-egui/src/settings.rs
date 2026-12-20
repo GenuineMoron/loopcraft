@@ -3026,7 +3026,7 @@ mod tests {
 
     #[test]
     fn a_combination_bound_to_nothing_runs_nothing_though_it_holds_a_shortcut() {
-        let dir = sandbox("exact-keys");
+        let dir = sandbox("unbound-keys");
         let ctx = egui::Context::default();
         let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
         let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
