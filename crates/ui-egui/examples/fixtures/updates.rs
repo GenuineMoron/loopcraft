@@ -30,10 +30,10 @@ pub fn handle(harness: &mut Harness<'_, LoopcraftApp>, method: &str, params: &Va
             let check = match params["result"].as_str() {
                 Some("pending") => ScreenCheck::Pending,
                 Some("current") => ScreenCheck::Current,
-                Some("offer" | "package") => ScreenCheck::Available {
-                    release: Release { tag: "v99.0.0".into(), html_url: APP.releases_url(), ..Release::default() },
-                    installs_itself: params["result"] == "offer",
-                },
+                Some("offer" | "package") => {
+                    let release = Release { tag: "v99.0.0".into(), html_url: APP.releases_url(), ..Release::default() };
+                    ScreenCheck::available(release, params["result"] == "offer")
+                }
                 _ => return Some(Err("expected pending, current, offer or package".into())),
             };
             // These checks run with a fresh launcher's choices in the snapshot data root.

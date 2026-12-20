@@ -115,7 +115,7 @@ mod tests {
         use craft::update::Release;
         use craft::update::updater::ScreenCheck;
 
-        let check = ScreenCheck::Available { release: Release { tag: "v99.0.0".into(), ..Release::default() }, installs_itself: true };
+        let check = ScreenCheck::available(Release { tag: "v99.0.0".into(), ..Release::default() }, true);
         let pins = std::env::temp_dir().join(format!("loopcraft-no-pins-{}", std::process::id())).join("versions.json");
         let mut updates = Updates { updater: Updater::scripted_for_tests(&APP, VERSION, check).with_pins_path(pins), show_check: false };
         let mut dialogs = DialogHost::new();
