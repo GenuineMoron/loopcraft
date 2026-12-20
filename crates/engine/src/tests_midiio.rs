@@ -175,6 +175,29 @@ fn bend_of(p: &Project, channel: usize) -> Option<Vec<(u32, f32)>> {
 }
 
 #[test]
+fn reset_all_controllers_brings_the_imported_pitch_back_to_centre() {
+    let dir = folder("bend-reset");
+    let file = Smf {
+        ppq: 96,
+        tracks: vec![Track {
+            notes: vec![note(0, 96, 60, 100, 0), note(96, 96, 62, 100, 0), note(288, 96, 64, 100, 0)],
+            changes: vec![set(96, 0, What::Bend, 8191), set(192, 0, What::Control(121), 0)],
+            ..Track::default()
+        }],
+        ..Smf::default()
+    };
+    let path = saved(&dir, "reset.mid", &file);
+    let mut s = Session::default();
+    let out = run(&mut s, "file.importMidi", json!({"path": path}));
+    let lead = out["channels"][0].as_u64().unwrap() as usize;
+    // Full up in the default range of two semitones, then back to 0 at the reset.
+    assert_eq!(bend_of(&s.project, lead), Some(vec![(0, 0.0), (96, 2.0), (192, 0.0)]));
+    // What else it resets (modulation, expression, pressure) is still counted.
+    assert_eq!(out["dropped"]["other controllers"], json!(1), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn the_pitch_wheel_becomes_a_curve_on_the_channel_pitch_in_the_bend_range_the_file_sets() {
     let dir = folder("bend");
     let wheel = |tick, channel, value| set(tick, channel, What::Bend, value);

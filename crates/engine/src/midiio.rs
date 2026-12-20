@@ -434,7 +434,7 @@ fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
 /// Whether a change is a pitch-wheel event: a move, or a parameter choice or data entry (which
 /// set the bend range).
 fn is_wheel(what: What) -> bool {
-    matches!(what, What::Bend | What::Control(RPN | RPN_FINE | NRPN | NRPN_FINE | DATA_ENTRY | DATA_ENTRY_FINE))
+    matches!(what, What::Bend | What::Control(RPN | RPN_FINE | NRPN | NRPN_FINE | DATA_ENTRY | DATA_ENTRY_FINE | RESET_ALL))
 }
 
 fn read_midi_bytes(path: &str) -> Result<Vec<u8>> {
@@ -616,6 +616,8 @@ const NRPN_FINE: u8 = 98;
 const NRPN: u8 = 99;
 const RPN_FINE: u8 = 100;
 const RPN: u8 = 101;
+/// Reset All Controllers (CC 121): among other things, it centres the wheel and chooses no parameter.
+const RESET_ALL: u8 = 121;
 
 /// Where the wheel `events` of a channel (in the file's order) bend its pitch, in semitones: from
 /// 0 at the start, a point wherever the bend changes (at one tick, the last stands); how many
@@ -638,6 +640,7 @@ fn bends(events: &[WheelEvent]) -> (Vec<(u32, f32)>, usize, usize) {
                 range = if n == DATA_ENTRY { (value, 0) } else { (range.0, value) };
             }
             Wheel::Control(DATA_ENTRY | DATA_ENTRY_FINE, _) => lost += 1,
+            Wheel::Control(RESET_ALL, _) => (wheel, chosen) = (0, (None, None)),
             Wheel::Control(_, _) => chosen = (None, None),
         }
         let range = f32::from(range.0) + f32::from(range.1.min(99)) / 100.0;
@@ -962,6 +965,13 @@ fn setups(track: &midi::Track, source: &[u32], end: u32, controllers: bool, r: &
                 }
                 if controllers {
                     setup.wheel.push((c.tick, source.get(i).copied().unwrap_or(c.tick), Wheel::Control(n, value)));
+                }
+            }
+            // Reset All Controllers centres the wheel; what else it resets is counted.
+            What::Control(RESET_ALL) => {
+                r.lost("other controllers", 1);
+                if controllers {
+                    setup.wheel.push((c.tick, source.get(i).copied().unwrap_or(c.tick), Wheel::Control(RESET_ALL, value)));
                 }
             }
             What::Control(_) => r.lost("other controllers", 1),
