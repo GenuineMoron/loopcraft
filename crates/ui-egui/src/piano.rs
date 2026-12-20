@@ -942,8 +942,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let y_of = |key: f32| grid.top() + (top_key - key) * key_h;
     // A row starts at y_of(key). Keep the fractional scroll offset until we have the pitch.
     let key_of = |y: f32| (top_key - (y - grid.top()) / key_h).ceil().clamp(0.0, 127.0) as u8;
-    // The top row the keyboard can be scrolled to, with rows of this height.
-    let top_row = |top: f32| top.clamp((grid.height() / key_h).min(127.0), 127.0);
+    // The top row the keyboard can be scrolled to, with rows of this height: at the lowest, key 0
+    // is the bottom row.
+    let top_row = |top: f32| top.clamp((grid.height() / key_h).min(128.0) - 1.0, 127.0);
     let note_rect = |n: &Note| {
         let (top, end) = (y_of(f32::from(n.key)), n.start.saturating_add(n.len));
         Rect::from_min_max(pos2(x_of(n.start as f32), top + 1.0), pos2(x_of(end as f32) - 1.0, top + key_h))
@@ -3557,6 +3558,24 @@ mod tests {
         click(&mut h, "piano.view");
         click(&mut h, "piano.view.fit");
         assert!(h.state().piano.px_per_tick > 2.0, "the one bar fills the grid");
+    }
+
+    #[test]
+    fn the_lowest_key_scrolls_into_sight_at_every_key_height() {
+        for row in [*KEY_HEIGHTS.start(), 13.0, *KEY_HEIGHTS.end()] {
+            let mut h = harness();
+            h.state_mut().exec("note.add", json!({"start": 0, "key": 0, "len": 96}));
+            h.state_mut().session.view.piano.key_height = row;
+            // Scrolled as far down as the keyboard goes, the pointer over the grid.
+            h.state_mut().piano.top_key = 0.0;
+            let grid = rect_of(&h, "piano.grid");
+            h.event(egui::Event::PointerMoved(grid.center()));
+            h.run_steps(3);
+            let note = rect_of(&h, "piano.note0");
+            assert!(note.height() >= row - 1.0 && grid.contains_rect(note), "key 0 at rows {row} high: {note:?} in {grid:?}");
+            click_at(&mut h, pos2(grid.left() + 200.0, grid.bottom() - 2.0), Modifiers::NONE);
+            assert_eq!(notes(&h).iter().map(|n| n.2).collect::<Vec<_>>(), [0, 0], "the bottom row is key 0 at rows {row} high");
+        }
     }
 
     #[test]
