@@ -82,7 +82,8 @@ fn relocate(then: &Project, now: &Project, source: &ClipSource) -> Option<ClipSo
 pub use loopcraft_project::MAX_TRACKS;
 const TIME: &str = "start?, end? (ticks; the time selection when omitted)";
 
-pub(crate) const SNAP_PARAMS: &str = "snap (auto|step|halfbeat|beat|bar|none, or null for Main)";
+pub(crate) const SNAP_PARAMS: &str =
+    "snap (auto|sixthstep|quarterstep|thirdstep|halfstep|step|sixthbeat|quarterbeat|thirdbeat|halfbeat|beat|bar|none, or null for Main)";
 
 pub(crate) fn set_snap(local: &mut Option<crate::views::Snap>, p: &Value) -> Result<Value> {
     let snap = p.get("snap").ok_or_else(|| Error::BadParam(SNAP_PARAMS.into()))?;

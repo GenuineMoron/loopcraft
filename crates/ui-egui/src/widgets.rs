@@ -1398,16 +1398,19 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
     label(p, Rect::from_min_max(rect.min + vec2(6.0, 0.0), rect.max - vec2(16.0, 0.0)), shown, size, mix(t::TEXT(), t::KNOB_MARK(), near));
     caret(p, rect.right_center() - vec2(10.0, 0.0), mix(t::TEXT_DIM(), t::ACCENT(), near));
     let mut picked = None;
+    let max_h = (ui.ctx().content_rect().height() - 24.0).max(120.0);
     egui::Popup::menu(&resp).show(|ui| {
-        for (n, name) in options.iter().enumerate() {
-            let item = menu_row(ui, MenuRow::new(*name).mark(Mark::Radio(current == Some(n))), Sense::click());
-            app.register_in(ui, &format!("{id}.{n}"), item.rect);
-            app.focus.entry(&item, name, focus::Menu::Item);
-            if item.clicked() {
-                picked = Some(n);
-                ui.close();
+        egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+            for (n, name) in options.iter().enumerate() {
+                let item = menu_row(ui, MenuRow::new(*name).mark(Mark::Radio(current == Some(n))), Sense::click());
+                app.register_in(ui, &format!("{id}.{n}"), item.rect);
+                app.focus.entry(&item, name, focus::Menu::Item);
+                if item.clicked() {
+                    picked = Some(n);
+                    ui.close();
+                }
             }
-        }
+        });
     });
     picked
 }
