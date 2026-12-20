@@ -267,6 +267,9 @@ impl Chords<'_> {
                 }
                 steps.sort_unstable();
             }
+            // A tone turned over onto one the voicing already holds (a power chord's root onto
+            // its octave) is not struck twice.
+            steps.dedup();
             steps
         };
         Ok(Chords {
@@ -654,6 +657,29 @@ mod tests {
         for (name, written) in PROGRESSIONS {
             assert!(degrees(written).is_some_and(|d| !d.is_empty()), "{name}");
         }
+    }
+
+    #[test]
+    fn an_inverted_chord_never_plays_a_key_twice_at_once() {
+        for (scale, _) in SCALES {
+            for (voicing, _) in VOICINGS {
+                for inversion in 0..=3 {
+                    let harmony = Harmony { scale: scale.to_string(), voicing: voicing.to_string(), inversion, ..Harmony::default() };
+                    let block = chords(&harmony, BAR).unwrap();
+                    let off = riff(&RiffParams { harmony: harmony.clone(), arp: "off".into(), ..RiffParams::default() }, BAR).unwrap();
+                    for made in [block, off] {
+                        let mut struck: Vec<(Tick, u8)> = made.iter().map(|n| (n.start, n.key)).collect();
+                        struck.sort_unstable();
+                        let all = struck.len();
+                        struck.dedup();
+                        assert_eq!(struck.len(), all, "{scale} {voicing} inversion {inversion}: {:?}", keys(&made));
+                    }
+                }
+            }
+        }
+        // A power chord turned over keeps its two tones: the fifth under the octave.
+        let power = Harmony { progression: "1".into(), voicing: "power".into(), inversion: 1, ..Harmony::default() };
+        assert_eq!(keys(&chords(&power, BAR).unwrap()), [67, 72]);
     }
 
     #[test]
