@@ -3720,7 +3720,7 @@ mod tests {
     #[test]
     fn a_part_recorded_at_half_speed_plays_back_in_time_at_the_tempo_it_was_saved_with() {
         let (mut app, dir) = app("half-speed");
-        assert_eq!(app.exec("transport.halfSpeed", json!({})), Some(json!({"on": true})));
+        assert_eq!(app.exec("transport.halfSpeed", json!({})), Some(json!({"on": true, "active": true, "suspended": null})));
         app.exec("transport.record", json!({}));
         app.exec("transport.play", json!({}));
         advance(&mut app, 0);

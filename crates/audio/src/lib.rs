@@ -525,6 +525,8 @@ pub struct Renderer {
     tps: f64,
     /// The playhead jumped: audio clips under it must start mid-way.
     seeked: bool,
+    /// Restart overlapping audio clips at their new speed without moving the playhead.
+    refresh_audio: bool,
     /// Scheduled notes with their placement's song range and original local note-off.
     /// Bounded like the notes waiting to play, so even dense layers never grow it in the callback.
     carried: Vec<(Carried, Placement, f64)>,
@@ -793,6 +795,7 @@ impl Renderer {
             pos: 0.0,
             tps: 0.0,
             seeked: true,
+            refresh_audio: false,
             carried: Vec::with_capacity(MAX_LATER),
             loop_range: None,
             markers: true,
@@ -1275,7 +1278,7 @@ impl Renderer {
             for v in self.voices.iter_mut().filter(|v| v.recorded()) {
                 v.release(true);
             }
-            self.land(self.pos);
+            self.refresh_audio = true;
         }
     }
 
@@ -1813,7 +1816,7 @@ impl Renderer {
             ClipSource::Automation { .. } => {}
             ClipSource::Audio { channel } => {
                 let starts_now = start >= t0 && start < t1;
-                let resumes = self.seeked && start < t0 && end > t0;
+                let resumes = (self.seeked || self.refresh_audio) && start < t0 && end > t0;
                 if (starts_now || resumes)
                     && let Some(ch) = project.channels.iter().position(|c| c.id == channel)
                     && project.channel_audible(ch)
@@ -2015,6 +2018,7 @@ impl Renderer {
         }
         (self.mix.spans, self.mix.slides) = (spans, slides);
         self.seeked = false;
+        self.refresh_audio = false;
     }
 
     /// The time signature in force at `pos`: the song's there in song mode ([`Project::bars`]), the

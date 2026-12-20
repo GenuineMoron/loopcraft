@@ -113,7 +113,7 @@ pub const CORE: &[Command] = &[
     }),
     cmd("transport.halfSpeed", "Half speed", "", "", "on? (toggles when omitted)", |s, p| {
         s.half_speed = flag(p, "on").unwrap_or(!s.half_speed);
-        Ok(json!({"on": s.half_speed}))
+        Ok(json!({"on": s.half_speed, "active": s.half_speed_active(), "suspended": s.half_speed_suspended()}))
     }),
     cmd("options.typingKeyboard", "Typing keyboard to piano", "Options/Typing keyboard to piano", "Ctrl+T", "on? (toggles when omitted)", |s, p| {
         s.typing_keyboard = flag(p, "on").unwrap_or(!s.typing_keyboard);

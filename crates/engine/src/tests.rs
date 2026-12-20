@@ -463,9 +463,16 @@ fn half_speed_plays_slower_but_never_while_audio_is_captured() {
     // Audio takes are cut at the real tempo: armed to record audio in song mode, it plays at full speed.
     run(&mut s, "tools.recordAudio", json!({}));
     run(&mut s, "transport.stop", json!({}));
-    assert!(s.half_speed && !renderer(&s));
+    let state = run(&mut s, "transport.halfSpeed", json!({"on": true}));
+    assert_eq!(state, json!({"on": true, "active": false, "suspended": "Audio recording is armed in Song mode"}));
+    let transport = &s.inspect()["transport"];
+    assert_eq!(transport["half_speed"], state["on"]);
+    assert_eq!(transport["half_speed_active"], renderer(&s));
+    assert_eq!(transport["half_speed_suspended"], state["suspended"]);
+    assert!(!renderer(&s));
     run(&mut s, "transport.record", json!({"on": false}));
-    assert!(renderer(&s));
+    let transport = &s.inspect()["transport"];
+    assert!(renderer(&s) && transport["half_speed_active"] == true && transport["half_speed_suspended"].is_null());
 }
 
 #[test]

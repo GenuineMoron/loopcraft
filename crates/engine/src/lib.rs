@@ -495,7 +495,7 @@ impl Session {
         }
         audioedit::check(self);
         // Audio takes are cut and placed at the real tempo: Record armed to capture audio plays at full speed.
-        let half_speed = self.half_speed && !(self.live.armed && self.record_audio && self.song_mode);
+        let half_speed = self.half_speed_active();
         let (project, bank, mode, metronome) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome);
         let (lead_in, count_bars, recording) = (self.lead_in(), self.record.precount_bars, self.live.armed);
         let start = if self.record.remember_start { self.live.start } else { 0.0 };
@@ -814,6 +814,15 @@ impl Session {
         })
     }
 
+    /// Why a requested half speed is temporarily inactive, if it is.
+    pub fn half_speed_suspended(&self) -> Option<&'static str> {
+        (self.half_speed && self.live.armed && self.record_audio && self.song_mode).then_some("Audio recording is armed in Song mode")
+    }
+
+    fn half_speed_active(&self) -> bool {
+        self.half_speed && self.half_speed_suspended().is_none()
+    }
+
     /// Everything an agent needs to verify its work without a screenshot.
     pub fn inspect(&self) -> Value {
         // Room for the meters and the scope is made here, not while the renderer is held.
@@ -823,7 +832,7 @@ impl Session {
         json!({
             "project": &*self.project,
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert, "inserts": self.inserts()},
-            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.looped(pos).map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "half_speed": self.half_speed, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": loopcraft_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
+            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.looped(pos).map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "half_speed": self.half_speed, "half_speed_active": self.half_speed_active(), "half_speed_suspended": self.half_speed_suspended(), "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": loopcraft_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
             "options": self.options(),
             "controllers": &self.controllers,
             "view": &self.view,
