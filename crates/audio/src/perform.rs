@@ -115,7 +115,13 @@ impl Renderer {
             lane.queued = None;
         }
         if lane.playing.is_some_and(|play| play.clip == clip) {
-            lane.queued = Some(Queued { clip: None, mode: LaunchMode::Gate, at });
+            if lane.queued.is_some_and(|queued| queued.clip.is_some()) {
+                // Another clip waits for its line: the gate clip stops here, where the next block
+                // starts, and that clip still comes.
+                self.end_lane(track, at, Some(0));
+            } else {
+                lane.queued = Some(Queued { clip: None, mode: LaunchMode::Gate, at });
+            }
         }
     }
 
