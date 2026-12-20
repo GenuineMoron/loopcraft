@@ -1446,7 +1446,7 @@ pub(crate) fn points_of(p: &Value) -> Result<Vec<AutoPoint>> {
 }
 
 fn automation_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut AutomationClip> {
-    let i = need(p, "automation")? as usize;
+    let i = need_index(p, "automation")?;
     s.edit().automation.get_mut(i).ok_or_else(|| missing("automation clip", i))
 }
 
@@ -1569,7 +1569,7 @@ fn automation_points(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
     let (tick, value) = (need(p, "tick")?.clamp(0.0, f64::from(MAX_TICK)) as u32, (need(p, "value")? as f32).clamp(0.0, 1.0));
     let slide = flag(p, "slide").unwrap_or(s.view.automation.slide);
-    let automation = need(p, "automation")? as usize;
+    let automation = need_index(p, "automation")?;
     let moving = p.get("index").filter(|v| !v.is_null());
     let start = drag_start(s, "automation.point", p).clone();
     let project = s.edit();
@@ -1619,7 +1619,7 @@ pub(crate) fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn automation_remove_point(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = need(p, "index")? as usize;
+    let i = need_index(p, "index")?;
     let points = &mut automation_mut(s, p)?.points;
     if i >= points.len() {
         return Err(missing("point", i));
@@ -1629,7 +1629,7 @@ fn automation_remove_point(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn automation_remove(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = need(p, "automation")? as usize;
+    let i = need_index(p, "automation")?;
     let project = s.edit();
     if i >= project.automation.len() {
         return Err(missing("automation clip", i));
