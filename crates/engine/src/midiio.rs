@@ -403,13 +403,29 @@ fn load_in_order(path: &str) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
 fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
     let mut smf = midi::read(bytes).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     // The reader passes ticks through 960 PPQ, which merges ticks of a finer file: take each
-    // track's own ticks from the exact reader when it read the same changes.
+    // track's own ticks from the exact reader when it read the same changes. (The reader puts a
+    // stand-in for each polyphonic aftertouch, which the exact reader leaves out: a stand-in takes
+    // the tick of the change before it.)
     let exact = midi::read_legacy(bytes).ok();
     let exact_ticks = |t: usize, track: &midi::Track| -> Option<Vec<u32>> {
-        let theirs = &exact.as_ref()?.tracks.get(t)?.changes;
-        let same =
-            theirs.len() == track.changes.len() && theirs.iter().zip(&track.changes).all(|(a, b)| (a.channel, a.what, a.value) == (b.channel, b.what, b.value));
-        same.then(|| theirs.iter().map(|c| c.tick).collect())
+        let mut theirs = exact.as_ref()?.tracks.get(t)?.changes.iter().peekable();
+        let stand_in = midi::Change { tick: 0, channel: 0, what: What::Control(0), value: 0 };
+        let mut spare = track.changes.len().checked_sub(exact.as_ref()?.tracks.get(t)?.changes.len())?;
+        let mut ticks = Vec::with_capacity(track.changes.len());
+        for c in &track.changes {
+            match theirs.peek() {
+                Some(a) if (a.channel, a.what, a.value) == (c.channel, c.what, c.value) && (spare == 0 || *c != stand_in) => {
+                    ticks.push(a.tick);
+                    theirs.next();
+                }
+                _ if spare > 0 && *c == stand_in => {
+                    spare -= 1;
+                    ticks.push(ticks.last().copied().unwrap_or(0));
+                }
+                _ => return None,
+            }
+        }
+        theirs.next().is_none().then_some(ticks)
     };
     let order =
         (smf.tracks.iter().enumerate()).map(|(t, track)| exact_ticks(t, track).unwrap_or_else(|| track.changes.iter().map(|c| c.tick).collect())).collect();
@@ -1185,7 +1201,10 @@ fn parts((smf, order): (&midi::Smf, &[Vec<u32>]), split: Split, stem: &str, grid
         if chosen {
             feeds.entry(source).or_default().wheel = wheel;
         } else {
-            r.lost("other controllers", bends(&wheel).2);
+            // (Only a pattern's notes leave channels out.)
+            let (_, moves, lost) = bends(&wheel);
+            r.lost("pitch bend a pattern has no place for", moves);
+            r.lost("other controllers", lost);
         }
     }
     // (The tracks came in order, each in order of time: at one tick, the tracks keep theirs.)
