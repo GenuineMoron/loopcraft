@@ -246,7 +246,7 @@ pub fn in_scale(key: u8, root: u8, tones: &[u8]) -> bool {
 
 const MAX_TICK: i64 = loopcraft_project::MAX_TICK as i64;
 /// The coarsest grid or offset a tool takes: 64 quarter notes.
-const MAX_GRID: f64 = 96.0 * 64.0;
+pub const MAX_GRID: f64 = 96.0 * 64.0;
 /// The most notes one command may create.
 pub(crate) const MAX_NEW: usize = 16_384;
 
