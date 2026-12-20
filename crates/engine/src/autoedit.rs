@@ -23,7 +23,9 @@ use loopcraft_project::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, automation_add, cmd, describe, flag, index, missing, no_history, num, parse_target, points_of, set_f32, text, tick};
+use crate::commands::{
+    AutomationSpan, Command, automation_add, cmd, describe, flag, index, missing, no_history, num, parse_target, points_of, set_f32, text, tick,
+};
 use crate::{Error, Result, Session, controllers};
 
 pub use loopcraft_project::MAX_POINTS;
@@ -455,13 +457,16 @@ fn draw(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam("'points' is empty".into()));
     };
     let (from, to, count) = (tick(p, "from").map_or(first, |from| from.min(first)), tick(p, "to").map_or(last, |to| to.max(last)), new.len());
+    let span = AutomationSpan::before(s, "automation.draw", p, clip);
     let at = splice(points_mut(s, clip)?, from, to, new)?;
+    span.resize_placements(s.edit());
     select(s, clip, Vec::new());
     Ok(json!({"index": at, "points": count}))
 }
 
 fn move_points(s: &mut Session, p: &Value) -> Result<Value> {
     let (clip, picked, _) = picked(s, p)?;
+    let span = AutomationSpan::before(s, "automation.movePoints", p, clip);
     let (dtick, dvalue) = (num(p, "dtick").unwrap_or(0.0), num(p, "dvalue").unwrap_or(0.0) as f32);
     let points = points_mut(s, clip)?;
     // The points move as one: no further than its first to the start, or any of them to the floor or the ceiling.
@@ -474,12 +479,14 @@ fn move_points(s: &mut Session, p: &Value) -> Result<Value> {
         pt.tick = u32::try_from(i64::from(pt.tick) + dtick).unwrap_or(0);
         pt.value = (pt.value + dvalue).clamp(0.0, 1.0);
     });
+    span.resize_placements(s.edit());
     select(s, clip, now.clone());
     Ok(json!({"indexes": now}))
 }
 
 fn scale(s: &mut Session, p: &Value) -> Result<Value> {
     let (clip, picked, _) = picked(s, p)?;
+    let span = AutomationSpan::before(s, "automation.scale", p, clip);
     let factor = |key: &str, min: f64, max: f64| num(p, key).unwrap_or(1.0).clamp(min, max);
     let (levels, time, center) = (factor("levels", -16.0, 16.0) as f32, factor("time", 0.0, 64.0), num(p, "center").unwrap_or(0.5).clamp(0.0, 1.0) as f32);
     let points = points_mut(s, clip)?;
@@ -488,6 +495,7 @@ fn scale(s: &mut Session, p: &Value) -> Result<Value> {
         pt.value = (center + (pt.value - center) * levels).clamp(0.0, 1.0);
         pt.tick = origin.saturating_add((f64::from(pt.tick.saturating_sub(origin)) * time).round().min(f64::from(MAX_TICK)) as u32).min(MAX_TICK);
     });
+    span.resize_placements(s.edit());
     select(s, clip, now.clone());
     Ok(json!({"indexes": now}))
 }
@@ -561,7 +569,9 @@ fn paste_points(s: &mut Session, p: &Value) -> Result<Value> {
     let at =
         tick(p, "tick").unwrap_or_else(|| s.project.automation.get(clip).map_or(0, |a| a.end().saturating_add(if a.points.is_empty() { 0 } else { STEP })));
     let new: Vec<AutoPoint> = copied.iter().map(|pt| AutoPoint { tick: at.saturating_add(pt.tick).min(MAX_TICK), ..*pt }).collect();
+    let before = AutomationSpan::before(s, "automation.pastePoints", p, clip);
     let first = splice(points_mut(s, clip)?, at, at.saturating_add(span), new)?;
+    before.resize_placements(s.edit());
     let now: Vec<usize> = (first..first + copied.len()).collect();
     select(s, clip, now.clone());
     Ok(json!({"indexes": now}))
@@ -939,6 +949,29 @@ mod tests {
         assert_eq!(ticks(&s), [0, 72, 96, 144]);
         run(&mut s, "automation.point", json!({"automation": 0, "index": 3, "tick": 200, "value": 0.4}));
         assert_eq!(ticks(&s), [0, 72, 96, 200]);
+    }
+
+    #[test]
+    fn editing_the_curve_end_resizes_only_full_length_placements() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [768, 0.8], [1536, 0.4]]));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 2000, "len": 512}));
+        run(&mut s, "automation.copyPoints", json!({"automation": 0, "index": 2}));
+        let before = s.project.clone();
+        for (command, params, end) in [
+            ("automation.movePoints", json!({"automation": 0, "dtick": 384}), 1920),
+            ("automation.pastePoints", json!({"automation": 0}), 1536 + STEP),
+            ("automation.scale", json!({"automation": 0, "time": 2.0}), 3072),
+            ("automation.draw", json!({"automation": 0, "points": [[1920, 0.7]]}), 1920),
+            ("automation.scale", json!({"automation": 0, "time": 0.125}), 192),
+        ] {
+            run(&mut s, command, params);
+            assert_eq!(s.project.automation[0].end(), end, "{command}");
+            assert_eq!(s.project.clips[0].len, end.max(384), "{command}");
+            assert_eq!(s.project.clips[1].len, 512, "{command}");
+            run(&mut s, "edit.undo", json!({}));
+            assert_eq!(s.project, before, "{command}");
+        }
     }
 
     #[test]
