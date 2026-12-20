@@ -99,7 +99,7 @@ pub enum PlayMode {
 pub enum LeadIn {
     #[default]
     None,
-    /// One bar of metronome clicks at the tempo.
+    /// [`Renderer::count_bars`] bars of metronome clicks at the tempo.
     Count,
     /// Whatever the player does first: see [`Renderer::go`].
     Input,
@@ -592,6 +592,8 @@ pub struct Renderer {
     clicks: Vec<(usize, f32, f32)>,
     /// The lead-in [`Renderer::play`] starts with.
     pub lead_in: LeadIn,
+    /// How many bars a count-in ([`LeadIn::Count`]) clicks; 0 counts as 1.
+    pub count_bars: u32,
     /// The tick [`Renderer::stop`] goes back to outside a performance: 0 unless a start
     /// position is remembered.
     pub start: f64,
@@ -605,7 +607,7 @@ pub struct Renderer {
     pub stopped_at: Option<f64>,
     /// First departure and latest landing since the recording frontend read the playhead.
     recording_move: Option<RecordingMove>,
-    /// The lead-in in progress: the ticks of the count bar still to come, infinite while waiting
+    /// The lead-in in progress: the ticks of the count bars still to come, infinite while waiting
     /// for [`Renderer::go`].
     lead: Option<f64>,
     /// A file being auditioned from the browser, and how far into it we are (in its frames).
@@ -817,6 +819,7 @@ impl Renderer {
             metronome: false,
             clicks: Vec::with_capacity(MAX_CLICKS),
             lead_in: LeadIn::None,
+            count_bars: 1,
             start: 0.0,
             recording: false,
             recording_start: None,
@@ -1037,7 +1040,7 @@ impl Renderer {
         self.ended_tempo = None;
         self.lead = match self.lead_in {
             LeadIn::None => None,
-            LeadIn::Count => Some(f64::from(self.metre(self.pos).len)),
+            LeadIn::Count => Some(f64::from(self.metre(self.pos).len) * f64::from(self.count_bars.max(1))),
             LeadIn::Input => Some(f64::INFINITY),
         };
     }
@@ -1125,13 +1128,19 @@ impl Renderer {
 
     /// Starts a held note (keyboard, piano-roll preview); ends with [`Renderer::note_off`].
     pub fn note_on(&mut self, channel: usize, key: u8, vel: f32) {
+        self.hold_note(channel, key, vel, key);
+    }
+
+    /// As [`Renderer::note_on`], let go by `hold` instead of its key: [`Renderer::note_off`] with
+    /// `hold` ends it, and leaves alone a note of the same key held by another.
+    pub fn hold_note(&mut self, channel: usize, key: u8, vel: f32, hold: u8) {
         let (project, tps) = (self.project.clone(), self.ticks_per_sample(self.block_tempo()));
         self.chord.clear();
         let note = Played { key, vel, pan: 0.0, fine: 0.0, cutoff: 0.0, resonance: 0.0, release: 0.0, len: f64::INFINITY, seed: u32::from(key), porta: false };
         if let Some(ch) = project.channels.get(channel) {
             self.events.clear();
             channel::expand(&project.channels, channel, &note, &self.chord, &mut self.events);
-            self.play_events(&project.channels, note.seed, 0, tps, Some((ch.id, key)));
+            self.play_events(&project.channels, note.seed, 0, tps, Some((ch.id, hold)));
         }
     }
 
@@ -2005,12 +2014,13 @@ impl Renderer {
         if left.is_infinite() {
             return frames;
         }
-        // The count is a bar like the one the song starts in, clicked from its first beat.
+        // Count on a timeline ending at tick zero. Reuse the block end as the next
+        // block's start so a beat at their boundary belongs to exactly one block.
         let count = Section { tick: 0, ..self.metre(self.pos) };
-        let (n, at) = (((left / tps).ceil() as usize).min(frames), f64::from(count.len) - left);
-        self.click(at, at + left.min(n as f64 * tps), 0, tps, Some(count));
-        let left = left - n as f64 * tps;
-        self.lead = (left > 0.0).then_some(left);
+        let n = ((left / tps).ceil() as usize).min(frames);
+        let remaining = (left - n as f64 * tps).max(0.0);
+        self.click(-left, -remaining, 0, tps, Some(count));
+        self.lead = (remaining > 0.0).then_some(remaining);
         n
     }
 
@@ -2071,15 +2081,27 @@ impl Renderer {
             self.anchor();
             // A marker that acts, or a jump that waits, cuts the stretch short where it lies.
             let stop = self.next_stop(end);
-            let end = stop.map_or(end, |(at, _)| Some(end.map_or(at, |end| end.min(at))));
-            let left = end.map_or(usize::MAX, |e| (((e - self.pos) / tps).ceil() as usize).max(1));
+            let stretch_end = stop.map_or(end, |(at, _)| Some(end.map_or(at, |end| end.min(at))));
+            let left = stretch_end.map_or(usize::MAX, |e| (((e - self.pos) / tps).ceil() as usize).max(1));
             let n = (frames - frame).min(left);
             let t1 = self.pos + n as f64 * tps;
+            // The stretch's last frame can run past its end: what lies there belongs to after the wrap.
+            let until = stretch_end.map_or(t1, |e| t1.min(e));
             if self.metronome {
-                self.click(self.pos, t1, frame, tps, None);
+                // A recording marker or a deferred jump plays through the frame that crosses it.
+                let plays_through = match stop {
+                    Some((at, Some(i))) if at < t1 => match self.project.markers[i].kind {
+                        MarkerKind::Record => true,
+                        MarkerKind::Jump => self.project.jumps.next(&self.bars, at) > at,
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                let click_end = if plays_through { end.map_or(t1, |e| t1.min(e)) } else { until };
+                self.click(self.pos, click_end, frame, tps, None);
             }
             // While performing, the stretch is cut where a lane switches, for the switch to fall there.
-            let (until, mut at) = (end.map_or(t1, |e| t1.min(e)), self.pos);
+            let mut at = self.pos;
             loop {
                 let line = if self.performing() { self.switch(at, frame + ((at - self.pos) / tps) as usize) } else { None };
                 let to = line.map_or(until, |line| line.min(until));
