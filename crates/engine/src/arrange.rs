@@ -930,6 +930,9 @@ fn signature_time(s: &mut Session, p: &Value) -> Result<Value> {
     let project = s.edit();
     let bars = project.bars();
     let start = bars.round(from);
+    if start > MAX_TICK {
+        return Err(Error::BadParam("the first selected bar starts beyond the timeline limit".into()));
+    }
     let before = *bars.at(start);
     let signature = |m: &Marker| m.kind == MarkerKind::Signature;
     // The changes after the range wait aside, so that no bar map without its end settles them.
@@ -942,6 +945,9 @@ fn signature_time(s: &mut Session, p: &Value) -> Result<Value> {
     let there = *bars.at(start);
     // At least a bar long, however short the selection.
     let end = bars.round(to).max(bars.ceil(start + 1));
+    if end > MAX_TICK {
+        return Err(Error::BadParam("the last selected bar ends beyond the timeline limit".into()));
+    }
     // A change of signature from there on is in force after the range already.
     let changed = later.iter().any(|m| m.tick <= end);
     if !changed && (there.beats, there.unit) != (before.beats, before.unit) {
@@ -952,7 +958,11 @@ fn signature_time(s: &mut Session, p: &Value) -> Result<Value> {
         )?;
     }
     project.markers.extend(later);
+    let marker_count = project.markers.len();
     project.settle_signatures();
+    if project.markers.len() < marker_count {
+        return Err(Error::BadParam("the selected signature would merge later signature changes onto one bar line".into()));
+    }
     Ok(json!({"start": start, "end": end, "numerator": there.beats, "denominator": there.unit}))
 }
 
@@ -1860,6 +1870,22 @@ mod tests {
         // A file with a change off the bar line is repaired on the way in.
         let mut damaged = Project { markers: vec![Marker::signature(100, 3, 4), Marker::signature(100, 9, 5)], ..Project::default() };
         assert_eq!((damaged.sanitise().len(), damaged.markers.as_slice()), (1, &[Marker { name: "9/5".into(), ..Marker::signature(384, 9, 4) }][..]));
+    }
+
+    #[test]
+    fn a_signature_selection_rejects_colliding_changes_and_out_of_bounds_bars() {
+        let mut s = Session::default();
+        for (tick, name) in [(768, "3/4"), (2208, "1/4"), (2304, "7/8")] {
+            run(&mut s, "marker.signature", json!({"tick": tick, "name": name}));
+        }
+        let original = s.project.clone();
+        assert!(matches!(s.execute("playlist.timeSignature", &json!({"start": 1056, "end": 1920, "name": "4/4"})), Err(Error::BadParam(_))));
+        assert_eq!(s.project, original);
+
+        let mut s = Session::default();
+        let original = s.project.clone();
+        assert!(matches!(s.execute("playlist.timeSignature", &json!({"start": 2147483520, "end": MAX_TICK, "name": "3/4"})), Err(Error::BadParam(_))));
+        assert_eq!(s.project, original);
     }
 
     #[test]
