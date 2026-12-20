@@ -135,20 +135,24 @@ impl AutoPoint {
     /// of the time between them has passed. It starts at 0 in every mode, and but for the pulse
     /// never falls.
     pub fn shape(&self, x: f32) -> f32 {
-        self.interpolate(0.0, 1.0, f64::from(x), 1.0 - f64::from(x), 1.0)
+        self.interpolate(0.0, 1.0, f64::from(x), 1.0 - f64::from(x), 1.0, false)
     }
 
     /// Sample this stretch at a playback or drawing position between its points.
     pub fn level_at(&self, next: &Self, tick: f64) -> f32 {
-        let start = f64::from(self.tick);
-        let end = f64::from(next.tick);
-        self.interpolate(self.value, next.value, tick - start, end - tick, (end - start).max(1.0))
+        self.level(next, tick, false)
     }
 
-    fn interpolate(&self, from: f32, to: f32, elapsed: f64, remaining: f64, span: f64) -> f32 {
+    fn level(&self, next: &Self, tick: f64, following: bool) -> f32 {
+        let start = f64::from(self.tick);
+        let end = f64::from(next.tick);
+        self.interpolate(self.value, next.value, tick - start, end - tick, (end - start).max(1.0), following)
+    }
+
+    fn interpolate(&self, from: f32, to: f32, elapsed: f64, remaining: f64, span: f64, following: bool) -> f32 {
         // Measure from the original start before rounding to f32, even when playing backwards.
         let reversed = matches!(self.mode, CurveMode::ReversedHold | CurveMode::ReversedStairs | CurveMode::ReversedPulse);
-        if reversed && elapsed == 0.0 {
+        if reversed && elapsed == 0.0 && !following {
             return from;
         }
         let x = ((if reversed { remaining } else { elapsed }) / span) as f32;
@@ -167,8 +171,15 @@ impl AutoPoint {
             CurveMode::Hold | CurveMode::ReversedHold => 0.0,
             CurveMode::Smooth => (bent * bent * (3.0 - 2.0 * bent)).min(1.0),
             CurveMode::HalfSine => 0.5 - 0.5 * (std::f32::consts::PI * bent).cos(),
+            // Going backwards, the following interval is the one below an exact step boundary.
+            CurveMode::ReversedStairs if following => ((bent * steps).ceil() - 1.0).max(0.0) / steps,
             CurveMode::Stairs | CurveMode::ReversedStairs => (bent * steps).floor() / steps,
-            CurveMode::Pulse | CurveMode::ReversedPulse => f32::from(u8::from((x * steps).fract() >= 0.5 + 0.45 * tension)),
+            CurveMode::Pulse | CurveMode::ReversedPulse => {
+                let phase = (x * steps).fract();
+                let duty = 0.5 + 0.45 * tension;
+                let high = if reversed && following { phase == 0.0 || phase > duty } else { phase >= duty };
+                f32::from(u8::from(high))
+            }
         };
         let (start, end) = if reversed { (to, from) } else { (from, to) };
         start + (end - start) * progress
@@ -318,18 +329,27 @@ impl AutomationClip {
     /// are found by halving (they are sorted by tick), so a dense curve costs little more to read
     /// than a sparse one.
     pub fn curve_at(&self, tick: f64) -> Option<f32> {
+        self.curve_level(tick, false)
+    }
+
+    fn curve_level(&self, tick: f64, following: bool) -> Option<f32> {
         let after = self.points.partition_point(|p| f64::from(p.tick) <= tick);
         let Some((a, before)) = self.points.get(..after)?.split_last() else { return self.points.first().map(|p| p.value) };
-        if tick == f64::from(a.tick) {
+        if !following && tick == f64::from(a.tick) {
             return Some(before.iter().rev().take_while(|p| p.tick == a.tick).find(|p| p.exact).unwrap_or(a).value);
         }
-        Some(self.points.get(after).map_or(a.value, |b| a.level_at(b, tick)))
+        Some(self.points.get(after).map_or(a.value, |b| a.level(b, tick, following)))
     }
 
     /// What the clip sets its target to at `tick`: the drawn curve with the LFO on it. `tempo` is
     /// the stored one, which times an LFO that runs by the clock.
     pub fn value_at(&self, tick: f64, tempo: f32) -> Option<f32> {
         self.curve_at(tick).map(|level| self.lfo.apply(level, tick, tempo))
+    }
+
+    /// The value governing the interval immediately after `tick`, including at a jump.
+    pub fn value_after(&self, tick: f64, tempo: f32) -> Option<f32> {
+        self.curve_level(tick, true).map(|level| self.lfo.apply(level, tick, tempo))
     }
 
     /// Whether the clip is straight lines between its points and nothing more.

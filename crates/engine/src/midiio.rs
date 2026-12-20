@@ -1558,7 +1558,7 @@ fn dialog(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---- export ----
 
-/// The tempo at song position `pos`, as playback has it: the stored one unless a tempo clip plays there.
+/// The exact tempo at song position `pos`: the stored one unless a tempo clip plays there.
 pub fn tempo_at(project: &Project, pos: f64) -> f64 {
     let playing = tempo_clips(project).filter_map(|(clip, auto)| {
         let (start, end) = (f64::from(clip.start), f64::from(clip.end()));
@@ -1654,8 +1654,8 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
             for (i, n) in written.iter().enumerate() {
                 let at = if expand {
                     // The channel's time shift is in milliseconds: so many ticks at the tempo there.
-                    let tempo = if song { tempo_at(project, (shift + i64::from(n.start)) as f64) } else { f64::from(project.tempo) };
-                    channel::start(live, n.start, swing, tempo * f64::from(PPQ) / 60_000.0)
+                    let tempo = if song { loopcraft_audio::tempo_after(project, (shift + i64::from(n.start)) as f64) } else { project.tempo };
+                    channel::start(live, n.start, swing, f64::from(tempo) * f64::from(PPQ) / 60_000.0)
                 } else {
                     f64::from(n.start)
                 };

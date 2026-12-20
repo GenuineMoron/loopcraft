@@ -95,13 +95,31 @@ fn reversed_hold_exports_the_tempo_inside_the_stretch() {
     run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
     run(&mut s, "playlist.addClip", json!({"automation": 0, "track": 0, "start": 0, "len": 12}));
     run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+    run(&mut s, "note.add", json!({"channel": 0, "start": 0, "key": 60}));
+    run(&mut s, "channel.settings", json!({"channel": 0, "offset": 50}));
+    run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 1, "start": 0, "len": 24}));
     let dir = folder("reversed-hold");
     let path = dir.join("hold.mid");
-    run(&mut s, "file.exportMidi", json!({"path": path, "what": "song"}));
+    run(&mut s, "file.exportMidi", json!({"path": path, "what": "song", "expand": true}));
     let smf = midi::read(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!((smf.tempos[0].tick, smf.tempos[0].bpm), (0, 60.0));
     assert_eq!(smf.tempos[1].tick, 12);
+    assert_eq!(smf.tracks.iter().flat_map(|t| t.notes.iter().map(|n| n.start)).collect::<Vec<_>>(), [5]);
     assert!((loopcraft_audio::song_secs(&s.project, 12.0) - 0.125).abs() < 1e-9);
+}
+
+#[test]
+fn reversed_pulse_exports_the_tempo_after_the_opening_point() {
+    let mut s = Session::default();
+    run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 50.0 / 512.0], [24, 170.0 / 512.0]]}));
+    run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "pulse", "steps": 2}));
+    run(&mut s, "playlist.addClip", json!({"automation": 0, "track": 0, "start": 0, "len": 24}));
+    run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+    let path = folder("reversed-pulse").join("pulse.mid");
+    run(&mut s, "file.exportMidi", json!({"path": path, "what": "song"}));
+    let smf = midi::read(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(smf.tempos[0].tick, 0);
+    assert!((smf.tempos[0].bpm - 180.0).abs() < 0.001);
 }
 
 #[test]

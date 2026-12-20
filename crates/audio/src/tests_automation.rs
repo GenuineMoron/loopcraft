@@ -32,6 +32,24 @@ fn reversed_hold_times_the_whole_interval_at_its_held_tempo() {
     }
 }
 
+#[test]
+fn reversed_steps_play_the_tempo_following_each_jump() {
+    for (mode, expected) in [(CurveMode::ReversedPulse, [180.0, 60.0, 180.0, 60.0]), (CurveMode::ReversedStairs, [120.0, 120.0, 60.0, 60.0])] {
+        let mut p = Project::default();
+        let points = vec![AutoPoint { mode, steps: 2, ..AutoPoint::at(0, 170.0 / 512.0) }, AutoPoint::at(24, 50.0 / 512.0)];
+        p.automation.push(AutomationClip { target: Target::Tempo, points, ..AutomationClip::default() });
+        p.clips.push(clip(0, 0, 24, ClipSource::Automation { index: 0 }));
+        let first_tick = 60.0 / (f64::from(expected[0]) * f64::from(PPQ));
+        assert!((song_secs(&p, 1.0) - first_tick).abs() < 1e-9);
+        assert!((TempoMap::of(&p).secs(&p, 1.0) - first_tick).abs() < 1e-9);
+        let mut renderer = looping(Arc::new(p));
+        for (tick, bpm) in [0.0, 6.0, 12.0, 18.0].into_iter().zip(expected) {
+            renderer.pos = tick;
+            assert_eq!(renderer.block_tempo(), bpm);
+        }
+    }
+}
+
 /// Two bars of a kick and a bass line through a distortion that sends on to another mixer track,
 /// with a clip for a bar from the second beat on each of the newer targets, every shape and two LFOs.
 fn song() -> Project {

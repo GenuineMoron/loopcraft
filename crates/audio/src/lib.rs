@@ -3042,9 +3042,8 @@ fn automation_of(project: &Project, pos: f64, of: impl Fn(&Target) -> bool) -> i
         let (start, end) = (f64::from(clip.start), f64::from(clip.end()));
         let auto = project.automation.get(index).filter(|auto| pos >= start && pos < end && of(&auto.target))?;
         let tick = pos - start + f64::from(clip.offset);
-        // Tempo governs the following interval. Move inside it in clip time so even a large trim offset keeps the distinction.
-        let tick = if auto.target == Target::Tempo { tick.next_up() } else { tick };
-        Some((&auto.target, auto.value_at(tick, project.tempo)?))
+        let value = if auto.target == Target::Tempo { auto.value_after(tick, project.tempo) } else { auto.value_at(tick, project.tempo) };
+        Some((&auto.target, value?))
     })
 }
 
