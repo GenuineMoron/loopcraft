@@ -828,6 +828,8 @@ impl DockPanels<Panel> for Bodies<'_> {
             // The two editor tabs share one row with the editing tools. Keep a majority of the
             // line for the tools even when a project gives a channel or arrangement a long name.
             Some(Panel::PianoRoll | Panel::Playlist) => HeaderPlace::end_capped(0.6),
+            // Let the title shorten before the channel filter reaches the panel menu.
+            Some(Panel::Rack) => HeaderPlace::end_capped(TOOLS_SHARE),
             _ => HeaderPlace::end(TOOLS_SHARE),
         }
     }

@@ -137,6 +137,22 @@ fn toolbar_edit_hints_survive_focus_in_a_text_field() {
 }
 
 #[test]
+fn a_coarse_tempo_step_preserves_the_fraction_set_by_a_fine_step() {
+    let mut rig = rig();
+    rig.send("ui.focus", json!({"id": "transport.tempo"}));
+    let tempo = |rig: &Rig| rig.app().session.project.tempo;
+    let start = tempo(&rig);
+    press(&mut rig, Modifiers::ALT, Key::ArrowUp);
+    let fine = tempo(&rig);
+    press(&mut rig, Modifiers::SHIFT, Key::ArrowUp);
+    let coarse = tempo(&rig);
+    assert!(fine > start && fine - start < 1.0);
+    assert!(coarse - fine > 1.0 && (coarse.fract() - fine.fract()).abs() < 0.001);
+    press(&mut rig, Modifiers::SHIFT, Key::ArrowDown);
+    assert!((tempo(&rig) - fine).abs() < 0.001);
+}
+
+#[test]
 fn tab_reaches_master_pitch_and_its_range_keys_keep_focus_on_the_dial() {
     let mut rig = rig();
     let pitch = |rig: &Rig| rig.app().session.project.master_pitch;

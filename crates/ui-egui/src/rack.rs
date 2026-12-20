@@ -262,6 +262,18 @@ fn apply(app: &mut LoopcraftApp, ui: &Ui, acts: Vec<Act>) {
 /// The rack's tools in its group header: the group filter, the swing, the pattern length and the graph editor's
 /// switch.
 pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
+    // The dock aligns each wrapped line at its end. Give all four controls the same
+    // origin for that measurement, including the small dial.
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(DialSize::Small);
+        },
+        |ui| header_tools(app, ui),
+    );
+}
+
+fn header_tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let pattern = app.session.pattern;
     let groups = steps::groups(&project);
@@ -293,27 +305,19 @@ pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
         acts.push(Act::Run("channel.filter", group));
     }
 
-    let swing = with_env(
-        ui,
-        |overrides| {
-            overrides.values.set(DialSize::Small);
-        },
-        |ui| {
-            let reading = widgets::percent(project.swing);
-            AngleDial::new(Bind::given(f64::from(project.swing)).reset(0.0))
-                .label("Swing")
-                .range(0.0..=1.0)
-                .step(0.001)
-                .key_step(0.01)
-                .drag(DialDrag::Relative)
-                .sweep(135.0)
-                .fill(DialFill::FromStart)
-                .tooltip(format!("Swing: {reading}. Delay every second step"))
-                .value_text(reading)
-                .automation_key("rack.swing")
-                .show(ui)
-        },
-    );
+    let reading = widgets::percent(project.swing);
+    let swing = AngleDial::new(Bind::given(f64::from(project.swing)).reset(0.0))
+        .label("Swing")
+        .range(0.0..=1.0)
+        .step(0.001)
+        .key_step(0.01)
+        .drag(DialDrag::Relative)
+        .sweep(135.0)
+        .fill(DialFill::FromStart)
+        .tooltip(format!("Swing: {reading}. Delay every second step"))
+        .value_text(reading)
+        .automation_key("rack.swing")
+        .show(ui);
     for (amount, key) in gesture::steps(&swing.events, "rack.swing") {
         acts.push(Act::Run("transport.swing", json!({"amount": amount, "drag": key})));
     }
@@ -1160,6 +1164,43 @@ mod tests {
         s.execute("channel.settings", &json!({"channel": 0, "echoes": 0, "arp": "up", "arp_rate": "2 steps", "arp_gate": 0.25})).unwrap();
         s.execute("note.set", &json!({"channel": 0, "index": 0, "len": 96})).unwrap();
         assert!(sounding(&s, 2.0) == [ids[0]] && sounding(&s, 50.0) == [ids[0]] && sounding(&s, 97.0).is_empty());
+    }
+
+    #[test]
+    fn a_narrow_docked_rack_keeps_every_header_control_reachable() {
+        let check = |rig: &mut Rig| {
+            let keys = ["rack.filter", "rack.swing", "rack.length", "rack.graph"];
+            let tree = rig.tree();
+            for (i, key) in keys.iter().enumerate() {
+                let rect = rig.rect(key);
+                assert!(
+                    rect.is_positive() && tree.find_key(key).into_iter().any(|node| !tree.clipped(node)),
+                    "{key} at {rect:?} is clipped in {:?}",
+                    rig.rect("panel.channelRack")
+                );
+                for other in &keys[..i] {
+                    assert!(!rect.intersects(rig.rect(other)), "{key} covers {other}");
+                }
+            }
+            // A pointer over the filter must open the list even when Swing ends its line.
+            rig.click_at(rig.rect("rack.filter").center(), json!({}));
+            assert!(rig.has("rack.filter.1"));
+        };
+
+        let mut demo = Session::default();
+        demo.execute("file.openDemo", &json!({})).unwrap();
+        crate::rig::tiled(&mut demo);
+        let mut desk = Rig::sized(demo, 1.0 / 60.0, egui::vec2(1600.0, 900.0), 1.0, crate::LoopcraftApp::with_custom_chrome);
+        desk.run("view.browser", json!({"open": true}));
+        let before = desk.rect("panel.channelRack");
+        desk.send("ui.drag", json!({"from": crate::browser::DIVIDER_KEY, "to": [1200, 410], "steps": 8}));
+        assert!(desk.rect("panel.channelRack").width() < before.width());
+        check(&mut desk);
+
+        let mut session = Session::default();
+        crate::rig::tiled(&mut session);
+        let mut small = Rig::sized(session, 1.0 / 60.0, egui::vec2(480.0, 320.0), 1.0, |app| app);
+        check(&mut small);
     }
 
     #[test]

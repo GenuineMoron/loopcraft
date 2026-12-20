@@ -257,6 +257,7 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
     let out = NumberField::named("Tempo", Bind::<f64>::given(bpm))
         .range(f64::from(low)..=f64::from(high))
         .step(1.0)
+        .step_keeps_decimals()
         .scrub_step(0.5)
         .scrub_axis(Axis::Y)
         .pointer_modifiers(DragModifiers::new(Some(DragModifier::Shift), None))

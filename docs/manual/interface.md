@@ -253,16 +253,15 @@ In a menu:
 On the bar itself <kbd>←</kbd> and <kbd>→</kbd> go from title to title, and <kbd>↓</kbd>,
 <kbd>Enter</kbd> or <kbd>Space</kbd> opens the menu.
 
-On a scroll bar, the tempo or a line on a sample's waveform, the arrow keys change
-the value instead of moving on:
+With **Tempo** focused, press <kbd>↑</kbd> or <kbd>↓</kbd> to change the tempo by one BPM.
+With a sample handle focused, use the arrows to move it by one hundredth of the waveform.
+For either control, hold <kbd>Alt</kbd> for a tenth of a step or <kbd>Shift</kbd> for ten steps.
+On a sample handle, <kbd>Home</kbd> and <kbd>End</kbd> move to the limits and
+<kbd>Delete</kbd> restores its default position.
 
-| Key | Change |
-|---|---|
-| <kbd>↑</kbd> <kbd>→</kbd> / <kbd>↓</kbd> <kbd>←</kbd> | One step up or down: a hundredth of the travel, or one BPM |
-| <kbd>Shift</kbd>+arrow | A fine step, a tenth of that |
-| <kbd>Ctrl</kbd>+arrow | A coarse step, ten times that |
-| <kbd>Home</kbd>, <kbd>End</kbd> | The lowest and highest value |
-| <kbd>Delete</kbd> | The default value (what a double-click gives) |
+Drag a scroll bar to move through a long list or across mixer strips. With focus inside a
+scrolling area, use <kbd>Page Up</kbd>, <kbd>Page Down</kbd>, <kbd>Home</kbd> or <kbd>End</kbd>
+when the focused control leaves those keys available.
 
 <kbd>F6</kbd> alone is the channel rack's shortcut. Take it off that command in **Options ▸
 Keyboard shortcuts** and <kbd>F6</kbd> and <kbd>Shift</kbd>+<kbd>F6</kbd> move between panels too.

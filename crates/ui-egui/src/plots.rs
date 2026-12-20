@@ -619,6 +619,34 @@ fn slice_marks(slices: &[(usize, usize)], frames: usize) -> Vec<f64> {
     slices.iter().skip(1).map(|(from, _)| *from as f64 / frames.max(1) as f64).collect()
 }
 
+/// A trim key on the fitted sample strip edits the sampler once and leaves the neighbouring handle alone.
+#[test]
+fn a_sampler_trim_key_edits_the_focused_handle_in_one_undo_step() {
+    let mut session = loopcraft_engine::Session::default();
+    session.add_sample("tone", AudioBuffer { sample_rate: 8000, channels: vec![vec![0.25; 8000]] });
+    session.execute("channel.add", &json!({"kind": "sampler", "sample": "tone", "at": 0})).unwrap();
+    let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+    rig.run("view.channelRack", json!({"open": true}));
+    rig.click("rack.0.name");
+    rig.run("channel.param", json!({"channel": 0, "param": "start", "value": 0.2}));
+    let grip = "plugin.Channel(0).wave.start";
+    rig.send("ui.focus", json!({"id": grip}));
+    assert_eq!(rig.focused().as_deref(), Some(grip));
+    let before = rig.app().session.project.clone();
+    let steps = rig.app().session.history().0.len();
+    rig.key("ArrowRight");
+    let after = rig.app().session.project.clone();
+    assert_eq!(rig.focused().as_deref(), Some(grip));
+    let (old, new) = (&before.channels[0].plugin, &after.channels[0].plugin);
+    assert!(new.get(sampler::START) > old.get(sampler::START));
+    assert_eq!(new.get(sampler::END), old.get(sampler::END));
+    assert_eq!(rig.app().session.history().0.len(), steps + 1);
+    rig.send("ui.key", json!({"key": "Z", "ctrl": true}));
+    assert_eq!(rig.app().session.project, before);
+    rig.send("ui.key", json!({"key": "Z", "ctrl": true, "shift": true}));
+    assert_eq!(rig.app().session.project, after);
+}
+
 #[test]
 fn the_wheel_turns_only_the_hovered_equalizer_band_without_a_click() {
     let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
