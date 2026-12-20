@@ -288,6 +288,95 @@ fn the_pitch_wheel_becomes_a_curve_on_the_channel_pitch_in_the_bend_range_the_fi
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The bytes of a format 1 file at `ppq` of `tracks`, each (the file's tick, a message) in order
+/// of time. (By hand, since the writer has no polyphonic aftertouch.)
+fn raw_midi(ppq: u16, tracks: &[Vec<(u32, &[u8])>]) -> Vec<u8> {
+    let mut out = [b"MThd".as_slice(), &[0, 0, 0, 6, 0, 1], &(tracks.len() as u16).to_be_bytes(), &ppq.to_be_bytes()].concat();
+    for events in tracks {
+        let (mut body, mut last) = (Vec::new(), 0);
+        for (tick, message) in events {
+            let mut delta = tick - last;
+            let mut groups = vec![(delta & 0x7F) as u8];
+            while delta > 0x7F {
+                delta >>= 7;
+                groups.push((delta & 0x7F) as u8 | 0x80);
+            }
+            body.extend(groups.iter().rev());
+            body.extend_from_slice(message);
+            last = *tick;
+        }
+        body.extend_from_slice(&[0x00, 0xFF, 0x2F, 0x00]);
+        out.extend_from_slice(b"MTrk");
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        out.extend(body);
+    }
+    out
+}
+
+#[test]
+fn a_later_bend_in_the_file_stands_over_an_earlier_one_on_another_track_whatever_else_the_tracks_hold() {
+    let dir = folder("bend-order-mix");
+    let (up, down, touch, bank): (&[u8], &[u8], &[u8], &[u8]) = (&[0xE0, 0x7F, 0x7F], &[0xE0, 0, 0], &[0xA0, 60, 5], &[0xB0, 0, 0]);
+    let (on, off): (&[u8], &[u8]) = (&[0x90, 64, 100], &[0x80, 64, 0]);
+    // What a bend's track holds besides its bend: polyphonic aftertouch (which only one of the
+    // two readers keeps, as a stand-in that looks like a Bank Select 0) and real Bank Select 0s,
+    // at the start, at the bend's tick and after it.
+    let spices: [&[(u32, &[u8])]; 6] = [
+        &[],
+        &[(0, bank)],
+        &[(0, touch)],
+        &[(0, bank), (4000, touch)],
+        &[(0, touch), (0, bank), (3000, touch), (3000, bank)],
+        &[(3839, bank), (3839, touch), (5000, bank)],
+    ];
+    // Tracks of their own, all on the bends' MIDI channel.
+    let fillers: [&[(u32, &[u8])]; 5] =
+        [&[(0, touch)], &[(0, touch), (0, touch)], &[(0, bank), (0, on), (96, off)], &[(0, bank), (0, bank), (0, on), (96, off)], &[(0, touch), (10, bank)]];
+    let mut sets: Vec<Vec<usize>> = vec![vec![]];
+    sets.extend((0..fillers.len()).map(|f| vec![f]));
+    sets.extend([vec![0, 0], vec![1, 0, 3], vec![1, 0, 2], vec![4, 1, 3]]);
+    // A bend's track: its spice, then its bend (first at one tick), and the notes the bends bend.
+    fn with<'a>(spice: &[(u32, &'a [u8])], bend: (u32, &'a [u8]), notes: bool) -> Vec<(u32, &'a [u8])> {
+        let mut events = spice.to_vec();
+        events.push(bend);
+        if notes {
+            events.extend([(0, &[0x90, 60, 100][..]), (15360, &[0x80, 60, 0][..])]);
+        }
+        events.sort_by_key(|e| e.0);
+        events
+    }
+    let mut tried = 0;
+    for ppq in [96u16, 960, 3840] {
+        // The up move, at the file's tick 3840, on the project's.
+        let at = 3840 * 96 / u32::from(ppq);
+        for up_first in [true, false] {
+            for (u, up_spice) in spices.iter().enumerate().filter(|(u, _)| [0, 1, 4].contains(u)) {
+                for (d, down_spice) in spices.iter().enumerate() {
+                    for set in &sets {
+                        for gap in 0..if set.is_empty() { 1 } else { 3 } {
+                            let up_track = with(up_spice, (3840, up), true);
+                            let down_track = with(down_spice, (3839, down), false);
+                            let mut tracks = if up_first { vec![up_track, down_track] } else { vec![down_track, up_track] };
+                            // Before both bends' tracks, between them or after them.
+                            tracks.splice(gap..gap, set.iter().map(|f| fillers[*f].to_vec()));
+                            let path = dir.join("mix.mid");
+                            std::fs::write(&path, raw_midi(ppq, &tracks)).unwrap();
+                            let mut s = Session::default();
+                            let out = run(&mut s, "file.importMidi", json!({"path": path.to_str().unwrap(), "mode": "newProject"}));
+                            let bend = (0..s.project.channels.len()).find_map(|c| bend_of(&s.project, c));
+                            let case = format!("{ppq} PPQ, up first {up_first}, spices {u}/{d}, fillers {set:?} in gap {gap}: {out}");
+                            assert_eq!(bend.and_then(|b| b.last().copied()), Some((at, 2.0)), "{case}");
+                            tried += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(tried > 1000);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_channel_s_bend_range_and_wheel_are_read_in_the_file_s_order_across_its_tracks() {
     let dir = folder("bend-order");
@@ -320,20 +409,6 @@ fn a_channel_s_bend_range_and_wheel_are_read_in_the_file_s_order_across_its_trac
     assert_eq!(bend_of(&s.project, 0), Some(vec![(0, 0.0), (96, 12.0)]), "{out}");
     assert!(out["dropped"].get("other controllers").is_none(), "{out}");
 
-    // Finer than the reader's 960 a beat, the file's ticks 3839 and 3840 also meet: still the
-    // later move in the file stands, though it is on the first track.
-    let fine = Smf {
-        format: 1,
-        ppq: 3840,
-        tracks: vec![
-            Track { notes: vec![note(0, 15360, 60, 100, 0)], changes: vec![wheel(3840, 0, 8191)], ..Track::default() },
-            Track { changes: vec![wheel(3839, 0, -8192)], ..Track::default() },
-        ],
-        ..Smf::default()
-    };
-    let (s, out) = import(&fine, "fine.mid");
-    assert_eq!(bend_of(&s.project, 0), Some(vec![(0, 0.0), (96, 2.0)]), "{out}");
-
     // Into a pattern, one part of two: the other part's channel's wheel is counted too.
     let two = Smf {
         format: 1,
@@ -352,71 +427,6 @@ fn a_channel_s_bend_range_and_wheel_are_read_in_the_file_s_order_across_its_trac
     // With the second MIDI channel left out of the import, its wheel is still counted.
     let out = run(&mut s, "file.importMidi", json!({"path": path, "mode": "intoPattern", "channel": 0, "part": 0, "channels": [1]}));
     assert_eq!(out["dropped"]["pitch bend a pattern has no place for"], json!(2), "{out}");
-
-    // The same fine file with a polyphonic aftertouch on the second track (which the writer does
-    // not write, so the bytes are by hand): the later move in the file still stands.
-    let track = |events: &[u8]| [b"MTrk".as_slice(), &(events.len() as u32 + 4).to_be_bytes(), events, &[0x00, 0xFF, 0x2F, 0x00]].concat();
-    let bytes = [
-        b"MThd".as_slice(),
-        &[0, 0, 0, 6, 0, 1, 0, 2, 0x0F, 0x00],
-        // Note on at 0, full up at 3840, note off at 15360.
-        &track(&[0x00, 0x90, 60, 100, 0x9E, 0x00, 0xE0, 0x7F, 0x7F, 0xDA, 0x00, 0x80, 60, 0]),
-        // Aftertouch at 0, full down at 3839.
-        &track(&[0x00, 0xA0, 60, 5, 0x9D, 0x7F, 0xE0, 0x00, 0x00]),
-    ]
-    .concat();
-    let path = dir.join("touch.mid");
-    std::fs::write(&path, bytes).unwrap();
-    let mut s = Session::default();
-    let out = run(&mut s, "file.importMidi", json!({"path": path.to_str().unwrap(), "mode": "newProject"}));
-    assert_eq!(bend_of(&s.project, 0), Some(vec![(0, 0.0), (96, 2.0)]), "{out}");
-    // The aftertouch on a track of its own between the two bends: still the later move.
-    let bytes = [
-        b"MThd".as_slice(),
-        &[0, 0, 0, 6, 0, 1, 0, 3, 0x0F, 0x00],
-        &track(&[0x00, 0x90, 60, 100, 0x9E, 0x00, 0xE0, 0x7F, 0x7F, 0xDA, 0x00, 0x80, 60, 0]),
-        &track(&[0x00, 0xA0, 60, 5]),
-        &track(&[0x9D, 0x7F, 0xE0, 0x00, 0x00]),
-    ]
-    .concat();
-    let path = dir.join("touch-alone.mid");
-    std::fs::write(&path, bytes).unwrap();
-    let mut s = Session::default();
-    let out = run(&mut s, "file.importMidi", json!({"path": path.to_str().unwrap(), "mode": "newProject"}));
-    assert_eq!(bend_of(&s.project, 0), Some(vec![(0, 0.0), (96, 2.0)]), "{out}");
-    // Followed by a track of notes and a real Bank Select 0 (what the stand-in looks like): the
-    // stand-in track does not take that track's place, and the later move still stands.
-    let bytes = [
-        b"MThd".as_slice(),
-        &[0, 0, 0, 6, 0, 1, 0, 4, 0x0F, 0x00],
-        &track(&[0x00, 0x90, 60, 100, 0x9E, 0x00, 0xE0, 0x7F, 0x7F, 0xDA, 0x00, 0x80, 60, 0]),
-        &track(&[0x00, 0xA0, 60, 5]),
-        &track(&[0x00, 0xB0, 0, 0, 0x00, 0x90, 64, 100, 0x9E, 0x00, 0x80, 64, 0]),
-        &track(&[0x9D, 0x7F, 0xE0, 0x00, 0x00]),
-    ]
-    .concat();
-    let path = dir.join("touch-bank.mid");
-    std::fs::write(&path, bytes).unwrap();
-    let mut s = Session::default();
-    let out = run(&mut s, "file.importMidi", json!({"path": path.to_str().unwrap(), "mode": "newProject"}));
-    assert_eq!(bend_of(&s.project, 0), Some(vec![(0, 0.0), (96, 2.0)]), "{out}");
-    // Two stand-in tracks in a row (two aftertouches, then one) before two real Bank Select 0s:
-    // neither takes the Bank Select track's place, and the later move still stands.
-    let bytes = [
-        b"MThd".as_slice(),
-        &[0, 0, 0, 6, 0, 1, 0, 5, 0x0F, 0x00],
-        &track(&[0x00, 0x90, 60, 100, 0x9E, 0x00, 0xE0, 0x7F, 0x7F, 0xDA, 0x00, 0x80, 60, 0]),
-        &track(&[0x00, 0xA0, 60, 5, 0x00, 0xA0, 60, 6]),
-        &track(&[0x00, 0xA0, 60, 5]),
-        &track(&[0x00, 0xB0, 0, 0, 0x00, 0xB0, 0, 0, 0x00, 0x90, 64, 100, 0x9E, 0x00, 0x80, 64, 0]),
-        &track(&[0x9D, 0x7F, 0xE0, 0x00, 0x00]),
-    ]
-    .concat();
-    let path = dir.join("touch-touch-bank.mid");
-    std::fs::write(&path, bytes).unwrap();
-    let mut s = Session::default();
-    let out = run(&mut s, "file.importMidi", json!({"path": path.to_str().unwrap(), "mode": "newProject"}));
-    assert_eq!(bend_of(&s.project, 0), Some(vec![(0, 0.0), (96, 2.0)]), "{out}");
 
     // Cents alone keep the default two semitones: 2.5 semitones.
     let cents = Smf {

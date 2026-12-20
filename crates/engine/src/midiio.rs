@@ -72,9 +72,6 @@ pub const COMMANDS: &[Command] = &[
 
 /// The largest file read: far more than any piece of music, far less than memory.
 const MAX_FILE: u64 = 64 << 20;
-/// The most track pairings tried when matching the two readers' tracks: past it (thousands of
-/// tracks of nothing but polyphonic aftertouch) the tracks keep the reader's rounded ticks.
-const MOST_TRACK_PAIRINGS: usize = 1 << 16;
 /// The most notes one import brings in; the rest is counted as dropped.
 const MAX_NOTES: usize = 500_000;
 /// The most channels one import makes.
@@ -405,98 +402,39 @@ fn load_in_order(path: &str) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
 
 fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
     let mut smf = midi::read(bytes).map_err(|e| Error::Io(format!("{path}: {e}")))?;
-    // The reader passes ticks through 960 PPQ, which merges ticks of a finer file: take each
-    // track's own ticks from the exact reader when it read the same changes. (The reader puts a
-    // stand-in for each polyphonic aftertouch, which the exact reader leaves out: a stand-in takes
-    // the tick of the change before it, and a track of nothing but stand-ins is not in the exact
-    // reader's list at all.)
-    let exact = midi::read_legacy(bytes).ok();
-    let stand_in = midi::Change { tick: 0, channel: 0, what: What::Control(0), value: 0 };
-    let exact_ticks = |t: usize, track: &midi::Track| -> Option<Vec<u32>> {
-        let mut theirs = exact.as_ref()?.tracks.get(t)?.changes.iter().peekable();
-        let mut spare = track.changes.len().checked_sub(exact.as_ref()?.tracks.get(t)?.changes.len())?;
-        let mut ticks = Vec::with_capacity(track.changes.len());
-        for c in &track.changes {
-            match theirs.peek() {
-                Some(a) if (a.channel, a.what, a.value) == (c.channel, c.what, c.value) && (spare == 0 || *c != stand_in) => {
-                    ticks.push(a.tick);
-                    theirs.next();
-                }
-                _ if spare > 0 && *c == stand_in => {
-                    spare -= 1;
-                    ticks.push(ticks.last().copied().unwrap_or(0));
-                }
-                _ => return None,
-            }
-        }
-        theirs.next().is_none().then_some(ticks)
-    };
-    // A track of nothing but stand-ins reads like one of real Bank Select 0s on the first MIDI
-    // channel, so which of the reader's tracks the exact reader left out is not known track by
-    // track: pair the two lists in order so that the fewest tracks are left on rounded ticks,
-    // passing over only tracks of nothing but stand-ins, as many as the reader has tracks more.
-    let n = smf.tracks.len();
-    let m = exact.as_ref().map_or(0, |e| e.tracks.len());
-    let extra = n.saturating_sub(m);
-    let width = extra + 1;
-    let only_stand_ins = |t: &midi::Track| t.notes.is_empty() && t.changes.iter().all(|c| *c == stand_in);
-    // For each track, the exact track it takes its ticks from, if any.
-    let mut pairs: Vec<Option<usize>> = vec![None; n];
-    if n.saturating_mul(width) <= MOST_TRACK_PAIRINGS {
-        // `best[i * width + s]`: the fewest tracks left on rounded ticks among the first `i`, `s`
-        // of them passed over; `how`: the step into that state (0 paired, 1 paired but read
-        // differently, 2 passed over).
-        let mut best = vec![usize::MAX; (n + 1) * width];
-        let mut how = vec![0u8; (n + 1) * width];
-        if let Some(b) = best.first_mut() {
-            *b = 0;
-        }
-        let mut relax = |best: &mut Vec<usize>, at: usize, cost: usize, step: u8| {
-            if let Some(b) = best.get_mut(at).filter(|b| cost < **b) {
-                *b = cost;
-                if let Some(h) = how.get_mut(at) {
-                    *h = step;
-                }
-            }
+    // The reader passes ticks through 960 PPQ, which merges ticks of a finer file, and only the
+    // pitch-wheel events (see [`is_wheel`]) are ordered by the file's own ticks. Both readers read
+    // every one of those, in the file's order (track by track, each track in its own order), and
+    // nothing else is one: so each MIDI channel's wheel events in the reader pair one to one with
+    // the exact reader's, whatever other events (polyphonic aftertouch, which only the reader
+    // keeps, as a stand-in) or tracks either has. A channel whose two lists differ (a file
+    // damaged or past the readers' limits) keeps the reader's rounded ticks.
+    let mut order: Vec<Vec<u32>> = smf.tracks.iter().map(|t| t.changes.iter().map(|c| c.tick).collect()).collect();
+    if let Ok(exact) = midi::read_legacy(bytes) {
+        let wheel = |smf: &midi::Smf, channel: u8| -> Vec<(usize, usize, What, i16, u32)> {
+            let changes = smf.tracks.iter().enumerate().flat_map(|(t, track)| track.changes.iter().enumerate().map(move |(i, c)| (t, i, c)));
+            changes.filter(|(_, _, c)| c.channel & 15 == channel && is_wheel(c.what)).map(|(t, i, c)| (t, i, c.what, c.value, c.tick)).collect()
         };
-        for (i, track) in smf.tracks.iter().enumerate() {
-            for s in 0..=extra.min(i) {
-                let here = best.get(i * width + s).copied().unwrap_or(usize::MAX);
-                if here == usize::MAX {
-                    continue;
-                }
-                let j = i - s;
-                if j < m {
-                    let differs = exact_ticks(j, track).is_none();
-                    relax(&mut best, (i + 1) * width + s, here + usize::from(differs), u8::from(differs));
-                }
-                if s < extra {
-                    relax(&mut best, (i + 1) * width + s + 1, here + usize::from(!only_stand_ins(track)), 2);
-                }
-            }
-        }
-        // Exact tracks nobody took count against an ending too.
-        let end =
-            (0..width).filter_map(|s| Some((best.get(n * width + s).copied().filter(|b| *b != usize::MAX)? + m.saturating_sub(n.checked_sub(s)?), s))).min();
-        if let Some((_, mut s)) = end {
-            for i in (1..=n).rev() {
-                match how.get(i * width + s) {
-                    Some(0) => {
-                        if let Some(p) = pairs.get_mut(i - 1) {
-                            *p = (i - 1).checked_sub(s);
-                        }
+        for channel in 0..16 {
+            let (ours, theirs) = (wheel(&smf, channel), wheel(&exact, channel));
+            let same = ours.len() == theirs.len() && ours.iter().zip(&theirs).all(|(a, b)| (a.2, a.3) == (b.2, b.3));
+            if same {
+                for (a, b) in ours.iter().zip(&theirs) {
+                    if let Some(tick) = order.get_mut(a.0).and_then(|ticks| ticks.get_mut(a.1)) {
+                        *tick = b.4;
                     }
-                    Some(2) => s = s.saturating_sub(1),
-                    _ => {}
                 }
             }
         }
     }
-    let order = (smf.tracks.iter().zip(&pairs))
-        .map(|(track, pair)| pair.and_then(|j| exact_ticks(j, track)).unwrap_or_else(|| track.changes.iter().map(|c| c.tick).collect()))
-        .collect();
     smf.rescale(PPQ as u16);
     Ok((smf, order))
+}
+
+/// Whether a change is a pitch-wheel event: a move, or a parameter choice or data entry (which
+/// set the bend range).
+fn is_wheel(what: What) -> bool {
+    matches!(what, What::Bend | What::Control(RPN | RPN_FINE | NRPN | NRPN_FINE | DATA_ENTRY | DATA_ENTRY_FINE))
 }
 
 fn read_midi_bytes(path: &str) -> Result<Vec<u8>> {
