@@ -697,25 +697,22 @@ fn one_click(s: &mut Session, p: &Value) -> Result<Value> {
 /// Writes the score log into a pattern: the first note at its start, the rest as far behind it as
 /// they were played, in ticks at the project tempo.
 fn dump(s: &mut Session, p: &Value) -> Result<Value> {
-    let (first, grid) = (s.live.log.front().map_or(0.0, |n| n.at), tick(p, "grid").filter(|grid| *grid > 1));
+    let mut remaining = s.live.log.iter().filter(|n| s.project.channels.iter().any(|c| c.id == n.channel)).peekable();
+    let Some(first) = remaining.peek().map(|n| n.at) else {
+        return Err(Error::BadParam("the score log is empty: play some notes first".into()));
+    };
+    let grid = tick(p, "grid").filter(|grid| *grid > 1);
     let ticks = |secs: f64| {
         let ticks = (secs / ticks_to_secs(&s.project, 1)).clamp(0.0, f64::from(MAX_TICK));
         grid.map_or(ticks.round(), |grid| (ticks / f64::from(grid)).round() * f64::from(grid)) as Tick
     };
-    let played: Vec<(u32, Note)> = s
-        .live
-        .log
-        .iter()
-        .filter(|n| s.project.channels.iter().any(|c| c.id == n.channel))
+    let played: Vec<(u32, Note)> = remaining
         .map(|n| {
             // A key that is still down is a step long.
             let len = n.secs.map_or(STEP, |secs| ticks(secs).max(grid.unwrap_or(1)));
             (n.channel, Note { start: ticks(n.at - first), len, key: n.key, vel: n.vel.unwrap_or(Note::default().vel), ..Note::default() })
         })
         .collect();
-    if played.is_empty() {
-        return Err(Error::BadParam("the score log is empty: play some notes first".into()));
-    }
     let pattern = pattern_mut(s, p)?;
     for (channel, note) in &played {
         pattern.notes.entry(*channel).or_default().push(note.clone());
@@ -1471,6 +1468,22 @@ mod tests {
         key(&mut s, 76, true);
         key(&mut s, 76, false);
         assert_eq!((notes(&s).len(), run(&mut s, "record.rest", json!({}))["step"].clone()), (4, json!(432)));
+    }
+
+    #[test]
+    fn dumping_starts_at_the_first_note_whose_channel_survives() {
+        let mut s = Session::default();
+        run(&mut s, "transport.tempo", json!({"bpm": 120}));
+        for (channel, key, seconds) in [(1, 60, 10.0), (0, 64, 11.0), (0, 67, 11.4)] {
+            run(&mut s, "record.key", json!({"channel": channel, "key": key, "seconds": seconds}));
+        }
+        run(&mut s, "channel.remove", json!({"channel": 1}));
+        // At 192 ticks per second the two remaining notes are 77 ticks apart, or 72 snapped.
+        for (params, second) in [(json!({}), 77), (json!({"grid": 24}), 72)] {
+            assert_eq!(run(&mut s, "tools.dumpScoreLog", params)["notes"], 2);
+            assert_eq!(notes(&s), [(0, 64, STEP), (second, 67, STEP)]);
+            run(&mut s, "edit.undo", json!({}));
+        }
     }
 
     #[test]
