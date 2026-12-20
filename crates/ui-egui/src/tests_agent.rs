@@ -1237,17 +1237,40 @@ fn a_paste_lands_at_the_first_visible_bar() {
     rig.click("panel.pianoRoll.minimize");
     assert!(rig.app().session.view.frames.piano_roll.minimised);
     assert_eq!(paste(&mut rig), [0, 48], "a minimised grid places nothing");
-    rig.click("panel.pianoRoll.minimize");
+    rig.h.state_mut().show_window(crate::Panel::PianoRoll);
+    rig.frames(3);
+    assert!(!rig.app().session.view.frames.piano_roll.minimised);
     assert_eq!(paste(&mut rig), [768, 816], "the restored grid places the paste again");
+    // Leave part of the floating grid below the viewport, where no window can cover it.
+    let view = &mut rig.h.state_mut().session.view;
+    view.floating.piano_roll = true;
+    view.frames.piano_roll.rect = Some([20.0, 585.0, 900.0, 520.0]);
+    rig.frames(3);
+    let grid = rig.rect("piano.grid");
+    let bottom = rig.h.ctx.content_rect().bottom();
+    assert!(grid.top() < bottom && bottom < grid.bottom());
     rig.h.state_mut().show_window(crate::Panel::Playlist);
     rig.frames(3);
     assert_eq!(paste(&mut rig), [0, 48], "a grid under the maximised playlist places nothing");
     rig.h.state_mut().show_window(crate::Panel::PianoRoll);
     rig.frames(3);
     assert_eq!(paste(&mut rig), [768, 816], "the grid brought to the front places the paste again");
+    // Float the playlist over the left of the grid, covering bar 3 but only part of bar 4.
+    let view = &mut rig.h.state_mut().session.view;
+    view.floating.playlist = true;
+    view.frames.playlist.rect = Some([0.0, 0.0, 580.0, 900.0]);
+    rig.h.state_mut().show_window(crate::Panel::Playlist);
+    rig.frames(3);
+    assert_eq!(paste(&mut rig), [1152, 1200], "a partially exposed bar is the first visible bar");
+
+    // When only the title bar fits on screen, raising the piano roll exposes no grid.
+    rig.h.state_mut().session.view.frames.piano_roll.rect = Some([20.0, 900.0, 900.0, 520.0]);
+    rig.h.state_mut().show_window(crate::Panel::PianoRoll);
+    rig.frames(3);
+    assert_eq!(paste(&mut rig), [0, 48], "an entirely clipped grid places nothing");
     let (first, second) = ((0, 60, 24), (48, 64, 24));
     let (bar3_first, bar3_second) = ((768, 60, 24), (816, 64, 24));
-    let placed = [vec![first; 3], vec![second; 3], vec![bar3_first; 4], vec![bar3_second; 4]].concat();
+    let placed = [vec![first; 4], vec![second; 4], vec![bar3_first; 4], vec![bar3_second; 4], vec![(1152, 60, 24), (1200, 64, 24)]].concat();
     assert_eq!(notes(&rig), placed);
 
     let dir = sandbox("paste-bar");
