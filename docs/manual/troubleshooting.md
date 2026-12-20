@@ -53,7 +53,8 @@ Work down the list.
 - **Incoming MIDI** below the ports lists the last 64 supported messages from enabled inputs in
   arrival order. Each row shows the source port, the channel when applicable, and the message.
   Note-on shows the key and velocity. Note-off shows the key. The log also shows controller numbers
-  and values, pitch bend, pressure and transport messages. Scroll up to inspect earlier rows.
+  and values, pitch bend, pressure and transport messages. Scroll up to inspect earlier rows,
+  or Tab to the log and use the arrow keys, Page Up, Page Down, Home and End.
   Play a key or move a knob to check the connection. Clock ticks and unsupported messages such as
   program changes do not appear. Inspecting the log works with Record disarmed.
 - It plays the channel selected in the rack.
