@@ -1169,46 +1169,58 @@ pub struct Dialog {
     pub tool: String,
     pub params: serde_json::Map<String, Value>,
     /// The notes the dialog was opened on, for Properties: its Apply acts on them, whatever is
-    /// selected or shown by then, and the dialog closes once any of them changes or may be gone
-    /// (see [`Target::gone`]). `None` for the tools, which act on what the piano roll's tools act
-    /// on when applied.
+    /// selected or shown by then, and the dialog closes once their channel's notes in their pattern
+    /// change at all ([`Target::live`]). `None` for the tools, which act on what the piano roll's
+    /// tools act on when applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<Target>,
 }
 
 /// Some of one channel's notes in one pattern, by place, as they were when picked.
+///
+/// Notes have no identity but their place and value, so these are the notes picked only while
+/// nothing has touched them or the notes around them: their channel's notes in their pattern (the
+/// row) are just as they were, and no command has changed the row in between and put it back, its
+/// pattern has not gone (a clone could take its place), and no step of history has been taken.
+/// Any change to the row ends it, an edit of another note of it included: a command that removes
+/// notes and adds others alike leaves the row looking much like a command that edits notes in place.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Target {
     /// The channel, by id: the same channel however the rack is reordered.
     pub channel: u32,
+    /// The pattern's place, which follows the pattern as the patterns move.
     pub pattern: usize,
-    /// Each note's index in the channel's notes, and the note.
-    pub notes: Vec<(usize, Note)>,
-    /// Set once its places may hold other notes. Notes are told apart only by place and value, so
-    /// once a note before one of them is removed, another note alike (two stacked notes the same)
-    /// can slide into its place. So it is set by any step that removed notes from its channel in
-    /// its pattern, the deletion of its pattern, a step of history and another project ([`follow`],
-    /// [`follow_patterns`], [`forget`]). A note added after the rest leaves it be.
+    /// The notes' indexes in the row.
+    pub indexes: Vec<usize>,
+    /// The row as it was when they were picked.
+    pub row: Vec<Note>,
+    /// Set once the row may hold other notes, however alike: by any command that left the row
+    /// other than it was, or removed its channel ([`follow`]), the deletion of its pattern
+    /// ([`follow_patterns`]), a step of history and another project ([`forget`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
 }
 
 impl Target {
-    /// The channel's place in the rack while each note is still in its place as it was; `None`
-    /// once any has changed or may be gone (or its channel or pattern has).
+    /// The channel's place in the rack while the row is as it was; `None` once it may hold
+    /// other notes ([`Target::gone`]) or is other than it was (or its channel or pattern is gone).
     pub fn live(&self, project: &loopcraft_project::Project) -> Option<usize> {
-        if self.gone {
+        if self.gone || !self.kept(project) {
             return None;
         }
-        let place = project.channels.iter().position(|c| c.id == self.channel)?;
-        let notes = project.patterns.get(self.pattern)?.notes.get(&self.channel);
-        self.notes.iter().all(|(i, n)| notes.and_then(|notes| notes.get(*i)) == Some(n)).then_some(place)
+        project.channels.iter().position(|c| c.id == self.channel)
+    }
+
+    /// Whether its channel is there and the row is as it was, each index in it.
+    fn kept(&self, project: &loopcraft_project::Project) -> bool {
+        let row = project.patterns.get(self.pattern).and_then(|p| p.notes.get(&self.channel)).map_or(&[][..], Vec::as_slice);
+        project.channels.iter().any(|c| c.id == self.channel) && row == self.row.as_slice() && self.indexes.iter().all(|i| *i < row.len())
     }
 
     /// The notes' indexes, as a note command takes them.
     pub fn indexes(&self) -> Vec<usize> {
-        self.notes.iter().map(|(i, _)| *i).collect()
+        self.indexes.clone()
     }
 }
 
@@ -1217,21 +1229,14 @@ fn target(s: &mut Session) -> Option<&mut Target> {
     s.view.piano.dialog.as_mut().and_then(|dialog| dialog.on.as_mut())
 }
 
-/// After a step that changed the project from `before`, given what the step returned: an open
-/// Properties dialog's notes ([`Target`]) may be gone once the step removed notes from their
-/// channel in their pattern (which was at `was` before the step). The step left fewer notes there,
-/// or other notes than before and then some, or said it removed some (a step that removes notes
-/// and adds as many, like an arpeggio).
-pub(crate) fn follow(s: &mut Session, before: &loopcraft_project::Project, was: Option<usize>, result: &Value) {
-    let Some(was) = was else { return };
-    let removed = result.get("removed").and_then(Value::as_u64).is_some_and(|n| n > 0);
+/// After each command that changed the project: an open Properties dialog's notes ([`Target`])
+/// are gone once the row is other than it was, or its channel is gone. Checked command by command,
+/// so a row changed and put back within a frame (a script, a batch of input) is caught too.
+pub(crate) fn follow(s: &mut Session) {
     let project = s.project.clone();
-    let Some(on) = target(s) else { return };
-    fn notes(project: &loopcraft_project::Project, pattern: usize, channel: u32) -> &[Note] {
-        project.patterns.get(pattern).and_then(|p| p.notes.get(&channel)).map_or(&[][..], Vec::as_slice)
-    }
-    let (old, new) = (notes(before, was, on.channel), notes(&project, on.pattern, on.channel));
-    if (new.len() != old.len() && !new.starts_with(old)) || (removed && new != old) {
+    if let Some(on) = target(s)
+        && !on.kept(&project)
+    {
         on.gone = true;
     }
 }
@@ -1275,66 +1280,129 @@ mod tests {
     }
 
     #[test]
-    fn a_target_is_live_while_its_notes_keep_their_places_and_follows_its_channel_in_the_rack() {
+    fn a_target_is_live_while_its_row_is_as_it_was_and_follows_its_channel_in_the_rack() {
         let s = session(&[(0, 96, 60), (192, 96, 64)]);
         let id = s.project.channels[0].id;
-        let on = Target { channel: id, pattern: 0, notes: vec![(1, s.project.patterns[0].notes[&id][1].clone())], gone: false };
+        let on = Target { channel: id, pattern: 0, indexes: vec![1], row: s.project.patterns[0].notes[&id].clone(), gone: false };
         assert_eq!((on.live(&s.project), on.indexes()), (Some(0), vec![1]));
-        // A note added after it, and its channel moved down the rack: still its note, where the
-        // channel is now.
+        // Its channel moved down the rack: where the channel is now.
         let moved = || {
             let mut s = session(&[(0, 96, 60), (192, 96, 64)]);
-            run(&mut s, "note.add", json!({"start": 384, "key": 67}));
             run(&mut s, "channel.moveDown", json!({"channel": 0}));
             s
         };
         assert_eq!(on.live(&moved().project), Some(1));
-        // Its note changed, or gone from its place (the note before it deleted), or its channel gone.
+        // Its note changed, another note changed, a note added or deleted, or its channel gone.
         for (id, p) in [
             ("note.props", json!({"channel": 1, "indexes": [1], "velocity": 0.5})),
+            ("note.props", json!({"channel": 1, "indexes": [0], "velocity": 0.5})),
+            ("note.add", json!({"channel": 1, "start": 384, "key": 67})),
             ("note.remove", json!({"channel": 1, "index": 0})),
             ("channel.remove", json!({"channel": 1})),
         ] {
             let mut changed = moved();
-            run(&mut changed, id, p);
-            assert_eq!(on.live(&changed.project), None, "after {id}");
+            run(&mut changed, id, p.clone());
+            assert_eq!(on.live(&changed.project), None, "after {id} {p}");
         }
         assert_eq!(Target { pattern: 9, ..on }.live(&s.project), None, "a pattern that is not there");
     }
 
+    /// A pattern of one bar whose selected channel has its first four rack steps on, with an open
+    /// Properties dialog on the first step's note.
+    fn rack_with_properties() -> Session {
+        let mut s = Session::default();
+        for step in 0..4 {
+            run(&mut s, "channel.step", json!({"step": step, "on": true}));
+        }
+        let id = s.project.channels[s.channel].id;
+        let on = Target { channel: id, pattern: 0, indexes: vec![0], row: s.project.patterns[0].notes[&id].clone(), gone: false };
+        s.view.piano.dialog = Some(Dialog { tool: "props".into(), params: serde_json::Map::new(), on: Some(on) });
+        s
+    }
+
+    /// The open Properties dialog's notes.
+    fn properties(s: &Session) -> Option<Target> {
+        s.view.piano.dialog.as_ref().and_then(|d| d.on.clone())
+    }
+
     #[test]
-    fn properties_notes_are_gone_once_a_step_may_have_put_others_in_their_places() {
-        // Two notes alike, stacked, and a chord after them; Properties open on the first.
+    fn properties_notes_are_gone_once_their_row_changes_however_alike_it_looks() {
         let opened = |steps: &[(&str, Value)]| {
-            let mut s = session(&[(0, 96, 60), (0, 96, 60), (192, 96, 64), (192, 96, 67)]);
-            let id = s.project.channels[0].id;
-            let on = Target { channel: id, pattern: 0, notes: vec![(0, s.project.patterns[0].notes[&id][0].clone())], gone: false };
-            s.view.piano.dialog = Some(Dialog { tool: "props".into(), params: serde_json::Map::new(), on: Some(on) });
+            let mut s = rack_with_properties();
             for (id, p) in steps {
                 run(&mut s, id, p.clone());
             }
-            let on = s.view.piano.dialog.as_ref().and_then(|d| d.on.clone()).unwrap_or_default();
+            let on = properties(&s).unwrap_or_default();
             (on.gone, on.pattern, on.live(&s.project))
         };
-        // Its note deleted: the note alike slides into its place, which only the deletion tells.
-        // Its pattern deleted after a clone of it took the place after it, which slides into its
-        // place. A step back in history. An arpeggio of the chord after it, which removes the
-        // chord and adds as many notes.
+        // Each of these may leave a note alike in its place, or the row much as it was:
+        // - Fill each 4 steps removes the four notes and adds four, the first just like its note;
+        // - its note deleted after a note alike was added before it (the copy slides into place);
+        // - a later note deleted, or added, and the row put back as it was in two commands;
+        // - its pattern deleted after a clone of it took the place after it;
+        // - a step back in history, or forward;
+        // - another note of the row changed (a step that removes notes and adds others looks the same).
         for steps in [
-            vec![("note.remove", json!({"index": 0}))],
-            vec![("note.remove", json!({"index": 2}))],
+            vec![("channel.fillSteps", json!({"every": 4}))],
+            vec![("note.add", json!({"start": 0, "key": 60})), ("note.remove", json!({"index": 0}))],
+            vec![("note.remove", json!({"index": 3})), ("channel.step", json!({"step": 3, "on": true}))],
             vec![("pattern.clone", json!({"pattern": 0})), ("pattern.remove", json!({"pattern": 0}))],
             vec![("note.add", json!({"start": 384, "key": 67})), ("edit.undo", json!({}))],
-            vec![("note.arpeggiate", json!({"indexes": [2, 3], "grid": 48}))],
+            vec![("edit.undo", json!({})), ("edit.redo", json!({}))],
+            vec![("note.props", json!({"indexes": [2], "velocity": 0.5}))],
         ] {
-            assert_eq!(opened(&steps), (true, 0, None), "after {steps:?}");
+            let (gone, _, live) = opened(&steps);
+            assert!(gone && live.is_none(), "after {steps:?}");
         }
-        // A note added after the rest, another note changed, other channels and patterns, a pattern
-        // put before its own: its note keeps its place.
-        assert_eq!(opened(&[("note.add", json!({"start": 384, "key": 67}))]), (false, 0, Some(0)));
-        assert_eq!(opened(&[("note.props", json!({"indexes": [1, 2], "velocity": 0.5}))]), (false, 0, Some(0)));
+        // Other channels and patterns changed, a pattern put before its own (followed), another
+        // channel selected: its notes stay live.
+        assert_eq!(opened(&[("note.add", json!({"channel": 1, "start": 0, "key": 60}))]), (false, 0, Some(0)));
         assert_eq!(opened(&[("pattern.clone", json!({"pattern": 0})), ("note.remove", json!({"index": 0}))]), (false, 0, Some(0)));
         assert_eq!(opened(&[("pattern.insert", json!({"pattern": 0}))]), (false, 1, Some(0)));
+        assert_eq!(opened(&[("channel.select", json!({"channel": 1}))]), (false, 0, Some(0)));
+    }
+
+    #[test]
+    fn no_command_leaves_properties_on_a_row_it_changed() {
+        // Every command that takes no file, device or plugin, run with each of a few common
+        // parameter sets on a fresh rack row with Properties open: wherever its notes are still
+        // live afterwards, the row (in the pattern it follows) is as it was and the history was
+        // not stepped. Commands that change the row take every path that edits notes.
+        let offline = |id: &str| {
+            !["file.", "help.", "browser.", "script.", "audio.", "plugin.", "preset.", "options.", "sampler.", "slicer.", "job."]
+                .iter()
+                .any(|prefix| id.starts_with(prefix))
+        };
+        let params = [
+            json!({}),
+            json!({"every": 4}),
+            json!({"index": 0}),
+            json!({"indexes": [1]}),
+            json!({"step": 1}),
+            json!({"pattern": 0}),
+            json!({"to": 1}),
+            json!({"delta": 1}),
+            json!({"start": 0, "key": 60}),
+        ];
+        let mut changed = BTreeSet::new();
+        for c in crate::COMMANDS.iter().filter(|c| offline(c.id)) {
+            for p in &params {
+                let mut s = rack_with_properties();
+                let (row, id) = (properties(&s).map(|on| on.row).unwrap_or_default(), s.project.channels[s.channel].id);
+                let Ok(out) = s.execute(c.id, p) else { continue };
+                let Some(on) = properties(&s) else { continue };
+                let now = s.project.patterns.get(on.pattern).and_then(|pat| pat.notes.get(&id)).cloned().unwrap_or_default();
+                let stepped = matches!(c.id, "edit.undo" | "edit.redo") && out["changed"] == true;
+                if now != row || stepped {
+                    changed.insert(c.id);
+                    assert!(on.gone && on.live(&s.project).is_none(), "{} {p} changed the row but left Properties on it", c.id);
+                }
+            }
+        }
+        for id in ["channel.fillSteps", "channel.step", "note.add", "note.remove", "note.props", "note.glue", "pianoRoll.moveRight", "record.pass", "edit.undo"]
+        {
+            assert!(changed.contains(id), "{id} was not run on the row: {changed:?}");
+        }
     }
 
     /// A session whose selected channel holds `notes` as (start, len, key).

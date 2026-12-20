@@ -789,7 +789,8 @@ fn open_props(app: &mut LoopcraftApp, channel: u32, pattern: usize, notes: &[Not
     let on = loopcraft_engine::pianoroll::Target {
         channel,
         pattern,
-        notes: indexes.into_iter().filter_map(|i| Some((i, notes.get(i)?.clone()))).collect(),
+        indexes: indexes.into_iter().filter(|i| *i < notes.len()).collect(),
+        row: notes.to_vec(),
         gone: false,
     };
     if let Some(dialog) = &mut app.session.view.piano.dialog {
@@ -2809,7 +2810,7 @@ mod tests {
     }
 
     #[test]
-    fn properties_applies_to_its_note_after_another_note_is_resized() {
+    fn properties_writes_nothing_onto_another_note_resized_while_it_is_open() {
         for batched in [false, true] {
             let mut h = harness();
             h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
@@ -2823,12 +2824,40 @@ mod tests {
             let resized = notes(&h);
             assert_eq!((resized[0], resized[1].0), ((0, 96, 60), 192), "the second note is resized (batched: {batched}): {resized:?}");
             assert!(resized[1].1 > 96 && h.state().piano.selected == [1], "and selected (batched: {batched}): {resized:?}");
-            assert_eq!(props_dialog(&h), Some((PROPS.to_string(), Some(96))), "the first note's properties stay open (batched: {batched})");
-            apply_velocity(&mut h, 0.25);
-            assert_eq!(notes(&h), resized, "no note moves or changes length (batched: {batched})");
             let vels = vels_of(&h, 0);
-            assert!(vels[0] == 0.25 && vels[1] != 0.25, "Apply edits the Alt-clicked note alone (batched: {batched}): {vels:?}");
+            // Where it stayed open, its Apply wrote the first note's values onto the second.
+            if props_dialog(&h).is_some() {
+                apply_velocity(&mut h, 0.25);
+            }
+            assert_eq!((notes(&h), vels_of(&h, 0)), (resized, vels), "no note changes (batched: {batched})");
+            assert_eq!(props_dialog(&h), None, "Properties closes: its row changed (batched: {batched})");
+            assert!(h.state().status.contains("closed"), "and says why (batched: {batched}): {}", h.state().status);
         }
+    }
+
+    #[test]
+    fn properties_closes_once_a_rack_fill_replaces_its_note() {
+        // The first four rack steps on, Properties on the first step's note, then Fill each 4
+        // steps: the four notes go and four come, the first just like the note it was opened on.
+        let mut h = harness();
+        for step in 0..4 {
+            h.state_mut().exec("channel.step", json!({"step": step, "on": true}));
+        }
+        h.run_steps(2);
+        let events = alt_click(cell(&h, 10.0, 60));
+        feed(&mut h, events, false);
+        assert_eq!(props_dialog(&h).map(|d| d.0), Some(PROPS.to_string()), "the first step's properties");
+        h.state_mut().exec("channel.fillSteps", json!({"every": 4}));
+        h.run_steps(2);
+        let filled = notes(&h);
+        assert_eq!(filled.iter().map(|n| n.0).collect::<Vec<_>>(), [0, 96, 192, 288], "filled each 4 steps");
+        let vels = vels_of(&h, 0);
+        if props_dialog(&h).is_some() {
+            apply_velocity(&mut h, 0.25);
+        }
+        assert_eq!((notes(&h), vels_of(&h, 0)), (filled, vels), "the new notes keep their values");
+        assert_eq!(props_dialog(&h), None, "Properties closes");
+        assert!(h.state().status.contains("closed"), "and says why: {}", h.state().status);
     }
 
     #[test]

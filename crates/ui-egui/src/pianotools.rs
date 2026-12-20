@@ -6,8 +6,8 @@
 //!
 //! Properties is opened on notes and shows their values (one note's own start and length), so it
 //! keeps to them instead: Apply acts on the notes it was opened on, in their channel and pattern,
-//! whatever is selected or shown by then, and the dialog closes once any of them changes or may be
-//! gone ([`Dialog::on`]).
+//! whatever is selected or shown by then, and the dialog closes once anything changes their channel's
+//! notes in their pattern ([`Dialog::on`]).
 //!
 //! The playlist's clip tools that take numbers (consolidating, a clip's pitch and stretch, chopping
 //! and stripping silence) use the same window: their commands are not `note.*`, the clip or clips
@@ -359,7 +359,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, on: Option
     let foot = Rect::from_min_max(pos2(area.left(), area.bottom() - 24.0), area.max);
     let (target, buttons) = foot.split_left_right_at_x(foot.right() - 172.0);
     let clips = params.get("clips").and_then(Value::as_array).map_or(1, Vec::len);
-    let said = match (app.note_targets(), on.map(|on| on.notes.len())) {
+    let said = match (app.note_targets(), on.map(|on| on.indexes.len())) {
         _ if on_clips(tool) && clips == 1 => "On the clip".to_string(),
         _ if on_clips(tool) => format!("On the {clips} selected clips"),
         (_, Some(1)) => "On the note it was opened on".to_string(),

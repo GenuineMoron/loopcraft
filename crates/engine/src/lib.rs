@@ -735,8 +735,6 @@ impl Session {
         let cmd = COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| Error::UnknownCommand(id.to_string()))?;
         let (before, selected, armed) = (self.project.clone(), (self.pattern, self.channel, self.insert), self.view.arrange.armed);
         let track_edits = self.track_edits;
-        // Where an open Properties dialog's pattern was, as the step may move it.
-        let was = self.view.piano.dialog.as_ref().and_then(|dialog| dialog.on.as_ref()).map(|on| on.pattern);
         let result = (cmd.run)(self, params);
         if result.is_err() {
             // The selection and the armed track go back with the project: they may name what the
@@ -750,9 +748,7 @@ impl Session {
             prune(&mut self.project);
             midiio::follow_channel(self);
             self.renumbered(&before, id);
-            if let Ok(done) = &result {
-                pianoroll::follow(self, &before, was, done);
-            }
+            pianoroll::follow(self);
         }
         // A command that took the project to edit and left it as it was has changed nothing: no
         // undo step, no unsaved work. (The whole project is compared, but only after the copy the
