@@ -72,6 +72,9 @@ pub const COMMANDS: &[Command] = &[
 
 /// The largest file read: far more than any piece of music, far less than memory.
 const MAX_FILE: u64 = 64 << 20;
+/// The most track pairings tried when matching the two readers' tracks: past it (thousands of
+/// tracks of nothing but polyphonic aftertouch) the tracks keep the reader's rounded ticks.
+const MOST_TRACK_PAIRINGS: usize = 1 << 16;
 /// The most notes one import brings in; the rest is counted as dropped.
 const MAX_NOTES: usize = 500_000;
 /// The most channels one import makes.
@@ -429,29 +432,68 @@ fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
         theirs.next().is_none().then_some(ticks)
     };
     // A track of nothing but stand-ins reads like one of real Bank Select 0s on the first MIDI
-    // channel: while the reader has tracks more than the exact one, such a track is passed over
-    // when the next track pairs with the exact track instead.
-    let mut theirs = 0;
-    let mut extra = smf.tracks.len().saturating_sub(exact.as_ref().map_or(0, |e| e.tracks.len()));
-    let order = (smf.tracks.iter().enumerate())
-        .map(|(i, track)| {
-            let own = || track.changes.iter().map(|c| c.tick).collect();
-            let only_stand_ins = track.notes.is_empty() && track.changes.iter().all(|c| *c == stand_in);
-            let next_pairs = || smf.tracks.get(i + 1).is_some_and(|next| exact_ticks(theirs, next).is_some());
-            if only_stand_ins && extra > 0 && next_pairs() {
-                extra -= 1;
-                own()
-            } else if let Some(ticks) = exact_ticks(theirs, track) {
-                theirs += 1;
-                ticks
-            } else if only_stand_ins {
-                extra = extra.saturating_sub(1);
-                own()
-            } else {
-                theirs += 1;
-                own()
+    // channel, so which of the reader's tracks the exact reader left out is not known track by
+    // track: pair the two lists in order so that the fewest tracks are left on rounded ticks,
+    // passing over only tracks of nothing but stand-ins, as many as the reader has tracks more.
+    let n = smf.tracks.len();
+    let m = exact.as_ref().map_or(0, |e| e.tracks.len());
+    let extra = n.saturating_sub(m);
+    let width = extra + 1;
+    let only_stand_ins = |t: &midi::Track| t.notes.is_empty() && t.changes.iter().all(|c| *c == stand_in);
+    // For each track, the exact track it takes its ticks from, if any.
+    let mut pairs: Vec<Option<usize>> = vec![None; n];
+    if n.saturating_mul(width) <= MOST_TRACK_PAIRINGS {
+        // `best[i * width + s]`: the fewest tracks left on rounded ticks among the first `i`, `s`
+        // of them passed over; `how`: the step into that state (0 paired, 1 paired but read
+        // differently, 2 passed over).
+        let mut best = vec![usize::MAX; (n + 1) * width];
+        let mut how = vec![0u8; (n + 1) * width];
+        if let Some(b) = best.first_mut() {
+            *b = 0;
+        }
+        let mut relax = |best: &mut Vec<usize>, at: usize, cost: usize, step: u8| {
+            if let Some(b) = best.get_mut(at).filter(|b| cost < **b) {
+                *b = cost;
+                if let Some(h) = how.get_mut(at) {
+                    *h = step;
+                }
             }
-        })
+        };
+        for (i, track) in smf.tracks.iter().enumerate() {
+            for s in 0..=extra.min(i) {
+                let here = best.get(i * width + s).copied().unwrap_or(usize::MAX);
+                if here == usize::MAX {
+                    continue;
+                }
+                let j = i - s;
+                if j < m {
+                    let differs = exact_ticks(j, track).is_none();
+                    relax(&mut best, (i + 1) * width + s, here + usize::from(differs), u8::from(differs));
+                }
+                if s < extra {
+                    relax(&mut best, (i + 1) * width + s + 1, here + usize::from(!only_stand_ins(track)), 2);
+                }
+            }
+        }
+        // Exact tracks nobody took count against an ending too.
+        let end =
+            (0..width).filter_map(|s| Some((best.get(n * width + s).copied().filter(|b| *b != usize::MAX)? + m.saturating_sub(n.checked_sub(s)?), s))).min();
+        if let Some((_, mut s)) = end {
+            for i in (1..=n).rev() {
+                match how.get(i * width + s) {
+                    Some(0) => {
+                        if let Some(p) = pairs.get_mut(i - 1) {
+                            *p = (i - 1).checked_sub(s);
+                        }
+                    }
+                    Some(2) => s = s.saturating_sub(1),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let order = (smf.tracks.iter().zip(&pairs))
+        .map(|(track, pair)| pair.and_then(|j| exact_ticks(j, track)).unwrap_or_else(|| track.changes.iter().map(|c| c.tick).collect()))
         .collect();
     smf.rescale(PPQ as u16);
     Ok((smf, order))
