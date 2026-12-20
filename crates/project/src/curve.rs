@@ -59,6 +59,10 @@ impl CurveMode {
         }
     }
 
+    pub fn held(self) -> bool {
+        matches!(self, Self::Hold | Self::ReversedHold)
+    }
+
     /// Whether the mode counts steps ([`AutoPoint::steps`]).
     pub fn stepped(self) -> bool {
         matches!(self, CurveMode::Stairs | CurveMode::Pulse | CurveMode::ReversedStairs | CurveMode::ReversedPulse)
@@ -80,6 +84,9 @@ pub struct AutoPoint {
     pub tick: Tick,
     /// 0..1
     pub value: f32,
+    /// At a jump with coincident points, this point owns the exact tick. Defaults to the last one.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub exact: bool,
     /// -1..1: how far the stretch after the point is bent. Above 0 it leaves late, below 0 early.
     #[serde(default, skip_serializing_if = "is_default")]
     pub tension: f32,
@@ -311,12 +318,12 @@ impl AutomationClip {
     /// are found by halving (they are sorted by tick), so a dense curve costs little more to read
     /// than a sparse one.
     pub fn curve_at(&self, tick: f64) -> Option<f32> {
-        let (a, b) = match self.points.partition_point(|p| f64::from(p.tick) <= tick) {
-            0 => return self.points.first().map(|p| p.value),
-            after if after == self.points.len() => return self.points.last().map(|p| p.value),
-            after => (self.points.get(after - 1)?, self.points.get(after)?),
-        };
-        Some(a.level_at(b, tick))
+        let after = self.points.partition_point(|p| f64::from(p.tick) <= tick);
+        let Some((a, before)) = self.points.get(..after)?.split_last() else { return self.points.first().map(|p| p.value) };
+        if tick == f64::from(a.tick) {
+            return Some(before.iter().rev().take_while(|p| p.tick == a.tick).find(|p| p.exact).unwrap_or(a).value);
+        }
+        Some(self.points.get(after).map_or(a.value, |b| a.level_at(b, tick)))
     }
 
     /// What the clip sets its target to at `tick`: the drawn curve with the LFO on it. `tempo` is
@@ -401,7 +408,7 @@ mod tests {
         for mode in CurveMode::ALL {
             for tension in [-1.0, -0.4, 0.0, 0.3, 1.0, f32::NAN, 9.0] {
                 for steps in [0, 1, 3, 200] {
-                    let a = AutoPoint { tick: 96, value: 0.25, tension, mode, steps };
+                    let a = AutoPoint { tick: 96, value: 0.25, tension, mode, steps, ..AutoPoint::default() };
                     let auto = clip(&[AutoPoint::at(0, 0.9), a, AutoPoint::at(480, 0.75)]);
                     let what = format!("{mode:?} {tension} {steps}");
                     assert_eq!((auto.curve_at(96.0), auto.curve_at(480.0), auto.curve_at(9e9)), (Some(0.25), Some(0.75), Some(0.75)), "{what}");

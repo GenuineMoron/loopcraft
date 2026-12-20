@@ -494,7 +494,14 @@ fn flip(s: &mut Session, p: &Value) -> Result<Value> {
                     .checked_sub(i + 2)
                     .and_then(|before| old.get(before))
                     .map_or_else(|| *old.last().unwrap_or(from), |shape| AutoPoint { mode: shape.mode.mirrored(), tension: -shape.tension, ..*shape });
-                *pt = AutoPoint { tick: start.saturating_add(end.saturating_sub(from.tick)).min(MAX_TICK), value: from.value, ..shape };
+                *pt = AutoPoint { tick: start.saturating_add(end.saturating_sub(from.tick)).min(MAX_TICK), value: from.value, exact: from.exact, ..shape };
+            }
+            for jump in span.chunk_by_mut(|a, b| a.tick == b.tick) {
+                if let [first, rest @ .., last] = jump {
+                    // The former last point is now first. A second flip restores the default ownership.
+                    first.exact |= !last.exact && !rest.iter().any(|pt| pt.exact);
+                    last.exact = false;
+                }
             }
         }
         other => return Err(Error::BadParam(format!("'axis' is vertical or horizontal, not '{other}'"))),
@@ -730,7 +737,7 @@ mod tests {
         // No editor is open: the clip has to be named.
         assert!(s.execute("automation.shape", &json!({"index": 0, "tension": 0.5})).is_err());
         run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "tension": 0.5, "mode": "stairs", "steps": 8}));
-        let shaped = AutoPoint { tick: 0, value: 0.0, tension: 0.5, mode: CurveMode::Stairs, steps: 8 };
+        let shaped = AutoPoint { tick: 0, value: 0.0, tension: 0.5, mode: CurveMode::Stairs, steps: 8, ..AutoPoint::default() };
         assert_eq!(s.project.automation[0].points[0], shaped);
         // A moved point keeps its shape; numbers are brought into range.
         run(&mut s, "automation.point", json!({"automation": 0, "index": 0, "tick": 0, "value": 0.25}));
@@ -1038,6 +1045,19 @@ mod tests {
         for tick in [2.4999, 2.5, 2.5001] {
             assert_eq!(s.project.automation[0].curve_at(tick), before.curve_at(10.0 - tick));
         }
+    }
+
+    #[test]
+    fn reversed_hold_preserves_a_coincident_jump() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [100, 0.3], [100, 0.9], [200, 0.5]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        let before = s.project.automation[0].clone();
+        run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+        for tick in [99.5, 100.0, 100.5] {
+            assert!(close(s.project.automation[0].curve_at(tick).unwrap(), before.curve_at(200.0 - tick).unwrap()), "{tick}");
+        }
+        run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+        assert_eq!(s.project.automation[0], before);
     }
 
     #[test]

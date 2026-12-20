@@ -1245,7 +1245,7 @@ impl Renderer {
 
     /// The tempo the next block plays at: the stored one unless a tempo clip lies under the playhead.
     fn block_tempo(&self) -> f32 {
-        if self.mode == PlayMode::Song { tempo_at(&self.project, self.pos) } else { sane_tempo(self.project.tempo) }
+        if self.mode == PlayMode::Song { tempo_after(&self.project, self.pos) } else { sane_tempo(self.project.tempo) }
     }
 
     fn ticks_per_sample(&self, tempo: f32) -> f64 {
@@ -3023,8 +3023,8 @@ pub(crate) fn sane_rate(rate: f32) -> f32 {
     if rate.is_finite() { rate.clamp(8000.0, 384_000.0) } else { 48_000.0 }
 }
 
-/// The tempo at song position `pos`: the stored one unless a tempo clip plays there.
-fn tempo_at(project: &Project, pos: f64) -> f32 {
+/// The tempo governing playback immediately after song position `pos`.
+pub fn tempo_after(project: &Project, pos: f64) -> f32 {
     // (Only tempo curves are read: the others, however many points they have, cost nothing here.)
     let automated = automation_of(project, pos, |target| *target == Target::Tempo).last();
     sane_tempo(automated.map_or(project.tempo, |(_, value)| Target::tempo(value)))
@@ -3041,7 +3041,10 @@ fn automation_of(project: &Project, pos: f64, of: impl Fn(&Target) -> bool) -> i
         let ClipSource::Automation { index } = clip.source else { return None };
         let (start, end) = (f64::from(clip.start), f64::from(clip.end()));
         let auto = project.automation.get(index).filter(|auto| pos >= start && pos < end && of(&auto.target))?;
-        Some((&auto.target, auto.value_at(pos - start + f64::from(clip.offset), project.tempo)?))
+        let tick = pos - start + f64::from(clip.offset);
+        // Tempo governs the following interval. Move inside it in clip time so even a large trim offset keeps the distinction.
+        let tick = if auto.target == Target::Tempo { tick.next_up() } else { tick };
+        Some((&auto.target, auto.value_at(tick, project.tempo)?))
     })
 }
 
@@ -3132,8 +3135,8 @@ impl TempoMap {
 /// them, in minutes times [`PPQ`].
 fn span_time(project: &Project, a: f64, b: f64) -> f64 {
     // The tempo at the far end read off the line, not at `b` itself: a clip may end there.
-    let from = f64::from(tempo_at(project, a));
-    let to = (2.0 * f64::from(tempo_at(project, (a + b) / 2.0)) - from).max(1.0);
+    let from = f64::from(tempo_after(project, a));
+    let to = (2.0 * f64::from(tempo_after(project, (a + b) / 2.0)) - from).max(1.0);
     // Time is the integral of 1 / tempo: a logarithm along a ramp.
     (b - a) * if (to - from).abs() < 1e-9 { 1.0 / from } else { (to / from).ln() / (to - from) }
 }

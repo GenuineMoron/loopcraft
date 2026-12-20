@@ -13,7 +13,23 @@ fn clip(track: usize, start: u32, len: u32, source: ClipSource) -> Clip {
 }
 
 fn shaped(mode: CurveMode, tension: f32, from: f32, to: f32) -> Vec<AutoPoint> {
-    vec![AutoPoint { tick: 0, value: from, tension, mode, steps: 3 }, AutoPoint::at(384, to)]
+    vec![AutoPoint { tick: 0, value: from, tension, mode, steps: 3, ..AutoPoint::default() }, AutoPoint::at(384, to)]
+}
+
+#[test]
+fn reversed_hold_times_the_whole_interval_at_its_held_tempo() {
+    let mut p = Project::default();
+    let points = vec![AutoPoint { mode: CurveMode::ReversedHold, ..AutoPoint::at(100, 170.0 / 512.0) }, AutoPoint::at(112, 50.0 / 512.0)];
+    p.automation.push(AutomationClip { target: Target::Tempo, points, ..AutomationClip::default() });
+    let mut placed = clip(0, 0, 12, ClipSource::Automation { index: 0 });
+    placed.offset = 100;
+    p.clips.push(placed);
+    let map = TempoMap::of(&p);
+    for tick in [0.5, 6.0, 12.0] {
+        let expected = tick / f64::from(PPQ);
+        assert!((song_secs(&p, tick) - expected).abs() < 1e-9);
+        assert!((map.secs(&p, tick) - expected).abs() < 1e-9);
+    }
 }
 
 /// Two bars of a kick and a bass line through a distortion that sends on to another mixer track,

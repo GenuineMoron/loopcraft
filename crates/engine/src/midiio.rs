@@ -1589,7 +1589,7 @@ fn tempo_map(project: &Project, song: bool) -> Vec<midi::Tempo> {
         let (start, end) = (clip.start, clip.end().min(MAX_TICK));
         ticks.extend([start, end]);
         ticks.extend(auto.points.iter().filter_map(|pt| start.saturating_add(pt.tick).checked_sub(clip.offset)).filter(|tick| (start..end).contains(tick)));
-        let bends = auto.lfo.on || auto.points.windows(2).any(|w| matches!(w, [a, b] if a.mode != CurveMode::Hold && a.value != b.value));
+        let bends = auto.lfo.on || auto.points.windows(2).any(|w| matches!(w, [a, b] if !a.mode.held() && a.value != b.value));
         if bends {
             let step = TEMPO_GRID.max(end.saturating_sub(start) / MAX_TEMPO_READINGS);
             ticks.extend((start..end).step_by(step as usize));
@@ -1599,7 +1599,7 @@ fn tempo_map(project: &Project, song: bool) -> Vec<midi::Tempo> {
     ticks.dedup();
     let mut map: Vec<midi::Tempo> = Vec::new();
     for tick in ticks {
-        let bpm = if song { tempo_at(project, f64::from(tick)) } else { f64::from(project.tempo) };
+        let bpm = if song { f64::from(loopcraft_audio::tempo_after(project, f64::from(tick))) } else { f64::from(project.tempo) };
         if map.last().is_none_or(|last| (last.bpm - bpm).abs() > TEMPO_TOLERANCE) {
             map.push(midi::Tempo { tick, bpm });
         }

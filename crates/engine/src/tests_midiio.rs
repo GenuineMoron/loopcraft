@@ -89,6 +89,22 @@ fn sound(s: &Session) {
 }
 
 #[test]
+fn reversed_hold_exports_the_tempo_inside_the_stretch() {
+    let mut s = Session::default();
+    run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 50.0 / 512.0], [12, 170.0 / 512.0]]}));
+    run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+    run(&mut s, "playlist.addClip", json!({"automation": 0, "track": 0, "start": 0, "len": 12}));
+    run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+    let dir = folder("reversed-hold");
+    let path = dir.join("hold.mid");
+    run(&mut s, "file.exportMidi", json!({"path": path, "what": "song"}));
+    let smf = midi::read(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!((smf.tempos[0].tick, smf.tempos[0].bpm), (0, 60.0));
+    assert_eq!(smf.tempos[1].tick, 12);
+    assert!((loopcraft_audio::song_secs(&s.project, 12.0) - 0.125).abs() < 1e-9);
+}
+
+#[test]
 fn a_file_of_two_tracks_and_drums_becomes_three_channels_that_play_as_it_does() {
     let dir = folder("song");
     let path = saved(&dir, "My Song.mid", &song());
