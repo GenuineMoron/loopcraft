@@ -275,7 +275,9 @@ While the song has markers, a lane under the ruler shows each as a tab in the co
 does, with a line down the grid. Click a tab to jump to the marker. Double-click the tab to jump
 there and select the time up to the next marker, or to the song end for the last marker.
 <kbd>Ctrl</kbd>+click the tab's left edge to select the same range while keeping the playhead
-in place. Drag the tab to move the marker on the grid, or hold <kbd>Alt</kbd> to move it off
+in place. From the keyboard, Tab to the marker and press <kbd>Ctrl</kbd>+<kbd>Enter</kbd>
+(<kbd>Cmd</kbd>+<kbd>Enter</kbd> on macOS) to select that range. Press <kbd>Enter</kbd> alone to jump.
+Drag the tab to move the marker on the grid, or hold <kbd>Alt</kbd> to move it off
 the grid. The whole drag is one step to undo.
 
 ### What a marker does
