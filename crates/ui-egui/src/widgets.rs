@@ -1399,12 +1399,15 @@ pub fn dropdown(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, shown: &s
     caret(p, rect.right_center() - vec2(10.0, 0.0), mix(t::TEXT_DIM(), t::ACCENT(), near));
     let mut picked = None;
     let max_h = (ui.ctx().content_rect().height() - 24.0).max(120.0);
-    egui::Popup::menu(&resp).show(|ui| {
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
             for (n, name) in options.iter().enumerate() {
                 let item = menu_row(ui, MenuRow::new(*name).mark(Mark::Radio(current == Some(n))), Sense::click());
                 app.register_in(ui, &format!("{id}.{n}"), item.rect);
                 app.focus.entry(&item, name, focus::Menu::Item);
+                if item.gained_focus() {
+                    item.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+                }
                 if item.clicked() {
                     picked = Some(n);
                     ui.close();

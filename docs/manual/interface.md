@@ -42,7 +42,7 @@ Bottom row:
   with it; double-click it to go back to 0. Audio clips keep the pitch they were recorded at.
 - **Song position slider**: drag or click to move the playhead along the song (or the pattern).
 - **Typing keyboard to piano** and **Step edit**.
-- **Snap**: what edits align to. Click for the next of Line, Step, Half beat, Beat, Bar and none.
+- **Snap**: what edits align to. Click for the next of Line, Step, Half beat, Beat, Bar, none, 1/6 step, 1/4 step, 1/3 step, 1/2 step, 1/6 beat, 1/4 beat and 1/3 beat.
 - **Pattern selector**: the arrows step through the patterns, the name opens the list, **+** makes
   a new pattern. <kbd>F4</kbd> (or **Find next empty** at the top of the list) selects the next
   empty pattern after the selected one, or makes one, and asks for its name; <kbd>Ctrl</kbd>+<kbd>F4</kbd>
