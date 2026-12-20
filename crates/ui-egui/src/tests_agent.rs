@@ -53,9 +53,13 @@ fn a_double_click_does_what_the_hints_promise() {
     rig.key("Enter");
     assert_eq!((rig.app().session.project.mixer[1].name.as_str(), rig.has("prompt.text")), ("Drums", false));
 
-    // So do a playlist track's name and a time marker; Escape leaves them as they were.
+    // So do a playlist track's name and a time marker's menu; Escape leaves them as they were.
     for (id, title) in [("playlist.track1.name", "Rename track"), ("playlist.marker0", "Rename marker")] {
-        rig.double_click(id);
+        if id == "playlist.marker0" {
+            rig.pick(rig.rect(id).center(), "playlist.marker.menu", "rename");
+        } else {
+            rig.double_click(id);
+        }
         assert_eq!(rig.app().prompt.as_ref().map(|prompt| prompt.title.as_str()), Some(title), "{id}");
         rig.text("Other");
         rig.key("Escape");
@@ -518,8 +522,9 @@ fn a_count_in_comes_before_the_take_and_loop_record_replaces_lap_by_lap() {
 fn step_entry_writes_typed_notes_at_the_cursor_while_the_song_stands() {
     let mut rig = rig(bare());
     rig.run("options.stepEdit", json!({"on": true}));
-    rig.click("snap");
-    rig.click("snap");
+    for _ in 0..3 {
+        rig.click("snap");
+    }
     assert_eq!(rig.app().session.view.snap, loopcraft_engine::views::Snap::Beat);
     rig.key("Z");
     assert!(notes(&rig).is_empty(), "only with Record armed");
@@ -1109,6 +1114,44 @@ fn an_export_renders_in_the_background_with_a_strip_that_tells_and_cancels() {
     let clips = rig.app().session.project.clips.clone();
     assert!(clips.len() == 1 && matches!(clips[0].source, loopcraft_project::ClipSource::Audio { .. }), "{} {clips:?}", rig.app().status);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn replace_pattern_from_the_clip_menu_with_or_without_trim() {
+    let mut rig = rig(Session::default());
+    rig.run("playlist.addClip", json!({"start": 0}));
+    rig.run("playlist.setClip", json!({"clip": 0, "offset": 96, "len": 288}));
+    rig.run("pattern.add", json!({}));
+    for (menu, index, offset, len) in [("preserve", 1, 96, 288), ("replace", 0, 0, 384)] {
+        rig.click("playlist.clip0.menu");
+        rig.click(&format!("playlist.menu.{menu}"));
+        rig.click(&format!("playlist.menu.pattern{index}"));
+        let clip = &rig.app().session.project.clips[0];
+        assert_eq!((&clip.source, clip.offset, clip.len), (&loopcraft_project::ClipSource::Pattern { index }, offset, len));
+    }
+}
+
+#[test]
+fn a_long_pattern_chooser_stays_open_when_its_scroll_bar_is_clicked() {
+    let mut rig = rig(Session::default());
+    rig.run("playlist.addClip", json!({"start": 0}));
+    for _ in 0..19 {
+        rig.run("pattern.add", json!({}));
+    }
+    for menu in ["replace", "preserve"] {
+        rig.run("playlist.setClip", json!({"clip": 0, "pattern": 0}));
+        rig.click("playlist.clip0.menu");
+        rig.click(&format!("playlist.menu.{menu}"));
+        let first = rig.rect("playlist.menu.pattern1");
+        assert!(rig.app().out_of_sight("playlist.menu.pattern19"), "{menu}: the list runs past the chooser");
+        // A click low on the scroll bar's track scrolls the list down and leaves the chooser open.
+        rig.click_at(egui::pos2(first.right() - 3.0, first.top() + 280.0), json!({}));
+        assert!(rig.has("playlist.menu.pattern1") && rig.rect("playlist.menu.pattern1").top() < first.top(), "{menu}: the chooser stays open, scrolled");
+        rig.click("playlist.menu.pattern19");
+        let clip = &rig.app().session.project.clips[0];
+        assert_eq!(clip.source, loopcraft_project::ClipSource::Pattern { index: 19 }, "{menu}");
+        assert!(!rig.has("playlist.menu.pattern19"), "{menu}: choosing a pattern closes the menu");
+    }
 }
 
 #[test]
