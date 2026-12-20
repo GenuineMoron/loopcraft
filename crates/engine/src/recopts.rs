@@ -754,6 +754,7 @@ impl Session {
             "options.disarmOnStop" => o.disarm_on_stop,
             "options.monitorInput" => self.monitor_input,
             "options.metronome" => self.metronome,
+            "transport.halfSpeed" => self.half_speed,
             "options.typingKeyboard" => self.typing_keyboard,
             "options.playCutNotes" => self.project.play_cut_notes,
             "options.recordAudio" => self.record_audio,

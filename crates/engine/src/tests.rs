@@ -455,6 +455,27 @@ fn versions_revert_metronome_and_view() {
 }
 
 #[test]
+fn half_speed_plays_slower_but_never_while_audio_is_captured() {
+    let mut s = Session::default();
+    assert_eq!(run(&mut s, "transport.halfSpeed", json!({}))["on"], true);
+    let renderer = |s: &Session| s.with_renderer(|r| r.half_speed());
+    assert!(renderer(&s) && s.checked("transport.halfSpeed") == Some(true) && s.inspect()["transport"]["half_speed"] == true);
+    // Audio takes are cut at the real tempo: armed to record audio in song mode, it plays at full speed.
+    run(&mut s, "tools.recordAudio", json!({}));
+    run(&mut s, "transport.stop", json!({}));
+    let state = run(&mut s, "transport.halfSpeed", json!({"on": true}));
+    assert_eq!(state, json!({"on": true, "active": false, "suspended": "Audio recording is armed in Song mode"}));
+    let transport = &s.inspect()["transport"];
+    assert_eq!(transport["half_speed"], state["on"]);
+    assert_eq!(transport["half_speed_active"], renderer(&s));
+    assert_eq!(transport["half_speed_suspended"], state["suspended"]);
+    assert!(!renderer(&s));
+    run(&mut s, "transport.record", json!({"on": false}));
+    let transport = &s.inspect()["transport"];
+    assert!(renderer(&s) && transport["half_speed_active"] == true && transport["half_speed_suspended"].is_null());
+}
+
+#[test]
 fn a_note_index_that_is_not_a_whole_number_picks_no_note() {
     let mut s = Session::default();
     run(&mut s, "pattern.clear", json!({}));
