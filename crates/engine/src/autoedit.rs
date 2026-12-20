@@ -560,7 +560,7 @@ fn playhead(s: &Session) -> Option<f64> {
 
 /// The automation clip of `target` that plays at song position `song`, and the tick in it.
 fn placed(s: &Session, target: &Target, song: f64) -> Option<(usize, Tick)> {
-    s.project.clips.iter().filter(|c| !c.muted && f64::from(c.start) <= song && song < f64::from(c.end())).find_map(|c| {
+    s.project.clips.iter().filter(|c| !c.muted && s.project.track_audible(c.track) && f64::from(c.start) <= song && song < f64::from(c.end())).find_map(|c| {
         let ClipSource::Automation { index } = c.source else { return None };
         let playing = s.project.automation.get(index).is_some_and(|a| a.target == *target);
         playing.then(|| (index, (song - f64::from(c.start) + f64::from(c.offset)).min(f64::from(MAX_TICK)) as Tick))
@@ -600,8 +600,8 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
         // A straight line from the last point that stays to here, over what the curve held between
         // them and over the point that followed the hand since.
         Some((stays, _)) => {
-            points.iter_mut().filter(|pt| pt.tick == stays).for_each(|pt| pt.mode = CurveMode::Single);
-            splice(points, stays.saturating_add(1).min(at), at, vec![newest])?;
+            let first = splice(points, stays.saturating_add(1).min(at), at, vec![newest])?;
+            points[..first].iter_mut().rev().take_while(|pt| pt.tick == stays).for_each(|pt| pt.mode = CurveMode::Single);
             if at - stays >= STEP { at } else { stays }
         }
         // The first of a pass: the curve keeps what it held right up to the move.
@@ -676,7 +676,7 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
             // move too small for a point of its own still belongs to the pass; one where none of the
             // target's clips plays only moves the parameter.
             let clips = s.project.automation.len();
-            let wrote = write(s, &target, level, before.automation_level(&target), song).unwrap_or(false);
+            let Ok(wrote) = write(s, &target, level, before.automation_level(&target), song) else { continue };
             if wrote || clips != s.project.automation.len() || placed(s, &target, song).is_some() {
                 s.live.automation.wrote = true;
             }
@@ -1224,18 +1224,17 @@ mod tests {
         assert_eq!(reopened.project.automation[0], auto);
     }
 
-    #[test]
-    fn a_linked_controller_moved_where_its_curve_does_not_play_stays_out_of_the_history() {
+    fn assert_controller_move_outside_history(configure_curve: impl FnOnce(&mut Session)) {
         let mut s = Session::default();
         run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
         run(&mut s, "playlist.setClip", json!({"clip": 0, "len": 4 * 384}));
         run(&mut s, "transport.mode", json!({"mode": "song"}));
         run(&mut s, "automation.add", json!({"target": {"type": "channel-volume", "channel": 1}, "place": true}));
-        run(&mut s, "playlist.setClip", json!({"clip": 1, "start": 2 * 384, "len": 2 * 384}));
+        configure_curve(&mut s);
         run(&mut s, "controller.link", json!({"target": {"type": "channel-volume", "channel": 1}, "cc": 7}));
         run(&mut s, "options.midiRemote", json!({"on": true}));
         run(&mut s, "options.recordAutomation", json!({"on": true}));
-        // Something to redo, which a move outside the curve's clip leaves.
+        // Give the move a redo step it could accidentally clear.
         run(&mut s, "channel.set", json!({"channel": 0, "pan": 0.2}));
         run(&mut s, "edit.undo", json!({}));
         run(&mut s, "transport.record", json!({"on": true}));
@@ -1249,6 +1248,29 @@ mod tests {
         assert!(s.with_renderer(|r| r.pos_ticks()) < 384.0);
         assert_eq!(s.project.channels[0].volume, 0.25);
         assert_eq!((s.project.automation[0].clone(), s.history()), (curve, history));
+    }
+
+    #[test]
+    fn a_linked_controller_moved_where_its_curve_does_not_play_stays_out_of_the_history() {
+        assert_controller_move_outside_history(|s| {
+            run(s, "playlist.setClip", json!({"clip": 1, "start": 2 * 384, "len": 2 * 384}));
+        });
+    }
+
+    #[test]
+    fn a_linked_controller_moved_on_a_muted_automation_track_stays_out_of_the_history() {
+        assert_controller_move_outside_history(|s| {
+            let track = s.project.clips[1].track;
+            run(s, "playlist.track", json!({"track": track, "muted": true}));
+        });
+    }
+
+    #[test]
+    fn a_linked_controller_move_rejected_by_a_full_curve_stays_out_of_the_history() {
+        assert_controller_move_outside_history(|s| {
+            // Leave room in time for the first move, but no room in the point budget.
+            s.edit().automation[0].points = (0..MAX_POINTS as Tick).map(|i| AutoPoint::at(if i == 0 { 0 } else { 384 + i }, 0.5)).collect();
+        });
     }
 
     #[test]
