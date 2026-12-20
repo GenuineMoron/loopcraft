@@ -31,7 +31,10 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
   when it isn't picked) up or down by the semitones you give, as one undo step. Every clip of
   those patterns plays the change, and the other patterns stay as they are: transpose the melodic
   patterns split from a pattern and leave the drums alone. If you edit the project before applying
-  the transpose, the dialog closes. Reopen it from the patterns you want to change.
+  the transpose, the dialog closes. Reopen it from the patterns you want to change. Any change to
+  the patterns other than the transpose (moving, renaming or editing one, or an undo) lets the
+  picks go. The arrow at the picker's left edge marks the pattern a click on the grid places,
+  whether it is picked or not.
 - **Track headers**: the name, and on a track 40 points tall or more a second line with the menu
   key (**…**), the padlock, the record-arm light and the mute light.
 - **The overview** across the top: the whole song in miniature, each clip a short block in its

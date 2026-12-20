@@ -301,7 +301,14 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     done = done.or_else(|| app.entered(ctx, id).then_some(true));
     // A command that refuses its parameters keeps the dialog open on the reason (in the hint bar).
     let closed = match done.filter(|_| open) {
-        Some(true) if !tool.command.starts_with("note.") => app.clip_command(tool.command, Value::Object(params.clone())).is_some(),
+        Some(true) if !tool.command.starts_with("note.") => {
+            let done = app.clip_command(tool.command, Value::Object(params.clone())).is_some();
+            // Transposing moves no pattern: the picker's selection still names the same ones.
+            if done && tool.command == "pattern.transpose" {
+                app.playlist.picks_held.keep(&app.session.project);
+            }
+            done
+        }
         Some(true) => app.note_tool(tool.command, Value::Object(params.clone())),
         Some(false) => true,
         None => !open,

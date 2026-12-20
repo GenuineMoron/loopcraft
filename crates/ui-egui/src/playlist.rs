@@ -114,8 +114,9 @@ pub(crate) struct View {
     pub source: Option<usize>,
     /// The project whose pattern indexes the open transpose dialog targets.
     pub(crate) transpose_project: std::sync::Weak<Project>,
-    /// The project whose patterns the picker selection names: a change to the list of patterns lets them go.
-    picks_held: Held,
+    /// The project whose patterns the picker selection names: any other change to the patterns lets
+    /// them go, as patterns have no ids to follow through a reorder (the picker's own transpose keeps them).
+    pub(crate) picks_held: Held,
     /// Selected clip indexes, valid for the clips of the project `held` keeps.
     pub selected: Vec<usize>,
     /// The pointer was over the playlist last frame: its keys win over the app's shortcuts.
@@ -386,13 +387,16 @@ fn crossing(clips: &[usize]) -> Value {
 
 /// A row of the pattern picker: its colour as a tab at the left end; filled under the pointer;
 /// chosen, outlined in the accent with a mark at the edge of the list.
-fn picked(p: &egui::Painter, picker: Rect, row: Rect, selected: bool, hovered: bool, color: egui::Color32) {
+fn picked(p: &egui::Painter, picker: Rect, row: Rect, selected: bool, placing: bool, hovered: bool, color: egui::Color32) {
     if selected || hovered {
         p.rect_filled(row, t::RADIUS_SMALL, t::WINDOW_TITLE());
     }
     p.rect_filled(Rect::from_min_size(row.min + vec2(5.0, 9.0), vec2(3.0, row.height() - 18.0)), 1.5, color);
     if selected {
         p.rect_stroke(row, t::RADIUS_SMALL, Stroke::new(1.0, t::ACCENT()), StrokeKind::Inside);
+    }
+    // The arrow marks what a click on the grid places, picked for transposing or not.
+    if placing {
         let y = row.center().y;
         p.add(Shape::convex_polygon(
             vec![pos2(picker.left(), y), pos2(picker.left() + 6.0, y - 5.0), pos2(picker.left() + 6.0, y + 5.0)],
@@ -830,7 +834,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let item = |row: usize| focus::Cell::at(listed, 0, row).stop(listed);
     p.rect_filled(picker, 0.0, t::INSET());
     let (row_hint, key_hint) = open_hints(prefs::always_piano_roll());
-    if app.playlist.picks_held.stale(&project, |then, now| then.patterns.iter().map(|p| &p.name).eq(now.patterns.iter().map(|p| &p.name))) {
+    if app.session.view.arrange.pattern_picks.is_some() && app.playlist.picks_held.stale(&project, |then, now| then.patterns == now.patterns) {
         app.session.view.arrange.pattern_picks = None;
     }
     // The patterns a picker row's Transpose… acts on.
@@ -845,15 +849,19 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let enter = ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Enter));
         let resp = widgets::hit(app, ui, &format!("playlist.pattern{i}"), row, Sense::click(), row_hint);
         app.focus.cell(ui, resp.id, item(i));
-        let picks = &app.session.view.arrange.pattern_picks;
-        let selected = picks.as_ref().map_or(app.session.pattern == i && app.playlist.source.is_none(), |picks| picks.contains(&i));
+        let placing = app.session.pattern == i && app.playlist.source.is_none();
+        let selected = app.session.view.arrange.pattern_picks.as_ref().map_or(placing, |picks| picks.contains(&i));
         // To a screen reader the row is the pattern by name, a button that is pressed while the
         // pattern is the one selected for placing, or one of those picked (pressing it selects it).
+        // The one a click on the grid places says so, picked or not.
         widgets::access(app, ui, resp.id, |node| {
             node.set_label(pat.name.as_str());
             node.set_toggled(selected.into());
+            if placing {
+                node.set_description(format!("Placed by a click on the grid. {row_hint}"));
+            }
         });
-        picked(&p, picker, row, selected, resp.contains_pointer(), t::rgb_of(pat.color));
+        picked(&p, picker, row, selected, placing, resp.contains_pointer(), t::rgb_of(pat.color));
         // The key at its right end opens it, as a double-click does: a control of its own, so that
         // assistive technology, which presses a row, can open one as well as select it.
         let key = Rect::from_center_size(pos2(row.right() - PICK_ROW / 2.0, row.center().y), vec2(20.0, 20.0));
@@ -915,7 +923,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         );
         app.focus.cell(ui, resp.id, item(project.patterns.len() + i));
         let selected = app.playlist.source == Some(i);
-        picked(&p, picker, row, selected, resp.hovered(), t::rgb_of(auto.color));
+        picked(&p, picker, row, selected, selected, resp.hovered(), t::rgb_of(auto.color));
         let mark = Rect::from_min_size(row.min, vec2(4.0, row.height()));
         p.line_segment([mark.right_bottom() + vec2(6.0, -8.0), mark.right_top() + vec2(14.0, 8.0)], Stroke::new(1.3, t::rgb_of(auto.color)));
         widgets::label(&p, Rect::from_min_max(row.min + vec2(24.0, 0.0), row.max), &auto.name, 13.5, if selected { t::TEXT() } else { t::TEXT_DIM() });
@@ -2343,6 +2351,10 @@ mod tests {
         assert_eq!(rig.app().session.view.arrange.pattern_picks.as_deref(), Some([bass, lead].as_slice()), "the picks stay for another go");
         rig.run("edit.undo", json!({}));
         assert_eq!((key(&rig, bass), key(&rig, lead)), (36, 72), "one undo step");
+        assert!(rig.app().session.view.arrange.pattern_picks.is_none(), "an undo lets the picks go");
+        rig.frames(32);
+        rig.click(&row(bass));
+        rig.send("ui.click", json!({"id": row(lead), "ctrl": true}));
 
         // A reorder cancels the open dialog before its old indexes can be submitted.
         open(&mut rig);
@@ -2407,6 +2419,65 @@ mod tests {
         rig.frames(240);
         rig.double_click("playlist.pattern0");
         assert!(rig.app().session.view.piano_roll);
+    }
+
+    /// Patterns have no ids, so a reorder (or an undo of one) lets the picks go rather than pass them
+    /// to whichever pattern took a picked place, even one of the same name.
+    #[test]
+    fn the_picker_lets_its_picks_go_when_patterns_move() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for (name, key) in [("Bass", 36), ("Bass", 40), ("Lead", 72)] {
+            let i = rig.run("pattern.add", json!({"name": name}))["pattern"].clone();
+            rig.run("note.add", json!({"pattern": i, "channel": 0, "start": 0, "key": key}));
+        }
+        let keys =
+            |rig: &crate::rig::Rig| rig.app().session.project.patterns[1..].iter().map(|p| p.notes.values().flatten().next().unwrap().key).collect::<Vec<_>>();
+        for (command, undo) in [("pattern.moveDown", false), ("pattern.moveDown", true), ("pattern.moveUp", false)] {
+            // The Bass pattern picked with Lead, which then swaps places with the other Bass.
+            let first = if command == "pattern.moveUp" { 2 } else { 1 };
+            rig.frames(32);
+            rig.click(&format!("playlist.pattern{first}"));
+            rig.send("ui.click", json!({"id": "playlist.pattern3", "ctrl": true}));
+            assert_eq!(rig.app().session.view.arrange.pattern_picks, Some(vec![first, 3]));
+            let before = keys(&rig);
+            rig.run(command, json!({"pattern": first}));
+            if undo {
+                rig.frames(2);
+                rig.run("edit.undo", json!({}));
+            }
+            rig.frames(2);
+            assert!(rig.app().session.view.arrange.pattern_picks.is_none(), "{command} undo={undo}");
+            // Lead's menu now transposes Lead alone: neither Bass changes.
+            rig.send("ui.click", json!({"id": "playlist.pattern3", "button": "secondary"}));
+            rig.click("playlist.pattern3.menu.transpose");
+            rig.click("piano.dialog.semitones.more");
+            rig.click("piano.dialog.go");
+            let after = keys(&rig);
+            let moved = if undo { before.clone() } else { vec![before[1], before[0], before[2]] };
+            assert_eq!(after, vec![moved[0], moved[1], moved[2] + 1], "{command} undo={undo}");
+        }
+    }
+
+    /// The pattern a click on the grid places keeps its mark while others are picked for transposing.
+    #[test]
+    fn the_picker_marks_the_placed_pattern_outside_the_picks() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for name in ["Bass", "Lead"] {
+            rig.run("pattern.add", json!({"name": name}));
+        }
+        let placed = |rig: &crate::rig::Rig, name: &str| {
+            rig.h.get_by_role_and_label(Role::Button, name).accesskit_node().description().is_some_and(|d| d.starts_with("Placed"))
+        };
+        rig.click("playlist.pattern1");
+        rig.send("ui.click", json!({"id": "playlist.pattern2", "ctrl": true}));
+        rig.frames(32);
+        rig.send("ui.click", json!({"id": "playlist.pattern1", "ctrl": true}));
+        rig.frames(2);
+        assert_eq!(rig.app().session.view.arrange.pattern_picks, Some(vec![2]));
+        assert_eq!(rig.app().session.pattern, 1);
+        assert!(placed(&rig, "Bass") && !placed(&rig, "Lead"));
     }
 
     /// An effect dragged out of the browser onto the header of a track linked to a mixer track joins
