@@ -26,7 +26,9 @@ use loopcraft_project::{ChannelSettings, ControllerLink, PITCH_BEND, Project, ST
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, automation_add, cmd, describe, flag, index, missing, need, no_history, num, param_index, parse_target, text, toggle};
+use crate::commands::{
+    Command, automation_add, cmd, describe, flag, index, missing, need, need_index, no_history, num, param_index, parse_target, text, toggle,
+};
 use crate::{Error, Result, Session};
 
 const ON: &str = "on? (toggles when omitted)";
@@ -381,7 +383,7 @@ fn link(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = need(p, "link")? as usize;
+    let i = need_index(p, "link")?;
     let links = &mut s.edit().controllers;
     if i >= links.len() {
         return Err(missing("controller link", i));
@@ -525,6 +527,10 @@ mod tests {
         assert_eq!(s.project.controllers.len(), 2);
         for (id, bad) in [
             ("controller.unlink", json!({"link": 9})),
+            // A negative or fractional place names no link, not the first or a nearby one.
+            ("controller.unlink", json!({"link": -1})),
+            ("controller.unlink", json!({"link": 0.7})),
+            ("controller.unlink", json!({"link": 1.9})),
             ("controller.link", json!({"target": {"type": "channel-volume", "channel": 99}, "cc": 1})),
             ("controller.link", json!({"target": {"type": "tempo"}, "cc": 129})),
             ("controller.input", json!({"cc": 1, "channel": 16, "value": 0})),
