@@ -112,12 +112,9 @@ pub(crate) struct View {
     knife: widgets::Sweep,
     /// The automation clip a click on the grid places, instead of the selected pattern.
     pub source: Option<usize>,
-    /// The patterns Ctrl+click and Shift+click picked in the picker, for its menu to act on
-    /// together. None follows the active placement pattern.
-    picks: Option<Vec<usize>>,
     /// The project whose pattern indexes the open transpose dialog targets.
     pub(crate) transpose_project: std::sync::Weak<Project>,
-    /// The project whose patterns `picks` names: a change to the list of patterns lets them go.
+    /// The project whose patterns the picker selection names: a change to the list of patterns lets them go.
     picks_held: Held,
     /// Selected clip indexes, valid for the clips of the project `held` keeps.
     pub selected: Vec<usize>,
@@ -159,7 +156,6 @@ impl Default for View {
             sweep: widgets::Sweep::default(),
             knife: widgets::Sweep::default(),
             source: None,
-            picks: None,
             transpose_project: Default::default(),
             picks_held: Held::default(),
             selected: Vec::new(),
@@ -835,7 +831,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     p.rect_filled(picker, 0.0, t::INSET());
     let (row_hint, key_hint) = open_hints(prefs::always_piano_roll());
     if app.playlist.picks_held.stale(&project, |then, now| then.patterns.iter().map(|p| &p.name).eq(now.patterns.iter().map(|p| &p.name))) {
-        app.playlist.picks = None;
+        app.session.view.arrange.pattern_picks = None;
     }
     // The patterns a picker row's Transpose… acts on.
     let mut transpose = None;
@@ -849,7 +845,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let enter = ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Enter));
         let resp = widgets::hit(app, ui, &format!("playlist.pattern{i}"), row, Sense::click(), row_hint);
         app.focus.cell(ui, resp.id, item(i));
-        let picks = &app.playlist.picks;
+        let picks = &app.session.view.arrange.pattern_picks;
         let selected = picks.as_ref().map_or(app.session.pattern == i && app.playlist.source.is_none(), |picks| picks.contains(&i));
         // To a screen reader the row is the pattern by name, a button that is pressed while the
         // pattern is the one selected for placing, or one of those picked (pressing it selects it).
@@ -869,31 +865,32 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.focus.cell(ui, open.id, focus::Cell::at(listed, 1, i).stop(listed));
         widgets::access(app, ui, open.id, |node| node.set_label(format!("Open {} for editing", pat.name)));
         let keyed = resp.clicked() && !resp.clicked_by(PointerButton::Primary);
-        if resp.double_clicked() || keyed && enter || open.clicked() {
-            open_pattern(app, &project, i);
-        } else if resp.clicked() && (ctrl || shift) {
+        if resp.clicked() && (ctrl || shift) {
             // Ctrl+click adds or takes away one; Shift+click picks the run from the selected pattern.
-            let (view, from) = (&mut app.playlist, app.session.pattern.min(project.patterns.len() - 1));
+            let from = app.session.pattern.min(project.patterns.len() - 1);
+            let picks = &mut app.session.view.arrange.pattern_picks;
             if shift {
-                view.picks = Some((from.min(i)..=from.max(i)).collect());
+                *picks = Some((from.min(i)..=from.max(i)).collect());
             } else {
-                let picks = view.picks.get_or_insert_with(|| view.source.is_none().then_some(from).into_iter().collect());
+                let picks = picks.get_or_insert_with(|| app.playlist.source.is_none().then_some(from).into_iter().collect());
                 if let Some(at) = picks.iter().position(|p| *p == i) {
                     picks.remove(at);
                 } else {
                     picks.push(i);
                 }
             }
-            view.picks_held.keep(&project);
+            app.playlist.picks_held.keep(&project);
+        } else if resp.double_clicked() || keyed && enter || open.clicked() {
+            open_pattern(app, &project, i);
         } else if resp.clicked() {
-            app.playlist.picks = None;
+            app.session.view.arrange.pattern_picks = None;
             app.playlist.source = None;
             app.exec("pattern.select", json!({"pattern": i}));
         }
         resp.context_menu(|ui| {
             if widgets::menu_item(app, ui, &format!("playlist.pattern{i}.menu"), "transpose", "Transpose…", true) {
                 // The picked patterns when the row is one of them, else the row's alone.
-                transpose = Some(app.playlist.picks.as_ref().filter(|picks| picks.contains(&i)).cloned().unwrap_or_else(|| vec![i]));
+                transpose = Some(app.session.view.arrange.pattern_picks.as_ref().filter(|picks| picks.contains(&i)).cloned().unwrap_or_else(|| vec![i]));
             }
         });
     }
@@ -2320,13 +2317,13 @@ mod tests {
         // Shift+click picks the run from the selected pattern; a plain click lets it go.
         rig.click(&row(bass));
         rig.send("ui.click", json!({"id": row(lead), "shift": true}));
-        assert_eq!(rig.app().playlist.picks.as_deref(), Some([bass, drums, lead].as_slice()));
+        assert_eq!(rig.app().session.view.arrange.pattern_picks.as_deref(), Some([bass, drums, lead].as_slice()));
         rig.click(&row(bass));
-        assert!(rig.app().playlist.picks.is_none());
+        assert!(rig.app().session.view.arrange.pattern_picks.is_none());
 
         // Ctrl+click adds Lead to Bass; the menu of a picked row opens the dialog on both.
         rig.send("ui.click", json!({"id": row(lead), "ctrl": true}));
-        assert_eq!(rig.app().playlist.picks.as_deref(), Some([bass, lead].as_slice()));
+        assert_eq!(rig.app().session.view.arrange.pattern_picks.as_deref(), Some([bass, lead].as_slice()));
         let open = |rig: &mut crate::rig::Rig| {
             rig.send("ui.click", json!({"id": row(lead), "button": "secondary"}));
             rig.click(&format!("{}.menu.transpose", row(lead)));
@@ -2343,7 +2340,7 @@ mod tests {
         rig.click("piano.dialog.semitones.more");
         rig.click("piano.dialog.go");
         assert_eq!((key(&rig, bass), key(&rig, drums), key(&rig, lead)), (38, 60, 74));
-        assert_eq!(rig.app().playlist.picks.as_deref(), Some([bass, lead].as_slice()), "the picks stay for another go");
+        assert_eq!(rig.app().session.view.arrange.pattern_picks.as_deref(), Some([bass, lead].as_slice()), "the picks stay for another go");
         rig.run("edit.undo", json!({}));
         assert_eq!((key(&rig, bass), key(&rig, lead)), (36, 72), "one undo step");
 
@@ -2360,13 +2357,56 @@ mod tests {
         for (i, expected) in [(lead, vec![bass, lead]), (bass, vec![lead]), (lead, vec![]), (drums, vec![drums])] {
             rig.frames(32);
             rig.send("ui.click", json!({"id": row(i), "ctrl": true}));
-            assert_eq!(rig.app().playlist.picks.as_ref(), Some(&expected));
+            assert_eq!(rig.app().session.view.arrange.pattern_picks.as_ref(), Some(&expected));
         }
         rig.click(&row(bass));
         // A row that is not picked transposes alone.
         rig.send("ui.click", json!({"id": row(drums), "button": "secondary"}));
         rig.click(&format!("{}.menu.transpose", row(drums)));
         assert_eq!(rig.app().session.view.piano.dialog.as_ref().map(|d| d.params["patterns"].clone()), Some(json!([drums])));
+    }
+
+    #[test]
+    fn the_picker_clears_its_selection_when_opening_another_song() {
+        let dir = crate::rig::sandbox("picker-song");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for (name, key) in [("Bass", 36), ("Lead", 72)] {
+            let pattern = rig.run("pattern.add", json!({"name": name}))["pattern"].clone();
+            rig.run("note.add", json!({"pattern": pattern, "channel": 0, "start": 0, "key": key}));
+        }
+        let other = dir.join("other.loopproj");
+        rig.run("file.save", json!({"path": other}));
+        rig.run("pattern.transpose", json!({"pattern": 1, "semitones": 2}));
+        rig.run("file.save", json!({"path": dir.join("current.loopproj")}));
+        rig.click("playlist.pattern1");
+        rig.send("ui.click", json!({"id": "playlist.pattern2", "ctrl": true}));
+        assert_eq!(rig.app().session.view.arrange.pattern_picks, Some(vec![1, 2]));
+
+        rig.run("file.open", json!({"path": other}));
+        assert!(rig.app().session.view.arrange.pattern_picks.is_none());
+        rig.send("ui.click", json!({"id": "playlist.pattern2", "button": "secondary"}));
+        rig.click("playlist.pattern2.menu.transpose");
+        rig.click("piano.dialog.semitones.more");
+        rig.click("piano.dialog.go");
+        let project = &rig.app().session.project;
+        let channel = project.channels[0].id;
+        assert_eq!((project.patterns[1].notes[&channel][0].key, project.patterns[2].notes[&channel][0].key), (36, 73));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_picker_honors_ctrl_on_a_quick_second_click() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 240.0);
+        rig.run("note.add", json!({"channel": 0, "pattern": 0, "start": 0, "key": 72, "len": 96}));
+        rig.click("playlist.pattern0");
+        rig.send("ui.click", json!({"id": "playlist.pattern0", "ctrl": true}));
+        assert_eq!(rig.app().session.view.arrange.pattern_picks, Some(vec![]));
+        assert!(!rig.app().session.view.piano_roll);
+
+        rig.frames(240);
+        rig.double_click("playlist.pattern0");
+        assert!(rig.app().session.view.piano_roll);
     }
 
     /// An effect dragged out of the browser onto the header of a track linked to a mixer track joins
