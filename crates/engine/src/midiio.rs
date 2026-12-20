@@ -1497,11 +1497,9 @@ fn import(s: &mut Session, path: &str, o: &ImportOptions) -> Result<Value> {
 
 /// Keeps an open import dialog that names its pattern (a file dropped on the piano roll) on that
 /// pattern as the patterns move: `now` gives a pattern's new place by its old one, or nothing when
-/// it is gone, and then the dialog closes rather than import into whatever took its place. An
-/// open Properties dialog follows its pattern alike ([`crate::pianoroll::follow_patterns`]).
+/// it is gone, and then the dialog closes rather than import into whatever took its place.
 pub(crate) fn follow_patterns(s: &mut Session, now: impl Fn(usize) -> Option<usize>) {
     s.live.follow_patterns(&now);
-    crate::pianoroll::follow_patterns(s, &now);
     let Some(dialog) = &mut s.view.midi_import else { return };
     let Some(was) = dialog.options.pattern else { return };
     match now(was) {

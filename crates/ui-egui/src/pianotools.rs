@@ -6,8 +6,8 @@
 //!
 //! Properties is opened on notes and shows their values (one note's own start and length), so it
 //! keeps to them instead: Apply acts on the notes it was opened on, in their channel and pattern,
-//! whatever is selected or shown by then, and the dialog closes once anything changes their channel's
-//! notes in their pattern ([`Dialog::on`]).
+//! whatever is selected or shown by then, and the dialog closes once anything edits the project
+//! ([`Dialog::on`]).
 //!
 //! The playlist's clip tools that take numbers (consolidating, a clip's pitch and stretch, chopping
 //! and stripping silence) use the same window: their commands are not `note.*`, the clip or clips

@@ -2837,27 +2837,34 @@ mod tests {
 
     #[test]
     fn properties_closes_once_a_rack_fill_replaces_its_note() {
-        // The first four rack steps on, Properties on the first step's note, then Fill each 4
-        // steps: the four notes go and four come, the first just like the note it was opened on.
-        let mut h = harness();
-        for step in 0..4 {
-            h.state_mut().exec("channel.step", json!({"step": step, "on": true}));
+        // Properties on the first note, then Fill each 4 steps: over the first four rack steps,
+        // the four notes go and four come, the first just like it; over a row filled each 4 steps
+        // already, they go and come back just as they were, which leaves the project as it was.
+        for filled in [false, true] {
+            let mut h = harness();
+            if filled {
+                h.state_mut().exec("channel.fillSteps", json!({"every": 4}));
+            } else {
+                for step in 0..4 {
+                    h.state_mut().exec("channel.step", json!({"step": step, "on": true}));
+                }
+            }
+            h.run_steps(2);
+            let events = alt_click(cell(&h, 10.0, 60));
+            feed(&mut h, events, false);
+            assert_eq!(props_dialog(&h).map(|d| d.0), Some(PROPS.to_string()), "the first note's properties (filled: {filled})");
+            h.state_mut().exec("channel.fillSteps", json!({"every": 4}));
+            h.run_steps(2);
+            let refilled = notes(&h);
+            assert_eq!(refilled.iter().map(|n| n.0).collect::<Vec<_>>(), [0, 96, 192, 288], "filled each 4 steps (filled: {filled})");
+            let vels = vels_of(&h, 0);
+            if props_dialog(&h).is_some() {
+                apply_velocity(&mut h, 0.25);
+            }
+            assert_eq!((notes(&h), vels_of(&h, 0)), (refilled, vels), "the new notes keep their values (filled: {filled})");
+            assert_eq!(props_dialog(&h), None, "Properties closes (filled: {filled})");
+            assert!(h.state().status.contains("closed"), "and says why (filled: {filled}): {}", h.state().status);
         }
-        h.run_steps(2);
-        let events = alt_click(cell(&h, 10.0, 60));
-        feed(&mut h, events, false);
-        assert_eq!(props_dialog(&h).map(|d| d.0), Some(PROPS.to_string()), "the first step's properties");
-        h.state_mut().exec("channel.fillSteps", json!({"every": 4}));
-        h.run_steps(2);
-        let filled = notes(&h);
-        assert_eq!(filled.iter().map(|n| n.0).collect::<Vec<_>>(), [0, 96, 192, 288], "filled each 4 steps");
-        let vels = vels_of(&h, 0);
-        if props_dialog(&h).is_some() {
-            apply_velocity(&mut h, 0.25);
-        }
-        assert_eq!((notes(&h), vels_of(&h, 0)), (filled, vels), "the new notes keep their values");
-        assert_eq!(props_dialog(&h), None, "Properties closes");
-        assert!(h.state().status.contains("closed"), "and says why: {}", h.state().status);
     }
 
     #[test]
@@ -2977,6 +2984,7 @@ mod tests {
         // Patterns menu: the clone, and its note alike, take its place.
         h.state_mut().exec("pattern.clone", json!({}));
         h.run_steps(1);
+        let said = h.state().status.clone();
         h.state_mut().exec("pattern.remove", json!({"pattern": 0}));
         h.run_steps(2);
         assert_eq!((h.state().session.project.patterns.len(), notes(&h)), (1, vec![(0, 96, 60)]), "the clone is the pattern now");
@@ -2986,7 +2994,7 @@ mod tests {
         }
         assert_eq!(vels_of(&h, 0), vels, "the clone's note keeps its values");
         assert_eq!(props_dialog(&h), None, "Properties closes");
-        assert!(h.state().status.contains("closed"), "and says why: {}", h.state().status);
+        assert!(said.contains("closed"), "and says why, once the clone is made: {said}");
     }
 
     #[test]
