@@ -1789,10 +1789,10 @@ impl Renderer {
                     // a performance, past the song's end, does not play).
                     let own = if self.performing() { None } else { self.stretched.clip(channel, clip, from - start).map(|(copy, secs)| (copy.clone(), secs)) };
                     // A clip with a stretch of its own plays its own copy, from as far in as the clip is.
-                    let stretched = project.channels.get(ch).filter(|_| props.stretched() && !props.resample);
+                    let resampled = props.resample && props.speed() != 1.0;
+                    let stretched = project.channels.get(ch).filter(|_| props.stretched() && !resampled);
                     let copy = stretched.and_then(|c| self.stretched.own(&c.plugin, &self.bank, &props, sane_tempo(project.tempo))).cloned();
                     // A resampled stretched clip changes speed and pitch together; one that is only repitched runs through its sample faster.
-                    let resampled = props.stretched() && props.resample;
                     let repitched = !props.stretched() && props.pitch() != 1.0;
                     let mut into = (from - start + offset) / tps / f64::from(self.sample_rate);
                     if resampled {

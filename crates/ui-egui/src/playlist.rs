@@ -818,6 +818,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         stretch_on,
         "Stretch mode: drag either edge of an audio clip to stretch it instead of trimming (or hold Shift)",
     );
+    widgets::access(app, ui, str_resp.id, |node| node.set_toggled(stretch_on.into()));
     p.text(str_key.center(), Align2::CENTER_CENTER, "STR", font(10.5), if stretch_on { t::TEXT_DARK() } else { t::TEXT_DIM() });
     if str_resp.clicked() {
         app.playlist.stretch_mode = !app.playlist.stretch_mode;
