@@ -251,8 +251,8 @@ Use it to save processor load on a finished track.
 
 - The original clips stay in the project, muted and hidden behind the frozen clip. They are saved
   with the project, so **Unfreeze** brings them back after a save and reload too, not only by undo.
-- **Unfreeze** removes the frozen clip and its channel and unmutes the originals. The WAV stays on
-  disk.
+- **Unfreeze** removes the frozen clip from the current arrangement and unmutes its originals.
+  If another clip uses the render, its channel stays available. The WAV stays on disk.
 - Clips that were muted when you froze the track are left alone.
 - While a track is frozen, edits to its channels and effects are not heard on it until you unfreeze
   and freeze again.
@@ -318,6 +318,13 @@ one), **Clone** (a copy of the one shown), **Move up**, **Move down**, **Delete*
 Each is one step to undo. A pattern, channel or automation clip you delete goes from every
 arrangement; a project keeps one arrangement at least, and one from before there were several
 opens as one.
+
+To layer another arrangement over the one shown, choose **ARR ▸ Layer in** and pick the source
+arrangement. The copies keep their tracks and their timing, including any silence before the first
+clip. To place them relative to a bar, <kbd>Shift</kbd>+drag on the ruler first. The start of the
+selection becomes the source arrangement’s bar 1. To layer at the song start, clear the selection
+with <kbd>Shift</kbd>+click on the ruler first. Existing clips stay in place, the source keeps
+its clips, and one undo removes the layer.
 
 ## Tempo and time signature
 
