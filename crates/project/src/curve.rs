@@ -23,6 +23,10 @@ pub enum CurveMode {
     Stairs,
     /// [`AutoPoint::stairs`] pulses between the two levels; the tension sets how long each stays low.
     Pulse,
+    /// Time reflections of the stepped shapes, including which side owns each discontinuity.
+    ReversedHold,
+    ReversedStairs,
+    ReversedPulse,
 }
 
 impl CurveMode {
@@ -36,12 +40,28 @@ impl CurveMode {
             CurveMode::HalfSine => "Half sine",
             CurveMode::Stairs => "Stairs",
             CurveMode::Pulse => "Pulse",
+            CurveMode::ReversedHold => "Reversed hold",
+            CurveMode::ReversedStairs => "Reversed stairs",
+            CurveMode::ReversedPulse => "Reversed pulse",
+        }
+    }
+
+    /// The mode of the reflected stretch. Its tension also changes sign.
+    pub fn mirrored(self) -> Self {
+        match self {
+            Self::Hold => Self::ReversedHold,
+            Self::ReversedHold => Self::Hold,
+            Self::Stairs => Self::ReversedStairs,
+            Self::ReversedStairs => Self::Stairs,
+            Self::Pulse => Self::ReversedPulse,
+            Self::ReversedPulse => Self::Pulse,
+            mode => mode,
         }
     }
 
     /// Whether the mode counts steps ([`AutoPoint::steps`]).
     pub fn stepped(self) -> bool {
-        matches!(self, CurveMode::Stairs | CurveMode::Pulse)
+        matches!(self, CurveMode::Stairs | CurveMode::Pulse | CurveMode::ReversedStairs | CurveMode::ReversedPulse)
     }
 }
 
@@ -108,7 +128,24 @@ impl AutoPoint {
     /// of the time between them has passed. It starts at 0 in every mode, and but for the pulse
     /// never falls.
     pub fn shape(&self, x: f32) -> f32 {
-        let tension = self.bend();
+        self.interpolate(0.0, 1.0, f64::from(x), 1.0 - f64::from(x), 1.0)
+    }
+
+    /// Sample this stretch at a playback or drawing position between its points.
+    pub fn level_at(&self, next: &Self, tick: f64) -> f32 {
+        let start = f64::from(self.tick);
+        let end = f64::from(next.tick);
+        self.interpolate(self.value, next.value, tick - start, end - tick, (end - start).max(1.0))
+    }
+
+    fn interpolate(&self, from: f32, to: f32, elapsed: f64, remaining: f64, span: f64) -> f32 {
+        // Measure from the original start before rounding to f32, even when playing backwards.
+        let reversed = matches!(self.mode, CurveMode::ReversedHold | CurveMode::ReversedStairs | CurveMode::ReversedPulse);
+        if reversed && elapsed == 0.0 {
+            return from;
+        }
+        let x = ((if reversed { remaining } else { elapsed }) / span) as f32;
+        let tension = if reversed { -self.bend() } else { self.bend() };
         // The tension bends time. Without, time is left as it is: a straight line stays one to the bit.
         let bent = if tension > 0.0 {
             x.powf(1.0 + 4.0 * tension)
@@ -118,14 +155,16 @@ impl AutoPoint {
             x
         };
         let steps = f32::from(self.stairs());
-        match self.mode {
+        let progress = match self.mode {
             CurveMode::Single => bent,
-            CurveMode::Hold => 0.0,
+            CurveMode::Hold | CurveMode::ReversedHold => 0.0,
             CurveMode::Smooth => (bent * bent * (3.0 - 2.0 * bent)).min(1.0),
             CurveMode::HalfSine => 0.5 - 0.5 * (std::f32::consts::PI * bent).cos(),
-            CurveMode::Stairs => (bent * steps).floor() / steps,
-            CurveMode::Pulse => f32::from(u8::from((x * steps).fract() >= 0.5 + 0.45 * tension)),
-        }
+            CurveMode::Stairs | CurveMode::ReversedStairs => (bent * steps).floor() / steps,
+            CurveMode::Pulse | CurveMode::ReversedPulse => f32::from(u8::from((x * steps).fract() >= 0.5 + 0.45 * tension)),
+        };
+        let (start, end) = if reversed { (to, from) } else { (from, to) };
+        start + (end - start) * progress
     }
 }
 
@@ -277,8 +316,7 @@ impl AutomationClip {
             after if after == self.points.len() => return self.points.last().map(|p| p.value),
             after => (self.points.get(after - 1)?, self.points.get(after)?),
         };
-        let span = f64::from(b.tick - a.tick).max(1.0);
-        Some(a.value + (b.value - a.value) * a.shape(((tick - f64::from(a.tick)) / span) as f32))
+        Some(a.level_at(b, tick))
     }
 
     /// What the clip sets its target to at `tick`: the drawn curve with the LFO on it. `tempo` is
