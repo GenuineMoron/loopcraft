@@ -819,7 +819,8 @@ impl Session {
         (self.half_speed && self.live.armed && self.record_audio && self.song_mode).then_some("Audio recording is armed in Song mode")
     }
 
-    fn half_speed_active(&self) -> bool {
+    /// Whether the transport currently plays at half speed.
+    pub fn half_speed_active(&self) -> bool {
         self.half_speed && self.half_speed_suspended().is_none()
     }
 

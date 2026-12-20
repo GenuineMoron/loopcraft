@@ -433,6 +433,35 @@ fn a_playlist_selection_keeps_float_peaks_after_reopening() {
 }
 
 #[test]
+fn a_playlist_send_with_no_track_goes_on_one_that_plays() {
+    let (mut s, dir, _) = session("playlist-heard");
+    // Track 0 empty and muted, track 1 holds a clip and plays, every other track muted.
+    s.edit().clips.retain(|c| c.track != 0);
+    run(&mut s, "playlist.addClip", json!({"track": 1, "start": 0, "pattern": 0}));
+    for track in (0..s.project.tracks.len()).filter(|t| *t != 1) {
+        run(&mut s, "playlist.track", json!({"track": track, "muted": true}));
+    }
+    let sent = run(&mut s, "audio.toPlaylist", json!({}));
+    assert_eq!(sent["track"].as_u64(), Some(1), "on the occupied track that plays, not the empty muted one: {sent}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_playlist_send_with_no_track_goes_on_a_soloed_track_of_a_muted_group() {
+    let (mut s, dir, _) = session("playlist-solo");
+    // Track 0 empty; track 1 holds a clip, its group is muted, and it is soloed.
+    s.edit().clips.retain(|c| c.track != 0);
+    run(&mut s, "playlist.addClip", json!({"track": 1, "start": 0, "pattern": 0}));
+    let group = run(&mut s, "playlist.groupTracks", json!({"from": 1, "to": 1}))["group"].clone();
+    run(&mut s, "playlist.trackGroup", json!({"group": group, "muted": true}));
+    run(&mut s, "playlist.soloTrack", json!({"track": 1}));
+    assert!(s.project.track_audible(1) && !s.project.track_audible(0), "the solo plays through the muted group");
+    let sent = run(&mut s, "audio.toPlaylist", json!({}));
+    assert_eq!(sent["track"].as_u64(), Some(1), "on the soloed track, not the empty silent one: {sent}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_selection_goes_to_the_playlist_as_heard_on_a_clip_of_its_own() {
     let (mut s, dir, i) = session("to-playlist");
     // At 60 BPM a quarter note is a second: half a second is 48 ticks.

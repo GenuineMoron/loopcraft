@@ -1115,7 +1115,8 @@ fn fill_steps(s: &mut Session, p: &Value) -> Result<Value> {
     let offset = num(p, "offset").unwrap_or(0.0).clamp(0.0, 63.0) as u32;
     let steps = s.project.bar_ticks() / loopcraft_project::STEP;
     let notes = notes_mut(s, p)?;
-    notes.retain(|n| n.start >= steps * loopcraft_project::STEP);
+    // Only steps are replaced: longer notes stay, as Clear and Paste steps keep them.
+    notes.retain(|n| n.start >= steps * loopcraft_project::STEP || !crate::steps::is_step(n));
     notes.extend((offset..steps).step_by(every as usize).map(|step| loopcraft_project::Note { start: step * loopcraft_project::STEP, ..Default::default() }));
     Ok(json!({"steps": (offset..steps).step_by(every as usize).count()}))
 }

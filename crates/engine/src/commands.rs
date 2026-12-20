@@ -266,7 +266,7 @@ pub const CORE: &[Command] = &[
         "New automation clip",
         "",
         "",
-        "target ({type: channel-volume|channel-pan|channel-param|insert-volume|insert-pan|effect-mix|effect-param|channel-plugin-param|effect-plugin-param|tempo, channel (id) | insert, slot?, param? (index), id? (an installed plugin's parameter id)}; tempo spans 10–522 BPM; a stretched audio clip under it follows the curve), name?, points? ([[tick, value 0–1], …]; else flat, a new target at its present value), place? (also put it on the first free playlist track)",
+        "target ({type: channel-volume|channel-pan|channel-param|insert-volume|insert-pan|effect-mix|effect-param|channel-plugin-param|effect-plugin-param|tempo, channel (id) | insert, slot?, param? (index), id? (an installed plugin's parameter id)}; tempo spans 10–522 BPM; a stretched audio clip under it follows the curve), name?, points? ([[tick, value 0–1], …]; else flat, a new target at its present value), place? (also put it in the playlist on a track picked as record.import picks one: the first unlocked track that plays (neither it nor its track group muted; a soloed track plays even when its group is muted) with no clips first)",
         automation_add,
     ),
     cmd("automation.points", "Set automation points", "", "", "automation, points ([[tick, value 0–1], …])", automation_points),
@@ -903,11 +903,15 @@ pub(crate) fn fits_track(project: &Project, track: usize, source: &ClipSource) -
     Ok(())
 }
 
-/// The track a clip that names none goes on: the first that is not locked and holds nothing, else
-/// the first that is not locked (with every track locked the first, and [`fits_track`] says no).
+/// The track a clip that names none goes on: the first that is not locked, plays (is not muted)
+/// and holds nothing, else the first that is not locked and plays, else the first that is not
+/// locked and holds nothing, else the first that is not locked (with every track locked the
+/// first, and [`fits_track`] says no).
 pub(crate) fn free_track(project: &Project) -> usize {
     let open = || (0..project.tracks.len()).filter(|t| !project.tracks.get(*t).is_some_and(|track| track.locked));
-    open().find(|t| !project.clips.iter().any(|c| c.track == *t)).or_else(|| open().next()).unwrap_or(0)
+    let heard = || open().filter(|t| project.track_audible(*t));
+    let empty = |t: &usize| !project.clips.iter().any(|c| c.track == *t);
+    heard().find(empty).or_else(|| heard().next()).or_else(|| open().find(empty)).or_else(|| open().next()).unwrap_or(0)
 }
 
 fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {

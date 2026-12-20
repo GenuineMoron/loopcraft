@@ -25,6 +25,7 @@ macro_rules! addressed {
 }
 
 pub const COMMANDS: &[Command] = &[
+    cmd("piano.scale", "Piano roll scale", "", "", "scale? (scale name or off), root? (0–11), draw?, midi?, typing? (snap to scale)", set_scale),
     cmd("piano.snap", "Piano roll snap", "", "", crate::arrange::SNAP_PARAMS, |s, p| crate::arrange::set_snap(&mut s.view.piano.snap, p)),
     cmd(
         "note.quantize",
@@ -1095,6 +1096,102 @@ fn props(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+fn set_scale(s: &mut Session, p: &Value) -> Result<Value> {
+    let piano = &mut s.view.piano;
+    let root = index(p, "root", usize::from(piano.root))?;
+    if root >= 12 {
+        return Err(bad("'root' must be between 0 and 11".into()));
+    }
+    let scale = match p.get("scale") {
+        None => piano.scale.as_str(),
+        Some(v) => match v.as_str() {
+            Some("off") => "",
+            Some(name) if SCALES.iter().any(|s| s.0 == name) => name,
+            _ => return Err(bad("unknown piano roll scale".into())),
+        },
+    };
+    let switches = (
+        on_or_off(p, "draw")?.unwrap_or(piano.snap_to_scale),
+        on_or_off(p, "midi")?.unwrap_or(piano.snap_midi),
+        on_or_off(p, "typing")?.unwrap_or(piano.snap_typing),
+    );
+    (piano.root, piano.scale) = (root as u8, scale.to_owned());
+    (piano.snap_to_scale, piano.snap_midi, piano.snap_typing) = switches;
+    Ok(json!(piano))
+}
+
+/// A physical keyboard, or a note control on screen. MIDI channels are zero-based. Only the
+/// keyboards snap to the scale.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InputSource {
+    Typing,
+    Midi(std::sync::Arc<str>, u8),
+    /// The touch controller's keys.
+    Touch,
+    /// A drum kit's pads.
+    Pad,
+}
+
+impl InputSource {
+    pub(crate) fn from_params(p: &Value) -> Result<Option<Self>> {
+        match p.get("source").map(Value::as_str) {
+            None => Ok(None),
+            Some(Some("typing")) => Ok(Some(Self::Typing)),
+            Some(Some("midi")) => {
+                let channel = index(p, "midiChannel", 0)?;
+                if channel > 15 {
+                    return Err(bad("midiChannel must be between 0 and 15".into()));
+                }
+                let port = match p.get("port") {
+                    None => "",
+                    Some(v) => v.as_str().ok_or_else(|| bad("port must be a string".into()))?,
+                };
+                Ok(Some(Self::Midi(port.into(), channel as u8)))
+            }
+            _ => Err(bad("source must be midi or typing".into())),
+        }
+    }
+}
+
+/// A physical key keeps its sounding pitch until release, even when the highlighted scale changes.
+#[derive(Default)]
+pub struct InputKeys(Vec<(InputSource, u8, u8)>);
+
+impl InputKeys {
+    pub(crate) fn sounding_count(&self) -> usize {
+        self.0.iter().map(|k| k.2).collect::<BTreeSet<_>>().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn sounding(&self, source: &InputSource, key: u8) -> Option<u8> {
+        self.0.iter().find(|(s, k, _)| s == source && *k == key).map(|k| k.2)
+    }
+
+    /// Only the first press and the last release of a shared pitch need to reach the instrument.
+    pub fn event(&mut self, piano: &State, source: InputSource, key: u8, on: bool) -> Option<u8> {
+        let down = self.0.iter().position(|(s, k, _)| *s == source && *k == key);
+        if !on {
+            let note = self.0.swap_remove(down?).2;
+            return (!self.0.iter().any(|k| k.2 == note)).then_some(note);
+        }
+        if down.is_some() {
+            return None;
+        }
+        let snap = match source {
+            InputSource::Typing => piano.snap_typing,
+            InputSource::Midi(..) => piano.snap_midi,
+            InputSource::Touch | InputSource::Pad => false,
+        };
+        let note = piano.highlighted().filter(|_| snap).map_or(key, |(_, tones)| nearest_in_scale(key, piano.root, tones));
+        let sounding = self.0.iter().any(|k| k.2 == note);
+        self.0.push((source, key, note));
+        (!sounding).then_some(note)
+    }
+}
+
 /// The shortest and the tallest a key row of the piano roll gets, in points.
 pub const KEY_HEIGHTS: std::ops::RangeInclusive<f32> = 8.0..=28.0;
 
@@ -1108,6 +1205,10 @@ pub struct State {
     pub stamp: String,
     /// Notes drawn and moved land on the highlighted scale.
     pub snap_to_scale: bool,
+    /// Notes played on a MIDI keyboard sound and record on the highlighted scale.
+    pub snap_midi: bool,
+    /// Notes played on the typing keyboard sound and record on the highlighted scale.
+    pub snap_typing: bool,
     /// Ghost notes cannot be grabbed. Unlocked, a click on one edits its channel.
     pub ghost_lock: bool,
     /// Notes are filled by how hard they are played.
@@ -1139,6 +1240,8 @@ impl Default for State {
         State {
             stamp: String::new(),
             snap_to_scale: false,
+            snap_midi: false,
+            snap_typing: false,
             ghost_lock: true,
             velocity_shade: true,
             key_height: 13.0,

@@ -25,6 +25,8 @@ use crate::pianotools::{self, PROPS, PROPS_MANY};
 use crate::theme::{self as t, font, line};
 use crate::{LoopcraftApp, control, focus, snap, widgets};
 
+/// The piano roll auditions one note at a time, above the keyboard and rack preview holds.
+pub(crate) const PREVIEW_HOLD: u8 = u8::MAX;
 const KEYS_W: f32 = 64.0;
 const TOOLS_H: f32 = 26.0;
 const RULER_H: f32 = 18.0;
@@ -639,6 +641,7 @@ fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, label: &str) -> bool
 fn tool_submenu(app: &mut LoopcraftApp, ui: &Ui, id: &str, label: &str, entry: &Response) {
     app.register_in(ui, id, entry.rect);
     app.focus.entry_at(entry, label, focus::Menu::Sub, ui.clip_rect().min);
+    widgets::tell_submenu(app, ui, entry);
     if entry.gained_focus() {
         entry.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
     }
@@ -790,13 +793,13 @@ impl LoopcraftApp {
             return;
         }
         // Its channel may have moved in the rack since: the note ends where the channel is now.
-        if let Some((id, key)) = self.piano.previewing.take()
+        if let Some((id, _)) = self.piano.previewing.take()
             && let Some(channel) = self.session.project.channels.iter().position(|ch| ch.id == id)
         {
-            self.exec("channel.noteOff", json!({"channel": channel, "key": key}));
+            self.exec("channel.noteOff", json!({"channel": channel, "hold": PREVIEW_HOLD}));
         }
         if let (Some((channel, key)), Some(_)) = (note, sounding) {
-            self.exec("channel.noteOn", json!({"channel": channel, "key": key, "vel": vel}));
+            self.exec("channel.noteOn", json!({"channel": channel, "key": key, "vel": vel, "hold": PREVIEW_HOLD}));
             self.piano.previewing = sounding;
         }
     }
@@ -1016,17 +1019,28 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         resp
     });
     if let Some(next) = cycled(&scale_keys[0], usize::from(root), NOTE_NAMES.len()) {
-        app.session.view.piano.root = next as u8;
+        app.exec("piano.scale", json!({"root": next}));
     }
     // Off comes first, then the scales in their order.
     let at = SCALES.iter().position(|scale| scale.0 == set.scale).map_or(0, |at| at + 1);
     if let Some(next) = cycled(&scale_keys[1], at, SCALES.len() + 1) {
-        app.session.view.piano.scale = next.checked_sub(1).and_then(|at| SCALES.get(at)).map_or_else(String::new, |scale| scale.0.to_string());
+        let name = next.checked_sub(1).and_then(|at| SCALES.get(at)).map_or("off", |scale| scale.0);
+        app.exec("piano.scale", json!({"scale": name}));
     }
-    let hint = "Scale snap: notes drawn and moved land on the highlighted scale";
-    if caption_key(app, ui, &p, "piano.scale.snap", cell(38.0), "Snap", set.snap_to_scale, hint).clicked() {
-        app.session.view.piano.snap_to_scale = !set.snap_to_scale;
+    let hint = "Scale snap: notes drawn and moved land on the highlighted scale. Right-click to snap notes played on a MIDI or the typing keyboard too";
+    let resp = caption_key(app, ui, &p, "piano.scale.snap", cell(38.0), "Snap", set.snap_to_scale, hint);
+    if resp.clicked() {
+        app.exec("piano.scale", json!({"draw": !set.snap_to_scale}));
     }
+    egui::Popup::context_menu(&resp).show(|ui| {
+        let on = |snaps: bool| if snaps { "on" } else { "off" };
+        if widgets::menu_item(app, ui, "piano.scale.snap", "midi", &format!("MIDI input: {}", on(set.snap_midi)), true) {
+            app.exec("piano.scale", json!({"midi": !set.snap_midi}));
+        }
+        if widgets::menu_item(app, ui, "piano.scale.snap", "typing", &format!("Typing keyboard: {}", on(set.snap_typing)), true) {
+            app.exec("piano.scale", json!({"typing": !set.snap_typing}));
+        }
+    });
     cell(8.0);
     let ghosts_on = set.ghosts;
     if caption_key(app, ui, &p, "piano.ghosts", cell(54.0), "Ghosts", ghosts_on, "Ghost notes: show the pattern's other channels faintly behind the grid")
@@ -2264,6 +2278,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_preview_and_a_snapped_midi_key_release_independently() {
+        use loopcraft_engine::pianoroll::InputSource;
+        for midi_first in [false, true] {
+            let mut app = LoopcraftApp::new(Session::default());
+            app.exec("channel.add", json!({"kind": "triple-osc", "at": 0}));
+            app.exec("channel.select", json!({"channel": 0}));
+            app.exec("piano.scale", json!({"scale": "major", "midi": true}));
+            app.exec("transport.record", json!({"on": true}));
+            app.recording = true;
+            app.transport = crate::Transport { playing: true, tick: 0.0 };
+            app.record_pass();
+            let midi = InputSource::Midi("Keys".into(), 0);
+            app.input_key(midi.clone(), 66, true, Some(0.8));
+            app.preview(Some((0, 65)), None);
+            assert_eq!(app.session.with_renderer(|r| r.voice_count()), 2);
+            for release_midi in [midi_first, !midi_first] {
+                app.transport.tick += 48.0;
+                if release_midi {
+                    app.input_key(midi.clone(), 66, false, None);
+                } else {
+                    app.preview(None, None);
+                }
+                let voices = app.session.with_renderer(|r| {
+                    let mut buffer = vec![0.0; 9600];
+                    for _ in 0..20 {
+                        r.render(&mut buffer);
+                    }
+                    r.voice_count()
+                });
+                assert_eq!(voices, usize::from(release_midi == midi_first));
+            }
+            let id = app.session.project.channels[0].id;
+            let notes = &app.session.project.patterns[0].notes[&id];
+            assert_eq!(notes.len(), 1);
+            assert_eq!((notes[0].key, notes[0].len), (65, if midi_first { 48 } else { 96 }));
+        }
+    }
+
+    #[test]
     fn a_previewed_note_ends_on_its_channel_after_a_rack_move() {
         let mut app = LoopcraftApp::new(Session::default());
         app.exec("channel.add", json!({"kind": "triple-osc", "at": 0}));
@@ -2564,6 +2617,60 @@ mod tests {
         hold_through(&mut h, &path, Modifiers::NONE);
         key_and_release(&mut h, Key::Delete, path[1]);
         assert_eq!(notes(&h), [(0, 96, 60), (0, 96, 64), (0, 96, 67), (0, 192, 72), (96, 96, 60), (96, 96, 64), (96, 96, 67)]);
+    }
+
+    #[test]
+    fn input_scale_menu_snaps_midi_but_keeps_the_typing_pitch() {
+        let mut h = harness();
+        let midi = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        h.state_mut().settings.attach_midi(Box::new(crate::tests::Queued(midi.clone())));
+        h.state_mut().session.execute("channel.add", &json!({"kind": "triple-osc"})).unwrap();
+        h.run_steps(2);
+        click(&mut h, "piano.scale.kind");
+        let at = rect_of(&h, "piano.scale.snap").center();
+        h.event(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        }
+        h.run_steps(3);
+        click(&mut h, "piano.scale.snap.midi");
+        h.state_mut().exec("options.typingKeyboard", json!({"on": true}));
+        h.state_mut().exec("transport.record", json!({"on": true}));
+        h.state_mut().exec("transport.play", json!({}));
+        h.run_steps(2);
+        for pressed in [true, false] {
+            midi.borrow_mut().push(vec![if pressed { 0x90 } else { 0x80 }, 66, 100]);
+            h.event(egui::Event::Key { key: Key::G, physical_key: Some(Key::G), pressed, repeat: false, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+            let mut pitches: Vec<_> = h
+                .state()
+                .session
+                .log()
+                .iter()
+                .filter(|entry| entry.command == "record.key")
+                .map(|entry| serde_json::from_str::<Value>(&entry.params).unwrap())
+                .filter(|p| p["on"] == pressed)
+                .map(|p| p["key"].as_u64().unwrap())
+                .collect();
+            pitches.sort_unstable();
+            assert_eq!(pitches, [65, 66], "audition events, pressed={pressed}");
+            if pressed {
+                h.state().session.with_renderer(|r| {
+                    assert_eq!(r.voice_count(), 2);
+                    r.render(&mut vec![0.0; 24000]);
+                });
+                click(&mut h, "piano.scale.root");
+                click(&mut h, "piano.scale.root");
+                assert_eq!(h.state().session.view.piano.root, 2);
+            }
+        }
+        let mut recorded: Vec<_> = notes(&h).into_iter().map(|(_, _, pitch)| pitch).collect();
+        recorded.sort_unstable();
+        assert_eq!(recorded, [65, 66]);
+        h.state().session.with_renderer(|r| {
+            r.render(&mut vec![0.0; 48000]);
+            assert_eq!(r.voice_count(), 0);
+        });
     }
 
     #[test]

@@ -801,6 +801,19 @@ mod tests {
             (Some(1.0), Some(0.0), Some(12.5), Some(-3.0), Some(-30.0), None)
         );
 
+        // A choice is typed back by the name it is shown as, even one that holds a number.
+        let sampler = run(&mut s, "channel.add", json!({"kind": "sampler"}))["id"].clone();
+        let sync = PluginKind::Sampler.param_index("lfo_sync").unwrap_or(0);
+        run(&mut s, "automation.add", json!({"target": {"type": "channel-param", "channel": sampler, "param": sync}, "points": [[0, 0.0]]}));
+        let (clip, choices) = (s.project.automation.len() - 1, PluginKind::Sampler.params()[sync].choices);
+        for name in choices.iter().copied().chain(["4 BARS", " hz "]) {
+            run(&mut s, "automation.pointValue", json!({"automation": clip, "index": 0, "name": name}));
+            let auto = &s.project.automation[clip];
+            assert_eq!(readout(&s.project, &auto.target, auto.points[0].value).to_lowercase(), name.trim().to_lowercase());
+        }
+        run(&mut s, "automation.pointValue", json!({"automation": clip, "index": 0, "name": "3"}));
+        assert_eq!(readout(&s.project, &s.project.automation[clip].target, s.project.automation[clip].points[0].value), choices[3]);
+
         // A level is copied from one point and pasted onto others.
         assert!(s.execute("automation.pasteValue", &json!({"automation": 0, "index": 0})).is_err(), "nothing copied yet");
         run(&mut s, "automation.copyValue", json!({"automation": 0, "index": 1}));

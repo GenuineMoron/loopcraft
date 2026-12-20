@@ -476,6 +476,25 @@ fn half_speed_plays_slower_but_never_while_audio_is_captured() {
 }
 
 #[test]
+fn a_note_index_that_is_not_a_whole_number_picks_no_note() {
+    let mut s = Session::default();
+    run(&mut s, "pattern.clear", json!({}));
+    for key in [60, 62, 64] {
+        run(&mut s, "note.add", json!({"start": 0, "key": key}));
+    }
+    let keys = |s: &Session| s.project.patterns[0].notes[&1].iter().map(|n| n.key).collect::<Vec<_>>();
+    for bad in [json!(-1), json!(-0.5), json!(0.9), json!(1.5), json!("1")] {
+        assert!(s.execute("note.set", &json!({"index": bad, "key": 72})).is_err(), "note.set index {bad}");
+        assert!(s.execute("note.remove", &json!({"index": bad})).is_err(), "note.remove index {bad}");
+    }
+    assert_eq!(keys(&s), [60, 62, 64], "no note was changed or deleted");
+    // A whole number written with a fraction part is still that note.
+    run(&mut s, "note.set", json!({"index": 1.0, "key": 72}));
+    run(&mut s, "note.remove", json!({"index": 2}));
+    assert_eq!(keys(&s), [60, 72]);
+}
+
+#[test]
 fn concurrent_version_saves_keep_both_projects() {
     let dir = std::env::temp_dir().join(format!("loopcraft-concurrent-versions-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
