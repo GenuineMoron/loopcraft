@@ -163,7 +163,7 @@ Chopping and stripping silence are each one undo step, and need a clip that play
 |---|---|
 | White square at each top corner | Drag along the clip to set the fade in and the fade out. <kbd>Alt</kbd>+drag up bends the fade to equal power, down to an S-curve, back level to a straight line |
 | Orange square in the middle | The clip's gain: drag down for quieter, up for louder. The level shows over the handle and in the clip's name; a line across the clip shows a gain that is not 0 dB. Double-click for 0 dB |
-| The clip's end, with <kbd>Shift</kbd> | Stretches the clip: it plays what it played, slower or faster, at the same pitch. Without <kbd>Shift</kbd> the end uncovers more of the sample, as for any clip |
+| Either edge of the clip, with <kbd>Shift</kbd> (or **STR** enabled) | Stretches the clip from the dragged edge, keeping the opposite edge fixed. By default pitch is preserved; enable **Resample** on the clip to link pitch and speed. Without <kbd>Shift</kbd> (and **STR** off) the edge trims or uncovers the sample, as for any clip |
 | Inside the clip, with <kbd>Ctrl</kbd>+<kbd>Alt</kbd> | Slides what the clip plays under it, without moving the clip. It stops where the sample starts and ends |
 
 The fade and gain handles sit in the upper half of the clip: take hold of an edge below them.

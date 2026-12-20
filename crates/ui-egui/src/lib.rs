@@ -2503,28 +2503,25 @@ impl LoopcraftApp {
                 None => {}
             }
             widgets::access(self, ui, resp.id, |node| focus::slider(node, (project.tempo - 10.0) / 512.0, Some(format!("{:.3} BPM", project.tempo))));
-            // Mouse wheel adjusts BPM by 1 per notch (0.1 with Shift, reading x too since egui maps Shift-scroll horizontally).
+            // Mouse wheel adjusts BPM by 1 per notch (0.1 with Shift, reading x when egui maps Shift-scroll horizontally).
             if resp.hovered() {
-                let (wheel, shift) = ui.input(|i| {
-                    let shift = i.modifiers.shift;
-                    let delta: f32 = i
-                        .events
+                let notches: Vec<f32> = ui.input(|i| {
+                    i.events
                         .iter()
                         .filter_map(|ev| match ev {
-                            egui::Event::MouseWheel { delta, .. } => {
+                            egui::Event::MouseWheel { delta, modifiers, .. } => {
+                                let shift = modifiers.shift;
                                 let d = if shift && delta.y == 0.0 { delta.x } else { delta.y };
-                                Some(d)
+                                (d != 0.0).then(|| d.signum() * if shift { 0.1 } else { 1.0 })
                             }
                             _ => None,
                         })
-                        .sum();
-                    (delta, shift)
+                        .collect()
                 });
-                if wheel.abs() > 0.0 {
-                    let step = if shift { 0.1 } else { 1.0 };
-                    let bpm = (project.tempo + wheel.signum() * step).clamp(10.0, 522.0);
-                    let key = self.drag_key("tempo.wheel");
-                    self.exec("transport.tempo", json!({"bpm": bpm, "drag": key}));
+                let mut bpm = project.tempo;
+                for delta in notches {
+                    bpm = (bpm + delta).clamp(10.0, 522.0);
+                    self.exec("transport.tempo", json!({"bpm": bpm}));
                 }
             }
             // An arrow key is a beat a minute.

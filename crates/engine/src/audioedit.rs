@@ -1165,8 +1165,12 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
     // A stretch is asked for as a factor, or as the length the clip is to have (`name`: what the Fit to bars prompt hands over).
     let bars = num(p, "bars").or_else(|| text(p, "name").and_then(|bars| bars.trim().parse().ok())).filter(|bars| *bars > 0.0);
     let fit = tick(p, "len").map(f64::from).or(bars.map(|bars| bars * f64::from(s.project.bars().at(clip.start).len)));
-    if let Some(stretch) = num(p, "stretch").or(fit.map(|fit| f64::from(audio.stretch) * fit / f64::from(len.max(1)))).filter(|stretch| stretch.is_finite()) {
+    if let Some(mut stretch) = num(p, "stretch").or(fit.map(|fit| f64::from(audio.stretch) * fit / f64::from(len.max(1)))).filter(|stretch| stretch.is_finite())
+    {
         let was = f64::from(audio.stretch);
+        if anchor_end {
+            stretch = stretch.min(was * f64::from(end) / f64::from(len.max(1)));
+        }
         audio.stretch = (stretch as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
         // The clip plays what it played, that much slower or faster: its length, where it starts in the sample and its fades go along.
         let by = |ticks: Tick| (f64::from(ticks) * f64::from(audio.stretch) / was).round().min(f64::from(MAX_TICK)) as Tick;
