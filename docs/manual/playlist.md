@@ -127,6 +127,8 @@ done. If you move, change or delete one of them in the meantime, the playlist is
 the audio is kept in the folder: the notice says so. Undo brings the clips back; the WAV stays on
 disk.
 
+A frozen track's clips are not consolidated: unfreeze the track first.
+
 The command `playlist.consolidate` also takes a `track` with a `start` and an `end` instead of
 clips; `effects` and `tail` are the dialog's two settings.
 
