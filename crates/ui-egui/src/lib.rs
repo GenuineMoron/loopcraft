@@ -1655,7 +1655,7 @@ impl LoopcraftApp {
             // In a text field Ctrl/Cmd+C, X and V are the field's (a browser sends their keys too).
             let field_s = typing && prefs::clipboard(&control::format_shortcut(shortcut.modifiers, shortcut.logical_key));
             let kept = if typing { !shortcut.modifiers.command || field_s } else { own };
-            if kept || !ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
+            if kept || !ctx.input_mut(|i| Self::consume_exactly(i, &shortcut)) {
                 continue;
             }
             match target {
@@ -1664,6 +1664,19 @@ impl LoopcraftApp {
             }
         }
         self.bound.1 = bound;
+    }
+
+    /// Takes the presses of exactly `shortcut` out of `input`, and says whether there were any.
+    /// egui's own match lets a Shift or Alt the shortcut does not name through, so that with Redo
+    /// moved elsewhere Ctrl+Shift+Z would undo. Shift and Alt count as on the grids
+    /// (`focus::matches`: Shift not with + and −), and a Ctrl that is not Cmd (macOS) is held too.
+    fn consume_exactly(input: &mut egui::InputState, shortcut: &egui::KeyboardShortcut) -> bool {
+        let before = input.events.len();
+        input.events.retain(|e| {
+            !matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
+                if *key == shortcut.logical_key && focus::matches(shortcut, *modifiers, *key) && (shortcut.modifiers.command || !modifiers.ctrl))
+        });
+        input.events.len() != before
     }
 
     /// One event of the note-recording pass (the engine's `recopts` module): everything a take
