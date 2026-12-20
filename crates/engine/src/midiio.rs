@@ -402,7 +402,17 @@ fn load_in_order(path: &str) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
 
 fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
     let mut smf = midi::read(bytes).map_err(|e| Error::Io(format!("{path}: {e}")))?;
-    let order = smf.tracks.iter().map(|track| track.changes.iter().map(|c| c.tick).collect()).collect();
+    // The reader passes ticks through 960 PPQ, which merges ticks of a finer file: take each
+    // track's own ticks from the exact reader when it read the same changes.
+    let exact = midi::read_legacy(bytes).ok();
+    let exact_ticks = |t: usize, track: &midi::Track| -> Option<Vec<u32>> {
+        let theirs = &exact.as_ref()?.tracks.get(t)?.changes;
+        let same =
+            theirs.len() == track.changes.len() && theirs.iter().zip(&track.changes).all(|(a, b)| (a.channel, a.what, a.value) == (b.channel, b.what, b.value));
+        same.then(|| theirs.iter().map(|c| c.tick).collect())
+    };
+    let order =
+        (smf.tracks.iter().enumerate()).map(|(t, track)| exact_ticks(t, track).unwrap_or_else(|| track.changes.iter().map(|c| c.tick).collect())).collect();
     smf.rescale(PPQ as u16);
     Ok((smf, order))
 }
@@ -1558,6 +1568,9 @@ fn into_pattern(s: &mut Session, parts: Vec<Part>, feeds: &Feeds, o: &ImportOpti
     let channel = s.project.channels.get(at).ok_or_else(|| missing("channel", at))?;
     let (id, kind) = (channel.id, channel.plugin.kind);
     let kit = kind == PluginKind::DrumMachine;
+    // Every bend of a channel some part plays is left out, the parts not asked for too (`parts`
+    // counted those of channels no part plays).
+    let bent: BTreeSet<Stream> = parts.iter().flat_map(|p| p.sources.iter().filter(|(_, notes)| **notes > 0).map(|(source, _)| *source)).collect();
     let parts: Vec<Part> = parts.into_iter().filter(|p| part.is_none_or(|key| p.key == key)).collect();
     // (Nothing to bring in leaves the project as it is.)
     if parts.iter().all(|part| part.notes.is_empty()) {
@@ -1574,7 +1587,7 @@ fn into_pattern(s: &mut Session, parts: Vec<Part>, feeds: &Feeds, o: &ImportOpti
         }
     }
     r.lost("controller changes a pattern has no place for", taken.iter().filter_map(|(source, masks)| Some(feeds.get(source)?.count(masks, ALL))).sum());
-    r.lost("pitch bend a pattern has no place for", taken.keys().filter_map(|source| Some(feeds.get(source)?.moves)).sum());
+    r.lost("pitch bend a pattern has no place for", bent.iter().filter_map(|source| Some(feeds.get(source)?.moves)).sum());
     let mut notes = Vec::new();
     for part in parts {
         let kit = kit && part.drums();

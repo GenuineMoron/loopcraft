@@ -320,6 +320,36 @@ fn a_channel_s_bend_range_and_wheel_are_read_in_the_file_s_order_across_its_trac
     assert_eq!(bend_of(&s.project, 0), Some(vec![(0, 0.0), (96, 12.0)]), "{out}");
     assert!(out["dropped"].get("other controllers").is_none(), "{out}");
 
+    // Finer than the reader's 960 a beat, the file's ticks 3839 and 3840 also meet: still the
+    // later move in the file stands, though it is on the first track.
+    let fine = Smf {
+        format: 1,
+        ppq: 3840,
+        tracks: vec![
+            Track { notes: vec![note(0, 15360, 60, 100, 0)], changes: vec![wheel(3840, 0, 8191)], ..Track::default() },
+            Track { changes: vec![wheel(3839, 0, -8192)], ..Track::default() },
+        ],
+        ..Smf::default()
+    };
+    let (s, out) = import(&fine, "fine.mid");
+    assert_eq!(bend_of(&s.project, 0), Some(vec![(0, 0.0), (96, 2.0)]), "{out}");
+
+    // Into a pattern, one part of two: the other part's channel's wheel is counted too.
+    let two = Smf {
+        format: 1,
+        ppq: 96,
+        tracks: vec![
+            Track { notes: vec![note(0, 96, 60, 100, 0)], ..Track::default() },
+            Track { notes: vec![note(0, 96, 48, 100, 1)], changes: vec![wheel(10, 1, 300), wheel(20, 1, 0)], ..Track::default() },
+        ],
+        ..Smf::default()
+    };
+    let path = saved(&dir, "two.mid", &two);
+    let mut s = Session::default();
+    let out = run(&mut s, "file.importMidi", json!({"path": path, "mode": "intoPattern", "channel": 0, "part": 0}));
+    assert_eq!(out["notes"], json!(1), "{out}");
+    assert_eq!(out["dropped"]["pitch bend a pattern has no place for"], json!(2), "{out}");
+
     // Cents alone keep the default two semitones: 2.5 semitones.
     let cents = Smf {
         format: 1,
