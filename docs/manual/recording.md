@@ -46,6 +46,14 @@ recording was checked against a scripted clock; what needs a device was not.
     bends the notes. Taking over, it lets go of the keys the pedal held and of the bend.
   - **Aftertouch**: channel and key pressure go to a plugin instrument (CLAP; key pressure only for
     VST3). The built-in instruments do not answer to it.
+  - **Rack preview**: pick a MIDI channel under **Rack preview** at the foot of the MIDI settings
+    (kept as `midi_rack_preview`, 1–16, in `options.get`; 0 is off). Keys on that channel play the
+    channel rack's channels in turn instead of the selected one: C4 (note 48) the first channel the
+    rack shows, C#4 the next and so on, each at the pitch its steps play, for as long as the key is
+    held (they sound only, and are not recorded). Handy for a kit spread over sampler channels. Keys on any other MIDI channel still play
+    the selected channel as usual; the [performance pads' channel](performance.md) comes first
+    while performance mode is on. Switching ports on or off, or **Rescan**, connects the ports anew
+    and ends the notes the rack preview holds.
 
 ## Step entry
 
@@ -68,7 +76,8 @@ A click on the piano roll's ruler places the cursor. Nothing has to be playing.
 ### Recording into the song
 
 In song mode the notes go into the selected pattern, and the pattern goes into the playlist where
-playback began, on the first free track. To choose the track, place an empty clip of the pattern
+playback began, on a free track (chosen as for an audio take: see
+[Recording audio](#recording-audio)). To choose the track, place an empty clip of the pattern
 there first: the take records into it and the clip grows to fit what you play, with no second clip.
 While **Record** is armed, playback can continue past the last clip. An End marker still sets the
 song boundary. Stop finishes held and sustained notes. If the song loops back before the take’s
@@ -110,8 +119,9 @@ Options that change how a take is made, all in the Options menu:
    press Play. **Tools ▸ One-click audio recording** does all of that at once.
 3. Stop. The take is saved as a WAV file in a `recordings` folder beside the project (in the user
    data folder for a project never saved) and placed in the playlist where the song was, as an
-   audio clip with its own sampler channel: on the armed track, else on the first track with no
-   clips.
+   audio clip with its own sampler channel: on the armed track, else on the first unlocked track
+   that plays (neither it nor its track group is muted; a soloed track plays even when its group is muted) and has no clips, else the first unlocked track that plays, else the
+   first unlocked track with no clips, else the first unlocked track.
 
 Audio is recorded into the playlist: in pattern mode the hint bar asks you to switch. With no input
 device the hint bar says so and nothing is recorded; **Tools ▸ Macros ▸ Cancel recording** throws a
