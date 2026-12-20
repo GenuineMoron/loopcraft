@@ -1394,10 +1394,10 @@ impl Played for Vst3 {
                     let pressed = PolyPressureEvent { channel: 0, pitch, pressure: n.vel.clamp(0.0, 1.0), noteId: -1 };
                     (Event_::EventTypes_::kPolyPressureEvent, Event__type0 { polyPressure: pressed })
                 } else if n.vel > 0.0 {
-                    let on = NoteOnEvent { channel: 0, pitch, tuning: 0.0, velocity: n.vel.clamp(0.0, 1.0), length: 0, noteId: -1 };
+                    let on = NoteOnEvent { channel: 0, pitch, tuning: 0.0, velocity: n.vel.clamp(0.0, 1.0), length: 0, noteId: n.note_id };
                     (Event_::EventTypes_::kNoteOnEvent, Event__type0 { noteOn: on })
                 } else {
-                    let off = NoteOffEvent { channel: 0, pitch, velocity: 0.0, noteId: -1, tuning: 0.0 };
+                    let off = NoteOffEvent { channel: 0, pitch, velocity: 0.0, noteId: n.note_id, tuning: 0.0 };
                     (Event_::EventTypes_::kNoteOffEvent, Event__type0 { noteOff: off })
                 };
                 Event {

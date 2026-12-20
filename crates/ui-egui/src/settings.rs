@@ -1822,9 +1822,9 @@ mod tests {
 
         // The binding is kept in the project file.
         let path = dir.join("bound.loopproj").to_string_lossy().into_owned();
-        app.exec("file.save", json!({"path": path}));
+        assert!(app.exec("file.save", json!({"path": path})).is_some(), "{}", app.status);
         app.exec("channel.input", json!({"channel": bass, "port": ""}));
-        app.exec("file.open", json!({"path": path}));
+        assert!(app.exec("file.open", json!({"path": path})).is_some(), "{}", app.status);
         assert_eq!(app.session.project.input_channels("Keys", 1), [bass]);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -726,6 +726,7 @@ const MAX_BUILT_IN_GATES: usize = 2 * MAX_VOICES;
 /// its gate does.
 #[derive(Clone, Copy)]
 struct Pending {
+    note_id: i32,
     channel: u32,
     key: u8,
     played: Option<LiveKey>,
@@ -1200,7 +1201,7 @@ impl Renderer {
         if let Some(bend) = self.bends.get_mut(channel) {
             bend[1] = (amount * range / 12.0).exp2();
         }
-        self.touch(channel, Note { at: 0, key: 0, vel: amount, touch: Touch::Bend });
+        self.touch(channel, Note { at: 0, key: 0, vel: amount, note_id: -1, touch: Touch::Bend });
     }
 
     /// How hard `key` of `channel` is pressed (0–1), or every key of it for `None`: for a hosted
@@ -1208,7 +1209,7 @@ impl Renderer {
     pub fn press(&mut self, channel: usize, key: Option<u8>, pressure: f32) {
         let vel = if pressure.is_finite() { pressure.clamp(0.0, 1.0) } else { 0.0 };
         let (key, touch) = key.map_or((0, Touch::ChannelPressure), |key| (key.min(127), Touch::Pressure));
-        self.touch(channel, Note { at: 0, key, vel, touch });
+        self.touch(channel, Note { at: 0, key, vel, note_id: -1, touch });
     }
 
     fn touch(&mut self, channel: usize, note: Note) {
@@ -1652,7 +1653,13 @@ impl Renderer {
         // dropped, and heard by none.
         if hosted {
             if self.pending.len() < MAX_VOICES {
+                let mut note_id = self.gate_seq as i32 & i32::MAX;
+                // After the sequence wraps into the plugin's ID range, a long-held note may still own it.
+                while self.gate_seq > i32::MAX as u64 && self.pending.iter().any(|p| p.note_id == note_id) {
+                    note_id = note_id.wrapping_add(1) & i32::MAX;
+                }
                 self.pending.push(Pending {
+                    note_id,
                     channel: ch.id,
                     key: e.key,
                     played,
@@ -2356,10 +2363,10 @@ impl Renderer {
             let lapsed = |p: &Pending| !p.started && p.on + p.gate <= 0.0;
             for p in self.pending.iter().filter(|p| p.channel == ch.id && !lapsed(p)) {
                 if !p.started && p.on < span {
-                    self.notes.push(Note { at: p.on.max(0.0) as u32, key: p.key, vel: p.vel.clamp(0.0, 1.0), touch: Touch::Key });
+                    self.notes.push(Note { at: p.on.max(0.0) as u32, key: p.key, vel: p.vel.clamp(0.0, 1.0), note_id: p.note_id, touch: Touch::Key });
                 }
                 if p.on + p.gate < span {
-                    self.notes.push(Note { at: (p.on + p.gate).max(0.0) as u32, key: p.key, vel: 0.0, touch: Touch::Key });
+                    self.notes.push(Note { at: (p.on + p.gate).max(0.0) as u32, key: p.key, vel: 0.0, note_id: p.note_id, touch: Touch::Key });
                 }
             }
             self.notes.extend(self.touches.iter().filter(|(channel, _)| *channel == index).map(|(_, touch)| *touch));
