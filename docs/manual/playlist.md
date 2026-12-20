@@ -349,8 +349,9 @@ in a bar of the signature at the playhead).
 - A change always lies on a bar line. When you move, change or delete one, or change the project's
   signature, the bars after it are other bars: each later change stays where it is if that is
   still a bar line, and else moves on to the next one.
-- With no tempo clip in the playlist, the first tempo change makes one over the whole song, on a
-  free track. A tempo change past the end of the tempo clip is refused: lengthen the clip first.
+- With no tempo clip in the playlist, the first tempo change makes one over the whole song, on the
+  first unlocked track that plays (neither it nor its track group is muted; a soloed track plays even when its group is muted) and has no clips, else the first unlocked track
+  that plays, else the first unlocked track with no clips, else the first unlocked track. A tempo change past the end of the tempo clip is refused: lengthen the clip first.
 - A new tempo point is joined to the one before it by a straight line. For a sudden change, give
   the point before it the mode **Hold** in the automation editor.
 - **Patterns are written in the project's own signature**, wherever their clips lie. The channel
