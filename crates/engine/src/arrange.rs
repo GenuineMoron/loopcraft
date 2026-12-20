@@ -220,8 +220,8 @@ pub const COMMANDS: &[Command] = &[
         "Add time marker",
         "",
         "Alt+T",
-        "tick? (the playhead when omitted), name?, kind? (plain|loop|end|signature|jump|pause|stop|record|skip), to? (where a jump marker goes on, in ticks), \
-         numerator?, denominator?",
+        "tick? (the playhead when omitted), name? (a signature marker's is its signature, '7/8'), kind? (plain|loop|end|signature|jump|pause|stop|record|skip), \
+         to? (where a jump marker goes on, in ticks), numerator?, denominator?",
         marker_add,
     ),
     cmd(
@@ -989,7 +989,9 @@ fn marker_add(s: &mut Session, p: &Value) -> Result<Value> {
     let kind = marker_kind(p)?.unwrap_or_default();
     let project = s.edit();
     let name = text(p, "name").map_or_else(|| format!("Marker {}", project.markers.len() + 1), |n| n.chars().take(64).collect());
-    let signature = json!({"numerator": p.get("numerator"), "denominator": p.get("denominator")});
+    // What is typed for a signature marker is its signature ("7/8"), as in marker.set.
+    let typed = p.get("name").filter(|_| kind == MarkerKind::Signature);
+    let signature = json!({"numerator": p.get("numerator"), "denominator": p.get("denominator"), "name": typed});
     let to = tick(p, "to").unwrap_or(0);
     Ok(json!({"marker": place_marker(project, Marker { tick: at, name, kind, to, ..Marker::default() }, &signature)?}))
 }
@@ -2605,6 +2607,20 @@ mod tests {
         // A file with a change off the bar line is repaired on the way in.
         let mut damaged = Project { markers: vec![Marker::signature(100, 3, 4), Marker::signature(100, 9, 5)], ..Project::default() };
         assert_eq!((damaged.sanitise().len(), damaged.markers.as_slice()), (1, &[Marker { name: "9/5".into(), ..Marker::signature(384, 9, 4) }][..]));
+    }
+
+    #[test]
+    fn a_signature_marker_added_with_a_typed_name_takes_that_signature() {
+        // What is typed for a signature marker is its signature, as marker.signature and marker.set read it.
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 768, "kind": "signature", "name": "5/4"}));
+        assert_eq!(s.project.markers, [Marker::signature(768, 5, 4)]);
+        let kept = s.project.clone();
+        assert!(matches!(s.execute("marker.add", &json!({"tick": 1536, "kind": "signature", "name": "waltz"})), Err(Error::BadParam(_))));
+        assert!(std::sync::Arc::ptr_eq(&kept, &s.project));
+        // A marker of another kind keeps the name it is given.
+        run(&mut s, "marker.add", json!({"tick": 1536, "name": "5/4"}));
+        assert_eq!((s.project.markers[1].kind, s.project.markers[1].name.as_str()), (MarkerKind::Plain, "5/4"));
     }
 
     #[test]
