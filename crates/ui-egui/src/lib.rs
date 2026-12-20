@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use egui::{Align2, Rect, Sense, pos2, vec2};
+use loopcraft_engine::pianoroll::{InputKeys, InputSource};
 use loopcraft_engine::views::{self, Layout, Snap};
 use loopcraft_engine::{
     COMMANDS, Held, LINKS, Session, Snapshot, prefs,
@@ -158,6 +159,8 @@ pub enum FileDialog {
     /// A channel state (`.loopchan`) to write, and one to read.
     SaveChannelState,
     OpenChannelState,
+    /// A SoundFont (`.sf2`) to read.
+    OpenSoundFont,
 }
 
 impl FileDialog {
@@ -696,13 +699,17 @@ pub struct LoopcraftApp {
     next_lap: Vec<(HeldChannel, Value)>,
     /// Notes held on the typing keyboard and on MIDI inputs: the note, its channel, the tick it
     /// went down (`None` when it is not to be recorded, or Record as steps wrote it then) and how
-    /// hard (see [`LoopcraftApp::play`]).
+    /// hard (see [`LoopcraftApp::input_key`]).
     held: Vec<HeldKey>,
     next_strike: u64,
     /// The MIDI channels whose sustain pedal is down, and the keys let go while one is, still
-    /// sounding (with the input they came from).
+    /// sounding on their channel.
     pedal: Vec<u8>,
-    sustained: Vec<(u8, MidiSource)>,
+    sustained: Vec<(u8, HeldChannel, MidiSource)>,
+    /// The keys and on-screen note controls down on each channel, and the pitch each sounds.
+    keyed: Vec<(HeldChannel, MidiSource, InputKeys)>,
+    /// Keys held on the rack preview's MIDI channel (see [`rack::midi`]).
+    previewed: Vec<rack::Previewed>,
     /// The channel a MIDI keyboard's pitch wheel bent, while it is off its middle, and the MIDI
     /// channel of that wheel.
     bent: Option<(usize, u8)>,
@@ -811,6 +818,8 @@ impl LoopcraftApp {
             next_strike: 1,
             pedal: Vec::new(),
             sustained: Vec::new(),
+            keyed: Vec::new(),
+            previewed: Vec::new(),
             bent: None,
             bound: (None, Vec::new()),
             recorder: None,
@@ -1153,6 +1162,11 @@ impl LoopcraftApp {
     /// Runs a command; an error lands in the hint bar instead of interrupting the user.
     pub(crate) fn exec(&mut self, id: &str, params: Value) -> Option<Value> {
         self.notice.clear();
+        // A MIDI import dialog opened on a file, the same one or another, starts afresh: what the
+        // dialog it replaces asked for and has not run is dropped.
+        if id == "view.midiImport" && params.get("path").is_some() {
+            midiimport::drop_asked(self, None);
+        }
         match self.session.execute(id, &params) {
             Ok(v) => {
                 // A copy or cut that took something leaves text on the system clipboard, for the
@@ -1632,7 +1646,7 @@ impl LoopcraftApp {
             let commands = everywhere.filter_map(|c| Some((control::parse_shortcut(&prefs::shortcut_of(c.id))?, Bound::Command(c.id))));
             let scripts = prefs::script_shortcuts().into_iter().filter_map(|(name, keys)| Some((control::parse_shortcut(&keys)?, Bound::Script(name))));
             let mut bound: Vec<_> = commands.chain(scripts).collect();
-            // Most modifiers first: Ctrl+Shift+Z must win over Ctrl+Z.
+            // Process more specific bindings first when several shortcuts arrive in one frame.
             bound.sort_by_key(|(s, _)| std::cmp::Reverse(u8::from(s.modifiers.shift) + u8::from(s.modifiers.alt) + u8::from(s.modifiers.command)));
             self.bound = (Some(revision), bound);
         }
@@ -1656,7 +1670,19 @@ impl LoopcraftApp {
             // In a text field Ctrl/Cmd+C, X and V are the field's (a browser sends their keys too).
             let field_s = typing && prefs::clipboard(&control::format_shortcut(shortcut.modifiers, shortcut.logical_key));
             let kept = if typing { !shortcut.modifiers.command || field_s } else { own };
-            if kept || !ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
+            if kept {
+                continue;
+            }
+            // An unbound combination must not consume the key or run a shorter binding.
+            let pressed = ctx.input_mut(|i| {
+                let before = i.events.len();
+                i.events.retain(|e| {
+                    !matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
+                        if *key == shortcut.logical_key && modifiers.matches_exact(shortcut.modifiers))
+                });
+                i.events.len() < before
+            });
+            if !pressed {
                 continue;
             }
             match target {
@@ -1792,37 +1818,63 @@ impl LoopcraftApp {
         self.record_on_channel(&channel, note);
     }
 
-    /// A key of the typing keyboard or of a MIDI keyboard going down (`on`) or coming up, on the
-    /// selected channel. While a MIDI keyboard's sustain pedal is down a key let go keeps sounding
-    /// (and recording) until the pedal lifts ([`Self::pedal`]); struck again, it ends and starts
-    /// over. `vel` (0–1) is how hard the key was struck; keys with no touch leave it to the engine.
+    /// A key on screen going down or up, as [`Self::input_key`] has it.
+    #[cfg(test)]
     fn play(&mut self, note: u8, on: bool, vel: Option<f32>) {
-        self.play_on(None, note, on, vel);
+        self.input_key(InputSource::Touch, note, on, vel);
     }
 
-    /// Keep the physical key's identity until release, including while sustained.
-    fn play_on(&mut self, source: MidiSource, note: u8, on: bool, vel: Option<f32>) {
-        if let Some(at) = self.sustained.iter().position(|(n, s)| *n == note && *s == source) {
-            if !on {
-                return;
-            }
-            self.sustained.swap_remove(at);
-            self.release(&source, note);
+    /// Key `key` of `source` going down (`on`) or coming up: it plays the selected channel, at its
+    /// pitch snapped to the scale when its keyboard snaps, and keeps that channel and that pitch
+    /// until it is let go. A pitch held by several keys of one channel is struck by the first and
+    /// ends with the last; on different channels each sounds and records its own.
+    pub(crate) fn input_key(&mut self, source: InputSource, key: u8, on: bool, vel: Option<f32>) {
+        let down = self.keyed.iter().any(|(_, _, keys)| keys.sounding(&source, key).is_some());
+        if down == on {
+            return;
         }
-        let held = self.held.iter().any(|h| h.0 == note && h.4 == source);
-        if on && !held {
-            let mut rows = source.as_ref().map(|(port, ch)| self.session.project.input_channels(port, *ch)).unwrap_or_default();
+        if on {
+            let (mut rows, mut input) = match &source {
+                InputSource::Midi(port, ch) => (self.session.project.input_channels(port, *ch), Some((port.clone(), *ch))),
+                _ => (Vec::new(), None),
+            };
             if rows.is_empty() {
                 rows.push(self.session.channel);
+                // Keys snapped onto a common pitch on the focused row share that pitch.
+                if self.session.view.piano.snap_midi {
+                    input = None;
+                }
             }
             for row in rows {
-                self.strike(row, source.clone(), note, vel);
+                let Some(ch) = self.session.project.channels.get(row) else { continue };
+                let channel = self.session.live.hold_channel(ch.id);
+                let at = self.keyed.iter().position(|(held, group, _)| *held == channel && *group == input).unwrap_or_else(|| {
+                    self.keyed.push((channel.clone(), input.clone(), InputKeys::default()));
+                    self.keyed.len() - 1
+                });
+                if let Some(note) = self.keyed[at].2.event(&self.session.view.piano, source.clone(), key, true) {
+                    if let Some(at) = self.sustained.iter().position(|(key, held, group)| *key == note && *held == channel && *group == input) {
+                        self.sustained.swap_remove(at);
+                        self.release(&channel, &input, note);
+                    }
+                    self.strike(row, input.clone(), note, vel);
+                }
             }
-        } else if !on && held {
-            if self.pedal.is_empty() {
-                self.release(&source, note);
-            } else {
-                self.sustained.push((note, source));
+        } else {
+            for at in (0..self.keyed.len()).rev() {
+                let (channel, input, keys) = &mut self.keyed[at];
+                let note = keys.event(&self.session.view.piano, source.clone(), key, false);
+                let (channel, input) = (channel.clone(), input.clone());
+                if keys.is_empty() {
+                    self.keyed.swap_remove(at);
+                }
+                if let Some(note) = note {
+                    if self.pedal.is_empty() {
+                        self.release(&channel, &input, note);
+                    } else {
+                        self.sustained.push((note, channel, input));
+                    }
+                }
             }
         }
     }
@@ -1834,8 +1886,8 @@ impl LoopcraftApp {
         if down {
             self.pedal.push(channel);
         } else if self.pedal.is_empty() {
-            for (key, source) in std::mem::take(&mut self.sustained) {
-                self.release(&source, key);
+            for (key, channel, input) in std::mem::take(&mut self.sustained) {
+                self.release(&channel, &input, key);
             }
         }
     }
@@ -1873,17 +1925,12 @@ impl LoopcraftApp {
         self.held.push(HeldKey(note, held, start, vel, source, strike));
     }
 
-    fn release(&mut self, source: &MidiSource, note: u8) {
-        let mut i = 0;
-        while i < self.held.len() {
-            if self.held[i].0 != note || &self.held[i].4 != source {
-                i += 1;
-                continue;
-            }
-            let HeldKey(_, channel, start, vel, _, strike) = self.held.remove(i);
+    fn release(&mut self, channel: &HeldChannel, source: &MidiSource, note: u8) {
+        if let Some(at) = self.held.iter().position(|h| h.0 == note && h.1 == *channel && h.4 == *source) {
+            let HeldKey(_, channel, start, vel, _, strike) = self.held.remove(at);
             let Some(index) = channel.index(&self.session.project) else {
                 self.session.live.release_key();
-                continue;
+                return;
             };
             self.record_key(index, note, false, vel, strike);
             if self.recording
@@ -1903,10 +1950,17 @@ impl LoopcraftApp {
 
     /// Notes from the MIDI inputs play and record as the typing keyboard's do, at their own
     /// velocity through their port's curve (Settings ▸ MIDI), whether or not the typing keyboard
-    /// is on, on every row assigned to their port and MIDI channel or else the selected row. The sustain pedal holds keys let go, the pitch wheel bends the selected channel and
-    /// key pressure goes to its hosted instrument. Controllers move what they are linked to (a
+    /// is on. Performance pads and rack preview take their configured MIDI channels first. Other notes play
+    /// the assigned instruments or the focused row. Sustain holds released keys, pitch bend moves the selected
+    /// channel and key pressure follows the held pitch. Controllers move what they are linked to (a
     /// linked wheel or pedal then neither bends nor holds); an external clock moves the transport.
     fn midi_input(&mut self) {
+        let events = self.settings.midi_events();
+        self.route_midi(events, None);
+    }
+
+    /// When draining old connections, disabled ports may only release keys and lift sustain.
+    fn route_midi(&mut self, events: Vec<(Arc<str>, midi::MidiEvent)>, enabled: Option<&std::collections::BTreeSet<String>>) {
         // The wheel bends the selected channel: one bent before goes back to its middle.
         if let Some((old, _)) = self.bent.filter(|(old, _)| *old != self.session.channel) {
             self.bent = None;
@@ -1914,17 +1968,31 @@ impl LoopcraftApp {
         }
         // shortcut: notes are taken once a frame, so they sound up to a frame late; hand them to
         // the renderer from the MIDI thread when that is too loose.
-        let (mut moved, mut pressed, mut bend) = (Vec::<(midi::MidiControl, usize)>::new(), Vec::<(Option<u8>, f32)>::new(), None);
+        let (mut moved, mut pressed, mut bend) = (Vec::<(midi::MidiControl, usize)>::new(), Vec::<(usize, Option<u8>, f32)>::new(), None);
         let mut routing = None;
-        for (port, event) in self.settings.midi_events() {
+        for (port, event) in events {
+            let disabled = enabled.is_some_and(|ports| !ports.contains(&*port));
+            if disabled {
+                match event {
+                    midi::MidiEvent::Note(note) if note.vel == 0 => {}
+                    midi::MidiEvent::Control(control) if control.pedal() == Some(false) => {
+                        self.pedal(control.channel, false);
+                        continue;
+                    }
+                    _ => continue,
+                }
+            }
             match event {
-                midi::MidiEvent::Note(note) if perform::midi(self, note) => {}
+                midi::MidiEvent::Note(note) if rack::release(self, &port, note) || perform::midi(self, note) || rack::midi(self, &port, note) => {}
                 midi::MidiEvent::Note(note) => {
+                    if disabled && !self.owns_melodic_note(&port, note) {
+                        continue;
+                    }
                     let vel = prefs::velocity_of(&port).apply(note.vel);
                     if note.vel > 0 {
                         self.settings.struck.insert(port.clone(), note.vel);
                     }
-                    self.play_on(Some((port, note.channel)), note.key, vel > 0, Some(f32::from(vel) / 127.0));
+                    self.input_key(InputSource::Midi(port, note.channel), note.key, vel > 0, Some(f32::from(vel) / 127.0));
                 }
                 midi::MidiEvent::Control(control) => {
                     let routing = routing.get_or_insert_with(|| controllers::Routing::new(self));
@@ -1950,9 +2018,15 @@ impl LoopcraftApp {
                         (true, _) => {}
                     }
                 }
-                midi::MidiEvent::Pressure { key, value, .. } => {
-                    pressed.retain(|p| p.0 != key);
-                    pressed.push((key, value));
+                midi::MidiEvent::Pressure { channel, key, value } => {
+                    let source = InputSource::Midi(port, channel);
+                    // Pressure on a held key goes to the channel and the pitch it sounds.
+                    let held =
+                        key.and_then(|k| self.keyed.iter().find_map(|(ch, _, keys)| Some((ch.index(&self.session.project), keys.sounding(&source, k)?))));
+                    let (target, mapped) = held.map_or((None, None), |(target, mapped)| (target, Some(mapped)));
+                    let (channel, key) = (target.unwrap_or(self.session.channel), mapped.or(key));
+                    pressed.retain(|p| (p.0, p.1) != (channel, key));
+                    pressed.push((channel, key, value));
                 }
                 midi::MidiEvent::Sync { message, micros } => controllers::clocked(self, message, micros),
             }
@@ -1962,8 +2036,8 @@ impl LoopcraftApp {
             self.bent = (amount != 0.0).then_some((channel, wheel));
             self.exec("channel.bend", json!({"channel": channel, "amount": amount, "drag": "wheel"}));
         }
-        for (key, amount) in pressed {
-            self.exec("channel.pressure", json!({"channel": self.session.channel, "key": key, "amount": amount, "drag": "pressure"}));
+        for (channel, key, amount) in pressed {
+            self.exec("channel.pressure", json!({"channel": channel, "key": key, "amount": amount, "drag": "pressure"}));
         }
         controllers::moved(self, &moved.into_iter().map(|(control, _)| control).collect::<Vec<_>>());
     }
@@ -1977,11 +2051,18 @@ impl LoopcraftApp {
             focus::keys(self, ctx);
             self.typing_keyboard(ctx);
         }
-        self.midi_input();
+        if !self.settings.midi_reconnect_pending(&self.session) {
+            self.midi_input();
+        }
+    }
+
+    fn owns_melodic_note(&self, port: &Arc<str>, note: midi::MidiNote) -> bool {
+        let source = InputSource::Midi(port.clone(), note.channel);
+        self.keyed.iter().any(|(_, _, keys)| keys.sounding(&source, note.key).is_some())
     }
 
     /// The computer keyboard as a two-octave piano for the selected channel: Z S X D C… from C5,
-    /// Q 2 W 3 E… from C6 (see [`Self::play`]). The keys are where those are on a US keyboard,
+    /// Q 2 W 3 E… from C6 (see [`Self::input_key`]). The keys are where those are on a US keyboard,
     /// whatever the system's layout prints on them, so QWERTZ and AZERTY play the same shape.
     fn typing_keyboard(&mut self, ctx: &egui::Context) {
         if !self.session.typing_keyboard || ctx.text_edit_focused() {
@@ -1999,7 +2080,7 @@ impl LoopcraftApp {
                 .collect()
         });
         for (offset, pressed) in events {
-            self.play(loopcraft_project::ROOT_KEY + offset, pressed, None);
+            self.input_key(InputSource::Typing, loopcraft_project::ROOT_KEY + offset, pressed, None);
         }
     }
 
@@ -2344,7 +2425,7 @@ impl LoopcraftApp {
         let inner = well.shrink2(vec2(8.0, 0.0));
         let lead = match self.lead {
             LeadIn::None => "",
-            LeadIn::Count => "Counting in: recording starts after one bar",
+            LeadIn::Count => "Counting in before recording",
             LeadIn::Input if self.recording => "Waiting for input: the first note or sound starts recording",
             LeadIn::Input => "Waiting for input: the first note starts playback",
         };
@@ -2361,6 +2442,24 @@ impl LoopcraftApp {
             (format!("{}:{:02}:{:02}", (secs / 60.0) as u32, (secs % 60.0) as u32, (secs.fract() * 100.0) as u32), t::TEXT_DIM())
         };
         widgets::label(p, inner, &text, 12.5, color);
+    }
+
+    /// The right-click menu of the count-in switch: how many bars it counts, the one chosen marked.
+    /// Agents click an entry as `options.precount.menu.2Bars`.
+    fn precount_menu(&mut self, resp: &egui::Response) {
+        let chosen = self.session.record.precount_bars;
+        let mut picked = None;
+        resp.context_menu(|ui| {
+            for (bars, label) in [(1, "1 bar"), (2, "2 bars"), (3, "3 bars"), (4, "4 bars")] {
+                let row = widgets::MenuRow::new(label).mark(widgets::Mark::Radio(bars == chosen));
+                if widgets::menu_entry(self, ui, "options.precount.menu", &widgets::menu_id(label), label, row, true) {
+                    picked = Some(bars);
+                }
+            }
+        });
+        if let Some(bars) = picked {
+            self.exec("options.precount", json!({"bars": bars}));
+        }
     }
 
     /// The top bar, two rows read left to right. Row one: the project panel, the transport,
@@ -2493,14 +2592,18 @@ impl LoopcraftApp {
             for (id, glyph, label) in [
                 ("options.metronome", Icon::Metronome, "Metronome"),
                 ("options.startOnInput", Icon::Hourglass, "Start on input: Play waits for the first note (or, recording, a sound)"),
-                ("options.precount", Icon::Stopwatch, "Recording precount: a bar is counted in before recording"),
+                ("options.precount", Icon::Stopwatch, "Recording precount: bars are counted in before recording; right-click to choose how many"),
                 ("options.blendNotes", Icon::Blend, "Blend recorded notes: a new take adds to the notes already there"),
                 ("options.loopRecord", Icon::Loop, "Loop record: the pattern keeps looping while recording"),
                 ("transport.panic", Icon::Panic, "Stop sound"),
             ] {
                 let lit = on(self, id);
-                if widgets::icon_button(self, ui, id, row.key(), glyph, lit, t::KNOB_MARK(), &widgets::shortcut_hint(label, id)).clicked() {
+                let resp = widgets::icon_button(self, ui, id, row.key(), glyph, lit, t::KNOB_MARK(), &widgets::shortcut_hint(label, id));
+                if resp.clicked() {
                     self.exec(id, json!({}));
+                }
+                if id == "options.precount" {
+                    self.precount_menu(&resp);
                 }
             }
         }
@@ -4386,7 +4489,7 @@ mod tests {
     }
 
     /// A MIDI input that hands over everything the test queued in one poll, sync messages too.
-    struct Queued(std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>);
+    pub(super) struct Queued(pub(super) std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>);
 
     impl midi::MidiInputHost for Queued {
         fn ports(&self) -> Vec<String> {

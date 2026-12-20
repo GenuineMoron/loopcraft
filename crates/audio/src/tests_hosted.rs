@@ -1007,6 +1007,19 @@ fn a_held_note_ends_with_its_note_off_and_the_copies_survive_a_new_build() {
 }
 
 #[test]
+fn a_sub_frame_arpeggio_step_leaves_the_hosted_instrument_silent() {
+    let mut p = project();
+    let ch = &mut p.channels[0];
+    ch.settings.gate = 0.1;
+    ch.settings.arp = 1.0;
+    ch.settings.arp_rate = 2.0;
+    p.patterns[0].notes.insert(ch.id, vec![Placed { start: 0, len: 120, vel: 1.0, ..Placed::default() }]);
+    let out = render_offline(Arc::new(p), Arc::new(SampleBank::new()), 8000, PlayMode::Pattern(0), 0.0);
+    assert!(out.channels[0][100] > 0.0);
+    assert!(out.channels[0][500..].iter().all(|s| *s == 0.0));
+}
+
+#[test]
 fn hosted_strikes_on_the_same_pitch_release_independently() {
     let mut r = Renderer::new(Arc::new(project()), Arc::new(SampleBank::new()), 8000.0);
     let mut out = [0.0; 128];

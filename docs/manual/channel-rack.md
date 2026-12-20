@@ -89,9 +89,9 @@ Right-click a channel's name.
 | Move to group | Files the channel into a group, or makes a new one |
 | Receive notes from | Binds the channel to a MIDI keyboard (an input switched on in Settings ▸ MIDI), on all its MIDI channels or one of them: that keyboard then plays and records this channel whichever row is selected. **Selected channel** undoes it. Matching rows play together. Notes with no matching assignment play the selected channel. Saved with the project |
 | Piano roll | Opens the channel's notes |
-| Fill each 2 steps, Fill each 4 steps | Lights every second or fourth step |
+| Fill each 2 steps, Fill each 4 steps | Replaces the steps of the first bar with every second or fourth step; longer notes stay |
 | Rotate left, Rotate right | Moves the steps round by one; the bar wraps |
-| Randomize | Replaces the steps with a random pattern |
+| Randomize | Replaces the steps of the first bar with a random pattern; longer notes stay |
 | Copy steps, Paste steps | Carries one row's steps to another |
 | Clear steps | Removes the steps and keeps longer notes |
 | Clear notes in this pattern | Removes everything the channel plays in this pattern |

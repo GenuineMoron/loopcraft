@@ -25,6 +25,7 @@ macro_rules! addressed {
 }
 
 pub const COMMANDS: &[Command] = &[
+    cmd("piano.scale", "Piano roll scale", "", "", "scale? (scale name or off), root? (0–11), draw?, midi?, typing? (snap to scale)", set_scale),
     cmd("piano.snap", "Piano roll snap", "", "", crate::arrange::SNAP_PARAMS, |s, p| crate::arrange::set_snap(&mut s.view.piano.snap, p)),
     cmd(
         "note.quantize",
@@ -32,7 +33,7 @@ pub const COMMANDS: &[Command] = &[
         "",
         "",
         addressed!(
-            ", grid? (ticks, default 24), strength? (0–1, default 1), lengths? (keep-length|keep-end|snap-length|snap-end: what a note's length does as its start moves; default keep-length)"
+            ", grid? (ticks, default 24), strength? (0–1, default 1), tolerance? (ticks: only starts this close to their grid line move; default any), lengths? (keep-length|keep-end|snap-length|snap-end: what a note's length does as its start moves; default keep-length)"
         ),
         quantize,
     ),
@@ -379,6 +380,8 @@ fn new_indexes(from: usize, notes: &[Note]) -> Vec<usize> {
 fn quantize(s: &mut Session, p: &Value) -> Result<Value> {
     let grid = ranged(p, "grid", 1.0, MAX_GRID, Some(f64::from(STEP)))? as i64;
     let strength = ranged(p, "strength", 0.0, 1.0, Some(1.0))?;
+    // A start further than this from its grid line stays where it is, and so does its note.
+    let tolerance = ranged(p, "tolerance", 0.0, MAX_GRID, Some(MAX_GRID))? as i64;
     // `ends: true` is the older spelling of snap-end, still sent by recorded macros and scripts.
     let old = if flag(p, "ends").unwrap_or(false) { Lengths::SnapEnd } else { Lengths::KeepLength };
     let lengths = choice(p, "lengths", LENGTHS, Some(old))?;
@@ -387,6 +390,10 @@ fn quantize(s: &mut Session, p: &Value) -> Result<Value> {
     let (notes, indexes) = picked(s, p)?;
     Ok(change(notes, &indexes, |n| {
         let (start, stop, len) = (i64::from(n.start), end(n), i64::from(n.len));
+        // Closeness is to the nearest grid line, whatever line the start then goes to.
+        if (snap(start) - start).abs() > tolerance {
+            return;
+        }
         let to = match lengths {
             // A kept end needs a start before it: the last grid line before the end, when the
             // nearest one is not.
@@ -1089,6 +1096,102 @@ fn props(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+fn set_scale(s: &mut Session, p: &Value) -> Result<Value> {
+    let piano = &mut s.view.piano;
+    let root = index(p, "root", usize::from(piano.root))?;
+    if root >= 12 {
+        return Err(bad("'root' must be between 0 and 11".into()));
+    }
+    let scale = match p.get("scale") {
+        None => piano.scale.as_str(),
+        Some(v) => match v.as_str() {
+            Some("off") => "",
+            Some(name) if SCALES.iter().any(|s| s.0 == name) => name,
+            _ => return Err(bad("unknown piano roll scale".into())),
+        },
+    };
+    let switches = (
+        on_or_off(p, "draw")?.unwrap_or(piano.snap_to_scale),
+        on_or_off(p, "midi")?.unwrap_or(piano.snap_midi),
+        on_or_off(p, "typing")?.unwrap_or(piano.snap_typing),
+    );
+    (piano.root, piano.scale) = (root as u8, scale.to_owned());
+    (piano.snap_to_scale, piano.snap_midi, piano.snap_typing) = switches;
+    Ok(json!(piano))
+}
+
+/// A physical keyboard, or a note control on screen. MIDI channels are zero-based. Only the
+/// keyboards snap to the scale.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InputSource {
+    Typing,
+    Midi(std::sync::Arc<str>, u8),
+    /// The touch controller's keys.
+    Touch,
+    /// A drum kit's pads.
+    Pad,
+}
+
+impl InputSource {
+    pub(crate) fn from_params(p: &Value) -> Result<Option<Self>> {
+        match p.get("source").map(Value::as_str) {
+            None => Ok(None),
+            Some(Some("typing")) => Ok(Some(Self::Typing)),
+            Some(Some("midi")) => {
+                let channel = index(p, "midiChannel", 0)?;
+                if channel > 15 {
+                    return Err(bad("midiChannel must be between 0 and 15".into()));
+                }
+                let port = match p.get("port") {
+                    None => "",
+                    Some(v) => v.as_str().ok_or_else(|| bad("port must be a string".into()))?,
+                };
+                Ok(Some(Self::Midi(port.into(), channel as u8)))
+            }
+            _ => Err(bad("source must be midi or typing".into())),
+        }
+    }
+}
+
+/// A physical key keeps its sounding pitch until release, even when the highlighted scale changes.
+#[derive(Default)]
+pub struct InputKeys(Vec<(InputSource, u8, u8)>);
+
+impl InputKeys {
+    pub(crate) fn sounding_count(&self) -> usize {
+        self.0.iter().map(|k| k.2).collect::<BTreeSet<_>>().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn sounding(&self, source: &InputSource, key: u8) -> Option<u8> {
+        self.0.iter().find(|(s, k, _)| s == source && *k == key).map(|k| k.2)
+    }
+
+    /// Only the first press and the last release of a shared pitch need to reach the instrument.
+    pub fn event(&mut self, piano: &State, source: InputSource, key: u8, on: bool) -> Option<u8> {
+        let down = self.0.iter().position(|(s, k, _)| *s == source && *k == key);
+        if !on {
+            let note = self.0.swap_remove(down?).2;
+            return (!self.0.iter().any(|k| k.2 == note)).then_some(note);
+        }
+        if down.is_some() {
+            return None;
+        }
+        let snap = match source {
+            InputSource::Typing => piano.snap_typing,
+            InputSource::Midi(..) => piano.snap_midi,
+            InputSource::Touch | InputSource::Pad => false,
+        };
+        let note = piano.highlighted().filter(|_| snap).map_or(key, |(_, tones)| nearest_in_scale(key, piano.root, tones));
+        let sounding = self.0.iter().any(|k| k.2 == note);
+        self.0.push((source, key, note));
+        (!sounding).then_some(note)
+    }
+}
+
 /// The shortest and the tallest a key row of the piano roll gets, in points.
 pub const KEY_HEIGHTS: std::ops::RangeInclusive<f32> = 8.0..=28.0;
 
@@ -1102,6 +1205,10 @@ pub struct State {
     pub stamp: String,
     /// Notes drawn and moved land on the highlighted scale.
     pub snap_to_scale: bool,
+    /// Notes played on a MIDI keyboard sound and record on the highlighted scale.
+    pub snap_midi: bool,
+    /// Notes played on the typing keyboard sound and record on the highlighted scale.
+    pub snap_typing: bool,
     /// Ghost notes cannot be grabbed. Unlocked, a click on one edits its channel.
     pub ghost_lock: bool,
     /// Notes are filled by how hard they are played.
@@ -1133,6 +1240,8 @@ impl Default for State {
         State {
             stamp: String::new(),
             snap_to_scale: false,
+            snap_midi: false,
+            snap_typing: false,
             ghost_lock: true,
             velocity_shade: true,
             key_height: 13.0,
@@ -1213,6 +1322,27 @@ mod tests {
         assert_eq!(notes(&s), [(0, 20, 60), (96, 24, 62)]);
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(notes(&s), [(5, 20, 60), (48, 24, 62)]);
+    }
+
+    #[test]
+    fn quantize_moves_only_starts_within_the_tolerance() {
+        let mut s = session(&[(23, 10, 60), (40, 10, 62)]);
+        assert_eq!(run(&mut s, "note.quantize", json!({"tolerance": 3, "lengths": "snap-length"}))["changed"], 1);
+        assert_eq!(notes(&s), [(24, 24, 60), (40, 10, 62)]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(notes(&s), [(23, 10, 60), (40, 10, 62)]);
+        // Tolerance asks how close a start must be; strength still says how far it goes.
+        let mut s = session(&[(22, 10, 60)]);
+        run(&mut s, "note.quantize", json!({"tolerance": 3, "strength": 0.5}));
+        assert_eq!(notes(&s), [(23, 10, 60)]);
+        // No tolerance leaves every note alone but those already on the grid.
+        let mut s = session(&[(24, 10, 60), (25, 10, 62)]);
+        assert_eq!(run(&mut s, "note.quantize", json!({"tolerance": 0}))["changed"], 0);
+        // A kept end that sends the start back to an earlier line still asks how close the
+        // nearest line is.
+        let mut s = session(&[(23, 1, 60)]);
+        run(&mut s, "note.quantize", json!({"tolerance": 3, "lengths": "keep-end"}));
+        assert_eq!(notes(&s), [(0, 24, 60)]);
     }
 
     #[test]
