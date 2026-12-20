@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use loopcraft_dsp::{AudioBuffer, Onset, SoundFont, db_to_gain, note_hz, pan_gains};
 use loopcraft_project::{
-    Bars, Channel, Clip, ClipSource, Insert, MarkerKind, PPQ, PluginKind, Project, STEP, Section, Target, Tick, envelope_controller as ev,
+    AutomationClip, Bars, Channel, Clip, ClipSource, Insert, MarkerKind, PPQ, PluginKind, Project, STEP, Section, Target, Tick, envelope_controller as ev,
 };
 
 use channel::{Event, MAX_EVENTS, Played, Tone};
@@ -2231,7 +2231,12 @@ impl Renderer {
                 let stop = self.next_stop(end).map(|(at, _)| at);
                 // (The end of a song that does not loop is no turn: it ends there, at the tempo it ended at.)
                 let wraps = end.filter(|_| self.looping);
-                let Some(at) = wraps.into_iter().chain(stop).reduce(f64::min) else { return frames };
+                let tempo_edge = if self.mode == PlayMode::Song && !self.tempos.0.is_empty() {
+                    tempo_runs(&self.project, self.pos, self.pos + frames as f64 * tps).find_map(|run| run.next_edge(run.start, Some(self.pos)))
+                } else {
+                    None
+                };
+                let Some(at) = wraps.into_iter().chain(stop).chain(tempo_edge).reduce(f64::min) else { return frames };
                 at - self.pos
             }
         };
@@ -3026,7 +3031,7 @@ pub(crate) fn sane_rate(rate: f32) -> f32 {
 /// The tempo governing playback immediately after song position `pos`.
 pub fn tempo_after(project: &Project, pos: f64) -> f32 {
     // (Only tempo curves are read: the others, however many points they have, cost nothing here.)
-    let automated = automation_of(project, pos, |target| *target == Target::Tempo).last();
+    let automated = automation_of(project, pos, |target| *target == Target::Tempo).next_back();
     sane_tempo(automated.map_or(project.tempo, |(_, value)| Target::tempo(value)))
 }
 
@@ -3036,7 +3041,7 @@ fn automation_at(project: &Project, pos: f64) -> impl Iterator<Item = (&Target, 
 }
 
 /// [`automation_at`], of the targets `of` takes (the others' curves are not read).
-fn automation_of(project: &Project, pos: f64, of: impl Fn(&Target) -> bool) -> impl Iterator<Item = (&Target, f32)> {
+fn automation_of(project: &Project, pos: f64, of: impl Fn(&Target) -> bool) -> impl DoubleEndedIterator<Item = (&Target, f32)> {
     project.clips.iter().filter(|c| !c.muted && project.track_audible(c.track)).filter_map(move |clip| {
         let ClipSource::Automation { index } = clip.source else { return None };
         let (start, end) = (f64::from(clip.start), f64::from(clip.end()));
@@ -3053,55 +3058,139 @@ const MAX_TEMPO_STEPS: usize = 4096;
 /// Seconds from the start of the song to `tick` in song mode: the project tempo, and under a
 /// tempo automation clip the tempo of its curve.
 pub fn song_secs(project: &Project, tick: f64) -> f64 {
-    // Only the stretches up to `tick` are worked out.
-    let mut edges = tempo_edges(project);
-    edges.push(tick.max(0.0));
-    edges.retain(|e| (0.0..=tick).contains(e));
-    edges.sort_by(f64::total_cmp);
-    edges.windows(2).map(|w| span_time(project, w[0], w[1])).sum::<f64>() * 60.0 / f64::from(PPQ)
+    clock_intervals(project, 0.0, tick).map(|(a, b)| span_seconds(project, a, b)).sum()
 }
 
-/// The ticks between which the tempo of `project` is a straight line: the start of the song, and
-/// where tempo clips start and end and where their curves bend. Unsorted.
-fn tempo_edges(project: &Project) -> Vec<f64> {
-    let mut edges = vec![0.0];
-    // (Only tempo clips bend time: other automation, however dense, adds no edges.)
-    for clip in &project.clips {
+/// A stretch over which the same placement governs the tempo. Later audible placements win.
+pub struct TempoRun<'a> {
+    start: f64,
+    end: f64,
+    pub placement: Option<(&'a Clip, &'a AutomationClip)>,
+}
+
+fn tempo_run(project: &Project, start: f64, mut end: f64) -> TempoRun<'_> {
+    for clip in project.clips.iter().rev() {
         let ClipSource::Automation { index } = clip.source else { continue };
-        let Some(auto) = project.automation.get(index).filter(|auto| auto.target == Target::Tempo) else { continue };
-        let (start, offset) = (f64::from(clip.start), f64::from(clip.offset));
-        edges.extend([start, f64::from(clip.end())]);
-        edges.extend(auto.points.iter().map(|pt| start + f64::from(pt.tick) - offset));
-        edges.extend(auto.step_ticks(clip));
-        // A tempo curve that bends between its points (a shape, an LFO) is cut into steps, each close to a straight line.
-        if !auto.straight() {
-            edges.extend((clip.start..clip.end()).step_by(STEP as usize).take(MAX_TEMPO_STEPS).map(f64::from));
+        if f64::from(clip.end()) <= start || f64::from(clip.start) >= end || clip.len == 0 || clip.muted {
+            continue;
         }
+        let Some(auto) = project.automation.get(index).filter(|a| a.target == Target::Tempo && !a.points.is_empty()) else { continue };
+        if !project.track_audible(clip.track) {
+            continue;
+        }
+        if f64::from(clip.start) <= start {
+            return TempoRun { start, end: end.min(f64::from(clip.end())), placement: Some((clip, auto)) };
+        }
+        end = f64::from(clip.start);
     }
-    edges
+    TempoRun { start, end, placement: None }
 }
 
-/// Where the tempo of a song bends, each tick with the seconds from the start of the song to it:
-/// between two of them the tempo is a straight line, so the time of any tick is read off the one
-/// before it ([`TempoMap::secs`]) without allocating. Made off the audio thread, with the project
-/// it is the map of ([`realtime::Basis::stage`]).
+/// Visit the audible tempo placements in song order, including gaps at the stored tempo.
+pub fn tempo_runs(project: &Project, mut start: f64, end: f64) -> impl Iterator<Item = TempoRun<'_>> {
+    std::iter::from_fn(move || {
+        if !start.is_finite() || start >= end || !end.is_finite() {
+            return None;
+        }
+        let run = tempo_run(project, start, end);
+        start = run.end;
+        Some(run)
+    })
+}
+
+impl TempoRun<'_> {
+    /// The next point or step, or the end of the placement's audible run.
+    fn next_edge(&self, pos: f64, block_start: Option<f64>) -> Option<f64> {
+        let (clip, auto) = self.placement?;
+        let origin = f64::from(clip.start) - f64::from(clip.offset);
+        let after = auto.points.partition_point(|p| origin + f64::from(p.tick) <= pos);
+        let b = auto.points.get(after)?;
+        let end = origin + f64::from(b.tick);
+        let previous = after.checked_sub(1).and_then(|i| auto.points.get(i));
+        if let Some(from) = block_start {
+            let jumps = |p: &loopcraft_project::AutoPoint| p.mode.stepped() || p.mode.held();
+            if !previous.is_some_and(jumps) {
+                // A continuous stretch keeps its existing block cadence up to the first stepped one.
+                return auto.points[after..]
+                    .iter()
+                    .take_while(|p| origin + f64::from(p.tick) < self.end)
+                    .find(|p| jumps(p))
+                    .map(|p| origin + f64::from(p.tick));
+            }
+            if pos > from {
+                return Some(pos);
+            }
+        }
+        if let Some(a) = previous.filter(|a| a.value != b.value) {
+            let start = origin + f64::from(a.tick);
+            if let Some(step) = a.next_step(end - start, pos - start) {
+                // Take the first representable song tick on the new side of the boundary.
+                let edge = start + step;
+                return Some((if edge - start < step { edge.next_up() } else { edge }).min(self.end));
+            }
+        }
+        Some(end.min(self.end))
+    }
+
+    /// Split at every audible point and step, and optionally at a grid measured from the placement start.
+    pub fn intervals(self, grid: Option<(Tick, usize)>) -> impl Iterator<Item = (f64, f64)> {
+        let mut pos = self.start;
+        std::iter::from_fn(move || {
+            if pos >= self.end {
+                return None;
+            }
+            let mut end = self.next_edge(pos, None).unwrap_or(self.end);
+            if let (Some((step, limit)), Some((clip, _))) = (grid, self.placement) {
+                let start = f64::from(clip.start);
+                let stride = f64::from(step.max(1));
+                let next = ((pos - start) / stride).floor() + 1.0;
+                if next < limit as f64 {
+                    end = end.min(start + next * stride);
+                }
+            }
+            Some((std::mem::replace(&mut pos, end), end))
+        })
+    }
+}
+
+fn clock_intervals(project: &Project, start: f64, end: f64) -> impl Iterator<Item = (f64, f64)> {
+    tempo_runs(project, start, end).flat_map(|run| {
+        let grid = run.placement.filter(|(_, auto)| !auto.straight()).map(|_| (STEP, MAX_TEMPO_STEPS));
+        run.intervals(grid)
+    })
+}
+
+/// Sparse checkpoints for seeking. Every interval contributes to the clock, even when the map
+/// thins its checkpoints to stay within its memory budget.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TempoMap(Vec<(f64, f64)>);
 
 impl TempoMap {
     pub(crate) fn of(project: &Project) -> TempoMap {
-        let mut edges = tempo_edges(project);
-        edges.retain(|e| e.is_finite() && *e >= 0.0);
-        edges.sort_by(f64::total_cmp);
-        edges.dedup();
-        let mut secs = 0.0;
-        let knots = edges
-            .windows(2)
-            .map(|w| {
-                secs += span_time(project, w[0], w[1]) * 60.0 / f64::from(PPQ);
-                (w[1], secs)
+        let end = project
+            .clips
+            .iter()
+            .filter_map(|clip| {
+                let ClipSource::Automation { index } = clip.source else { return None };
+                project.automation.get(index).filter(|a| a.target == Target::Tempo && !clip.muted && project.track_audible(clip.track)).map(|_| clip.end())
             })
-            .collect();
+            .max()
+            .unwrap_or(0);
+        let mut knots = Vec::new();
+        let (mut secs, mut stride) = (0.0, 1u64);
+        for (count, (a, b)) in (1u64..).zip(clock_intervals(project, 0.0, f64::from(end))) {
+            secs += span_seconds(project, a, b);
+            if knots.len() == MAX_TEMPO_STEPS {
+                for i in 0..knots.len() / 2 {
+                    knots[i] = knots[2 * i + 1];
+                }
+                knots.truncate(knots.len() / 2);
+                stride *= 2;
+            }
+            if count.is_multiple_of(stride) {
+                knots.push((b, secs));
+            }
+        }
         TempoMap(knots)
     }
 
@@ -3127,8 +3216,12 @@ impl TempoMap {
         let tick = if tick.is_finite() { tick.max(0.0) } else { 0.0 };
         let before = self.0.partition_point(|(at, _)| *at <= tick);
         let (at, secs) = before.checked_sub(1).and_then(|i| self.0.get(i)).copied().unwrap_or((0.0, 0.0));
-        secs + span_time(project, at, tick) * 60.0 / f64::from(PPQ)
+        secs + clock_intervals(project, at, tick).map(|(a, b)| span_seconds(project, a, b)).sum::<f64>()
     }
+}
+
+fn span_seconds(project: &Project, a: f64, b: f64) -> f64 {
+    span_time(project, a, b) * 60.0 / f64::from(PPQ)
 }
 
 /// The time the song takes from tick `a` to tick `b` where the tempo is a straight line between

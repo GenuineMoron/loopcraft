@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Clip, PPQ, Rgb, TEMPO_RANGE, Target, Tick};
+use crate::{PPQ, Rgb, TEMPO_RANGE, Target, Tick};
 
 /// How the curve gets from a point to the next one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,11 +149,72 @@ impl AutoPoint {
         self.interpolate(self.value, next.value, tick - start, end - tick, (end - start).max(1.0), following)
     }
 
+    fn reversed(&self) -> bool {
+        matches!(self.mode, CurveMode::ReversedHold | CurveMode::ReversedStairs | CurveMode::ReversedPulse)
+    }
+
+    fn pulse(&self) -> bool {
+        matches!(self.mode, CurveMode::Pulse | CurveMode::ReversedPulse)
+    }
+
+    fn intervals(&self) -> u8 {
+        self.stairs() * if self.pulse() { 2 } else { 1 }
+    }
+
+    /// Distance from the start of the stretch to its i-th interior transition, in playback order.
+    fn step_offset(&self, i: u8, span: f64) -> f64 {
+        let reversed = self.reversed();
+        let i = if reversed { self.intervals() - i } else { i };
+        let tension = if reversed { -self.bend() } else { self.bend() };
+        let steps = f64::from(self.stairs());
+        let x = if self.pulse() {
+            let duty = if i % 2 == 1 { f64::from(0.5 + 0.45 * tension) } else { 0.0 };
+            (f64::from(i / 2) + duty) / steps
+        } else {
+            let level = f64::from(i) / steps;
+            let power = 1.0 / f64::from(1.0 + 4.0 * tension.abs());
+            if tension < 0.0 { 1.0 - (1.0 - level).powf(power) } else { level.powf(power) }
+        };
+        if reversed { span - span * x } else { span * x }
+    }
+
+    fn step_index(&self, span: f64, elapsed: f64) -> u8 {
+        let (mut lo, mut hi) = (0, self.intervals());
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            let edge = self.step_offset(mid, span);
+            if elapsed >= edge {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    /// The next interior step after a position in this stretch, measured from its start.
+    pub fn next_step(&self, span: f64, elapsed: f64) -> Option<f64> {
+        if !self.mode.stepped() {
+            return None;
+        }
+        let next = self.step_index(span, elapsed) + 1;
+        (next < self.intervals()).then(|| self.step_offset(next, span))
+    }
+
     fn interpolate(&self, from: f32, to: f32, elapsed: f64, remaining: f64, span: f64, following: bool) -> f32 {
         // Measure from the original start before rounding to f32, even when playing backwards.
-        let reversed = matches!(self.mode, CurveMode::ReversedHold | CurveMode::ReversedStairs | CurveMode::ReversedPulse);
+        let reversed = self.reversed();
         if reversed && elapsed == 0.0 && !following {
             return from;
+        }
+        // Interval tempo and its schedules use the same boundaries. Exact point samples keep
+        // the original shape and its ownership of the discontinuity when reflected.
+        if following && self.mode.stepped() {
+            let step = self.step_index(span, elapsed);
+            let step = if reversed { self.intervals() - 1 - step } else { step };
+            let level = if self.pulse() { f32::from(step % 2) } else { f32::from(step) / f32::from(self.stairs()) };
+            let (a, b) = if reversed { (to, from) } else { (from, to) };
+            return a + (b - a) * level;
         }
         let x = ((if reversed { remaining } else { elapsed }) / span) as f32;
         let tension = if reversed { -self.bend() } else { self.bend() };
@@ -171,15 +232,8 @@ impl AutoPoint {
             CurveMode::Hold | CurveMode::ReversedHold => 0.0,
             CurveMode::Smooth => (bent * bent * (3.0 - 2.0 * bent)).min(1.0),
             CurveMode::HalfSine => 0.5 - 0.5 * (std::f32::consts::PI * bent).cos(),
-            // Going backwards, the following interval is the one below an exact step boundary.
-            CurveMode::ReversedStairs if following => ((bent * steps).ceil() - 1.0).max(0.0) / steps,
             CurveMode::Stairs | CurveMode::ReversedStairs => (bent * steps).floor() / steps,
-            CurveMode::Pulse | CurveMode::ReversedPulse => {
-                let phase = (x * steps).fract();
-                let duty = 0.5 + 0.45 * tension;
-                let high = if reversed && following { phase == 0.0 || phase > duty } else { phase >= duty };
-                f32::from(u8::from(high))
-            }
+            CurveMode::Pulse | CurveMode::ReversedPulse => f32::from(u8::from((x * steps).fract() >= 0.5 + 0.45 * tension)),
         };
         let (start, end) = if reversed { (to, from) } else { (from, to) };
         start + (end - start) * progress
@@ -350,41 +404,6 @@ impl AutomationClip {
     /// The value governing the interval immediately after `tick`, including at a jump.
     pub fn value_after(&self, tick: f64, tempo: f32) -> Option<f32> {
         self.curve_level(tick, true).map(|level| self.lfo.apply(level, tick, tempo))
-    }
-
-    /// Song ticks where a stairs or pulse stretch changes level inside this placement.
-    pub fn step_ticks(&self, clip: &Clip) -> impl Iterator<Item = f64> + '_ {
-        let visible = clip.offset..clip.offset.saturating_add(clip.len);
-        let origin = f64::from(clip.start) - f64::from(clip.offset);
-        let placed = f64::from(clip.start)..f64::from(clip.end());
-        self.points
-            .windows(2)
-            .filter_map(move |pair| match pair {
-                [a, b] if a.mode.stepped() && a.tick < b.tick && a.value != b.value && a.tick < visible.end && b.tick > visible.start => Some((a, b)),
-                _ => None,
-            })
-            .flat_map(|(a, b)| {
-                let reversed = matches!(a.mode, CurveMode::ReversedStairs | CurveMode::ReversedPulse);
-                let pulse = matches!(a.mode, CurveMode::Pulse | CurveMode::ReversedPulse);
-                let tension = if reversed { -a.bend() } else { a.bend() };
-                let steps = a.stairs();
-                let count = if pulse { 2 * steps } else { steps };
-                (1..count).map(move |i| {
-                    let x = if pulse {
-                        let duty = if i % 2 == 1 { 0.5 + 0.45 * tension } else { 0.0 };
-                        (f64::from(i / 2) + f64::from(duty)) / f64::from(steps)
-                    } else {
-                        // Undo the tension bend to locate the evenly spaced levels in time.
-                        let level = f64::from(i) / f64::from(steps);
-                        let power = 1.0 / f64::from(1.0 + 4.0 * tension.abs());
-                        if tension < 0.0 { 1.0 - (1.0 - level).powf(power) } else { level.powf(power) }
-                    };
-                    let elapsed = f64::from(b.tick - a.tick) * x;
-                    if reversed { f64::from(b.tick) - elapsed } else { f64::from(a.tick) + elapsed }
-                })
-            })
-            .map(move |tick| origin + tick)
-            .filter(move |tick| placed.contains(tick))
     }
 
     /// Whether the clip is straight lines between its points and nothing more.

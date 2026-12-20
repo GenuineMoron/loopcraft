@@ -1584,29 +1584,26 @@ fn plays(project: &Project, clip: &Clip) -> bool {
 /// along a curve that bends every [`TEMPO_GRID`] ticks, thinned to the changes of more than
 /// [`TEMPO_TOLERANCE`]. A pattern has the one stored tempo.
 fn tempo_map(project: &Project, song: bool) -> Vec<midi::Tempo> {
-    let mut ticks = vec![0u32];
-    for (clip, auto) in tempo_clips(project).filter(|_| song) {
-        let (start, end) = (clip.start, clip.end().min(MAX_TICK));
-        ticks.extend([start, end]);
-        ticks.extend(auto.points.iter().filter_map(|pt| start.saturating_add(pt.tick).checked_sub(clip.offset)).filter(|tick| (start..end).contains(tick)));
-        for edge in auto.step_ticks(clip).filter(|tick| *tick < f64::from(end)) {
-            // Sample either side at MIDI resolution, including jumps rounded onto a whole tick by the curve.
-            let tick = edge.floor() as u32;
-            ticks.extend([tick, tick.saturating_add(1)]);
-        }
-        let bends = auto.lfo.on || auto.points.windows(2).any(|w| matches!(w, [a, b] if !a.mode.held() && a.value != b.value));
-        if bends {
-            let step = TEMPO_GRID.max(end.saturating_sub(start) / MAX_TEMPO_READINGS);
-            ticks.extend((start..end).step_by(step as usize));
-        }
-    }
-    ticks.sort_unstable();
-    ticks.dedup();
-    let mut map: Vec<midi::Tempo> = Vec::new();
-    for tick in ticks {
-        let bpm = if song { f64::from(loopcraft_audio::tempo_after(project, f64::from(tick))) } else { f64::from(project.tempo) };
-        if map.last().is_none_or(|last| (last.bpm - bpm).abs() > TEMPO_TOLERANCE) {
-            map.push(midi::Tempo { tick, bpm });
+    let initial = if song { loopcraft_audio::tempo_after(project, 0.0) } else { project.tempo };
+    let mut map = vec![midi::Tempo { tick: 0, bpm: f64::from(initial) }];
+    if song {
+        let mut last_tick = 0;
+        for run in loopcraft_audio::tempo_runs(project, 0.0, f64::from(MAX_TICK) + 1.0) {
+            let grid = run.placement.and_then(|(clip, auto)| {
+                let bends = auto.lfo.on || auto.points.windows(2).any(|w| matches!(w, [a, b] if !a.mode.held() && !a.mode.stepped() && a.value != b.value));
+                bends.then_some((TEMPO_GRID.max(clip.len / MAX_TEMPO_READINGS), usize::MAX))
+            });
+            for (at, _) in run.intervals(grid) {
+                let tick = (at.ceil() as u32).min(MAX_TICK);
+                if tick == last_tick {
+                    continue;
+                }
+                last_tick = tick;
+                let bpm = f64::from(loopcraft_audio::tempo_after(project, f64::from(tick)));
+                if map.last().is_none_or(|last| (last.bpm - bpm).abs() > TEMPO_TOLERANCE) {
+                    map.push(midi::Tempo { tick, bpm });
+                }
+            }
         }
     }
     map

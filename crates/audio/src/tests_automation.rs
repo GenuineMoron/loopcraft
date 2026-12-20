@@ -55,6 +55,42 @@ fn reversed_steps_play_the_tempo_following_each_jump() {
 }
 
 #[test]
+fn pulse_span_renders_each_note_at_its_song_time() {
+    let mut p = Project::default();
+    let points = vec![AutoPoint { mode: CurveMode::ReversedPulse, steps: 2, ..AutoPoint::at(0, 170.0 / 512.0) }, AutoPoint::at(24, 50.0 / 512.0)];
+    p.automation.push(AutomationClip { target: Target::Tempo, points, ..AutomationClip::default() });
+    p.clips.push(clip(0, 0, 24, ClipSource::Automation { index: 0 }));
+    p.clips.push(clip(1, 0, 24, ClipSource::Pattern { index: 0 }));
+    for (tick, frame) in [(0, 0), (6, 1000), (12, 4000), (18, 5000)] {
+        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: tick, ..Note::default() }]);
+        let (audio, body) = render_span(Arc::new(p.clone()), Arc::new(SampleBank::new()), 48000, PlayMode::Song, Some((0, 24)), 0.0);
+        assert_eq!(body, 8000);
+        let onset = audio.channels[0].iter().position(|s| s.abs() > 1e-6).unwrap();
+        assert!((frame..=frame + 2).contains(&onset), "tick {tick} sounds at frame {onset}");
+    }
+}
+
+#[test]
+fn repeated_dense_pulses_keep_bounded_clock_data() {
+    let mut p = Project::default();
+    let points = (0..=128).map(|i| AutoPoint { mode: CurveMode::Pulse, steps: 64, ..AutoPoint::at(i * 256, (i % 2) as f32) }).collect();
+    p.automation.push(AutomationClip { target: Target::Tempo, points, ..AutomationClip::default() });
+    let placed = clip(0, 0, 32768, ClipSource::Automation { index: 0 });
+    p.clips.extend(std::iter::repeat_n(placed.clone(), 256));
+    p.clips.push(Clip { start: 32768, muted: true, ..placed });
+    let map = TempoMap::of(&p);
+    assert!(map.0.len() <= MAX_TEMPO_STEPS);
+    let pair = (2.0 / 10.0 + 2.0 / 522.0) * 60.0 / f64::from(PPQ);
+    let beyond = map.secs(&p, 32768.0 + f64::from(PPQ)) - map.secs(&p, 32768.0);
+    assert!((beyond - 60.0 / f64::from(p.tempo)).abs() < 1e-9);
+    for tick in [2, 4, 16384, 32766, 32768] {
+        let first_bpm = if tick / 256 % 2 == 0 { 10.0 } else { 522.0 };
+        let first_half = f64::from(tick % 4) / first_bpm * 60.0 / f64::from(PPQ);
+        assert!((map.secs(&p, f64::from(tick)) - (f64::from(tick / 4) * pair + first_half)).abs() < 1e-7);
+    }
+}
+
+#[test]
 fn trimmed_tempo_clip_times_a_fractional_stair_transition() {
     let mut p = Project::default();
     // In the reflected stretch, the jump occurs at 20 * (1 - sqrt(0.5)).

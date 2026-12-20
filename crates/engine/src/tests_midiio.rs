@@ -126,6 +126,22 @@ fn reversed_pulse_exports_each_tempo_change() {
 }
 
 #[test]
+fn exported_pulse_follows_playback_at_every_midi_tick() {
+    let mut s = Session::default();
+    run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 50.0 / 512.0], [25, 170.0 / 512.0]]}));
+    run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "pulse", "steps": 4, "tension": 0.4}));
+    run(&mut s, "playlist.addClip", json!({"automation": 0, "track": 0, "start": 0, "len": 25}));
+    run(&mut s, "automation.flip", json!({"automation": 0, "axis": "horizontal"}));
+    let path = folder("pulse-tension").join("pulse.mid");
+    run(&mut s, "file.exportMidi", json!({"path": path, "what": "song"}));
+    let smf = midi::read(&std::fs::read(path).unwrap()).unwrap();
+    for tick in 0..=25 {
+        let bpm = smf.tempos.iter().rev().find(|t| t.tick <= tick).unwrap().bpm;
+        assert!((bpm - f64::from(loopcraft_audio::tempo_after(&s.project, f64::from(tick)))).abs() < 0.001, "tick {tick}");
+    }
+}
+
+#[test]
 fn a_file_of_two_tracks_and_drums_becomes_three_channels_that_play_as_it_does() {
     let dir = folder("song");
     let path = saved(&dir, "My Song.mid", &song());
