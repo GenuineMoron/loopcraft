@@ -898,7 +898,9 @@ fn shortcut(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let grid = id.is_some_and(gridkeys::on_grid);
     let scope = id.and_then(|id| ALL.iter().find(|c| c.id == id)).map_or("", |c| c.scope);
-    if let Some(why) = gridkeys::reserved(&wanted).filter(|_| grid || scope == crate::PLAYLIST_GRID) {
+    // The playlist grid runs quantize itself, after focus moves (Tab) or lets go (Escape).
+    let on_playlist = scope == crate::PLAYLIST_GRID || id == Some("playlist.quantizeClips");
+    if let Some(why) = gridkeys::reserved(&wanted).filter(|_| grid || on_playlist) {
         return Err(Error::BadParam(format!("{wanted} cannot run a grid command: {why}")));
     }
     let mut prefs = s.prefs();

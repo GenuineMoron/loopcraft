@@ -2532,6 +2532,33 @@ mod tests {
     }
 
     #[test]
+    fn quantize_cannot_take_the_keys_that_move_focus_off_the_grid() {
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(0, 22), (1, 50)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        rig.run("options.shortcut", json!({"command": QUANTIZE, "shortcut": "Q"}));
+        for keys in ["Tab", "Shift+Tab", "Escape"] {
+            let refused = rig.h.state_mut().session.execute("options.shortcut", &json!({"command": QUANTIZE, "shortcut": keys}));
+            assert!(refused.is_err_and(|e| e.to_string().contains("cannot run a grid command")), "{keys}");
+            assert_eq!(prefs::shortcut_of(QUANTIZE), "Q", "{keys} leaves the binding as it was");
+        }
+        rig.h.get_by_label_contains("Playlist,").focus();
+        rig.frames(3);
+        rig.h.state_mut().playlist.selected = vec![0, 1];
+        let grid = egui::Id::unique("playlist.grid");
+        assert!(rig.h.ctx.memory(|m| m.has_focus(grid)));
+        rig.h.key_press_modifiers(Modifiers::NONE, Key::Tab);
+        rig.frames(8);
+        assert!(!rig.h.ctx.memory(|m| m.has_focus(grid)), "Tab still moves focus on");
+        let starts: Vec<_> = rig.app().session.project.clips.iter().map(|c| c.start).collect();
+        assert_eq!(starts, [22, 50]);
+    }
+
+    #[test]
     fn the_time_menu_inserts_time_whole_or_cut() {
         let mut session = Session::default();
         session.view.browser = false;
