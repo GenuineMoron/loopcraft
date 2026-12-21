@@ -1595,6 +1595,28 @@ fn a_signature_at_the_start_stays_the_opening_one_when_a_later_one_rounds_to_it_
 }
 
 #[test]
+fn signatures_that_round_to_the_start_keep_the_file_order_when_a_later_one_repeats_the_opening_one() {
+    let dir = folder("signature-repeat");
+    // Format 2 at 7680 PPQ: 6/8 one tick in and 3/4 two ticks in on the first track, 6/8 at the
+    // start on the second. All three round to the start.
+    let (three_four, six_eight): (&[u8], &[u8]) = (&[0xFF, 0x58, 4, 3, 2, 24, 8], &[0xFF, 0x58, 4, 6, 3, 24, 8]);
+    let (on, off): (&[u8], &[u8]) = (&[0x90, 60, 100], &[0x80, 60, 0]);
+    let mut bytes = raw_midi(7680, &[vec![(1, six_eight), (2, three_four), (2, on), (7680, off)], vec![(0, six_eight)]]);
+    bytes[9] = 2;
+    let path = dir.join("repeat.mid");
+    std::fs::write(&path, bytes).unwrap();
+    let path = path.to_str().unwrap();
+    let mut s = Session::default();
+    assert_eq!(run(&mut s, "file.midiInfo", json!({"path": path}))["signature"], "6/8");
+    let out = run(&mut s, "file.importMidi", json!({"path": path, "mode": "newProject"}));
+    // The repeated 6/8 changes nothing; the 3/4 after it takes effect at the next bar line.
+    assert_eq!(s.project.bars().sections().map(|s| (s.tick, s.beats, s.unit)).collect::<Vec<_>>(), [(0, 6, 8), (288, 3, 4)]);
+    assert_eq!((&out["signature"], &out["markers"]), (&json!("6/8"), &json!(1)));
+    sound(&s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn an_export_writes_what_is_written_or_what_is_heard() {
     let dir = folder("export");
     let path = dir.join("out.mid").to_str().unwrap().to_string();

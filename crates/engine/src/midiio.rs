@@ -414,18 +414,24 @@ fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
     let mut late: Vec<bool> = smf.time_signatures.iter().map(|s| s.tick > 0).collect();
     if let Ok(exact) = midi::read_legacy(bytes) {
         if exact.time_signatures.len() == late.len() {
-            // Matched by value, not place: signatures that meet at a rounded tick keep the
-            // file's track order here but the exact reader's tick order there.
-            let mut start: Vec<_> = exact.time_signatures.iter().filter(|s| s.tick == 0).map(|s| (s.beats, s.unit)).collect();
-            for (signature, late) in smf.time_signatures.iter().zip(late.iter_mut()) {
-                let at = start.iter().position(|&kept| kept == (signature.beats, signature.unit));
-                *late = match at.filter(|_| signature.tick == 0) {
-                    Some(at) => {
-                        start.remove(at);
-                        false
-                    }
-                    None => true,
+            // Rounding keeps ticks in order, so signatures that meet at one rounded tick take the
+            // same places in both lists, in the file's track order here and in its tick order
+            // there: the exact reader's order stands for them.
+            let mut at = 0;
+            for group in smf.time_signatures.chunk_by_mut(|a, b| a.tick == b.tick) {
+                let (from, to) = (at, at + group.len());
+                at = to;
+                let (Some(theirs), Some(late)) = (exact.time_signatures.get(from..to), late.get_mut(from..to)) else { break };
+                let meters = |list: &[midi::TimeSignature]| {
+                    let mut meters: Vec<_> = list.iter().map(|s| (s.beats, s.unit)).collect();
+                    meters.sort_unstable();
+                    meters
                 };
+                if meters(group) == meters(theirs) {
+                    for ((ours, theirs), late) in group.iter_mut().zip(theirs).zip(late) {
+                        (ours.beats, ours.unit, *late) = (theirs.beats, theirs.unit, theirs.tick > 0);
+                    }
+                }
             }
         }
         let wheel = |smf: &midi::Smf, channel: u8| -> Vec<(usize, usize, What, i16, u32)> {
