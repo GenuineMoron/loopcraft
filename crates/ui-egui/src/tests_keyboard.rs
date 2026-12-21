@@ -154,6 +154,10 @@ fn a_coarse_tempo_step_preserves_the_fraction_set_by_a_fine_step() {
     assert!((tempo(&rig) - start).abs() < 0.001, "Shift reverses the Alt step");
     press(&mut rig, Modifiers::SHIFT, Key::ArrowUp);
     assert!((tempo(&rig) - fine).abs() < 0.001, "Shift also raises tempo by a fine step");
+    press(&mut rig, Modifiers::COMMAND, Key::ArrowUp);
+    assert!((tempo(&rig) - coarse).abs() < 0.001, "Command matches Page Up and keeps the fraction");
+    press(&mut rig, Modifiers::COMMAND, Key::ArrowDown);
+    assert!((tempo(&rig) - fine).abs() < 0.001);
     assert_eq!(at(&rig), "transport.tempo");
 }
 
@@ -195,6 +199,13 @@ fn tab_reaches_master_pitch_and_its_range_keys_keep_focus_on_the_dial() {
     assert_eq!(pitch(&rig), regular, "Shift lowers pitch by the same fine step as Alt");
     press(&mut rig, Modifiers::SHIFT, Key::ArrowUp);
     assert_eq!(pitch(&rig), regular + fine, "Shift also raises pitch by a fine step");
+    press(&mut rig, none, Key::PageUp);
+    let raised = pitch(&rig);
+    assert!(raised > regular + fine + regular);
+    press(&mut rig, Modifiers::COMMAND, Key::ArrowDown);
+    assert_eq!(pitch(&rig), regular + fine, "Command down reverses a page");
+    press(&mut rig, Modifiers::COMMAND, Key::ArrowUp);
+    assert_eq!(pitch(&rig), raised);
     assert_eq!(at(&rig), "transport.masterPitch");
 }
 

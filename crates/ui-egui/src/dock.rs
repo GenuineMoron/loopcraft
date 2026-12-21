@@ -98,6 +98,11 @@ pub(crate) struct Desk {
 }
 
 impl Desk {
+    /// Distinguish two songs with the same session revision when replaying part of a panel.
+    pub(super) fn project_generation(&self) -> u64 {
+        self.generation
+    }
+
     /// The desk of a saved view: every open panel docked in the view's layout. The floating
     /// windows float in the first pass, where the workspace rect their first places come from is known.
     pub(crate) fn from_view(view: &loopcraft_engine::View) -> Desk {

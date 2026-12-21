@@ -29,7 +29,7 @@ use craft::ui::runtime::focus::focus_in_run;
 use craft::ui::runtime::measure;
 use craft::ui::style::{DataColor, StyleCx, SurfaceKind};
 use craft::ui::text::TextField;
-use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize, SliderCapLook, SliderScale};
+use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize, SliderCapLook, SliderScale, TrackPress};
 use egui::{Pos2, Rect, Response, Ui};
 use loopcraft_engine::{MixerLayout, Session, presets, userpresets};
 use loopcraft_project::{EffectSlot, MAX_EFFECTS, Project};
@@ -630,6 +630,8 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) {
     let fader = |ui: &mut Ui| {
         let fader = Fader::new("Volume", Bind::given(gain_db(volume)), FLOOR_DB..=top_db())
             .automation_key(id("volume"))
+            // Clicking the rail to focus a strip must never jump its level.
+            .track_press(TrackPress::DragOnly)
             // Shift extends a strip selection. Holding it must not accelerate a level change.
             .pointer_modifiers(DragModifiers::new(Some(DragModifier::Alt), None))
             // The printed dB scale is a guide. Snapping would swallow fine movements near unity.
@@ -1556,6 +1558,35 @@ mod tests {
             assert_eq!(position, Some(numeric));
             assert_eq!(text.as_deref(), Some(reading));
         }
+    }
+
+    #[test]
+    fn mixer_track_clicks_preserve_gain_and_track_drags_still_edit_it() {
+        let mut rig = rig();
+        rig.set_size(egui::vec2(1600.0, 900.0));
+        rig.run("mixer.layout", json!({"layout": "wide"}));
+        let gain = |rig: &Rig| rig.app().session.project.mixer[1].volume;
+        let unity = gain(&rig);
+        let history = rig.app().session.history();
+        let track = rig.rect("mixer.1.volume.track");
+        let cap = rig.rect("mixer.1.volume.thumb");
+        let middle = track.center();
+        let above = Pos2::new(middle.x, (track.top() + cap.top()) / 2.0);
+        for point in [middle, above] {
+            assert!(!cap.contains(point));
+            rig.click_at(point, json!({}));
+            assert_eq!(gain(&rig), unity);
+            assert_eq!(rig.app().session.history(), history);
+        }
+        rig.drag(middle, middle + egui::vec2(0.0, 20.0));
+        let lowered = gain(&rig);
+        assert!(lowered < unity);
+        rig.click_at(above, json!({"double": true}));
+        assert_eq!(gain(&rig), unity);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(gain(&rig), lowered, "the reset must undo directly to the dragged level");
+        rig.run("edit.undo", json!({}));
+        assert_eq!(gain(&rig), unity);
     }
 
     #[test]

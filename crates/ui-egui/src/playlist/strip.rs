@@ -5,7 +5,9 @@ use craft::theme::Variant;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, CollectionEvent, Entry, PadEdges, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{
+    Bind, CollectionEvent, Entry, MemoProps, MemoView, PadEdges, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger,
+};
 use craft::ui::display::Divider;
 use craft::ui::list::{List, ListRow, RowEvent, TrailingFace, TrailingPart};
 use craft::ui::menu::{Menu, MenuItem};
@@ -177,6 +179,24 @@ fn open_hints(piano: bool) -> (&'static str, &'static str) {
     }
 }
 
+/// The grid and transport change during playback. The picker only follows
+/// project edits, the placement source, the selection and its editing preference.
+#[derive(MemoProps)]
+struct PickerInputs<'a> {
+    generation: u64,
+    revision: u64,
+    pattern: usize,
+    source: Option<usize>,
+    picks: Option<Vec<usize>>,
+    piano: bool,
+    live_pass: Option<u64>,
+    #[memo_props(
+        covered_by = "generation",
+        reason = "generation and revision track names and colours. The placement source, picks and editing preference are keyed separately"
+    )]
+    data: (&'a mut LoopcraftApp, &'a std::sync::Arc<Project>),
+}
+
 /// The pattern picker: a row per pattern, then one per automation clip, each with its colour as a stripe.
 /// A pick makes the pattern the one a click on the grid places (`pattern.select`), or an automation clip
 /// the source of those clicks. A pattern's row opens it for editing on a double-click or Enter, as does
@@ -187,6 +207,28 @@ pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &std::sync::A
     }
     // (An automation clip that went away can no longer be the source.)
     app.playlist.source = app.playlist.source.filter(|i| *i < project.automation.len());
+    // Keep the pressed row live through a context-menu release. The menu
+    // can then act on that row even after the pointer leaves the picker.
+    let live = widgets::menu_or_modal_open(ui.ctx()) || ui.input(|input| input.pointer.any_released());
+    let inputs = PickerInputs {
+        generation: app.desk.project_generation(),
+        revision: app.session.revision,
+        pattern: app.session.pattern,
+        source: app.playlist.source,
+        picks: app.session.view.arrange.pattern_picks.clone(),
+        piano: prefs::always_piano_roll(),
+        live_pass: live.then(|| ui.ctx().cumulative_pass_nr()),
+        data: (app, project),
+    };
+    MemoView::new("playlist.picker", inputs, |inputs, ui| {
+        let (app, project) = &mut inputs.data;
+        picker_rows(app, ui, project);
+    })
+    .shown_out_of_view()
+    .show(ui);
+}
+
+fn picker_rows(app: &mut LoopcraftApp, ui: &mut Ui, project: &std::sync::Arc<Project>) {
     let rows: Vec<Source> = (0..project.patterns.len()).map(Source::Pattern).chain((0..project.automation.len()).map(Source::Automation)).collect();
     let current = app.playlist.source.map_or(Source::Pattern(app.session.pattern), Source::Automation);
     let colour = |[r, g, b]: [u8; 3]| DataColor::new(Color32::from_rgb(r, g, b));
@@ -296,4 +338,30 @@ fn pick_patterns(app: &mut LoopcraftApp, project: &std::sync::Arc<Project>, i: u
         }
     }
     app.playlist.picks_held.keep(project);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn replayed_picker_follows_edits_and_placement_changes() {
+    use craft::ui::testing::{MemoRun, last_pass_memo_runs};
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+    let next = rig.run("pattern.add", json!({"name": "Plucked bass"}))["pattern"].as_u64().unwrap() as usize;
+    rig.run("pattern.select", json!({"pattern": 0}));
+    let replayed = |rig: &crate::rig::Rig| {
+        last_pass_memo_runs(&rig.h.ctx).iter().any(|(name, _, run)| *name == std::any::type_name::<PickerInputs<'_>>() && *run == MemoRun::Replayed)
+    };
+    assert!(replayed(&rig));
+    rig.run("pattern.set", json!({"pattern": next, "name": "Bowed bass"}));
+    assert!(replayed(&rig));
+    let placed = |rig: &crate::rig::Rig| {
+        rig.h.get_by_role_and_label(Role::ListItem, "Bowed bass").accesskit_node().description().is_some_and(|d| d.starts_with("Placed"))
+    };
+    assert!(!placed(&rig));
+    rig.run("pattern.select", json!({"pattern": next}));
+    assert!(placed(&rig));
+    rig.click("playlist.pattern0");
+    assert!(!placed(&rig));
 }
