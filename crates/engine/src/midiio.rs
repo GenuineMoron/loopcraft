@@ -414,7 +414,19 @@ fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
     let mut late: Vec<bool> = smf.time_signatures.iter().map(|s| s.tick > 0).collect();
     if let Ok(exact) = midi::read_legacy(bytes) {
         if exact.time_signatures.len() == late.len() {
-            late = exact.time_signatures.iter().map(|s| s.tick > 0).collect();
+            // Matched by value, not place: signatures that meet at a rounded tick keep the
+            // file's track order here but the exact reader's tick order there.
+            let mut start: Vec<_> = exact.time_signatures.iter().filter(|s| s.tick == 0).map(|s| (s.beats, s.unit)).collect();
+            for (signature, late) in smf.time_signatures.iter().zip(late.iter_mut()) {
+                let at = start.iter().position(|&kept| kept == (signature.beats, signature.unit));
+                *late = match at.filter(|_| signature.tick == 0) {
+                    Some(at) => {
+                        start.remove(at);
+                        false
+                    }
+                    None => true,
+                };
+            }
         }
         let wheel = |smf: &midi::Smf, channel: u8| -> Vec<(usize, usize, What, i16, u32)> {
             let changes = smf.tracks.iter().enumerate().flat_map(|(t, track)| track.changes.iter().enumerate().map(move |(i, c)| (t, i, c)));
@@ -438,6 +450,7 @@ fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
             signature.tick = signature.tick.max(1);
         }
     }
+    smf.time_signatures.sort_by_key(|s| s.tick);
     Ok((smf, order))
 }
 

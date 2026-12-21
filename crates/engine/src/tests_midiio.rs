@@ -1573,6 +1573,28 @@ fn a_first_signature_just_after_the_start_is_still_a_change() {
 }
 
 #[test]
+fn a_signature_at_the_start_stays_the_opening_one_when_a_later_one_rounds_to_it_from_an_earlier_track() {
+    let dir = folder("signature-tie");
+    // Format 2 at 3840 PPQ: 3/4 one tick in on the first track, 6/8 at the start on the second.
+    // Both round to the start, the 3/4 first (track order).
+    let (three_four, six_eight): (&[u8], &[u8]) = (&[0xFF, 0x58, 4, 3, 2, 24, 8], &[0xFF, 0x58, 4, 6, 3, 24, 8]);
+    let (on, off): (&[u8], &[u8]) = (&[0x90, 60, 100], &[0x80, 60, 0]);
+    let mut bytes = raw_midi(3840, &[vec![(1, three_four), (1, on), (3840, off)], vec![(0, six_eight)]]);
+    bytes[9] = 2;
+    let path = dir.join("tie.mid");
+    std::fs::write(&path, bytes).unwrap();
+    let path = path.to_str().unwrap();
+    let mut s = Session::default();
+    assert_eq!(run(&mut s, "file.midiInfo", json!({"path": path}))["signature"], "6/8");
+    let out = run(&mut s, "file.importMidi", json!({"path": path, "mode": "newProject"}));
+    // The 3/4 takes effect at the next bar line of 6/8.
+    assert_eq!(s.project.bars().sections().map(|s| (s.tick, s.beats, s.unit)).collect::<Vec<_>>(), [(0, 6, 8), (288, 3, 4)]);
+    assert_eq!((&out["signature"], &out["markers"]), (&json!("6/8"), &json!(1)));
+    sound(&s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn an_export_writes_what_is_written_or_what_is_heard() {
     let dir = folder("export");
     let path = dir.join("out.mid").to_str().unwrap().to_string();
