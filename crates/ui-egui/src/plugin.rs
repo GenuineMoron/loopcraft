@@ -903,6 +903,27 @@ mod tests {
     use loopcraft_project::sampler;
 
     #[test]
+    fn a_channel_click_brings_its_open_editor_back_in_front_of_the_floating_rack() {
+        use crate::rig::Rig;
+        let mut session = loopcraft_engine::Session::default();
+        session.execute("channel.add", &json!({"kind": "triple-osc"})).unwrap();
+        session.execute("view.layout", &json!({"tiled": false})).unwrap();
+        session.execute("view.arrange", &json!({})).unwrap();
+        let mut rig = Rig::windows(session, 1.0 / 60.0, |app| app);
+        let id = rig.app().session.project.channels[0].id;
+        let editor = crate::Panel::Plugin(PluginTarget::Channel(id));
+        let front = |rig: &Rig| rig.app().desk.front();
+        rig.click("rack.0.name");
+        assert_eq!((rig.app().plugin_windows.as_slice(), front(&rig)), ([PluginTarget::Channel(id)].as_slice(), Some(editor)));
+        // A press on the rack brings the rack in front of the editor, which stays open behind it.
+        rig.click("panel.channelRack.titlebar");
+        assert!(rig.app().plugin_windows.len() == 1 && front(&rig) != Some(editor));
+        // The channel clicked again: its editor comes back in front.
+        rig.click("rack.0.name");
+        assert_eq!((rig.app().plugin_windows.as_slice(), front(&rig)), ([PluginTarget::Channel(id)].as_slice(), Some(editor)));
+    }
+
+    #[test]
     fn a_window_follows_its_plugin_through_the_project_or_closes_with_it() {
         let mut s = loopcraft_engine::Session::default();
         // Runs a command and hands back the project as it was before.

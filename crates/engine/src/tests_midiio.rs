@@ -1123,6 +1123,12 @@ fn notes_are_cut_into_patterns_by_bars_or_markers_and_placed_where_asked() {
     assert_eq!(s.project.tempo, 150.0, "told not to, the project keeps its tempo");
     run(&mut s, "file.importMidi", json!({"path": timed}));
     assert_eq!(s.project.tempo, 90.0, "an appended file brings its tempo");
+    // Of two tempos at the same tick the file plays the later: that is its one tempo, with no clip.
+    let twice = Smf { tempos: vec![Tempo { tick: 0, bpm: 100.0 }, Tempo { tick: 0, bpm: 140.0 }], markers: Vec::new(), ..file.clone() };
+    let mut new = Session::default();
+    let out = run(&mut new, "file.importMidi", json!({"path": saved(&dir, "twice.mid", &twice), "mode": "newProject"}));
+    let p = &new.project;
+    assert_eq!((p.tempo, tempo_at(p, 0.0), &out["tempo_changes"], p.automation.len()), (140.0, 140.0, &json!(0), 0), "{out}");
     s.edit().tempo = 150.0;
 
     // A file without markers, and one that would be cut into more patterns than are made: one pattern.

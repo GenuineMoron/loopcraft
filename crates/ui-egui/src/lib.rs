@@ -1270,10 +1270,13 @@ impl LoopcraftApp {
         dialogs::ask(self, title, text, command, params);
     }
 
+    /// Opens the editor window of `target`, or brings it to the front where it is already open
+    /// behind another window.
     pub(crate) fn open_plugin(&mut self, target: PluginTarget) {
         if !self.plugin_windows.contains(&target) {
             self.plugin_windows.push(target);
         }
+        self.desk.reveal(Panel::Plugin(target));
     }
 
     /// One event of the note-recording pass (the engine's `recopts` module): everything a take
@@ -1711,7 +1714,7 @@ impl LoopcraftApp {
             Panel::Rack => self.session.view.channel_rack = true,
             Panel::Mixer => self.session.view.mixer = true,
             Panel::Browser => self.session.view.browser = true,
-            Panel::Plugin(target) => self.open_plugin(target),
+            Panel::Plugin(target) => return self.open_plugin(target),
         }
         self.desk.reveal(panel);
     }
