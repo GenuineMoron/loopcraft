@@ -1188,6 +1188,15 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             target = before;
         }
+        if anchor_end && span / target.speed() > f64::from(end) {
+            target.stretch = ((f64::from(end) / span) as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
+            if target.stretch == 1.0 && target.pitch() != 1.0 {
+                if keep == Some(false) {
+                    return Err(Error::BadParam("Fitting this transposed clip needs Keep length".into()));
+                }
+                target.keep_length = true;
+            }
+        }
         let ratio = speed / target.speed();
         let by = |ticks: Tick| (f64::from(ticks) * ratio).round().min(f64::from(MAX_TICK)) as Tick;
         (len, offset) = (by(original.len).max(1), by(original.offset));
@@ -1400,6 +1409,16 @@ mod tests {
         assert_eq!((clip.start, clip.end(), clip.len, clip.offset), (0, 120, 120, 12));
         assert_eq!((&out["start"], &out["len"]), (&json!(0), &json!(120)));
         assert!((clip.audio.stretch - 2.4).abs() < 1e-4, "expected stretch 2.4, got {}", clip.audio.stretch);
+        // Anchored unity stretch on a transposed clip with Keep length off preserves both source boundaries.
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1.25, "transpose": -12, "keep_length": false})).unwrap();
+        s.execute("playlist.setClip", &json!({"clip": 0, "start": 20, "len": 100, "offset": 10})).unwrap();
+        let out = s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1, "anchor_end": true})).unwrap();
+        let clip = &s.project.clips[0];
+        assert_eq!((clip.start, clip.end(), clip.len, clip.offset), (0, 120, 120, 12));
+        assert_eq!((&out["start"], &out["len"]), (&json!(0), &json!(120)));
+        assert!((clip.audio.stretch - 1.5).abs() < 1e-4, "expected stretch 1.5, got {}", clip.audio.stretch);
+        assert!((f64::from(clip.len) * clip.audio.speed() - 80.0).abs() < 1e-4);
+        assert!((f64::from(clip.offset) * clip.audio.speed() - 8.0).abs() < 1e-4);
     }
 
     #[test]

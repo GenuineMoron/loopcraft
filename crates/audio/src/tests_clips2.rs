@@ -110,6 +110,13 @@ fn a_clip_stretched_twice_lasts_twice_as_long_at_its_pitch() {
         let (secs, hz) = heard(&render(project, bank));
         assert!((secs / long - 1.0).abs() < 0.05 && (hz / pitch - 1.0).abs() < 0.03, "{audio:?}: {secs} s at {hz} Hz");
     }
+    // Fine tuning on a resampled stretched clip moves pitch on opposite sides of the zero-Fine render.
+    let measure = |fine: f32| {
+        let (project, bank) = song(tone(440.0, 1.0), AudioProps { stretch: 2.0, fine, resample: true, ..AudioProps::default() });
+        heard(&render(project, bank)).1
+    };
+    let (down, zero, up) = (measure(-50.0), measure(0.0), measure(50.0));
+    assert!(down < zero - 3.0 && up > zero + 3.0, "expected fine to move pitch around {zero} Hz: down={down}, up={up}");
 }
 
 #[test]
