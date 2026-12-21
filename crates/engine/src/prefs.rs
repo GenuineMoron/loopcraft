@@ -95,8 +95,9 @@ pub const COMMANDS: &[Command] = &[
 /// them as they came (100%, off, off) follows the system for each, since nothing in it tells a
 /// value chosen from one left alone; one set otherwise holds. After that the user's choice holds
 /// again. Before 5 Find next empty had no keys of its own (F4 and Ctrl+F4 since): a command or
-/// script the user bound to one of them keeps it, and Find next empty goes without.
-pub const PREFS_VERSION: u32 = 5;
+/// script the user bound to one of them keeps it, and Find next empty goes without. Version 6
+/// likewise preserves existing assignments when Quantize clips gains Shift+Q.
+pub const PREFS_VERSION: u32 = 6;
 
 /// A page of the settings window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -613,6 +614,16 @@ fn own_shortcut(id: &str) -> Option<&'static str> {
     ALL.iter().find(|c| c.id == id).map(|c| c.shortcut)
 }
 
+/// Whether the playlist grid runs `command` itself: its cursor commands, and Quantize clips, which
+/// takes its key there before them.
+fn on_playlist(command: &Command) -> bool {
+    command.scope == crate::PLAYLIST_GRID || command.id == "playlist.quantizeClips"
+}
+
+fn reserved_shortcut(command: &Command, keys: &str) -> Option<&'static str> {
+    gridkeys::reserved(keys).filter(|_| gridkeys::on_grid(command.id) || on_playlist(command))
+}
+
 impl Prefs {
     /// Every number brought into the range the app can honour: a hand-edited or hostile file (or
     /// command) cannot ask for a zero-frame buffer or a 90x interface.
@@ -631,15 +642,6 @@ impl Prefs {
             self.high_contrast = self.high_contrast.filter(|on| *on);
             self.reduce_motion = self.reduce_motion.filter(|on| *on);
         }
-        if self.version < 5 {
-            for id in ["pattern.nextEmpty", "pattern.nextEmptyNoName"] {
-                let mut saved = self.shortcuts.values().chain(self.script_shortcuts.values());
-                if saved.any(|keys| spelled(keys).as_deref() == own_shortcut(id)) {
-                    self.shortcuts.entry(id.to_string()).or_default();
-                }
-            }
-        }
-        self.version = self.version.max(PREFS_VERSION);
         self.buffer_size = or_default(self.buffer_size, 16, 8192);
         self.sample_rate = or_default(self.sample_rate, 8000, 192_000);
         self.input_channel = self.input_channel.min(MAX_INPUT_CHANNEL);
@@ -676,6 +678,15 @@ impl Prefs {
                 Some((own_shortcut(&id).map(|_| id)?, usable(&keys).unwrap_or_default()))
             })
             .collect();
+        for (version, id) in [(5, "pattern.nextEmpty"), (5, "pattern.nextEmptyNoName"), (6, "playlist.quantizeClips")] {
+            if self.version < version {
+                let mut saved = self.shortcuts.values().chain(self.script_shortcuts.values());
+                if saved.any(|keys| spelled(keys).as_deref() == own_shortcut(id)) {
+                    self.shortcuts.entry(id.to_string()).or_default();
+                }
+            }
+        }
+        self.version = self.version.max(PREFS_VERSION);
         // And of the scripts, all but the ones known to be gone (a folder that cannot be read just
         // now loses nothing), each bound to a well-formed shortcut that nothing else has: a command
         // keeps its combination, and of two scripts the first by name does (`options.shortcut`
@@ -959,28 +970,28 @@ fn shortcut(s: &mut Session, p: &Value) -> Result<Value> {
         }
         (None, None) => return Err(Error::BadParam("'command' (a command id) or 'script' (one of your scripts) is required".into())),
     };
-    let own = match id {
-        Some(id) => own_shortcut(id).ok_or_else(|| Error::UnknownCommand(id.to_string()))?,
-        None => "",
-    };
+    let command = id.map(|id| ALL.iter().find(|c| c.id == id).ok_or_else(|| Error::UnknownCommand(id.to_string()))).transpose()?;
     let wanted = match p.get("shortcut").map(Value::as_str) {
-        None => own.to_string(),
+        None => command.map_or("", |c| c.shortcut).to_string(),
         Some(Some("")) => String::new(),
         Some(given) => given.and_then(spelled).ok_or_else(|| Error::BadParam(format!("{} is not a shortcut: write it like Ctrl+Shift+K", p["shortcut"])))?,
     };
     let grid = id.is_some_and(gridkeys::on_grid);
-    let scope = id.and_then(|id| ALL.iter().find(|c| c.id == id)).map_or("", |c| c.scope);
-    if let Some(why) = gridkeys::reserved(&wanted).filter(|_| grid || scope == crate::PLAYLIST_GRID) {
+    let scope = command.map_or("", |c| c.scope);
+    if let Some(why) = command.and_then(|c| reserved_shortcut(c, &wanted)) {
         return Err(Error::BadParam(format!("{wanted} cannot run a grid command: {why}")));
     }
     if let Some(why) = navigation(&wanted) {
         return Err(Error::BadParam(format!("{wanted} cannot run a command or script: {why}")));
     }
     let mut prefs = s.prefs();
-    let taken = |keys: &str| !wanted.is_empty() && if scope.is_empty() { keys == wanted } else { scoped_keys(keys) == scoped_keys(&wanted) };
+    let playlist = command.is_some_and(on_playlist);
+    let taken = |keys: &str| !wanted.is_empty() && if scope.is_empty() && !playlist { keys == wanted } else { scoped_keys(keys) == scoped_keys(&wanted) };
     let unbound: Vec<&str> = ALL
         .iter()
-        .filter(|c| Some(c.id) != id && c.scope == scope && gridkeys::on_grid(c.id) == grid && taken(prefs.shortcut_of(c.id)))
+        .filter(|c| {
+            Some(c.id) != id && ((c.scope == scope && gridkeys::on_grid(c.id) == grid) || (playlist && on_playlist(c))) && taken(prefs.shortcut_of(c.id))
+        })
         .map(|c| c.id)
         .collect();
     let unbound_scripts: Vec<String> = prefs
@@ -1304,6 +1315,18 @@ pub(crate) mod tests {
         store(None);
         assert_eq!((stored().shortcut_of("view.mixer"), stored().shortcut_of("pattern.nextEmptyNoName")), ("Ctrl+F4", ""));
         assert_eq!(stored().shortcut_of("pattern.nextEmpty"), "F4");
+        for keys in ["Tab", "Shift+Tab", "Escape"] {
+            std::fs::write(&path, json!({"version": 5, "shortcuts": {"playlist.quantizeClips": keys}}).to_string()).unwrap();
+            store(None);
+            assert_eq!(stored().shortcut_of("playlist.quantizeClips"), "", "{keys}");
+        }
+        for (setting, owner) in [("script_shortcuts", "Slower"), ("shortcuts", "view.mixer")] {
+            std::fs::write(&path, json!({"version": 5, (setting): {(owner): "Shift+Q"}}).to_string()).unwrap();
+            store(None);
+            let prefs = stored();
+            assert_eq!(prefs.shortcut_of("playlist.quantizeClips"), "");
+            assert_eq!(json!(prefs)[setting][owner], "Shift+Q");
+        }
         std::fs::write(&path, kept).unwrap();
         store(None);
 

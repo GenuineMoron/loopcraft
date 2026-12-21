@@ -1676,8 +1676,8 @@ impl LoopcraftApp {
         let (typing, focused) = (ctx.text_edit_focused(), ctx.egui_wants_keyboard_input());
         let revision = prefs::revision();
         if self.bound.0 != Some(revision) {
-            // Each grid dispatches its own shortcuts while it has the keyboard.
-            let everywhere = COMMANDS.iter().filter(|c| c.scope.is_empty() && !loopcraft_engine::gridkeys::on_grid(c.id));
+            // Each grid dispatches its own shortcuts while it has the keyboard; the playlist its quantize.
+            let everywhere = COMMANDS.iter().filter(|c| c.scope.is_empty() && !loopcraft_engine::gridkeys::on_grid(c.id) && c.id != playlist::QUANTIZE);
             let commands = everywhere.filter_map(|c| Some((control::parse_shortcut(&prefs::shortcut_of(c.id))?, Bound::Command(c.id))));
             let scripts = prefs::script_shortcuts().into_iter().filter_map(|(name, keys)| Some((control::parse_shortcut(&keys)?, Bound::Script(name))));
             let mut bound: Vec<_> = commands.chain(scripts).collect();
@@ -2171,6 +2171,7 @@ impl LoopcraftApp {
 
     fn begin_frame(&mut self, ctx: &egui::Context) {
         self.now = ctx.input(|i| i.time);
+        self.playlist.take_quantize(ctx, self.settings.capture.is_some());
         self.focus.begin(ctx);
         let wanted = self.session.view.theme;
         if !self.styled || wanted != theme::current() {

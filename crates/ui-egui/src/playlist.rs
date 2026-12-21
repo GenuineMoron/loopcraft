@@ -124,6 +124,9 @@ pub(crate) struct View {
     pub hovered: bool,
     /// The frame the playlist was last shown in: `hovered` is stale after it.
     seen: u64,
+    /// The visible body used to route keys before the grid is drawn again.
+    body: Rect,
+    quantize_pressed: bool,
     /// The project whose clips the selection names: kept by the commands that leave the clips in
     /// their places ([`LoopcraftApp::clip_command`]), so that anything else that changes the
     /// clips (a delete, an undo, a command from elsewhere) lets the selection go.
@@ -163,6 +166,8 @@ impl Default for View {
             selected: Vec::new(),
             hovered: false,
             seen: 0,
+            body: Rect::NOTHING,
+            quantize_pressed: false,
             held: Held::default(),
             ruler_from: None,
             menu: None,
@@ -178,6 +183,27 @@ impl Default for View {
 }
 
 impl View {
+    /// Take the selected clips' shortcut before focus navigation and the other grid keys.
+    pub(super) fn take_quantize(&mut self, ctx: &egui::Context, capturing: bool) {
+        self.quantize_pressed = false;
+        if capturing || self.selected.is_empty() || ctx.text_edit_focused() || ctx.cumulative_frame_nr() > self.seen + 1 {
+            return;
+        }
+        let Some(grid) = ctx.read_response(egui::Id::unique("playlist.grid")) else { return };
+        if !grid.has_focus() && !ctx.rect_contains_pointer(grid.layer_id, self.body) {
+            return;
+        }
+        let Some(bound) = crate::control::parse_shortcut(&prefs::shortcut_of(QUANTIZE)) else { return };
+        ctx.input_mut(|i| {
+            i.events.retain(|event| {
+                let take = matches!(event, egui::Event::Key { key, modifiers, pressed: true, .. }
+                    if *key == bound.logical_key && focus::same_held(bound.modifiers, *modifiers));
+                self.quantize_pressed |= take;
+                !take
+            });
+        });
+    }
+
     /// Whether the playlist, with the pointer over it, takes the key of the app command `id` for
     /// its clips: cut, copy and paste, and with clips selected the two that duplicate.
     pub fn claims(&self, ctx: &egui::Context, id: &str) -> bool {
@@ -232,6 +258,10 @@ impl LoopcraftApp {
         self.clip_command(command, json!({"inSight": true}));
     }
 }
+
+/// The command whose key the playlist runs itself, on its selected clips: the app's shortcuts
+/// leave it alone, as they could not tell it which clips.
+pub(crate) const QUANTIZE: &str = "playlist.quantizeClips";
 
 /// The second key of a grid command, while the command keeps its own shortcut: cleared or bound to
 /// another key, the command has only the key it is given.
@@ -2097,7 +2127,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             action = Some(("playlist.sliceClip", json!({"clip": i, "tick": cut})));
         }
         if item(ui, "quantize", "Quantize start times", true) {
-            action = Some(("playlist.quantizeClips", json!({"clips": group, "zoom": ppt})));
+            action = Some((QUANTIZE, json!({"clips": group, "zoom": ppt})));
         }
         if item(ui, "split", "Split selected at the playhead", true) {
             action = Some(("playlist.split", json!({"clips": group, "tick": playhead, "inSight": true})));
@@ -2245,13 +2275,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     app.playlist.hovered = ui.rect_contains_pointer(full);
     app.playlist.seen = ui.ctx().cumulative_frame_nr();
-    // Shift+Q starts the selected clips on the snap grid, under the pointer or from the focused grid.
-    if (app.playlist.hovered || resp.has_focus())
-        && !ui.ctx().text_edit_focused()
-        && !app.playlist.selected.is_empty()
-        && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Q))
-    {
-        app.clip_command("playlist.quantizeClips", json!({"clips": app.playlist.selected, "zoom": app.playlist.px_per_tick}));
+    app.playlist.body = full.intersect(ui.clip_rect());
+    if std::mem::take(&mut app.playlist.quantize_pressed) && !app.playlist.selected.is_empty() {
+        app.clip_command(QUANTIZE, json!({"clips": app.playlist.selected, "zoom": app.playlist.px_per_tick}));
     }
     if app.playlist.hovered && !ui.ctx().text_edit_focused() {
         let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
@@ -2917,6 +2943,105 @@ mod tests {
         press(&mut rig, Modifiers::SHIFT, Key::Q);
         let starts = rig.app().session.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
         assert_eq!(starts, [24, 48, 70], "the unselected clip stays put");
+    }
+
+    #[test]
+    fn quantize_follows_its_bound_key_on_the_focused_grid_and_under_the_pointer() {
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(0, 22), (1, 50)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        rig.run("options.shortcut", json!({"command": QUANTIZE, "shortcut": "Q"}));
+        rig.h.get_by_label_contains("Playlist,").focus();
+        rig.frames(3);
+        rig.send("ui.move", json!({"x": 1.0, "y": 1.0}));
+        let press = |rig: &mut crate::rig::Rig, modifiers, key| {
+            rig.h.key_press_modifiers(modifiers, key);
+            rig.frames(8);
+        };
+        let starts = |rig: &crate::rig::Rig| rig.app().session.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
+        for key in [Key::ArrowRight, Key::ArrowRight, Key::ArrowDown] {
+            press(&mut rig, Modifiers::SHIFT, key);
+        }
+        assert_eq!(rig.app().playlist.selected, [0, 1]);
+        press(&mut rig, Modifiers::SHIFT, Key::Q);
+        assert_eq!(starts(&rig), [22, 50], "Shift+Q is no longer quantize's");
+        for (binding, modifiers, key) in [("Q", Modifiers::NONE, Key::Q), ("Alt+Right", Modifiers::ALT, Key::ArrowRight), ("F6", Modifiers::NONE, Key::F6)] {
+            rig.run("options.shortcut", json!({"command": QUANTIZE, "shortcut": binding}));
+            press(&mut rig, modifiers, key);
+            assert_eq!(starts(&rig), [24, 48], "{binding} on the focused grid");
+            rig.run("edit.undo", json!({}));
+            rig.h.state_mut().playlist.selected = vec![0, 1];
+        }
+        // Under the pointer too, and the default comes back with a reset.
+        rig.h.ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("playlist.grid")));
+        let over = rig.rect("playlist.grid").center();
+        rig.send("ui.move", json!({"x": over.x, "y": over.y}));
+        rig.send("ui.key", json!({"key": "F6"}));
+        assert!(rig.app().playlist.hovered);
+        assert_eq!(starts(&rig), [24, 48]);
+        rig.run("edit.undo", json!({}));
+        rig.run("options.resetShortcuts", json!({}));
+        rig.h.state_mut().playlist.selected = vec![0, 1];
+        rig.send("ui.key", json!({"key": "Q", "shift": true}));
+        assert_eq!(starts(&rig), [24, 48]);
+    }
+
+    #[test]
+    fn quantize_and_the_grid_commands_take_a_key_from_each_other() {
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(0, 22), (1, 50)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        let later = "playlist.cursorLater";
+        let moved = rig.h.state_mut().session.execute("options.shortcut", &json!({"command": QUANTIZE, "shortcut": "Alt+Right"})).unwrap();
+        assert_eq!(moved["unbound"], json!(["marker.next", later]), "the global Alt+Right too, as before");
+        assert_eq!((prefs::shortcut_of(QUANTIZE).as_str(), prefs::shortcut_of(later).as_str()), ("Alt+Right", ""));
+        let back = rig.h.state_mut().session.execute("options.shortcut", &json!({"command": later, "shortcut": "Alt+Right"})).unwrap();
+        assert_eq!(back["unbound"], json!([QUANTIZE]));
+        assert_eq!((prefs::shortcut_of(QUANTIZE).as_str(), prefs::shortcut_of(later).as_str()), ("", "Alt+Right"));
+        rig.h.get_by_label_contains("Playlist,").focus();
+        rig.frames(3);
+        rig.h.state_mut().playlist.selected = vec![0, 1];
+        rig.h.key_press_modifiers(Modifiers::ALT, Key::ArrowRight);
+        rig.frames(8);
+        let starts: Vec<_> = rig.app().session.project.clips.iter().map(|c| c.start).collect();
+        assert_eq!(starts, [46, 74], "Alt+Right moves the clips a step, not onto the grid");
+    }
+
+    #[test]
+    fn quantize_cannot_take_the_keys_that_move_focus_off_the_grid() {
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::Queryable;
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(0, 22), (1, 50)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        rig.run("options.shortcut", json!({"command": QUANTIZE, "shortcut": "Q"}));
+        for keys in ["Tab", "Shift+Tab", "Escape"] {
+            let refused = rig.h.state_mut().session.execute("options.shortcut", &json!({"command": QUANTIZE, "shortcut": keys}));
+            assert!(refused.is_err_and(|e| e.to_string().contains("cannot run a grid command")), "{keys}");
+            assert_eq!(prefs::shortcut_of(QUANTIZE), "Q", "{keys} leaves the binding as it was");
+        }
+        rig.run("options.set", json!({"shortcuts": {(QUANTIZE): "Tab"}}));
+        assert_eq!(prefs::shortcut_of(QUANTIZE), "", "the settings API cannot bind Tab either");
+        rig.h.get_by_label_contains("Playlist,").focus();
+        rig.frames(3);
+        rig.h.state_mut().playlist.selected = vec![0, 1];
+        let grid = egui::Id::unique("playlist.grid");
+        assert!(rig.h.ctx.memory(|m| m.has_focus(grid)));
+        rig.h.key_press_modifiers(Modifiers::NONE, Key::Tab);
+        rig.frames(8);
+        assert!(!rig.h.ctx.memory(|m| m.has_focus(grid)), "Tab still moves focus on");
+        let starts: Vec<_> = rig.app().session.project.clips.iter().map(|c| c.start).collect();
+        assert_eq!(starts, [22, 50]);
     }
 
     #[test]
