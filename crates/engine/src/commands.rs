@@ -366,8 +366,19 @@ pub(crate) fn text<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)
 }
 
+/// A boolean parameter: `true`/`false`, also `1`/`0` (`1.0`, `0.0`) and `"true"`/`"false"` as
+/// scripts send them, so `on: 1` sets a toggle rather than reading as omitted and flipping it.
 pub(crate) fn flag(p: &Value, key: &str) -> Option<bool> {
-    p.get(key).and_then(Value::as_bool)
+    match p.get(key)? {
+        Value::Bool(b) => Some(*b),
+        Value::Number(n) => match n.as_f64() {
+            Some(1.0) => Some(true),
+            Some(0.0) => Some(false),
+            _ => None,
+        },
+        Value::String(s) => s.parse().ok(),
+        _ => None,
+    }
 }
 
 /// A JSON value as an index or a count: a whole number of zero or more that fits one here (on

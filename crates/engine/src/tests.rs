@@ -31,6 +31,30 @@ fn steps_toggle_and_undo_redo() {
 }
 
 #[test]
+fn boolean_params_take_numbers_and_strings_as_scripts_send_them() {
+    let mut s = Session::default();
+    let step = |s: &mut Session, on: Value| run(s, "channel.step", json!({"channel": 0, "step": 0, "on": on}))["on"].clone();
+    // An `on` the step already has sets it again, never toggles it the other way.
+    for (on, want) in [
+        (json!(1), true),
+        (json!(1), true),
+        (json!(1.0), true),
+        (json!("true"), true),
+        (json!(0), false),
+        (json!(0), false),
+        (json!(0.0), false),
+        (json!("false"), false),
+    ] {
+        assert_eq!(step(&mut s, on.clone()), want, "on: {on}");
+        assert_eq!(s.project.patterns[0].step_on(s.project.channels[0].id, 0), want, "on: {on}");
+    }
+    // Anything else is no boolean: read as omitted, as before.
+    for v in [json!(2), json!(-1), json!(0.5), json!("yes"), json!([]), json!(null)] {
+        assert_eq!(commands::flag(&json!({ "on": v }), "on"), None, "on: {v}");
+    }
+}
+
+#[test]
 fn failed_commands_change_nothing_and_never_panic() {
     let mut s = Session::default();
     let before = s.project.clone();
