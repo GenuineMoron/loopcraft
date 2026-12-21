@@ -1884,6 +1884,27 @@ fn preview_reports_limits_that_affect_the_audition() {
 }
 
 #[test]
+fn a_delayed_hit_keeps_its_milliseconds_across_a_tempo_change_in_the_file() {
+    let mut p = Project { tempo: 120.0, ..Project::default() };
+    assert!(p.channels[2].settings.set("offset", 100.0));
+    p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 380, len: 4, ..Note::default() }]);
+    let fast = (240.0 - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
+    p.automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, fast)], ..AutomationClip::default() });
+    p.clips = vec![clip(0, 0, 384, ClipSource::Pattern { index: 0 }), clip(1, 384, 384, ClipSource::Automation { index: 0 })];
+
+    let smf = file_of(&p, 0, true, None, false, true, &mut Report::default());
+    assert!(smf.tempos.iter().any(|t| t.tick == 384 && (t.bpm - 240.0).abs() < 1e-3));
+    let seconds = clock(&smf);
+    let at = seconds(smf.tracks[0].notes[0].start);
+    // Four ticks at 120 BPM, then the rest of the delay at 240 BPM. Allow a MIDI
+    // tick for rounding and a sample or two for the attack.
+    assert!((at - seconds(380) - 0.100).abs() < 0.003);
+    let out = loopcraft_audio::render_offline(Arc::new(p), Arc::new(loopcraft_audio::SampleBank::new()), 8000, loopcraft_audio::PlayMode::Song, 0.5);
+    let onset = out.channels[0].iter().position(|s| s.abs() > 1e-4).unwrap();
+    assert!((at - onset as f64 / 8000.0).abs() < 0.003);
+}
+
+#[test]
 fn an_as_heard_song_keeps_late_notes_once_past_their_clip() {
     let mut p = Project { tempo: 140.0, ..Project::default() };
     assert!(p.channels[2].settings.set("offset", 60.0));

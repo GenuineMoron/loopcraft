@@ -175,6 +175,8 @@ impl Renderer {
         // steps) and comes at or after the cut never starts either.
         let at = self.elapsed + frame as u64;
         self.waiting.retain(|w| w.lane != lane || w.frame < at);
+        // The voice a slide bends may be another lane's. Cancel by the slide's own lane.
+        self.handoffs.retain(|h| h.slide_lane != lane || h.at < at);
     }
 
     /// Brings the lanes to song tick `at`, block frame `frame`: a clip that plays once and has
@@ -187,7 +189,9 @@ impl Renderer {
             let Some(lane) = self.perform.lanes.get(track).copied() else { continue };
             if let Some(play) = lane.playing.filter(|play| !play.mode.loops()) {
                 let end = play.origin + project.clips.get(play.clip).map_or(0.0, |clip| f64::from(clip.len.max(1)));
-                if end <= at {
+                // A stop or switch right on the line still has to cut this pass's pending
+                // starts. Only an unopposed natural end lets them ring out.
+                if end <= at && lane.queued.is_none_or(|q| q.at > end) {
                     self.end_lane(track, end, None);
                 }
             }
@@ -195,12 +199,6 @@ impl Renderer {
             if queued.at > at {
                 next = Some(next.map_or(queued.at, |next| next.min(queued.at)));
                 continue;
-            }
-            // A slide can bend a different lane's voice. Cancel it at an explicit switch
-            // or stop, even right on a one-shot's end, but let a natural end ring out.
-            if lane.playing.is_some() {
-                let cut = self.elapsed + frame as u64;
-                self.handoffs.retain(|h| h.slide_lane != track + 1 || h.at < cut);
             }
             self.end_lane(track, queued.at, Some(frame));
             if let Some(lane) = self.perform.lanes.get_mut(track) {

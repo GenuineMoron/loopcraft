@@ -997,6 +997,32 @@ fn the_polyphony_limit_ends_the_oldest_held_note() {
 }
 
 #[test]
+fn a_delayed_hit_applies_the_voice_limit_when_it_sounds() {
+    let note = |start, key| Note { start, key, len: PPQ, ..Note::default() };
+    let mut p = project(vec![(tone(&[("max_voices", 1.0), ("offset", 100.0)]), vec![note(92, 69)])]);
+    p.patterns.push(Default::default());
+    p.patterns[1].notes.insert(p.channels[0].id, vec![note(84, 57)]);
+    let clip =
+        |track, len| Clip { track, start: 0, len, offset: 0, source: ClipSource::Pattern { index: track }, muted: false, group: 0, audio: Default::default() };
+    // The first clip queues A4 at the beat. A3 from the other placement starts after
+    // that beat but before A4 sounds, so A4 must still take its one voice.
+    let hear = |len, frames| {
+        let clips = vec![clip(0, len), clip(1, 2 * PPQ)];
+        let mut r = Renderer::new(Arc::new(Project { clips, ..p.clone() }), bank(), SR as f32);
+        r.mode = PlayMode::Song;
+        r.play();
+        live(&mut r, frames, 0.95)
+    };
+    for frames in [128, 4096] {
+        let (short, long) = (hear(PPQ, frames), hear(2 * PPQ, frames));
+        assert!(near(hz(&short, 0.54, 0.575), 57));
+        assert!(near(hz(&short, 0.7, 0.9), 69));
+        let ratio = energy(&short, 0.7, 0.9) / energy(&long, 0.7, 0.9);
+        assert!((ratio - 1.0).abs() < 0.01, "one voice with either clip length in blocks of {frames}: {ratio}");
+    }
+}
+
+#[test]
 fn a_late_hat_rings_past_the_pattern_wrap_and_each_placement() {
     let mut p = Project { tempo: 140.0, ..Project::default() };
     let hit = Note { start: 372, len: 12, key: 60, ..Note::default() };

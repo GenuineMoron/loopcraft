@@ -1839,6 +1839,24 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
     let midi_channels: Vec<u8> =
         project.channels.iter().enumerate().map(|(i, ch)| if score && is_drums(ch.plugin.kind) { 0 } else { midi_channel(project, i) }).collect();
     let mut notes: Vec<Vec<midi::Note>> = vec![Vec::new(); project.channels.len()];
+    let tempos = tempo_map(project, song);
+    // Spend the delay in milliseconds across the tempo changes the file will actually play.
+    // Only changes between the swung note and its delayed onset need to be visited.
+    let delayed = |mut tick: f64, mut ms: f64| {
+        let next = tempos.partition_point(|t| f64::from(t.tick) <= tick);
+        let per_ms = |bpm: f64| bpm * f64::from(PPQ) / 60_000.0;
+        let mut rate = per_ms(tempos.get(next.saturating_sub(1)).map_or(f64::from(project.tempo), |t| t.bpm));
+        for change in tempos.iter().skip(next) {
+            let until = (f64::from(change.tick) - tick) / rate;
+            if ms <= until {
+                break;
+            }
+            ms -= until;
+            tick = f64::from(change.tick);
+            rate = per_ms(change.bpm);
+        }
+        tick + ms * rate
+    };
     // Swing delays every second sixteenth by up to a third of a step, as playback does.
     let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(STEP) / 3.0;
     let (mut events, mut chord) = (Vec::with_capacity(channel::MAX_EVENTS), Vec::new());
@@ -1853,7 +1871,10 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
             let sounds = |n: &&Note| !n.muted && !n.slide;
             let grouped = live.settings.arp() != 0;
             for (i, n) in written.iter().enumerate() {
-                let at = if expand {
+                let at = if expand && song && live.settings.offset() > 0.0 {
+                    let swung = channel::start(live, n.start, swing, 0.0);
+                    delayed(shift as f64 + swung, f64::from(live.settings.offset())) - shift as f64
+                } else if expand {
                     // The channel's time shift is in milliseconds: so many ticks at the tempo there.
                     let tempo = if song { tempo_at(project, (shift + i64::from(n.start)) as f64) } else { f64::from(project.tempo) };
                     channel::start(live, n.start, swing, tempo * f64::from(PPQ) / 60_000.0)
@@ -1977,15 +1998,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
         bars.sections().take(if song { usize::MAX } else { 1 }).map(|s| midi::TimeSignature { tick: s.tick, beats: s.beats as u8, unit: s.unit });
     let markers =
         project.markers.iter().filter(|m| song && m.kind != MarkerKind::Signature).map(|m| midi::Marker { tick: m.tick, name: m.name.clone() }).collect();
-    midi::Smf {
-        format: u16::from(!single),
-        ppq: PPQ as u16,
-        tempos: tempo_map(project, song),
-        time_signatures: time_signatures.collect(),
-        markers,
-        tracks,
-        ..midi::Smf::default()
-    }
+    midi::Smf { format: u16::from(!single), ppq: PPQ as u16, tempos, time_signatures: time_signatures.collect(), markers, tracks, ..midi::Smf::default() }
 }
 
 /// A note-off ends the oldest note of its key on its MIDI channel. For a written score,

@@ -203,11 +203,10 @@ impl Ord for Waiting {
     }
 }
 
-/// Whether what `ch` plays of a note waits for its frame ([`Waiting`]): a channel with
-/// portamento, where a note can glide into the one before it (mono) or in from it (a
-/// portamento note, [`loopcraft_project::Note::porta`]).
+/// Portamento and the polyphony limit both need the voices held at the actual onset.
+/// A delayed note can be scheduled before another that will sound first.
 fn waits(ch: &Channel) -> bool {
-    ch.plugin.kind != PluginKind::HostedInstrument && ch.settings.porta() > 0.0
+    ch.plugin.kind != PluginKind::HostedInstrument && (ch.settings.porta() > 0.0 || ch.settings.max_voices() > 0)
 }
 
 /// Fills `out` with, for each channel of `channels`, how many layers down the nearest channel
@@ -1547,7 +1546,7 @@ impl Renderer {
         let mut events = std::mem::take(&mut self.events);
         // In the order they sound, so each finds the notes before it.
         events.sort_unstable_by(|a, b| a.at.total_cmp(&b.at));
-        // On mono channels with portamento what it becomes waits for its frame ([`Waiting`]), to
+        // On channels with portamento or a voice limit what it becomes waits for its frame ([`Waiting`]), to
         // be started in order with all else as the stretch is played. A key pressed between
         // blocks starts what starts with it at once.
         let start = self.elapsed + at as u64;

@@ -89,6 +89,9 @@ fn a_delayed_hit_follows_each_launched_pass_unless_the_lane_is_cut() {
     let mut p = Project { tempo: 140.0, clips: vec![clip(0, 0, 0)], ..Project::default() };
     assert!(p.channels[2].settings.set("offset", 60.0));
     p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 372, len: 12, ..Note::default() }]);
+    // A silent pad on the same lane to switch to.
+    p.patterns.push(Default::default());
+    p.clips.push(clip(0, BAR, 1));
     let bar = (f64::from(SR) * 240.0 / 140.0).ceil() as usize;
     let launch = |mode| {
         let mut r = performing(p.clone());
@@ -113,10 +116,12 @@ fn a_delayed_hit_follows_each_launched_pass_unless_the_lane_is_cut() {
         same(&played, &render(&mut reference, played.len() / 2));
     }
 
-    let mut r = launch(LaunchMode::Loop);
-    let _ = render(&mut r, bar / 2);
-    assert_eq!(r.launch(0, None, LaunchMode::Loop, Quantize::Bar), Some(f64::from(BAR)));
-    assert!(render(&mut r, bar).iter().all(|s| *s == 0.0), "a stop at the line cancels the pending hit");
+    for (mode, next) in [(LaunchMode::Loop, None), (LaunchMode::Trigger, None), (LaunchMode::Trigger, Some(1))] {
+        let mut r = launch(mode);
+        let _ = render(&mut r, bar / 2);
+        assert_eq!(r.launch(0, next, mode, Quantize::Bar), Some(f64::from(BAR)));
+        assert!(render(&mut r, bar).iter().all(|s| *s == 0.0), "a stop or switch at the line cancels the pending hit: {mode:?}, {next:?}");
+    }
 }
 
 #[test]
