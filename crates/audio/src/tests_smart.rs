@@ -96,3 +96,19 @@ fn a_peak_controller_lets_its_target_back_up_while_its_track_is_quiet() {
     let apart = plain.iter().zip(&smart).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
     assert!(apart < 1e-4, "smart disable leaves the pad ducked as the kick's track goes quiet: {apart}");
 }
+
+#[test]
+fn a_peak_controller_leaves_its_target_at_base_once_asleep() {
+    // A kick heard by a Peak Controller with a slow release: long after, smart disable leaves it
+    // out, and what is left of its level must not hold its target a hair off Base (with Base 0.5
+    // and Amount -1 on a switch, that hair keeps the switch off).
+    let mut follower = Plugin::new(PluginKind::PeakController);
+    for (param, value) in [("release", 1000.0), ("amount", -1.0), ("mute", 1.0)] {
+        assert!(follower.set_by_id(param, value), "{param}");
+    }
+    let mut r = renderer(follower, true);
+    render(&mut r, 40);
+    assert_eq!(r.effects_asleep(), 1, "the controller sleeps once its level is let go");
+    let level = r.fx.get(1).and_then(|chain| chain.level(0));
+    assert_eq!(level, Some(0.0), "asleep, the controller leaves its target at Base");
+}

@@ -121,6 +121,14 @@ impl State {
         matches!(self, State::More(More::Peak(peak)) if peak.level() > SILENT)
     }
 
+    /// Lets the last of a Peak Controller's level go as it is left out, so its target stands at its
+    /// base while it sleeps rather than a hair off it.
+    fn let_go(&mut self) {
+        if let State::More(More::Peak(peak)) = self {
+            peak.settle(f32::INFINITY);
+        }
+    }
+
     /// Moves an effect at rest on by `frames` of nothing: only where its delay lines write moves.
     fn pass(&mut self, frames: usize) {
         match self {
@@ -429,6 +437,7 @@ impl FxChain {
                 if !silent(l, r) || (kind == PluginKind::LoFi && crate::lofi::LoFi::sounds(&slot.plugin, &song)) {
                     *quiet = 0;
                 } else if *quiet >= sleep_after(slot, sr) && !state.letting_go() {
+                    state.let_go();
                     continue;
                 }
             }
