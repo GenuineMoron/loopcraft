@@ -158,7 +158,7 @@ works it four ways that share one command set:
 - **Command line.** `loopcraft-cli run -c 'channel.step {"channel": 0, "step": 4}' --save beat` runs
   commands on a project file; `render`, `info` and `convert` do what they say.
 - **Scripts.** A `.loopscript` file is those commands a line, with variables, repeats and `stop if`; it
-  runs whole or not at all, as one undo step. **Tools ▸ Scripts ▸ Record macro** writes one from what
+  runs whole or not at all, usually as one undo step. **Tools ▸ Scripts ▸ Record macro** writes one from what
   you do ([manual](docs/manual/scripts.md)).
 - **Control channel.** `loopcraft --control 9878` accepts JSON requests on localhost, including
   synthetic mouse and keyboard input.
@@ -271,10 +271,12 @@ The installers aren't code-signed yet, so Windows asks before the first launch.
 
 ### macOS
 
+Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename uses `<arch>`. The `universal` download runs on either Mac.
+
 | Build | File | Notes |
 |---|---|---|
-| App, universal (Apple silicon + Intel) | `loopcraft-<ver>-macos-universal.dmg` | Not notarized yet: right-click ▸ Open the first time |
-| Command-line tool, universal | `loopcraft-cli-<ver>-macos-universal.zip` | |
+| App, Apple silicon or Intel | `loopcraft-<ver>-macos-<arch>.dmg` | Not notarized yet: right-click ▸ Open the first time |
+| Command-line tool, Apple silicon or Intel | `loopcraft-cli-<ver>-macos-<arch>.zip` | |
 
 ### Linux
 
