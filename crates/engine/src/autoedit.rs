@@ -1040,6 +1040,20 @@ mod tests {
     }
 
     #[test]
+    fn a_draw_click_extends_the_placement_to_play_the_new_point() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [768, 0.2]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 1, "mode": "hold"}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 1200, "len": 512}));
+        let before = s.project.clone();
+        run(&mut s, "automation.point", json!({"automation": 0, "tick": 960, "value": 0.8, "slide": false}));
+        assert_eq!((s.project.clips[0].len, s.project.clips[1].len), (960 + STEP, 512));
+        plays_level(&s, 960, 0.8);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
     fn a_vertical_drag_plays_the_final_jump_without_slide() {
         let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [768, 0.2]]));
         run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));

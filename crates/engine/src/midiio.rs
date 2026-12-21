@@ -1784,6 +1784,7 @@ fn tempo_map(project: &Project, song: bool) -> Vec<midi::Tempo> {
     for (clip, auto) in tempo_clips(project).filter(|_| song) {
         let (start, end) = (clip.start, clip.end().min(MAX_TICK));
         ticks.extend([start, end]);
+        ticks.extend(auto.tail_start(project, clip).filter(|tick| *tick < end));
         ticks.extend(auto.points.iter().filter_map(|pt| start.saturating_add(pt.tick).checked_sub(clip.offset)).filter(|tick| (start..end).contains(tick)));
         let bends = auto.lfo.on || auto.points.windows(2).any(|w| matches!(w, [a, b] if a.mode != CurveMode::Hold && a.value != b.value));
         if bends {

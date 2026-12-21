@@ -3117,13 +3117,7 @@ fn automation_of(project: &Project, pos: f64, of: impl Fn(&Target) -> bool + Cop
             }
             let auto = project.automation.get(index).filter(|auto| of(&auto.target))?;
             let local = pos - start + f64::from(clip.offset);
-            // Only the extra time yields. Inside the one-bar minimum, existing
-            // overlaps still play in list order, even after the last point.
-            let tail = clip.audio.automation_trimmed == Some(false)
-                && clip.offset == 0
-                && local >= f64::from(auto.end())
-                && clip.len == auto.playback_end()
-                && local >= f64::from(project.bar_len_at(clip.start));
+            let tail = local >= f64::from(auto.end()) && auto.tail_start(project, clip).is_some_and(|at| pos >= f64::from(at));
             if tails != tail || !project.track_audible(clip.track) {
                 return None;
             }
@@ -3156,6 +3150,7 @@ fn tempo_edges(project: &Project) -> Vec<f64> {
         let Some(auto) = project.automation.get(index).filter(|auto| auto.target == Target::Tempo) else { continue };
         let (start, offset) = (f64::from(clip.start), f64::from(clip.offset));
         edges.extend([start, f64::from(clip.end())]);
+        edges.extend(auto.tail_start(project, clip).map(f64::from));
         edges.extend(auto.points.iter().map(|pt| start + f64::from(pt.tick) - offset));
         // A tempo curve that bends between its points (a shape, an LFO) is cut into steps, each close to a straight line.
         if !auto.straight() {
@@ -3194,12 +3189,13 @@ impl TempoMap {
     /// the same curves. (A clip's name, colour or group, and the rest of a project, however large,
     /// are not compared.)
     pub(crate) fn fits(was: &Project, now: &Project) -> bool {
-        type Timing<'a> = ((Tick, Tick, Tick, bool, Option<bool>), Option<bool>, &'a [loopcraft_project::AutoPoint], &'a loopcraft_project::Lfo);
+        type Timing<'a> = ((Tick, Tick, Tick, bool, Option<Tick>), Option<bool>, &'a [loopcraft_project::AutoPoint], &'a loopcraft_project::Lfo);
         fn tempo_clips(p: &Project) -> impl Iterator<Item = Timing<'_>> {
             p.clips.iter().filter_map(move |clip| {
                 let ClipSource::Automation { index } = clip.source else { return None };
                 let auto = p.automation.get(index).filter(|auto| auto.target == Target::Tempo)?;
-                let placed = (clip.start, clip.len, clip.offset, clip.muted, clip.audio.automation_trimmed);
+                // A signature change can move or remove the handover inside the last step.
+                let placed = (clip.start, clip.len, clip.offset, clip.muted, auto.tail_start(p, clip));
                 Some((placed, p.tracks.get(clip.track).map(|_| !p.track_audible(clip.track)), auto.points.as_slice(), &auto.lfo))
             })
         }

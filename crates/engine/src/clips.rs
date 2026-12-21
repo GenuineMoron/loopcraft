@@ -331,11 +331,25 @@ fn merge_automation(s: &mut Session, p: &Value) -> Result<Value> {
             && matches!(c.source, ClipSource::Automation { index } if project.automation.get(index).is_some_and(|a| a.target == head.target))
     };
     for (u, other) in project.clips.iter().enumerate().filter(|(u, c)| list.binary_search(u).is_err() && of_target(c)) {
-        for (k, ..) in chosen.iter().filter(|(_, clip, _)| other.start < clip.end() && clip.start < other.end()) {
-            if u > *k {
-                hi = hi.min(u);
-            } else {
-                lo = lo.max(u + 1);
+        let ClipSource::Automation { index } = other.source else { continue };
+        let Some(auto) = project.automation.get(index) else { continue };
+        let other_tail = auto.tail_start(project, other).unwrap_or(other.end());
+        for (k, clip, curve) in chosen.iter().filter(|(_, clip, _)| other.start < clip.end() && clip.start < other.end()) {
+            let (from, to) = (other.start.max(clip.start), other.end().min(clip.end()));
+            let tail = curve.tail_start(project, clip).unwrap_or(clip.end());
+            // The merged clip plays in ordinary list order throughout. Where both
+            // were ordinary, keep that order. Where only our tail played, it yielded.
+            if from < other_tail {
+                if u > *k || tail < to.min(other_tail) {
+                    hi = hi.min(u);
+                }
+                if u < *k && from < tail {
+                    lo = lo.max(u + 1);
+                }
+            }
+            // An outside tail cannot win over the interior of the merged clip.
+            if u > *k && tail.max(other_tail) < to {
+                return Err(Error::BadParam("merging would change which overlapping final jump plays".into()));
             }
         }
     }
@@ -691,6 +705,27 @@ mod tests {
         let before = (s.project.clone(), s.history().0.len());
         assert!(s.execute("playlist.mergeAutomation", &json!({"clips": [4, 5]})).unwrap_err().to_string().contains("points"));
         assert_eq!((s.project.clone(), s.history().0.len()), before);
+    }
+
+    #[test]
+    fn merging_cannot_turn_a_final_jump_into_a_winning_overlap() {
+        let mut s = Session::default();
+        for (start, end) in [(0.5, 0.5), (0.2, 0.8), (0.4, 0.4)] {
+            run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, start], [768, end]]}));
+        }
+        run(&mut s, "automation.shape", json!({"automation": 1, "index": 0, "mode": "hold"}));
+        for (index, start) in [(0, 768), (1, 0), (2, 792)] {
+            run(&mut s, "playlist.addClip", json!({"automation": index, "start": start}));
+        }
+        let before = s.project.clone();
+        // Clip 0 wins over the jump but loses to clip 2. No one list position can do both.
+        assert!(s.execute("playlist.mergeAutomation", &json!({"clips": [1, 2]})).unwrap_err().to_string().contains("overlap"));
+        assert_eq!(s.project, before);
+        // If it covers only the jump, the merged clip can go before it.
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "len": 24}));
+        let tempo = loopcraft_audio::tempo_at(&s.project, 780.0);
+        run(&mut s, "playlist.mergeAutomation", json!({"clips": [1, 2]}));
+        assert_eq!(loopcraft_audio::tempo_at(&s.project, 780.0), tempo);
     }
 
     #[test]

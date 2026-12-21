@@ -1675,8 +1675,9 @@ pub(crate) fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
             at
         }
     };
-    // A vertical drag can add or remove the last jump without sliding any point.
-    if old_end == auto.end() || (slide && moving.is_some()) {
+    // Draw can append a point or change the last jump without sliding any point.
+    // Only a horizontal drag with Slide off keeps the placement at its old length.
+    if moving.is_none() || slide || old_end == auto.end() {
         span.resize_placements(project);
     }
     Ok(json!({"index": i}))
