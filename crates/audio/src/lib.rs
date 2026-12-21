@@ -2567,10 +2567,11 @@ impl Renderer {
             self.notes.sort_unstable_by(|a, b| a.at.cmp(&b.at).then(starts(a).cmp(&starts(b))));
             let shared = ch.plugin.hosted.as_deref().and_then(|h| self.hosts.get(h.uid));
             // One that did not load is handed notes it cannot play: an offline render notes it
-            // ([`Renderer::account_unloaded`]).
-            if shared.is_none()
-                && self.notes.iter().any(starts)
-                && let Some(unloaded) = self.unloaded.as_mut()
+            // ([`Renderer::account_unloaded`]) in every block it holds one, not only where one
+            // starts, as a route to the output can open while a note is held. (Live, it keeps none.)
+            if let Some(unloaded) = self.unloaded.as_mut()
+                && shared.is_none()
+                && self.pending.iter().any(|p| p.channel == ch.id && p.vel > 0.0 && p.on < span && p.on + p.gate > 0.0)
             {
                 unloaded.starved.push(index);
             }
@@ -2635,7 +2636,7 @@ impl Renderer {
     }
 
     /// Notes, in an offline render, each installed plugin that did not load where this block would
-    /// have heard it: an instrument handed notes ([`Renderer::play_hosted`]), or an effect switched
+    /// have heard it: an instrument holding notes ([`Renderer::play_hosted`]), or an effect switched
     /// on as automation has it this block, on a mixer track whose sound reaches the output
     /// ([`reach`]). Each place is noted once, with the uid of the plugin it plays.
     fn account_unloaded(&mut self, project: &Project, channels: &[Channel], mixer: &[Insert]) {
@@ -3159,7 +3160,7 @@ impl Renderer {
 struct Unloaded {
     /// Each place, in the order it was first missed, with the uid of the plugin it plays.
     places: Vec<(Place, u64)>,
-    /// Block scratch: the channels whose instrument did not load and was handed notes.
+    /// Block scratch: the channels whose instrument did not load and holds notes this block.
     starved: Vec<usize>,
     /// Block scratch: which mixer tracks reach the output ([`reach`]).
     heard: Vec<bool>,

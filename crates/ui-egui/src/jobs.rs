@@ -2,10 +2,14 @@
 //! bounce runs in the background and until what it came to has been read. A running job has a
 //! bar, what it is at, how long it has been at it and Cancel (`jobs.<id>.cancel`); one that has
 //! ended says so, with its folder (`jobs.done.<id>.reveal` shows the file there) or why it failed,
-//! until it is dismissed (`jobs.done.<id>.dismiss`). The jobs themselves are the session's
-//! (`jobs` in `inspect`, `job.list`): this carries them on once a frame and draws them.
+//! until it is dismissed (`jobs.done.<id>.dismiss`). What it warns of (the installed plugins an
+//! export left out) is above that, each warning whole and wrapped (`jobs.done.<id>.warning.<n>`).
+//! The jobs themselves are the session's (`jobs` in `inspect`, `job.list`): this carries them on
+//! once a frame and draws them.
 
-use egui::{Rect, Sense, pos2, vec2};
+use std::sync::Arc;
+
+use egui::{Galley, Rect, Sense, pos2, vec2};
 use loopcraft_engine::jobs::Finished;
 use serde_json::Value;
 
@@ -36,18 +40,21 @@ fn file_of(result: &Value) -> Option<&str> {
     result["path"].as_str().or_else(|| result["files"][0].as_str())
 }
 
-/// What the notice of a job that ended well says under its heading: what it warns of (a bounce
-/// that left a file as it was, the installed plugins an export could not play), else the folder
-/// of what it wrote.
-fn told(result: &Value) -> String {
+/// What a job that ended well warns of, each warning on its own: a bounce that left a file as it
+/// was, the installed plugins an export could not play.
+fn warned(result: &Value) -> Vec<&str> {
     let warnings = result["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str);
-    let warned: Vec<&str> = result["warning"].as_str().into_iter().chain(warnings).collect();
-    if !warned.is_empty() {
-        return warned.join("; ");
-    }
-    let folder = file_of(result).and_then(|file| std::path::Path::new(file).parent()).map(|folder| folder.to_string_lossy().into_owned());
-    folder.unwrap_or_default()
+    result["warning"].as_str().into_iter().chain(warnings).collect()
 }
+
+/// The folder of what a job that ended well wrote.
+fn folder(result: &Value) -> String {
+    let folder = file_of(result).and_then(|file| std::path::Path::new(file).parent());
+    folder.map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Space under each warning of a notice.
+const WARNING_GAP: f32 = 4.0;
 
 pub(crate) fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect) {
     app.session.poll_jobs();
@@ -74,7 +81,21 @@ pub(crate) fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect)
     } else {
         ctx.request_repaint();
     }
-    let size = vec2(WIDTH, rows as f32 * ROW + PAD);
+    // Each warning of a notice is laid out whole, wrapped to the strip (clear of a scroll bar),
+    // and the notice is as much taller as they are, up to half the workspace; more scroll.
+    let wrap = WIDTH - PAD * 2.0 - 10.0;
+    let warnings: Vec<Vec<Arc<Galley>>> = app
+        .jobs
+        .notices
+        .iter()
+        .map(|(ended, _)| {
+            let said = ended.result.as_ref().map(warned).unwrap_or_default();
+            ctx.fonts_mut(|fonts| said.into_iter().map(|w| fonts.layout(w.to_owned(), t::font(11.0), t::TEXT(), wrap)).collect())
+        })
+        .collect();
+    let room = (workspace.height() / 2.0).max(ROW);
+    let said = |galleys: &[Arc<Galley>]| galleys.iter().map(|g| g.size().y + WARNING_GAP).sum::<f32>().min(room);
+    let size = vec2(WIDTH, rows as f32 * ROW + warnings.iter().map(|g| said(g)).sum::<f32>() + PAD);
     let panel = Rect::from_min_size(workspace.max - size - vec2(12.0, 12.0), size);
     egui::Area::new(egui::Id::unique("jobs")).order(egui::Order::Foreground).fixed_pos(panel.min).show(ctx, |ui| {
         ui.allocate_exact_size(size, Sense::hover());
@@ -84,18 +105,26 @@ pub(crate) fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect)
         p.rect_filled(panel.translate(vec2(0.0, 3.0)).expand(2.0), 6.0, egui::Color32::from_black_alpha(46));
         p.rect_filled(panel, 4.0, t::WINDOW());
         p.rect_stroke(panel, 4.0, t::line(t::BORDER()), egui::StrokeKind::Inside);
-        let mut rows = (0..).map(|n| Rect::from_min_size(panel.min + vec2(PAD, PAD + n as f32 * ROW), vec2(WIDTH - PAD * 2.0, ROW - PAD)));
-        // A row's two lines, the lower one with room for buttons `keys` wide at its right.
-        let lines = |row: Rect, keys: f32| {
+        // Each row in turn, `extra` taller than the rest.
+        let mut y = panel.top() + PAD;
+        let mut next = |extra: f32| {
+            let row = Rect::from_min_size(pos2(panel.left() + PAD, y), vec2(WIDTH - PAD * 2.0, ROW - PAD + extra));
+            y += ROW + extra;
+            row
+        };
+        // A row's two lines, `apart` between them (a notice's warnings), the lower one with room for
+        // buttons `keys` wide at its right.
+        let lines = |row: Rect, keys: f32, apart: f32| {
             let (top, bottom) = row.split_top_bottom_at_y(row.top() + 18.0);
-            let bottom = bottom.shrink2(vec2(0.0, 1.0));
+            let bottom = bottom.with_min_y(bottom.top() + apart).shrink2(vec2(0.0, 1.0));
             (top, Rect::from_min_max(bottom.min, pos2(bottom.right() - keys - 6.0, bottom.bottom())), bottom)
         };
         let key = |bottom: Rect, from_right: f32, width: f32| {
             Rect::from_min_max(pos2(bottom.right() - from_right - width, bottom.top()), pos2(bottom.right() - from_right, bottom.bottom()))
         };
 
-        for (job, row) in running.iter().zip(&mut rows) {
+        for job in &running {
+            let row = next(0.0);
             let began = match app.jobs.started.iter().find(|(id, _)| *id == job.id) {
                 Some((_, began)) => *began,
                 None => {
@@ -103,7 +132,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect)
                     now
                 }
             };
-            let (top, bar, bottom) = lines(row, 64.0);
+            let (top, bar, bottom) = lines(row, 64.0, 0.0);
             widgets::hit(app, ui, &format!("jobs.{}", job.id), top, Sense::hover(), &job.label);
             let elapsed = (now - began).max(0.0) as u32;
             let percent = if job.stage == "Rendering" { format!(" {:.0}%", job.progress * 100.0) } else { String::new() };
@@ -130,18 +159,34 @@ pub(crate) fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect)
         }
 
         let mut dismissed = None;
-        for ((ended, _), row) in app.jobs.notices.clone().iter().zip(&mut rows) {
+        for ((ended, _), galleys) in app.jobs.notices.clone().iter().zip(&warnings) {
             let id = format!("jobs.done.{}", ended.id);
-            // (the heading and its colour, what is told under it, the file to show)
+            // (the heading and its colour, what is told beside the buttons, the file to show)
             let (title, color, detail, file) = match &ended.result {
-                Ok(result) => (format!("{}: done", ended.label), t::TEXT(), told(result), file_of(result)),
+                Ok(result) => (format!("{}: done", ended.label), t::TEXT(), folder(result), file_of(result)),
                 Err(why) => (format!("{} failed", ended.label), t::RECORD(), why.clone(), None),
             };
             // The web build has no file manager to show anything in.
             let file = file.filter(|_| !cfg!(target_arch = "wasm32"));
-            let (top, text, bottom) = lines(row, if file.is_some() { 204.0 } else { 64.0 });
-            widgets::hit(app, ui, &id, top, Sense::hover(), &detail);
+            let apart = said(galleys);
+            let (top, text, bottom) = lines(next(apart), if file.is_some() { 204.0 } else { 64.0 }, apart);
+            widgets::hit(app, ui, &id, top, Sense::hover(), if detail.is_empty() { &title } else { &detail });
             widgets::label(&p, top, &title, 12.0, color);
+            if !galleys.is_empty() {
+                // Every warning whole, one under another, as the scripts console shows a long answer.
+                let area = Rect::from_min_size(top.left_bottom(), vec2(top.width(), apart));
+                let mut list = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(format!("{id}.warnings")));
+                list.set_clip_rect(area);
+                list.spacing_mut().item_spacing.y = 0.0;
+                egui::ScrollArea::vertical().auto_shrink(false).show(&mut list, |ui| {
+                    for (n, galley) in galleys.iter().enumerate() {
+                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y + WARNING_GAP), Sense::hover());
+                        ui.painter().galley(rect.min, galley.clone(), t::TEXT());
+                        let hint = "What this job warns of";
+                        widgets::readout(app, ui, &format!("{id}.warning.{n}"), rect, "Warning", galley.text(), hint);
+                    }
+                });
+            }
             widgets::hit(app, ui, &format!("{id}.detail"), text, Sense::hover(), &detail);
             widgets::label(&p, text, &detail, 11.0, t::TEXT_DIM());
             if let Some(file) = file
@@ -168,16 +213,57 @@ pub(crate) fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect)
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use egui::Rect;
+    use loopcraft_engine::Session;
+    use loopcraft_engine::jobs::Finished;
+    use serde_json::{Value, json};
 
-    use super::told;
+    use super::WIDTH;
+    use crate::rig::Rig;
+    use crate::theme as t;
+
+    /// The app once an export has ended with `result`, its notice in the render strip.
+    fn ended(result: Value) -> Rig {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        let jobs = &mut rig.h.state_mut().session.jobs;
+        jobs.finished.push(Finished { id: 1, label: "Export song.wav".into(), result: Ok(result) });
+        jobs.ended += 1;
+        rig.frames(3);
+        rig
+    }
+
+    /// Each text the last frame drew: what it says, where it lies and what it was clipped to.
+    fn drawn(rig: &Rig) -> Vec<(String, Rect, Rect)> {
+        let shapes = rig.h.output().shapes.iter();
+        let texts = shapes.filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.galley.rect.translate(text.pos.to_vec2()), shape.clip_rect)),
+            _ => None,
+        });
+        texts.collect()
+    }
 
     #[test]
-    fn an_export_that_left_out_installed_plugins_says_so_in_its_notice() {
-        let missed = ["channel \"Lead\": Synth (VST3) is not loaded", "mixer track \"Drums\", slot 2: Verb (CLAP) is not loaded"];
-        let said = told(&json!({"path": "/songs/song.wav", "warnings": missed}));
-        assert!(missed.iter().all(|w| said.contains(w)), "{said}");
-        // Nothing to warn of: the folder, as before.
-        assert_eq!(told(&json!({"path": "/songs/song.wav", "warnings": []})), "/songs");
+    fn every_warning_of_an_export_is_drawn_whole_in_its_notice() {
+        let why = "this build does not host installed plugins: render from the desktop app to hear them";
+        let missed: Vec<String> = ["Lead", "Pad", "Bass", "Strings"]
+            .iter()
+            .map(|name| format!("channel \"{name}\": Surge XT (VST3) is not loaded, so the channel is silent in this render ({why})"))
+            .collect();
+        let rig = ended(json!({"path": "/songs/song.wav", "warnings": missed}));
+        let drawn = drawn(&rig);
+        // Each warning is drawn on its own, wrapped to the strip and nowhere cut off, so the first
+        // reason and the last plugin are read as much as the rest.
+        for (n, warning) in missed.iter().enumerate() {
+            let (_, at, clip) = drawn.iter().find(|(text, ..)| text == warning).unwrap_or_else(|| panic!("warning {n} is not drawn whole: {drawn:?}"));
+            assert!(clip.contains_rect(*at) && at.width() < WIDTH && at.top() > t::TOOLBAR_H, "warning {n} is cut off: {at:?} in {clip:?}");
+            assert!(rig.has(&format!("jobs.done.1.warning.{n}")));
+        }
+        // The folder keeps its place beside the buttons.
+        assert!(drawn.iter().any(|(text, ..)| text == "/songs") && rig.has("jobs.done.1.dismiss"));
+
+        // However many there are, the notice stays on screen: the warnings past its room scroll.
+        let many: Vec<String> = (0..60).map(|n| format!("{} {n}", missed[0])).collect();
+        let rig = ended(json!({"path": "/songs/song.wav", "warnings": many}));
+        assert!(rig.rect("jobs.done.1").top() > t::TOOLBAR_H && rig.has("jobs.done.1.warning.0") && rig.has("jobs.done.1.dismiss"));
     }
 }

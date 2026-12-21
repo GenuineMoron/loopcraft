@@ -285,7 +285,7 @@ impl Offline {
 
     /// The installed plugins that did not load where this render would have heard them so far:
     /// each place once, in the order first missed, with why it did not load ([`Hosts::failure`]).
-    /// An instrument is missed where it was handed notes, an effect where it was switched on, as
+    /// An instrument is missed where it held notes, an effect where it was switched on, as
     /// automation had it, on a mixer track whose sound reaches the output.
     pub fn unloaded(&self) -> impl Iterator<Item = (Place, &str)> {
         let places = self.r.unloaded.iter().flat_map(|unloaded| &unloaded.places);

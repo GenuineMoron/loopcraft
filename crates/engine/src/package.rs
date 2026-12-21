@@ -1062,6 +1062,38 @@ mod tests {
     }
 
     #[test]
+    fn an_instrument_is_blamed_where_a_send_opens_under_its_held_note() {
+        let dir = temp("held");
+        // One note held four bars by an installed instrument that does not load, on mixer track 1,
+        // whose only way out is its send to track 2, shut as the note starts. With `opens`, a curve
+        // turns the send up from the second bar, while the note is still held.
+        let warnings = |opens: bool| {
+            let mut s = Session::default();
+            let bar = s.project.bar_ticks();
+            let project = s.edit();
+            let ch = project.add_channel(Channel { name: "Pad".into(), plugin: installed("Surge XT", 901, true), insert: 1, ..Channel::default() }).unwrap();
+            let id = project.channels[ch].id;
+            project.patterns[0].notes.insert(id, vec![loopcraft_project::Note { key: 60, start: 0, len: bar * 4, ..Default::default() }]);
+            project.mixer[1].to_master = false;
+            project.mixer[1].sends = vec![loopcraft_project::Send { to: 2, level: 0.0, sidechain: false }];
+            run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0, "len": bar * 4}));
+            if opens {
+                run(&mut s, "automation.add", json!({"target": {"type": "send-level", "insert": 1, "to": 2}, "points": [[0, 1.0]]}));
+                let automation = s.project.automation.len() - 1;
+                run(&mut s, "playlist.addClip", json!({"automation": automation, "track": 1, "start": bar, "len": bar * 2}));
+            }
+            let name = dir.join(if opens { "opens.wav" } else { "shut.wav" });
+            let out = export(&mut s, "file.export", &name, &[json!({"mode": "song", "sample_rate": 8000, "tail_mode": "cut"})]);
+            out["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        let opened = warnings(true);
+        assert!(opened.len() == 1 && opened[0].contains("Pad") && opened[0].contains("Surge XT"), "{opened:?}");
+        // The send never opens: nothing of the instrument would have been heard.
+        assert!(warnings(false).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn an_effect_is_blamed_as_automation_switches_it_in_the_export() {
         let (mut s, dir) = demo();
         let bar = s.project.bar_ticks();
