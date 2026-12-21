@@ -267,7 +267,7 @@ struct Later {
     defer: bool,
     /// The ticks of it before the clip it plays in starts ([`Renderer::play_written`]).
     into: f64,
-    /// Arrangement clip and local onset (including swing and channel offset).
+    /// Arrangement clip and upper bound on the local onset for matching a cut.
     clip: Option<(usize, f64)>,
 }
 
@@ -563,7 +563,7 @@ pub struct Renderer {
     seeked: bool,
     /// Restart overlapping audio clips at their new speed without moving the playhead.
     refresh_audio: bool,
-    /// Scheduled notes with their placement's song range and original local note-off.
+    /// Scheduled notes with their placement's song range and latest possible local note-off.
     /// Bounded like the notes waiting to play, so even dense layers never grow it in the callback.
     carried: Vec<(Carried, Placement, f64)>,
     /// The song-mode loop region (start, end) in ticks.
@@ -1609,7 +1609,7 @@ impl Renderer {
                 key: (!grouped).then_some(n.key),
                 origin: i64::from(clip.start) - i64::from(clip.offset),
             };
-            // Each scheduled note can continue into one matching piece. Keep its note-off
+            // Each scheduled note can continue into one matching piece. Keep its note-off bound
             // through further cuts, including several boundaries in the same block. A note from
             // its own track comes first; another track's only when that track has moved here.
             let find =
@@ -2000,6 +2000,7 @@ impl Renderer {
                 // of them start nowhere near it: those are told by their written start alone.
                 // A seek may look back into a faster passage.
                 let fastest = f64::from(sane_tempo(f32::MAX)) * f64::from(PPQ) / 60_000.0;
+                let latest = |n: &loopcraft_project::Note| base(n) + delay_ms * fastest;
                 let near = channel::near(live, a, b, swing, if timed && seeked { fastest } else { ms });
                 // Normally wait for the block of the actual onset. At the end queue what
                 // spills over too, once, from the piece that owns the written start.
@@ -2025,7 +2026,7 @@ impl Renderer {
                     }
                     // Avoid looking up the clock for notes too far back to reach the cut.
                     let gate = f64::from(n.len.max(1)) * longest;
-                    (!timed || base(n) + delay_ms * fastest + gate > a) && gate > (a - onset(n)).max(0.0)
+                    (!timed || latest(n) + gate > a) && gate > (a - onset(n)).max(0.0)
                 };
                 // A short loop or export inside a placement owns neither a note written
                 // before the range nor its delayed start beyond the other end.
@@ -2070,7 +2071,10 @@ impl Renderer {
                         lane,
                         defer: (lane != 0 || timed) && onset >= b,
                         into,
-                        clip: clip.map(|i| (i, onset)),
+                        // A faster passage can move a queued frame beyond this block's tick
+                        // projection. Keep ownership as long as a cut can still qualify.
+                        // The right piece checks the elapsed delay and each instrument's gate.
+                        clip: clip.map(|i| (i, if timed && onset >= b { latest(n) } else { onset })),
                     };
                     if later {
                         found = found.wrapping_add(1);

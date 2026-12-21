@@ -1942,6 +1942,32 @@ fn a_delay_inside_a_clip_fires_once_across_a_tempo_step_in_either_direction() {
 }
 
 #[test]
+fn a_slice_during_a_delay_that_crosses_a_tempo_step_keeps_one_hit() {
+    let mut p = Project { tempo: 120.0, play_cut_notes: true, ..Project::default() };
+    assert!(p.channels[2].settings.set("offset", 60.0));
+    p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 382, len: 4, key: 60, ..Note::default() }]);
+    let fast = (240.0 - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
+    p.automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, fast)], ..AutomationClip::default() });
+    let pattern = ClipSource::Pattern { index: 0 };
+    p.clips = vec![clip(0, 0, 768, pattern.clone()), clip(1, 384, 384, ClipSource::Automation { index: 0 })];
+    let hear = |p: &Project| {
+        let smf = file_of(p, 0, true, None, false, true, &mut Report::default());
+        let starts = smf.tracks.iter().flat_map(|track| track.notes.iter().map(|n| n.start)).collect::<Vec<_>>();
+        assert_eq!(starts, [403]);
+        loopcraft_audio::render_offline(Arc::new(p.clone()), Arc::new(loopcraft_audio::SampleBank::new()), 8192, loopcraft_audio::PlayMode::Song, 0.5)
+    };
+    let whole = hear(&p);
+    assert!(whole.peak() > 0.0);
+    // The old tempo puts the note-off at 397.52, but the delay actually runs
+    // past the cut. Two hits on the same frame would still have just one onset.
+    p.clips[0].len = 400;
+    p.clips.push(Clip { offset: 400, ..clip(0, 400, 368, pattern) });
+    assert!(hear(&p).channels == whole.channels, "the right piece must not double the hit");
+    p.clips[0].muted = true;
+    assert!(hear(&p).channels == whole.channels, "the right piece alone resumes the pending hit");
+}
+
+#[test]
 fn an_as_heard_song_keeps_late_notes_once_past_their_clip() {
     let mut p = Project { tempo: 140.0, ..Project::default() };
     assert!(p.channels[2].settings.set("offset", 60.0));
