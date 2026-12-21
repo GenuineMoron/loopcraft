@@ -1598,9 +1598,8 @@ pub(crate) fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn automation_points(s: &mut Session, p: &Value) -> Result<Value> {
     let points = points_of(p)?;
-    let span = AutomationSpan::before(s, "automation.points", p, need(p, "automation")? as usize);
+    // Replacing the whole curve can set a constant over the existing song span.
     automation_mut(s, p)?.points = points;
-    span.resize_placements(s.edit());
     Ok(Value::Null)
 }
 
@@ -1621,6 +1620,10 @@ impl AutomationSpan {
     }
 
     pub(crate) fn resize_placements(self, project: &mut Project) {
+        self.size_from_start(project, false);
+    }
+
+    fn size_from_start(self, project: &mut Project, keep_length: bool) {
         let Self { start, index, end, playable } = self;
         let Some(curve) = project.automation.get(index) else { return };
         let length = curve.playback_end();
@@ -1629,7 +1632,7 @@ impl AutomationSpan {
         }
         let Some(initial) = start.automation.get(index) else { return };
         let source = ClipSource::Automation { index };
-        let at_start = initial.end() == curve.end() && initial.playback_end() == length;
+        let at_start = keep_length || (initial.end() == curve.end() && initial.playback_end() == length);
         let playlists = std::iter::once((&start.markers, &start.clips)).chain(start.arrangements.iter().map(|a| (&a.markers, &a.clips)));
         for ((markers, original), clips) in playlists.zip(project.clip_lists()) {
             let bars = start.bars_for(markers);
@@ -1682,12 +1685,10 @@ fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => insert_point(points, tick, value),
     };
-    // Keep a horizontal drag with Slide off inside the old placement. Returning
-    // to the drag's starting tick must undo any earlier vertical resize too.
-    let original = span.start.automation.get(automation).is_some_and(|curve| curve.end() == auto.end());
-    if moving.is_none() || slide || original || old_end == auto.end() {
-        span.resize_placements(project);
-    }
+    // Judge the whole drag against its starting point. With Slide off, a
+    // horizontal move keeps the original length even after a vertical move.
+    let horizontal = span.start.automation.get(automation).is_some_and(|curve| curve.end() != auto.end());
+    span.size_from_start(project, moving.is_some() && !slide && horizontal);
     Ok(json!({"index": i}))
 }
 

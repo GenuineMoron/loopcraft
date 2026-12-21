@@ -299,19 +299,39 @@ impl AutomationClip {
     /// Where the extra step for a final jump begins in song time. It yields to
     /// other clips only beyond the placement's original one-bar minimum.
     pub fn tail_start(&self, project: &crate::Project, clip: &crate::Clip) -> Option<Tick> {
-        if clip.audio.automation_trimmed != Some(false) || clip.offset != 0 || clip.len <= self.end() || clip.len != self.playback_end() {
+        let end = clip.offset.saturating_add(clip.len);
+        if end <= self.end() || end - self.end() > crate::STEP {
             return None;
         }
-        let from = self.end().max(project.bar_len_at(clip.start));
-        (from < clip.len).then(|| clip.start.saturating_add(from))
+        // A slice keeps source ticks. A tempo edit can put a new point inside
+        // the step without moving the jump that gave the step its precedence.
+        let from = end.saturating_sub(crate::STEP);
+        // Look only at distinct ticks in the last step, even on a dense curve.
+        let mut index = self.points.partition_point(|p| p.tick < from);
+        let jump = loop {
+            let tick = self.points.get(index)?.tick;
+            if self.jumps_at(tick) {
+                break tick;
+            }
+            index = self.points.partition_point(|p| p.tick <= tick);
+        };
+        let origin = clip.start.saturating_sub(clip.offset);
+        let tail = jump.max(project.bar_len_at(origin));
+        (tail < end).then(|| clip.start.saturating_add(tail.saturating_sub(clip.offset)))
     }
 
     /// A placement excludes its end tick. Give a level reached only at the last point
     /// a step to play. At a shared tick the curve arrives at the first point and leaves
     /// at the last, even when the stretch leading up to them is a straight line.
     pub fn playback_end(&self) -> Tick {
-        let Some(last) = self.points.last() else { return 0 };
-        let first = self.points.partition_point(|p| p.tick < last.tick);
+        let end = self.end();
+        if self.jumps_at(end) { end.saturating_add(crate::STEP).min(crate::MAX_TICK) } else { end }
+    }
+
+    fn jumps_at(&self, tick: Tick) -> bool {
+        let after = self.points.partition_point(|p| p.tick <= tick);
+        let Some(last) = after.checked_sub(1).and_then(|i| self.points.get(i)) else { return false };
+        let first = self.points.partition_point(|p| p.tick < tick);
         let before = first.checked_sub(1).and_then(|i| self.points.get(i));
         let first_level = self.points.get(first).map_or(last.value, |p| p.value);
         let arrival = match before {
@@ -322,7 +342,7 @@ impl AutomationClip {
             }
             _ => first_level,
         };
-        if arrival != last.value { last.tick.saturating_add(crate::STEP).min(crate::MAX_TICK) } else { last.tick }
+        arrival != last.value
     }
 }
 

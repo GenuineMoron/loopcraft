@@ -3117,7 +3117,7 @@ fn automation_of(project: &Project, pos: f64, of: impl Fn(&Target) -> bool + Cop
             }
             let auto = project.automation.get(index).filter(|auto| of(&auto.target))?;
             let local = pos - start + f64::from(clip.offset);
-            let tail = local >= f64::from(auto.end()) && auto.tail_start(project, clip).is_some_and(|at| pos >= f64::from(at));
+            let tail = pos >= f64::from(clip.end().saturating_sub(STEP)) && auto.tail_start(project, clip).is_some_and(|at| pos >= f64::from(at));
             if tails != tail || !project.track_audible(clip.track) {
                 return None;
             }

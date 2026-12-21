@@ -1060,6 +1060,57 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_inside_the_last_step_keeps_the_next_tempo_on_time() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [760, 0.8]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 0.5], [384, 0.5]]}));
+        run(&mut s, "playlist.addClip", json!({"automation": 1, "start": 776}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        let before = s.project.clone();
+        plays_level(&s, 776, 0.5);
+        let out = run(&mut s, "playlist.tempoChange", json!({"tick": 768, "bpm": 90}));
+        assert_eq!(out["bpm"].as_f64().map(f64::round), Some(90.0));
+        plays_level(&s, 776, 0.5);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn slicing_before_or_inside_a_jump_keeps_the_handover() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [768, 0.8]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 0.5], [384, 0.5]]}));
+        run(&mut s, "playlist.addClip", json!({"automation": 1, "start": 768}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        for tick in [384, 768, 776] {
+            run(&mut s, "playlist.sliceClip", json!({"clip": 1, "tick": tick}));
+            plays_level(&s, 770, 0.5);
+            plays_level(&s, 780, 0.5);
+            run(&mut s, "edit.undo", json!({}));
+        }
+    }
+
+    #[test]
+    fn a_mixed_drag_with_slide_off_keeps_the_same_length_as_a_direct_move() {
+        for vertical in [false, true] {
+            let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [768, 0.2]]));
+            run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+            run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+            let drag = |s: &mut Session, tick| {
+                run(s, "automation.point", json!({"automation": 0, "index": 1, "tick": tick, "value": 0.8, "slide": false, "drag": "left"}))
+            };
+            if vertical {
+                drag(&mut s, 768);
+                assert_eq!(s.project.clips[0].len, 792);
+            }
+            drag(&mut s, 720);
+            assert_eq!(s.project.clips[0].len, 768);
+            plays_level(&s, 744, 0.8);
+            assert_eq!(loopcraft_audio::tempo_at(&s.project, 780.0), s.project.tempo);
+        }
+    }
+
+    #[test]
     fn a_tempo_change_inside_the_last_step_stays_audible() {
         let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [760, 0.8]]));
         run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
