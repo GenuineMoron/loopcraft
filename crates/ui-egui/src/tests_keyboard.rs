@@ -765,3 +765,36 @@ fn alt_s_solos_the_selected_mixer_track_with_its_routing() {
     press(&mut rig, Modifiers::ALT, Key::S);
     assert!(rig.app().session.project.mixer.iter().all(|track| !track.solo));
 }
+
+#[test]
+fn playlist_arrow_keys_keep_the_whole_cursor_cell_in_view() {
+    let mut rig = rig();
+    rig.set_size(egui::vec2(1024.0, 560.0));
+    rig.frames(3);
+    // Two bars fit horizontally. The destination is inside the song view's extent.
+    let width = rig.rect("playlist.grid").width();
+    rig.h.state_mut().playlist.view.points_per_second = f64::from(width) / crate::grid::tick(768.0).seconds();
+    rig.send("ui.focus", json!({"id": "playlist.tracks"}));
+    let first = rig.rect("playlist.track0");
+    let before = rig.app().session.project.clone();
+    for _ in 0..12 {
+        press(&mut rig, Modifiers::NONE, Key::ArrowDown);
+    }
+    for _ in 0..4 {
+        press(&mut rig, Modifiers::COMMAND, Key::ArrowRight);
+    }
+    assert_eq!(at(&rig), "playlist.tracks");
+    let list = &rig.app().playlist;
+    let (tick, track) = list.cursor;
+    assert_eq!((tick, track), (crate::grid::tick(1536.0), TrackId(12)));
+    assert_eq!(rig.app().session.project, before);
+    let grid = rig.rect("playlist.grid");
+    let left = list.view.x_of(tick, grid.left());
+    let right = list.view.x_of(tick + crate::grid::tick(96.0), grid.left());
+    // The docked scrollbar covers the last part of the grid. AX clips partially visible rows.
+    let row = rig.has("playlist.track12").then(|| rig.rect("playlist.track12"));
+    assert!(
+        row.is_some_and(|r| r.height() >= first.height() - 0.5 && left >= grid.left() - 0.5 && right <= r.right() + 0.5),
+        "cursor cell x={left}..{right}, row={row:?}, grid={grid:?}, first row={first:?}"
+    );
+}

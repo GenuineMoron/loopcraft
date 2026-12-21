@@ -12,10 +12,10 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use craft::behavior::geometry::SnapSuspend;
-use craft::behavior::{ColumnWidth, GestureId, ScrollPos};
+use craft::behavior::{ColumnWidth, DisplayOrder, GestureId, ScrollPos};
 use craft::keymap::Mods;
 use craft::time::{Tick, TimeRange};
-use craft::timeline::ui::stack::{LANE, Tracks};
+use craft::timeline::ui::stack::{LANE, TrackSizes, Tracks};
 use craft::timeline::ui::{
     AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, DropPreview, FadeSnap, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerLook, RulerSpan,
     SweepSnap, SwitchFaces, TimeBand, TimeBandLook, TimeKeys, TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView,
@@ -31,6 +31,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuRow, menu_rows};
 use craft::ui::runtime::commands::{CommandScope, CommandState, EditCommands};
 use craft::ui::runtime::env::{Env, with_env};
+use craft::ui::style::{ScrollBarKind, StyleCx};
 use egui::{Pos2, Rect, Response, Ui, Vec2};
 use loopcraft_engine::{Held, prefs};
 use loopcraft_project::{Channel, ClipSource, MAX_TICK, Project};
@@ -808,6 +809,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     );
     (app.playlist.view, app.playlist.cursor, app.playlist.track_scroll) = (view, cursor, scroll);
 
+    let grid = stack_out.as_ref().and_then(|out| {
+        let row = out.shown.first()?;
+        let lane = row.cells.iter().find(|(column, _)| *column == LANE)?.1;
+        Some(out.response.rect.with_min_x(lane.left()).with_max_x(lane.right().min(out.response.rect.right())))
+    });
     let hovered = stack_out.as_ref().and_then(|out| out.hovered).filter(|key| TrackGroup::find(&groups, *key).is_none()).map(|track| track.0 as usize);
     let stack_response = stack_out.as_ref().map(|out| out.response.clone());
     if let Some(out) = stack_out {
@@ -828,6 +834,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     for command in fired {
         run(app, &project, command, hovered, &*divisions);
+    }
+    if app.playlist.cursor != cursor_before
+        && let Some(grid) = grid
+    {
+        reveal_cell(&mut app.playlist, ui, grid, &*divisions, &Tracks::new(&infos).groups(&groups));
     }
     if let (Some(drop), Some((track, start, linked))) = (dropped, landing.get())
         && let Some((command, params)) = linked.map_or_else(|| drop.payload.on_playlist(track, start), |insert| drop.payload.on_mixer(insert))
@@ -877,6 +888,33 @@ fn lane_events(
             _ => {}
         }
     }
+}
+
+/// Follow keyboard navigation just far enough to show the whole cell. Use the stack's
+/// display order and sizes so folded groups and variable track heights count as drawn.
+fn reveal_cell(list: &mut View, ui: &Ui, grid: Rect, divisions: &dyn TimeDivisions, rows: &Tracks<'_>) {
+    if !grid.is_positive() {
+        return;
+    }
+    // Cell layout extends under the docked scrollbar. Leave the bar clear.
+    let env = Env::of(ui);
+    let bar = StyleCx::of_env(ui.ctx(), &env).scroll_bar_of(ScrollBarKind::Docked);
+    let (tick, track) = list.cursor;
+    let span = list.view.time_at((grid.width() - bar.thickness).max(0.0), 0.0) - list.view.start;
+    let end = tick + divisions.cell_at(tick).duration;
+    list.view.start = list.view.start.max(end - span).min(tick).max(Tick::ZERO);
+    let sizes = TrackSizes::of(&env.tokens);
+    let mut top = 0.0;
+    for i in 0..rows.len() {
+        let key = rows.key(i);
+        let height = rows.tracks.get(key.0 as usize).filter(|row| row.id == key).map_or(sizes.least, |row| sizes.height_of(row));
+        if key == track {
+            list.track_scroll.y = list.track_scroll.y.max(f64::from(top + height - grid.height())).min(f64::from(top));
+            break;
+        }
+        top += height;
+    }
+    ui.ctx().request_repaint();
 }
 
 /// The cell cursor moved from `before` by a key: with Shift it selects the clips between where the
