@@ -510,6 +510,7 @@ fn scale(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn flip(s: &mut Session, p: &Value) -> Result<Value> {
     let (clip, picked, _) = picked(s, p)?;
+    let before = AutomationSpan::before(s, "automation.flip", p, clip);
     let points = points_mut(s, clip)?;
     match text(p, "axis").unwrap_or("vertical") {
         "vertical" => each(points, &picked, |pt| pt.value = 1.0 - pt.value.clamp(0.0, 1.0)),
@@ -534,11 +535,13 @@ fn flip(s: &mut Session, p: &Value) -> Result<Value> {
         }
         other => return Err(Error::BadParam(format!("'axis' is vertical or horizontal, not '{other}'"))),
     }
+    before.resize_placements(s.edit());
     Ok(json!({"points": picked.len()}))
 }
 
 fn simplify(s: &mut Session, p: &Value) -> Result<Value> {
     let (clip, picked, _) = picked(s, p)?;
+    let span = AutomationSpan::before(s, "automation.simplify", p, clip);
     let tolerance = num(p, "tolerance").map_or(s.view.automation.tolerance, |t| t as f32).clamp(0.0, 1.0);
     let points = points_mut(s, clip)?;
     let (Some(lo), Some(hi)) = (picked.first().copied(), picked.last().copied()) else { return Ok(json!({"removed": 0, "points": 0})) };
@@ -546,6 +549,7 @@ fn simplify(s: &mut Session, p: &Value) -> Result<Value> {
     let mut at = 0..;
     points.retain(|_| at.next().is_none_or(|i| i < lo || keep.get(i - lo) != Some(&false)));
     let left = points.len();
+    span.resize_placements(s.edit());
     select(s, clip, Vec::new());
     Ok(json!({"removed": before - left, "points": left}))
 }
@@ -555,8 +559,10 @@ fn remove_points(s: &mut Session, p: &Value) -> Result<Value> {
     if !named {
         return Err(Error::BadParam("no points are selected: name them with 'index' or 'indexes'".into()));
     }
+    let span = AutomationSpan::before(s, "automation.removePoints", p, clip);
     let mut at = 0..;
     points_mut(s, clip)?.retain(|_| at.next().is_none_or(|i| picked.binary_search(&i).is_err()));
+    span.resize_placements(s.edit());
     select(s, clip, Vec::new());
     Ok(json!({"removed": picked.len()}))
 }
@@ -1051,6 +1057,50 @@ mod tests {
         plays_level(&s, 960, 0.8);
         run(&mut s, "edit.undo", json!({}));
         assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn a_tempo_change_inside_the_last_step_stays_audible() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [760, 0.8]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        let before = s.project.clone();
+        assert_eq!(before.clips[0].len, 784);
+        let out = run(&mut s, "playlist.tempoChange", json!({"tick": 768, "bpm": 90}));
+        assert_eq!(out["bpm"].as_f64().map(f64::round), Some(90.0));
+        plays_level(&s, 768, s.project.automation[0].points[2].value);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn deleting_the_final_jump_does_not_cover_the_next_clip() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [768, 0.8]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 0.5], [384, 0.5]]}));
+        run(&mut s, "playlist.addClip", json!({"automation": 1, "start": 768}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        let before = s.project.clone();
+        for command in ["automation.removePoint", "automation.removePoints"] {
+            run(&mut s, command, json!({"automation": 0, "index": 1}));
+            assert_eq!(s.project.clips[1].len, 384);
+            plays_level(&s, 780, 0.5);
+            run(&mut s, "edit.undo", json!({}));
+            assert_eq!(s.project, before);
+        }
+    }
+
+    #[test]
+    fn returning_a_mixed_drag_to_its_start_leaves_no_edit() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [768, 0.2]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        let (before, history) = (s.project.clone(), s.history());
+        for (tick, value) in [(768, 0.8), (792, 0.8), (768, 0.2)] {
+            run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": tick, "value": value, "slide": false, "drag": "back"}));
+        }
+        assert_eq!(s.project, before);
+        assert_eq!(s.history(), history);
     }
 
     #[test]

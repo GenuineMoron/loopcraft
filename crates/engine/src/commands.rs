@@ -1598,7 +1598,9 @@ pub(crate) fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn automation_points(s: &mut Session, p: &Value) -> Result<Value> {
     let points = points_of(p)?;
+    let span = AutomationSpan::before(s, "automation.points", p, need(p, "automation")? as usize);
     automation_mut(s, p)?.points = points;
+    span.resize_placements(s.edit());
     Ok(Value::Null)
 }
 
@@ -1640,7 +1642,16 @@ impl AutomationSpan {
     }
 }
 
-pub(crate) fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
+/// Insert after any other points on this tick. The tempo lane always inserts
+/// inside an existing placement, whereas Draw can also extend the curve.
+pub(crate) fn insert_point(points: &mut Vec<AutoPoint>, tick: u32, value: f32) -> usize {
+    let tick = tick.min(MAX_TICK);
+    let at = points.partition_point(|n| n.tick <= tick);
+    points.insert(at, AutoPoint::at(tick, value.clamp(0.0, 1.0)));
+    at
+}
+
+fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
     let (tick, value) = (need(p, "tick")?.clamp(0.0, f64::from(MAX_TICK)) as u32, (need(p, "value")? as f32).clamp(0.0, 1.0));
     let slide = flag(p, "slide").unwrap_or(s.view.automation.slide);
     let automation = need(p, "automation")? as usize;
@@ -1669,15 +1680,12 @@ pub(crate) fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
             }
             i
         }
-        None => {
-            let at = points.iter().position(|n| n.tick > tick).unwrap_or(points.len());
-            points.insert(at, AutoPoint::at(tick, value));
-            at
-        }
+        None => insert_point(points, tick, value),
     };
-    // Draw can append a point or change the last jump without sliding any point.
-    // Only a horizontal drag with Slide off keeps the placement at its old length.
-    if moving.is_none() || slide || old_end == auto.end() {
+    // Keep a horizontal drag with Slide off inside the old placement. Returning
+    // to the drag's starting tick must undo any earlier vertical resize too.
+    let original = span.start.automation.get(automation).is_some_and(|curve| curve.end() == auto.end());
+    if moving.is_none() || slide || original || old_end == auto.end() {
         span.resize_placements(project);
     }
     Ok(json!({"index": i}))
@@ -1685,11 +1693,13 @@ pub(crate) fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn automation_remove_point(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "index")? as usize;
+    let span = AutomationSpan::before(s, "automation.removePoint", p, need(p, "automation")? as usize);
     let points = &mut automation_mut(s, p)?.points;
     if i >= points.len() {
         return Err(missing("point", i));
     }
     points.remove(i);
+    span.resize_placements(s.edit());
     Ok(Value::Null)
 }
 
