@@ -1009,7 +1009,8 @@ fn place_marker(project: &mut Project, mut marker: Marker, p: &Value) -> Result<
     project.markers.push(marker);
     project.markers.sort_by_key(|m| m.tick);
     project.settle_signatures();
-    Ok(project.markers.iter().position(|m| m.tick == at && (!signature || m.kind == MarkerKind::Signature)))
+    // The sorts are stable, so the marker pushed last is the last one on its tick.
+    Ok(project.markers.iter().rposition(|m| m.tick == at && (!signature || m.kind == MarkerKind::Signature)))
 }
 
 fn marker_add(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2550,6 +2551,18 @@ mod tests {
         }
         run(&mut s, "playlist.markTime", json!({"start": 0.0, "end": MAX_TICK}));
         assert_eq!(s.project.markers.iter().map(|m| m.tick).collect::<Vec<_>>(), [0, MAX_TICK]);
+    }
+
+    #[test]
+    fn a_marker_set_or_added_onto_another_answers_with_itself() {
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "A"}));
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "B"}));
+        assert_eq!(run(&mut s, "marker.set", json!({"marker": 0, "tick": 768}))["marker"], 1);
+        assert_eq!(run(&mut s, "marker.set", json!({"marker": 1, "tick": 960}))["marker"], 1);
+        assert_eq!(s.project.markers.iter().map(|m| (m.tick, m.name.as_str())).collect::<Vec<_>>(), [(768, "B"), (960, "A")]);
+        assert_eq!(run(&mut s, "marker.add", json!({"tick": 768, "name": "C"}))["marker"], 1);
+        assert_eq!(s.project.markers[1].name, "C");
     }
 
     #[test]
