@@ -184,12 +184,12 @@ pub(crate) const TOOLS: &[Tool] = &[
             ("keep_length", "Keep length", Input::Switch),
         ],
     },
-    // The playlist picker's: on the patterns picked there.
+    // The playlist picker's: on the patterns picked there, by as much as `pattern.transpose` takes.
     Tool {
         id: "transposePatterns",
         label: "Transpose patterns",
         command: "pattern.transpose",
-        fields: &[("patterns", "", Input::Fixed), ("semitones", "Semitones", Input::Number(-48.0, 48.0, 0.0, 1.0))],
+        fields: &[("patterns", "", Input::Fixed), ("semitones", "Semitones", Input::Number(-127.0, 127.0, 0.0, 1.0))],
     },
     Tool { id: "fitBars", label: "Fit to bars", command: "playlist.clipProps", fields: &[CLIP, ("bars", "Bars", Input::Number(1.0, 64.0, 1.0, 1.0))] },
     Tool {

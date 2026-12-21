@@ -2424,6 +2424,24 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A typed amount goes through whole, as far as the command takes it: five octaves either way.
+    #[test]
+    fn the_picker_transposes_by_a_typed_amount_beyond_four_octaves() {
+        for (key, typed, to) in [(36, "60", 96), (96, "-60", 36)] {
+            let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+            rig.run("note.add", json!({"pattern": 0, "channel": 0, "start": 0, "key": key}));
+            rig.send("ui.click", json!({"id": "playlist.pattern0", "button": "secondary"}));
+            rig.click("playlist.pattern0.menu.transpose");
+            rig.click("piano.dialog.semitones");
+            rig.key("Backspace");
+            rig.text(typed);
+            // Enter takes the typed value and applies the dialog.
+            rig.key("Enter");
+            assert!(rig.app().session.view.piano.dialog.is_none());
+            assert_eq!(rig.app().session.project.patterns[0].notes.values().flatten().next().map(|n| n.key), Some(to), "{typed}");
+        }
+    }
+
     #[test]
     fn the_picker_honors_ctrl_on_a_quick_second_click() {
         let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 240.0);
@@ -2477,7 +2495,8 @@ mod tests {
 
     #[test]
     fn moving_identical_patterns_and_stepping_history_release_picker_targets() {
-        for command in ["pattern.moveDown", "edit.undo", "edit.redo"] {
+        // `pattern.move` is a drag in the pattern list: the first Bass below the second.
+        for command in ["pattern.moveDown", "pattern.move", "edit.undo", "edit.redo"] {
             let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
             for (i, name, key) in [(1, "Bass", 36), (2, "Bass", 36), (3, "Lead", 72)] {
                 rig.run("pattern.add", json!({"name": name}));
@@ -2485,7 +2504,7 @@ mod tests {
                 rig.run("playlist.addClip", json!({"pattern": i, "start": i * 384}));
             }
             assert_eq!(rig.app().session.project.patterns[1], rig.app().session.project.patterns[2]);
-            if command != "pattern.moveDown" {
+            if command.starts_with("edit.") {
                 rig.run("pattern.moveDown", json!({"pattern": 1}));
             }
             if command == "edit.redo" {
@@ -2495,7 +2514,7 @@ mod tests {
             rig.click(&format!("playlist.pattern{bass}"));
             rig.send("ui.click", json!({"id": "playlist.pattern3", "ctrl": true}));
             assert_eq!(rig.app().session.view.arrange.pattern_picks, Some(vec![bass, 3]));
-            rig.run(command, json!({"pattern": 1}));
+            rig.run(command, json!({"pattern": 1, "to": 2}));
             rig.send("ui.click", json!({"id": "playlist.pattern3", "button": "secondary"}));
             rig.click("playlist.pattern3.menu.transpose");
             rig.click("piano.dialog.semitones.more");
