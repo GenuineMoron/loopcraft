@@ -86,10 +86,10 @@ pub fn start(ch: &Channel, start: Tick, swing: f64, ms: f64) -> f64 {
     (f64::from(start) + swung + f64::from(s.offset()) * ms).max(0.0)
 }
 
-/// The tick that picks the clip or lap a note belongs to. An early note still plays where it
-/// sounds, but a delay can ring out past the end of the piece the note was written in.
-pub fn placement_tick(written: Tick, onset: f64) -> f64 {
-    f64::from(written).min(onset)
+/// Swing and early notes belong where they sound. A positive channel delay can
+/// ring out past the end of the piece the note was written in.
+pub fn placement_tick(ch: &Channel, written: Tick, onset: f64) -> f64 {
+    if ch.settings.offset() > 0.0 { f64::from(written).min(onset) } else { onset }
 }
 
 /// The written starts a note of `ch` can have to play in `[a, b)` ticks or ring out past `b`: a

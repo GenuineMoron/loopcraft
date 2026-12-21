@@ -1881,7 +1881,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                 } else {
                     f64::from(n.start)
                 };
-                let tick = channel::placement_tick(n.start, at);
+                let tick = channel::placement_tick(live, n.start, at);
                 let cut = tick < f64::from(from);
                 if tick >= f64::from(to) || (cut && (!resume || !sounds(&n))) {
                     continue;

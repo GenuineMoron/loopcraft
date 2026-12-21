@@ -2025,6 +2025,29 @@ fn a_tempo_drop_cannot_sort_a_resumed_pulse_ahead_of_its_original() {
 }
 
 #[test]
+fn a_swung_hit_belongs_to_the_slice_where_it_sounds() {
+    let mut p = Project { tempo: 140.0, swing: 1.0, ..Project::default() };
+    p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 360, len: 12, key: 60, ..Note::default() }]);
+    let pattern = ClipSource::Pattern { index: 0 };
+    let hear = |p: &Project| {
+        let smf = file_of(p, 0, true, None, false, true, &mut Report::default());
+        let starts = smf.tracks.iter().flat_map(|track| track.notes.iter().map(|n| n.start)).collect::<Vec<_>>();
+        assert_eq!(starts, [368]);
+        loopcraft_audio::render_offline(Arc::new(p.clone()), Arc::new(loopcraft_audio::SampleBank::new()), 14336, loopcraft_audio::PlayMode::Song, 0.5)
+    };
+    p.clips.push(clip(0, 0, 480, pattern.clone()));
+    let whole = hear(&p);
+    assert!(whole.peak() > 0.0);
+    for resume in [false, true] {
+        p.play_cut_notes = resume;
+        p.clips = vec![Clip { offset: 364, ..clip(0, 364, 116, pattern.clone()) }];
+        assert!(hear(&p).channels == whole.channels);
+        p.clips.push(clip(0, 0, 364, pattern.clone()));
+        assert!(hear(&p).channels == whole.channels);
+    }
+}
+
+#[test]
 fn an_as_heard_song_keeps_late_notes_once_past_their_clip() {
     let mut p = Project { tempo: 140.0, ..Project::default() };
     assert!(p.channels[2].settings.set("offset", 60.0));
