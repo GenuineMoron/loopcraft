@@ -12,6 +12,17 @@ use loopcraft_project::{EffectSlot, Hosted as Entry, Note as Placed, Plugin};
 /// The stand-in instrument: the keys it holds, each with its level.
 struct Held(Vec<(u8, f32)>);
 
+/// One pulse per note-on, adding simultaneous starts so duplicates are audible.
+struct Pulse;
+
+impl Hosted for Pulse {
+    fn process(&mut self, notes: &[Note], _transport: &Transport, l: &mut [f32], _r: &mut [f32]) {
+        for n in notes.iter().filter(|n| n.touch == Touch::Key && n.vel > 0.0) {
+            l[n.at as usize] += 0.25;
+        }
+    }
+}
+
 impl Hosted for Held {
     fn process(&mut self, notes: &[Note], _transport: &Transport, l: &mut [f32], r: &mut [f32]) {
         let mut next = notes.iter().peekable();
@@ -171,6 +182,7 @@ impl Loader for Stand {
         }
         match entry.id.as_str() {
             "held" => Ok(Box::new(Held(Vec::new()))),
+            "pulse" => Ok(Box::new(Pulse)),
             "half" => Ok(Box::new(Half)),
             "touched" => Ok(Box::new(Touched)),
             "clock" => Ok(Box::new(Clock(entry.uid, rate))),
@@ -210,6 +222,25 @@ fn a_hosted_instrument_starts_and_ends_each_note_at_its_frame() {
     assert!((left[2000] - master).abs() < 1e-4, "on from its first frame: {}", left[2000]);
     assert!((left[2999] - master).abs() < 1e-4);
     assert_eq!(left[3000], 0.0, "off from the frame it ends");
+}
+
+#[test]
+fn a_hosted_note_delayed_into_the_tail_survives_the_silent_blocks_before_it() {
+    let mut p = project();
+    p.channels[0].plugin = Plugin::of_hosted(entry("pulse", 145), true);
+    assert!(p.channels[0].settings.set("offset", 100.0));
+    p.patterns[0].notes.insert(p.channels[0].id, vec![Placed { start: 383, len: 1, vel: 1.0, ..Placed::default() }]);
+    p.clips.push(Clip { track: 0, start: 0, len: 384, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() });
+    let p = Arc::new(p);
+    let bank = Arc::new(SampleBank::new());
+    for out in [render_offline(p.clone(), bank.clone(), 48000, PlayMode::Song, 0.25), render_span(p, bank, 48000, PlayMode::Song, Some((0, 384)), 0.25).0] {
+        // The last tick is 250 frames before the bar line. Shift adds 4800.
+        let hits = out.channels[0].iter().enumerate().filter(|(_, s)| s.abs() > 1e-4).collect::<Vec<_>>();
+        assert_eq!(hits.len(), 1);
+        let (frame, level) = hits[0];
+        assert!(frame.abs_diff(96000 + 4550) <= 1, "note-on at {frame}");
+        assert!((*level - 0.25).abs() < 1e-4, "one note-on, even at the same frame");
+    }
 }
 
 #[test]
@@ -763,6 +794,35 @@ fn a_tempo_map_of_a_dense_curve_is_made_in_a_moment() {
     let map = TempoMap::of(&p);
     assert!(started.elapsed().as_secs_f64() < 5.0, "took {:?}", started.elapsed());
     assert!(map.secs(&p, 800_000.0) > 0.0);
+}
+
+#[test]
+fn staging_updates_the_tempo_map_when_a_longer_bar_changes_the_overlap() {
+    use loopcraft_project::{AutoPoint, AutomationClip, CurveMode};
+    let mut p = Project::default();
+    let hold = AutoPoint { mode: CurveMode::Hold, ..AutoPoint::at(0, 0.2) };
+    for (start, len, points) in [(384, 384, vec![AutoPoint::at(0, 0.5)]), (0, 408, vec![hold, AutoPoint::at(384, 0.8)])] {
+        let index = p.automation.len();
+        p.automation.push(AutomationClip { target: Target::Tempo, points, ..AutomationClip::default() });
+        p.clips.push(Clip {
+            track: index,
+            start,
+            len,
+            offset: 0,
+            source: ClipSource::Automation { index },
+            muted: false,
+            group: 0,
+            audio: loopcraft_project::AudioProps { automation_trimmed: Some(false), automation_tail: (start == 0).then_some((384, 384)), ..Default::default() },
+        });
+    }
+    let bank = Arc::new(SampleBank::new());
+    let mut staged = Renderer::new(Arc::new(p.clone()), bank.clone(), 8000.0);
+    assert_eq!(tempo_at(&p, 384.0), Target::tempo(0.5));
+    p.beats_per_bar = 5;
+    assert_eq!(tempo_at(&p, 384.0), Target::tempo(0.8));
+    staged.set_project(Arc::new(p.clone()));
+    let fresh = Renderer::new(Arc::new(p.clone()), bank, 8000.0);
+    assert_eq!(staged.tempos.secs(&p, 408.0), fresh.tempos.secs(&p, 408.0));
 }
 
 #[test]

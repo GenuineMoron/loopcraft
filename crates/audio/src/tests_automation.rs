@@ -3,7 +3,7 @@
 
 use super::*;
 use loopcraft_project::{
-    AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, CurveMode, EffectSlot, Lfo, LfoShape, Note, Plugin, PluginKind, STEP, Send,
+    AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, CurveMode, EffectSlot, Lfo, LfoShape, Note, Plugin, PluginKind, STEP, Send, sampler,
 };
 
 const SR: u32 = 24000;
@@ -89,6 +89,84 @@ fn fractional_steps_and_placement_ends_follow_the_song_clock() {
         assert!(body.abs_diff(duration) <= 1, "{mode:?}: body {body}, expected {duration}");
         let first = audio.channels[0].iter().position(|s| s.abs() > 1e-6).unwrap();
         assert!(first.abs_diff(onset) <= 2, "{mode:?}: onset {first}, expected {onset}");
+    }
+}
+
+/// Renders a note at `note` and the span to `end` at 48 kHz, and checks both against the song clock.
+fn renders_on_the_song_clock(mut p: Project, note: u32, end: u32) {
+    p.clips.push(clip(1, 0, end, ClipSource::Pattern { index: 0 }));
+    p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: note, ..Note::default() }]);
+    let expected = |tick| (48000.0 * song_secs(&p, f64::from(tick))).round() as usize;
+    let (duration, onset) = (expected(end), expected(note));
+    let (audio, body) = render_span(Arc::new(p), Arc::new(SampleBank::new()), 48000, PlayMode::Song, Some((0, end)), 0.0);
+    assert!(body.abs_diff(duration) <= 1, "body {body}, expected {duration}");
+    let first = audio.channels[0].iter().position(|s| s.abs() > 1e-6).unwrap();
+    assert!(first.abs_diff(onset) <= 2, "onset {first}, expected {onset}");
+}
+
+#[test]
+fn a_trimmed_placement_plays_the_new_tempo_from_a_fractional_step() {
+    let mut p = Project::default();
+    let points = vec![AutoPoint { mode: CurveMode::ReversedPulse, steps: 3, ..AutoPoint::at(96, 1.0) }, AutoPoint::at(97, 0.0)];
+    p.automation.push(AutomationClip { target: Target::Tempo, points, ..AutomationClip::default() });
+    let mut placed = clip(0, 0, 1, ClipSource::Automation { index: 0 });
+    placed.offset = 96;
+    p.clips.push(placed);
+    // Just past the transition at 5/6, the tempo is the one the curve names after it.
+    let after = (5.0f64 / 6.0).next_up().next_up();
+    assert_eq!(tempo_after(&p, after), tempo_after(&p, 0.9));
+    renders_on_the_song_clock(p, 1, 3);
+}
+
+#[test]
+fn a_placement_switches_tempo_where_it_starts_before_its_first_point() {
+    let mut p = Project { tempo: 130.0, ..Project::default() };
+    let (sixty, fast) = (50.0 / 512.0, 170.0 / 512.0);
+    let points = vec![AutoPoint { mode: CurveMode::ReversedHold, ..AutoPoint::at(24, sixty) }, AutoPoint::at(48, fast)];
+    p.automation.push(AutomationClip { target: Target::Tempo, points, ..AutomationClip::default() });
+    p.clips.push(clip(0, 24, 48, ClipSource::Automation { index: 0 }));
+    assert_eq!(tempo_after(&p, 24.0), 60.0);
+    renders_on_the_song_clock(p, 25, 30);
+}
+
+#[test]
+fn the_song_clock_lets_a_placement_take_over_the_step_added_after_a_final_jump() {
+    let mut p = Project::default();
+    for bpm in [60.0f32, 180.0] {
+        p.automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, (bpm - 10.0) / 512.0)], ..AutomationClip::default() });
+    }
+    // Listed first, the 60 BPM clip still wins inside the added step of the later one (from 390).
+    p.clips.push(clip(0, 396, 104, ClipSource::Automation { index: 0 }));
+    let mut tailed = clip(1, 0, 408, ClipSource::Automation { index: 1 });
+    tailed.audio.automation_tail = Some((384, 390));
+    p.clips.push(tailed);
+    for (tick, bpm) in [(392.0, 180.0), (396.0, 60.0), (400.0, 60.0)] {
+        assert_eq!((tempo_after(&p, tick), tempo_at(&p, tick)), (bpm, bpm), "tick {tick}");
+    }
+    let expected = (396.0 / 180.0 + 14.0 / 60.0) * 60.0 / f64::from(PPQ);
+    assert!((song_secs(&p, 410.0) - expected).abs() < 1e-9);
+    assert!((TempoMap::of(&p).secs(&p, 410.0) - expected).abs() < 1e-9);
+}
+
+#[test]
+fn a_tempo_synced_audio_clip_follows_a_stepped_tempo_within_a_knot() {
+    let mut p = Project::default();
+    let mut plugin = Plugin { sample: "tone".into(), ..Plugin::new(PluginKind::Sampler) };
+    assert!(plugin.set(sampler::STRETCH, 1.0) && plugin.set(sampler::TEMPO, 120.0));
+    let ch = p.add_channel(Channel { plugin, volume: 1.0, ..Channel::default() }).unwrap();
+    let id = p.channels[ch].id;
+    // Six ticks at 180 BPM, then six at 60, inside the first twelve-tick stretch of the clip.
+    let points = vec![AutoPoint { mode: CurveMode::ReversedPulse, steps: 2, ..AutoPoint::at(0, 170.0 / 512.0) }, AutoPoint::at(24, 50.0 / 512.0)];
+    p.automation.push(AutomationClip { target: Target::Tempo, points, ..AutomationClip::default() });
+    p.clips.push(clip(1, 0, 24, ClipSource::Automation { index: 0 }));
+    let audio = clip(0, 0, 48, ClipSource::Audio { channel: id });
+    p.clips.push(audio.clone());
+    let mut bank = SampleBank::new();
+    bank.insert("tone".into(), Arc::new(AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 16000]] }));
+    let made = stretch::Stretched::build(&p, &bank, &stretch::Stretched::default());
+    for tick in [6.0, 12.0, 18.0, 24.0] {
+        let (_, secs) = made.clip(id, &audio, tick).unwrap();
+        assert!((secs - song_secs(&p, tick)).abs() < 1e-9, "tick {tick}: {secs} against {}", song_secs(&p, tick));
     }
 }
 

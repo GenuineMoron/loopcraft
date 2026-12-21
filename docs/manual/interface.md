@@ -22,7 +22,7 @@ Top row:
   applies only to the current session. Turn it off to hear the take at full speed.
 - **Metronome** (<kbd>Ctrl</kbd>+<kbd>M</kbd>), **Start on input**, **Recording precount**,
   **Blend recorded notes** and **Loop record** (lit means on), then **Stop sound**
-  (<kbd>Ctrl</kbd>+<kbd>H</kbd>), which silences everything that is ringing.
+  (<kbd>Ctrl</kbd>+<kbd>H</kbd>), which silences everything that is ringing. Right-click **Metronome** to choose its sound.
 - **Song position** in bars, steps and ticks.
 - The output monitor: a scope of the output, the master's peaks, and the engine's load: a bar and
   the share of its time the audio thread takes, a graph of the last 15 seconds of it (turning red
@@ -192,8 +192,8 @@ The Options menu opens the settings window on one of five tabs.
 | Tab | What is there |
 |---|---|
 | Audio | Output device, input device, buffer size, sample rate, **Test tone**, **Rescan devices** |
-| MIDI | Input ports to listen to, the output port, **Rescan devices** |
-| General | Interface scale, how often the recovery copy is written, tempo of new projects, typing keyboard, metronome, reopen the last project on start, show the welcome window on start, **High contrast**, **Reduce motion** (interface scale, high contrast and reduce motion can each follow the system: see [Seeing](#seeing)) |
+| MIDI | Input ports to listen to, **Incoming MIDI** (the latest messages from them), the output port, **Rescan devices** |
+| General | Interface scale, how often the recovery copy is written, tempo of new projects, typing keyboard, metronome and its sound (Beep, Wood, Cowbell or Tick), reopen the last project on start, show the welcome window on start, **High contrast**, **Reduce motion** (interface scale, high contrast and reduce motion can each follow the system: see [Seeing](#seeing)) |
 | Keyboard | Every command with its shortcut |
 | Theme | Charcoal, Dark, Light |
 

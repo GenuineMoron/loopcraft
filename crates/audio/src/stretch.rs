@@ -27,7 +27,7 @@ use std::sync::Arc;
 use loopcraft_dsp::{AudioBuffer, MAX_RATIO, Quality};
 use loopcraft_project::{AudioProps, CLIP_STRETCH, Clip, ClipSource, PPQ, Plugin, PluginKind, Project, Tick, sampler};
 
-use crate::{SampleBank, key_ratio, sane_tempo, span_time};
+use crate::{SampleBank, clock_pieces, key_ratio, sane_tempo};
 
 /// The ticks between two readings of the tempo along a clip, and the most a clip is read at.
 const KNOT: Tick = 12;
@@ -35,7 +35,7 @@ const MAX_KNOTS: Tick = 1 << 16;
 
 /// An audio clip under a tempo curve: which one (and the pitch it keeps its length at), the frames
 /// of the sample it plays from and to, the frames a tick of it holds, and the seconds of the song
-/// from its start to every [`KNOT`] and to its end.
+/// from its start to every [`KNOT`], every point and step of the tempo curve, and its end.
 #[derive(Clone, PartialEq)]
 struct Bend {
     clip: (u32, Tick, Tick, Tick),
@@ -43,28 +43,23 @@ struct Bend {
     from: f64,
     to: f64,
     per_tick: f64,
-    secs: Vec<f64>,
+    /// (tick of the clip, seconds of the song to it), both rising.
+    secs: Vec<(f64, f64)>,
 }
 
 impl Bend {
-    /// The tick of the clip at knot `i`.
-    fn tick(&self, i: usize) -> f64 {
-        f64::from(self.clip.2.min((i as Tick).saturating_mul(KNOT)))
-    }
-
     /// The seconds of the song from the clip's start to `tick` of it.
     fn secs_at(&self, tick: f64) -> f64 {
-        let i = ((tick.max(0.0) / f64::from(KNOT)) as usize).min(self.secs.len().saturating_sub(2));
-        let (Some(a), Some(b)) = (self.secs.get(i), self.secs.get(i + 1)) else { return 0.0 };
-        let within = (self.tick(i + 1) - self.tick(i)).max(1.0);
-        a + (b - a) * ((tick - self.tick(i)) / within).clamp(0.0, 1.0)
+        let i = self.secs.partition_point(|(at, _)| *at <= tick).clamp(1, self.secs.len().max(2) - 1);
+        let (Some(&(t0, a)), Some(&(t1, b))) = (self.secs.get(i - 1), self.secs.get(i)) else { return 0.0 };
+        a + (b - a) * if t1 > t0 { ((tick - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { 0.0 }
     }
 
     /// The tick of the clip that plays `secs` after its start.
     fn tick_at(&self, secs: f64) -> f64 {
-        let i = self.secs.partition_point(|at| *at <= secs).clamp(1, self.secs.len().max(2) - 1);
-        let (Some(a), Some(b)) = (self.secs.get(i - 1), self.secs.get(i)) else { return 0.0 };
-        self.tick(i - 1) + (self.tick(i) - self.tick(i - 1)) * if b > a { ((secs - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 }
+        let i = self.secs.partition_point(|(_, at)| *at <= secs).clamp(1, self.secs.len().max(2) - 1);
+        let (Some(&(t0, a)), Some(&(t1, b))) = (self.secs.get(i - 1), self.secs.get(i)) else { return 0.0 };
+        t0 + (t1 - t0) * if b > a { ((secs - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 }
     }
 }
 
@@ -135,12 +130,17 @@ fn bent(project: &Project, clip: &Clip, channel: u32, p: &Plugin, source: &Audio
     let kept = kept(&clip.audio);
     let (start, stored) = (f64::from(clip.start), f64::from(sane_tempo(project.tempo)));
     let (mut secs, mut moved) = (Vec::with_capacity(knots as usize + 1), false);
-    secs.push(0.0);
+    secs.push((0.0, 0.0));
     for knot in 0..knots {
         let (a, b) = (f64::from(knot * KNOT), f64::from(clip.len.min((knot + 1) * KNOT)));
-        let time = span_time(project, start + a, start + b);
-        moved |= (time * stored / (b - a) - 1.0).abs() > 1e-9;
-        secs.push(secs.last().copied().unwrap_or(0.0) + time * 60.0 / f64::from(PPQ));
+        let before = secs.last().map_or(0.0, |&(_, at)| at);
+        // A jump of the tempo inside the knot gets an entry of its own: time is a straight line only between them.
+        for (end, time) in clock_pieces(project, start + a, start + b) {
+            let at = secs.last().map_or(0.0, |&(_, at)| at) + time;
+            secs.push((end - start, at));
+        }
+        let time = secs.last().map_or(0.0, |&(_, at)| at) - before;
+        moved |= (time * stored * f64::from(PPQ) / 60.0 / (b - a) - 1.0).abs() > 1e-9;
     }
     let ((lo, hi), _) = sampler::regions(p);
     let (frames, per_tick) = (source.frames() as f64, f64::from(source.sample_rate) * 60.0 / (own * f64::from(PPQ)));

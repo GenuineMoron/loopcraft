@@ -1492,6 +1492,48 @@ fn the_metronome_accents_the_bar_of_the_time_signature() {
 }
 
 #[test]
+fn each_click_sound_keeps_the_beats_and_the_accent_in_a_timbre_of_its_own() {
+    const BEAT: usize = 4000;
+    // One bar of a silent 3/4 pattern at 120 BPM, mono: played with the metronome, or counted in.
+    let bar = |sound: ClickSound, lead_in: LeadIn| {
+        let p = Project { tempo: 120.0, beats_per_bar: 3, beat_unit: 4, ..Project::default() };
+        let mut r = Renderer::new(Arc::new(p), bank(), 8000.0);
+        (r.metronome, r.click_sound, r.lead_in) = (lead_in == LeadIn::None, sound, lead_in);
+        r.play();
+        let mut block = vec![0.0f32; 2 * 3 * BEAT];
+        r.render(&mut block);
+        block.chunks(2).map(|f| f[0]).collect::<Vec<f32>>()
+    };
+    let crossings = |w: &[f32]| w.windows(2).filter(|p| (p[0] < 0.0) != (p[1] < 0.0)).count();
+    // Where the sound of each beat starts (the one before it has long died away).
+    let onsets = |w: &[f32]| {
+        (0..3).map(|b| (b * BEAT).saturating_sub(8)).map(|from| from + w[from..].iter().position(|s| s.abs() > 1e-3).unwrap_or(BEAT)).collect::<Vec<_>>()
+    };
+    let clicks: Vec<Vec<f32>> = ClickSound::ALL.iter().map(|&sound| bar(sound, LeadIn::None)).collect();
+    let beats = onsets(&clicks[0]);
+    assert!(beats.iter().enumerate().all(|(b, at)| at.abs_diff(b * BEAT) < 4), "a click on each beat: {beats:?}");
+    for (sound, w) in ClickSound::ALL.iter().zip(&clicks) {
+        assert_eq!(onsets(w), beats, "{sound:?}: the beats of every sound are the same");
+        assert!(beats.iter().all(|on| w[on + 700..on + BEAT - 8].iter().all(|s| s.abs() < 1e-3)), "{sound:?}: each click has died away before the next");
+        assert!(w.iter().all(|s| s.abs() <= 0.5), "{sound:?}: well under full scale");
+        let pitch: Vec<usize> = beats.iter().map(|on| crossings(&w[*on..on + 300])).collect();
+        assert!(pitch[0] * 2 >= pitch[1] * 3 && pitch[1].abs_diff(pitch[2]) <= 2, "{sound:?}: the first beat is higher, {pitch:?}");
+        let count = bar(*sound, LeadIn::Count);
+        assert_eq!(onsets(&count), beats, "{sound:?}: the count-in clicks the same beats");
+        assert!(beats.iter().all(|on| count[*on..on + 700].iter().zip(&w[*on..on + 700]).all(|(c, w)| (c - w).abs() < 1e-5)), "{sound:?}: with the same sound");
+    }
+    // Every two sounds differ in timbre: their weak beats hardly correlate.
+    let click = |w: &Vec<f32>| w[beats[1]..beats[1] + 700].to_vec();
+    let norm = |w: &[f32]| w.iter().map(|s| s * s).sum::<f32>().sqrt();
+    for (i, a) in clicks.iter().map(click).enumerate() {
+        for b in clicks[i + 1..].iter().map(click) {
+            let likeness = a.iter().zip(&b).map(|(x, y)| x * y).sum::<f32>() / (norm(&a) * norm(&b));
+            assert!(likeness.abs() < 0.8, "{:?}: {likeness}", ClickSound::ALL[i]);
+        }
+    }
+}
+
+#[test]
 fn the_metronome_clicks_the_loop_point_once_across_blocks() {
     let p = Project { tempo: 120.0, ..Project::default() };
     let mut r = Renderer::new(Arc::new(p), bank(), 44100.0);

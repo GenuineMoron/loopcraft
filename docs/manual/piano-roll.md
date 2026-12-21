@@ -20,8 +20,13 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 | **Snap** | Notes drawn and moved land on the tinted scale. Right-click for notes played on a MIDI keyboard or the typing keyboard |
 | **Ghosts** and the padlock | Show the pattern's other channels faintly behind the grid. With the padlock off, a click on a ghost note switches to its channel |
 | **Stamp** | A chord, or a run up the scale, that the draw tool lays down |
-| **View** | Zoom to the pattern or the selection, taller or shorter keys, velocity shading, clear the time selection |
+| **View** | Zoom to the pattern or the selection, keyboard range, taller or shorter keys, velocity shading, clear the time selection |
 | **Tools** | The note tools |
+
+Choose **View ▸ Keyboard range** to fit 25, 49, 61, 76 or 88 keys to the height of the grid.
+The menu shows the lowest and highest notes for each size. Notes outside the range still play.
+Choose **Free scrolling** to restore your previous view. Scrolling vertically, changing key height
+or moving the keyboard cursor beyond the range also leaves the preset.
 
 ## Tools
 
@@ -68,7 +73,10 @@ With notes selected:
   become the selection), or else every note. Rotating the other way puts them back. The same keys
   rotate with the keyboard on the grid.
 - <kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>Ctrl</kbd>+<kbd>V</kbd> copy, cut and
-  paste. Paste puts the notes back where they were copied from, so move them afterwards.
+  paste. Paste places the notes, selected, at the start of the first bar visible in the grid, so
+  scroll to where the copy should go before pasting. With the piano roll out of sight
+  (minimised, behind another tab or covered by another window), they go back where they were
+  copied from.
 - <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates them right after themselves. With nothing selected it
   duplicates the whole pattern's notes, doubling its length.
 - <kbd>Delete</kbd> removes them.
