@@ -678,10 +678,18 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         },
         |ui| {
             let words = Env::of(ui).words::<TimelineWords>();
-            // One header width whatever the tracks' names, which elide in it (production's `HEAD_W`).
-            let header = HeaderColumns::measure(ui, &infos, Some(ColumnWidth::Controls(HEADER_CONTROLS)), 0.0);
+            // Keep the header stable as names change. In a tiny tile leave at least half
+            // the row for the picker and grid when the track switches fit in the other half.
+            let normal = HEADER_CONTROLS * Env::of(ui).tokens.size.control.md;
+            let width = normal.min(ui.available_width() * 0.5);
+            let header = HeaderColumns::measure(ui, &infos, Some(ColumnWidth::Fixed(width)), 0.0);
             built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
-                built_apart(|| Row::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
+                // On a very narrow tile the lock column can leave less than a control
+                // width for the picker. Give it the gap so a click still reaches the row.
+                let share = 0.4;
+                let budget = (ui.available_width() - header.extent()) * share;
+                let gap = if budget < Env::of(ui).tokens.size.control.md { Gap::None } else { Gap::Row };
+                built_apart(|| Row::new().sizing(Sizing::Fill).gap(gap)).show(ui, |ui, _| {
                     // Reserve the track headers first. In a narrow tile keep at least half the remaining
                     // space for the editable lanes, even when the pattern names are long.
                     let tokens = &Env::of(ui).tokens;
@@ -691,7 +699,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     let rail = tokens.size.rail.width;
                     let preferred = (room - 10.0 * rail).max(LeastWidth::Popup.points(tokens)).min(4.0 * rail);
                     // Count the row's gap inside the picker allowance, leaving the grid its share.
-                    let picker = LeastWidth::Points((preferred.min(room * 0.4) - tokens.space.gap.row).max(0.0) as u16);
+                    let picker = LeastWidth::Points((preferred.min(room * share) - gap.points(ui)).max(0.0) as u16);
                     built_apart(|| Stack::new().sizing(Sizing::RoleWidth(picker)).command_scope(SCOPE)).show(ui, |ui, cx| {
                         strip::picker(app, ui, &project);
                         take_playlist_commands(cx, &mut fired);

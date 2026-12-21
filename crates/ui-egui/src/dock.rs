@@ -1128,6 +1128,17 @@ fn shrinking_the_desk_keeps_the_browser_clear_of_the_playlist() {
     assert!(browser.right() <= playlist.left() && playlist.right() <= rack.left(), "{browser:?} {playlist:?} {rack:?}");
     assert!(playlist.contains(desk.rect("panel.playlist.tab").center()));
     assert!(playlist.contains(desk.rect("playlist.tool.draw").center()));
+    let pattern = desk.rect("playlist.pattern2");
+    assert!(playlist.contains_rect(pattern));
+    desk.click_at(pattern.center(), serde_json::json!({}));
+    desk.frames(2);
+    assert_eq!(desk.app().session.pattern, 2, "the picker row still has a selectable body");
+    desk.run("playlist.track", serde_json::json!({"track": 1, "locked": true}));
+    desk.frames(3);
+    assert!(desk.app().session.project.tracks[1].locked);
+    desk.click_at(desk.rect("playlist.pattern1").center(), serde_json::json!({}));
+    desk.frames(2);
+    assert_eq!(desk.app().session.pattern, 1, "the lock leaves the pattern row operable");
     desk.set_size(vec2(1024.0, 600.0));
     desk.frames(6);
     assert!(desk.rect("panel.playlist").width() > playlist.width());
