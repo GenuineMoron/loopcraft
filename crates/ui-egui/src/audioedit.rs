@@ -1120,7 +1120,11 @@ mod tests {
         let mut s = Session::default();
         s.execute("options.plugins", &json!({"kind": "reverb", "hidden": true})).unwrap();
         s.execute("options.plugins", &json!({"kind": "limiter", "favorite": true})).unwrap();
-        let kinds: Vec<PluginKind> = effects(&s.project).into_iter().filter(|(slot, ..)| slot.is_none()).map(|(_, kind, _)| kind).collect();
+        s.execute("mixer.addEffect", &json!({"insert": 1, "kind": "reverb"})).unwrap();
+        let choices = effects(&s.project);
+        // A mixer slot stays on offer as it is set, even with its kind hidden.
+        assert!(choices.iter().any(|(slot, kind, _)| *slot == Some((1, 0)) && *kind == PluginKind::Reverb), "{choices:?}");
+        let kinds: Vec<PluginKind> = choices.into_iter().filter(|(slot, ..)| slot.is_none()).map(|(_, kind, _)| kind).collect();
         assert!(!kinds.contains(&PluginKind::Reverb), "{kinds:?}");
         assert!(kinds.iter().all(|k| !k.is_generator()), "{kinds:?}");
         assert_eq!(kinds.first(), Some(&PluginKind::Limiter), "{kinds:?}");
