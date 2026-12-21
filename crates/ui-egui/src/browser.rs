@@ -860,6 +860,123 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_row_never_loads_another_plugins_preset_of_the_same_name() {
+        crate::rig::scratch_data();
+        let mut s = Session::default();
+        let channel = s.execute("channel.add", &json!({"kind": "additive"})).unwrap()["channel"].as_u64().unwrap() as usize;
+        s.execute("channel.select", &json!({"channel": channel})).unwrap();
+        s.execute("mixer.addEffect", &json!({"insert": 1, "kind": "multiband"})).unwrap();
+        s.execute("mixer.select", &json!({"insert": 1})).unwrap();
+        let mut rig = Rig::with(s, 1.0 / 60.0);
+        let before = rig.app().session.project.clone();
+        for (query, row) in [("bell", "browser.preset.fm.Bell"), ("loud", "browser.preset.limiter.Loud")] {
+            rig.run("tools.browserFind", json!({"query": query}));
+            rig.frames(3);
+            rig.click(row);
+            assert_eq!(*rig.app().session.project, *before, "{row} loaded another plugin's preset");
+            assert!(!rig.app().status.is_empty(), "{row} says why");
+        }
+        // The rows of the plugins that are there load their own.
+        rig.click("browser.preset.multiband.Loud");
+        rig.run("tools.browserFind", json!({"query": "bell"}));
+        rig.frames(3);
+        rig.click("browser.preset.additive.Bell");
+        let project = &rig.app().session.project;
+        assert!(project.mixer[1].effects[0].plugin != before.mixer[1].effects[0].plugin, "{}", rig.app().status);
+        assert!(project.channels[channel].plugin != before.channels[channel].plugin, "{}", rig.app().status);
+    }
+
+    #[test]
+    fn automation_clips_are_listed_searched_starred_and_dragged_onto_the_playlist() {
+        crate::rig::scratch_data();
+        let mut session = Session::default();
+        session.execute("automation.add", &json!({"target": {"type": "insert-volume", "insert": 2}, "name": "Fade in"})).unwrap();
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        assert!(rig.has("browser.folder.automation") && rig.has("browser.automation0"));
+
+        // A click opens the clip in its editor, and its row is the current one.
+        rig.click("browser.automation0");
+        assert_eq!(rig.app().session.view.automation.clip, Some(0));
+        rig.run("automation.edit", json!({"open": false}));
+
+        // A search finds it by its name, and leaves it out when it does not match.
+        rig.run("tools.browserFind", json!({"query": "fade"}));
+        rig.frames(3);
+        assert!(rig.has("browser.automation0") && !rig.has("browser.pattern0"));
+        rig.run("tools.browserFind", json!({"query": "zzzz"}));
+        rig.frames(3);
+        assert!(!rig.has("browser.automation0") && rig.has("browser.found.none"));
+        rig.key("Escape");
+        assert!(rig.has("browser.automation0") && rig.has("browser.pattern0"));
+
+        // Dragged onto the playlist grid it is a clip of it on the track and the beat let go on, in one undo step.
+        let (ruler, track) = (rig.rect("playlist.ruler"), rig.rect("playlist.track4.name"));
+        let beat = crate::playlist::View::default().px_per_tick() * 96.0;
+        let (clips, steps) = (rig.app().session.project.clips.len(), rig.app().session.history().0.len());
+        let on_grid = pos2(ruler.left() + 4.1 * beat, track.center().y);
+        assert!(rig.rect("playlist.grid").contains(on_grid));
+        rig.send("ui.drag", json!({"from": "browser.automation0", "to": [on_grid.x, on_grid.y]}));
+        let project = rig.app().session.project.clone();
+        let clip = project.clips.last().unwrap();
+        assert_eq!(project.clips.len(), clips + 1);
+        assert_eq!((clip.track, clip.start, &clip.source), (4, 384, &ClipSource::Automation { index: 0 }));
+        assert_eq!(rig.app().session.history().0.len(), steps + 1);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.clips.len(), clips);
+        // Onto a track's name, the same on that track at the start of the song.
+        rig.send("ui.drag", json!({"from": "browser.automation0", "to": "playlist.track3.name"}));
+        let project = rig.app().session.project.clone();
+        let clip = project.clips.last().unwrap();
+        assert_eq!((project.clips.len(), clip.track, clip.start, &clip.source), (clips + 1, 3, 0, &ClipSource::Automation { index: 0 }));
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.clips.len(), clips);
+        // Anywhere on a track's header: below the name of a tall track, too.
+        rig.run("playlist.trackHeight", json!({"track": 5, "height": "large"}));
+        // The colour stripe spans the full height, while the name sits above the buttons.
+        let name = rig.rect("playlist.track5.name");
+        let head = rig.rect("playlist.track5.color").union(name);
+        let below = pos2(name.center().x, head.bottom() - 9.0);
+        assert!(below.y > name.bottom() + 4.0, "{head:?} {name:?}");
+        let clips = rig.app().session.project.clips.len();
+        rig.send("ui.drag", json!({"from": "browser.automation0", "to": [below.x, below.y]}));
+        let project = rig.app().session.project.clone();
+        let clip = project.clips.last().unwrap();
+        assert_eq!((project.clips.len(), clip.track, &clip.source), (clips + 1, 5, &ClipSource::Automation { index: 0 }));
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.clips.len(), clips);
+        // And in the strip between the header and the grid.
+        let grid = rig.rect("playlist.grid");
+        let edge = pos2(grid.left() - 3.0, below.y);
+        assert!(edge.x > head.right() - 12.0, "{head:?} {grid:?}");
+        rig.send("ui.drag", json!({"from": "browser.automation0", "to": [edge.x, edge.y]}));
+        let project = rig.app().session.project.clone();
+        assert_eq!((project.clips.len(), project.clips.last().map(|c| c.track)), (clips + 1, Some(5)));
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.clips.len(), clips);
+
+        // Its menu stars it in the project, and the Favourites tab keeps it.
+        rig.run("automation.add", json!({"target": {"type": "tempo"}, "name": "Tempo ramp"}));
+        rig.send("ui.click", json!({"id": "browser.automation1", "button": "secondary"}));
+        rig.click("browser.automation1.menu.addToFavourites");
+        let starred = |rig: &Rig| rig.app().session.project.automation.iter().map(|a| (a.name.clone(), a.favorite)).collect::<Vec<_>>();
+        assert_eq!(starred(&rig), [("Fade in".to_string(), false), ("Tempo ramp".to_string(), true)]);
+        assert!(loopcraft_engine::library::favorite_items().iter().all(|item| !item.starts_with("browser.automation")), "kept in the project, not per user");
+        rig.click("browser.tab.favorites");
+        assert!(rig.has("browser.automation1") && !rig.has("browser.automation0"));
+        // Deleting the clip before it keeps the star on the clip, now in the first place.
+        rig.run("automation.remove", json!({"automation": 0}));
+        rig.frames(3);
+        assert_eq!(starred(&rig), [("Tempo ramp".to_string(), true)]);
+        assert!(rig.has("browser.automation0") && !rig.has("browser.automation1"));
+        // Another project's clip in the same place is not starred.
+        rig.run("file.new", json!({}));
+        rig.run("automation.add", json!({"target": {"type": "tempo"}, "name": "Other"}));
+        rig.frames(3);
+        assert!(!rig.app().session.project.automation[0].favorite && !rig.has("browser.automation0"));
+        assert!(rig.has("browser.favorites.none"));
+    }
+
+    #[test]
     fn tags_and_search_share_one_line_in_the_default_browser() {
         let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
         rig.run("view.browser", json!({"open": true}));

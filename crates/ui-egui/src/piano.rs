@@ -2613,6 +2613,51 @@ mod tests {
         assert_eq!(placed(&rig), original);
     }
 
+    #[test]
+    fn key_0_can_be_scrolled_into_sight_and_edited() {
+        let mut rig = rig();
+        rig.run("note.add", json!({"start": 0, "key": 0, "len": 96}));
+        // Fit a half row above the full rows. It must not become a blank strip below key 0.
+        let grid = rig.app().piano.grid_bounds.unwrap();
+        let rows = (grid.height() / rig.app().session.view.piano.key_height).floor() + 0.5;
+        rig.h.state_mut().session.view.piano.key_height = grid.height() / rows;
+        rig.frames(2);
+        let in_sight = |rig: &Rig| {
+            let grid = rig.app().piano.grid_bounds.unwrap();
+            let note = rig.rect("piano.note0");
+            let row = rig.rect("piano.keys.key0");
+            (row.bottom() - grid.bottom()).abs() <= 0.5
+                && (row.height() - rig.app().session.view.piano.key_height).abs() <= 0.5
+                && note.top() >= grid.top()
+                && note.bottom() <= grid.bottom() + 0.5
+                && note.height() > 0.0
+                && note.y_range().contains(row.center().y)
+        };
+        // Wheel to the end, then write a second note just above the level lane.
+        rig.send("ui.scroll", json!({"x":grid.center().x, "y":grid.center().y, "dy":-100_000.0}));
+        assert!(in_sight(&rig), "the note on key 0 shows at the bottom");
+        rig.click_at(pos2(grid.left() + 200.0, grid.bottom() - 2.0), json!({}));
+        assert_eq!(notes(&rig).get(1).map(|n| n.key), Some(0), "the bottom row is key 0");
+        rig.run("edit.undo", json!({}));
+        assert_eq!(placed(&rig), [(0, 96, 0)]);
+
+        // Selection fitting and cursor movement must each recover the row from above.
+        rig.h.state_mut().piano.top_key = 84.0;
+        rig.h.state_mut().piano.selected = vec![0];
+        rig.frames(2);
+        rig.click("piano.view");
+        rig.click("piano.view.selection");
+        assert!(in_sight(&rig), "zoom to selection shows key 0");
+
+        rig.h.state_mut().piano.top_key = 84.0;
+        rig.h.state_mut().piano.selected.clear();
+        rig.send("ui.focus", json!({"id":"piano"}));
+        rig.h.state_mut().piano.cursor = (Tick::ZERO, 1);
+        rig.key("ArrowDown");
+        assert_eq!(rig.app().piano.cursor.1, 0);
+        assert!(in_sight(&rig), "the cursor on key 0 keeps it in sight");
+    }
+
     /// Guards the indexes a slice cuts at: a Delete in the frame of the release takes a note out first, and the cut
     /// goes to the chord's notes at their places after it.
     #[test]
