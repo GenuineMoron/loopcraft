@@ -1437,12 +1437,12 @@ impl Renderer {
     /// Playback goes on at `to`, the notes that sound playing on, as when it wraps.
     fn land(&mut self, at: f64, to: f64) {
         self.seeked = to <= at;
-        // No frames elapse across a forward jump. A piece ending at the marker
-        // still hands its scheduled notes to the piece at the landing.
+        // No frames elapse across a forward jump. It can skip any number of
+        // slice boundaries, so match scheduled hits until their note-off.
         if !self.seeked {
-            for (_, span, _) in &mut self.carried {
+            for (note, span, off) in &mut self.carried {
                 if f64::from(span.end) >= at {
-                    span.end = span.end.max(to as Tick);
+                    span.end = (note.origin as f64 + *off).ceil() as Tick;
                 }
             }
         }

@@ -101,7 +101,7 @@ fn a_forward_marker_keeps_the_scheduled_hit_without_restarting_it() {
         p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 372, len: 4, ..Note::default() }]);
         // The eight skipped ticks don't consume any of the 800-frame wait.
         let due = 372 * TICK + 800;
-        for pieces in [&[(0, 480)][..], &[(0, 376), (376, 8), (384, 96)]] {
+        for pieces in [&[(0, 480)][..], &[(0, 376), (376, 8), (384, 96)], &[(0, 376), (376, 4), (380, 8), (388, 92)]] {
             let mut p = p.clone();
             p.clips = pieces.iter().map(|&(start, len)| Clip { start, offset: start, len, ..p.clips[0].clone() }).collect();
             for out in [play(&mut live(p.clone()), due + 256), export(p)] {
