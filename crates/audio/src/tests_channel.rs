@@ -1141,6 +1141,43 @@ fn a_slice_between_the_written_and_delayed_start_does_not_repeat_the_hit() {
 }
 
 #[test]
+fn seeking_into_a_slice_before_a_delayed_hit_keeps_its_full_gate_once() {
+    // At 140 BPM and 14336 Hz a tick takes exactly 64 frames. The hit lands
+    // at tick 394.4, after both the cut at 384 and the seek to 388.
+    let mut p = Project { tempo: 140.0, play_cut_notes: true, ..Project::default() };
+    assert!(p.channels[2].settings.set("offset", 100.0));
+    p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 372, len: 12, key: 60, ..Note::default() }]);
+    let right =
+        Clip { track: 0, start: 384, len: 96, offset: 384, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() };
+    let range = |p: &Project, from| render_span(Arc::new(p.clone()), bank(), 14336, PlayMode::Song, Some((from, 480)), 0.0).0;
+    p.clips.push(Clip { start: 0, offset: 0, len: 480, ..right.clone() });
+    let reference = range(&p, 368);
+    let expected = &reference.channels[0][20 * 64..];
+    assert_eq!(expected.iter().position(|s| s.abs() > 1e-4).unwrap() / 64, 6);
+    p.clips = vec![right.clone()];
+    for adjacent in [false, true] {
+        if adjacent {
+            p.clips.push(Clip { start: 0, offset: 0, len: 384, ..right.clone() });
+        }
+        assert!(range(&p, 368).channels == reference.channels);
+        assert!(range(&p, 388).channels[0] == expected);
+        assert_eq!(range(&p, 396).peak(), 0.0, "no restart after the hit");
+
+        let mut r = Renderer::new(Arc::new(p.clone()), bank(), 14336.0);
+        r.mode = PlayMode::Song;
+        r.seek(388.0);
+        r.play();
+        let mut out = vec![0.0; 2 * expected.len()];
+        for block in out.chunks_mut(2 * 64) {
+            r.render(block);
+        }
+        assert!(out.iter().step_by(2).eq(expected), "live seek, adjacent {adjacent}");
+    }
+    p.play_cut_notes = false;
+    assert_eq!(range(&p, 388).peak(), 0.0);
+}
+
+#[test]
 fn timing_tuning_and_levels_reach_the_sound() {
     let kick = |set: &[(&str, f32)], swing: f32| {
         let mut p = project(vec![(Channel { settings: settings(set), volume: 1.0, ..Channel::default() }, vec![at(1, 1, 60)])]);

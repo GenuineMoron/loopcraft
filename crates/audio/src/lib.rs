@@ -2010,6 +2010,11 @@ impl Renderer {
                     if !near.contains(&n.start) || n.muted {
                         return false;
                     }
+                    // Seeking inside a slice skips its left edge. Recover only a cut
+                    // note whose delayed start is still ahead, once on landing.
+                    if seeked && !resume && clip.is_some() && project.play_cut_notes && !n.slide && f64::from(n.start) < offset {
+                        return onset(n) >= a;
+                    }
                     let at = base(n);
                     let tick = channel::placement_tick(n.start, at);
                     if timed && at < a {
