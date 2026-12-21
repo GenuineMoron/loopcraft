@@ -299,13 +299,13 @@ impl AutomationClip {
     /// Where the extra step for a final jump begins in song time. It yields to
     /// other clips only beyond the placement's original one-bar minimum.
     pub fn tail_start(&self, project: &crate::Project, clip: &crate::Clip) -> Option<Tick> {
-        let jump = clip.audio.automation_tail?;
+        let (jump, added) = clip.audio.automation_tail?;
         let limit = clip.offset.saturating_add(clip.len);
         if !self.jumps_at(jump) || limit > jump.saturating_add(crate::STEP) {
             return None;
         }
         let origin = clip.start.saturating_sub(clip.offset);
-        let tail = jump.max(project.bar_len_at(origin));
+        let tail = added.max(jump).max(project.bar_len_at(origin));
         (tail < limit).then(|| clip.start.saturating_add(tail.saturating_sub(clip.offset)))
     }
 

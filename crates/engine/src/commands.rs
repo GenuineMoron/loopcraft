@@ -946,7 +946,7 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
         ClipSource::Automation { index } => {
             let end = s.project.automation.get(index).map_or(0, AutomationClip::end);
             let trimmed = requested.is_some() && len != end.max(bar);
-            (Some(trimmed), (requested.is_none() && len > end.max(bar)).then_some(end))
+            (Some(trimmed), (requested.is_none() && len > end.max(bar)).then_some((end, end)))
         }
         _ => (None, None),
     };
@@ -1656,10 +1656,9 @@ impl AutomationSpan {
                     // retained by an earlier move with Slide off.
                     clip.audio.automation_tail = if at_start {
                         was.audio.automation_tail
-                    } else if point == initial.end() && was.audio.automation_tail.is_none() && length <= was.len {
-                        None
                     } else {
-                        (length > point.max(bar)).then_some(point)
+                        let added = if point == initial.end() { was.audio.automation_tail.map_or(was.len, |(_, added)| added).max(point) } else { point };
+                        (length > added.max(bar)).then_some((point, added))
                     };
                 }
             }

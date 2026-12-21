@@ -264,10 +264,10 @@ pub struct AudioProps {
     /// Whether this automation placement has its own length. Absent in older files and on other clip types.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automation_trimmed: Option<bool>,
-    /// Source tick where an automatically added final step starts. A slice
-    /// inherits it. A manual length never acquires it by matching the default.
+    /// Source ticks of the last jump and the first tick added for it. They
+    /// differ when part of that step already fit in the placement.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub automation_tail: Option<Tick>,
+    pub automation_tail: Option<(Tick, Tick)>,
 }
 
 impl Default for AudioProps {

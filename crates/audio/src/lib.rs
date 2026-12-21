@@ -3095,7 +3095,12 @@ pub fn tempo_at(project: &Project, pos: f64) -> f32 {
 
 /// The placement controlling tempo and its level, in the same order as all automation.
 pub fn tempo_clip_at(project: &Project, pos: f64) -> Option<(&Clip, f32)> {
-    automation_of(project, pos, |target| *target == Target::Tempo).last().map(|(clip, _, value)| (clip, value))
+    automation_clip_at(project, pos, &Target::Tempo)
+}
+
+/// The placement to write into when recording the parameter heard at this position.
+pub fn automation_clip_at<'a>(project: &'a Project, pos: f64, target: &Target) -> Option<(&'a Clip, f32)> {
+    automation_of(project, pos, |of| of == target).last().map(|(clip, _, value)| (clip, value))
 }
 
 /// The automation playing at song position `pos`: each target with its curve's value there.

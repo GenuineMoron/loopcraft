@@ -1664,7 +1664,8 @@ mod tests {
         let before = s.project.clone();
         // The song opens up at 192: the pattern clip over it leaves a part on each side.
         run(&mut s, "playlist.insertSpace", json!({"tick": 192, "len": 384}));
-        let opened = [(0, 0, 192, 0), (1, 768, 384, 10), (2, 96, 96, 5), (3, 624, 96, 0), (3, 1152, 384, 0), (0, 576, 576, 192), (2, 576, 96, 101)];
+        // Automation halves stay together. The pattern's right half is appended.
+        let opened = [(0, 0, 192, 0), (1, 768, 384, 10), (2, 96, 96, 5), (2, 576, 96, 101), (3, 624, 96, 0), (3, 1152, 384, 0), (0, 576, 576, 192)];
         assert_eq!((shapes(&s), marks(&s)), (opened.to_vec(), vec![684, 1344]));
         run(&mut s, "edit.undo", json!({}));
         // 192–576 goes, as `playlist.deleteTime` takes it: the audio clip keeps what lay after it.
@@ -1940,7 +1941,8 @@ mod tests {
 
         run(&mut s, "playlist.selectTime", json!({"start": 192, "end": 576}));
         run(&mut s, "playlist.insertSilence", json!({}));
-        let opened = [(0, 0, 192, 0), (1, 768, 384, 10), (2, 96, 96, 5), (3, 624, 96, 0), (3, 1152, 384, 0), (0, 576, 576, 192), (2, 576, 96, 101)];
+        // Automation halves stay together. The pattern's right half is appended.
+        let opened = [(0, 0, 192, 0), (1, 768, 384, 10), (2, 96, 96, 5), (2, 576, 96, 101), (3, 624, 96, 0), (3, 1152, 384, 0), (0, 576, 576, 192)];
         assert_eq!((shapes(&s), fades(&s, 1), marks(&s)), (opened.to_vec(), (48, 48), vec![684, 1344]));
         assert_eq!(s.view.arrange.time, Some((192, 576)), "the selection is the silence");
         run(&mut s, "edit.undo", json!({}));
