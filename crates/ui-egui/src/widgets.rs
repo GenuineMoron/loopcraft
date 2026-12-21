@@ -211,13 +211,74 @@ pub fn list_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, la
 pub fn submenu(app: &mut LoopcraftApp, ui: &Ui, id: &str, label: &str, entry: &Response) {
     app.register_in(ui, id, entry.rect);
     app.focus.entry(entry, label, focus::Menu::Sub);
+    tell_submenu(app, ui, entry);
+}
+
+/// Tells assistive technology that the entry `entry` of the open menu in `ui` opens a submenu: a
+/// menu item with a popup menu, expanded while that submenu is open, that expanding opens and
+/// collapsing closes ([`focus::Focus::opens`]).
+pub fn tell_submenu(app: &mut LoopcraftApp, ui: &Ui, entry: &Response) {
+    let open = egui::containers::menu::MenuState::from_ui(ui, |state, _| state.open_item == Some(egui::containers::menu::SubMenu::id_from_widget_id(entry.id)));
+    app.focus.opens(entry.id, open);
+    access(app, ui, entry.id, |node| {
+        node.set_role(Role::MenuItem);
+        node.set_has_popup(egui::accesskit::HasPopup::Menu);
+        node.set_expanded(open);
+        node.add_action(if open { egui::accesskit::Action::Collapse } else { egui::accesskit::Action::Expand });
+    });
 }
 
 /// An entry of an open menu that opens the submenu `content` while the pointer is on it (or it is
-/// clicked); register it with [`submenu`].
+/// clicked); register it with [`submenu`]. Assistive technology that collapses the entry closes
+/// the submenu, and it stays shut, even under a pointer that rests on the entry, until the pointer
+/// moves, something is clicked or a key is pressed.
 pub fn sub_menu(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) -> Response {
+    use egui::containers::menu::{MenuState, SubMenu};
     let entry = menu_row(ui, MenuRow::new(label).sub(), Sense::click());
-    egui::containers::menu::SubMenu::new().show(ui, &entry, content);
+    let (target, sub, shut) = (entry.id.accesskit_id(), SubMenu::id_from_widget_id(entry.id), entry.id.with("collapsed"));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let collapse = ui.input(|i| {
+        i.events.iter().any(|e| matches!(e, egui::Event::AccessKitActionRequest(r) if r.action == egui::accesskit::Action::Collapse && r.target_node == target))
+    });
+    let closed = collapse
+        && MenuState::from_ui(ui, |state, _| {
+            let open = state.open_item == Some(sub);
+            if open {
+                state.open_item = None;
+            }
+            open
+        });
+    // The menu a submenu opens from, so a closing one can tell the keyboard was somewhere under it.
+    let parent_of = |layer: egui::Id| layer.with("loopcraft.sub_menu.parent");
+    ui.data_mut(|d| d.insert_temp(parent_of(sub), ui.layer_id()));
+    // A command of the closed submenu (or of one under it) that had the keyboard went with it: back
+    // to the entry, so the arrows go on in this menu.
+    if closed {
+        let focused = ui.ctx().memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id));
+        let mut layer = focused.map(|resp| resp.layer_id);
+        // (Bounded: submenus nest a few deep.)
+        for _ in 0..16 {
+            match layer {
+                Some(at) if at.id != sub && at != ui.layer_id() => layer = ui.data(|d| d.get_temp::<egui::LayerId>(parent_of(at.id))),
+                _ => break,
+            }
+        }
+        if layer.is_some_and(|at| at.id == sub) {
+            ui.memory_mut(|m| m.request_focus(entry.id));
+        }
+    }
+    // Kept shut only while the menu stays on screen and nothing but assistive technology acts.
+    let stirred = entry.clicked()
+        || ui.input(|i| {
+            i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_click() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+        });
+    let held = closed || (!stirred && ui.data(|d| d.get_temp::<u64>(shut)).is_some_and(|last| last.saturating_add(1) >= pass));
+    if held {
+        ui.data_mut(|d| d.insert_temp(shut, pass));
+    } else {
+        ui.data_mut(|d| d.remove::<u64>(shut));
+        SubMenu::new().show(ui, &entry, content);
+    }
     entry
 }
 
@@ -512,11 +573,25 @@ pub fn sunken(p: &egui::Painter, rect: Rect, radius: f32, color: Color32) {
 /// (from the middle when its default is the middle, as a pan's is), round a disc with a pointer.
 /// Returns the new value while dragged; double-click resets.
 pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, default: f32, hint: &str) -> Option<f32> {
+    knob_with_direction::<true>(app, ui, id, rect, value, default, hint)
+}
+
+/// The direction of rotation affects the pointer and its drag; slider actions use the value's own scale.
+pub fn knob_with_direction<const CLOCKWISE_INCREASES: bool>(
+    app: &mut LoopcraftApp,
+    ui: &Ui,
+    id: &str,
+    rect: Rect,
+    value: f32,
+    default: f32,
+    hint: &str,
+) -> Option<f32> {
     let resp = hit(app, ui, id, rect, Sense::click_and_drag(), hint);
     let p = ui.painter();
     let (c, r) = (rect.center(), rect.width().min(rect.height()) * 0.5 - 1.0);
     let near = hover(p, &resp);
-    knob_face(p, c, r, value, (default - 0.5).abs() < 1e-3, near);
+    let angle = if CLOCKWISE_INCREASES { value } else { 1.0 - value };
+    knob_face(p, c, r, angle, (default - 0.5).abs() < 1e-3, near);
     access(app, ui, resp.id, |node| focus::slider(node, value, None));
     if resp.double_clicked() {
         return Some(default);
@@ -524,7 +599,7 @@ pub fn knob(app: &mut LoopcraftApp, ui: &Ui, id: &str, rect: Rect, value: f32, d
     if let Some(nudge) = app.focus.nudge(ui, &resp) {
         return Some(nudge.of(value, default));
     }
-    drag_amount(ui, &resp, 140.0).map(|d| (value + d).clamp(0.0, 1.0))
+    drag_amount(ui, &resp, 140.0).map(|d| (if CLOCKWISE_INCREASES { value + d } else { value - d }).clamp(0.0, 1.0))
 }
 
 /// `n` small dots evenly along a knob's travel, `radius` out from its centre `c`: its scale.
