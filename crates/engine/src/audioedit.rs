@@ -1150,12 +1150,39 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
     // A stretch is asked for as a factor, or as the length the clip is to have (`name`: what the Fit to bars prompt hands over).
     let bars = num(p, "bars").or_else(|| text(p, "name").and_then(|bars| bars.trim().parse().ok())).filter(|bars| *bars > 0.0);
     let fit = tick(p, "len").map(f64::from).or(bars.map(|bars| bars * f64::from(s.project.bars().at(clip.start).len)));
-    if let Some(stretch) = num(p, "stretch").or(fit.map(|fit| f64::from(audio.stretch) * fit / f64::from(len.max(1)))).filter(|stretch| stretch.is_finite()) {
-        let was = f64::from(audio.stretch);
-        audio.stretch = (stretch as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
-        // The clip plays what it played, that much slower or faster: its length, where it starts in the sample and its fades go along.
-        let by = |ticks: Tick| (f64::from(ticks) * f64::from(audio.stretch) / was).round().min(f64::from(MAX_TICK)) as Tick;
-        (len, offset, audio.fade_in, audio.fade_out) = (by(len).max(1), by(offset), by(audio.fade_in), by(audio.fade_out));
+    let factor = num(p, "stretch");
+    let keep = flag(p, "keep_length");
+    if factor.is_some() || fit.is_some() {
+        // Measure the source span once per gesture. At a stretch of one, an octave
+        // up can run through twice the sample in the same number of ticks.
+        let original = crate::commands::drag_start(s, "playlist.clipProps", p).clips.get(i).unwrap_or(clip);
+        let before = original.audio;
+        let speed = before.speed();
+        let span = f64::from(original.len.max(1)) * speed;
+        let mut target = before;
+        if let Some(value) = factor {
+            // The dialog also sends the current factor for a pitch-only edit.
+            // Apply a changed factor at the old pitch, then the pitch edit.
+            target.stretch = (value as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
+            if target.stretch != before.stretch {
+                target.keep_length = keep.unwrap_or(before.keep_length);
+            }
+        } else if let Some(ticks) = fit.filter(|t| t.is_finite() && *t != f64::from(original.len)) {
+            target.stretch = ((ticks / span) as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
+            (target.transpose, target.fine) = (audio.transpose, audio.fine);
+            // At unity, only Keep length can play a repitched copy at the fitted speed.
+            if target.stretch == 1.0 && target.pitch() != 1.0 {
+                if keep == Some(false) {
+                    return Err(Error::BadParam("Fitting this transposed clip needs Keep length".into()));
+                }
+                target.keep_length = true;
+            }
+        }
+        let ratio = speed / target.speed();
+        let by = |ticks: Tick| (f64::from(ticks) * ratio).round().min(f64::from(MAX_TICK)) as Tick;
+        (len, offset) = (by(original.len).max(1), by(original.offset));
+        (audio.fade_in, audio.fade_out) = (by(before.fade_in), by(before.fade_out));
+        (audio.stretch, audio.keep_length) = (target.stretch, target.keep_length);
     }
     // (A fade that is not asked about stays: the part of a clip cut inside its fade keeps one longer than itself.)
     for (key, fade) in [("fade_in", &mut audio.fade_in), ("fade_out", &mut audio.fade_out)] {
@@ -1165,7 +1192,7 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
         *shape = crate::clips::curve(p, key)?.unwrap_or(*shape);
     }
     audio.reversed = flag(p, "reversed").unwrap_or(audio.reversed);
-    audio.keep_length = flag(p, "keep_length").unwrap_or(audio.keep_length);
+    audio.keep_length = keep.unwrap_or(audio.keep_length);
     // Nothing new is no step to undo.
     if (audio, len, offset) != (clip.audio, clip.len, clip.offset)
         && let Some(clip) = s.edit().clips.get_mut(i)
@@ -1337,6 +1364,69 @@ mod tests {
         assert_eq!((audio.curve_in, audio.curve_out), (loopcraft_project::FadeCurve::EqualPower, loopcraft_project::FadeCurve::SCurve));
         assert_eq!(s.inspect()["project"]["clips"][0]["curve_out"], "sCurve");
         assert!(s.execute("playlist.clipProps", &json!({"clip": 0, "curve_in": "bent"})).is_err());
+    }
+
+    #[test]
+    fn fitting_a_transposed_clip_keeps_the_same_part_of_the_sample() {
+        let (mut s, _, i) = session("fit-transposed");
+        // At 60 BPM the octave-up clip plays a second of tone and a second
+        // of silence in one beat. Fitting it to two beats must keep both halves.
+        let wave = (0..16_000).map(|n| if n < 8000 { (n as f32 * 0.2).sin() * 0.5 } else { 0.0 }).collect();
+        s.add_sample("vocal.wav", AudioBuffer { sample_rate: 8000, channels: vec![wave] });
+        s.execute("transport.tempo", &json!({"bpm": 60})).unwrap();
+        s.execute("playlist.addClip", &json!({"audio": i, "track": 0, "start": 0, "len": 96})).unwrap();
+        s.execute("playlist.clipProps", &json!({"clip": 0, "transpose": 12})).unwrap();
+        let before = s.project.clone();
+        let check = |s: &Session, frames: usize| {
+            let out = loopcraft_audio::render_offline(s.project.clone(), s.bank(), 8000, loopcraft_audio::PlayMode::Song, 0.0);
+            let wave = &out.channels[0][..frames];
+            let peak = |x: &[f32]| x.iter().map(|v| v.abs()).fold(0.0, f32::max);
+            assert!(peak(&wave[frames / 8..frames * 3 / 8]) > 0.05);
+            assert!(peak(&wave[frames * 5 / 8..frames * 7 / 8]) < 0.01);
+        };
+        check(&s, 8000);
+        for fit in [json!({"clip": 0, "len": 192}), json!({"clip": 0, "bars": 0.5})] {
+            s.execute("playlist.clipProps", &fit).unwrap();
+            let clip = &s.project.clips[0];
+            assert_eq!((clip.len, clip.audio.stretch, clip.audio.transpose), (192, 1.0, 12.0));
+            assert!(clip.audio.keep_length);
+            check(&s, 16_000);
+            s.execute("edit.undo", &json!({})).unwrap();
+            assert_eq!(s.project, before);
+        }
+        let conflict = json!({"clip": 0, "len": 192, "keep_length": false});
+        assert!(s.execute("playlist.clipProps", &conflict).is_err());
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn transposed_stretch_and_reset_scale_the_offset_and_fades_from_the_original_speed() {
+        let (mut s, _, i) = session("stretch-reset");
+        s.execute("playlist.addClip", &json!({"audio": i, "track": 0, "start": 0, "len": 96})).unwrap();
+        s.execute("playlist.setClip", &json!({"clip": 0, "offset": 5})).unwrap();
+        s.execute("playlist.clipProps", &json!({"clip": 0, "transpose": 12, "fade_in": 3, "fade_out": 7})).unwrap();
+        let original = s.project.clone();
+        let history = s.history();
+        let span = |s: &Session| {
+            let c = &s.project.clips[0];
+            (c.len, c.offset, c.audio.fade_in, c.audio.fade_out)
+        };
+        for len in [53, 192, 144] {
+            s.execute("playlist.clipProps", &json!({"clip": 0, "len": len, "drag": "edge"})).unwrap();
+        }
+        assert_eq!(span(&s), (144, 8, 5, 11));
+        s.execute("playlist.clipProps", &json!({"clip": 0, "len": 96, "drag": "edge"})).unwrap();
+        assert_eq!(s.project, original);
+        assert_eq!(s.history(), history);
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 2})).unwrap();
+        assert_eq!(span(&s), (384, 20, 12, 28));
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1})).unwrap();
+        assert_eq!(s.project, original);
+        // Down an octave, the clip starts out reading only half a beat.
+        s.execute("playlist.clipProps", &json!({"clip": 0, "transpose": -12, "stretch": 1})).unwrap();
+        assert_eq!(span(&s), (96, 5, 3, 7));
+        s.execute("playlist.clipProps", &json!({"clip": 0, "name": " 1 "})).unwrap();
+        assert_eq!(span(&s), (192, 10, 6, 14), "clamped to four times the original half beat");
     }
 
     #[test]

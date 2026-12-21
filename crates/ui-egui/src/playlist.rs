@@ -1745,8 +1745,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     }
                 }
             }
-            // shortcut: each step of the drag rounds the clip's offset and fades to a tick; stretch
-            // from where the gesture began if a long drag is seen to creep.
+            // Keep the drag key so the engine stretches from the original sample span.
             Drag::Stretch { clip } => {
                 let stretched = project.clips.get(clip).map(|c| (c.len, nearest(pos.x).saturating_sub(c.start).max(snap_to)));
                 if let Some((_, len)) = stretched.filter(|(was, len)| was != len) {
@@ -2934,6 +2933,13 @@ mod tests {
         // Without Shift the end uncovers more of the sample, as it did.
         let (clips, ..) = send("ui.drag", drag(end + vec2(2.0 * beat, 0.0), vec2(-2.0 * beat, 0.0), ""), "");
         assert_eq!((clips[0].len, clips[0].audio.stretch), (768, 1.25));
+        send("engine.execute", run("edit.undo", json!({})), "");
+        send("engine.execute", run("edit.undo", json!({})), "");
+
+        // At double speed, half the length needs a quarter-length copy.
+        send("engine.execute", run("playlist.clipProps", json!({"clip": 0, "transpose": 12})), "");
+        let (clips, ..) = send("ui.drag", drag(end, vec2(-4.0 * beat, 0.0), "shift"), "");
+        assert_eq!((clips[0].len, clips[0].audio.stretch), (384, 0.25));
         send("engine.execute", run("edit.undo", json!({})), "");
         send("engine.execute", run("edit.undo", json!({})), "");
 
