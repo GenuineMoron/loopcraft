@@ -8,7 +8,7 @@
 //! adds a marker. An audio clip stretches with Shift on its end and slides what it plays under it
 //! with Ctrl+Alt in its body.
 
-use std::cell::Cell;
+use std::cell::{Cell, LazyCell};
 use std::sync::Arc;
 
 use craft::behavior::geometry::SnapSuspend;
@@ -564,6 +564,7 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
 /// lanes and the tracks, in the panel's command scope.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
+    let revision = app.session.revision;
     // The selection names clips by index: it holds only while no clip left or changed place.
     if app.playlist.held.stale(&project, |then, now| then.clips == now.clips) {
         app.playlist.selected.clear();
@@ -743,8 +744,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             // The scope stands inside the view, whose own takes − and = as zoom: the keys the
                             // tracks' focus holds are the playlist's first.
                             built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(SCOPE)).show(ui, |ui, cx| {
-                            let datas: Vec<_> = clip_indices.iter().enumerate().map(|(track, indices)| clips::lane_data(app, &project, track, indices)).collect();
-                            let lanes: Vec<_> = datas.iter().map(|data| (data.clips(), data.content())).collect();
+                            // Let TrackStack choose the rows to build, including any it needs for
+                            // focus or measurement. Keep each lane only for this run of the stack
+                            // so edits, previews and scrolling always use the current project.
+                            let (session, project) = (&app.session, project.as_ref());
+                            let datas: Vec<_> = clip_indices.iter().enumerate().map(|(track, indices)| {
+                                LazyCell::new(move || clips::lane_data(session, project, revision, track, indices))
+                            }).collect();
+                            let lanes: Vec<_> = datas.iter().map(|data| LazyCell::new(move || (data.clips(), data.content()))).collect();
                             // Closures of a concrete type (no drop code), so the rows can borrow them for the data's own borrow.
                             let lines: Vec<_> = datas.iter().map(|data| move |id| data.line_of(id)).collect();
                             let hints: Vec<_> = datas.iter().map(|data| move |id| data.hint_of(id)).collect();
@@ -781,7 +788,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     return TrackRow::group(group, icx.cells().to_vec()).automation_key(format!("playlist.group{id}"));
                                 }
                                 let row = infos.iter().position(|track| track.id == *key).unwrap_or(0);
-                                let (clips, content) = &lanes[row];
+                                let (clips, content) = &*lanes[row];
                                 let lane = with_tool(ClipLane::new(clips), tool)
                                     .track(*key)
                                     .snap(Some(&targets))
@@ -1432,6 +1439,32 @@ mod tests {
         assert_ne!(draw.rgba, paint.rgba, "the pointer changes with the tool");
         assert!(hover("select").is_none(), "Select clears the tool glyph");
         assert_eq!(rig.h.output().platform_output.cursor_icon, egui::CursorIcon::Crosshair);
+    }
+
+    #[test]
+    fn newly_visible_lanes_follow_edits_and_preserve_clip_selection() {
+        let mut session = Session::default();
+        session.view.arrange.tool = Tool::Select;
+        let last = session.project.tracks.len() - 1;
+        for track in [0, last] {
+            session.execute("playlist.addClip", &json!({"track": track, "start": 0, "len": 384})).unwrap();
+        }
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let scroll = |rig: &mut Rig, y| {
+            rig.h.state_mut().playlist.track_scroll.y = y;
+            rig.frames(3);
+        };
+        let first = on_screen(&rig, "playlist.clip.0");
+        assert!(!rig.has("playlist.clip.1"));
+        scroll(&mut rig, 1_000_000.0);
+        assert!(on_screen(&rig, "playlist.grid").contains(on_screen(&rig, "playlist.clip.1").center()));
+        rig.click("playlist.clip.1");
+        assert_eq!(rig.app().playlist.selected, [1]);
+        scroll(&mut rig, 0.0);
+        assert_eq!(rig.app().playlist.selected, [1]);
+        rig.run("playlist.setClip", json!({"clip": 1, "len": 192}));
+        scroll(&mut rig, 1_000_000.0);
+        assert!(on_screen(&rig, "playlist.clip.1").width() < first.width());
     }
 
     #[test]

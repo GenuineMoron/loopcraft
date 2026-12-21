@@ -4,6 +4,7 @@
 //! waveform and fade ramps of a sound, the X where two clips cross over, a group's bracket), the
 //! gain and fade handles' edits, and the clip menu.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use craft::behavior::{EditEvent, EditEvents, SelectionChange};
@@ -44,6 +45,9 @@ const BEND: f32 = 0.5;
 const FADE_STEPS: usize = 12;
 /// The most peak columns one waveform is reduced to, however far the view is zoomed in.
 const MAX_COLUMNS: usize = 4096;
+/// At most four MiB of peak pairs per playlist viewport. A collision replaces
+/// the previous entry. The derived store compares the full sample key on every read.
+const WAVE_SLOTS: u64 = 128;
 /// How far a group's bracket rises at each end, as a share of the clip picture's height.
 const BRACKET_LEG: f32 = 0.25;
 /// The hint of an automation clip under the pencil: it is drawn in, not moved about.
@@ -60,15 +64,43 @@ struct Shown {
     /// Neither the clip nor its track is muted.
     enabled: bool,
     /// An audio clip's sample.
-    buffer: Option<Arc<AudioBuffer>>,
+    sample: Option<Sample>,
+}
+
+/// Keep the channel index with the buffer so clips can borrow the sample name
+/// from their project without copying every path on every layout pass.
+struct Sample {
+    channel: usize,
+    revision: u64,
+    buffer: Arc<AudioBuffer>,
+}
+
+impl Sample {
+    fn of(session: &loopcraft_engine::Session, project: &Project, id: u32) -> Option<Self> {
+        let channel = project.channels.iter().position(|c| c.id == id)?;
+        let name = &project.channels.get(channel)?.plugin.sample;
+        Some(Self { channel, revision: session.sample_revision(name), buffer: Arc::clone(session.sample(name)?) })
+    }
+
+    fn peaks(&self, ctx: &egui::Context, project: &Project, width: f32) -> Option<Arc<Vec<(f32, f32)>>> {
+        let name = project.channels.get(self.channel)?.plugin.sample.as_str();
+        let columns = (width.ceil() as usize).clamp(1, MAX_COLUMNS);
+        // Each sample can occur at several speeds. Keep those resolutions separately
+        // while sharing the scan across placements, trims, fades and reversals.
+        let mut slot = DefaultHasher::new();
+        (name, columns).hash(&mut slot);
+        let slot = slot.finish() % WAVE_SLOTS;
+        let id = egui::Id::unique("playlist.waveform").with(slot);
+        Some(plots::kept_peaks(ctx, id, (name, self.revision), &self.buffer, columns))
+    }
 }
 
 /// Owns what the clip lane of one track borrows for a pass: the clips' names and colours, the
 /// audio clips' samples, the automation clips' curves (`autocurve::Line`) and the crossfades, with
 /// the project they were read from. The lane borrows them through [`clips`](Self::clips),
 /// [`line_of`](Self::line_of), [`hint_of`](Self::hint_of) and [`content`](Self::content).
-pub(super) struct ClipLaneData {
-    project: Arc<Project>,
+pub(super) struct ClipLaneData<'a> {
+    project: &'a Project,
     revision: u64,
     track: usize,
     shown: Vec<Shown>,
@@ -80,11 +112,11 @@ pub(super) struct ClipLaneData {
     crossings: Vec<(usize, usize)>,
 }
 
-impl ClipLaneData {
+impl ClipLaneData<'_> {
     /// The clips of the lane in the project's order, borrowed per call: a `ClipInfo` borrows the
     /// names this struct owns.
     pub(super) fn clips(&self) -> Vec<ClipInfo<'_>> {
-        let project = &self.project;
+        let project = self.project;
         self.shown
             .iter()
             .filter_map(|shown| {
@@ -97,7 +129,7 @@ impl ClipLaneData {
                     name: &shown.name,
                     enabled: shown.enabled,
                     // The whole sample under an audio clip: the lane's trim and slip stop at it.
-                    source: shown.buffer.as_deref().map(|buf| sample_range(project, clip, buf)),
+                    source: shown.sample.as_ref().map(|sample| sample_range(project, clip, &sample.buffer)),
                     handles: audio.then(|| {
                         let mut handles =
                             ClipHandles::new(gain_position(clip.audio.gain), grid::tick(clip.audio.fade_in as f32), grid::tick(clip.audio.fade_out as f32));
@@ -151,7 +183,7 @@ impl ClipLaneData {
                     let inset = cx.stroke_width(StrokeWidth::Thick).min(picture.height().max(0.0) / 4.0);
                     let notes = picture.shrink2(vec2(0.0, inset));
                     let inner = Rect::from_min_size(pos2(notes.left() - clip.offset as f32 * ppt, notes.top()), vec2(len as f32 * ppt, notes.height()));
-                    rack::mini_notes(cx, inner, &self.project, self.revision, pattern, rack::NotePreview::Clip(index), cx.ink().gamma_multiply(0.85));
+                    rack::mini_notes(cx, inner, self.project, self.revision, pattern, rack::NotePreview::Clip(index), cx.ink().gamma_multiply(0.85));
                 }
                 ClipSource::Audio { .. } => self.paint_audio(cx, face, index, clip, ppt),
                 _ => {}
@@ -175,11 +207,12 @@ impl ClipLaneData {
     /// handle stands; and its gain line through the gain handle.
     fn paint_audio(&self, cx: &ContentPainterCx<'_>, face: &ClipFace, index: usize, clip: &Clip, ppt: f32) {
         let picture = face.picture;
-        if let Some(buf) = self.shown.iter().find(|shown| shown.index == index).and_then(|shown| shown.buffer.as_deref()) {
-            let ticks = sample_ticks(&self.project, clip, buf);
+        if let Some(sample) = self.shown.iter().find(|shown| shown.index == index).and_then(|shown| shown.sample.as_ref()) {
+            let ticks = sample_ticks(self.project, clip, &sample.buffer);
             let inner = Rect::from_min_size(pos2(picture.left() - lead(clip, ticks) * ppt, picture.top()), vec2((ticks * ppt).max(1.0), picture.height()));
-            let columns = (inner.width().ceil() as usize).clamp(1, MAX_COLUMNS);
-            plots::waveform_from(cx, inner, &plots::peak_columns(buf, columns), clip.audio.reversed);
+            if let Some(peaks) = sample.peaks(cx.painter.ctx(), self.project, inner.width()) {
+                plots::waveform_from(cx, inner, &peaks, clip.audio.reversed);
+            }
         }
         let (audio, top, floor) = (clip.audio, picture.top(), picture.bottom());
         // The fade-in square's start edge and the fade-out square's end edge are where the fades end.
@@ -247,7 +280,7 @@ pub(super) fn by_track(project: &Project, tracks: usize) -> Vec<Vec<usize>> {
 /// and "(frozen)" suffixes, in its own colour, faint when it or its track is muted; an audio clip
 /// with its sample and its handles; an automation clip with its curve, from where the clip's
 /// trim puts the curve's start on the song's axis.
-pub(super) fn lane_data(app: &mut LoopcraftApp, project: &Project, track: usize, indices: &[usize]) -> ClipLaneData {
+pub(super) fn lane_data<'a>(session: &loopcraft_engine::Session, project: &'a Project, revision: u64, track: usize, indices: &[usize]) -> ClipLaneData<'a> {
     // A muted group mutes its tracks, unless a solo of the track holds.
     let track_muted = !project.track_audible(track);
     // A folded group's tracks show no clips.
@@ -262,8 +295,8 @@ pub(super) fn lane_data(app: &mut LoopcraftApp, project: &Project, track: usize,
         if clip.audio.frozen != 0 {
             name = format!("{name}  (frozen)");
         }
-        let buffer = match clip.source {
-            ClipSource::Audio { channel } => project.channels.iter().find(|c| c.id == channel).and_then(|c| app.session.sample(&c.plugin.sample)).cloned(),
+        let sample = match clip.source {
+            ClipSource::Audio { channel } => Sample::of(session, project, channel),
             _ => None,
         };
         if let ClipSource::Automation { index } = clip.source
@@ -271,7 +304,7 @@ pub(super) fn lane_data(app: &mut LoopcraftApp, project: &Project, track: usize,
         {
             lines.push((ClipId(i as u64), autocurve::line(project, index, &format!("playlist.clip{i}.curve"), curve_origin(clip))));
         }
-        shown.push(Shown { index: i, name, color, enabled: !(clip.muted || track_muted), buffer });
+        shown.push(Shown { index: i, name, color, enabled: !(clip.muted || track_muted), sample });
     }
     // A clip that fades out crosses into the next clip of its sound on its track that starts inside it and ends after it.
     let mut crossings = Vec::new();
@@ -281,8 +314,8 @@ pub(super) fn lane_data(app: &mut LoopcraftApp, project: &Project, track: usize,
             crossings.push((a.0, b));
         }
     }
-    let tool = app.session.view.arrange.tool;
-    ClipLaneData { project: app.session.project.clone(), revision: app.session.revision, track, shown, lines, tool, crossings }
+    let tool = session.view.arrange.tool;
+    ClipLaneData { project, revision, track, shown, lines, tool, crossings }
 }
 
 /// Where automation clip `clip` puts its curve's start on the lane's axis: the clip's start less
@@ -398,7 +431,11 @@ pub(super) fn events(
     {
         app.playlist.selected = loopcraft_engine::workspace::grouped(project, vec![i], true);
     }
-    if let Some((target, rect, _)) = &event.context {
+    // A secondary drag can end over a clip and report its context. Only a click
+    // opens that menu. The title arrow and keyboard requests have no pointer.
+    if let Some((target, rect, pointer)) = &event.context
+        && (pointer.is_none() || ctx.input(|input| input.pointer.button_clicked(egui::PointerButton::Secondary)))
+    {
         context(app, project, target, *rect, event.context_at, track);
     }
 }
@@ -848,4 +885,40 @@ fn fade_line(corner: f32, reach: f32, top: f32, floor: f32, shape: FadeCurve) ->
     let steps = if shape == FadeCurve::Linear { 1 } else { FADE_STEPS };
     let at = |step: usize| step as f32 / steps as f32;
     (0..=steps).map(|step| pos2(corner + reach * at(step), floor + (top - floor) * shape.level(f64::from(at(step))) as f32)).collect()
+}
+
+#[test]
+fn playlist_waveforms_reuse_peaks_until_the_audio_or_resolution_changes() {
+    use loopcraft_engine::Session;
+
+    let mut session = Session::default();
+    session.view.browser = false;
+    let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+    let ctx = rig.h.ctx.clone();
+    let session = &mut rig.h.state_mut().session;
+    let audio = |amplitude| AudioBuffer { sample_rate: 8000, channels: vec![vec![amplitude; 128]] };
+    let load = |s: &mut Session| {
+        s.execute("channel.add", &json!({"kind":"sampler","sample":"pulse","at":0})).unwrap();
+    };
+    let read = |s: &Session, width| {
+        let project = &s.project;
+        let sample = Sample::of(s, project, project.channels[0].id).unwrap();
+        sample.peaks(&ctx, project, width).unwrap()
+    };
+    session.add_sample("pulse", audio(0.5));
+    load(session);
+    let narrow = read(session, 8.0);
+    assert!(Arc::ptr_eq(&narrow, &read(session, 8.0)), "another placement can share the scan");
+    let wide = read(session, 32.0);
+    assert!(wide.len() > narrow.len());
+    assert_eq!(narrow, read(session, 8.0), "different speeds keep the right resolution");
+    session.add_sample("pulse", audio(-0.5));
+    let replaced = read(session, 8.0);
+    assert_ne!(narrow, replaced, "same name, length and zoom, new audio");
+    session.execute("file.new", &json!({})).unwrap();
+    session.add_sample("pulse", audio(0.25));
+    load(session);
+    let opened = read(session, 8.0);
+    assert_ne!(opened, replaced);
+    assert_ne!(opened, narrow);
 }

@@ -60,8 +60,8 @@ pub(crate) fn peak_columns(buf: &AudioBuffer, columns: usize) -> Vec<(f32, f32)>
 /// The [`peak_columns`] of the sample the project names `name` (`buf`, at the session's `revision` of it), kept in the
 /// framework's derived store under `id`: made when the sample is first shown at a width, then again only when the
 /// sample or the width changes. A sample is known by its name and its revision, never by its address.
-pub(crate) fn kept_peaks(ui: &Ui, id: egui::Id, (name, revision): (&str, u64), buf: &AudioBuffer, columns: usize) -> Arc<Vec<(f32, f32)>> {
-    derived(ui.ctx(), id, &(name.to_owned(), revision, columns), || peak_columns(buf, columns))
+pub(crate) fn kept_peaks(ctx: &egui::Context, id: egui::Id, (name, revision): (&str, u64), buf: &AudioBuffer, columns: usize) -> Arc<Vec<(f32, f32)>> {
+    derived(ctx, id, &(name, revision, columns), || peak_columns(buf, columns))
 }
 
 /// Paints `peaks` as a waveform across `rect`, a column a point from the left edge, or from the right edge back when
@@ -414,7 +414,7 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, buf
     let secs = seconds(buf).max(1e-3);
     let width = ui.available_width().max(1.0);
     let sample = (well.file, app.session.sample_revision(well.file));
-    let peaks = kept_peaks(ui, ui.scope_id().with((well.key.as_str(), "peaks")), sample, buf, width as usize);
+    let peaks = kept_peaks(ui.ctx(), ui.scope_id().with((well.key.as_str(), "peaks")), sample, buf, width as usize);
     let at = |share: f64| Tick::from_seconds_f64(share.clamp(0.0, 1.0) * secs);
     // What the trim leaves out is shaded at either end; what plays shows clear.
     let trimmed = well.trim.into_iter().flat_map(|(from, to)| [(0.0, f64::from(from)), (f64::from(to), 1.0)]).filter(|(from, to)| from < to);

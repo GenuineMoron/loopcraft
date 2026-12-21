@@ -331,6 +331,7 @@ fn a_batch_of_input_keeps_the_page_it_came_on_and_the_keys_each_press_was_made_w
     for held in [egui::Modifiers::ALT, egui::Modifiers::COMMAND] {
         batch(&mut rig, vec![moved(from), button(right, from, true, held), moved(to), button(right, to, false, none)], |_| {});
         assert_eq!((clips(&rig), history(&rig)), (vec![(0, 384), (0, 1920)], before), "{held:?}: {}", rig.app().status);
+        assert!(!rig.has("playlist.menu.mute"), "a modified sweep must leave the next press free: {held:?}");
     }
     batch(&mut rig, vec![moved(from), button(right, from, true, none), moved(to), button(right, to, false, none)], |_| {});
     assert_eq!((clips(&rig), history(&rig)), (vec![(0, 1920)], before + 1), "{}", rig.app().status);
