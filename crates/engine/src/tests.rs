@@ -239,22 +239,36 @@ fn a_failed_script_that_moved_a_mixer_track_leaves_no_meter_peak_where_it_had_be
     run(&mut s, "channel.select", json!({"channel": added["channel"].clone()}));
     run(&mut s, "note.add", json!({"start": 0, "key": 60, "len": 64 * STEP}));
     run(&mut s, "transport.play", json!({}));
-    // The audio callback keeps playing while the script moves the track to 2 and then fails.
-    let (renderer, done) = (s.renderer.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    // The audio callback keeps playing while the script moves the track to 2 and then fails. It
+    // notes when it has heard the tone on track 2, which only the script's order routes there.
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let (renderer, done, moved) = (s.renderer.clone(), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let playing = {
-        let done = done.clone();
+        let (done, moved) = (done.clone(), moved.clone());
         std::thread::spawn(move || {
             let mut block = vec![0.0f32; 2 * 64];
-            while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                renderer.lock().map(|mut r| r.render(&mut block)).ok();
+            while !done.load(Relaxed) {
+                if let Ok(mut r) = renderer.lock() {
+                    r.render(&mut block);
+                    if r.peaks.get(2).is_some_and(|p| p[0] > 0.0) {
+                        moved.store(true, Relaxed);
+                    }
+                }
                 std::thread::yield_now();
             }
         })
     };
     let text = "mixer.moveInsert {\"insert\": 1, \"to\": 2}\nrepeat 400 {\nmixer.set {\"insert\": 5, \"volume\": 0.5}\n}\nmixer.moveInsert {\"insert\": 999, \"to\": 1}";
-    assert!(s.execute("script.run", &json!({"text": text})).is_err());
-    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    // Run again until a block has been heard under the script's order, so the peak to forget exists.
+    for _ in 0..1000 {
+        assert!(s.execute("script.run", &json!({"text": text})).is_err());
+        if moved.load(Relaxed) {
+            break;
+        }
+    }
+    done.store(true, Relaxed);
     playing.join().ok();
+    assert!(moved.load(Relaxed), "no block was heard while the track was on 2");
     // Heard again under the order put back, then read once.
     let mut block = vec![0.0f32; 2 * 960];
     s.with_renderer(|r| r.render(&mut block));
