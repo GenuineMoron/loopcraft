@@ -365,8 +365,17 @@ fn rows(tool: &Tool) -> Vec<Param> {
 /// The form of `tool` over the values the host keeps. OK is Apply and the second button Close.
 fn build<'b>(tool: &'static Tool, fields: &'b mut DialogFields) -> ParamDialog<'b> {
     let what = playlist_nouns(tool).map_or("notes", |(_, many)| many);
-    ParamDialog::new(DIALOG_KEY, tool.label, rows(tool))
-        .values(Bind::bound(fields))
+    let form = ParamDialog::new(DIALOG_KEY, tool.label, rows(tool));
+    // The picker's one-field dialog applies a typed interval with a single Enter.
+    // Other tools keep Enter for ending a field edit before applying the form.
+    let form = if tool.id == "transposePatterns" {
+        form.env(|values| {
+            values.set(craft::ui::text::NumberEnter::DefaultAction);
+        })
+    } else {
+        form
+    };
+    form.values(Bind::bound(fields))
         .ok_key("go")
         .ok_hint(format!("Change the {what}, as one step to undo (Enter)"))
         .cancel_hint(format!("Close without changing the {what} (Escape)"))
