@@ -558,9 +558,9 @@ pub struct Renderer {
     pos: f64,
     /// Ticks per frame of the last block played (0 before the first).
     tps: f64,
-    /// The playhead jumped: audio clips under it must start mid-way.
+    /// Reconstruct playback at a new start, including delayed notes.
     seeked: bool,
-    /// Restart overlapping audio clips at their new speed without moving the playhead.
+    /// Restart overlapping audio clips without reconstructing scheduled notes.
     refresh_audio: bool,
     /// Scheduled notes with their placement's song range and latest possible local note-off.
     /// Bounded like the notes waiting to play, so even dense layers never grow it in the callback.
@@ -1436,8 +1436,11 @@ impl Renderer {
 
     /// Playback goes on at `to`, the notes that sound playing on, as when it wraps.
     fn land(&mut self, to: f64) {
+        // A forward jump keeps the pending notes and their remaining frame delays.
+        // Only a new pass needs to look back for starts before the landing.
+        self.seeked = to <= self.pos;
+        self.refresh_audio = true;
         self.move_playhead(self.pos, to.max(0.0), false);
-        self.seeked = true;
     }
 
     fn move_playhead(&mut self, from: f64, to: f64, wrapped: bool) {
