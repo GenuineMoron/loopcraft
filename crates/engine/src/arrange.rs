@@ -30,6 +30,8 @@ pub struct State {
     /// Step drawing: the pencil's drag through an automation clip's curve writes a point on each
     /// grid line it crosses (Shift: holds with jumps) instead of moving the clip.
     pub step_draw: bool,
+    /// Stretch mode: dragging either edge of an audio clip stretches it instead of trimming.
+    pub stretch_mode: bool,
     /// The playlist track that is armed for recording: audio takes go to it.
     /// shortcut: a place, not the track itself: inserting, deleting or moving a track above it
     /// leaves the light where it was. Follow the track if arming is ever kept with the project.
@@ -41,7 +43,7 @@ pub struct State {
 impl State {
     /// What is the user's and not the project's or a window's: it stays when those go.
     pub(crate) fn kept(&self) -> State {
-        State { tool: self.tool, tempo_lane: self.tempo_lane, step_draw: self.step_draw, snap: self.snap, ..State::default() }
+        State { tool: self.tool, tempo_lane: self.tempo_lane, step_draw: self.step_draw, stretch_mode: self.stretch_mode, snap: self.snap, ..State::default() }
     }
 }
 
@@ -85,7 +87,8 @@ fn relocate(then: &Project, now: &Project, source: &ClipSource) -> Option<ClipSo
 pub use loopcraft_project::MAX_TRACKS;
 const TIME: &str = "start?, end? (ticks; the time selection when omitted)";
 
-pub(crate) const SNAP_PARAMS: &str = "snap (auto|step|halfbeat|beat|bar|none, or null for Main)";
+pub(crate) const SNAP_PARAMS: &str =
+    "snap (auto|sixthstep|quarterstep|thirdstep|halfstep|step|sixthbeat|quarterbeat|thirdbeat|halfbeat|beat|bar|none, or null for Main)";
 
 pub(crate) fn set_snap(local: &mut Option<crate::views::Snap>, p: &Value) -> Result<Value> {
     let snap = p.get("snap").ok_or_else(|| Error::BadParam(SNAP_PARAMS.into()))?;
@@ -114,7 +117,7 @@ pub const COMMANDS: &[Command] = &[
         "Quantize clips",
         "",
         "",
-        "clips (indexes; each start goes to the playlist snap's nearest line by itself, keeping its length, offset and track)",
+        "clips (indexes; each start goes to the playlist snap's nearest line by itself, keeping its length, offset and track); zoom? (the playlist's points a tick, which Line's grid follows; else beats)",
         quantize_clips,
     ),
     cmd("playlist.removeClips", "Delete clips", "", "", "clips (indexes); alone? (only these, not the rest of their clip groups)", remove_clips),
@@ -223,8 +226,8 @@ pub const COMMANDS: &[Command] = &[
         "Add time marker",
         "",
         "Alt+T",
-        "tick? (the playhead when omitted), name?, kind? (plain|loop|end|signature|jump|pause|stop|record|skip), to? (where a jump marker goes on, in ticks), \
-         numerator?, denominator?",
+        "tick? (the playhead when omitted), name? (a signature marker's is its signature, '7/8'), kind? (plain|loop|end|signature|jump|pause|stop|record|skip), \
+         to? (where a jump marker goes on, in ticks), numerator?, denominator?",
         marker_add,
     ),
     cmd(
@@ -286,6 +289,14 @@ pub const COMMANDS: &[Command] = &[
         "",
         "open? (toggles when omitted): the pencil's drag through an automation clip writes a point on each grid line it crosses",
         |s, p| toggle(s, p, |v| &mut v.arrange.step_draw),
+    ),
+    cmd(
+        "playlist.stretchMode",
+        "Stretch mode",
+        "",
+        "",
+        "open? (toggles when omitted): dragging either edge of an audio clip stretches it instead of trimming",
+        |s, p| toggle(s, p, |v| &mut v.arrange.stretch_mode),
     ),
 ];
 
@@ -818,8 +829,13 @@ fn quantize_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let list = named_clips(s, p)?;
     let bars = s.project.bars();
     let mode = s.view.arrange.snap.unwrap_or(s.view.snap);
+    // Line follows the playlist's zoom when it is given, else it is the beats of its usual zoom.
+    let zoom = match p.get("zoom") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(num(p, "zoom").filter(|z| z.is_finite() && *z > 0.0).ok_or_else(|| Error::BadParam("'zoom' is points a tick, above 0".into()))?),
+    };
     let line = |start: Tick| {
-        let (before, after) = bars.grid_lines(start, |s| mode.cell(s.beat, s.beat, s.len));
+        let (before, after) = bars.grid_lines(start, |s| mode.cell(zoom.map_or(s.beat, |z| crate::views::Snap::playlist_line(z as f32, s)), s.beat, s.len));
         // A line past the song's end is out of reach: the one before stays on the grid.
         if start - before < after - start || after > MAX_TICK { before } else { after }
     };
@@ -1020,7 +1036,9 @@ fn marker_add(s: &mut Session, p: &Value) -> Result<Value> {
     let kind = marker_kind(p)?.unwrap_or_default();
     let project = s.edit();
     let name = text(p, "name").map_or_else(|| format!("Marker {}", project.markers.len() + 1), |n| n.chars().take(64).collect());
-    let signature = json!({"numerator": p.get("numerator"), "denominator": p.get("denominator")});
+    // What is typed for a signature marker is its signature ("7/8"), as in marker.set.
+    let typed = p.get("name").filter(|_| kind == MarkerKind::Signature);
+    let signature = json!({"numerator": p.get("numerator"), "denominator": p.get("denominator"), "name": typed});
     let to = tick(p, "to").unwrap_or(0);
     Ok(json!({"marker": place_marker(project, Marker { tick: at, name, kind, to, ..Marker::default() }, &signature)?}))
 }
@@ -1827,6 +1845,30 @@ mod tests {
 
         for bad in [json!({}), json!({"clips": []}), json!({"clips": [9]}), json!({"clips": ["a"]})] {
             assert!(s.execute("playlist.quantizeClips", &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn quantize_on_line_follows_the_playlist_zoom_in_each_signature() {
+        let mut s = Session::default();
+        for start in [24, 17, 29, 500] {
+            run(&mut s, "playlist.addClip", json!({"start": start}));
+        }
+        let starts = |s: &Session| s.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
+        // At a point a tick Line is half steps: a clip on one stays, the others take the nearest.
+        run(&mut s, "playlist.quantizeClips", json!({"clips": [0, 1, 2], "zoom": 1.0}));
+        assert_eq!(starts(&s), [24, 12, 24, 500]);
+        // At the usual zoom it is beats, as without a zoom.
+        run(&mut s, "playlist.quantizeClips", json!({"clips": [1], "zoom": 0.165}));
+        assert_eq!(starts(&s), [24, 0, 24, 500]);
+        // Zoomed far out, runs of two bars: in 3/4 from bar 2 (tick 384) those are 576 ticks, and
+        // the 4/4 run before it ends there.
+        run(&mut s, "marker.signature", json!({"bar": 2, "numerator": 3}));
+        s.edit().clips[0].start = 1100;
+        run(&mut s, "playlist.quantizeClips", json!({"clips": [0, 3], "zoom": 0.015}));
+        assert_eq!(starts(&s), [960, 0, 24, 384]);
+        for bad in [json!(0), json!(-1.0), json!("a")] {
+            assert!(s.execute("playlist.quantizeClips", &json!({"clips": [0], "zoom": bad})).is_err(), "{bad}");
         }
     }
 
@@ -2639,6 +2681,20 @@ mod tests {
         // A file with a change off the bar line is repaired on the way in.
         let mut damaged = Project { markers: vec![Marker::signature(100, 3, 4), Marker::signature(100, 9, 5)], ..Project::default() };
         assert_eq!((damaged.sanitise().len(), damaged.markers.as_slice()), (1, &[Marker { name: "9/5".into(), ..Marker::signature(384, 9, 4) }][..]));
+    }
+
+    #[test]
+    fn a_signature_marker_added_with_a_typed_name_takes_that_signature() {
+        // What is typed for a signature marker is its signature, as marker.signature and marker.set read it.
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 768, "kind": "signature", "name": "5/4"}));
+        assert_eq!(s.project.markers, [Marker::signature(768, 5, 4)]);
+        let kept = s.project.clone();
+        assert!(matches!(s.execute("marker.add", &json!({"tick": 1536, "kind": "signature", "name": "waltz"})), Err(Error::BadParam(_))));
+        assert!(std::sync::Arc::ptr_eq(&kept, &s.project));
+        // A marker of another kind keeps the name it is given.
+        run(&mut s, "marker.add", json!({"tick": 1536, "name": "5/4"}));
+        assert_eq!((s.project.markers[1].kind, s.project.markers[1].name.as_str()), (MarkerKind::Plain, "5/4"));
     }
 
     #[test]

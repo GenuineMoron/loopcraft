@@ -1123,6 +1123,12 @@ fn notes_are_cut_into_patterns_by_bars_or_markers_and_placed_where_asked() {
     assert_eq!(s.project.tempo, 150.0, "told not to, the project keeps its tempo");
     run(&mut s, "file.importMidi", json!({"path": timed}));
     assert_eq!(s.project.tempo, 90.0, "an appended file brings its tempo");
+    // Of two tempos at the same tick the file plays the later: that is its one tempo, with no clip.
+    let twice = Smf { tempos: vec![Tempo { tick: 0, bpm: 100.0 }, Tempo { tick: 0, bpm: 140.0 }], markers: Vec::new(), ..file.clone() };
+    let mut new = Session::default();
+    let out = run(&mut new, "file.importMidi", json!({"path": saved(&dir, "twice.mid", &twice), "mode": "newProject"}));
+    let p = &new.project;
+    assert_eq!((p.tempo, tempo_at(p, 0.0), &out["tempo_changes"], p.automation.len()), (140.0, 140.0, &json!(0), 0), "{out}");
     s.edit().tempo = 150.0;
 
     // A file without markers, and one that would be cut into more patterns than are made: one pattern.
@@ -1528,6 +1534,91 @@ fn the_signatures_of_a_song_go_out_and_come_back() {
     assert_eq!(sections(&s), [(0, 4, 4), (768, 3, 4)]);
     assert_eq!(s.project.markers.iter().filter(|m| m.kind == MarkerKind::Signature).map(|m| m.name.as_str()).collect::<Vec<_>>(), ["3/4"]);
     assert!(!out["warnings"].to_string().contains("signature"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_file_whose_first_signature_comes_later_starts_in_four_four() {
+    let dir = folder("late-signature");
+    // No signature at the start (so 4/4), and 3/4 from bar 3.
+    let late = Smf {
+        ppq: 96,
+        time_signatures: vec![TimeSignature { tick: 768, beats: 3, unit: 4 }],
+        tracks: vec![Track { notes: vec![note(0, 96, 60, 100, 0), note(768, 96, 62, 100, 0)], ..Track::default() }],
+        ..Smf::default()
+    };
+    let path = saved(&dir, "late.mid", &late);
+    let mut s = Session::default();
+    assert_eq!(run(&mut s, "file.midiInfo", json!({"path": path}))["signature"], "4/4");
+    let out = run(&mut s, "file.importMidi", json!({"path": path, "mode": "newProject"}));
+    assert_eq!(s.project.bars().sections().map(|s| (s.tick, s.beats, s.unit)).collect::<Vec<_>>(), [(0, 4, 4), (768, 3, 4)]);
+    assert_eq!((&out["signature"], &out["markers"]), (&json!("4/4"), &json!(1)));
+    sound(&s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_first_signature_just_after_the_start_is_still_a_change() {
+    let dir = folder("signature-after-start");
+    // 3/4 one tick in at 480 PPQ: a tick that rounds to the start at the project's 96.
+    let late = Smf {
+        ppq: 480,
+        time_signatures: vec![TimeSignature { tick: 1, beats: 3, unit: 4 }],
+        tracks: vec![Track { notes: vec![note(0, 480, 60, 100, 0)], ..Track::default() }],
+        ..Smf::default()
+    };
+    let path = saved(&dir, "near.mid", &late);
+    let mut s = Session::default();
+    assert_eq!(run(&mut s, "file.midiInfo", json!({"path": path}))["signature"], "4/4");
+    let out = run(&mut s, "file.importMidi", json!({"path": path, "mode": "newProject"}));
+    // An off-bar change takes effect at the next bar line.
+    assert_eq!(s.project.bars().sections().map(|s| (s.tick, s.beats, s.unit)).collect::<Vec<_>>(), [(0, 4, 4), (384, 3, 4)]);
+    assert_eq!((&out["signature"], &out["markers"]), (&json!("4/4"), &json!(1)));
+    sound(&s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_signature_at_the_start_stays_the_opening_one_when_a_later_one_rounds_to_it_from_an_earlier_track() {
+    let dir = folder("signature-tie");
+    // Format 2 at 3840 PPQ: 3/4 one tick in on the first track, 6/8 at the start on the second.
+    // Both round to the start, the 3/4 first (track order).
+    let (three_four, six_eight): (&[u8], &[u8]) = (&[0xFF, 0x58, 4, 3, 2, 24, 8], &[0xFF, 0x58, 4, 6, 3, 24, 8]);
+    let (on, off): (&[u8], &[u8]) = (&[0x90, 60, 100], &[0x80, 60, 0]);
+    let mut bytes = raw_midi(3840, &[vec![(1, three_four), (1, on), (3840, off)], vec![(0, six_eight)]]);
+    bytes[9] = 2;
+    let path = dir.join("tie.mid");
+    std::fs::write(&path, bytes).unwrap();
+    let path = path.to_str().unwrap();
+    let mut s = Session::default();
+    assert_eq!(run(&mut s, "file.midiInfo", json!({"path": path}))["signature"], "6/8");
+    let out = run(&mut s, "file.importMidi", json!({"path": path, "mode": "newProject"}));
+    // The 3/4 takes effect at the next bar line of 6/8.
+    assert_eq!(s.project.bars().sections().map(|s| (s.tick, s.beats, s.unit)).collect::<Vec<_>>(), [(0, 6, 8), (288, 3, 4)]);
+    assert_eq!((&out["signature"], &out["markers"]), (&json!("6/8"), &json!(1)));
+    sound(&s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn signatures_that_round_to_the_start_keep_the_file_order_when_a_later_one_repeats_the_opening_one() {
+    let dir = folder("signature-repeat");
+    // Format 2 at 7680 PPQ: 6/8 one tick in and 3/4 two ticks in on the first track, 6/8 at the
+    // start on the second. All three round to the start.
+    let (three_four, six_eight): (&[u8], &[u8]) = (&[0xFF, 0x58, 4, 3, 2, 24, 8], &[0xFF, 0x58, 4, 6, 3, 24, 8]);
+    let (on, off): (&[u8], &[u8]) = (&[0x90, 60, 100], &[0x80, 60, 0]);
+    let mut bytes = raw_midi(7680, &[vec![(1, six_eight), (2, three_four), (2, on), (7680, off)], vec![(0, six_eight)]]);
+    bytes[9] = 2;
+    let path = dir.join("repeat.mid");
+    std::fs::write(&path, bytes).unwrap();
+    let path = path.to_str().unwrap();
+    let mut s = Session::default();
+    assert_eq!(run(&mut s, "file.midiInfo", json!({"path": path}))["signature"], "6/8");
+    let out = run(&mut s, "file.importMidi", json!({"path": path, "mode": "newProject"}));
+    // The repeated 6/8 changes nothing; the 3/4 after it takes effect at the next bar line.
+    assert_eq!(s.project.bars().sections().map(|s| (s.tick, s.beats, s.unit)).collect::<Vec<_>>(), [(0, 6, 8), (288, 3, 4)]);
+    assert_eq!((&out["signature"], &out["markers"]), (&json!("6/8"), &json!(1)));
+    sound(&s);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -410,7 +410,30 @@ fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
     // keeps, as a stand-in) or tracks either has. A channel whose two lists differ (a file
     // damaged or past the readers' limits) keeps the reader's rounded ticks.
     let mut order: Vec<Vec<u32>> = smf.tracks.iter().map(|t| t.changes.iter().map(|c| c.tick).collect()).collect();
+    // A signature after the file's start stays after the project's, as a change, however close.
+    let mut late: Vec<bool> = smf.time_signatures.iter().map(|s| s.tick > 0).collect();
     if let Ok(exact) = midi::read_legacy(bytes) {
+        if exact.time_signatures.len() == late.len() {
+            // Rounding keeps ticks in order, so signatures that meet at one rounded tick take the
+            // same places in both lists, in the file's track order here and in its tick order
+            // there: the exact reader's order stands for them.
+            let mut at = 0;
+            for group in smf.time_signatures.chunk_by_mut(|a, b| a.tick == b.tick) {
+                let (from, to) = (at, at + group.len());
+                at = to;
+                let (Some(theirs), Some(late)) = (exact.time_signatures.get(from..to), late.get_mut(from..to)) else { break };
+                let meters = |list: &[midi::TimeSignature]| {
+                    let mut meters: Vec<_> = list.iter().map(|s| (s.beats, s.unit)).collect();
+                    meters.sort_unstable();
+                    meters
+                };
+                if meters(group) == meters(theirs) {
+                    for ((ours, theirs), late) in group.iter_mut().zip(theirs).zip(late) {
+                        (ours.beats, ours.unit, *late) = (theirs.beats, theirs.unit, theirs.tick > 0);
+                    }
+                }
+            }
+        }
         let wheel = |smf: &midi::Smf, channel: u8| -> Vec<(usize, usize, What, i16, u32)> {
             let changes = smf.tracks.iter().enumerate().flat_map(|(t, track)| track.changes.iter().enumerate().map(move |(i, c)| (t, i, c)));
             changes.filter(|(_, _, c)| c.channel & 15 == channel && is_wheel(c.what)).map(|(t, i, c)| (t, i, c.what, c.value, c.tick)).collect()
@@ -428,6 +451,12 @@ fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
         }
     }
     smf.rescale(PPQ as u16);
+    for (signature, late) in smf.time_signatures.iter_mut().zip(late) {
+        if late {
+            signature.tick = signature.tick.max(1);
+        }
+    }
+    smf.time_signatures.sort_by_key(|s| s.tick);
     Ok((smf, order))
 }
 
@@ -544,6 +573,7 @@ fn render_preview(smf: &midi::Smf) -> (loopcraft_dsp::AudioBuffer, Vec<String>) 
     (loopcraft_dsp::AudioBuffer { sample_rate: PREVIEW_RATE, channels: vec![out] }, limits)
 }
 
+/// The signature the file starts in: 4/4 unless it sets one at its start.
 fn signature(smf: &midi::Smf) -> (u32, u32) {
     // A file without a signature at its start is in 4/4 there.
     smf.time_signatures.first().filter(|s| s.tick == 0).map_or((4, 4), |s| (u32::from(s.beats), s.unit))
@@ -1555,6 +1585,14 @@ fn place(project: &mut Project, (parts, feeds): (Vec<Part>, &Feeds), file: &Sour
         if smf.tempos.iter().any(|t| !(f64::from(TEMPO_RANGE.0)..=f64::from(TEMPO_RANGE.1)).contains(&t.bpm)) {
             r.warn(format!("a tempo outside {} to {} BPM was brought into that range", TEMPO_RANGE.0, TEMPO_RANGE.1));
         }
+        // Of tempos at the same tick the file plays the last.
+        map.dedup_by(|later, earlier| {
+            let same = later.0 == earlier.0;
+            if same {
+                *earlier = *later;
+            }
+            same
+        });
         if map.first().is_none_or(|(tick, _)| *tick > 0) {
             map.insert(0, (0, 120.0));
         }

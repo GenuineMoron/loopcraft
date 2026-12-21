@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 
 use egui::{Align2, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use loopcraft_engine::views::Snap;
 use loopcraft_engine::{Held, PLAYLIST_GRID, prefs};
 use loopcraft_project::{CLIP_GAIN_DB, Channel, ClipSource, FadeCurve, Project, Section, TRACK_H, TRACK_HEIGHTS, Track, TrackGroup};
 use serde_json::{Value, json};
@@ -81,8 +82,8 @@ enum Drag {
     Unique { clip: usize, grab: f32, to: Option<(u32, usize)> },
     /// Resizing from the start (`left`: what the clip plays stays where it is) or from the end.
     Resize { clip: usize, left: bool },
-    /// Stretching an audio clip by its end: what it plays stays, and takes longer or shorter.
-    Stretch { clip: usize },
+    /// Stretching an audio clip by its start or end: what it plays stays, and takes longer or shorter.
+    Stretch { clip: usize, left: bool, origin_len: u32 },
     /// Sliding what an audio or automation clip plays under it: the tick the pointer took hold at,
     /// and where the clip started in its sample or curve then.
     Slip { clip: usize, grab: f32, offset: u32 },
@@ -825,7 +826,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             Some(step_draw),
         ),
     ];
-    let keys = captioned.len() as f32;
+    let keys = captioned.len() as f32 + 1.0;
     for (n, (id, caption, label, command, switch)) in captioned.into_iter().enumerate() {
         let key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * n as f32, 0.0), vec2(31.0, 21.0));
         let key = place(key);
@@ -838,6 +839,24 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if resp.clicked() {
             app.exec(command, json!({"clips": app.playlist.selected, "inSight": true}));
         }
+    }
+    let stretch_on = app.session.view.arrange.stretch_mode;
+    let str_key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * captioned.len() as f32, 0.0), vec2(31.0, 21.0));
+    let str_key = place(str_key);
+    let str_resp = widgets::strip_button(
+        app,
+        ui,
+        &p,
+        "playlist.stretch",
+        str_key,
+        None,
+        stretch_on,
+        "STR: stretch mode. Drag either edge of an audio clip to stretch it instead of trimming (or hold Shift)",
+    );
+    widgets::access(app, ui, str_resp.id, |node| node.set_toggled(stretch_on.into()));
+    p.text(str_key.center(), Align2::CENTER_CENTER, "STR", font(10.5), if stretch_on { t::TEXT_DARK() } else { t::TEXT_DIM() });
+    if str_resp.clicked() {
+        app.exec("playlist.stretchMode", json!({}));
     }
     let arrangement = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * keys + 6.0, 0.0), vec2(44.0, 21.0));
     let key = Rect::from_min_size(arrangement.right_top() + vec2(6.0, 0.0), vec2(84.0, 21.0));
@@ -1029,7 +1048,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Alt takes edits off the grid, whose bars and beats are those of the signature in force at the place.
     // The playlist's own snap, or the toolbar's while it follows that.
     let mode = app.session.view.arrange.snap.unwrap_or(app.session.view.snap);
-    let cell = |s: &Section| if alt { 1 } else { mode.cell(s.beat, s.beat, s.len) };
+    // Line follows the zoom.
+    let adaptive = |s: &Section| Snap::playlist_line(ppt, s);
+    let snap_cell = |s: &Section| mode.cell(adaptive(s), s.beat, s.len);
+    let cell = |s: &Section| if alt { 1 } else { snap_cell(s) };
     // The least a clip is dragged to: a cell of the project's own signature.
     let snap_to = cell(&bars.base);
     // The grid line at or before a song position, and the one nearest a pointer position.
@@ -1054,16 +1076,25 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if b / 4 % 2 == 1 {
             g.rect_filled(Rect::from_min_max(pos2(x, grid.top()), pos2(x + wide, grid.bottom())), 0.0, t::GRID_ALT());
         }
-        if wide > 28.0 {
-            for beat in 1..s.beats {
-                let bx = x + (beat * s.beat) as f32 * ppt;
-                g.line_segment([pos2(bx, grid.top()), pos2(bx, grid.bottom())], line(t::GRID_LINE()));
-            }
-        }
-        g.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], Stroke::new(if wide > 40.0 { 2.0 } else { 1.0 }, t::GRID_BAR()));
         if b % label_every == 0 {
             let size = if b % 4 == 0 { 15.0 } else { 13.0 };
             r.text(pos2(x + 3.0, ruler.center().y), Align2::LEFT_CENTER, (b + 1).to_string(), font(size), if b % 4 == 0 { t::TEXT() } else { t::TEXT_DIM() });
+        }
+    }
+    // The lines of each signature's snap grid, counted from its start as the snap counts: bar lines
+    // on it strongest, bar lines between its lines and its beats fainter, the rest faintest.
+    let ends = bars.sections().skip(1).map(|next| next.tick.saturating_sub(1)).chain([u32::MAX]);
+    for (s, end) in bars.sections().zip(ends) {
+        let span = (s.tick.max(scroll.max(0.0) as u32), end.min(last_tick));
+        let wide = s.len as f32 * ppt;
+        for (tick, mark) in crate::grid_marks(s.tick, span, (s.len, s.beat), crate::drawn_grid(snap_cell(s), adaptive(s), ppt)) {
+            let stroke = match mark {
+                crate::Mark::Bar => Stroke::new(if wide > 40.0 { 2.0 } else { 1.0 }, t::GRID_BAR()),
+                crate::Mark::Beat => line(t::GRID_LINE()),
+                crate::Mark::Sub => line(t::GRID_LINE().gamma_multiply(0.5)),
+            };
+            let x = x_of(tick as f32);
+            g.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], stroke);
         }
     }
     if lane_on {
@@ -1533,7 +1564,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let keys = app.focus.canvas(ui, &resp, PLAYLIST_GRID);
     let distances = |tick| {
         let section = bars.at(tick);
-        let cell = mode.cell(section.beat, section.beat, section.len);
+        let cell = snap_cell(section);
         (if cell == 1 { section.beat } else { cell }, section.len)
     };
     if !keys.is_empty() {
@@ -1699,8 +1730,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 let audio = matches!(c.source, ClipSource::Audio { .. });
                 let slips = audio || matches!(c.source, ClipSource::Automation { .. });
                 Some(match edge_at(origin.x, cr) {
-                    // Shift on the end of an audio clip stretches what it plays, where a plain drag uncovers more of it.
-                    Some(false) if shift && audio => Drag::Stretch { clip: i },
+                    // Shift or Stretch mode on either edge of an audio clip stretches what it plays, where a plain drag trims or uncovers it.
+                    Some(left) if (shift || app.session.view.arrange.stretch_mode) && audio => Drag::Stretch { clip: i, left, origin_len: c.len },
                     Some(left) => Drag::Resize { clip: i, left },
                     // Ctrl+Alt slides what an audio or automation clip plays under it.
                     None if ctrl && alt && slips => Drag::Slip { clip: i, grab: tick_of(origin.x), offset: c.offset },
@@ -1801,11 +1832,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 }
             }
             // Keep the drag key so the engine stretches from the original sample span.
-            Drag::Stretch { clip } => {
+            Drag::Stretch { clip, left, origin_len } => {
                 // Clamping can change the stretch without moving the visible edge.
                 if let Some(c) = project.clips.get(clip) {
-                    let len = nearest(pos.x).saturating_sub(c.start).max(snap_to);
-                    app.clip_command("playlist.clipProps", json!({"clip": clip, "len": len, "drag": key}));
+                    let target = if left { c.end().saturating_sub(nearest(pos.x)) } else { nearest(pos.x).saturating_sub(c.start) };
+                    let len = target.max(snap_to.min(origin_len).max(1));
+                    app.clip_command("playlist.clipProps", json!({"clip": clip, "len": len, "anchor_end": left, "drag": key}));
                 }
             }
             Drag::Slip { clip, grab, offset } => {
@@ -2065,7 +2097,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             action = Some(("playlist.sliceClip", json!({"clip": i, "tick": cut})));
         }
         if item(ui, "quantize", "Quantize start times", true) {
-            action = Some(("playlist.quantizeClips", json!({"clips": group})));
+            action = Some(("playlist.quantizeClips", json!({"clips": group, "zoom": ppt})));
         }
         if item(ui, "split", "Split selected at the playhead", true) {
             action = Some(("playlist.split", json!({"clips": group, "tick": playhead, "inSight": true})));
@@ -2161,6 +2193,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             if item(ui, "resetStretch", "Reset stretch", audio.stretched()) {
                 action = Some(("playlist.clipProps", json!({"clip": i, "reset_stretch": true})));
             }
+            let resample_label = if audio.resample { "Stretch mode: Resample (change pitch) ✓" } else { "Stretch mode: Resample (change pitch)" };
+            if item(ui, "resample", resample_label, true) {
+                action = Some(("playlist.clipProps", json!({"clip": i, "resample": !audio.resample})));
+            }
             if item(ui, "chop", "Chop at transients…", !audio.reversed) {
                 dialog = Some(("chopClip", json!({"clip": i})));
             }
@@ -2215,7 +2251,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         && !app.playlist.selected.is_empty()
         && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Q))
     {
-        app.clip_command("playlist.quantizeClips", json!({"clips": app.playlist.selected}));
+        app.clip_command("playlist.quantizeClips", json!({"clips": app.playlist.selected, "zoom": app.playlist.px_per_tick}));
     }
     if app.playlist.hovered && !ui.ctx().text_edit_focused() {
         let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
@@ -2801,6 +2837,63 @@ mod tests {
     }
 
     #[test]
+    fn shift_q_on_line_quantizes_to_the_lines_the_zoom_shows() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 0.1);
+        for (track, start) in [(0, 24), (1, 17)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.h.state_mut().playlist.px_per_tick = 1.0;
+        rig.frames(2);
+        rig.click("playlist.tool.select");
+        rig.click("playlist.clip0");
+        rig.send("ui.click", json!({"id": "playlist.clip1", "shift": true}));
+        let starts = |rig: &crate::rig::Rig| rig.app().session.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
+        // At a point a tick Line is half steps: the clip on one stays, the other takes the nearest.
+        rig.send("ui.key", json!({"key": "Q", "shift": true}));
+        assert_eq!(starts(&rig), [24, 12]);
+        // At the usual zoom it is beats.
+        rig.h.state_mut().playlist.px_per_tick = 0.165;
+        rig.frames(2);
+        rig.send("ui.key", json!({"key": "Q", "shift": true}));
+        assert_eq!(starts(&rig), [0, 0]);
+    }
+
+    #[test]
+    fn the_grid_draws_the_snap_lines_counted_from_each_signature() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 0.1);
+        // The ticks up to `last` of the lines drawn across the grid in `color` at a zoom.
+        let lines = |rig: &mut crate::rig::Rig, ppt: f32, color: egui::Color32, last: u32| {
+            let view = &mut rig.h.state_mut().playlist;
+            (view.px_per_tick, view.scroll) = (ppt, 0.0);
+            rig.frames(2);
+            let grid = rig.rect("playlist.grid");
+            let at = crate::painted_grid(rig.h.output(), grid).into_iter().filter(|(_, c)| *c == color);
+            let mut ticks: Vec<u32> = at.map(|(x, _)| ((x - grid.left()) / ppt).round() as u32).filter(|t| *t <= last).collect();
+            ticks.sort_unstable();
+            ticks
+        };
+        let (bar, guide, sub) = (t::GRID_BAR(), t::GRID_LINE(), t::GRID_LINE().gamma_multiply(0.5));
+        // Line of one bar, then zoomed out to two: every other bar line becomes a guide.
+        assert_eq!((lines(&mut rig, 0.02, bar, 1536), lines(&mut rig, 0.02, guide, 1536)), (vec![0, 384, 768, 1152, 1536], vec![]));
+        assert_eq!((lines(&mut rig, 0.015, bar, 1536), lines(&mut rig, 0.015, guide, 1536)), (vec![0, 768, 1536], vec![384, 1152]));
+        // A sixth of a beat too dense to draw thins to lines it still snaps to.
+        rig.run("playlist.snap", json!({"snap": "sixthbeat"}));
+        for color in [bar, guide, sub] {
+            assert!(lines(&mut rig, 0.4, color, 3000).iter().all(|t| t.is_multiple_of(16)));
+        }
+        // In 3/32 steps run on across the 36-tick bars, whose lines stay, strong where a step lands.
+        rig.run("pattern.timeSignature", json!({"numerator": 3, "denominator": 32}));
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        assert_eq!((lines(&mut rig, 1.0, bar, 144), lines(&mut rig, 1.0, guide, 144)), (vec![0, 72, 144], vec![24, 36, 48, 96, 108, 120]));
+        // A 4/4 from bar 3 (tick 72) starts a step grid of its own there.
+        rig.run("marker.signature", json!({"bar": 3, "numerator": 4, "denominator": 4}));
+        assert_eq!(
+            (lines(&mut rig, 1.0, bar, 200), lines(&mut rig, 1.0, guide, 200), lines(&mut rig, 1.0, sub, 200)),
+            (vec![0, 72], vec![24, 36, 48, 168], vec![96, 120, 144, 192])
+        );
+    }
+
+    #[test]
     fn shift_q_quantizes_from_the_focused_grid_with_the_pointer_elsewhere() {
         use egui::{Key, Modifiers};
         use egui_kittest::kittest::Queryable;
@@ -2931,6 +3024,63 @@ mod tests {
         h.state_mut().session.view.snap = Snap::Step;
         h.run_steps(2);
         assert_eq!((h.state().session.view.arrange.snap, draw_at(&mut h, 2340.0)), (None, Some(2328)));
+        // Line follows the zoom: beats as the playlist starts out, bars zoomed out, half steps zoomed in.
+        h.state_mut().session.view.snap = Snap::Auto;
+        for (ppt, tick, start) in [(0.165, 3000.0, 2976), (0.05, 4000.0, 3840), (1.0, 5010.0, 5004)] {
+            let view = &mut h.state_mut().playlist;
+            (view.px_per_tick, view.scroll) = (ppt, tick - 200.0);
+            h.run_steps(2);
+            assert_eq!(draw_at(&mut h, tick), Some(start), "at {ppt} points a tick");
+        }
+    }
+
+    #[test]
+    fn fine_snap_subdivisions_work_through_the_playlist_picker_and_toolbar() {
+        use loopcraft_engine::views::Snap;
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
+        h.run_steps(3);
+        type H<'a> = egui_kittest::Harness<'a, LoopcraftApp>;
+        let rect = |h: &H<'_>, id: &str| h.state().last_widgets.iter().rev().find(|w| w.0 == id).unwrap_or_else(|| panic!("no '{id}'")).1;
+        let press = |h: &mut H<'_>, at: Pos2| {
+            h.event(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            }
+            h.run_steps(3);
+        };
+        let click = |h: &mut H<'_>, id: &str| press(h, rect(h, id).center());
+        let draw_at = |h: &mut H<'_>, tick: f32| {
+            let (grid, view) = (rect(h, "playlist.grid"), &h.state().playlist);
+            let at = pos2(grid.left() + (tick - view.scroll) * view.px_per_tick + 1.0, grid.top() + 10.0);
+            press(h, at);
+            h.state().session.project.clips.last().map(|c| c.start)
+        };
+        // In 4/4 (step=24, beat=96): 1/2 step is 12 ticks, 1/3 beat is 32 ticks.
+        click(&mut h, "playlist.snap");
+        click(&mut h, "playlist.snap.10");
+        assert_eq!(h.state().session.view.arrange.snap, Some(Snap::HalfStep));
+        assert_eq!(draw_at(&mut h, 400.0), Some(396));
+        click(&mut h, "playlist.snap");
+        click(&mut h, "playlist.snap.13");
+        assert_eq!(h.state().session.view.arrange.snap, Some(Snap::ThirdBeat));
+        assert_eq!(draw_at(&mut h, 804.0), Some(800));
+        // In 6/8 (beat=48): 1/3 beat is 16 ticks, so 1172 floors to 1168 (vs 1152 for 1/3 of 96).
+        let proj = std::sync::Arc::make_mut(&mut h.state_mut().session.project);
+        (proj.beats_per_bar, proj.beat_unit) = (6, 8);
+        h.run_steps(2);
+        assert_eq!(draw_at(&mut h, 1172.0), Some(1168));
+        // Toolbar snap cycles through all 13 choices back to Line (Snap::Auto).
+        assert_eq!(h.state().session.view.snap, Snap::Auto);
+        let mut seen = Vec::new();
+        for _ in 0..13 {
+            click(&mut h, "snap");
+            seen.push(h.state().session.view.snap);
+        }
+        assert_eq!(seen.len(), 13);
+        assert_eq!(seen.last(), Some(&Snap::Auto));
+        assert!(seen.contains(&Snap::SixthStep) && seen.contains(&Snap::HalfStep) && seen.contains(&Snap::ThirdBeat));
     }
 
     #[test]
@@ -3111,6 +3261,15 @@ mod tests {
         let app = rig.app();
         assert!(app.transport.playing && app.transport.tick > 0.0, "{}", app.transport.tick);
         assert_eq!(app.piano.scroll, (4 * bar) as f32, "the fifth bar of the pattern");
+        // Stopped and played again with the editor closed, it follows the new playhead once reopened.
+        rig.click("panel.pianoRoll.close");
+        rig.run("transport.stop", json!({}));
+        rig.frames(1);
+        rig.run("transport.play", json!({}));
+        rig.frames(1);
+        rig.double_click("playlist.pattern0");
+        rig.frames(2);
+        assert!(rig.app().session.view.piano_roll && rig.app().piano.scroll < bar as f32, "{}", rig.app().piano.scroll);
     }
 
     #[test]
@@ -3313,6 +3472,58 @@ mod tests {
         rig.frames(3);
         assert_eq!(rig.app().session.project, original);
         assert_eq!(rig.app().session.history(), history);
+    }
+
+    #[test]
+    fn str_mode_command_and_left_edge_release_frame_clamp() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 0.1);
+        let channel = rig.run("channel.add", json!({"kind": "sampler"}))["channel"].clone();
+        rig.run("playlist.addClip", json!({"audio": channel, "start": 240, "len": 384}));
+        rig.run("playlist.setClip", json!({"clip": 0, "offset": 48}));
+        rig.run("playlist.clipProps", json!({"clip": 0, "fade_in": 48}));
+        // STR mode is set through the registered engine command and reported by inspect.
+        rig.run("playlist.stretchMode", json!({"open": true}));
+        assert_eq!(rig.app().session.inspect()["view"]["arrange"]["stretch_mode"], json!(true));
+        // Bar snap (384) is larger than the 240 ticks of space available before the clip.
+        rig.run("playlist.snap", json!({"snap": "bar"}));
+        let edge = rig.rect("playlist.clip0").left_bottom() + vec2(2.0, -8.0);
+        let grid_left = rig.rect("playlist.grid").left();
+        let at_zero = pos2(grid_left, edge.y);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        rig.h.event(egui::Event::PointerMoved(edge));
+        rig.h.event(button(edge, true));
+        rig.frames(2);
+        // Drag slightly right so the clip stays above tick 0 before release, then deliver the final move to tick 0 with release.
+        rig.h.event(egui::Event::PointerMoved(edge + vec2(10.0, 0.0)));
+        rig.frames(2);
+        assert!(matches!(rig.app().playlist.drag, Some(Drag::Stretch { left: true, .. })), "drag should start as left stretch");
+        assert!(rig.app().session.project.clips[0].start > 0, "clip must stay above tick 0 before the release-frame move");
+        rig.h.input_mut().events.extend([egui::Event::PointerMoved(at_zero), button(at_zero, false)]);
+        rig.frames(3);
+        let clip = &rig.app().session.project.clips[0];
+        assert_eq!((clip.start, clip.end(), clip.len, clip.offset, clip.audio.fade_in), (0, 624, 624, 78, 78));
+        // Dragging inward on a clip shorter than the Bar snap cell never lengthens it and keeps its right edge fixed.
+        rig.run("playlist.addClip", json!({"audio": channel, "start": 672, "len": 96}));
+        // Zoom in enough so the 1-beat clip is wider than 3 * EDGE and exposes its left edge.
+        rig.h.state_mut().playlist.px_per_tick = 0.5;
+        rig.frames(2);
+        let short = rig.rect("playlist.clip1");
+        let left_edge = short.left_bottom() + vec2(2.0, -8.0);
+        let outward = pos2(grid_left + 384.0 * 0.5, left_edge.y);
+        let inward = pos2(short.right(), left_edge.y);
+        rig.h.event(egui::Event::PointerMoved(left_edge));
+        rig.h.event(button(left_edge, true));
+        rig.frames(2);
+        // Drag outward to tick 384 (length 384), then back inward to tick 768: restores length 96 with end fixed at 768.
+        rig.h.event(egui::Event::PointerMoved(outward));
+        rig.frames(2);
+        assert_eq!((rig.app().session.project.clips[1].start, rig.app().session.project.clips[1].end()), (384, 768));
+        rig.h.event(egui::Event::PointerMoved(inward));
+        rig.frames(2);
+        rig.h.event(button(inward, false));
+        rig.frames(2);
+        let short_clip = &rig.app().session.project.clips[1];
+        assert_eq!((short_clip.start, short_clip.len, short_clip.end()), (672, 96, 768));
     }
 
     /// An audio clip's own handles and drags, its keys, and the dialog its menu opens.
