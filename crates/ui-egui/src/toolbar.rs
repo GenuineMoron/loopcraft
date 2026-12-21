@@ -133,6 +133,33 @@ mod tests {
     }
 
     #[test]
+    fn the_load_readouts_share_one_toggle_and_give_up_the_hint_on_leave() {
+        for chrome in [false, true] {
+            let mut rig = Rig::sized(Session::default(), 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, move |app| if chrome { app.with_custom_chrome() } else { app });
+            for id in ["monitor.graph", "monitor.memory", "monitor.load.bar"] {
+                let at = rig.rect(id).center();
+                rig.send("ui.move", json!({"x":at.x,"y":at.y}));
+                rig.frames(3);
+                assert!(rig.rendered_hint().starts_with("Engine load"), "{id}, chrome {chrome}: {}", rig.rendered_hint());
+                let away = rig.rect("transport.tempo").center();
+                rig.send("ui.move", json!({"x":away.x,"y":away.y}));
+                rig.frames(2);
+                assert!(!rig.rendered_hint().starts_with("Engine load"));
+                rig.click_at(at, json!({}));
+                rig.frames(2);
+                assert!(rig.app().load_meter.details && !rig.has("monitor.memory"), "{id}, chrome {chrome}");
+                rig.click("monitor.load");
+                assert!(!rig.app().load_meter.details && rig.has("monitor.memory"));
+            }
+            rig.drag(rig.rect("monitor.memory").center(), rig.rect("monitor.graph").center());
+            assert!(!rig.app().load_meter.details, "a drag between readouts is not a click");
+            rig.send("ui.focus", json!({"id":"monitor.load"}));
+            rig.key("Enter");
+            assert!(rig.app().load_meter.details);
+        }
+    }
+
+    #[test]
     fn a_slight_master_overload_marks_the_whole_hot_lane_only() {
         struct Peaks;
         impl crate::AudioSettingsHost for Peaks {

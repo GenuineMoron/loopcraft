@@ -215,7 +215,10 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
     group(ui, "monitor", Some(1), |ui| monitor(app, ui));
     if graph {
         group(ui, "monitor", Some(0), |ui| {
-            LoadHistory::new("Load", app.load_meter.readings()).warn_above(WARN).automation_key("monitor.graph").tooltip(MONITOR_HINT).show(ui);
+            let history = LoadHistory::new("Load", app.load_meter.readings()).warn_above(WARN).automation_key("monitor.graph").tooltip(MONITOR_HINT).show(ui);
+            if load_readout_clicked(ui, &history) {
+                app.load_meter.details = true;
+            }
         });
     }
     group(ui, "history", Some(3), |ui| {
@@ -488,6 +491,16 @@ fn monitor(app: &mut LoopcraftApp, ui: &mut Ui) {
     load_well(app, ui);
 }
 
+/// The readouts share the load button's action. Add only a primary pointer click to
+/// each existing Craft response, keeping its clip and leaving the button as the one
+/// keyboard and accessibility action. Measurements of the ranked toolbar take no clicks.
+fn load_readout_clicked(ui: &Ui, response: &egui::Response) -> bool {
+    ui.is_visible()
+        && !ui.is_sizing_pass()
+        && !craft::ui::runtime::measure::active(ui.ctx())
+        && response.interact(egui::Sense::CLICK).clicked_by(egui::PointerButton::Primary)
+}
+
 /// The load well: the current load as a bar, its share and the memory (or, once clicked, the voices
 /// and the rates), the graph of the last readings while the row has the room, and the dropouts.
 fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
@@ -503,7 +516,7 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Lay out the readouts directly in the ranked monitor group so the options bar
     // includes their widths when it measures the first row.
     // The monitor was one control in production, with one hint: its bar and graph tell it too.
-    LevelMeter::new("Load", used)
+    let bar = LevelMeter::new("Load", used)
         .range(0.0..=1.0)
         .zones(MeterZones::new(WARN, 1.0))
         .axis(Axis::Y)
@@ -511,13 +524,16 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
         .tooltip(MONITOR_HINT)
         .show(ui);
 
-    let toggled = Button::new(reading).description(summary).tooltip(MONITOR_HINT).automation_key("monitor.load").show(ui).clicked();
+    let mut toggled = load_readout_clicked(ui, &bar);
+    toggled |= Button::new(reading).description(summary).tooltip(MONITOR_HINT).automation_key("monitor.load").show(ui).clicked();
     if !details {
-        Text::new(memory).shade(Shade::Faint).automation_key("monitor.memory").show(ui);
+        let reading = Text::new(memory).shade(Shade::Faint).tooltip(MONITOR_HINT).automation_key("monitor.memory").show(ui);
+        toggled |= load_readout_clicked(ui, &reading);
     }
     if dropouts > 0 {
         let text = format!("{dropouts} dropout{}", if dropouts == 1 { "" } else { "s" });
-        Text::new(text).tone(Tone::Bad).automation_key("monitor.dropouts").show(ui);
+        let count = Text::new(text).tone(Tone::Bad).tooltip(MONITOR_HINT).automation_key("monitor.dropouts").show(ui);
+        toggled |= load_readout_clicked(ui, &count);
     }
     if toggled {
         app.load_meter.details = !app.load_meter.details;
