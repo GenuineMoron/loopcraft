@@ -1440,6 +1440,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         // The roll paints its own pitch rows and divisions starting after the key gutter.
         let timeline = TimelineView::new("Piano roll", Bind::bound(&mut *view), grid::format(), end)
             .automation_key("piano.timeline")
+            .tooltip("Piano roll: drag the bottom scrollbar to move through the pattern")
             .plain()
             .bar()
             .divisions(Arc::clone(&divisions))
