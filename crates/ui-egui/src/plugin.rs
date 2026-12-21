@@ -615,6 +615,7 @@ fn parameter(ui: &mut Ui, id: &str, d: &ParamDesc, value: f32, whole: bool) -> T
         let fill = if (reset - TURN_UNITS / 2.0).abs() < 1.0 { DialFill::FromCentre } else { DialFill::FromStart };
         let edit = ParamCell::new(d.name, ParamControl::Dial(turn, 0.0..=TURN_UNITS))
             .dial_fill(fill)
+            .shift_fine_arrows(true)
             .dial_key_step(TURN_UNITS * craft::behavior::nav::STEP_SHARE)
             .gap(Gap::Tight)
             .layout(ParamLayout::CaptionBelow)
@@ -1159,7 +1160,7 @@ mod tests {
         let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
         let turns = |rig: &mut crate::rig::Rig, key: &str, read: fn(&crate::rig::Rig) -> f32| {
             rig.send("ui.focus", json!({"id": key}));
-            [egui::Modifiers::NONE, egui::Modifiers::ALT, egui::Modifiers::SHIFT].map(|mods| {
+            [egui::Modifiers::NONE, egui::Modifiers::ALT, egui::Modifiers::COMMAND, egui::Modifiers::SHIFT].map(|mods| {
                 let before = read(rig);
                 rig.h.key_press_modifiers(mods, egui::Key::ArrowUp);
                 rig.frames(8);
@@ -1174,6 +1175,7 @@ mod tests {
             Taper::of(&plugin.kind.params()[sampler::GAIN]).turn(plugin.get(sampler::GAIN))
         });
         assert!(0.0 < rack[1] && rack[1] < rack[0] && rack[0] < rack[2]);
+        assert!((rack[3] - rack[1]).abs() < f32::EPSILON, "Shift and Alt both step finely");
         for (turn, expected) in plugin.into_iter().zip(rack) {
             assert!((turn - expected).abs() < f32::EPSILON, "plugin dial moved {turn} of its range, rack moved {expected}");
         }

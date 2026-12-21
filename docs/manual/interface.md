@@ -297,7 +297,7 @@ with <kbd>+</kbd>, <kbd>=</kbd> or <kbd>−</kbd> for a fine step. Use <kbd>Page
 the level and <kbd>←</kbd> and <kbd>→</kbd> move between strips.
 
 Outside a grid, the arrows turn the focused knob. Hold <kbd>Alt</kbd> with an arrow for a finer
-step. On the channel rack’s pan, volume and swing knobs, **Master volume**, **Master pitch** and
+step. On plugin parameter knobs, the rack’s pan, volume and swing knobs, **Master volume**, **Master pitch** and
 **Tempo**, <kbd>Shift</kbd> with an arrow also takes a fine step. For larger changes on these
 controls, press <kbd>Page Up</kbd> or <kbd>Page Down</kbd>, or hold <kbd>Ctrl</kbd>
 (<kbd>Command</kbd> on macOS) and press <kbd>↑</kbd> or <kbd>↓</kbd>. On other knobs outside
