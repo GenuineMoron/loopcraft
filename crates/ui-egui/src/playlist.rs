@@ -90,7 +90,7 @@ enum Drag {
     Curve { clip: usize, automation: usize, hit: autocurve::Hit },
     /// Step drawing through an automation clip's curve: where the pointer was last (a song tick
     /// and a level).
-    Step { clip: usize, automation: usize, tick: f32, level: f32 },
+    Step { clip: usize, automation: usize, end: u32, tick: f32, level: f32 },
     /// Rubber-band selection from this corner.
     Band { origin: Pos2 },
     /// Clips `step` ticks apart from the tick `origin`, laid wherever the pointer goes; `last` is
@@ -188,10 +188,16 @@ impl LoopcraftApp {
     /// clips the command reports having made, else where it was.
     pub(crate) fn clip_command(&mut self, command: &str, params: Value) -> Option<Value> {
         let result = self.exec(command, params)?;
-        // New clips go to the end of the list, so the selected indexes still hold.
         self.playlist.held.keep(&self.session.project);
         if let Some(made) = result["clips"].as_array() {
             self.playlist.selected = made.iter().filter_map(Value::as_u64).map(|i| i as usize).collect();
+        } else if let Some(split) = result["splitAfter"].as_array() {
+            // Each new automation half shifts the clips after its original.
+            for index in &mut self.playlist.selected {
+                let before = split.partition_point(|i| i.as_u64().is_some_and(|at| at < *index as u64));
+                *index += before;
+            }
+            self.playlist.menu = None;
         }
         Some(result)
     }
@@ -1611,7 +1617,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // Step drawing takes a drag that starts on an automation clip's curve, not its title bar or edges.
         let step = clip_at(origin).filter(|_| tool == Tool::Draw && !ctrl && app.session.view.arrange.step_draw).and_then(|(clip, cr, c)| match c.source {
             ClipSource::Automation { index } if edge_at(origin.x, cr).is_none() && origin.y > cr.top() + CLIP_TITLE => {
-                Some(Drag::Step { clip, automation: index, tick: tick_of(origin.x).max(0.0), level: curve_of(c, cr).level(origin.y) })
+                Some(Drag::Step { clip, automation: index, end: c.end(), tick: tick_of(origin.x).max(0.0), level: curve_of(c, cr).level(origin.y) })
             }
             _ => None,
         });
@@ -1676,20 +1682,19 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     autocurve::drag(app, &curve_of(c, clip_rect(c)), automation, hit, pos, 1, &key);
                 }
             }
-            Drag::Step { clip, automation, tick, level } => {
+            Drag::Step { clip, automation, end, tick, level } => {
                 if let Some(c) = project.clips.get(clip) {
-                    // A point on each grid line crossed inside the clip, at the level the pointer's
-                    // path had there: only the part of the path over the clip is walked, whole.
+                    // Drawing can resize the placement. Clip every frame to the bounds at pointer-down.
                     let (to, now) = (tick_of(pos.x).max(0.0), curve_of(c, clip_rect(c)).level(pos.y));
                     let over = |x: f32| {
-                        let x = x.clamp((c.start as f32 - 0.5).max(0.0), c.end() as f32 + 0.5);
+                        let x = x.clamp((c.start as f32 - 0.5).max(0.0), end as f32 + 0.5);
                         (x, if to == tick { now } else { level + (now - level) * (x - tick) / (to - tick) })
                     };
                     let crossed = autocurve::crossings(over(tick), over(to), |at| bars.grid_lines(at, cell));
                     // Shift as each line is crossed: the stretch arriving there holds the level before.
                     let curve = app.session.project.automation.get(automation).map_or(&[][..], |auto| &auto.points);
                     let (mut wrote, mut short) = (false, false);
-                    for (line, at) in crossed.into_iter().filter(|(line, _)| (c.start..=c.end()).contains(line)) {
+                    for (line, at) in crossed.into_iter().filter(|(line, _)| (c.start..=end).contains(line)) {
                         let fits = app.playlist.stroke.add(line - c.start + c.offset, at, shift, |a, b| autocurve::room(curve, a, b));
                         (wrote, short) = (wrote || fits, short || !fits);
                     }
@@ -1700,7 +1705,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     if short {
                         autocurve::full(app);
                     }
-                    app.playlist.drag = Some(Drag::Step { clip, automation, tick: to, level: now });
+                    app.playlist.drag = Some(Drag::Step { clip, automation, end, tick: to, level: now });
                 }
             }
             Drag::Move { clip, grab } => {
@@ -1817,10 +1822,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // A second click in quick succession (a third counts the click before the pair with it). Only
         // the click before it can have added the point it takes back.
         let twice = resp.double_clicked() || resp.triple_clicked();
-        if !twice {
-            app.curves.added = None;
-        }
-        match (tool, clip_at(pos)) {
+        let added = app
+            .curves
+            .added
+            .take()
+            .filter(|a| twice && !ctrl && !shift && matches!(tool, Tool::Draw | Tool::Paint) && a.revision == app.session.revision && a.rect.contains(pos));
+        let hit = added.as_ref().and_then(|a| Some((a.clip, a.rect, project.clips.get(a.clip)?))).or_else(|| clip_at(pos));
+        match (tool, hit) {
             // Ctrl-click (or the slice tool) cuts the clip at the grid line nearest the pointer.
             (_, Some((i, ..))) if ctrl || tool == Tool::Slice => {
                 app.clip_command("playlist.sliceClip", json!({"clip": i, "tick": nearest(pos.x)}));
@@ -1855,16 +1863,20 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     }
                     // A double-click opens the curve in the automation editor; the point its first click added goes again.
                     ClipSource::Automation { index } if twice => {
-                        if let Some((automation, point)) = app.curves.added.take() {
-                            app.exec("automation.removePoint", json!({"automation": automation, "index": point}));
+                        if let Some(added) = added {
+                            app.exec("automation.point", json!({"cancel": true, "drag": added.drag}));
                         }
                         app.exec("automation.edit", json!({"automation": index}));
                     }
                     // A click on an automation clip adds a point there.
                     ClipSource::Automation { index } if point_at(pos).is_none() => {
                         let curve = curve_of(c, cr);
-                        let added = app.exec("automation.point", json!({"automation": index, "tick": curve.tick(pos.x), "value": curve.level(pos.y)}));
-                        app.curves.added = added.and_then(|out| Some((index, out["index"].as_u64()? as usize)));
+                        // Separate single clicks are separate edits, even with no drag between them.
+                        let drag = format!("playlist.point#{}", app.session.revision);
+                        let params = json!({"automation": index, "tick": curve.tick(pos.x), "value": curve.level(pos.y), "drag": drag});
+                        if app.exec("automation.point", params).is_some() {
+                            app.curves.added = Some(autocurve::AddedPoint { clip: i, rect: cr, revision: app.session.revision, drag });
+                        }
                     }
                     _ => {}
                 }
@@ -2531,6 +2543,24 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_before_the_selected_pattern_keeps_delete_on_the_pattern() {
+        for (command, params) in [("playlist.sliceClip", json!({"clip": 0, "tick": 192})), ("playlist.insertSilence", json!({"start": 192, "end": 288}))] {
+            let mut session = Session::default();
+            session.execute("automation.add", &json!({"target": {"type": "tempo"}, "points": [[0, 0.2], [768, 0.8]]})).unwrap();
+            session.execute("playlist.addClip", &json!({"automation": 0, "start": 0})).unwrap();
+            session.execute("playlist.addClip", &json!({"track": 1, "start": 768})).unwrap();
+            let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+            let app = rig.h.state_mut();
+            app.playlist.selected = vec![1];
+            app.clip_command(command, params).unwrap();
+            assert_eq!(app.playlist.selected, [2]);
+            app.exec("playlist.removeClips", json!({"clips": app.playlist.selected})).unwrap();
+            assert_eq!(app.session.project.clips.len(), 2);
+            assert!(app.session.project.clips.iter().all(|clip| matches!(clip.source, ClipSource::Automation { .. })));
+        }
+    }
+
+    #[test]
     fn the_time_menu_inserts_time_whole_or_cut() {
         let mut session = Session::default();
         session.view.browser = false;
@@ -2869,6 +2899,17 @@ mod tests {
             rig.run("edit.undo", json!({}));
             assert_eq!(points(&rig), flat);
         }
+        // Move the last point left without shortening the placement, then cross
+        // three more beats in separate frames. The first resize must not stop the stroke.
+        rig.run("automation.point", json!({"automation": 0, "index": 1, "tick": 384, "value": 0.0, "slide": false}));
+        let full = rig.rect("playlist.clip0");
+        let start = pos2(full.left() + 4.5 * beat, full.bottom() - 5.0);
+        rig.drag(start, start + vec2(3.0 * beat, -10.0));
+        assert_eq!(points(&rig).iter().map(|p| p.0).collect::<Vec<_>>(), [0, 384, 480, 576, 672]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(clips(&rig), placed);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(points(&rig), flat);
         // With Shift each level holds until the next point, and jumps there.
         let held = stroke(&mut rig, true);
         assert_eq!(held.iter().map(|p| p.0).collect::<Vec<_>>(), [0, 192, 288, 288, 384, 384, 768], "{held:?}");

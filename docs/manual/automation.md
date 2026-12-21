@@ -91,8 +91,16 @@ for the curve at full size.
 - **Snap**: points land on the grid of the toolbar's snap setting.
 - **Slide**: dragging a point takes every point after it along, keeping their spacing and levels.
   The switch also applies when you drag a single point with Select or in the Playlist.
-  Full-length Playlist clips follow the end of the curve. Trimmed clips keep their length.
 - The scale at the left reads in the target's units.
+
+Full-length Playlist clips follow the end of the curve when you slide points, move a selection,
+draw, paste or stretch time. Moving a selection and pasting work this way even with Slide off.
+When the level jumps at the last tick (Hold, Stairs or points sharing a tick), the clip leaves
+one step for that level to play, even if you drag the point straight up or down with Slide off.
+A full-length clip lasts at least one bar. Inside that bar overlapping clips keep their usual
+order. In the extra time added for a jump, the next clip on the same control takes over.
+Mute it or move it away to hear the last level again.
+Trimmed clips and clips that start partway through the curve keep their length.
 
 Along the bottom: **Simplify** (drops points a straight line already covers, within the tolerance in
 the box beside Paste), **Flip vertically**, **Flip horizontally**, **Copy**, **Paste** (after the
