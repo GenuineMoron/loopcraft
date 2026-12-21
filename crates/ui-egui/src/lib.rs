@@ -1199,6 +1199,16 @@ impl LoopcraftApp {
         if on_selection && !self.piano.selected.is_empty() {
             params["indexes"] = json!(self.piano.selected);
         }
+        // A paste without an explicit destination starts on the first bar in sight.
+        // Read the live axis in case the user scrolled since the last layout.
+        if id == "edit.paste"
+            && params.get("start").is_none()
+            && let Some(offset) = self.piano.visible_offset
+        {
+            let bar = self.session.project.bar_ticks().max(1);
+            let first = grid::app_floor(self.piano.view.time_at(offset, 0.0));
+            params["start"] = json!(first / bar * bar);
+        }
         // The playlist's selection is kept here too.
         if id == "playlist.zoomSelection" {
             params["clips"] = json!(self.playlist.selected);
@@ -1674,7 +1684,7 @@ impl LoopcraftApp {
             Panel::Browser => self.session.view.browser = true,
             Panel::Plugin(target) => self.open_plugin(target),
         }
-        self.desk.show_window(panel);
+        self.desk.reveal(panel);
     }
 
     /// The desk's body: the dock with its panels, then the tool windows, the render strip and the

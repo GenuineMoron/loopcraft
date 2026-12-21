@@ -1383,6 +1383,154 @@ fn the_window_systems_copy_and_paste_copy_and_paste_notes() {
     assert_eq!(count(&rig), 4, "the pasted notes, selected, were cut");
 }
 
+/// A paste into the piano roll lands at the bar at the left edge of its grid: scrolled to bar 3,
+/// on its first tick or partway in, notes copied from 0 and 48 come back selected at 768 and 816.
+/// With the grid minimised or under a maximised playlist they keep their places; a save keeps
+/// them all.
+#[test]
+fn a_paste_lands_at_the_first_visible_bar() {
+    use crate::Panel::{PianoRoll, Playlist, Plugin};
+    use crate::tests_journeys::panel_row;
+    use egui::{Event, Key, Modifiers, Rect, vec2};
+    let mut session = bare();
+    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view.clone() };
+    session.view.layout = loopcraft_engine::views::Layout::Windows;
+    session.view.floating.piano_roll = true;
+    session.view.floating.playlist = false;
+    session.execute("note.add", &json!({"start": 0, "len": 24, "key": 60})).unwrap();
+    session.execute("note.add", &json!({"start": 48, "len": 24, "key": 64})).unwrap();
+    let mut rig = Rig::windows(session, PACE, |app| app);
+    // The framework routes the native clipboard events to the editor with keyboard focus.
+    rig.send("ui.focus", json!({"id": "piano"}));
+    let cmd = Modifiers::COMMAND;
+    native(&mut rig, vec![Event::ModifiersChanged(cmd), Event::Copy, released(Key::C, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
+    let selected = |rig: &Rig| {
+        let project = &rig.app().session.project;
+        let notes = &project.patterns[0].notes[&project.channels[0].id];
+        rig.app().piano.selected.iter().map(|&i| notes[i].start).collect::<Vec<u32>>()
+    };
+    for scroll in [768.0, 800.0] {
+        rig.h.state_mut().piano.view.start = crate::grid::tick(scroll);
+        rig.frames(3);
+        assert_eq!(rig.app().piano.scroll(), scroll);
+        native(&mut rig, vec![Event::Paste(crate::CLIPBOARD_TEXT.into()), released(Key::V, cmd)]);
+        assert_eq!(selected(&rig), [768, 816], "scrolled to {scroll}: the copies are selected at bar 3");
+    }
+
+    // Out of sight, the grid shows no bar: Edit > Paste puts the notes back where they were
+    // copied from. In sight again, it places them at the bar at its left edge.
+    let paste = |rig: &mut Rig| {
+        rig.h.state_mut().invoke("edit.paste");
+        rig.frames(3);
+        selected(rig)
+    };
+    panel_row(&mut rig, "pianoRoll", "minimize");
+    assert!(rig.app().session.view.frames.piano_roll.minimised);
+    assert_eq!(paste(&mut rig), [0, 48], "a minimised grid places nothing");
+    rig.h.state_mut().show_window(PianoRoll);
+    rig.frames(3);
+    assert!(!rig.app().session.view.frames.piano_roll.minimised);
+    // Navigating to the already active roll must leave it open.
+    rig.h.state_mut().show_window(PianoRoll);
+    rig.frames(3);
+    assert_eq!(rig.app().desk.front(), Some(PianoRoll));
+    assert_eq!(paste(&mut rig), [768, 816], "the restored grid places the paste again");
+    // Leave part of the floating grid below the viewport, where no window can cover it.
+    let room = rig.app().desk.home().unwrap();
+    // The dock keeps a window that fits on screen. Use an oversized roll so its lower
+    // rows really lie beyond the bottom of the app.
+    let roll = Rect::from_min_size(pos2(room.left() + 20.0, room.top()), vec2(900.0, room.height() + 320.0));
+    rig.h.state_mut().desk.place_floating(PianoRoll, roll);
+    rig.frames(3);
+    let roll = rig.app().desk.floating_bounds(PianoRoll).unwrap();
+    let grid = rig.app().piano.grid_bounds.unwrap();
+    let bottom = rig.h.ctx.content_rect().bottom();
+    assert!(grid.top() < bottom && bottom < grid.bottom(), "{grid:?} in {room:?}");
+
+    // A docked playlist cannot cover a floating window in the Craft dock. Give the playlist
+    // the entire workspace in front of the roll, leaving the roll open and drawing behind it.
+    rig.h.state_mut().session.view.floating.playlist = true;
+    rig.h.state_mut().session.view.frames.playlist.rect = Some([0.0, 0.0, room.width(), room.height()]);
+    rig.h.state_mut().show_window(Playlist);
+    rig.frames(3);
+    assert_eq!(rig.app().desk.front(), Some(Playlist));
+    let cover = rig.app().desk.floating_bounds(Playlist).unwrap();
+    assert!(cover.contains_rect(rig.app().piano.grid_bounds.unwrap().intersect(room)), "{cover:?} over {grid:?}");
+    assert_eq!(paste(&mut rig), [0, 48], "a grid under the maximised playlist places nothing");
+    rig.h.state_mut().show_window(PianoRoll);
+    rig.frames(3);
+    assert_eq!(rig.app().desk.front(), Some(PianoRoll));
+    assert_eq!(paste(&mut rig), [768, 816], "the grid brought to the front places the paste again");
+
+    // Float the playlist over the left of the grid, covering bar 3 but only part of bar 4.
+    let bar4 = grid.left() + (1152.0 - rig.app().piano.scroll()) * rig.app().piano.px_per_tick();
+    let cover = room.with_max_x(bar4 + 0.25 * 384.0 * rig.app().piano.px_per_tick());
+    rig.h.state_mut().desk.place_floating(Playlist, cover);
+    rig.h.state_mut().show_window(Playlist);
+    rig.frames(3);
+    let cover = rig.app().desk.floating_bounds(Playlist).unwrap();
+    assert!(bar4 < cover.right() && cover.right() < grid.right());
+    assert_eq!(paste(&mut rig), [1152, 1200], "a partially exposed bar is the first visible bar");
+
+    let menu_paste = |rig: &mut Rig| {
+        rig.click("menu.edit");
+        rig.click("menu.edit.paste");
+        selected(rig)
+    };
+    // Craft's resize grips lie inside the frame. Leave two points of bar 3 exposed and
+    // verify that the actual topmost layer changes at the playlist's right edge.
+    rig.h.state_mut().desk.place_floating(Playlist, cover.with_max_x(bar4 - 2.0));
+    rig.frames(3);
+    let edge = rig.app().desk.floating_bounds(Playlist).unwrap().right();
+    assert!(edge < bar4 && bar4 - edge <= 3.0, "playlist edge {edge}, next bar {bar4}");
+    let y = grid.intersect(room).center().y;
+    let playlist = rig.h.ctx.layer_id_at(rig.rect("panel.playlist.titlebar").center()).unwrap();
+    assert_eq!(rig.h.ctx.layer_id_at(pos2(edge - 1.0, y)), Some(playlist));
+    let piano = rig.h.ctx.layer_id_at(pos2(grid.right() - 10.0, y)).unwrap();
+    assert_ne!(piano, playlist);
+    assert_eq!(rig.h.ctx.layer_id_at(pos2((edge + bar4) / 2.0, y)), Some(piano));
+    assert_eq!(menu_paste(&mut rig), [768, 816], "the resize margin leaves the end of bar 3 visible");
+
+    // Place the short grid inside the editor's vertical span, with bar 4 crossing its right edge.
+    let target = PluginTarget::Channel(rig.app().session.project.channels[0].id);
+    rig.h.state_mut().session.view.playlist = false;
+    rig.h.state_mut().open_plugin(target);
+    rig.frames(3);
+    let editor = rig.app().desk.floating_bounds(Plugin(target)).unwrap();
+    rig.h.state_mut().piano.view.points_per_second = 0.5 / crate::grid::tick(1.0).seconds();
+    let bar4_offset = (1152.0 - rig.app().piano.scroll()) * rig.app().piano.px_per_tick();
+    let top_left = pos2(editor.right() - bar4_offset - 10.0, editor.top() + 10.0) - (grid.min - roll.min);
+    rig.h.state_mut().desk.place_floating(PianoRoll, Rect::from_min_size(top_left, vec2(900.0, 220.0)));
+    rig.frames(3);
+    let grid = rig.app().piano.grid_bounds.unwrap();
+    assert!(editor.contains(grid.left_top()) && editor.contains(grid.left_bottom()), "{editor:?} over {grid:?}");
+    assert!(grid.left() + bar4_offset < editor.right() && editor.right() < grid.right());
+    assert_eq!(menu_paste(&mut rig), [1152, 1200], "the plugin editor covers bar 3");
+
+    // When only the title bar fits on screen, raising the piano roll exposes no grid.
+    let title = rig.rect("panel.pianoRoll.titlebar");
+    let last_line = Rect::from_min_size(pos2(roll.left(), bottom - title.height()), vec2(roll.width(), title.height()));
+    rig.h.state_mut().desk.place_floating(PianoRoll, last_line);
+    rig.h.state_mut().show_window(PianoRoll);
+    rig.frames(3);
+    assert!(room.intersects(rig.rect("panel.pianoRoll.titlebar")));
+    assert!(rig.app().piano.grid_bounds.is_none_or(|grid| !grid.intersect(rig.app().piano.grid_clip).intersect(room).is_positive()));
+    assert_eq!(paste(&mut rig), [0, 48], "an entirely clipped grid places nothing");
+    let (first, second) = ((0, 60, 24), (48, 64, 24));
+    let (bar3_first, bar3_second) = ((768, 60, 24), (816, 64, 24));
+    let placed = [vec![first; 4], vec![second; 4], vec![bar3_first; 5], vec![bar3_second; 5], vec![(1152, 60, 24); 2], vec![(1200, 64, 24); 2]].concat();
+    assert_eq!(notes(&rig), placed);
+
+    let dir = sandbox("paste-bar");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("song.loopproj").to_string_lossy().into_owned();
+    rig.run("file.save", json!({"path": path}));
+    rig.run("file.new", json!({}));
+    assert!(notes(&rig).is_empty());
+    rig.run("file.open", json!({"path": path}));
+    assert_eq!(notes(&rig), placed, "the originals and the copy were saved");
+}
+
 /// Guards the audio editor's end of two gestures in one batch: with the editor focused, a cut and
 /// a paste are both done, in that order, each one edit: the selection goes, and comes back at the
 /// cursor.

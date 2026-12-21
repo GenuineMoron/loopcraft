@@ -468,7 +468,7 @@ impl Session {
 
     /// Whether the editor has edits or a gain envelope not yet applied.
     pub fn editor_pending(&self) -> bool {
-        self.editing.work.as_ref().is_some_and(|w| !w.steps.is_empty()) || !self.view.audio_editor.envelope.is_empty()
+        self.editing.work.as_ref().is_some_and(Work::has_edits) || !self.view.audio_editor.envelope.is_empty()
     }
 }
 
@@ -804,27 +804,17 @@ fn commit(s: &mut Session) -> Result<Option<Value>> {
     let editor = &s.view.audio_editor;
     let Some(i) = s.project.channels.iter().position(|c| Some(c.id) == editor.channel) else { return Ok(None) };
     let pad = editor.pad;
-    let work = s.editing.work.as_ref().filter(|w| holds(w, s, i, pad) && !w.steps.is_empty());
+    let work = s.editing.work.as_ref().filter(|w| holds(w, s, i, pad) && w.has_edits());
     if work.is_none() && editor.envelope.is_empty() {
         return Ok(None);
     }
     let out = edit::envelope(&*audio(s, i, pad)?, &editor.envelope);
-    let (steps, loops) = work.map_or((Vec::new(), None), |w| (w.steps.iter().map(|step| step.moved).collect(), regions(w)));
-    let written = write(s, i, pad, out, steps.contains(&true), loops)?;
+    let regions = work.map(Work::regions).unwrap_or_default();
+    let written = write(s, i, pad, out, regions.moved, regions.looped)?;
     s.editing.work = None;
     s.view.audio_editor.envelope.clear();
     mirror(s);
     Ok(Some(written))
-}
-
-/// The loop the chain's last loop edit made, in frames of the audio as the chain leaves it;
-/// `None` when it made none or an edit since moved it.
-fn regions(w: &Work) -> Option<(usize, usize)> {
-    w.steps.iter().fold(None, |made, step| match step.op {
-        _ if step.moved => None,
-        Op::Edit(Edit::CrossfadeLoop(want), from, to) => Some((from + edit::loop_fade(from, to, want), to)),
-        _ => made,
-    })
 }
 
 /// Writes `out` as the next edit file of pad `pad` of channel `i` and points it there. `moved`:
@@ -897,9 +887,8 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         Err(answer) => return Ok(answer),
     };
     work.push(label, made, Marks::default())?;
-    let looped = regions(&work);
-    let moved = work.steps.iter().any(|step| step.moved);
-    let mut out = write(s, i, pad, (*work.current()).clone(), moved, looped)?;
+    let regions = work.regions();
+    let mut out = write(s, i, pad, (*work.current()).clone(), regions.moved, regions.looped)?;
     (out["from"], out["to"]) = (json!(from), json!(to));
     Ok(out)
 }

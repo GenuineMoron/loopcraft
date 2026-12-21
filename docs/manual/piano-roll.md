@@ -68,7 +68,10 @@ With notes selected:
   become the selection), or else every note. Rotating the other way puts them back. The same keys
   rotate with the keyboard on the grid.
 - <kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>Ctrl</kbd>+<kbd>V</kbd> copy, cut and
-  paste. Paste puts the notes back where they were copied from, so move them afterwards.
+  paste. Paste places the notes, selected, at the start of the first bar visible in the grid, so
+  scroll to where the copy should go before pasting. With the piano roll out of sight
+  (minimised, behind another tab or covered by another window), they go back where they were
+  copied from.
 - <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates them right after themselves. With nothing selected it
   duplicates the whole pattern's notes, doubling its length.
 - <kbd>Delete</kbd> removes them.

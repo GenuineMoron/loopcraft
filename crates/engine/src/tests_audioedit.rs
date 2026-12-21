@@ -247,6 +247,55 @@ fn no_effect_renders_at_a_rate_far_outside_the_usual() {
 }
 
 #[test]
+fn applying_closing_or_switching_keeps_edits_beyond_the_undo_limit() {
+    use crate::audiochain::MAX_STEPS;
+
+    for (action, extra) in [("apply", 0), ("apply", 5), ("close", 5), ("switch", 5)] {
+        let (mut s, dir, i) = session(&format!("folded-{action}-{extra}"));
+        let original = shown(&s);
+        s.edit().channels[i].plugin.set(sampler::START, 0.25);
+        s.add_sample("other.wav", original.clone());
+        let plugin = Plugin { sample: "other.wav".into(), ..Plugin::new(PluginKind::Sampler) };
+        let other = s.edit().add_channel(Channel { plugin, ..Channel::default() }).unwrap();
+        for _ in 0..MAX_STEPS + extra {
+            run(&mut s, "audio.op", json!({"op": "insertSilence", "secs": 0.001, "cursor": 0}));
+        }
+        for _ in 0..MAX_STEPS {
+            assert_eq!(run(&mut s, "audio.undo", json!({}))["changed"], true);
+        }
+        let heard = shown(&s);
+        assert_eq!(heard.frames(), original.frames() + 8 * extra);
+        assert_eq!(s.editor_pending(), extra > 0);
+        if extra == 0 {
+            // A redo stack alone does not make a new file.
+            assert_eq!(run(&mut s, "audio.commit", json!({}))["path"], Value::Null);
+            assert_eq!(files(&dir), 0);
+            assert!(!s.can_undo());
+            continue;
+        }
+        assert!(s.execute("audio.op", &json!({"channel": other, "op": "reverse"})).is_err());
+        let applied = match action {
+            "close" => run(&mut s, "audio.edit", json!({"open": false}))["applied"].clone(),
+            "switch" => run(&mut s, "audio.edit", json!({"channel": other}))["applied"].clone(),
+            _ => run(&mut s, "audio.commit", json!({})),
+        };
+        let path = applied["path"].as_str().unwrap();
+        assert_eq!(s.project.channels[i].plugin.sample, path);
+        assert_eq!(sampler::regions(&s.project.channels[i].plugin).0, (0.0, 1.0));
+        assert_eq!(**s.sample(path).unwrap(), heard);
+        let disk = loopcraft_audiofile::decode(std::fs::read(path).unwrap(), Some("wav")).unwrap();
+        assert_eq!((disk.frames(), disk.channels.len(), disk.sample_rate), (heard.frames(), 2, 8000));
+        // The edit file is 24-bit PCM.
+        assert!(disk.channels.iter().flatten().zip(heard.channels.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6));
+        assert_eq!((files(&dir), s.history().0.len(), s.editor_pending()), (1, 1, false));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project.channels[i].plugin.sample, "vocal.wav");
+        assert_eq!(**s.sample("vocal.wav").unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn revert_restores_markers_even_after_the_first_edit_falls_out_of_undo() {
     use crate::audiochain::MAX_STEPS;
 

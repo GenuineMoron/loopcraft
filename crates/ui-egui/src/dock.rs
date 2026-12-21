@@ -77,6 +77,8 @@ pub(crate) struct Desk {
     front: Option<Panel>,
     /// The windows asked for since the last pass (`show_window`, a window key), resolved in the next `show`.
     asked: Vec<Panel>,
+    /// Explicit navigation always shows its destination, even when it is already in front.
+    reveal: Option<Panel>,
     /// The floating windows asked for as this pass began, which `settle` brings forward or hides.
     toggled: Vec<Panel>,
     /// The covered window a request brings to the front. Only the report taken after the dock has
@@ -86,6 +88,8 @@ pub(crate) struct Desk {
     /// Where each plugin editor's body last showed: a window that fits its content has no size of its own in the
     /// layout, so View ▸ Align all channel editors measures the editors by their bodies.
     editor_bodies: Vec<(Panel, Rect)>,
+    /// Painted window extents by dock anchor, including auto-sized editors and minimized titles.
+    frames: Vec<(Panel, Rect)>,
 }
 
 impl Desk {
@@ -164,6 +168,7 @@ impl Desk {
             app.desk.rack_share = fresh.rack_share;
         }
         app.desk.fit_rack(ui, rack::shown_count(&app.session), app.rack_graph);
+        app.piano.grid_bounds = None;
         app.desk.room = Some(room);
         app.desk.front = None;
         app.desk.front_window = None;
@@ -195,6 +200,14 @@ impl Desk {
         // does; an open docked one shows its tab and needs no raise.
         app.desk.apply(opened.iter().chain(&docked).map(|panel| Action::activate(*panel)));
 
+        if let Some(panel) = app.desk.reveal.take() {
+            if app.desk.is_floating(panel) {
+                app.desk.apply([Action::set_minimized(panel, false)]);
+                app.desk.raise = Some(panel);
+            }
+            app.desk.apply([Action::activate(panel)]);
+        }
+
         // The bodies read the desk as the pass began; the area writes its copy, which comes back after it. The spec
         // model moves out for the call and back after it, so its revision stays (a clone is a new revision).
         let mut shown = Arc::clone(&app.desk.workspace);
@@ -217,6 +230,18 @@ impl Desk {
             }
             area.show(ui)
         };
+        app.desk.frames.clear();
+        for source in &output.sources {
+            if source.viewport == ui.ctx().viewport_id()
+                && let SourceKind::WindowGrip(anchor) | SourceKind::WindowResize(anchor, _) = source.kind
+            {
+                if let Some((_, rect)) = app.desk.frames.iter_mut().find(|(panel, _)| *panel == anchor) {
+                    *rect = rect.union(source.rect);
+                } else {
+                    app.desk.frames.push((anchor, source.rect));
+                }
+            }
+        }
         app.desk.workspace = shown;
         app.desk.specs = specs;
         app.desk.apply(output.requested);
@@ -237,6 +262,10 @@ impl Desk {
         // Before the dock first showed there is no floating window to settle.
         let Some(room) = app.desk.room else { return };
         let report = floating_front_to_back(ui.ctx());
+        app.piano.visible_offset = app.piano.grid_bounds.and_then(|grid| {
+            let clip = grid.intersect(app.piano.grid_clip).intersect(ui.ctx().content_rect());
+            app.desk.first_exposed(clip, &report).map(|x| x - grid.left())
+        });
         let before = states(&app.desk.workspace);
         let opened_before: Vec<Panel> = app.desk.workspace.layout().panels().into_iter().copied().collect();
         let front = app.desk.front_of(&report);
@@ -323,6 +352,69 @@ impl Desk {
     /// Whether `panel` is a docked tab that another tab of its group covers: a window key brings it forward.
     pub(crate) fn behind_tab(&self, panel: Panel) -> bool {
         self.workspace.layout().root.as_ref().is_some_and(|root| tab_behind(root, panel))
+    }
+
+    /// A playlist double click opens the editor. Only the window key toggles it.
+    pub(crate) fn reveal(&mut self, panel: Panel) {
+        self.reveal = Some(panel);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn place_floating(&mut self, panel: Panel, rect: Rect) {
+        let action = if self.is_floating(panel) { Action::move_floating(panel, rect) } else { Action::move_panel(panel, Target::float(rect)) };
+        self.apply([action]);
+    }
+
+    pub(crate) fn floating_bounds(&self, panel: Panel) -> Option<Rect> {
+        let window = self.workspace.layout().floating.iter().find(|window| window.contains(&panel))?;
+        let anchor = window.panels().next()?;
+        let &(_, frame) = self.frames.iter().find(|(key, _)| key == anchor)?;
+        // An auto-sized editor has a title grip but no resize grips. Include its
+        // measured content and the frame inset, unless only the title is shown.
+        if matches!(panel, Panel::Plugin(_))
+            && !window.groups().iter().any(|group| group.minimized && group.panels.contains(&panel))
+            && let Some((_, body)) = self.editor_bodies.iter().find(|(shown, _)| *shown == panel)
+        {
+            let inset = (body.left() - frame.left()).max(0.0);
+            return Some(frame.union(body.expand(inset)));
+        }
+        Some(frame)
+    }
+
+    /// Mask out the workspace windows above the roll. Even a thin exposed strip
+    /// above or below an editor can keep the first bar visible.
+    fn first_exposed(&self, grid: Rect, report: &[FloatingWindow]) -> Option<f32> {
+        if !grid.is_positive() {
+            return None;
+        }
+        let mut visible = vec![grid];
+        for panel in report.iter().filter_map(|window| self.floating_panel(*window)) {
+            if self.workspace.layout().floating.iter().any(|w| w.contains(&panel) && w.contains(&Panel::PianoRoll)) {
+                break;
+            }
+            let Some(cover) = self.floating_bounds(panel) else { continue };
+            let mut next = Vec::new();
+            for rect in visible {
+                let overlap = rect.intersect(cover);
+                if overlap.is_positive() {
+                    let middle = rect.with_min_x(overlap.left()).with_max_x(overlap.right());
+                    next.extend(
+                        [
+                            rect.with_max_x(overlap.left()),
+                            rect.with_min_x(overlap.right()),
+                            middle.with_max_y(overlap.top()),
+                            middle.with_min_y(overlap.bottom()),
+                        ]
+                        .into_iter()
+                        .filter(Rect::is_positive),
+                    );
+                } else {
+                    next.push(rect);
+                }
+            }
+            visible = next;
+        }
+        visible.iter().map(Rect::left).reduce(f32::min)
     }
 
     /// Whether `panel` floats in a window of its own.

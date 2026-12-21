@@ -425,6 +425,11 @@ pub(crate) struct View {
     /// Follow the playhead over the time grid alone, excluding the key gutter.
     follow: craft::timeline::Follow,
     grid_width: f32,
+    /// The pitch grid before clipping, excluding the keys, ruler and controller lane.
+    pub(crate) grid_bounds: Option<Rect>,
+    pub(crate) grid_clip: Rect,
+    /// Distance into the grid of the first exposed column in the last completed pass.
+    pub(crate) visible_offset: Option<f32>,
     /// A click asked about these notes before the rest of its input batch arrived.
     asked: Option<Asked>,
     stretching: Option<Stretch>,
@@ -481,6 +486,9 @@ impl Default for View {
             claimed: false,
             follow: craft::timeline::Follow::default(),
             grid_width: 0.,
+            grid_bounds: None,
+            grid_clip: Rect::NOTHING,
+            visible_offset: None,
             asked: None,
             stretching: None,
             stretch_focus: false,
@@ -1495,6 +1503,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
 
     let asked = app.piano.asked.take().filter(|_| set.dialog.as_ref().is_some_and(|d| matches!(d.tool.as_str(), PROPS | PROPS_MANY)));
     if let Some(mut out) = report {
+        app.piano.grid_bounds = ruler.map(|ruler| {
+            let bottom = out.lane_corner.as_ref().map_or(out.response.rect.bottom(), |corner| corner.response.rect.top());
+            Rect::from_min_max(pos2(axis.time_rect(ruler).left(), ruler.bottom()), pos2(out.response.rect.right(), bottom))
+        });
+        app.piano.grid_clip = zone.intersect(out.response.interact_rect);
         let mut right_empty = false;
         if asked.is_some() {
             // The following Draw click still places its note. A click on a ghost or

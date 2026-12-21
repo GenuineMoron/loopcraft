@@ -300,7 +300,7 @@ fn at(t: u32) -> Tick {
 }
 
 /// The whole project tick at or before framework tick `t`, held to the project's range.
-fn app_floor(t: Tick) -> u32 {
+pub(crate) fn app_floor(t: Tick) -> u32 {
     t.to_units_floor(PER_SECOND).clamp(0, i64::from(u32::MAX)) as u32
 }
 
