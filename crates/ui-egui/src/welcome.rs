@@ -20,6 +20,7 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::layout::CellAlign;
 use craft::ui::layout_components::{Grid, Stack};
 use craft::ui::list::{List, ListRow, RowInk};
+use craft::ui::runtime::env::Env;
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::style::TypeRole;
 use egui::Ui;
@@ -134,7 +135,6 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         .modeless()
         .opened(Bind::bound(&mut open))
         .closable(true)
-        .least_width(LeastWidth::WideDialog)
         .automation_key("welcome")
         .footer(|ui, _| {
             let mut on = shows_on_start;
@@ -149,50 +149,60 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
         })
         .show(ui, |ui, _| {
-            // The name in the accent display face, the version muted at the end.
-            Grid::new(&HEAD).fill_width().cells(CellAlign::Center).show(ui, |ui, _| {
-                Text::new("LoopCraft").role(TypeRole::Display).tone(Tone::Accent).show(ui);
-                Text::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).shade(Shade::Muted).show(ui);
-            });
-            Grid::new(&GRID).fill_width().gap(Gap::Section).cells(CellAlign::Top).show(ui, |ui, _| {
-                for (column, (((id, title, _), entries), lead)) in COLUMNS.into_iter().zip(&columns).zip(leads.iter_mut()).enumerate() {
-                    Stack::new().fill_width().id_salt(id).show(ui, |ui, _| {
-                        Text::new(title).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
-                        // Rows are keyed by their place in the column, so `welcome.<id>.<n>` names the n-th line.
-                        let lines: Vec<usize> = (0..entries.len()).collect();
-                        let source = keyed(&lines, |n| *n);
-                        // The line the keys are on shows selected, as production's highlight did.
-                        let selected = lead.map_or_else(Selection::default, Selection::single);
-                        let list = List::<usize>::new(title)
-                            .id_salt(id)
-                            .select(SelectMode::Single)
-                            .selection(Bind::given(selected))
-                            .activate(ActivateOn::Click)
-                            .empty("Nothing opened or saved yet")
-                            .keyboard_lead(Bind::bound(lead));
-                        let reveal =
-                            revealing.as_deref().and_then(|key| key.strip_prefix("welcome.")?.strip_prefix(id)?.strip_prefix('.')?.parse::<usize>().ok());
-                        let list = match reveal {
-                            Some(n) => list.reveal(n),
-                            None => list,
-                        };
-                        let shown = list.show_items(ui, &source, &mut |n, _| {
-                            let Some(entry) = entries.get(*n) else { return ListRow::spacer() };
-                            let row = ListRow::new(entry.name.to_string()).automation_key(format!("welcome.{id}.{n}")).tooltip(hint(entry).into_owned());
-                            let row = match (entry.detail.is_empty(), entry.tall) {
-                                (true, _) => row,
-                                (false, true) => row.detail(entry.detail.to_string()),
-                                (false, false) => row.detail(entry.detail.to_string()).detail_after(),
+            // Both grids fill their parent. Give them a shared column so they leave the rack
+            // reachable on a wide desk and fit the room offered on a narrow one.
+            let column = Stack::new();
+            let column = if ui.available_width() > LeastWidth::WideDialog.points(&Env::of(ui).tokens) {
+                column.width(LeastWidth::WideDialog)
+            } else {
+                column.fill_width()
+            };
+            column.show(ui, |ui, _| {
+                // The name in the accent display face, the version muted at the end.
+                Grid::new(&HEAD).fill_width().cells(CellAlign::Center).show(ui, |ui, _| {
+                    Text::new("LoopCraft").role(TypeRole::Display).tone(Tone::Accent).show(ui);
+                    Text::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).shade(Shade::Muted).show(ui);
+                });
+                Grid::new(&GRID).fill_width().gap(Gap::Section).cells(CellAlign::Top).show(ui, |ui, _| {
+                    for (column, (((id, title, _), entries), lead)) in COLUMNS.into_iter().zip(&columns).zip(leads.iter_mut()).enumerate() {
+                        Stack::new().fill_width().id_salt(id).show(ui, |ui, _| {
+                            Text::new(title).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
+                            // Rows are keyed by their place in the column, so `welcome.<id>.<n>` names the n-th line.
+                            let lines: Vec<usize> = (0..entries.len()).collect();
+                            let source = keyed(&lines, |n| *n);
+                            // The line the keys are on shows selected, as production's highlight did.
+                            let selected = lead.map_or_else(Selection::default, Selection::single);
+                            let list = List::<usize>::new(title)
+                                .id_salt(id)
+                                .select(SelectMode::Single)
+                                .selection(Bind::given(selected))
+                                .activate(ActivateOn::Click)
+                                .empty("Nothing opened or saved yet")
+                                .keyboard_lead(Bind::bound(lead));
+                            let reveal =
+                                revealing.as_deref().and_then(|key| key.strip_prefix("welcome.")?.strip_prefix(id)?.strip_prefix('.')?.parse::<usize>().ok());
+                            let list = match reveal {
+                                Some(n) => list.reveal(n),
+                                None => list,
                             };
-                            if entry.dim { row.ink(RowInk::Dimmed) } else { row }
-                        });
-                        for event in shown.events {
-                            if let CollectionEvent::Activate(n) = event {
-                                chosen.set(Some((column, n)));
+                            let shown = list.show_items(ui, &source, &mut |n, _| {
+                                let Some(entry) = entries.get(*n) else { return ListRow::spacer() };
+                                let row = ListRow::new(entry.name.to_string()).automation_key(format!("welcome.{id}.{n}")).tooltip(hint(entry).into_owned());
+                                let row = match (entry.detail.is_empty(), entry.tall) {
+                                    (true, _) => row,
+                                    (false, true) => row.detail(entry.detail.to_string()),
+                                    (false, false) => row.detail(entry.detail.to_string()).detail_after(),
+                                };
+                                if entry.dim { row.ink(RowInk::Dimmed) } else { row }
+                            });
+                            for event in shown.events {
+                                if let CollectionEvent::Activate(n) = event {
+                                    chosen.set(Some((column, n)));
+                                }
                             }
-                        }
-                    });
-                }
+                        });
+                    }
+                });
             });
         });
     app.welcome_leads = leads;
@@ -211,6 +221,45 @@ mod tests {
     use serde_json::json;
 
     use crate::rig::Rig;
+
+    #[test]
+    fn welcome_leaves_the_rack_steps_reachable_on_a_wide_desk() {
+        let mut session = Session::default();
+        crate::rig::tiled(&mut session);
+        session.view.welcome = true;
+        let mut rig = Rig::sized(session, 0.01, egui::vec2(1600.0, 600.0), 1.0, |app| app);
+        let welcome = rig.rect("welcome");
+        let step = rig.rect("rack.1.step0");
+        assert!(rig.rect("panel.channelRack").contains_rect(step) && step.left() > welcome.right(), "step {step:?} beside {welcome:?}");
+        let notes = |rig: &Rig| {
+            let project = &rig.app().session.project;
+            project.patterns[0].notes.get(&project.channels[1].id).map_or(0, Vec::len)
+        };
+        let before = notes(&rig);
+        rig.click_at(step.center(), json!({}));
+        assert_ne!(notes(&rig), before, "the exposed step takes the click");
+        assert!(rig.app().session.view.welcome, "editing a step keeps the modeless window open");
+    }
+
+    #[test]
+    fn welcome_fits_a_narrower_window_and_keeps_the_keyboard_selection() {
+        let mut rig = Rig::with(Session::default(), 0.01);
+        rig.run("help.welcome", json!({"open": true}));
+        let wide = rig.rect("welcome");
+        rig.key("ArrowDown");
+        rig.set_size(egui::vec2(800.0, 600.0));
+        rig.frames(4);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, rig.size());
+        let narrow = rig.rect("welcome");
+        assert!(narrow.width() < wide.width() && screen.contains_rect(narrow), "{narrow:?} in {screen:?}");
+        for key in ["welcome.start.1", "welcome.learn.0", "welcome.onStart"] {
+            let target = rig.rect(key);
+            assert!(target.is_positive() && narrow.contains_rect(target), "{key} at {target:?} in {narrow:?}");
+        }
+        rig.key("Enter");
+        assert!(!rig.app().session.view.welcome);
+        assert!(*rig.app().session.project == (loopcraft_engine::templates::TEMPLATES[0].build)(), "Enter opens the highlighted template");
+    }
 
     #[test]
     fn the_welcome_window_opened_from_help_takes_the_arrows_and_enter() {
