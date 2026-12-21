@@ -9,7 +9,9 @@ use std::fmt::Display;
 
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Segmented, SegmentedLook, Switch, SwitchLook};
-use craft::ui::contract::{Bind, BodyCx, Entry, Gap, LabelScheme, LeastWidth, Pad, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+use craft::ui::contract::{
+    Bind, BodyCx, Entry, Gap, LabelScheme, LeastWidth, MemoProps, MemoView, Pad, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing,
+};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
@@ -74,6 +76,75 @@ fn form(name: &'static str) -> FieldGroup {
 /// The inset a generator's settings stand in, over the window's footer.
 fn inset(ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
     Stack::new().surface(form_surface(ui)).pad(Pad::Control).show(ui, |ui, _| body(ui));
+}
+
+/// Only the settings inset can replay. The window, current channel and pattern, footer
+/// actions and preview commands run independently. A replay never writes to the draft.
+#[derive(MemoProps)]
+struct FormInputs<'a, K, T> {
+    settings: K,
+    live_pass: Option<u64>,
+    #[memo_props(covered_by = "settings", reason = "the draft starts at the keyed settings and edits are applied outside the view after it runs")]
+    draft: &'a mut T,
+}
+
+/// Keep dropdown actions live through the release outside the form.
+fn live_pass(ui: &Ui) -> Option<u64> {
+    let live = crate::widgets::menu_or_modal_open(ui.ctx()) || ui.input(|input| input.pointer.any_released());
+    live.then(|| ui.ctx().cumulative_pass_nr())
+}
+
+#[derive(MemoProps)]
+struct HarmonyFields<'a> {
+    root: u8,
+    scale: &'a str,
+    progression: &'a str,
+    octave: u8,
+    voicing: &'a str,
+    inversion: u8,
+    chord_bars: u32,
+    velocity: f32,
+}
+
+/// Commands can replace the settings of an open window. Destructure both models
+/// exhaustively so adding an engine setting requires including it in the key.
+fn harmony_fields(h: &Harmony) -> HarmonyFields<'_> {
+    let Harmony { root, scale, progression, octave, voicing, inversion, chord_bars, velocity } = h;
+    HarmonyFields { root: *root, scale, progression, octave: *octave, voicing, inversion: *inversion, chord_bars: *chord_bars, velocity: *velocity }
+}
+
+#[derive(MemoProps)]
+struct RiffFields<'a> {
+    harmony: HarmonyFields<'a>,
+    bars: u32,
+    arp: &'a str,
+    range: u8,
+    step: u32,
+    gate: f32,
+    flip_time: bool,
+    flip_pitch: bool,
+    accent: u32,
+    humanize: f32,
+    seeds: [u32; 3],
+    sitting: u64,
+}
+
+fn riff_fields(p: &RiffParams, sitting: u64) -> RiffFields<'_> {
+    let RiffParams { harmony, bars, arp, range, step, gate, flip_time, flip_pitch, accent, humanize, seed, arp_seed, level_seed } = p;
+    RiffFields {
+        harmony: harmony_fields(harmony),
+        bars: *bars,
+        arp,
+        range: *range,
+        step: *step,
+        gate: *gate,
+        flip_time: *flip_time,
+        flip_pitch: *flip_pitch,
+        accent: *accent,
+        humanize: *humanize,
+        seeds: [*seed, *arp_seed, *level_seed],
+        sitting,
+    }
 }
 
 /// A section's heading. With `dice` (a key and a hint) it has a button that throws them:
@@ -197,7 +268,8 @@ fn harmony(ui: &mut Ui, cx: &mut BodyCx<'_>, prefix: &str, h: &mut Harmony, seed
 
 /// Tools ▸ Chord progression tool: Write puts the chords into the selected channel and pattern.
 fn chords(app: &mut LoopcraftApp, ui: &mut Ui) {
-    let Some(mut h) = app.session.view.composer.chords.clone() else { return };
+    let Some(settings) = app.session.view.composer.chords.as_ref() else { return };
+    let mut h = settings.clone();
     let (note, mut open) = (target(app), true);
     let shown = tool_window("chords", "Chord progression", &mut open)
         .footer(|ui, _| {
@@ -205,9 +277,14 @@ fn chords(app: &mut LoopcraftApp, ui: &mut Ui) {
         })
         .buttons(buttons(("Write", "Write the chords, as one step to undo"), ("Close", "Close without writing")))
         .show(ui, |ui, _| {
-            inset(ui, |ui| {
-                form("Chord progression").show(ui, |ui, cx| harmony(ui, cx, "chords", &mut h, None));
-            });
+            let inputs = FormInputs { settings: harmony_fields(settings), live_pass: live_pass(ui), draft: &mut h };
+            MemoView::new("composer.chords", inputs, |inputs, ui| {
+                inset(ui, |ui| {
+                    form("Chord progression").show(ui, |ui, cx| harmony(ui, cx, "chords", inputs.draft, None));
+                });
+            })
+            .shown_out_of_view()
+            .show(ui);
         });
     let done = answer(shown.output.picked, shown.output.closed.is_some() || !open);
     // A progression that cannot be written keeps the window open on the reason (in the status).
@@ -270,7 +347,8 @@ fn riff_rows(ui: &mut Ui, cx: &mut BodyCx<'_>, p: &mut RiffParams) {
 
 /// Tools ▸ Riff machine: every change is written at once, into one undo step for the sitting.
 fn riff(app: &mut LoopcraftApp, ui: &mut Ui) {
-    let Some(shown) = app.session.view.composer.riff.clone() else { return };
+    let Some(shown) = app.session.view.composer.riff.as_ref() else { return };
+    let sitting = app.session.view.composer.sitting;
     let mut p = shown.clone();
     let (note, mut open) = (target(app), true);
     let sat = tool_window("riff", "Riff machine", &mut open)
@@ -279,17 +357,23 @@ fn riff(app: &mut LoopcraftApp, ui: &mut Ui) {
         })
         .buttons(buttons(("Accept", "Keep the riff: one step to undo"), ("Cancel", "Take the riff back out and close")))
         .show(ui, |ui, _| {
-            inset(ui, |ui| {
-                Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                    let RiffParams { harmony: h, seed, .. } = &mut p;
-                    form("Progression").show(ui, |ui, cx| harmony(ui, cx, "riff", h, Some(&mut *seed)));
-                    Divider::vertical().show(ui);
-                    form("Riff").show(ui, |ui, cx| riff_rows(ui, cx, &mut p));
+            let inputs = FormInputs { settings: riff_fields(shown, sitting), live_pass: live_pass(ui), draft: &mut p };
+            MemoView::new("composer.riff", inputs, |inputs, ui| {
+                inset(ui, |ui| {
+                    Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                        let RiffParams { harmony: h, seed, .. } = &mut *inputs.draft;
+                        form("Progression").show(ui, |ui, cx| harmony(ui, cx, "riff", h, Some(&mut *seed)));
+                        Divider::vertical().show(ui);
+                        form("Riff").show(ui, |ui, cx| riff_rows(ui, cx, inputs.draft));
+                    });
                 });
-            });
+            })
+            .shown_out_of_view()
+            .show(ui);
         });
     let done = answer(sat.output.picked, sat.output.closed.is_some() || !open);
-    let drag = format!("riff{}", app.session.view.composer.sitting);
+    let changed = p != *shown;
+    let drag = format!("riff{sitting}");
     let write = |app: &mut LoopcraftApp, p: &RiffParams| {
         let mut params = json!(p);
         params["drag"] = json!(drag);
@@ -300,7 +384,7 @@ fn riff(app: &mut LoopcraftApp, ui: &mut Ui) {
         // Accept writes what is shown (into the preview's step, when there is one) and closes;
         // a riff that cannot be written keeps the window open on the reason.
         Some(true) => app.session.view.composer.riff = (!write(app, &p)).then_some(p),
-        None if p != shown => {
+        None if changed => {
             app.session.view.composer.riff = Some(p.clone());
             write(app, &p);
         }
@@ -326,6 +410,58 @@ mod tests {
     fn notes(rig: &Rig) -> usize {
         let session = &rig.app().session;
         session.project.patterns[0].notes.get(&session.project.channels[session.channel].id).map_or(0, Vec::len)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn replayed_forms_follow_commands_and_preview_each_edit_only_once() {
+        use craft::behavior::Mixed;
+        use craft::ui::testing::{MemoRun, last_pass_memo_runs};
+
+        fn replayed<P>(rig: &Rig) -> bool {
+            last_pass_memo_runs(&rig.h.ctx).iter().any(|(name, _, run)| *name == std::any::type_name::<P>() && *run == MemoRun::Replayed)
+        }
+
+        let mut rig = rig();
+        rig.run("transport.play", json!({}));
+        rig.run("tools.riffMachine", json!({}));
+        rig.h.state_mut().session.with_renderer(|r| r.render(&mut [0.0; 2048]));
+        rig.frames(1);
+        assert!(rig.app().transport.playing && replayed::<FormInputs<'_, RiffFields<'_>, RiffParams>>(&rig));
+        assert!(!rig.app().session.can_undo());
+
+        rig.set_size(egui::vec2(1100.0, 800.0));
+        rig.frames(12);
+        assert!(replayed::<FormInputs<'_, RiffFields<'_>, RiffParams>>(&rig));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, rig.size());
+        for key in ["riff.scale", "riff.dice.arp", "riff.go"] {
+            let rect = rig.rect(key);
+            assert!(rect.is_positive() && screen.contains_rect(rect), "{key} at {rect:?}");
+        }
+
+        // An engine command can replace both columns without touching the form.
+        rig.run("tools.riffMachine", json!({"progression": "2 5 1", "flip_pitch": true, "arp_seed": 17}));
+        assert_eq!(rig.value("riff.progression").as_deref(), Some("2 5 1"));
+        let tree = rig.tree();
+        let pitch = tree.find_key("riff.flipPitch").into_iter().find_map(|node| tree.toggled_of(node));
+        assert_eq!(pitch, Some(Mixed::Same(true)));
+        let history = rig.app().session.history();
+        rig.click("riff.dice.arp");
+        rig.send("ui.move", json!({"id": "transport.play"}));
+        assert_eq!(rig.app().session.view.composer.riff.as_ref().unwrap().arp_seed, composer::roll(17));
+        rig.click("riff.cancel");
+        assert_eq!(rig.app().session.history(), history);
+
+        rig.send("ui.move", json!({"id": "transport.play"}));
+        rig.run("tools.chordProgression", json!({}));
+        assert!(replayed::<FormInputs<'_, HarmonyFields<'_>, Harmony>>(&rig));
+        rig.run("tools.chordProgression", json!({"progression": "1 4 5"}));
+        assert_eq!(rig.value("chords.progression").as_deref(), Some("1 4 5"));
+        let before = rig.app().session.history();
+        rig.click("chords.preset");
+        rig.click("chords.preset.1");
+        assert_eq!(rig.value("chords.progression").as_deref(), Some(PROGRESSIONS[1].1));
+        assert_eq!(rig.app().session.history(), before, "a chord preset waits for Write");
     }
 
     #[test]
