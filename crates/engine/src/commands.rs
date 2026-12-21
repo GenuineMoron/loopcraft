@@ -107,10 +107,27 @@ pub const CORE: &[Command] = &[
         s.with_renderer(|r| r.seek(r.pos_ticks()));
         Ok(Value::Null)
     }),
-    cmd("options.metronome", "Metronome", "Options/Metronome", "Ctrl+M", "on? (toggles when omitted)", |s, p| {
-        s.metronome = flag(p, "on").unwrap_or(!s.metronome);
-        Ok(json!({"on": s.metronome}))
-    }),
+    cmd(
+        "options.metronome",
+        "Metronome",
+        "Options/Metronome",
+        "Ctrl+M",
+        "on? (toggles when neither it nor sound is given), sound? (beep|wood|cowbell|tick: what it and the count-in click with)",
+        |s, p| {
+            let sound = p.get("sound");
+            let mut result = json!({});
+            if let Some(sound) = sound {
+                let saved = prefs::set(s, &json!({"metronome_sound": sound}))?;
+                if let Some(warning) = saved.get("warning") {
+                    result["warning"] = warning.clone();
+                }
+            }
+            s.metronome = flag(p, "on").unwrap_or(if sound.is_some() { s.metronome } else { !s.metronome });
+            result["on"] = json!(s.metronome);
+            result["sound"] = json!(prefs::with(|p| p.metronome_sound));
+            Ok(result)
+        },
+    ),
     cmd("transport.halfSpeed", "Half speed", "", "", "on? (toggles when omitted)", |s, p| {
         s.half_speed = flag(p, "on").unwrap_or(!s.half_speed);
         Ok(json!({"on": s.half_speed, "active": s.half_speed_active(), "suspended": s.half_speed_suspended()}))

@@ -1169,9 +1169,10 @@ impl LoopcraftApp {
                 if copies && v["copied"].as_u64() != Some(0) {
                     self.copied = true;
                 }
-                // What the command did but warns about (a file it could not read or play) is shown
-                // as an error would be: the command still did what it could.
-                let warned: Vec<&str> = v["warnings"].as_array().map_or(Vec::new(), |w| w.iter().filter_map(Value::as_str).collect());
+                // What the command did but warns about (a file it could not read or play, a setting
+                // it could not save) is shown as an error would be: the command still did what it could.
+                let warned: Vec<&str> =
+                    v["warning"].as_str().into_iter().chain(v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str)).collect();
                 self.status = warned.join("; ");
                 // A plugin added by hand opens its editor. (A command from outside does not come
                 // this way, and a channel made for a file is not asked to show its knobs.)
@@ -2572,7 +2573,7 @@ impl LoopcraftApp {
         }
         if row.group(&p, "metronome") {
             for (id, glyph, label) in [
-                ("options.metronome", Icon::Metronome, "Metronome"),
+                ("options.metronome", Icon::Metronome, "Metronome: right-click to choose the sound"),
                 ("options.startOnInput", Icon::Hourglass, "Start on input: Play waits for the first note (or, recording, a sound)"),
                 ("options.precount", Icon::Stopwatch, "Recording precount: bars are counted in before recording; right-click to choose how many"),
                 ("options.blendNotes", Icon::Blend, "Blend recorded notes: a new take adds to the notes already there"),
@@ -2583,6 +2584,18 @@ impl LoopcraftApp {
                 let resp = widgets::icon_button(self, ui, id, row.key(), glyph, lit, t::KNOB_MARK(), &widgets::shortcut_hint(label, id));
                 if resp.clicked() {
                     self.exec(id, json!({}));
+                }
+                if id == "options.metronome" {
+                    resp.context_menu(|ui| {
+                        let current = self.session.with_renderer(|r| r.click_sound);
+                        for sound in loopcraft_audio::ClickSound::ALL {
+                            let label = format!("{sound:?}");
+                            let row = widgets::MenuRow::new(label.as_str()).mark(widgets::Mark::Radio(sound == current));
+                            if widgets::menu_entry(self, ui, "options.metronome.menu", &label, &label, row, true) {
+                                self.exec(id, json!({"sound": sound}));
+                            }
+                        }
+                    });
                 }
                 if id == "options.precount" {
                     self.precount_menu(&resp);

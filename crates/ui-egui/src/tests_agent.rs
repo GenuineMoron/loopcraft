@@ -34,6 +34,38 @@ fn notes(rig: &Rig) -> Vec<(u32, u8, u32)> {
 }
 
 #[test]
+fn the_metronome_menu_changes_the_sound_without_toggling_playback_clicks() {
+    use loopcraft_audio::ClickSound;
+    let mut rig = rig(bare());
+    for (enabled, sound) in [(false, ClickSound::Wood), (true, ClickSound::Tick)] {
+        rig.send("ui.click", json!({"id": "options.metronome", "button": "secondary"}));
+        rig.click(&format!("options.metronome.menu.{sound:?}"));
+        assert_eq!(rig.app().session.with_renderer(|r| (r.metronome, r.click_sound)), (enabled, sound));
+        rig.click("options.metronome");
+        assert_eq!(rig.app().session.metronome, !enabled);
+    }
+}
+
+#[test]
+fn a_metronome_sound_that_cannot_be_saved_still_plays_and_says_so() {
+    use loopcraft_audio::ClickSound;
+    let dir = sandbox("unsaved-click");
+    let mut rig = rig(bare());
+    // A directory where the preferences file goes makes every save fail.
+    std::fs::create_dir_all(dir.join("prefs.json")).unwrap();
+    rig.send("ui.click", json!({"id": "options.metronome", "button": "secondary"}));
+    rig.click("options.metronome.menu.Wood");
+    assert_eq!(rig.app().session.with_renderer(|r| r.click_sound), ClickSound::Wood);
+    assert!(rig.app().status.contains("not saved"), "the toolbar: {}", rig.app().status);
+    rig.run("options.general", json!({}));
+    rig.click("settings.general.metronomeSound");
+    rig.click("settings.general.metronomeSound.2");
+    assert_eq!(rig.app().session.with_renderer(|r| r.click_sound), ClickSound::Cowbell);
+    assert!(rig.app().status.contains("not saved"), "Settings: {}", rig.app().status);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_double_click_does_what_the_hints_promise() {
     let mut session = bare();
     session.execute("mixer.set", &json!({"insert": 1, "volume": 0.3})).unwrap();
@@ -881,6 +913,10 @@ fn a_dropped_project_a_backup_and_a_recent_project_ask_about_unsaved_work_first(
     rig.run("options.general", json!({}));
     rig.click("settings.general.reopen");
     assert_eq!(loopcraft_engine::prefs::reopen(), Some(at("second.loopproj")));
+    // And the drop-down that picks what the metronome clicks with.
+    rig.click("settings.general.metronomeSound");
+    rig.click("settings.general.metronomeSound.2");
+    assert_eq!(rig.app().session.with_renderer(|r| r.click_sound), loopcraft_audio::ClickSound::Cowbell);
     rig.run("options.reset", json!({}));
     let _ = std::fs::remove_dir_all(dir);
 }

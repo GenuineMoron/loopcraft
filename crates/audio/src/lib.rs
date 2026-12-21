@@ -105,6 +105,36 @@ pub enum LeadIn {
     Input,
 }
 
+/// The sound of the metronome and the count-in: each is synthesized, and higher on the first beat of a bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClickSound {
+    /// A plain decaying sine.
+    #[default]
+    Beep,
+    /// A short hollow knock with an inharmonic overtone.
+    Wood,
+    /// Two rounded square tones a fifth-ish apart, ringing a little longer.
+    Cowbell,
+    /// A bright, very short tick.
+    Tick,
+}
+
+impl ClickSound {
+    pub const ALL: [ClickSound; 4] = [ClickSound::Beep, ClickSound::Wood, ClickSound::Cowbell, ClickSound::Tick];
+
+    /// The click `t` seconds after it starts, pitched at `hz` (higher on the bar). Never louder than 0.45.
+    fn sample(self, t: f32, hz: f32) -> f32 {
+        let tone = |hz: f32| (t * hz * std::f32::consts::TAU).sin();
+        match self {
+            ClickSound::Beep => tone(hz) * (-t * 90.0).exp() * 0.35,
+            ClickSound::Wood => (tone(hz * 0.75) + 0.5 * tone(hz * 0.75 * 2.76)) * (-t * 220.0).exp() * 0.3,
+            ClickSound::Cowbell => ((tone(hz * 0.6) * 3.0).tanh() + (tone(hz * 0.6 * 1.48) * 3.0).tanh()) * (-t * 70.0).exp() * 0.15,
+            ClickSound::Tick => tone(hz * 2.0) * (-t * 400.0).exp() * 0.35,
+        }
+    }
+}
+
 const MAX_VOICES: usize = 256;
 /// The most keys of a chord an arpeggio runs over.
 const MAX_CHORD: usize = 16;
@@ -590,6 +620,8 @@ pub struct Renderer {
     pub scope: Vec<f32>,
     /// Click on every beat while playing (higher on the bar).
     pub metronome: bool,
+    /// What the metronome and the count-in sound like.
+    pub click_sound: ClickSound,
     /// Plays at half the project's tempo, which stays as it is: to record a hard part slowly
     /// ([`Renderer::set_half_speed`]).
     half_speed: bool,
@@ -825,6 +857,7 @@ impl Renderer {
             held: Vec::new(),
             scope: Vec::with_capacity(SCOPE),
             metronome: false,
+            click_sound: ClickSound::default(),
             half_speed: false,
             clicks: Vec::with_capacity(MAX_CLICKS),
             lead_in: LeadIn::None,
@@ -2932,12 +2965,12 @@ impl Renderer {
         }
         let [l, r] = master;
         // The metronome goes straight to the output: it is never part of the mix or its meters.
-        let dt = 1.0 / self.sample_rate;
+        let (dt, sound) = (1.0 / self.sample_rate, self.click_sound);
         self.clicks.retain_mut(|(delay, t, hz)| {
             let start = (*delay).min(frames);
             *delay -= start;
             for (l, r) in l.iter_mut().zip(r.iter_mut()).skip(start) {
-                let s = (*t * *hz * std::f32::consts::TAU).sin() * (-*t * 90.0).exp() * 0.35;
+                let s = sound.sample(*t, *hz);
                 *l += s;
                 *r += s;
                 *t += dt;

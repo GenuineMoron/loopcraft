@@ -501,6 +501,7 @@ impl Session {
         let start = if self.record.remember_start { self.live.start } else { 0.0 };
         let performing = (self.perform.on, f64::from(self.perform.home));
         let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));
+        let click_sound = prefs::with(|p| p.metronome_sound);
         // Staged again while what it was staged from was swapped out meanwhile (plugins the worker
         // finished loading, which plan other delays; a device that opened at another rate).
         let (stretched, impulses, (hosts, rate), _replaced) = loop {
@@ -511,7 +512,7 @@ impl Session {
             let (loop_range, mut staged) = (self.looped(pos), Some(basis.stage(project.clone())));
             let installed = self.with_renderer(|r| {
                 let staged = staged.take_if(|staged| r.current(staged))?;
-                r.metronome = metronome;
+                (r.metronome, r.click_sound) = (metronome, click_sound);
                 r.set_half_speed(half_speed);
                 r.set_monitor(monitor);
                 if recording != r.recording {
