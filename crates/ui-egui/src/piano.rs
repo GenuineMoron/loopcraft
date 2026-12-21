@@ -1021,8 +1021,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let y_of = |key: f32| grid.top() + (top_key - key) * key_h;
     // A row starts at y_of(key). Keep the fractional scroll offset until we have the pitch.
     let key_of = |y: f32| ((top_key - (y - grid.top()) / key_h).ceil() as u8).clamp(low, high);
-    // The top row the keyboard can be scrolled to in the free view.
-    let top_row = |top: f32| top.clamp((grid.height() / free_h).min(127.0), 127.0);
+    // The top row the keyboard can be scrolled to in the free view: as low as key 0's row on the grid's bottom.
+    let top_row = |top: f32| top.clamp((grid.height() / free_h - 1.0).clamp(0.0, 127.0), 127.0);
     // Leave room for the note itself even when fitting many keys to a short panel.
     let row_gap = (key_h * 0.25).min(1.0);
     let note_rect = |n: &Note| {
@@ -2691,6 +2691,41 @@ mod tests {
         assert_eq!(notes(&h), [(0, 96, high), (0, 96, mid), (0, 96, low), (0, 192, hidden), (96, 96, high), (96, 96, mid), (96, 96, low)]);
         h.state_mut().exec("edit.undo", json!({}));
         assert_eq!(notes(&h), original);
+    }
+
+    #[test]
+    fn key_0_can_be_scrolled_into_sight_and_edited() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 0, "len": 96}));
+        let grid = rect_of(&h, "piano.grid");
+        let in_sight = |h: &Harness<'_, LoopcraftApp>| {
+            let (note, grid) = (rect_of(h, "piano.note0"), rect_of(h, "piano.grid"));
+            note.top() >= grid.top() && note.bottom() <= grid.bottom() + 0.5 && note.height() > 0.0
+        };
+        // The wheel as far down as it goes puts key 0's row on the grid's bottom.
+        let (phase, source) = (egui::TouchPhase::Move, egui::MouseWheelSource::Unknown);
+        h.event(egui::Event::PointerMoved(grid.center()));
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -100_000.0), phase, modifiers: Modifiers::NONE, source });
+        h.run_steps(20);
+        assert!(in_sight(&h), "the note on key 0 shows at the bottom");
+        click_at(&mut h, pos2(grid.left() + 200.0, grid.bottom() - 2.0), Modifiers::NONE);
+        assert_eq!(notes(&h)[1].2, 0, "the bottom row is key 0");
+        h.state_mut().exec("edit.undo", json!({}));
+        // Zoom to selection brings it back from higher up.
+        h.state_mut().piano.top_key = 84.0;
+        h.state_mut().piano.selected = vec![0];
+        click(&mut h, "piano.view");
+        click(&mut h, "piano.view.selection");
+        assert!(in_sight(&h), "zoom to selection shows key 0");
+        // So does the keyboard cursor going down to it.
+        h.state_mut().piano.top_key = 84.0;
+        h.state_mut().piano.selected.clear();
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("piano.grid")));
+        h.run_steps(1);
+        h.state_mut().piano.cursor = (0, 1);
+        press(&mut h, Modifiers::NONE, Key::ArrowDown);
+        assert_eq!(h.state().piano.cursor.1, 0);
+        assert!(in_sight(&h), "the cursor on key 0 keeps it in sight");
     }
 
     #[test]
