@@ -2103,7 +2103,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 dialog = Some(("fitBars", json!({"clip": i, "bars": (clip.len as f32 / bars.at(clip.start).len as f32).round().max(1.0)})));
             }
             if item(ui, "resetStretch", "Reset stretch", audio.stretched()) {
-                action = Some(("playlist.clipProps", json!({"clip": i, "stretch": 1, "keep_length": false})));
+                let keep = audio.stretch != 1.0 && audio.keep_length;
+                action = Some(("playlist.clipProps", json!({"clip": i, "stretch": 1, "keep_length": keep})));
             }
             if item(ui, "chop", "Chop at transients…", !audio.reversed) {
                 dialog = Some(("chopClip", json!({"clip": i})));

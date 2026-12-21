@@ -1159,20 +1159,19 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
         let before = original.audio;
         let speed = before.speed();
         let span = f64::from(original.len.max(1)) * speed;
-        let mut target = before;
+        let mut target = audio;
+        target.keep_length = keep.unwrap_or(before.keep_length);
         if let Some(value) = factor {
             // The pitch dialog echoes the factor even when only the switch changed.
             // Reset stretch asks for the factor alone, even at unity.
             target.stretch = (value as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
-            if target.stretch != before.stretch || (p.get("transpose").is_none() && p.get("fine").is_none()) {
-                target.keep_length = keep.unwrap_or(before.keep_length);
+            if target.stretch == before.stretch && (p.get("transpose").is_some() || p.get("fine").is_some()) {
+                target = before;
             }
         } else if let Some(ticks) = fit.filter(|t| t.is_finite())
             && (ticks != f64::from(original.len) || audio.pitch() != before.pitch() || keep.is_some_and(|k| k != before.keep_length))
         {
             target.stretch = ((ticks / span) as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
-            (target.transpose, target.fine) = (audio.transpose, audio.fine);
-            target.keep_length = keep.unwrap_or(before.keep_length);
             // At unity, only Keep length can play a repitched copy at the fitted speed.
             if target.stretch == 1.0 && target.pitch() != 1.0 {
                 if keep == Some(false) {
@@ -1180,6 +1179,8 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 target.keep_length = true;
             }
+        } else {
+            target = before;
         }
         let ratio = speed / target.speed();
         let by = |ticks: Tick| (f64::from(ticks) * ratio).round().min(f64::from(MAX_TICK)) as Tick;
@@ -1362,8 +1363,8 @@ mod tests {
         let (_, len, _, audio) = set(json!({"name": " 2 "}));
         assert_eq!((len, audio.stretch), (400, 4.0), "four times is the most");
         let (_, len, offset, audio) = set(json!({"stretch": 1, "transpose": 99, "fine": -7, "curve_in": "equalPower", "curve_out": "sCurve"}));
-        // (Each change rounds where the clip starts in its sample to a tick: here 10 has become 11.)
-        assert_eq!((len, offset, audio.stretch, audio.transpose, audio.fine), (100, 11, 1.0, 24.0, -7.0));
+        // At almost four times the speed, the same 100 source ticks now take 25.
+        assert_eq!((len, offset, audio.stretch, audio.transpose, audio.fine), (25, 3, 1.0, 24.0, -7.0));
         assert_eq!((audio.curve_in, audio.curve_out), (loopcraft_project::FadeCurve::EqualPower, loopcraft_project::FadeCurve::SCurve));
         assert_eq!(s.inspect()["project"]["clips"][0]["curve_out"], "sCurve");
         assert!(s.execute("playlist.clipProps", &json!({"clip": 0, "curve_in": "bent"})).is_err());
@@ -1437,6 +1438,16 @@ mod tests {
         assert_eq!(span(&s), (384, 20, 12, 28));
         s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1})).unwrap();
         assert_eq!(s.project, original);
+        // The pitch dialog applies both values in one edit. Use the final playback speed.
+        s.execute("playlist.clipProps", &json!({"clip": 0, "transpose": 0, "keep_length": true})).unwrap();
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 2, "transpose": 12})).unwrap();
+        assert_eq!(span(&s), (192, 10, 6, 14));
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1})).unwrap();
+        assert!(s.project.clips[0].audio.keep_length);
+        assert_eq!(span(&s), (96, 5, 3, 7));
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 2, "keep_length": false})).unwrap();
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1, "transpose": 0})).unwrap();
+        assert_eq!(span(&s), (96, 5, 3, 7));
         // Down an octave, the clip starts out reading only half a beat.
         s.execute("playlist.clipProps", &json!({"clip": 0, "transpose": -12, "stretch": 1})).unwrap();
         assert_eq!(span(&s), (96, 5, 3, 7));
