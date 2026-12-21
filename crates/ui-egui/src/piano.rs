@@ -4251,6 +4251,24 @@ mod tests {
     }
 
     #[test]
+    fn the_lowest_key_scrolls_into_sight_at_every_key_height() {
+        for row in [*KEY_HEIGHTS.start(), 13.0, *KEY_HEIGHTS.end()] {
+            let mut h = harness();
+            h.state_mut().exec("note.add", json!({"start": 0, "key": 0, "len": 96}));
+            h.state_mut().session.view.piano.key_height = row;
+            // Scrolled as far down as the keyboard goes, the pointer over the grid.
+            h.state_mut().piano.top_key = 0.0;
+            let grid = rect_of(&h, "piano.grid");
+            h.event(egui::Event::PointerMoved(grid.center()));
+            h.run_steps(3);
+            let note = rect_of(&h, "piano.note0");
+            assert!(note.height() >= row - 1.0 && grid.contains_rect(note), "key 0 at rows {row} high: {note:?} in {grid:?}");
+            click_at(&mut h, pos2(grid.left() + 200.0, grid.bottom() - 2.0), Modifiers::NONE);
+            assert_eq!(notes(&h).iter().map(|n| n.2).collect::<Vec<_>>(), [0, 0], "the bottom row is key 0 at rows {row} high");
+        }
+    }
+
+    #[test]
     fn a_ctrl_shift_band_adds_to_the_selection_and_a_ctrl_band_replaces_it() {
         let mut h = harness();
         // A chord, a note between, and a later chord.
