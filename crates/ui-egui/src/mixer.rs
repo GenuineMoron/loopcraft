@@ -264,7 +264,8 @@ pub(super) fn content(app: &LoopcraftApp) -> Option<u64> {
     let mut state = DefaultHasher::new();
     (mixer.focused_strip, &mixer.search).hash(&mut state);
     for level in mixer.held.iter().chain(app.meters.iter().flatten()) {
-        level.to_bits().hash(&mut state);
+        // The release tail keeps decaying long after the meter and peak readout show silence.
+        level.max(METER_FLOOR).to_bits().hash(&mut state);
     }
     Some(state.finish())
 }
@@ -729,9 +730,11 @@ fn db_at(position: f64, min: f64, max: f64) -> f64 {
     if gain <= 0.0 { min } else { (20.0 * f64::from(gain).log10()).clamp(min, max) }
 }
 
+const METER_FLOOR: f32 = 1e-6;
+
 /// A meter level (linear gain) in dBFS, with silence far below the meter's range.
 fn level_db(gain: f32) -> f32 {
-    20.0 * gain.max(1e-6).log10()
+    20.0 * gain.max(METER_FLOOR).log10()
 }
 
 /// The right-click menu of strip `i`, hung from `opener` (its head, where a double click renames

@@ -446,7 +446,7 @@ fn header_tools(app: &mut LoopcraftApp, ui: &mut Ui) {
 }
 
 /// What the rack shows this pass, read from the app before the controls run, so the bodies borrow nothing of it.
-struct RackView {
+struct RackView<'a> {
     project: Arc<Project>,
     revision: u64,
     pattern: usize,
@@ -456,7 +456,7 @@ struct RackView {
     name_width: LeastWidth,
     selected: Vec<usize>,
     /// The ids of the channels playing now.
-    lit: Vec<u32>,
+    lit: &'a [u32],
     /// The channel the rack is on.
     channel: usize,
     groups: Vec<String>,
@@ -467,8 +467,8 @@ struct RackView {
     kind: Graph,
 }
 
-impl RackView {
-    fn of(app: &LoopcraftApp, ui: &Ui) -> Self {
+impl<'a> RackView<'a> {
+    fn of(app: &LoopcraftApp, ui: &Ui, lit: &'a [u32]) -> Self {
         let tokens = &Env::of(ui).tokens;
         let control = tokens.size.control.md;
         // Keep the mute, two dials, routing field, playback lamp and selector in the viewport.
@@ -484,7 +484,7 @@ impl RackView {
             rows: shown(&app.session),
             name_width: LeastWidth::Points(width as u16),
             selected: steps::selection(&app.session),
-            lit: if app.transport.playing { sounding(&app.session, app.transport.tick) } else { Vec::new() },
+            lit,
             channel: app.session.channel,
             groups: steps::groups(&project).iter().map(|group| group.to_string()).collect(),
             // One step per sixteenth of the pattern's length, which is whole bars of the time signature.
@@ -531,7 +531,7 @@ impl StepStroke {
         if stroke.on { mask | bits } else { mask & !bits }
     }
 
-    fn follow(&mut self, ui: &Ui, view: &RackView, lanes: &[(u32, StepLaneOutput)], acts: &mut Vec<Act>) {
+    fn follow(&mut self, ui: &Ui, view: &RackView<'_>, lanes: &[(u32, StepLaneOutput)], acts: &mut Vec<Act>) {
         for (channel, lane) in lanes {
             if let Some(EditEvent::Begin { id, .. }) = &lane.edit
                 && let Some(press) = widgets::Sweep::presses_on(ui, &lane.response, &[PointerButton::Primary, PointerButton::Secondary]).first().copied()
@@ -594,22 +594,28 @@ impl StepStroke {
     }
 }
 
+/// The only playback input to the rack. Keep the rows between changes of the playing lamps.
+pub(super) fn lights(app: &LoopcraftApp) -> Vec<u32> {
+    if app.transport.playing { sounding(&app.session, app.transport.tick) } else { Vec::new() }
+}
+
 pub(super) fn layout_key(app: &LoopcraftApp, ui: &Ui) -> u64 {
     let rack = &app.session.view.rack;
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut state = DefaultHasher::new();
+    (shown_count(&app.session), app.session.project.mixer.len()).hash(&mut state);
     (app.session.pattern, &rack.filter, &rack.selected, app.rack_graph, app.rack_graph_kind as u8, compact_tools(ui)).hash(&mut state);
     state.finish()
 }
 
 /// The rack's body: the rows, the graph editor when it is open, and the footer that adds a channel.
-pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
+pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, lights: &[u32]) {
     let body = Stack::new().fill().show(ui, |ui, _| {
         if compact_tools(ui) {
             // Keep one line below the tab. A long user-defined group can scroll sideways.
             built_apart(|| Row::new().fill_width().gap(Gap::Tight).scroll(Scroll::horizontal()).center_line()).show(ui, |ui, _| show_tools(app, ui));
         }
-        let view = RackView::of(app, ui);
+        let view = RackView::of(app, ui, lights);
         // The rows scroll both ways (a long row of steps is reached sideways, and steps out of sight are not described);
         // the footer stays at the panel's foot, in reach however short the window.
         let rows = Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
@@ -671,7 +677,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 /// One row of the rack: channel `i`'s controls, then its steps or its notes' miniature.
 fn row(
     ui: &mut Ui,
-    view: &RackView,
+    view: &RackView<'_>,
     i: usize,
     ch: &Channel,
     graph_lead: &mut ColumnWidth,
@@ -893,7 +899,7 @@ fn row(
 /// The rows the selector's click picks, or `None` when it was not clicked: right-click picks all the rows on show (again,
 /// back to this one), Shift+click the rows from the focused one to this, Ctrl+click adds or takes this one away (never
 /// leaving none), and a plain click this one alone.
-fn selection(view: &RackView, i: usize, select: &ButtonOutput) -> Option<Vec<usize>> {
+fn selection(view: &RackView<'_>, i: usize, select: &ButtonOutput) -> Option<Vec<usize>> {
     let selected = &view.selected;
     if select.context {
         return Some(if view.rows.iter().all(|row| selected.contains(row)) { vec![i] } else { view.rows.clone() });
@@ -914,7 +920,7 @@ fn selection(view: &RackView, i: usize, select: &ButtonOutput) -> Option<Vec<usi
 
 /// The channel button of row `i`: a click selects the channel and opens its instrument, a drag moves the row where
 /// the line shows (a `RowMove` drag that the rack's grid takes), and a right-click opens the row menu.
-fn channel_button(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel) -> Vec<Act> {
+fn channel_button(ui: &mut Ui, view: &RackView<'_>, i: usize, ch: &Channel) -> Vec<Act> {
     let mut acts = Vec::new();
     // Give Button the final opaque face so it can choose a contrasting label.
     let surface = StyleCx::of_env(ui.ctx(), &Env::of(ui)).tokens.color.surface.control;
@@ -961,7 +967,7 @@ enum RowPick {
 }
 
 /// The rows of channel `i`'s menu `menu`; the item picked.
-fn row_menu(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, menu: &str) -> Option<RowPick> {
+fn row_menu(ui: &mut Ui, view: &RackView<'_>, i: usize, ch: &Channel, menu: &str) -> Option<RowPick> {
     let project = &view.project;
     let targets = view.targets(i);
     let mut picked = None;
@@ -1039,7 +1045,7 @@ fn row_menu(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, menu: &str) ->
 }
 
 /// The graph editor: what the bars edit, then a bar per step of the selected channel.
-fn graph(ui: &mut Ui, view: &RackView, graph_lead: ColumnWidth) -> Vec<Act> {
+fn graph(ui: &mut Ui, view: &RackView<'_>, graph_lead: ColumnWidth) -> Vec<Act> {
     // Both columns keep their width in the horizontal scroll, as the note preview does.
     let grid = built_apart(|| Grid::of_columns(vec![graph_lead, ColumnWidth::Content]).fit(GridFit::Fixed).cells(CellAlign::Top).gap(Gap::None));
     let shown = grid.show(ui, |ui, _| {
@@ -1296,6 +1302,21 @@ pub(crate) fn mini_notes(cx: &ContentPainterCx<'_>, rect: Rect, project: &Projec
 mod tests {
     use super::*;
     use crate::rig::Rig;
+
+    #[test]
+    fn playback_lamps_follow_the_playhead_between_project_edits() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.execute("channel.step", &json!({"channel": 0, "step": 4})).unwrap();
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let lamp = |rig: &Rig| rig.value("rack.0.playing").expect("the rack reports the playback lamp");
+        rig.run("transport.play", json!({}));
+        let dark = lamp(&rig);
+        rig.run("transport.seek", json!({"tick": 4 * STEP}));
+        assert_ne!(lamp(&rig), dark);
+        rig.run("transport.stop", json!({}));
+        assert_eq!(lamp(&rig), dark);
+    }
 
     #[test]
     fn a_step_sweep_brushes_other_rows_in_either_direction_in_one_undo_step() {

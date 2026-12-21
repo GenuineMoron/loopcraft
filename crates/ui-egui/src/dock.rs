@@ -890,9 +890,15 @@ struct Bodies<'a> {
 #[derive(MemoProps)]
 struct PanelInputs<'a> {
     layout: u64,
+    generation: u64,
+    revision: u64,
+    lights: Vec<u32>,
     version: Option<u64>,
     live_pass: Option<u64>,
-    #[memo_props(covered_by = "version", reason = "layout covers the model and preferences, version covers live values or live_pass changes every pass")]
+    #[memo_props(
+        covered_by = "version",
+        reason = "generation and revision track edits, layout tracks selection and preferences, lights and version track live values, live_pass forces runs"
+    )]
     app: &'a mut LoopcraftApp,
 }
 
@@ -901,21 +907,28 @@ impl<'a> PanelInputs<'a> {
         use craft::ui::runtime::overlay::{OpenFilter, any_open};
         use std::hash::{DefaultHasher, Hash, Hasher};
 
-        // Keep layout measurements when only the step lights or meters change.
+        // A knob drag changes the project on each move. Show its new values, but let the
+        // controls keep their measurements. A real size change still triggers a sizing pass.
         let session = &app.session;
         let mut state = DefaultHasher::new();
-        (app.desk.generation, session.revision, session.channel, loopcraft_engine::prefs::revision()).hash(&mut state);
-        let version = if panel == Panel::Rack {
+        (session.channel, loopcraft_engine::prefs::revision()).hash(&mut state);
+        let (version, lights) = if panel == Panel::Rack {
             rack::layout_key(app, ui).hash(&mut state);
-            (!app.rack_stroke.in_progress() && !app.transport.playing).then_some(0)
+            ((!app.rack_stroke.in_progress()).then_some(0), rack::lights(app))
         } else {
-            (session.insert, session.inserts(), session.view.mixer_layout as u8).hash(&mut state);
-            mixer::content(app)
+            let strips = &session.project.mixer;
+            (session.insert, &session.together, session.view.mixer_layout as u8, strips.len()).hash(&mut state);
+            if let Some(strip) = strips.get(session.insert) {
+                for slot in &strip.effects {
+                    slot.plugin.kind.hash(&mut state);
+                }
+            }
+            (mixer::content(app), Vec::new())
         };
         // Menus can read changing preset and plug-in lists outside the project.
         let version = version.filter(|_| !any_open(ui.ctx(), OpenFilter::Keys));
         let live_pass = version.is_none().then(|| ui.ctx().cumulative_pass_nr());
-        Self { layout: state.finish(), version, live_pass, app }
+        Self { layout: state.finish(), generation: app.desk.generation, revision: session.revision, lights, version, live_pass, app }
     }
 }
 
@@ -952,7 +965,7 @@ impl DockPanels<Panel> for Bodies<'_> {
                 let inputs = PanelInputs::new(app, ui, *panel);
                 let layout = inputs.layout;
                 let show: fn(&mut PanelInputs<'_>, &mut Ui) = if *panel == Panel::Rack {
-                    |inputs, ui| shown_apart(ui, &mut |ui| rack::show(inputs.app, ui))
+                    |inputs, ui| shown_apart(ui, &mut |ui| rack::show(inputs.app, ui, &inputs.lights))
                 } else {
                     |inputs, ui| shown_apart(ui, &mut |ui| mixer::show(inputs.app, ui))
                 };
