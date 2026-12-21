@@ -106,16 +106,37 @@ fn renders_on_the_song_clock(mut p: Project, note: u32, end: u32) {
 
 #[test]
 fn a_trimmed_placement_plays_the_new_tempo_from_a_fractional_step() {
-    let mut p = Project::default();
-    let points = vec![AutoPoint { mode: CurveMode::ReversedPulse, steps: 3, ..AutoPoint::at(96, 1.0) }, AutoPoint::at(97, 0.0)];
-    p.automation.push(AutomationClip { target: Target::Tempo, points, ..AutomationClip::default() });
-    let mut placed = clip(0, 0, 1, ClipSource::Automation { index: 0 });
-    placed.offset = 96;
-    p.clips.push(placed);
-    // Just past the transition at 5/6, the tempo is the one the curve names after it.
-    let after = (5.0f64 / 6.0).next_up().next_up();
-    assert_eq!(tempo_after(&p, after), tempo_after(&p, 0.9));
-    renders_on_the_song_clock(p, 1, 3);
+    // 1.0 and 0.0 are 522 and 10 BPM; at 100 and 10 BPM the first step lands on frame 50 at 48 kHz.
+    for (offset, high) in [(96, 1.0), (192, 90.0 / 512.0)] {
+        let mut p = Project::default();
+        let points = vec![AutoPoint { mode: CurveMode::ReversedPulse, steps: 3, ..AutoPoint::at(offset, high) }, AutoPoint::at(offset + 1, 0.0)];
+        p.automation.push(AutomationClip { target: Target::Tempo, points, ..AutomationClip::default() });
+        let mut placed = clip(0, 0, 1, ClipSource::Automation { index: 0 });
+        placed.offset = offset;
+        p.clips.push(placed);
+        // Just past the transition at 5/6, the tempo is the one the curve names after it.
+        let after = (5.0f64 / 6.0).next_up().next_up();
+        assert_eq!(tempo_after(&p, after), tempo_after(&p, 0.9));
+        renders_on_the_song_clock(p, 1, 3);
+    }
+}
+
+#[test]
+fn a_flipped_volume_hold_plays_its_held_level_from_the_first_tick() {
+    let render = |mode| {
+        let mut p = Project::default();
+        let target = Target::ChannelVolume { channel: p.channels[0].id };
+        let points = vec![AutoPoint { mode, ..AutoPoint::at(0, 1.0) }, AutoPoint::at(96, 0.0)];
+        p.automation.push(AutomationClip { target, points, ..AutomationClip::default() });
+        p.clips.push(clip(0, 0, 96, ClipSource::Automation { index: 0 }));
+        p.clips.push(clip(1, 0, 96, ClipSource::Pattern { index: 0 }));
+        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 1, ..Note::default() }]);
+        let (audio, _) = render_span(Arc::new(p), Arc::new(SampleBank::new()), 48000, PlayMode::Song, Some((0, 48)), 0.0);
+        audio.peak()
+    };
+    // The reflected hold is full only at tick 0 itself: the note after it is silent.
+    assert!(render(CurveMode::Hold) > 0.05);
+    assert_eq!(render(CurveMode::ReversedHold), 0.0);
 }
 
 #[test]
@@ -150,24 +171,48 @@ fn the_song_clock_lets_a_placement_take_over_the_step_added_after_a_final_jump()
 
 #[test]
 fn a_tempo_synced_audio_clip_follows_a_stepped_tempo_within_a_knot() {
-    let mut p = Project::default();
+    // At 90 BPM stored, each twelve-tick knot takes the stored time: only its halves are warped.
+    let points = vec![AutoPoint { mode: CurveMode::ReversedPulse, steps: 2, ..AutoPoint::at(0, 170.0 / 512.0) }, AutoPoint::at(24, 50.0 / 512.0)];
+    for tempo in [120.0, 90.0] {
+        let (p, bank, id, audio) = synced_clip(tempo, points.clone(), 16000);
+        let made = stretch::Stretched::build(&p, &bank, &stretch::Stretched::default());
+        for tick in [6.0, 12.0, 18.0, 24.0] {
+            let (_, secs) = made.clip(id, &audio, tick).unwrap();
+            assert!((secs - song_secs(&p, tick)).abs() < 1e-9, "{tempo} BPM, tick {tick}: {secs} against {}", song_secs(&p, tick));
+        }
+    }
+}
+
+/// A 120 BPM sampler clip of `frames` at 8 kHz, twice as long as the tempo clip of `points` it starts with.
+fn synced_clip(tempo: f32, points: Vec<AutoPoint>, frames: usize) -> (Project, SampleBank, u32, Clip) {
+    let len = points.last().map_or(0, |p| p.tick);
+    let mut p = Project { tempo, ..Project::default() };
     let mut plugin = Plugin { sample: "tone".into(), ..Plugin::new(PluginKind::Sampler) };
     assert!(plugin.set(sampler::STRETCH, 1.0) && plugin.set(sampler::TEMPO, 120.0));
     let ch = p.add_channel(Channel { plugin, volume: 1.0, ..Channel::default() }).unwrap();
     let id = p.channels[ch].id;
-    // Six ticks at 180 BPM, then six at 60, inside the first twelve-tick stretch of the clip.
-    let points = vec![AutoPoint { mode: CurveMode::ReversedPulse, steps: 2, ..AutoPoint::at(0, 170.0 / 512.0) }, AutoPoint::at(24, 50.0 / 512.0)];
     p.automation.push(AutomationClip { target: Target::Tempo, points, ..AutomationClip::default() });
-    p.clips.push(clip(1, 0, 24, ClipSource::Automation { index: 0 }));
-    let audio = clip(0, 0, 48, ClipSource::Audio { channel: id });
+    p.clips.push(clip(1, 0, len, ClipSource::Automation { index: 0 }));
+    let audio = clip(0, 0, 2 * len, ClipSource::Audio { channel: id });
     p.clips.push(audio.clone());
     let mut bank = SampleBank::new();
-    bank.insert("tone".into(), Arc::new(AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; 16000]] }));
+    bank.insert("tone".into(), Arc::new(AudioBuffer { sample_rate: 8000, channels: vec![vec![0.5; frames]] }));
+    (p, bank, id, audio)
+}
+
+#[test]
+fn a_dense_tempo_curve_keeps_clip_timing_bounded() {
+    // A one-tick stretch of 64 pulses each: 128 tempo changes a tick.
+    let points: Vec<_> = (0..=3072).map(|i| AutoPoint { mode: CurveMode::Pulse, steps: 64, ..AutoPoint::at(i, (i % 2) as f32) }).collect();
+    // A short sample (some 19 ticks at 120 BPM) is timed only as far as it plays.
+    let (p, bank, id, audio) = synced_clip(120.0, points.clone(), 800);
     let made = stretch::Stretched::build(&p, &bank, &stretch::Stretched::default());
-    for tick in [6.0, 12.0, 18.0, 24.0] {
-        let (_, secs) = made.clip(id, &audio, tick).unwrap();
-        assert!((secs - song_secs(&p, tick)).abs() < 1e-9, "tick {tick}: {secs} against {}", song_secs(&p, tick));
-    }
+    assert!(made.clip(id, &audio, 6.0).is_some());
+    assert!(made.timing_entries() < 4000, "{} entries", made.timing_entries());
+    // One playing to the end would pass the budget: it keeps the stored tempo's copy.
+    let (p, bank, id, audio) = synced_clip(120.0, points, 160_000);
+    let made = stretch::Stretched::build(&p, &bank, &stretch::Stretched::default());
+    assert!(made.clip(id, &audio, 6.0).is_none());
 }
 
 #[test]

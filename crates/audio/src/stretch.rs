@@ -29,9 +29,11 @@ use loopcraft_project::{AudioProps, CLIP_STRETCH, Clip, ClipSource, PPQ, Plugin,
 
 use crate::{SampleBank, clock_pieces, key_ratio, sane_tempo};
 
-/// The ticks between two readings of the tempo along a clip, and the most a clip is read at.
+/// The ticks between two readings of the tempo along a clip, the most a clip is read at, and the
+/// most entries its timing holds with the points and steps of the curve.
 const KNOT: Tick = 12;
 const MAX_KNOTS: Tick = 1 << 16;
+const MAX_ENTRIES: usize = 4 * MAX_KNOTS as usize;
 
 /// An audio clip under a tempo curve: which one (and the pitch it keeps its length at), the frames
 /// of the sample it plays from and to, the frames a tick of it holds, and the seconds of the song
@@ -128,23 +130,27 @@ fn bent(project: &Project, clip: &Clip, channel: u32, p: &Plugin, source: &Audio
         return None;
     }
     let kept = kept(&clip.audio);
-    let (start, stored) = (f64::from(clip.start), f64::from(sane_tempo(project.tempo)));
-    let (mut secs, mut moved) = (Vec::with_capacity(knots as usize + 1), false);
-    secs.push((0.0, 0.0));
-    for knot in 0..knots {
-        let (a, b) = (f64::from(knot * KNOT), f64::from(clip.len.min((knot + 1) * KNOT)));
-        let before = secs.last().map_or(0.0, |&(_, at)| at);
-        // A jump of the tempo inside the knot gets an entry of its own: time is a straight line only between them.
-        for (end, time) in clock_pieces(project, start + a, start + b) {
-            let at = secs.last().map_or(0.0, |&(_, at)| at) + time;
-            secs.push((end - start, at));
-        }
-        let time = secs.last().map_or(0.0, |&(_, at)| at) - before;
-        moved |= (time * stored * f64::from(PPQ) / 60.0 / (b - a) - 1.0).abs() > 1e-9;
-    }
     let ((lo, hi), _) = sampler::regions(p);
     let (frames, per_tick) = (source.frames() as f64, f64::from(source.sample_rate) * 60.0 / (own * f64::from(PPQ)));
     let (from, to) = (f64::from(lo) * frames + f64::from(clip.offset) * per_tick, f64::from(hi) * frames);
+    // Only the ticks the sample's region reaches are timed, as [`Recipe::make`] plays them.
+    let audible = f64::from(clip.len).min((to - from) / per_tick);
+    let (start, stored) = (f64::from(clip.start), f64::from(sane_tempo(project.tempo)));
+    let (mut secs, mut moved) = (vec![(0.0, 0.0)], false);
+    for knot in (0..knots).take_while(|knot| f64::from(knot * KNOT) < audible) {
+        let (a, b) = (f64::from(knot * KNOT), f64::from(clip.len.min((knot + 1) * KNOT)));
+        // A jump of the tempo inside the knot gets an entry of its own: time is a straight line only between them.
+        for (end, time) in clock_pieces(project, start + a, start + b) {
+            // shortcut: a curve too dense to time within the budget keeps the stored tempo's copy.
+            if secs.len() > MAX_ENTRIES {
+                return None;
+            }
+            let (tick, at) = secs.last().copied().unwrap_or_default();
+            // Each piece against the stored tempo: jumps that cancel out over a knot still move what lies between.
+            moved |= (time * stored * f64::from(PPQ) / 60.0 / (end - start - tick) - 1.0).abs() > 1e-9;
+            secs.push((end - start, at + time));
+        }
+    }
     let bend = Bend { clip: (channel, clip.start, clip.len, clip.offset), kept, from, to, per_tick, secs };
     moved.then_some(Recipe { time: 1.0, pitch: pitch * kept, quality, bend: Some(bend) })
 }
@@ -227,6 +233,12 @@ impl Stretched {
     /// [`Stretched::get`] finds the sampler's; `None` for a clip with no stretch of its own.
     pub(crate) fn own(&self, plugin: &Plugin, bank: &SampleBank, audio: &AudioProps, tempo: f32) -> Option<&Arc<AudioBuffer>> {
         self.nearest(own(plugin, audio, tempo)?, bank.get(&plugin.sample)?)
+    }
+
+    /// The entries of every clip's timing along its tempo curve.
+    #[cfg(test)]
+    pub(crate) fn timing_entries(&self) -> usize {
+        self.0.iter().filter_map(|e| e.recipe.bend.as_ref()).map(|bend| bend.secs.len()).sum()
     }
 
     fn nearest(&self, wanted: Recipe, source: &Arc<AudioBuffer>) -> Option<&Arc<AudioBuffer>> {

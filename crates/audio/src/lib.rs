@@ -3240,12 +3240,22 @@ pub fn automation_clip_at<'a>(project: &'a Project, pos: f64, target: &Target) -
     automation_of(project, pos, |of| of == target).filter_map(|(clip, auto, local)| Some((clip, auto.value_at(local, project.tempo)?))).last()
 }
 
-/// The automation playing at song position `pos`: each target with its curve's value there.
+/// The automation playing from song position `pos` on: each target with the value its curve
+/// gives the block starting there (past a jump, the level after it).
 fn automation_at(project: &Project, pos: f64) -> impl Iterator<Item = (&Target, f32)> {
-    automation_of(project, pos, |_| true).filter_map(|(_, auto, local)| {
-        let value = if auto.target == Target::Tempo { auto.value_after(local, project.tempo) } else { auto.value_at(local, project.tempo) };
-        Some((&auto.target, value?))
-    })
+    automation_of(project, pos, |_| true).filter_map(move |(clip, auto, _)| Some((&auto.target, placed_after(clip, auto, pos, project.tempo)?)))
+}
+
+/// The value `auto`, placed as `clip`, gives the interval right after song tick `pos`. A stretch
+/// is measured from its first point in song ticks, as [`TempoRun::next_edge`] measures its
+/// steps, so a block scheduled at a step plays the level after it from that very tick.
+fn placed_after(clip: &Clip, auto: &AutomationClip, pos: f64, tempo: f32) -> Option<f32> {
+    let origin = f64::from(clip.start) - f64::from(clip.offset);
+    let after = auto.points.partition_point(|p| origin + f64::from(p.tick) <= pos);
+    match (after.checked_sub(1).and_then(|i| auto.points.get(i)), auto.points.get(after)) {
+        (Some(a), Some(b)) => Some(auto.lfo.apply(a.level_after(b, pos - (origin + f64::from(a.tick))), pos - origin, tempo)),
+        _ => auto.value_after(pos - origin, tempo),
+    }
 }
 
 /// The placements of the targets `of` takes playing at `pos`, in the order they write, each
@@ -3403,17 +3413,9 @@ impl TempoRun<'_> {
         self.intervals(grid).map(|(a, b)| interval_time(a, b, |at| self.tempo_after(at, tempo)) * 60.0 / f64::from(PPQ)).sum()
     }
 
-    /// The tempo right after `pos` (`tempo` is the stored one). A stretch is measured from its
-    /// first point in song ticks, as [`TempoRun::next_edge`] measures its steps, so a step found
-    /// there plays its new tempo from that very tick.
+    /// The tempo right after `pos` (`tempo` is the stored one), as [`placed_after`] reads it.
     fn tempo_after(&self, pos: f64, tempo: f32) -> f32 {
-        let Some((clip, auto)) = self.placement else { return sane_tempo(tempo) };
-        let origin = f64::from(clip.start) - f64::from(clip.offset);
-        let after = auto.points.partition_point(|p| origin + f64::from(p.tick) <= pos);
-        let value = match (after.checked_sub(1).and_then(|i| auto.points.get(i)), auto.points.get(after)) {
-            (Some(a), Some(b)) => Some(auto.lfo.apply(a.level_after(b, pos - (origin + f64::from(a.tick))), pos - origin, tempo)),
-            _ => auto.value_after(pos - origin, tempo),
-        };
+        let value = self.placement.and_then(|(clip, auto)| placed_after(clip, auto, pos, tempo));
         sane_tempo(value.map_or(tempo, Target::tempo))
     }
 }
