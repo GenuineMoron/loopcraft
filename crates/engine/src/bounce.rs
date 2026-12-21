@@ -464,9 +464,11 @@ fn save_template(s: &mut Session, p: &Value) -> Result<Value> {
     let file = dir.join(format!("{name}.{PROJECT_EXTENSION}"));
     let io = |e: std::io::Error| Error::Io(format!("{}: {e}", file.display()));
     std::fs::create_dir_all(&dir).map_err(io)?;
-    // What the plugins' own editors changed since they loaded, as Save keeps it.
-    crate::hosting::store_states(s);
-    std::fs::write(&file, serde_json::to_vec_pretty(&*s.project).map_err(|e| Error::Io(e.to_string()))?).map_err(io)?;
+    // What the plugins' own editors changed since they loaded, as Save keeps it, in a copy: the
+    // open project is not edited (no undo step, no unsaved work).
+    let mut project = (*s.project).clone();
+    s.with_renderer(|r| r.hosts()).store(&mut project);
+    std::fs::write(&file, serde_json::to_vec_pretty(&project).map_err(|e| Error::Io(e.to_string()))?).map_err(io)?;
     Ok(json!({"template": name}))
 }
 

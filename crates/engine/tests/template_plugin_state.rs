@@ -49,7 +49,17 @@ fn the_template_keeps_an_installed_plugins_state_as_save_does() {
     assert!(loaded, "the plugin loads");
     assert_eq!(kept(&s.project), Some(Vec::new()), "nothing kept yet: its defaults");
 
+    // Something to undo and something to redo, unsaved.
+    for bpm in [99, 100] {
+        s.execute("transport.tempo", &json!({"bpm": bpm})).unwrap();
+    }
+    s.execute("edit.undo", &json!({})).unwrap();
+    let (history, project) = (s.history(), s.project.clone());
+    assert!(!history.0.is_empty() && !history.1.is_empty() && s.dirty);
+
     s.execute("file.saveAsTemplate", &json!({"name": "With a plugin"})).unwrap();
+    assert_eq!(s.history(), history, "saving a template is no edit: no undo step, the redo kept");
+    assert!(s.dirty && std::sync::Arc::ptr_eq(&s.project, &project), "the open project as it was, still unsaved");
     let mut fresh = Session::default();
     fresh.execute("file.newFromTemplate", &json!({"template": "With a plugin", "own": true})).unwrap();
     let saved = root.join("saved.loopcraft");
