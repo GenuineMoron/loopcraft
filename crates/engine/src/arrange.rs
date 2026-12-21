@@ -872,11 +872,10 @@ fn marker_kind(p: &Value) -> Result<Option<MarkerKind>> {
 /// takes the signature `p` names (else the one it had, else the one in force there), goes to the
 /// nearest bar line and replaces one already on it; the signature markers after it keep their tick
 /// while that is still a bar line and else move on to the next ([`Project::settle_signatures`]).
-/// A new one at the start of the song is the project's own signature, and no marker; one that was a
-/// signature marker already stays there as the arrangement's own opening metre.
-fn place_marker(project: &mut Project, mut marker: Marker, p: &Value) -> Result<Option<usize>> {
+/// One put at the start of the song is the project's own signature, and no marker; one that is the
+/// arrangement's own opening metre already (`opening`) stays its marker.
+fn place_marker(project: &mut Project, mut marker: Marker, p: &Value, opening: bool) -> Result<Option<usize>> {
     let signature = marker.kind == MarkerKind::Signature;
-    let opening = signature && marker.numerator > 0;
     (marker.numerator, marker.denominator) = if signature {
         let bars = project.bars();
         let there = *bars.at(marker.tick);
@@ -913,7 +912,7 @@ fn marker_add(s: &mut Session, p: &Value) -> Result<Value> {
     let name = text(p, "name").map_or_else(|| format!("Marker {}", project.markers.len() + 1), |n| n.chars().take(64).collect());
     let signature = json!({"numerator": p.get("numerator"), "denominator": p.get("denominator")});
     let to = tick(p, "to").unwrap_or(0);
-    Ok(json!({"marker": place_marker(project, Marker { tick: at, name, kind, to, ..Marker::default() }, &signature)?}))
+    Ok(json!({"marker": place_marker(project, Marker { tick: at, name, kind, to, ..Marker::default() }, &signature, false)?}))
 }
 
 fn marker_signature(s: &mut Session, p: &Value) -> Result<Value> {
@@ -922,7 +921,7 @@ fn marker_signature(s: &mut Session, p: &Value) -> Result<Value> {
         None => tick(p, "tick").unwrap_or_else(|| playhead(s)),
     };
     let project = s.edit();
-    let marker = place_marker(project, Marker { tick: at, kind: MarkerKind::Signature, ..Marker::default() }, p)?;
+    let marker = place_marker(project, Marker { tick: at, kind: MarkerKind::Signature, ..Marker::default() }, p, false)?;
     let (bars, tick) = (project.bars(), marker.and_then(|i| project.markers.get(i)).map_or(0, |m| m.tick));
     let there = bars.at(tick);
     Ok(json!({"marker": marker, "tick": tick, "bar": there.bar_of(tick) + 1, "numerator": there.beats, "denominator": there.unit}))
@@ -936,6 +935,12 @@ fn signature_time(s: &mut Session, p: &Value) -> Result<Value> {
     // Never the signature in force: a range without one to put in would only lose its changes.
     if text(p, "name").is_none() {
         need(p, "numerator")?;
+    }
+    // The shared parser would put the current denominator, or a truncated number, for a bad one.
+    for field in ["numerator", "denominator"] {
+        if p.get(field).is_some_and(|v| v.as_f64().is_none_or(|n| n < 0.0 || n.fract() != 0.0)) {
+            return Err(Error::BadParam(format!("'{field}' is a whole number")));
+        }
     }
     let (from, to) = time_range(s, p)?;
     let bars = s.project.bars();
@@ -979,6 +984,8 @@ fn marker_set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Taken out and put back: the bar line a signature marker goes to is one of the song without it.
     let mut marker = project.markers.remove(i);
+    // The arrangement's own opening metre stays its own; a signature moved to the start is the project's.
+    let opening = marker.kind == MarkerKind::Signature && marker.tick == 0;
     marker.kind = kind.unwrap_or(marker.kind);
     if let Some(name) = text(p, "name").filter(|_| marker.kind != MarkerKind::Signature) {
         marker.name = name.chars().take(64).collect();
@@ -989,7 +996,7 @@ fn marker_set(s: &mut Session, p: &Value) -> Result<Value> {
     // What is typed for a signature marker is its signature ("7/8").
     let typed = p.get("name").filter(|_| marker.kind == MarkerKind::Signature);
     let signature = json!({"numerator": p.get("numerator"), "denominator": p.get("denominator"), "name": typed});
-    let placed = place_marker(project, marker, &signature)?;
+    let placed = place_marker(project, marker, &signature, opening)?;
     // The jumps to it follow it to where it went.
     if let Some(now) = placed.and_then(|i| project.markers.get(i)).map(|m| m.tick).filter(|now| *now != was) {
         project.markers.iter_mut().filter(|m| m.kind == MarkerKind::Jump && m.to == was).for_each(|m| m.to = now);
@@ -1908,6 +1915,11 @@ mod tests {
         // Retyped, the opening stays this arrangement's own.
         run(&mut s, "marker.set", json!({"marker": 0, "name": "5/4"}));
         assert_eq!((s.project.bars().at(0).len, s.project.beats_per_bar), (480, 4));
+        // A later change moved to the start is the project's own signature, as ever.
+        let mut s = Session::default();
+        run(&mut s, "marker.signature", json!({"tick": 768, "numerator": 3}));
+        assert_eq!(run(&mut s, "marker.set", json!({"marker": 0, "tick": 0})), json!({"marker": null}));
+        assert_eq!((s.project.beats_per_bar, s.project.markers.len()), (3, 0));
     }
 
     #[test]
@@ -2002,6 +2014,11 @@ mod tests {
             json!({"start": 0, "end": 768, "name": 34}),
             json!({"start": 0, "end": 768, "numerator": "3"}),
             json!({"start": 0, "end": 768, "denominator": 8}),
+            // A field given wrong is never the current denominator or a truncated number.
+            json!({"start": 0, "end": 768, "numerator": 3, "denominator": "8"}),
+            json!({"start": 0, "end": 768, "numerator": 3.5}),
+            json!({"start": 0, "end": 768, "numerator": 3, "denominator": 8.5}),
+            json!({"start": 0, "end": 768, "numerator": -3}),
         ] {
             assert!(matches!(s.execute("playlist.timeSignature", &bad), Err(Error::BadParam(_))), "{bad}");
         }

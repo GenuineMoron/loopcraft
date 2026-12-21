@@ -319,7 +319,10 @@ lane under the ruler for both.
   automation clip where one lies. The tempo and the signature at the playhead are written at the
   left.
 - Each **flag** is a change of time signature. The first one, at the start, is the project's own
-  signature (**Patterns ▸ Set time signature**).
+  signature (**Patterns ▸ Set time signature**), unless a time selection from the start of the song
+  was given a signature of its own: then that flag is this arrangement's opening signature, and
+  changing or deleting it affects only this arrangement (deleted, the song opens in the project's
+  signature again). Patterns and the other arrangements keep the project's signature.
 
 | To | Do this |
 |---|---|

@@ -1079,6 +1079,24 @@ fn the_signatures_of_a_song_go_out_and_come_back() {
 }
 
 #[test]
+fn a_song_opening_in_its_own_signature_exports_that_one() {
+    let dir = folder("opening");
+    let path = dir.join("out.mid").to_str().unwrap().to_string();
+    let mut s = Session::default();
+    run(&mut s, "channel.fillSteps", json!({"every": 4}));
+    run(&mut s, "playlist.addClip", json!({"start": 0, "len": 1536}));
+    run(&mut s, "playlist.timeSignature", json!({"start": 0, "end": 864, "name": "3/4"}));
+    let signatures = |path: &str| midi::read(&std::fs::read(path).unwrap()).unwrap().time_signatures;
+    // One opening event in the arrangement's 3/4, then the 4/4 it gives back.
+    run(&mut s, "file.exportMidi", json!({"path": path, "what": "song"}));
+    assert_eq!(signatures(&path), [TimeSignature { tick: 0, beats: 3, unit: 4 }, TimeSignature { tick: 864, beats: 4, unit: 4 }]);
+    // A pattern stays in the project's own.
+    run(&mut s, "file.exportMidi", json!({"path": path, "what": "pattern"}));
+    assert_eq!(signatures(&path), [TimeSignature { tick: 0, beats: 4, unit: 4 }]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn an_export_writes_what_is_written_or_what_is_heard() {
     let dir = folder("export");
     let path = dir.join("out.mid").to_str().unwrap().to_string();

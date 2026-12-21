@@ -1671,8 +1671,8 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
         .collect();
     // A pattern is in the project's own signature; the song has every change of it, which is no marker of the file's.
     let bars = project.bars();
-    let time_signatures =
-        bars.sections().take(if song { usize::MAX } else { 1 }).map(|s| midi::TimeSignature { tick: s.tick, beats: s.beats as u8, unit: s.unit });
+    let sections: Vec<_> = if song { bars.sections().collect() } else { vec![&bars.base] };
+    let time_signatures = sections.into_iter().map(|s| midi::TimeSignature { tick: s.tick, beats: s.beats as u8, unit: s.unit });
     let markers =
         project.markers.iter().filter(|m| song && m.kind != MarkerKind::Signature).map(|m| midi::Marker { tick: m.tick, name: m.name.clone() }).collect();
     midi::Smf {

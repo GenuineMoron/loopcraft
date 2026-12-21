@@ -85,9 +85,10 @@ impl Bars {
         self.changes.last().copied().unwrap_or(self.base)
     }
 
-    /// Every section, from the start of the song.
+    /// Every section, from the start of the song: the base only when no change opens it.
     pub fn sections(&self) -> impl Iterator<Item = &Section> {
-        std::iter::once(&self.base).chain(&self.changes)
+        let opened = self.changes.first().is_some_and(|s| s.tick == 0);
+        std::iter::once(&self.base).chain(&self.changes).skip(usize::from(opened))
     }
 
     /// The section in force at `tick`.
@@ -263,7 +264,7 @@ mod tests {
         assert_eq!(p.settle_signatures(), 3, "one moved, two doubled");
         assert_eq!(p.markers.iter().map(|m| (m.tick, m.name.as_str())).collect::<Vec<_>>(), [(0, "5/4"), (100, "Verse"), (960, "2/2")]);
         assert_eq!((p.beats_per_bar, p.beat_unit, p.bars().base.len, p.bars().locate(960)), (4, 4, 384, (2, 0, 0)));
-        assert_eq!(p.bars().sections().map(|s| (s.tick, s.len)).collect::<Vec<_>>(), [(0, 384), (0, 480), (960, 384)]);
+        assert_eq!(p.bars().sections().map(|s| (s.tick, s.len)).collect::<Vec<_>>(), [(0, 480), (960, 384)]);
         // What no signature is becomes one; at the end of time it steps back onto a bar line.
         let mut p = song(&[(MAX_TICK, 99, 3)]);
         assert_eq!(p.settle_signatures(), 1);
