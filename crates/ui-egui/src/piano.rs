@@ -3737,6 +3737,43 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_repeats_the_notes_at_the_width_of_the_ruler_selection() {
+        let mut h = harness();
+        for start in [480, 528] {
+            h.state_mut().exec("note.add", json!({"start": start, "len": 24, "key": 60}));
+        }
+        // With nothing selected, both notes repeat even though the ruler range is empty of notes.
+        h.state_mut().session.view.piano.range = Some((0, 384));
+        h.state_mut().invoke("note.duplicate");
+        assert_eq!(notes(&h)[2..], [(864, 24, 60), (912, 24, 60)]);
+        assert_eq!(h.state().piano.selected, [2, 3]);
+        // Repeat again with just the new copies selected.
+        h.state_mut().invoke("note.duplicate");
+        assert_eq!(notes(&h)[4..], [(1248, 24, 60), (1296, 24, 60)]);
+        assert_eq!(h.state().piano.selected, [4, 5]);
+        // No time selection: the notes' own span, on the step grid.
+        h.state_mut().session.view.piano.range = None;
+        h.state_mut().piano.selected = vec![0, 1];
+        h.state_mut().invoke("note.duplicate");
+        assert_eq!(notes(&h)[6..], [(552, 24, 60), (600, 24, 60)]);
+        // Behind the playlist tab, Ctrl+D ignores the hidden ruler and keeps the phrase span.
+        h.state_mut().session.view.piano.range = Some((0, 384));
+        h.state_mut().show_window(crate::Panel::Playlist);
+        h.run_steps(3);
+        h.state_mut().piano.selected = vec![0, 1];
+        h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+        h.run_steps(3);
+        assert_eq!(notes(&h)[8..], [(552, 24, 60), (600, 24, 60)]);
+        // Back in sight, Ctrl+D repeats at the ruler's width again.
+        h.state_mut().show_window(crate::Panel::PianoRoll);
+        h.run_steps(3);
+        h.state_mut().piano.selected = vec![0, 1];
+        h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+        h.run_steps(3);
+        assert_eq!(notes(&h)[10..], [(864, 24, 60), (912, 24, 60)]);
+    }
+
+    #[test]
     fn deleting_space_clears_selection_when_a_note_takes_a_removed_index() {
         let mut h = harness();
         for start in [96, 192] {
