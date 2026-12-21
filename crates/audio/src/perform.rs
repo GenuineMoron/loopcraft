@@ -134,6 +134,8 @@ impl Renderer {
                 lane.queued = None;
             }
         }
+        // A slide from a pad must not bend a song voice after leaving performance mode.
+        self.handoffs.retain(|h| h.slide_lane == 0);
     }
 
     /// Ends what lane `track` plays at song tick `to`: the pass is written down while a take is
@@ -193,6 +195,12 @@ impl Renderer {
             if queued.at > at {
                 next = Some(next.map_or(queued.at, |next| next.min(queued.at)));
                 continue;
+            }
+            // A slide can bend a different lane's voice. Cancel it at an explicit switch
+            // or stop, even right on a one-shot's end, but let a natural end ring out.
+            if lane.playing.is_some() {
+                let cut = self.elapsed + frame as u64;
+                self.handoffs.retain(|h| h.slide_lane != track + 1 || h.at < cut);
             }
             self.end_lane(track, queued.at, Some(frame));
             if let Some(lane) = self.perform.lanes.get_mut(track) {

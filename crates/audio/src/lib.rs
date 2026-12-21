@@ -389,6 +389,8 @@ struct Handoff {
     voice: u64,
     channel: u32,
     slide: u64,
+    /// The slide's source lane, independent of the voice it bends. Zero outside a launch.
+    slide_lane: usize,
     at: u64,
     shift: Option<(f32, f32)>,
     glide: Option<(f32, f64)>,
@@ -1751,7 +1753,7 @@ impl Renderer {
             let cut = if cut.is_finite() { self.elapsed + cut as u64 } else { u64::MAX };
             let again = Again { event: *e, channel: ch.id, gate, played, seed, cue: self.gate_seq, cut };
             let at = self.elapsed + at as u64;
-            let handoff = Handoff { voice: v.id, channel: ch.id, slide: 0, at, shift: Some((e.cutoff, e.resonance)), glide, note: Some(again) };
+            let handoff = Handoff { voice: v.id, channel: ch.id, slide: 0, slide_lane: 0, at, shift: Some((e.cutoff, e.resonance)), glide, note: Some(again) };
             queue_handoff(&mut self.handoffs, MAX_HANDOFFS, handoff);
             return;
         }
@@ -1963,6 +1965,7 @@ impl Renderer {
         // Swing delays every second sixteenth by up to a third of a step.
         let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(loopcraft_project::STEP) / 3.0;
         let ms = tps * f64::from(self.sample_rate) / 1000.0;
+        let window = self.loop_region();
         let mut found = 0u32;
         for &(pattern, a, b, shift, lane, resume, clip, offset, pass_end) in &spans {
             // Its notes ring as long as they are written, as in the arrangement; what an Envelope
@@ -1996,7 +1999,11 @@ impl Renderer {
                 let cut = |n: &loopcraft_project::Note| {
                     resume && !n.muted && !n.slide && (swung(n) < a || f64::from(n.start) < offset) && f64::from(n.len.max(1)) * longest > into(n)
                 };
-                let plays = |n: &loopcraft_project::Note| due(n) || cut(n);
+                // A short loop or export inside a placement owns neither a note written
+                // before the range nor its delayed start beyond the other end.
+                let plays = |n: &loopcraft_project::Note| {
+                    (due(n) || cut(n)) && window.is_none_or(|(from, to)| f64::from(n.start) + shift >= from || swung(n) + shift < to)
+                };
                 if !notes.iter().any(plays) || !project.channel_audible(ch) {
                     continue;
                 }
@@ -2013,7 +2020,7 @@ impl Renderer {
                     let at = delay(onset + into + shift);
                     if n.slide {
                         let (len, fine) = (f64::from(n.len.max(1)), n.fine.clamp(-100.0, 100.0) / 100.0);
-                        slides.push((ch, at, f32::from(n.key) + fine, len / tps));
+                        slides.push((ch, at, f32::from(n.key) + fine, len / tps, lane));
                         continue;
                     }
                     let written = Later {
@@ -2057,21 +2064,21 @@ impl Renderer {
         // What waits, the notes just started with it, in the order they fall in the stretch.
         self.play_later(channels, self.elapsed + delay(t1) as u64);
         // Once every note of this stretch has its voice, so a slide also bends the ones it starts with.
-        for &(ch, at, key, frames) in &slides {
+        for &(ch, at, key, frames, slide_lane) in &slides {
             // Its glide waits for its frame, as a legato note's does ([`Handoff`]).
             let glide = Some((key, frames));
             self.slide_seq = self.slide_seq.wrapping_add(1).max(1);
             let slide = self.slide_seq;
             let mut bends = false;
             for v in self.voices.iter_mut().filter(|v| v.channel == ch && v.held_at(at)) {
-                let handoff = Handoff { voice: v.id, channel: v.channel_id, slide, at: self.elapsed + at as u64, shift: None, glide, note: None };
+                let handoff = Handoff { voice: v.id, channel: v.channel_id, slide, slide_lane, at: self.elapsed + at as u64, shift: None, glide, note: None };
                 queue_handoff(&mut self.handoffs, MAX_HANDOFFS, handoff);
                 bends = true;
             }
             // With none held now, it waits all the same: a legato note there may start a voice
             // of its own for it to bend ([`Renderer::taken_at`]).
             if !bends && let Some(channel) = channels.get(ch).map(|c| c.id) {
-                let handoff = Handoff { voice: u64::MAX, channel, slide, at: self.elapsed + at as u64, shift: None, glide, note: None };
+                let handoff = Handoff { voice: u64::MAX, channel, slide, slide_lane, at: self.elapsed + at as u64, shift: None, glide, note: None };
                 queue_handoff(&mut self.handoffs, MAX_HANDOFFS, handoff);
             }
         }

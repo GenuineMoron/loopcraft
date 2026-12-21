@@ -45,8 +45,8 @@ const SPINS: usize = 2000;
 /// song's, whether to resume cut notes, arrangement clip index, clip offset, reaches the end
 /// of the clip or launched pass): a stretch of a pattern a block plays.
 pub(crate) type Span = (usize, f64, f64, f64, usize, bool, Option<usize>, Tick, bool);
-/// (channel, block frame, key to reach, frames it takes): a slide note a block starts.
-pub(crate) type Slide = (usize, usize, f32, f64);
+/// (channel, block frame, key to reach, frames it takes, source lane): a slide note a block starts.
+pub(crate) type Slide = (usize, usize, f32, f64, usize);
 
 /// The block scratch whose size follows the project: made when a project is staged.
 #[derive(Default)]

@@ -1046,6 +1046,53 @@ fn a_range_ending_on_a_whole_frame_keeps_the_delayed_hit_in_its_tail() {
     assert!(short.channels[0][..body].iter().all(|s| *s == 0.0));
     assert!(short.channels[0][body..].iter().any(|s| s.abs() > 1e-4));
     assert!(short.channels[0] == whole.channels[0][..short.frames()], "the tail plays the same single hit as the longer range");
+
+    // Neither tick 372 nor its delayed onset at 385.44 lies in this window. In a live
+    // loop the missing membership check would schedule a new hit on every lap.
+    let range = Some((380, 384));
+    let p = Arc::new(p);
+    let (empty, _) = render_span(p.clone(), bank(), 44100, PlayMode::Song, range, 0.5);
+    assert_eq!(empty.peak(), 0.0);
+    let mut r = Renderer::new(p, bank(), 44100.0);
+    r.mode = PlayMode::Song;
+    r.set_loop(range);
+    r.seek(380.0);
+    r.play();
+    let mut out = vec![0.0; 2 * 4096];
+    for block in out.chunks_mut(256) {
+        r.render(block);
+    }
+    assert!(out.iter().all(|s| *s == 0.0));
+}
+
+#[test]
+fn stopping_a_pad_cancels_only_its_own_delayed_slide() {
+    use loopcraft_project::perform::{LaunchMode, Quantize};
+
+    // Both pads use one synth. The second holds A3 and slides to E4 after the beat.
+    // The first pad slides it on to A4 a little later, unless stopped at that beat.
+    let slide = |start, key| Note { start, key, len: 4, slide: true, ..Note::default() };
+    let pad =
+        |track| Clip { track, start: 0, len: PPQ, offset: 0, source: ClipSource::Pattern { index: track }, muted: false, group: 0, audio: Default::default() };
+    let mut p = project(vec![(tone(&[("offset", 100.0)]), vec![slide(92, 69)])]);
+    p.patterns.push(Default::default());
+    p.patterns[1].notes.insert(p.channels[0].id, vec![at(0, 8, 57), slide(80, 64)]);
+    p.clips = vec![pad(0), pad(1)];
+    for (mode, stop, expected) in [(LaunchMode::Trigger, false, 69), (LaunchMode::Trigger, true, 64), (LaunchMode::Loop, true, 64)] {
+        let mut r = Renderer::new(Arc::new(p.clone()), bank(), SR as f32);
+        r.mode = PlayMode::Song;
+        r.perform(true, 0.0);
+        r.launch(0, Some(0), mode, Quantize::None);
+        r.launch(1, Some(1), LaunchMode::Trigger, Quantize::None);
+        r.play();
+        r.render(&mut [0.0; 256]);
+        if stop {
+            assert_eq!(r.launch(0, None, mode, Quantize::Beat), Some(f64::from(PPQ)));
+        }
+        let out = live(&mut r, 128, 0.9);
+        assert!(near(hz(&out, 0.2, 0.4), 57));
+        assert!(near(hz(&out, 0.7, 0.85), expected), "{mode:?}, stop {stop}");
+    }
 }
 
 #[test]
