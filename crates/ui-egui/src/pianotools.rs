@@ -14,7 +14,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::dialog_id;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
-use loopcraft_engine::pianoroll::{Dialog, SHAPES, Target};
+use loopcraft_engine::pianoroll::{Dialog, MAX_GRID, SHAPES, Target};
 use serde_json::{Map, Value, json};
 
 use crate::{LoopcraftApp, piano};
@@ -52,7 +52,9 @@ pub(crate) const PROPS_MANY: &str = "propsMany";
 
 /// More ticks than a pattern is ever long.
 const TICKS: f64 = 1e6;
-const GRID: (&str, &str, Input) = ("grid", "Grid (ticks)", Input::Number(1.0, 384.0, 24.0, 6.0));
+/// As coarse as the commands take, so the piano roll's snap opens the dialog as it is: a bar of
+/// five or more beats is longer than a bar of 4/4.
+const GRID: (&str, &str, Input) = ("grid", "Grid (ticks)", Input::Number(1.0, MAX_GRID, 24.0, 6.0));
 const SEED: (&str, &str, Input) = ("seed", "Seed", Input::Number(0.0, 9999.0, 1.0, 1.0));
 const LEVEL: (&str, &str, Input) = ("field", "Level", Input::Choice(&["velocity", "pan", "fine", "cutoff", "resonance", "release"]));
 const TIMING: f64 = 96.0;
@@ -69,7 +71,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             GRID,
             ("strength", "Strength", Input::Number(0.0, 1.0, 1.0, 0.05)),
             // Starts at most this far from a line move; the default reaches past any grid's.
-            ("tolerance", "Tolerance (ticks)", Input::Number(0.0, 384.0, 384.0, 1.0)),
+            ("tolerance", "Tolerance (ticks)", Input::Number(0.0, MAX_GRID / 2.0, MAX_GRID / 2.0, 1.0)),
             ("lengths", "Lengths", Input::Choice(&["keep-length", "keep-end", "snap-length", "snap-end"])),
         ],
     },
@@ -481,9 +483,12 @@ fn on_clips(tool: &Tool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use loopcraft_engine::Session;
     use serde_json::json;
 
+    use super::{Input, PROPS, PROPS_MANY, TOOLS};
     use crate::rig::Rig;
 
     /// Scale levels and the LFO offer every level a note has, the release among them, and a pick of each is the
@@ -523,5 +528,60 @@ mod tests {
         assert_eq!(notes(&rig), [(0, 96, 60), (6, 90, 64), (12, 84, 67), (96, 48, 72), (204, 84, 60), (198, 90, 64), (192, 96, 67)]);
         rig.run("edit.undo", json!({}));
         assert_eq!(notes(&rig), source, "one undo puts the attacks together again");
+    }
+
+    #[test]
+    fn the_quantize_dialog_on_a_bar_longer_than_4_4_quantizes_to_the_bar_as_the_menu_does() {
+        // A bar of 5/4 is 480 ticks, one of 17/1 is 6,528 and one of 32/1, the longest, 12,288.
+        for (beats, unit, start, bar) in [(5, 4, 300, 480), (17, 1, 3264, 6528), (32, 1, 6145, 12_288)] {
+            let mut session = Session::default();
+            let project = std::sync::Arc::make_mut(&mut session.project);
+            (project.beats_per_bar, project.beat_unit) = (beats, unit);
+            session.execute("piano.snap", &json!({"snap": "bar"})).unwrap();
+            session.execute("note.add", &json!({"start": start, "len": 24, "key": 60})).unwrap();
+            let mut rig = Rig::with(session, 1.0 / 60.0);
+            rig.key("F7");
+            rig.frames(2);
+            let starts = |rig: &Rig| {
+                let s = &rig.app().session;
+                s.project.patterns[0].notes[&s.project.channels[s.channel].id].iter().map(|n| n.start).collect::<Vec<_>>()
+            };
+            // Every grid tool's dialog opens on the bar and keeps it.
+            for id in ["quantize", "arpeggiate", "chop"] {
+                rig.click("piano.tools");
+                rig.click(&format!("piano.menu.dialog.{id}"));
+                rig.frames(2);
+                let grid = rig.app().session.view.piano.dialog.as_ref().and_then(|d| d.params.get("grid").cloned());
+                assert_eq!(grid, Some(json!(bar)), "{beats}/{unit} {id}");
+                // The hosted field and the session's copy of its value must both keep the bar.
+                let field = rig.h.get_by_role_and_label(Role::SpinButton, "Grid (ticks)");
+                assert_eq!(field.accesskit_node().numeric_value(), Some(f64::from(bar)), "{beats}/{unit} {id}");
+                rig.key("Escape");
+            }
+            rig.click("piano.tools");
+            rig.click("piano.menu.quantize");
+            assert_eq!(starts(&rig), [bar], "{beats}/{unit} Tools ▸ Quantize: the nearest bar line");
+            rig.run("edit.undo", json!({}));
+            rig.click("piano.tools");
+            rig.click("piano.menu.dialog.quantize");
+            rig.frames(2);
+            rig.click("piano.dialog.go");
+            assert_eq!(starts(&rig), [bar], "{beats}/{unit} Quantize…: the same bar line, not a grid of its own");
+        }
+    }
+
+    #[test]
+    fn each_number_of_the_note_properties_dialogs_is_named_by_its_caption() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        for id in [PROPS, PROPS_MANY] {
+            super::open(rig.h.state_mut(), id, &json!({}));
+            rig.frames(2);
+            let fields = TOOLS.iter().find(|tool| tool.id == id).map_or(&[][..], |tool| tool.fields);
+            for (_, caption, _) in fields.iter().filter(|(_, _, input)| matches!(input, Input::Number(..))) {
+                let field = rig.h.query_all_by_role_and_label(Role::SpinButton, caption).next();
+                assert!(field.is_some_and(|field| field.accesskit_node().numeric_value().is_some()), "{id}: no number named {caption} that tells its value");
+            }
+            rig.key("Escape");
+        }
     }
 }

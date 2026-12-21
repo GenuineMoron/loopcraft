@@ -36,7 +36,7 @@ use craft::ui::contract::{
 };
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
-use craft::ui::menu::{Menu, MenuRow, menu_rows};
+use craft::ui::menu::{Menu, MenuItem, MenuRow, menu_rows};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::commands::{CommandScope, CommandState, EditCommands};
@@ -395,6 +395,26 @@ enum Pick {
     ExportMidi,
 }
 
+/// A range fits the keys and their notes together, without changing the free view.
+fn keyboard_range_menu(ui: &mut Ui, current: Option<(u8, u8)>) -> Option<ViewPick> {
+    let mut pick = None;
+    Menu::submenu_row_keyed(ui, "Keyboard range", "piano.view.keyboard", true, None, |ui, _| {
+        let mut choice = |id: &str, label: String, range| {
+            let row = MenuItem::new(label).radio_mark(current == range).automation_key(format!("piano.view.keyboard.{id}"));
+            if row.show(ui).ran {
+                pick = Some(ViewPick::Keyboard(range));
+            }
+        };
+        choice("free", "Free scrolling".into(), None);
+        for (low, high) in [(48, 72), (36, 84), (36, 96), (28, 103), (21, 108)] {
+            let count = high - low + 1;
+            let label = format!("{count} keys ({}–{})", key_name(low), key_name(high));
+            choice(&count.to_string(), label, Some((low, high)));
+        }
+    });
+    pick
+}
+
 /// What was picked from the View menu.
 #[derive(Clone, Copy)]
 enum ViewPick {
@@ -402,6 +422,7 @@ enum ViewPick {
     Zoom(bool),
     /// Key rows this many times as tall.
     Keys(f32),
+    Keyboard(Option<(u8, u8)>),
     Shade,
     ClearRange,
 }
@@ -409,7 +430,7 @@ enum ViewPick {
 pub(crate) struct View {
     /// The time axis the roll sits on: its zoom and scroll.
     pub view: TimeView,
-    /// The key in the top row.
+    /// The top row when scrolling freely, retained while fitting a keyboard.
     pub top_key: f32,
     /// Length given to new notes: the last length drawn or resized to.
     pub note_len: u32,
@@ -882,6 +903,9 @@ fn zoom(app: &mut LoopcraftApp, whole: bool) {
         (false, Some(low), Some(high)) => Some(low..=high),
         _ => None,
     };
+    if keys.is_some() {
+        app.session.view.piano.keyboard_range = None;
+    }
     app.piano.fit = Some(Fit { span, keys });
 }
 
@@ -1100,12 +1124,17 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             .lists_every_option()
             .tooltip("Stamp: the draw tool lays down this chord, or a run up the highlighted scale, from the key you click")
             .show(ui);
-        let opener =
-            Button::new("View").automation_key("piano.view").tooltip("View: zoom to the pattern or the selection, key height, velocity shading").show(ui);
+        let opener = Button::new("View")
+            .automation_key("piano.view")
+            .tooltip("View: zoom to the pattern or the selection, keyboard range, key height, velocity shading")
+            .show(ui);
         viewed = Menu::new("View")
             .rows_key(Some("piano.view".into()))
             .opened_by(&opener.response, Trigger::Press)
-            .show(ui, |ui, _| menu_rows(ui, &views))
+            .show(ui, |ui, _| {
+                let view = menu_rows(ui, &views);
+                keyboard_range_menu(ui, set.keyboard_range).or(view)
+            })
             .inner
             .flatten();
         let opener = Button::new("Tools")
@@ -1144,8 +1173,18 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     }
     match viewed {
         Some(ViewPick::Zoom(whole)) => zoom(app, whole),
+        Some(ViewPick::Keyboard(range)) => {
+            app.session.view.piano.keyboard_range = range;
+            if let Some((low, high)) = range
+                && !(low..=high).contains(&app.piano.cursor.1)
+            {
+                app.piano.cursor.1 = app.piano.cursor.1.clamp(low, high);
+                app.piano.anchor = None;
+            }
+        }
         Some(ViewPick::Keys(by)) => {
             let piano = &mut app.session.view.piano;
+            piano.keyboard_range = None;
             piano.key_height = (piano.key_height.clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end()) * by).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
         }
         Some(ViewPick::Shade) => app.session.view.piano.velocity_shade ^= true,
@@ -1369,6 +1408,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         app.piano.view.start = start;
     }
     let end = at(project.pattern_len(pattern));
+    let fitted = set.keyboard_range.filter(|&(low, high)| low <= high && high <= 127);
     let (fit_span, fit_keys) = app.piano.fit.take().map_or((None, None), |fit| (Some(fit.span), fit.keys));
     let menu_scale = highlighted.map(|(kind, _)| (set.root, kind));
     // The pattern's end, and while step edit is on the step cursor, where it writes the next played note.
@@ -1410,7 +1450,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
                 .sweep_snap(SweepSnap::Nearest)
                 .in_out(in_out)
                 .snap(&targets);
-            let keys = PianoKeys::new("Keys", 0..=127).names(&names).held(&held).automation_key("piano.keys").tooltip("Keyboard: press to hear a note");
+            let (low, high) = fitted.unwrap_or((0, 127));
+            let keys = PianoKeys::new("Keys", low..=high).names(&names).held(&held).automation_key("piano.keys").tooltip("Keyboard: press to hear a note");
             let corner = Button::new(lane.names().0).automation_key("piano.lane.kind").tooltip("What the lane's stems edit, and the tools that shape it: an LFO, scaling");
             // Grid: what the pointer does depends on the tool. The hint stays this short: a long tooltip opens over the cells
             // below the pointer and takes the clicks meant for them.
@@ -1430,6 +1471,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
                 .tool(note_tool(set.tool))
                 .grid_cursor(crate::glyphs::tool_cursor(set.tool))
                 .key_height(set.key_height)
+                .fit_keyboard(fitted.is_some())
                 .snap(&targets)
                 .levels(levels.clone())
                 .cursor(Bind::bound(&mut *cursor))
@@ -1545,6 +1587,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             }
         }
         let ghost = out.ghost.and_then(|index| ghost_targets.get(index as usize)).copied();
+        // Pointer edits above still need the rows that were painted this frame.
+        if out.release_keyboard || fitted.is_some_and(|(lo, hi)| !(lo..=hi).contains(&app.piano.cursor.1)) {
+            app.session.view.piano.keyboard_range = None;
+        }
         applied(app, out, (channel, notes), &set, asked.as_ref(), ghost);
     }
     taken.run(app);
@@ -1607,7 +1653,10 @@ fn applied(
     // A key drawn to: on the highlighted scale, when notes snap to it.
     let highlighted = set.highlighted();
     let in_key = |key: u8| match highlighted.filter(|_| set.snap_to_scale) {
-        Some((_, tones)) => nearest_in_scale(key, set.root, tones),
+        Some((_, tones)) => match set.keyboard_range {
+            Some((low, high)) => (low..=high).filter(|&k| in_scale(k, set.root, tones)).min_by_key(|&k| k.abs_diff(key)).unwrap_or(key),
+            None => nearest_in_scale(key, set.root, tones),
+        },
         None => key,
     };
     let stamping = set.tool == Tool::Draw && !set.stamp.is_empty();
@@ -1805,6 +1854,78 @@ mod tests {
     fn choose(rig: &mut Rig, field: &str, option: &str) {
         rig.click(&format!("piano.dialog.{field}"));
         rig.click(&format!("piano.dialog.{field}.{option}"));
+    }
+
+    #[test]
+    fn fitting_a_keyboard_keeps_the_end_keys_aligned_with_their_notes() {
+        use egui::accesskit::{Role, Toggled};
+        use egui::{Key, Modifiers, vec2};
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut rig = rig();
+        for (start, key) in [(0, 82), (96, 108), (192, 21)] {
+            rig.run("note.add", json!({"start": start, "key": key, "len": 48}));
+        }
+        rig.frames(3);
+        rig.h.state_mut().piano.selected = vec![0];
+        let original = placed(&rig);
+        let before = (rig.app().piano.top_key, rig.app().session.view.piano.key_height);
+        let open = |rig: &mut Rig| {
+            rig.click("piano.view");
+            rig.click("piano.view.keyboard");
+            let rows = rig.h.query_all_by_role(Role::MenuItemRadio);
+            assert_eq!(rows.filter(|n| n.accesskit_node().toggled() == Some(Toggled::True)).count(), 1);
+        };
+        open(&mut rig);
+        assert_eq!(rig.h.get_by_label("Free scrolling").accesskit_node().toggled(), Some(Toggled::True));
+        let label = format!("61 keys ({}–{})", key_name(36), key_name(96));
+        rig.h.get_by_role_and_label(Role::MenuItemRadio, &label).focus();
+        rig.frames(3);
+        rig.h.key_press_modifiers(Modifiers::NONE, Key::Enter);
+        rig.frames(4);
+        assert_eq!(rig.app().session.inspect()["view"]["piano"]["keyboard_range"], json!([36, 96]));
+        open(&mut rig);
+        assert_eq!(rig.h.get_by_label(&label).accesskit_node().toggled(), Some(Toggled::True));
+        rig.click("piano.view.keyboard.88");
+        rig.set_size(vec2(1024.0, 600.0));
+        rig.frames(3);
+        let grid = rig.app().piano.grid_bounds.expect("the piano roll has a note grid");
+        let half_row = grid.height() / 88.0 / 2.0;
+        for (id, pitch, y) in [("piano.note1", 108, grid.top() + half_row), ("piano.note2", 21, grid.bottom() - half_row)] {
+            assert!(rig.rect(id).y_range().contains(y));
+            let at = pos2(rig.rect("piano.keys").center().x, y);
+            hold_through(&mut rig, &[at]);
+            rig.frames(1);
+            assert_eq!(rig.app().piano.previewing.map(|(_, key)| key), Some(pitch));
+            rig.h.event(button(at, false));
+            rig.frames(2);
+        }
+        open(&mut rig);
+        rig.click("piano.view.keyboard.free");
+        assert!(rig.app().session.inspect()["view"]["piano"]["keyboard_range"].is_null());
+        assert!(rig.rect("piano.note0").contains(cell(&rig, 24, 82)));
+        assert_eq!((rig.app().piano.top_key, rig.app().session.view.piano.key_height), before);
+        assert_eq!(placed(&rig), original);
+        assert_eq!(rig.app().piano.selected, [0]);
+
+        // A box dragged into the lane must not pick up the next, hidden key.
+        rig.run("note.add", json!({"start": 192, "key": 20, "len": 48}));
+        open(&mut rig);
+        rig.click("piano.view.keyboard.88");
+        let last = rig.rect("piano.note2");
+        let (from, to) = (last.left_top() - vec2(6.0, 5.0), last.right_bottom() + vec2(6.0, 14.0));
+        rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [to.x, to.y], "ctrl": true}));
+        assert_eq!(rig.app().piano.selected, [2]);
+        press(&mut rig, "Delete", &[]);
+        assert_eq!(placed(&rig), [(0, 48, 82), (96, 48, 108), (192, 48, 20)]);
+
+        // D major: the B below the lowest C is hidden, so snap up to C sharp.
+        open(&mut rig);
+        rig.click("piano.view.keyboard.25");
+        rig.run("piano.scale", json!({"root": 2, "scale": "major", "draw": true}));
+        let grid = rig.app().piano.grid_bounds.expect("the piano roll has a note grid");
+        rig.click_at(pos2(grid.left() + 300.0, grid.bottom() - grid.height() / 50.0), json!({}));
+        assert_eq!(placed(&rig).last().map(|n| n.2), Some(49));
     }
 
     #[test]

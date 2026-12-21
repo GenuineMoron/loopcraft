@@ -114,7 +114,14 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &mut Ui, out: &mut PianoRollOutp
     let tick_of = |x: f32| grid::app_tick(axis.tick_at(x, grid.left()));
     let row = app.session.view.piano.key_height;
     let top = app.piano.top_key;
+    // Keep the host's edge, box and eraser gestures on the exact rows the roll
+    // painted. Never let a selection extending past the keyboard reach a hidden pitch.
+    let keyboard = app.session.view.piano.keyboard_range.map(|_| std::array::from_fn::<_, 128, _>(|key| out.key_row(key as u8)));
     let note_rect = |n: &Note| {
+        if let Some(rows) = &keyboard {
+            let Some(Some(y)) = rows.get(usize::from(n.key)) else { return Rect::NOTHING };
+            return Rect::from_min_max(pos2(x_of(n.start as f32), y.min), pos2(x_of(n.start.saturating_add(n.len) as f32), y.max));
+        }
         let y = grid.top() + (top - f32::from(n.key)) * row;
         Rect::from_min_max(pos2(x_of(n.start as f32), y), pos2(x_of(n.start.saturating_add(n.len) as f32), y + row))
     };
