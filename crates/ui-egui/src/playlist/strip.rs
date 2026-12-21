@@ -5,7 +5,7 @@ use craft::theme::Variant;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, PadEdges, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
 use craft::ui::display::Divider;
 use craft::ui::list::{List, ListRow, RowEvent, TrailingFace, TrailingPart};
 use craft::ui::menu::{Menu, MenuItem};
@@ -48,7 +48,8 @@ pub(super) fn title(name: &str) -> String {
 pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let selected = app.playlist.selected.clone();
-    Bar::new("Playlist tools", BarKind::Tool).show(ui, |ui, _| {
+    // The dock header already provides vertical space around its tools.
+    Bar::new("Playlist tools", BarKind::Tool).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
         // The tool in hand is view state, so `inspect` shows it.
         let entries: Vec<Entry<Tool>> = TOOLS
             .iter()

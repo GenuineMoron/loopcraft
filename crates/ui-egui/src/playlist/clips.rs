@@ -146,7 +146,11 @@ impl ClipLaneData {
             match clip.source {
                 ClipSource::Pattern { index: pattern } if pattern < self.project.patterns.len() => {
                     let len = self.project.pattern_len(pattern);
-                    let inner = Rect::from_min_size(pos2(picture.left() - clip.offset as f32 * ppt, picture.top()), vec2(len as f32 * ppt, picture.height()));
+                    // Keep the lowest and highest notes clear of the clip edge and title.
+                    // Preserve the full time span so the miniature follows trims and zoom.
+                    let inset = cx.stroke_width(StrokeWidth::Thick).min(picture.height().max(0.0) / 4.0);
+                    let notes = picture.shrink2(vec2(0.0, inset));
+                    let inner = Rect::from_min_size(pos2(notes.left() - clip.offset as f32 * ppt, notes.top()), vec2(len as f32 * ppt, notes.height()));
                     rack::mini_notes(cx, inner, &self.project, self.revision, pattern, rack::NotePreview::Clip(index), cx.ink().gamma_multiply(0.85));
                 }
                 ClipSource::Audio { .. } => self.paint_audio(cx, face, index, clip, ppt),

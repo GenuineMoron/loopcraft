@@ -10,11 +10,12 @@ use craft::audio::ui::step_lane::{BeatGroups, StepCells, StepEdit, StepFace, Ste
 use craft::behavior::{
     CancelReason, ColumnWidth, DragModifier, DragModifiers, DropOperation, EditEvent, EditEvents, IconId, NavShape, Proposal, Roving, Sense,
 };
-use craft::theme::{Opacity, Rgba, Srgba, ensure_contrast, over, text_contrast_min};
+use craft::theme::{ControlSize, Opacity, Rgba, Srgba, ensure_contrast, over, text_contrast_min};
 use craft::ui::buttons::{Button, ButtonOutput, IconButton, ToggleButton};
 use craft::ui::choice::{GroupStyle, Switch, SwitchLook};
 use craft::ui::contract::{
-    Bind, Common, Component, Container, ContainerProps, Cx, Entry, Gap, LeastWidth, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Trigger,
+    Bind, Common, Component, Container, ContainerProps, Cx, Entry, Gap, LeastWidth, PaintUi, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
+    Trigger,
 };
 use craft::ui::display::{Divider, Elide, Lamp, Picture, Shade, Text};
 use craft::ui::layout::{CellAlign, GridFit};
@@ -26,7 +27,7 @@ use craft::ui::primitives::{ContentPainterCx, HAlign, PaintShape};
 use craft::ui::runtime::drag::{self, DragPreview, DropMark, DropTarget, DropZone};
 use craft::ui::runtime::env::{Env, WheelScope, with_env};
 use craft::ui::runtime::measure;
-use craft::ui::style::{DataColor, StyleCx, TypeRole};
+use craft::ui::style::{DataColor, RuleKind, StyleCx, TypeRole};
 use craft::ui::text::{NumberFace, NumberField};
 use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize};
 use egui::{CornerRadius, PointerButton, Pos2, Rect, Response, Ui, pos2, vec2};
@@ -471,9 +472,10 @@ impl<'a> RackView<'a> {
     fn of(app: &LoopcraftApp, ui: &Ui, lit: &'a [u32]) -> Self {
         let tokens = &Env::of(ui).tokens;
         let control = tokens.size.control.md;
-        // Keep the mute, two dials, routing field, playback lamp and selector in the viewport.
-        // The name yields first, down to three controls across, before the whole row scrolls.
-        let width = (ui.available_width() - 7.0 * control).max(3.0 * control).min(CHANNEL_NAME.points(tokens));
+        // Reserve room for the controls and a run of steps before the name takes its full width.
+        // Measure a fixed four beats so editing or changing a pattern never moves the first step.
+        let run = StepLane::new("", StepCells::Toggles(&[false; 16])).measure_in(ui, Proposal::Ideal);
+        let width = (ui.available_width() - 7.0 * control - run.x).max(3.0 * control).min(CHANNEL_NAME.points(tokens));
         let project = app.session.project.clone();
         let pattern = app.session.pattern;
         let beat = (project.beat_ticks() / STEP).max(1) as usize;
@@ -622,7 +624,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, lights: &[u32]) {
             let mut acts = Vec::new();
             let mut graph_lead = ColumnWidth::Content;
             let mut lanes = Vec::new();
-            let grid = RackGrid::new().show(ui, |ui, _| {
+            let grid = RackGrid::new(view.rows.len(), ROW_GAP.points(ui)).show(ui, |ui, _| {
                 let mut acts = Vec::new();
                 // Only the rows in sight are built and described: the first row measures the height every row has,
                 // and a row wholly out of the visible region is left as that much room.
@@ -694,8 +696,10 @@ fn row(
         let controls = Row::new().roving(Roving::new(NavShape::Flat).grid_row("rack.controls").vertical_members(true).keeps_lead_moves()).show(ui, |ui, _| {
             let mut acts = Vec::new();
             let audible = view.project.channel_audible(i);
+            // Keep the same small square target, with the lamp filling it so the off mark is legible.
             let mute = Switch::new(Bind::given(audible))
-                .look(SwitchLook::Lamp)
+                .look(SwitchLook::FieldLamp)
+                .size(ControlSize::Sm)
                 .label("Audible")
                 .automation_key(id("mute"))
                 .tooltip("Mute: click to mute, right-click to solo")
@@ -1224,11 +1228,13 @@ struct RackGrid {
     common: Common,
     #[container]
     props: ContainerProps,
+    rows: usize,
+    gap: f32,
 }
 
 impl RackGrid {
-    fn new() -> Self {
-        RackGrid { common: Common::new(), props: ContainerProps::new().body_gap(ROW_GAP) }.label("Channel rack")
+    fn new(rows: usize, gap: f32) -> Self {
+        RackGrid { common: Common::new(), props: ContainerProps::new().body_gap(ROW_GAP), rows, gap }.label("Channel rack")
     }
 }
 
@@ -1243,6 +1249,31 @@ impl Component for RackGrid {
 
     fn sense(&self) -> Sense {
         Sense::empty()
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if self.rows < 2 || self.gap <= 0.0 {
+            return;
+        }
+        // All rows, including those outside the scroll view, take the same height. Draw inside
+        // the existing gap so drop targets and the dock's height calculation stay unchanged.
+        let draw = ui.draw();
+        let clip = draw.clip_rect().intersect(cx.rect);
+        let pitch = (cx.rect.height() + self.gap) / self.rows as f32;
+        if !clip.is_positive() || !pitch.is_finite() || pitch <= self.gap {
+            return;
+        }
+        let origin = cx.rect.top() - self.gap / 2.0;
+        let first = (((clip.top() - origin) / pitch).ceil() as usize).max(1);
+        draw.faded(Opacity::SPAN, |draw| {
+            for row in first..self.rows {
+                let y = origin + row as f32 * pitch;
+                if y > clip.bottom() {
+                    break;
+                }
+                draw.rule(RuleKind::Divider, pos2(clip.left(), y), pos2(clip.right(), y));
+            }
+        });
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -1519,6 +1550,23 @@ mod tests {
         crate::rig::tiled(&mut session);
         let mut small = Rig::sized(session, 1.0 / 60.0, egui::vec2(480.0, 320.0), 1.0, |app| app);
         check(&mut small);
+    }
+
+    #[test]
+    fn a_compact_rack_gives_the_start_of_the_last_beat_room_beside_the_channel_name() {
+        let mut demo = Session::default();
+        demo.execute("file.openDemo", &json!({})).unwrap();
+        crate::rig::tiled(&mut demo);
+        let mut rig = Rig::sized(demo, 1.0 / 60.0, egui::vec2(1600.0, 900.0), 1.0, crate::LoopcraftApp::with_custom_chrome);
+        rig.run("view.browser", json!({"open": true}));
+        let wide = rig.rect("rack.0.name");
+        rig.set_size(egui::vec2(1024.0, 600.0));
+        rig.frames(4);
+        let panel = rig.rect("panel.channelRack");
+        let name = rig.rect("rack.0.name");
+        assert!(name.width() < wide.width() && panel.contains_rect(name));
+        assert!(panel.contains_rect(rig.rect("rack.0.mute")));
+        assert!(panel.contains_rect(rig.rect("rack.0.step12")), "the fourth beat starts in view");
     }
 
     #[test]

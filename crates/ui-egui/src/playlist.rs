@@ -24,8 +24,8 @@ use craft::timeline::ui::{
 use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{
-    Bind, CollectionEvent, CollectionResponse, CommandSet, Commands as _, Entry, LeastWidth, Props as _, Show as _, ShowCollection as _, ShowContainer as _,
-    Sizing,
+    Bind, CollectionEvent, CollectionResponse, CommandSet, Commands as _, Entry, Gap, LeastWidth, Props as _, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing,
 };
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuRow, menu_rows};
@@ -97,9 +97,9 @@ impl StepStroke {
 /// the focus is inside it.
 pub(crate) const SCOPE: CommandScope = CommandScope::new("playlist");
 
-/// Reserve the colour strip and a full row of Lock, More, Arm and Mute, even before
-/// the first track is locked. The ruler must stay over the same time when Lock appears.
-const HEADER_CONTROLS: f32 = 4.25;
+/// Reserve both the colour strip and an inset beside the four controls (Lock,
+/// More, Arm and Mute), even before the first track is locked.
+const HEADER_CONTROLS: f32 = 4.5;
 
 /// The points a tick of song is drawn across in a new playlist.
 const ZOOM_AT_START: f64 = 0.165;
@@ -677,12 +677,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     // desk, shrink the picker before taking space from a short stretch of music.
                     let rail = tokens.size.rail.width;
                     let preferred = (room - 10.0 * rail).max(LeastWidth::Popup.points(tokens)).min(4.0 * rail);
-                    let picker = LeastWidth::Points(preferred.min(room * 0.4) as u16);
+                    // Count the row's gap inside the picker allowance, leaving the grid its share.
+                    let picker = LeastWidth::Points((preferred.min(room * 0.4) - tokens.space.gap.row).max(0.0) as u16);
                     built_apart(|| Stack::new().sizing(Sizing::RoleWidth(picker)).command_scope(SCOPE)).show(ui, |ui, cx| {
                         strip::picker(app, ui, &project);
                         take_playlist_commands(cx, &mut fired);
                     });
-                    built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
+                    // The overview and the ruler meet at the same time axis.
+                    built_apart(|| Stack::new().sizing(Sizing::Fill).gap(Gap::None)).show(ui, |ui, _| {
                         // Over the time area only, as the ruler: its window lines up with the lanes under it.
                         let shown_width = (ui.available_width() - header.extent()).max(0.0);
                         TopStrip::new(header.extent()).show(ui, |ui, _| {
@@ -1469,6 +1471,19 @@ mod tests {
         rig.h.state_mut().session.view.snap = Snap::Step;
         rig.frames(2);
         assert_eq!((rig.app().session.view.arrange.snap, draw_at(&mut rig, 2330.0)), (None, Some(2328)));
+    }
+
+    /// A full desk should still expose the sixteenth track's name with the overview and ruler open.
+    #[test]
+    fn the_tiled_demo_keeps_the_sixteenth_track_name_in_reach() {
+        let mut session = Session::default();
+        session.execute("file.openDemo", &json!({})).unwrap();
+        crate::rig::tiled(&mut session);
+        let mut rig = Rig::sized(session, 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, LoopcraftApp::with_custom_chrome);
+        rig.frames(4);
+        let grid = on_screen(&rig, "playlist.grid");
+        let name = on_screen(&rig, "playlist.track15.name");
+        assert!(grid.y_range().contains(name.center().y), "track name {name:?} outside the visible lanes {grid:?}");
     }
 
     /// The demo opens on a four-bar lead-in. Its first drum clip must still be selectable
