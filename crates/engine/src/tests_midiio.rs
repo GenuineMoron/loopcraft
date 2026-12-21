@@ -1515,6 +1515,19 @@ fn the_signatures_of_a_song_go_out_and_come_back() {
     };
     let out = run(&mut s, "file.importMidi", json!({"path": saved(&dir, "odd.mid", &odd), "mode": "newProject"}));
     assert_eq!((sections(&s), &out["dropped"]["time signatures a project cannot keep"]), (vec![(0, 4, 4), (768, 5, 8)], &json!(1)));
+    // A file with no signature at its start is in 4/4 there, and its first signature is a change.
+    let late = Smf {
+        ppq: 96,
+        time_signatures: vec![TimeSignature { tick: 768, beats: 3, unit: 4 }],
+        tracks: vec![Track { notes: vec![note(0, 96, 60, 100, 0), note(768, 96, 62, 100, 0)], ..Track::default() }],
+        ..Smf::default()
+    };
+    let path = saved(&dir, "late.mid", &late);
+    assert_eq!(run(&mut s, "file.midiInfo", json!({"path": path}))["signature"], "4/4");
+    let out = run(&mut s, "file.importMidi", json!({"path": path, "mode": "newProject"}));
+    assert_eq!(sections(&s), [(0, 4, 4), (768, 3, 4)]);
+    assert_eq!(s.project.markers.iter().filter(|m| m.kind == MarkerKind::Signature).map(|m| m.name.as_str()).collect::<Vec<_>>(), ["3/4"]);
+    assert!(!out["warnings"].to_string().contains("signature"), "{out}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
