@@ -49,6 +49,7 @@ Work down the list.
 ## MIDI keyboard does nothing
 
 - After plugging in the keyboard, wait a few seconds and choose **Enable** on its notification.
+  If the port is in use, close the application using it and choose **Retry**.
   If the notification is missing, switch its port on under **Options ▸ MIDI settings**. Use
   **Rescan devices** if the port is missing from the list. A port that is switched on but unplugged
   is shown as "not connected".

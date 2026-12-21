@@ -95,6 +95,8 @@ pub(crate) struct Work {
     pub file: String,
     /// The audio the chain starts from: the file's, or what the oldest steps folded into.
     base: Arc<AudioBuffer>,
+    /// The markers before the first edit, once that edit has folded into the base.
+    folded_markers: Option<Vec<usize>>,
     pub steps: Vec<Step>,
     /// The steps undone, the next to redo last.
     pub redo: Vec<Step>,
@@ -115,7 +117,12 @@ fn next_version() -> u64 {
 
 impl Work {
     pub fn new(channel: u32, pad: usize, file: String, base: Arc<AudioBuffer>, budget: usize) -> Self {
-        Work { channel, pad, file, base, steps: Vec::new(), redo: Vec::new(), version: next_version(), budget }
+        Work { channel, pad, file, base, folded_markers: None, steps: Vec::new(), redo: Vec::new(), version: next_version(), budget }
+    }
+
+    /// Revert returns to the opened sample, even when undo can no longer reach it.
+    pub fn revert_markers(self) -> Option<Vec<usize>> {
+        self.folded_markers.or_else(|| self.steps.into_iter().next().map(|step| step.marks.0))
     }
 
     /// The audio as the edits have left it.
@@ -148,6 +155,7 @@ impl Work {
         self.redo.clear();
         while self.steps.len() > MAX_STEPS {
             let first = self.steps.remove(0);
+            self.folded_markers.get_or_insert(first.marks.0);
             self.base = first.after.unwrap_or_else(|| Arc::new(first.op.run(&self.base)));
         }
         self.settle();

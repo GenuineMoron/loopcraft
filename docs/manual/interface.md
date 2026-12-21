@@ -13,8 +13,13 @@ Top row:
   names the project.
 - **PAT / SONG**: what Play plays, the selected pattern or the playlist (<kbd>L</kbd>).
 - **Play**, **Stop**, **Record**. <kbd>Space</kbd> plays and stops.
-- **Tempo**: drag up or down. Right-click for **Tap tempo**, **Create automation clip** and
-  **Link to controller…**.
+- **Tempo**: drag up or down. Right-click for **Tap tempo**, **Half speed**, **Create automation clip** and
+  **Link to controller…**. **Half speed** (ticked while on) plays everything at half the tempo
+  while the tempo shown and saved stays as it is, so a hard part can be recorded slowly: notes
+  land where they belong at the real tempo. Audio clips in the playlist keep to the beat by playing
+  an octave lower. With audio recording armed in Song mode, the menu shows that half speed is
+  suspended and playback runs at full speed. Disarming restores the selected speed. Half speed
+  applies only to the current session. Turn it off to hear the take at full speed.
 - **Metronome** (<kbd>Ctrl</kbd>+<kbd>M</kbd>), **Start on input**, **Recording precount**,
   **Blend recorded notes** and **Loop record** (lit means on), then **Stop sound**
   (<kbd>Ctrl</kbd>+<kbd>H</kbd>), which silences everything that is ringing.
@@ -215,8 +220,8 @@ small button beside a changed shortcut gives the command its own key back, or le
 without one; **Reset all** does that for every command and script. The defaults are in
 [Shortcuts](shortcuts.md).
 
-A script's key runs it just as **Tools ▸ Scripts** does, as one undo step, and the menu shows the
-key beside the script. A script cannot have the system's copy, cut and paste keys
+A script's key runs it with the same [undo rules](scripts.md) as **Tools ▸ Scripts**. The menu shows
+the key beside the script. A script cannot have the system's copy, cut and paste keys
 (<kbd>Ctrl</kbd> with <kbd>C</kbd>, <kbd>X</kbd> or <kbd>V</kbd>, and <kbd>Shift</kbd>+<kbd>Insert</kbd>
 and the like). A key box does not take those keys for anything: the hint bar says so, and the box
 waits for other keys. A key stays with the script's name: rename or delete the script and the key

@@ -519,6 +519,40 @@ fn a_count_in_comes_before_the_take_and_loop_record_replaces_lap_by_lap() {
 }
 
 #[test]
+fn a_count_in_of_two_bars_in_three_four_waits_six_beats_and_keeps_nothing_played_in_it() {
+    let mut session = bare();
+    session.execute("transport.tempo", &json!({"bpm": 120})).unwrap();
+    session.execute("pattern.timeSignature", &json!({"name": "3/4"})).unwrap();
+    let mut rig = rig(session);
+    use loopcraft_engine::recopts::LeadIn;
+
+    // The count-in switch's right-click menu chooses the bars, and turns it on.
+    let switch = rig.rect("options.precount").center();
+    rig.click_at(switch, json!({"button": "secondary"}));
+    rig.click("options.precount.menu.2Bars");
+    assert_eq!((rig.app().session.record.precount, rig.app().session.record.precount_bars), (true, 2), "{}", rig.app().status);
+
+    // Two bars of three beats are three seconds: a note played and let go in them is not kept.
+    let start = 96;
+    rig.run("transport.seek", json!({"tick": start}));
+    rig.run("transport.record", json!({}));
+    rig.run("transport.play", json!({}));
+    advance(&mut rig, 1.0);
+    hold(&mut rig, "X", 0.5);
+    rig.run("options.precount", json!({"bars": 1}));
+    advance(&mut rig, 1.25);
+    assert_eq!(transport(&rig), (true, f64::from(start), LeadIn::Count, true), "changing the choice leaves the current count running");
+    let hint_visible =
+        rig.h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(text) if text.galley.text() == "Counting in before recording"));
+    assert!(hint_visible, "the hint describes the running count after the choice changes");
+    assert!(notes(&rig).is_empty());
+    advance(&mut rig, 0.25);
+    assert_eq!(transport(&rig), (true, f64::from(start), LeadIn::None, true), "the six beats end at the chosen start tick");
+    hold(&mut rig, "Z", 0.5);
+    assert_eq!(notes(&rig), [(start, 60, 96)], "{}", rig.app().status);
+}
+
+#[test]
 fn step_entry_writes_typed_notes_at_the_cursor_while_the_song_stands() {
     let mut rig = rig(bare());
     rig.run("options.stepEdit", json!({"on": true}));
@@ -541,6 +575,108 @@ fn choose(rig: &mut Rig, path: &[&str]) {
     for id in path {
         rig.click(id);
     }
+}
+
+#[test]
+fn a_submenu_entry_is_read_as_a_menu_item_with_a_popup_and_whether_it_is_open() {
+    use egui::accesskit::{HasPopup, Role};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut rig = rig(bare());
+    let told = |rig: &Rig| {
+        let node = rig.h.get_by_label("Export").accesskit_node();
+        (node.role(), node.data().has_popup(), node.data().is_expanded())
+    };
+    rig.click("menu.file");
+    assert_eq!(told(&rig), (Role::MenuItem, Some(HasPopup::Menu), Some(false)), "File ▸ Export, closed");
+    rig.click("menu.file.sub.export");
+    assert!(rig.has("menu.file.export"));
+    assert_eq!(told(&rig), (Role::MenuItem, Some(HasPopup::Menu), Some(true)), "File ▸ Export, open");
+}
+
+#[test]
+fn assistive_technology_opens_a_submenu_by_expanding_its_entry_and_closes_it_by_collapsing_it() {
+    use egui::accesskit::{Action, ActionRequest};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut rig = rig(bare());
+    let expanded = |rig: &Rig| rig.h.get_by_label("Export").accesskit_node().data().is_expanded();
+    let act = |rig: &mut Rig, action: Action| {
+        let (target_node, target_tree) = rig.h.get_by_label("Export").accesskit_node().locate();
+        rig.h.event(egui::Event::AccessKitActionRequest(ActionRequest { action, target_node, target_tree, data: None }));
+        rig.frames(3);
+    };
+    rig.click("menu.file");
+    assert!(!rig.has("menu.file.export"));
+    act(&mut rig, Action::Expand);
+    assert!(rig.has("menu.file.export"), "expanding File ▸ Export opens it");
+    assert_eq!(expanded(&rig), Some(true));
+    act(&mut rig, Action::Collapse);
+    assert!(!rig.has("menu.file.export"), "collapsing File ▸ Export closes it");
+    assert_eq!(expanded(&rig), Some(false));
+}
+
+#[test]
+fn collapsing_a_submenus_entry_closes_it_when_the_entry_has_focus_or_the_pointer_rests_on_it() {
+    use egui::accesskit::{Action, ActionRequest};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut rig = rig(bare());
+    let expanded = |rig: &Rig| rig.h.get_by_label("Export").accesskit_node().data().is_expanded();
+    let act = |rig: &mut Rig, action: Action| {
+        let (target_node, target_tree) = rig.h.get_by_label("Export").accesskit_node().locate();
+        rig.h.event(egui::Event::AccessKitActionRequest(ActionRequest { action, target_node, target_tree, data: None }));
+        rig.frames(3);
+    };
+    // Focused: a click there would enter the submenu instead of closing it.
+    rig.click("menu.file");
+    act(&mut rig, Action::Expand);
+    assert!(rig.has("menu.file.export"));
+    rig.h.get_by_label("Export").focus();
+    rig.frames(3);
+    assert!(rig.h.get_by_label("Export").accesskit_node().is_focused(), "Export has focus");
+    act(&mut rig, Action::Collapse);
+    assert!(!rig.has("menu.file.export"), "collapsing a focused File ▸ Export closes it");
+    assert_eq!(expanded(&rig), Some(false));
+    // Under a resting pointer: hovering would open it again on the next frame.
+    let at = rig.h.get_by_label("Export").rect().center();
+    rig.h.hover_at(at);
+    rig.frames(3);
+    assert!(rig.has("menu.file.export"), "the pointer on File ▸ Export opens it");
+    act(&mut rig, Action::Collapse);
+    rig.frames(3);
+    assert!(!rig.has("menu.file.export"), "File ▸ Export stays shut under a pointer that rests on it");
+    assert_eq!(expanded(&rig), Some(false));
+    rig.h.hover_at(at + egui::vec2(1.0, 0.0));
+    rig.frames(3);
+    assert!(rig.has("menu.file.export"), "moving the pointer on File ▸ Export opens it again");
+}
+
+#[test]
+fn collapsing_a_submenus_entry_from_a_command_inside_it_gives_the_keyboard_back_to_the_entry() {
+    use egui::accesskit::{Action, ActionRequest};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut rig = rig(bare());
+    let export = |rig: &Rig| {
+        let node = rig.h.get_by_label("Export").accesskit_node();
+        (node.data().is_expanded(), node.is_focused())
+    };
+    let act = |rig: &mut Rig, action: Action| {
+        let (target_node, target_tree) = rig.h.get_by_label("Export").accesskit_node().locate();
+        rig.h.event(egui::Event::AccessKitActionRequest(ActionRequest { action, target_node, target_tree, data: None }));
+        rig.frames(3);
+    };
+    rig.click("menu.file");
+    act(&mut rig, Action::Expand);
+    rig.h.get_by_label("WAV file…").focus();
+    rig.frames(3);
+    assert!(rig.h.get_by_label("WAV file…").accesskit_node().is_focused(), "a command inside File ▸ Export has focus");
+    act(&mut rig, Action::Collapse);
+    assert!(!rig.has("menu.file.export"), "collapsing File ▸ Export closes it");
+    assert_eq!(export(&rig), (Some(false), true), "File ▸ Export is collapsed and has the keyboard");
+    // The arrows go on in File.
+    rig.key("ArrowDown");
+    rig.frames(3);
+    let at = rig.h.query_by(|node| node.is_focused()).map(|node| node.accesskit_node().label());
+    assert!(at.as_ref().is_some_and(|label| label.as_deref() != Some("Export")), "the arrow moved on in File: {at:?}");
+    assert!(rig.has("menu.file.sub.export"), "File stays open");
 }
 
 #[test]
@@ -1009,6 +1145,7 @@ fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
     assert_eq!(rig.app().session.project.markers[1].kind, loopcraft_project::MarkerKind::Pause);
 
     // The arrangement key: a clone becomes the one shown, its name in the playlist's title.
+    rig.run("playlist.addClip", json!({"start": 0, "len": 384}));
     rig.click("playlist.arrangement");
     rig.click("playlist.arrangement.clone");
     assert_eq!((rig.app().session.project.arrangement, rig.app().session.project.markers.len()), (1, 2));
@@ -1018,12 +1155,42 @@ fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
     rig.click("playlist.arrangement");
     rig.click("playlist.arrangement.0");
     assert_eq!((rig.app().session.project.arrangement, rig.app().session.project.markers.len()), (0, 2));
+    // Layer in: the clone's clips are laid over this one's, which stay.
+    let clips = rig.app().session.project.clips.clone();
+    choose(&mut rig, &["playlist.arrangement", "playlist.arrangement.layer", "playlist.arrangement.layer1"]);
+    assert_eq!(rig.app().session.project.clips.len(), 2 * clips.len(), "{}", rig.app().status);
+    assert_eq!(rig.app().session.project.clips[..clips.len()], clips[..]);
 
     rig.run("help.about", json!({}));
     rig.click("about.diagnostics");
     assert_eq!(rig.app().notice, "Diagnostics copied");
     rig.click("about.contributors");
     assert!(rig.app().last_widgets.iter().any(|(id, _)| id.starts_with("about.contributor.")));
+}
+
+#[test]
+fn the_last_arrangement_can_be_layered_from_a_full_menu() {
+    let mut session = bare();
+    crate::rig::tiled(&mut session);
+    for _ in 1..loopcraft_project::MAX_ARRANGEMENTS {
+        session.execute("arrangement.add", &json!({})).unwrap();
+    }
+    session.execute("playlist.addClip", &json!({"start": 384})).unwrap();
+    session.execute("arrangement.select", &json!({"arrangement": 0})).unwrap();
+    let mut rig = Rig::sized(session, PACE, egui::vec2(1280.0, 720.0), 1.0, |app| app);
+    rig.click("playlist.arrangement");
+    assert!(!rig.app().out_of_sight("playlist.arrangement.layer"));
+    assert!(rig.app().out_of_sight("playlist.arrangement.63"));
+    rig.click("playlist.arrangement.layer");
+    assert!(rig.app().out_of_sight("playlist.arrangement.layer63"));
+    let first = rig.rect("playlist.arrangement.layer1");
+    rig.click_at(pos2(first.right() - 3.0, first.top() + 280.0), json!({}));
+    assert!(rig.rect("playlist.arrangement.layer1").top() < first.top());
+    rig.click("playlist.arrangement.layer63");
+    let project = &rig.app().session.project;
+    assert_eq!(project.arrangement, 0);
+    assert_eq!(project.clips.len(), 1);
+    assert_eq!(project.clips[0].start, 384);
 }
 
 #[test]

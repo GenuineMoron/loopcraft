@@ -681,7 +681,7 @@ pub(crate) fn clip_name(project: &Project, source: &ClipSource) -> (String, [u8;
 
 /// The arrangement key of the title bar (`playlist.arrangement`). Its menu lists the arrangements
 /// with the current one marked (`….<n>` shows another), then makes a new one, clones, renames,
-/// moves or deletes the current one: each an `arrangement.*` command.
+/// moves or deletes the current one, or layers another into it: each an `arrangement.*` command.
 fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, project: &Project) {
     const MENU: &str = "playlist.arrangement";
     let hint = "Arrangements: show and play another version of the song, or make one";
@@ -689,14 +689,8 @@ fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, p
     p.text(key.center() - vec2(5.0, 0.0), Align2::CENTER_CENTER, "ARR", font(10.5), t::TEXT_DIM());
     widgets::caret(p, key.right_center() - vec2(8.0, 0.0), t::TEXT_DIM());
     let (current, count) = (project.arrangement, project.arrangements.len());
-    egui::Popup::menu(&resp).show(|ui| {
-        for (n, arrangement) in project.arrangements.iter().enumerate() {
-            let row = widgets::MenuRow::new(arrangement.name.as_str()).mark(widgets::Mark::Radio(n == current));
-            if widgets::menu_entry(app, ui, MENU, &n.to_string(), &arrangement.name, row, true) {
-                app.exec("arrangement.select", json!({"arrangement": n}));
-            }
-        }
-        ui.separator();
+    // A click on a list's scroll bar must not close it: its entries close it when chosen.
+    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         let moves = [("left", "Move up", current.checked_sub(1)), ("right", "Move down", Some(current + 1).filter(|to| *to < count))];
         for (item, label, command, params, enabled) in [
             ("add", "New arrangement", "arrangement.add", json!({}), true),
@@ -713,6 +707,28 @@ fn arrangements(app: &mut LoopcraftApp, ui: &Ui, p: &egui::Painter, key: Rect, p
             let name = project.arrangements.get(current).map_or("", |a| a.name.as_str());
             app.ask("Rename arrangement", name, "arrangement.rename", json!({}));
         }
+        // Another arrangement's clips laid over this one's, from the time selection's start or the song's.
+        if count > 1 {
+            let entry = widgets::sub_menu(ui, "Layer in", |ui| {
+                widgets::menu_scroll(ui, "playlist.arrangement.layer", |ui| {
+                    for (n, arrangement) in project.arrangements.iter().enumerate().filter(|(n, _)| *n != current) {
+                        if widgets::menu_item(app, ui, MENU, &format!("layer{n}"), &arrangement.name, true) {
+                            app.exec("arrangement.layer", json!({"arrangement": n}));
+                        }
+                    }
+                });
+            });
+            widgets::submenu(app, ui, &format!("{MENU}.layer"), "Layer in", &entry);
+        }
+        ui.separator();
+        widgets::menu_scroll(ui, MENU, |ui| {
+            for (n, arrangement) in project.arrangements.iter().enumerate() {
+                let row = widgets::MenuRow::new(arrangement.name.as_str()).mark(widgets::Mark::Radio(n == current));
+                if widgets::menu_entry(app, ui, MENU, &n.to_string(), &arrangement.name, row, true) {
+                    app.exec("arrangement.select", json!({"arrangement": n}));
+                }
+            }
+        });
     });
 }
 
@@ -1394,6 +1410,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             ("Insert silence", "playlist.insertSilence"),
             ("Insert time", "playlist.insertTime"),
             ("Loop", "playlist.loopSelection"),
+            ("Add markers", "playlist.markTime"),
             ("Select clips", "playlist.selectClipsInTime"),
             ("Zoom", "playlist.zoomSelection"),
             ("", ""),
@@ -2530,6 +2547,10 @@ mod tests {
         rig.run("edit.undo", json!({}));
         rig.pick(on_time, "playlist.ruler.menu", "insertSilence");
         assert_eq!(spans(&rig), [(0, 0, 768), (1, 1152, 384), (0, 1152, 768)], "the sustained clip in two");
+        rig.run("edit.undo", json!({}));
+        rig.pick(on_time, "playlist.ruler.menu", "addMarkers");
+        let marks = rig.app().session.project.markers.iter().map(|m| m.tick).collect::<Vec<_>>();
+        assert_eq!(marks, [768, 1152], "a marker at each end of the selection");
     }
 
     #[test]

@@ -106,6 +106,11 @@ impl MidiInputHost for MidirIn {
         })
     }
 
+    fn enable(&mut self, name: &str, wanted: &BTreeSet<String>) -> Result<(), String> {
+        let result = self.open(wanted);
+        if self.open.contains_key(name) { Ok(()) } else { result.and(Err(format!("{name}: disconnected"))) }
+    }
+
     fn poll(&mut self) -> Vec<(Arc<str>, MidiEvent)> {
         self.inbox.poll()
     }
