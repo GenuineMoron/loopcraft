@@ -1289,11 +1289,13 @@ impl LoopcraftApp {
         if on_selection && !self.piano.selected.is_empty() {
             params["indexes"] = json!(self.piano.selected);
         }
-        // The ruler sets the repeat distance independently of the note selection.
-        if id == "note.duplicate" {
-            if let Some((from, to)) = self.session.view.piano.range.filter(|_| params.get("offset").is_none()) {
-                params["offset"] = json!(to.saturating_sub(from));
-            }
+        // The open piano roll's ruler sets the repeat distance independently of the note selection.
+        if id == "note.duplicate"
+            && self.session.view.piano_roll
+            && params.get("offset").is_none()
+            && let Some((from, to)) = self.session.view.piano.range
+        {
+            params["offset"] = json!(to.saturating_sub(from));
         }
         // The playlist's selection is kept here too.
         if id == "playlist.zoomSelection" {

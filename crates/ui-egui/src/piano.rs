@@ -2691,6 +2691,12 @@ mod tests {
         h.state_mut().piano.selected = vec![0, 1];
         h.state_mut().invoke("note.duplicate");
         assert_eq!(notes(&h)[6..], [(552, 24, 60), (600, 24, 60)]);
+        // A range left behind by a closed piano roll does not move copies made elsewhere.
+        h.state_mut().session.view.piano.range = Some((0, 384));
+        h.state_mut().session.view.piano_roll = false;
+        h.state_mut().piano.selected = vec![0, 1];
+        h.state_mut().invoke("note.duplicate");
+        assert_eq!(notes(&h)[8..], [(552, 24, 60), (600, 24, 60)]);
     }
 
     #[test]
