@@ -1989,9 +1989,11 @@ impl Renderer {
                     let at = base(n);
                     if !timed {
                         at
-                    } else if at < a && at + shift >= 0.0 {
-                        // A seek or right-hand slice can land part way through the wait.
-                        a + (delay_ms - elapsed_ms(at + shift, a + shift)) * ms
+                    } else if (0.0..from).contains(&(at + shift)) {
+                        // Only the wait before this block elapsed on the tempo map. Within
+                        // the block every slice shares its clock, so a continuation cannot
+                        // sort ahead of the note it carries when the tempo falls.
+                        from - shift + (delay_ms - elapsed_ms(at + shift, from)) * ms
                     } else {
                         at + delay_ms * ms
                     }

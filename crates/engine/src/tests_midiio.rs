@@ -1981,6 +1981,50 @@ fn a_slice_during_a_delay_that_crosses_a_tempo_step_keeps_one_hit() {
 }
 
 #[test]
+fn a_tempo_drop_cannot_sort_a_resumed_pulse_ahead_of_its_original() {
+    let mut p = Project { tempo: 240.0, play_cut_notes: true, ..Project::default() };
+    let mut bank = loopcraft_audio::SampleBank::new();
+    bank.insert("pulse".into(), Arc::new(loopcraft_dsp::AudioBuffer { sample_rate: 8192, channels: vec![vec![0.5; 64]] }));
+    let bank = Arc::new(bank);
+    let mut sampler = Plugin::new(PluginKind::Sampler);
+    sampler.sample = "pulse".into();
+    p.channels[0].plugin = sampler;
+    assert!(p.channels[0].settings.set("offset", 60.0));
+    assert!(p.channels[0].settings.set("max_voices", 2.0));
+    p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 382, len: 4, key: 60, ..Note::default() }]);
+    let slow = (120.0 - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
+    p.automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, slow)], ..AutomationClip::default() });
+    let piece = |start, len| Clip { offset: start, ..clip(0, start, len, ClipSource::Pattern { index: 0 }) };
+    p.clips = vec![piece(0, 768), clip(1, 384, 384, ClipSource::Automation { index: 0 })];
+    let block = |p: &Project, from| {
+        let smf = file_of(p, 0, true, None, false, true, &mut Report::default());
+        let starts = smf.tracks.iter().flat_map(|track| track.notes.iter().map(|n| n.start)).collect::<Vec<_>>();
+        assert_eq!(starts, [395]);
+        let mut r = loopcraft_audio::Renderer::new(Arc::new(p.clone()), bank.clone(), 8192.0);
+        r.mode = loopcraft_audio::PlayMode::Song;
+        r.seek(from);
+        r.play();
+        let mut out = vec![0.0; 2 * 2048];
+        r.render(&mut out);
+        out
+    };
+    // First straddle the tempo step and the cut, then seek into the wait.
+    for from in [360.0, 384.0] {
+        let whole = block(&p, from);
+        assert!(whole.iter().any(|s| s.abs() > 1e-4));
+        let mut sliced = p.clone();
+        sliced.clips[0].len = 392;
+        sliced.clips.push(piece(392, 376));
+        assert!(block(&sliced, from) == whole);
+        // Two successive cuts, with the pieces stored right to left.
+        sliced.clips[0].len = 388;
+        sliced.clips.insert(1, piece(388, 4));
+        sliced.clips.reverse();
+        assert!(block(&sliced, from) == whole);
+    }
+}
+
+#[test]
 fn an_as_heard_song_keeps_late_notes_once_past_their_clip() {
     let mut p = Project { tempo: 140.0, ..Project::default() };
     assert!(p.channels[2].settings.set("offset", 60.0));
