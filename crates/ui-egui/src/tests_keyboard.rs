@@ -153,6 +153,19 @@ fn a_coarse_tempo_step_preserves_the_fraction_set_by_a_fine_step() {
 }
 
 #[test]
+fn a_control_channel_shortcut_undoes_a_rack_edit_on_every_platform() {
+    let mut rig = rig();
+    let muted = |rig: &Rig| rig.app().session.project.channels[0].muted;
+    let before = muted(&rig);
+    rig.click("rack.0.mute");
+    assert_ne!(muted(&rig), before);
+    rig.send("ui.key", json!({"key": "Z", "ctrl": true}));
+    assert_eq!(muted(&rig), before);
+    rig.send("ui.key", json!({"key": "Z", "command": true, "shift": true}));
+    assert_ne!(muted(&rig), before);
+}
+
+#[test]
 fn tab_reaches_master_pitch_and_its_range_keys_keep_focus_on_the_dial() {
     let mut rig = rig();
     let pitch = |rig: &Rig| rig.app().session.project.master_pitch;
@@ -172,6 +185,11 @@ fn tab_reaches_master_pitch_and_its_range_keys_keep_focus_on_the_dial() {
     let fine = pitch(&rig);
     press(&mut rig, none, Key::ArrowUp);
     assert!(fine > 0.0 && fine < pitch(&rig) - fine, "Alt turns the dial by a smaller step");
+    let regular = pitch(&rig) - fine;
+    press(&mut rig, Modifiers::SHIFT, Key::ArrowDown);
+    assert_eq!(pitch(&rig), regular, "Shift lowers pitch by the same fine step as Alt");
+    press(&mut rig, Modifiers::SHIFT, Key::ArrowUp);
+    assert_eq!(pitch(&rig), regular + fine, "Shift also raises pitch by a fine step");
     assert_eq!(at(&rig), "transport.masterPitch");
 }
 

@@ -184,6 +184,16 @@ fn input_reply(method: &str, params: &Value, host: &WindowHost) -> Option<Reply>
 /// `input_method` declines it.
 fn driver_request<'a>(method: &'a str, params: &Value, host: &WindowHost) -> Result<(&'a str, Value), String> {
     let mut p = params.clone();
+    // Existing LoopCraft scripts spell the platform shortcut modifier "ctrl".
+    // Preserve explicit Craft combinations, including physical Control on a Mac.
+    if let Some(fields) = p.as_object_mut()
+        && !fields.contains_key("modifiers")
+        && !fields.contains_key("command")
+        && fields.get("ctrl") == Some(&Value::Bool(true))
+    {
+        fields.remove("ctrl");
+        fields.insert("command".into(), Value::Bool(true));
+    }
     if let Some(fields) = p.as_object_mut()
         && fields.get("button").and_then(Value::as_str) == Some("primary")
     {

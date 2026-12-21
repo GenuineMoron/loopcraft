@@ -293,7 +293,9 @@ with <kbd>+</kbd>, <kbd>=</kbd> or <kbd>−</kbd> for a fine step. Use <kbd>Page
 the level and <kbd>←</kbd> and <kbd>→</kbd> move between strips.
 
 Outside a grid, the arrows turn the focused knob. Hold <kbd>Alt</kbd> with an arrow for a finer
-step or <kbd>Shift</kbd> with an arrow for a larger one. Drag a knob up to increase its value or down to decrease it.
+step or <kbd>Shift</kbd> with an arrow for a larger one. On **Master pitch**, both shortcuts
+take fine steps. Use <kbd>Page Up</kbd> or <kbd>Page Down</kbd> for larger pitch changes.
+Drag a knob up to increase its value or down to decrease it.
 Sideways movement has no effect. Hold <kbd>Shift</kbd> as you drag for fine control.
 Double-click a knob or fader cap to restore its default.
 

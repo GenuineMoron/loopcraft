@@ -7,13 +7,13 @@
 //! `LoopcraftApp::plugin_windows`. The tool, settings and workspace windows are not dock groups:
 //! they are hosted by `pickers.rs` and `workspace.rs`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use craft::audio::ui::step_lane::StepLane;
 use craft::behavior::Axis;
 use craft::behavior::dock::{Action, Column, DockEdge, DockPlacement, DockSide, Group, Layout as DockLayout, Node, Permissions, SplitSize, Target, Workspace};
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::contract::{Bind, BodyCx, PlainData, ShowContainer as _, SizeLimits, Tracked};
+use craft::ui::contract::{Bind, BodyCx, MemoProps, MemoView, PlainData, ShowContainer as _, SizeLimits, Tracked};
 use craft::ui::docking::{DividerKind, DockConfig, DockPanels, HeaderPlace, PanelSpec, PanelSpecs, SourceKind};
 use craft::ui::patterns::dock::DockArea;
 use craft::ui::runtime::egui::areas::{FloatingWindow, floating_front_to_back};
@@ -60,6 +60,9 @@ const EDITOR_CENTRE: egui::Vec2 = vec2(220.0, 150.0);
 /// reads, and what this pass learned of the floating windows.
 #[derive(Default)]
 pub(crate) struct Desk {
+    /// A newly opened project can have the same edit revision as its predecessor.
+    project: Weak<loopcraft_project::Project>,
+    generation: u64,
     workspace: Arc<Workspace<Panel>>,
     specs: Tracked<Specs>,
     /// The layout the arrangement was built for: another one rebuilds it.
@@ -210,6 +213,11 @@ impl Desk {
 
         // The bodies read the desk as the pass began; the area writes its copy, which comes back after it. The spec
         // model moves out for the call and back after it, so its revision stays (a clone is a new revision).
+        let project = Arc::downgrade(&app.session.project);
+        if !app.desk.project.ptr_eq(&project) {
+            app.desk.generation = app.desk.generation.wrapping_add(1);
+            app.desk.project = project;
+        }
         let mut shown = Arc::clone(&app.desk.workspace);
         let specs = std::mem::take(&mut app.desk.specs);
         let raise = app.desk.raise.take();
@@ -877,6 +885,40 @@ struct Bodies<'a> {
     browser_back: Option<String>,
 }
 
+/// The rack and mixer share a split with editors that can change every frame.
+/// Replay each body independently, leaving its header and dock live.
+#[derive(MemoProps)]
+struct PanelInputs<'a> {
+    layout: u64,
+    version: Option<u64>,
+    live_pass: Option<u64>,
+    #[memo_props(covered_by = "version", reason = "layout covers the model and preferences, version covers live values or live_pass changes every pass")]
+    app: &'a mut LoopcraftApp,
+}
+
+impl<'a> PanelInputs<'a> {
+    fn new(app: &'a mut LoopcraftApp, ui: &Ui, panel: Panel) -> Self {
+        use craft::ui::runtime::overlay::{OpenFilter, any_open};
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        // Keep layout measurements when only the step lights or meters change.
+        let session = &app.session;
+        let mut state = DefaultHasher::new();
+        (app.desk.generation, session.revision, session.channel, loopcraft_engine::prefs::revision()).hash(&mut state);
+        let version = if panel == Panel::Rack {
+            rack::layout_key(app, ui).hash(&mut state);
+            (!app.rack_stroke.in_progress() && !app.transport.playing).then_some(0)
+        } else {
+            (session.insert, session.inserts(), session.view.mixer_layout as u8).hash(&mut state);
+            mixer::content(app)
+        };
+        // Menus can read changing preset and plug-in lists outside the project.
+        let version = version.filter(|_| !any_open(ui.ctx(), OpenFilter::Keys));
+        let live_pass = version.is_none().then(|| ui.ctx().cumulative_pass_nr());
+        Self { layout: state.finish(), version, live_pass, app }
+    }
+}
+
 impl DockPanels<Panel> for Bodies<'_> {
     fn body(&mut self, panel: &Panel, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         // With titled headers a single panel takes its title from the floating window. The dock
@@ -906,8 +948,16 @@ impl DockPanels<Panel> for Bodies<'_> {
                 // What the roll did to the notes itself, it has brought its selection in line with.
                 app.piano.held.keep(&app.session.project);
             }
-            Panel::Rack => shown_apart(ui, &mut |ui| rack::show(app, ui)),
-            Panel::Mixer => shown_apart(ui, &mut |ui| mixer::show(app, ui)),
+            Panel::Rack | Panel::Mixer => {
+                let inputs = PanelInputs::new(app, ui, *panel);
+                let layout = inputs.layout;
+                let show: fn(&mut PanelInputs<'_>, &mut Ui) = if *panel == Panel::Rack {
+                    |inputs, ui| shown_apart(ui, &mut |ui| rack::show(inputs.app, ui))
+                } else {
+                    |inputs, ui| shown_apart(ui, &mut |ui| mixer::show(inputs.app, ui))
+                };
+                MemoView::new(("desk.body", panel), inputs, show).layout_version(layout).show(ui);
+            }
             Panel::Browser => {
                 // Docked, its column is beside the workspace the windows' first places are measured in.
                 app.desk.browser_column = (!app.desk.is_floating(Panel::Browser)).then(|| ui.max_rect());

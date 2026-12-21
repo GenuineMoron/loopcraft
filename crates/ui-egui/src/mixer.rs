@@ -252,6 +252,23 @@ fn column_widths(ui: &Ui, layout: MixerLayout) -> (LeastWidth, LeastWidth) {
     (LeastWidth::Points(bank), LeastWidth::Points(rack))
 }
 
+/// Reuse a settled desk only when its meters, peak holds and controls match.
+/// A requested reveal has to run until the strip row reaches the target.
+pub(super) fn content(app: &LoopcraftApp) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let mixer = &app.mixer;
+    if mixer.reveal.is_some() || mixer.revealing || mixer.shown.is_none() {
+        return None;
+    }
+    let mut state = DefaultHasher::new();
+    (mixer.focused_strip, &mixer.search).hash(&mut state);
+    for level in mixer.held.iter().chain(app.meters.iter().flatten()) {
+        level.to_bits().hash(&mut state);
+    }
+    Some(state.finish())
+}
+
 /// The mixer panel's body, as the dock shows it.
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
@@ -584,17 +601,13 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize, short: bool) {
         // fixed master keeps the scale in view even when the inserts scroll.
         let fader = if width == StripWidth::Narrow { fader } else { fader.marks(MARKS.to_vec()).thin_marks(THIN_MARKS.to_vec()) };
         // Keep the master recognisable while the inserts scroll or another strip is selected.
-        let out = if i == 0 {
-            with_env(
-                ui,
-                |overrides| {
-                    overrides.values.set(SliderCapLook::AccentRidged);
-                },
-                |ui| fader.show(ui),
-            )
-        } else {
-            fader.show(ui)
-        };
+        let out = with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(SliderCapLook::ShortRidged { accent: i == 0 });
+            },
+            |ui| fader.show(ui),
+        );
         for (value, drag) in gesture::steps(&out.events, &id("volume")) {
             let mut params = json!({"insert": i, "volume": db_gain(value)});
             if selected && desk.together.len() > 1 {
@@ -650,6 +663,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize, short: bool) {
             })
             .switches(switches)
             .pan(pan_region)
+            .pair_pan_dials(desk.layout != MixerLayout::Compact)
             .value(value)
             .fader_meter(fader_meter(fader, bridge))
             .routing(routing);

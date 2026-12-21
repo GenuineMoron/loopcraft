@@ -587,6 +587,21 @@ impl StepStroke {
     }
 }
 
+/// The step editor can have a provisional stroke independent of the project.
+impl StepStroke {
+    pub(super) fn in_progress(&self) -> bool {
+        self.active.is_some()
+    }
+}
+
+pub(super) fn layout_key(app: &LoopcraftApp, ui: &Ui) -> u64 {
+    let rack = &app.session.view.rack;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut state = DefaultHasher::new();
+    (app.session.pattern, &rack.filter, &rack.selected, app.rack_graph, app.rack_graph_kind as u8, compact_tools(ui)).hash(&mut state);
+    state.finish()
+}
+
 /// The rack's body: the rows, the graph editor when it is open, and the footer that adds a channel.
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let body = Stack::new().fill().show(ui, |ui, _| {

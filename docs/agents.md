@@ -344,6 +344,10 @@ answers `{"id": 1, "ok": true, "result": …}`. The methods are documented at th
 [`crates/ui-egui/src/control.rs`](../crates/ui-egui/src/control.rs). `loopcraft-cli control <port>
 <method> [params] --control-token-file <file>` sends one request.
 
+For shortcuts, the top-level `"ctrl": true` continues to mean Command on macOS and Control
+elsewhere. You can also use `"command": true`. To send physical Control on macOS, pass
+`"modifiers": {"ctrl": true}` or include `"command": false` alongside `"ctrl": true`.
+
 Requests are answered in the app's frames. Some systems draw no frames for a window nobody can see
 (minimised or hidden, or the screen off or locked: a Wayland compositor stops asking for them), and
 then a request that no frame picked up within two seconds fails with an error that starts

@@ -639,12 +639,13 @@ fn master_pitch(app: &mut LoopcraftApp, ui: &mut Ui) {
         .range(0.0..=1.0)
         .step(1.0 / f64::from(2.0 * MASTER_PITCH))
         .key_step(0.01)
+        .shift_fine_arrows(true)
         .sweep(DIAL_SWEEP)
         .drag(DialDrag::Relative)
         .fill(DialFill::FromCentre)
         .scale(PITCH_DOTS)
         .value_text(reading.clone())
-        .tooltip(format!("Master pitch {reading}. Tunes instruments only. Shift-drag or use Alt+Arrow for fine changes. Shift+Arrow takes a large step. Double-click to reset."))
+        .tooltip(format!("Master pitch {reading}. Tunes instruments only. Shift-drag, Shift+Arrow or Alt+Arrow for fine changes. Page Up and Page Down take large steps. Double-click to reset."))
         .automation_key(ID)
         .show(ui);
     for (to, key) in gesture::steps(&out.events, ID) {
