@@ -9,30 +9,37 @@
 //! one not set (`null`) follows the system's own setting, as the framework reads it.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use craft::audio::ui::meter::{LevelMeter, MeterZones};
-use craft::behavior::{Axis, ColumnWidth, DragModifier, DragModifiers, EditEvent, MotionMode};
+use craft::behavior::{Axis, ColumnWidth, DragModifier, DragModifiers, EditEvent, MotionMode, NavMove};
 use craft::keymap::{CommandRef, Trigger};
 use craft::menu::shortcuts::{BindingEdit, DialogState, Options, ShortcutsPage};
 use craft::theme::Contrast;
 use craft::theme::variant::Tone;
 use craft::theme_store::ui::{ThemeChip, ThemeChipLook};
 use craft::ui::buttons::{Button, ToggleButton};
-use craft::ui::choice::{RadioGroup, Segmented, SegmentedLook, Switch, SwitchLook};
-use craft::ui::contract::{Bind, Entry, Gap, LabelScheme, LeastHeight, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft::ui::choice::{GroupStyle, RadioGroup, Segmented, SegmentedLook, Switch, SwitchLook};
+use craft::ui::contract::{
+    Access, Bind, Common, Component, Container, ContainerProps, Cx, Entry, Focus as _, Gap, LabelScheme, LeastHeight, Pad, Politeness, Props as _, Role,
+    Scroll, Show as _, ShowContainer as _, Sizing,
+};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout::{CellAlign, empty_cell};
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::{Env, Label, RootEnv, system_text_scale};
-use craft::ui::style::SurfaceKind;
+use craft::ui::runtime::focus::KeyUse;
+use craft::ui::style::{StyleCx, SurfaceKind};
 use craft::ui::text::{NumberFace, NumberField, SelectableText};
 use egui::{Pos2, Ui};
 use loopcraft_audio::ClickSound;
 use loopcraft_engine::prefs::{self, Tab};
 use loopcraft_engine::{COMMANDS, Theme};
+use loopcraft_midi::sync::SyncMessage;
+use loopcraft_project::PITCH_BEND;
 use serde_json::{Value, json};
 
 use crate::midi::{MidiEvent, MidiInputHost, MidiOutputHost};
@@ -63,6 +70,10 @@ pub(crate) struct State {
     midi: Option<Box<dyn MidiInputHost>>,
     /// The MIDI input ports last handed to the host to open.
     midi_applied: Option<BTreeSet<String>>,
+    /// The last [`HEARD`] messages from the MIDI inputs, oldest first, as the MIDI tab's monitor lists them.
+    heard: VecDeque<(Arc<str>, MidiEvent)>,
+    /// How many messages the monitor has ever listed: the newest is number `heard_count - 1`.
+    heard_count: u64,
     midi_out: Option<Box<dyn MidiOutputHost>>,
     /// The MIDI output port last handed to the host to open.
     midi_out_applied: Option<String>,
@@ -108,6 +119,8 @@ impl State {
             said: None,
             midi: None,
             midi_applied: None,
+            heard: VecDeque::new(),
+            heard_count: 0,
             midi_out: None,
             midi_out_applied: None,
             devices: None,
@@ -149,9 +162,25 @@ impl State {
         self.host.as_ref().and_then(|host| host.latency())
     }
 
-    /// What arrived on the MIDI inputs since the last frame.
-    pub fn midi_events(&mut self) -> Vec<(std::sync::Arc<str>, MidiEvent)> {
-        self.midi.as_mut().map(|host| host.poll()).unwrap_or_default()
+    /// What arrived on the MIDI inputs since the last frame. The monitor keeps it too, before
+    /// anything acts on it.
+    pub fn midi_events(&mut self) -> Vec<(Arc<str>, MidiEvent)> {
+        let events = self.midi.as_mut().map(|host| host.poll()).unwrap_or_default();
+        for (port, event) in &events {
+            self.note_message(port, *event);
+        }
+        events
+    }
+
+    fn note_message(&mut self, port: &Arc<str>, event: MidiEvent) {
+        // The clock comes 24 times a beat: listed, it would push out everything else.
+        if !matches!(event, MidiEvent::Sync { message: SyncMessage::Clock, .. }) {
+            if self.heard.len() == HEARD {
+                self.heard.pop_front();
+            }
+            self.heard.push_back((port.clone(), event));
+            self.heard_count = self.heard_count.saturating_add(1);
+        }
     }
 
     /// A pending reconnect drains the old inputs later in this frame, with disabled ports
@@ -219,6 +248,11 @@ pub(crate) fn follow(app: &mut LoopcraftApp) {
             error = Some(e);
         }
         app.settings.midi_applied = Some(prefs.midi_inputs.clone());
+        for (port, event) in &pending {
+            if prefs.midi_inputs.contains(port.as_ref()) {
+                app.settings.note_message(port, *event);
+            }
+        }
         app.route_midi(pending, Some(&prefs.midi_inputs));
         // Every connection was made again: the rack preview lets go of what it held through that.
         crate::rack::release_all(app);
@@ -885,6 +919,7 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
             Grid::new(&EDITOR).fill_width().show(ui, |ui, _| velocity_curve(app, ui, &port));
         });
     }
+    heard(&app.settings, ui);
     let channels: Vec<(String, Value)> = std::iter::once(("off".into(), json!(0))).chain((1..=16).map(|c| (format!("ch {c}"), json!(c)))).collect();
     choice_row(
         app,
@@ -911,6 +946,115 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     }
     if again {
         relist(app);
+    }
+}
+
+/// How many messages the MIDI monitor keeps.
+const HEARD: usize = 64;
+
+/// The incoming messages form one read-only live log. Its value exposes the full history
+/// to the control channel even when only a few of the rows fit.
+#[derive(craft::ui::contract::Component)]
+#[component(container, unregistered)]
+struct MidiHistory {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    history: String,
+    view: egui::Rect,
+    line: f32,
+}
+
+impl Component for MidiHistory {
+    const ROLE: Role = Role::Node(egui::accesskit::Role::Log);
+    const KEYS: KeyUse = KeyUse::of(Self::INPUT).with_moves();
+    type Style = GroupStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: MidiHistoryStyleKey) -> GroupStyle {
+        GroupStyle::default()
+    }
+
+    fn sense(&self) -> craft::behavior::Sense {
+        craft::behavior::Sense::FOCUS
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        // The enclosing scroll area handles Home, End and page moves. Arrows move by a single row.
+        while let Some((key, _)) = cx.intents().take_move_where(|key, _| matches!(key, NavMove::Up | NavMove::Down)) {
+            let dy = if key == NavMove::Up { -self.line } else { self.line };
+            cx.reveal(self.view.translate(egui::vec2(0.0, dy)));
+        }
+    }
+
+    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        access.bounds(self.view).live(Politeness::Polite).value(self.history.clone());
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for MidiHistory {}
+
+fn heard(settings: &State, ui: &mut Ui) {
+    const KEY: &str = "settings.midi.monitor";
+    let messages: Vec<_> = settings
+        .heard
+        .iter()
+        .map(|(port, event)| {
+            let (channel, message) = describe(event);
+            match channel {
+                Some(channel) => format!("{port}   Ch {}   {message}", channel + 1),
+                None => format!("{port}   {message}"),
+            }
+        })
+        .collect();
+    Text::new("Incoming MIDI: what arrives, newest last, whether or not it plays").shade(Shade::Muted).show(ui);
+    // Bound the scrolling region so a burst of input cannot grow the settings window.
+    let line = Env::of(ui).tokens.size.control.sm;
+    Stack::new().fill_width().room_height(4.0 * line).scroll(Scroll::vertical().anchored_end()).show(ui, |ui, _| {
+        MidiHistory {
+            common: Common::new(),
+            props: ContainerProps::new().sizing(Sizing::FillWidth).body_gap(Gap::Tight),
+            view: ui.clip_rect(),
+            line,
+            history: messages.join("\n"),
+        }
+        .label("Incoming MIDI")
+        .automation_key(KEY)
+        .tooltip("Incoming MIDI history: the arrow keys, Page Up, Page Down, Home and End scroll it")
+        .read_only(true)
+        .show(ui, |ui, _| {
+            if messages.is_empty() {
+                Text::new("Play a key or move a control on a port that is switched on").show(ui);
+            }
+            // Stable identities let a screen reader announce only the new message when the oldest expires.
+            let first = settings.heard_count.saturating_sub(settings.heard.len() as u64);
+            for (offset, text) in messages.iter().enumerate() {
+                let number = first.saturating_add(offset as u64);
+                Text::new(text.clone()).id(egui::Id::unique((KEY, number))).sizing(Sizing::FillWidth).show(ui);
+            }
+        });
+    });
+}
+
+/// A message as the MIDI monitor lists it: its MIDI channel (none for sync), and what it says in
+/// the numbers the device sent.
+fn describe(event: &MidiEvent) -> (Option<u8>, String) {
+    let key = |key: u8| format!("{} ({key})", crate::piano::key_name(key));
+    let byte = |value: f32| (value * 127.0).round() as u8;
+    match *event {
+        MidiEvent::Note(note) if note.vel == 0 => (Some(note.channel), format!("Note off {}", key(note.key))),
+        MidiEvent::Note(note) => (Some(note.channel), format!("Note on {} vel {}", key(note.key), note.vel)),
+        MidiEvent::Control(control) if control.cc == PITCH_BEND => (Some(control.channel), format!("Pitch bend {}", (control.value * 16383.0).round() as u16)),
+        MidiEvent::Control(control) => (Some(control.channel), format!("CC {} = {}", control.cc, byte(control.value))),
+        MidiEvent::Pressure { channel, key: Some(at), value } => (Some(channel), format!("Key pressure {} = {}", key(at), byte(value))),
+        MidiEvent::Pressure { channel, key: None, value } => (Some(channel), format!("Channel pressure = {}", byte(value))),
+        MidiEvent::Sync { message: SyncMessage::Position(at), .. } => (None, format!("Song position {at}")),
+        MidiEvent::Sync { message, .. } => (None, format!("{message:?}")),
     }
 }
 
@@ -1524,16 +1668,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Two ports, "Keys" and "Pads"; a port delivers only while it is open.
+    /// Keys, Pads and any extra test ports. A port delivers only while it is open.
     #[derive(Clone, Default)]
     struct Ports {
+        extra: Vec<&'static str>,
         open: Rc<RefCell<BTreeSet<String>>>,
         sent: Rc<RefCell<Vec<(&'static str, [u8; 3])>>>,
     }
 
     impl MidiInputHost for Ports {
         fn ports(&self) -> Vec<String> {
-            vec!["Keys".into(), "Pads".into()]
+            ["Keys", "Pads"].into_iter().chain(self.extra.iter().copied()).map(String::from).collect()
         }
 
         fn open(&mut self, ports: &BTreeSet<String>) -> Result<(), String> {
@@ -1547,7 +1692,8 @@ mod tests {
                 .borrow_mut()
                 .drain(..)
                 .filter(|(port, _)| open.contains(*port))
-                .filter_map(|(port, message)| Some((port.into(), MidiEvent::parse(&message)?)))
+                // A sync message takes its first byte alone.
+                .filter_map(|(port, message)| Some((port.into(), MidiEvent::parse(&message).or_else(|| MidiEvent::parse_at(&message[..1], 0))?)))
                 .collect()
         }
     }
@@ -1735,6 +1881,147 @@ mod tests {
         assert_eq!(settled(&app), 1);
         play(&mut app, "Pads", [0x80, 48, 0]);
         assert_eq!(settled(&app), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_midi_monitor_lists_what_arrives_in_order_and_leaves_the_score_alone() {
+        let dir = sandbox("midi-monitor");
+        let ports = Ports::default();
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+        app.attach_midi_input(Box::new(ports.clone()));
+        app.exec("options.set", json!({"midi_inputs": ["Keys"]}));
+        follow(&mut app);
+        let before = json!(*app.session.project);
+        let listed = |app: &LoopcraftApp| -> Vec<(String, Option<u8>, String)> {
+            app.settings.heard.iter().map(|(port, event)| (port.to_string(), describe(event).0, describe(event).1)).collect()
+        };
+
+        // Record disarmed: a note on, controller 74 (linked to nothing), a message on the port that
+        // is off, and a note off, all in one frame.
+        assert!(!app.recording);
+        for (port, message) in [("Keys", [0x92, 60, 100]), ("Keys", [0xB2, 74, 64]), ("Pads", [0x90, 64, 100]), ("Keys", [0x82, 60, 42])] {
+            ports.sent.borrow_mut().push((port, message));
+        }
+        app.settings.rescan();
+        follow(&mut app);
+        assert!(MidiEvent::parse_at(&[0xC2, 10], 0).is_none(), "program changes are unsupported");
+        let keys = || "Keys".to_string();
+        assert_eq!(
+            listed(&app),
+            [(keys(), Some(2), "Note on C5 (60) vel 100".into()), (keys(), Some(2), "CC 74 = 64".into()), (keys(), Some(2), "Note off C5 (60)".into())]
+        );
+        assert_eq!(json!(*app.session.project), before, "the score is untouched");
+
+        // The rest of what is taken reads in the device's own numbers; the clock is not listed.
+        let others = [
+            (MidiEvent::parse(&[0xE0, 0, 64]).unwrap(), Some(0), "Pitch bend 8192"),
+            (MidiEvent::Pressure { channel: 1, key: Some(61), value: 1.0 }, Some(1), "Key pressure C#5 (61) = 127"),
+            (MidiEvent::Pressure { channel: 15, key: None, value: 0.0 }, Some(15), "Channel pressure = 0"),
+            (MidiEvent::Sync { message: SyncMessage::Start, micros: 0 }, None, "Start"),
+            (MidiEvent::Sync { message: SyncMessage::Position(16), micros: 0 }, None, "Song position 16"),
+        ];
+        for (event, channel, said) in others {
+            assert_eq!(describe(&event), (channel, said.to_string()));
+        }
+        for message in [[0xF8, 0, 0]; 3] {
+            ports.sent.borrow_mut().push(("Keys", message));
+        }
+        assert_eq!(app.settings.midi_events().len(), 3, "clocks are delivered");
+        assert_eq!(app.settings.heard.len(), 3, "but not listed");
+
+        // It keeps the latest few, oldest first.
+        for key in 0..HEARD as u8 + 10 {
+            ports.sent.borrow_mut().push(("Keys", [0x90, key, 1]));
+        }
+        app.settings.midi_events();
+        let heard = listed(&app);
+        assert_eq!((heard.len(), heard[0].2.as_str(), heard[HEARD - 1].2.as_str()), (HEARD, "Note on A#0 (10) vel 1", "Note on C#6 (73) vel 1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn midi_monitor_exposes_full_sources_in_order_and_scrolls_back() {
+        use crate::rig::Rig;
+        use egui::accesskit::{Live, Role};
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let dir = sandbox("midi-monitor-log");
+        let keys = "Studio controller with a shared port name - Keyboard";
+        let pads = "Studio controller with a shared port name - Pads";
+        let ports = Ports { extra: vec![keys, pads], ..Default::default() };
+        let hosted = ports.clone();
+        let mut rig = Rig::hosted(loopcraft_engine::Session::default(), 1.0 / 60.0, move |mut app| {
+            app.attach_midi_input(Box::new(hosted));
+            app
+        });
+        rig.run("options.set", json!({"midi_inputs": [keys, pads]}));
+        rig.run("options.midi", json!({}));
+        ports.sent.borrow_mut().extend([(keys, [0x92, 60, 100]), (pads, [0xb2, 74, 64]), (keys, [0x82, 60, 42])]);
+        rig.frames(3);
+        let log = rig.h.get_by_role_and_label(Role::Log, "Incoming MIDI");
+        assert!(log.accesskit_node().is_read_only());
+        assert_eq!(log.accesskit_node().live(), Live::Polite);
+        let rows: Vec<_> = log.query_all_by_role(Role::Label).filter_map(|node| node.value()).collect();
+        let first = format!("{keys}   Ch 3   Note on C5 (60) vel 100");
+        assert_eq!(rows, [first.clone(), format!("{pads}   Ch 3   CC 74 = 64"), format!("{keys}   Ch 3   Note off C5 (60)")]);
+
+        let widgets = rig.send("ui.widgets", json!({"prefix": "settings.midi.monitor"}));
+        assert_eq!(widgets[0]["value"], rows.join("\n"));
+
+        for value in 0..24 {
+            ports.sent.borrow_mut().push((pads, [0xb2, 74, value]));
+        }
+        rig.frames(4);
+        let visible = |rig: &Rig, text: &str| {
+            // Craft keeps every row in the tree. A clipped row has zero height at the edge
+            // of the viewport, whose inclusive bounds would still contain its centre.
+            let node = rig.h.get_by(|node| node.role() == Role::Label && node.value().as_deref() == Some(text));
+            let rect = node.rect();
+            rect.is_positive() && rig.rect("settings.midi.monitor").contains(rect.center())
+        };
+        assert!(visible(&rig, &format!("{pads}   Ch 3   CC 74 = 23")));
+        assert!(!visible(&rig, &first));
+        rig.send("ui.scroll", json!({"id": "settings.midi.monitor", "dy": 1500}));
+        assert!(visible(&rig, &first));
+
+        // The keyboard reaches it with Tab, scrolls it, and goes on past it. (Opened while a
+        // control has the keyboard, the window takes it.)
+        let newest = format!("{pads}   Ch 3   CC 74 = 23");
+        rig.h.state_mut().session.view.settings = None;
+        rig.key("Tab");
+        rig.h.state_mut().invoke("options.midi");
+        rig.frames(3);
+        let mut went = Vec::new();
+        while crate::tests_journeys::on(&rig) != "settings.midi.monitor" {
+            went.push(crate::tests_journeys::on(&rig));
+            rig.key("Tab");
+            assert!(went.len() < 40, "Tab never reaches the MIDI monitor: {went:?}");
+        }
+        rig.key("End");
+        assert!(visible(&rig, &newest) && !visible(&rig, &first));
+        rig.key("Home");
+        assert!(visible(&rig, &first) && !visible(&rig, &newest));
+        rig.key("PageDown");
+        rig.key("ArrowDown");
+        assert!(!visible(&rig, &first));
+        rig.key("ArrowUp");
+        rig.key("PageUp");
+        assert!(visible(&rig, &first));
+        rig.key("Tab");
+        assert_ne!(crate::tests_journeys::on(&rig), "settings.midi.monitor");
+
+        // Full of the same message, one more is a new row, and only the oldest row goes.
+        let rows = |rig: &Rig| -> BTreeSet<_> {
+            rig.h.get_by_role_and_label(Role::Log, "Incoming MIDI").query_all_by_role(Role::Label).map(|node| node.accesskit_node().id()).collect()
+        };
+        ports.sent.borrow_mut().extend([(pads, [0xb2, 74, 7]); HEARD]);
+        rig.frames(3);
+        let before = rows(&rig);
+        ports.sent.borrow_mut().push((pads, [0xb2, 74, 7]));
+        rig.frames(3);
+        let after = rows(&rig);
+        assert_eq!((before.len(), before.difference(&after).count(), after.difference(&before).count()), (HEARD, 1, 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
