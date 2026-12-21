@@ -2159,6 +2159,16 @@ impl LoopcraftApp {
         })
     }
 
+    /// Forgets the peaks held when the mixer tracks may have been renumbered since: before the
+    /// frame's meter levels are taken, and again before the strips are drawn, as a control request
+    /// or a shortcut may have moved them in between. The meters falling back are by place too:
+    /// renumbered, they would hold the old peaks again.
+    pub(crate) fn follow_mixer(&mut self) {
+        if self.mixer.follow(self.session.mixer_edits()) {
+            self.meters.clear();
+        }
+    }
+
     fn begin_frame(&mut self, ctx: &egui::Context) {
         self.now = ctx.input(|i| i.time);
         self.focus.begin(ctx);
@@ -2196,10 +2206,7 @@ impl LoopcraftApp {
         let playing = self.heard.playing;
         self.transport = Transport { playing, tick: self.heard.tick };
         (self.lead, self.recording) = (self.heard.lead, self.session.live.armed);
-        // The meters falling back are by place too: renumbered, they would hold the old peaks again.
-        if self.mixer.follow(self.session.mixer_edits()) {
-            self.meters.clear();
-        }
+        self.follow_mixer();
         self.meters.resize(self.heard.peaks.len(), [0.0; 2]);
         // The meters fall back slowly, unless motion is reduced: then they show the level as it is.
         let fall = if t::eases() { 0.86 } else { 0.0 };

@@ -205,6 +205,7 @@ fn grid() -> egui::Id {
 }
 
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
+    app.follow_mixer();
     let rect = ui.available_rect_before_wrap();
     ui.allocate_rect(rect, Sense::hover());
     app.mixer_under_drag(ui.layer_id());
@@ -1032,6 +1033,26 @@ mod tests {
         clip(&mut h);
         run(&mut h, "mixer.moveInsert", json!({"insert": 3, "to": 1}));
         assert!(cleared(&h), "a track moved");
+    }
+
+    #[test]
+    fn a_track_moved_from_the_control_channel_shows_no_old_peak_on_the_first_frame_drawn() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        crate::rig::tiled(&mut session);
+        let mut rig = crate::rig::Rig::sized(session, 1.0 / 60.0, vec2(1400.0, 860.0), 1.0, |app| app);
+        rig.h.state_mut().session.with_renderer(|r| r.render(&mut [0.0; 64]));
+        rig.frames(1);
+        let mut levels = vec![[0.0, 0.0]; rig.h.state().session.project.mixer.len()];
+        levels[2] = [1.5, 1.5];
+        rig.h.state_mut().mixer.hold(&levels);
+        rig.frames(1);
+        assert_eq!(rig.h.state().mixer.held[2], 1.5);
+        // The request is carried out after the frame took its meter levels, before the strips are drawn.
+        let replies = rig.post("engine.execute", json!({"command": "mixer.moveInsert", "params": {"insert": 2, "to": 4}}));
+        rig.frames(1);
+        assert_eq!(replies.try_recv().unwrap()["ok"], true);
+        assert!(rig.h.state().mixer.held.iter().all(|peak| *peak == 0.0), "{:?}", rig.h.state().mixer.held);
     }
 
     #[test]
