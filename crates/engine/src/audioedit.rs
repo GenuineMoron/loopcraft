@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::audiochain::{BatchJob, EffectJob, MAX_BATCH, Marks, Op, Work};
-use crate::commands::{Command, cmd, flag, index, missing, need, no_history, num, set_f32, text, tick, whole};
+use crate::commands::{Command, cmd, flag, index, missing, need, need_index, no_history, num, set_f32, text, tick, whole};
 use crate::{Error, Result, Session, jobs};
 
 pub const COMMANDS: &[Command] = &[
@@ -1149,7 +1149,7 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = need(p, "clip")? as usize;
+    let i = need_index(p, "clip")?;
     let clip = s.project.clips.get(i).ok_or_else(|| missing("clip", i))?;
     if !matches!(clip.source, ClipSource::Audio { .. }) {
         return Err(Error::BadParam(format!("clip {i} is not an audio clip")));
@@ -1408,9 +1408,12 @@ mod tests {
         assert_eq!(s.project.clips[0].audio, AudioProps { gain: CLIP_GAIN_DB.1, ..set });
         s.execute("playlist.clipProps", &json!({"clip": 0, "reversed": true})).unwrap();
         assert_eq!(s.history().0.len(), steps + 2);
-        for bad in [json!({}), json!({"clip": 1, "gain": 1}), json!({"clip": 9, "gain": 1})] {
+        // A negative or fractional index names no clip, not the first or a nearby one.
+        let before = s.project.clips.clone();
+        for bad in [json!({}), json!({"clip": 1, "gain": 1}), json!({"clip": 9, "gain": 1}), json!({"clip": -1, "gain": 1}), json!({"clip": 0.5, "gain": 1})] {
             assert!(s.execute("playlist.clipProps", &bad).is_err(), "{bad}");
         }
+        assert_eq!(s.project.clips, before);
 
         // Each half of a sliced clip keeps the fade at its own outer end, and its share of one the cut is inside.
         s.execute("playlist.sliceClip", &json!({"clip": 0, "tick": 96})).unwrap();
