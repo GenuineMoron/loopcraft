@@ -2614,6 +2614,23 @@ mod tests {
     }
 
     #[test]
+    fn the_strips_on_off_keys_tell_a_screen_reader_their_state_both_ways() {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut rig = rig();
+        let keys = [("Snap", "piano.scale.snap"), ("Ghosts", "piano.ghosts"), ("Lock", "piano.ghosts.lock"), ("Slide", "piano.slide")];
+        // The Snap combo box selects grid spacing. The button toggles scale snap.
+        let states = |rig: &Rig| keys.map(|(label, _)| rig.h.get_by_role_and_label(Role::Button, label).accesskit_node().toggled());
+        let before = states(&rig);
+        assert!(before.iter().all(Option::is_some), "{before:?}");
+        for (_, id) in keys {
+            rig.click(id);
+        }
+        let flipped = |state: Option<Toggled>| state.map(|on| if on == Toggled::True { Toggled::False } else { Toggled::True });
+        assert_eq!(states(&rig), before.map(flipped));
+    }
+
+    #[test]
     fn key_0_can_be_scrolled_into_sight_and_edited() {
         let mut rig = rig();
         rig.run("note.add", json!({"start": 0, "key": 0, "len": 96}));
