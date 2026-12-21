@@ -1883,15 +1883,46 @@ fn preview_reports_limits_that_affect_the_audition() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A single hit across a tempo step. At 8192 Hz a bar at either tempo ends on a block boundary.
+fn tempo_step((before, after): (f32, f32), end: u32, (start, len): (u32, u32), delay: f32, pulse: bool) -> (Project, Arc<loopcraft_audio::SampleBank>) {
+    let mut p = Project { tempo: before, ..Project::default() };
+    let mut bank = loopcraft_audio::SampleBank::new();
+    let ch = if pulse {
+        bank.insert("pulse".into(), Arc::new(loopcraft_dsp::AudioBuffer { sample_rate: 8192, channels: vec![vec![0.5; 64]] }));
+        let mut sampler = Plugin::new(PluginKind::Sampler);
+        sampler.sample = "pulse".into();
+        p.channels[0].plugin = sampler;
+        0
+    } else {
+        2
+    };
+    assert!(p.channels[ch].settings.set("offset", delay));
+    p.patterns[0].notes.insert(p.channels[ch].id, vec![Note { start, len, key: 60, ..Note::default() }]);
+    let value = (after - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
+    p.automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, value)], ..AutomationClip::default() });
+    p.clips = vec![clip(0, 0, end, ClipSource::Pattern { index: 0 }), clip(1, 384, 384, ClipSource::Automation { index: 0 })];
+    (p, Arc::new(bank))
+}
+
+fn one_hit(p: &Project, tick: u32) {
+    let smf = file_of(p, 0, true, None, false, true, &mut Report::default());
+    let starts = smf.tracks.iter().flat_map(|track| track.notes.iter().map(|n| n.start)).collect::<Vec<_>>();
+    assert_eq!(starts, [tick]);
+}
+
+fn one_block(p: &Project, bank: &Arc<loopcraft_audio::SampleBank>, from: f64) -> Vec<f32> {
+    let mut r = loopcraft_audio::Renderer::new(Arc::new(p.clone()), bank.clone(), 8192.0);
+    r.mode = loopcraft_audio::PlayMode::Song;
+    r.seek(from);
+    r.play();
+    let mut out = vec![0.0; 2 * 2048];
+    r.render(&mut out);
+    out
+}
+
 #[test]
 fn a_delayed_hit_keeps_its_milliseconds_across_a_tempo_change_in_the_file() {
-    let mut p = Project { tempo: 120.0, ..Project::default() };
-    assert!(p.channels[2].settings.set("offset", 100.0));
-    p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 380, len: 4, ..Note::default() }]);
-    let fast = (240.0 - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
-    p.automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, fast)], ..AutomationClip::default() });
-    p.clips = vec![clip(0, 0, 384, ClipSource::Pattern { index: 0 }), clip(1, 384, 384, ClipSource::Automation { index: 0 })];
-
+    let (p, bank) = tempo_step((120.0, 240.0), 384, (380, 4), 100.0, false);
     let smf = file_of(&p, 0, true, None, false, true, &mut Report::default());
     assert!(smf.tempos.iter().any(|t| t.tick == 384 && (t.bpm - 240.0).abs() < 1e-3));
     let seconds = clock(&smf);
@@ -1899,28 +1930,15 @@ fn a_delayed_hit_keeps_its_milliseconds_across_a_tempo_change_in_the_file() {
     // Four ticks at 120 BPM, then the rest of the delay at 240 BPM. Allow a MIDI
     // tick for rounding and a sample or two for the attack.
     assert!((at - seconds(380) - 0.100).abs() < 0.003);
-    let out = loopcraft_audio::render_offline(Arc::new(p), Arc::new(loopcraft_audio::SampleBank::new()), 8000, loopcraft_audio::PlayMode::Song, 0.5);
+    let out = loopcraft_audio::render_offline(Arc::new(p), bank, 8000, loopcraft_audio::PlayMode::Song, 0.5);
     let onset = out.channels[0].iter().position(|s| s.abs() > 1e-4).unwrap();
     assert!((at - onset as f64 / 8000.0).abs() < 0.003);
 }
 
 #[test]
 fn a_delay_inside_a_clip_fires_once_across_a_tempo_step_in_either_direction() {
-    // At 8192 Hz a bar at either tempo ends on an offline block boundary.
-    let mut bank = loopcraft_audio::SampleBank::new();
-    bank.insert("pulse".into(), Arc::new(loopcraft_dsp::AudioBuffer { sample_rate: 8192, channels: vec![vec![0.5; 64]] }));
-    let bank = Arc::new(bank);
     for (before, after) in [(240.0, 120.0), (120.0, 240.0)] {
-        let mut p = Project { tempo: before, ..Project::default() };
-        let mut sampler = Plugin::new(PluginKind::Sampler);
-        sampler.sample = "pulse".into();
-        p.channels[0].plugin = sampler;
-        assert!(p.channels[0].settings.set("offset", 60.0));
-        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 370, len: 12, key: 60, ..Note::default() }]);
-        let value = (after - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
-        p.automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, value)], ..AutomationClip::default() });
-        p.clips = vec![clip(0, 0, 388, ClipSource::Pattern { index: 0 }), clip(1, 384, 384, ClipSource::Automation { index: 0 })];
-
+        let (p, bank) = tempo_step((before, after), 388, (370, 12), 60.0, true);
         let smf = file_of(&p, 0, true, None, false, true, &mut Report::default());
         let seconds = clock(&smf);
         let at = seconds(smf.tracks[0].notes[0].start);
@@ -1943,37 +1961,21 @@ fn a_delay_inside_a_clip_fires_once_across_a_tempo_step_in_either_direction() {
 
 #[test]
 fn a_slice_during_a_delay_that_crosses_a_tempo_step_keeps_one_hit() {
-    let mut p = Project { tempo: 120.0, play_cut_notes: true, ..Project::default() };
-    assert!(p.channels[2].settings.set("offset", 60.0));
-    p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 382, len: 4, key: 60, ..Note::default() }]);
-    let fast = (240.0 - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
-    p.automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, fast)], ..AutomationClip::default() });
-    let pattern = ClipSource::Pattern { index: 0 };
-    p.clips = vec![clip(0, 0, 768, pattern.clone()), clip(1, 384, 384, ClipSource::Automation { index: 0 })];
+    let (mut p, bank) = tempo_step((120.0, 240.0), 768, (382, 4), 60.0, false);
+    p.play_cut_notes = true;
     let hear = |p: &Project| {
-        let smf = file_of(p, 0, true, None, false, true, &mut Report::default());
-        let starts = smf.tracks.iter().flat_map(|track| track.notes.iter().map(|n| n.start)).collect::<Vec<_>>();
-        assert_eq!(starts, [403]);
-        loopcraft_audio::render_offline(Arc::new(p.clone()), Arc::new(loopcraft_audio::SampleBank::new()), 8192, loopcraft_audio::PlayMode::Song, 0.5)
+        one_hit(p, 403);
+        loopcraft_audio::render_offline(Arc::new(p.clone()), bank.clone(), 8192, loopcraft_audio::PlayMode::Song, 0.5)
     };
-    // A single block from tick 360 to 408 reads the old tempo for all 2048 frames.
-    // Both the tempo change and the cut fall inside it.
-    let block = |p: &Project| {
-        let mut r = loopcraft_audio::Renderer::new(Arc::new(p.clone()), Arc::new(loopcraft_audio::SampleBank::new()), 8192.0);
-        r.mode = loopcraft_audio::PlayMode::Song;
-        r.seek(360.0);
-        r.play();
-        let mut out = vec![0.0; 2 * 2048];
-        r.render(&mut out);
-        out
-    };
+    // A single block from tick 360 to 408 spans both the step and the cut.
+    let block = |p: &Project| one_block(p, &bank, 360.0);
     let whole = hear(&p);
     let unsliced = block(&p);
     assert!(whole.peak() > 0.0 && unsliced.iter().any(|s| s.abs() > 1e-4));
     // The old tempo puts the note-off at 397.52, but the delay actually runs
     // past the cut. Two hits on the same frame would still have just one onset.
     p.clips[0].len = 400;
-    p.clips.push(Clip { offset: 400, ..clip(0, 400, 368, pattern) });
+    p.clips.push(Clip { offset: 400, ..clip(0, 400, 368, ClipSource::Pattern { index: 0 }) });
     assert!(hear(&p).channels == whole.channels, "the right piece must not double the hit");
     assert!(block(&p) == unsliced, "a cut in the same block must not double the hit");
     p.clips[0].muted = true;
@@ -1982,31 +1984,13 @@ fn a_slice_during_a_delay_that_crosses_a_tempo_step_keeps_one_hit() {
 
 #[test]
 fn a_tempo_drop_cannot_sort_a_resumed_pulse_ahead_of_its_original() {
-    let mut p = Project { tempo: 240.0, play_cut_notes: true, ..Project::default() };
-    let mut bank = loopcraft_audio::SampleBank::new();
-    bank.insert("pulse".into(), Arc::new(loopcraft_dsp::AudioBuffer { sample_rate: 8192, channels: vec![vec![0.5; 64]] }));
-    let bank = Arc::new(bank);
-    let mut sampler = Plugin::new(PluginKind::Sampler);
-    sampler.sample = "pulse".into();
-    p.channels[0].plugin = sampler;
-    assert!(p.channels[0].settings.set("offset", 60.0));
+    let (mut p, bank) = tempo_step((240.0, 120.0), 768, (382, 4), 60.0, true);
+    p.play_cut_notes = true;
     assert!(p.channels[0].settings.set("max_voices", 2.0));
-    p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 382, len: 4, key: 60, ..Note::default() }]);
-    let slow = (120.0 - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
-    p.automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, slow)], ..AutomationClip::default() });
     let piece = |start, len| Clip { offset: start, ..clip(0, start, len, ClipSource::Pattern { index: 0 }) };
-    p.clips = vec![piece(0, 768), clip(1, 384, 384, ClipSource::Automation { index: 0 })];
     let block = |p: &Project, from| {
-        let smf = file_of(p, 0, true, None, false, true, &mut Report::default());
-        let starts = smf.tracks.iter().flat_map(|track| track.notes.iter().map(|n| n.start)).collect::<Vec<_>>();
-        assert_eq!(starts, [395]);
-        let mut r = loopcraft_audio::Renderer::new(Arc::new(p.clone()), bank.clone(), 8192.0);
-        r.mode = loopcraft_audio::PlayMode::Song;
-        r.seek(from);
-        r.play();
-        let mut out = vec![0.0; 2 * 2048];
-        r.render(&mut out);
-        out
+        one_hit(p, 395);
+        one_block(p, &bank, from)
     };
     // First straddle the tempo step and the cut, then seek into the wait.
     for from in [360.0, 384.0] {
@@ -2030,9 +2014,7 @@ fn a_swung_hit_belongs_to_the_slice_where_it_sounds() {
     p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 360, len: 12, key: 60, ..Note::default() }]);
     let pattern = ClipSource::Pattern { index: 0 };
     let hear = |p: &Project| {
-        let smf = file_of(p, 0, true, None, false, true, &mut Report::default());
-        let starts = smf.tracks.iter().flat_map(|track| track.notes.iter().map(|n| n.start)).collect::<Vec<_>>();
-        assert_eq!(starts, [368]);
+        one_hit(p, 368);
         loopcraft_audio::render_offline(Arc::new(p.clone()), Arc::new(loopcraft_audio::SampleBank::new()), 14336, loopcraft_audio::PlayMode::Song, 0.5)
     };
     p.clips.push(clip(0, 0, 480, pattern.clone()));

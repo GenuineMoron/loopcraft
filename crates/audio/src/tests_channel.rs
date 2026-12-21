@@ -1145,6 +1145,30 @@ fn a_slice_between_the_written_and_delayed_start_does_not_repeat_the_hit() {
     assert_eq!(hear(&p).peak(), 0.0);
 }
 
+// At 140 BPM and 14336 Hz a tick takes exactly 64 frames. Compare both a range
+// export and a live seek with the same samples from uninterrupted playback.
+fn seek_range(p: &Project, from: Tick) -> AudioBuffer {
+    render_span(Arc::new(p.clone()), bank(), 14336, PlayMode::Song, Some((from, 480)), 0.0).0
+}
+
+fn check_seek(p: &Project, from: Tick, through: &AudioBuffer, looping: bool) {
+    let expected = &through.channels[0][(from - 368) as usize * 64..];
+    assert!(expected.iter().any(|s| s.abs() > 1e-4));
+    assert!(seek_range(p, from).channels[0] == expected);
+    let mut r = Renderer::new(Arc::new(p.clone()), bank(), 14336.0);
+    r.mode = PlayMode::Song;
+    if looping {
+        r.set_loop(Some((from, 480)));
+    }
+    r.seek(f64::from(from));
+    r.play();
+    let mut out = vec![0.0; 2 * expected.len()];
+    for block in out.chunks_mut(if looping { 2 * expected.len() } else { 2 * 64 }) {
+        r.render(block);
+    }
+    assert!(out.iter().step_by(2).eq(expected));
+}
+
 #[test]
 fn a_seek_recovers_a_delayed_hit_from_the_previous_pattern_placement() {
     let mut p = Project { tempo: 140.0, ..Project::default() };
@@ -1153,81 +1177,48 @@ fn a_seek_recovers_a_delayed_hit_from_the_previous_pattern_placement() {
     let clip =
         |start| Clip { track: 0, start, len: 384, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() };
     p.clips = vec![clip(0), clip(384)];
-    let range = |p: &Project, from| render_span(Arc::new(p.clone()), bank(), 14336, PlayMode::Song, Some((from, 480)), 0.0).0;
-    let through = range(&p, 368);
-    // The first hit plays at tick 385.44, 64 frames per tick.
+    let through = seek_range(&p, 368);
+    // The first hit plays at tick 385.44.
     for from in [384, 385] {
-        let expected = &through.channels[0][(from - 368) as usize * 64..];
-        assert!(expected.iter().any(|s| s.abs() > 1e-4));
-        assert!(range(&p, from).channels[0] == expected);
-        let mut r = Renderer::new(Arc::new(p.clone()), bank(), 14336.0);
-        r.mode = PlayMode::Song;
-        r.seek(f64::from(from));
-        r.play();
-        let mut out = vec![0.0; 2 * expected.len()];
-        for block in out.chunks_mut(2 * 64) {
-            r.render(block);
-        }
-        assert!(out.iter().step_by(2).eq(expected));
+        check_seek(&p, from, &through, false);
     }
-    assert_eq!(range(&p, 386).peak(), 0.0);
+    assert_eq!(seek_range(&p, 386).peak(), 0.0);
     p.clips[0].muted = true;
-    assert_eq!(range(&p, 384).peak(), 0.0);
+    assert_eq!(seek_range(&p, 384).peak(), 0.0);
 }
 
 #[test]
 fn seeking_into_a_slice_before_a_delayed_hit_keeps_its_full_gate_once() {
-    // At 140 BPM and 14336 Hz a tick takes exactly 64 frames. The hit lands
-    // at tick 394.4, after both the cut at 384 and the seek to 388.
-    let mut p = Project { tempo: 140.0, play_cut_notes: true, ..Project::default() };
+    let mut p = Project { tempo: 140.0, ..Project::default() };
     assert!(p.channels[2].settings.set("offset", 100.0));
     p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 372, len: 12, key: 60, ..Note::default() }]);
-    let right =
-        Clip { track: 0, start: 384, len: 96, offset: 384, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() };
-    let range = |p: &Project, from| render_span(Arc::new(p.clone()), bank(), 14336, PlayMode::Song, Some((from, 480)), 0.0).0;
-    p.clips.push(Clip { start: 0, offset: 0, len: 480, ..right.clone() });
-    let reference = range(&p, 368);
-    let expected = &reference.channels[0][20 * 64..];
-    assert_eq!(expected.iter().position(|s| s.abs() > 1e-4).unwrap() / 64, 6);
-    p.clips = vec![right.clone()];
-    for adjacent in [false, true] {
-        if adjacent {
-            p.clips.push(Clip { start: 0, offset: 0, len: 384, ..right.clone() });
+    let piece =
+        |start, len| Clip { track: 0, start, len, offset: start, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() };
+    p.clips.push(piece(0, 480));
+    let through = seek_range(&p, 368);
+    // The hit at 394.4 sounds six ticks into a seek to 388.
+    assert_eq!(through.channels[0][20 * 64..].iter().position(|s| s.abs() > 1e-4).unwrap() / 64, 6);
+    for resume in [true, false] {
+        p.play_cut_notes = resume;
+        p.clips = vec![piece(384, 96)];
+        for adjacent in [false, true] {
+            if adjacent {
+                p.clips.push(piece(0, 384));
+            }
+            assert!(seek_range(&p, 368).channels == through.channels);
+            check_seek(&p, 388, &through, false);
+            assert_eq!(seek_range(&p, 396).peak(), 0.0, "no restart after the hit");
         }
-        assert!(range(&p, 368).channels == reference.channels);
-        assert!(range(&p, 388).channels[0] == expected);
-        assert_eq!(range(&p, 396).peak(), 0.0, "no restart after the hit");
-
-        let mut r = Renderer::new(Arc::new(p.clone()), bank(), 14336.0);
-        r.mode = PlayMode::Song;
-        r.seek(388.0);
-        r.play();
-        let mut out = vec![0.0; 2 * expected.len()];
-        for block in out.chunks_mut(2 * 64) {
-            r.render(block);
-        }
-        assert!(out.iter().step_by(2).eq(expected), "live seek, adjacent {adjacent}");
     }
-    p.play_cut_notes = false;
-    assert!(range(&p, 388).channels[0] == expected, "the delayed onset is inside the right piece");
-    // End the right piece at 392, before the pending hit. It must still
-    // ring from the left through a seek or another cut in the delay.
+    // A piece ending at 392 can pass on the hit from the left but cannot start one.
     p.clips[0].len = 8;
-    assert!(range(&p, 368).channels == reference.channels);
-    assert!(range(&p, 388).channels[0] == expected);
-    let mut r = Renderer::new(Arc::new(p.clone()), bank(), 14336.0);
-    r.mode = PlayMode::Song;
-    r.set_loop(Some((388, 480)));
-    r.seek(388.0);
-    r.play();
-    let mut out = vec![0.0; 2 * expected.len()];
-    r.render(&mut out);
-    assert!(out.iter().step_by(2).eq(expected));
+    assert!(seek_range(&p, 368).channels == through.channels);
+    check_seek(&p, 388, &through, true);
     p.clips[1].muted = true;
-    assert_eq!(range(&p, 388).peak(), 0.0, "neither start belongs to the short piece alone");
+    assert_eq!(seek_range(&p, 388).peak(), 0.0);
     p.clips[1].muted = false;
-    p.clips.push(Clip { start: 392, offset: 392, len: 88, ..right });
-    assert!(range(&p, 388).channels[0] == expected, "the middle piece carries only one hit");
+    p.clips.push(piece(392, 88));
+    check_seek(&p, 388, &through, true);
 }
 
 #[test]

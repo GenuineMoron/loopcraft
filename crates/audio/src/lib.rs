@@ -135,9 +135,6 @@ impl ClickSound {
     }
 }
 
-/// Rounding allowed at a render boundary, in frames. A range and its last block must
-/// agree on which frame ends it, even after many additions to the playhead.
-const FRAME_ROUNDING: f64 = 1e-6;
 const MAX_VOICES: usize = 256;
 /// The most keys of a chord an arpeggio runs over.
 const MAX_CHORD: usize = 16;
@@ -1854,8 +1851,8 @@ impl Renderer {
             ClipSource::Pattern { index } => {
                 let (a, b) = (t0.max(start), t1.min(end));
                 if a < b {
-                    let resume = start >= t0 && project.play_cut_notes && offset > 0.0;
-                    spans.push((index, a - start + offset, b - start + offset, start - offset, self.lane, resume, arrangement, clip.offset, b == end));
+                    let shift = start - offset;
+                    spans.push((index, a - shift, b - shift, shift, self.lane, arrangement, offset..end - shift));
                 }
             }
             ClipSource::Automation { .. } => {}
@@ -1940,7 +1937,7 @@ impl Renderer {
     /// Starts every note due in `[t0, t1)`, including delayed starts past the last stretch of
     /// a clip or lap. `frame0` is the block frame of song tick
     /// `from`, which is `t0` or before it.
-    fn trigger(&mut self, channels: &[Channel], (t0, t1): (f64, f64), (from, frame0): (f64, usize), tps: f64, last: bool) {
+    fn trigger(&mut self, channels: &[Channel], (t0, t1): (f64, f64), (from, frame0): (f64, usize), tps: f64) {
         let project = self.project.clone();
         let channel_index = |id: u32| project.channels.iter().position(|c| c.id == id);
         let delay = |tick: f64| frame0 + ((tick - from) / tps).max(0.0) as usize;
@@ -1956,7 +1953,7 @@ impl Renderer {
         let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(loopcraft_project::STEP) / 3.0;
         let fastest = f64::from(sane_tempo(f32::MAX)) * f64::from(PPQ) / 60_000.0;
         match self.mode {
-            PlayMode::Pattern(i) => spans.push((i, t0, t1, 0.0, 0, false, None, 0, false)),
+            PlayMode::Pattern(i) => spans.push((i, t0, t1, 0.0, 0, None, 0.0..f64::INFINITY)),
             PlayMode::Song if self.performing() => self.launched(&project, channels, (t0, t1), delay, tps, &mut spans),
             PlayMode::Song => {
                 // On landing, a recently ended placement may still have a delayed
@@ -1969,15 +1966,15 @@ impl Renderer {
                         && let ClipSource::Pattern { index } = clip.source
                     {
                         let shift = f64::from(clip.start) - f64::from(clip.offset);
-                        spans.push((index, t0 - shift, end - shift, shift, 0, false, Some(i), clip.offset, true));
+                        spans.push((index, t0 - shift, end - shift, shift, 0, Some(i), f64::from(clip.offset)..end - shift));
                     } else {
                         self.place(&project, channels, (clip, Some(i)), (f64::from(clip.start), end), (t0, t1), delay, tps, &mut spans);
                     }
                 }
                 // On landing, several pieces can share the same block start. Process
                 // them in placement order so an earlier piece can pass on its hit.
-                if spans.iter().any(|s| s.7 > 0 && (self.seeked || s.1 == f64::from(s.7))) {
-                    spans.sort_unstable_by_key(|s| (s.6.and_then(|i| project.clips.get(i)).map(|c| c.start), s.6));
+                if spans.iter().any(|s| s.6.start > 0.0 && (self.seeked || s.1 == s.6.start)) {
+                    spans.sort_unstable_by(|a, b| (a.3 + a.6.start).total_cmp(&(b.3 + b.6.start)).then(a.5.cmp(&b.5)));
                 }
             }
         }
@@ -1987,104 +1984,72 @@ impl Renderer {
         let changing = self.mode == PlayMode::Song && !tempos.0.is_empty();
         let (seeked, speed) = (self.seeked, f64::from(self.speed()));
         let mut found = 0u32;
-        for &(pattern, a, b, shift, lane, resume, clip, offset, pass_end) in &spans {
-            // At a seek, a span ending at or before the landing represents a possible spill.
-            let ended = a >= b;
-            // Its notes ring as long as they are written, as in the arrangement; what an Envelope
-            // Controller hears of them ends where their lane is cut.
+        let elapsed_ms = |start: f64, end: f64| (tempos.secs(&project, end) - tempos.secs(&project, start)) * 1000.0 / speed;
+        for &(pattern, a, b, shift, lane, clip, ref placement) in &spans {
             self.note_lane = lane;
             let Some(pat) = project.patterns.get(pattern) else { continue };
-            let offset = f64::from(offset);
-            let entering = clip.is_some() && offset > 0.0 && (seeked || a == offset);
-            let ending = last || pass_end;
+            let entering = placement.start > 0.0 && a == placement.start;
+            let resume = entering && project.play_cut_notes;
             for (&id, notes) in &pat.notes {
                 let Some((ch, live)) = channel_index(id).and_then(|ch| Some((ch, channels.get(ch)?))) else { continue };
-                // A tempo change can move a delay measured afresh in every block behind
-                // the playhead, or ahead of it a second time. Take it once at the swung
-                // start and leave the wait in frames, independent of the next block's tempo.
                 let delay_ms = f64::from(live.settings.offset());
                 let timed = changing && delay_ms > 0.0;
-                let base = |n: &loopcraft_project::Note| channel::start(live, n.start, swing, if timed { 0.0 } else { ms });
-                let elapsed_ms = |start: f64, end: f64| (tempos.secs(&project, end) - tempos.secs(&project, start)) * 1000.0 / speed;
-                let onset = |n: &loopcraft_project::Note| {
-                    let at = base(n);
-                    if !timed {
-                        at
-                    } else if (0.0..from).contains(&(at + shift)) {
-                        // Only the wait before this block elapsed on the tempo map. Within
-                        // the block every slice shares its clock, so a continuation cannot
-                        // sort ahead of the note it carries when the tempo falls.
-                        from - shift + (delay_ms - elapsed_ms(at + shift, from)) * ms
-                    } else {
-                        at + delay_ms * ms
-                    }
-                };
-                // Every block looks at every note of the patterns under the playhead, and nearly all
-                // of them start nowhere near it: those are told by their written start alone.
-                // A seek may look back into a faster passage.
-                let latest = |n: &loopcraft_project::Note| base(n) + delay_ms * fastest;
                 let near = channel::near(live, a, b, swing, if timed && (seeked || entering) { fastest } else { ms });
-                // Normally wait for the block of the actual onset. At the end queue what
-                // spills over too, once, from the piece that owns the written start.
-                let due = |n: &loopcraft_project::Note| {
-                    if !near.contains(&n.start) || n.muted {
-                        return false;
-                    }
-                    let at = base(n);
-                    let tick = channel::placement_tick(live, n.start, at);
-                    // A delay that lands inside this piece is a full hit even with
-                    // cut notes off. Check once on entry, including a seek inside it.
-                    if entering && !n.slide && tick < offset {
-                        return onset(n) >= a;
-                    }
-                    if ended {
-                        return tick >= offset && tick < b && onset(n) >= a;
-                    }
-                    if timed && at < a {
-                        return seeked && tick >= offset && onset(n) >= a;
-                    }
-                    tick >= offset && at >= a && (at < b || ending && tick < b)
-                };
-                // Where its clip starts inside a note, the note plays the ticks it has left from there.
                 let mut longest = f64::from(live.settings.gate());
                 if resume && !live.settings.layer.is_empty() {
                     channel::layers(channels, ch, |_, layer| longest = longest.max(f64::from(layer.settings.gate())));
                 }
-                let cut = |n: &loopcraft_project::Note| {
-                    if !resume || n.muted || n.slide || channel::placement_tick(live, n.start, base(n)) >= a {
-                        return false;
+                let starts = notes.iter().enumerate().filter_map(|(index, n)| {
+                    if n.muted || (!resume && !near.contains(&n.start)) {
+                        return None;
                     }
-                    // Avoid looking up the clock for notes too far back to reach the cut.
+                    // Schedule once at the placement tick. Only a seek or the start of a
+                    // trimmed piece can pick up a note from before this stretch.
+                    let base = channel::start(live, n.start, swing, if timed { 0.0 } else { ms });
+                    let tick = channel::placement_tick(live, n.start, base);
+                    if tick >= b || (tick < a && !seeked && !entering) || (n.slide && tick < placement.start) {
+                        return None;
+                    }
+                    let latest = if timed { base + delay_ms * fastest } else { base };
                     let gate = f64::from(n.len.max(1)) * longest;
-                    (!timed || latest(n) + gate > a) && gate > (a - onset(n)).max(0.0)
-                };
-                // A short loop or export inside a placement owns neither a note written
-                // before the range nor its delayed start beyond the other end.
-                let plays = |n: &loopcraft_project::Note| {
-                    (due(n) || cut(n))
-                        && window.is_none_or(|(from, to)| {
-                            if f64::from(n.start) + shift >= from {
-                                true
-                            } else if timed && base(n) + shift >= 0.0 {
-                                elapsed_ms(base(n) + shift, to) > delay_ms
-                            } else {
-                                onset(n) + shift < to
-                            }
-                        })
-                };
-                if !notes.iter().any(plays) || !project.channel_audible(ch) {
+                    if latest < a && (!resume || latest + gate <= a) {
+                        return None;
+                    }
+                    // All pieces share the block's clock. Only the part of the wait
+                    // before this block needs the tempo map.
+                    let song = base + shift;
+                    let onset = if !timed {
+                        base
+                    } else if (0.0..from).contains(&song) {
+                        from - shift + (delay_ms - elapsed_ms(song, from)) * ms
+                    } else {
+                        base + delay_ms * ms
+                    };
+                    let into = (a - onset).max(0.0);
+                    if into > 0.0 && (!resume || n.slide || into >= gate) {
+                        return None;
+                    }
+                    // A range or pad must own the written start or the audible one.
+                    // An intervening arrangement slice can also pass on an earlier hit.
+                    let past = |end| if timed && song >= 0.0 { elapsed_ms(song, end) <= delay_ms } else { onset + shift >= end };
+                    let carry_only = tick < placement.start && past(placement.end + shift);
+                    if (carry_only && clip.is_none()) || window.is_some_and(|(lo, hi)| tick + shift < lo && past(hi)) {
+                        return None;
+                    }
+                    Some((index, n, onset, latest, into, carry_only))
+                });
+                let mut starts = starts.peekable();
+                if starts.peek().is_none() || !project.channel_audible(ch) {
                     continue;
                 }
                 let later = self.mix.defers.get(ch).is_some_and(|d| *d != NEVER);
-                for (index, n) in notes.iter().enumerate().filter(|(_, n)| plays(n)) {
+                for (index, n, onset, latest, into, carry_only) in starts {
                     // The key struck live sounds it already.
                     let struck = |s: &(usize, u32, Tick, u8, bool)| *s == (pattern, id, n.start, n.key, false) && n.len <= STEP;
                     if let Some(at) = self.live_strikes.iter().position(struck) {
                         self.live_strikes.swap_remove(at);
                         continue;
                     }
-                    let onset = onset(n);
-                    let into = (a - onset).max(0.0);
                     let at = delay(onset + into + shift);
                     if n.slide {
                         let (len, fine) = (f64::from(n.len.max(1)), n.fine.clamp(-100.0, 100.0) / 100.0);
@@ -2100,16 +2065,9 @@ impl Renderer {
                         channel: ch as u32,
                         lane,
                         defer: (lane != 0 || timed) && onset >= b,
-                        carry_only: f64::from(n.start) < offset
-                            && clip.and_then(|i| project.clips.get(i)).is_some_and(|c| {
-                                let end = f64::from(c.end());
-                                if timed && base(n) + shift >= 0.0 { elapsed_ms(base(n) + shift, end) <= delay_ms } else { onset + shift >= end }
-                            }),
+                        carry_only,
                         into,
-                        // A faster passage can move a hit beyond this block's tick projection,
-                        // even when the block spans both the tempo change and the cut.
-                        // The right piece checks the elapsed delay and each instrument's gate.
-                        clip: clip.map(|i| (i, if timed { latest(n) } else { onset })),
+                        clip: clip.map(|i| (i, latest)),
                     };
                     if later {
                         found = found.wrapping_add(1);
@@ -2264,9 +2222,6 @@ impl Renderer {
             let left = stretch_end.map_or(usize::MAX, |e| (((e - self.pos) / tps).ceil() as usize).max(1));
             let n = (frames - frame).min(left);
             let t1 = self.pos + n as f64 * tps;
-            // Offline can finish a fraction of a frame shy of the end. Advance the clock
-            // to that same boundary so its delayed starts are queued exactly once.
-            let t1 = end.filter(|&e| t1 < e && e - t1 <= FRAME_ROUNDING * tps).unwrap_or(t1);
             // The stretch's last frame can run past its end: what lies there belongs to after the wrap.
             let until = stretch_end.map_or(t1, |e| t1.min(e));
             if self.metronome {
@@ -2287,7 +2242,7 @@ impl Renderer {
             loop {
                 let line = if self.performing() { self.switch(at, frame + ((at - self.pos) / tps) as usize) } else { None };
                 let to = line.map_or(until, |line| line.min(until));
-                self.trigger(channels, (at, to), (self.pos, frame), tps, end == Some(to));
+                self.trigger(channels, (at, to), (self.pos, frame), tps);
                 if to >= until {
                     break;
                 }

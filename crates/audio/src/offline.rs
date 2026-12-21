@@ -231,9 +231,7 @@ impl Offline {
             Phase::Body => {
                 // Less a hair, so the rounding of the playhead never adds a frame.
                 let left = match self.r.wrap() {
-                    (_, Some(end)) if self.body < MAX_RENDER_FRAMES => {
-                        ((end - self.r.pos) / self.r.ticks_per_sample(self.r.block_tempo()) - crate::FRAME_ROUNDING).ceil()
-                    }
+                    (_, Some(end)) if self.body < MAX_RENDER_FRAMES => ((end - self.r.pos) / self.r.ticks_per_sample(self.r.block_tempo()) - 1e-6).ceil(),
                     _ => 0.0,
                 };
                 // (A stop marker may have ended it first.)

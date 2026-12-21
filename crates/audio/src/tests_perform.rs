@@ -140,6 +140,32 @@ fn a_delayed_hit_follows_each_launched_pass_unless_the_lane_is_cut() {
 }
 
 #[test]
+fn a_trimmed_pad_plays_only_delayed_hits_that_reach_its_pass() {
+    let mut p = Project { tempo: 140.0, clips: vec![Clip { offset: BAR, ..clip(0, 0, 0) }], ..Project::default() };
+    assert!(p.channels[2].settings.set("offset", 60.0));
+    p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 372, len: 12, ..Note::default() }]);
+    for mode in [LaunchMode::Trigger, LaunchMode::Loop] {
+        for resume in [false, true] {
+            p.play_cut_notes = resume;
+            let launch = |len| {
+                let mut pad = p.clone();
+                pad.clips[0].len = len;
+                let mut r = performing(pad);
+                r.launch(0, Some(0), mode, Quantize::None);
+                r.play();
+                render(&mut r, 18000)
+            };
+            // Tick 385.44 is 1.44 ticks into the pass, about 154 frames.
+            let heard = launch(96);
+            let first = heard.chunks_exact(2).position(|s| s[0].abs() > 1e-4).unwrap();
+            assert!(first.abs_diff(154) < 4, "first hit at {first}");
+            assert_eq!(heard[2 * 10400..].iter().any(|s| s.abs() > 1e-4), mode.loops());
+            assert!(launch(1).iter().all(|s| *s == 0.0), "neither start belongs to a one-tick pass");
+        }
+    }
+}
+
+#[test]
 fn a_queued_switch_happens_exactly_at_the_bar_line() {
     let mut r = performing(song());
     let _ = r.take(true, Vec::with_capacity(MAX_PASSES));
