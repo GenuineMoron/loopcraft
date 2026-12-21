@@ -20,8 +20,13 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 | **Snap** | Notes drawn and moved land on the tinted scale. Right-click for notes played on a MIDI keyboard or the typing keyboard |
 | **Ghosts** and the padlock | Show the pattern's other channels faintly behind the grid. With the padlock off, a click on a ghost note switches to its channel |
 | **Stamp** | A chord, or a run up the scale, that the draw tool lays down |
-| **View** | Zoom to the pattern or the selection, taller or shorter keys, velocity shading, clear the time selection |
+| **View** | Zoom to the pattern or the selection, keyboard range, taller or shorter keys, velocity shading, clear the time selection |
 | **Tools** | The note tools |
+
+Choose **View ▸ Keyboard range** to fit 25, 49, 61, 76 or 88 keys to the height of the grid.
+The menu shows the lowest and highest notes for each size. Notes outside the range still play.
+Choose **Free scrolling** to restore your previous view. Scrolling vertically, changing key height
+or moving the keyboard cursor beyond the range also leaves the preset.
 
 ## Tools
 

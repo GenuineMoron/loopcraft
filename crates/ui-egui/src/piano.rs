@@ -10,8 +10,8 @@
 //! pan or fine pitch. Muted notes are hollow, slide notes carry a ramp, portamento notes a tab
 //! in the corner they start at.
 //!
-//! What is switched on here beyond the tool in hand is `Session::view.piano` (so `inspect` shows
-//! it); the tools that take numbers open the dialog in [`crate::pianotools`].
+//! The fitted keyboard range belongs to this window, like the scroll position. Settings in
+//! `Session::view.piano` show in `inspect`; the tools that take numbers open the dialog in [`crate::pianotools`].
 
 use std::collections::HashSet;
 
@@ -229,8 +229,10 @@ enum Pick {
 pub(crate) struct View {
     pub px_per_tick: f32,
     pub scroll: f32,
-    /// The key in the top row.
+    /// The key in the top row when scrolling freely.
     pub top_key: f32,
+    /// Lowest and highest keys fitted to the grid, leaving the free view intact.
+    keyboard_range: Option<(u8, u8)>,
     /// Length given to new notes: the last length drawn or resized to.
     pub note_len: u32,
     drag: Option<Drag>,
@@ -322,6 +324,7 @@ impl Default for View {
             px_per_tick: 1.0,
             scroll: 0.0,
             top_key: 84.0,
+            keyboard_range: None,
             note_len: STEP * 2,
             drag: None,
             sweep: widgets::Sweep::default(),
@@ -637,6 +640,31 @@ fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, label: &str) -> bool
     widgets::menu_item(app, ui, "piano.menu", id, label, true)
 }
 
+fn keyboard_range_menu(app: &mut LoopcraftApp, ui: &mut Ui) {
+    let entry = widgets::sub_menu(ui, "Keyboard range", |ui| {
+        let mut choice = |id: &str, label: &str, range| {
+            let row = widgets::MenuRow::new(label).mark(widgets::Mark::Radio(app.piano.keyboard_range == range));
+            if widgets::menu_entry(app, ui, "piano.view.keyboard", id, label, row, true) {
+                app.piano.keyboard_range = range;
+                if let Some((low, high)) = range
+                    && !(low..=high).contains(&app.piano.cursor.1)
+                {
+                    app.piano.cursor.1 = app.piano.cursor.1.clamp(low, high);
+                    app.piano.anchor = None;
+                    app.piano.said = None;
+                }
+            }
+        };
+        choice("free", "Free scrolling", None);
+        for (low, high) in [(48, 72), (36, 84), (36, 96), (28, 103), (21, 108)] {
+            let count = high - low + 1;
+            let label = format!("{count} keys ({}–{})", key_name(low), key_name(high));
+            choice(&count.to_string(), &label, Some((low, high)));
+        }
+    });
+    widgets::submenu(app, ui, "piano.view.keyboard", "Keyboard range", &entry);
+}
+
 /// Register in drawing order at the scroll area's origin, just like its ordinary menu items.
 fn tool_submenu(app: &mut LoopcraftApp, ui: &Ui, id: &str, label: &str, entry: &Response) {
     app.register_in(ui, id, entry.rect);
@@ -928,7 +956,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.piano.selected.clear();
     }
     let set = app.session.view.piano.clone();
-    let key_h = set.key_height.clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
+    let free_h = set.key_height.clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
 
     // The tool strip starts in the title bar and goes on, as far as it needs, in rows under it.
     let (bar, title_min) = (app.dock.bar, app.dock.title_min);
@@ -956,7 +984,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.session.record.smooth_scroll,
         );
     }
-    let (ppt, scroll, top_key) = (app.piano.px_per_tick, app.piano.scroll, app.piano.top_key);
+    let (ppt, scroll) = (app.piano.px_per_tick, app.piano.scroll);
+    // Fit both the keyboard and the grid again whenever the panel changes size.
+    let (low, high, top_key, key_h) = match app.piano.keyboard_range {
+        Some((low, high)) => (low, high, f32::from(high), grid.height().max(1.0) / f32::from(high - low + 1)),
+        None => (0, 127, app.piano.top_key, free_h),
+    };
     // The piano roll's own snap, or the toolbar's while it follows that.
     let grid_step = set.snap.unwrap_or(app.session.view.snap).cell(STEP, project.beat_ticks(), project.bar_ticks());
     // The grid the note tools work on: the snap grid, or steps when snap is off.
@@ -976,12 +1009,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let nearest = |x: f32| nearest_on(x, snap_to);
     let y_of = |key: f32| grid.top() + (top_key - key) * key_h;
     // A row starts at y_of(key). Keep the fractional scroll offset until we have the pitch.
-    let key_of = |y: f32| (top_key - (y - grid.top()) / key_h).ceil().clamp(0.0, 127.0) as u8;
-    // The top row the keyboard can be scrolled to, with rows of this height.
-    let top_row = |top: f32| top.clamp((grid.height() / key_h).min(127.0), 127.0);
+    let key_of = |y: f32| ((top_key - (y - grid.top()) / key_h).ceil() as u8).clamp(low, high);
+    // The top row the keyboard can be scrolled to in the free view.
+    let top_row = |top: f32| top.clamp((grid.height() / free_h).min(127.0), 127.0);
+    // Leave room for the note itself even when fitting many keys to a short panel.
+    let row_gap = (key_h * 0.25).min(1.0);
     let note_rect = |n: &Note| {
         let (top, end) = (y_of(f32::from(n.key)), n.start.saturating_add(n.len));
-        Rect::from_min_max(pos2(x_of(n.start as f32), top + 1.0), pos2(x_of(end as f32) - 1.0, top + key_h))
+        Rect::from_min_max(pos2(x_of(n.start as f32), top + row_gap), pos2(x_of(end as f32) - 1.0, top + key_h))
     };
 
     // Tool strip: the tools, the channel, the scale, the ghost notes, the stamp, the view and the note tools.
@@ -1104,7 +1139,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     cell(8.0);
     // The view: what the pattern, or the notes the tools act on, take up; the key rows; the shading.
-    let resp = caption_key(app, ui, &p, "piano.view", cell(42.0), "View", false, "View: zoom to the pattern or the selection, key height, velocity shading");
+    let resp = caption_key(app, ui, &p, "piano.view", cell(42.0), "View", false, "View: zoom, keyboard range, key height, velocity shading");
     let (mut zoom, mut taller, mut shade, mut whole) = (None, None, false, false);
     egui::Popup::menu(&resp).show(|ui| {
         let mut item = |ui: &mut Ui, id: &str, label: &str| widgets::menu_item(app, ui, "piano.view", id, label, true);
@@ -1120,6 +1155,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
         shade = item(ui, "shade", if set.velocity_shade { "Velocity shading: on" } else { "Velocity shading: off" });
         whole = set.range.is_some() && item(ui, "clearRange", "Clear the time selection");
+        keyboard_range_menu(app, ui);
     });
     if let Some(fit) = zoom {
         // The selection is the notes the tools act on: its span in time, and in keys.
@@ -1137,12 +1173,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         view.scroll = (from as f32 - 12.0 / view.px_per_tick).max(0.0);
         let pitches = picked.iter().map(|n| f32::from(n.key));
         if let (false, Some(low), Some(high)) = (fit, pitches.clone().reduce(f32::min), pitches.reduce(f32::max)) {
-            view.top_key = top_row(((low + high + grid.height() / key_h) / 2.0).round());
+            view.keyboard_range = None;
+            view.top_key = top_row(((low + high + grid.height() / free_h) / 2.0).round());
         }
     }
     let piano = &mut app.session.view.piano;
     if let Some(by) = taller {
-        piano.key_height = (key_h * by).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
+        app.piano.keyboard_range = None;
+        piano.key_height = (free_h * by).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
     }
     piano.velocity_shade ^= shade;
     if whole {
@@ -1173,7 +1211,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let rows = (grid.height() / key_h).ceil() as i32 + 1;
     for row in 0..rows {
         let key = first_key - row;
-        if !(0..=127).contains(&key) {
+        if !(i32::from(low)..=i32::from(high)).contains(&key) {
             continue;
         }
         let y = y_of(key as f32);
@@ -1201,7 +1239,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let key_rect = Rect::from_min_size(pos2(keys.left(), y), vec2(KEYS_W, key_h));
         let sounding = app.piano.previewing == Some((ch.id, key as u8)) || app.held.iter().any(|held| held.0 == key as u8 && held.1.id() == Some(ch.id));
         // White rows span the keyboard; black keys are shorter and sit on top, like the real thing.
-        let white = key_rect.shrink2(vec2(0.0, 0.5));
+        let white = key_rect.shrink2(vec2(0.0, row_gap * 0.5));
         k.rect_filled(white, 0.0, key_color(sounding && !is_black(key), WHITE_KEY));
         k.rect_filled(Rect::from_min_max(pos2(white.right() - 3.0, white.top()), white.max), 0.0, egui::Color32::from_black_alpha(40));
         // A key of a kit is a pad, whatever its colour on a piano: it shows the pad's name, whole.
@@ -1274,7 +1312,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         .collect();
     // Notes scrolled out of the grid (by more than the shadow they cast) are neither painted nor
     // registered; their stems in the lane stay for as long as their starts are in sight.
-    let in_sight = |n: &Note| note_rect(n).expand(2.0).intersects(grid);
+    let in_sight = |n: &Note| (low..=high).contains(&n.key) && note_rect(n).expand(2.0).intersects(grid);
     for (_, n) in ghosts.iter().filter(|(_, n)| in_sight(n)) {
         g.rect_filled(note_rect(n), 2.0, t::TEXT_DIM().gamma_multiply(0.22));
     }
@@ -1503,7 +1541,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         keyboard(app, &keys, &bindings, (channel, ch.id, pattern), (tool_grid, bar));
         let (tick, pitch, view) = (app.piano.cursor.0 as f32, f32::from(app.piano.cursor.1), &mut app.piano);
         view.scroll = view.scroll.min(tick).max(tick + tool_grid as f32 - grid.width() / ppt).max(0.0);
-        view.top_key = top_row(view.top_key.max(pitch).min(pitch + (grid.height() / key_h).floor() - 1.0));
+        if view.keyboard_range.is_none() || !(low..=high).contains(&view.cursor.1) {
+            view.keyboard_range = None;
+            view.top_key = top_row(view.top_key.max(pitch).min(pitch + (grid.height() / free_h).floor() - 1.0));
+        }
         ui.ctx().request_repaint();
     }
     if resp.has_focus() {
@@ -2291,13 +2332,19 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let (delta, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
         // Ctrl+scroll zooms in time; with Alt as well, the height of the key rows.
         if zoom != 1.0 && alt {
-            app.session.view.piano.key_height = (key_h * zoom).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
+            app.piano.keyboard_range = None;
+            app.session.view.piano.key_height = (free_h * zoom).clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
         } else if zoom != 1.0 {
             app.piano.px_per_tick = (app.piano.px_per_tick * zoom).clamp(0.05, 8.0);
         }
         let view = &mut app.piano;
         view.scroll = (view.scroll - delta.x / ppt).max(0.0);
-        view.top_key = top_row(view.top_key + delta.y / key_h);
+        if delta.y != 0.0 {
+            view.keyboard_range = None;
+        }
+        if view.keyboard_range.is_none() {
+            view.top_key = top_row(view.top_key + delta.y / free_h);
+        }
     }
 }
 
@@ -3913,6 +3960,40 @@ mod tests {
         click(&mut h, "piano.porta");
         let set = &h.state().session.view.piano;
         assert!(!set.slide && set.porta);
+    }
+
+    #[test]
+    fn fitting_a_keyboard_keeps_the_end_keys_aligned_with_their_notes() {
+        let mut h = harness();
+        for (start, key) in [(0, 82), (96, 108), (192, 21)] {
+            h.state_mut().exec("note.add", json!({"start": start, "key": key, "len": 48}));
+        }
+        h.run_steps(3);
+        h.state_mut().piano.selected = vec![0];
+        let original = notes(&h);
+        let before = (h.state().piano.top_key, h.state().session.view.piano.key_height);
+        let choose = |h: &mut Harness<'_, LoopcraftApp>, size: &str| {
+            click(h, "piano.view");
+            click(h, "piano.view.keyboard");
+            click(h, &format!("piano.view.keyboard.{size}"));
+        };
+        choose(&mut h, "88");
+        h.set_size(vec2(1024.0, 600.0));
+        h.run_steps(3);
+        let grid = rect_of(&h, "piano.grid");
+        let half_row = grid.height() / 88.0 / 2.0;
+        for (id, pitch, y) in [("piano.note1", 108, grid.top() + half_row), ("piano.note2", 21, grid.bottom() - half_row)] {
+            assert!(rect_of(&h, id).y_range().contains(y));
+            let at = pos2(rect_of(&h, "piano.keys").center().x, y);
+            hold_through(&mut h, &[at], Modifiers::NONE);
+            assert_eq!(h.state().piano.previewing.map(|(_, key)| key), Some(pitch));
+            release(&mut h, at, Modifiers::NONE);
+        }
+        choose(&mut h, "free");
+        assert!(rect_of(&h, "piano.note0").contains(cell(&h, 24.0, 82)));
+        assert_eq!((h.state().piano.top_key, h.state().session.view.piano.key_height), before);
+        assert_eq!(notes(&h), original);
+        assert_eq!(h.state().piano.selected, [0]);
     }
 
     #[test]
