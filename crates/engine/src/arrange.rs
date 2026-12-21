@@ -333,11 +333,13 @@ pub(crate) fn cut(project: &mut Project, i: usize, cuts: &[Tick]) -> Vec<usize> 
 /// so the level steps at the cut; give `AudioProps` a level to fade from if that is heard.
 pub(crate) fn piece(clip: &Clip, from: Tick, to: Tick) -> Option<Clip> {
     let (start, end) = (clip.start.max(from), clip.end().min(to));
+    let sliced = matches!(clip.source, ClipSource::Automation { .. }) && (start != clip.start || end != clip.end());
     let audio = AudioProps {
-        automation_trimmed: if matches!(clip.source, ClipSource::Automation { .. }) && (start != clip.start || end != clip.end()) {
-            Some(true)
+        automation_trimmed: if sliced { Some(true) } else { clip.audio.automation_trimmed },
+        automation_slice_end: if sliced && clip.audio.automation_trimmed == Some(false) && clip.offset == 0 {
+            Some(clip.len)
         } else {
-            clip.audio.automation_trimmed
+            clip.audio.automation_slice_end
         },
         fade_in: clip.audio.fade_in.saturating_sub(start - clip.start),
         fade_out: clip.audio.fade_out.saturating_sub(clip.end().saturating_sub(end)),

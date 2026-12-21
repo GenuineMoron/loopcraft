@@ -1076,6 +1076,30 @@ mod tests {
     }
 
     #[test]
+    fn a_slice_keeps_the_original_jump_and_a_manual_length_keeps_its_priority() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [760, 0.4], [768, 0.8]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "indexes": [0, 1], "mode": "hold"}));
+        run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 0.5], [384, 0.5]]}));
+        run(&mut s, "playlist.addClip", json!({"automation": 1, "start": 764}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        plays_level(&s, 765, 0.4);
+        plays_level(&s, 768, 0.5);
+        run(&mut s, "playlist.sliceClip", json!({"clip": 1, "tick": 776}));
+        let saved = serde_json::to_value(&*s.project).unwrap();
+        let reopened = Session::new(serde_json::from_value(saved).unwrap());
+        for song in [&s, &reopened] {
+            plays_level(song, 765, 0.4);
+            plays_level(song, 768, 0.5);
+            plays_level(song, 780, 0.5);
+        }
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "playlist.setClip", json!({"clip": 1, "len": 780}));
+        plays_level(&s, 770, 0.8);
+        run(&mut s, "playlist.sliceClip", json!({"clip": 1, "tick": 384}));
+        plays_level(&s, 770, 0.8);
+    }
+
+    #[test]
     fn slicing_before_or_inside_a_jump_keeps_the_handover() {
         let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [768, 0.8]]));
         run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));

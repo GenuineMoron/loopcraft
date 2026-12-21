@@ -299,25 +299,21 @@ impl AutomationClip {
     /// Where the extra step for a final jump begins in song time. It yields to
     /// other clips only beyond the placement's original one-bar minimum.
     pub fn tail_start(&self, project: &crate::Project, clip: &crate::Clip) -> Option<Tick> {
-        let end = clip.offset.saturating_add(clip.len);
-        if end <= self.end() || end - self.end() > crate::STEP {
+        // A manual trim never gets lower priority. A slice keeps the original
+        // source end so a nearby jump cannot be mistaken for the last one.
+        let end = if clip.audio.automation_trimmed == Some(false) && clip.offset == 0 { clip.len } else { clip.audio.automation_slice_end? };
+        let limit = clip.offset.saturating_add(clip.len);
+        if limit > end || self.end() >= end {
             return None;
         }
-        // A slice keeps source ticks. A tempo edit can put a new point inside
-        // the step without moving the jump that gave the step its precedence.
-        let from = end.saturating_sub(crate::STEP);
-        // Look only at distinct ticks in the last step, even on a dense curve.
-        let mut index = self.points.partition_point(|p| p.tick < from);
-        let jump = loop {
-            let tick = self.points.get(index)?.tick;
-            if self.jumps_at(tick) {
-                break tick;
-            }
-            index = self.points.partition_point(|p| p.tick <= tick);
-        };
+        // Tempo Lane can add points within the extra step. Its start stays put.
+        let jump = end.checked_sub(crate::STEP)?;
+        if !self.jumps_at(jump) {
+            return None;
+        }
         let origin = clip.start.saturating_sub(clip.offset);
         let tail = jump.max(project.bar_len_at(origin));
-        (tail < end).then(|| clip.start.saturating_add(tail.saturating_sub(clip.offset)))
+        (tail < limit).then(|| clip.start.saturating_add(tail.saturating_sub(clip.offset)))
     }
 
     /// A placement excludes its end tick. Give a level reached only at the last point
@@ -330,7 +326,7 @@ impl AutomationClip {
 
     fn jumps_at(&self, tick: Tick) -> bool {
         let after = self.points.partition_point(|p| p.tick <= tick);
-        let Some(last) = after.checked_sub(1).and_then(|i| self.points.get(i)) else { return false };
+        let Some(last) = after.checked_sub(1).and_then(|i| self.points.get(i)).filter(|p| p.tick == tick) else { return false };
         let first = self.points.partition_point(|p| p.tick < tick);
         let before = first.checked_sub(1).and_then(|i| self.points.get(i));
         let first_level = self.points.get(first).map_or(last.value, |p| p.value);

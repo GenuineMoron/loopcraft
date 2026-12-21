@@ -989,8 +989,8 @@ fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
         fits_track(&s.project, track, &clip.source)?;
     }
     // Compare a resize with the bounds it started from, including when it returns to that edge.
-    let original = drag_start(s, "playlist.setClip", p).clips.get(i).map(|c| (c.len, c.offset, c.audio.automation_trimmed));
-    let (original_len, original_offset, trimmed) = original.unwrap_or((clip.len, clip.offset, clip.audio.automation_trimmed));
+    let original = drag_start(s, "playlist.setClip", p).clips.get(i).map(|c| (c.len, c.offset, c.audio));
+    let (original_len, original_offset, audio) = original.unwrap_or((clip.len, clip.offset, clip.audio));
     clip.track = track;
     if let Some(v) = tick(p, "start") {
         clip.start = v;
@@ -1001,7 +1001,9 @@ fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(v) = tick(p, "len") {
         clip.len = v.max(1);
         if matches!(clip.source, ClipSource::Automation { .. }) {
-            clip.audio.automation_trimmed = if (clip.len, clip.offset) == (original_len, original_offset) { trimmed } else { Some(true) };
+            let restored = (clip.len, clip.offset) == (original_len, original_offset);
+            clip.audio.automation_trimmed = if restored { audio.automation_trimmed } else { Some(true) };
+            clip.audio.automation_slice_end = if restored { audio.automation_slice_end } else { None };
         }
     }
     if let Some(m) = flag(p, "muted") {

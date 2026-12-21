@@ -264,6 +264,10 @@ pub struct AudioProps {
     /// Whether this automation placement has its own length. Absent in older files and on other clip types.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automation_trimmed: Option<bool>,
+    /// Original source end of a sliced full-length automation clip. Its last
+    /// jump keeps the same playback priority across cuts and save/reopen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automation_slice_end: Option<Tick>,
 }
 
 impl Default for AudioProps {
@@ -282,6 +286,7 @@ impl Default for AudioProps {
             keep_length: false,
             frozen: 0,
             automation_trimmed: None,
+            automation_slice_end: None,
         }
     }
 }
