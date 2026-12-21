@@ -196,15 +196,6 @@ impl Desk {
         let covered = if app.desk.layout == Layout::Windows { docked.clone() } else { Vec::new() };
         app.desk.toggled = floating.into_iter().chain(covered).collect();
         follow_view(app, room);
-        let titles = titles(app);
-        // As in the original desk, a docked browser leaves at least half the workspace to the other panels.
-        let browser_limit = (!app.desk.is_floating(Panel::Browser)).then_some(room.width() * 0.5);
-        if app.desk.specs.titles != titles || app.desk.specs.browser_limit != browser_limit {
-            app.desk.specs.edit(|specs| {
-                specs.titles = titles;
-                specs.browser_limit = browser_limit;
-            });
-        }
         let before = states(&app.desk.workspace);
         let opened_before: Vec<Panel> = app.desk.workspace.layout().panels().into_iter().copied().collect();
         for panel in &opened {
@@ -220,6 +211,18 @@ impl Desk {
                 app.desk.raise = Some(panel);
             }
             app.desk.apply([Action::activate(panel)]);
+        }
+
+        let titles = titles(app);
+        // As in the original desk, a docked browser leaves at least half the workspace to the other panels.
+        let browser_limit = (!app.desk.is_floating(Panel::Browser)).then_some(room.width() * 0.5);
+        let compact = app.desk.compact_widths(ui, room.width());
+        if app.desk.specs.titles != titles || app.desk.specs.browser_limit != browser_limit || app.desk.specs.compact != compact {
+            app.desk.specs.edit(|specs| {
+                specs.titles = titles;
+                specs.browser_limit = browser_limit;
+                specs.compact = compact;
+            });
         }
 
         // The bodies read the desk as the pass began; the area writes its copy, which comes back after it. The spec
@@ -361,6 +364,45 @@ impl Desk {
     /// before the dock first shows.
     pub(crate) fn home(&self) -> Option<Rect> {
         self.room.map(|room| home_room(self, room))
+    }
+
+    /// Craft reserves the editors' minimums before sizing the browser dock. Its column still
+    /// draws at its own minimum, so a narrow web view must budget all columns together.
+    fn compact_widths(&self, ui: &Ui, width: f32) -> Vec<(Panel, f32)> {
+        let Some(Node::Split { axis: Axis::X, first, second, .. }) = self.workspace.layout().root.as_ref() else {
+            return Vec::new();
+        };
+        let env = Env::of(ui);
+        let gap = env.tokens.size.pane.gap;
+        let docked = |panel| self.is_open(panel) && !self.is_floating(panel);
+        if width >= browser::LEAST_WIDTH + LEFT_RESERVE + SIDE_LEAST + 2.0 * gap || !matches!(first.as_ref(), Node::Dock { .. }) || !docked(Panel::Browser) {
+            return Vec::new();
+        }
+        let split = matches!(second.as_ref(), Node::Split { axis: Axis::X, .. });
+        let available = (width - if split { 2.0 * gap } else { gap }).max(0.0);
+        let normal = if split {
+            LEFT_RESERVE + SIDE_LEAST
+        } else if docked(Panel::Playlist) || docked(Panel::PianoRoll) {
+            LEFT_RESERVE
+        } else {
+            SIDE_LEAST
+        };
+        if available >= browser::LEAST_WIDTH + normal {
+            return Vec::new();
+        }
+        let browser = (available * DOCK_SHARE).min(browser::LEAST_WIDTH);
+        let editors = available - browser;
+        // Keep the compact rack's filter, swing, length and graph on one line when possible.
+        let tools = 8.0 * env.tokens.size.control.md + env.tokens.space.gap.row;
+        let side = if split { (editors * SIDE_LEAST / normal).max(tools.min(editors - browser)).min(SIDE_LEAST) } else { editors.min(SIDE_LEAST) };
+        let main = if split { editors - side } else { editors.min(LEFT_RESERVE) };
+        let mut widths = vec![(Panel::Browser, browser)];
+        for panel in [Panel::Playlist, Panel::PianoRoll, Panel::Rack, Panel::Mixer] {
+            if docked(panel) {
+                widths.push((panel, if matches!(panel, Panel::Rack | Panel::Mixer) { side } else { main }));
+            }
+        }
+        widths
     }
 
     /// Whether `panel` is open, docked or floating.
@@ -869,17 +911,20 @@ struct Specs {
     titles: Vec<(Panel, String)>,
     /// Maximum browser width while docked.
     browser_limit: Option<f32>,
+    /// Only the currently docked panels in a workspace too narrow for their usual minimums.
+    compact: Vec<(Panel, f32)>,
 }
 
 impl PanelSpecs<Panel> for Specs {
     fn spec(&self, panel: &Panel) -> PanelSpec {
         let title = self.titles.iter().find(|(titled, _)| titled == panel).map_or_else(String::new, |(_, title)| title.clone());
+        let least = |normal| self.compact.iter().find(|(key, _)| key == panel).map_or(normal, |(_, width)| *width);
         match panel {
-            Panel::Browser => browser::spec(self.browser_limit),
-            Panel::Playlist => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(LEFT_RESERVE, 0.0))),
+            Panel::Browser => browser::spec(least(browser::LEAST_WIDTH), self.browser_limit),
+            Panel::Playlist => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(least(LEFT_RESERVE), 0.0))),
             // The roll's keys act from every control of its panel, the header's tools included (L-213).
-            Panel::PianoRoll => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(LEFT_RESERVE, 0.0))).command_scope(Some(piano::SCOPE)),
-            Panel::Rack | Panel::Mixer => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(SIDE_LEAST, 0.0))),
+            Panel::PianoRoll => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(least(LEFT_RESERVE), 0.0))).command_scope(Some(piano::SCOPE)),
+            Panel::Rack | Panel::Mixer => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(least(SIDE_LEAST), 0.0))),
             Panel::Plugin(_) => PanelSpec::new(title).float_fits_content(),
         }
     }
@@ -1065,6 +1110,28 @@ impl DockPanels<Panel> for Bodies<'_> {
     fn panel_key(&self, panel: &Panel) -> Option<Arc<str>> {
         Some(format!("panel.{}", key_id(*panel)).into())
     }
+}
+
+#[test]
+fn shrinking_the_desk_keeps_the_browser_clear_of_the_playlist() {
+    let mut demo = loopcraft_engine::Session::default();
+    demo.execute("file.openDemo", &serde_json::json!({})).unwrap();
+    crate::rig::tiled(&mut demo);
+    let mut desk = crate::rig::Rig::sized(demo, 1.0 / 60.0, vec2(1024.0, 600.0), 1.0, crate::LoopcraftApp::with_custom_chrome);
+    desk.run("view.browser", serde_json::json!({"open": true}));
+    desk.set_size(vec2(480.0, 320.0));
+    desk.frames(6);
+    let browser = desk.rect("panel.browser");
+    let playlist = desk.rect("panel.playlist");
+    let rack = desk.rect("panel.channelRack");
+    assert!(browser.is_positive() && playlist.is_positive() && rack.is_positive());
+    assert!(browser.right() <= playlist.left() && playlist.right() <= rack.left(), "{browser:?} {playlist:?} {rack:?}");
+    assert!(playlist.contains(desk.rect("panel.playlist.tab").center()));
+    assert!(playlist.contains(desk.rect("playlist.tool.draw").center()));
+    desk.set_size(vec2(1024.0, 600.0));
+    desk.frames(6);
+    assert!(desk.rect("panel.playlist").width() > playlist.width());
+    assert!(desk.rect("panel.browser").width() > browser.width());
 }
 
 #[test]

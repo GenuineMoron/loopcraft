@@ -98,7 +98,7 @@ pub(crate) struct About {
 pub(crate) const DIVIDER_KEY: &str = "dock.browser";
 
 /// The least width the browser's column narrows to.
-const LEAST_WIDTH: f32 = 150.0;
+pub(super) const LEAST_WIDTH: f32 = 150.0;
 
 /// The tabs in the order the tab row shows them: the tab, the name in its key, what assistive
 /// technology calls it, its glyph and its tooltip.
@@ -114,11 +114,11 @@ const TABS: [(Tab, &str, &str, Icon, &str); 5] = [
 const STAR: TrailingPart = TrailingPart::new(0);
 
 /// The browser's column can grow to half the workspace. A floating browser has no maximum.
-pub(crate) fn spec(limit: Option<f32>) -> PanelSpec {
+pub(crate) fn spec(least: f32, limit: Option<f32>) -> PanelSpec {
     // The centered dock header can put the title below the tools at the column's least width.
-    let min = vec2(LEAST_WIDTH, 0.0);
+    let min = vec2(least, 0.0);
     let limits = match limit {
-        Some(width) => SizeLimits::new(min, vec2(width.clamp(LEAST_WIDTH, SizeLimits::BOUND), SizeLimits::BOUND)),
+        Some(width) => SizeLimits::new(min, vec2(width.clamp(least, SizeLimits::BOUND), SizeLimits::BOUND)),
         None => SizeLimits::at_least(min),
     };
     PanelSpec::new("Browser").menu_at_start().limits(limits)
