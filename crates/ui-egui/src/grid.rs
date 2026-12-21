@@ -362,7 +362,7 @@ fn on_frame(rate: u32, seconds: f64) -> Tick {
 }
 
 /// The framework tick of whole project tick `t`, exact.
-fn at(t: u32) -> Tick {
+pub(crate) fn at(t: u32) -> Tick {
     Tick::from_units(i64::from(t), PER_SECOND)
 }
 

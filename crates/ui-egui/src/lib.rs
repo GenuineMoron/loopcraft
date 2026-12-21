@@ -1698,6 +1698,7 @@ impl LoopcraftApp {
         self.load_meter.sample(self.now, self.heard.load.average);
         let playing = self.heard.playing;
         self.transport = Transport { playing, tick: self.heard.tick };
+        self.piano.open_held &= playing;
         (self.lead, self.recording) = (self.heard.lead, self.session.live.armed);
         self.follow_mixer();
         self.meters.resize(self.heard.peaks.len(), [0.0; 2]);

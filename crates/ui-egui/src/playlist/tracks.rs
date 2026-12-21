@@ -158,7 +158,7 @@ pub(super) fn rows(project: &Project, armed: Option<usize>) -> TrackRows {
                     .clips
                     .iter()
                     .filter(|clip| on(clip.track) && !clip.frozen_original())
-                    .map(|clip| TimeRange::from_bounds(grid::tick(clip.start as f32), grid::tick(clip.end() as f32)))
+                    .map(|clip| TimeRange::from_bounds(grid::at(clip.start), grid::at(clip.end())))
                     .collect()
             } else {
                 Vec::new()

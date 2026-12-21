@@ -1577,6 +1577,8 @@ fn general_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     lamp_row(app, ui, "settings.general.welcome", "Welcome on start", "show_welcome", current, hint);
     let hint = "A double-click on a pattern opens the piano roll, even when the pattern is only steps (off: those open in the channel rack)";
     lamp_row(app, ui, "settings.general.alwaysPianoRoll", "Always open piano roll", "always_piano_roll", current, hint);
+    let hint = "Piano roll at clicked bar: double-click a pattern clip to open its piano roll at that bar (off: at the pattern's first bar)";
+    lamp_row(app, ui, "settings.general.pianoRollAtClick", "Piano roll at clicked bar", "piano_roll_at_click", current, hint);
     // Each lamp shows what applies: what is set, else what the system says.
     let applied = t::root_env(&app.session.prefs(), RootEnv::new()).resolved(ui.ctx());
     let hint = "High contrast: stronger lettering and outlines around every control, in the theme you use";
@@ -1626,6 +1628,19 @@ mod tests {
 
     use super::*;
     use crate::rig::{Rig, sandbox};
+
+    #[test]
+    fn clicked_bar_switch_announces_its_label_and_state() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::NodeT;
+
+        let mut rig = Rig::with(loopcraft_engine::Session::default(), 0.1);
+        rig.run("options.general", json!({}));
+        let toggled = |rig: &Rig| rig.h.get_by_role_and_label(Role::Switch, "Piano roll at clicked bar").accesskit_node().toggled();
+        assert_eq!(toggled(&rig), Some(false.into()));
+        rig.click("settings.general.pianoRollAtClick");
+        assert_eq!(toggled(&rig), Some(true.into()));
+    }
 
     const METRONOME_PICKER: &str = "settings.audio.metronomeTrack";
 

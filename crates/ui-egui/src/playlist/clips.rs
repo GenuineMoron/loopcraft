@@ -135,7 +135,7 @@ impl ClipLaneData<'_> {
                 Some(ClipInfo {
                     id: ClipId(shown.index as u64),
                     track: TrackId(self.track as u64),
-                    range: TimeRange::from_bounds(grid::tick(clip.start as f32), grid::tick(clip.end() as f32)),
+                    range: TimeRange::from_bounds(grid::at(clip.start), grid::at(clip.end())),
                     name: &shown.name,
                     enabled: shown.enabled,
                     // The whole sample under an audio clip: the lane's trim and slip stop at it.
@@ -343,7 +343,7 @@ pub(super) fn lane_data<'a>(session: &loopcraft_engine::Session, project: &'a Pr
 /// Where automation clip `clip` puts its curve's start on the lane's axis: the clip's start less
 /// its trim.
 fn curve_origin(clip: &Clip) -> Tick {
-    grid::tick(clip.start as f32 - clip.offset as f32)
+    grid::at(clip.start) - grid::at(clip.offset)
 }
 
 /// Runs the commands of track `track`'s row event on its clips. It applies only what this pass's
@@ -381,8 +381,13 @@ pub(super) fn events(
     }
     // The double click's second click may report a key added too: the click before it already added one, taken back here.
     let opened = event.open.and_then(on_track);
-    if let Some(clip) = opened {
-        open(app, project, clip);
+    if let Some(clip) = opened.and_then(|i| project.clips.get(i)) {
+        let pointer = ctx.input(|input| input.pointer.press_origin().or_else(|| input.pointer.interact_pos()));
+        let time = pointer.and_then(|pos| {
+            let row = rows.iter().find(|row| row.track.0 as usize == track)?;
+            Some(app.playlist.view.time_at(pos.x, row.lane_left))
+        });
+        open(app, project, clip, time);
     }
     let curve_opened = opened.is_some_and(|i| matches!(project.clips.get(i).map(|c| &c.source), Some(ClipSource::Automation { .. })));
     if let Some((LineOwner::Clip(id), edit)) = &event.line
@@ -640,10 +645,20 @@ fn handle(app: &mut LoopcraftApp, clip: usize, edit: &EditEvent<ClipHandleEdit>)
 /// A double click on clip `clip`: a pattern opens in its editor ([`super::open_pattern`]); a sound
 /// opens in the audio editor; a curve opens in the automation editor, and the point its first click
 /// added goes again.
-fn open(app: &mut LoopcraftApp, project: &Project, clip: usize) {
-    let Some(source) = project.clips.get(clip).map(|c| c.source.clone()) else { return };
-    match source {
-        ClipSource::Pattern { index } => super::open_pattern(app, project, index),
+fn open(app: &mut LoopcraftApp, project: &Project, clip: &Clip, time: Option<Tick>) {
+    match clip.source {
+        ClipSource::Pattern { index } => {
+            // The pattern starts before the visible clip when its left edge was trimmed.
+            let at = if loopcraft_engine::prefs::piano_roll_at_click() {
+                let within = time.map(grid::app_floor).unwrap_or(clip.start).saturating_sub(clip.start);
+                let source = clip.offset.saturating_add(within).min(loopcraft_project::MAX_TICK);
+                let bar = project.bar_ticks().max(1);
+                source / bar * bar
+            } else {
+                0
+            };
+            super::open_pattern(app, project, index, Some(at));
+        }
         ClipSource::Audio { channel } => {
             if let Some(at) = project.channels.iter().position(|ch| ch.id == channel) {
                 app.exec("audio.edit", json!({"channel": at}));

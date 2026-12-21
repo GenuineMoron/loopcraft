@@ -360,7 +360,7 @@ fn picker_rows(app: &mut LoopcraftApp, ui: &mut Ui, project: &std::sync::Arc<Pro
         app.exec("automation.remove", json!({"automation": i}));
     }
     if let Some(i) = opened {
-        super::open_pattern(app, project, i);
+        super::open_pattern(app, project, i, None);
     }
     if let Some(Source::Pattern(i)) = out.menu.as_ref().map(|request| request.key) {
         let key = format!("playlist.pattern{i}.menu");

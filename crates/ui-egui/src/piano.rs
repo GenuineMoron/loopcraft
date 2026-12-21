@@ -53,7 +53,7 @@ use loopcraft_engine::views::{Snap, Tool};
 use loopcraft_project::{MAX_TICK, Note, Project, STEP};
 use serde_json::{Value, json};
 
-use crate::grid::{self, MusicGrid};
+use crate::grid::{self, MusicGrid, at};
 use crate::pianotools::{self, PROPS, PROPS_MANY};
 use crate::{DragPayload, LoopcraftApp, export, gesture, glyphs, readout, widgets};
 
@@ -433,6 +433,10 @@ enum ViewPick {
 pub(crate) struct View {
     /// The time axis the roll sits on: its zoom and scroll.
     pub view: TimeView,
+    /// Source bar requested by a Playlist clip, consumed when the grid first draws.
+    pub open_at: Option<u32>,
+    /// That bar holds the view against playback follow until the transport stops, open or not.
+    pub open_held: bool,
     /// The top row when scrolling freely, retained while fitting a keyboard.
     pub top_key: f32,
     /// Length given to new notes: the last length drawn or resized to, or the grid cell picked since.
@@ -506,6 +510,8 @@ impl Default for View {
     fn default() -> Self {
         View {
             view: TimeView { start: at(0), points_per_second: f64::from(POINTS_PER_TICK) / at(1).seconds() },
+            open_at: None,
+            open_held: false,
             top_key: 84.0,
             note_len: STEP * 2,
             grid_len: (Snap::Auto, STEP),
@@ -592,11 +598,6 @@ impl View {
         self.selected = notes;
         self.held.keep(project);
     }
-}
-
-/// The framework time of tick `t`.
-fn at(t: u32) -> Tick {
-    grid::tick(t as f32)
 }
 
 /// The tick of framework time `t`, held to the ticks a note can have.
@@ -1414,7 +1415,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     // The pitch grid uses the full span. Only the ruler takes the last included tick as Out.
     let time_selection = set.range.map(|(from, to)| TimeRange::from_bounds(at(from), at(to)));
     let in_out = time_selection.map_or((None, None), |span| (Some(span.start), Some(span.end() - at(1))));
-    let pinned = app.input_batched()
+    if let Some(source) = app.piano.open_at.take() {
+        app.piano.view.start = at(source);
+        app.piano.open_held = app.transport.playing;
+    }
+    let pinned = app.piano.open_held
+        || app.input_batched()
         || app.piano.placed.is_some()
         || app.piano.sweep.pins_view(ui)
         || app.piano.lane_sweep.pins_view(ui)
@@ -1453,7 +1459,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let View { view, top_key, cursor, anchor, .. } = &mut app.piano;
     let body = crate::widgets::built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
         // The roll paints its own pitch rows and divisions starting after the key gutter.
-        let timeline = TimelineView::new("Piano roll", Bind::bound(&mut *view), grid::format(), end)
+        // A clip may start far past the pattern's notes. Give the timeline just enough extra
+        // room to keep that view, without moving the pattern end flag or extending the pattern.
+        let extent = end.max(view.time_at(ui.available_width(), 0.0) - craft::timeline::time::VIEW_EXTENT_PAST_END);
+        let timeline = TimelineView::new("Piano roll", Bind::bound(&mut *view), grid::format(), extent)
             .automation_key("piano.timeline")
             .tooltip("Piano roll: drag the bottom scrollbar to move through the pattern")
             .plain()
@@ -1507,6 +1516,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
                 .grid_cursor(crate::glyphs::tool_cursor(set.tool))
                 .key_height(set.key_height)
                 .fit_keyboard(fitted.is_some())
+                // Pattern grids use the base meter and a single snap step at the current zoom.
+                .uniform_cells(true)
                 .snap(&targets)
                 .levels(levels.clone())
                 .cursor(Bind::bound(&mut *cursor))
@@ -1940,6 +1951,28 @@ mod tests {
         rig.click_at(pos2(stem, rail.center().y), json!({}));
         assert!(rig.app().piano.scroll() > start);
         assert_eq!(notes(&rig), before);
+    }
+
+    #[test]
+    fn clicked_bar_holds_against_playback_follow_until_the_next_run() {
+        let mut rig = rig();
+        let app = rig.h.state_mut();
+        app.session.record.auto_scroll = true;
+        app.session.song_mode = false;
+        app.exec("transport.play", json!({}));
+        let fifth = app.session.project.bar_ticks() * 4;
+        app.piano.open_at = Some(fifth);
+        for _ in 0..10 {
+            rig.h.state_mut().session.with_renderer(|r| (0..4).for_each(|_| r.render(&mut [0.0; 1024])));
+            rig.frames(1);
+            assert_eq!(rig.app().piano.scroll(), fifth as f32);
+        }
+        // Played again, the view follows the playhead once more.
+        rig.h.state_mut().exec("transport.stop", json!({}));
+        rig.frames(1);
+        rig.h.state_mut().exec("transport.play", json!({}));
+        rig.frames(1);
+        assert!(rig.app().piano.scroll() < fifth as f32);
     }
 
     #[test]

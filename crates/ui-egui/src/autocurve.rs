@@ -118,7 +118,7 @@ pub(crate) fn line(project: &Project, automation: usize, key: &str, origin: Tick
         .filter_map(|(segment, pair)| {
             let (a, b) = (pair.first()?, pair.get(1)?);
             // A stretch that holds has nothing to bend.
-            (a.mode != CurveMode::Hold).then(|| {
+            (!a.mode.held()).then(|| {
                 let at = grid::tick((a.tick as f32 + b.tick as f32) / 2.0) + origin;
                 ValueBend::new(segment, at, a.value + (b.value - a.value) * a.shape(0.5))
             })
@@ -147,12 +147,19 @@ fn sampled(auto: &AutomationClip, tempo: f32, origin: Tick) -> (Vec<(Tick, f32)>
         let (Some(a), Some(b)) = (pair.first(), pair.get(1)) else {
             continue;
         };
-        let span = b.tick.saturating_sub(a.tick) as f32;
-        let samples = sample_count(span);
-        // The stretch's end is the next stretch's start: it is sampled there, or as the last point below.
-        for n in 0..samples {
-            let part = n as f32 / samples as f32;
-            push(f64::from(a.tick) + f64::from(span * part), a.value + (b.value - a.value) * a.shape(part));
+        let start = f64::from(a.tick);
+        let span = b.tick.saturating_sub(a.tick);
+        let samples = sample_count(span as f32);
+        // Both sides of a reversed hold start at the same tick. Without the second vertex
+        // the framework would join the points with a ramp as wide as the sampling interval.
+        push(start, a.value);
+        if a.mode == CurveMode::ReversedHold && span > 0 {
+            push(start, b.value);
+        }
+        // The next stretch or the final point supplies the endpoint.
+        for n in 1..samples {
+            let tick = start + f64::from(span) * f64::from(n) / f64::from(samples);
+            push(tick, a.level_at(b, tick));
         }
     }
     if let Some(last) = auto.points.last() {
@@ -450,6 +457,19 @@ pub fn point_menu(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, automation: u
 mod tests {
     use super::*;
     use loopcraft_project::{Lfo, LfoShape};
+
+    #[test]
+    fn reversed_hold_draws_a_vertical_jump_at_the_point() {
+        let a = AutoPoint { mode: CurveMode::ReversedHold, ..AutoPoint::at(12, 0.9) };
+        let b = AutoPoint::at(24, 0.1);
+        let auto = AutomationClip { points: vec![a, b], ..AutomationClip::default() };
+        let project = Project { automation: vec![auto], ..Project::default() };
+        let origin = grid::tick(5.0);
+        let at = origin + grid::tick(a.tick as f32);
+        let curve = line(&project, 0, "curve", origin);
+        assert!(curve.trace.windows(2).any(|pair| pair == [(at, a.value), (at, b.value)]));
+        assert!(curve.bends.is_empty());
+    }
 
     #[test]
     fn the_editor_holds_the_drawn_level_and_keeps_the_lfo_running_after_the_last_point() {
