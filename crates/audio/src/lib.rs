@@ -1405,7 +1405,7 @@ impl Renderer {
     fn act(&mut self, at: f64, marker: Option<usize>) {
         let Some((i, kind, to)) = marker.and_then(|i| self.project.markers.get(i).map(|m| (i, m.kind, f64::from(m.to)))) else {
             if let Some((_, to)) = self.jump.take() {
-                self.land(to);
+                self.land(at, to);
             }
             return;
         };
@@ -1413,12 +1413,12 @@ impl Renderer {
             MarkerKind::Jump => {
                 self.jumped |= bit(i);
                 let line = self.project.jumps.next(&self.bars, at);
-                if line > at { self.jump = Some((line, to)) } else { self.land(to) }
+                if line > at { self.jump = Some((line, to)) } else { self.land(at, to) }
             }
             MarkerKind::Skip => {
                 let next = self.project.markers.iter().map(|m| f64::from(m.tick)).filter(|tick| *tick > at).reduce(f64::min);
                 if let Some(to) = next.or_else(|| self.end_tick()) {
-                    self.land(to);
+                    self.land(at, to);
                 }
             }
             MarkerKind::Pause => {
@@ -1435,10 +1435,17 @@ impl Renderer {
     }
 
     /// Playback goes on at `to`, the notes that sound playing on, as when it wraps.
-    fn land(&mut self, to: f64) {
-        // A forward jump keeps the pending notes and their remaining frame delays.
-        // Only a new pass needs to look back for starts before the landing.
-        self.seeked = to <= self.pos;
+    fn land(&mut self, at: f64, to: f64) {
+        self.seeked = to <= at;
+        // No frames elapse across a forward jump. A piece ending at the marker
+        // still hands its scheduled notes to the piece at the landing.
+        if !self.seeked {
+            for (_, span, _) in &mut self.carried {
+                if f64::from(span.end) >= at {
+                    span.end = span.end.max(to as Tick);
+                }
+            }
+        }
         self.refresh_audio = true;
         self.move_playhead(self.pos, to.max(0.0), false);
     }
