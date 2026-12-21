@@ -1117,11 +1117,10 @@ fn signature_time(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam("the selected bars reach beyond the timeline limit".into()));
     }
     let signature = |m: &Marker| m.kind == MarkerKind::Signature;
-    // A change at or after the selection's end is never lost to the rounding. It cannot be a bar
-    // line of the new signature there (rounding to the nearest one would have stopped on it).
-    if let Some(kept) = s.project.markers.iter().find(|m| signature(m) && m.tick > start && m.tick >= to && m.tick < end) {
-        return Err(Error::BadParam(format!("the change of signature at tick {} is on no bar line of {beats}/{unit}", kept.tick)));
-    }
+    // A change from the selection's end to the bar line it rounds to is never lost, replaced or
+    // moved by the rounding of either end: the edit is refused instead.
+    let kept: Vec<_> =
+        s.project.markers.iter().filter(|m| signature(m) && (to..=end.max(to)).contains(&m.tick)).map(|m| (m.tick, m.numerator, m.denominator)).collect();
     let project = s.edit();
     project.markers.retain(|m| !signature(m) || m.tick < start || m.tick >= end);
     // A change of signature at the end is in force after the range already.
@@ -1136,6 +1135,9 @@ fn signature_time(s: &mut Session, p: &Value) -> Result<Value> {
     project.settle_signatures();
     if project.markers.len() < marker_count {
         return Err(Error::BadParam("the selected signature would merge later signature changes onto one bar line".into()));
+    }
+    if let Some(lost) = kept.iter().find(|k| !project.markers.iter().any(|m| signature(m) && (m.tick, m.numerator, m.denominator) == **k)) {
+        return Err(Error::BadParam(format!("the change of signature at tick {} is on no bar line of {beats}/{unit} there", lost.0)));
     }
     Ok(json!({"start": start, "end": end, "numerator": beats, "denominator": unit}))
 }
@@ -2762,12 +2764,16 @@ mod tests {
         assert!(matches!(s.execute("playlist.timeSignature", &json!({"start": 1056, "end": 1920, "name": "4/4"})), Err(Error::BadParam(_))));
         assert_eq!(s.project, original);
 
-        // A change at the selection's end is not swallowed by rounding the end to a bar of 5/4.
-        let mut s = Session::default();
-        run(&mut s, "marker.signature", json!({"tick": 384, "name": "3/4"}));
-        let original = s.project.clone();
-        assert!(matches!(s.execute("playlist.timeSignature", &json!({"start": 0, "end": 384, "name": "5/4"})), Err(Error::BadParam(_))));
-        assert_eq!(s.project, original);
+        // A change at the selection's end is not swallowed by rounding the end on to a bar of 5/4,
+        // replaced by rounding the start onto it, or moved by rounding the end back to a bar of 7/4.
+        for (at, start, end, name) in [(384, 0, 384, "5/4"), (384, 288, 384, "5/4"), (768, 0, 768, "7/4")] {
+            let mut s = Session::default();
+            run(&mut s, "marker.signature", json!({"tick": at, "name": "3/4"}));
+            let original = s.project.clone();
+            let applied = s.execute("playlist.timeSignature", &json!({"start": start, "end": end, "name": name}));
+            assert!(matches!(applied, Err(Error::BadParam(_))), "{start}–{end} in {name}");
+            assert_eq!(s.project, original);
+        }
 
         let mut s = Session::default();
         let original = s.project.clone();
