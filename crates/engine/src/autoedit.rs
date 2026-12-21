@@ -975,6 +975,28 @@ mod tests {
     }
 
     #[test]
+    fn a_point_pasted_after_hold_plays_in_the_song() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.8], [768, 0.2]]));
+        s.view.automation.slide = false;
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 1200, "len": 512}));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 1, "mode": "hold"}));
+        run(&mut s, "automation.copyPoints", json!({"automation": 0, "index": 0}));
+        run(&mut s, "automation.pastePoints", json!({"automation": 0}));
+        assert_eq!(s.project.clips[0].len, 768 + 2 * STEP);
+        assert_eq!(s.project.clips[1].len, 512);
+        let tick = f64::from(768 + STEP);
+        s.with_renderer(|r| {
+            r.mode = loopcraft_audio::PlayMode::Song;
+            r.seek(tick);
+            r.play();
+            r.render(&mut [0.0; 128]);
+            let bpm = (r.pos_ticks() - tick) * f64::from(r.sample_rate()) * 60.0 / (64.0 * f64::from(loopcraft_project::PPQ));
+            assert!(close(bpm as f32, Target::tempo(0.8)), "played at {bpm} BPM");
+        });
+    }
+
+    #[test]
     fn sliding_resizes_full_length_placements_and_undo_restores_them() {
         let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [384, 0.5], [768, 0.9]]));
         for start in [0, 960, 1920] {

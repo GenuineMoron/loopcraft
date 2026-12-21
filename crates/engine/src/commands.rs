@@ -1619,10 +1619,17 @@ impl AutomationSpan {
 
     pub(crate) fn resize_placements(self, project: &mut Project) {
         let Self { start, index, end: old_end } = self;
-        let Some(end) = project.automation.get(index).map(AutomationClip::end) else { return };
+        let Some(curve) = project.automation.get(index) else { return };
+        let end = curve.end();
         if end == old_end {
             return;
         }
+        // A clip stops before its end tick. After Hold the new level first sounds at the
+        // last point itself, so give it a step (the same spacing Paste uses).
+        let length = match curve.points.as_slice() {
+            [.., held, last] if held.mode == loopcraft_project::CurveMode::Hold && held.value != last.value => end.saturating_add(STEP).min(MAX_TICK),
+            _ => end,
+        };
         let source = ClipSource::Automation { index };
         let at_start = start.automation.get(index).is_some_and(|curve| curve.end() == end);
         let playlists = std::iter::once((&start.markers, &start.clips)).chain(start.arrangements.iter().map(|a| (&a.markers, &a.clips)));
@@ -1630,7 +1637,7 @@ impl AutomationSpan {
             let bars = start.bars_for(markers);
             for (was, clip) in original.iter().zip(clips) {
                 if clip.source == source && clip.offset == 0 && clip.audio.automation_trimmed == Some(false) {
-                    clip.len = if at_start { was.len } else { end.max(bars.at(clip.start).len) };
+                    clip.len = if at_start { was.len } else { length.max(bars.at(clip.start).len) };
                 }
             }
         }
