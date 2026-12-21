@@ -2546,6 +2546,8 @@ mod tests {
             assert!(refused.is_err_and(|e| e.to_string().contains("cannot run a grid command")), "{keys}");
             assert_eq!(prefs::shortcut_of(QUANTIZE), "Q", "{keys} leaves the binding as it was");
         }
+        rig.run("options.set", json!({"shortcuts": {(QUANTIZE): "Tab"}}));
+        assert_eq!(prefs::shortcut_of(QUANTIZE), "", "the settings API cannot bind Tab either");
         rig.h.get_by_label_contains("Playlist,").focus();
         rig.frames(3);
         rig.h.state_mut().playlist.selected = vec![0, 1];
