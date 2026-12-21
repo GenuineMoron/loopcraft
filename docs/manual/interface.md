@@ -13,8 +13,9 @@ Top row:
   names the project.
 - **PAT / SONG**: what Play plays, the selected pattern or the playlist (<kbd>L</kbd>).
 - **Play**, **Stop**, **Record**. <kbd>Space</kbd> plays and stops.
-- **Tempo**: drag up or down. Right-click for **Tap tempo**, **Create automation clip** and
-  **Link to controller…**.
+- **Tempo**: drag up or down, or scroll the mouse wheel (1 BPM per step; hold <kbd>Shift</kbd> for
+  0.1 BPM). Right-click for **Tap tempo**, **Presets** (70–220 BPM), **Halve tempo**,
+  **Double tempo**, **Create automation clip** and **Link to controller…**.
 - **Metronome** (<kbd>Ctrl</kbd>+<kbd>M</kbd>), **Start on input**, **Recording precount**,
   **Blend recorded notes** and **Loop record** (lit means on), then **Stop sound**
   (<kbd>Ctrl</kbd>+<kbd>H</kbd>), which silences everything that is ringing.

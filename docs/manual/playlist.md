@@ -185,7 +185,8 @@ in of the second to the length of the overlap. The two fades show as an X over t
 
 - A clip's **stretch** makes it longer or shorter at the same pitch. The stretched audio is made in
   the background the first time; until it is ready the clip plays unstretched. The quality is the
-  sampler's **Stretch quality** (Tonal or Rhythmic).
+  sampler's **Stretch quality** (Tonal or Rhythmic). Turn on **Resample** to link pitch and speed
+  instead, playing the sample directly without time-stretching.
 - A clip's **pitch** on an unstretched clip plays the sample faster or slower, so what the clip
   plays gets shorter or longer. On a stretched clip the pitch changes and the length stays. To
   repitch without changing the length at a stretch of 1, switch on **Keep length** in Pitch and

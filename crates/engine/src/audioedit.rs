@@ -1366,6 +1366,14 @@ mod tests {
         assert_eq!((reset_start + reset_len, audio.resample), (end, false));
         assert_eq!(s.inspect()["project"]["clips"][0]["curve_out"], "sCurve");
         assert!(s.execute("playlist.clipProps", &json!({"clip": 0, "curve_in": "bent"})).is_err());
+        // Left-edge stretch clamps at tick 0 and scales stretch, offset, and fades to the clamped length.
+        s.execute("playlist.setClip", &json!({"clip": 0, "start": 20, "offset": 10})).unwrap();
+        s.execute("playlist.clipProps", &json!({"clip": 0, "fade_in": 10})).unwrap();
+        let out = s.execute("playlist.clipProps", &json!({"clip": 0, "len": 150, "anchor_end": true})).unwrap();
+        let clip = &s.project.clips[0];
+        assert_eq!((clip.start, clip.len, clip.offset, clip.audio.fade_in), (0, 120, 12, 12));
+        assert_eq!((&out["start"], &out["len"]), (&json!(0), &json!(120)));
+        assert!((clip.audio.stretch - 1.2).abs() < 1e-4, "stretch should match clamped length: {}", clip.audio.stretch);
     }
 
     #[test]

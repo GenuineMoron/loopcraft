@@ -2512,7 +2512,7 @@ impl LoopcraftApp {
                             egui::Event::MouseWheel { delta, modifiers, .. } => {
                                 let shift = modifiers.shift;
                                 let d = if shift && delta.y == 0.0 { delta.x } else { delta.y };
-                                (d != 0.0).then(|| d.signum() * if shift { 0.1 } else { 1.0 })
+                                (d != 0.0).then(|| d.signum() * d.abs().round().max(1.0) * if shift { 0.1 } else { 1.0 })
                             }
                             _ => None,
                         })

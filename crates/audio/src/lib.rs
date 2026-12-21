@@ -1806,7 +1806,7 @@ impl Renderer {
                         v.play_copy(copy, secs);
                     }
                     if let Some(v) = voice.as_deref_mut().filter(|_| resampled) {
-                        v.tune((props.speed().log2() * 12.0) as f32);
+                        v.tune((props.speed().log2() * 12.0) as f32 + props.transpose + props.fine / 100.0);
                     } else if let Some(v) = voice.as_deref_mut().filter(|_| repitched) {
                         v.tune(props.transpose + props.fine / 100.0);
                     }
