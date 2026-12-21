@@ -38,10 +38,19 @@ pub struct Picked {
     /// The point (automation clip, index) the open point menu is for.
     pub menu: Option<(usize, usize)>,
     /// The point the last click added: a double-click opens the editor and takes it back.
-    pub added: Option<(usize, usize)>,
+    pub added: Option<AddedPoint>,
     /// The point of the automation editor's clip its open point menu is for: the editor's own, so a playlist clip of
     /// the same curve opens no menu with it.
     pub point: Option<usize>,
+}
+
+/// The first click can resize the clip under the pointer. Keep its original
+/// bounds until the second click, and only cancel this particular edit.
+pub struct AddedPoint {
+    pub clip: usize,
+    pub rect: egui::Rect,
+    pub revision: u64,
+    pub drag: String,
 }
 
 /// An automation clip's curve as data: the owned points and keys, the trace sampled from the curve the clip draws (and,
@@ -171,23 +180,33 @@ struct Target<'a> {
 }
 
 /// Runs the automation commands for one edit of a playlist lane's line of automation clip `automation`, whose curve
-/// starts `origin` ticks along the lane (`line`): [`apply_as`] for [`LineHost::Lane`].
-pub(crate) fn apply(app: &mut LoopcraftApp, automation: usize, edit: &EditEvent<ValueLineEdit>, key: &str, origin: Tick) {
-    apply_as(app, automation, edit, key, origin, LineHost::Lane);
+/// starts `origin` ticks along the lane (`line`). Returns the drag key to cancel if a click adds
+/// a point and the next click opens the editor.
+pub(crate) fn apply(app: &mut LoopcraftApp, automation: usize, edit: &EditEvent<ValueLineEdit>, key: &str, origin: Tick) -> Option<String> {
+    apply_as(app, automation, edit, key, origin, LineHost::Lane)
 }
 
 /// Runs the automation commands for one edit of the line of automation clip `automation` that `host` ran, its curve
 /// `origin` ticks along the host's axis, its undo merge key made of `key` and the edit's gesture (`gesture::steps`): a
 /// key's move, a bend, or a stroke of the pencil or the line tool.
-pub(crate) fn apply_as(app: &mut LoopcraftApp, automation: usize, edit: &EditEvent<ValueLineEdit>, key: &str, origin: Tick, host: LineHost<'_>) {
+pub(crate) fn apply_as(
+    app: &mut LoopcraftApp,
+    automation: usize,
+    edit: &EditEvent<ValueLineEdit>,
+    key: &str,
+    origin: Tick,
+    host: LineHost<'_>,
+) -> Option<String> {
     let mut events = EditEvents::new();
     events.push(edit.clone());
     let click = matches!(edit, EditEvent::Set { .. });
     let commit = matches!(edit, EditEvent::Commit { .. });
     let target = Target { automation, origin, host };
+    let mut added = None;
     for (step, drag) in gesture::steps(&events, key) {
-        run(app, target, &step, drag, click, commit);
+        added = run(app, target, &step, drag, click, commit);
     }
+    added
 }
 
 /// Straightens the stretch after point `segment` of automation clip `automation`: the menu of a bend handle.
@@ -203,9 +222,18 @@ pub(crate) fn merged(mut params: Value, drag: &Option<String>) -> Value {
     params
 }
 
+/// A playlist click is its own undo step. A second click can cancel it in full, including any
+/// placement lengths it changed. The editor adds a point without a pending double-click.
+fn add_point(app: &mut LoopcraftApp, target: Target<'_>, tick: u32, value: f32) -> Option<String> {
+    let drag = matches!(target.host, LineHost::Lane).then(|| format!("playlist.point#{}", app.session.revision));
+    let params = json!({"automation": target.automation, "tick": tick, "value": value});
+    app.exec("automation.point", merged(params, &drag))?;
+    drag
+}
+
 /// One step of a line edit as commands. `click` marks a one-step stroke (a click with no drag), `commit` the end of
 /// a gesture.
-fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: Option<String>, click: bool, commit: bool) {
+fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: Option<String>, click: bool, commit: bool) -> Option<String> {
     let Target { automation, origin, host } = target;
     let snap = app.session.view.automation.snap;
     let bar = app.session.project.bar_ticks().max(1);
@@ -218,9 +246,7 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
         ValueLineEdit::MoveKey { to, position, index, .. } => match host {
             // The point held goes under the pointer and the rest of the selection with it.
             LineHost::Editor { tool: Tool::Select, selected } if !(app.session.view.automation.slide && selected.len() == 1) => {
-                let Some(point) = selected.get(*index).and_then(|i| points.get(*i)) else {
-                    return;
-                };
+                let point = points.get(*selected.get(*index)?)?;
                 let (dtick, dvalue) = (i64::from(at(*to)) - i64::from(point.tick), position - point.value);
                 if (dtick, dvalue) != (0, 0.0) {
                     app.exec("automation.movePoints", merged(json!({"automation": automation, "dtick": dtick, "dvalue": dvalue}), &drag));
@@ -228,9 +254,7 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
             }
             // With Slide on, a lone point held moves as one point does, and automation.point takes the later ones along.
             LineHost::Editor { tool: Tool::Select, selected } => {
-                let Some(&point) = selected.get(*index) else {
-                    return;
-                };
+                let &point = selected.get(*index)?;
                 app.exec("automation.point", merged(json!({"automation": automation, "index": point, "tick": at(*to), "value": position}), &drag));
             }
             _ => {
@@ -239,9 +263,7 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
             }
         },
         ValueLineEdit::Bend { segment, position, .. } => {
-            let (Some(a), Some(b)) = (points.get(*segment), points.get(segment + 1)) else {
-                return;
-            };
+            let (a, b) = (points.get(*segment)?, points.get(segment + 1)?);
             let rise = b.value - a.value;
             // The tension that puts the middle of the stretch where the pointer is.
             let mid = if rise.abs() > 1e-3 { (position - a.value) / rise } else { 0.5 + (a.value - position) * SLIDER };
@@ -250,7 +272,7 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
         }
         // A key the line adds where it was clicked (the pencil's click on a clip's body or name band): a point there.
         ValueLineEdit::AddKey { at: added, position, .. } => {
-            app.exec("automation.point", json!({"automation": automation, "tick": at(*added), "value": position.clamp(0.0, 1.0)}));
+            return add_point(app, target, at(*added), position.clamp(0.0, 1.0));
         }
         // Delete on a focused key.
         ValueLineEdit::DeleteKey { at: gone, .. } => {
@@ -271,7 +293,7 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
             match placed.as_slice() {
                 [] => {}
                 // A click with no drag adds a point.
-                [(tick, level)] if click => drop(app.exec("automation.point", json!({"automation": automation, "tick": tick, "value": level}))),
+                [(tick, level)] if click => return add_point(app, target, *tick, *level),
                 // The line tool lays its line once, at the release, in place of what lay under it.
                 [first, .., last] if matches!(host, LineHost::Editor { tool: Tool::Line, .. }) => {
                     if commit && first.0 != last.0 {
@@ -309,6 +331,7 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
         }
         _ => {}
     }
+    None
 }
 
 /// The grid lines `step` ticks apart: the one at or before a tick, and the one after it.

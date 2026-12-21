@@ -766,6 +766,35 @@ fn a_tempo_map_of_a_dense_curve_is_made_in_a_moment() {
 }
 
 #[test]
+fn staging_updates_the_tempo_map_when_a_longer_bar_changes_the_overlap() {
+    use loopcraft_project::{AutoPoint, AutomationClip, CurveMode};
+    let mut p = Project::default();
+    let hold = AutoPoint { mode: CurveMode::Hold, ..AutoPoint::at(0, 0.2) };
+    for (start, len, points) in [(384, 384, vec![AutoPoint::at(0, 0.5)]), (0, 408, vec![hold, AutoPoint::at(384, 0.8)])] {
+        let index = p.automation.len();
+        p.automation.push(AutomationClip { target: Target::Tempo, points, ..AutomationClip::default() });
+        p.clips.push(Clip {
+            track: index,
+            start,
+            len,
+            offset: 0,
+            source: ClipSource::Automation { index },
+            muted: false,
+            group: 0,
+            audio: loopcraft_project::AudioProps { automation_trimmed: Some(false), automation_tail: (start == 0).then_some((384, 384)), ..Default::default() },
+        });
+    }
+    let bank = Arc::new(SampleBank::new());
+    let mut staged = Renderer::new(Arc::new(p.clone()), bank.clone(), 8000.0);
+    assert_eq!(tempo_at(&p, 384.0), Target::tempo(0.5));
+    p.beats_per_bar = 5;
+    assert_eq!(tempo_at(&p, 384.0), Target::tempo(0.8));
+    staged.set_project(Arc::new(p.clone()));
+    let fresh = Renderer::new(Arc::new(p.clone()), bank, 8000.0);
+    assert_eq!(staged.tempos.secs(&p, 408.0), fresh.tempos.secs(&p, 408.0));
+}
+
+#[test]
 fn staging_keeps_the_tempo_map_until_the_tempo_changes() {
     use loopcraft_project::{AutoPoint, AutomationClip, Clip};
     let mut p = project();

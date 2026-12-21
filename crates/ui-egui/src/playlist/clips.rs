@@ -285,7 +285,7 @@ fn curve_origin(clip: &Clip) -> Tick {
 ///   automation editor.
 /// - A context request on a clip (its secondary click or its menu key) opens the clip menu, on a
 ///   curve's point or bend the point menu.
-pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEvent, track: usize, shift: bool) {
+pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEvent, track: usize, shift: bool, rows: &[super::TimelineRow]) {
     clip_edits(app, &event.clip, shift);
     lay(app, event, track);
     let on_track = |id: ClipId| Some(id.0 as usize).filter(|i| project.clips.get(*i).is_some_and(|clip| clip.track == track));
@@ -314,10 +314,11 @@ pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEve
         if !(curve_opened && added.is_some()) {
             // A gesture's steps share its merge key; a lone `Set` is its own step.
             let key = edit.id().map(|id| gesture::drag_key("curve", id)).unwrap_or_default();
-            autocurve::apply(app, index, edit, &key, curve_origin(c));
-            app.curves.added = added.and_then(|at| {
-                let now = app.session.project.clone();
-                now.clips.get(clip).and_then(|c| point_at(&now, c, index, at)).map(|point| (index, point))
+            app.curves.added = autocurve::apply(app, index, edit, &key, curve_origin(c)).and_then(|drag| {
+                let row = rows.iter().find(|row| row.track.0 as usize == track)?;
+                let x = |tick: u32| row.lane_left + (tick as f32 - grid::app_tick(app.playlist.view.start)) * app.playlist.px_per_tick();
+                let rect = row.visible.intersect(row.rect.with_min_x(x(c.start)).with_max_x(x(c.end())));
+                Some(autocurve::AddedPoint { clip, rect, revision: app.session.revision, drag })
             });
         }
     } else if event.select.is_some() && opened.is_none() {
@@ -535,9 +536,6 @@ fn open(app: &mut LoopcraftApp, project: &Project, clip: usize) {
             }
         }
         ClipSource::Automation { index } => {
-            if let Some((automation, point)) = app.curves.added.take() {
-                app.exec("automation.removePoint", json!({"automation": automation, "index": point}));
-            }
             app.exec("automation.edit", json!({"automation": index}));
         }
     }

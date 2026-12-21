@@ -5,7 +5,7 @@ use egui::{Key, PointerButton, pos2};
 use loopcraft_project::Clip;
 
 pub(super) enum Drag {
-    Step { clip: usize, automation: usize, tick: f32, level: f32 },
+    Step { clip: usize, automation: usize, end: u32, tick: f32, level: f32 },
     Copy { clip: usize, grab: f32, origin: Pos2, unique: bool },
     Slip { clip: usize, offset: u32, grab: f32 },
 }
@@ -38,6 +38,25 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &Ui, project: &Project, rows: &[
         if tick - (lo as f32) < hi as f32 - tick { lo } else { hi }
     };
     app.playlist.span = (start.round() as u32, tick_of(grid.right()).round() as u32);
+    // The first click can shorten an automation placement out from under
+    // the pointer. Only the second click of that gesture may undo the edit.
+    if ui.input(|i| i.pointer.button_clicked(PointerButton::Primary))
+        && let Some(added) = app.curves.added.take()
+        && added.revision == app.session.revision
+        && !mods.command
+        && !mods.shift
+        && matches!(tool, Tool::Draw | Tool::Paint)
+        && ui.input(|i| i.pointer.button_double_clicked(PointerButton::Primary) || i.pointer.button_triple_clicked(PointerButton::Primary))
+        && let Some(at) = ui.input(|i| i.pointer.interact_pos())
+        && added.rect.contains(at)
+        && grid.contains(at)
+        && ui.ctx().layer_id_at(at) == Some(resp.layer_id)
+        && let Some(ClipSource::Automation { index }) = project.clips.get(added.clip).map(|clip| &clip.source)
+    {
+        app.exec("automation.point", json!({"cancel":true,"drag":added.drag}));
+        app.exec("automation.edit", json!({"automation":index}));
+        return true;
+    }
     let buttons: &[PointerButton] = if tool == Tool::Delete { &[PointerButton::Secondary, PointerButton::Primary] } else { &[PointerButton::Secondary] };
     for press in widgets::Sweep::presses_on(ui, &resp, buttons).into_iter().filter(|p| !p.modifiers.command && !p.modifiers.alt) {
         app.playlist.gesture = app.playlist.gesture.wrapping_add(1);
@@ -98,7 +117,7 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &Ui, project: &Project, rows: &[
                 app.playlist.held_drag = Some(Drag::Slip { clip, grab, offset: c.offset });
             } else if app.session.view.arrange.step_draw && !press.modifiers.command && press.at.y > rect.top() + 14. {
                 app.playlist.stroke = StepStroke::default();
-                app.playlist.held_drag = Some(Drag::Step { clip, automation: index, tick: grab, level: level_at(rect, press.at.y) });
+                app.playlist.held_drag = Some(Drag::Step { clip, automation: index, end: c.end(), tick: grab, level: level_at(rect, press.at.y) });
             }
         }
         app.playlist.gesture = app.playlist.gesture.wrapping_add(1);
@@ -197,19 +216,20 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &Ui, project: &Project, rows: &[
                 app.playlist.held_drag = Some(drag);
             }
         }
-        Drag::Step { clip, automation, tick, level } => {
+        Drag::Step { clip, automation, end, tick, level } => {
             let Some(c) = project.clips.get(clip) else {
                 return true;
             };
             let (to, now) = (tick_of(pos.x), level_at(clip_rect(c), pos.y));
+            // Drawing may resize the placement. Keep the bounds from the press for the whole stroke.
             let over = |x: f32| {
-                let x = x.clamp((c.start as f32 - 0.5).max(0.), c.end() as f32 + 0.5);
+                let x = x.clamp((c.start as f32 - 0.5).max(0.), end as f32 + 0.5);
                 (x, if to == tick { now } else { level + (now - level) * (x - tick) / (to - tick) })
             };
             let crossed = autocurve::crossings(over(tick), over(to), lines);
             let curve = app.session.project.automation.get(automation).map_or(&[][..], |auto| &auto.points);
             let (mut wrote, mut short) = (false, false);
-            for (line, at) in crossed.into_iter().filter(|(line, _)| (c.start..=c.end()).contains(line)) {
+            for (line, at) in crossed.into_iter().filter(|(line, _)| (c.start..=end).contains(line)) {
                 let fits = app.playlist.stroke.add(line.saturating_sub(c.start).saturating_add(c.offset), at, mods.shift, |a, b| autocurve::room(curve, a, b));
                 (wrote, short) = (wrote || fits, short || !fits);
             }
@@ -220,7 +240,7 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &Ui, project: &Project, rows: &[
                 autocurve::full(app);
             }
             if held {
-                app.playlist.held_drag = Some(Drag::Step { clip, automation, tick: to, level: now });
+                app.playlist.held_drag = Some(Drag::Step { clip, automation, end, tick: to, level: now });
             }
         }
     }

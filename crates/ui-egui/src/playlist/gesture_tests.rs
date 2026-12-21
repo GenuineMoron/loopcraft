@@ -177,6 +177,24 @@ fn shift_q_quantizes_from_the_focused_grid_with_the_pointer_elsewhere() {
 }
 
 #[test]
+fn a_cut_before_the_selected_pattern_keeps_delete_on_the_pattern() {
+    for (command, params) in [("playlist.sliceClip", json!({"clip": 0, "tick": 192})), ("playlist.insertSilence", json!({"start": 192, "end": 288}))] {
+        let mut session = Session::default();
+        session.execute("automation.add", &json!({"target": {"type": "tempo"}, "points": [[0, 0.2], [768, 0.8]]})).unwrap();
+        session.execute("playlist.addClip", &json!({"automation": 0, "start": 0})).unwrap();
+        session.execute("playlist.addClip", &json!({"track": 1, "start": 768})).unwrap();
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        let app = rig.h.state_mut();
+        app.playlist.selected = vec![1];
+        app.clip_command(command, params).unwrap();
+        assert_eq!(app.playlist.selected, [2]);
+        app.exec("playlist.removeClips", json!({"clips": app.playlist.selected})).unwrap();
+        assert_eq!(app.session.project.clips.len(), 2);
+        assert!(app.session.project.clips.iter().all(|clip| matches!(clip.source, ClipSource::Automation { .. })));
+    }
+}
+
+#[test]
 fn the_time_menu_inserts_time_whole_or_cut() {
     let mut session = Session::default();
     session.view.browser = false;
@@ -436,6 +454,17 @@ fn step_drawing_writes_a_point_on_each_crossed_grid_line() {
         rig.run("edit.undo", json!({}));
         assert_eq!(points(&rig), flat);
     }
+    // Move the last point left without shortening the placement, then cross
+    // three more beats in separate frames. The first resize must not stop the stroke.
+    rig.run("automation.point", json!({"automation": 0, "index": 1, "tick": 384, "value": 0.0, "slide": false}));
+    let full = rig.rect("playlist.clip.0");
+    let start = pos2(full.left() + 4.5 * beat, full.bottom() - 5.0);
+    rig.drag(start, start + vec2(3.0 * beat, -10.0));
+    assert_eq!(points(&rig).iter().map(|p| p.0).collect::<Vec<_>>(), [0, 384, 480, 576, 672]);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(clips(&rig), placed);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(points(&rig), flat);
     // With Shift each level holds until the next point, and jumps there.
     let held = stroke(&mut rig, true);
     assert_eq!(held.iter().map(|p| p.0).collect::<Vec<_>>(), [0, 192, 288, 288, 384, 384, 768], "{held:?}");

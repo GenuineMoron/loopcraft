@@ -377,10 +377,16 @@ impl LoopcraftApp {
     /// clips the command reports having made, else where it was.
     pub(crate) fn clip_command(&mut self, command: &str, params: Value) -> Option<Value> {
         let result = self.exec(command, params)?;
-        // New clips go to the end of the list, so the selected indexes still hold.
         self.playlist.held.keep(&self.session.project);
         if let Some(made) = result["clips"].as_array() {
             self.playlist.selected = made.iter().filter_map(Value::as_u64).map(|i| i as usize).collect();
+        } else if let Some(split) = result["splitAfter"].as_array() {
+            // Each new automation half shifts the clips after its original.
+            for index in &mut self.playlist.selected {
+                let before = split.partition_point(|i| i.as_u64().is_some_and(|at| at < *index as u64));
+                *index = index.saturating_add(before);
+            }
+            self.playlist.clip_menu = None;
         }
         Some(result)
     }
@@ -811,7 +817,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             matches!(event, CollectionEvent::Item(_, row) if matches!(row.context, Some((ContextTarget::Key { .. } | ContextTarget::Bend { .. }, _, _))))
         });
         let handled = pointers::apply(app, ui, &project, &rows, &out.response, on_curve);
-        lane_events(app, &project, &groups, out, mods.shift, handled);
+        lane_events(app, &project, &groups, &rows, out, mods.shift, handled);
     }
     if cursor_before != app.playlist.cursor {
         cursor_moved(app, &project, cursor_before, &*divisions, mods);
@@ -838,6 +844,7 @@ fn lane_events(
     app: &mut LoopcraftApp,
     project: &Project,
     groups: &[TrackGroup<'_>],
+    rows: &[TimelineRow],
     out: CollectionResponse<TrackId, craft::timeline::ui::stack::TrackEvent>,
     shift: bool,
     handled: bool,
@@ -854,7 +861,7 @@ fn lane_events(
                     let row = key.0 as usize;
                     tracks::events(app, project, &event, row);
                     if !handled {
-                        clips::events(app, project, &event, row, shift);
+                        clips::events(app, project, &event, row, shift, rows);
                     }
                 }
             },

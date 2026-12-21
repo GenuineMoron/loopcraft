@@ -263,7 +263,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
         app.exec("automation.edit", json!({"select": now}));
     }
     if let Some((_, edit)) = &events.line {
-        autocurve::apply_as(app, clip, edit, CURVE_DRAG, Tick::ZERO, LineHost::Editor { tool: state.tool, selected: &selected });
+        let _ = autocurve::apply_as(app, clip, edit, CURVE_DRAG, Tick::ZERO, LineHost::Editor { tool: state.tool, selected: &selected });
     }
     match events.context {
         Some((ContextTarget::Key { at, .. }, ..)) => app.curves.point = auto.points.iter().position(|point| grid::tick(point.tick as f32) == at),
@@ -795,6 +795,33 @@ mod tests {
     }
 
     #[test]
+    fn double_clicking_after_the_last_point_restores_the_whole_placement() {
+        let mut rig = Rig::paced(1.0 / 60.0);
+        rig.run("automation.point", json!({"automation": 0, "index": 2, "tick": 1536, "value": 0.4, "slide": true}));
+        rig.run("automation.point", json!({"automation": 0, "index": 2, "tick": 768, "value": 0.4, "slide": false}));
+        let before = rig.app().session.project.clone();
+        assert_eq!(before.clips[0].len, 1536);
+        let history = rig.app().session.history();
+        let clip = rig.rect("playlist.clip.0");
+        let at = pos2(clip.left() + clip.width() * 0.75, clip.bottom() - 6.0);
+        for first in [true, false] {
+            rig.h.event(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                rig.h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            }
+            rig.h.step();
+            if first {
+                assert_eq!(rig.ticks().len(), 4);
+                assert!(rig.app().session.project.clips[0].len < 1536);
+            }
+        }
+        rig.h.run_steps(3);
+        assert_eq!(rig.state().clip, Some(0));
+        assert_eq!(rig.app().session.project, before);
+        assert_eq!(rig.app().session.history(), history);
+    }
+
+    #[test]
     fn the_playlist_bends_curves_opens_point_menus_and_the_editor() {
         // At a screen's pace: a double-click is two clicks within a third of a second.
         let mut rig = Rig::paced(1.0 / 60.0);
@@ -824,6 +851,7 @@ mod tests {
         // A click on the clip adds a point; a double-click opens the editor instead, and leaves none behind.
         rig.click_at(empty, json!({}));
         assert_eq!(rig.ticks().len(), 3);
+        let history = rig.app().session.history();
         let other = clip.at(576.0, 0.9);
         for click in 0..2 {
             // Each event takes a frame: the clicks are a twentieth of a second apart.
@@ -836,6 +864,7 @@ mod tests {
         }
         rig.h.run_steps(3);
         assert_eq!((rig.ticks().len(), rig.state().clip), (3, Some(0)));
+        assert_eq!(rig.app().session.history(), history);
         assert!(rig.has("autoedit.curve"));
     }
     /// The pencil writes every grid line it crosses, however many in one move, and where it is;

@@ -3121,24 +3121,46 @@ pub(crate) fn sane_rate(rate: f32) -> f32 {
 }
 
 /// The tempo at song position `pos`: the stored one unless a tempo clip plays there.
-fn tempo_at(project: &Project, pos: f64) -> f32 {
+pub fn tempo_at(project: &Project, pos: f64) -> f32 {
     // (Only tempo curves are read: the others, however many points they have, cost nothing here.)
-    let automated = automation_of(project, pos, |target| *target == Target::Tempo).last();
-    sane_tempo(automated.map_or(project.tempo, |(_, value)| Target::tempo(value)))
+    sane_tempo(tempo_clip_at(project, pos).map_or(project.tempo, |(_, value)| Target::tempo(value)))
+}
+
+/// The placement controlling tempo and its level, in the same order as all automation.
+pub fn tempo_clip_at(project: &Project, pos: f64) -> Option<(&Clip, f32)> {
+    automation_clip_at(project, pos, &Target::Tempo)
+}
+
+/// The placement to write into when recording the parameter heard at this position.
+pub fn automation_clip_at<'a>(project: &'a Project, pos: f64, target: &Target) -> Option<(&'a Clip, f32)> {
+    automation_of(project, pos, |of| of == target).last().map(|(clip, _, value)| (clip, value))
 }
 
 /// The automation playing at song position `pos`: each target with its curve's value there.
 fn automation_at(project: &Project, pos: f64) -> impl Iterator<Item = (&Target, f32)> {
-    automation_of(project, pos, |_| true)
+    automation_of(project, pos, |_| true).map(|(_, target, value)| (target, value))
 }
 
 /// [`automation_at`], of the targets `of` takes (the others' curves are not read).
-fn automation_of(project: &Project, pos: f64, of: impl Fn(&Target) -> bool) -> impl Iterator<Item = (&Target, f32)> {
-    project.clips.iter().filter(|c| !c.muted && project.track_audible(c.track)).filter_map(move |clip| {
-        let ClipSource::Automation { index } = clip.source else { return None };
-        let (start, end) = (f64::from(clip.start), f64::from(clip.end()));
-        let auto = project.automation.get(index).filter(|auto| pos >= start && pos < end && of(&auto.target))?;
-        Some((&auto.target, auto.value_at(pos - start + f64::from(clip.offset), project.tempo)?))
+fn automation_of(project: &Project, pos: f64, of: impl Fn(&Target) -> bool + Copy) -> impl Iterator<Item = (&Clip, &Target, f32)> {
+    // The last write to a target wins. Play the extra step for a final jump first, so
+    // a clip taking over there wins in either list order. Muting or moving that clip
+    // reveals the jump again. Two linear passes need no scratch on the audio thread.
+    [true, false].into_iter().flat_map(move |tails| {
+        project.clips.iter().filter_map(move |clip| {
+            let ClipSource::Automation { index } = clip.source else { return None };
+            let start = f64::from(clip.start);
+            if clip.muted || pos < start || pos >= f64::from(clip.end()) {
+                return None;
+            }
+            let auto = project.automation.get(index).filter(|auto| of(&auto.target))?;
+            let local = pos - start + f64::from(clip.offset);
+            let tail = pos >= f64::from(clip.end().saturating_sub(STEP)) && clip.automation_tail_start(project).is_some_and(|at| pos >= f64::from(at));
+            if tails != tail || !project.track_audible(clip.track) {
+                return None;
+            }
+            Some((clip, &auto.target, auto.value_at(local, project.tempo)?))
+        })
     })
 }
 
@@ -3166,6 +3188,7 @@ fn tempo_edges(project: &Project) -> Vec<f64> {
         let Some(auto) = project.automation.get(index).filter(|auto| auto.target == Target::Tempo) else { continue };
         let (start, offset) = (f64::from(clip.start), f64::from(clip.offset));
         edges.extend([start, f64::from(clip.end())]);
+        edges.extend(clip.automation_tail_start(project).map(f64::from));
         edges.extend(auto.points.iter().map(|pt| start + f64::from(pt.tick) - offset));
         // A tempo curve that bends between its points (a shape, an LFO) is cut into steps, each close to a straight line.
         if !auto.straight() {
@@ -3204,12 +3227,13 @@ impl TempoMap {
     /// the same curves. (A clip's name, colour or group, and the rest of a project, however large,
     /// are not compared.)
     pub(crate) fn fits(was: &Project, now: &Project) -> bool {
-        type Timing<'a> = ((Tick, Tick, Tick, bool), Option<bool>, &'a [loopcraft_project::AutoPoint], &'a loopcraft_project::Lfo);
+        type Timing<'a> = ((Tick, Tick, Tick, bool, Option<Tick>), Option<bool>, &'a [loopcraft_project::AutoPoint], &'a loopcraft_project::Lfo);
         fn tempo_clips(p: &Project) -> impl Iterator<Item = Timing<'_>> {
             p.clips.iter().filter_map(move |clip| {
                 let ClipSource::Automation { index } = clip.source else { return None };
                 let auto = p.automation.get(index).filter(|auto| auto.target == Target::Tempo)?;
-                let placed = (clip.start, clip.len, clip.offset, clip.muted);
+                // A signature change can move or remove the handover inside the last step.
+                let placed = (clip.start, clip.len, clip.offset, clip.muted, clip.automation_tail_start(p));
                 Some((placed, p.tracks.get(clip.track).map(|_| !p.track_audible(clip.track)), auto.points.as_slice(), &auto.lfo))
             })
         }
