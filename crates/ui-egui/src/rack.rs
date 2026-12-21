@@ -6,8 +6,10 @@
 
 use std::sync::Arc;
 
-use craft::audio::ui::step_lane::{BeatGroups, StepCells, StepEdit, StepFace, StepLane, StepValue};
-use craft::behavior::{ColumnWidth, DragModifier, DragModifiers, DropOperation, EditEvents, IconId, NavShape, Proposal, Roving, Sense};
+use craft::audio::ui::step_lane::{BeatGroups, StepCells, StepEdit, StepFace, StepLane, StepLaneOutput, StepValue};
+use craft::behavior::{
+    CancelReason, ColumnWidth, DragModifier, DragModifiers, DropOperation, EditEvent, EditEvents, IconId, NavShape, Proposal, Roving, Sense,
+};
 use craft::theme::{Opacity, Rgba, Srgba, ensure_contrast, over, text_contrast_min};
 use craft::ui::buttons::{Button, ButtonOutput, IconButton, ToggleButton};
 use craft::ui::choice::{GroupStyle, Switch, SwitchLook};
@@ -27,7 +29,7 @@ use craft::ui::runtime::measure;
 use craft::ui::style::{DataColor, StyleCx, TypeRole};
 use craft::ui::text::{NumberFace, NumberField};
 use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize};
-use egui::{CornerRadius, Pos2, Rect, Response, Ui, pos2, vec2};
+use egui::{CornerRadius, PointerButton, Pos2, Rect, Response, Ui, pos2, vec2};
 use loopcraft_audio::channel::{MAX_EVENTS, Played, Tone, expand};
 use loopcraft_engine::{Session, prefs, steps};
 use loopcraft_project::{Channel, ClipSource, Note, PluginKind, Project, ROOT_KEY, STEP, drum_pads};
@@ -505,6 +507,86 @@ impl RackView {
     }
 }
 
+/// A Craft lane owns the press, including keyboard focus, cancellation and its undo key.
+/// Other lanes preview the same stroke. Commit those steps only on release so cancelling
+/// an erasure never has to reconstruct another channel's pitched or shifted notes.
+#[derive(Default)]
+pub(crate) struct StepStroke {
+    active: Option<Crossing>,
+}
+
+struct Crossing {
+    sweep: widgets::Sweep,
+    source: u32,
+    pattern: usize,
+    on: bool,
+    // Changed step bits by channel id, so moving a channel never retargets a stroke.
+    pending: std::collections::BTreeMap<u32, u64>,
+}
+
+impl StepStroke {
+    fn preview(&self, channel: u32, mask: u64) -> u64 {
+        let Some(stroke) = self.active.as_ref() else { return mask };
+        let Some(bits) = stroke.pending.get(&channel) else { return mask };
+        if stroke.on { mask | bits } else { mask & !bits }
+    }
+
+    fn follow(&mut self, ui: &Ui, view: &RackView, lanes: &[(u32, StepLaneOutput)], acts: &mut Vec<Act>) {
+        for (channel, lane) in lanes {
+            if let Some(EditEvent::Begin { id, .. }) = &lane.edit
+                && let Some(press) = widgets::Sweep::presses_on(ui, &lane.response, &[PointerButton::Primary, PointerButton::Secondary]).first().copied()
+                && let Some(i) = view.project.channels.iter().position(|ch| ch.id == *channel)
+            {
+                let mut sweep = widgets::Sweep::default();
+                sweep.press(ui, press, gesture::drag_key(&format!("rack.{i}.steps"), *id));
+                self.active =
+                    Some(Crossing { sweep, source: *channel, pattern: view.pattern, on: press.button == PointerButton::Primary, pending: Default::default() });
+            }
+        }
+        let Some(mut stroke) = self.active.take() else { return };
+        let Some((_, owner)) = lanes.iter().find(|(id, _)| *id == stroke.source) else { return };
+        // A drag beginning on an already lit step can change only the other rows.
+        // The lane reports Unchanged for its own row on that release.
+        if stroke.pattern != view.pattern || matches!(&owner.edit, Some(EditEvent::Cancel { reason, .. }) if *reason != CancelReason::Unchanged) {
+            return;
+        }
+        let (swept, ..) = stroke.sweep.take(ui, &owner.response, false);
+        for part in swept {
+            for (id, lane) in lanes.iter().filter(|(id, _)| *id != stroke.source) {
+                if !part.path.iter().any(|&(a, b)| Rect::from_two_pos(a, b).intersects(lane.response.interact_rect)) {
+                    continue;
+                }
+                let visible: Vec<_> = lane.places.iter().map(|(_, rect)| rect.intersect(lane.response.interact_rect)).collect();
+                for index in widgets::swept_over(ui.ctx(), lane.response.layer_id, &part.path, &visible) {
+                    if let Some(&(step, _)) = lane.places.get(index)
+                        && step < u64::BITS as usize
+                    {
+                        *stroke.pending.entry(*id).or_default() |= 1u64 << step;
+                    }
+                }
+            }
+            if part.finished() {
+                for &i in &view.rows {
+                    let Some(ch) = view.project.channels.get(i) else { continue };
+                    let Some(&bits) = stroke.pending.get(&ch.id) else { continue };
+                    let Some(mask) = step_mask(view.notes_of(ch.id)) else { continue };
+                    for step in 0..view.steps {
+                        let bit = 1u64 << step;
+                        if bits & bit != 0 && (mask & bit != 0) != stroke.on {
+                            acts.push(Act::Run("channel.step", json!({"channel": i, "step": step, "on": stroke.on, "drag": part.key})));
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        let button = if stroke.on { PointerButton::Primary } else { PointerButton::Secondary };
+        if !matches!(owner.edit, Some(EditEvent::Commit { .. } | EditEvent::Cancel { .. })) && ui.input(|input| input.pointer.button_down(button)) {
+            self.active = Some(stroke);
+        }
+    }
+}
+
 /// The rack's body: the rows, the graph editor when it is open, and the footer that adds a channel.
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let body = Stack::new().fill().show(ui, |ui, _| {
@@ -518,6 +600,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let rows = Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
             let mut acts = Vec::new();
             let mut graph_lead = ColumnWidth::Content;
+            let mut lanes = Vec::new();
             let grid = RackGrid::new().show(ui, |ui, _| {
                 let mut acts = Vec::new();
                 // Only the rows in sight are built and described: the first row measures the height every row has,
@@ -539,7 +622,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             |overrides| {
                                 overrides.values.set(DialSize::Icon);
                             },
-                            |ui| row(ui, &view, i, ch, &mut graph_lead),
+                            |ui| row(ui, &view, i, ch, &mut graph_lead, &app.rack_stroke, &mut lanes),
                         );
                         acts.extend(row_acts);
                         if row_height.is_none() {
@@ -551,20 +634,35 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 acts
             });
             acts.extend(grid.inner.into_iter().flatten());
+            if measure::effect(ui.ctx(), "rack::step_stroke") {
+                app.rack_stroke.follow(ui, &view, &lanes, &mut acts);
+            }
             if view.graph {
                 acts.extend(graph(ui, &view, graph_lead));
             }
-            acts
+            (acts, ui.cursor().top())
         });
-        let mut acts = rows.inner.unwrap_or_default();
-        acts.extend(footer(ui));
+        let tail = view.rows.last().map_or(0, |last| last + 1);
+        let (mut acts, bottom) = rows.inner.unwrap_or_default();
+        let mut blank = rows.output.rect.intersect(ui.clip_rect());
+        blank.min.y = blank.top().max(bottom);
+        acts.extend(RowDrop::append(tail, blank).offer(ui, &rows.output));
+        acts.extend(footer(ui, tail));
         acts
     });
     apply(app, ui, body.inner.unwrap_or_default());
 }
 
 /// One row of the rack: channel `i`'s controls, then its steps or its notes' miniature.
-fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut ColumnWidth) -> Vec<Act> {
+fn row(
+    ui: &mut Ui,
+    view: &RackView,
+    i: usize,
+    ch: &Channel,
+    graph_lead: &mut ColumnWidth,
+    stroke: &StepStroke,
+    lanes: &mut Vec<(u32, StepLaneOutput)>,
+) -> Vec<Act> {
     // To a screen reader a row is a group named by its channel, and its controls are named by what they are within it:
     // `Volume` in `Kick, channel 1`.
     let group = format!("{}, channel {}", ch.name, i + 1);
@@ -697,6 +795,7 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
             let notes = view.notes_of(ch.id);
             match step_mask(notes) {
                 Some(mask) => {
+                    let mask = stroke.preview(ch.id, mask);
                     let bools: Vec<bool> = (0..view.steps).map(|step| mask >> step & 1 == 1).collect();
                     // Unlabelled: its steps are "Step n" in the row's group.
                     let lane = StepLane::new("", StepCells::Toggles(&bools))
@@ -705,12 +804,15 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
                         .automation_key(format!("rack.{i}"))
                         .tooltip("Step: click or drag across to switch on, with the right button to switch off")
                         .show(ui);
-                    for (edit, key) in lane.edit.map(|edit| gesture::steps(&EditEvents::from(edit), &format!("rack.{i}.steps"))).unwrap_or_default() {
+                    for (edit, key) in lane.edit.clone().map(|edit| gesture::steps(&EditEvents::from(edit), &format!("rack.{i}.steps"))).unwrap_or_default() {
                         for (step, value) in edit.changed {
                             if let StepValue::On(on) = value {
                                 acts.push(Act::Run("channel.step", json!({"channel": i, "step": step, "on": on, "drag": key})));
                             }
                         }
+                    }
+                    if (stroke.active.is_some() || lane.edit.is_some()) && !measure::active(ui.ctx()) {
+                        lanes.push((ch.id, lane));
                     }
                 }
                 None => {
@@ -767,11 +869,8 @@ fn row(ui: &mut Ui, view: &RackView, i: usize, ch: &Channel, graph_lead: &mut Co
         // Each row takes half the gap on either side. Both halves insert at the same
         // boundary, while the middle that replaces an instrument stays the visible row's.
         let reach = rect.expand2(vec2(0.0, ROW_GAP.points(ui) / 2.0)).intersect(ui.clip_rect());
-        let target = RowDrop { rect, reach, channel: i, kind: ch.plugin.kind, next };
-        let (owner, zone) = (shown.output.id.with("drop"), DropZone::new(ui.layer_id(), reach));
-        let payload = drag::zone_target::<DragPayload, _>(ui, owner, zone, &target);
-        let moved = drag::zone_target::<RowMove, _>(ui, owner, zone, &target);
-        acts.extend(payload.or(moved).map(|dropped| Act::Run(dropped.command, dropped.params)));
+        let target = RowDrop { rect, reach, channel: i, kind: Some(ch.plugin.kind), next };
+        acts.extend(target.offer(ui, &shown.output));
     }
     acts
 }
@@ -976,7 +1075,7 @@ fn graph(ui: &mut Ui, view: &RackView, graph_lead: ColumnWidth) -> Vec<Act> {
 
 /// The footer: the button that adds a channel, with its menu of instruments, built in and installed
 /// (the menu scrolls when they are more than the window has room for).
-fn footer(ui: &mut Ui) -> Vec<Act> {
+fn footer(ui: &mut Ui, tail: usize) -> Vec<Act> {
     let add = Button::new("Add a channel")
         .icon(Icon::Plus.id())
         .tight()
@@ -993,7 +1092,10 @@ fn footer(ui: &mut Ui) -> Vec<Act> {
         }
         widgets::installed_instruments(ui, "rack.add.menu").map(|plugin| Act::Run("plugin.addInstalled", json!({"plugin": plugin}))).or(act)
     });
-    menu.inner.flatten().into_iter().collect()
+    // The tiled rack can fit the empty group to just this button. It is still
+    // a place to drop an instrument even when there is no visible row.
+    let inserted = RowDrop::append(tail, add.response.interact_rect).offer(ui, &add.response);
+    menu.inner.flatten().into_iter().chain(inserted).collect()
 }
 
 /// A row dragged by its channel button: the channel's index.
@@ -1018,13 +1120,29 @@ struct RowDrop {
     reach: Rect,
     /// The row's channel index and instrument.
     channel: usize,
-    kind: PluginKind,
+    kind: Option<PluginKind>,
     /// The channel index a row put on the line under this one takes: the next row's on show, or past this one's. With
     /// the group filter showing channels 0, 3 and 5, it is 3 under the first row and 6 under the last.
     next: usize,
 }
 
 impl RowDrop {
+    /// The blank space after the last shown channel is one insertion point,
+    /// including when a filter leaves no rows. It can never replace a sample.
+    fn append(index: usize, reach: Rect) -> Self {
+        Self { rect: reach, reach, channel: index, kind: None, next: index }
+    }
+
+    fn offer(&self, ui: &mut Ui, response: &Response) -> Option<Act> {
+        if !self.reach.is_positive() || !measure::effect(ui.ctx(), "rack::offer") {
+            return None;
+        }
+        let (owner, zone) = (response.id.with("drop"), DropZone::new(ui.layer_id(), self.reach));
+        let payload = drag::zone_target::<DragPayload, _>(ui, owner, zone, self);
+        let moved = drag::zone_target::<RowMove, _>(ui, owner, zone, self);
+        payload.or(moved).map(|dropped| Act::Run(dropped.command, dropped.params))
+    }
+
     /// How far down the row `y` is, 0 at its top and 1 at its bottom.
     fn along(&self, y: f32) -> f32 {
         (y - self.rect.top()) / self.rect.height().max(1.0)
@@ -1032,7 +1150,7 @@ impl RowDrop {
 
     /// The line nearest `y`: the channel index a row put there takes, and the line's height.
     fn line(&self, y: f32) -> (usize, f32) {
-        if self.along(y) < 0.5 { (self.channel, self.rect.top()) } else { (self.next, self.rect.bottom()) }
+        if self.kind.is_none() || self.along(y) < 0.5 { (self.channel, self.rect.top()) } else { (self.next, self.rect.bottom()) }
     }
 
     fn line_mark(&self, y: f32) -> DropMark {
@@ -1047,7 +1165,7 @@ impl DropTarget<DragPayload> for RowDrop {
     /// Onto the middle of a row that plays such a file, else on the nearer line as a new channel. Both numbers the
     /// payload gets are channel indices: with channels 0, 3 and 5 on show, the middle of the third row is channel 5.
     fn accept(&self, payload: &DragPayload, at: Pos2, _: DropOperation) -> Option<Dropped> {
-        let into = (0.25..0.75).contains(&self.along(at.y)) && payload.loads_into(self.kind);
+        let into = (0.25..0.75).contains(&self.along(at.y)) && self.kind.is_some_and(|kind| payload.loads_into(kind));
         let (index, y) = self.line(at.y);
         let (command, params) = payload.on_rack(into.then_some(self.channel), index)?;
         let mark = if into { DropMark::Into(self.rect.intersect(self.reach)) } else { self.line_mark(y) };
@@ -1163,6 +1281,51 @@ pub(crate) fn mini_notes(cx: &ContentPainterCx<'_>, rect: Rect, project: &Projec
 mod tests {
     use super::*;
     use crate::rig::Rig;
+
+    #[test]
+    fn a_step_sweep_brushes_other_rows_in_either_direction_in_one_undo_step() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let masks = |rig: &Rig| {
+            let project = &rig.app().session.project;
+            project.channels.iter().map(|ch| step_mask(project.patterns[0].notes.get(&ch.id).map_or(&[], Vec::as_slice)).unwrap()).collect::<Vec<_>>()
+        };
+        let initial = masks(&rig);
+        let sweep = |rig: &mut Rig, start: usize, end: usize, button: &str, samples: usize| {
+            let from = rig.rect(&format!("rack.{start}.step2")).center();
+            let to = rig.rect(&format!("rack.{end}.step2")).center();
+            rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [to.x, to.y], "steps": samples, "button": button}));
+        };
+        sweep(&mut rig, 0, 2, "primary", 8);
+        let painted = masks(&rig);
+        assert_eq!(painted, initial.iter().enumerate().map(|(i, mask)| if i < 3 { mask | 4 } else { *mask }).collect::<Vec<_>>());
+        rig.run("edit.undo", json!({}));
+        assert_eq!(masks(&rig), initial);
+        rig.run("edit.redo", json!({}));
+        assert_eq!(masks(&rig), painted);
+
+        sweep(&mut rig, 2, 0, "secondary", 1);
+        assert_eq!(masks(&rig), initial);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(masks(&rig), painted);
+
+        // The first step is already on. A cancelled stroke must leave the next
+        // rows alone, and a fresh one must still reach them.
+        rig.run("channel.step", json!({"channel": 1, "step": 2, "on": false}));
+        let before = masks(&rig);
+        let start = rig.rect("rack.0.step2").center();
+        let end = rig.rect("rack.2.step2").center();
+        rig.send("ui.pointer_down", json!({"x":start.x, "y":start.y}));
+        rig.send("ui.move", json!({"x":end.x, "y":end.y}));
+        rig.key("Escape");
+        rig.send("ui.pointer_up", json!({"x":end.x, "y":end.y}));
+        assert_eq!(masks(&rig), before);
+        sweep(&mut rig, 0, 2, "primary", 1);
+        assert_eq!(masks(&rig), painted);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(masks(&rig), before);
+    }
 
     #[test]
     fn routing_waits_for_a_whole_track_and_shift_slows_both_vertical_readouts() {
@@ -1385,6 +1548,14 @@ mod tests {
         assert!(drums < unsorted && unsorted < all, "only visible rows take space above the mixer");
         assert!((filter(&mut rig, json!({})) - all).abs() < 1.0, "clearing the filter restores the original split");
 
+        enlarge_rack(&mut rig);
+        let manual = rig.rect("mixer.0.select").top();
+        assert!(manual > all, "dragging the splitter made the rack taller");
+        assert!((filter(&mut rig, json!({"group": "Drums"})) - manual).abs() < 1.0, "filtering respects a manual resize");
+    }
+
+    fn enlarge_rack(rig: &mut Rig) {
+        let all = rig.rect("mixer.0.select").top();
         let tree = rig.tree();
         let footer = rig.rect("rack.add");
         let divider = tree
@@ -1401,9 +1572,31 @@ mod tests {
             .center();
         rig.drag(divider, divider + vec2(0.0, footer.height() * 2.0));
         rig.frames(3);
-        let manual = rig.rect("mixer.0.select").top();
-        assert!(manual > all, "dragging the splitter made the rack taller");
-        assert!((filter(&mut rig, json!({"group": "Drums"})) - manual).abs() < 1.0, "filtering respects a manual resize");
+    }
+
+    #[test]
+    fn a_browser_instrument_drops_into_an_empty_group_and_below_its_last_row() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        enlarge_rack(&mut rig);
+        rig.h.state_mut().browser.tab = crate::browser::Tab::Plugins;
+        let channels: Vec<_> = (0..rig.app().session.project.channels.len()).collect();
+        rig.run("channel.group", json!({"channels": channels, "group": "Drums"}));
+        rig.run("channel.filter", json!({"group": ""}));
+        rig.frames(3);
+        assert!(shown(&rig.app().session).is_empty());
+        let instrument = "browser.plugin.pluck";
+        let add = rig.rect("rack.add");
+        let blank = add.center() - vec2(0.0, add.height() * 2.0);
+        rig.drag(rig.rect(instrument).center(), blank);
+        assert_eq!(shown(&rig.app().session), [0]);
+        assert_eq!(rig.app().session.project.channels[0].plugin.kind, PluginKind::Pluck);
+        assert!(blank.y > rig.rect("rack.0.name").bottom());
+        rig.drag(rig.rect(instrument).center(), blank);
+        assert_eq!(shown(&rig.app().session), [0, 1]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(shown(&rig.app().session), [0]);
+        rig.drag(rig.rect(instrument).center(), rig.rect("rack.add").center());
+        assert_eq!(shown(&rig.app().session), [0, 1]);
     }
 
     #[test]

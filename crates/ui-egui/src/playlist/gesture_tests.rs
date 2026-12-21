@@ -482,3 +482,196 @@ fn step_drawing_writes_a_point_on_each_crossed_grid_line() {
     assert_eq!(points(&rig), held);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_delete_stroke_waits_for_motion_and_takes_two_clips_in_one_undo() {
+    let mut session = Session::default();
+    (session.view.browser, session.view.arrange.tool) = (false, Tool::Delete);
+    for start in [0, 384] {
+        session.execute("playlist.addClip", &json!({"track":0,"start":start,"len":384})).unwrap();
+    }
+    let mut rig = crate::rig::Rig::with(session, 1. / 60.);
+    let before = rig.app().session.project.clips.clone();
+    let from = rig.rect("playlist.clip.0").center();
+    let to = rig.rect("playlist.clip.1").center();
+    let button = |pressed| egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    rig.h.event(egui::Event::PointerMoved(from));
+    rig.h.event(button(true));
+    rig.frames(2);
+    assert_eq!(rig.app().session.project.clips, before);
+    rig.key("Escape");
+    rig.h.event(button(false));
+    rig.frames(3);
+    assert_eq!(rig.app().session.project.clips, before);
+
+    rig.drag(from, to);
+    assert!(rig.app().session.project.clips.is_empty());
+    rig.run("edit.undo", json!({}));
+    assert_eq!(rig.app().session.project.clips, before);
+
+    rig.click_at(from, json!({}));
+    assert_eq!(rig.app().session.project.clips, before[1..]);
+    rig.click("playlist.clip.0.menu");
+    assert!(rig.app().playlist.clip_menu.is_some());
+    assert_eq!(rig.app().session.project.clips, before[1..]);
+}
+
+#[test]
+fn a_slice_click_and_a_ctrl_click_each_cut_only_the_clip_under_the_pointer() {
+    use loopcraft_engine::views::Snap;
+    for (tool, ctrl) in [(Tool::Slice, false), (Tool::Draw, true), (Tool::Delete, true)] {
+        let mut session = Session::default();
+        (session.view.browser, session.view.snap, session.view.arrange.tool) = (false, Snap::Beat, tool);
+        for track in [0, 1] {
+            session.execute("playlist.addClip", &json!({"track":track,"start":0,"len":384})).unwrap();
+        }
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        let before = rig.app().session.project.clips.clone();
+        let clip = rig.rect("playlist.clip.0");
+        let x = clip.left() + 200.0 * rig.app().playlist.px_per_tick();
+        rig.click_at(pos2(x, clip.center().y), json!({"ctrl":ctrl}));
+        let clips = &rig.app().session.project.clips;
+        assert_eq!(clips.len(), 3, "{tool:?}: {}", rig.app().status);
+        assert_eq!((&clips[1], clips[0].len, clips[2].start, clips[2].offset), (&before[1], 192, 192, 192));
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.clips, before);
+    }
+}
+
+#[test]
+fn select_and_ctrl_drag_box_clips_on_multiple_rows_without_placing_or_erasing() {
+    for (tool, ctrl) in [(Tool::Select, false), (Tool::Draw, true), (Tool::Delete, true)] {
+        let mut session = Session::default();
+        (session.view.browser, session.view.arrange.tool) = (false, tool);
+        for track in 0..3 {
+            session.execute("playlist.addClip", &json!({"track":track,"start":384,"len":384})).unwrap();
+        }
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        let first = rig.rect("playlist.clip.0");
+        let second = rig.rect("playlist.clip.1");
+        let before = rig.app().session.project.clips.clone();
+        rig.h.state_mut().playlist.selected = vec![2];
+        rig.send("ui.drag", json!({"from":[first.left()-20.0,first.center().y],"to":[second.center().x,second.center().y],"ctrl":ctrl}));
+        assert_eq!(rig.app().playlist.selected, [0, 1], "{tool:?}");
+        assert_eq!(rig.app().session.project.clips, before);
+    }
+}
+
+#[test]
+fn a_clip_drag_can_change_tracks_and_time_in_one_step() {
+    let mut session = Session::default();
+    session.view.browser = false;
+    session.execute("playlist.addClip", &json!({"track":0,"start":384,"len":384})).unwrap();
+    let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+    let before = rig.app().session.project.clips.clone();
+    let from = rig.rect("playlist.clip.0").center();
+    let beat = rig.app().playlist.px_per_tick() * 96.0;
+    let y = rig.rect("playlist.track2.name").center().y;
+    rig.drag(from, pos2(from.x + beat, y));
+    let moved = &rig.app().session.project.clips[0];
+    assert_eq!((moved.track, moved.start), (2, before[0].start + 96));
+    rig.run("edit.undo", json!({}));
+    assert_eq!(rig.app().session.project.clips, before);
+}
+
+#[test]
+fn shift_drag_copies_audio_and_automation_without_moving_the_original() {
+    for audio in [true, false] {
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.view.arrange.tool = Tool::Select;
+        if audio {
+            let channel = session.execute("channel.add", &json!({"kind":"sampler"})).unwrap()["channel"].clone();
+            session.execute("playlist.addClip", &json!({"audio":channel,"start":0,"len":384})).unwrap();
+        } else {
+            session.execute("automation.add", &json!({"target":{"type":"insert-volume","insert":1},"place":true,"points":[[0,0.0],[384,1.0]]})).unwrap();
+        }
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        let before = rig.app().session.project.clips.clone();
+        let clip = rig.rect("playlist.clip.0");
+        let from = clip.center() + vec2(clip.width() * 0.2, 0.0);
+        let x = from.x + 384.0 * rig.app().playlist.px_per_tick();
+        rig.send("ui.drag", json!({"from":[from.x,from.y],"to":[x,from.y],"shift":true}));
+        let clips = &rig.app().session.project.clips;
+        assert_eq!(clips.len(), 2, "{}", rig.app().status);
+        assert_eq!(clips[0], before[0]);
+        assert_eq!(clips[1], loopcraft_project::Clip { start: before[0].start + 384, ..before[0].clone() });
+        assert_eq!(rig.app().playlist.selected, [1]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.clips, before);
+    }
+}
+
+#[test]
+fn clicking_a_pattern_takes_it_for_the_next_placement() {
+    for tool in [Tool::Draw, Tool::Paint] {
+        let mut session = Session::default();
+        (session.view.browser, session.view.arrange.tool) = (false, tool);
+        session.execute("playlist.addClip", &json!({"pattern":0,"start":0,"len":384})).unwrap();
+        session.execute("pattern.add", &json!({})).unwrap();
+        session.execute("pattern.select", &json!({"pattern":1})).unwrap();
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        let from = rig.rect("playlist.clip.0").center();
+        let beat = rig.app().playlist.px_per_tick() * 96.0;
+        rig.click_at(from, json!({}));
+        assert_eq!(rig.app().session.pattern, 0, "{tool:?}");
+        rig.click_at(from + vec2(beat * 5.0, 0.0), json!({}));
+        let clips = &rig.app().session.project.clips;
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[1].source, clips[0].source);
+    }
+}
+
+#[test]
+fn a_ctrl_press_reserves_its_click_but_never_moves_a_clip_on_drag() {
+    let ctrl = Modifiers { command: true, ctrl: true, ..Modifiers::NONE };
+    for (down, up, drag, cuts) in [(ctrl, Modifiers::NONE, false, true), (Modifiers::NONE, ctrl, false, false), (ctrl, Modifiers::NONE, true, false)] {
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.execute("playlist.addClip", &json!({"track":0,"start":384,"len":384})).unwrap();
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        let before = rig.app().session.project.clips.clone();
+        let from = rig.rect("playlist.clip.0").center();
+        let button = |pos, pressed, modifiers| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+        rig.h.event(egui::Event::PointerMoved(from));
+        rig.h.event(egui::Event::ModifiersChanged(down));
+        rig.h.event(button(from, true, down));
+        rig.frames(2);
+        rig.h.event(egui::Event::ModifiersChanged(up));
+        let mut to = from;
+        if drag {
+            for _ in 0..3 {
+                to += vec2(96.0 * rig.app().playlist.px_per_tick(), 0.0);
+                rig.h.event(egui::Event::PointerMoved(to));
+                rig.frames(2);
+                assert_eq!(rig.app().session.project.clips, before);
+            }
+        }
+        rig.h.event(button(to, false, up));
+        rig.frames(3);
+        if cuts {
+            assert_eq!(rig.app().session.project.clips.len(), 2);
+            rig.run("edit.undo", json!({}));
+        }
+        assert_eq!(rig.app().session.project.clips, before);
+    }
+}
+
+#[test]
+fn a_draw_drag_carries_a_new_clip_until_release() {
+    let mut session = Session::default();
+    session.view.browser = false;
+    session.view.arrange.snap = Some(loopcraft_engine::views::Snap::Beat);
+    let mut rig = crate::rig::Rig::with(session, 1.0 / 60.);
+    let x = rig.rect("playlist.grid").left();
+    let ppt = rig.app().playlist.px_per_tick();
+    let from = pos2(x + 100. * ppt, rig.rect("playlist.track0.name").center().y);
+    let to = pos2(x + 292. * ppt, rig.rect("playlist.track2.name").center().y);
+    rig.drag(from, to);
+    let positions = |rig: &crate::rig::Rig| rig.app().session.project.clips.iter().map(|clip| (clip.start, clip.track)).collect::<Vec<_>>();
+    assert_eq!(positions(&rig), [(288, 2)]);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(positions(&rig), [(96, 0)]);
+    rig.run("edit.undo", json!({}));
+    assert!(positions(&rig).is_empty());
+}

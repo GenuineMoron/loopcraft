@@ -440,6 +440,10 @@ pub(crate) struct View {
     rotated: Option<(Arc<Project>, (usize, usize), Option<Vec<usize>>, u64)>,
     drag: Option<Drag>,
     edge_press: Option<EdgePress>,
+    /// The note grabbed by a body drag and its pitch before the move. The
+    /// scale constrains this pitch, preserving the intervals of a selection.
+    move_anchor: Option<(u64, u8)>,
+    placed: Option<gesture::Placement<pointers::NewNotes>>,
     /// The press belongs to an edge resize or selection box. Ignore any later
     /// drag events from the shared roll for the same press, even after cancellation.
     claimed: bool,
@@ -504,6 +508,8 @@ impl Default for View {
             rotated: None,
             drag: None,
             edge_press: None,
+            move_anchor: None,
+            placed: None,
             claimed: false,
             follow: craft::timeline::Follow::default(),
             grid_width: 0.,
@@ -1389,13 +1395,17 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         .into_iter()
         .chain(app.held.iter().filter(|held| held.1.id() == Some(ch.id)).map(|held| held.0))
         .collect();
-    let levels = NoteLevels::new(lane.names().0, lane.bipolar());
+    let levels = NoteLevels::new(lane.names().0, lane.bipolar()).prefer_selected_stem(true);
     let sweeps = [(Mods::NONE, RulerSpan::InOut)];
     // The pitch grid uses the full span. Only the ruler takes the last included tick as Out.
     let time_selection = set.range.map(|(from, to)| TimeRange::from_bounds(at(from), at(to)));
     let in_out = time_selection.map_or((None, None), |span| (Some(span.start), Some(span.end() - at(1))));
-    let pinned =
-        app.input_batched() || app.piano.sweep.pins_view(ui) || app.piano.lane_sweep.pins_view(ui) || app.piano.stretching.is_some() || app.piano.stretch_focus;
+    let pinned = app.input_batched()
+        || app.piano.placed.is_some()
+        || app.piano.sweep.pins_view(ui)
+        || app.piano.lane_sweep.pins_view(ui)
+        || app.piano.stretching.is_some()
+        || app.piano.stretch_focus;
     let playing = app.session.record.auto_scroll && !app.session.song_mode && app.transport.playing && !pinned;
     let follow =
         if app.session.record.smooth_scroll && Env::of(ui).motion.mode == craft::behavior::MotionMode::Full { FollowMode::Center } else { FollowMode::Page };
@@ -1606,12 +1616,22 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
 /// `note.*` commands.
 fn applied(
     app: &mut LoopcraftApp,
-    out: PianoRollOutput,
+    mut out: PianoRollOutput,
     (channel, notes): (usize, &[Note]),
     set: &loopcraft_engine::pianoroll::State,
     asked: Option<&Asked>,
     ghost: Option<(usize, u8, f32)>,
 ) {
+    // A key drawn or dragged to: on the highlighted scale, when notes snap to it.
+    let highlighted = set.highlighted();
+    let in_key = |key: u8| match highlighted.filter(|_| set.snap_to_scale) {
+        Some((_, tones)) => match set.keyboard_range {
+            Some((low, high)) => (low..=high).filter(|&k| in_scale(k, set.root, tones)).min_by_key(|&k| k.abs_diff(key)).unwrap_or(key),
+            None => nearest_in_scale(key, set.root, tones),
+        },
+        None => key,
+    };
+    pointers::carry_draw(app, &mut out, in_key);
     match out.select {
         Some(SelectionChange::Set(ids)) => app.piano.selected = ids.into_iter().map(|id| id as usize).collect(),
         Some(SelectionChange::Toggle(id)) => {
@@ -1624,7 +1644,24 @@ fn applied(
         Some(SelectionChange::Clear) => app.piano.selected.clear(),
         _ => {}
     }
-    if let Some(event) = out.edit {
+    if let Some(mut event) = out.edit {
+        // The roll reports a total from the press. Snap that destination,
+        // including its audition, leaving keyboard steps and Escape alone.
+        if let (
+            Some((id, origin)),
+            EditEvent::Update { value: NoteEdit::Move { notes, dkey, .. }, .. } | EditEvent::Commit { after: NoteEdit::Move { notes, dkey, .. }, .. },
+        ) = (app.piano.move_anchor, &mut event)
+            && notes.contains(&id)
+            && set.snap_to_scale
+        {
+            let pitch = in_key(i16::from(origin).saturating_add(*dkey).clamp(0, 127) as u8);
+            *dkey = i16::from(pitch) - i16::from(origin);
+            if let Some(Some((sounding, Some(held)))) = &mut out.audition
+                && *held == id
+            {
+                *sounding = pitch;
+            }
+        }
         // The roll previews a resize while it is held; it lands once, when let go of intact.
         if let EditEvent::Commit { after: NoteEdit::Resize { notes, dlen, least, .. }, .. } = &event {
             resize(app, channel, notes, *dlen, *least);
@@ -1650,24 +1687,16 @@ fn applied(
             app.exec(command, params);
         }
     }
-    // A key drawn to: on the highlighted scale, when notes snap to it.
-    let highlighted = set.highlighted();
-    let in_key = |key: u8| match highlighted.filter(|_| set.snap_to_scale) {
-        Some((_, tones)) => match set.keyboard_range {
-            Some((low, high)) => (low..=high).filter(|&k| in_scale(k, set.root, tones)).min_by_key(|&k| k.abs_diff(key)).unwrap_or(key),
-            None => nearest_in_scale(key, set.root, tones),
-        },
-        None => key,
-    };
     let stamping = set.tool == Tool::Draw && !set.stamp.is_empty();
     let run_scale = highlighted.map_or("major", |(name, _)| name);
     for (t, key, press) in out.place {
         // Of the kind the draw mode says: plain, slide or portamento notes.
         let mut params = json!({"channel": channel, "start": ticks(t), "key": in_key(key), "len": app.piano.note_len, "slide": set.slide, "porta": set.porta});
-        if stamping {
+        let made = if stamping {
             // A stamp is one undo step, and stays selected so a drag moves all of it.
             (params["kind"], params["scale"]) = (json!(set.stamp), json!(run_scale));
             app.piano.selected = app.exec("note.stamp", params).map(|made| indexes_of(&made)).unwrap_or_default();
+            app.piano.selected.clone()
         } else {
             // Every cell of one press, a paint stroke's first included, is one undo step.
             if set.tool != Tool::Paint {
@@ -1680,7 +1709,8 @@ fn applied(
             let pending = asked.filter(|_| {
                 app.session.view.piano.dialog.as_ref().and_then(|d| d.on.as_ref()).is_some_and(|on| on.live(&app.session.project) == Some(channel))
             });
-            if app.exec("note.add", params).is_some()
+            let added = app.exec("note.add", params);
+            if added.is_some()
                 && let Some(asked) = pending
                 && let Some(row) = shown(&app.session.project.clone(), asked.pattern, asked.channel)
                 && row.len() > notes.len()
@@ -1689,6 +1719,12 @@ fn applied(
                 app.piano.selected.clone_from(&asked.indexes);
                 open_selected_props(app, asked.channel, asked.pattern, row);
             }
+            added.and_then(|v| v["index"].as_u64()).map_or_else(Vec::new, |id| vec![id as usize])
+        };
+        if set.tool == Tool::Draw && !made.is_empty() {
+            let target = pointers::NewNotes { channel, pattern: app.session.pattern, start: ticks(t), key: in_key(key), indexes: made };
+            app.piano.held.keep(&app.session.project);
+            app.piano.placed = gesture::Placement::begin(&out.response.ctx, app.session.revision, press, target);
         }
     }
     if let Some(id) = out.open {
@@ -1968,6 +2004,91 @@ mod tests {
         rig.click("piano.stamp.0");
         rig.click_at(cell(&rig, 800, 78), json!({}));
         assert_eq!(notes(&rig).last().map(|n| n.key), Some(77), "F# is not in C major: the note lands on F");
+    }
+
+    #[test]
+    fn a_draw_drag_carries_a_new_note_or_the_whole_stamp_until_release() {
+        for stamp in [false, true] {
+            let mut rig = rig();
+            if stamp {
+                rig.click("piano.stamp");
+                rig.click("piano.stamp.1");
+            }
+            let from = cell(&rig, 100, 72);
+            let to = cell(&rig, 292, 76);
+            rig.drag(from, to);
+            let moved = notes(&rig);
+            assert_eq!(moved.len() > 1, stamp);
+            assert_eq!((moved[0].start, moved[0].key), (288, 76));
+            assert!(rig.app().piano.previewing.is_none());
+            rig.run("edit.undo", json!({}));
+            let placed = notes(&rig);
+            assert_eq!(placed.len(), moved.len());
+            for (before, after) in placed.iter().zip(&moved) {
+                assert_eq!((before.start, after.start, after.key), (96, 288, before.key + 4));
+            }
+            rig.run("edit.undo", json!({}));
+            assert!(notes(&rig).is_empty());
+        }
+    }
+
+    #[test]
+    fn moving_a_selection_snaps_the_grabbed_pitch_and_preserves_the_intervals() {
+        let mut rig = rig();
+        for key in [72, 76] {
+            rig.run("note.add", json!({"start":96,"len":96,"key":key}));
+        }
+        rig.run("piano.scale", json!({"scale":"major","root":0,"draw":true}));
+        rig.h.state_mut().piano.selected = vec![0, 1];
+        rig.frames(1);
+        let before = notes(&rig);
+        let from = rig.rect("piano.note1").center();
+        // E to F sharp snaps to F in C major. The other note follows by
+        // the same semitone even though taking it as the anchor would snap to D.
+        rig.drag(from, pos2(from.x, cell(&rig, 144, 78).y));
+        assert_eq!(notes(&rig).iter().map(|n| n.key).collect::<Vec<_>>(), [73, 77]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(notes(&rig), before);
+        rig.run("piano.scale", json!({"draw":false}));
+        rig.drag(from, pos2(from.x, cell(&rig, 144, 78).y));
+        assert_eq!(notes(&rig)[1].key, 78);
+    }
+
+    #[test]
+    fn a_lane_shift_click_edits_the_selected_chord_member_or_the_closest_handle() {
+        let mut rig = rig();
+        for (key, vel) in [(72, 0.2), (76, 0.9)] {
+            rig.run("note.add", json!({"start":96,"key":key,"len":96,"vel":vel}));
+        }
+        let before = notes(&rig);
+        let lane = rig.rect("piano.lane");
+        let at = pos2(rig.rect("piano.note0").left() + 1.0, lane.top() + lane.height() * 0.25);
+        for (selected, edited) in [(vec![], 1), (vec![0], 0)] {
+            rig.h.state_mut().piano.selected = selected;
+            rig.frames(1);
+            rig.click_at(at, json!({"shift":true}));
+            let after = notes(&rig);
+            assert!((after[edited].vel - 0.75).abs() < 0.01, "{after:?}");
+            assert_eq!(after[1 - edited], before[1 - edited]);
+            rig.run("edit.undo", json!({}));
+            assert_eq!(notes(&rig), before);
+        }
+    }
+
+    #[test]
+    fn the_delete_tool_click_takes_only_the_note_it_hits() {
+        let mut rig = rig();
+        for start in [0, 192] {
+            rig.run("note.add", json!({"start":start,"key":72,"len":96}));
+        }
+        rig.click("piano.tool.delete");
+        rig.h.state_mut().piano.selected = vec![0, 1];
+        rig.frames(1);
+        let before = notes(&rig);
+        rig.click("piano.note0");
+        assert_eq!(notes(&rig), before[1..]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(notes(&rig), before);
     }
 
     #[test]

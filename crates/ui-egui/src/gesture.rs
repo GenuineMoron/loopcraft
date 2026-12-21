@@ -8,6 +8,49 @@ pub(crate) fn drag_key(what: &str, id: GestureId) -> String {
     format!("{what}#{}", id.0)
 }
 
+/// A Draw press places a new object immediately. If that same press
+/// becomes a drag, the object follows the pointer until release.
+pub(crate) struct Placement<T> {
+    target: T,
+    origin: egui::Pos2,
+    gesture: GestureId,
+    revision: u64,
+    moving: bool,
+}
+
+impl<T> Placement<T> {
+    pub(crate) fn begin(ctx: &egui::Context, revision: u64, gesture: GestureId, target: T) -> Option<Self> {
+        let input = craft::ui::runtime::pointer::press_state(ctx);
+        let press = input.press.filter(|p| p.button == craft::behavior::PointerButton::Primary)?;
+        input.buttons.contains(craft::behavior::Buttons::PRIMARY).then_some(Self { target, origin: press.origin, gesture, revision, moving: false })
+    }
+
+    /// Drop stale indices on any intervening project edit or new press.
+    /// The host returns the revision after applying its own movement.
+    pub(crate) fn follow(
+        mut self,
+        ctx: &egui::Context,
+        revision: u64,
+        cancel: bool,
+        update: impl FnOnce(&T, &str, egui::Pos2, f32, bool) -> u64,
+    ) -> Option<Self> {
+        let frame = craft::ui::runtime::pointer::frame(ctx);
+        let held = frame.buttons.contains(craft::behavior::Buttons::PRIMARY);
+        if cancel || self.revision != revision || frame.press.is_some() || !ctx.input(|i| i.focused) {
+            return None;
+        }
+        if (held || frame.release == Some(craft::behavior::PointerButton::Primary))
+            && let Some(pos) = frame.pick_pos
+        {
+            self.moving |= self.origin.distance(pos) > frame.slop;
+            if self.moving {
+                self.revision = update(&self.target, &drag_key("draw", self.gesture), pos, pos.x - self.origin.x, held);
+            }
+        }
+        held.then_some(self)
+    }
+}
+
 /// The values and merge keys of an edit's events: `Begin`, `Update` and `Commit` carry the key, `Set` none, and a
 /// `Cancel` carrying its `before` yields it with the same key so the engine pops the step. A `Begin` or `Cancel`
 /// whose start was mixed (several values at once) yields nothing: there is no one value to run.

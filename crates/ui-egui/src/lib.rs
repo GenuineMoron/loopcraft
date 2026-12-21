@@ -474,6 +474,7 @@ pub struct LoopcraftApp {
     /// Whether the rack shows the graph editor, and what its bars edit. Not saved.
     pub(crate) rack_graph: bool,
     pub(crate) rack_graph_kind: rack::Graph,
+    rack_stroke: rack::StepStroke,
     /// Which player's preset menu was visible, for its button's expanded state.
     pub(crate) soundfont_menu: Option<usize>,
     /// The page each open plugin editor shows.
@@ -603,6 +604,7 @@ impl LoopcraftApp {
             controllers: controllers::State::default(),
             jobs: jobs::State::default(),
             rack_graph: false,
+            rack_stroke: rack::StepStroke::default(),
             rack_graph_kind: rack::Graph::default(),
             soundfont_menu: None,
             plugin_pages: Default::default(),

@@ -37,7 +37,6 @@ use craft::ui::tabs::{Tab as TabFace, TabKind, TabStrip};
 use craft::ui::text::TextField;
 use egui::{Ui, vec2};
 use loopcraft_engine::library;
-use loopcraft_project::Project;
 use serde_json::json;
 
 mod actions;
@@ -53,9 +52,10 @@ use crate::widgets::menu_id;
 
 /// The browser's state on one carrier: the tab, the closed sections, the cursor row, the selected
 /// file's facts, the open folders' entries, the search and its reply, the last audition's note,
-/// the Back history and the tag filter. The tree itself is not kept: it is built each pass.
+/// the Back history and the tag filter. Unchanged rows and their lookup index are shared across passes.
 #[derive(Default)]
 pub(crate) struct Browser {
+    tree: Option<Arc<Tree>>,
     /// The tab shown.
     pub tab: Tab,
     /// The sections closed, by their keys (`patterns`, `files`, …).
@@ -132,12 +132,6 @@ fn tone(section: Section) -> Tone {
         Section::Effects | Section::Automation => Tone::Good,
         Section::Files | Section::Dim => Tone::Neutral,
     }
-}
-
-/// Whether `node` is starred: a file among the `favorites`, a plugin or preset among the `items`,
-/// an automation clip by its own star in the `project`.
-fn is_favorite(project: &Project, node: &Node, favorites: &[String], items: &[String]) -> bool {
-    node.star().is_some_and(|star| star.on(project, favorites, items))
 }
 
 /// The row of `node`, keyed by its id. Its tooltip is where a file is, or what the file auditioned
@@ -250,6 +244,8 @@ fn tabs(app: &mut LoopcraftApp, ui: &mut Ui) {
 
 /// The files a search for `query` (trimmed and lower case) finds in the folders `roots`.
 fn find(app: &mut LoopcraftApp, query: String, roots: Vec<String>) -> model::Found {
+    // Opening the folder of a vanished result refreshes the same query over the same roots.
+    app.browser.tree = None;
     let reply = app.exec("browser.search", json!({"query": query, "limit": model::MAX_FOUND})).unwrap_or_default();
     model::Found::new(query, roots, &reply)
 }
@@ -257,16 +253,13 @@ fn find(app: &mut LoopcraftApp, query: String, roots: Vec<String>) -> model::Fou
 /// The tree of this pass. The search's files are brought up to date first: the folders are walked
 /// again only when the query or the folders differ from the ones `found` was made for, so an
 /// agent's `browser.addFolder` (which changes the folders without a click here) is searched too.
-fn build(app: &mut LoopcraftApp) -> Tree {
+fn build(app: &mut LoopcraftApp) -> Arc<Tree> {
     let query = app.browser.query.trim().to_lowercase();
-
-    if !query.is_empty() && matches!(app.browser.tab, Tab::All | Tab::Files) {
-        let roots = library::folders();
-        if !app.browser.found.as_ref().is_some_and(|found| found.is_for(&query, &roots)) {
-            app.browser.found = Some(find(app, query, roots));
-        }
+    let roots = library::folders();
+    if !query.is_empty() && matches!(app.browser.tab, Tab::All | Tab::Files) && !app.browser.found.as_ref().is_some_and(|found| found.is_for(&query, &roots)) {
+        app.browser.found = Some(find(app, query.clone(), roots.clone()));
     }
-    model::build(app, &app.browser)
+    model::build(app, query, roots)
 }
 
 /// What the search field reported in this pass.
@@ -464,8 +457,6 @@ fn act_on(app: &mut LoopcraftApp, ui: &Ui, tree: &Tree, last: &mut Option<String
 /// drag carrying their payloads, and `reveal` brought into view. Returns what was done to which
 /// rows, in order; a star clicked and a tag picked from a row's menu are done here.
 fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Arc<Tree>, reveal: Option<String>, center: bool) -> Vec<(String, Act)> {
-    let favorites = library::favorites();
-    let items = library::favorite_items();
     let project = Arc::clone(&app.session.project);
     let info = app.browser.info.clone();
     // The drag callback owns a handle to the same rows and builds only the grabbed payload.
@@ -488,7 +479,7 @@ fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Arc<Tree>, reveal: Opti
     }
     let out = list.show_items(ui, tree.as_ref(), &mut |key, icx| {
         let Some(node) = tree.get(key) else { return ListRow::new("") };
-        row(node, is_favorite(&project, node, &favorites, &items), info.as_ref()).state(icx.row.clone())
+        row(node, tree.is_favorite(&project, node), info.as_ref()).state(icx.row.clone())
     });
 
     let mut acts = Vec::new();
@@ -522,7 +513,7 @@ fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Arc<Tree>, reveal: Opti
     acts.retain(|(key, act)| !(*act == Act::Click && opened.contains(&key)));
     if let Some(request) = &out.menu
         && let Some(node) = tree.get(&request.key)
-        && let Some(act) = actions::menu(app, ui, &out.response, node, is_favorite(&project, node, &favorites, &items))
+        && let Some(act) = actions::menu(app, ui, &out.response, node, tree.is_favorite(&project, node))
     {
         acts.push((node.id.clone(), act));
     }
@@ -543,7 +534,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, back: Option<&str>) {
         // cursor that moved tells the panel over the footer about its file.
         let before = app.browser.cursor.clone();
         let mut last = before.clone();
-        let tree = Arc::new(build(app));
+        let tree = build(app);
         if let Some(node) = back.and_then(|key| tree.get(key)) {
             stop_previous(app, node);
         }
@@ -601,6 +592,38 @@ mod tests {
     fn between(rig: &Rig, above: &str, below: &str) -> Pos2 {
         let (a, b) = (rig.rect(above), rig.rect(below));
         pos2(a.center().x, (a.bottom() + b.top()) / 2.0)
+    }
+
+    #[test]
+    fn the_tree_that_is_kept_follows_what_it_shows() {
+        use std::sync::Arc;
+
+        use craft::behavior::DisplayOrder;
+
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        let rows = |rig: &mut Rig| {
+            rig.frames(2);
+            Arc::clone(rig.app().browser.tree.as_ref().expect("a tree is kept between frames"))
+        };
+        let before = rows(&mut rig);
+        assert!(Arc::ptr_eq(&before, &rows(&mut rig)), "an idle frame reuses the rows and their index");
+        assert!(before.get("browser.channel0").unwrap().current && !before.get("browser.channel2").unwrap().current);
+        assert!(before.get("browser.history.0").is_none());
+
+        rig.run("channel.select", json!({"channel": 2}));
+        let selected = rows(&mut rig);
+        assert!(selected.get("browser.channel2").unwrap().current && !selected.get("browser.channel0").unwrap().current);
+        rig.run("channel.step", json!({"channel": 0, "step": 4}));
+        assert!(rows(&mut rig).get("browser.history.0").unwrap().current);
+        rig.run("edit.undo", json!({}));
+        assert!(!rows(&mut rig).get("browser.history.redo0").unwrap().current);
+        rig.h.state_mut().browser.closed.push("channels");
+        let closed = rows(&mut rig);
+        assert!(!(0..closed.len()).any(|at| closed.key(at).starts_with("browser.channel")));
+        rig.h.state_mut().browser.tab = Tab::Plugins;
+        let plugins = rows(&mut rig);
+        assert!((0..plugins.len()).all(|at| !plugins.key(at).starts_with("browser.pattern")));
+        assert!((0..plugins.len()).any(|at| plugins.key(at).starts_with("browser.plugin.")));
     }
 
     #[test]

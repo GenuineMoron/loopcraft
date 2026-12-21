@@ -13,7 +13,7 @@ use loopcraft_engine::library;
 use serde_json::json;
 
 use super::TABS;
-use super::model::{Act, Entry, Kind, Listing, MAX_DEPTH, Node, Tab, file_name};
+use super::model::{Act, Entry, Kind, MAX_DEPTH, Node, Tab, file_name};
 use crate::dialogs::Then;
 use crate::widgets::menu_id;
 use crate::{FileDialog, LoopcraftApp};
@@ -199,7 +199,7 @@ fn browse(app: &mut LoopcraftApp, path: &str) {
         let Some(next) = target.strip_prefix(&at).ok().and_then(|rest| rest.components().next()).map(|step| Path::new(&at).join(step)) else {
             break None;
         };
-        let Some(listed) = app.browser.listing.dirs.get_mut(&at) else { break None };
+        let Some(listed) = app.browser.listing.edit().get_mut(&at) else { break None };
         let full = match listed.iter().find(|(_, full, _)| Path::new(full) == next) {
             Some((_, full, _)) => full.clone(),
             // Past the end of a long folder's listing: the step is added in its place among the rest.
@@ -420,7 +420,7 @@ pub(super) fn choose(app: &mut LoopcraftApp, choice: Choice) -> Option<String> {
         Choice::Tab(tab) => app.browser.tab = tab,
         Choice::Item("collapseAll") => {
             app.browser.closed = SECTIONS.to_vec();
-            app.browser.listing = Listing::default();
+            app.browser.listing.edit().clear();
         }
         Choice::Item("back") => {
             let before = app.browser.back.pop()?;

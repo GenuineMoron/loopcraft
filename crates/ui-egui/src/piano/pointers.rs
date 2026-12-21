@@ -4,6 +4,51 @@ use super::*;
 use craft::ui::value_drag::Slider;
 use loopcraft_engine::pianoroll::stretched;
 
+/// A placement by Draw: one note, or all the notes of the stamp.
+pub(super) struct NewNotes {
+    pub channel: usize,
+    pub pattern: usize,
+    pub start: u32,
+    pub key: u8,
+    pub indexes: Vec<usize>,
+}
+
+pub(super) fn carry_draw(app: &mut LoopcraftApp, out: &mut PianoRollOutput, in_key: impl Fn(u8) -> u8) {
+    let Some(placed) = app.piano.placed.take() else { return };
+    let ctx = out.response.ctx.clone();
+    let cancel = app.gesture_escape || app.session.view.piano.tool != Tool::Draw;
+    app.piano.placed = placed.follow(&ctx, app.session.revision, cancel, |placed, drag, pos, dx, held| {
+        if (placed.channel, placed.pattern) != (app.session.channel, app.session.pattern) {
+            return app.session.revision;
+        }
+        let step = if craft::ui::runtime::pointer::mods(&ctx).alt { 1 } else { snap_step(app, app.session.project.bar_ticks()) };
+        let start = grid::snap(placed.start as f32 + dx / app.piano.px_per_tick() + step as f32 / 2., step.max(1));
+        let key = (0..=127)
+            .filter_map(|k| {
+                let row = out.key_row(k)?;
+                Some((k, (pos.y - pos.y.clamp(row.min, row.max)).abs()))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map_or(placed.key, |(key, _)| in_key(key));
+        let project = &app.session.project;
+        let current = project
+            .channels
+            .get(placed.channel)
+            .and_then(|channel| shown(project, placed.pattern, channel.id))
+            .and_then(|notes| notes.get(*placed.indexes.first()?));
+        if current.is_none_or(|n| (n.start, n.key) == (start, key)) {
+            return app.session.revision;
+        }
+        let params = json!({"channel":placed.channel,"indexes":placed.indexes,"drag":drag,
+            "dstart":i64::from(start)-i64::from(placed.start),"dkey":i64::from(key)-i64::from(placed.key)});
+        if app.exec("note.edit", params).is_some() {
+            app.piano.held.keep(&app.session.project);
+            out.audition = Some(held.then_some((key, placed.indexes.first().map(|id| *id as u64))));
+        }
+        app.session.revision
+    });
+}
+
 pub(super) enum Drag {
     Resize,
     Select { origin: Pos2 },
@@ -157,7 +202,9 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &mut Ui, out: &mut PianoRollOutp
     if let Some(at) = right.or(delete) {
         let live = shown(&app.session.project, pattern, ch.id).map_or(&[][..], Vec::as_slice);
         if let Some(i) = live.iter().rposition(|n| note_rect(n).contains(at)) {
-            let group = app.piano.group(i);
+            // Right-click removes the selection. A Delete-tool click takes
+            // only its target, just as a short eraser stroke would.
+            let group = if right.is_some() { app.piano.group(i) } else { vec![i] };
             app.piano.selected.clear();
             app.exec("note.removeMany", json!({"channel":channel,"indexes":group}));
         } else {
@@ -184,8 +231,8 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &mut Ui, out: &mut PianoRollOutp
         }
     }
     // A sweep's release is no click: only the click `take` tells of edits a single note.
-    let (all_swept, _, _) = app.piano.lane_sweep.take(ui, &resp, app.gesture_escape);
-    if app.piano.lane_shift || !all_swept.is_empty() {
+    let (all_swept, click, _) = app.piano.lane_sweep.take(ui, &resp, app.gesture_escape);
+    if (app.piano.lane_shift && click.is_none()) || !all_swept.is_empty() {
         out.level = None;
     }
     // The stretch of `a`..`b` the pointer spent in the lane's height, as the span of x it covered there.
@@ -290,6 +337,7 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &mut Ui, out: &mut PianoRollOutp
     for (at, pressed, mods) in events {
         if pressed {
             app.piano.claimed = false;
+            app.piano.move_anchor = None;
             if ui.ctx().layer_id_at(at) != Some(resp.layer_id) {
                 continue;
             }
@@ -316,6 +364,7 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &mut Ui, out: &mut PianoRollOutp
             }
             let Some((index, n)) = live.iter().enumerate().rev().find(|(_, n)| note_rect(n).contains(at)) else { continue };
             if at.x <= note_rect(n).right() - 5. {
+                app.piano.move_anchor = Some((index as u64, n.key));
                 continue;
             }
             let selected = app.piano.pressed(index, mods.shift);

@@ -310,8 +310,11 @@ struct ClipDrag {
 pub(crate) struct View {
     sweep: widgets::Sweep,
     knife: widgets::Sweep,
+    /// A Ctrl press on a clip owns its release, even if Ctrl goes up first.
+    ctrl_cut: bool,
     stroke: StepStroke,
     held_drag: Option<pointers::Drag>,
+    placed: Option<crate::gesture::Placement<(usize, u32)>>,
     gesture: u64,
     focus_selection: bool,
     span: (u32, u32),
@@ -352,8 +355,10 @@ impl Default for View {
             view: TimeView::new(Tick::ZERO, ZOOM_AT_START / grid::tick(1.0).seconds()),
             sweep: widgets::Sweep::default(),
             knife: widgets::Sweep::default(),
+            ctrl_cut: false,
             stroke: StepStroke::default(),
             held_drag: None,
+            placed: None,
             gesture: 0,
             focus_selection: false,
             span: (0, 0),
@@ -534,6 +539,9 @@ fn with_tool<'a>(lane: ClipLane<'a>, tool: Tool) -> ClipLane<'a> {
         Tool::Mute => lane.tool(TimelineTool::Mute),
         Tool::Select => moving(lane, TimelineTool::Selection),
     }
+    // Ctrl-drag on an empty lane boxes clips with every tool. The more
+    // specific Ctrl+Alt slip binding above still owns a clip body.
+    .modifier_tool(Mods::CMD, TimelineTool::Selection)
 }
 
 /// Whether clip `clip` is in sight: not on a folded group's track.
@@ -581,7 +589,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let song_mode = app.session.song_mode;
     let song_tick = app.transport.tick as u32;
     let playhead = song_mode.then(|| at(song_tick));
-    let pinned = app.input_batched() || app.playlist.sweep.pins_view(ui) || app.playlist.knife.pins_view(ui);
+    let pinned = app.input_batched() || app.playlist.placed.is_some() || app.playlist.sweep.pins_view(ui) || app.playlist.knife.pins_view(ui);
     let follow = if !song_mode || !app.session.record.auto_scroll || pinned {
         FollowMode::None
     } else if app.session.record.smooth_scroll && Env::of(ui).motion.mode == craft::behavior::MotionMode::Full {
@@ -606,6 +614,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let selection: Vec<ClipId> = app.playlist.selected.iter().map(|i| ClipId(*i as u64)).collect();
     let track_rows = tracks::rows(&project, app.session.view.arrange.armed);
     let infos: Vec<TrackInfo<'_>> = track_rows.infos();
+    let clip_indices = clips::by_track(&project, infos.len());
     let groups = track_rows.groups();
     let cursor_before = app.playlist.cursor;
 
@@ -726,7 +735,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             // The scope stands inside the view, whose own takes − and = as zoom: the keys the
                             // tracks' focus holds are the playlist's first.
                             built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(SCOPE)).show(ui, |ui, cx| {
-                            let datas: Vec<clips::ClipLaneData> = (0..infos.len()).map(|track| clips::lane_data(app, &project, track)).collect();
+                            let datas: Vec<_> = clip_indices.iter().enumerate().map(|(track, indices)| clips::lane_data(app, &project, track, indices)).collect();
                             let lanes: Vec<_> = datas.iter().map(|data| (data.clips(), data.content())).collect();
                             // Closures of a concrete type (no drop code), so the rows can borrow them for the data's own borrow.
                             let lines: Vec<_> = datas.iter().map(|data| move |id| data.line_of(id)).collect();
@@ -796,6 +805,13 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                 })
                                 .collect();
                             overlay.panes(area, shown.first().map_or(area.left() + header.extent(), |row| row.lane_left));
+                            for event in &out.events {
+                                if let CollectionEvent::Item(_, row) = event
+                                    && let Some(band) = &row.marquee
+                                {
+                                    overlay.marquee((!row.marquee_ended).then(|| band.rect()));
+                                }
+                            }
                             // The layer lies over the panes: its drop target is its own rect.
                             let layer = TimelineDropLayer::new(&rule, area, &shown, &targets, &overlay).show_at(ui, area);
                             // A release goes to one run of the body.
@@ -825,12 +841,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let hovered = stack_out.as_ref().and_then(|out| out.hovered).filter(|key| TrackGroup::find(&groups, *key).is_none()).map(|track| track.0 as usize);
     let stack_response = stack_out.as_ref().map(|out| out.response.clone());
     if let Some(out) = stack_out {
-        // The curve has its own secondary action on a key or a bend.
-        use craft::timeline::ui::ContextTarget;
-        let on_curve = out.events.iter().any(|event| {
-            matches!(event, CollectionEvent::Item(_, row) if matches!(row.context, Some((ContextTarget::Key { .. } | ContextTarget::Bend { .. }, _, _))))
-        });
-        let handled = pointers::apply(app, ui, &project, &rows, &out.response, on_curve);
+        let handled = pointers::apply(app, ui, &project, &rows, &out);
         lane_events(app, &project, &groups, &rows, out, mods.shift, handled);
     }
     if cursor_before != app.playlist.cursor {
@@ -880,7 +891,7 @@ fn lane_events(
                     let row = key.0 as usize;
                     tracks::events(app, project, &event, row);
                     if !handled {
-                        clips::events(app, project, &event, row, shift, rows);
+                        clips::events(app, project, &event, row, shift, rows, &out.response.ctx);
                     }
                 }
             },

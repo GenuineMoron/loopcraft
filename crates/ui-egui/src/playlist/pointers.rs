@@ -10,9 +10,15 @@ pub(super) enum Drag {
     Slip { clip: usize, offset: u32, grab: f32 },
 }
 
-pub(super) fn apply(app: &mut LoopcraftApp, ui: &Ui, project: &Project, rows: &[TimelineRow], response: &Response, on_curve: bool) -> bool {
+pub(super) fn apply(
+    app: &mut LoopcraftApp,
+    ui: &Ui,
+    project: &Project,
+    rows: &[TimelineRow],
+    out: &CollectionResponse<TrackId, craft::timeline::ui::stack::TrackEvent>,
+) -> bool {
     let Some(first) = rows.first() else { return false };
-    let mut resp = response.clone();
+    let mut resp = out.response.clone();
     let grid = resp.rect.with_min_x(first.lane_left).intersect(ui.clip_rect());
     if !grid.is_positive() {
         return false;
@@ -27,6 +33,28 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &Ui, project: &Project, rows: &[
         row_of(clip.track)
             .map_or(Rect::NOTHING, |r| Rect::from_min_max(pos2(x_of(clip.start), r.rect.top()), pos2(x_of(clip.end()), r.rect.bottom())).intersect(r.visible))
     };
+    // The curve has its own secondary action on a key or a bend.
+    use craft::timeline::ui::ContextTarget;
+    let on_curve = out.events.iter().any(
+        |event| matches!(event, CollectionEvent::Item(_, row) if matches!(row.context, Some((ContextTarget::Key { .. } | ContextTarget::Bend { .. }, _, _)))),
+    );
+    let marquee = out.events.iter().find_map(|event| match event {
+        CollectionEvent::Item(_, row) => row.marquee.as_ref().map(|band| band.rect()),
+        _ => None,
+    });
+    // The arrow in the clip title opens its menu even with the eraser or knife in hand.
+    let menu_hit =
+        out.events.iter().any(|event| matches!(event, CollectionEvent::Item(_, row) if matches!(row.context, Some((ContextTarget::Clip(_), _, None)))));
+    // A marquee belongs to the lane where the press began, but can reach
+    // other tracks. Both Select and Ctrl-drag replace the previous selection.
+    if let Some(band) = marquee {
+        let inside = project.clips.iter().enumerate().filter(|(_, clip)| {
+            let visible = clip_rect(clip).intersect(grid);
+            visible.is_positive() && visible.intersects(band)
+        });
+        app.playlist.selected = loopcraft_engine::workspace::grouped(project, inside.map(|(index, _)| index).collect(), true);
+        return true;
+    }
     let tool = app.session.view.arrange.tool;
     let mode = app.session.view.arrange.snap.unwrap_or(app.session.view.snap);
     let bars = project.bars();
@@ -37,12 +65,25 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &Ui, project: &Project, rows: &[
         let (lo, hi) = lines(tick as u32);
         if tick - (lo as f32) < hi as f32 - tick { lo } else { hi }
     };
+    if let Some(placed) = app.playlist.placed.take() {
+        app.playlist.placed = placed.follow(ui.ctx(), app.session.revision, app.gesture_escape || tool != Tool::Draw, |&(clip, origin), key, pos, dx, _| {
+            if let Some(current) = project.clips.get(clip) {
+                let start = nearest(x_of(origin) + dx);
+                let track = rows.iter().find(|r| r.visible.y_range().contains(pos.y)).map_or(current.track, |r| r.track.0 as usize);
+                if (start, track) != (current.start, current.track) {
+                    app.clip_command("playlist.setClip", json!({"clip":clip,"track":track,"start":start,"drag":key}));
+                }
+            }
+            app.session.revision
+        });
+    }
     app.playlist.span = (start.round() as u32, tick_of(grid.right()).round() as u32);
     // The first click can shorten an automation placement out from under
     // the pointer. Only the second click of that gesture may undo the edit.
     if ui.input(|i| i.pointer.button_clicked(PointerButton::Primary))
         && let Some(added) = app.curves.added.take()
         && added.revision == app.session.revision
+        && !app.playlist.ctrl_cut
         && !mods.command
         && !mods.shift
         && matches!(tool, Tool::Draw | Tool::Paint)
@@ -58,12 +99,13 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &Ui, project: &Project, rows: &[
         return true;
     }
     let buttons: &[PointerButton] = if tool == Tool::Delete { &[PointerButton::Secondary, PointerButton::Primary] } else { &[PointerButton::Secondary] };
-    for press in widgets::Sweep::presses_on(ui, &resp, buttons).into_iter().filter(|p| !p.modifiers.command && !p.modifiers.alt) {
+    let erases = |p: &widgets::Press| !p.modifiers.command && (p.button == PointerButton::Primary || !p.modifiers.alt) && app.playlist.clip_menu.is_none();
+    for press in widgets::Sweep::presses_on(ui, &resp, buttons).into_iter().filter(erases) {
         app.playlist.gesture = app.playlist.gesture.wrapping_add(1);
         let key = format!("erase:{}", app.playlist.gesture);
         app.playlist.sweep.press(ui, press, key);
     }
-    let (sweeps, _, right) = app.playlist.sweep.take(ui, &resp, app.gesture_escape);
+    let (sweeps, clicked, right) = app.playlist.sweep.take(ui, &resp, app.gesture_escape);
     let mut handled = !sweeps.is_empty();
     for sweep in sweeps {
         let rects = app.session.project.clips.iter().map(|c| clip_rect(c).intersect(grid)).collect::<Vec<_>>();
@@ -91,7 +133,8 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &Ui, project: &Project, rows: &[
     }
     let level_at = |rect: Rect, y: f32| ((rect.bottom() - y) / (rect.height() - 14.).max(1.)).clamp(0., 1.);
     for press in widgets::Sweep::presses_on(ui, &resp, &[PointerButton::Primary]) {
-        if tool == Tool::Slice && !press.modifiers.command {
+        app.playlist.ctrl_cut = press.modifiers.command && !press.modifiers.alt && project.clips.iter().any(|c| clip_rect(c).contains(press.at));
+        if (tool == Tool::Slice && !press.modifiers.command) || app.playlist.ctrl_cut {
             app.playlist.knife.press(ui, press, String::new());
             continue;
         }
@@ -107,8 +150,12 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &Ui, project: &Project, rows: &[
         // crosses the drag threshold still toggles a single clip in the lane.
         let edge = ui.ctx().options(|o| o.input_options.max_click_dist);
         let body = press.at.x > x_of(c.start) + edge && press.at.x < x_of(c.end()) - edge;
-        if press.modifiers.shift && body && matches!(c.source, ClipSource::Pattern { .. }) {
-            let unique = ui.input(|i| i.key_down(Key::V));
+        // Shift on a step-drawing curve writes held levels. Otherwise a
+        // body drag copies any source. Only patterns have a unique variant.
+        let step_draw =
+            tool == Tool::Draw && app.session.view.arrange.step_draw && matches!(c.source, ClipSource::Automation { .. }) && press.at.y > rect.top() + 14.;
+        if press.modifiers.shift && body && !step_draw && !press.modifiers.command {
+            let unique = matches!(c.source, ClipSource::Pattern { .. }) && ui.input(|i| i.key_down(Key::V));
             app.playlist.held_drag = Some(Drag::Copy { clip, grab: grab - c.start as f32, origin: press.at, unique });
         } else if tool == Tool::Draw
             && let ClipSource::Automation { index } = c.source
@@ -122,7 +169,34 @@ pub(super) fn apply(app: &mut LoopcraftApp, ui: &Ui, project: &Project, rows: &[
         }
         app.playlist.gesture = app.playlist.gesture.wrapping_add(1);
     }
-    for stroke in app.playlist.knife.take(ui, &resp, app.gesture_escape).0 {
+    // The lane reports Cut on press, before a click can be distinguished
+    // from a multi-track stroke. Use the release for both, so Escape cancels
+    // cleanly and a drag never cuts the first clip twice.
+    let (strokes, click, _) = app.playlist.knife.take(ui, &resp, app.gesture_escape);
+    if let Some(at) = click.filter(|_| !menu_hit && (tool == Tool::Slice || app.playlist.ctrl_cut))
+        && let Some(clip) = app.session.project.clips.iter().rposition(|clip| clip_rect(clip).contains(at))
+    {
+        app.clip_command("playlist.sliceClip", json!({"clip":clip,"tick":nearest(at.x)}));
+        handled = true;
+    }
+    // Ctrl alone cuts only on click. A drag from the clip is neither a
+    // move nor a cut. Ctrl+Alt belongs to Slip from the start of its press.
+    if app.playlist.ctrl_cut {
+        app.playlist.ctrl_cut = ui.input(|i| i.focused && i.pointer.primary_down());
+        return !menu_hit;
+    }
+    // Delete and the secondary button share the sweep above. Wait for a
+    // click's release so Escape can cancel it and a stroke has just one undo.
+    if let Some(at) = clicked.filter(|_| tool == Tool::Delete && !mods.command && !menu_hit && app.playlist.clip_menu.is_none())
+        && let Some(clip) = app.session.project.clips.iter().rposition(|clip| clip_rect(clip).contains(at))
+    {
+        app.playlist.selected.clear();
+        if app.exec("playlist.removeClips", json!({"clips":[clip],"inSight":true})).is_some() {
+            app.refresh_clip_hits = true;
+        }
+        handled = true;
+    }
+    for stroke in strokes {
         handled = true;
         if !stroke.finished() {
             continue;

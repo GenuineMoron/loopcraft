@@ -262,6 +262,9 @@ fn large(files: bool, scale: usize) -> Rig {
         rig.click(&format!("browser.dir.{folder}"));
         let _ = std::fs::remove_dir_all(dir);
         assert!(rig.keys("browser.file.").len() > 10, "the folder is listed");
+        // The benchmark needs the tree to open the folder, but only the "heard"
+        // scenarios should pay for rebuilding it during the measured frames.
+        rig.ctx.disable_accesskit();
     }
     rig.settle();
     rig

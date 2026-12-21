@@ -1,9 +1,10 @@
-//! The browser's keyed projection over the shown nodes, rebuilt each pass: the tree of the
+//! The browser's keyed projection over the shown nodes: the tree of the
 //! current project, the plugin database and the user's folders, narrowed by a search or tags.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::{Arc, Weak};
 
 use craft::behavior::{DisplayOrder, ItemSource};
 use loopcraft_engine::{library, presets, userpresets};
@@ -234,18 +235,25 @@ impl Node {
 /// The folders on disk that are open, by path, with what was listed in each.
 #[derive(Default)]
 pub(crate) struct Listing {
-    pub(super) dirs: HashMap<String, Vec<Entry>>,
+    dirs: HashMap<String, Vec<Entry>>,
+    changed: u64,
 }
 
 impl Listing {
+    /// Opening, refreshing or pruning a directory can change the rows even when its path stays put.
+    pub(super) fn edit(&mut self) -> &mut HashMap<String, Vec<Entry>> {
+        self.changed = self.changed.wrapping_add(1);
+        &mut self.dirs
+    }
+
     /// Opens the folder at `path` with what `listed`, its `browser.list` reply, holds.
     pub(crate) fn set(&mut self, path: String, listed: &Value) {
-        self.dirs.insert(path, entries(&listed["entries"]));
+        self.edit().insert(path, entries(&listed["entries"]));
     }
 
     /// Closes the folder at `path`.
     pub(crate) fn remove(&mut self, path: &str) {
-        self.dirs.remove(path);
+        self.edit().remove(path);
     }
 
     /// Whether the folder at `path` is open.
@@ -260,7 +268,7 @@ impl Listing {
 
     /// Keeps open only the folders `keep` says yes to.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
-        self.dirs.retain(|dir, _| keep(dir));
+        self.edit().retain(|dir, _| keep(dir));
     }
 }
 
@@ -290,14 +298,50 @@ impl Found {
 /// A row's glyph and section.
 type Look = (Option<Icon>, Section);
 
+/// Compare the project's identity without keeping an old project alive or comparing its notes.
+struct SameProject(Weak<Project>);
+
+impl PartialEq for SameProject {
+    fn eq(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Inputs to the rows and their command arguments. The cursor, scroll position and audition
+/// tooltip are applied to the visible rows separately and can change without rebuilding the tree.
+#[derive(PartialEq)]
+struct Basis {
+    project: SameProject,
+    selected: [usize; 3],
+    editing: Option<usize>,
+    history: (Vec<&'static str>, Vec<&'static str>),
+    prefs: u64,
+    presets: u64,
+    favorites: Vec<String>,
+    items: Vec<String>,
+    tags: BTreeMap<String, Vec<String>>,
+    filter: Vec<String>,
+    folders: Vec<String>,
+    listed: u64,
+    tab: Tab,
+    closed: Vec<&'static str>,
+    query: String,
+}
+
 /// The rows of the tree, top to bottom, as this pass shows them. Its `DisplayOrder` index is the
 /// position in the rows, its key the row's id.
 pub(crate) struct Tree {
+    basis: Basis,
     nodes: Vec<Node>,
     positions: HashMap<String, usize>,
 }
 
 impl Tree {
+    /// Whether the file, plugin, preset or automation clip on this row is starred.
+    pub(super) fn is_favorite(&self, project: &Project, node: &Node) -> bool {
+        node.star().is_some_and(|star| star.on(project, &self.basis.favorites, &self.basis.items))
+    }
+
     /// The first visible occurrence, including when two open folders list the same path.
     pub(crate) fn position(&self, id: &str) -> Option<usize> {
         self.positions.get(id).copied()
@@ -405,14 +449,43 @@ pub(crate) fn file_name(path: &str) -> &str {
 /// The tree of this pass, built from the app and the browser's state: the open tab with the
 /// closed sections closed; with a search on or tags chosen, only what matches. The search's files
 /// are `browser.found` as it is: the panel brings it up to date before it builds.
-pub(crate) fn build(app: &LoopcraftApp, browser: &Browser) -> Tree {
-    let favorites = library::favorites();
-    let rows = if browser.tab == Tab::Favorites { starred(app, browser, &favorites) } else { nodes(app, browser, browser.tab, &browser.closed, &favorites) };
+pub(super) fn build(app: &mut LoopcraftApp, query: String, folders: Vec<String>) -> Arc<Tree> {
+    let session = &app.session;
+    let browser = &app.browser;
+    let basis = Basis {
+        project: SameProject(Arc::downgrade(&session.project)),
+        selected: [session.pattern, session.channel, session.insert],
+        editing: session.view.automation.clip,
+        history: session.history(),
+        prefs: loopcraft_engine::prefs::revision(),
+        presets: userpresets::revision(),
+        favorites: library::favorites(),
+        items: library::favorite_items(),
+        tags: library::tags(),
+        filter: browser.filter.to_vec(),
+        folders,
+        listed: browser.listing.changed,
+        tab: browser.tab,
+        closed: browser.closed.clone(),
+        query,
+    };
+    if let Some(tree) = &browser.tree
+        && tree.basis == basis
+    {
+        return Arc::clone(tree);
+    }
+    let rows = if browser.tab == Tab::Favorites {
+        starred(app, browser, &basis.favorites)
+    } else {
+        nodes(app, browser, browser.tab, &browser.closed, &basis.favorites)
+    };
     let mut positions = HashMap::with_capacity(rows.len());
     for (at, row) in rows.iter().enumerate() {
         positions.entry(row.id.clone()).or_insert(at);
     }
-    Tree { nodes: rows, positions }
+    let tree = Arc::new(Tree { basis, nodes: rows, positions });
+    app.browser.tree = Some(Arc::clone(&tree));
+    tree
 }
 
 /// The Favourites tab: the files starred, then the instruments, effects and presets, in the

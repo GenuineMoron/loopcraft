@@ -225,18 +225,32 @@ impl ClipLaneData {
     }
 }
 
+/// Group the original clip indices once, keeping project order and stable clip IDs within each lane.
+pub(super) fn by_track(project: &Project, tracks: usize) -> Vec<Vec<usize>> {
+    let mut lanes = vec![Vec::new(); tracks];
+    for (index, clip) in project.clips.iter().enumerate() {
+        if let Some(lane) = lanes.get_mut(clip.track)
+            && !clip.frozen_original()
+        {
+            lane.push(index);
+        }
+    }
+    lanes
+}
+
 /// The lane data of `track`: one clip per shown clip of the track (a frozen track's originals
 /// stay out of sight, and out of the pointer's way), named as `clip_name` names it with the gain
 /// and "(frozen)" suffixes, in its own colour, faint when it or its track is muted; an audio clip
 /// with its sample and its handles; an automation clip with its curve, from where the clip's
 /// trim puts the curve's start on the song's axis.
-pub(super) fn lane_data(app: &mut LoopcraftApp, project: &Project, track: usize) -> ClipLaneData {
+pub(super) fn lane_data(app: &mut LoopcraftApp, project: &Project, track: usize, indices: &[usize]) -> ClipLaneData {
     // A muted group mutes its tracks, unless a solo of the track holds.
     let track_muted = !project.track_audible(track);
     // A folded group's tracks show no clips.
-    let in_sight = super::tracks::in_sight(project, track);
-    let (mut shown, mut lines) = (Vec::new(), Vec::new());
-    for (i, clip) in project.clips.iter().enumerate().filter(|(_, clip)| in_sight && clip.track == track && !clip.frozen_original()) {
+    let indices = if super::tracks::in_sight(project, track) { indices } else { &[] };
+    let (mut shown, mut lines) = (Vec::with_capacity(indices.len()), Vec::new());
+    for &i in indices {
+        let Some(clip) = project.clips.get(i) else { continue };
         let (mut name, color) = super::clip_name(project, &clip.source);
         if clip.audio.gain != 0.0 {
             name = format!("{name}  {:+.1} dB", clip.audio.gain);
@@ -285,9 +299,21 @@ fn curve_origin(clip: &Clip) -> Tick {
 ///   automation editor.
 /// - A context request on a clip (its secondary click or its menu key) opens the clip menu, on a
 ///   curve's point or bend the point menu.
-pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEvent, track: usize, shift: bool, rows: &[super::TimelineRow]) {
-    clip_edits(app, &event.clip, shift);
-    lay(app, event, track);
+pub(super) fn events(
+    app: &mut LoopcraftApp,
+    project: &Project,
+    event: &TrackEvent,
+    track: usize,
+    shift: bool,
+    rows: &[super::TimelineRow],
+    ctx: &egui::Context,
+) {
+    // Let the originating lane retain the gesture until release. Dropping
+    // on another row then moves the same clips under the horizontal edit's
+    // undo key. Group headers and space off the stack take no drops.
+    let destination = event.pointer.and_then(|at| rows.iter().find(|row| row.visible.y_range().contains(at.y))).map(|row| row.track);
+    clip_edits(app, &event.clip, shift, destination);
+    lay(app, event, track, ctx);
     let on_track = |id: ClipId| Some(id.0 as usize).filter(|i| project.clips.get(*i).is_some_and(|clip| clip.track == track));
     if let Some((id, edit)) = &event.handle
         && let Some(clip) = on_track(*id)
@@ -329,7 +355,20 @@ pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEve
         let index = |id: &ClipId| Some(id.0 as usize).filter(|i| project.clips.get(*i).is_some());
         let mut picked = app.playlist.selected.clone();
         match change {
-            SelectionChange::Set(ids) => picked = ids.iter().filter_map(index).collect(),
+            SelectionChange::Set(ids) => {
+                picked = ids.iter().filter_map(index).collect();
+                // A click takes the pattern for the next placement. Starting a
+                // move can select the same clip but keeps the current pencil.
+                if matches!(app.session.view.arrange.tool, Tool::Draw | Tool::Paint)
+                    && event.clip.is_empty()
+                    && opened.is_none()
+                    && let [clip] = picked.as_slice()
+                    && let Some(ClipSource::Pattern { index }) = project.clips.get(*clip).map(|c| &c.source)
+                {
+                    app.playlist.source = None;
+                    app.exec("pattern.select", json!({"pattern": index}));
+                }
+            }
             SelectionChange::Toggle(id) => {
                 if let Some(i) = index(id) {
                     match picked.iter().position(|held| *held == i) {
@@ -365,8 +404,9 @@ pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEve
 /// - Draw places the picker's choice where it pressed.
 /// - Paint places it there too, then lays copies end to end, a copy's length apart, as far as its
 ///   drag reaches, back or forward; back over what is already laid it adds nothing.
-/// - Delete removes, and Mute mutes or unmutes, the clips the press and its drag crossed.
-fn lay(app: &mut LoopcraftApp, event: &TrackEvent, track: usize) {
+/// - Mute toggles the clips the press and its drag crossed. Delete belongs to the cross-row
+///   sweep in `pointers`, because the lane reports an erase as early as the press.
+fn lay(app: &mut LoopcraftApp, event: &TrackEvent, track: usize, ctx: &egui::Context) {
     for (at, gesture) in &event.place {
         let key = gesture::drag_key("lay", *gesture);
         let at = super::ticks(*at);
@@ -374,6 +414,11 @@ fn lay(app: &mut LoopcraftApp, event: &TrackEvent, track: usize) {
         let Some(mut painting) = painting else {
             app.playlist.selected.clear();
             let laid = app.place_clip(track, at, Some(&key));
+            if app.session.view.arrange.tool == Tool::Draw
+                && let Some(clip) = laid
+            {
+                app.playlist.placed = gesture::Placement::begin(ctx, app.session.revision, *gesture, (clip, at));
+            }
             let step = laid.and_then(|clip| app.session.project.clips.get(clip)).map(|clip| clip.len.max(1));
             let paints = app.session.view.arrange.tool == Tool::Paint;
             app.playlist.painting = step.filter(|_| paints).map(|step| super::Painting { gesture: *gesture, origin: at, step, last: 0 });
@@ -390,16 +435,9 @@ fn lay(app: &mut LoopcraftApp, event: &TrackEvent, track: usize) {
         }
         app.playlist.painting = Some(painting);
     }
-    // A pass's clips go in one command: removing one renumbers the clips after it.
-    let taken = |crossed: &[(ClipId, craft::behavior::GestureId)]| -> Option<(Vec<usize>, String)> {
-        let gesture = crossed.first()?.1;
-        Some((crossed.iter().map(|(clip, _)| clip.0 as usize).collect(), gesture::drag_key("lay", gesture)))
-    };
-    if let Some((clips, key)) = taken(event.erase.as_slice()) {
-        app.playlist.selected.clear();
-        app.exec("playlist.removeClips", json!({"clips": clips, "drag": key, "inSight": true}));
-    }
-    if let Some((clips, key)) = taken(event.mute.as_slice()) {
+    if let Some((_, gesture)) = event.mute.first() {
+        let clips: Vec<_> = event.mute.iter().map(|(clip, _)| clip.0 as usize).collect();
+        let key = gesture::drag_key("lay", *gesture);
         app.clip_command("playlist.muteClips", json!({"clips": clips, "drag": key, "inSight": true}));
     }
 }
@@ -407,7 +445,8 @@ fn lay(app: &mut LoopcraftApp, event: &TrackEvent, track: usize) {
 /// Applies the moves and edge trims a row reported as the steps of their gesture (one undo step
 /// per gesture). An edit carries its shift since the press, so each step applies the part not
 /// yet applied (`Playlist::dragged`). Shift on the end of an audio clip stretches what it plays.
-fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, shift: bool) {
+fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, shift: bool, destination: Option<TrackId>) {
+    let dropped = destination.filter(|_| edits.committed().is_some());
     for (edit, key) in gesture::steps(edits, "clip") {
         let (done_t, done_k, mut stretch_from) = match (&key, &app.playlist.dragged) {
             (Some(now), Some(held)) if now == &held.key => (held.ticks, held.tracks, held.stretch_from),
@@ -416,8 +455,9 @@ fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, shift: bool)
         let at = |t: Tick| grid::app_tick(t).round() as i64;
         let mut params = serde_json::Map::new();
         let (command, total) = match edit {
-            ClipEdit::Move { clips, delta, track_delta, .. } => {
-                let (d, k) = (at(delta), i64::from(track_delta));
+            ClipEdit::Move { clips, delta, origin_track, track_delta, .. } => {
+                let k = dropped.zip(origin_track).map_or(i64::from(track_delta), |(to, from)| to.0 as i64 - from.0 as i64);
+                let d = at(delta);
                 let clips: Vec<usize> = clips.iter().map(|id| id.0 as usize).filter(|i| app.session.project.clips.get(*i).is_some()).collect();
                 if clips.is_empty() || (d == done_t && k == done_k) {
                     continue;
