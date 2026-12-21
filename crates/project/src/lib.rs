@@ -20,7 +20,7 @@ pub use curve::{AutoPoint, AutomationClip, CurveMode, DEFAULT_STEPS, LFO_BEAT_RA
 pub use hosted::{Format, Hosted};
 pub use plugins::{
     ParamDesc, Plugin, PluginKind, additive, analyser, auto_pan, bass_line, convolution, drum, drum_machine, drum_pads, envelope_controller, formant,
-    freq_shifter, granular, imager, lofi, loudness, maximizer, multiband, osc3, parametric_eq, peak_controller, pitch_shifter, sampler, shaper, slicer,
+    freq_shifter, granular, imager, lofi, loudness, maximizer, multiband, osc3, parametric_eq, peak_controller, piano, pitch_shifter, sampler, shaper, slicer,
     soundfont, strings, stutter, tone_gen, tuner, vocoder, wavetable,
 };
 pub use sanitise::{
@@ -264,6 +264,10 @@ pub struct AudioProps {
     /// Whether this automation placement has its own length. Absent in older files and on other clip types.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automation_trimmed: Option<bool>,
+    /// Source ticks of the last jump and the first tick added for it. They
+    /// differ when part of that step already fit in the placement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automation_tail: Option<(Tick, Tick)>,
 }
 
 impl Default for AudioProps {
@@ -282,6 +286,7 @@ impl Default for AudioProps {
             keep_length: false,
             frozen: 0,
             automation_trimmed: None,
+            automation_tail: None,
         }
     }
 }
@@ -703,6 +708,19 @@ impl Clip {
         self.start.saturating_add(self.len)
     }
 
+    /// Where the automatically added part of a final step yields to other clips.
+    /// Slicing changes the offset, but keeps the original source ticks.
+    pub fn automation_tail_start(&self, project: &Project) -> Option<Tick> {
+        let (jump, added) = self.audio.automation_tail?;
+        let limit = self.offset.saturating_add(self.len);
+        if limit > jump.saturating_add(STEP) {
+            return None;
+        }
+        let bar = project.bar_len_at(self.start.saturating_sub(self.offset));
+        let tail = added.max(jump).max(bar);
+        (tail < limit).then(|| self.start.saturating_add(tail.saturating_sub(self.offset)))
+    }
+
     /// A clip a frozen track's audio stands for: muted and out of sight until the track is unfrozen.
     pub fn frozen_original(&self) -> bool {
         self.audio.frozen != 0 && self.source != ClipSource::Audio { channel: self.audio.frozen }
@@ -991,6 +1009,10 @@ pub struct Project {
     pub arrangement: usize,
     /// The line a jump in song playback waits for: a jump marker's, and one asked for while the song plays.
     pub jumps: perform::Quantize,
+    /// A pattern clip that starts inside a note plays what is left of it from the clip's start;
+    /// off, only the notes that start inside the clip sound. Left out of the file when off.
+    #[serde(skip_serializing_if = "is_false")]
+    pub play_cut_notes: bool,
 }
 
 /// The note values a beat can be: whole, half, quarter, eighth, sixteenth, thirty-second.
@@ -1025,6 +1047,7 @@ impl Default for Project {
             arrangements: vec![Arrangement { name: "Arrangement 1".into(), ..Arrangement::default() }],
             arrangement: 0,
             jumps: perform::Quantize::None,
+            play_cut_notes: false,
         };
         for (i, (name, kind)) in [("Kick", 0.0), ("Clap", 2.0), ("Hat", 3.0), ("Snare", 1.0)].into_iter().enumerate() {
             let mut plugin = Plugin::new(PluginKind::DrumSynth);
