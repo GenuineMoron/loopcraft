@@ -714,6 +714,8 @@ impl Session {
         self.redo.clear();
         self.path = path;
         self.dirty = false;
+        // The work it replaces was saved or discarded: its recovery copy goes with it.
+        self.clear_autosave();
         self.controllers.forget();
         (self.pattern, self.channel, self.insert, self.song_mode, self.loop_range) = (0, 0, 0, false, None);
         self.together.clear();
