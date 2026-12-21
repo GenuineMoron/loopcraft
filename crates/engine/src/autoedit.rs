@@ -612,7 +612,15 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
             points.iter_mut().for_each(|point| point.value = flat);
         }
     }
-    let Some((placed, _)) = loopcraft_audio::automation_clip_at(&s.project, song, target) else { return Ok(false) };
+    // An empty placement has no playback value yet. It can still receive
+    // the first recorded point if no audible curve controls the parameter.
+    let placed = loopcraft_audio::automation_clip_at(&s.project, song, target).map(|(clip, _)| clip).or_else(|| {
+        s.project.clips.iter().rev().find(|clip| {
+            !clip.muted && f64::from(clip.start) <= song && song < f64::from(clip.end()) && s.project.track_audible(clip.track)
+                && matches!(clip.source, ClipSource::Automation { index } if s.project.automation.get(index).is_some_and(|a| a.target == *target && a.points.is_empty()))
+        })
+    });
+    let Some(placed) = placed else { return Ok(false) };
     let ClipSource::Automation { index: clip } = placed.source else { return Ok(false) };
     let at = (song - f64::from(placed.start) + f64::from(placed.offset)).min(f64::from(MAX_TICK)) as Tick;
     let take = &mut s.live.automation;
@@ -1088,6 +1096,39 @@ mod tests {
             }
             plays_level(&s, 780, if length == 780 { 0.5 } else { 0.8 });
         }
+    }
+
+    #[test]
+    fn recording_can_fill_an_empty_placement() {
+        let target = json!({"type": "tempo"});
+        let mut s = curve(target.clone(), json!([[0, 0.2], [384, 0.5]]));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        run(&mut s, "automation.removePoints", json!({"automation": 0, "indexes": [0, 1]}));
+        assert!(points(&s).is_empty());
+        let result = run(&mut s, "automation.record", json!({"target": target, "tick": 96, "level": 0.3}));
+        assert_eq!(result["recorded"], true);
+        assert_eq!(s.project.automation.len(), 1);
+        plays_level(&s, 96, 0.3);
+    }
+
+    #[test]
+    fn a_recorded_line_across_the_jump_keeps_the_incoming_curve_in_control() {
+        let target = json!({"type": "tempo"});
+        let mut s = curve(target.clone(), json!([[0, 0.2], [768, 0.8]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        run(&mut s, "automation.add", json!({"target": target, "points": [[0, 0.5], [384, 0.5]]}));
+        run(&mut s, "playlist.addClip", json!({"automation": 1, "start": 776}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        for (tick, level) in [(760, 0.3), (770, 0.4)] {
+            run(&mut s, "automation.record", json!({"target": target, "tick": tick, "level": level}));
+        }
+        assert!(!points(&s).iter().any(|(tick, _)| *tick == 768));
+        plays_level(&s, 770, 0.4);
+        plays_level(&s, 780, 0.5);
+        let before = points(&s);
+        run(&mut s, "automation.record", json!({"target": target, "tick": 780, "level": 0.4}));
+        assert_eq!(points(&s), before);
+        plays_level(&s, 780, 0.4);
     }
 
     #[test]

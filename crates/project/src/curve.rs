@@ -301,7 +301,9 @@ impl AutomationClip {
     pub fn tail_start(&self, project: &crate::Project, clip: &crate::Clip) -> Option<Tick> {
         let (jump, added) = clip.audio.automation_tail?;
         let limit = clip.offset.saturating_add(clip.len);
-        if !self.jumps_at(jump) || limit > jump.saturating_add(crate::STEP) {
+        // Recording can replace the point that created the step. Only a
+        // placement resize changes which ticks were added automatically.
+        if limit > jump.saturating_add(crate::STEP) {
             return None;
         }
         let origin = clip.start.saturating_sub(clip.offset);
