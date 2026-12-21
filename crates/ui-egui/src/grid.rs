@@ -273,7 +273,9 @@ fn music_lines(meter: &Meter, steps: bool, range: TimeRange, per_tick: f64, gap:
         } else {
             0
         };
-        if fine > 0 {
+        // The automation canvas shows bar guides only. Its ruler still carries
+        // fine divisions, and editing grids use edit_lines above.
+        if fine > 0 && room.is_finite() {
             let end = start.saturating_add(s.len).min(meter.end_of(&s));
             for t in (start.saturating_add(fine)..end).step_by(fine as usize) {
                 if t > to || lines.len() >= MAX_VIEW_DIVISIONS {

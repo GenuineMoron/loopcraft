@@ -832,7 +832,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     .fade_snap(FadeSnap::Frames)
                                     .content(content.clone())
                                     .hints(&hints[row]);
-                                let lane = if *has_lines { lane.lines(&lines[row], None) } else { lane };
+                                // Keep the extreme levels of an automation curve clear of the next track.
+                                let lane = if *has_lines { lane.lines(&lines[row], None).inset_lines(true) } else { lane };
                                 // The lane's parts are the row's (the row draws the lane), so the row
                                 // carries the tool's hint: a clip's menu arrow and handles say it too.
                                 TrackRow::new(&infos[row], icx.cells().to_vec(), lane, false, false)

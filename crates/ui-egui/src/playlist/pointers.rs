@@ -127,7 +127,13 @@ pub(super) fn apply(
         app.exec("playlist.removeClips", json!({"clips": clips, "inSight": true}));
         handled = true;
     }
-    let level_at = |rect: Rect, y: f32| ((rect.bottom() - y) / (rect.height() - 14.).max(1.)).clamp(0., 1.);
+    // Match the lane's painted range even on a partially scrolled row.
+    let curve_band = |clip: &Clip| {
+        let env = Env::of(ui);
+        let look = craft::timeline::ui::ClipLook::of(&StyleCx::of_env(ui.ctx(), &env));
+        row_of(clip.track).map(|row| look.inset_clip_band(row.rect))
+    };
+    let level_at = |band: Rect, y: f32| ((band.bottom() - y) / band.height().max(1.)).clamp(0., 1.);
     for press in widgets::Sweep::presses_on(ui, &resp, &[PointerButton::Primary]) {
         app.playlist.ctrl_cut = press.modifiers.command && !press.modifiers.alt && project.clips.iter().any(|c| clip_rect(c).contains(press.at));
         if (tool == Tool::Slice && !press.modifiers.command) || app.playlist.ctrl_cut {
@@ -140,7 +146,7 @@ pub(super) fn apply(
         let Some((clip, c)) = project.clips.iter().enumerate().rev().find(|(_, c)| clip_rect(c).contains(press.at)) else {
             continue;
         };
-        let rect = clip_rect(c);
+
         let grab = tick_of(press.at.x);
         // Keep the edge targets for trimming and stretching. A Shift click that never
         // crosses the drag threshold still toggles a single clip in the lane.
@@ -148,9 +154,11 @@ pub(super) fn apply(
         let body = press.at.x > x_of(c.start) + edge && press.at.x < x_of(c.end()) - edge;
         // Shift on a step-drawing curve writes held levels. Otherwise a
         // body drag copies any source. Only patterns have a unique variant.
-        let step_draw =
-            tool == Tool::Draw && app.session.view.arrange.step_draw && matches!(c.source, ClipSource::Automation { .. }) && press.at.y > rect.top() + 14.;
-        if press.modifiers.shift && body && !step_draw && !press.modifiers.command {
+        let step_band = (tool == Tool::Draw && app.session.view.arrange.step_draw && matches!(c.source, ClipSource::Automation { .. }))
+            .then(|| curve_band(c))
+            .flatten()
+            .filter(|band| press.at.y >= band.top());
+        if press.modifiers.shift && body && step_band.is_none() && !press.modifiers.command {
             let unique = matches!(c.source, ClipSource::Pattern { .. }) && ui.input(|i| i.key_down(Key::V));
             app.playlist.held_drag = Some(Drag::Copy { clip, grab: grab - c.start as f32, origin: press.at, unique });
         } else if tool == Tool::Draw
@@ -158,7 +166,9 @@ pub(super) fn apply(
         {
             if press.modifiers.command && press.modifiers.alt {
                 app.playlist.held_drag = Some(Drag::Slip { clip, grab, offset: c.offset });
-            } else if app.session.view.arrange.step_draw && !press.modifiers.command && press.at.y > rect.top() + 14. {
+            } else if let Some(rect) = step_band
+                && !press.modifiers.command
+            {
                 app.playlist.stroke = StepStroke::default();
                 app.playlist.held_drag = Some(Drag::Step { clip, automation: index, end: c.end(), tick: grab, level: level_at(rect, press.at.y) });
             }
@@ -290,7 +300,8 @@ pub(super) fn apply(
             let Some(c) = project.clips.get(clip) else {
                 return true;
             };
-            let (to, now) = (tick_of(pos.x), level_at(clip_rect(c), pos.y));
+            let Some(band) = curve_band(c) else { return true };
+            let (to, now) = (tick_of(pos.x), level_at(band, pos.y));
             // Drawing may resize the placement. Keep the bounds from the press for the whole stroke.
             let over = |x: f32| {
                 let x = x.clamp((c.start as f32 - 0.5).max(0.), end as f32 + 0.5);

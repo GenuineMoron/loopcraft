@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use craft::behavior::{EditEvents, SelectionChange};
 use craft::time::Tick;
-use craft::timeline::ui::{ClipLane, ContextTarget, Overlay, PressView, TimelineRuler, TimelineTool, TimelineView, ValueTool};
+use craft::timeline::ui::{ClipLane, ContextTarget, Overlay, PressView, RulerLook, TimelineRuler, TimelineTool, TimelineView, ValueTool};
 use craft::timeline::{ClipId, FollowMode, TimeDivisions, TimeView, TrackId, ValueLineInfo};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Switch, SwitchLook};
@@ -54,8 +54,8 @@ const CURVE_DRAG: &str = "autoedit";
 const LFO_DRAG: &str = "lfo";
 /// The width of the editor's body, in points, where the window has the room.
 const EDITOR_WIDTH: u16 = 940;
-/// The least height of the editor's well, in points: the window less its two bars.
-const WELL_HEIGHT: f32 = 330.0;
+/// The editor's 312-point range below the music ruler and lane header, with both margins.
+const WELL_HEIGHT: f32 = 366.0;
 /// The height of the clip properties' preview well, in points.
 const PREVIEW_HEIGHT: f32 = 72.0;
 /// The one track of the lane the curve is the line of.
@@ -205,7 +205,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
     let played = project.clips.iter().filter(|c| c.source == ClipSource::Automation { index: clip }).map(|c| c.offset.saturating_add(c.len)).max();
     let total = auto.end().max(played.unwrap_or(0)).max(4 * bar_ticks) as f32 * 1.03;
     let line = autocurve::line(project, clip, "autoedit.curve", Tick::ZERO).held_to(grid::tick(total), auto, project.tempo);
-    let info = line.info().selected(&selected);
+    let info = line.info().ink(craft::timeline::LineInk::Text).selected(&selected);
     let levels: Vec<(f32, Label)> = LEVELS.iter().map(|level| (*level, Label::from(readout(project, &auto.target, *level)))).collect();
     // The playhead, while the song is inside a clip that plays this curve.
     let song = app.transport.tick;
@@ -223,9 +223,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
         Stack::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::Points(EDITOR_WIDTH))).show(ui, |ui, _| {
             // A kept view reads as nothing until it has a value, and a view with none neither fits nor zooms.
             TimelineView::new("Automation", Bind::kept().reset(TimeView::default()), grid::format(), grid::tick(total))
-                .plain()
                 .sizing(Sizing::Fill)
-                .bar()
                 .fitted(Bind::kept().reset(true))
                 .fit_origin(Tick::ZERO)
                 // A slid point lengthens the curve, and the refit would move the axis under the held pointer.
@@ -236,12 +234,16 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
                 .overlay(&overlay)
                 .id_salt(("autoedit", clip))
                 .show(ui, |ui, _| {
-                    let _ = TimelineRuler::new("Bars", Bind::given(playhead.unwrap_or(Tick::ZERO))).hide_playhead(playhead.is_none()).show(ui);
+                    let _ = TimelineRuler::new("Bars", Bind::given(playhead.unwrap_or(Tick::ZERO)))
+                        .look(RulerLook::Music)
+                        .hide_playhead(playhead.is_none())
+                        .show(ui);
                     let lane = ClipLane::new(&[])
                         .track(CURVE_TRACK)
                         .tool(TimelineTool::Selection)
                         .line_tool(tool)
                         .lines(&no_clip_line, Some(info.clone()))
+                        .inset_lines(true)
                         .label("Automation curve")
                         .tooltip(curve_hint.clone())
                         .sizing(Sizing::Fill)
@@ -606,6 +608,24 @@ mod tests {
     }
 
     #[test]
+    fn the_editor_keeps_the_vertical_travel_of_a_rising_bend() {
+        let mut rig = Rig::new();
+        rig.run("automation.edit", json!({"automation": 0}));
+        // A quarter of the way up the keys' range is a quarter on the hover scale too.
+        let quarter = Place::of(&rig).at(192.0, 0.25);
+        rig.h.event(egui::Event::PointerMoved(quarter));
+        rig.frames(2);
+        let expected = readout(&rig.app().session.project, &rig.clip().target, 0.25);
+        let reading = rig.value("autoedit.readout").unwrap();
+        assert!(reading.contains(&expected), "{reading} at the quarter level, expected {expected}");
+        let handle = rig.rect("autoedit.curve.bend.0").center();
+        rig.drag(handle, handle + vec2(0.0, 35.0));
+        // A 35-point pull from the midpoint leaves the handle about 39% up the scale.
+        let level = rig.clip().curve_at(192.0).unwrap();
+        assert!((0.38..0.40).contains(&level), "the bend landed at {level}");
+    }
+
+    #[test]
     fn the_curve_readout_follows_the_pointer_beside_the_tools() {
         for width in [1280.0, 800.0] {
             let mut rig = Rig::new();
@@ -703,14 +723,17 @@ mod tests {
             if host == "autoedit.curve" {
                 rig.run("automation.edit", json!({"automation": 0}));
             }
-            // On the low stretch the handle leaves the clip's band before the drag ends.
-            for level in [0.5, 0.1] {
+            // A press on the lowest handle used to place a clip in the following row.
+            for level in [0.5, 0.1, 0.0, 1.0] {
                 rig.run("automation.points", json!({"automation": 0, "points": [[0, level], [384, level], [768, 0.4]]}));
                 let original = rig.clip().points.clone();
+                let clips = rig.app().session.project.clips.clone();
                 let handle = rig.rect(&format!("{host}.bend.0")).center();
-                rig.drag(handle, handle + vec2(0.0, 8.0));
+                let (dy, mid) = if level > 0.9 { (-8.0, 0.4) } else { (8.0, 0.6) };
+                rig.drag(handle, handle + vec2(0.0, dy));
+                assert_eq!(rig.app().session.project.clips, clips, "a bend leaves all clips in place");
                 let bent = rig.clip().points[0].tension;
-                assert!((bent - AutoPoint::tension_for(0.6)).abs() < 0.001, "{host} at {level}: {bent}");
+                assert!((bent - AutoPoint::tension_for(mid)).abs() < 0.001, "{host} at {level}: {bent}");
                 rig.run("edit.undo", json!({}));
                 assert_eq!(rig.clip().points, original, "one undo restores the points");
             }
