@@ -323,6 +323,7 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
         .range(f64::from(low)..=f64::from(high))
         .step(1.0)
         .step_keeps_decimals()
+        .shift_fine_arrows(true)
         .scrub_step(0.5)
         .scrub_axis(Axis::Y)
         .pointer_modifiers(DragModifiers::new(Some(DragModifier::Shift), None))
@@ -332,7 +333,7 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
         // Always the thousandths: `126.000`, `60.500`.
         .fixed_decimals(3)
         .commit_decimals(3)
-        .tooltip("Tempo. For fine changes, Shift-drag up or down or press Alt+Arrow. Right-click to tap, play at half speed or automate.")
+        .tooltip("Tempo. Hold Shift while dragging or pressing Up or Down for fine changes. Page Up and Page Down take larger steps. Right-click to tap, play at half speed or automate.")
         .automation_key("transport.tempo")
         .show(ui);
     for (to, key) in gesture::steps(&out.edit.events, "tempo") {

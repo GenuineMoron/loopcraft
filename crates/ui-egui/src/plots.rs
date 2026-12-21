@@ -441,6 +441,7 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, buf
             let d = params.get(grip.param);
             let shown = WaveGrip::new(key.as_str(), d.map_or(grip.name, |d| d.name))
                 .mark_end(grip.end)
+                .shift_fine_arrows(true)
                 .accent(grip.accent)
                 .reset(d.map_or(0.0, |d| f64::from(d.default)));
             match grip.mark {
@@ -469,7 +470,7 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, buf
                 WaveformStrip::new("Sample", data)
                     .ink(WaveInk::Accent)
                     .automation_key(strip_key.as_str())
-                    .tooltip("Click to load a sample. Drag a handle to move it, double-click it to reset")
+                    .tooltip("Click to load a sample. Drag a handle to move it, double-click to reset. Hold Shift with an arrow key for fine adjustments.")
                     .tool(WaveTool::Select)
                     .reversed(well.reversed)
                     .regions(&regions)
@@ -692,6 +693,17 @@ fn a_sampler_trim_key_edits_the_focused_handle_in_one_undo_step() {
     assert_eq!(rig.app().session.project, before);
     rig.send("ui.key", json!({"key": "Z", "ctrl": true, "shift": true}));
     assert_eq!(rig.app().session.project, after);
+
+    let plain = new.get(sampler::START) - old.get(sampler::START);
+    rig.send("ui.focus", json!({"id": grip}));
+    rig.send("ui.key", json!({"key": "ArrowRight", "shift": true}));
+    let fine = rig.app().session.project.channels[0].plugin.get(sampler::START);
+    assert!(fine > new.get(sampler::START) && fine - new.get(sampler::START) < plain);
+    rig.send("ui.key", json!({"key": "ArrowRight", "command": true}));
+    let plugin = &rig.app().session.project.channels[0].plugin;
+    assert!(plugin.get(sampler::START) - fine > plain && plugin.get(sampler::START) < plugin.get(sampler::END));
+    assert_eq!(plugin.get(sampler::END), old.get(sampler::END));
+    assert_eq!(rig.focused().as_deref(), Some(grip));
 }
 
 #[test]

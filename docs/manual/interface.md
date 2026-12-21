@@ -262,7 +262,9 @@ On the bar itself <kbd>←</kbd> and <kbd>→</kbd> go from title to title, and 
 
 With **Tempo** focused, press <kbd>↑</kbd> or <kbd>↓</kbd> to change the tempo by one BPM.
 With a sample handle focused, use the arrows to move it by one hundredth of the waveform.
-For either control, hold <kbd>Alt</kbd> for a tenth of a step or <kbd>Shift</kbd> for ten steps.
+For either control, hold <kbd>Shift</kbd> or <kbd>Alt</kbd> with an arrow for a tenth of a step.
+For ten steps, use <kbd>Page Up</kbd> or <kbd>Page Down</kbd> on **Tempo**. On a sample handle,
+hold <kbd>Ctrl</kbd> (<kbd>Command</kbd> on macOS) with an arrow.
 On a sample handle, <kbd>Home</kbd> and <kbd>End</kbd> move to the limits and
 <kbd>Delete</kbd> restores its default position.
 

@@ -100,7 +100,7 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     env.values.set(DragBadgeLook::Status).set(MeterLook::Desk).set(TransportLook::Sequencer);
     env.values.set(DialLook::Knob).set(DialTravel::Fixed(140)).set(SliderCapLook::Ridged);
     // A knob follows only the vertical part of a drag. Shift gives fine pointer control.
-    env.values.set(DialDragAxes::Vertical).set(DialDragModifiers::ShiftFine);
+    env.values.set(DialDragAxes::VerticalClamped).set(DialDragModifiers::ShiftFine);
     // One accent for what is on: an on key, tool or picked segment is a solid accent tile.
     env.values.set(ActiveLook::Solid);
     // A filled face separates idle actions without boxing every label in a bright outline.

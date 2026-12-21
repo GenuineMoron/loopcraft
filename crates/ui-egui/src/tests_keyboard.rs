@@ -144,12 +144,17 @@ fn a_coarse_tempo_step_preserves_the_fraction_set_by_a_fine_step() {
     let start = tempo(&rig);
     press(&mut rig, Modifiers::ALT, Key::ArrowUp);
     let fine = tempo(&rig);
-    press(&mut rig, Modifiers::SHIFT, Key::ArrowUp);
+    press(&mut rig, Modifiers::NONE, Key::PageUp);
     let coarse = tempo(&rig);
     assert!(fine > start && fine - start < 1.0);
     assert!(coarse - fine > 1.0 && (coarse.fract() - fine.fract()).abs() < 0.001);
-    press(&mut rig, Modifiers::SHIFT, Key::ArrowDown);
+    press(&mut rig, Modifiers::NONE, Key::PageDown);
     assert!((tempo(&rig) - fine).abs() < 0.001);
+    press(&mut rig, Modifiers::SHIFT, Key::ArrowDown);
+    assert!((tempo(&rig) - start).abs() < 0.001, "Shift reverses the Alt step");
+    press(&mut rig, Modifiers::SHIFT, Key::ArrowUp);
+    assert!((tempo(&rig) - fine).abs() < 0.001, "Shift also raises tempo by a fine step");
+    assert_eq!(at(&rig), "transport.tempo");
 }
 
 #[test]
