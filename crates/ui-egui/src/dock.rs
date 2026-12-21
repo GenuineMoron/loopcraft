@@ -100,13 +100,17 @@ impl Desk {
     /// windows float in the first pass, where the workspace rect their first places come from is known.
     pub(crate) fn from_view(view: &loopcraft_engine::View) -> Desk {
         let layout = view.layout;
+        let mut floating = view.floating;
         let mut view = view.clone();
         let mut open = |panel: Panel| open_field(panel).is_some_and(|field| *field(&mut view));
         let body = match layout {
             Layout::Tiled => tiled(&mut open),
             Layout::Windows => {
                 let shown: Vec<Panel> = [Panel::Playlist, Panel::Mixer, Panel::PianoRoll, Panel::Rack].into_iter().filter(|panel| open(*panel)).collect();
-                (!shown.is_empty()).then(|| Node::tabs(shown, 0))
+                // The original windows draw back to front. Show the last maximised panel
+                // behind the floating windows that follow_view will lift out of the group.
+                let front = shown.iter().rposition(|panel| floating_field(*panel).is_some_and(|field| !*field(&mut floating))).unwrap_or(0);
+                (!shown.is_empty()).then(|| Node::tabs(shown, front))
             }
         };
         // The browser's column takes the theme's dock column width until it is dragged.
@@ -923,7 +927,11 @@ impl<'a> PanelInputs<'a> {
                     slot.plugin.kind.hash(&mut state);
                 }
             }
-            (mixer::content(app), Vec::new())
+            // The release and next press of a double-click can arrive together.
+            // The strip then receives its final release one pass after the pointer. Run
+            // both passes so the cached strip cannot swallow the rename action.
+            let released = ui.input(|input| input.pointer.any_released());
+            (mixer::content(app).filter(|_| !released), Vec::new())
         };
         // Menus can read changing preset and plug-in lists outside the project.
         let version = version.filter(|_| !any_open(ui.ctx(), OpenFilter::Keys));
@@ -967,7 +975,11 @@ impl DockPanels<Panel> for Bodies<'_> {
                 let show: fn(&mut PanelInputs<'_>, &mut Ui) = if *panel == Panel::Rack {
                     |inputs, ui| shown_apart(ui, &mut |ui| rack::show(inputs.app, ui, &inputs.lights))
                 } else {
-                    |inputs, ui| shown_apart(ui, &mut |ui| mixer::show(inputs.app, ui))
+                    |inputs, ui| {
+                        let model =
+                            mixer::StripModel { layout: inputs.layout, revision: inputs.revision, generation: inputs.generation, live_pass: inputs.live_pass };
+                        shown_apart(ui, &mut |ui| mixer::show(inputs.app, ui, model))
+                    }
                 };
                 MemoView::new(("desk.body", panel), inputs, show).layout_version(layout).show(ui);
             }
@@ -1057,6 +1069,18 @@ fn floating_panels_keep_their_header_tools() {
         crate::tests_journeys::panel_row(&mut rig, panel, "dock");
         assert_eq!(rig.tree().find_key(tool).len(), 1, "{tool} is back in the dock header");
     }
+}
+
+#[test]
+fn switching_to_windows_keeps_the_mixer_behind_the_floating_rack() {
+    let mut session = loopcraft_engine::Session::default();
+    session.execute("file.openDemo", &serde_json::json!({})).unwrap();
+    let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+    rig.run("view.layout", serde_json::json!({"tiled": false}));
+    assert!(rig.app().desk.is_floating(Panel::Rack) && rig.has("rack.0.volume"));
+    assert!(rig.has("mixer.0.select") && !rig.has("playlist.grid"));
+    rig.click("panel.playlist.tab");
+    assert!(rig.has("playlist.grid") && !rig.has("mixer.0.select"));
 }
 
 #[test]

@@ -15,8 +15,8 @@ use craft::theme::variant::{Emphasis, Tone};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Switch, SwitchLook};
 use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, ColumnSpec, Gap, LeadOnOpen, LeastWidth, Props as _, ReorderRule, Scroll, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, Sizing, ToggleColumn, clicked,
+    ActivateOn, Bind, CollectionEvent, ColumnSpec, Gap, LeadOnOpen, LeastWidth, MemoProps, MemoView, Props as _, ReorderRule, Scroll, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, clicked,
 };
 use craft::ui::display::{Badge, BadgeShape, Divider, Elide, Lamp, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -200,8 +200,20 @@ enum Act {
     SavePreset(Value),
 }
 
+/// Shared by all strips. Project edits include routing, solo and mute changes that
+/// can affect other strips. The layout key includes selection, channel and preferences.
+/// Explicit reveals and open menus run the whole bank for as long as they need it.
+#[derive(Clone, Copy, MemoProps)]
+pub(super) struct StripModel {
+    pub(super) layout: u64,
+    pub(super) revision: u64,
+    pub(super) generation: u64,
+    pub(super) live_pass: Option<u64>,
+}
+
 /// What the strips read of the app this pass.
 struct Desk<'a> {
+    model: StripModel,
     project: &'a Project,
     selected: usize,
     together: Vec<usize>,
@@ -246,7 +258,11 @@ fn column_widths(ui: &Ui, layout: MixerLayout) -> (LeastWidth, LeastWidth) {
     let available = (ui.available_width() - Gap::Item.points(ui)).max(0.0);
     let room = (available - master - bar).max(0.0);
     let pitch = (insert + Gap::Tight.points(ui)).max(1.0);
-    let count = ((room - LeastWidth::SideMenu.points(tokens)) / pitch).round().max(1.0);
+    // Give the compact and wide banks one control's worth of the side menu.
+    // This keeps the last complete insert in sight without trimming its stereo meter.
+    let side = LeastWidth::SideMenu.points(tokens);
+    let target = if layout == MixerLayout::Large { side } else { side - tokens.size.control.md };
+    let count = ((room - target) / pitch).round().max(1.0);
     let rack = (room - count * pitch).max(0.0) as u16;
     let bank = (available - f32::from(rack)).max(0.0) as u16;
     (LeastWidth::Points(bank), LeastWidth::Points(rack))
@@ -271,7 +287,7 @@ pub(super) fn content(app: &LoopcraftApp) -> Option<u64> {
 }
 
 /// The mixer panel's body, as the dock shows it.
-pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
+pub(super) fn show(app: &mut LoopcraftApp, ui: &mut Ui, model: StripModel) {
     let project = app.session.project.clone();
     let selected = app.session.insert;
     let layout = app.session.view.mixer_layout;
@@ -292,6 +308,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut search = std::mem::take(&mut app.mixer.search);
     let acts = RefCell::new(Vec::new());
     let desk = Desk {
+        model,
         project: &project,
         selected,
         together: app.session.inserts(),
@@ -421,7 +438,13 @@ fn strip_bank(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>, short: bool, 
                         let height = fixed.map_or_else(|| ui.clip_rect().height(), |h| ui.available_height().min(h));
                         ui.set_max_height(height);
                     }
-                    strip(ui, desk, i, short);
+                    // StripRow already decides which strips are in sight. Keep its focus
+                    // tracking around both real and replayed controls.
+                    let [left, right] = desk.meters.get(i).copied().unwrap_or_default();
+                    let held = desk.held.get(i).copied().unwrap_or_default();
+                    let levels = [left, right, held].map(|level| level.max(METER_FLOOR).to_bits());
+                    let inputs = StripInputs { desk, model: desk.model, i, short, levels };
+                    MemoView::new(("mixer.strip", i), inputs, draw_strip).shown_out_of_view().layout_version(desk.model.layout).show(ui);
                 });
                 if i != 0 && ring == Some(true) {
                     focused = Some(i);
@@ -470,7 +493,20 @@ fn pick(desk: &Desk<'_>, i: usize, (ctrl, shift): (bool, bool)) {
     desk.exec("mixer.select", json!({"insert": focus, "inserts": picked}));
 }
 
-fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize, short: bool) {
+/// A changing meter redraws the controls of just its own strip. A replay registers
+/// focus stops and accessibility nodes, and sends no edit to the desk.
+#[derive(MemoProps)]
+struct StripInputs<'a> {
+    model: StripModel,
+    i: usize,
+    short: bool,
+    levels: [u32; 3],
+    #[memo_props(covered_by = "model", reason = "model tracks edits, selections and layout, levels tracks this strip's meters and peak")]
+    desk: &'a Desk<'a>,
+}
+
+fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) {
+    let StripInputs { desk, i, short, .. } = *inputs;
     let Some(ins) = desk.project.mixer.get(i) else { return };
     let id = |what: &str| format!("mixer.{i}.{what}");
     let name = name_of(desk.project, i);
@@ -654,7 +690,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize, short: bool) {
             .width(width)
             .name_turn(turn)
             .selected(selected)
-            .head_hint("Click to select, Ctrl+click to toggle one track, Shift+click for a range. Selected faders move together. Double-click to rename, right-click for track actions.")
+            .head_hint(format!("{name}\nClick to select, Ctrl+click to toggle one track, Shift+click for a range. Selected faders move together. Double-click to rename, right-click for track actions."))
             .audible(audible)
             // The track's number on a cap, lit in the accent on the selected track.
             .head(move |ui, _| {
@@ -1252,6 +1288,28 @@ mod tests {
     }
 
     #[test]
+    fn the_desktop_mixer_keeps_the_demo_bank_in_reach_beside_its_effects() {
+        let mut session = Session::default();
+        session.execute("file.openDemo", &json!({})).unwrap();
+        crate::rig::tiled(&mut session);
+        let mut rig = Rig::sized(session, 1.0 / 60.0, egui::vec2(1600.0, 900.0), 1.0, LoopcraftApp::with_custom_chrome);
+        for (layout, last) in [("compact", 7), ("wide", 5)] {
+            rig.run("mixer.select", json!({"insert": 1}));
+            rig.run("mixer.layout", json!({"layout": layout}));
+            rig.frames(4);
+            let bank = rig.rect("mixer.scroll");
+            for i in [1, last] {
+                assert!(bank.contains_rect(rig.rect(&format!("mixer.{i}.select"))), "{layout} insert {i} outside {bank:?}");
+            }
+            let effects = rig.rect("mixer.effects");
+            for id in ["mixer.addInsert", "mixer.layout"] {
+                let button = rig.rect(id);
+                assert!(effects.left() <= button.left() && button.right() <= effects.right(), "{layout} {id} at {button:?} outside {effects:?}");
+            }
+        }
+    }
+
+    #[test]
     fn selecting_a_visible_insert_keeps_the_strips_beside_it_in_view() {
         let mut rig = rig();
         rig.set_size(egui::vec2(1600.0, 900.0));
@@ -1276,10 +1334,13 @@ mod tests {
         let head = format!("mixer.{last}.select");
         let master = rig.rect("mixer.0.select");
         assert!(!rig.has(&head));
+        let meter = format!("mixer.{last}.meter");
+        assert!(!rig.has(&meter));
         rig.run("mixer.select", json!({"insert":last}));
         rig.frames(4);
         assert_eq!(rig.rect("mixer.0.select"), master, "the fixed master moved when the selection scrolled into view");
         assert!(rig.rect("mixer.scroll").x_range().contains(rig.rect(&head).center().x));
+        assert!(rig.rect("mixer.scroll").x_range().contains(rig.rect(&meter).center().x));
     }
 
     #[test]
@@ -1296,6 +1357,45 @@ mod tests {
     }
 
     #[test]
+    fn a_live_meter_falls_independently_of_its_peak_and_the_focused_strip() {
+        let mut rig = rig();
+        rig.run("mixer.layout", json!({"layout": "compact"}));
+        rig.run("channel.step", json!({"channel": 0, "step": 0, "on": true}));
+        let focus = "mixer.2.volume";
+        rig.send("ui.focus", json!({"id": focus}));
+        rig.run("transport.play", json!({}));
+        let level = |rig: &Rig| {
+            let tree = rig.tree();
+            tree.find_key("mixer.1.meter.channel.0")
+                .into_iter()
+                .find_map(|node| tree.numeric_of(node)?.value)
+                .expect("the first channel of the stereo meter reports its level")
+        };
+        let silent = level(&rig);
+        rig.h.state_mut().session.with_renderer(|r| r.render(&mut [0.0; 2048]));
+        rig.frames(1);
+        let hit = level(&rig);
+        assert!(hit > silent);
+        let held = rig.value("mixer.1.peak").unwrap();
+        rig.frames(8);
+        assert!(level(&rig) < hit, "the meter must fall while the peak stays put");
+        assert_eq!(rig.value("mixer.1.peak"), Some(held));
+        assert_eq!(rig.focused().as_deref(), Some(focus));
+
+        let audible = |rig: &Rig| {
+            let tree = rig.tree();
+            tree.find_key("mixer.1.mute").into_iter().find_map(|node| tree.toggled_of(node)).unwrap()
+        };
+        let on = audible(&rig);
+        rig.run("mixer.set", json!({"insert": 2, "solo": true}));
+        assert_ne!(audible(&rig), on, "soloing another strip changes this lamp");
+        rig.run("mixer.set", json!({"insert": 2, "solo": false}));
+        assert_eq!(audible(&rig), on);
+        rig.run("mixer.set", json!({"insert": 1, "muted": true}));
+        assert_ne!(audible(&rig), on);
+    }
+
+    #[test]
     fn strips_hold_peaks_solo_alone_scroll_beside_the_master_and_change_width() {
         let mut rig = rig();
         // A peak is held until its readout is clicked, however the meter falls. (There is a meter
@@ -1306,7 +1406,9 @@ mod tests {
         rig.h.state_mut().mixer.hold(&[[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]);
         rig.frames(3);
         assert_eq!(rig.app().mixer.held[..3], [0.0, 1.5, 0.5]);
+        let clipped = rig.value("mixer.1.peak").unwrap();
         rig.click("mixer.1.peak");
+        assert_ne!(rig.value("mixer.1.peak").unwrap(), clipped);
         assert_eq!(rig.app().mixer.held[..3], [0.0, 0.0, 0.5]);
 
         // A click on a strip's head selects the track.
@@ -1588,6 +1690,9 @@ mod tests {
                 let fader = rig.rect(&format!("mixer.{i}.volume"));
                 assert!(bank.contains_rect(fader), "strip {i} after resize to {size:?}: {fader:?} exceeds {bank:?}");
                 assert_eq!(first.y_range(), fader.y_range(), "strips 1 and {i} at {size:?}");
+                let meter = rig.rect(&format!("mixer.{i}.meter"));
+                assert!(bank.contains_rect(meter) && fader.right() <= meter.left(), "strip {i} meter {meter:?} after resize to {size:?}");
+                assert_eq!(meter.y_range(), fader.y_range(), "the meter follows its fader through each resize");
             }
         }
     }
