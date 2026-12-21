@@ -1263,6 +1263,37 @@ fn a_paste_lands_at_the_first_visible_bar() {
     rig.frames(3);
     assert_eq!(paste(&mut rig), [1152, 1200], "a partially exposed bar is the first visible bar");
 
+    let menu_paste = |rig: &mut Rig| {
+        rig.click("menu.edit");
+        rig.click("menu.edit.paste");
+        selected(rig)
+    };
+    let bar4_offset = (1152.0 - rig.app().piano.scroll) * rig.app().piano.px_per_tick;
+    let bar4 = grid.left() + bar4_offset;
+    let width = bar4 - rig.rect("panel.playlist.titlebar").left() - 2.0;
+    rig.h.state_mut().session.view.frames.playlist.rect = Some([0.0, 0.0, width, 900.0]);
+    rig.frames(3);
+    let area = rig.h.ctx.memory(|m| m.area_rect(crate::Panel::Playlist.layer().id)).unwrap();
+    assert!(rig.rect("panel.playlist.titlebar").right() < bar4 && bar4 < area.right());
+    assert_eq!(menu_paste(&mut rig), [768, 816], "the resize margin leaves the end of bar 3 visible");
+
+    // Place the short grid inside the editor's vertical span, with bar 4 crossing its right edge.
+    let target = crate::PluginTarget::Channel(rig.app().session.project.channels[0].id);
+    rig.h.state_mut().session.view.playlist = false;
+    rig.h.state_mut().open_plugin(target);
+    rig.frames(3);
+    let editor = rig.h.ctx.memory(|m| m.area_rect(crate::plugin::window_id(target))).unwrap();
+    rig.h.state_mut().piano.px_per_tick = 0.5;
+    let bar4_offset = (1152.0 - rig.app().piano.scroll) * rig.app().piano.px_per_tick;
+    let x = 20.0 + editor.right() - bar4_offset - 10.0 - grid.left();
+    let y = 585.0 + editor.top() + 10.0 - grid.top();
+    rig.h.state_mut().session.view.frames.piano_roll.rect = Some([x, y, 900.0, 220.0]);
+    rig.frames(3);
+    let grid = rig.rect("piano.grid");
+    assert!(editor.contains(grid.left_top()) && editor.contains(grid.left_bottom()));
+    assert!(grid.left() + bar4_offset < editor.right() && editor.right() < grid.right());
+    assert_eq!(menu_paste(&mut rig), [1152, 1200], "the plugin editor covers bar 3");
+
     // When only the title bar fits on screen, raising the piano roll exposes no grid.
     rig.h.state_mut().session.view.frames.piano_roll.rect = Some([20.0, 900.0, 900.0, 520.0]);
     rig.h.state_mut().show_window(crate::Panel::PianoRoll);
@@ -1270,7 +1301,7 @@ fn a_paste_lands_at_the_first_visible_bar() {
     assert_eq!(paste(&mut rig), [0, 48], "an entirely clipped grid places nothing");
     let (first, second) = ((0, 60, 24), (48, 64, 24));
     let (bar3_first, bar3_second) = ((768, 60, 24), (816, 64, 24));
-    let placed = [vec![first; 4], vec![second; 4], vec![bar3_first; 4], vec![bar3_second; 4], vec![(1152, 60, 24), (1200, 64, 24)]].concat();
+    let placed = [vec![first; 4], vec![second; 4], vec![bar3_first; 5], vec![bar3_second; 5], vec![(1152, 60, 24); 2], vec![(1200, 64, 24); 2]].concat();
     assert_eq!(notes(&rig), placed);
 
     let dir = sandbox("paste-bar");

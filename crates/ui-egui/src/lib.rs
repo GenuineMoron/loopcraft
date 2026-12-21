@@ -626,6 +626,8 @@ pub struct LoopcraftApp {
     /// How far right of its left edge the piano roll's grid was first in sight last frame: on
     /// screen, not scrolled away and not under another window. `None` with none of it in sight.
     piano_visible_offset: Option<f32>,
+    /// Painted frames of workspace panels and plugin editors, keyed by their window layer.
+    window_bounds: Vec<(egui::Id, Rect)>,
     /// A copy or cut this frame took something ([`Self::clipboard_keys`]).
     copied: bool,
     /// What was held as the last frame ended ([`Self::clipboard_input`]).
@@ -748,6 +750,7 @@ impl LoopcraftApp {
             clipped: Vec::new(),
             last_clipped: Vec::new(),
             piano_visible_offset: None,
+            window_bounds: Vec::new(),
             copied: false,
             clipboard_held: egui::Modifiers::NONE,
             unhinted: Vec::new(),
@@ -1859,18 +1862,17 @@ impl LoopcraftApp {
 
     /// Cuts the piano grid drawn last frame down to what is on screen, then cuts away every
     /// workspace window above it: the leftmost part left is [`Self::piano_visible_offset`].
-    fn piano_visible_offset(ctx: &egui::Context) -> Option<f32> {
+    fn piano_visible_offset(&self, ctx: &egui::Context) -> Option<f32> {
         let grid = ctx.read_response(egui::Id::unique("piano.grid"))?;
         let clipped = grid.interact_rect.intersect(ctx.content_rect());
         if !clipped.is_positive() {
             return None;
         }
-        let panels = Panel::ALL.map(Panel::layer);
         ctx.memory(|m| {
             let mut visible = vec![clipped];
             // Only workspace windows above the grid cover it for paste placement.
-            for layer in m.layer_ids().skip_while(|l| *l != grid.layer_id).skip(1).filter(|l| panels.contains(l) && m.areas().is_visible(l)) {
-                let Some(cover) = m.area_rect(layer.id) else { continue };
+            for layer in m.layer_ids().skip_while(|l| *l != grid.layer_id).skip(1).filter(|l| m.areas().is_visible(l)) {
+                let Some(&(_, cover)) = self.window_bounds.iter().find(|(id, _)| *id == layer.id) else { continue };
                 let mut next = Vec::new();
                 for rect in visible {
                     let overlap = rect.intersect(cover);
@@ -1912,7 +1914,8 @@ impl LoopcraftApp {
         std::mem::swap(&mut self.last_widgets, &mut self.widgets);
         self.last_clipped.clear();
         std::mem::swap(&mut self.last_clipped, &mut self.clipped);
-        self.piano_visible_offset = Self::piano_visible_offset(ctx);
+        self.piano_visible_offset = self.piano_visible_offset(ctx);
+        self.window_bounds.clear();
         self.last_unhinted.clear();
         std::mem::swap(&mut self.last_unhinted, &mut self.unhinted);
         self.hint_shown = std::mem::take(&mut self.hint);
@@ -2893,6 +2896,7 @@ impl LoopcraftApp {
         egui::Area::new(layer.id).order(egui::Order::Middle).fixed_pos(rect.min - egui::Vec2::splat(grip)).constrain(false).show(ctx, |ui| {
             let (outer, _) = ui.allocate_exact_size(rect.size() + egui::Vec2::splat(2.0 * grip), Sense::hover());
             let rect = outer.shrink(grip);
+            self.window_bounds.push((layer.id, rect));
             if let Some(at) = ui.input(|i| i.pointer.any_pressed().then_some(i.pointer.interact_pos()).flatten())
                 && ctx.layer_id_at(at) == Some(layer)
             {
@@ -3022,6 +3026,15 @@ impl LoopcraftApp {
             .corner_radius(t::RADIUS_PANEL as u8)
             .shadow(ctx.global_style().visuals.window_shadow);
         plugin::show_windows(self, &ctx, ws, frame);
+        // Plugin editors use an egui Window with no outer frame margin.
+        ctx.memory(|m| {
+            for target in &self.plugin_windows {
+                let id = plugin::window_id(*target);
+                if let Some(rect) = m.area_rect(id) {
+                    self.window_bounds.push((id, rect));
+                }
+            }
+        });
         settings::show(self, &ctx, ws, frame);
         export::show(self, &ctx, ws, frame);
         midiimport::show(self, &ctx, ws, frame);
