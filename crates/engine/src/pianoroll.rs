@@ -246,8 +246,9 @@ pub fn in_scale(key: u8, root: u8, tones: &[u8]) -> bool {
 }
 
 const MAX_TICK: i64 = loopcraft_project::MAX_TICK as i64;
-/// The coarsest grid or offset a tool takes: 64 quarter notes.
-const MAX_GRID: f64 = 96.0 * 64.0;
+/// The coarsest grid or offset a tool takes: the longest bar a time signature makes (32/1: 32
+/// whole notes), so a bar snap is a grid in every signature.
+pub const MAX_GRID: f64 = (loopcraft_project::PPQ * 4 * 32) as f64;
 /// The most notes one command may create.
 pub(crate) const MAX_NEW: usize = 16_384;
 
