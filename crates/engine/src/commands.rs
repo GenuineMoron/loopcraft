@@ -925,7 +925,9 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let (source, natural) = if p.get("automation").is_some() {
         let i = index(p, "automation", 0)?;
         let auto = s.project.automation.get(i).ok_or_else(|| missing("automation clip", i))?;
-        (ClipSource::Automation { index: i }, auto.end().max(bar))
+        let size = AutomationSize::of(auto);
+        let starts = size.starts(&s.project, &s.project.clips, &auto.target);
+        (ClipSource::Automation { index: i }, size.length(start, bar, &starts))
     } else if p.get("audio").is_some() {
         let i = index(p, "audio", 0)?;
         let ch = s.project.channels.get(i).filter(|c| c.plugin.kind == PluginKind::Sampler).ok_or_else(|| Error::NotFound(format!("sampler channel {i}")))?;
@@ -1602,42 +1604,80 @@ fn automation_points(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// A clip stops before its end tick. A final jump needs time on the far side of that tick.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct AutomationSize {
+    end: u32,
+    jump: bool,
+}
+
+impl AutomationSize {
+    fn of(curve: &AutomationClip) -> Self {
+        use loopcraft_project::CurveMode::{Hold, Stairs};
+        let jump = matches!(curve.points.as_slice(), [.., a, b] if matches!(a.mode, Hold | Stairs) && a.value != b.value);
+        Self { end: curve.end(), jump }
+    }
+
+    // Look up the next placement by time, independently of insertion order. Build this
+    // list once per arrangement, and only for a curve that needs the extra step.
+    fn starts(self, project: &Project, clips: &[Clip], target: &Target) -> Vec<u32> {
+        if !self.jump {
+            return Vec::new();
+        }
+        let mut starts: Vec<_> = clips
+            .iter()
+            .filter_map(|clip| {
+                let ClipSource::Automation { index } = clip.source else { return None };
+                (&project.automation.get(index)?.target == target).then_some(clip.start)
+            })
+            .collect();
+        starts.sort_unstable();
+        starts
+    }
+
+    fn length(self, start: u32, bar: u32, starts: &[u32]) -> u32 {
+        if !self.jump {
+            return self.end.max(bar);
+        }
+        // Give the last level one step, stopping where the next clip takes over.
+        let at = start.saturating_add(self.end);
+        let next = starts.get(starts.partition_point(|&t| t < at)).copied().unwrap_or(MAX_TICK);
+        self.end.saturating_add(STEP.min(next.saturating_sub(at))).max(bar)
+    }
+}
+
 /// A full-length placement follows an edit of the curve's span. Returning to the
 /// start of a drag restores the exact lengths, even after a non-slide point edit.
 pub(crate) struct AutomationSpan {
     start: std::sync::Arc<Project>,
     index: usize,
-    end: u32,
+    size: AutomationSize,
 }
 
 impl AutomationSpan {
     pub(crate) fn before(s: &Session, command: &str, p: &Value, index: usize) -> Self {
         let start = drag_start(s, command, p).clone();
-        let end = s.project.automation.get(index).map_or(0, AutomationClip::end);
-        Self { start, index, end }
+        let size = s.project.automation.get(index).map(AutomationSize::of).unwrap_or_default();
+        Self { start, index, size }
     }
 
     pub(crate) fn resize_placements(self, project: &mut Project) {
-        let Self { start, index, end: old_end } = self;
+        let Self { start, index, size: previous } = self;
         let Some(curve) = project.automation.get(index) else { return };
-        let end = curve.end();
-        if end == old_end {
+        let size = AutomationSize::of(curve);
+        if size == previous {
             return;
         }
-        // A clip stops before its end tick. After Hold the new level first sounds at the
-        // last point itself, so give it a step (the same spacing Paste uses).
-        let length = match curve.points.as_slice() {
-            [.., held, last] if held.mode == loopcraft_project::CurveMode::Hold && held.value != last.value => end.saturating_add(STEP).min(MAX_TICK),
-            _ => end,
-        };
+        let Some(initial) = start.automation.get(index) else { return };
         let source = ClipSource::Automation { index };
-        let at_start = start.automation.get(index).is_some_and(|curve| curve.end() == end);
+        let at_start = AutomationSize::of(initial) == size;
         let playlists = std::iter::once((&start.markers, &start.clips)).chain(start.arrangements.iter().map(|a| (&a.markers, &a.clips)));
         for ((markers, original), clips) in playlists.zip(project.clip_lists()) {
             let bars = start.bars_for(markers);
+            let starts = size.starts(&start, original, &initial.target);
             for (was, clip) in original.iter().zip(clips) {
                 if clip.source == source && clip.offset == 0 && clip.audio.automation_trimmed == Some(false) {
-                    clip.len = if at_start { was.len } else { length.max(bars.at(clip.start).len) };
+                    clip.len = if at_start { was.len } else { size.length(clip.start, bars.at(clip.start).len, &starts) };
                 }
             }
         }
@@ -1652,7 +1692,7 @@ pub(crate) fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
     let span = AutomationSpan::before(s, "automation.point", p, automation);
     let project = s.edit();
     let auto = project.automation.get_mut(automation).ok_or_else(|| missing("automation clip", automation))?;
-    let old_end = span.end;
+    let old_end = span.size.end;
     let points = &mut auto.points;
     let i = match moving {
         Some(v) => {

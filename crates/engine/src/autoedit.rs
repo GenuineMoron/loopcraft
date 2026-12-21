@@ -974,26 +974,66 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_point_pasted_after_hold_plays_in_the_song() {
-        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.8], [768, 0.2]]));
-        s.view.automation.slide = false;
-        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
-        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 1200, "len": 512}));
-        run(&mut s, "automation.shape", json!({"automation": 0, "index": 1, "mode": "hold"}));
-        run(&mut s, "automation.copyPoints", json!({"automation": 0, "index": 0}));
-        run(&mut s, "automation.pastePoints", json!({"automation": 0}));
-        assert_eq!(s.project.clips[0].len, 768 + 2 * STEP);
-        assert_eq!(s.project.clips[1].len, 512);
-        let tick = f64::from(768 + STEP);
+    fn plays_level(s: &Session, tick: u32, level: f32) {
+        let tick = f64::from(tick);
         s.with_renderer(|r| {
             r.mode = loopcraft_audio::PlayMode::Song;
             r.seek(tick);
             r.play();
             r.render(&mut [0.0; 128]);
             let bpm = (r.pos_ticks() - tick) * f64::from(r.sample_rate()) * 60.0 / (64.0 * f64::from(loopcraft_project::PPQ));
-            assert!(close(bpm as f32, Target::tempo(0.8)), "played at {bpm} BPM");
+            assert!(close(bpm as f32, Target::tempo(level)), "played at {bpm} BPM at tick {tick}");
         });
+    }
+
+    #[test]
+    fn a_point_pasted_after_hold_or_stairs_plays_in_existing_and_new_clips() {
+        for mode in ["hold", "stairs"] {
+            let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.8], [768, 0.2]]));
+            s.view.automation.slide = false;
+            run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+            run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 1200, "len": 512}));
+            run(&mut s, "automation.shape", json!({"automation": 0, "index": 1, "mode": mode, "steps": 1}));
+            run(&mut s, "automation.copyPoints", json!({"automation": 0, "index": 0}));
+            run(&mut s, "automation.pastePoints", json!({"automation": 0}));
+            run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 1920}));
+            assert_eq!(s.project.clips[0].len, 768 + 2 * STEP);
+            assert_eq!(s.project.clips[1].len, 512);
+            assert_eq!(s.project.clips[2].len, s.project.clips[0].len);
+            plays_level(&s, 768 + STEP, 0.8);
+            plays_level(&s, 1920 + 768 + STEP, 0.8);
+        }
+    }
+
+    #[test]
+    fn a_pasted_jump_stops_where_the_next_tempo_clip_takes_over() {
+        for order in [[0, 1], [1, 0]] {
+            let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.8], [768, 0.2]]));
+            run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 0.5], [384, 0.5]]}));
+            for index in order {
+                run(&mut s, "playlist.addClip", json!({"automation": index, "start": index * 792}));
+            }
+            run(&mut s, "automation.shape", json!({"automation": 0, "index": 1, "mode": "hold"}));
+            run(&mut s, "automation.copyPoints", json!({"automation": 0, "index": 0}));
+            run(&mut s, "automation.pastePoints", json!({"automation": 0}));
+            plays_level(&s, 791, 0.2);
+            plays_level(&s, 792, 0.5);
+            plays_level(&s, 793, 0.5);
+        }
+    }
+
+    #[test]
+    fn a_drag_can_make_a_jump_without_moving_the_last_point_again() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.25], [768, 0.25]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        for (dtick, dvalue, len) in [(24, 0.0, 792), (0, 0.5, 816)] {
+            run(&mut s, "automation.movePoints", json!({"automation": 0, "index": 1, "dtick": dtick, "dvalue": dvalue, "drag": "end"}));
+            assert_eq!(s.project.clips[0].len, len);
+        }
+        plays_level(&s, 792, 0.75);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project.clips[0].len, 768);
     }
 
     #[test]
