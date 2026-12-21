@@ -1152,7 +1152,7 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
     let fit = tick(p, "len").map(f64::from).or(bars.map(|bars| bars * f64::from(s.project.bars().at(clip.start).len)));
     let factor = num(p, "stretch");
     let keep = flag(p, "keep_length");
-    if factor.is_some() || fit.is_some() || (audio.keep_length && keep == Some(false)) {
+    if factor.is_some() || fit.is_some() {
         // Measure the source span once per gesture. At a stretch of one, an octave
         // up can run through twice the sample in the same number of ticks.
         let original = crate::commands::drag_start(s, "playlist.clipProps", p).and_then(|start| start.clips.get(i)).unwrap_or(clip);
@@ -1160,25 +1160,21 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
         let speed = before.speed();
         let span = f64::from(original.len.max(1)) * speed;
         let mut target = before;
-        // Resetting a fitted, repitched copy can change speed even at a factor of one.
-        if keep == Some(false) {
-            target.keep_length = false;
-        }
         if let Some(value) = factor {
-            // The dialog also sends the current factor for a pitch-only edit.
-            // Apply a changed factor at the old pitch, then the pitch edit.
+            // The pitch dialog echoes the factor even when only the switch changed.
+            // Reset stretch asks for the factor alone, even at unity.
             target.stretch = (value as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
-            if target.stretch != before.stretch {
+            if target.stretch != before.stretch || (p.get("transpose").is_none() && p.get("fine").is_none()) {
                 target.keep_length = keep.unwrap_or(before.keep_length);
             }
-        } else if let Some(ticks) = fit.filter(|t| t.is_finite()) {
-            let resizing = ticks != f64::from(original.len);
-            if resizing {
-                target.stretch = ((ticks / span) as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
-                (target.transpose, target.fine) = (audio.transpose, audio.fine);
-            }
+        } else if let Some(ticks) = fit.filter(|t| t.is_finite())
+            && (ticks != f64::from(original.len) || audio.pitch() != before.pitch() || keep.is_some_and(|k| k != before.keep_length))
+        {
+            target.stretch = ((ticks / span) as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
+            (target.transpose, target.fine) = (audio.transpose, audio.fine);
+            target.keep_length = keep.unwrap_or(before.keep_length);
             // At unity, only Keep length can play a repitched copy at the fitted speed.
-            if (resizing || before.keep_length) && target.stretch == 1.0 && target.pitch() != 1.0 {
+            if target.stretch == 1.0 && target.pitch() != 1.0 {
                 if keep == Some(false) {
                     return Err(Error::BadParam("Fitting this transposed clip needs Keep length".into()));
                 }
@@ -1412,6 +1408,10 @@ mod tests {
         let conflict = json!({"clip": 0, "len": 192, "keep_length": false});
         assert!(s.execute("playlist.clipProps", &conflict).is_err());
         assert_eq!(s.project, before);
+        s.execute("playlist.clipProps", &json!({"clip": 0, "keep_length": true})).unwrap();
+        s.execute("playlist.clipProps", &json!({"clip": 0, "len": 96, "transpose": 0, "keep_length": false})).unwrap();
+        assert_eq!(s.project.clips[0].len, 96);
+        assert!(s.execute("playlist.clipProps", &json!({"clip": 0, "len": 96, "transpose": 12, "keep_length": false})).is_err());
     }
 
     #[test]
@@ -1442,6 +1442,14 @@ mod tests {
         assert_eq!(span(&s), (96, 5, 3, 7));
         s.execute("playlist.clipProps", &json!({"clip": 0, "name": " 1 "})).unwrap();
         assert_eq!(span(&s), (192, 10, 6, 14), "clamped to four times the original half beat");
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1, "keep_length": true})).unwrap();
+        let held = span(&s);
+        for change in [json!({"clip": 0, "keep_length": false}), json!({"clip": 0, "transpose": -12, "fine": 0, "stretch": 1, "keep_length": false})] {
+            s.execute("playlist.clipProps", &change).unwrap();
+            assert_eq!(span(&s), held);
+            assert!(!s.project.clips[0].audio.keep_length);
+            s.execute("edit.undo", &json!({})).unwrap();
+        }
     }
 
     #[test]
