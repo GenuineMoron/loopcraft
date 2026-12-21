@@ -1124,7 +1124,7 @@ fn notes_are_cut_into_patterns_by_bars_or_markers_and_placed_where_asked() {
     run(&mut s, "file.importMidi", json!({"path": timed}));
     assert_eq!(s.project.tempo, 90.0, "an appended file brings its tempo");
     // Of two tempos at the same tick the file plays the later: that is its one tempo, with no clip.
-    let twice = Smf { tempos: vec![Tempo { tick: 0, bpm: 100.0 }, Tempo { tick: 0, bpm: 140.0 }], ..file.clone() };
+    let twice = Smf { tempos: vec![Tempo { tick: 0, bpm: 100.0 }, Tempo { tick: 0, bpm: 140.0 }], markers: Vec::new(), ..file.clone() };
     let mut new = Session::default();
     let out = run(&mut new, "file.importMidi", json!({"path": saved(&dir, "twice.mid", &twice), "mode": "newProject"}));
     let p = &new.project;
