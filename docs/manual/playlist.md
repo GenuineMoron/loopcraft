@@ -152,7 +152,7 @@ Its menu adds:
 | Crossfade | Fades the clip into its neighbours: see [Crossfades](#crossfades) |
 | Pitch and stretch… | The clip's own transpose (±24 semitones), fine pitch (±100 cents), stretch (0.25 to 4 times as long) and Keep length (repitch at the same length) |
 | Fit to bars… | Stretches the clip to last that many bars |
-| Reset stretch | Back to the sample's own length |
+| Reset stretch | Returns the factor to 1 and keeps the same part of the sample. If the factor is already 1, it switches off Keep length. |
 | Chop at transients… | Cuts the clip at the hits of its sample. Sensitivity sets how faint a hit still cuts |
 | Strip silence… | Takes the silent stretches out and leaves what sounds as clips of its own. Threshold is the level below which it counts as silence; the shortest silence is in milliseconds |
 
@@ -187,6 +187,9 @@ in of the second to the length of the overlap. The two fades show as an X over t
 - A clip's **stretch** makes it longer or shorter at the same pitch. The stretched audio is made in
   the background the first time; until it is ready the clip plays unstretched. The quality is the
   sampler's **Stretch quality** (Tonal or Rhythmic).
+- Shift-dragging the end or choosing **Fit to bars** keeps the part of the sample you hear,
+  including on a transposed clip. When the fit lands at a stretch of 1 on a transposed clip,
+  **Keep length** turns on so the pitch doesn't change the fitted length.
 - A clip's **pitch** on an unstretched clip plays the sample faster or slower, so what the clip
   plays gets shorter or longer. On a stretched clip the pitch changes and the length stays. To
   repitch without changing the length at a stretch of 1, switch on **Keep length** in Pitch and

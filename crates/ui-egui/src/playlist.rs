@@ -1673,9 +1673,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             _ => None,
         };
     }
-    // A stroke also takes the way to where the button was let go: a last move can come with the release.
-    let stroking = matches!(app.playlist.drag, Some(Drag::Step { .. }));
-    if let (Some(drag), Some(pos)) = (app.playlist.drag, resp.interact_pointer_pos().filter(|_| resp.dragged() || stroking && resp.drag_stopped())) {
+    // The final pointer move may arrive in the same frame as release.
+    let take_release = matches!(app.playlist.drag, Some(Drag::Step { .. } | Drag::Stretch { .. }));
+    if let (Some(drag), Some(pos)) = (app.playlist.drag, resp.interact_pointer_pos().filter(|_| resp.dragged() || take_release && resp.drag_stopped())) {
         match drag {
             Drag::Curve { clip, automation, hit } => {
                 if let Some(c) = project.clips.get(clip) {
@@ -1750,11 +1750,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     }
                 }
             }
-            // shortcut: each step of the drag rounds the clip's offset and fades to a tick; stretch
-            // from where the gesture began if a long drag is seen to creep.
+            // Keep the drag key so the engine stretches from the original sample span.
             Drag::Stretch { clip } => {
-                let stretched = project.clips.get(clip).map(|c| (c.len, nearest(pos.x).saturating_sub(c.start).max(snap_to)));
-                if let Some((_, len)) = stretched.filter(|(was, len)| was != len) {
+                // Clamping can change the stretch without moving the visible edge.
+                if let Some(c) = project.clips.get(clip) {
+                    let len = nearest(pos.x).saturating_sub(c.start).max(snap_to);
                     app.clip_command("playlist.clipProps", json!({"clip": clip, "len": len, "drag": key}));
                 }
             }
@@ -2102,8 +2102,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             if item(ui, "fitBars", "Fit to bars…", true) {
                 dialog = Some(("fitBars", json!({"clip": i, "bars": (clip.len as f32 / bars.at(clip.start).len as f32).round().max(1.0)})));
             }
-            if item(ui, "resetStretch", "Reset stretch", audio.stretch != 1.0) {
-                action = Some(("playlist.clipProps", json!({"clip": i, "stretch": 1})));
+            if item(ui, "resetStretch", "Reset stretch", audio.stretched()) {
+                action = Some(("playlist.clipProps", json!({"clip": i, "reset_stretch": true})));
             }
             if item(ui, "chop", "Chop at transients…", !audio.reversed) {
                 dialog = Some(("chopClip", json!({"clip": i})));
@@ -2928,6 +2928,30 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn releasing_a_clamped_stretch_at_its_start_leaves_no_edit() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 0.1);
+        let channel = rig.run("channel.add", json!({"kind": "sampler"}))["channel"].clone();
+        rig.run("playlist.addClip", json!({"audio": channel, "start": 384, "len": 768}));
+        rig.run("playlist.clipProps", json!({"clip": 0, "transpose": 24}));
+        let original = rig.app().session.project.clone();
+        let history = rig.app().session.history();
+        let edge = rig.rect("playlist.clip0").right_bottom() - vec2(2.0, 8.0);
+        let button = |pressed| egui::Event::PointerButton { pos: edge, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT };
+        rig.h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+        rig.h.event(egui::Event::PointerMoved(edge));
+        rig.h.event(button(true));
+        rig.frames(2);
+        rig.h.event(egui::Event::PointerMoved(edge - vec2(96.0, 0.0)));
+        rig.frames(2);
+        let clip = &rig.app().session.project.clips[0];
+        assert_eq!((clip.len, clip.audio.stretch), (768, 0.25));
+        rig.h.input_mut().events.extend([egui::Event::PointerMoved(edge), button(false)]);
+        rig.frames(3);
+        assert_eq!(rig.app().session.project, original);
+        assert_eq!(rig.app().session.history(), history);
+    }
+
     /// An audio clip's own handles and drags, its keys, and the dialog its menu opens.
     #[test]
     fn an_audio_clip_is_stretched_slipped_faded_and_crossed_over_by_hand() {
@@ -2975,6 +2999,13 @@ mod tests {
         // Without Shift the end uncovers more of the sample, as it did.
         let (clips, ..) = send("ui.drag", drag(end + vec2(2.0 * beat, 0.0), vec2(-2.0 * beat, 0.0), ""), "");
         assert_eq!((clips[0].len, clips[0].audio.stretch), (768, 1.25));
+        send("engine.execute", run("edit.undo", json!({})), "");
+        send("engine.execute", run("edit.undo", json!({})), "");
+
+        // At double speed, half the length needs a quarter-length copy.
+        send("engine.execute", run("playlist.clipProps", json!({"clip": 0, "transpose": 12})), "");
+        let (clips, ..) = send("ui.drag", drag(end, vec2(-4.0 * beat, 0.0), "shift"), "");
+        assert_eq!((clips[0].len, clips[0].audio.stretch), (384, 0.25));
         send("engine.execute", run("edit.undo", json!({})), "");
         send("engine.execute", run("edit.undo", json!({})), "");
 
