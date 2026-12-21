@@ -649,7 +649,9 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     let well = built_apart(|| Stack::new().surface(SurfaceKind::Background).pad(Pad::Tight));
     let well = if narrow { well.width(CLOCK_WELL) } else { well.fill_width().least_width(CLOCK_WELL) };
     well.show(ui, |ui, _| {
-        let text = Text::new(hint.clone()).sizing(Sizing::FillWidth).elide(Elide::End).automation_key("hint");
+        // Measure the clock consistently. Hints can fill the remaining space without
+        // forcing another toolbar layout as the pointer leaves a dock divider.
+        let text = Text::new(hint.clone()).sample("0:00:00").sizing(Sizing::FillWidth).elide(Elide::End).automation_key("hint");
         let text = match ink {
             HintInk::Tone(tone) => text.tone(tone),
             HintInk::Shade(shade) => text.shade(shade),
