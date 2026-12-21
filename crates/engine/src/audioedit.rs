@@ -1152,14 +1152,18 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
     let fit = tick(p, "len").map(f64::from).or(bars.map(|bars| bars * f64::from(s.project.bars().at(clip.start).len)));
     let factor = num(p, "stretch");
     let keep = flag(p, "keep_length");
-    if factor.is_some() || fit.is_some() {
+    if factor.is_some() || fit.is_some() || (audio.keep_length && keep == Some(false)) {
         // Measure the source span once per gesture. At a stretch of one, an octave
         // up can run through twice the sample in the same number of ticks.
-        let original = crate::commands::drag_start(s, "playlist.clipProps", p).clips.get(i).unwrap_or(clip);
+        let original = crate::commands::drag_start(s, "playlist.clipProps", p).and_then(|start| start.clips.get(i)).unwrap_or(clip);
         let before = original.audio;
         let speed = before.speed();
         let span = f64::from(original.len.max(1)) * speed;
         let mut target = before;
+        // Resetting a fitted, repitched copy can change speed even at a factor of one.
+        if keep == Some(false) {
+            target.keep_length = false;
+        }
         if let Some(value) = factor {
             // The dialog also sends the current factor for a pitch-only edit.
             // Apply a changed factor at the old pitch, then the pitch edit.
@@ -1391,6 +1395,11 @@ mod tests {
             assert_eq!((clip.len, clip.audio.stretch, clip.audio.transpose), (192, 1.0, 12.0));
             assert!(clip.audio.keep_length);
             check(&s, 16_000);
+            s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1, "keep_length": false})).unwrap();
+            assert_eq!(s.project, before);
+            check(&s, 8000);
+            s.execute("edit.undo", &json!({})).unwrap();
+            assert!(s.project.clips[0].audio.stretched());
             s.execute("edit.undo", &json!({})).unwrap();
             assert_eq!(s.project, before);
         }
@@ -1422,6 +1431,14 @@ mod tests {
         assert_eq!(span(&s), (384, 20, 12, 28));
         s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1})).unwrap();
         assert_eq!(s.project, original);
+        // Two octaves up, a shorter drag hits the lower limit without moving the edge.
+        s.execute("playlist.clipProps", &json!({"clip": 0, "transpose": 24})).unwrap();
+        let (raised, history) = (s.project.clone(), s.history());
+        for (len, factor) in [(48, 0.25), (96, 1.0)] {
+            s.execute("playlist.clipProps", &json!({"clip": 0, "len": len, "drag": "limit"})).unwrap();
+            assert_eq!((s.project.clips[0].len, s.project.clips[0].audio.stretch), (96, factor));
+        }
+        assert_eq!((s.project.clone(), s.history()), (raised, history));
         // Down an octave, the clip starts out reading only half a beat.
         s.execute("playlist.clipProps", &json!({"clip": 0, "transpose": -12, "stretch": 1})).unwrap();
         assert_eq!(span(&s), (96, 5, 3, 7));

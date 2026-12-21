@@ -1761,12 +1761,7 @@ fn dialog(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// The tempo at song position `pos`, as playback has it: the stored one unless a tempo clip plays there.
 pub fn tempo_at(project: &Project, pos: f64) -> f64 {
-    let playing = tempo_clips(project).filter_map(|(clip, auto)| {
-        let (start, end) = (f64::from(clip.start), f64::from(clip.end()));
-        auto.value_at(pos - start + f64::from(clip.offset), project.tempo).filter(|_| pos >= start && pos < end)
-    });
-    let bpm = f64::from(playing.last().map_or(project.tempo, Target::tempo));
-    if bpm.is_finite() { bpm.clamp(10.0, 999.0) } else { 130.0 }
+    f64::from(loopcraft_audio::tempo_at(project, pos))
 }
 
 /// The tempo automation clips that play, each with its curve.
@@ -1789,6 +1784,7 @@ fn tempo_map(project: &Project, song: bool) -> Vec<midi::Tempo> {
     for (clip, auto) in tempo_clips(project).filter(|_| song) {
         let (start, end) = (clip.start, clip.end().min(MAX_TICK));
         ticks.extend([start, end]);
+        ticks.extend(clip.automation_tail_start(project).filter(|tick| *tick < end));
         ticks.extend(auto.points.iter().filter_map(|pt| start.saturating_add(pt.tick).checked_sub(clip.offset)).filter(|tick| (start..end).contains(tick)));
         let bends = auto.lfo.on || auto.points.windows(2).any(|w| matches!(w, [a, b] if a.mode != CurveMode::Hold && a.value != b.value));
         if bends {
