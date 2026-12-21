@@ -663,6 +663,8 @@ pub struct LoopcraftApp {
     /// Bumped at the start of every drag: the undo-merge key of continuous edits.
     pub(crate) gesture: u64,
     pub(crate) plugin_windows: Vec<PluginTarget>,
+    /// The plugin window to bring to the front when it is next shown: the one last opened.
+    pub(crate) plugin_raise: Option<PluginTarget>,
     /// The project the open plugin windows were last checked against.
     pub(crate) plugins_held: Held,
     pub(crate) piano: piano::View,
@@ -784,6 +786,7 @@ impl LoopcraftApp {
             mixer: mixer::State::default(),
             gesture: 0,
             plugin_windows: Vec::new(),
+            plugin_raise: None,
             plugins_held: Held::default(),
             piano: piano::View::default(),
             playlist: playlist::View::default(),
@@ -1646,10 +1649,13 @@ impl LoopcraftApp {
         self.drag = Some(drag);
     }
 
+    /// Opens the editor window of `target`, or brings it to the front where it is already open
+    /// behind another window.
     pub(crate) fn open_plugin(&mut self, target: PluginTarget) {
         if !self.plugin_windows.contains(&target) {
             self.plugin_windows.push(target);
         }
+        self.plugin_raise = Some(target);
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
