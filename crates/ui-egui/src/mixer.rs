@@ -393,9 +393,19 @@ fn strip_bank(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>, short: bool, 
         if let Some(selected) = reveal {
             row = row.reveal(strip_id(selected));
         }
+        // A hidden insert can retain its previous height after a resize. Use the
+        // same room for every visible strip inside the horizontal scroller.
+        let mut insert_height = None;
         revealing = row
             .show(ui, &ids, |ui, i| {
-                let (_, ring) = focus_in_run(&ctx, || strip(ui, desk, i, short));
+                let (_, ring) = focus_in_run(&ctx, || {
+                    if i == 0 {
+                        strip(ui, desk, i, short);
+                    } else {
+                        let height = *insert_height.get_or_insert_with(|| ui.available_height());
+                        widgets::built_apart(|| Row::new().room_height(height)).show(ui, |ui, _| strip(ui, desk, i, short));
+                    }
+                });
                 if i != 0 && ring == Some(true) {
                     focused = Some(i);
                 }
@@ -1516,6 +1526,25 @@ mod tests {
         assert_eq!(fixed(&rig), before, "the header and strips must stay put");
         rig.click(&last);
         assert!(rig.has(&format!("{last}.menu.search")), "the last slot opens its effect picker");
+    }
+
+    #[test]
+    fn shrinking_the_desk_keeps_visible_inserts_on_the_same_scale() {
+        let mut session = Session::default();
+        session.execute("file.newFromTemplate", &json!({"template":"drum-machine-bass"})).unwrap();
+        crate::rig::tiled(&mut session);
+        let mut rig = Rig::sized(session, 1.0 / 60.0, egui::vec2(1920.0, 1080.0), 1.0, LoopcraftApp::with_custom_chrome);
+        for size in [egui::vec2(1024.0, 600.0), egui::vec2(1280.0, 800.0), egui::vec2(1024.0, 600.0)] {
+            rig.set_size(size);
+            rig.frames(4);
+            let bank = rig.rect("mixer.scroll");
+            let first = rig.rect("mixer.1.volume");
+            for i in 2..=4 {
+                let fader = rig.rect(&format!("mixer.{i}.volume"));
+                assert!(bank.contains_rect(fader), "strip {i} after resize to {size:?}: {fader:?} exceeds {bank:?}");
+                assert_eq!(first.y_range(), fader.y_range(), "strips 1 and {i} at {size:?}");
+            }
+        }
     }
 
     #[test]
