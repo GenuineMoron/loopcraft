@@ -114,6 +114,7 @@ pub const CORE: &[Command] = &[
         "Ctrl+M",
         "on? (toggles when neither it nor sound is given), sound? (beep|wood|cowbell|tick: what it and the count-in click with)",
         |s, p| {
+            let on = flag(p, "on")?;
             let sound = p.get("sound");
             let mut result = json!({});
             if let Some(sound) = sound {
@@ -122,18 +123,18 @@ pub const CORE: &[Command] = &[
                     result["warning"] = warning.clone();
                 }
             }
-            s.metronome = flag(p, "on").unwrap_or(if sound.is_some() { s.metronome } else { !s.metronome });
+            s.metronome = on.unwrap_or(if sound.is_some() { s.metronome } else { !s.metronome });
             result["on"] = json!(s.metronome);
             result["sound"] = json!(prefs::with(|p| p.metronome_sound));
             Ok(result)
         },
     ),
     cmd("transport.halfSpeed", "Half speed", "", "", "on? (toggles when omitted)", |s, p| {
-        s.half_speed = flag(p, "on").unwrap_or(!s.half_speed);
+        s.half_speed = flag(p, "on")?.unwrap_or(!s.half_speed);
         Ok(json!({"on": s.half_speed, "active": s.half_speed_active(), "suspended": s.half_speed_suspended()}))
     }),
     cmd("options.typingKeyboard", "Typing keyboard to piano", "Options/Typing keyboard to piano", "Ctrl+T", "on? (toggles when omitted)", |s, p| {
-        s.typing_keyboard = flag(p, "on").unwrap_or(!s.typing_keyboard);
+        s.typing_keyboard = flag(p, "on")?.unwrap_or(!s.typing_keyboard);
         Ok(json!({"on": s.typing_keyboard}))
     }),
     cmd(
@@ -143,7 +144,7 @@ pub const CORE: &[Command] = &[
         "",
         "on? (toggles when omitted): a pattern clip that starts inside a note plays what is left of it",
         |s, p| {
-            let on = flag(p, "on").unwrap_or(!s.project.play_cut_notes);
+            let on = flag(p, "on")?.unwrap_or(!s.project.play_cut_notes);
             s.edit().play_cut_notes = on;
             Ok(json!({"on": on}))
         },
@@ -366,10 +367,9 @@ pub(crate) fn text<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)
 }
 
-/// A boolean parameter: `true`/`false`, also `1`/`0` (`1.0`, `0.0`) and `"true"`/`"false"` as
-/// scripts send them, so `on: 1` sets a toggle rather than reading as omitted and flipping it.
-pub(crate) fn flag(p: &Value, key: &str) -> Option<bool> {
-    match p.get(key)? {
+/// A JSON boolean or its numeric (0/1) or textual ("false"/"true") equivalent.
+pub(crate) fn as_flag(value: &Value) -> Option<bool> {
+    match value {
         Value::Bool(b) => Some(*b),
         Value::Number(n) => match n.as_f64() {
             Some(1.0) => Some(true),
@@ -379,6 +379,10 @@ pub(crate) fn flag(p: &Value, key: &str) -> Option<bool> {
         Value::String(s) => s.parse().ok(),
         _ => None,
     }
+}
+
+pub(crate) fn flag(p: &Value, key: &str) -> Result<Option<bool>> {
+    p.get(key).map(|value| as_flag(value).ok_or_else(|| Error::BadParam(format!("'{key}' must be true, false, 1 or 0")))).transpose()
 }
 
 /// A JSON value as an index or a count: a whole number of zero or more that fits one here (on
@@ -445,7 +449,7 @@ pub(crate) fn set_common(p: &Value, name: &mut String, rgb: &mut Rgb, muted: &mu
     if let Some(c) = color(p)? {
         *rgb = c;
     }
-    if let Some(m) = flag(p, "muted") {
+    if let Some(m) = flag(p, "muted")? {
         *muted = m;
     }
     Ok(())
@@ -736,7 +740,7 @@ fn channel_set(s: &mut Session, p: &Value) -> Result<Value> {
     set_f32(p, "volume", &mut ch.volume, 0.0, 1.0);
     set_f32(p, "pan", &mut ch.pan, -1.0, 1.0);
     set_f32(p, "pitch", &mut ch.pitch, -48.0, 48.0);
-    if let Some(solo) = flag(p, "solo") {
+    if let Some(solo) = flag(p, "solo")? {
         ch.solo = solo;
     }
     if p.get("insert").is_some() {
@@ -780,7 +784,7 @@ fn channel_select(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn channel_step(s: &mut Session, p: &Value) -> Result<Value> {
     let step = need(p, "step")?.clamp(0.0, 4096.0) as u32;
-    let want = flag(p, "on");
+    let want = flag(p, "on")?;
     let notes = notes_mut(s, p)?;
     // The step is whatever note starts inside its cell, however late or at whatever pitch.
     let was_on = notes.iter().any(|n| n.start / STEP == step);
@@ -860,7 +864,7 @@ fn pattern_select(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---- notes ----
 
-pub(crate) fn apply_note(p: &Value, n: &mut Note) {
+pub(crate) fn apply_note(p: &Value, n: &mut Note) -> Result<()> {
     if let Some(v) = tick(p, "start") {
         n.start = v;
     }
@@ -875,19 +879,20 @@ pub(crate) fn apply_note(p: &Value, n: &mut Note) {
     set_f32(p, "cutoff", &mut n.cutoff, -1.0, 1.0);
     set_f32(p, "resonance", &mut n.resonance, -1.0, 1.0);
     set_f32(p, "release", &mut n.release, -1.0, 1.0);
-    if let Some(on) = flag(p, "slide") {
+    if let Some(on) = flag(p, "slide")? {
         n.slide = on;
     }
-    if let Some(on) = flag(p, "porta") {
+    if let Some(on) = flag(p, "porta")? {
         n.porta = on;
     }
+    Ok(())
 }
 
 fn note_add(s: &mut Session, p: &Value) -> Result<Value> {
     need(p, "start")?;
     need(p, "key")?;
     let mut n = Note::default();
-    apply_note(p, &mut n);
+    apply_note(p, &mut n)?;
     let notes = notes_mut(s, p)?;
     notes.push(n);
     Ok(json!({"index": notes.len() - 1}))
@@ -902,7 +907,7 @@ fn note_at<'a>(s: &'a mut Session, p: &Value) -> Result<(&'a mut Vec<Note>, usiz
 fn note_set(s: &mut Session, p: &Value) -> Result<Value> {
     let (notes, i) = note_at(s, p)?;
     if let Some(n) = notes.get_mut(i) {
-        apply_note(p, n);
+        apply_note(p, n)?;
     }
     Ok(Value::Null)
 }
@@ -1037,7 +1042,7 @@ fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
             clip.audio.automation_tail = if restored { audio.automation_tail } else { None };
         }
     }
-    if let Some(m) = flag(p, "muted") {
+    if let Some(m) = flag(p, "muted")? {
         clip.muted = m;
     }
     *s.edit().clips.get_mut(i).ok_or_else(|| missing("clip", i))? = clip;
@@ -1067,7 +1072,7 @@ fn playlist_track(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let Track { name, color, muted, locked, height, insert, .. } = s.edit().tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
     set_common(p, name, color, muted)?;
-    if let Some(lock) = flag(p, "locked") {
+    if let Some(lock) = flag(p, "locked")? {
         *locked = lock;
     }
     if let Some(tall) = track_height(p)? {
@@ -1134,10 +1139,10 @@ fn mixer_set(s: &mut Session, p: &Value) -> Result<Value> {
         set_f32(p, "volume", &mut ins.volume, 0.0, 2.0);
         set_f32(p, "pan", &mut ins.pan, -1.0, 1.0);
         set_f32(p, "width", &mut ins.width, 0.0, 2.0);
-        if let Some(solo) = flag(p, "solo") {
+        if let Some(solo) = flag(p, "solo")? {
             ins.solo = solo;
         }
-        if let Some(invert) = flag(p, "invert") {
+        if let Some(invert) = flag(p, "invert")? {
             ins.invert = invert;
         }
     }
@@ -1195,11 +1200,11 @@ fn mixer_effect(s: &mut Session, p: &Value) -> Result<Value> {
                 .ok_or_else(|| Error::BadParam("'sample' must be a file path (empty for none)".into()))?,
         ),
     };
-    if let Some(e) = flag(p, "enabled") {
+    if let Some(e) = flag(p, "enabled")? {
         slot.enabled = e;
     }
     set_f32(p, "mix", &mut slot.mix, 0.0, 1.0);
-    if let Some(smart) = flag(p, "smart_disable") {
+    if let Some(smart) = flag(p, "smart_disable")? {
         slot.smart_disable = smart;
     }
     if p.get("param").is_some() {
@@ -1215,7 +1220,7 @@ fn mixer_effect(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(crate) fn toggle(s: &mut Session, p: &Value, pick: fn(&mut View) -> &mut bool) -> Result<Value> {
     let open = pick(&mut s.view);
-    *open = flag(p, "open").unwrap_or(!*open);
+    *open = flag(p, "open")?.unwrap_or(!*open);
     Ok(json!({"open": *open}))
 }
 
@@ -1224,7 +1229,7 @@ pub(crate) fn toggle(s: &mut Session, p: &Value, pick: fn(&mut View) -> &mut boo
 fn file_new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     let name = text(p, "template").unwrap_or("empty");
     // A template of the user's, as File ▸ New from template lists them: whatever its name, never a built-in one.
-    if flag(p, "own") == Some(true) {
+    if flag(p, "own")? == Some(true) {
         let yours = crate::bounce::templates();
         let project = crate::bounce::own_template(name).ok_or_else(|| {
             Error::NotFound(format!("template of yours '{name}' (yours are: {})", if yours.is_empty() { "none".into() } else { yours.join(", ") }))
@@ -1622,7 +1627,7 @@ pub(crate) fn automation_add(s: &mut Session, p: &Value) -> Result<Value> {
     project.automation.push(AutomationClip { name, target, points, ..AutomationClip::default() });
     let i = project.automation.len() - 1;
     let mut out = json!({"automation": i});
-    if flag(p, "place") == Some(true) {
+    if flag(p, "place")? == Some(true) {
         let track = free_track(project);
         out["clip"] = playlist_add_clip(s, &json!({"automation": i, "track": track, "start": 0}))?["clip"].clone();
     }
@@ -1648,14 +1653,14 @@ pub(crate) fn insert_point(points: &mut Vec<AutoPoint>, tick: u32, value: f32) -
 fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
     // A double-click takes back the entire first click, including any placement
     // lengths it changed. The matching drag key folds both clicks into no step.
-    if flag(p, "cancel") == Some(true) {
+    if flag(p, "cancel")? == Some(true) {
         if let Some(start) = drag_start(s, "automation.point", p) {
             s.project = start.clone();
         }
         return Ok(Value::Null);
     }
     let (tick, value) = (need(p, "tick")?.clamp(0.0, f64::from(MAX_TICK)) as u32, (need(p, "value")? as f32).clamp(0.0, 1.0));
-    let slide = flag(p, "slide").unwrap_or(s.view.automation.slide);
+    let slide = flag(p, "slide")?.unwrap_or(s.view.automation.slide);
     let automation = need(p, "automation")? as usize;
     let moving = p.get("index").filter(|v| !v.is_null());
     let project = s.edit();

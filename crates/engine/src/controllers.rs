@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{
-    Command, automation_add, cmd, describe, flag, index, missing, need, need_index, no_history, num, param_index, parse_target, text, toggle,
+    Command, as_flag, automation_add, cmd, describe, flag, index, missing, need, need_index, no_history, num, param_index, parse_target, text, toggle,
 };
 use crate::{Error, Result, Session};
 
@@ -223,7 +223,7 @@ pub(crate) fn target_of(s: &Session, id: &str, p: &Value) -> Option<Target> {
                 fx if p.get("param").is_some() => Target::EffectParam { insert, slot, param: param_index(fx.plugin.kind, p)? },
                 _ if set("mix") => Target::EffectMix { insert, slot },
                 // Its switch: what a button of the control surface switches.
-                _ if flag(p, "enabled").is_some() => Target::EffectEnabled { insert, slot },
+                _ if p.get("enabled").and_then(as_flag).is_some() => Target::EffectEnabled { insert, slot },
                 _ => return None,
             }
         }
@@ -255,7 +255,7 @@ pub(crate) fn last_tweaked(s: &Session) -> Result<Target> {
 
 fn switch(s: &mut Session, p: &Value, pick: fn(&mut Controllers) -> &mut bool) -> Result<Value> {
     let on = pick(&mut s.controllers);
-    *on = flag(p, "on").unwrap_or(!*on);
+    *on = flag(p, "on")?.unwrap_or(!*on);
     Ok(json!({"on": *on}))
 }
 
@@ -267,8 +267,8 @@ fn timecode(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
     };
     let switches = &mut s.controllers.switches;
+    switches.midi_timecode = flag(p, "on")?.unwrap_or(fps.is_some() || !switches.midi_timecode);
     switches.timecode_fps = fps.unwrap_or(switches.timecode_fps);
-    switches.midi_timecode = flag(p, "on").unwrap_or(fps.is_some() || !switches.midi_timecode);
     Ok(json!({"on": switches.midi_timecode, "fps": switches.timecode_fps}))
 }
 
@@ -352,7 +352,7 @@ fn source(p: &Value) -> Result<(u8, u8)> {
 }
 
 fn learn(s: &mut Session, p: &Value) -> Result<Value> {
-    if flag(p, "cancel") == Some(true) {
+    if flag(p, "cancel")? == Some(true) {
         s.controllers.learning.clear();
         return Ok(json!({"waiting": 0}));
     }

@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{
-    Command, automation_add, cmd, describe, drag_start, flag, index, missing, no_history, num, parse_target, points_of, set_f32, text, tick,
+    Command, as_flag, automation_add, cmd, describe, drag_start, flag, index, missing, no_history, num, parse_target, points_of, set_f32, text, tick,
 };
 use crate::{Error, Result, Session, controllers};
 
@@ -409,7 +409,7 @@ fn lfo(s: &mut Session, p: &Value) -> Result<Value> {
     let (clip, wave) = (clip_index(s, p)?, named::<LfoShape>(p, "shape")?);
     let lfo = &mut s.edit().automation.get_mut(clip).ok_or_else(|| missing("automation clip", clip))?.lfo;
     for (key, switch) in [("on", &mut lfo.on), ("sync", &mut lfo.sync), ("multiply", &mut lfo.multiply)] {
-        *switch = flag(p, key).unwrap_or(*switch);
+        *switch = flag(p, key)?.unwrap_or(*switch);
     }
     lfo.shape = wave.unwrap_or(lfo.shape);
     set_f32(p, "beats", &mut lfo.beats, LFO_BEAT_RANGE.0, LFO_BEAT_RANGE.1);
@@ -420,7 +420,7 @@ fn lfo(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
-    if flag(p, "open") == Some(false) {
+    if flag(p, "open")? == Some(false) {
         (s.view.automation.clip, s.view.automation.selected) = (None, Vec::new());
         return Ok(json!({"open": false}));
     }
@@ -429,14 +429,15 @@ pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(gone) = selected.iter().flatten().find(|i| **i >= len) {
         return Err(missing("point", *gone));
     }
+    let (snap, slide) = (flag(p, "snap")?, flag(p, "slide")?);
     let state = &mut s.view.automation;
     if state.clip != Some(clip) {
         state.selected.clear();
     }
     state.clip = Some(clip);
     state.tool = tool.unwrap_or(state.tool);
-    state.snap = flag(p, "snap").unwrap_or(state.snap);
-    state.slide = flag(p, "slide").unwrap_or(state.slide);
+    state.snap = snap.unwrap_or(state.snap);
+    state.slide = slide.unwrap_or(state.slide);
     set_f32(p, "tolerance", &mut state.tolerance, 0.0, 1.0);
     if let Some(mut selected) = selected {
         selected.sort_unstable();
@@ -447,7 +448,7 @@ pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn props(s: &mut Session, p: &Value) -> Result<Value> {
-    s.view.automation.props = if flag(p, "open") == Some(false) { None } else { Some(clip_index(s, p).or_else(|e| s.view.automation.props.ok_or(e))?) };
+    s.view.automation.props = if flag(p, "open")? == Some(false) { None } else { Some(clip_index(s, p).or_else(|e| s.view.automation.props.ok_or(e))?) };
     Ok(json!({"open": s.view.automation.props.is_some(), "automation": s.view.automation.props}))
 }
 
@@ -657,7 +658,9 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
 fn resize_placements(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>) {
     let Some(edit) = id.strip_prefix("automation.") else { return };
     let keep_length = match edit {
-        "point" if flag(p, "cancel") != Some(true) => !p["index"].is_null() && !flag(p, "slide").unwrap_or(s.view.automation.slide),
+        "point" if p.get("cancel").and_then(as_flag) != Some(true) => {
+            !p["index"].is_null() && !p.get("slide").and_then(as_flag).unwrap_or(s.view.automation.slide)
+        }
         "draw" | "movePoints" | "pastePoints" | "scale" | "shape" | "flip" | "simplify" | "pointValue" | "pasteValue" | "removePoints" | "removePoint" => false,
         _ => return,
     };

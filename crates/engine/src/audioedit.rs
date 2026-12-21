@@ -473,7 +473,7 @@ impl Session {
 }
 
 fn open(s: &mut Session, p: &Value) -> Result<Value> {
-    if flag(p, "open") == Some(false) {
+    if flag(p, "open")? == Some(false) {
         let applied = commit(s)?;
         s.view.audio_editor.channel = None;
         s.editing.work = None;
@@ -514,7 +514,8 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let buf = audio(s, i, pad)?;
     let frames = buf.frames();
     let reach = (buf.sample_rate / 100) as usize;
-    let snap = |frame: usize| if flag(p, "snap") == Some(true) { edit::zero_crossing(&buf, frame, reach) } else { frame };
+    let snap = flag(p, "snap")?.unwrap_or(false);
+    let snap = |frame: usize| if snap { edit::zero_crossing(&buf, frame, reach) } else { frame };
     let (from, to) = range(s, p, i, pad, frames);
     let chosen = (p.get("from").is_some() || p.get("to").is_some()) && from < to;
     let put = num(p, "cursor").map(|_| cursor(s, p, i, pad, frames));
@@ -525,7 +526,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn preview(s: &mut Session, p: &Value) -> Result<Value> {
-    if flag(p, "stop") == Some(true) {
+    if flag(p, "stop")? == Some(true) {
         s.with_renderer(|r| r.preview(None));
         return Ok(json!({"playing": false}));
     }
@@ -908,7 +909,7 @@ fn envelope(s: &mut Session, p: &Value) -> Result<Value> {
 fn marker(s: &mut Session, p: &Value) -> Result<Value> {
     let frames = s.editor_audio().ok_or_else(|| Error::BadParam("the audio editor is not open".into()))?.frames();
     let editor = &mut s.view.audio_editor;
-    if flag(p, "clear") == Some(true) {
+    if flag(p, "clear")? == Some(true) {
         editor.markers.clear();
     } else if let Some(n) = p.get("remove") {
         let n = whole(n).filter(|n| *n < editor.markers.len()).ok_or_else(|| Error::BadParam(format!("there is no marker {n}")))?;
@@ -1061,6 +1062,7 @@ fn measure(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn detect_tempo(s: &mut Session, p: &Value) -> Result<Value> {
+    let set = flag(p, "set")?.unwrap_or(false);
     let (i, pad) = target(s, p)?;
     let buf = audio(s, i, pad)?;
     let (from, to) = range(s, p, i, pad, buf.frames());
@@ -1068,7 +1070,7 @@ fn detect_tempo(s: &mut Session, p: &Value) -> Result<Value> {
     if shown(s, i, pad) {
         s.view.audio_editor.tempo = Some(bpm);
     }
-    if flag(p, "set") == Some(true) {
+    if set {
         let plugin = &mut s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))?.plugin;
         if plugin.kind != PluginKind::Sampler {
             return Err(Error::BadParam("only a sampler has a stretch tempo".into()));
@@ -1164,8 +1166,8 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
     for (key, shape) in [("curve_in", &mut audio.curve_in), ("curve_out", &mut audio.curve_out)] {
         *shape = crate::clips::curve(p, key)?.unwrap_or(*shape);
     }
-    audio.reversed = flag(p, "reversed").unwrap_or(audio.reversed);
-    audio.keep_length = flag(p, "keep_length").unwrap_or(audio.keep_length);
+    audio.reversed = flag(p, "reversed")?.unwrap_or(audio.reversed);
+    audio.keep_length = flag(p, "keep_length")?.unwrap_or(audio.keep_length);
     // Nothing new is no step to undo.
     if (audio, len, offset) != (clip.audio, clip.len, clip.offset)
         && let Some(clip) = s.edit().clips.get_mut(i)

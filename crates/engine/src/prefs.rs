@@ -828,7 +828,7 @@ pub fn welcome(opened: bool) -> bool {
 
 fn recent(s: &mut Session, p: &Value) -> Result<Value> {
     let mut prefs = s.prefs();
-    if flag(p, "clear") == Some(true) {
+    if flag(p, "clear")? == Some(true) {
         prefs.recent_projects.clear();
         commit(s, prefs)?;
         return Ok(json!({"recent": []}));

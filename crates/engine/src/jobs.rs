@@ -428,7 +428,7 @@ pub(crate) fn run<J: Job + 'static>(
         let audio = s.jobs.ready.take_if(|(ready, _)| *ready == id).map(|(_, audio)| audio);
         return Ok(Output { value: Value::Null, audio: Some(audio.ok_or_else(|| Error::BadParam(format!("job {id} has no audio waiting to be placed")))?) });
     }
-    let background = flag(p, "background") == Some(true);
+    let background = flag(p, "background")? == Some(true);
     if background && s.jobs.running.len() >= MAX_JOBS {
         return Err(Error::BadParam(format!("{MAX_JOBS} renders are running already: wait for one to end, or cancel one (job.cancel)")));
     }

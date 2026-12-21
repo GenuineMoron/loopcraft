@@ -189,12 +189,12 @@ impl RenderOptions {
         self.tail = num(p, "tail").map_or(self.tail, |t| t.clamp(0.0, 60.0) as f32);
         self.bits = num(p, "bits").map_or(self.bits, |b| b as u8);
         self.bitrate = num(p, "bitrate").map_or(self.bitrate, |b| b as u32);
-        self.dither = flag(p, "dither").unwrap_or(self.dither);
+        self.dither = flag(p, "dither")?.unwrap_or(self.dither);
         self.include_master = choice(p, "include_master", self.include_master)?;
-        self.master_fx = flag(p, "master_fx").unwrap_or(self.master_fx);
-        self.insert_fx = flag(p, "insert_fx").unwrap_or(self.insert_fx);
-        self.expand = flag(p, "expand").unwrap_or(self.expand);
-        self.one_track = flag(p, "one_track").unwrap_or(self.one_track);
+        self.master_fx = flag(p, "master_fx")?.unwrap_or(self.master_fx);
+        self.insert_fx = flag(p, "insert_fx")?.unwrap_or(self.insert_fx);
+        self.expand = flag(p, "expand")?.unwrap_or(self.expand);
+        self.one_track = flag(p, "one_track")?.unwrap_or(self.one_track);
         if let Some(v) = p.get("normalize").filter(|v| !v.is_null()) {
             let peak = v.as_f64().filter(|db| (-60.0..=0.0).contains(db));
             self.normalize = Some(peak.ok_or_else(|| Error::BadParam(format!("'normalize' must be -60 to 0 dBFS, not {v}")))? as f32);

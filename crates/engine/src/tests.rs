@@ -48,10 +48,25 @@ fn boolean_params_take_numbers_and_strings_as_scripts_send_them() {
         assert_eq!(step(&mut s, on.clone()), want, "on: {on}");
         assert_eq!(s.project.patterns[0].step_on(s.project.channels[0].id, 0), want, "on: {on}");
     }
-    // Anything else is no boolean: read as omitted, as before.
-    for v in [json!(2), json!(-1), json!(0.5), json!("yes"), json!([]), json!(null)] {
-        assert_eq!(commands::flag(&json!({ "on": v }), "on"), None, "on: {v}");
+}
+
+#[test]
+fn invalid_boolean_params_leave_the_step_on() {
+    let mut s = Session::default();
+    run(&mut s, "channel.step", json!({"channel": 0, "step": 0, "on": true}));
+    for on in [json!(2), json!(-1), json!(0.5), json!("yes"), json!([]), json!({}), json!(null)] {
+        let result = s.execute("channel.step", &json!({"channel": 0, "step": 0, "on": on}));
+        assert!(matches!(result, Err(Error::BadParam(_))), "on: {on}, result: {result:?}");
+        assert!(s.project.patterns[0].step_on(s.project.channels[0].id, 0), "on: {on}");
     }
+}
+
+#[test]
+fn invalid_play_flag_leaves_record_disarmed() {
+    let mut s = Session::default();
+    let result = s.execute("transport.record", &json!({"on": true, "play": "yes"}));
+    assert!(matches!(result, Err(Error::BadParam(_))));
+    assert!(!s.live.armed);
 }
 
 #[test]

@@ -715,7 +715,7 @@ fn track_group(s: &mut Session, p: &Value) -> Result<Value> {
     let id = group_at(s, p)?;
     let group = s.edit().track_groups.iter_mut().find(|g| g.id == id).ok_or_else(|| Error::NotFound(format!("track group {id}")))?;
     crate::commands::set_common(p, &mut group.name, &mut group.color, &mut group.muted)?;
-    if let Some(folded) = flag(p, "folded") {
+    if let Some(folded) = flag(p, "folded")? {
         group.folded = folded;
     }
     Ok(Value::Null)
@@ -840,7 +840,7 @@ fn quantize_clips(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn remove_clips(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = if flag(p, "alone") == Some(true) { named_clips(s, p)? } else { clip_list(s, p)? };
+    let list = if flag(p, "alone")? == Some(true) { named_clips(s, p)? } else { clip_list(s, p)? };
     let mut at = 0;
     s.edit().clips.retain(|_| {
         at += 1;
@@ -870,7 +870,7 @@ fn duplicate_clips(s: &mut Session, p: &Value) -> Result<Value> {
 fn mute_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let list = clip_list(s, p)?;
     let all = list.iter().all(|i| s.project.clips.get(*i).is_some_and(|c| c.muted));
-    let muted = flag(p, "muted").unwrap_or(!all);
+    let muted = flag(p, "muted")?.unwrap_or(!all);
     let clips = &mut s.edit().clips;
     for (_, clip) in clips.iter_mut().enumerate().filter(|(i, _)| list.binary_search(i).is_ok()) {
         clip.muted = muted;

@@ -53,7 +53,7 @@ use crate::{Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
     cmd("options.recordAudio", "Record audio input", "Options/Record audio input", "", "on? (toggles when omitted)", |s, p| {
-        s.record_audio = flag(p, "on").unwrap_or(!s.record_audio);
+        s.record_audio = flag(p, "on")?.unwrap_or(!s.record_audio);
         Ok(json!({"on": s.record_audio}))
     }),
     cmd(
@@ -65,7 +65,7 @@ pub const COMMANDS: &[Command] = &[
         record_import,
     ),
     no_history(cmd("options.monitorInput", "Monitor input", "Options/Monitor input", "", "on? (toggles when omitted)", |s, p| {
-        s.monitor_input = flag(p, "on").unwrap_or(!s.monitor_input);
+        s.monitor_input = flag(p, "on")?.unwrap_or(!s.monitor_input);
         Ok(json!({"on": s.monitor_input}))
     })),
     no_history(cmd(
@@ -385,7 +385,7 @@ fn lone_insert(project: &Project, track: usize) -> Option<usize> {
 fn arm_track(s: &mut Session, p: &Value) -> Result<Value> {
     let track = index(p, "track", s.view.arrange.armed.unwrap_or(0))?;
     let found = s.project.tracks.get(track).ok_or_else(|| missing("track", track))?;
-    let on = flag(p, "on").unwrap_or(s.view.arrange.armed != Some(track));
+    let on = flag(p, "on")?.unwrap_or(s.view.arrange.armed != Some(track));
     if on && found.locked {
         return Err(Error::BadParam(format!("track {track} is locked to its content: unlock it to record onto it")));
     }
@@ -442,6 +442,7 @@ pub(crate) fn core(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
 /// and an audio clip of it in the playlist. The file is used where it is.
 fn record_import(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
+    let muted = flag(p, "muted")?.unwrap_or(false);
     let name = Path::new(path).file_stem().and_then(|n| n.to_str()).unwrap_or("Take");
     let added = core(s, "channel.add", &json!({"kind": "sampler", "sample": path, "name": name}))?;
     if s.sample(path).is_none() {
@@ -464,7 +465,7 @@ fn record_import(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let clip = core(s, "playlist.addClip", &json!({"audio": channel, "track": track, "start": tick(p, "tick").unwrap_or(0)}))?;
     if let Some(added) = s.edit().clips.last_mut() {
-        added.muted = flag(p, "muted").unwrap_or(false);
+        added.muted = muted;
         added.group = p.get("group").and_then(Value::as_u64).and_then(|group| u32::try_from(group).ok()).unwrap_or(0);
     }
     Ok(json!({"channel": channel, "clip": clip["clip"], "track": track, "path": path}))
