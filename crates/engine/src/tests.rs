@@ -231,6 +231,39 @@ fn a_moved_mixer_track_takes_its_meter_peak_with_it_not_the_place_it_left() {
 }
 
 #[test]
+fn a_failed_script_that_moved_a_mixer_track_leaves_no_meter_peak_where_it_had_been() {
+    // A tone on track 1; track 2 is silent.
+    let mut s = Session::default();
+    let added = run(&mut s, "channel.add", json!({"kind": "fm"}));
+    run(&mut s, "channel.set", json!({"channel": added["channel"].clone(), "insert": 1}));
+    run(&mut s, "channel.select", json!({"channel": added["channel"].clone()}));
+    run(&mut s, "note.add", json!({"start": 0, "key": 60, "len": 64 * STEP}));
+    run(&mut s, "transport.play", json!({}));
+    // The audio callback keeps playing while the script moves the track to 2 and then fails.
+    let (renderer, done) = (s.renderer.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let playing = {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let mut block = vec![0.0f32; 2 * 64];
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                renderer.lock().map(|mut r| r.render(&mut block)).ok();
+                std::thread::yield_now();
+            }
+        })
+    };
+    let text = "mixer.moveInsert {\"insert\": 1, \"to\": 2}\nrepeat 400 {\nmixer.set {\"insert\": 5, \"volume\": 0.5}\n}\nmixer.moveInsert {\"insert\": 999, \"to\": 1}";
+    assert!(s.execute("script.run", &json!({"text": text})).is_err());
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    playing.join().ok();
+    // Heard again under the order put back, then read once.
+    let mut block = vec![0.0f32; 2 * 960];
+    s.with_renderer(|r| r.render(&mut block));
+    let mut heard = Snapshot::default();
+    s.with_renderer(|r| r.snapshot(&mut heard));
+    assert!(heard.peaks[2][0] == 0.0 && heard.peaks[1][0] > 0.01, "{:?}", heard.peaks);
+}
+
+#[test]
 fn undo_and_redo_keep_the_rack_selection_on_its_channels() {
     let mut s = Session::default();
     let added = run(&mut s, "channel.add", json!({"kind": "pluck"}));
