@@ -1408,6 +1408,120 @@ fn the_window_systems_copy_and_paste_copy_and_paste_notes() {
     assert_eq!(rig.h.ctx.input(|i| i.modifiers), Modifiers::NONE);
 }
 
+/// A paste into the piano roll lands at the bar at the left edge of its grid: scrolled to bar 3,
+/// on its first tick or partway in, notes copied from 0 and 48 come back selected at 768 and 816.
+/// With the grid minimised or under a maximised playlist they keep their places; a save keeps
+/// them all.
+#[test]
+fn a_paste_lands_at_the_first_visible_bar() {
+    use egui::{Event, Key, Modifiers};
+    let mut session = bare();
+    session.view = loopcraft_engine::View { channel_rack: false, mixer: false, playlist: false, piano_roll: true, ..session.view };
+    session.view.layout = loopcraft_engine::views::Layout::Windows;
+    session.view.floating.playlist = false;
+    session.execute("note.add", &json!({"start": 0, "len": 24, "key": 60})).unwrap();
+    session.execute("note.add", &json!({"start": 48, "len": 24, "key": 64})).unwrap();
+    let mut rig = Rig::windows(session, PACE, |app| app);
+    let cmd = Modifiers::COMMAND;
+    native(&mut rig, vec![Event::ModifiersChanged(cmd), Event::Copy, released(Key::C, cmd), Event::ModifiersChanged(Modifiers::NONE)]);
+    let selected = |rig: &Rig| {
+        let project = &rig.app().session.project;
+        let notes = &project.patterns[0].notes[&project.channels[0].id];
+        rig.app().piano.selected.iter().map(|&i| notes[i].start).collect::<Vec<u32>>()
+    };
+    for scroll in [768.0, 800.0] {
+        rig.h.state_mut().piano.scroll = scroll;
+        native(&mut rig, vec![Event::Paste(crate::CLIPBOARD_TEXT.into()), released(Key::V, cmd)]);
+        assert_eq!(selected(&rig), [768, 816], "scrolled to {scroll}: the copies are selected at bar 3");
+    }
+
+    // Out of sight, the grid shows no bar: Edit > Paste puts the notes back where they were
+    // copied from. In sight again, it places them at the bar at its left edge.
+    let paste = |rig: &mut Rig| {
+        rig.h.state_mut().invoke("edit.paste");
+        rig.frames(3);
+        selected(rig)
+    };
+    rig.click("panel.pianoRoll.minimize");
+    assert!(rig.app().session.view.frames.piano_roll.minimised);
+    assert_eq!(paste(&mut rig), [0, 48], "a minimised grid places nothing");
+    rig.h.state_mut().show_window(crate::Panel::PianoRoll);
+    rig.frames(3);
+    assert!(!rig.app().session.view.frames.piano_roll.minimised);
+    assert_eq!(paste(&mut rig), [768, 816], "the restored grid places the paste again");
+    // Leave part of the floating grid below the viewport, where no window can cover it.
+    let view = &mut rig.h.state_mut().session.view;
+    view.floating.piano_roll = true;
+    view.frames.piano_roll.rect = Some([20.0, 585.0, 900.0, 520.0]);
+    rig.frames(3);
+    let grid = rig.rect("piano.grid");
+    let bottom = rig.h.ctx.content_rect().bottom();
+    assert!(grid.top() < bottom && bottom < grid.bottom());
+    rig.h.state_mut().show_window(crate::Panel::Playlist);
+    rig.frames(3);
+    assert_eq!(paste(&mut rig), [0, 48], "a grid under the maximised playlist places nothing");
+    rig.h.state_mut().show_window(crate::Panel::PianoRoll);
+    rig.frames(3);
+    assert_eq!(paste(&mut rig), [768, 816], "the grid brought to the front places the paste again");
+    // Float the playlist over the left of the grid, covering bar 3 but only part of bar 4.
+    let view = &mut rig.h.state_mut().session.view;
+    view.floating.playlist = true;
+    view.frames.playlist.rect = Some([0.0, 0.0, 580.0, 900.0]);
+    rig.h.state_mut().show_window(crate::Panel::Playlist);
+    rig.frames(3);
+    assert_eq!(paste(&mut rig), [1152, 1200], "a partially exposed bar is the first visible bar");
+
+    let menu_paste = |rig: &mut Rig| {
+        rig.click("menu.edit");
+        rig.click("menu.edit.paste");
+        selected(rig)
+    };
+    let bar4_offset = (1152.0 - rig.app().piano.scroll) * rig.app().piano.px_per_tick;
+    let bar4 = grid.left() + bar4_offset;
+    let width = bar4 - rig.rect("panel.playlist.titlebar").left() - 2.0;
+    rig.h.state_mut().session.view.frames.playlist.rect = Some([0.0, 0.0, width, 900.0]);
+    rig.frames(3);
+    let area = rig.h.ctx.memory(|m| m.area_rect(crate::Panel::Playlist.layer().id)).unwrap();
+    assert!(rig.rect("panel.playlist.titlebar").right() < bar4 && bar4 < area.right());
+    assert_eq!(menu_paste(&mut rig), [768, 816], "the resize margin leaves the end of bar 3 visible");
+
+    // Place the short grid inside the editor's vertical span, with bar 4 crossing its right edge.
+    let target = crate::PluginTarget::Channel(rig.app().session.project.channels[0].id);
+    rig.h.state_mut().session.view.playlist = false;
+    rig.h.state_mut().open_plugin(target);
+    rig.frames(3);
+    let editor = rig.h.ctx.memory(|m| m.area_rect(crate::plugin::window_id(target))).unwrap();
+    rig.h.state_mut().piano.px_per_tick = 0.5;
+    let bar4_offset = (1152.0 - rig.app().piano.scroll) * rig.app().piano.px_per_tick;
+    let x = 20.0 + editor.right() - bar4_offset - 10.0 - grid.left();
+    let y = 585.0 + editor.top() + 10.0 - grid.top();
+    rig.h.state_mut().session.view.frames.piano_roll.rect = Some([x, y, 900.0, 220.0]);
+    rig.frames(3);
+    let grid = rig.rect("piano.grid");
+    assert!(editor.contains(grid.left_top()) && editor.contains(grid.left_bottom()));
+    assert!(grid.left() + bar4_offset < editor.right() && editor.right() < grid.right());
+    assert_eq!(menu_paste(&mut rig), [1152, 1200], "the plugin editor covers bar 3");
+
+    // When only the title bar fits on screen, raising the piano roll exposes no grid.
+    rig.h.state_mut().session.view.frames.piano_roll.rect = Some([20.0, 900.0, 900.0, 520.0]);
+    rig.h.state_mut().show_window(crate::Panel::PianoRoll);
+    rig.frames(3);
+    assert_eq!(paste(&mut rig), [0, 48], "an entirely clipped grid places nothing");
+    let (first, second) = ((0, 60, 24), (48, 64, 24));
+    let (bar3_first, bar3_second) = ((768, 60, 24), (816, 64, 24));
+    let placed = [vec![first; 4], vec![second; 4], vec![bar3_first; 5], vec![bar3_second; 5], vec![(1152, 60, 24); 2], vec![(1200, 64, 24); 2]].concat();
+    assert_eq!(notes(&rig), placed);
+
+    let dir = sandbox("paste-bar");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("song.loopproj").to_string_lossy().into_owned();
+    rig.run("file.save", json!({"path": path}));
+    rig.run("file.new", json!({}));
+    assert!(notes(&rig).is_empty());
+    rig.run("file.open", json!({"path": path}));
+    assert_eq!(notes(&rig), placed, "the originals and the copy were saved");
+}
+
 /// With an image and no text on the system clipboard (another app copied one), Ctrl+V (Cmd)
 /// comes as a paste of the image: it pastes the copied notes, once a press, whether the key or
 /// Ctrl is let go of first.
