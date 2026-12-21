@@ -15,7 +15,9 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
   <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>), **BPM**, which shows the
   [tempo and signature lane](#tempo-and-time-signature) under the ruler, and **ARR**, the
   [arrangements](#arrangements), then the snap box: **Main** (the default) follows the toolbar's
-  snap, or pick a grid of the playlist's own for clips, which leaves the piano roll's as it is. In a narrow window the snap box moves below the title bar. The title says which arrangement the playlist shows.
+  snap, or pick a grid of the playlist's own for clips, which leaves the piano roll's as it is. The
+  grid draws its lines, and **Line** follows the zoom: beats as the playlist opens, steps and parts
+  of steps zoomed in, bars and runs of bars zoomed out. In a narrow window the snap box moves below the title bar. The title says which arrangement the playlist shows.
 - **The list at the left**: the project's patterns, and under them its automation clips. Click one
   to select it (<kbd>Space</kbd> from the keyboard); the draw and paint tools then place it.
   Double-click a pattern, here or as a clip in the playlist, to open it for editing
@@ -25,6 +27,16 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
   them all. A pattern with melodic notes, or with steps past the 64th that the rack's rows can't
   reach, opens in the piano roll on the first channel that has such notes. With
   **Options ▸ General settings ▸ Always open piano roll** on, every pattern opens in the piano roll.
+  <kbd>Ctrl</kbd>+click patterns to pick several, or <kbd>Shift</kbd>+click to pick every one from
+  the selected pattern to the one you click; a plain click picks one again. Right-click a pattern
+  and choose **Transpose…** to move every note of the picked patterns (or of that pattern alone,
+  when it isn't picked) up or down by the semitones you give, as one undo step. Every clip of
+  those patterns plays the change, and the other patterns stay as they are: transpose the melodic
+  patterns split from a pattern and leave the drums alone. If you edit the project before applying
+  the transpose, the dialog closes. Reopen it from the patterns you want to change. Moving, renaming or editing
+  a pattern clears the picks, as does stepping through undo or redo. Applying the transpose keeps
+  the picks for another change. The arrow at the picker's left edge marks the pattern a click on the grid places,
+  whether it is picked or not.
 - **Track headers**: the name, and on a track 40 points tall or more a second line with the menu
   key (**…**), the padlock, the record-arm light and the mute light.
 - **The overview** across the top: the whole song in miniature, each clip a short block in its
@@ -44,13 +56,15 @@ Any kind of clip can go on any track.
 | Paint | Drag to lay copies of the selected pattern end to end along a track |
 | Delete | Click or drag over clips to remove them |
 | Mute | Click a clip to mute or unmute it |
-| Slice | Click a clip to cut it in two at the grid |
+| Slice | Click a clip to cut it in two at the grid. Drag up or down across lanes to cut every clip you cross (and no other clip of its group) at the grid line nearest where you let go; <kbd>Esc</kbd> calls the stroke off. The cuts undo together |
 | Select | Drag a box around clips, click one to pick it, drag the selection to move it |
 
 With any tool:
 
 - Right-click a clip to delete it; drag with the right button to delete every clip you pass over (only those: not the rest of their groups).
 - <kbd>Shift</kbd>+click adds a clip to the selection; <kbd>Shift</kbd>+drag drags a copy.
+  Hold <kbd>Shift</kbd>+<kbd>V</kbd> while you drag a pattern clip to drop a copy with its own copy of the pattern, so
+  you can edit it without changing the other clips. The copy keeps the clip's trim, and undo removes the clip and the pattern together.
 - <kbd>Ctrl</kbd>+click slices a clip; <kbd>Ctrl</kbd>+drag on empty space selects.
 - <kbd>Alt</kbd> while dragging leaves the grid.
 - <kbd>Ctrl</kbd>+<kbd>X</kbd>, <kbd>C</kbd>, <kbd>V</kbd> cut, copy and paste the selected clips;
@@ -68,6 +82,14 @@ With any tool:
   the playlist's snap on its own, so with Step snap clips at ticks 22 and 50 land at 24 and 48.
   Lengths, offsets and tracks stay; with snap set to (none) nothing moves. It works with the pointer
   over the playlist or while the playlist's grid has the keyboard.
+
+A pattern clip that starts inside a note (one trimmed or sliced from the left) plays only the notes
+that start inside it. Turn on **Options ▸ Play cut-off notes in clips** and it also plays what is
+left of a note already sounding at the cut. When playback runs through both pieces of a slice,
+the note rings across the cut. Starting playback or a range export at the cut plays the remaining
+part from there. If a channel delay puts the note's start after the cut, the note still starts
+at that later time and plays for its full length. An *As heard* MIDI export of the song follows
+the same timing. The choice is kept with the project.
 
 ## The clip menu
 
@@ -118,6 +140,8 @@ done. If you move, change or delete one of them in the meantime, the playlist is
 the audio is kept in the folder: the notice says so. Undo brings the clips back; the WAV stays on
 disk.
 
+A frozen track's clips are not consolidated: unfreeze the track first.
+
 The command `playlist.consolidate` also takes a `track` with a `start` and an `end` instead of
 clips; `effects` and `tail` are the dialog's two settings.
 
@@ -142,7 +166,7 @@ Its menu adds:
 | Crossfade | Fades the clip into its neighbours: see [Crossfades](#crossfades) |
 | Pitch and stretch… | The clip's own transpose (±24 semitones), fine pitch (±100 cents), stretch (0.25 to 4 times as long) and Keep length (repitch at the same length) |
 | Fit to bars… | Stretches the clip to last that many bars |
-| Reset stretch | Back to the sample's own length |
+| Reset stretch | Returns the factor to 1 and keeps the same part of the sample. If the factor is already 1, it switches off Keep length. |
 | Chop at transients… | Cuts the clip at the hits of its sample. Sensitivity sets how faint a hit still cuts |
 | Strip silence… | Takes the silent stretches out and leaves what sounds as clips of its own. Threshold is the level below which it counts as silence; the shortest silence is in milliseconds |
 
@@ -154,7 +178,7 @@ Chopping and stripping silence are each one undo step, and need a clip that play
 |---|---|
 | White square at each top corner | Drag along the clip to set the fade in and the fade out. <kbd>Alt</kbd>+drag up bends the fade to equal power, down to an S-curve, back level to a straight line |
 | Orange square in the middle | The clip's gain: drag down for quieter, up for louder. The level shows over the handle and in the clip's name; a line across the clip shows a gain that is not 0 dB. Double-click for 0 dB |
-| The clip's end, with <kbd>Shift</kbd> | Stretches the clip: it plays what it played, slower or faster, at the same pitch. Without <kbd>Shift</kbd> the end uncovers more of the sample, as for any clip |
+| Either edge of the clip, with <kbd>Shift</kbd> (or **STR** enabled) | Stretches the clip from the dragged edge, keeping the opposite edge fixed. By default pitch is preserved; enable **Resample** on the clip to link pitch and speed. Without <kbd>Shift</kbd> (and **STR** off) the edge trims or uncovers the sample, as for any clip |
 | Inside the clip, with <kbd>Ctrl</kbd>+<kbd>Alt</kbd> | Slides what the clip plays under it, without moving the clip. It stops where the sample starts and ends |
 
 The fade and gain handles sit in the upper half of the clip: take hold of an edge below them.
@@ -176,7 +200,14 @@ in of the second to the length of the overlap. The two fades show as an X over t
 
 - A clip's **stretch** makes it longer or shorter at the same pitch. The stretched audio is made in
   the background the first time; until it is ready the clip plays unstretched. The quality is the
-  sampler's **Stretch quality** (Tonal or Rhythmic).
+  sampler's **Stretch quality** (Tonal or Rhythmic). Turn on **Resample** to link pitch and speed
+  alongside any **Transpose** and **Fine** tuning: with no separate tuning it plays the sample
+  directly without time-stretching, and with Transpose or Fine set it combines the tape-speed pitch
+  shift with that tuning while preserving the stretched length.
+- Shift-dragging either edge (or dragging either edge with **STR** on) or choosing **Fit to bars**
+  keeps the part of the sample you hear, including on a transposed clip. When the fit lands at a
+  stretch of 1 on a transposed clip, **Keep length** turns on so the pitch doesn't change the fitted
+  length.
 - A clip's **pitch** on an unstretched clip plays the sample faster or slower, so what the clip
   plays gets shorter or longer. On a stretched clip the pitch changes and the length stays. To
   repitch without changing the length at a stretch of 1, switch on **Keep length** in Pitch and
@@ -242,8 +273,8 @@ Use it to save processor load on a finished track.
 
 - The original clips stay in the project, muted and hidden behind the frozen clip. They are saved
   with the project, so **Unfreeze** brings them back after a save and reload too, not only by undo.
-- **Unfreeze** removes the frozen clip and its channel and unmutes the originals. The WAV stays on
-  disk.
+- **Unfreeze** removes the frozen clip from the current arrangement and unmutes its originals.
+  If another clip uses the render, its channel stays available. The WAV stays on disk.
 - Clips that were muted when you froze the track are left alone.
 - While a track is frozen, edits to its channels and effects are not heard on it until you unfreeze
   and freeze again.
@@ -263,13 +294,17 @@ Use it to save processor load on a finished track.
 ### Time markers
 
 While the song has markers, a lane under the ruler shows each as a tab in the colour of what it
-does, with a line down the grid. Click a tab to jump to it, drag it to move the marker (on the
-grid; <kbd>Alt</kbd>: off it; the whole drag is one step to undo), double-click it to rename it,
-right-click it for its menu.
+does, with a line down the grid. Click a tab to jump to the marker. Double-click the tab to jump
+there and select the time up to the next marker, or to the song end for the last marker.
+<kbd>Ctrl</kbd>+click the tab's left edge to select the same range while keeping the playhead
+in place. From the keyboard, Tab to the marker and press <kbd>Ctrl</kbd>+<kbd>Enter</kbd>
+(<kbd>Cmd</kbd>+<kbd>Enter</kbd> on macOS) to select that range. Press <kbd>Enter</kbd> alone to jump.
+Drag the tab to move the marker on the grid, or hold <kbd>Alt</kbd> to move it off
+the grid. The whole drag is one step to undo.
 
 ### What a marker does
 
-Right-click a marker to choose what it does in song mode, or to delete it.
+Right-click a marker to rename it, choose what it does in song mode, or delete it.
 
 ![The right-click menu of a time marker](images/marker-menu.png)
 
@@ -308,6 +343,13 @@ Each is one step to undo. A pattern, channel or automation clip you delete goes 
 arrangement; a project keeps one arrangement at least, and one from before there were several
 opens as one.
 
+To layer another arrangement over the one shown, choose **ARR ▸ Layer in** and pick the source
+arrangement. The copies keep their tracks and their timing, including any silence before the first
+clip. To place them relative to a bar, <kbd>Shift</kbd>+drag on the ruler first. The start of the
+selection becomes the source arrangement’s bar 1. To layer at the song start, clear the selection
+with <kbd>Shift</kbd>+click on the ruler first. Existing clips stay in place, the source keeps
+its clips, and one undo removes the layer.
+
 ## Tempo and time signature
 
 A song can change its time signature and its tempo as it goes. **BPM** in the tool strip shows a
@@ -342,8 +384,9 @@ in a bar of the signature at the playhead).
 - A change always lies on a bar line. When you move, change or delete one, or change the project's
   signature, the bars after it are other bars: each later change stays where it is if that is
   still a bar line, and else moves on to the next one.
-- With no tempo clip in the playlist, the first tempo change makes one over the whole song, on a
-  free track. A tempo change past the end of the tempo clip is refused: lengthen the clip first.
+- With no tempo clip in the playlist, the first tempo change makes one over the whole song, on the
+  first unlocked track that plays (neither it nor its track group is muted; a soloed track plays even when its group is muted) and has no clips, else the first unlocked track
+  that plays, else the first unlocked track with no clips, else the first unlocked track. A tempo change past the end of the tempo clip is refused: lengthen the clip first.
 - A new tempo point is joined to the one before it by a straight line. For a sudden change, give
   the point before it the mode **Hold** in the automation editor.
 - **Patterns are written in the project's own signature**, wherever their clips lie. The channel
@@ -353,6 +396,10 @@ in a bar of the signature at the playhead).
   are; one that lands inside a bar moves on to the next bar line.
 
 ## Time selection
+
+<kbd>Ctrl</kbd>+<kbd>Enter</kbd> (<kbd>Cmd</kbd>+<kbd>Return</kbd> on macOS) over the playlist
+selects the time from the earliest start of the selected clips to the latest end; with no clips
+selected, it selects the stretch in view. The clips, the zoom and the loop region stay as they are.
 
 Right-click the selected stretch of the ruler.
 
@@ -366,6 +413,7 @@ Right-click the selected stretch of the ruler.
 | Insert silence | Opens a gap as long as the selection; clips across its start are cut there |
 | Insert time | Opens the same gap, but only the clips from its start on move later; a clip across its start stays whole |
 | Loop | Makes the selection the loop region |
+| Add markers | Adds a time marker at its start and one at its end, in one step to undo |
 | Select clips | Selects the clips inside it |
 | Zoom | Zooms to it |
 | Deselect | |
