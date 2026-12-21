@@ -20,16 +20,15 @@ use craft::timeline::ui::{RegionLook, TimelineView, WaveData, WaveGrip, WaveInk,
 use craft::timeline::{Tick, TimeFormat, TimeRange};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, LeastHeight, Props as _, Show as _, ShowContainer as _, Sizing};
-use craft::ui::display::{Elide, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::primitives::{ContentPainterCx, StrokeWidth};
 use craft::ui::runtime::derived::derived;
 use craft::ui::runtime::env::{Env, WheelScope, with_env};
-use craft::ui::style::{SurfaceKind, TextInk, TypeRole};
+use craft::ui::style::{SurfaceKind, TextInk};
 use egui::{Rect, Shape, Stroke, Ui, pos2};
 use loopcraft_dsp::{AudioBuffer, gain_to_db};
-use loopcraft_project::{Plugin, PluginKind, analyser, drum_pads as dp, parametric_eq as peq, sampler, soundfont};
+use loopcraft_project::{Plugin, PluginKind, analyser, drum_pads as dp, parametric_eq as peq, sampler};
 use serde_json::{Value, json};
 
 use crate::dialogs::Then;
@@ -117,12 +116,7 @@ pub(crate) fn sample_well(app: &mut LoopcraftApp, ui: &mut Ui, target: Place, pl
     let found = if font { app.session.soundfont(&plugin.sample).is_some() } else { buf.is_some() };
     header(app, ui, &well, found);
     if font {
-        if let Some(sf) = app.session.soundfont(&plugin.sample) {
-            // The preset the knob picks: its place in the file and its name.
-            let index = (plugin.get(soundfont::PRESET).round().max(0.0) as usize).min(sf.presets.len().saturating_sub(1));
-            let name = sf.preset(index).map_or("", |preset| preset.name.as_str());
-            Text::new(format!("{} / {}  {name}", index + 1, sf.presets.len())).role(TypeRole::Title).elide(Elide::End).show(ui);
-        }
+        crate::plugin::soundfont_picker(app, ui, channel, plugin, tag);
         return;
     }
     strip(app, ui, target, plugin, buf.as_ref(), &well);

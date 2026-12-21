@@ -474,6 +474,8 @@ pub struct LoopcraftApp {
     /// Whether the rack shows the graph editor, and what its bars edit. Not saved.
     pub(crate) rack_graph: bool,
     pub(crate) rack_graph_kind: rack::Graph,
+    /// Which player's preset menu was visible, for its button's expanded state.
+    pub(crate) soundfont_menu: Option<usize>,
     /// The page each open plugin editor shows.
     pub(crate) plugin_pages: std::collections::HashMap<PluginTarget, usize>,
     /// The pad each drum kit shows (by channel id), and the pad copied (channel id and pad).
@@ -602,6 +604,7 @@ impl LoopcraftApp {
             jobs: jobs::State::default(),
             rack_graph: false,
             rack_graph_kind: rack::Graph::default(),
+            soundfont_menu: None,
             plugin_pages: Default::default(),
             pad_selected: Default::default(),
             pad_copied: None,

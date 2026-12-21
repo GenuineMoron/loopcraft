@@ -30,7 +30,9 @@ use craft::ui::style::{SurfaceKind, TypeRole};
 use craft::ui::tabs::{Tab, TabKind, TabStrip, TabWidth};
 use craft::ui::value_drag::{DialFill, DialSize};
 use egui::{CornerRadius, Rect, Response, Ui, pos2, vec2};
-use loopcraft_project::{ChannelSettings, Hosted, ParamDesc, Plugin, PluginKind, Project, envelope_controller, loudness, parametric_eq as peq, tuner};
+use loopcraft_project::{
+    ChannelSettings, Hosted, ParamDesc, Plugin, PluginKind, Project, envelope_controller, loudness, parametric_eq as peq, soundfont, tuner,
+};
 use serde_json::{Value, json};
 
 use crate::glyphs::Icon;
@@ -282,6 +284,54 @@ fn presets(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, t
     }
     if save {
         app.ask("Save preset", "", "preset.save", here);
+    }
+}
+
+/// The player's named presets follow the knob order. Bank and program distinguish namesakes.
+pub(crate) fn soundfont_picker(app: &mut LoopcraftApp, ui: &mut Ui, channel: usize, plugin: &Plugin, tag: &str) {
+    let Some(sf) = app.session.soundfont(&plugin.sample).cloned() else { return };
+    let Some(d) = plugin.kind.params().get(soundfont::PRESET) else { return };
+    let count = sf.presets.len();
+    let knob = plugin.get(soundfont::PRESET);
+    let current = (knob.round() as usize).min(count.saturating_sub(1));
+    let Some(preset) = sf.preset(current) else { return };
+    let label = |p: &loopcraft_dsp::Preset| format!("{} ({}:{})", p.name, p.bank, p.program);
+    let value = format!("{} / {count}  {}", current + 1, label(preset));
+    let id = format!("{tag}.instrument");
+    let opener = Button::new("SoundFont preset")
+        .painted(format!("SoundFont preset  {value}"))
+        .value(value)
+        .trailing_icon(Icon::Down.id())
+        .automation_key(id.clone())
+        .popup(PopupKind::Menu)
+        .expanded(app.soundfont_menu == Some(channel))
+        .tooltip("SoundFont preset: choose an instrument by name, bank and program")
+        .sizing(Sizing::FillWidth)
+        .show(ui);
+    let limit = d.max as usize + 1;
+    let mut picked = None;
+    let menu = Menu::new("Instruments").automation_key(format!("{id}.menu")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
+        if count > limit {
+            Text::new(format!("The player can select the first {limit} presets")).show(ui);
+        }
+        for (i, preset) in sf.presets.iter().take(limit).enumerate() {
+            let row = MenuItem::new(craft::keymap::mnemonic::literal(&label(preset))).radio_mark(i == current).automation_key(format!("{id}.{i}"));
+            let row = if i == current { row.default_stop() } else { row };
+            if row.show(ui).ran {
+                picked = Some(i);
+            }
+        }
+    });
+    // The stack also measures the player without opening any overlays. Only a
+    // real menu pass or an explicit close changes the button's expanded state.
+    if menu.inner.is_some() && menu.output.closed.is_none() {
+        app.soundfont_menu = Some(channel);
+    } else if menu.output.closed.is_some() && app.soundfont_menu == Some(channel) {
+        app.soundfont_menu = None;
+    }
+    if let Some(i) = picked.filter(|&i| knob != i as f32) {
+        // A menu choice is one undo step, independent of any knob gesture.
+        app.exec("channel.param", json!({"channel": channel, "param": d.id, "value": i}));
     }
 }
 
@@ -845,6 +895,56 @@ mod tests {
         assert!(app.status.contains("odd.wav") && app.status.contains("sample rate"), "a cached file it cannot play: {}", app.status);
         app.exec("mixer.effect", json!({"insert": 1, "slot": 0, "sample": ""}));
         assert!(app.status.is_empty(), "the synthesised space: {}", app.status);
+    }
+
+    #[test]
+    fn the_soundfont_player_picks_a_named_preset_with_the_keyboard() {
+        use crate::rig::Rig;
+        use egui::accesskit::Role;
+        use egui::{Key, Modifiers};
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut session = loopcraft_engine::Session::default();
+        let presets = [(0, "Piano"), (8, "Piano"), (9, "Piano & Strings")].map(|(bank, name)| loopcraft_dsp::Preset {
+            name: name.into(),
+            bank,
+            program: 5,
+            regions: Vec::new(),
+        });
+        session.add_soundfont("keys.sf2", loopcraft_dsp::SoundFont { presets: presets.into(), ..Default::default() });
+        session.execute("channel.add", &json!({"kind": "sound-font", "sample": "keys.sf2"})).unwrap();
+        let (channel, id) = (session.channel, session.project.channels[session.channel].id);
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.h.state_mut().open_plugin(PluginTarget::Channel(id));
+        rig.frames(3);
+        let tag = format!("plugin.Channel({channel})");
+        let current = |rig: &Rig| rig.app().session.project.channels[channel].plugin.get(soundfont::PRESET);
+        assert!(rig.has(&format!("{tag}.preset")) && rig.has(&format!("{tag}.sample")));
+        rig.h.get_by_role_and_label(Role::Button, "SoundFont preset").focus();
+        rig.frames(3);
+        let press = |rig: &mut Rig, key| {
+            rig.h.key_press_modifiers(Modifiers::NONE, key);
+            rig.frames(8);
+        };
+        press(&mut rig, Key::Enter);
+        assert_eq!(rig.h.get_by_label("SoundFont preset").accesskit_node().data().is_expanded(), Some(true));
+        assert!(rig.h.query_by_label("Piano & Strings (9:5)").is_some());
+        assert!(rig.h.get_by_label("Piano (0:5)").accesskit_node().is_focused());
+        press(&mut rig, Key::ArrowDown);
+        assert!(rig.h.get_by_label("Piano (8:5)").accesskit_node().is_focused());
+        press(&mut rig, Key::Escape);
+        let selector = rig.h.get_by_role_and_label(Role::Button, "SoundFont preset").accesskit_node();
+        assert!(selector.is_focused());
+        assert_eq!(selector.data().is_expanded(), Some(false));
+        assert_eq!(current(&rig), 0.0);
+        press(&mut rig, Key::Enter);
+        press(&mut rig, Key::ArrowDown);
+        press(&mut rig, Key::Enter);
+        assert_eq!(current(&rig), 1.0);
+        press(&mut rig, Key::Enter);
+        assert!(rig.h.get_by_label("Piano (8:5)").accesskit_node().is_focused());
+        press(&mut rig, Key::Escape);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(current(&rig), 0.0);
     }
 
     #[test]
