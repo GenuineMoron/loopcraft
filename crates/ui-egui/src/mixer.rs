@@ -605,7 +605,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize, short: bool) {
         let out = with_env(
             ui,
             |overrides| {
-                overrides.values.set(SliderCapLook::ShortRidged { accent: i == 0 });
+                overrides.values.set(if i == 0 { SliderCapLook::AccentShortRidged } else { SliderCapLook::ShortRidged });
             },
             |ui| fader.show(ui),
         );
