@@ -250,7 +250,7 @@ pub(crate) fn midi(app: &mut LoopcraftApp, port: &Arc<str>, note: MidiNote) -> b
     let target = preview_channel(&app.session, note.key).and_then(|channel| Some((channel, app.session.project.channels.get(channel)?.id)));
     // Each held note of a channel is let go by a hold of its own.
     let note_of = target.and_then(|(channel, id)| {
-        let hold = (128..=u8::MAX).find(|hold| !app.previewed.iter().any(|p| p.note == Some((id, *hold))))?;
+        let hold = (128..crate::piano::PREVIEW_HOLD).find(|hold| !app.previewed.iter().any(|p| p.note == Some((id, *hold))))?;
         Some((channel, id, hold))
     });
     if let Some((channel, _, hold)) = note_of {

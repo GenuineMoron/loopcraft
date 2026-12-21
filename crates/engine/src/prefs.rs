@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use loopcraft_audio::ClickSound;
 use loopcraft_project::Project;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,7 +25,7 @@ pub const COMMANDS: &[Command] = &[
         "Change preferences",
         "",
         "",
-        "any of: theme (charcoal|dark|light), layout (tiled|windows), metronome, typing_keyboard, record_audio, precount, precount_bars (1–4), start_on_input, blend_notes, loop_record, record_steps, step_edit, \
+        "any of: theme (charcoal|dark|light), layout (tiled|windows), metronome, metronome_sound (beep|wood|cowbell|tick: the click of the metronome and the count-in), typing_keyboard, record_audio, precount, precount_bars (1–4), start_on_input, blend_notes, loop_record, record_steps, step_edit, \
          auto_scroll, smooth_scroll, record_automation, punch, remember_start, output_device, input_device ('' = system default), \
          input_channel (the first input channel recorded, counted from 0), input_stereo (it and the next one, as a stereo pair), \
          mono_files (one channel is kept as a mono file), record_offset_ms (-500–500: takes are moved this much earlier on top of the reported latency), \
@@ -140,6 +141,8 @@ pub struct Prefs {
     /// How the workspace windows are laid out (`view.layout`).
     pub layout: views::Layout,
     pub metronome: bool,
+    /// What the metronome and the count-in click with.
+    pub metronome_sound: ClickSound,
     pub typing_keyboard: bool,
     /// With Record armed, Play also captures the audio input.
     pub record_audio: bool,
@@ -217,6 +220,7 @@ impl Default for Prefs {
             theme: Theme::default(),
             layout: views::Layout::default(),
             metronome: false,
+            metronome_sound: ClickSound::default(),
             typing_keyboard: true,
             record_audio: false,
             record: RecordOptions::default(),
@@ -793,25 +797,24 @@ fn save(prefs: &Prefs) -> Result<()> {
     craft_atomic::atomic_write(&path, &json).map_err(io)
 }
 
-/// Remember the click's slot in the mixer just saved or opened, and optionally the recent file.
+/// Remember the mixer just saved or opened and, for a host with a real user, the click's slot in
+/// it and the recent file. A headless save leaves the shared preferences alone.
 pub(crate) fn remember(s: &mut Session, path: &str) {
-    let mut prefs = stored();
-    let slot = s.metronome_slot(prefs.metronome_track);
     s.saved_mixer = s.project.mixer.iter().map(|t| t.instance).collect();
-    if !s.keep_recent && slot == prefs.metronome_track {
+    if !s.keep_recent {
         return;
     }
+    let mut prefs = stored();
+    let slot = s.metronome_slot(prefs.metronome_track);
     if slot != prefs.metronome_track {
         prefs.metronome_track = slot;
         if let Some((saved, _)) = &mut s.metronome_insert {
             *saved = slot;
         }
     }
-    if s.keep_recent {
-        // In full, so that it opens from wherever LoopCraft is started next.
-        let path = std::path::absolute(path).map_or_else(|_| path.to_string(), |full| full.to_string_lossy().into_owned());
-        prefs.recent_projects.insert(0, path);
-    }
+    // In full, so that it opens from wherever LoopCraft is started next.
+    let path = std::path::absolute(path).map_or_else(|_| path.to_string(), |full| full.to_string_lossy().into_owned());
+    prefs.recent_projects.insert(0, path);
     let prefs = prefs.clamped();
     let _ = save(&prefs);
     store(Some(prefs));
@@ -1600,6 +1603,19 @@ pub(crate) mod tests {
             assert!(block.iter().all(|&sample| sample == 0.0));
         });
 
+        // A headless save (a CLI batch on a copy) leaves the user's click where it was.
+        move_click(&mut s);
+        let copy = dir.join("click-copy.loopproj");
+        s.execute("file.save", &json!({"path": copy})).unwrap();
+        reload();
+        assert_eq!(stored().metronome_track, 5);
+        assert_eq!(s.with_renderer(|r| r.metronome_track), Some(3));
+        s.execute("file.open", &json!({"path": path})).unwrap();
+        assert_eq!(s.with_renderer(|r| r.metronome_track), Some(5));
+        std::fs::remove_file(copy).unwrap();
+
+        // Saved where the user works, the click's slot moves with its track.
+        s.keep_recent = true;
         move_click(&mut s);
         s.execute("file.save", &json!({})).unwrap();
         s.execute("mixer.removeInsert", &json!({"insert": 3})).unwrap();
@@ -1650,7 +1666,8 @@ pub(crate) mod tests {
         s.execute("file.revert", &json!({})).unwrap();
         assert_eq!(s.with_renderer(|r| r.metronome_track), None);
         assert_eq!(s.execute("options.get", &json!({})).unwrap()["metronome_track"], 0);
-        // Saved with it, the track's slot is remembered.
+        // Saved with it where the user works, the track's slot is remembered.
+        s.keep_recent = true;
         add_click(&mut s);
         s.execute("file.save", &json!({})).unwrap();
         reload();
@@ -1705,12 +1722,18 @@ pub(crate) mod tests {
             "midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30,
         });
         let installed = json!({"plugin_folders": [], "favorite_installed": ["clap:c:/p/keys.clap:keys"], "hidden_installed": []});
-        for more in [recording, midi, installed, json!({"always_piano_roll": true})] {
+        for more in [recording, midi, installed, json!({"always_piano_roll": true, "metronome_sound": "cowbell"})] {
             wanted.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         }
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);
         assert_eq!(s.execute("options.get", &json!({})).unwrap(), wanted);
-        assert!(s.metronome && !s.typing_keyboard && s.record_audio && s.view.theme == Theme::Light && s.with_renderer(|r| r.metronome));
+        assert!(
+            s.metronome
+                && !s.typing_keyboard
+                && s.record_audio
+                && s.view.theme == Theme::Light
+                && s.with_renderer(|r| r.metronome && r.click_sound == ClickSound::Cowbell)
+        );
         assert_eq!(s.record.precount_bars, 2);
         assert!(s.record.precount && s.record.step_edit && !s.record.blend_notes && !s.record.auto_scroll && s.record.smooth_scroll && s.record.remember_start);
         assert!(!s.can_undo() && !s.dirty, "preferences are not project edits");
@@ -1735,6 +1758,11 @@ pub(crate) mod tests {
         assert_eq!(next.with_renderer(|r| r.metronome_track), Some(loopcraft_project::MAX_INSERTS));
         next.execute("options.set", &json!({"metronome_track": 0})).unwrap();
         assert_eq!(next.with_renderer(|r| r.metronome_track), None);
+        // Choosing its sound leaves it on or off; the renderer clicks with it.
+        assert_eq!(next.execute("options.metronome", &json!({"sound": "wood"})).unwrap(), json!({"on": false, "sound": "wood"}));
+        assert_eq!(next.execute("options.metronome", &json!({"on": true, "sound": "tick"})).unwrap(), json!({"on": true, "sound": "tick"}));
+        assert!(next.with_renderer(|r| r.metronome && r.click_sound == ClickSound::Tick) && stored().metronome_sound == ClickSound::Tick);
+        assert!(next.execute("options.metronome", &json!({"sound": "gong"})).is_err() && next.metronome);
 
         // Clamping; 0 stays "device default".
         let before = revision();
@@ -1858,6 +1886,14 @@ pub(crate) mod tests {
         assert_eq!(next.execute("options.reset", &json!({})).unwrap(), json!(Prefs::default()));
         assert_eq!((next.view.theme, serde_json::from_slice::<Prefs>(&std::fs::read(&path).unwrap()).unwrap()), (Theme::Charcoal, Prefs::default()));
         std::fs::remove_file(&path).unwrap();
+
+        // A directory at the file destination makes the save fail on every platform.
+        std::fs::create_dir(&path).unwrap();
+        let out = next.execute("options.metronome", &json!({"sound": "wood"})).unwrap();
+        assert!(out["warning"].as_str().unwrap().contains("not saved"));
+        assert_eq!(out["sound"], "wood");
+        assert_eq!(next.with_renderer(|r| r.click_sound), ClickSound::Wood);
+        std::fs::remove_dir(&path).unwrap();
         store(None);
     }
 }

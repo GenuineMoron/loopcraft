@@ -356,6 +356,8 @@ pub struct Session {
     /// The mixer tracks in the order the project's file has them (as opened or last saved), by
     /// instance: the click's saved slot counts in this order, so a revert finds its track.
     saved_mixer: Vec<u64>,
+    /// Playback goes at half the project's tempo, which stays as it is. Never saved.
+    pub half_speed: bool,
     /// The region (start, end) in ticks that song-mode playback loops over.
     pub loop_range: Option<(u32, u32)>,
     /// The computer keyboard plays the selected channel.
@@ -387,7 +389,7 @@ pub struct Session {
     /// Clips cut or copied in the playlist.
     pub(crate) clips: arrange::Clipboard,
     /// The effect slot copied in the mixer.
-    pub(crate) effect_clip: Option<loopcraft_project::EffectSlot>,
+    effect_clip: Option<routing::CopiedEffect>,
     /// The commands that ran last, oldest first (Options ▸ Debugging log).
     pub(crate) log: std::collections::VecDeque<views::LogEntry>,
     /// What scripts answered, and the macro being recorded (View ▸ Script output).
@@ -437,6 +439,7 @@ impl Session {
             metronome: false,
             metronome_insert: None,
             saved_mixer,
+            half_speed: false,
             loop_range: None,
             typing_keyboard: true,
             record_audio: false,
@@ -504,6 +507,8 @@ impl Session {
             self.live.retain_channels(&now);
         }
         audioedit::check(self);
+        // Audio takes are cut and placed at the real tempo: Record armed to capture audio plays at full speed.
+        let half_speed = self.half_speed_active();
         let (project, bank, mode, metronome) = (self.project.clone(), self.bank.clone(), self.play_mode(), self.metronome);
         let (lead_in, count_bars, recording) = (self.lead_in(), self.record.precount_bars, self.live.armed);
         let start = if self.record.remember_start { self.live.start } else { 0.0 };
@@ -514,6 +519,7 @@ impl Session {
             0 => None,
             insert => usize::try_from(insert).ok(),
         };
+        let click_sound = prefs::with(|p| p.metronome_sound);
         // Staged again while what it was staged from was swapped out meanwhile (plugins the worker
         // finished loading, which plan other delays; a device that opened at another rate).
         let (stretched, impulses, (hosts, rate), _replaced) = loop {
@@ -524,8 +530,8 @@ impl Session {
             let (loop_range, mut staged) = (self.looped(pos), Some(basis.stage(project.clone())));
             let installed = self.with_renderer(|r| {
                 let staged = staged.take_if(|staged| r.current(staged))?;
-                r.metronome = metronome;
-                r.metronome_track = metronome_track;
+                (r.metronome, r.click_sound, r.metronome_track) = (metronome, click_sound, metronome_track);
+                r.set_half_speed(half_speed);
                 r.set_monitor(monitor);
                 if recording != r.recording {
                     r.recording_end = (!recording && r.playing).then(|| r.pos_ticks());
@@ -771,6 +777,8 @@ impl Session {
             prune(&mut self.project);
             midiio::follow_channel(self);
             self.renumbered(&before, id);
+            // Before the check below, which takes an edit that left the project as it was for none.
+            pianoroll::follow(self);
         }
         // A command that took the project to edit and left it as it was has changed nothing: no
         // undo step, no unsaved work. (The whole project is compared, but only after the copy the
@@ -825,6 +833,16 @@ impl Session {
         })
     }
 
+    /// Why a requested half speed is temporarily inactive, if it is.
+    pub fn half_speed_suspended(&self) -> Option<&'static str> {
+        (self.half_speed && self.live.armed && self.record_audio && self.song_mode).then_some("Audio recording is armed in Song mode")
+    }
+
+    /// Whether the transport currently plays at half speed.
+    pub fn half_speed_active(&self) -> bool {
+        self.half_speed && self.half_speed_suspended().is_none()
+    }
+
     /// Everything an agent needs to verify its work without a screenshot.
     pub fn inspect(&self) -> Value {
         // Room for the meters and the scope is made here, not while the renderer is held.
@@ -834,7 +852,7 @@ impl Session {
         json!({
             "project": &*self.project,
             "selection": {"pattern": self.pattern, "channel": self.channel, "insert": self.insert, "inserts": self.inserts()},
-            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.looped(pos).map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": loopcraft_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
+            "transport": {"playing": playing, "tick": pos, "mode": if self.song_mode { "song" } else { "pattern" }, "loop": self.looped(pos).map(|(start, end)| json!({"start": start, "end": end})), "metronome": self.metronome, "half_speed": self.half_speed, "half_speed_active": self.half_speed_active(), "half_speed_suspended": self.half_speed_suspended(), "typing_keyboard": self.typing_keyboard, "song_ticks": self.project.song_len(), "song_secs": loopcraft_audio::song_secs(&self.project, f64::from(self.project.song_len())), "pattern_ticks": self.project.pattern_len(self.pattern)},
             "options": self.options(),
             "controllers": &self.controllers,
             "view": &self.view,
