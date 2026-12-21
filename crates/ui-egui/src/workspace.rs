@@ -246,17 +246,29 @@ fn built_ins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
         let Some(kind) = PluginKind::ALL.get(n) else { return };
         let (id, favorite, hidden) = (kind.id(), options.favorite_plugins.contains(kind.id()), options.hidden_plugins.contains(kind.id()));
         let lamp = cut(&mut line, LINE);
-        if widgets::led(app, ui, &format!("plugins.{id}.shown"), lamp, !hidden, "Offer this plugin in the pickers, the browser and the menus").clicked() {
+        let shown = widgets::led(app, ui, &format!("plugins.{id}.shown"), lamp, !hidden, "Offer this plugin in the pickers, the browser and the menus");
+        if shown.clicked() {
             app.exec("options.plugins", json!({"kind": id, "hidden": !hidden}));
         }
         let (star, name) = line.split_left_right_at_x(line.left() + LINE);
         let resp = widgets::hit(app, ui, &format!("plugins.{id}.favorite"), star, Sense::click(), "List this plugin first");
+        tell_whose(app, ui, &shown, &resp, kind.label(), favorite);
         let ink = if favorite { t::ACCENT() } else { t::TEXT_DIM().gamma_multiply(0.35 + 0.4 * widgets::hover(ui.painter(), &resp)) };
         ui.painter().text(star.center(), Align2::CENTER_CENTER, "★", t::font(14.0), ink);
         if resp.clicked() {
             app.exec("options.plugins", json!({"kind": id, "favorite": !favorite}));
         }
         pickers::pair(ui.painter(), name, kind.label(), if kind.is_generator() { "Instrument" } else { "Effect" });
+    });
+}
+
+/// Tells a screen reader whose a plugin row's light (`shown`) and star are, as every row's look
+/// alike, and whether the plugin is listed first.
+fn tell_whose(app: &LoopcraftApp, ui: &Ui, shown: &egui::Response, star: &egui::Response, name: &str, favorite: bool) {
+    widgets::access(app, ui, shown.id, |node| node.set_label(format!("Offer {name}")));
+    widgets::access(app, ui, star.id, |node| {
+        node.set_label(format!("List {name} first"));
+        node.set_toggled(favorite.into());
     });
 }
 
@@ -279,11 +291,13 @@ fn installed_plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
         let key = found.key();
         let (favorite, hidden) = (options.favorite_installed.contains(&key), options.hidden_installed.contains(&key));
         let lamp = cut(&mut line, LINE);
-        if widgets::led(app, ui, &format!("plugins.installed.{n}.shown"), lamp, !hidden, "Offer this plugin in the plugin picker").clicked() {
+        let shown = widgets::led(app, ui, &format!("plugins.installed.{n}.shown"), lamp, !hidden, "Offer this plugin in the plugin picker");
+        if shown.clicked() {
             app.exec("options.plugins", json!({"installed": n, "hidden": !hidden}));
         }
         let (star, name) = line.split_left_right_at_x(line.left() + LINE);
         let resp = widgets::hit(app, ui, &format!("plugins.installed.{n}.favorite"), star, Sense::click(), "List this plugin first");
+        tell_whose(app, ui, &shown, &resp, &found.name, favorite);
         let ink = if favorite { t::ACCENT() } else { t::TEXT_DIM().gamma_multiply(0.35 + 0.4 * widgets::hover(ui.painter(), &resp)) };
         ui.painter().text(star.center(), Align2::CENTER_CENTER, "★", t::font(14.0), ink);
         if resp.clicked() {
@@ -304,7 +318,11 @@ fn installed_plugins(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
         let drop = Rect::from_min_max(pos2(line.right() - LINE, line.top()), line.max);
         line.max.x = drop.left() - 4.0;
         widgets::label(&p, line, folder, 12.0, t::TEXT());
-        if widgets::text_button(app, ui, &format!("plugins.folder.{n}.remove"), drop, "×", false, "Stop looking in this folder") {
+        let id = format!("plugins.folder.{n}.remove");
+        let remove = widgets::text_button(app, ui, &id, drop, "×", false, "Stop looking in this folder");
+        // Told which folder: every such button is "×" on screen.
+        widgets::access(app, ui, egui::Id::unique(&id), |node| node.set_label(format!("Stop looking in {folder}")));
+        if remove {
             app.exec("plugin.folders", json!({"remove": folder}));
         }
     }
@@ -429,5 +447,25 @@ mod tests {
         }
         h.run_steps(3);
         assert_eq!(h.state().playlist.selected, [0, 2]);
+    }
+
+    /// Every row's light and star look alike, as every folder's ×: a screen reader names each by
+    /// its plugin or folder.
+    #[test]
+    fn manage_plugins_names_each_control_by_its_plugin_or_folder() {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::{NodeT, Queryable};
+        crate::pickers::tests::installed();
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("options.set", json!({"plugin_folders": ["c:/my plugins"]}));
+        rig.run("options.plugins", json!({"installed": 0, "favorite": true}));
+        rig.run("options.plugins", json!({"open": true}));
+        let sampler = PluginKind::ALL.iter().find(|kind| kind.id() == "sampler").unwrap().label();
+        for name in [sampler, "Keys"] {
+            assert_eq!(rig.h.get_by_role_and_label(Role::Switch, &format!("Offer {name}")).accesskit_node().toggled(), Some(Toggled::True));
+        }
+        let star = |name: &str| rig.h.get_by_role_and_label(Role::Button, &format!("List {name} first")).accesskit_node().toggled();
+        assert_eq!((star(sampler), star("Keys")), (Some(Toggled::False), Some(Toggled::True)));
+        rig.h.get_by_role_and_label(Role::Button, "Stop looking in c:/my plugins");
     }
 }
