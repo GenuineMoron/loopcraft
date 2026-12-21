@@ -2145,6 +2145,12 @@ mod tests {
 
         app.exec("channel.input", json!({"channel": 0, "port": ""}));
         app.exec("channel.moveDown", json!({"channel": 0}));
+        play(&mut app, 36.0, 0xA0);
+        // The log groups consecutive pressure commands and keeps the final destination.
+        let pressure = app.session.log().back().unwrap();
+        assert_eq!((pressure.command.as_str(), pressure.count), ("channel.pressure", 2));
+        let params: Value = serde_json::from_str(&pressure.params).unwrap();
+        assert_eq!((&params["channel"], &params["key"]), (&json!(0), &json!(60)));
         play(&mut app, 48.0, 0x80);
         assert_eq!(app.held.len(), 1);
         app.session.with_renderer(|r| {

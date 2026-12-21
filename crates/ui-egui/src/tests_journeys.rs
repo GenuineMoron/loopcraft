@@ -726,28 +726,39 @@ fn rack_input_channel_sixteen_is_reachable_at_double_scale() {
         let mut session = Session::default();
         session.view.browser = false;
         crate::rig::tiled(&mut session);
-        session.execute("options.set", &json!({"midi_inputs": ["Keys"]})).unwrap();
+        let count = if keyboard { 16 } else { 1 };
+        let ports: Vec<_> = (1..=count).map(|n| format!("Keys {n:02}")).collect();
+        session.execute("options.set", &json!({"midi_inputs": ports})).unwrap();
         let mut rig = Rig::sized(session, 1.0 / 60.0, egui::vec2(512.0, 300.0), 2.0, |app| app);
-        let last = "rack.0.menu.input.0.ch16";
+        let port = format!("rack.0.menu.input.{}", count - 1);
+        let last = format!("{port}.ch16");
         if keyboard {
             use egui::accesskit::Role;
             use egui_kittest::kittest::Queryable;
             rig.h.get_by_role_and_label(Role::Group, "Kick, channel 1").get_by_role_and_label(Role::Button, "Open instrument").focus();
             rig.frames(3);
             chord(&mut rig, "shift", "F10");
-            for key in ["R", "ArrowRight", "ArrowDown", "ArrowRight", "End"] {
+            rig.key("R");
+            rig.key("ArrowRight");
+            for (key, expected) in [("End", port.as_str()), ("ArrowUp", "rack.0.menu.input.14"), ("ArrowDown", port.as_str())] {
                 rig.key(key);
+                assert_eq!(on(&rig), expected);
+                let focused = rig.h.ctx.memory(|m| m.focused()).unwrap();
+                let row = rig.h.ctx.read_response(focused).unwrap();
+                assert!(row.interact_rect.contains_rect(row.rect), "{key} focused a clipped port");
             }
+            rig.key("ArrowRight");
+            rig.key("End");
             assert_eq!(on(&rig), last);
-            assert!(rig.h.ctx.content_rect().contains_rect(rig.rect(last)));
+            assert!(rig.h.ctx.content_rect().contains_rect(rig.rect(&last)));
             rig.key("Enter");
         } else {
             rig.click_at(rig.rect("rack.0.name").center(), json!({"button": "secondary"}));
             rig.click("rack.0.menu.input");
-            rig.click("rack.0.menu.input.0");
-            rig.click(last);
+            rig.click(&port);
+            rig.click(&last);
         }
-        assert_eq!(rig.app().session.project.input_channels("Keys", 15), [0]);
+        assert_eq!(rig.app().session.project.input_channels(ports.last().unwrap(), 15), [0]);
     }
     let _ = std::fs::remove_dir_all(dir);
 }

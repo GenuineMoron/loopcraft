@@ -2020,13 +2020,24 @@ impl LoopcraftApp {
                 }
                 midi::MidiEvent::Pressure { channel, key, value } => {
                     let source = InputSource::Midi(port, channel);
-                    // Pressure on a held key goes to the channel and the pitch it sounds.
-                    let held =
-                        key.and_then(|k| self.keyed.iter().find_map(|(ch, _, keys)| Some((ch.index(&self.session.project), keys.sounding(&source, k)?))));
-                    let (target, mapped) = held.map_or((None, None), |(target, mapped)| (target, Some(mapped)));
-                    let (channel, key) = (target.unwrap_or(self.session.channel), mapped.or(key));
-                    pressed.retain(|p| (p.0, p.1) != (channel, key));
-                    pressed.push((channel, key, value));
+                    let mut queue = |channel, key| {
+                        pressed.retain(|p| (p.0, p.1) != (channel, key));
+                        pressed.push((channel, key, value));
+                    };
+                    let mut routed = false;
+                    if let Some(key) = key {
+                        for (ch, _, keys) in &self.keyed {
+                            if let Some(mapped) = keys.sounding(&source, key)
+                                && let Some(channel) = ch.index(&self.session.project)
+                            {
+                                queue(channel, Some(mapped));
+                                routed = true;
+                            }
+                        }
+                    }
+                    if !routed {
+                        queue(self.session.channel, key);
+                    }
                 }
                 midi::MidiEvent::Sync { message, micros } => controllers::clocked(self, message, micros),
             }
