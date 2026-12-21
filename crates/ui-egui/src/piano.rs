@@ -1107,7 +1107,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.exec("piano.scale", json!({"scale": name}));
     }
     let hint = "Scale snap: notes drawn and moved land on the highlighted scale. Right-click to snap notes played on a MIDI or the typing keyboard too";
-    let resp = caption_key(app, ui, &p, "piano.scale.snap", cell(38.0), "Snap", set.snap_to_scale, hint);
+    let resp = switch_key(app, ui, &p, "piano.scale.snap", cell(38.0), "Snap", set.snap_to_scale, hint);
     if resp.clicked() {
         app.exec("piano.scale", json!({"draw": !set.snap_to_scale}));
     }
@@ -1122,14 +1122,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     });
     cell(8.0);
     let ghosts_on = set.ghosts;
-    if caption_key(app, ui, &p, "piano.ghosts", cell(54.0), "Ghosts", ghosts_on, "Ghost notes: show the pattern's other channels faintly behind the grid")
+    if switch_key(app, ui, &p, "piano.ghosts", cell(54.0), "Ghosts", ghosts_on, "Ghost notes: show the pattern's other channels faintly behind the grid")
         .clicked()
     {
         app.session.view.piano.ghosts = !ghosts_on;
     }
     let r = cell(22.0);
     let hint = "Ghost lock: ghost notes cannot be grabbed. Unlocked, a click on one edits its channel";
-    if widgets::strip_button(app, ui, &p, "piano.ghosts.lock", r, None, set.ghost_lock, hint).clicked() {
+    let lock = widgets::strip_button(app, ui, &p, "piano.ghosts.lock", r, None, set.ghost_lock, hint);
+    widgets::access(app, ui, lock.id, |node| node.set_toggled(set.ghost_lock.into()));
+    if lock.clicked() {
         app.session.view.piano.ghost_lock = !set.ghost_lock;
     }
     widgets::padlock(&p, Rect::from_center_size(r.center(), vec2(10.0, 10.0)), if set.ghost_lock { t::TEXT_DARK() } else { t::TEXT() });
@@ -4157,6 +4159,22 @@ mod tests {
         let grid = rect_of(&h, "piano.grid");
         click_at(&mut h, pos2(grid.left() + 300.0, grid.bottom() - grid.height() / 50.0), Modifiers::NONE);
         assert_eq!(notes(&h).last().map(|n| n.2), Some(49));
+    }
+
+    #[test]
+    fn the_strips_on_off_keys_tell_a_screen_reader_their_state_both_ways() {
+        use egui::accesskit::Toggled;
+        use egui_kittest::kittest::NodeT;
+        let mut h = harness();
+        let keys = [("Scale snap", "piano.scale.snap"), ("Ghost notes", "piano.ghosts"), ("Ghost lock", "piano.ghosts.lock"), ("Slide", "piano.slide")];
+        let states = |h: &Harness<'_, LoopcraftApp>| keys.map(|(label, _)| h.get_by_label(label).accesskit_node().toggled());
+        let before = states(&h);
+        assert!(before.iter().all(Option::is_some), "{before:?}");
+        for (_, id) in keys {
+            click(&mut h, id);
+        }
+        let flipped = |state: Option<Toggled>| state.map(|on| if on == Toggled::True { Toggled::False } else { Toggled::True });
+        assert_eq!(states(&h), before.map(flipped));
     }
 
     #[test]
