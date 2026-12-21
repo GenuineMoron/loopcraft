@@ -8,16 +8,16 @@
 //! | `engine.commands` | | every command: id, label, menu, shortcut, params |
 //! | `engine.inspect` | | project, selection, transport, view, file state, meters |
 //! | `ui.widgets` | `prefix?` | automation key (`id`) and rect (`x`, `y`, `w`, `h`) of every control in the window's access tree; `value`, where a control has one, is what a screen reader is told of it (`+3.2 dB` on a fader or a peak read-out, `Position: 5:01:00` on the transport's display, `Voices: 3` in the performance monitor, a knob's setting in its units); `hint: false` on a control that shows nothing in the hint bar |
-//! | `ui.click` | `id` (an automation key) or `x`,`y`; `button?` (primary or left, secondary or right, middle), `double?` or `count?` (2 is a double click), `hold?`, modifiers | |
+//! | `ui.click` | `id` (an automation key) or `x`,`y`; `button?` (primary or left, secondary or right, middle), `double?` or `count?` (2 is a double click), `hold?`, modifiers | `x`, `y` of the requested point or control centre after a successful click |
 //! | `ui.pointer_down`, `ui.pointer_up` | `id` or `x`,`y`; `button?`, modifiers | press or release across settled frames |
-//! | `ui.move` | `id` or `x`,`y`; `rest?` | moves the pointer there without pressing (hover: hints, tool cursors) |
+//! | `ui.move` | `id` or `x`,`y`; `rest?` | moves the pointer there without pressing and returns its `x`, `y` |
 //! | `ui.drag` | `from`, `to` (each an id, `[x, y]` or a point object), `steps?`, `button?`, modifiers | |
 //! | `ui.scroll` (or `ui.wheel`) | `id` or `x`,`y`; `dx?`, `dy?`, `unit?`, modifiers | |
 //! | `ui.key` | `key`, `action?` (press, down, up), `hold?`, modifiers | a key that goes `down` (or is held) comes up with `action: up` or `ui.release` |
 //! | `ui.release` | `button?` or `key?` | |
 //! | `ui.text` (or `ui.type`) | `text` | |
 //! | `ui.focus`, `ui.drop`, `ui.ime`, `ui.capsLock` | as the framework's input methods take them | |
-//! | `ui.find` | `control` or `id` | the control's description from the access tree |
+//! | `ui.find` | `name`, `role?`, `within?`, `index?` | the control's description from the access tree |
 //! | `ui.dock.apply` | `action` | the panels the action closed |
 //! | `ui.dialog.set`, `ui.dialog.confirm`, `ui.dialog.cancel` | `dialog` (`top` or an id), `field`/`value`, `choice?` | |
 //! | `ui.pick` | one of `files`, `folder`, `save`, `cancel` | answers the open file chooser |
@@ -72,12 +72,12 @@
 //! (its Tools key and a right-click on empty space) `piano.menu.<item>`. The piano roll's View key
 //! lists its entries as `piano.view.<item>`.
 
-use craft::automation::access::{NO_TREE, NodeTarget, access_method, resolve};
+use craft::automation::access::{NO_TREE, NodeTarget, access_method, node_rect, resolve};
 use craft::automation::control::{ControlChannel, ControlRequest, Reply};
 use craft::automation::dialogs::dialog_reply;
 use craft::automation::files::pick_method;
 use craft::automation::screenshot::{ScreenshotParams, settle_ms};
-use craft::automation::synthetic::{input_method, is_input_method};
+use craft::automation::synthetic::{Click, ClickTarget, Move, input_method, is_input_method};
 use craft::ui::runtime::egui::access::{Declared, is_control};
 use craft::ui::runtime::motion;
 use craft::ui::runtime::windows::WindowHost;
@@ -175,14 +175,32 @@ fn is_input(request: &ControlRequest) -> bool {
 /// The reply of an input method: queued input replies once the app has processed it. `None` for
 /// a method that is not an input method.
 fn input_reply(method: &str, params: &Value, host: &WindowHost) -> Option<Reply> {
-    let queued = match driver_request(method, params, host) {
-        Ok((method, params)) => input_method(method, &params, host, WINDOW, &no_document)?,
-        Err(error) => Err(error),
+    let (driver, params) = match driver_request(method, params, host) {
+        Ok(request) => request,
+        Err(error) => return Some(Reply::from_result(Err(error))),
     };
-    Some(match queued {
-        Ok(()) => Reply::AfterInput,
+    Some(match input_method(driver, &params, host, WINDOW, &no_document)? {
+        Ok(()) => match requested_point(method, &params, host) {
+            Some(at) => Reply::AfterInputWith(json!({"x": at.x, "y": at.y})),
+            None => Reply::AfterInput,
+        },
         Err(error) => Reply::from_result(Err(error)),
     })
+}
+
+/// Report the point at dispatch, before a click changes the target's layout. A node action
+/// (which need not move the pointer) reports its centre when the node has a screen rect.
+fn requested_point(method: &str, params: &Value, host: &WindowHost) -> Option<egui::Pos2> {
+    let at = match method {
+        "ui.move" => Move::from_params(params).ok()?.at,
+        "ui.click" => match Click::from_params(params).ok()?.target {
+            ClickTarget::At(at) => at,
+            ClickTarget::Node(node) => return Some(node_rect(host, WINDOW, &node).ok()?.center()),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    at.resolve_with_nodes(&no_document, &|target| target.rect(host, WINDOW), &|node| node_rect(host, WINDOW, node)).ok()
 }
 
 /// The framework input request (`synthetic::input_method`'s method and params) that an input
@@ -310,8 +328,14 @@ fn widgets(host: &WindowHost, p: &Value) -> Result<Value, String> {
         let id = tree.key_of(node).filter(|id| id.starts_with(prefix))?;
         let r = tree.bounds_of(node)?;
         let mut widget = json!({"id": id, "x": r.left(), "y": r.top(), "w": r.width(), "h": r.height()});
-        if let Some(value) = tree.value_of(node) {
-            widget["value"] = json!(value);
+        // Keep the control channel's readouts. The load button describes all its readings
+        // in both display modes. The spin button leaves the tempo unit out of its number.
+        if id == "monitor.load"
+            && let Some(summary) = tree.description_of(node)
+        {
+            widget["value"] = json!(summary);
+        } else if let Some(value) = tree.value_of(node) {
+            widget["value"] = if id == "transport.tempo" && !value.ends_with(" BPM") { json!(format!("{value} BPM")) } else { json!(value) };
         }
         // Only a control a user operates has something to hint; a window root, a panel or a
         // read-out has not.
@@ -422,7 +446,9 @@ impl LoopcraftApp {
         {
             let reveal = needs_reveal(&request, &host);
             let held = match &reveal {
-                Some(Reveal::Menu(title)) => matches!(input_reply("ui.click", &json!({"id": title}), &host), Some(Reply::AfterInput)),
+                Some(Reveal::Menu(title)) => {
+                    matches!(input_reply("ui.click", &json!({"id": title}), &host), Some(Reply::AfterInput | Reply::AfterInputWith(_)))
+                }
                 Some(Reveal::Row) => true,
                 Some(Reveal::Strip(n)) => {
                     self.mixer.reveal(*n);
@@ -520,4 +546,51 @@ impl LoopcraftApp {
 /// The reply to a method no part of the table has.
 fn unknown(method: &str) -> Reply {
     Reply::from_result(Err(format!("unknown method '{method}'")))
+}
+
+#[cfg(test)]
+mod tests {
+    use loopcraft_engine::Session;
+    use serde_json::json;
+
+    use crate::rig::Rig;
+
+    #[test]
+    fn clicks_and_moves_report_their_requested_points_after_delivery() {
+        let mut rig = Rig::sized(Session::default(), 1.0 / 60.0, egui::vec2(1600.0, 900.0), 1.0, |app| app);
+        let load = json!({"id": "monitor.load"});
+        let centre = rig.rect("monitor.load").center();
+        let point = json!({"x": centre.x, "y": centre.y});
+        assert_eq!(rig.send("ui.move", load.clone()), point);
+        assert_eq!(rig.send("ui.click", load), point);
+        assert!(!rig.has("monitor.memory"));
+        let button = rig.rect("monitor.load");
+        let inside = json!({"x": button.left() + 3.0, "y": button.center().y});
+        assert_eq!(rig.send("ui.move", inside.clone()), inside);
+        assert_eq!(rig.send("ui.click", inside.clone()), inside);
+        assert!(rig.has("monitor.memory"));
+        let missing = rig.request("ui.move", json!({"id": "missing.control"}));
+        assert_eq!(missing["ok"], false);
+        assert!(missing.get("result").is_none());
+    }
+
+    #[test]
+    fn widget_list_reports_tempo_units_and_both_monitor_views() {
+        let mut rig = Rig::sized(Session::default(), 1.0 / 60.0, egui::vec2(1600.0, 900.0), 1.0, |app| app);
+        let value = |rig: &mut Rig, key: &str| {
+            let list = rig.send("ui.widgets", json!({"prefix": key}));
+            list.as_array().unwrap().iter().find(|row| row["id"] == key).unwrap()["value"].as_str().unwrap().to_owned()
+        };
+        let tempo = value(&mut rig, "transport.tempo");
+        let bpm = tempo.strip_suffix(" BPM").unwrap().parse::<f32>().unwrap();
+        assert!((bpm - rig.app().session.project.tempo).abs() < 0.001);
+        for details in [false, true] {
+            assert_eq!(rig.has("monitor.memory"), !details);
+            let load = value(&mut rig, "monitor.load");
+            for part in ["Load", "%", "memory", "dropouts", "voices", "Hz", "fps"] {
+                assert!(load.contains(part), "reading lacks {part}");
+            }
+            rig.click("monitor.load");
+        }
+    }
 }
