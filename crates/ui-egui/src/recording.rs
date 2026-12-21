@@ -74,6 +74,9 @@ pub(crate) struct State {
     /// at another rate does not change it.
     pub longest: f64,
     pub lap: Option<(u32, u32)>,
+    /// `lap` is the whole song (no loop region or marker): with Loop record turned off before
+    /// Stop, the take is kept whole rather than cut to its first pass.
+    pub whole: bool,
     /// The measurement in progress listens until then, then looks for its sweep in what was heard
     /// on a thread of its own (a cross-correlation of a second of sound is a hitch where it is
     /// drawn); and what the last one found, in seconds.
@@ -115,7 +118,7 @@ impl LoopcraftApp {
         let take = Take {
             compensation: (late * f64::from(rate)).round() as i64,
             punch: prefs.punch.then(|| self.session.view.arrange.time.or_else(|| self.session.looped(pos))).flatten(),
-            lap: self.rec.lap,
+            lap: self.rec.lap.filter(|_| prefs.loop_record || !self.rec.whole),
             stack: prefs.loop_record,
             rate: self.session.with_renderer(|r| r.sample_rate()) as u32,
         };
@@ -552,14 +555,33 @@ mod tests {
         let clips = &rig.app().session.project.clips;
         assert!(clips[0].group != 0 && clips.iter().all(|clip| clip.group == clips[0].group));
         rig.run("edit.undo", json!({}));
+        // Started past the End marker, the song wraps before it plays: the same three takes.
+        record(&mut rig, &input, 480, 5.0, heard(late));
+        assert_eq!(takes(&rig.app().session), expected);
+        rig.run("edit.undo", json!({}));
 
-        // Loop record off keeps the whole recording as one clip; a loop region still wins over the song's end.
+        // Loop record off keeps the whole recording as one clip, also when turned off during the take.
+        let whole = [(0, false, 5 * RATE as usize, 0)];
         rig.run("options.loopRecord", json!({"on": false}));
         record(&mut rig, &input, 0, 5.0, heard(late));
-        assert_eq!(takes(&rig.app().session), [(0, false, 5 * RATE as usize, 0)]);
+        assert_eq!(takes(&rig.app().session), whole);
         rig.run("edit.undo", json!({}));
         rig.run("options.loopRecord", json!({"on": true}));
+        input.0.borrow_mut().heard = heard(late);
+        rig.run("transport.seek", json!({"tick": 0}));
+        rig.run("tools.recordAudio", json!({}));
+        rig.send("harness.advance", json!({"seconds": 5.0}));
+        rig.run("options.loopRecord", json!({"on": false}));
+        rig.run("transport.stop", json!({}));
+        assert_eq!(takes(&rig.app().session), whole);
+        rig.run("edit.undo", json!({}));
+
+        // A loop region still wins over the song's end: a take a pass with Loop record on, the first pass alone with it off.
         rig.run("transport.loop", json!({"start": 0, "end": 192}));
+        record(&mut rig, &input, 0, 5.0, heard(late));
+        assert_eq!(takes(&rig.app().session), [(0, false, RATE as usize, 0)]);
+        rig.run("edit.undo", json!({}));
+        rig.run("options.loopRecord", json!({"on": true}));
         record(&mut rig, &input, 0, 5.0, heard(late));
         assert_eq!(rig.app().session.project.clips.len(), 5);
         let _ = std::fs::remove_dir_all(&dir);

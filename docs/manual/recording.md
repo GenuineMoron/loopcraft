@@ -120,10 +120,11 @@ take away without writing a file.
 - **Takes:** with a loop region set and **Loop record** on, every time the song goes round the loop
   makes a take of its own, all on the same track, grouped, and all muted but the last. With no loop
   region or loop marker, a song with an End marker goes round the whole song, and each pass through
-  it is a take the same way; with no End marker, or with Loop record off, the recording is kept
-  whole as one clip. A clip's
+  it is a take the same way. A clip's
   menu then has **Use this take**, **Use next take**, **Use previous take** and **Delete other
-  takes**; the take that plays is drawn on top. With Loop record off only the first pass is kept.
+  takes**; the take that plays is drawn on top. With Loop record off, a loop region or loop marker
+  keeps only its first pass, while going round the whole song keeps the recording whole as one
+  clip, as does a song with no End marker, which plays on.
   A sliver of a pass after the last wrap (under a quarter of a second) is not kept; at most the
   last 32 passes are.
 
