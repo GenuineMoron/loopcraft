@@ -13,8 +13,8 @@
 //! to the menus. The transport, tempo, snap and pattern selector never leave by rank. A group hidden
 //! in View ▸ Toolbars is not built at all.
 //!
-//! Every control reads its state from the session each pass and edits through the command path, so
-//! a second pass of a frame shows the same bar and applies only that pass's own events.
+//! Command controls follow the command state and edit through the command path. Settled keys and
+//! the project label can replay while the transport, meters and hint well keep running.
 
 use std::hash::{Hash as _, Hasher as _};
 use std::num::NonZeroU8;
@@ -27,7 +27,9 @@ use craft::theme::variant::Tone;
 use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, IconButton, SwitchTones};
-use craft::ui::contract::{Bind, Gap, LeastWidth, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing, TooltipSpec, WrapWidth};
+use craft::ui::contract::{
+    Bind, Gap, LeastWidth, MemoProps, MemoView, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing, TooltipSpec, WrapWidth,
+};
 use craft::ui::display::{Divider, Elide, Shade, Text};
 use craft::ui::layout::RowUnitCount;
 use craft::ui::layout_components::{Row, Stack};
@@ -229,48 +231,64 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     });
     group(ui, "actions", Some(2), |ui| {
-        command_icon(Icon::Cut, "edit.cut").tooltip("Cut the selection").show(ui);
-        for (id, icon) in [
-            ("options.recordAudio", Icon::Mic),
-            ("help.index", Icon::Help),
-            ("file.save", Icon::Save),
-            ("file.export", Icon::Export),
-            ("options.files", Icon::Info),
-        ] {
-            match LINKS.iter().find(|link| link.0 == id) {
-                // A link opens its page; it is no command of the session.
-                Some((_, label, url)) => {
-                    if IconButton::new(icon.id()).glyphs(GlyphRole::Tool).label(*label).tooltip("Help: the manual").automation_key(id).show(ui).clicked() {
-                        request_open(ui.ctx(), OpenRequest::url(*url, true));
+        // Keep the ranked row in the bar. Craft tracks the command states and delivers
+        // clicks on these buttons, including the manual link, only when the view runs.
+        MemoView::new("desk.actions", (), |_, ui| {
+            command_icon(Icon::Cut, "edit.cut").tooltip("Cut the selection").show(ui);
+            for (id, icon) in [
+                ("options.recordAudio", Icon::Mic),
+                ("help.index", Icon::Help),
+                ("file.save", Icon::Save),
+                ("file.export", Icon::Export),
+                ("options.files", Icon::Info),
+            ] {
+                match LINKS.iter().find(|link| link.0 == id) {
+                    // A link opens its page; it is no command of the session.
+                    Some((_, label, url)) => {
+                        if IconButton::new(icon.id()).glyphs(GlyphRole::Tool).label(*label).tooltip("Help: the manual").automation_key(id).show(ui).clicked() {
+                            request_open(ui.ctx(), OpenRequest::url(*url, true));
+                        }
+                    }
+                    None => {
+                        command_icon(icon, id).show(ui);
                     }
                 }
-                None => {
-                    command_icon(icon, id).show(ui);
-                }
             }
-        }
+        })
+        .shown_out_of_view()
+        .show(ui);
     });
+}
+
+#[derive(MemoProps)]
+struct ProjectWell<'a> {
+    file: &'a str,
+    dirty: bool,
+    title: &'a str,
 }
 
 /// The project well: the file (`[name] •` while there are unsaved changes) over the project's
 /// title, and the key to the project settings.
 fn project_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     let file = app.session.path.as_deref().and_then(|path| std::path::Path::new(path).file_name()).and_then(|f| f.to_str()).unwrap_or("untitled");
-    let dirty = if app.session.dirty { " •" } else { "" };
-    let title = &app.session.project.title;
-    let title = if title.is_empty() { "New project".to_owned() } else { title.clone() };
-    let file = format!("[{file}]{dirty}");
     // At compact widths, give the file and title the same space as the pattern name so
     // Play, Stop, Record and tempo fit beside them. Elide long names at either width.
     let width = if ui.available_width() < COMPACT_DESK.points(&Env::of(ui).tokens) { PATTERN_WELL } else { PROJECT_WELL };
     built_apart(|| Stack::new().sizing(Sizing::RoleWidth(width)).surface(SurfaceKind::Background).pad(Pad::Tight)).show(ui, |ui, _| {
-        built_apart(|| Row::new().fill().center_line()).show(ui, |ui, _| {
-            built_apart(|| Stack::new().sizing(Sizing::FillWidth).gap(Gap::None)).show(ui, |ui, _| {
-                Text::new(file.clone()).shade(Shade::Faint).elide(Elide::End).automation_key("project.file").show(ui);
-                Text::new(title.clone()).role(TypeRole::Heading).elide(Elide::End).automation_key("project.title").show(ui);
-            });
-            command_icon(Icon::Settings, "options.project").show(ui);
+        let inputs = ProjectWell { file, dirty: app.session.dirty, title: &app.session.project.title };
+        MemoView::new("desk.project", inputs, project_labels).shown_out_of_view().show(ui);
+    });
+}
+
+fn project_labels(project: &mut ProjectWell<'_>, ui: &mut Ui) {
+    built_apart(|| Row::new().fill().center_line()).show(ui, |ui, _| {
+        built_apart(|| Stack::new().sizing(Sizing::FillWidth).gap(Gap::None)).show(ui, |ui, _| {
+            let dirty = if project.dirty { " •" } else { "" };
+            let title = if project.title.is_empty() { "New project" } else { project.title };
+            Text::new(format!("[{}]{dirty}", project.file)).shade(Shade::Faint).elide(Elide::End).automation_key("project.file").show(ui);
+            Text::new(title.to_owned()).role(TypeRole::Heading).elide(Elide::End).automation_key("project.title").show(ui);
         });
+        command_icon(Icon::Settings, "options.project").show(ui);
     });
 }
 
@@ -540,6 +558,17 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 }
 
+/// The window keys draw their own open states independently of the commands.
+#[derive(MemoProps)]
+struct WindowKeys {
+    playlist: bool,
+    piano_roll: bool,
+    channel_rack: bool,
+    mixer: bool,
+    browser: bool,
+    picker: bool,
+}
+
 /// Row two: the menus, the groups, and the hint well in the room that is left.
 fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     // A menu bar can shrink to its overflow button alone. Keep Add directly reachable even
@@ -585,18 +614,30 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     group(ui, "patterns", None, |ui| pattern_selector(app, ui));
     group(ui, "windows", compact.then_some(4), |ui| {
         let v = &app.session.view;
-        let windows = [
-            ("view.playlist", Icon::Playlist, v.playlist),
-            ("view.pianoRoll", Icon::PianoRoll, v.piano_roll),
-            ("view.channelRack", Icon::Rack, v.channel_rack),
-            ("view.mixer", Icon::Mixer, v.mixer),
-            ("view.browser", Icon::Browser, v.browser),
-            ("view.pluginPicker", Icon::Plug, v.tools.picker.is_some()),
-        ];
-        for (id, icon, open) in windows {
-            // An open window shows its key in the accent.
-            command_icon(icon, id).selected(open).show(ui);
-        }
+        let keys = WindowKeys {
+            playlist: v.playlist,
+            piano_roll: v.piano_roll,
+            channel_rack: v.channel_rack,
+            mixer: v.mixer,
+            browser: v.browser,
+            picker: v.tools.picker.is_some(),
+        };
+        MemoView::new("desk.windows", keys, |v, ui| {
+            let windows = [
+                ("view.playlist", Icon::Playlist, v.playlist),
+                ("view.pianoRoll", Icon::PianoRoll, v.piano_roll),
+                ("view.channelRack", Icon::Rack, v.channel_rack),
+                ("view.mixer", Icon::Mixer, v.mixer),
+                ("view.browser", Icon::Browser, v.browser),
+                ("view.pluginPicker", Icon::Plug, v.picker),
+            ];
+            for (id, icon, open) in windows {
+                // An open window shows its key in the accent.
+                command_icon(icon, id).selected(open).show(ui);
+            }
+        })
+        .shown_out_of_view()
+        .show(ui);
     });
     // Read where it is shown: a hint written later in the pass reruns the pass (sh.A9), so the
     // well shows this frame's hint.
@@ -759,6 +800,44 @@ fn pattern_selector(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.exec("pattern.select", json!({"delta": 1}));
     }
     command_icon(Icon::Plus, "pattern.add").show(ui);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn replayed_desk_buttons_follow_playback_edits_and_keyboard_focus() {
+    use crate::rig::Rig;
+    use craft::ui::testing::{MemoRun, last_pass_memo_runs};
+
+    let mut rig = Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+    rig.set_size(egui::vec2(1600.0, 900.0));
+    rig.run("transport.play", json!({}));
+    rig.h.state_mut().session.with_renderer(|r| r.render(&mut [0.0; 2048]));
+    rig.frames(1);
+    assert!(rig.app().transport.playing);
+    let runs = last_pass_memo_runs(&rig.h.ctx);
+    for view in [std::any::type_name::<ProjectWell<'_>>(), std::any::type_name::<WindowKeys>()] {
+        assert!(runs.iter().any(|(name, _, run)| *name == view && *run == MemoRun::Replayed), "{view} should replay during playback");
+    }
+    let file = rig.value("project.file");
+    rig.run("options.project", json!({"title": "Live set"}));
+    assert_eq!(rig.value("project.title").as_deref(), Some("Live set"));
+    assert_ne!(rig.value("project.file"), file, "the unsaved marker follows the edit");
+
+    let mixer = |rig: &Rig| {
+        let tree = rig.tree();
+        let state = tree.find_key("view.mixer").into_iter().find_map(|node| tree.toggled_of(node));
+        assert_eq!(state, Some(craft::behavior::Mixed::Same(rig.app().session.view.mixer)));
+    };
+    rig.run("view.mixer", json!({"open": false}));
+    mixer(&rig);
+    rig.send("ui.focus", json!({"id": "view.channelRack"}));
+    rig.key("ArrowRight");
+    assert_eq!(rig.focused().as_deref(), Some("view.mixer"));
+    rig.click("view.mixer");
+    assert!(rig.app().session.view.mixer);
+    mixer(&rig);
+    rig.click("file.export");
+    assert!(rig.app().session.view.export.is_some());
 }
 
 #[test]
