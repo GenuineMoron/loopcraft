@@ -1051,6 +1051,18 @@ impl Session {
         Some((saved.unwrap_or(0), instance))
     }
 
+    /// The click's saved preference and its track's slot in the file as last opened or saved, for
+    /// a revert to find the track there: a headless save of a copy leaves the shared slot alone.
+    pub(crate) fn saved_metronome(&self) -> Option<(i32, usize)> {
+        let (bound, instance) = self.metronome_insert.filter(|&(bound, _)| bound == with(|p| p.metronome_track))?;
+        Some((bound, self.saved_mixer.iter().position(|&t| t == instance).filter(|&i| i > 0)?))
+    }
+
+    /// Binds the click to the track at `slot` of the project just reopened, leaving the preference.
+    pub(crate) fn rebind_metronome(&mut self, (saved, slot): (i32, usize)) {
+        self.metronome_insert = self.project.mixer.get(slot).map(|t| (saved, t.instance));
+    }
+
     pub(crate) fn follow_metronome(&mut self) -> i32 {
         let saved = with(|p| p.metronome_track);
         if self.metronome_insert.is_none_or(|(bound, _)| bound != saved) {
@@ -1575,6 +1587,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn metronome_stays_on_a_track_that_is_reset() {
+        let mut s = Session::default();
+        s.execute("options.set", &json!({"metronome_track": 5, "metronome": true})).unwrap();
+        s.execute("mixer.set", &json!({"insert": 5, "volume": 0.3})).unwrap();
+        s.execute("mixer.reset", &json!({"insert": 5})).unwrap();
+        assert_eq!(s.with_renderer(|r| r.metronome_track), Some(5));
+        let rendered = |s: &mut Session| {
+            s.with_renderer(|r| {
+                r.stop();
+                r.play();
+                let mut block = [0.0; 512];
+                r.render(&mut block);
+                block.iter().any(|&sample| sample != 0.0)
+            })
+        };
+        assert!(rendered(&mut s));
+        s.execute("mixer.set", &json!({"insert": 5, "muted": true})).unwrap();
+        assert_eq!(s.with_renderer(|r| r.metronome_track), Some(5));
+        assert!(!rendered(&mut s));
+    }
+
+    #[test]
     fn metronome_reverts_with_the_saved_mixer_order() {
         let mut s = Session::default();
         let dir = autosave::data_dir().unwrap();
@@ -1610,6 +1644,12 @@ pub(crate) mod tests {
         reload();
         assert_eq!(stored().metronome_track, 5);
         assert_eq!(s.with_renderer(|r| r.metronome_track), Some(3));
+        // Reverting the copy finds the track where the copy has it, still without the shared slot.
+        s.execute("file.revert", &json!({})).unwrap();
+        assert_eq!(s.with_renderer(|r| r.metronome_track), Some(3));
+        assert_eq!(s.project.mixer[3].name, "Click");
+        reload();
+        assert_eq!(stored().metronome_track, 5);
         s.execute("file.open", &json!({"path": path})).unwrap();
         assert_eq!(s.with_renderer(|r| r.metronome_track), Some(5));
         std::fs::remove_file(copy).unwrap();
