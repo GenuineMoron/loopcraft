@@ -2670,7 +2670,7 @@ impl LoopcraftApp {
                                     egui::MouseWheelUnit::Point => d / line,
                                     egui::MouseWheelUnit::Page => d * 3.0,
                                 };
-                                (turns != 0.0).then(|| turns * if shift { 0.1 } else { 1.0 })
+                                (turns != 0.0).then_some(turns * if shift { 0.1 } else { 1.0 })
                             }
                             _ => None,
                         })
