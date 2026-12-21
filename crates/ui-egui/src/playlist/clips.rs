@@ -4,6 +4,7 @@
 //! waveform and fade ramps of a sound, the X where two clips cross over, a group's bracket), the
 //! gain and fade handles' edits, and the clip menu.
 
+use std::cell::OnceCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -95,6 +96,15 @@ impl Sample {
     }
 }
 
+/// One placement of an automation clip. Hold its sampled trace only for this pass,
+/// and only if the timeline asks for the line in the visible part of the lane.
+struct Curve {
+    id: ClipId,
+    index: usize,
+    origin: Tick,
+    line: OnceCell<autocurve::Line>,
+}
+
 /// Owns what the clip lane of one track borrows for a pass: the clips' names and colours, the
 /// audio clips' samples, the automation clips' curves (`autocurve::Line`) and the crossfades, with
 /// the project they were read from. The lane borrows them through [`clips`](Self::clips),
@@ -104,7 +114,7 @@ pub(super) struct ClipLaneData<'a> {
     revision: u64,
     track: usize,
     shown: Vec<Shown>,
-    lines: Vec<(ClipId, autocurve::Line)>,
+    lines: Vec<Curve>,
     /// The strip's tool: under the pencil an automation clip is drawn in.
     tool: Tool,
     /// Clip pairs (fading out, fading in) that cross over: the second starts inside the first,
@@ -143,15 +153,27 @@ impl ClipLaneData<'_> {
             .collect()
     }
 
-    /// The curve of automation clip `clip` as the lane's value line; `None` for any other clip.
+    pub(super) fn has_lines(&self) -> bool {
+        !self.lines.is_empty()
+    }
+
+    fn curve(&self, clip: ClipId) -> Option<&Curve> {
+        // by_track keeps project order, so these placement ids are increasing.
+        let at = self.lines.binary_search_by_key(&clip, |curve| curve.id).ok()?;
+        self.lines.get(at)
+    }
+
+    /// Interaction, drawing and accessibility can request the same curve in one pass.
     pub(super) fn line_of(&self, clip: ClipId) -> Option<ValueLineInfo<'_>> {
-        self.lines.iter().find(|(id, _)| *id == clip).map(|(_, line)| line.info())
+        let curve = self.curve(clip)?;
+        let line = curve.line.get_or_init(|| autocurve::line(self.project, curve.index, &format!("playlist.clip{}.curve", clip.0), curve.origin));
+        Some(line.info())
     }
 
     /// The hint of clip `clip` while the pointer is on it: under the pencil, how an automation
     /// clip's curve is drawn; on any other clip, what the strip's tool does to it.
     pub(super) fn hint_of(&self, clip: ClipId) -> Option<Label> {
-        if self.tool == Tool::Draw && self.lines.iter().any(|(id, _)| *id == clip) {
+        if self.tool == Tool::Draw && self.curve(clip).is_some() {
             return Some(Label::from(CURVE_HINT));
         }
         super::strip::TOOLS.iter().find(|(tool, ..)| *tool == self.tool).map(|(.., hint)| Label::from(*hint))
@@ -302,7 +324,7 @@ pub(super) fn lane_data<'a>(session: &loopcraft_engine::Session, project: &'a Pr
         if let ClipSource::Automation { index } = clip.source
             && index < project.automation.len()
         {
-            lines.push((ClipId(i as u64), autocurve::line(project, index, &format!("playlist.clip{i}.curve"), curve_origin(clip))));
+            lines.push(Curve { id: ClipId(i as u64), index, origin: curve_origin(clip), line: OnceCell::new() });
         }
         shown.push(Shown { index: i, name, color, enabled: !(clip.muted || track_muted), sample });
     }
@@ -906,6 +928,29 @@ fn fade_line(corner: f32, reach: f32, top: f32, floor: f32, shape: FadeCurve) ->
     let steps = if shape == FadeCurve::Linear { 1 } else { FADE_STEPS };
     let at = |step: usize| step as f32 / steps as f32;
     (0..=steps).map(|step| pos2(corner + reach * at(step), floor + (top - floor) * shape.level(f64::from(at(step))) as f32)).collect()
+}
+
+#[test]
+fn playlist_curves_sample_only_requested_placements_and_follow_their_trim() {
+    use loopcraft_project::{AutoPoint, AutomationClip};
+
+    let session = loopcraft_engine::Session::default();
+    let placement =
+        |start| Clip { track: 0, start, len: 96, offset: 12, source: ClipSource::Automation { index: 0 }, muted: false, group: 0, audio: Default::default() };
+    let curve = AutomationClip { points: vec![AutoPoint::at(0, 0.2), AutoPoint::at(120, 0.8)], ..AutomationClip::default() };
+    let project = Project { clips: vec![placement(960), placement(24)], automation: vec![curve], ..Project::default() };
+    let lane = lane_data(&session, &project, session.revision, 0, &[0, 1]);
+    let sampled = || lane.lines.iter().filter(|curve| curve.line.get().is_some()).count();
+    assert!(lane.hint_of(ClipId(0)).is_some());
+    assert_eq!(sampled(), 0);
+    let shown = lane.line_of(ClipId(1)).unwrap();
+    assert_eq!(shown.points[0].0, grid::tick(12.0));
+    assert_eq!(shown.key, "playlist.clip1.curve");
+    assert!(shown.heard.is_none());
+    assert!(std::ptr::eq(shown.trace.unwrap(), lane.line_of(ClipId(1)).unwrap().trace.unwrap()));
+    assert_eq!(sampled(), 1);
+    assert_eq!(lane.line_of(ClipId(0)).unwrap().points[0].0, grid::tick(948.0));
+    assert_eq!(sampled(), 2);
 }
 
 #[test]

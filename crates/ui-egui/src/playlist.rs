@@ -784,7 +784,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             let datas: Vec<_> = clip_indices.iter().enumerate().map(|(track, indices)| {
                                 LazyCell::new(move || clips::lane_data(session, project, revision, track, indices))
                             }).collect();
-                            let lanes: Vec<_> = datas.iter().map(|data| LazyCell::new(move || (data.clips(), data.content()))).collect();
+                            let lanes: Vec<_> = datas.iter().map(|data| LazyCell::new(move || (data.clips(), data.content(), data.has_lines()))).collect();
                             // Closures of a concrete type (no drop code), so the rows can borrow them for the data's own borrow.
                             let lines: Vec<_> = datas.iter().map(|data| move |id| data.line_of(id)).collect();
                             let hints: Vec<_> = datas.iter().map(|data| move |id| data.hint_of(id)).collect();
@@ -820,7 +820,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     return TrackRow::group(group, icx.cells().to_vec()).automation_key(format!("playlist.group{id}"));
                                 }
                                 let row = infos.iter().position(|track| track.id == *key).unwrap_or(0);
-                                let (clips, content) = &*lanes[row];
+                                let (clips, content, has_lines) = &*lanes[row];
                                 let lane = with_tool(ClipLane::new(clips), tool)
                                     .track(*key)
                                     .stretch_edges(&stretch_edges)
@@ -831,8 +831,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     // A fade's end follows the pointer, on a frame, not the grid (production's fades).
                                     .fade_snap(FadeSnap::Frames)
                                     .content(content.clone())
-                                    .lines(&lines[row], None)
                                     .hints(&hints[row]);
+                                let lane = if *has_lines { lane.lines(&lines[row], None) } else { lane };
                                 // The lane's parts are the row's (the row draws the lane), so the row
                                 // carries the tool's hint: a clip's menu arrow and handles say it too.
                                 TrackRow::new(&infos[row], icx.cells().to_vec(), lane, false, false)

@@ -140,7 +140,9 @@ fn sampled(auto: &AutomationClip, tempo: f32, origin: Tick) -> (Vec<(Tick, f32)>
     let mut push = |tick: f64, level: f32| {
         let at = grid::tick(tick as f32) + origin;
         drawn.push((at, level));
-        heard.push((at, auto.lfo.apply(level, tick, tempo)));
+        if auto.lfo.on {
+            heard.push((at, auto.lfo.apply(level, tick, tempo)));
+        }
     };
     for pair in auto.points.windows(2) {
         let (Some(a), Some(b)) = (pair.first(), pair.get(1)) else {
