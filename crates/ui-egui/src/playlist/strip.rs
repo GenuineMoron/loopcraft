@@ -104,6 +104,18 @@ pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
         {
             app.exec("playlist.stepDraw", json!({}));
         }
+        if ToggleButton::new("STR: stretch mode", Bind::given(app.session.view.arrange.stretch_mode))
+            .painted("STR")
+            .variant(Variant::GHOST)
+            .tooltip("STR: stretch mode. Drag either edge of an audio clip to stretch it instead of trimming (or hold Shift)")
+            .automation_key("playlist.stretch")
+            .show(ui)
+            .events
+            .committed()
+            .is_some()
+        {
+            app.exec("playlist.stretchMode", json!({}));
+        }
         arrangements(app, ui, &project);
 
         // The playlist's own snap, or Main: the toolbar's.

@@ -2099,6 +2099,55 @@ mod tests {
     }
 
     #[test]
+    fn tempo_wheel_normalizes_line_and_point_units() {
+        use egui::vec2;
+        let mut rig = rig::Rig::with(Session::default(), 0.1);
+        rig.run("transport.tempo", json!({"bpm": 120.0}));
+        let pos = rig.rect("transport.tempo").center();
+        let line = rig.h.ctx.options(|o| o.input_options.line_scroll_speed).max(1.0);
+        let wheel = |unit, delta, shift| egui::Event::MouseWheel {
+            unit,
+            delta,
+            phase: egui::TouchPhase::Move,
+            modifiers: if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE },
+            source: egui::MouseWheelSource::Unknown,
+        };
+        rig.h.event(egui::Event::PointerMoved(pos));
+        rig.frames(2);
+        // Batched line notches match separate line notches (+2 BPM).
+        rig.h.input_mut().events.push(wheel(egui::MouseWheelUnit::Line, vec2(0.0, 2.0), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 122.0).abs() < 1e-3);
+        rig.h.event(wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), false));
+        rig.frames(1);
+        rig.h.event(wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 124.0).abs() < 1e-3);
+        // Equivalent point-based scrolling matches 1 line notch, and small events stay proportional.
+        rig.h.event(wheel(egui::MouseWheelUnit::Point, vec2(0.0, -line), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 123.0).abs() < 1e-3);
+        rig.h.event(wheel(egui::MouseWheelUnit::Point, vec2(0.0, line * 0.25), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 123.25).abs() < 1e-3);
+        // Shift reads from each event (0.1 BPM per notch), and idle frames leave tempo unchanged.
+        rig.h.input_mut().events.extend([wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), true), wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), false)]);
+        rig.frames(3);
+        let settled = rig.app().session.project.tempo;
+        assert!((settled - 124.35).abs() < 1e-2, "got {settled}");
+        rig.frames(4);
+        assert_eq!(rig.app().session.project.tempo, settled);
+        // Some hosts turn Shift-wheel into a horizontal delta.
+        rig.h.event(wheel(egui::MouseWheelUnit::Line, vec2(-1.0, 0.0), true));
+        rig.frames(2);
+        let fine = rig.app().session.project.tempo;
+        assert!((settled - fine - 0.1).abs() < 1e-3);
+        rig.h.event(wheel(egui::MouseWheelUnit::Page, vec2(0.0, 1.0), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - fine - 3.0).abs() < 1e-3);
+    }
+
+    #[test]
     fn start_on_input_waits_for_the_first_note_or_sound() {
         let (mut app, dir) = app("start-on-input");
         app.exec("options.startOnInput", json!({}));

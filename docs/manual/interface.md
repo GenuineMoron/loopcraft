@@ -13,14 +13,16 @@ Top row:
   names the project.
 - **PAT / SONG**: what Play plays, the selected pattern or the playlist (<kbd>L</kbd>).
 - **Play**, **Stop**, **Record**. <kbd>Space</kbd> plays and stops.
-- Drag **Tempo** up or down. Hold <kbd>Shift</kbd> as you drag for fine control.
-  Right-click for **Tap tempo**, **Half speed**, **Create automation clip** and
-  **Link to controller…**. **Half speed** (ticked while on) plays everything at half the tempo
-  while the tempo shown and saved stays as it is, so you can record a hard part slowly. Notes
-  land where they belong at the real tempo. Audio clips in the playlist keep to the beat by playing
-  an octave lower. With audio recording armed in Song mode, the menu shows that half speed is
-  suspended and playback runs at full speed. Disarming restores the selected speed. Half speed
-  applies only to the current session. Turn it off to hear the take at full speed.
+- Drag **Tempo** up or down, or turn the mouse wheel to change the tempo by 1 BPM per step.
+  Hold <kbd>Shift</kbd> for fine control (0.1 BPM per wheel step).
+  Right-click for **Tap tempo**, **Half speed**, **Presets** (70–220 BPM), **Halve tempo**,
+  **Double tempo**, **Create automation clip** and **Link to controller…**.
+  **Half speed** (ticked while on) plays everything at half the tempo while the tempo shown
+  and saved stays as it is, so you can record a hard part slowly. Notes land where they belong
+  at the real tempo. Audio clips in the playlist keep to the beat by playing an octave lower.
+  With audio recording armed in Song mode, the menu shows that half speed is suspended and
+  playback runs at full speed. Disarming restores the selected speed. Half speed applies only
+  to the current session. Turn it off to hear the take at full speed.
 - **Metronome** (<kbd>Ctrl</kbd>+<kbd>M</kbd>), **Start on input**, **Recording precount**,
   **Blend recorded notes** and **Loop record** (lit means on), then **Stop sound**
   (<kbd>Ctrl</kbd>+<kbd>H</kbd>), which silences everything that is ringing. Right-click **Metronome** to choose its sound.
@@ -296,10 +298,13 @@ the level and <kbd>←</kbd> and <kbd>→</kbd> move between strips.
 
 Outside a grid, the arrows turn the focused knob. Hold <kbd>Alt</kbd> with an arrow for a finer
 step or <kbd>Shift</kbd> with an arrow for a larger one. On **Master pitch**, both shortcuts
-take fine steps. Use <kbd>Page Up</kbd> or <kbd>Page Down</kbd> for larger pitch changes.
+take fine steps. For larger changes to **Master pitch** or **Tempo**, press <kbd>Page Up</kbd>
+or <kbd>Page Down</kbd>, or hold <kbd>Ctrl</kbd> (<kbd>Command</kbd> on macOS) and press
+<kbd>↑</kbd> or <kbd>↓</kbd>.
 Drag a knob up to increase its value or down to decrease it.
 Sideways movement has no effect. Hold <kbd>Shift</kbd> as you drag for fine control.
-Double-click a knob or fader cap to restore its default.
+Double-click a knob or fader cap to restore its default. A single click on a mixer fader’s
+track leaves the level unchanged. Drag the track or the cap to change the level.
 
 ### The piano roll and the playlist
 

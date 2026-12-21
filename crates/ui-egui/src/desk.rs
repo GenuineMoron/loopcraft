@@ -28,11 +28,11 @@ use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, IconButton, SwitchTones};
 use craft::ui::contract::{Bind, Gap, LeastWidth, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing, TooltipSpec, WrapWidth};
-use craft::ui::display::{Elide, Shade, Text};
+use craft::ui::display::{Divider, Elide, Shade, Text};
 use craft::ui::layout::RowUnitCount;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
-use craft::ui::runtime::env::{Env, with_env};
+use craft::ui::runtime::env::{Env, WheelScope, with_env};
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::shell::TitleBar;
 use craft::ui::style::{GlyphRole, SurfaceKind, TypeRole};
@@ -314,15 +314,16 @@ fn transport(app: &mut LoopcraftApp, ui: &mut Ui) {
 }
 
 /// The tempo well: the whole beats large and the thousandths small, step arrows at its end (a beat a
-/// minute each), a drag of half a beat a minute per point, and a menu to tap it in or automate it.
+/// minute each), a drag of half a beat a minute per point, and a wheel turn of one beat per line.
 fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
     let bpm = f64::from(app.session.project.tempo);
     let (low, high) = TEMPO_RANGE;
-    let out = NumberField::named("Tempo", Bind::<f64>::given(bpm))
+    let tempo = NumberField::named("Tempo", Bind::<f64>::given(bpm))
         .own_context_menu()
         .range(f64::from(low)..=f64::from(high))
         .step(1.0)
         .step_keeps_decimals()
+        .proportional_wheel()
         .shift_fine_arrows(true)
         .scrub_step(0.5)
         .scrub_axis(Axis::Y)
@@ -333,22 +334,37 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
         // Always the thousandths: `126.000`, `60.500`.
         .fixed_decimals(3)
         .commit_decimals(3)
-        .tooltip("Tempo. Hold Shift while dragging or pressing Up or Down for fine changes. Page Up and Page Down take larger steps. Right-click to tap, play at half speed or automate.")
-        .automation_key("transport.tempo")
-        .show(ui);
+        .tooltip("Tempo. Drag, scroll or press Up or Down to change it. Hold Shift for fine changes. Page Up and Page Down take larger steps. Right-click for presets, half speed, tap tempo or automation.")
+        .automation_key("transport.tempo");
+    let out = with_env(ui, |env| env.wheel = Some(WheelScope::Free), |ui| tempo.show(ui));
     for (to, key) in gesture::steps(&out.edit.events, "tempo") {
         app.exec("transport.tempo", keyed(json!({"bpm": to}), key));
     }
     // The menu's body cannot hold the app: what it picks runs once it has shown.
     let mut tap = false;
     let mut toggle_speed = false;
+    let mut new_tempo = None;
     let half_speed = app.session.half_speed;
     let speed_label = if app.session.half_speed_suspended().is_some() { "Half speed (suspended while audio recording is armed)" } else { "Half speed" };
     let picked = Menu::context("Tempo", &out.edit.response)
         .show(ui, |ui, _| {
             tap |= MenuItem::new("Tap tempo").automation_key("transport.tempo.menu.tapTempo").show(ui).ran;
             toggle_speed |= MenuItem::new(speed_label).check(half_speed).automation_key("transport.tempo.menu.halfSpeed").show(ui).ran;
-            mixer::target_menu(ui, "transport.tempo", json!({"type": "tempo"}))
+            let picked = mixer::target_menu(ui, "transport.tempo", json!({"type": "tempo"}));
+            Divider::horizontal().show(ui);
+            Menu::submenu_row_keyed(ui, "Presets", "transport.tempo.menu.sub.presets", true, None, |ui, _| {
+                for preset in [70, 80, 90, 100, 110, 120, 128, 130, 140, 150, 160, 170, 174, 180, 190, 200, 210, 220] {
+                    if MenuItem::new(format!("{preset} BPM")).automation_key(format!("transport.tempo.menu.preset.{preset}")).show(ui).ran {
+                        new_tempo = Some(f64::from(preset));
+                    }
+                }
+            });
+            for (key, label, factor) in [("halve", "Halve tempo", 0.5), ("double", "Double tempo", 2.0)] {
+                if MenuItem::new(label).automation_key(format!("transport.tempo.menu.{key}")).show(ui).ran {
+                    new_tempo = Some((bpm * factor).clamp(f64::from(low), f64::from(high)));
+                }
+            }
+            picked
         })
         .inner
         .flatten();
@@ -362,6 +378,32 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
     if let Some((command, params)) = picked {
         app.exec(command, params);
     }
+    if let Some(bpm) = new_tempo {
+        app.exec("transport.tempo", json!({"bpm": bpm}));
+    }
+}
+
+#[test]
+fn tempo_presets_and_ratio_commands_edit_the_song_without_changing_playback_speed() {
+    let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+    let id = "transport.tempo";
+    let menu = "transport.tempo.menu";
+    let speed = rig.app().session.half_speed;
+    rig.click_at(rig.rect(id).center(), json!({"button": "secondary"}));
+    rig.click("transport.tempo.menu.sub.presets");
+    rig.click("transport.tempo.menu.preset.174");
+    let preset = rig.app().session.project.tempo;
+    assert_eq!(preset, 174.0);
+    rig.pick(rig.rect(id).center(), menu, "halve");
+    assert_eq!(rig.app().session.project.tempo, preset * 0.5);
+    rig.pick(rig.rect(id).center(), menu, "double");
+    assert_eq!(rig.app().session.project.tempo, preset);
+    for (limit, action) in [(TEMPO_RANGE.0, "halve"), (TEMPO_RANGE.1, "double")] {
+        rig.run(id, json!({"bpm": limit}));
+        rig.pick(rig.rect(id).center(), menu, action);
+        assert_eq!(rig.app().session.project.tempo, limit);
+    }
+    assert_eq!(rig.app().session.half_speed, speed);
 }
 
 /// Where the playhead is, as bar, step and tick. A place in the song goes by the signature in force

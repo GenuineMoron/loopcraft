@@ -341,7 +341,7 @@ pub(super) fn events(
     project: &Project,
     event: &TrackEvent,
     track: usize,
-    shift: bool,
+    stretch_min: u32,
     rows: &[super::TimelineRow],
     ctx: &egui::Context,
 ) {
@@ -349,7 +349,7 @@ pub(super) fn events(
     // on another row then moves the same clips under the horizontal edit's
     // undo key. Group headers and space off the stack take no drops.
     let destination = event.pointer.and_then(|at| rows.iter().find(|row| row.visible.y_range().contains(at.y))).map(|row| row.track);
-    clip_edits(app, &event.clip, shift, destination);
+    clip_edits(app, &event.clip, stretch_min, destination);
     lay(app, event, track, ctx);
     let on_track = |id: ClipId| Some(id.0 as usize).filter(|i| project.clips.get(*i).is_some_and(|clip| clip.track == track));
     if let Some((id, edit)) = &event.handle
@@ -485,8 +485,8 @@ fn lay(app: &mut LoopcraftApp, event: &TrackEvent, track: usize, ctx: &egui::Con
 
 /// Applies the moves and edge trims a row reported as the steps of their gesture (one undo step
 /// per gesture). An edit carries its shift since the press, so each step applies the part not
-/// yet applied (`Playlist::dragged`). Shift on the end of an audio clip stretches what it plays.
-fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, shift: bool, destination: Option<TrackId>) {
+/// yet applied (`Playlist::dragged`). STR or Shift on either edge of an audio clip stretches what it plays.
+fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, stretch_min: u32, destination: Option<TrackId>) {
     let dropped = destination.filter(|_| edits.committed().is_some());
     for (edit, key) in gesture::steps(edits, "clip") {
         let (done_t, done_k, mut stretch_from) = match (&key, &app.playlist.dragged) {
@@ -520,13 +520,20 @@ fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, shift: bool,
                 }
                 params.insert("clip".into(), json!(i));
                 let audio = matches!(c.source, ClipSource::Audio { .. });
-                let command = if edge == ClipEdge::Out {
-                    let stretch = audio && (shift || kind == TrimKind::Stretch);
+                let command = if audio && kind == TrimKind::Stretch {
                     // Craft reports the total movement from the press. A speed limit can clamp
                     // the preview, so adding an increment to its length would move the origin.
-                    let len = if stretch { i64::from(*stretch_from.get_or_insert(c.len)) + d } else { i64::from(c.len) + by };
+                    let left = edge == ClipEdge::In;
+                    let origin = *stretch_from.get_or_insert(c.len);
+                    let target = if left { i64::from(origin).saturating_sub(d) } else { i64::from(origin).saturating_add(d) };
+                    let least = stretch_min.min(origin).max(1);
+                    params.insert("len".into(), json!(target.clamp(i64::from(least), i64::from(u32::MAX)) as u32));
+                    params.insert("anchor_end".into(), json!(left));
+                    "playlist.clipProps"
+                } else if edge == ClipEdge::Out {
+                    let len = i64::from(c.len) + by;
                     params.insert("len".into(), json!(len.clamp(1, i64::from(u32::MAX)) as u32));
-                    if stretch { "playlist.clipProps" } else { "playlist.setClip" }
+                    "playlist.setClip"
                 } else {
                     // The start gives up or takes back what the clip plays, which stays where it is.
                     let by = by.clamp(-i64::from(c.offset), i64::from(c.len) - 1);
@@ -784,7 +791,10 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip:
         }
         Divider::horizontal().show(ui);
         if item(ui, "pitch", "Pitch and stretch…", true) {
-            dialog = Some(("clipPitch", json!({"clip": clip, "transpose": audio.transpose, "fine": audio.fine, "stretch": audio.stretch})));
+            dialog = Some((
+                "clipPitch",
+                json!({"clip": clip, "transpose": audio.transpose, "fine": audio.fine, "stretch": audio.stretch, "keep_length": audio.keep_length}),
+            ));
         }
         if item(ui, "fitBars", "Fit to bars…", true) {
             let bar = project.bars().at(c.start).len.max(1);
@@ -792,6 +802,9 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip:
         }
         if item(ui, "resetStretch", "Reset stretch", audio.stretched()) {
             action = Some(("playlist.clipProps", json!({"clip": clip, "reset_stretch": true})));
+        }
+        if MenuItem::new("Stretch mode: Resample (change pitch)").check(audio.resample).automation_key(format!("{MENU}.resample")).show(ui).ran {
+            action = Some(("playlist.clipProps", json!({"clip": clip, "resample": !audio.resample})));
         }
         if item(ui, "chop", "Chop at transients…", !audio.reversed) {
             dialog = Some(("chopClip", json!({"clip": clip})));
