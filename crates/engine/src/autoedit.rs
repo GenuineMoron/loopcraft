@@ -1014,6 +1014,59 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_within_the_first_bar_keeps_the_existing_overlap_order() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.5], [384, 0.5]]));
+        run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 0.2], [192, 0.8]]}));
+        run(&mut s, "automation.shape", json!({"automation": 1, "index": 0, "mode": "hold"}));
+        for index in 0..2 {
+            run(&mut s, "playlist.addClip", json!({"automation": index, "start": 0, "track": index}));
+        }
+        assert_eq!(s.project.clips[1].len, 384);
+        plays_level(&s, 240, 0.8);
+    }
+
+    #[test]
+    fn the_tempo_lane_changes_the_curve_that_takes_over() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [768, 0.8]]));
+        run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 0.5], [384, 0.5]]}));
+        run(&mut s, "playlist.addClip", json!({"automation": 1, "start": 768}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        let out = run(&mut s, "playlist.tempoChange", json!({"tick": 768, "bpm": 90}));
+        assert_eq!(out["automation"], 1);
+        assert_eq!(out["bpm"].as_f64().map(f64::round), Some(90.0));
+        assert_eq!(points(&s), [(0, 0.2), (768, 0.8)]);
+        plays_level(&s, 768, s.project.automation[1].points[1].value);
+    }
+
+    #[test]
+    fn a_vertical_drag_plays_the_final_jump_without_slide() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [768, 0.2]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        let before = s.project.clone();
+        for (drag, value, len) in [("a", 0.8, 792), ("a", 0.2, 768), ("b", 0.8, 792)] {
+            run(&mut s, "automation.point", json!({"automation": 0, "index": 1, "tick": 768, "value": value, "slide": false, "drag": drag}));
+            assert_eq!(s.project.clips[0].len, len);
+        }
+        plays_level(&s, 768, 0.8);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn a_pasted_jump_plays_after_the_last_stair() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 1.0], [0, 0.0], [768, 0.0]]));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 2, "mode": "stairs", "steps": 2}));
+        run(&mut s, "automation.copyPoints", json!({"automation": 0, "indexes": [0, 1]}));
+        run(&mut s, "automation.pastePoints", json!({"automation": 0}));
+        assert_eq!(s.project.clips[0].len, 816);
+        plays_level(&s, 791, 0.5);
+        plays_level(&s, 792, 0.0);
+    }
+
+    #[test]
     fn a_pasted_jump_stops_where_the_next_tempo_clip_takes_over() {
         for order in [[0, 1], [1, 0]] {
             let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.8], [768, 0.2]]));

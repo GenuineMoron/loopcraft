@@ -303,11 +303,16 @@ impl AutomationClip {
         let Some(last) = self.points.last() else { return 0 };
         let first = self.points.partition_point(|p| p.tick < last.tick);
         let before = first.checked_sub(1).and_then(|i| self.points.get(i));
+        let first_level = self.points.get(first).map_or(last.value, |p| p.value);
         let arrival = match before {
-            Some(p) if matches!(p.mode, CurveMode::Hold | CurveMode::Stairs) => Some(p),
-            _ => self.points.get(first),
+            Some(p) if p.mode == CurveMode::Hold => p.value,
+            Some(p) if p.mode == CurveMode::Stairs => {
+                let steps = f32::from(p.stairs());
+                p.value + (first_level - p.value) * ((steps - 1.0) / steps)
+            }
+            _ => first_level,
         };
-        if arrival.is_some_and(|p| p.value != last.value) { last.tick.saturating_add(crate::STEP).min(crate::MAX_TICK) } else { last.tick }
+        if arrival != last.value { last.tick.saturating_add(crate::STEP).min(crate::MAX_TICK) } else { last.tick }
     }
 }
 

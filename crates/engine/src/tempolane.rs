@@ -56,7 +56,14 @@ fn ensure(s: &mut Session, reach: Tick) -> Result<()> {
 fn tempo_change(s: &mut Session, p: &Value) -> Result<Value> {
     let at = tick(p, "tick").unwrap_or_else(|| playhead(s));
     ensure(s, at)?;
-    let lies = tempo_clips(&s.project).filter(|(start, end, ..)| (*start..*end).contains(&at)).last();
+    // Edit what is heard. If every clip here is silent, keep the last one editable.
+    let lies = if let Some((clip, _)) = loopcraft_audio::tempo_clip_at(&s.project, f64::from(at))
+        && let ClipSource::Automation { index } = clip.source
+    {
+        Some((clip.start, clip.end(), clip.offset, index))
+    } else {
+        tempo_clips(&s.project).filter(|(start, end, ..)| (*start..*end).contains(&at)).last()
+    };
     let Some((start, _, offset, automation)) = lies else {
         return Err(Error::BadParam(format!("no tempo clip lies at tick {at}: lengthen the tempo clip in the playlist, or add the change under it")));
     };

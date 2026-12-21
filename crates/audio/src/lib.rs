@@ -3090,17 +3090,21 @@ pub(crate) fn sane_rate(rate: f32) -> f32 {
 /// The tempo at song position `pos`: the stored one unless a tempo clip plays there.
 pub fn tempo_at(project: &Project, pos: f64) -> f32 {
     // (Only tempo curves are read: the others, however many points they have, cost nothing here.)
-    let automated = automation_of(project, pos, |target| *target == Target::Tempo).last();
-    sane_tempo(automated.map_or(project.tempo, |(_, value)| Target::tempo(value)))
+    sane_tempo(tempo_clip_at(project, pos).map_or(project.tempo, |(_, value)| Target::tempo(value)))
+}
+
+/// The placement controlling tempo and its level, in the same order as all automation.
+pub fn tempo_clip_at(project: &Project, pos: f64) -> Option<(&Clip, f32)> {
+    automation_of(project, pos, |target| *target == Target::Tempo).last().map(|(clip, _, value)| (clip, value))
 }
 
 /// The automation playing at song position `pos`: each target with its curve's value there.
 fn automation_at(project: &Project, pos: f64) -> impl Iterator<Item = (&Target, f32)> {
-    automation_of(project, pos, |_| true)
+    automation_of(project, pos, |_| true).map(|(_, target, value)| (target, value))
 }
 
 /// [`automation_at`], of the targets `of` takes (the others' curves are not read).
-fn automation_of(project: &Project, pos: f64, of: impl Fn(&Target) -> bool + Copy) -> impl Iterator<Item = (&Target, f32)> {
+fn automation_of(project: &Project, pos: f64, of: impl Fn(&Target) -> bool + Copy) -> impl Iterator<Item = (&Clip, &Target, f32)> {
     // The last write to a target wins. Play the extra step for a final jump first, so
     // a clip taking over there wins in either list order. Muting or moving that clip
     // reveals the jump again. Two linear passes need no scratch on the audio thread.
@@ -3113,11 +3117,17 @@ fn automation_of(project: &Project, pos: f64, of: impl Fn(&Target) -> bool + Cop
             }
             let auto = project.automation.get(index).filter(|auto| of(&auto.target))?;
             let local = pos - start + f64::from(clip.offset);
-            let tail = clip.audio.automation_trimmed == Some(false) && clip.offset == 0 && local >= f64::from(auto.end()) && auto.playback_end() > auto.end();
+            // Only the extra time yields. Inside the one-bar minimum, existing
+            // overlaps still play in list order, even after the last point.
+            let tail = clip.audio.automation_trimmed == Some(false)
+                && clip.offset == 0
+                && local >= f64::from(auto.end())
+                && clip.len == auto.playback_end()
+                && local >= f64::from(project.bar_len_at(clip.start));
             if tails != tail || !project.track_audible(clip.track) {
                 return None;
             }
-            Some((&auto.target, auto.value_at(local, project.tempo)?))
+            Some((clip, &auto.target, auto.value_at(local, project.tempo)?))
         })
     })
 }
