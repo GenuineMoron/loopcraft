@@ -322,6 +322,11 @@ fn prune(project: &mut Arc<Project>) {
 const UNDO_LIMIT: usize = 200;
 pub const DEFAULT_SAMPLE_RATE: f32 = 48000.0;
 
+/// Equal-looking tracks and effects can still be different destinations for live audio.
+fn same_project(a: &Arc<Project>, b: &Arc<Project>) -> bool {
+    Arc::ptr_eq(a, b) || (**a == **b && loopcraft_project::same_effects(a, b))
+}
+
 pub struct Session {
     pub project: Arc<Project>,
     /// Earlier states, oldest first, each with the label of the command that left it and whether
@@ -351,6 +356,11 @@ pub struct Session {
     metered: u64,
     pub song_mode: bool,
     pub metronome: bool,
+    /// Saved preference and its track instance, retained while deletion can be undone.
+    metronome_insert: Option<(i32, u64)>,
+    /// The mixer tracks in the order the project's file has them (as opened or last saved), by
+    /// instance: the click's saved slot counts in this order, so a revert finds its track.
+    saved_mixer: Vec<u64>,
     /// Playback goes at half the project's tempo, which stays as it is. Never saved.
     pub half_speed: bool,
     /// The region (start, end) in ticks that song-mode playback loops over.
@@ -416,6 +426,7 @@ impl Session {
         autoedit::restore_placement_modes(&mut project);
         let mut project = Arc::new(project);
         prune(&mut project);
+        let saved_mixer = project.mixer.iter().map(|t| t.instance).collect();
         let bank = Arc::new(SampleBank::new());
         let mut s = Session {
             renderer: Arc::new(Mutex::new(Renderer::new(project.clone(), bank.clone(), DEFAULT_SAMPLE_RATE))),
@@ -433,6 +444,8 @@ impl Session {
             metered: 0,
             song_mode: false,
             metronome: false,
+            metronome_insert: None,
+            saved_mixer,
             half_speed: false,
             loop_range: None,
             typing_keyboard: true,
@@ -508,6 +521,11 @@ impl Session {
         let start = if self.record.remember_start { self.live.start } else { 0.0 };
         let performing = (self.perform.on, f64::from(self.perform.home));
         let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));
+        let metronome_track = match self.follow_metronome() {
+            -1 => Some(0),
+            0 => None,
+            insert => usize::try_from(insert).ok(),
+        };
         let click_sound = prefs::with(|p| p.metronome_sound);
         // The tracks were renumbered: the peaks the meters gathered by place go with the project
         // they were heard in, or the next frame shows them on other tracks.
@@ -522,7 +540,7 @@ impl Session {
             let (loop_range, mut staged) = (self.looped(pos), Some(basis.stage(project.clone())));
             let installed = self.with_renderer(|r| {
                 let staged = staged.take_if(|staged| r.current(staged))?;
-                (r.metronome, r.click_sound) = (metronome, click_sound);
+                (r.metronome, r.click_sound, r.metronome_track) = (metronome, click_sound, metronome_track);
                 r.set_half_speed(half_speed);
                 r.set_monitor(monitor);
                 if recording != r.recording {
@@ -729,8 +747,10 @@ impl Session {
             r.stop();
         });
         self.cancel_placing_jobs();
+        self.metronome_insert = None;
         self.project = Arc::new(project);
         prune(&mut self.project);
+        self.saved_mixer = self.project.mixer.iter().map(|t| t.instance).collect();
         self.undo.clear();
         self.redo.clear();
         self.path = path;
@@ -792,11 +812,7 @@ impl Session {
         // same but not the same ones (a paste over its like, a copy moved past its original) are
         // a change: the renderer tells them apart. So is a track that took the armed one elsewhere
         // among tracks like it: an undo of the step disarms.
-        if !Arc::ptr_eq(&before, &self.project)
-            && *before == *self.project
-            && loopcraft_project::same_effects(&before, &self.project)
-            && self.view.arrange.armed == armed
-        {
+        if !Arc::ptr_eq(&before, &self.project) && same_project(&before, &self.project) && self.view.arrange.armed == armed {
             self.project = before.clone();
         }
         if !Arc::ptr_eq(&before, &self.project) {
@@ -809,7 +825,7 @@ impl Session {
                         self.undo.remove(0);
                     }
                     self.last_drag = drag;
-                } else if self.undo.last().is_some_and(|(began, ..)| **began == *self.project) {
+                } else if self.undo.last().is_some_and(|(began, ..)| same_project(began, &self.project)) {
                     // The gesture is back where it began: its step would undo nothing. What it
                     // does next starts a step again.
                     self.undo.pop();
