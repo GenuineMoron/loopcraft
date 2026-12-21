@@ -340,7 +340,7 @@ fn ctrl_shift_arrows_rotate_the_notes_a_snap_step_round_the_bar() {
         h.run_steps(2);
     };
     let mut h = harness();
-    // A half beat of its own in 4/4: 48 ticks, last in the picker so the others keep their ids.
+    // A half beat in 4/4 is 48 ticks. The picker keeps its original automation ID.
     for (item, snap) in [("piano.snap.3", Snap::Beat), ("piano.snap.6", Snap::HalfBeat)] {
         click(&mut h, "piano.snap");
         click(&mut h, item);

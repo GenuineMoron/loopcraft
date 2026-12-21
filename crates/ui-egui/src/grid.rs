@@ -322,14 +322,7 @@ pub(crate) fn app_tick(t: Tick) -> f32 {
 /// The snap grid in ticks where a beat is `beat` ticks and a bar `bar`: `auto` is the calling
 /// editor's own grid. (The playlist asks for each stretch of the song with its own signature.)
 pub(crate) fn snap_cell(snap: Snap, auto: u32, beat: u32, bar: u32) -> u32 {
-    match snap {
-        Snap::Auto => auto,
-        Snap::Step => STEP,
-        Snap::HalfBeat => (beat / 2).max(1),
-        Snap::Beat => beat,
-        Snap::Bar => bar.max(1),
-        Snap::None => 1,
-    }
+    snap.cell(auto, beat, bar)
 }
 
 /// The grid line at or before `tick` on a grid of `grid` ticks, for the snaps outside a timeline

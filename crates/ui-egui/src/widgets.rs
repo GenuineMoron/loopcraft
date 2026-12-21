@@ -146,11 +146,25 @@ pub(crate) fn shown_apart(ui: &mut Ui, show: &mut dyn FnMut(&mut Ui)) {
     show(ui)
 }
 
-/// The settings an editor's own snap picker offers after Main.
-const SNAPS: [Snap; 6] = [Snap::Auto, Snap::Step, Snap::Beat, Snap::Bar, Snap::None, Snap::HalfBeat];
+/// The settings after Main. Append new choices to preserve automation IDs.
+const SNAPS: [Snap; 13] = [
+    Snap::Auto,
+    Snap::Step,
+    Snap::Beat,
+    Snap::Bar,
+    Snap::None,
+    Snap::HalfBeat,
+    Snap::SixthStep,
+    Snap::QuarterStep,
+    Snap::ThirdStep,
+    Snap::HalfStep,
+    Snap::SixthBeat,
+    Snap::QuarterBeat,
+    Snap::ThirdBeat,
+];
 
 /// An editor's own snap picker keyed `key`, its entries `<key>.0` (Main, shown as "Main: <main>"
-/// while `local` is `None` and the editor follows the toolbar's `main`) to `<key>.6`. Returns the
+/// while `local` is `None` and the editor follows the toolbar's `main`) to `<key>.13`. Returns the
 /// pick (`Some(None)` for Main) for the caller to run as `<key> {snap}`: the picker and its command
 /// share an id.
 pub(crate) fn snap_picker(ui: &mut Ui, key: &str, main: Snap, local: Option<Snap>) -> Option<Option<Snap>> {
@@ -159,6 +173,7 @@ pub(crate) fn snap_picker(ui: &mut Ui, key: &str, main: Snap, local: Option<Snap
         .collect();
     let current = local.and_then(|snap| SNAPS.iter().position(|s| *s == snap)).map_or(0, |at| at + 1);
     let picked = Select::new("Snap", Bind::given(current), &entries)
+        .lists_every_option()
         .automation_key(key.to_owned())
         .tooltip("Snap in this window: a grid of its own, or Main to follow the toolbar's")
         .show(ui);

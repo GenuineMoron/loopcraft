@@ -1567,6 +1567,53 @@ mod tests {
         assert!(rig.app().playlist.selected.contains(&0));
     }
 
+    #[test]
+    fn fine_snap_subdivisions_work_through_the_playlist_picker_and_toolbar() {
+        use loopcraft_engine::views::Snap;
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.view.mixer = false;
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let draw = |rig: &mut Rig, tick: u32, track: usize| {
+            // Pan each requested tick into the first part of the lane, clear of the picker and scroll bar.
+            rig.h.state_mut().playlist.view = TimeView::new(at(tick.saturating_sub(192)), 1.0 / grid::tick(1.0).seconds());
+            rig.frames(3);
+            let view = &rig.app().playlist;
+            let grid = on_screen(rig, "playlist.grid");
+            let y = on_screen(rig, &format!("playlist.track{track}.name")).center().y;
+            let point = Pos2::new(grid.left() + (tick as f32 - ticks(view.view.start) as f32) * view.px_per_tick(), y);
+            assert!(grid.contains(point), "tick {tick} at {point:?} outside {grid:?}");
+            rig.click_at(point, json!({}));
+            rig.app().session.project.clips.last().map(|clip| (clip.track, clip.start))
+        };
+
+        rig.click("playlist.snap");
+        rig.click("playlist.snap.10");
+        assert_eq!(rig.app().session.view.arrange.snap, Some(Snap::HalfStep));
+        assert_eq!(draw(&mut rig, 400, 0), Some((0, 396)));
+        rig.click("playlist.snap");
+        rig.click("playlist.snap.13");
+        assert_eq!(rig.app().session.view.arrange.snap, Some(Snap::ThirdBeat));
+        assert_eq!(draw(&mut rig, 804, 0), Some((0, 800)));
+
+        // Use an empty lane. The previous 4/4 clip spans 1172, where a third of an eighth
+        // note now snaps to 1168 instead of the quarter-note beat's 1152.
+        rig.run("pattern.timeSignature", json!({"name": "6/8"}));
+        assert_eq!(draw(&mut rig, 1172, 1), Some((1, 1168)));
+
+        assert_eq!(rig.app().session.view.snap, Snap::Auto);
+        let mut seen = Vec::new();
+        for _ in 0..13 {
+            rig.click("snap");
+            let snap = rig.app().session.view.snap;
+            assert!(!seen.contains(&snap), "toolbar repeated {snap:?} before visiting every grid");
+            seen.push(snap);
+        }
+        assert_eq!(seen.len(), 13);
+        assert_eq!(seen.last(), Some(&Snap::Auto));
+        assert!(seen.contains(&Snap::SixthStep) && seen.contains(&Snap::HalfStep) && seen.contains(&Snap::ThirdBeat));
+    }
+
     /// Guards the snap picker staying in the window and clear of the docked editors' tabs when the
     /// tiled playlist is narrow: the bar wraps under the title instead of crowding the tabs.
     #[test]

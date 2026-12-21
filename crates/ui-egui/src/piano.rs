@@ -1893,6 +1893,29 @@ mod tests {
     }
 
     #[test]
+    fn fine_snap_subdivisions_work_through_the_piano_picker() {
+        let mut rig = rig();
+        rig.set_size(egui::vec2(1600.0, 900.0));
+        rig.frames(2);
+        rig.click("piano.snap");
+        rig.click("piano.snap.10");
+        assert_eq!(rig.app().session.view.piano.snap, Some(Snap::HalfStep));
+        rig.click_at(cell(&rig, 400, 60), json!({}));
+        assert_eq!(notes(&rig).last().map(|n| n.start), Some(396));
+
+        rig.click("piano.snap");
+        rig.click("piano.snap.13");
+        assert_eq!(rig.app().session.view.piano.snap, Some(Snap::ThirdBeat));
+        rig.click_at(cell(&rig, 804, 64), json!({}));
+        assert_eq!(notes(&rig).last().map(|n| n.start), Some(800));
+
+        // A third of an eighth note is 16 ticks. With a quarter-note beat this would land at 1152.
+        rig.run("pattern.timeSignature", json!({"name": "6/8"}));
+        rig.click_at(cell(&rig, 1172, 67), json!({}));
+        assert_eq!(notes(&rig).last().map(|n| n.start), Some(1168));
+    }
+
+    #[test]
     fn fitting_a_keyboard_keeps_the_end_keys_aligned_with_their_notes() {
         use egui::accesskit::{Role, Toggled};
         use egui::{Key, Modifiers, vec2};
