@@ -86,6 +86,9 @@ fn settle(h: &mut Harness<'_, LoopcraftApp>) {
 }
 
 fn step(h: &mut Harness<'_, LoopcraftApp>) {
+    // A second layout pass in the same frame must not advance the clock again.
+    // Otherwise a quick double click can fall outside the multi-click interval.
+    h.input_mut().time = Some(h.ctx.input(|input| input.time + f64::from(input.predicted_dt)));
     // The eframe harness calls raw_input_hook once for each frame it runs.
     h.step();
     // kittest handles resize requests but has no window manager to acknowledge a
@@ -509,6 +512,37 @@ mod tests {
         let at = egui::pos2(0.0, 1.5);
         let seen: Vec<_> = cursor_pixels(&cursor, at, 2.0).collect();
         assert_eq!(seen, [(0, 3, egui::Color32::WHITE)], "only the hotspot pixel is visible");
+    }
+
+    #[test]
+    fn stationary_double_click_resets_the_mixer_cap() {
+        loopcraft_engine::scope::isolate();
+        let mut session = Session::default();
+        session.execute("file.openDemo", &json!({})).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut h = harness_builder((1600.0, 900.0), 1.0).build_eframe(move |cc| {
+            WindowHost::of(&cc.egui_ctx).keep_access_tree();
+            let mut app = LoopcraftApp::new(session).install(cc, loopcraft_ui_egui::SystemReader::unwatched()).unwrap().with_custom_chrome();
+            app.attach_control(ControlChannel::new(rx), None);
+            app
+        });
+        settle(&mut h);
+        let send = |h: &mut Harness<'_, LoopcraftApp>, method: &str, params| {
+            let (request, reply) = ControlRequest::new(method, params);
+            tx.send(request).unwrap();
+            settle(h);
+            let reply = reply.try_recv().unwrap();
+            assert_eq!(reply["ok"], true, "{method}: {reply}");
+        };
+        send(&mut h, "engine.execute", json!({"command": "view.mixer", "params": {"open": true}}));
+        send(&mut h, "engine.execute", json!({"command": "mixer.select", "params": {"insert": 1}}));
+        send(&mut h, "engine.execute", json!({"command": "mixer.layout", "params": {"layout": "wide"}}));
+        let unity = h.state().session.project.mixer[1].volume;
+        send(&mut h, "engine.execute", json!({"command": "mixer.set", "params": {"insert": 1, "volume": 0.3}}));
+        assert!(h.state().session.project.mixer[1].volume < unity);
+        send(&mut h, "ui.move", json!({"id": "mixer.1.volume.thumb"}));
+        send(&mut h, "ui.click", json!({"id": "mixer.1.volume", "double": true}));
+        assert_eq!(h.state().session.project.mixer[1].volume, unity);
     }
 
     /// A capture of a character no face has goes on with a box in its place: the look captures
