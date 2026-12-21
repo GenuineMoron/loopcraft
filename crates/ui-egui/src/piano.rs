@@ -1309,9 +1309,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         .collect();
     // Notes scrolled out of the grid (by more than the shadow they cast) are neither painted nor
     // registered; their stems in the lane stay for as long as their starts are in sight.
-    let in_range = |n: &Note| (low..=high).contains(&n.key);
-    let in_sight = |n: &Note| in_range(n) && note_rect(n).expand(2.0).intersects(grid);
-    let in_band = |n: &Note, band: Rect| in_range(n) && note_rect(n).intersects(band);
+    let pitch_visible = |n: &Note| (low..=high).contains(&n.key);
+    let in_sight = |n: &Note| pitch_visible(n) && note_rect(n).expand(2.0).intersects(grid);
+    let in_band = |n: &Note, band: Rect| pitch_visible(n) && note_rect(n).intersects(band);
     for (_, n) in ghosts.iter().filter(|(_, n)| in_sight(n)) {
         g.rect_filled(note_rect(n), 2.0, t::TEXT_DIM().gamma_multiply(0.22));
     }
