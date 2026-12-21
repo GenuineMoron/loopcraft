@@ -686,6 +686,8 @@ impl Session {
         // The step may hold any number of mixer track moves (a script's), and tracks alike look the
         // same in either order: the tracks selected together may be others now.
         self.together.clear();
+        // A step can also swap identical patterns and remap their clips.
+        self.view.arrange.pattern_picks = None;
         self.dirty = true;
         midiio::forget_places(self);
         self.live.follow_patterns(&|_| None);
