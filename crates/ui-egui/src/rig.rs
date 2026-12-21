@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 
 use crate::LoopcraftApp;
 
+/// The default workspace for a desktop test with no special size requirement.
+const TEST_DESK: Vec2 = vec2(1400.0, 900.0);
+
 /// The preferences, the browser's library and the user's presets of a test are its own (never the
 /// real user's, never another test's), starting from the defaults. Every app made in a test asks
 /// (`LoopcraftApp::new`); a test whose session runs commands before there is an app asks first.
@@ -74,7 +77,7 @@ impl Rig {
 
     /// As [`Rig::hosted`], on the desk `session` has (the windows layout, when it was switched to).
     pub fn windows(session: Session, step: f32, host: impl FnOnce(LoopcraftApp) -> LoopcraftApp + 'static) -> Rig {
-        Rig::sized(session, step, vec2(1400.0, 900.0), 1.0, host)
+        Rig::sized(session, step, TEST_DESK, 1.0, host)
     }
 
     /// As [`Rig::windows`], in a window of `size` points shown at `scale` pixels a point.

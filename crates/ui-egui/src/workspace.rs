@@ -55,17 +55,17 @@ fn tone_color(colors: &ColorTokens, tone: Tone) -> Color32 {
         Tone::Panel => color(colors.surface.panel),
         Tone::Well => color(colors.surface.canvas),
         Tone::Deep => color(colors.surface.sunken),
-        Tone::Accent => desk.lerp_to_gamma(color(colors.accent.solid), ACCENT_TINT),
-        Tone::Mint => desk.lerp_to_gamma(color(colors.accent.solid), MINT_TINT),
+        Tone::Accent => desk.lerp_to_gamma(color(colors.accent.indicator), ACCENT_TINT),
+        Tone::Mint => desk.lerp_to_gamma(color(colors.accent.indicator), MINT_TINT),
     }
 }
 
 /// Fills `rect` with `base` in a style: shade is a gradient from `base` lifted at the top to
 /// `base` lowered at the foot; the grid's lines are `cell` apart, `base` towards the lettering.
-fn paint(p: &egui::Painter, colors: &ColorTokens, rect: Rect, style: Backdrop, base: Color32, cell: f32) {
+fn paint(p: &egui::Painter, colors: &ColorTokens, rect: Rect, style: Backdrop, base: Color32, cell: f32, line: f32) {
     if style == Backdrop::Shade {
-        let top = base.lerp_to_gamma(Color32::WHITE, SHADE_TOP);
-        let foot = base.lerp_to_gamma(Color32::BLACK, SHADE_FOOT);
+        let top = base.lerp_to_gamma(color(colors.bevel.light), SHADE_TOP);
+        let foot = base.lerp_to_gamma(color(colors.bevel.dark), SHADE_FOOT);
         let mut mesh = egui::Mesh::default();
         for (at, color) in [(rect.left_top(), top), (rect.right_top(), top), (rect.right_bottom(), foot), (rect.left_bottom(), foot)] {
             mesh.colored_vertex(at, color);
@@ -78,7 +78,7 @@ fn paint(p: &egui::Painter, colors: &ColorTokens, rect: Rect, style: Backdrop, b
     p.rect_filled(rect, 0.0, base);
     if style == Backdrop::Grid {
         let ink = base.lerp_to_gamma(color(colors.text.normal), GRID_INK);
-        let (p, ink) = (p.with_clip_rect(rect), egui::Stroke::new(1.0, ink));
+        let (p, ink) = (p.with_clip_rect(rect), egui::Stroke::new(line, ink));
         for n in 1..=(rect.width() / cell) as usize {
             p.vline(rect.left() + n as f32 * cell, rect.y_range(), ink);
         }
@@ -93,7 +93,7 @@ pub fn desk(ui: &Ui, rect: Rect) {
     let (style, tone) = engine::backdrop();
     let env = Env::of(ui);
     let colors = &env.tokens.color;
-    paint(ui.painter(), colors, rect, style, tone_color(colors, tone), CELL);
+    paint(ui.painter(), colors, rect, style, tone_color(colors, tone), CELL, env.tokens.stroke.thin);
 }
 
 /// A plugin's name as the pickers, the browser and the menus show it: a favourite carries a star.
@@ -176,7 +176,9 @@ fn srgba(color: Color32) -> Srgba {
 /// `view.background`.
 fn background(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (style, tone) = engine::backdrop();
-    let colors = Env::of(ui).tokens.color;
+    let env = Env::of(ui);
+    let colors = env.tokens.color;
+    let line = env.tokens.stroke.thin;
     let base = tone_color(&colors, tone);
     let mut picked_style = None;
     let mut picked_tone = None;
@@ -190,7 +192,7 @@ fn background(app: &mut LoopcraftApp, ui: &mut Ui) {
                     for option in Backdrop::ALL {
                         // What the face paints is the style over the tone's colour: the key names both.
                         let key = (option as u64) << 32 | u64::from(u32::from_be_bytes(base.to_array()));
-                        let face = FacePaint::new(key, move |cx, rect| paint(&cx.painter, &colors, rect, option, base, SWATCH_CELL));
+                        let face = FacePaint::new(key, move |cx, rect| paint(&cx.painter, &colors, rect, option, base, SWATCH_CELL, line));
                         let _ = Swatch::new(option.id(), srgba(base))
                             .face(face)
                             .caption(option.id().to_uppercase())

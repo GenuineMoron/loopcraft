@@ -27,7 +27,7 @@
     }
   },
   "dark": {
-    "accent.solid": "#a480ff",
+    "accent.indicator": "#a480ff",
     "line.border": "#11141a",
     "line.divider": "#1c2028",
     "line.focus": "#c4aeff",
@@ -40,19 +40,19 @@
     "surface.panel": "#272c36",
     "surface.raised": "#2e343f",
     "surface.sunken": "#161a21",
-    "text.on_strong": "#160a30",
+    "text.on_accent_fill": "#160a30",
     "data.key_white": "#e8ecf1",
     "data.key_black": "#2c323d",
     "data.playhead": "#ff9654",
     "text.muted": "#a6aebd",
     "text.normal": "#e4e9f1",
     "line.control_edge": "#373f4c",
-    "line.outline": "#434c5b",
+    "line.button_edge": "#434c5b",
     "overlay.grid": "#0f1217"
   },
   "high_contrast": {
     "dark": {
-      "accent.solid": "#b89cff",
+      "accent.indicator": "#b89cff",
       "line.border": "#949caa",
       "surface.background": "#16191f",
       "surface.chrome": "#1a1e25",
@@ -62,7 +62,7 @@
       "text.muted": "#ced4de",
       "text.normal": "#ffffff",
       "line.control_edge": "#949caa",
-      "line.outline": "#949caa",
+      "line.button_edge": "#949caa",
       "overlay.grid": "#949caa"
     }
   }

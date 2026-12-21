@@ -41,9 +41,9 @@ use crate::grid::{self, MusicGrid};
 use crate::widgets::{percent, tool_window};
 use crate::{LoopcraftApp, gesture};
 
-/// How far apart the pencil's points are with snap off, and the most it writes in one stretch.
+/// How far apart the pencil's points are with snap off.
 pub(crate) const PENCIL_STEP: u32 = STEP / 4;
-pub(crate) const PENCIL_BURST: u32 = 512;
+
 /// What Simplify may be set to let a point be off by, and what Scale levels offers.
 const TOLERANCES: [f32; 5] = [0.005, 0.01, 0.02, 0.05, 0.1];
 const SCALES: [f32; 6] = [0.25, 0.5, 0.75, 1.25, 1.5, 2.0];
@@ -251,7 +251,9 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
                 })
         })
     });
-    let Some(lane) = row.inner.and_then(|well| well.inner).and_then(|shown| shown.inner) else { return };
+    let Some(lane) = row.inner.and_then(|well| well.inner).and_then(|shown| shown.inner) else {
+        return;
+    };
 
     reading.set(lane.hover.map(|hover| (autocurve::nearest(grid::app_tick(hover.at), grid_ticks), hover.level)));
 
@@ -483,6 +485,28 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usiz
             set(app, autocurve::merged(json!({"phase": phase}), &drag));
         }
     });
+}
+
+/// What a stretch of the pencil's stroke writes, from where it last wrote to where it is: a point
+/// on every grid line `step` apart it crosses along the straight way, and one where it is. No more
+/// than `room(from, to)` allows over the stretch it replaces: it stops at the last that fits.
+/// Answers the points, where the stroke got to, and whether it was stopped short.
+pub(crate) fn pencil(from: (u32, f32), to: (u32, f32), step: u32, room: impl Fn(u32, u32) -> usize) -> (Vec<[f64; 2]>, (u32, f32), bool) {
+    let crossed = autocurve::crossings((from.0 as f32, from.1), (to.0 as f32, to.1), autocurve::every(step));
+    let mut way: Vec<(u32, f32)> = crossed.into_iter().filter(|(on, _)| *on != to.0).collect();
+    way.push(to);
+    let whole = way.len();
+    // With the point it starts from, unless the way ends on its tick.
+    let fits = |way: &[(u32, f32)]| way.last().is_some_and(|end| way.len() + usize::from(end.0 != from.0) <= room(from.0, end.0));
+    while !way.is_empty() && !fits(&way) {
+        way.pop();
+    }
+    let end = way.last().copied().unwrap_or(from);
+    let mut points: Vec<[f64; 2]> = way.iter().map(|(on, at)| [f64::from(*on), f64::from(*at)]).collect();
+    if !points.is_empty() && end.0 != from.0 {
+        points.push([f64::from(from.0), f64::from(from.1)]);
+    }
+    (points, end, way.len() < whole)
 }
 
 #[cfg(test)]
@@ -813,5 +837,23 @@ mod tests {
         rig.h.run_steps(3);
         assert_eq!((rig.ticks().len(), rig.state().clip), (3, Some(0)));
         assert!(rig.has("autoedit.curve"));
+    }
+    /// The pencil writes every grid line it crosses, however many in one move, and where it is;
+    /// short of room it writes what fits and stops at the last of it.
+    #[test]
+    fn the_pencil_writes_each_line_crossed_as_far_as_the_curve_has_room() {
+        let all = |_: u32, _: u32| loopcraft_project::MAX_POINTS;
+        let ticks = |points: &[[f64; 2]]| points.iter().map(|p| p[0] as u32).collect::<Vec<_>>();
+        let (points, end, short) = pencil((0, 0.0), (96, 1.0), 24, all);
+        assert_eq!((ticks(&points), end, short), (vec![24, 48, 72, 96, 0], (96, 1.0), false));
+        assert_eq!(points[1], [48.0, 0.5]);
+        // Far more than a frame used to take.
+        let (points, end, short) = pencil((0, 0.0), (2000, 1.0), 1, all);
+        assert_eq!((points.len(), end, short), (2001, (2000, 1.0), false));
+        // Room for three points over the stretch: two lines and the start; the stroke goes on from there.
+        let (points, end, short) = pencil((0, 0.0), (96, 1.0), 24, |a, b| if (a, b) == (0, 48) { 3 } else { 2 });
+        assert_eq!((ticks(&points), end, short), (vec![24, 48, 0], (48, 0.5), true));
+        let (points, end, short) = pencil((0, 0.0), (96, 1.0), 24, |_, _| 0);
+        assert_eq!((points.len(), end, short), (0, (0, 0.0), true));
     }
 }

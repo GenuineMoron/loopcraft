@@ -8,7 +8,7 @@
 //! key runs `audio.op`, which adds to that chain, and Apply runs `audio.commit`, which writes it
 //! as one new file and points the channel at it, one step to undo. The editor's body is a command
 //! scope: while focus is inside it, Undo and Redo step through the editor's own edits, and Cut,
-//! Copy and Paste cut, copy and paste audio.
+//! Copy and Paste cut, copy and paste audio. Shift+C sends the selection to the playlist while the pointer is over the editor.
 //!
 //! Time on the editor's axis is the sample's own: one frame is one unit of `rate` a second
 //! ([`tick_of`], [`frame_of`]), which `TICKS_PER_SECOND` divides exactly at every common rate.
@@ -160,7 +160,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let dialog = crate::widgets::tool_window("audioedit", "Audio editor", &mut open)
         .show(ui, |ui, _| body(app, ui, &mut state, &project, (index, channel), &buf, pending));
     open &= !app.escaped(ui.ctx(), dialog.output.response.id);
-    let (asked, taken) = dialog.inner.unwrap_or_default();
+    let (mut asked, taken) = dialog.inner.unwrap_or_default();
+    if dialog.output.response.contains_pointer() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::C)) {
+        asked = Some(("audio.toPlaylist", op_params(&state, index, "playlist")));
+    }
     if state != shown {
         app.session.view.audio_editor = state;
     }
@@ -751,6 +754,7 @@ fn shape_envelope(state: &mut State, edit: &ValueLineEdit, rate: u32) {
 /// The keys: two rows, an edit each, and what the second row ends with.
 fn keys(app: &mut LoopcraftApp, ui: &mut Ui, state: &State, index: usize) -> Asked {
     let extra = [
+        ("playlist", "To playlist", "Put the selection or whole sample in the playlist as a new audio clip at the song position (Shift+C)"),
         ("tempo", "Tempo", "Find the tempo of the selection, or of the whole sample, from its hits"),
         ("pads", "To pads", "Make a Drum Pads channel with a pad for each stretch between the markers"),
         ("slicer", "To slicer", "Make a Slicer channel that starts a slice at each marker"),
@@ -773,13 +777,16 @@ fn keys(app: &mut LoopcraftApp, ui: &mut Ui, state: &State, index: usize) -> Ask
             })
             .inner
             .flatten();
-        let Some((op, caption)) = pressed else { continue };
+        let Some((op, caption)) = pressed else {
+            continue;
+        };
         if state.selection.is_none() && matches!(op, "trim" | "delete" | "cut" | "copy" | "repair") {
             app.status = format!("{caption}: drag over the waveform first to select what to {}", caption.to_lowercase());
             continue;
         }
         let params = op_params(state, index, op);
         asked = Some(match op {
+            "playlist" => ("audio.toPlaylist", params),
             "tempo" => ("audio.tempo", params),
             "pads" => ("audio.markersToPads", json!({})),
             "slicer" => ("audio.markersToSlicer", json!({})),
@@ -915,7 +922,7 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 /// signal levels, so they do not use the warning colour reserved for clipping.
 fn spectrum_stops(d: &Draw<'_>) -> [Color32; 5] {
     let well = d.role(|c| c.surface.sunken).egui();
-    let trace = d.role(|c| c.accent.solid).egui();
+    let trace = d.role(|c| c.accent.indicator).egui();
     let peak = d.role(|c| c.text.normal).egui();
     [well, mix(well, trace, 0.45), trace, mix(trace, peak, 0.6), peak]
 }
@@ -1311,5 +1318,37 @@ mod tests {
         assert!(editor(&rig).batch.is_none() && dir.join("hits processed").join("hit.wav").is_file(), "{}", rig.app().status);
         assert!(folder.join("hit.wav").is_file(), "the original stays");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn shift_c_over_the_editor_or_its_key_sends_the_selection_to_the_playlist() {
+        let (mut h, index, dir) = rig("audioedit-send");
+        h.run("audio.edit", json!({"channel":index}));
+        let wave = h.rect("audioedit.wave");
+        let at = |fraction: f32| pos2(wave.left() + wave.width() * fraction, wave.center().y);
+        h.drag(at(0.25), at(0.75));
+        let (from, to) = editor(&h).selection.expect("a selection");
+        let sent = |h: &Rig| h.app().session.project.clips.iter().filter(|c| matches!(c.source, loopcraft_project::ClipSource::Audio { .. })).count();
+
+        // Shift+C is the editor's only while the pointer is over it.
+        h.h.event(egui::Event::PointerMoved(pos2(5.0, 890.0)));
+        h.frames(2);
+        h.send("ui.key", json!({"key":"C","shift":true}));
+        assert_eq!(sent(&h), 0);
+        h.h.event(egui::Event::PointerMoved(at(0.5)));
+        h.frames(2);
+        h.send("ui.key", json!({"key":"C","shift":true}));
+        let session = &h.app().session;
+        let made = &session.project.channels[session.channel];
+        assert_eq!((sent(&h), session.sample(&made.plugin.sample).map(|b| b.frames())), (1, Some(to - from)), "{}", h.app().status);
+        assert_eq!((session.project.channels[index].plugin.sample.as_str(), session.history().0.last()), ("pad.wav", Some(&"Send to playlist")));
+
+        // The key, with nothing selected: the whole sample.
+        h.click_at(at(0.5), json!({}));
+        assert_eq!(editor(&h).selection, None);
+        h.click("audioedit.op.playlist");
+        let session = &h.app().session;
+        let made = &session.project.channels[session.channel];
+        assert_eq!((sent(&h), session.sample(&made.plugin.sample).map(|b| b.frames())), (2, Some(8000)), "{}", h.app().status);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

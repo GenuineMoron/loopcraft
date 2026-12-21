@@ -3,9 +3,12 @@
 //!
 //! ```text
 //! cargo run -p loopcraft-ui-egui --example snapshot -- [--out ui.png] [--size 1600x900] [--scale 1]
-//!     [--empty] [--script steps.jsonl | --step '<json>']... [--stdin]
+//!     [--empty] [--pick path] [--script steps.jsonl | --step '<json>']... [--stdin]
 //!     [--recover-fixture] [--plugin-fixture '<json>'] [--audio-fixture '<json>'] [--midi-fixture '<json>']
 //! ```
+//!
+//! `--pick` gives the app a file dialog that answers every request with `path`, for a shot of
+//! something only a host with file dialogs offers (the MIDI import dialog's SoundFont).
 //!
 //! With `--stdin` it then keeps reading steps from stdin, one JSON line at a time, answering each on
 //! stdout before reading the next, so a driver script can react to replies (rects from `ui.widgets`).
@@ -266,7 +269,7 @@ fn update_outcome(app: &mut LoopcraftApp, params: &Value) -> Result<Value, Strin
 
 fn run() -> Result<(), String> {
     let (mut out, mut size, mut scale, mut demo, mut steps) = ("ui.png".to_string(), (1600.0, 900.0), 1.0, true, Vec::<Value>::new());
-    let mut interactive = false;
+    let (mut interactive, mut pick) = (false, None::<String>);
     let mut recover = false;
     let (mut plugins, mut audio, mut midi) = (None, None, None);
     let mut args = std::env::args().skip(1);
@@ -282,6 +285,7 @@ fn run() -> Result<(), String> {
             "--scale" => scale = value()?.parse().map_err(|_| "bad --scale")?,
             "--empty" => demo = false,
             "--stdin" => interactive = true,
+            "--pick" => pick = Some(value()?),
             "--step" => steps.push(serde_json::from_str(&value()?).map_err(|e| format!("--step: {e}"))?),
             "--script" => {
                 let path = value()?;
@@ -295,7 +299,7 @@ fn run() -> Result<(), String> {
             "--audio-fixture" => audio = Some(audio_fixture::AudioFixture::install(&spec(&arg, &value()?)?)),
             "--midi-fixture" => midi = Some(midi_fixture::MidiFixture::install(&spec(&arg, &value()?)?)),
             _ => {
-                return Err("usage: snapshot [--out ui.png] [--size WxH] [--scale 1] [--empty] [--script f.jsonl | --step json]... [--stdin] \
+                return Err("usage: snapshot [--out ui.png] [--size WxH] [--scale 1] [--empty] [--pick path] [--script f.jsonl | --step json]... [--stdin] \
                             [--recover-fixture] [--plugin-fixture json] [--audio-fixture json] [--midi-fixture json]"
                     .into());
             }
@@ -318,7 +322,7 @@ fn run() -> Result<(), String> {
         session.execute("file.openDemo", &json!({})).map_err(|e| e.to_string())?;
     }
     let (tx, rx) = mpsc::channel::<ControlRequest>();
-    let picker = Arc::new(ScriptedFiles::new());
+    let picker = Arc::new(if pick.is_some() { ScriptedFiles::held() } else { ScriptedFiles::new() });
     let files: Arc<dyn craft::host::Files> = picker.clone();
     let mut queued_pick = None;
     let mut harness = harness_builder(size, scale).wgpu().build_eframe(move |cc| {
@@ -459,6 +463,18 @@ fn run() -> Result<(), String> {
         let (request, replies) = ControlRequest::new(control, params);
         tx.send(request).map_err(|e| e.to_string())?;
         settle(&mut harness);
+        if let Some(path) = &pick {
+            use craft::host::{Files as _, PickKind, Picked};
+            if let Some(pending) = picker.pending_pick() {
+                let answer = if pending.request.kind == PickKind::Save {
+                    Picked::Saved { path: path.into(), file_type: None }
+                } else {
+                    Picked::Paths(vec![path.into()])
+                };
+                picker.answer(answer);
+                settle(&mut harness);
+            }
+        }
         println!("{}", json!({"method": method, "reply": replies.try_recv().unwrap_or(json!({"ok": false, "error": "no reply"}))}));
         Ok(())
     };

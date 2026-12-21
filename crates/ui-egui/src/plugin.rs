@@ -781,7 +781,7 @@ fn tuning_needle(ui: &mut Ui, cents: f32, tone: Tone) {
             // The dot stays whole inside the track at either end.
             let reach = (rect.width() - rect.height()) / 2.0;
             let dot = pos2(rect.center().x + off * reach, rect.center().y);
-            draw.fill(&PaintShape::Circle(dot, rect.height() / 2.0), draw.role(|c| if good { c.status.good.fg } else { c.accent.solid }));
+            draw.fill(&PaintShape::Circle(dot, rect.height() / 2.0), draw.role(|c| if good { c.status.good.text } else { c.accent.indicator }));
         });
     })
     .extent(PictureSize::Fill)
@@ -1082,6 +1082,32 @@ mod tests {
         let (loop_end, was) = (rig.rect(&grip("loopEnd")).center(), get(&rig, sampler::LOOP_END));
         rig.drag(loop_end, loop_end - vec2((end.x - start.x) / 2.0, 0.0));
         assert!(get(&rig, sampler::LOOP_END) < was, "the loop's end moved left: {} from {was}", get(&rig, sampler::LOOP_END));
+    }
+
+    #[test]
+    fn the_piano_is_found_in_the_picker_and_played_with_through_its_knobs() {
+        use loopcraft_project::{Target, piano};
+        let mut session = loopcraft_engine::Session::default();
+        session.view.browser = false;
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        rig.run("view.pluginPicker", json!({"search": "piano"}));
+        rig.click("picker.plugin.piano");
+        let channel = rig.app().session.project.channels.len() - 1;
+        let get = |rig: &crate::rig::Rig| rig.app().session.project.channels[channel].plugin.get(piano::TONE);
+        assert_eq!((rig.app().session.project.channels[channel].plugin.kind, get(&rig)), (PluginKind::Piano, 0.5));
+        // Its window opened as it was added: a knob for each parameter, with what every knob does.
+        rig.frames(3);
+        let tag = format!("plugin.Channel({channel})");
+        assert!(PluginKind::Piano.params().iter().all(|d| rig.has(&format!("{tag}.{}", d.id))) && rig.has(&format!("{tag}.presets")));
+        let (knob, steps) = (rig.rect(&format!("{tag}.tone")).center(), rig.app().session.history().0.len());
+        rig.drag(knob, knob - vec2(0.0, 40.0));
+        assert!(get(&rig) > 0.5 && rig.app().session.history().0.len() == steps + 1, "{}", get(&rig));
+        rig.double_click(&format!("{tag}.tone"));
+        assert_eq!(get(&rig), 0.5);
+        rig.pick(knob, &format!("{tag}.tone.menu"), "createAutomationClip");
+        let id = rig.app().session.project.channels[channel].id;
+        let target = Target::ChannelParam { channel: id, param: piano::TONE };
+        assert!(rig.app().session.project.automation.iter().any(|clip| clip.target == target), "{}", rig.app().status);
     }
 
     #[test]

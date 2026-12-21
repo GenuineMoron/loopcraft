@@ -14,8 +14,8 @@ use super::Browser;
 use crate::glyphs::Icon;
 use crate::{DragPayload, LoopcraftApp};
 
-/// How deep the file tree goes before a folder has to be added on its own.
-const MAX_DEPTH: usize = 8;
+/// The folders below an added one the file tree goes into, as deep as a search looks.
+pub(super) const MAX_DEPTH: usize = 8;
 /// File matches one search shows; past that it asks for a narrower one. The `limit` of the
 /// `browser.search` request.
 pub(crate) const MAX_FOUND: usize = 300;
@@ -234,7 +234,7 @@ impl Node {
 /// The folders on disk that are open, by path, with what was listed in each.
 #[derive(Default)]
 pub(crate) struct Listing {
-    dirs: HashMap<String, Vec<Entry>>,
+    pub(super) dirs: HashMap<String, Vec<Entry>>,
 }
 
 impl Listing {
@@ -270,7 +270,7 @@ impl Listing {
 pub(crate) struct Found {
     query: String,
     roots: Vec<String>,
-    files: Vec<Entry>,
+    pub(super) files: Vec<Entry>,
     truncated: bool,
 }
 
@@ -374,7 +374,8 @@ impl Builder {
         for (name, full, kind) in listed.into_iter().flatten() {
             if kind != "folder" {
                 self.file("file", depth + 1, name, full, kind);
-            } else if depth < MAX_DEPTH {
+            // An added folder is at depth one.
+            } else if depth <= MAX_DEPTH {
                 self.directory(listing, full, name, depth + 1, false);
             }
         }

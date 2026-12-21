@@ -160,7 +160,7 @@ impl ClipLaneData {
                 let leg = vec2(0.0, picture.height() * BRACKET_LEG);
                 cx.with_draw(|draw| {
                     let bracket = PaintShape::Path(vec![left - leg, left, right, right - leg]);
-                    draw.stroke(&bracket, StrokeWidth::Medium, draw.role(|c| c.accent.solid));
+                    draw.stroke(&bracket, StrokeWidth::Medium, draw.role(|c| c.accent.indicator));
                 });
             }
         });
@@ -199,7 +199,7 @@ impl ClipLaneData {
             if audio.gain != 0.0 {
                 // A line across the clip, lower the quieter.
                 let y = face.handles.map_or(top + picture.height() * gain_position(audio.gain), |squares| squares[0].center().y);
-                draw.stroke(&PaintShape::Path(vec![pos2(picture.left(), y), pos2(picture.right(), y)]), StrokeWidth::Thin, draw.role(|c| c.accent.solid));
+                draw.stroke(&PaintShape::Path(vec![pos2(picture.left(), y), pos2(picture.right(), y)]), StrokeWidth::Thin, draw.role(|c| c.accent.indicator));
             }
         });
     }
@@ -340,8 +340,10 @@ pub(super) fn events(app: &mut LoopcraftApp, project: &Project, event: &TrackEve
             SelectionChange::Clear => picked.clear(),
             _ => {}
         }
-        // A clip's linked partners come with it unless Cmd or Ctrl was held at the pick.
-        app.playlist.selected = if event.unlinked { picked } else { loopcraft_engine::workspace::grouped(project, picked, true) };
+        // Shift toggles one member, even in a linked group. Expanding the group again here
+        // would immediately put a deselected member back into the next edit.
+        app.playlist.selected =
+            if event.unlinked || matches!(change, SelectionChange::Toggle(_)) { picked } else { loopcraft_engine::workspace::grouped(project, picked, true) };
     }
     // A click on a clip's edge (the lane's edit point there) picks the clip, with its group, as a click on its body
     // does; with Shift the selection stays as it is (production's press on a clip, edges included).
@@ -620,6 +622,23 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip:
     if item(ui, "slice", if cut == Some(tick) { "Slice here" } else { "Slice at the playhead" }, cut.is_some()) {
         action = Some(("playlist.sliceClip", json!({"clip": clip, "tick": cut})));
     }
+    if item(ui, "quantize", "Quantize start times", true) {
+        action = Some(("playlist.quantizeClips", json!({"clips":group})));
+    }
+    if let ClipSource::Pattern { index } = c.source
+        && c.audio.frozen == 0
+        && project.patterns.len() > 1
+    {
+        for (id, label, preserve) in [("replace", "Replace with full pattern", false), ("preserve", "Replace pattern and keep trim", true)] {
+            Menu::submenu_row_keyed(ui, label, format!("{MENU}.{id}"), true, None, |ui, _| {
+                for (pattern, pat) in project.patterns.iter().enumerate() {
+                    if item(ui, &format!("pattern{pattern}"), &pat.name, pattern != index) {
+                        action = Some(("playlist.setClip", json!({"clip":clip,"pattern":pattern,"preserveTrim":preserve})));
+                    }
+                }
+            });
+        }
+    }
     if item(ui, "split", "Split selected at the playhead", true) {
         action = Some(("playlist.split", json!({"clips": group, "tick": playhead, "inSight": true})));
     }
@@ -701,6 +720,9 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip:
     }
     if let ClipSource::Automation { index } = c.source {
         Divider::horizontal().show(ui);
+        if item(ui, "mergeAutomation", "Merge selected clips", group.len() > 1) {
+            action = Some(("playlist.mergeAutomation", json!({"clips":group,"inSight":true})));
+        }
         if item(ui, "editCurve", "Edit curve…", true) {
             action = Some(("automation.edit", json!({"automation": index})));
         }
@@ -709,11 +731,23 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip:
         }
     }
     Divider::horizontal().show(ui);
+    for (id, label, command) in
+        [("selectStacked", "Select stacked clips", "playlist.selectStacked"), ("selectOverlapping", "Select overlapping clips", "playlist.selectOverlapping")]
+    {
+        if item(ui, id, label, true) {
+            action = Some((command, json!({})));
+        }
+    }
     if item(ui, "selectSource", "Select all of this source", true) {
         alike = true;
     }
-    if let Some((command, params)) = action {
-        app.clip_command(command, params);
+    if let Some((command, params)) = action
+        && app.clip_command(command, params).is_some()
+        && matches!(command, "playlist.selectStacked" | "playlist.selectOverlapping")
+    {
+        // Subsequent editing keys operate on the new selection even when the pointer
+        // has already moved away from the menu.
+        app.playlist.focus_selection = true;
     }
     if let Some((tool, given)) = dialog {
         crate::pianotools::open(app, tool, &given);

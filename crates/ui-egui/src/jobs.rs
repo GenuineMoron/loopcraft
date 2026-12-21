@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use craft::behavior::{Buttons, PointerButton};
 use craft::timeline::ui::{RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderQueueStyle, RenderStatus};
 use craft::ui::contract::Bind;
 use loopcraft_engine::jobs::Finished;
@@ -54,6 +55,21 @@ fn file_of(result: &Value) -> Option<&str> {
     result["path"].as_str().or_else(|| result["files"][0].as_str())
 }
 
+/// The MIDI dialog can still change or cancel the queued import. Craft reports a press and
+/// its release on separate passes, even when they arrive in one batch. Let the dialog apply
+/// the release before running a command with its old settings.
+fn ready_to_resume(ctx: &egui::Context, id: &str) -> bool {
+    if id != "file.importMidi" {
+        return true;
+    }
+    let input = craft::ui::runtime::pointer::press_state(ctx);
+    if input.press.is_some_and(|press| press.button == PointerButton::Primary) {
+        ctx.request_repaint();
+        return false;
+    }
+    !input.buttons.contains(Buttons::PRIMARY)
+}
+
 /// Carries the jobs on and shows the render-queue strip while there is a row, over the workspace
 /// region `ui.max_rect()`.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
@@ -71,7 +87,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
     app.jobs.notices.retain(|(ended, at)| ended.result.is_err() || now - at < SHOWN_SECS);
     app.jobs.started.retain(|(id, _)| running.iter().any(|job| job.id == *id));
     if running.is_empty()
-        && let Some((id, params)) = app.jobs.after.take()
+        && let Some((id, params)) = app.jobs.after.take_if(|(id, _)| ready_to_resume(ui.ctx(), id))
     {
         app.invoke_with(&id, params);
     }

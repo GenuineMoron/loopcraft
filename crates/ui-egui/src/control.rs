@@ -252,7 +252,18 @@ fn by_own_action_or_at_centre(p: Value, host: &WindowHost) -> Value {
     {
         return pointer_at_node(with(p, "id", json!(format!("{key}.thumb"))));
     }
-    let action = if matches!(p.get("button").and_then(Value::as_str), Some("right" | "secondary")) { Declared::ContextMenu } else { Declared::Click };
+    let secondary = matches!(p.get("button").and_then(Value::as_str), Some("right" | "secondary"));
+    // Mute lamps have a direct secondary action (solo) as well as a keyboard context menu.
+    // A keyed right-click must land on the lamp, just as a coordinate right-click does.
+    if secondary
+        && let NodeTarget::Key(key) = &target
+        && let Some((panel, suffix)) = key.split_once('.')
+        && matches!(panel, "rack" | "mixer")
+        && suffix.strip_suffix(".mute").is_some_and(|index| index.parse::<usize>().is_ok())
+    {
+        return pointer_at_node(p);
+    }
+    let action = if secondary { Declared::ContextMenu } else { Declared::Click };
     let declared = host.access_tree_view(WINDOW).is_some_and(|tree| resolve(&tree, &target, action).is_ok());
     if declared { p } else { pointer_at_node(p) }
 }

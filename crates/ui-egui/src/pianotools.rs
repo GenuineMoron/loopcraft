@@ -2,7 +2,9 @@
 //! (quantize, strum, randomize, the LFO, a note's properties…). [`TOOLS`] says what each tool's
 //! command takes; the dialog edits those parameters in `Session::view.piano.dialog` (so `inspect`
 //! shows them) and Apply runs the command on what the piano roll's tools act on: the selected
-//! notes, else the time selection, else every note.
+//! notes, else the time selection, else every note. Properties keeps its original
+//! notes across changes in selection and closes once a project edit could have
+//! replaced them ([`Dialog::on`]).
 //!
 //! The playlist's clip tools that take numbers (consolidating, a clip's pitch and stretch, chopping
 //! and stripping silence) use the same window: their commands are not `note.*`, the clip or clips
@@ -12,7 +14,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::dialog_id;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
-use loopcraft_engine::pianoroll::{Dialog, SHAPES};
+use loopcraft_engine::pianoroll::{Dialog, SHAPES, Target};
 use serde_json::{Map, Value, json};
 
 use crate::{LoopcraftApp, piano};
@@ -63,7 +65,13 @@ pub(crate) const TOOLS: &[Tool] = &[
         id: "quantize",
         label: "Quantize",
         command: "note.quantize",
-        fields: &[GRID, ("strength", "Strength", Input::Number(0.0, 1.0, 1.0, 0.05)), ("ends", "Ends too", Input::Switch)],
+        fields: &[
+            GRID,
+            ("strength", "Strength", Input::Number(0.0, 1.0, 1.0, 0.05)),
+            // Starts at most this far from a line move; the default reaches past any grid's.
+            ("tolerance", "Tolerance (ticks)", Input::Number(0.0, 384.0, 384.0, 1.0)),
+            ("lengths", "Lengths", Input::Choice(&["keep-length", "keep-end", "snap-length", "snap-end"])),
+        ],
     },
     Tool { id: "staccato", label: "Staccato", command: "note.staccato", fields: &[("factor", "Length", Input::Number(0.0, 1.0, 0.5, 0.05))] },
     Tool {
@@ -72,8 +80,18 @@ pub(crate) const TOOLS: &[Tool] = &[
         command: "note.arpeggiate",
         fields: &[GRID, ("direction", "Pattern", Input::Choice(&["up", "down", "updown"])), ("range", "Octaves", Input::Number(1.0, 4.0, 1.0, 1.0))],
     },
-    Tool { id: "strum", label: "Strum", command: "note.strum", fields: &[("amount", "Ticks apart", Input::Number(-TIMING, TIMING, 6.0, 1.0))] },
-    Tool { id: "chop", label: "Chop", command: "note.chop", fields: &[GRID, ("gate", "Gate", Input::Number(0.0, 1.0, 1.0, 0.05))] },
+    Tool {
+        id: "strum",
+        label: "Strum",
+        command: "note.strum",
+        fields: &[("amount", "Ticks apart", Input::Number(-TIMING, TIMING, 6.0, 1.0)), ("alternate", "Alternate", Input::Switch)],
+    },
+    Tool {
+        id: "chop",
+        label: "Chop",
+        command: "note.chop",
+        fields: &[GRID, ("gate", "Gate", Input::Number(0.0, 1.0, 1.0, 0.05)), ("align", "Align to", Input::Choice(&["note", "score"]))],
+    },
     Tool {
         id: "claw",
         label: "Claw machine",
@@ -164,6 +182,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             ("transpose", "Transpose (semitones)", Input::Number(-24.0, 24.0, 0.0, 1.0)),
             ("fine", "Fine pitch (cents)", Input::Number(-100.0, 100.0, 0.0, 5.0)),
             ("stretch", "Stretch (times)", Input::Number(0.25, 4.0, 1.0, 0.05)),
+            ("keep_length", "Keep length", Input::Switch),
         ],
     },
     Tool { id: "fitBars", label: "Fit to bars", command: "playlist.clipProps", fields: &[CLIP, ("bars", "Bars", Input::Number(1.0, 64.0, 1.0, 1.0))] },
@@ -244,7 +263,7 @@ pub(crate) fn open(app: &mut LoopcraftApp, id: &str, given: &Value) {
         Input::Fixed => json!(true),
     };
     let params = tool.fields.iter().map(|(key, _, input)| (key.to_string(), given.get(*key).cloned().unwrap_or_else(|| start(input)))).collect();
-    app.session.view.piano.dialog = Some(Dialog { tool: id.to_string(), params });
+    app.session.view.piano.dialog = Some(Dialog { tool: id.to_string(), params, on: None });
 }
 
 /// The values of a tool's shown fields as the dialog holds them. The one place that maps a
@@ -343,17 +362,31 @@ fn build<'b>(tool: &'static Tool, fields: &'b mut DialogFields) -> ParamDialog<'
 }
 
 /// What the tool acts on, as the line under the rows says it.
-fn target_line(app: &LoopcraftApp, tool: &Tool, params: &Map<String, Value>) -> String {
+fn target_line(app: &LoopcraftApp, tool: &Tool, params: &Map<String, Value>, on: Option<&Target>) -> String {
+    if let Some(on) = on {
+        return match on.indexes.len() {
+            1 => "On the note it was opened on".to_string(),
+            n => format!("On the {n} notes it was opened on"),
+        };
+    }
     let clips = params.get("clips").and_then(Value::as_array).map_or(1, Vec::len);
     match app.note_targets() {
         _ if on_clips(tool) && clips == 1 => "On the clip".to_string(),
         _ if on_clips(tool) => format!("On the {clips} selected clips"),
         Some(notes) if app.piano.selected.is_empty() && notes.len() == 1 => "On the note in the time selection".to_string(),
-        Some(notes) if app.piano.selected.is_empty() => format!("On the {} notes in the time selection", notes.len()),
+        Some(notes) if app.piano.selected.is_empty() => {
+            format!("On the {} notes in the time selection", notes.len())
+        }
         Some(notes) if notes.len() == 1 => "On the selected note".to_string(),
         Some(notes) => format!("On the {} selected notes", notes.len()),
         None => "On every note".to_string(),
     }
+}
+
+/// An edit may have put another note under a Properties target.
+pub(crate) fn close_properties(app: &mut LoopcraftApp) {
+    app.session.view.piano.dialog = None;
+    app.status = "Note properties closed: the notes it was opened on have changed or are gone".into();
 }
 
 /// The note tools' dialog, shown in the hub's workspace pass: the one tool `view.piano.dialog`
@@ -362,7 +395,20 @@ fn target_line(app: &LoopcraftApp, tool: &Tool, params: &Map<String, Value>) -> 
 /// outside (`open`, automation) is pushed into the form. Apply runs the tool's command; a command
 /// that refuses keeps the form open on the reason.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
+    if !app.piano.waiting_for_properties()
+        && app.session.view.piano.dialog.as_ref().and_then(|dialog| dialog.on.as_ref()).is_some_and(|on| on.live(&app.session.project).is_none())
+    {
+        close_properties(app);
+    }
     let wanted = app.session.view.piano.dialog.clone();
+    // A click or Delete queued with an Alt-click belongs to the grid the user
+    // saw. Keep its target in the view, but give the form focus only afterwards.
+    if app.session.view.piano_roll
+        && (app.piano.waiting_for_properties() || app.input_waits())
+        && wanted.as_ref().is_some_and(|dialog| matches!(dialog.tool.as_str(), PROPS | PROPS_MANY))
+    {
+        return;
+    }
     let wanted_tool = wanted.as_ref().and_then(|dialog| tool(&dialog.tool));
     if wanted.is_some() && wanted_tool.is_none() {
         app.session.view.piano.dialog = None;
@@ -373,7 +419,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
         // What a closed form left is no answer to anything.
         drop(app.dialogs.take_by_id::<HostedParamDialog>(id));
     }
-    let (Some(shown), Some(tool)) = (wanted, wanted_tool) else { return };
+    let (Some(shown), Some(tool)) = (wanted, wanted_tool) else {
+        return;
+    };
     let id = dialog_id((DIALOG_KEY, tool.id));
     // Close, Escape and the title's close action end the sitting; so does a closed Apply.
     if app.dialogs.take_by_id::<HostedParamDialog>(id).is_some() {
@@ -381,14 +429,17 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
         return;
     }
     if app.dialogs.get_mut_by_id::<HostedParamDialog>(id).is_none() {
-        let line = target_line(app, tool, &shown.params);
+        let line = target_line(app, tool, &shown.params, shown.on.as_ref());
         let mut form = HostedParamDialog::new(ui.ctx(), DIALOG_KEY, fields_of(tool, &shown.params), move |fields| build(tool, fields));
         form.set_notes(vec![line.into()]);
+        app.piano.keep_grid = shown.on.is_some() && app.session.view.piano_roll;
         app.dialogs.open(form.modeless().held_ok().instance(tool.id));
         return;
     }
-    let line = target_line(app, tool, &shown.params);
-    let Some(form) = app.dialogs.get_mut_by_id::<HostedParamDialog>(id) else { return };
+    let line = target_line(app, tool, &shown.params, shown.on.as_ref());
+    let Some(form) = app.dialogs.get_mut_by_id::<HostedParamDialog>(id) else {
+        return;
+    };
     let mut params = shown.params.clone();
     if form.take_edited().is_empty() {
         for (key, _, input) in tool.fields {
@@ -402,11 +453,18 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
     }
     form.set_notes(vec![line.into()]);
     let filed = form.take_ok().map(|ok| params_of(tool, &params, &ok.fields));
-    app.session.view.piano.dialog = Some(Dialog { params: params.clone(), ..shown });
+    if let Some(dialog) = &mut app.session.view.piano.dialog {
+        dialog.params = params;
+    }
     let Some(params) = filed else { return };
     // A command that refuses its parameters keeps the dialog open on the reason (in the status).
-    let done =
-        if on_clips(tool) { app.clip_command(tool.command, Value::Object(params)).is_some() } else { app.note_tool(tool.command, Value::Object(params)) };
+    let done = if on_clips(tool) {
+        app.clip_command(tool.command, Value::Object(params)).is_some()
+    } else if let Some(on) = &shown.on {
+        app.target_tool(on, tool.command, params)
+    } else {
+        app.note_tool(tool.command, Value::Object(params))
+    };
     let answer = if done { Ok(()) } else { Err(Label::from(app.status.clone())) };
     if let Some(form) = app.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
         form.answer_ok(answer);
@@ -444,5 +502,26 @@ mod tests {
             }
             rig.key("Escape");
         }
+    }
+    #[test]
+    fn the_strum_dialog_alternates_chords_past_a_lone_note_as_one_undo_step() {
+        let mut session = Session::default();
+        let source = [(0, 96, 60), (0, 96, 64), (0, 96, 67), (96, 48, 72), (192, 96, 60), (192, 96, 64), (192, 96, 67)];
+        for (start, len, key) in source {
+            session.execute("note.add", &json!({"start": start, "len": len, "key": key})).unwrap();
+        }
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let notes = |rig: &Rig| {
+            let s = &rig.app().session;
+            s.project.patterns[0].notes[&s.project.channels[s.channel].id].iter().map(|n| (n.start, n.len, n.key)).collect::<Vec<_>>()
+        };
+        super::open(rig.h.state_mut(), "strum", &json!({}));
+        rig.frames(2);
+        rig.click("piano.dialog.alternate");
+        rig.click("piano.dialog.go");
+        // The first triad up, the lone note where it was, the second triad down.
+        assert_eq!(notes(&rig), [(0, 96, 60), (6, 90, 64), (12, 84, 67), (96, 48, 72), (204, 84, 60), (198, 90, 64), (192, 96, 67)]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(notes(&rig), source, "one undo puts the attacks together again");
     }
 }

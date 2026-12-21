@@ -12,7 +12,7 @@ use craft::audio::ui::meter::{LevelMeter, MeterZones};
 use craft::behavior::{Axis, ColumnKey, ColumnWidth, DisplayOrder, ItemSource, SelectionChange};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
-use craft::ui::contract::overlay::{Dismiss, Outside};
+use craft::ui::contract::overlay::{Dismiss, Outside, OverlayFit, layer_room};
 use craft::ui::contract::{
     Bind, CollectionEvent, ColumnSpec, LeastWidth, Pad, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn,
 };
@@ -32,10 +32,8 @@ use serde_json::{Value, json};
 use crate::toolbar::WARN;
 use crate::{LoopcraftApp, in_use, mixer, plugin_picker, project_picker, scripts, widgets};
 
-/// Where the first tool window opens, from the workspace's top left corner, and how far each next
-/// one in [`Tool::ALL`] steps down and right.
+/// Where the first tool window opens, from the workspace's top left corner.
 const CASCADE_AT: egui::Vec2 = vec2(36.0, 36.0);
-const CASCADE_STEP: f32 = 30.0;
 /// The share of a read-out line its caption takes; the value has the rest.
 const CAPTION_SHARE: f32 = 0.56;
 
@@ -109,7 +107,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if !open {
             continue;
         }
-        let at = workspace.min + CASCADE_AT + vec2(CASCADE_STEP, CASCADE_STEP) * n as f32;
+        let step = craft::ui::runtime::env::Env::of(ui).tokens.size.control.md;
+        let at = workspace.min + CASCADE_AT + egui::Vec2::splat(step) * n as f32;
         let window = widgets::tool_window(&format!("tool.{}", tool.id()), tool.title(), &mut open).first_place(at, Align2::LEFT_TOP);
         // The script prompt takes the focus as the window opens; the other bodies ask for none.
         let window = if tool == Tool::Scripts { window.initial_focus(Initial::Field) } else { window };
@@ -383,18 +382,20 @@ fn overlay(app: &mut LoopcraftApp, ui: &mut Ui) {
     let Some(picker) = app.session.view.tools.picker else { return };
     let title = if picker == Picker::Plugin { "Plugin picker" } else { "Project picker" };
     let mut open = true;
-    // The plugin picker shades the whole window behind it (black at about 40%), as production's did.
-    let backdrop = if picker == Picker::Plugin { ModalBackdrop::Shade(102) } else { ModalBackdrop::default() };
+    // Keep the search field and the grid in place as matches come and go. The space
+    // around the panel stays available to dismiss it, including on a compact desktop.
+    let room = layer_room(ui.ctx()).size();
+    let panel = vec2((room.x - 80.0).clamp(320.0, 980.0), (room.y - 100.0).clamp(240.0, 560.0)).min(room);
     let mut shown = with_env(
         ui,
         |overrides| {
-            overrides.values.set(backdrop);
+            overrides.values.set(ModalBackdrop::Shade(150));
         },
         |ui| {
             Dialog::new(title)
                 .opened(Bind::bound(&mut open))
                 // The backdrop owns the press, even over a control like the File menu.
-                .overlay(|overlay| overlay.dismiss(Dismiss::new().outside(Outside::Absorb)))
+                .overlay(|overlay| overlay.fit(OverlayFit::Resizable).opening_size(panel).dismiss(Dismiss::new().outside(Outside::Absorb)))
                 .backdrop(Backdrop::Scrim)
                 .automation_key("picker.panel")
                 .show(ui, |ui, _| match picker {
@@ -610,7 +611,9 @@ pub(crate) mod tests {
 
         // Typing narrows the picker and plays nothing; a click on an instrument adds it and closes.
         rig.run("view.pluginPicker", json!({}));
+        let panel = rig.rect("picker.panel");
         rig.text("plu");
+        assert!(rig.rect("picker.panel").contains_rect(panel.shrink(1.0)), "filtering must not shrink the picker under the pointer");
         rig.key("Z");
         assert!(rig.app().held.is_empty(), "no note while the search box has the caret");
         assert_eq!(rig.keys("picker.plugin."), ["picker.plugin.pluck"]);

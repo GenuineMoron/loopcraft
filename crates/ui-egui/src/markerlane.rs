@@ -1,9 +1,11 @@
 //! The playlist's marker lane, under the ruler while the song has markers: each time marker a
-//! flag in the colour of what it does. Click a flag to jump there, drag it to move the marker (on
-//! the grid; Alt: off it), double-click to rename it, right-click for what it does to song
-//! playback (where a jump goes, and the line jumps wait for) or to delete it. Everything it does
-//! is a command (`transport.seek`, `marker.set`, `marker.remove`, `playlist.quantizeJumps`). A
-//! change of time signature is a flag of the tempo and signature lane while that shows.
+//! tab in the colour of what it does, with a line down the grid. Click a tab to jump there, drag
+//! it to move the marker (on the grid; Alt: off it), double-click it (or Ctrl+click its left edge)
+//! to select the time up to the next marker or the song end, right-click for what it does to song
+//! playback (where a jump goes, and the line jumps wait for), to rename it or to delete it.
+//! Everything it does is a command (`transport.seek`, `playlist.selectTime`, `marker.set`,
+//! `marker.remove`, `playlist.quantizeJumps`). A change of time signature is a flag of the tempo
+//! and signature lane while that shows.
 
 use craft::behavior::EditEvent;
 use craft::timeline::ui::{MarkerEdit, MarkerGestures, MarkerStrip};
@@ -22,7 +24,7 @@ use crate::grid;
 
 /// The keys of the marker menu's rows: `playlist.marker.menu.<item>`.
 const MENU: &str = "playlist.marker.menu";
-const HINT: &str = "Time marker: click to jump, drag to move (Alt: off the grid), double-click to rename, right-click for more";
+const HINT: &str = "Time marker. Click or press Enter to jump. Drag to move, holding Alt to move off the grid. Double-click, Ctrl+click the left edge or press Ctrl+Enter (Cmd+Enter on macOS) to select the section. Right-click to rename and more.";
 
 /// The markers the lane shows: all but the changes of signature while the tempo lane shows them.
 pub(crate) fn shown(project: &Project, tempo_lane: bool) -> Vec<usize> {
@@ -31,7 +33,7 @@ pub(crate) fn shown(project: &Project, tempo_lane: bool) -> Vec<usize> {
 
 /// Plain and sample flags share the signature lane's accent so their narrow tips stand out.
 pub(crate) fn accent(ui: &Ui) -> [u8; 3] {
-    let color = egui::Color32::from(craft::theme::Srgba::from(Env::of(ui).tokens.color.accent.solid));
+    let color = egui::Color32::from(craft::theme::Srgba::from(Env::of(ui).tokens.color.accent.indicator));
     [color.r(), color.g(), color.b()]
 }
 
@@ -68,19 +70,33 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, marks
             })
         })
         .collect();
-    let out = MarkerStrip::new("Markers", &markers).gestures(MarkerGestures::Point).marker_keys("playlist").snap(targets).tooltip(HINT).show(ui);
+    let out = MarkerStrip::new("Markers", &markers)
+        .gestures(MarkerGestures::Point)
+        .tab_stops()
+        .enter_seeks()
+        .marker_keys("playlist")
+        .snap(targets)
+        .tooltip(HINT)
+        .show(ui);
     let at = |id: MarkerId| usize::try_from(id.0).ok().and_then(|i| Some((i, project.markers.get(i)?)));
     for edit in &out.edits {
         match edit {
             MarkerEdit::Pressed(id) => {
-                if let Some((_, marker)) = at(*id) {
-                    app.exec("transport.seek", json!({"tick": marker.tick}));
+                if let Some((i, marker)) = at(*id) {
+                    let edge = craft::timeline::ui::time_axis(&Env::of(ui).view()).is_some_and(|axis| {
+                        let x = axis.x_of(grid::tick(marker.tick as f32), out.response.rect.left());
+                        ui.input(|input| input.modifiers.command && input.pointer.interact_pos().is_some_and(|at| at.x < x))
+                    });
+                    if edge {
+                        app.exec("playlist.selectTime", json!({"marker":i}));
+                    } else {
+                        app.exec("transport.seek", json!({"tick": marker.tick}));
+                    }
                 }
             }
             MarkerEdit::Open(id) => {
-                if let Some((i, marker)) = at(*id) {
-                    let title = if marker.kind == MarkerKind::Signature { "Time signature" } else { "Rename marker" };
-                    app.ask(title, &marker.name, "marker.set", json!({"marker": i}));
+                if let Some((i, _)) = at(*id) {
+                    app.exec("playlist.selectTime", json!({"marker":i}));
                 }
             }
             MarkerEdit::Delete(id) => {
@@ -113,7 +129,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, marks
 /// for a jump, the marker it goes to (`….jump.<marker>`, `….jump.start`), and the line every
 /// jump waits for (`….quantize.<line>`).
 fn menu(app: &mut LoopcraftApp, ui: &mut Ui, opener: &egui::Response, project: &Project, i: usize) {
-    let Some(marker) = project.markers.get(i) else { return };
+    let Some(marker) = project.markers.get(i) else {
+        return;
+    };
     Menu::context("Marker", opener).show(ui, |ui, _| {
         for (kind, label) in MarkerKind::ACTIONS {
             let id = json!(kind).as_str().unwrap_or_default().to_string();
@@ -147,8 +165,38 @@ fn menu(app: &mut LoopcraftApp, ui: &mut Ui, opener: &egui::Response, project: &
             }
         });
         Divider::horizontal().show(ui);
+        let (item, title) = if marker.kind == MarkerKind::Signature { ("Time signature…", "Time signature") } else { ("Rename…", "Rename marker") };
+        if MenuItem::new(item).automation_key(format!("{MENU}.rename")).show(ui).ran {
+            app.ask(title, &marker.name, "marker.set", json!({"marker":i}));
+        }
         if MenuItem::new("Delete").automation_key(format!("{MENU}.delete")).show(ui).ran {
             app.exec("marker.remove", json!({"marker": i}));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rig::Rig;
+
+    #[test]
+    fn a_focused_marker_selects_its_section_from_the_keyboard() {
+        const BAR: u32 = 384;
+        let mut rig = Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.run("playlist.addClip", json!({"track": 0, "start": 0, "len": 8 * BAR}));
+        for (bar, name) in [(0, "Intro"), (2, "Verse"), (6, "Outro")] {
+            rig.run("marker.add", json!({"tick": bar * BAR, "name": name}));
+        }
+        rig.run("transport.mode", json!({"mode": "song"}));
+        rig.send("ui.focus", json!({"id":"playlist.marker.0"}));
+        assert_eq!(rig.focused().as_deref(), Some("playlist.marker.0"));
+        rig.key("Tab");
+        assert_eq!(rig.focused().as_deref(), Some("playlist.marker.1"));
+        rig.send("ui.key", json!({"key": "Enter", "ctrl": true}));
+        assert_eq!(rig.app().session.view.arrange.time, Some((2 * BAR, 6 * BAR)));
+        assert_eq!(rig.app().transport.tick, 0.0);
+        rig.key("Enter");
+        assert_eq!(rig.app().transport.tick, f64::from(2 * BAR));
+    }
 }

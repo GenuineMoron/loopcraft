@@ -12,10 +12,10 @@ use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
 use egui::Ui;
 use loopcraft_engine::autoedit::Tool;
-use loopcraft_project::{AutoPoint, AutomationClip, CurveMode, Project, STEP};
+use loopcraft_project::{AutoPoint, AutomationClip, CurveMode, MAX_POINTS, Project, STEP};
 use serde_json::{Value, json};
 
-use crate::autoedit::{PENCIL_BURST, PENCIL_STEP};
+use crate::autoedit::{PENCIL_STEP, pencil};
 use crate::{LoopcraftApp, gesture, grid};
 
 /// The ticks between two samples of a curve's trace, and the most samples one stretch is drawn with.
@@ -70,7 +70,9 @@ impl Line {
     /// Extend the editor preview to the right edge. Only the drawn level holds after the last
     /// point. The LFO continues in clip time, including when a placement runs past that point.
     pub(crate) fn held_to(mut self, end: Tick, auto: &AutomationClip, tempo: f32) -> Line {
-        let Some(&(at, level)) = self.trace.last() else { return self };
+        let Some(&(at, level)) = self.trace.last() else {
+            return self;
+        };
         if at >= end {
             return self;
         }
@@ -93,7 +95,9 @@ impl Line {
 /// (a playlist clip's start less its offset; zero in the editor): an empty line for a clip that is gone.
 pub(crate) fn line(project: &Project, automation: usize, key: &str, origin: Tick) -> Line {
     let mut line = Line { points: Vec::new(), keys: Vec::new(), trace: Vec::new(), heard: None, bends: Vec::new(), key: key.to_owned() };
-    let Some(auto) = project.automation.get(automation) else { return line };
+    let Some(auto) = project.automation.get(automation) else {
+        return line;
+    };
     line.points = auto.points.iter().map(|point| (grid::tick(point.tick as f32) + origin, point.value)).collect();
     line.keys = line.points.iter().map(|&(at, position)| ValueKey::new(at, position)).collect();
     let (trace, heard) = sampled(auto, project.tempo, origin);
@@ -130,7 +134,9 @@ fn sampled(auto: &AutomationClip, tempo: f32, origin: Tick) -> (Vec<(Tick, f32)>
         heard.push((at, auto.lfo.apply(level, tick, tempo)));
     };
     for pair in auto.points.windows(2) {
-        let (Some(a), Some(b)) = (pair.first(), pair.get(1)) else { continue };
+        let (Some(a), Some(b)) = (pair.first(), pair.get(1)) else {
+            continue;
+        };
         let span = b.tick.saturating_sub(a.tick) as f32;
         let samples = sample_count(span);
         // The stretch's end is the next stretch's start: it is sampled there, or as the last point below.
@@ -212,7 +218,9 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
         ValueLineEdit::MoveKey { to, position, index, .. } => match host {
             // The point held goes under the pointer and the rest of the selection with it.
             LineHost::Editor { tool: Tool::Select, selected } if !(app.session.view.automation.slide && selected.len() == 1) => {
-                let Some(point) = selected.get(*index).and_then(|i| points.get(*i)) else { return };
+                let Some(point) = selected.get(*index).and_then(|i| points.get(*i)) else {
+                    return;
+                };
                 let (dtick, dvalue) = (i64::from(at(*to)) - i64::from(point.tick), position - point.value);
                 if (dtick, dvalue) != (0, 0.0) {
                     app.exec("automation.movePoints", merged(json!({"automation": automation, "dtick": dtick, "dvalue": dvalue}), &drag));
@@ -220,7 +228,9 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
             }
             // With Slide on, a lone point held moves as one point does, and automation.point takes the later ones along.
             LineHost::Editor { tool: Tool::Select, selected } => {
-                let Some(&point) = selected.get(*index) else { return };
+                let Some(&point) = selected.get(*index) else {
+                    return;
+                };
                 app.exec("automation.point", merged(json!({"automation": automation, "index": point, "tick": at(*to), "value": position}), &drag));
             }
             _ => {
@@ -229,7 +239,9 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
             }
         },
         ValueLineEdit::Bend { segment, position, .. } => {
-            let (Some(a), Some(b)) = (points.get(*segment), points.get(segment + 1)) else { return };
+            let (Some(a), Some(b)) = (points.get(*segment), points.get(segment + 1)) else {
+                return;
+            };
             let rise = b.value - a.value;
             // The tension that puts the middle of the stretch where the pointer is.
             let mid = if rise.abs() > 1e-3 { (position - a.value) / rise } else { 0.5 + (a.value - position) * SLIDER };
@@ -272,13 +284,25 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
                     // the stroke's first stretch arrives with its second, and writing a stretch again changes nothing.
                     let from = placed.len().saturating_sub(3);
                     let tail = placed.get(from..).unwrap_or_default();
-                    let mut written = Vec::new();
-                    match tail {
-                        [only] => written.push(vec![[f64::from(only.0), f64::from(only.1)]]),
-                        _ => written.extend(tail.windows(2).filter_map(|pair| Some(pencil(*pair.first()?, *pair.get(1)?, grid)))),
-                    }
-                    for points in written {
-                        app.exec("automation.draw", merged(json!({"automation": automation, "points": points}), &drag));
+                    let step = if grid > 1 { grid } else { PENCIL_STEP };
+                    let mut prev = None;
+                    for (index, &to) in tail.iter().enumerate() {
+                        let from = prev.unwrap_or(to);
+                        prev = Some(to);
+                        if tail.len() > 1 && index == 0 {
+                            continue;
+                        }
+                        let Some(curve) = app.session.project.automation.get(automation) else {
+                            break;
+                        };
+                        let (written, _, short) = pencil(from, to, step, |a, b| room(&curve.points, a, b));
+                        if !written.is_empty() {
+                            app.exec("automation.draw", merged(json!({"automation": automation, "points": written}), &drag));
+                        }
+                        if short {
+                            full(app);
+                            break;
+                        }
                     }
                 }
             }
@@ -287,26 +311,67 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
     }
 }
 
-/// The points the pencil writes from `from` to `to` (tick, level): one on every grid line it passes (every
-/// `PENCIL_STEP` with snap off, at most `PENCIL_BURST`), along a straight line, and its two ends. From 100 to 400 on a
-/// grid of 96 that is 192, 288 and 384, then 100 and 400.
-fn pencil(from: (u32, f32), to: (u32, f32), grid: u32) -> Vec<[f64; 2]> {
-    let ((start, was), (tick, level)) = (from, to);
-    let step = if grid > 1 { grid } else { PENCIL_STEP };
-    let (lo, hi) = (start.min(tick), start.max(tick));
-    let passed = (lo / step + 1..hi.div_ceil(step)).take(PENCIL_BURST as usize).map(|n| n * step);
-    let along = |on: u32| was + (level - was) * (on as f32 - start as f32) / (tick as f32 - start as f32);
-    let mut points: Vec<[f64; 2]> = passed.map(|on| [f64::from(on), f64::from(along(on))]).collect();
-    points.extend((start != tick).then_some([f64::from(start), f64::from(was)]));
-    points.push([f64::from(tick), f64::from(level)]);
-    points
+/// The grid lines `step` ticks apart: the one at or before a tick, and the one after it.
+pub fn every(step: u32) -> impl Fn(u32) -> (u32, u32) {
+    let step = step.max(1);
+    move |tick| {
+        let at = tick - tick % step;
+        (at, at.saturating_add(step))
+    }
+}
+
+/// The grid lines a stroke of the pencil crosses going from `from` to `to` (each a tick and a
+/// level), in the order it meets them: past `from`, as far as `to` and that one too, each with the
+/// level the straight line between them has there. `lines(tick)` is the grid line at or before a
+/// tick and the one after it. No more than a curve holds: a stroke past that could not be kept.
+pub fn crossings(from: (f32, f32), to: (f32, f32), lines: impl Fn(u32) -> (u32, u32)) -> Vec<(u32, f32)> {
+    let ((a, was), (b, now)) = (from, to);
+    let mut crossed = Vec::new();
+    if b > a {
+        let mut line = lines(a as u32).1;
+        while line as f32 <= b && crossed.len() < MAX_POINTS {
+            crossed.push(line);
+            let next = lines(line).1;
+            if next <= line {
+                break;
+            }
+            line = next;
+        }
+    } else {
+        let mut at = a.ceil() as u32;
+        while at > 0 && crossed.len() < MAX_POINTS {
+            let line = lines(at - 1).0;
+            if (line as f32) < b {
+                break;
+            }
+            crossed.push(line);
+            at = line;
+        }
+    }
+    // (With no way gone there is no line crossed, and nothing to divide by.)
+    crossed.into_iter().map(|line| (line, was + (now - was) * (line as f32 - a) / (b - a))).collect()
+}
+
+/// How many points a stroke may write over `from..=to` of a curve: what a curve holds, less the
+/// points it keeps outside that stretch.
+pub fn room(points: &[AutoPoint], from: u32, to: u32) -> usize {
+    let (from, to) = (from.min(to), from.max(to));
+    let kept = points.partition_point(|pt| pt.tick < from) + points.len().saturating_sub(points.partition_point(|pt| pt.tick <= to));
+    MAX_POINTS.saturating_sub(kept)
+}
+
+/// Says that a stroke stopped where the curve ran out of room: what it wrote up to there stays.
+pub fn full(app: &mut LoopcraftApp) {
+    app.status = format!("The curve is full: an automation clip holds at most {MAX_POINTS} points, and the stroke stops there");
 }
 
 /// The right-click menu of point `index`: the shape of the stretch after it, its level typed in or copied and
 /// pasted, and Delete. Its entries are `<menu>.<item>` for agents.
 pub fn point_menu(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, automation: usize, index: usize) {
     let project = app.session.project.clone();
-    let Some((auto, point)) = project.automation.get(automation).and_then(|auto| Some((auto, *auto.points.get(index)?))) else { return };
+    let Some((auto, point)) = project.automation.get(automation).and_then(|auto| Some((auto, *auto.points.get(index)?))) else {
+        return;
+    };
     let at = json!({"automation": automation, "index": index});
     let with = |key: &str, value: Value| {
         let mut params = at.clone();

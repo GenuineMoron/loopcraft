@@ -303,13 +303,19 @@ pub fn register() {
     register_app_icons(&ICONS);
 }
 
-/// The working point in the glyph's 24-unit box is the pencil tip, the middle of the brush's
-/// bristle edge or the centre of the mark. Select uses the system crosshair.
+/// Pencil tip in the Draw SVG's 24-unit view box.
+const PENCIL_TIP: Vec2 = Vec2::new(2.4, 21.6);
+/// Brush hotspot along the bristle edge in the Paint SVG's 24-unit view box.
+const BRUSH_EDGE: Vec2 = Vec2::new(5.16, 18.84);
+/// Centre of the shared 24-unit view box for the other painted tool cursors.
+const GLYPH_CENTRE: Vec2 = Vec2::new(12.0, 12.0);
+
+/// The working point of the tool glyph. Select uses the system crosshair.
 pub fn tool_cursor(tool: Tool) -> Cursor {
     let hotspot = match tool {
-        Tool::Draw => Vec2::new(2.4, 21.6),
-        Tool::Paint => Vec2::new(5.16, 18.84),
-        Tool::Delete | Tool::Mute | Tool::Slice => Vec2::splat(12.0),
+        Tool::Draw => PENCIL_TIP,
+        Tool::Paint => BRUSH_EDGE,
+        Tool::Delete | Tool::Mute | Tool::Slice => GLYPH_CENTRE,
         Tool::Select => return CursorIcon::Crosshair.into(),
     };
     PaintedCursor::tool(tool_icon(tool).id(), hotspot, None).into()

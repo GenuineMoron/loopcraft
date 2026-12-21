@@ -89,6 +89,18 @@ pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.exec("playlist.tempoLane", json!({"clips": selected}));
         }
 
+        if ToggleButton::new("Step drawing", Bind::given(app.session.view.arrange.step_draw))
+            .painted("Step")
+            .variant(Variant::GHOST)
+            .tooltip("Step drawing on automation clips. Hold Shift to keep the previous level until each crossing")
+            .automation_key("playlist.stepDraw")
+            .show(ui)
+            .events
+            .committed()
+            .is_some()
+        {
+            app.exec("playlist.stepDraw", json!({}));
+        }
         arrangements(app, ui, &project);
 
         // The playlist's own snap, or Main: the toolbar's.
@@ -111,6 +123,13 @@ fn arrangements(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
         .show(ui);
     let (current, count) = (project.arrangement, project.arrangements.len());
     Menu::new("Arrangements").rows_key(Some(KEY.into())).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+        Menu::submenu_row_keyed(ui, "Layer arrangement", format!("{KEY}.layer"), count > 1, None, |ui, _| {
+            for (n, arrangement) in project.arrangements.iter().enumerate() {
+                if MenuItem::new(arrangement.name.clone()).enabled(n != current).automation_key(format!("{KEY}.layer.{n}")).show(ui).ran {
+                    app.exec("arrangement.layer", json!({"arrangement":n}));
+                }
+            }
+        });
         for (n, arrangement) in project.arrangements.iter().enumerate() {
             if MenuItem::new(arrangement.name.clone()).radio_mark(n == current).automation_key(format!("{KEY}.{n}")).show(ui).ran {
                 app.exec("arrangement.select", json!({"arrangement": n}));

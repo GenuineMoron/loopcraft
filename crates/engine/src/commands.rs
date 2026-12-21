@@ -77,7 +77,7 @@ pub const CORE: &[Command] = &[
     )),
     no_history(cmd("file.open", "Open…", "File/Open…", "Ctrl+O", "path", file_open)),
     cmd("file.save", "Save", "File/Save", "Ctrl+S", "path?", file_save),
-    cmd("file.saveAs", "Save as…", "File/Save as…", "Ctrl+Shift+S", "path", file_save),
+    cmd("file.saveAs", "Save as…", "File/Save as…", "Ctrl+Shift+S", "path", file_save_as),
     cmd("file.export", "WAV file…", "File/Export/WAV file…", "Ctrl+R", EXPORT_PARAMS, |s, p| export(s, p, Format::Wav, Split::Single)),
     cmd("file.saveNewVersion", "Save new version", "File/Save new version", "Ctrl+Alt+S", "", file_save_new_version),
     no_history(cmd("file.revert", "Revert to saved", "File/Revert to saved", "", "", file_revert)),
@@ -116,14 +116,47 @@ pub const CORE: &[Command] = &[
         s.with_renderer(|r| r.seek(r.pos_ticks()));
         Ok(Value::Null)
     }),
-    cmd("options.metronome", "Metronome", "Options/Metronome", "Ctrl+M", "on? (toggles when omitted)", |s, p| {
-        s.metronome = flag(p, "on").unwrap_or(!s.metronome);
-        Ok(json!({"on": s.metronome}))
+    cmd(
+        "options.metronome",
+        "Metronome",
+        "Options/Metronome",
+        "Ctrl+M",
+        "on? (toggles when neither it nor sound is given), sound? (beep|wood|cowbell|tick: what it and the count-in click with)",
+        |s, p| {
+            let sound = p.get("sound");
+            let mut result = json!({});
+            if let Some(sound) = sound {
+                let saved = prefs::set(s, &json!({"metronome_sound": sound}))?;
+                if let Some(warning) = saved.get("warning") {
+                    result["warning"] = warning.clone();
+                }
+            }
+            s.metronome = flag(p, "on").unwrap_or(if sound.is_some() { s.metronome } else { !s.metronome });
+            result["on"] = json!(s.metronome);
+            result["sound"] = json!(prefs::with(|p| p.metronome_sound));
+            Ok(result)
+        },
+    ),
+    cmd("transport.halfSpeed", "Half speed", "", "", "on? (toggles when omitted)", |s, p| {
+        s.half_speed = flag(p, "on").unwrap_or(!s.half_speed);
+        Ok(json!({"on": s.half_speed, "active": s.half_speed_active(), "suspended": s.half_speed_suspended()}))
     }),
     cmd("options.typingKeyboard", "Typing keyboard to piano", "Options/Typing keyboard to piano", "Ctrl+T", "on? (toggles when omitted)", |s, p| {
         s.typing_keyboard = flag(p, "on").unwrap_or(!s.typing_keyboard);
         Ok(json!({"on": s.typing_keyboard}))
     }),
+    cmd(
+        "options.playCutNotes",
+        "Play cut-off notes in clips",
+        "Options/Play cut-off notes in clips",
+        "",
+        "on? (toggles when omitted): a pattern clip that starts inside a note plays what is left of it",
+        |s, p| {
+            let on = flag(p, "on").unwrap_or(!s.project.play_cut_notes);
+            s.edit().play_cut_notes = on;
+            Ok(json!({"on": on}))
+        },
+    ),
     cmd("transport.swing", "Set swing", "", "", "amount (0–1)", |s, p| {
         s.edit().swing = (need(p, "amount")? as f32).clamp(0.0, 1.0);
         Ok(json!({"amount": s.project.swing}))
@@ -151,8 +184,15 @@ pub const CORE: &[Command] = &[
     cmd("channel.sample", "Load sample", "", "", "channel?, path (a Drum Pads kit takes it on its first free pad, as pads.load does)", channel_sample),
     cmd("channel.select", "Select channel", "", "", "channel", channel_select),
     cmd("channel.step", "Toggle step", "", "", "channel?, pattern?, step, on? (toggles when omitted)", channel_step),
-    cmd("channel.noteOn", "Preview note on", "", "", "channel?, key? (60), vel? (0.8)", |s, p| preview(s, p, true)),
-    cmd("channel.noteOff", "Preview note off", "", "", "channel?, key? (60)", |s, p| preview(s, p, false)),
+    cmd(
+        "channel.noteOn",
+        "Preview note on",
+        "",
+        "",
+        "channel?, key? (60), vel? (0.8), hold? (0–255: what channel.noteOff lets it go by; the key when omitted)",
+        |s, p| preview(s, p, true),
+    ),
+    cmd("channel.noteOff", "Preview note off", "", "", "channel?, key? (60), hold? (as channel.noteOn was given)", |s, p| preview(s, p, false)),
     cmd("channel.bend", "Bend the pitch", "", "", "channel?, amount (-1–1: down or up the channel's bend range; 0 is the middle)", |s, p| {
         let (ch, amount) = (index(p, "channel", s.channel)?, num(p, "amount").unwrap_or(0.0) as f32);
         s.with_renderer(|r| r.bend(ch, amount));
@@ -164,8 +204,11 @@ pub const CORE: &[Command] = &[
         s.with_renderer(|r| r.press(ch, key, amount));
         Ok(Value::Null)
     }),
-    cmd("pattern.add", "New pattern", "Patterns/New pattern", "F4", "name?", pattern_add),
-    cmd("pattern.firstEmpty", "Find first empty", "Patterns/Find first empty", "Shift+F4", "", pattern_first_empty),
+    cmd("pattern.add", "New pattern", "Patterns/New pattern", "", "name?", pattern_add),
+    cmd("pattern.firstEmpty", "Find first empty", "Patterns/Find first empty", "Shift+F4", "", |s, p| pattern_empty(s, p, false)),
+    // The app asks for a name after this one; the no-naming variant only selects.
+    cmd("pattern.nextEmpty", "Find next empty", "Patterns/Find next empty", "F4", "", |s, p| pattern_empty(s, p, true)),
+    cmd("pattern.nextEmptyNoName", "Find next empty (no naming)", "Patterns/Find next empty (no naming)", "Ctrl+F4", "", |s, p| pattern_empty(s, p, true)),
     cmd("pattern.insert", "Insert one", "Patterns/Insert one", "", "pattern?", pattern_insert),
     cmd("pattern.moveUp", "Move up", "Patterns/Move up", "", "pattern?", |s, p| pattern_move(s, p, true)),
     cmd("pattern.moveDown", "Move down", "Patterns/Move down", "", "pattern?", |s, p| pattern_move(s, p, false)),
@@ -203,6 +246,7 @@ pub const CORE: &[Command] = &[
         note_edit,
     )),
     cmd("note.removeMany", "Delete notes", "", "", "channel?, pattern?, indexes? (all when omitted)", note_remove_many),
+    cmd("note.stacked", "Find stacked duplicates", "", "", "channel?, pattern?", note_stacked),
     cmd("note.duplicate", "Duplicate notes", "", "Ctrl+D", "channel?, pattern?, indexes?, offset? (ticks; the notes' own span when omitted)", note_duplicate),
     cmd("edit.copy", "Copy", "Edit/Copy", "Ctrl+C", "channel?, pattern?, indexes?", |s, p| copy_notes(s, p, false)),
     cmd("edit.cut", "Cut", "Edit/Cut", "Ctrl+X", "channel?, pattern?, indexes?", |s, p| copy_notes(s, p, true)),
@@ -222,7 +266,7 @@ pub const CORE: &[Command] = &[
         "Change clip",
         "",
         "",
-        "clip, track?, start?, len?, offset?, muted?; or clips (indexes) and dlen (ticks, the change of length), least? (ticks, the shortest a shortening leaves)",
+        "clip, track?, start?, len?, offset?, muted?, pattern?, preserveTrim? (keep offset and length instead of using the full replacement pattern); or clips (indexes) and dlen (ticks, the change of length), least? (ticks, the shortest a shortening leaves)",
         playlist_set_clip,
     ),
     cmd("playlist.removeClip", "Delete clip", "", "", "clip", playlist_remove_clip),
@@ -248,7 +292,7 @@ pub const CORE: &[Command] = &[
         "New automation clip",
         "",
         "",
-        "target ({type: channel-volume|channel-pan|channel-param|insert-volume|insert-pan|effect-mix|effect-param|channel-plugin-param|effect-plugin-param|tempo, channel (id) | insert, slot?, param? (index), id? (an installed plugin's parameter id)}; tempo spans 10–522 BPM; a stretched audio clip under it follows the curve), name?, points? ([[tick, value 0–1], …]; else flat, a new target at its present value), place? (also put it on the first free playlist track)",
+        "target ({type: channel-volume|channel-pan|channel-param|insert-volume|insert-pan|effect-mix|effect-param|channel-plugin-param|effect-plugin-param|tempo, channel (id) | insert, slot?, param? (index), id? (an installed plugin's parameter id)}; tempo spans 10–522 BPM; a stretched audio clip under it follows the curve), name?, points? ([[tick, value 0–1], …]; else flat, a new target at its present value), place? (also put it in the playlist on a track picked as record.import picks one: the first unlocked track that plays (neither it nor its track group muted; a soloed track plays even when its group is muted) with no clips first)",
         automation_add,
     ),
     cmd("automation.points", "Set automation points", "", "", "automation, points ([[tick, value 0–1], …])", automation_points),
@@ -268,10 +312,17 @@ pub const CORE: &[Command] = &[
         "Mixer track settings",
         "",
         "",
-        "insert?, name?, volume? (0–2, 1 = 0 dB), pan?, invert? (reverse polarity), width? (stereo width 0–2: 0 = mono, 1 = as it comes), muted?, solo?, color?",
+        "insert?, inserts? (more tracks set alike, as one step), name?, volume? (0–2, 1 = 0 dB), pan?, invert? (reverse polarity), width? (stereo width 0–2: 0 = mono, 1 = as it comes), muted?, solo?, color?",
         mixer_set,
     ),
-    cmd("mixer.select", "Select mixer track", "", "", "insert", mixer_select),
+    cmd(
+        "mixer.select",
+        "Select mixer track",
+        "",
+        "",
+        "insert, inserts? (tracks selected with it, whose faders move together; selecting one alone ends that)",
+        mixer_select,
+    ),
     cmd("mixer.addEffect", "Add effect", "", "", "insert?, kind (plugin id)", mixer_add_effect),
     cmd("mixer.removeEffect", "Remove effect", "", "", "insert?, slot", mixer_remove_effect),
     cmd(
@@ -334,12 +385,25 @@ pub(crate) fn whole(v: &Value) -> Option<usize> {
     v.as_u64().and_then(|n| usize::try_from(n).ok())
 }
 
+/// [`whole`], also taking a whole number written with a fraction part (`0.0`), as clients send.
+fn whole_valued(v: &Value) -> Option<usize> {
+    let float = || v.as_f64().filter(|n| *n >= 0.0 && n.fract() == 0.0 && *n < u64::MAX as f64).and_then(|n| usize::try_from(n as u64).ok());
+    whole(v).or_else(float)
+}
+
 /// An index parameter; the selection when omitted.
 pub(crate) fn index(p: &Value, key: &str, default: usize) -> Result<usize> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(v) => whole(v).ok_or_else(|| Error::BadParam(format!("'{key}' must be a non-negative integer"))),
     }
+}
+
+/// A required index parameter: a whole number of zero or more (`1.0` too). A negative or
+/// fractional one names nothing, rather than the first or a nearby item.
+pub(crate) fn need_index(p: &Value, key: &str) -> Result<usize> {
+    let v = p.get(key).filter(|v| !v.is_null()).ok_or_else(|| Error::BadParam(format!("'{key}' (number) is required")))?;
+    whole_valued(v).ok_or_else(|| Error::BadParam(format!("'{key}' must be a non-negative integer")))
 }
 
 /// A signed change (in ticks, keys, tracks or steps); nothing when omitted. Held to what a tick
@@ -451,26 +515,41 @@ fn file_open(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"warnings": warnings}))
 }
 
+/// Never falls back to the open project's own file, as [`file_save`] does without a path.
+fn file_save_as(s: &mut Session, p: &Value) -> Result<Value> {
+    path_of(p)?;
+    file_save(s, p)
+}
+
 fn file_save(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut path = text(p, "path")
-        .map(str::to_string)
-        .or_else(|| s.path.clone())
-        .ok_or_else(|| Error::BadParam("'path' is required for a project that was never saved".into()))?;
+    let mut path = match p.get("path") {
+        None | Some(Value::Null) => s.path.clone().ok_or_else(|| Error::BadParam("'path' is required for a project that was never saved".into()))?,
+        // A path that is given but is none is an error, not a save in place.
+        Some(_) => path_of(p)?.to_string(),
+    };
     if std::path::Path::new(&path).extension().is_none() {
         path = format!("{path}.{PROJECT_EXTENSION}");
     }
-    crate::hosting::store_states(s);
-    let json = serde_json::to_vec_pretty(&*s.project).map_err(|e| Error::Io(e.to_string()))?;
+    let json = project_bytes(s)?;
     // The file this save replaces is kept as a backup first.
-    let mut out = crate::workspace::back_up(&path);
+    let out = crate::workspace::back_up(&path);
     // Atomic: a failed save never truncates the previous file.
     craft_atomic::atomic_write(std::path::Path::new(&path), &json).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    Ok(finish_save(s, path, out))
+}
+
+fn project_bytes(s: &mut Session) -> Result<Vec<u8>> {
+    crate::hosting::store_states(s);
+    serde_json::to_vec_pretty(&*s.project).map_err(|e| Error::Io(e.to_string()))
+}
+
+fn finish_save(s: &mut Session, path: String, mut out: Value) -> Value {
     s.path = Some(path.clone());
     s.dirty = false;
     s.clear_autosave();
     prefs::remember(s, &path);
     out["path"] = json!(path);
-    Ok(out)
+    out
 }
 
 fn file_import_sample(s: &mut Session, p: &Value) -> Result<Value> {
@@ -492,11 +571,17 @@ fn transport(s: &mut Session, play: Option<bool>) -> Result<Value> {
         }
         r.playing
     });
+    if !playing && s.record.disarm_on_stop {
+        s.live.armed = false;
+        // A record marker passed before this Stop must not arm Record again on the next frame.
+        s.with_renderer(|r| r.take_record());
+    }
     Ok(json!({"playing": playing}))
 }
 
 fn transport_seek(s: &mut Session, p: &Value) -> Result<Value> {
     let tick = need(p, "tick")?.clamp(0.0, f64::from(MAX_TICK));
+    s.live.start = tick;
     s.with_renderer(|r| r.jump(tick));
     Ok(Value::Null)
 }
@@ -513,7 +598,8 @@ fn transport_mode(s: &mut Session, p: &Value) -> Result<Value> {
         None => !s.song_mode,
         Some(m) => return Err(Error::BadParam(format!("mode '{m}' is not song or pattern"))),
     };
-    // The playhead means something else in the other mode.
+    // The playhead, and the start it remembers, mean something else in the other mode.
+    s.live.start = 0.0;
     s.with_renderer(|r| r.seek(0.0));
     Ok(json!({"mode": if s.song_mode { "song" } else { "pattern" }}))
 }
@@ -709,7 +795,8 @@ fn preview(s: &mut Session, p: &Value, on: bool) -> Result<Value> {
     let ch = index(p, "channel", s.channel)?;
     let key = num(p, "key").unwrap_or(f64::from(ROOT_KEY)).clamp(0.0, 127.0) as u8;
     let vel = num(p, "vel").unwrap_or(0.8) as f32;
-    s.with_renderer(|r| if on { r.note_on(ch, key, vel) } else { r.note_off(ch, key) });
+    let hold = num(p, "hold").map_or(key, |hold| hold.clamp(0.0, 255.0) as u8);
+    s.with_renderer(|r| if on { r.hold_note(ch, key, vel, hold) } else { r.note_off(ch, hold) });
     Ok(Value::Null)
 }
 
@@ -805,7 +892,7 @@ fn note_add(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn note_at<'a>(s: &'a mut Session, p: &Value) -> Result<(&'a mut Vec<Note>, usize)> {
-    let i = need(p, "index")? as usize;
+    let i = need_index(p, "index")?;
     let notes = notes_mut(s, p)?;
     if i < notes.len() { Ok((notes, i)) } else { Err(missing("note", i)) }
 }
@@ -842,11 +929,15 @@ pub(crate) fn fits_track(project: &Project, track: usize, source: &ClipSource) -
     Ok(())
 }
 
-/// The track a clip that names none goes on: the first that is not locked and holds nothing, else
-/// the first that is not locked (with every track locked the first, and [`fits_track`] says no).
+/// The track a clip that names none goes on: the first that is not locked, plays (is not muted)
+/// and holds nothing, else the first that is not locked and plays, else the first that is not
+/// locked and holds nothing, else the first that is not locked (with every track locked the
+/// first, and [`fits_track`] says no).
 pub(crate) fn free_track(project: &Project) -> usize {
     let open = || (0..project.tracks.len()).filter(|t| !project.tracks.get(*t).is_some_and(|track| track.locked));
-    open().find(|t| !project.clips.iter().any(|c| c.track == *t)).or_else(|| open().next()).unwrap_or(0)
+    let heard = || open().filter(|t| project.track_audible(*t));
+    let empty = |t: &usize| !project.clips.iter().any(|c| c.track == *t);
+    heard().find(empty).or_else(|| heard().next()).or_else(|| open().find(empty)).or_else(|| open().next()).unwrap_or(0)
 }
 
 fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
@@ -886,7 +977,7 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
 fn drag_start<'a>(s: &'a Session, command: &str, p: &Value) -> &'a std::sync::Arc<Project> {
     if let Some(key) = text(p, "drag")
         && s.last_drag.as_deref().and_then(|d| d.split_once(':')) == Some((command, key))
-        && let Some((start, _)) = s.undo.last()
+        && let Some((start, ..)) = s.undo.last()
     {
         return start;
     }
@@ -897,24 +988,39 @@ fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("clips").is_some() {
         return set_clip_lengths(s, p);
     }
-    let i = need(p, "clip")? as usize;
-    let tracks = s.project.tracks.len();
-    let to = p.get("track").map(|_| index(p, "track", 0)).transpose()?;
-    if let (Some(t), Some(clip)) = (to, s.project.clips.get(i)) {
-        if t >= tracks {
-            return Err(missing("track", t));
+    let i = p.get("clip").and_then(whole_valued).ok_or_else(|| Error::BadParam("'clip' must be a non-negative integer".into()))?;
+    let mut clip = s.project.clips.get(i).cloned().ok_or_else(|| missing("clip", i))?;
+    let track = index(p, "track", clip.track)?;
+    if track >= s.project.tracks.len() {
+        return Err(missing("track", track));
+    }
+    if let Some(value) = p.get("pattern") {
+        let pattern = whole_valued(value).ok_or_else(|| Error::BadParam("'pattern' must be a non-negative integer".into()))?;
+        if pattern >= s.project.patterns.len() {
+            return Err(missing("pattern", pattern));
         }
-        if t != clip.track {
-            fits_track(&s.project, t, &clip.source)?;
+        if !matches!(clip.source, ClipSource::Pattern { .. }) || clip.audio.frozen != 0 {
+            return Err(Error::BadParam(format!("clip {i} must be an unfrozen pattern clip")));
         }
+        let preserve = match p.get("preserveTrim") {
+            None => false,
+            Some(v) => v.as_bool().ok_or_else(|| Error::BadParam("'preserveTrim' must be a boolean".into()))?,
+        };
+        clip.source = ClipSource::Pattern { index: pattern };
+        if !preserve {
+            clip.offset = 0;
+            clip.len = s.project.pattern_len(pattern).clamp(1, MAX_TICK);
+        }
+    } else if p.get("preserveTrim").is_some() {
+        return Err(Error::BadParam("'preserveTrim' requires a pattern".into()));
+    }
+    if track != clip.track || p.get("pattern").is_some() {
+        fits_track(&s.project, track, &clip.source)?;
     }
     // Compare a resize with the bounds it started from, including when it returns to that edge.
     let original = drag_start(s, "playlist.setClip", p).clips.get(i).map(|c| (c.len, c.offset, c.audio.automation_trimmed));
-    let clip = s.edit().clips.get_mut(i).ok_or_else(|| missing("clip", i))?;
     let (original_len, original_offset, trimmed) = original.unwrap_or((clip.len, clip.offset, clip.audio.automation_trimmed));
-    if let Some(t) = to {
-        clip.track = t;
-    }
+    clip.track = track;
     if let Some(v) = tick(p, "start") {
         clip.start = v;
     }
@@ -930,6 +1036,7 @@ fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(m) = flag(p, "muted") {
         clip.muted = m;
     }
+    *s.edit().clips.get_mut(i).ok_or_else(|| missing("clip", i))? = clip;
     Ok(Value::Null)
 }
 
@@ -1029,27 +1136,48 @@ fn playlist_track_height(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---- mixer ----
 
-fn mixer_set(s: &mut Session, p: &Value) -> Result<Value> {
-    let ins = insert_mut(s, p)?;
-    set_common(p, &mut ins.name, &mut ins.color, &mut ins.muted)?;
-    set_f32(p, "volume", &mut ins.volume, 0.0, 2.0);
-    set_f32(p, "pan", &mut ins.pan, -1.0, 1.0);
-    set_f32(p, "width", &mut ins.width, 0.0, 2.0);
-    if let Some(solo) = flag(p, "solo") {
-        ins.solo = solo;
+/// The mixer tracks `p` names: `insert` (the selected one when omitted) and every one in
+/// `inserts`, ascending and each once. All of them must be there.
+fn insert_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
+    let more = match p.get("inserts") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(list)) => {
+            list.iter().map(whole).collect::<Option<_>>().ok_or_else(|| Error::BadParam("'inserts' must be mixer track indexes".into()))?
+        }
+        Some(_) => return Err(Error::BadParam("'inserts' must be a list of mixer track indexes".into())),
+    };
+    let mut list: Vec<usize> = more.into_iter().chain([index(p, "insert", s.insert)?]).collect();
+    list.sort_unstable();
+    list.dedup();
+    match list.iter().find(|i| **i >= s.project.mixer.len()) {
+        Some(&i) => Err(missing("mixer track", i)),
+        None => Ok(list),
     }
-    if let Some(invert) = flag(p, "invert") {
-        ins.invert = invert;
+}
+
+fn mixer_set(s: &mut Session, p: &Value) -> Result<Value> {
+    // Several tracks in one command: the renderer takes them all at once, and undo restores them together.
+    for i in insert_list(s, p)? {
+        let ins = insert_mut(s, &json!({"insert": i}))?;
+        set_common(p, &mut ins.name, &mut ins.color, &mut ins.muted)?;
+        set_f32(p, "volume", &mut ins.volume, 0.0, 2.0);
+        set_f32(p, "pan", &mut ins.pan, -1.0, 1.0);
+        set_f32(p, "width", &mut ins.width, 0.0, 2.0);
+        if let Some(solo) = flag(p, "solo") {
+            ins.solo = solo;
+        }
+        if let Some(invert) = flag(p, "invert") {
+            ins.invert = invert;
+        }
     }
     Ok(Value::Null)
 }
 
 fn mixer_select(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "insert")? as usize;
-    if i >= s.project.mixer.len() {
-        return Err(missing("mixer track", i));
-    }
+    let list = insert_list(s, p)?;
     s.insert = i;
+    s.together = if list.len() > 1 { list } else { Vec::new() };
     Ok(Value::Null)
 }
 
@@ -1066,7 +1194,7 @@ fn mixer_add_effect(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn slot_index(p: &Value, len: usize) -> Result<usize> {
-    let i = need(p, "slot")? as usize;
+    let i = need_index(p, "slot")?;
     if i < len { Ok(i) } else { Err(missing("effect slot", i)) }
 }
 
@@ -1153,12 +1281,24 @@ fn file_new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
 /// `song.loopproj` → `song_2.loopproj` → `song_3.loopproj`.
 fn file_save_new_version(s: &mut Session, _: &Value) -> Result<Value> {
     let path = s.path.clone().ok_or_else(|| Error::BadParam("save the project once before saving a new version".into()))?;
-    let (stem, ext) = path.rsplit_once('.').unwrap_or((&path, crate::PROJECT_EXTENSION));
+    let path = std::path::Path::new(&path);
+    let stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| Error::BadParam("the project path needs a file name".into()))?;
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or(PROJECT_EXTENSION);
     let (base, version) = match stem.rsplit_once('_') {
         Some((base, n)) if n.parse::<u32>().is_ok() => (base, n.parse::<u32>().unwrap_or(1)),
         _ => (stem, 1),
     };
-    file_save(s, &json!({"path": format!("{base}_{}.{ext}", version.saturating_add(1))}))
+    // A new version takes the next free number and never writes over another version.
+    let json = project_bytes(s)?;
+    for n in (version..u32::MAX).map(|n| n + 1) {
+        let next = path.with_file_name(format!("{base}_{n}.{ext}"));
+        match craft_atomic::write_new(&next, &json) {
+            Ok(()) => return Ok(finish_save(s, next.to_string_lossy().into_owned(), json!({"backup": null}))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(Error::Io(format!("{}: {e}", next.display()))),
+        }
+    }
+    Err(Error::BadParam("no version number is free".into()))
 }
 
 fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
@@ -1177,9 +1317,12 @@ fn remap_clips(project: &mut Project, map: impl Fn(usize) -> usize) {
     }
 }
 
-fn pattern_first_empty(s: &mut Session, p: &Value) -> Result<Value> {
-    match s.project.patterns.iter().position(|pat| pat.notes.values().all(Vec::is_empty)) {
-        Some(i) => {
+/// Selects the first pattern without notes (`next`: after the selected one), or makes a new one when there is none.
+fn pattern_empty(s: &mut Session, p: &Value, next: bool) -> Result<Value> {
+    let from = if next { s.pattern + 1 } else { 0 };
+    match s.project.patterns.iter().skip(from).position(|pat| pat.notes.values().all(Vec::is_empty)) {
+        Some(found) => {
+            let i = from + found;
             s.pattern = i;
             Ok(json!({"pattern": i}))
         }
@@ -1319,6 +1462,17 @@ fn note_remove_many(s: &mut Session, p: &Value) -> Result<Value> {
         doomed.binary_search(&(i - 1)).is_err()
     });
     Ok(json!({"removed": doomed.len()}))
+}
+
+/// The extra notes of exact stacks, by index: every note with the key, start and length of an
+/// earlier one, so the first of each stack stays out. Reads only.
+fn note_stacked(s: &mut Session, p: &Value) -> Result<Value> {
+    let (ch, pat) = (index(p, "channel", s.channel)?, index(p, "pattern", s.pattern)?);
+    let id = s.project.channels.get(ch).ok_or_else(|| missing("channel", ch))?.id;
+    let notes = s.project.patterns.get(pat).ok_or_else(|| missing("pattern", pat))?.notes.get(&id);
+    let mut seen = std::collections::HashSet::new();
+    let extra: Vec<usize> = notes.into_iter().flatten().enumerate().filter(|(_, n)| !seen.insert((n.key, n.start, n.len))).map(|(i, _)| i).collect();
+    Ok(json!({"indexes": extra}))
 }
 
 fn note_duplicate(s: &mut Session, p: &Value) -> Result<Value> {

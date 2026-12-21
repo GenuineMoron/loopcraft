@@ -33,6 +33,8 @@ use serde_json::json;
 use crate::browser::model::Tab;
 use crate::{LoopcraftApp, Panel, PluginTarget};
 
+/// The viewport shared by every benchmark scene and frame-budget test. Keep the same area
+/// visible across runs so changes in the number of controls and draw calls are comparable.
 const SIZE: egui::Vec2 = vec2(1600.0, 900.0);
 const DT: f32 = 1.0 / 60.0;
 const BAR: u32 = PPQ * 4;

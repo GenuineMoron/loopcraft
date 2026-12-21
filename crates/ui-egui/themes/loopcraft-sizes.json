@@ -1,5 +1,6 @@
 {
   "all": {
+    "size.bar.column": 8,
     "size.dialog.table": 684,
     "size.dock.column": 245,
     "size.length.strip_narrow": 40,

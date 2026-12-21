@@ -18,7 +18,7 @@ use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::stack::{LANE, Tracks};
 use craft::timeline::ui::{
     AltWheel, ClipLane, ClipMenu, DivisionLook, DropHover, DropPreview, FadeSnap, HeaderColumns, HeaderLayout, Overlay, RangeGrab, RulerLook, RulerSpan,
-    SweepSnap, TimeBand, TimeBandLook, TimeKeys, TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView,
+    SweepSnap, SwitchFaces, TimeBand, TimeBandLook, TimeKeys, TimelineDropLayer, TimelineRow, TimelineRuler, TimelineRulerResponse, TimelineTool, TimelineView,
     TimelineWords, TopStrip, TrackGroup, TrackRow, TrackStack, ValueTool,
 };
 use craft::timeline::{ClipId, FollowMode, SnapTargets, TimeDivisions, TimeView, TrackId, TrackInfo, TrackKind, snap_floor};
@@ -43,8 +43,54 @@ use crate::{DragPayload, LoopcraftApp, Panel, markerlane, overview, rack, tempol
 pub(crate) use loopcraft_engine::views::Tool;
 
 mod clips;
+mod pointers;
 mod strip;
 mod tracks;
+use crate::{autocurve, widgets};
+use std::collections::BTreeMap;
+#[derive(Default)]
+struct StepStroke {
+    levels: BTreeMap<u32, (f32, bool)>,
+    len: usize,
+}
+
+impl StepStroke {
+    /// Writes `level` at `tick`, unless the points that makes would not fit in `room(from, to)`, what
+    /// the curve has for the stretch the stroke then spans. Whether it did.
+    fn add(&mut self, tick: u32, level: f32, hold: bool, room: impl Fn(u32, u32) -> usize) -> bool {
+        // A held line is two points (the level held, then the jump), but the first is one alone.
+        let takes = |held: bool, alone: bool| 1 + usize::from(held && !alone);
+        let alone = self.levels.range(..tick).next().is_none();
+        let (gain, loss) = match self.levels.get(&tick) {
+            Some(&(_, was)) => (takes(hold, alone), takes(was, alone)),
+            // A new first line gives the one that was first a level to hold from.
+            None if alone => (takes(hold, true) + self.levels.values().next().map_or(0, |&(_, held)| usize::from(held)), 0),
+            None => (takes(hold, false), 0),
+        };
+        let len = self.len + gain - loss;
+        let (lo, hi) = self.levels.keys().next().zip(self.levels.keys().next_back()).map_or((tick, tick), |(lo, hi)| (tick.min(*lo), tick.max(*hi)));
+        if len > room(lo, hi) {
+            return false;
+        }
+        self.levels.insert(tick, (level, hold));
+        self.len = len;
+        true
+    }
+
+    /// The points: one at each level, and before a held one the level before it, on its tick.
+    fn points(&self) -> Vec<[f64; 2]> {
+        let mut before = None;
+        let mut points = Vec::with_capacity(self.len);
+        for (tick, &(level, hold)) in &self.levels {
+            if let Some(was) = before.filter(|_| hold) {
+                points.push([f64::from(*tick), f64::from(was)]);
+            }
+            points.push([f64::from(*tick), f64::from(level)]);
+            before = Some(level);
+        }
+        points
+    }
+}
 
 /// The playlist panel's command scope: its own chords and the standard edit keys go to it while
 /// the focus is inside it.
@@ -63,13 +109,15 @@ const SWEEPS: [(Mods, RulerSpan); 2] = [(Mods::CMD, RulerSpan::WorkArea), (Mods:
 
 /// The selected time's menu: its rows' labels and the commands they run through
 /// [`LoopcraftApp::time_command`]; an empty label is a separator.
-const TIME_MENU: [(&str, &str); 11] = [
+const TIME_MENU: [(&str, &str); 13] = [
     ("Cut", "playlist.cutTime"),
     ("Copy", "playlist.copyTime"),
     ("Paste", "playlist.pasteTime"),
     ("Delete", "playlist.deleteTime"),
     ("", ""),
     ("Insert silence", "playlist.insertSilence"),
+    ("Insert time", "playlist.insertTime"),
+    ("Add markers", "playlist.markTime"),
     ("Loop", "playlist.loopSelection"),
     ("Select clips", "playlist.selectClipsInTime"),
     ("Zoom", "playlist.zoomSelection"),
@@ -85,6 +133,10 @@ const TIME_MENU: [(&str, &str); 11] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "playlist", scope = "playlist")]
 enum PlaylistCommand {
+    #[command(label = "Quantize start times", default = "Shift+Q")]
+    QuantizeSelected,
+    #[command(label = "Select clip span", default = "Cmd+Enter")]
+    SelectSpan,
     #[command(label = "Duplicate selected clips", default = "Cmd+D", default = "Cmd+B")]
     DuplicateSelected,
     #[command(label = "Crossfade selected clips", default = "Cmd+F")]
@@ -120,7 +172,9 @@ enum PlaylistCommand {
 }
 
 impl PlaylistCommand {
-    const ALL: [PlaylistCommand; 16] = [
+    const ALL: [PlaylistCommand; 18] = [
+        PlaylistCommand::QuantizeSelected,
+        PlaylistCommand::SelectSpan,
         PlaylistCommand::DuplicateSelected,
         PlaylistCommand::CrossfadeSelected,
         PlaylistCommand::SplitSelected,
@@ -155,7 +209,12 @@ impl PlaylistCommand {
             PlaylistCommand::EndEarlier => ("playlist.cursorEndEarlier", false),
             PlaylistCommand::StartEarlier => ("playlist.cursorStartEarlier", false),
             PlaylistCommand::StartLater => ("playlist.cursorStartLater", false),
-            PlaylistCommand::DuplicateSelected | PlaylistCommand::CrossfadeSelected | PlaylistCommand::SplitSelected | PlaylistCommand::PasteTimeHere => {
+            PlaylistCommand::QuantizeSelected
+            | PlaylistCommand::SelectSpan
+            | PlaylistCommand::DuplicateSelected
+            | PlaylistCommand::CrossfadeSelected
+            | PlaylistCommand::SplitSelected
+            | PlaylistCommand::PasteTimeHere => {
                 return None;
             }
         })
@@ -239,6 +298,13 @@ pub(crate) struct ClipMenuAt {
 
 /// What the playlist keeps between passes.
 pub(crate) struct View {
+    sweep: widgets::Sweep,
+    knife: widgets::Sweep,
+    stroke: StepStroke,
+    held_drag: Option<pointers::Drag>,
+    gesture: u64,
+    focus_selection: bool,
+    span: (u32, u32),
     /// The time axis, bound to the timeline and its overview.
     pub view: TimeView,
     /// The keyboard's cell cursor: a time and a track (`TrackId` is the track's index).
@@ -275,6 +341,13 @@ impl Default for View {
     fn default() -> Self {
         View {
             view: TimeView::new(Tick::ZERO, ZOOM_AT_START / grid::tick(1.0).seconds()),
+            sweep: widgets::Sweep::default(),
+            knife: widgets::Sweep::default(),
+            stroke: StepStroke::default(),
+            held_drag: None,
+            gesture: 0,
+            focus_selection: false,
+            span: (0, 0),
             cursor: (Tick::ZERO, TrackId(0)),
             track_scroll: ScrollPos::default(),
             source: None,
@@ -294,7 +367,6 @@ impl Default for View {
 
 impl View {
     /// Points a tick.
-    #[cfg(test)]
     pub fn px_per_tick(&self) -> f32 {
         (self.view.points_per_second * grid::tick(1.0).seconds()) as f32
     }
@@ -494,7 +566,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let song_mode = app.session.song_mode;
     let song_tick = app.transport.tick as u32;
     let playhead = song_mode.then(|| at(song_tick));
-    let follow = if song_mode && app.session.record.auto_scroll { FollowMode::Page } else { FollowMode::None };
+    let pinned = app.input_batched() || app.playlist.sweep.pins_view(ui) || app.playlist.knife.pins_view(ui);
+    let follow = if !song_mode || !app.session.record.auto_scroll || pinned {
+        FollowMode::None
+    } else if app.session.record.smooth_scroll && Env::of(ui).motion.mode == craft::behavior::MotionMode::Full {
+        FollowMode::Center
+    } else {
+        FollowMode::Page
+    };
     let playing = app.transport.playing;
     let end = at(project.song_len().saturating_add(bar.saturating_mul(8)));
     let show_range = app.session.view.arrange.show.take().map(|(from, to)| TimeRange::from_bounds(at(from), at(to.max(from.saturating_add(1)))));
@@ -517,7 +596,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     // Where a drop would land: the grid line under the pointer over a lane, else (over a header)
     // the playhead in song mode or the song's start.
-    let landing: Cell<Option<(usize, u32)>> = Cell::new(None);
+    let landing: Cell<Option<(usize, u32, Option<usize>)>> = Cell::new(None);
     let rule = |hover: &DropHover<'_, DragPayload>| -> Option<DropPreview> {
         let track = hover.track?;
         let start = if hover.in_lane {
@@ -527,14 +606,22 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         } else {
             0
         };
-        hover.payload.on_playlist(track.0 as usize, start)?;
-        landing.set(Some((track.0 as usize, start)));
+        let linked = if !hover.in_lane && hover.payload.on_playlist(track.0 as usize, start).is_none() {
+            let insert = project.tracks.get(track.0 as usize)?.insert?;
+            hover.payload.on_mixer(insert)?;
+            Some(insert)
+        } else {
+            hover.payload.on_playlist(track.0 as usize, start)?;
+            None
+        };
+        landing.set(Some((track.0 as usize, start, linked)));
         Some(DropPreview::outline(track, TimeRange::from_bounds(at(start), at(start.saturating_add(bar)))))
     };
 
     let mut fired: Vec<Fired> = Vec::new();
     let mut stack_out: Option<CollectionResponse<TrackId, craft::timeline::ui::stack::TrackEvent>> = None;
     let mut ruler_out: Option<TimelineRulerResponse> = None;
+    let mut rows = Vec::new();
     let mut dropped: Option<craft::timeline::ui::TimelineDrop<DragPayload>> = None;
     let mut view = app.playlist.view;
     let mut cursor = app.playlist.cursor;
@@ -544,7 +631,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     with_env(
         ui,
         |overrides| {
-            overrides.values.set(HeaderLayout::NameAbove).set(craft::ui::buttons::SwitchTones::RecordOnly);
+            overrides.values.set(HeaderLayout::NameAbove).set(SwitchFaces::AudibleLamp).set(craft::ui::buttons::SwitchTones::RecordOnly);
         },
         |ui| {
             let words = Env::of(ui).words::<TimelineWords>();
@@ -556,7 +643,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     // space for the editable lanes, even when the pattern names are long.
                     let tokens = &Env::of(ui).tokens;
                     let room = (ui.available_width() - header.extent()).max(0.0);
-                    let picker = LeastWidth::Points(LeastWidth::SideMenu.points(tokens).min(room * 0.4) as u16);
+                    // Keep the first drum entrance in view on laptop displays. As on the original
+                    // desk, shrink the picker before taking space from a short stretch of music.
+                    let rail = tokens.size.rail.width;
+                    let preferred = (room - 10.0 * rail).max(LeastWidth::Popup.points(tokens)).min(4.0 * rail);
+                    let picker = LeastWidth::Points(preferred.min(room * 0.4) as u16);
                     built_apart(|| Stack::new().sizing(Sizing::RoleWidth(picker)).command_scope(SCOPE)).show(ui, |ui, cx| {
                         strip::picker(app, ui, &project);
                         take_playlist_commands(cx, &mut fired);
@@ -647,6 +738,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     .tooltip(tool_hint)
                                     .automation_key("playlist.tracks")
                             });
+                            let stack = if std::mem::take(&mut app.playlist.focus_selection) {
+                                stack.request_focus(craft::ui::runtime::focus::FocusRequest::Take)
+                            } else {
+                                stack
+                            };
                             let out = stack.show_items(ui, &source, &mut |key, icx| {
                                 if let Some(group) = TrackGroup::find(&groups, *key) {
                                     let id = tracks::group_at(&groups, *key).unwrap_or_default();
@@ -691,6 +787,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             if layer.drop.is_some() {
                                 dropped = layer.drop;
                             }
+                            rows=shown;
                             stack_out = Some(out);
                             // Taken once whichever run of the body takes it, after the tracks showed, so a paste
                             // reads the row under the pointer of this pass.
@@ -708,7 +805,13 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let hovered = stack_out.as_ref().and_then(|out| out.hovered).filter(|key| TrackGroup::find(&groups, *key).is_none()).map(|track| track.0 as usize);
     let stack_response = stack_out.as_ref().map(|out| out.response.clone());
     if let Some(out) = stack_out {
-        lane_events(app, &project, &groups, out, mods.shift);
+        // The curve has its own secondary action on a key or a bend.
+        use craft::timeline::ui::ContextTarget;
+        let on_curve = out.events.iter().any(|event| {
+            matches!(event, CollectionEvent::Item(_, row) if matches!(row.context, Some((ContextTarget::Key { .. } | ContextTarget::Bend { .. }, _, _))))
+        });
+        let handled = pointers::apply(app, ui, &project, &rows, &out.response, on_curve);
+        lane_events(app, &project, &groups, out, mods.shift, handled);
     }
     if cursor_before != app.playlist.cursor {
         cursor_moved(app, &project, cursor_before, &*divisions, mods);
@@ -720,8 +823,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     for command in fired {
         run(app, &project, command, hovered, &*divisions);
     }
-    if let (Some(drop), Some((track, start))) = (dropped, landing.get())
-        && let Some((command, params)) = drop.payload.on_playlist(track, start)
+    if let (Some(drop), Some((track, start, linked))) = (dropped, landing.get())
+        && let Some((command, params)) = linked.map_or_else(|| drop.payload.on_playlist(track, start), |insert| drop.payload.on_mixer(insert))
     {
         app.exec(command, params);
     }
@@ -737,6 +840,7 @@ fn lane_events(
     groups: &[TrackGroup<'_>],
     out: CollectionResponse<TrackId, craft::timeline::ui::stack::TrackEvent>,
     shift: bool,
+    handled: bool,
 ) {
     for event in out.events {
         match event {
@@ -749,7 +853,9 @@ fn lane_events(
                 None => {
                     let row = key.0 as usize;
                     tracks::events(app, project, &event, row);
-                    clips::events(app, project, &event, row, shift);
+                    if !handled {
+                        clips::events(app, project, &event, row, shift);
+                    }
                 }
             },
             CollectionEvent::Toggle(edit) => tracks::toggled(app, project, groups, &edit),
@@ -861,6 +967,13 @@ fn run(app: &mut LoopcraftApp, project: &Project, command: Fired, hovered: Optio
         Fired::Edit(_) => {}
         Fired::App(taken) => app.run_fired(&taken),
         // The copies follow the span the selection covers, and take the selection.
+        Fired::Own(PlaylistCommand::SelectSpan) => {
+            let (start, end) = app.playlist.span;
+            app.exec("playlist.selectSpan", json!({"clips":group,"start":start,"end":end,"inSight":true}));
+        }
+        Fired::Own(PlaylistCommand::QuantizeSelected) => {
+            app.clip_command("playlist.quantizeClips", json!({"clips":group}));
+        }
         Fired::Own(PlaylistCommand::DuplicateSelected) if !group.is_empty() => {
             drop(app.clip_command("playlist.duplicateClips", json!({"clips": group, "inSight": true})));
         }
@@ -1059,6 +1172,21 @@ mod tests {
         rig.h.state_mut().session.view.snap = Snap::Step;
         rig.frames(2);
         assert_eq!((rig.app().session.view.arrange.snap, draw_at(&mut rig, 2330.0)), (None, Some(2328)));
+    }
+
+    /// The demo opens on a four-bar lead-in. Its first drum clip must still be selectable
+    /// alongside the browser, rack and mixer on a laptop.
+    #[test]
+    fn the_first_drum_clip_is_reachable_on_the_tiled_laptop_desk() {
+        let mut session = Session::default();
+        session.execute("file.openDemo", &json!({})).unwrap();
+        let mut rig = Rig::sized(session, 1.0 / 60.0, vec2(1280.0, 800.0), 1.5, |app| app);
+        rig.frames(3);
+        rig.click("playlist.tool.select");
+        let clip = on_screen(&rig, "playlist.clip.0");
+        assert!(clip.intersect(on_screen(&rig, "playlist.grid")).is_positive());
+        rig.click("playlist.clip.0");
+        assert!(rig.app().playlist.selected.contains(&0));
     }
 
     /// Guards the snap picker staying in the window and clear of the docked editors' tabs when the
@@ -1271,3 +1399,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod gesture_tests;

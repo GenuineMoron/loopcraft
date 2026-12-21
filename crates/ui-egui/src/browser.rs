@@ -1,6 +1,6 @@
 //! The browser: tabs and a search field over a tree of the current project, the plugin database
 //! and the user's folders. Clicking a folder opens or closes it, an instrument adds a channel, an
-//! effect goes onto the selected mixer track, an audio file is auditioned (and loaded on a
+//! effect goes onto the selected mixer track, an audio or MIDI file is auditioned (and loaded on a
 //! double-click). With the tree or the search field holding the keys, the arrow keys walk the rows
 //! and Enter loads. Audio files, SoundFonts, plugins and patterns can be dragged out, onto the
 //! channel rack, the playlist or a mixer track: [`crate::DragPayload`]'s methods say what a drop does
@@ -16,15 +16,15 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
-use craft::behavior::{ColumnWidth, DisplayOrder, ItemSource, Selection, SelectionChange};
+use craft::behavior::{ColumnWidth, DisplayOrder, ItemSource, Proposal, Selection, SelectionChange};
 use craft::i18n::{TimePrecision, utc_stamp};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{
-    Bind, CollectionEvent, LeadSource, ListDrag, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SizeLimits, Sizing,
-    Tracked, Trigger, bind_tracked,
+    Bind, CollectionEvent, Gap, LeadSource, ListDrag, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SizeLimits,
+    Sizing, Tracked, Trigger, bind_tracked,
 };
-use craft::ui::display::Text;
+use craft::ui::display::{Elide, Text};
 use craft::ui::docking::PanelSpec;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Grid, Row, Stack};
@@ -62,6 +62,8 @@ pub(crate) struct Browser {
     pub closed: Vec<&'static str>,
     /// The id of the row the keyboard is on (`browser.channel0`).
     pub cursor: Option<String>,
+    /// Centre the file and give the tree focus on the pass after opening its containing folder.
+    reveal: bool,
     /// What the panel over the footer says about the file the cursor is on; set when the cursor
     /// moves, never per pass.
     pub about: Option<About>,
@@ -108,10 +110,15 @@ const TABS: [(Tab, &str, &str, Icon, &str); 5] = [
 /// The star at a row's end that keeps it in the Favourites tab.
 const STAR: TrailingPart = TrailingPart::new(0);
 
-/// The dock spec of the browser panel: least width 150.
-pub(crate) fn spec() -> PanelSpec {
+/// The browser's column can grow to half the workspace. A floating browser has no maximum.
+pub(crate) fn spec(limit: Option<f32>) -> PanelSpec {
     // The centered dock header can put the title below the tools at the column's least width.
-    PanelSpec::new("Browser").menu_at_start().limits(SizeLimits::at_least(vec2(LEAST_WIDTH, 0.0)))
+    let min = vec2(LEAST_WIDTH, 0.0);
+    let limits = match limit {
+        Some(width) => SizeLimits::new(min, vec2(width.clamp(LEAST_WIDTH, SizeLimits::BOUND), SizeLimits::BOUND)),
+        None => SizeLimits::at_least(min),
+    };
+    PanelSpec::new("Browser").menu_at_start().limits(limits)
 }
 
 /// The tone of a section's labels and glyphs: the closest semantic tone to the colour production gave it.
@@ -241,6 +248,12 @@ fn tabs(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 }
 
+/// The files a search for `query` (trimmed and lower case) finds in the folders `roots`.
+fn find(app: &mut LoopcraftApp, query: String, roots: Vec<String>) -> model::Found {
+    let reply = app.exec("browser.search", json!({"query": query, "limit": model::MAX_FOUND})).unwrap_or_default();
+    model::Found::new(query, roots, &reply)
+}
+
 /// The tree of this pass. The search's files are brought up to date first: the folders are walked
 /// again only when the query or the folders differ from the ones `found` was made for, so an
 /// agent's `browser.addFolder` (which changes the folders without a click here) is searched too.
@@ -250,8 +263,7 @@ fn build(app: &mut LoopcraftApp) -> Tree {
     if !query.is_empty() && matches!(app.browser.tab, Tab::All | Tab::Files) {
         let roots = library::folders();
         if !app.browser.found.as_ref().is_some_and(|found| found.is_for(&query, &roots)) {
-            let reply = app.exec("browser.search", json!({"query": query, "limit": model::MAX_FOUND})).unwrap_or_default();
-            app.browser.found = Some(model::Found::new(query, roots, &reply));
+            app.browser.found = Some(find(app, query, roots));
         }
     }
     model::build(app, &app.browser)
@@ -289,16 +301,23 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
     let mut picked: Option<Option<String>> = None;
     let mut typed = Typed::default();
     let mut reveal = false;
-    // At the column's least width the search and its actions need a line of their own.
-    // Let the grid stack the two cells when their measured minimums no longer fit.
-    const COLUMNS: [ColumnWidth; 2] = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
-    let _ = Grid::new(&COLUMNS).sizing(Sizing::FillWidth).show(ui, |ui, _| {
-        let opener = Button::new("TAGS")
+    // A row measured in isolation asks for the whole search field. Offer its actual remaining
+    // width, keeping a few characters and both actions. A narrow browser stacks the rows instead.
+    let tags = || {
+        Button::new("TAGS")
+            .tight()
             .popup(PopupKind::Menu)
             .selected(!filter.is_empty())
             .tooltip("Tags: show only what carries the tags you choose (tag a row from its menu)")
             .automation_key("browser.tags")
-            .show(ui);
+    };
+    let controls = Env::of(ui).tokens.size.control.md;
+    let gap = Gap::Tight.points(ui);
+    let tag_width = tags().measure_in(ui, Proposal::Ideal).x;
+    let remaining = ui.available_width() - tag_width - gap;
+    let search = if remaining.is_finite() { ColumnWidth::Fixed(remaining.max(controls * 5.0 + gap * 2.0)) } else { ColumnWidth::fill(1.0) };
+    let _ = Grid::of_columns(vec![ColumnWidth::Fixed(tag_width), search]).gap(Gap::Tight).sizing(Sizing::FillWidth).show(ui, |ui, _| {
+        let opener = tags().show(ui);
         let shown = Menu::new("Tags").opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             let mut chosen = None;
             let _ = MenuItem::heading(if all.is_empty() { "No tags yet: tag a row from its menu" } else { "Show what carries" }).show(ui);
@@ -316,10 +335,11 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
         if let Some(chosen) = shown.inner.flatten() {
             picked = Some(chosen);
         }
-        let _ = Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
+        let _ = Row::new().gap(Gap::Tight).sizing(Sizing::FillWidth).show(ui, |ui, _| {
             // Use the search field's clear button. Escape also leaves the field so the typing
             // keyboard works again. The host clears the committed query below.
             let mut field = TextField::search("Search", bind_tracked!(app.browser.query))
+                .compact()
                 .keeps_on_escape()
                 .look(craft::ui::text::FieldLook::Quiet)
                 .placeholder("Search…")
@@ -384,7 +404,10 @@ fn details(app: &LoopcraftApp, ui: &mut Ui) {
         |ui, _| {
             for (label, value) in lines {
                 let _ = Field::new(label).value(value).show(ui, |ui, _| {
-                    Text::new(value.to_owned()).show(ui);
+                    // A long, unbroken path can force the value past the panel edge. Preserve the
+                    // filename on screen and let the tooltip and screen reader give the full path.
+                    let cut = if label == "Path" { Elide::Path } else { Elide::End };
+                    Text::new(value.to_owned()).sizing(Sizing::FillWidth).elide(cut).show(ui);
                 });
             }
         },
@@ -411,10 +434,21 @@ fn facts(ui: &Ui, tree: &Tree, cursor: Option<&str>) -> Option<About> {
     })
 }
 
+/// Moving to a new file ends the old audition, even if the new one cannot be played.
+fn stop_previous(app: &mut LoopcraftApp, node: &Node) {
+    if matches!(node.kind, Kind::File(..)) {
+        app.exec("browser.stopPreview", json!({}));
+        app.browser.info = None;
+    }
+}
+
 /// Moves the cursor to the row `key` of `tree` and does `act` to it. The row the cursor was on
 /// before (`last`) goes on Back's list when it is another one.
 fn act_on(app: &mut LoopcraftApp, ui: &Ui, tree: &Tree, last: &mut Option<String>, key: &str, act: Act) {
     let Some(node) = tree.get(key) else { return };
+    if last.as_deref() != Some(key) {
+        stop_previous(app, node);
+    }
     if let Some(before) = last.take().filter(|before| before != key) {
         let back = &mut app.browser.back;
         back.push(before);
@@ -429,7 +463,7 @@ fn act_on(app: &mut LoopcraftApp, ui: &Ui, tree: &Tree, last: &mut Option<String
 /// The tree as one list: rows keyed by their ids, the cursor as the keyboard's lead, the rows that
 /// drag carrying their payloads, and `reveal` brought into view. Returns what was done to which
 /// rows, in order; a star clicked and a tag picked from a row's menu are done here.
-fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Arc<Tree>, reveal: Option<String>) -> Vec<(String, Act)> {
+fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Arc<Tree>, reveal: Option<String>, center: bool) -> Vec<(String, Act)> {
     let favorites = library::favorites();
     let items = library::favorite_items();
     let project = Arc::clone(&app.session.project);
@@ -448,6 +482,9 @@ fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Arc<Tree>, reveal: Opti
         .automation_key("browser.tree");
     if let Some(key) = reveal {
         list = list.reveal(key);
+        if center {
+            list = list.center_reveal(true).request_focus(FocusRequest::Take);
+        }
     }
     let out = list.show_items(ui, tree.as_ref(), &mut |key, icx| {
         let Some(node) = tree.get(key) else { return ListRow::new("") };
@@ -498,7 +535,8 @@ fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Arc<Tree>, reveal: Opti
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, back: Option<&str>) {
     let asked = actions::search_requests(app);
     let _ = Stack::new().fill().show(ui, |ui, _| {
-        let reveal = back.or(asked.reveal.as_deref()).map(str::to_owned);
+        let center = !craft::ui::runtime::measure::active(ui.ctx()) && std::mem::take(&mut app.browser.reveal);
+        let reveal = if center { app.browser.cursor.clone() } else { back.or(asked.reveal.as_deref()).map(str::to_owned) };
         tabs(app, ui);
 
         // The cursor row as the pass began: a row acted on that is not it puts it on Back's list, and a
@@ -506,7 +544,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, back: Option<&str>) {
         let before = app.browser.cursor.clone();
         let mut last = before.clone();
         let tree = Arc::new(build(app));
-        let acts = tree_list(app, ui, &tree, reveal);
+        if let Some(node) = back.and_then(|key| tree.get(key)) {
+            stop_previous(app, node);
+        }
+        let acts = tree_list(app, ui, &tree, reveal, center);
         details(app, ui);
         let typed = footer(app, ui, &tree, asked.focus);
         if let Some(up) = typed.up_down
@@ -522,7 +563,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, back: Option<&str>) {
         for (key, act) in acts {
             act_on(app, ui, &tree, &mut last, &key, act);
         }
-        if app.browser.cursor != before {
+        if center || back.is_some() || app.browser.cursor != before {
             app.browser.about = facts(ui, &tree, app.browser.cursor.as_deref());
         }
     });
@@ -718,6 +759,161 @@ mod tests {
         let over = pos2(centre(&rig, "rack.0.name").x, rig.rect("rack.0.name").top() + 1.0);
         rig.drag(centre(&rig, "browser.plugin.pluck"), over);
         assert_eq!((names(&rig).len(), names(&rig)[0].as_str()), (10, "Pluck"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tags_and_search_share_one_line_in_the_default_browser() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("view.browser", json!({"open": true}));
+        let (tags, search) = (rig.rect("browser.tags"), rig.rect("browser.search"));
+        assert!(tags.right() <= search.left() && search.y_range().contains(tags.center().y), "{tags:?} and {search:?}");
+    }
+
+    #[test]
+    fn a_search_result_opens_its_own_folder_in_the_tree() {
+        let dir = crate::rig::sandbox("browser-browse");
+        let root = dir.join("Samples");
+        let (drums, acoustic) = (root.join("Drums"), root.join("Drums").join("Acoustic"));
+        std::fs::create_dir_all(&acoustic).unwrap();
+        std::fs::create_dir_all(root.join("Other")).unwrap();
+        for file in [drums.join("kick.wav"), drums.join("snare.wav"), acoustic.join("kick.wav"), acoustic.join("ride.wav")] {
+            crate::tests_journeys::write_wav(&file, 4_800, |i| (i as f32 * 0.05).sin() * 0.3);
+        }
+        let text = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
+        let (first, second, ride) = (text(drums.join("kick.wav")), text(acoustic.join("kick.wav")), text(acoustic.join("ride.wav")));
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.run("browser.addFolder", json!({"path": text(root.clone())}));
+        // Both kicks tagged and the tree narrowed to the tag, then searched for: two results, the nearer first.
+        for kick in [&first, &second] {
+            rig.run("browser.tag", json!({"key": kick, "tag": "Kicks"}));
+        }
+        rig.click("browser.tags");
+        rig.click("browser.tags.menu.kicks");
+        rig.run("tools.browserFind", json!({"query": "kick"}));
+        rig.frames(3);
+        let found: Vec<String> = rig.app().browser.found.as_ref().map(|f| f.files.iter().map(|(_, path, _)| path.clone()).collect()).unwrap_or_default();
+        assert_eq!(found, [first.clone(), second.clone()]);
+        assert!(!rig.has(&format!("browser.file.{ride}")), "the neighbours are not listed yet");
+
+        let before = (rig.app().session.channel, rig.app().session.project.channels.len(), rig.app().session.history().0.len());
+        let row = format!("browser.found.{second}");
+        rig.send("ui.click", json!({"id": row, "button": "secondary"}));
+        rig.click(&format!("{row}.menu.openContainingFolder"));
+        // Its own folder is open, with the file selected and in view, and nothing else searched or narrowed.
+        let st = &rig.app().browser;
+        assert_eq!((st.cursor.clone().unwrap(), st.query.as_str(), st.filter.len()), (format!("browser.file.{second}"), "", 0));
+        assert!(rig.has(&format!("browser.file.{second}")) && rig.has(&format!("browser.file.{ride}")));
+        let mut open: Vec<String> = rig.app().browser.listing.paths().map(str::to_owned).collect();
+        open.sort();
+        assert_eq!(open, [text(root.clone()), text(drums.clone()), text(acoustic.clone())]);
+        assert_eq!(before, (rig.app().session.channel, rig.app().session.project.channels.len(), rig.app().session.history().0.len()));
+        // A screen reader hears the same: of the two kicks now listed, the opened one is the selected
+        // tree item, and the keyboard is on it.
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let told: Vec<(Option<bool>, bool)> = rig
+            .h
+            .query_all_by_role_and_label(egui::accesskit::Role::TreeItem, "kick.wav")
+            .map(|node| (node.accesskit_node().is_selected(), node.is_focused()))
+            .collect();
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told.iter().filter(|(selected, _)| *selected == Some(true)).count(), 1, "{told:?}");
+        assert!(told.iter().all(|(selected, focused)| (*selected == Some(true)) == *focused), "{told:?}");
+        assert_eq!(rig.focused(), Some(format!("browser.file.{second}")));
+        let neighbour = rig.h.get_by_role_and_label(egui::accesskit::Role::TreeItem, "ride.wav");
+        assert_eq!(neighbour.accesskit_node().is_selected(), Some(false));
+        // A neighbour is a click away from being heard.
+        rig.click(&format!("browser.file.{ride}"));
+        assert_eq!(rig.app().browser.info.as_ref().map(|(of, _)| of.clone()), Some(ride));
+
+        // A folder taken away since the search: the browser says so and stays as it is.
+        rig.run("tools.browserFind", json!({"query": "kick"}));
+        rig.click("browser.tab.files");
+        std::fs::remove_dir_all(&acoustic).unwrap();
+        rig.send("ui.click", json!({"id": row, "button": "secondary"}));
+        rig.click(&format!("{row}.menu.openContainingFolder"));
+        // The search is read again (the gone file leaves it) and the message stays.
+        assert!(rig.app().status.contains("no longer in your folders"), "{}", rig.app().status);
+        assert!(!rig.has(&row) && rig.has(&format!("browser.found.{first}")));
+        let st = &rig.app().browser;
+        assert_eq!((st.query.as_str(), st.cursor.clone().unwrap()), ("kick", row.clone()));
+        assert_eq!(before, (rig.app().session.channel, rig.app().session.project.channels.len(), rig.app().session.history().0.len()));
+
+        // The other cached kick is now a directory with the very same path.
+        std::fs::remove_file(&first).unwrap();
+        std::fs::create_dir(&first).unwrap();
+        let replaced = format!("browser.found.{first}");
+        rig.send("ui.click", json!({"id": replaced, "button": "secondary"}));
+        rig.click(&format!("{replaced}.menu.openContainingFolder"));
+        assert!(rig.app().status.contains("no longer in your folders"));
+        let st = &rig.app().browser;
+        assert_eq!((st.query.as_str(), st.cursor.as_ref().unwrap()), ("kick", &replaced));
+        assert!(!rig.has(&replaced));
+
+        // Searched for, then its folder opened from the result.
+        let open = |rig: &mut crate::rig::Rig, query: &str, path: &str| {
+            rig.run("tools.browserFind", json!({"query": query}));
+            rig.click("browser.tab.files");
+            let row = format!("browser.found.{path}");
+            rig.send("ui.click", json!({"id": row, "button": "secondary"}));
+            rig.click(&format!("{row}.menu.openContainingFolder"));
+            assert_eq!(rig.app().browser.cursor.clone().unwrap(), format!("browser.file.{path}"));
+            assert!(rig.has(&format!("browser.file.{path}")), "{path} is in view");
+        };
+        // As deep as a search looks: eight folders below the added one.
+        let deep = (1..=8).fold(root.clone(), |dir, level| dir.join(format!("Level {level}")));
+        std::fs::create_dir_all(&deep).unwrap();
+        for name in ["tom.wav", "conga.wav"] {
+            crate::tests_journeys::write_wav(&deep.join(name), 4_800, |i| (i as f32 * 0.05).sin() * 0.3);
+        }
+        let conga = text(deep.join("conga.wav"));
+        open(&mut rig, "tom", &text(deep.join("tom.wav")));
+        rig.click(&format!("browser.file.{conga}"));
+        assert_eq!(rig.app().browser.info.as_ref().map(|(of, _)| of.clone()), Some(conga));
+        // A favourite below the tree's depth limit stays visible with directions to reach it.
+        let ninth = deep.join("Level 9");
+        std::fs::create_dir_all(&ninth).unwrap();
+        let bell = text(ninth.join("bell.wav"));
+        std::fs::write(&bell, b"").unwrap();
+        rig.run("browser.favorite", json!({"path": bell, "on": true}));
+        rig.click("browser.tab.favorites");
+        let favorite = format!("browser.favorite.{bell}");
+        rig.send("ui.click", json!({"id": favorite, "button": "secondary"}));
+        rig.click(&format!("{favorite}.menu.openContainingFolder"));
+        assert_eq!(rig.app().browser.tab, Tab::Favorites);
+        assert_eq!(rig.app().browser.cursor.clone().unwrap(), favorite);
+        assert!(rig.has(&favorite));
+        assert!(rig.app().status.contains("add a folder closer"), "{}", rig.app().status);
+        rig.run("browser.addFolder", json!({"path": text(ninth)}));
+        rig.send("ui.click", json!({"id": favorite, "button": "secondary"}));
+        rig.click(&format!("{favorite}.menu.openContainingFolder"));
+        assert_eq!(rig.app().browser.cursor.clone().unwrap(), format!("browser.file.{bell}"));
+        assert!(rig.has(&format!("browser.file.{bell}")));
+        // In a folder longer than a listing shows, past its end.
+        let big = root.join("Big");
+        std::fs::create_dir_all(&big).unwrap();
+        for n in 0..2000 {
+            std::fs::write(big.join(format!("a{n:04}.wav")), b"").unwrap();
+        }
+        for name in ["zclap.wav", "zrim.wav", "zsnare.wav"] {
+            crate::tests_journeys::write_wav(&big.join(name), 4_800, |i| (i as f32 * 0.05).sin() * 0.3);
+        }
+        // A scrollable search with the target near the top and its file row near the end of the folder.
+        let extra = big.join("More");
+        std::fs::create_dir(&extra).unwrap();
+        for n in 0..64 {
+            std::fs::write(extra.join(format!("zrim{n:02}.wav")), b"").unwrap();
+        }
+        let rim = text(big.join("zrim.wav"));
+        open(&mut rig, "zrim", &rim);
+        rig.frames(90);
+        assert!(rig.has(&format!("browser.file.{rim}")), "the selected row stays in view after scrolling settles");
+        for name in ["zclap.wav", "zsnare.wav"] {
+            let neighbour = text(big.join(name));
+            rig.click(&format!("browser.file.{neighbour}"));
+            assert_eq!(rig.app().browser.info.as_ref().map(|(of, _)| of.clone()), Some(neighbour));
+        }
+        assert_eq!(before, (rig.app().session.channel, rig.app().session.project.channels.len(), rig.app().session.history().0.len()));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

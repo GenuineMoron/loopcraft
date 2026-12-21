@@ -23,7 +23,7 @@ use craft::ui::contract::{Bind, LeastHeight, Props as _, Show as _, ShowContaine
 use craft::ui::display::{Elide, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::primitives::ContentPainterCx;
+use craft::ui::primitives::{ContentPainterCx, StrokeWidth};
 use craft::ui::runtime::derived::derived;
 use craft::ui::runtime::env::{Env, WheelScope, with_env};
 use craft::ui::style::{SurfaceKind, TextInk, TypeRole};
@@ -71,7 +71,7 @@ pub(crate) fn kept_peaks(ui: &Ui, id: egui::Id, (name, revision): (&str, u64), b
 pub(crate) fn waveform_from(cx: &ContentPainterCx<'_>, rect: Rect, peaks: &[(f32, f32)], mirrored: bool) {
     let seen = cx.painter.clip_rect().x_range().expand(1.0);
     let y = |v: f32| rect.center().y - v.clamp(-1.0, 1.0) * rect.height() / 2.0;
-    let stroke = Stroke::new(1.0, cx.ink());
+    let stroke = Stroke::new(cx.stroke_width(StrokeWidth::Thin), cx.ink());
     cx.painter.extend(peaks.iter().enumerate().filter_map(|(x, (lo, hi))| {
         let px = if mirrored { rect.right() - 1.0 - x as f32 } else { rect.left() + x as f32 };
         seen.contains(px).then(|| Shape::line_segment([pos2(px, y(*hi) - 0.5), pos2(px, y(*lo) + 0.5)], stroke))
@@ -384,11 +384,13 @@ fn header(app: &mut LoopcraftApp, ui: &mut Ui, well: &Well<'_>, found: bool) {
     } else {
         // No sample to show: the well holds what a click on it does, once, in its middle.
         let frame = Stack::new().surface(SurfaceKind::Well);
-        let hint = || Button::new(title.clone()).automation_key(key.clone()).variant(Variant::GHOST).ink(TextInk::Muted).tooltip(well.hint);
+        // The whole well is a file target, including the area beside its centred hint.
+        let hint =
+            || Button::new(title.clone()).automation_key(key.clone()).variant(Variant::GHOST).ink(TextInk::Muted).tooltip(well.hint).sizing(Sizing::Fill);
         if well.number.is_some() {
             // The whole empty area beside the bank loads a sample onto the selected pad.
             frame.fill().show(ui, |ui, _| {
-                load = hint().sizing(Sizing::Fill).show(ui).clicks > 0;
+                load = hint().show(ui).clicks > 0;
             });
         } else {
             frame.fill_width().show(ui, |ui, _| {
@@ -399,16 +401,19 @@ fn header(app: &mut LoopcraftApp, ui: &mut Ui, well: &Well<'_>, found: bool) {
         }
     }
     if load {
-        let then =
-            if well.field == "path" { Then::Run(well.load.0, well.load.1.clone(), false) } else { Then::Set(well.load.0, well.load.1.clone(), well.field) };
-        app.pick(FileDialog::ImportAudio, then);
+        pick_sample(app, well);
     }
     if let (true, Some(params)) = (edit, &well.edit) {
         app.exec("audio.edit", params.clone());
     }
 }
 
-/// The well's waveform: a display-only strip fitted to the sample, its regions, marks and grips; each grip's drag sets
+fn pick_sample(app: &mut LoopcraftApp, well: &Well<'_>) {
+    let then = if well.field == "path" { Then::Run(well.load.0, well.load.1.clone(), false) } else { Then::Set(well.load.0, well.load.1.clone(), well.field) };
+    app.pick(FileDialog::ImportAudio, then);
+}
+
+/// The well's waveform: a click on the sample loads another file. Each grip's drag sets
 /// its parameter, one undo step a press. Nothing while there is no sample: the header's empty well says so.
 fn strip(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, buf: Option<&Arc<AudioBuffer>>, well: &Well<'_>) {
     let Some(buf) = buf else { return };
@@ -470,8 +475,8 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, buf
                 WaveformStrip::new("Sample", data)
                     .ink(WaveInk::Accent)
                     .automation_key(strip_key.as_str())
-                    .tooltip("Drag a handle to move it, double-click it to reset")
-                    .tool(WaveTool::View)
+                    .tooltip("Click to load a sample. Drag a handle to move it, double-click it to reset")
+                    .tool(WaveTool::Select)
                     .reversed(well.reversed)
                     .regions(&regions)
                     .marks(&marks)
@@ -480,6 +485,11 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, buf
             })
     });
     let Some(out) = shown.inner.and_then(|view| view.inner) else { return };
+    // Select reports a cursor only for a primary click on the body. Grips own their presses,
+    // and a sweep reports a range instead, so neither gesture can open the file picker.
+    if out.cursor.is_some() {
+        pick_sample(app, well);
+    }
     for (n, (grip, key)) in well.grips.iter().zip(&keys).enumerate() {
         let Some(d) = params.get(grip.param) else { continue };
         let mut events = craft::behavior::EditEvents::default();
@@ -617,6 +627,49 @@ fn sample_regions(plugin: &Plugin, secs: f64) -> Vec<Region> {
 /// The slicer's cuts, as shares of its sample (`frames` long): where every slice but the first starts.
 fn slice_marks(slices: &[(usize, usize)], frames: usize) -> Vec<f64> {
     slices.iter().skip(1).map(|(from, _)| *from as f64 / frames.max(1) as f64).collect()
+}
+
+#[test]
+fn clicking_beside_the_empty_sampler_hint_opens_the_file_picker() {
+    let mut session = loopcraft_engine::Session::default();
+    session.execute("channel.add", &json!({"kind": "sampler", "at": 0})).unwrap();
+    let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+    rig.run("view.channelRack", json!({"open": true}));
+    rig.click("rack.0.name");
+    let well = rig.rect("plugin.Channel(0).sample");
+    let presets = rig.rect("plugin.Channel(0).presets");
+    // Above the hint and toward the right edge, directly under the preset button.
+    let edge = egui::pos2(presets.center().x, well.center().y - SAMPLE_WELL_HEIGHT * 0.35);
+    assert!(well.contains(edge), "a click anywhere in the well loads a sample: {well:?}, {edge:?}");
+    rig.files().queue(craft::host::Picked::Cancelled);
+    rig.click_at(edge, json!({}));
+    assert_eq!(rig.files().requests().len(), 1);
+    assert!(rig.app().session.project.channels[0].plugin.sample.is_empty());
+}
+
+#[test]
+fn a_loaded_sample_opens_the_picker_only_on_a_waveform_click() {
+    let mut session = loopcraft_engine::Session::default();
+    session.add_sample("tone", AudioBuffer { sample_rate: 8000, channels: vec![vec![0.25; 8000]] });
+    session.execute("channel.add", &json!({"kind": "sampler", "sample": "tone", "at": 0})).unwrap();
+    let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+    rig.run("view.channelRack", json!({"open": true}));
+    rig.click("rack.0.name");
+    rig.run("channel.param", json!({"channel": 0, "param": "start", "value": 0.2}));
+    let grip = "plugin.Channel(0).wave.start";
+    let wave = rig.rect("plugin.Channel(0).wave");
+    rig.files().queue(craft::host::Picked::Cancelled);
+    rig.drag(wave.center(), wave.center() + egui::vec2(40.0, 0.0));
+    let handle = rig.rect(grip).center();
+    let start = rig.app().session.project.channels[0].plugin.get(sampler::START);
+    rig.drag(handle, handle + egui::vec2(32.0, 0.0));
+    assert!(rig.app().session.project.channels[0].plugin.get(sampler::START) > start);
+    rig.send("ui.focus", json!({"id": grip}));
+    rig.key("ArrowLeft");
+    assert!(rig.files().requests().is_empty());
+    rig.click_at(wave.center(), json!({}));
+    assert_eq!(rig.files().requests().len(), 1);
+    assert_eq!(rig.app().session.project.channels[0].plugin.sample, "tone");
 }
 
 /// A trim key on the fitted sample strip edits the sampler once and leaves the neighbouring handle alone.

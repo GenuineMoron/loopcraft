@@ -9,8 +9,9 @@
 //! When the window is too narrow, groups leave whole in production's give-way order (the lowest
 //! `fit_rank` first): on row one the load graph, the monitor, the actions, the history, the
 //! metronome, then the position; on row two the seek slider, the modes, the pitch, then the volume
-//! (which takes the pitch with it). The transport, tempo, snap, pattern selector and window buttons
-//! never leave by rank. A group hidden in View ▸ Toolbars is not built at all.
+//! (which takes the pitch with it). At the smallest sizes the window shortcuts can also give way
+//! to the menus. The transport, tempo, snap and pattern selector never leave by rank. A group hidden
+//! in View ▸ Toolbars is not built at all.
 //!
 //! Every control reads its state from the session each pass and edits through the command path, so
 //! a second pass of a frame shows the same bar and applies only that pass's own events.
@@ -26,12 +27,12 @@ use craft::theme::variant::Tone;
 use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, IconButton, SwitchTones};
-use craft::ui::contract::{Bind, Gap, LeastWidth, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, Gap, LeastWidth, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing, TooltipSpec, WrapWidth};
 use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::layout::RowUnitCount;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
-use craft::ui::runtime::env::with_env;
+use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::shell::TitleBar;
 use craft::ui::style::{GlyphRole, SurfaceKind, TypeRole};
@@ -51,7 +52,19 @@ use crate::{LoopcraftApp, gesture, menus, mixer, patterns};
 const DIAL_SWEEP: f64 = 135.0;
 
 /// The project well's width in points: production's, so the bar's groups keep their places.
-const PROJECT_WELL: u16 = 305;
+const PROJECT_WELL: LeastWidth = LeastWidth::Points(305);
+
+/// Keep the selector at its original width so a long pattern name cannot hide the master controls.
+const PATTERN_WELL: LeastWidth = LeastWidth::Points(104);
+
+/// Enough for a clock reading, so the ranked groups leave before the hint becomes an ellipsis.
+const CLOCK_WELL: LeastWidth = LeastWidth::Points(48);
+
+/// Room for File, Edit, Add and the overflow button in the compact desk.
+const MENU_WELL: LeastWidth = LeastWidth::Points(152);
+
+/// Below this width, the menu well and the permanent controls no longer fit beside the window keys.
+const COMPACT_DESK: LeastWidth = LeastWidth::Points(640);
 
 /// The output meter slot in the production desk. Both lanes fill the available width.
 const PEAK_WELL: u16 = 77;
@@ -82,7 +95,9 @@ fn rows(app: &mut LoopcraftApp, ui: &mut Ui) {
     let two = NonZeroU8::MIN.saturating_add(1);
     // Home and End belong to each master dial and the seek slider. A roving group around
     // both rows would move focus to the first or last button instead.
-    built_apart(|| Bar::new("Desk", BarKind::Tool).rows(two).tab_stops()).show(ui, |ui, _| {
+    // The two rows already include the controls’ hit areas and a gap. Keep the bar’s
+    // end insets without adding another band above and below the controls.
+    built_apart(|| Bar::new("Desk", BarKind::Tool).rows(two).pad_edges(PadEdges::Inline).tab_stops()).show(ui, |ui, _| {
         built_apart(|| Row::new().fill_width().roving(Roving::new(NavShape::Flat))).show(ui, |ui, _| row_one(app, ui));
         // Count the window keys at their own width before the lower-ranked groups leave.
         // Otherwise the keys keep the narrow space left beside the seek slider after it goes.
@@ -109,6 +124,12 @@ fn group(ui: &mut Ui, id: &str, rank: Option<u8>, body: impl FnMut(&mut Ui)) {
         Some(rank) => Row::new().fit_rank(rank),
         None => Row::new(),
     });
+    // Centre the first-row controls in the line set by the two-line position display.
+    // Keeping each group at its content width preserves the bar’s give-way order.
+    let row = match id {
+        "transport" | "tempo" | "metronome" | "monitor" | "history" | "actions" => row.sizing(Sizing::FillHeight).center_line(),
+        _ => row,
+    };
     // Keep arrow navigation within the second row's groups of buttons.
     let row = match id {
         "modes" | "patterns" | "windows" => row.roving(Roving::new(NavShape::Flat)),
@@ -151,7 +172,40 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
             ("options.loopRecord", Icon::Loop),
             ("transport.panic", Icon::Panic),
         ] {
-            command_icon(icon, id).show(ui);
+            let out = command_icon(icon, id).show(ui);
+            if id == "options.metronome" {
+                let mut picked = None;
+                Menu::context("Metronome sound", &out.response).show(ui, |ui, _| {
+                    let current = app.session.with_renderer(|r| r.click_sound);
+                    for sound in loopcraft_audio::ClickSound::ALL {
+                        let label = format!("{sound:?}");
+                        if MenuItem::new(label.clone()).radio_mark(sound == current).automation_key(format!("{id}.menu.{label}")).show(ui).ran {
+                            picked = Some(sound);
+                        }
+                    }
+                });
+                if let Some(sound) = picked {
+                    app.exec(id, json!({"sound": sound}));
+                }
+            } else if id == "options.precount" {
+                let chosen = app.session.record.precount_bars;
+                let mut picked = None;
+                Menu::context("Recording precount", &out.response).show(ui, |ui, _| {
+                    for (bars, label) in [(1, "1 bar"), (2, "2 bars"), (3, "3 bars"), (4, "4 bars")] {
+                        if MenuItem::new(label)
+                            .radio_mark(chosen == bars)
+                            .automation_key(format!("options.precount.menu.{}", crate::widgets::menu_id(label)))
+                            .show(ui)
+                            .ran
+                        {
+                            picked = Some(bars);
+                        }
+                    }
+                });
+                if let Some(bars) = picked {
+                    app.exec("options.precount", json!({"bars":bars}));
+                }
+            }
         }
     });
     group(ui, "position", Some(5), |ui| position(app, ui));
@@ -203,19 +257,18 @@ fn project_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     let title = &app.session.project.title;
     let title = if title.is_empty() { "New project".to_owned() } else { title.clone() };
     let file = format!("[{file}]{dirty}");
-    // One width whatever the names: a long one is cut, and the groups after it never move.
-    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(PROJECT_WELL))).surface(SurfaceKind::Background).pad(Pad::Tight)).show(
-        ui,
-        |ui, _| {
-            built_apart(|| Row::new().fill_width()).show(ui, |ui, _| {
-                built_apart(|| Stack::new().sizing(Sizing::FillWidth).gap(Gap::None)).show(ui, |ui, _| {
-                    Text::new(file.clone()).shade(Shade::Faint).elide(Elide::End).automation_key("project.file").show(ui);
-                    Text::new(title.clone()).role(TypeRole::Heading).elide(Elide::End).automation_key("project.title").show(ui);
-                });
-                command_icon(Icon::Settings, "options.project").show(ui);
+    // At compact widths, give the file and title the same space as the pattern name so
+    // Play, Stop, Record and tempo fit beside them. Elide long names at either width.
+    let width = if ui.available_width() < COMPACT_DESK.points(&Env::of(ui).tokens) { PATTERN_WELL } else { PROJECT_WELL };
+    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(width)).surface(SurfaceKind::Background).pad(Pad::Tight)).show(ui, |ui, _| {
+        built_apart(|| Row::new().fill().center_line()).show(ui, |ui, _| {
+            built_apart(|| Stack::new().sizing(Sizing::FillWidth).gap(Gap::None)).show(ui, |ui, _| {
+                Text::new(file.clone()).shade(Shade::Faint).elide(Elide::End).automation_key("project.file").show(ui);
+                Text::new(title.clone()).role(TypeRole::Heading).elide(Elide::End).automation_key("project.title").show(ui);
             });
-        },
-    );
+            command_icon(Icon::Settings, "options.project").show(ui);
+        });
+    });
 }
 
 /// The transport capsule: the pattern/song switch, Play, Stop, and Record in its own slot. The
@@ -229,6 +282,7 @@ fn transport(app: &mut LoopcraftApp, ui: &mut Ui) {
         .playing(app.transport.playing)
         .recording(app.recording)
         .editable(false)
+        .menus(&[TransportButton::Stop])
         .ids(&ids)
         .button_keys("transport");
     let out = with_env(
@@ -238,6 +292,16 @@ fn transport(app: &mut LoopcraftApp, ui: &mut Ui) {
         },
         |ui| bar.show(ui),
     );
+    if let Some((TransportButton::Stop, opener)) = &out.menu {
+        let remember = app.session.record.remember_start;
+        let mut toggle = false;
+        Menu::context("Stop", opener).show(ui, |ui, _| {
+            toggle |= MenuItem::new("Remember start position").check(remember).automation_key("transport.stop.menu.rememberStart").show(ui).ran;
+        });
+        if toggle {
+            app.exec("options.rememberStart", json!({}));
+        }
+    }
     let command = match out.pressed {
         // Any click on the switch toggles the mode.
         Some(TransportButton::Mode) => "transport.mode",
@@ -255,6 +319,7 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
     let bpm = f64::from(app.session.project.tempo);
     let (low, high) = TEMPO_RANGE;
     let out = NumberField::named("Tempo", Bind::<f64>::given(bpm))
+        .own_context_menu()
         .range(f64::from(low)..=f64::from(high))
         .step(1.0)
         .step_keeps_decimals()
@@ -267,7 +332,7 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
         // Always the thousandths: `126.000`, `60.500`.
         .fixed_decimals(3)
         .commit_decimals(3)
-        .tooltip("Tempo. Drag up or down, holding Shift for fine control. Right-click to tap or automate.")
+        .tooltip("Tempo. For fine changes, Shift-drag up or down or press Alt+Arrow. Right-click to tap, play at half speed or automate.")
         .automation_key("transport.tempo")
         .show(ui);
     for (to, key) in gesture::steps(&out.edit.events, "tempo") {
@@ -275,9 +340,13 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     // The menu's body cannot hold the app: what it picks runs once it has shown.
     let mut tap = false;
+    let mut toggle_speed = false;
+    let half_speed = app.session.half_speed;
+    let speed_label = if app.session.half_speed_suspended().is_some() { "Half speed (suspended while audio recording is armed)" } else { "Half speed" };
     let picked = Menu::context("Tempo", &out.edit.response)
         .show(ui, |ui, _| {
             tap |= MenuItem::new("Tap tempo").automation_key("transport.tempo.menu.tapTempo").show(ui).ran;
+            toggle_speed |= MenuItem::new(speed_label).check(half_speed).automation_key("transport.tempo.menu.halfSpeed").show(ui).ran;
             mixer::target_menu(ui, "transport.tempo", json!({"type": "tempo"}))
         })
         .inner
@@ -285,6 +354,9 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
     if tap {
         // The tap is timed by `invoke`.
         app.invoke("view.tempoTapper");
+    }
+    if toggle_speed {
+        app.exec("transport.halfSpeed", json!({}));
     }
     if let Some((command, params)) = picked {
         app.exec(command, params);
@@ -298,7 +370,7 @@ fn position(app: &mut LoopcraftApp, ui: &mut Ui) {
     let bars = app.session.project.bars();
     let metre = if app.session.song_mode { *bars.at(tick) } else { bars.base };
     let time = format!("{}:{:02}:{:02}", metre.bar_of(tick).saturating_add(1), metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
-    built_apart(|| Stack::new().surface(SurfaceKind::Background).pad(Pad::Tight).gap(Gap::None)).show(ui, |ui, _| {
+    built_apart(|| Stack::new().surface(SurfaceKind::Background).pad(Pad::Tight).pad_edges(PadEdges::Inline).gap(Gap::None)).show(ui, |ui, _| {
         Text::new("B:S:T").role(TypeRole::Caption).shade(Shade::Faint).show(ui);
         // Reserve four bar digits so passing a bar boundary does not move the buttons.
         // Larger counts can still ask the bar for the full reading.
@@ -411,7 +483,14 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
 
 /// Row two: the menus, the groups, and the hint well in the room that is left.
 fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
-    menus::menu_bar(app, ui);
+    // A menu bar can shrink to its overflow button alone. Keep Add directly reachable even
+    // when the window keys have to give way. Their commands remain available through View.
+    let compact = ui.available_width() < COMPACT_DESK.points(&Env::of(ui).tokens);
+    if compact {
+        built_apart(|| Stack::new().width(MENU_WELL)).show(ui, |ui, _| menus::menu_bar(app, ui));
+    } else {
+        menus::menu_bar(app, ui);
+    }
     group(ui, "volume", Some(3), |ui| {
         // The dials are knobs of the bar's row, not the standard dial a panel stands alone.
         with_env(
@@ -445,7 +524,7 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     });
     group(ui, "patterns", None, |ui| pattern_selector(app, ui));
-    group(ui, "windows", None, |ui| {
+    group(ui, "windows", compact.then_some(4), |ui| {
         let v = &app.session.view;
         let windows = [
             ("view.playlist", Icon::Playlist, v.playlist),
@@ -463,14 +542,28 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Read where it is shown: a hint written later in the pass reruns the pass (sh.A9), so the
     // well shows this frame's hint.
     let (hint, ink) = hint_line(app, ui.ctx());
-    // The clock shares the last few points of the small desk with the pattern controls.
-    built_apart(|| Stack::new().surface(SurfaceKind::Background).pad(Pad::Tight).sizing(Sizing::FillWidth)).show(ui, |ui, _| {
+    // A very narrow fill slot can keep its elided width after the bar drops a group.
+    // Use the clock's own width there. Wider desks can show the rest of the hint too.
+    let narrow = ui.available_width() < PATTERN_WELL.points(&Env::of(ui).tokens);
+    let well = built_apart(|| Stack::new().surface(SurfaceKind::Background).pad(Pad::Tight));
+    let well = if narrow { well.width(CLOCK_WELL) } else { well.fill_width().least_width(CLOCK_WELL) };
+    well.show(ui, |ui, _| {
         let text = Text::new(hint.clone()).sizing(Sizing::FillWidth).elide(Elide::End).automation_key("hint");
-        match ink {
+        let text = match ink {
             HintInk::Tone(tone) => text.tone(tone),
             HintInk::Shade(shade) => text.shade(shade),
+        };
+        if app.status.is_empty() && app.notice.is_empty() {
+            text.show(ui);
+        } else {
+            // Plain tips feed this well instead of opening popups. The well itself needs a
+            // separate place to read the full warning when the desk cuts its line short.
+            text.tooltip(TooltipSpec::new(hint.clone()).independent_rich_content()).show_with_tip(ui, |ui| {
+                Stack::new().surface(SurfaceKind::Raised).pad(Pad::Control).wrap_width(WrapWidth::Dialog).show(ui, |ui, _| {
+                    Text::new(hint.clone()).show(ui);
+                });
+            });
         }
-        .show(ui);
     });
 }
 
@@ -489,8 +582,9 @@ enum HintInk {
 fn hint_line(app: &LoopcraftApp, ctx: &egui::Context) -> (String, HintInk) {
     let lead = match app.lead {
         crate::LeadIn::None => "",
-        crate::LeadIn::Count => "Counting in: recording starts after one bar",
-        crate::LeadIn::Input => "Waiting for input: the first note or sound starts recording",
+        crate::LeadIn::Count => "Counting in before recording",
+        crate::LeadIn::Input if app.recording => "Waiting for input: the first note or sound starts recording",
+        crate::LeadIn::Input => "Waiting for input: the first note starts playback",
     };
     if !app.status.is_empty() {
         (app.status.clone(), HintInk::Tone(Tone::Bad))
@@ -523,7 +617,7 @@ fn master_volume(app: &mut LoopcraftApp, ui: &mut Ui) {
         .drag(DialDrag::Relative)
         .fill(DialFill::FromStart)
         .scale(0)
-        .tooltip(format!("Master volume: {reading}. Double-click to reset to unity gain"))
+        .tooltip(format!("Master volume {reading}. Shift-drag or use Alt+Arrow for fine changes. Double-click to reset to unity gain."))
         .value_text(reading)
         .automation_key("master.volume")
         .show(ui);
@@ -550,7 +644,7 @@ fn master_pitch(app: &mut LoopcraftApp, ui: &mut Ui) {
         .fill(DialFill::FromCentre)
         .scale(PITCH_DOTS)
         .value_text(reading.clone())
-        .tooltip(format!("Master pitch: {reading}. Drag to tune every instrument (audio clips keep theirs), double-click to reset"))
+        .tooltip(format!("Master pitch {reading}. Tunes instruments only. Shift-drag or use Alt+Arrow for fine changes. Shift+Arrow takes a large step. Double-click to reset."))
         .automation_key(ID)
         .show(ui);
     for (to, key) in gesture::steps(&out.events, ID) {
@@ -589,14 +683,31 @@ fn pattern_selector(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.exec("pattern.select", json!({"delta": -1}));
     }
     let name = app.session.project.patterns.get(app.session.pattern).map_or_else(String::new, |pattern| pattern.name.clone());
-    let opener = Button::new(name)
-        .tooltip("Pattern selector: click to pick. In the list, drag a pattern to another place, right-click it for more")
-        .automation_key("pattern.picker")
-        .show(ui);
-    patterns::picker(app, ui, &opener.response);
+    let opener = built_apart(|| Stack::new().width(PATTERN_WELL)).show(ui, |ui, _| {
+        Button::new(name.clone())
+            .sizing(Sizing::FillWidth)
+            .tooltip("Pattern selector: click to pick. In the list, drag a pattern to another place, right-click it for more")
+            .automation_key("pattern.picker")
+            .show(ui)
+    });
+    if let Some(opener) = opener.inner {
+        patterns::picker(app, ui, &opener.response);
+    }
     if IconButton::new(Icon::Right.id()).glyphs(GlyphRole::Tool).label("Next pattern").tooltip("Next pattern").automation_key("pattern.next").show(ui).clicked()
     {
         app.exec("pattern.select", json!({"delta": 1}));
     }
     command_icon(Icon::Plus, "pattern.add").show(ui);
+}
+
+#[test]
+fn a_long_pattern_name_keeps_the_master_dials_in_the_narrow_desk() {
+    let mut rig = crate::rig::Rig::sized(loopcraft_engine::Session::default(), 1.0 / 60.0, egui::vec2(1024.0, 600.0), 1.0, |app| app);
+    let before = rig.rect("pattern.picker");
+    let name = "Extended percussion variation with a very long ending";
+    rig.run("pattern.set", json!({"pattern":0, "name":name}));
+    assert_eq!(rig.rect("pattern.picker").width(), before.width());
+    assert!(rig.has("master.volume") && rig.has("transport.masterPitch"));
+    rig.click("pattern.picker");
+    assert!(rig.has("pattern.picker.0"));
 }

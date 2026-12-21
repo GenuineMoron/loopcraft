@@ -2,7 +2,7 @@
 //! the bottom left, and beside them the sample of the pad that was last touched, with the start
 //! and end of what it plays to drag. The knobs under them are that pad's settings, then the kit's.
 //!
-//! A pad is struck by pressing it: the note goes through [`LoopcraftApp::play`], as a key of the
+//! A pad is struck by pressing it: the note goes through [`LoopcraftApp::input_key`], as a key of the
 //! typing keyboard does, so it sounds, records and steps like one; the higher on the pad, the
 //! harder. A pad lights while a note of it plays. A file dragged out of the browser onto a pad
 //! becomes its sample; a right-click has the rest (load, clear, edit, copy, paste, swap).
@@ -15,6 +15,7 @@ use craft::ui::display::Divider;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
 use egui::Ui;
+use loopcraft_engine::pianoroll::InputSource;
 use loopcraft_project::{ClipSource, ParamDesc, Plugin, PluginKind, Project, STEP, drum_pads as dp};
 use serde_json::{Value, json};
 
@@ -57,8 +58,8 @@ pub(crate) fn key_pad(plugin: &Plugin, key: u8) -> Option<String> {
 /// keyboard or a pad, and those a note of the playing pattern or song has under the playhead.
 /// shortcut: a clip longer than its pattern shows the pattern's first pass only; follow the loop
 /// if kits are ever watched through one.
-fn sounding(app: &LoopcraftApp, project: &Project, channel: usize, id: u32) -> u16 {
-    let mut lit = app.held.iter().filter(|held| held.1 == channel).filter_map(|held| dp::pad_of(held.0)).fold(0u16, |lit, pad| lit | 1 << pad);
+fn sounding(app: &LoopcraftApp, project: &Project, id: u32) -> u16 {
+    let mut lit = app.held.iter().filter(|held| held.1.id() == Some(id)).filter_map(|held| dp::pad_of(held.0)).fold(0u16, |lit, pad| lit | 1 << pad);
     if !app.rolling() {
         return lit;
     }
@@ -97,7 +98,7 @@ fn sounding(app: &LoopcraftApp, project: &Project, channel: usize, id: u32) -> u
 pub(crate) fn section(app: &mut LoopcraftApp, ui: &mut Ui, channel: usize, plugin: &Plugin, tag: &str) {
     let project = app.session.project.clone();
     let Some(id) = project.channels.get(channel).map(|c| c.id) else { return };
-    let lit = sounding(app, &project, channel, id);
+    let lit = sounding(app, &project, id);
     // The pads at the start and the sample of the pad they show beside them, sharing the row.
     Row::new().fill_width().show(ui, |ui, _| {
         Stack::new().fill().show(ui, |ui, _| bank(app, ui, (channel, id), plugin, tag, lit));
@@ -133,10 +134,10 @@ fn bank(app: &mut LoopcraftApp, ui: &mut Ui, (channel, id): (usize, u32), plugin
                 if app.session.channel != channel {
                     app.exec("channel.select", json!({"channel": channel}));
                 }
-                app.play(dp::key_of(*pad), true, Some(SOFTEST + (1.0 - SOFTEST) * at.y.clamp(0.0, 1.0)));
+                app.input_key(InputSource::Pad, dp::key_of(*pad), true, Some(SOFTEST + (1.0 - SOFTEST) * at.y.clamp(0.0, 1.0)));
                 touched = Some(*pad);
             }
-            CollectionEvent::Item(pad, PadEvent::Release) => app.play(dp::key_of(*pad), false, None),
+            CollectionEvent::Item(pad, PadEvent::Release) => app.input_key(InputSource::Pad, dp::key_of(*pad), false, None),
             CollectionEvent::ContextMenu(request) => touched = Some(request.key),
             CollectionEvent::Dropped { at, payload, .. } => {
                 if let (Some(pad), Some(dragged)) = (at.key(), payload.get::<DragPayload>())
@@ -278,7 +279,7 @@ mod tests {
             let held = rig.app().held.clone();
             rig.frames(20);
             assert!(done.try_recv().is_ok_and(|reply| reply["ok"] == true) && rig.app().held.is_empty(), "the key is let go");
-            assert!(held.len() == 1 && (held[0].0, held[0].1) == (dp::key_of(3), channel), "{held:?}");
+            assert!(held.len() == 1 && (held[0].0, held[0].1.index(&rig.app().session.project)) == (dp::key_of(3), Some(channel)), "{held:?}");
             held[0].3.unwrap_or(0.0)
         };
         let hard = press(fourth.center_top() + vec2(0.0, 2.0));
@@ -335,7 +336,7 @@ mod tests {
         // and comes up.
         rig.send("ui.key", json!({"key": "Enter", "action": "down"}));
         let held = rig.app().held.clone();
-        assert!(held.len() == 1 && (held[0].0, held[0].1) == (dp::key_of(4), channel), "{held:?}");
+        assert!(held.len() == 1 && (held[0].0, held[0].1.index(&rig.app().session.project)) == (dp::key_of(4), Some(channel)), "{held:?}");
         rig.send("ui.key", json!({"key": "Enter", "action": "up"}));
         assert!(rig.app().held.is_empty());
         // A tap of Space strikes it too, and lets it go.

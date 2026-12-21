@@ -9,7 +9,7 @@
 //! one not set (`null`) follows the system's own setting, as the framework reads it.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use craft::audio::ui::meter::{LevelMeter, MeterZones};
 use craft::behavior::{Axis, ColumnWidth, DragModifier, DragModifiers, EditEvent, MotionMode};
@@ -20,16 +20,17 @@ use craft::theme::variant::Tone;
 use craft::theme_store::ui::{ThemeChip, ThemeChipLook};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{RadioGroup, Segmented, SegmentedLook, Switch, SwitchLook};
-use craft::ui::contract::{Bind, Entry, LabelScheme, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, Entry, Gap, LabelScheme, LeastHeight, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout::{CellAlign, empty_cell};
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::{Label, RootEnv, system_text_scale};
+use craft::ui::runtime::env::{Env, Label, RootEnv, system_text_scale};
 use craft::ui::style::SurfaceKind;
-use craft::ui::text::{NumberFace, NumberField};
-use egui::Ui;
+use craft::ui::text::{NumberFace, NumberField, SelectableText};
+use egui::{Pos2, Ui};
+use loopcraft_audio::ClickSound;
 use loopcraft_engine::prefs::{self, Tab};
 use loopcraft_engine::{COMMANDS, Theme};
 use serde_json::{Value, json};
@@ -50,6 +51,15 @@ pub(crate) struct State {
     opened: Option<Result<String, String>>,
     /// Whether the host is currently opening an audio output in the background.
     opening: bool,
+    /// What the host delivers now comes from it alone, not from a change of settings the user
+    /// waits for (it opened the output again by itself): a failure as the last is not said again.
+    unasked: bool,
+    /// The output is known not to play: the status line said so, and says when it is back.
+    down: bool,
+    /// Times the host said it opened the output: each may be at another rate than the last.
+    pub outputs: u64,
+    /// The failure the status line last said.
+    said: Option<String>,
     midi: Option<Box<dyn MidiInputHost>>,
     /// The MIDI input ports last handed to the host to open.
     midi_applied: Option<BTreeSet<String>>,
@@ -61,7 +71,16 @@ pub(crate) struct State {
     /// Seconds between recovery copies.
     pub autosave_secs: f64,
     /// The test tone that is sounding: when to end it, and its channel.
-    tone: Option<(f64, usize)>,
+    tone: Option<(f64, u32)>,
+    /// The MIDI input port whose custom velocity curve is open to shape on the MIDI tab.
+    velocity_port: Option<String>,
+    /// The point of that curve held by the pointer: its index, where it was and where the press
+    /// was. It moves as the pointer does and is written when let go.
+    curve_drag: Option<(usize, [u8; 2], Pos2)>,
+    /// The selected point of that curve, by its struck velocity (the first when none is).
+    curve_point: Option<u8>,
+    /// How hard a key was last struck on each MIDI input port: its curve shows where it lands.
+    pub(crate) struck: BTreeMap<std::sync::Arc<str>, u8>,
     /// The Keyboard tab's search, scroll and the cell that is recording.
     shortcuts: DialogState,
     /// The number being scrubbed (keyed by its control) and the value it shows until the scrub
@@ -83,6 +102,10 @@ impl State {
             applied: None,
             opened: None,
             opening: false,
+            unasked: false,
+            down: false,
+            outputs: 0,
+            said: None,
             midi: None,
             midi_applied: None,
             midi_out: None,
@@ -90,6 +113,10 @@ impl State {
             devices: None,
             autosave_secs: f64::from(prefs::Prefs::default().autosave_secs),
             tone: None,
+            velocity_port: None,
+            curve_drag: None,
+            curve_point: None,
+            struck: BTreeMap::new(),
             shortcuts: DialogState::default(),
             number_preview: None,
         }
@@ -127,6 +154,12 @@ impl State {
         self.midi.as_mut().map(|host| host.poll()).unwrap_or_default()
     }
 
+    /// A pending reconnect drains the old inputs later in this frame, with disabled ports
+    /// restricted to cleanup. Leave their queued events for that drain.
+    pub fn midi_reconnect_pending(&self, session: &loopcraft_engine::Session) -> bool {
+        self.midi.is_some() && self.seen != Some(prefs::revision()) && self.midi_applied.as_ref() != Some(&session.prefs().midi_inputs)
+    }
+
     /// Sends one message to the MIDI output port, where there is one.
     pub fn midi_send(&mut self, message: &[u8]) {
         if let Some(host) = self.midi_out.as_mut() {
@@ -150,17 +183,15 @@ impl State {
 /// Tone expiry, then once per prefs revision the autosave interval, the MIDI in and out opening
 /// and the audio apply.
 pub(crate) fn follow(app: &mut LoopcraftApp) {
-    if let Some((_, channel)) = app.settings.tone.filter(|(until, _)| app.now >= *until) {
+    if let Some((_, id)) = app.settings.tone.filter(|(until, _)| app.now >= *until) {
         app.settings.tone = None;
-        app.exec("channel.noteOff", json!({"channel": channel, "key": loopcraft_project::ROOT_KEY}));
-    }
-    if let Some(opened) = app.settings.host.as_mut().and_then(|host| host.poll()) {
-        if let Err(e) = &opened {
-            // The app runs on, silent, and says why.
-            app.status = format!("No audio: {e}");
+        // Its channel may have moved in the rack since (one that is gone took its note with it).
+        if let Some(channel) = app.session.project.channels.iter().position(|ch| ch.id == id) {
+            app.exec("channel.noteOff", json!({"channel": channel, "key": loopcraft_project::ROOT_KEY}));
         }
-        app.settings.opening = false;
-        app.settings.opened = Some(opened);
+    }
+    while let Some(opened) = app.settings.host.as_mut().and_then(|host| host.poll()) {
+        delivered(app, opened);
     }
     if app.session.view.settings.is_none() {
         // Listed again the next time the window opens: devices come and go.
@@ -176,11 +207,24 @@ pub(crate) fn follow(app: &mut LoopcraftApp) {
     if app.settings.midi_applied.as_ref() != Some(&prefs.midi_inputs)
         && let Some(midi) = app.settings.midi.as_mut()
     {
+        let mut pending = midi.poll();
+        // With the old connections closed, collect their last callbacks before a new
+        // connection can send anything under the same port name.
+        let mut error = midi.open(&BTreeSet::new()).err();
+        pending.extend(midi.poll());
         // A port that is switched on but not connected is no error: it is simply not heard.
-        if let Err(e) = midi.open(&prefs.midi_inputs) {
-            app.status = format!("MIDI input: {e}");
+        if !prefs.midi_inputs.is_empty()
+            && let Err(e) = midi.open(&prefs.midi_inputs)
+        {
+            error = Some(e);
         }
         app.settings.midi_applied = Some(prefs.midi_inputs.clone());
+        app.route_midi(pending, Some(&prefs.midi_inputs));
+        // Every connection was made again: the rack preview lets go of what it held through that.
+        crate::rack::release_all(app);
+        if let Some(e) = error {
+            app.status = format!("MIDI input: {e}");
+        }
     }
     if app.settings.midi_out_applied.as_ref() != Some(&prefs.midi_output_port)
         && let Some(midi) = app.settings.midi_out.as_mut()
@@ -196,20 +240,40 @@ pub(crate) fn follow(app: &mut LoopcraftApp) {
     }
     let Some(host) = app.settings.host.as_mut() else { return };
     app.settings.applied = Some(audio);
+    app.settings.unasked = false;
     match host.start_apply(&prefs) {
-        Some(opened) => {
-            if let Err(e) = &opened {
-                // The app runs on, silent, and says why.
-                app.status = format!("No audio: {e}");
-            }
-            app.settings.opening = false;
-            app.settings.opened = Some(opened);
-        }
+        Some(opened) => delivered(app, opened),
         None => {
             app.settings.opening = true;
             app.settings.opened = None;
         }
     }
+}
+
+/// What the host opened (or why it could not), said on the status line: a failure once, and the
+/// output back once it is. A change of settings that fails is always said, as the user waits for
+/// it; a failure the host meets again by itself as it opens the output again (every few seconds
+/// while a sound server is down) leaves the status line to whatever has been said since.
+fn delivered(app: &mut LoopcraftApp, opened: Result<String, String>) {
+    match &opened {
+        Err(e) => {
+            // The app runs on, silent, and says why.
+            if !app.settings.unasked || app.settings.said.as_ref() != Some(e) {
+                app.status = format!("No audio: {e}");
+            }
+            (app.settings.said, app.settings.down) = (Some(e.clone()), true);
+        }
+        Ok(name) => {
+            if app.settings.down {
+                app.status = format!("Audio output back: {}", name.lines().next().unwrap_or_default());
+            }
+            (app.settings.said, app.settings.down) = (None, false);
+            app.settings.outputs = app.settings.outputs.wrapping_add(1);
+        }
+    }
+    app.settings.opening = false;
+    app.settings.unasked = true;
+    app.settings.opened = Some(opened);
 }
 
 /// The footer's grid: Reset to defaults at the start, Close at the end.
@@ -401,7 +465,7 @@ fn readout(
     preview: &mut Option<(String, f64)>,
     ui: &mut Ui,
     id: &str,
-    caption: &'static str,
+    caption: impl Into<Label>,
     stored: f64,
     (unit, min, max): (f64, f64, f64),
     show: &dyn Fn(f64) -> String,
@@ -496,8 +560,10 @@ fn audio_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
         .unwrap_or_default();
     if tone && !sounding {
         let channel = app.session.channel;
-        if app.exec("channel.noteOn", json!({"channel": channel, "key": loopcraft_project::ROOT_KEY})).is_some() {
-            app.settings.tone = Some((app.now + TONE, channel));
+        if let Some(id) = app.session.project.channels.get(channel).map(|ch| ch.id)
+            && app.exec("channel.noteOn", json!({"channel": channel, "key": loopcraft_project::ROOT_KEY})).is_some()
+        {
+            app.settings.tone = Some((app.now + TONE, id));
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(TONE));
         }
     }
@@ -647,26 +713,22 @@ fn recording_rows(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     let db = 20.0 * app.rec.level.max(1e-6).log10();
     // The clip latch is the recorder's (`recording::follow_input` sets it); a click on the meter's clip cell clears it.
     let clipped = &mut app.rec.clipped;
+    // The clip light is a button. Give it a full control height and leave enough bar
+    // beside it to read the level, even when the track name is long.
+    const MONITOR: [ColumnWidth; 3] = [ColumnWidth::Content, ColumnWidth::fill(1.0), ColumnWidth::Controls(5.0)];
     let asked = Field::new("Monitor input")
         .show(ui, |ui, _| {
-            Row::new()
-                .show(ui, |ui, _| {
-                    let hint =
-                        "Monitor input: the live input is heard through the mixer track beside this. Use headphones: a microphone near the speakers feeds back";
-                    let monitor = switched(ui, "settings.audio.monitor", "Monitor input", monitored, hint);
-                    let hint = "The mixer track the monitored input plays through, effects and all";
-                    let track = select(ui, "settings.audio.monitorTrack", "Monitor track", &current["monitor_track"], &tracks, hint);
-                    LevelMeter::new("Input level", db)
-                        .axis(Axis::X)
-                        .range(-48.0..=6.0)
-                        .zones(MeterZones::new(-10.2, 0.0))
-                        .clip_latch(Bind::bound(&mut *clipped))
-                        .tooltip("The input's level. The clip light is lit once the input has clipped: turn the input down. Click it to put it out")
-                        .automation_key("settings.audio.level")
-                        .show(ui);
-                    (monitor, track)
-                })
-                .inner
+            let row = Grid::new(&MONITOR).fill_width().gap(Gap::Tight);
+            row.show(ui, |ui, _| {
+                let hint =
+                    "Monitor input: the live input is heard through the mixer track beside this. Use headphones: a microphone near the speakers feeds back";
+                let monitor = switched(ui, "settings.audio.monitor", "Monitor input", monitored, hint);
+                let hint = "The mixer track the monitored input plays through, effects and all";
+                let track = select(ui, "settings.audio.monitorTrack", "Monitor track", &current["monitor_track"], &tracks, hint);
+                input_meter(ui, db, clipped);
+                (monitor, track)
+            })
+            .inner
         })
         .inner
         .flatten();
@@ -684,6 +746,25 @@ fn recording_rows(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     }
 }
 
+/// The monitor's bar fills its cell, so its square clip button is as tall as the track selector.
+fn input_meter(ui: &mut Ui, db: f32, clipped: &mut bool) {
+    let height = Env::of(ui).tokens.size.control.md;
+    Row::new().fill_width().least_height(LeastHeight::Points(height)).show(ui, |ui, _| {
+        // Horizontal meters measure at the thin track height even inside a taller row.
+        // The row reserves the height. Show the bar and its clip cell across that whole area.
+        let room = ui.available_rect_before_wrap();
+        let rect = egui::Rect::from_min_size(room.min, egui::vec2(room.width(), height));
+        LevelMeter::new("Input level", db)
+            .axis(Axis::X)
+            .range(-48.0..=6.0)
+            .zones(MeterZones::new(-10.2, 0.0))
+            .clip_latch(Bind::bound(&mut *clipped))
+            .tooltip("The input's level. The clip light is lit once the input has clipped: turn the input down. Click it to put it out")
+            .automation_key("settings.audio.level")
+            .show_at(ui, rect);
+    });
+}
+
 /// The MIDI input ports, each with its on/off light. A port that is switched on but not connected
 /// stays listed, so that it can be switched off. Below them, the output port that notes and clock
 /// are sent to (Options ▸ Enable MIDI output and Enable MIDI master sync).
@@ -698,7 +779,7 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     let about = match (&app.settings.midi, ports.is_empty()) {
         (None, _) => "This version of LoopCraft has no MIDI input.",
         (_, true) => "No MIDI input ports found. Connect a keyboard, then rescan.",
-        _ => "Input ports: the ones switched on play the selected channel",
+        _ => "Input ports: the ones switched on are listened to",
     };
     Text::new(about).shade(Shade::Muted).show(ui);
     // The port names share a column. The heading and the velocity controls start together,
@@ -719,7 +800,7 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
                 let listen = Row::new()
                     .fill_width()
                     .show(ui, |ui, _| {
-                        let listen = switched(ui, &format!("settings.midi.{n}"), name.to_owned(), on, "Listen to this MIDI input port");
+                        let listen = switched(ui, &format!("settings.midi.{n}"), format!("Listen to {name}"), on, "Listen to this MIDI input port");
                         let caption = if connected { Text::new(name.to_owned()) } else { Text::new(format!("{name} (not connected)")).shade(Shade::Muted) };
                         caption.sizing(Sizing::FillWidth).show(ui);
                         listen
@@ -731,7 +812,7 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
                     .show(ui, |ui, _| {
                         let hint =
                             "How hard this keyboard's notes play: Soft makes light touches louder, Hard asks for a firmer strike, Fixed plays every note alike";
-                        let curve = Select::new("Velocity curve", Bind::given(json!(velocity.curve)), &choices)
+                        let curve = Select::new(format!("Velocity curve of {name}"), Bind::given(json!(velocity.curve)), &choices)
                             .look(crate::widgets::form_choice(ui))
                             .sizing(Sizing::Content)
                             .tooltip(hint)
@@ -739,11 +820,34 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
                             .show(ui)
                             .value()
                             .cloned();
-                        let amount = (velocity.curve != prefs::VelocityCurve::Linear)
+                        let open = app.settings.velocity_port.as_deref() == Some(name);
+                        if velocity.curve == prefs::VelocityCurve::Custom
+                            && ToggleButton::new(format!("Edit the velocity curve of {name}"), Bind::given(open))
+                                .painted("Edit")
+                                .tooltip("Show or hide the point editor for this keyboard")
+                                .automation_key(format!("settings.midi.{n}.edit"))
+                                .show(ui)
+                                .value()
+                                .is_some()
+                        {
+                            app.settings.velocity_port = (!open).then(|| name.to_owned());
+                            app.settings.curve_drag = None;
+                            app.settings.curve_point = None;
+                        }
+                        let amount = (!matches!(velocity.curve, prefs::VelocityCurve::Linear | prefs::VelocityCurve::Custom))
                             .then(|| {
                                 let hint = "How far the curve bends, or the velocity Fixed plays at. Drag up or down";
                                 let show = |amount: f64| format!("{:.0}%", amount * 100.0);
-                                readout(preview, ui, &format!("settings.midi.{n}.amount"), "Velocity amount", velocity.amount, (0.01, 0.0, 1.0), &show, hint)
+                                readout(
+                                    preview,
+                                    ui,
+                                    &format!("settings.midi.{n}.amount"),
+                                    format!("Velocity amount of {name}"),
+                                    velocity.amount,
+                                    (0.01, 0.0, 1.0),
+                                    &show,
+                                    hint,
+                                )
                             })
                             .flatten();
                         (curve, amount)
@@ -755,6 +859,11 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
                     app.exec("options.set", json!({"midi_inputs": wanted}));
                 }
                 if let Some(curve) = curve {
+                    if curve == json!(prefs::VelocityCurve::Custom) {
+                        app.settings.velocity_port = Some(name.to_owned());
+                        app.settings.curve_point = None;
+                        app.settings.curve_drag = None;
+                    }
                     app.exec("options.velocity", json!({"port": name, "curve": curve}));
                 }
                 if let Some(amount) = amount {
@@ -763,6 +872,30 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
             }
         });
     });
+    if let Some(port) = app
+        .settings
+        .velocity_port
+        .clone()
+        .filter(|port| ports.iter().any(|(n, _)| *n == port) && prefs::velocity_of(port).curve == prefs::VelocityCurve::Custom)
+    {
+        // Keep the graph in its own column. When the first point adds controls, the port list
+        // above must not shrink and move the graph under the pointer.
+        const EDITOR: [ColumnWidth; 2] = [ColumnWidth::Fixed(CURVE_H), ColumnWidth::fill(1.0)];
+        FieldGroup::new(format!("Velocity curve of {port}")).automation_key("settings.midi.curve.group").show(ui, |ui, _| {
+            Grid::new(&EDITOR).fill_width().show(ui, |ui, _| velocity_curve(app, ui, &port));
+        });
+    }
+    let channels: Vec<(String, Value)> = std::iter::once(("off".into(), json!(0))).chain((1..=16).map(|c| (format!("ch {c}"), json!(c)))).collect();
+    choice_row(
+        app,
+        ui,
+        "settings.midi.rackPreview",
+        "Rack preview",
+        "midi_rack_preview",
+        current,
+        &channels,
+        "The MIDI channel whose keys play the rack channels in turn, from C4 up",
+    );
     let outputs = devices("No MIDI output", &outputs);
     let (output, again) = Row::new()
         .fill_width()
@@ -781,9 +914,209 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     }
 }
 
-fn curves() -> [(String, Value); 4] {
+fn curves() -> [(String, Value); 5] {
     use prefs::VelocityCurve::*;
-    [("Linear", Linear), ("Soft", Soft), ("Hard", Hard), ("Fixed", Fixed)].map(|(name, curve)| (name.to_string(), json!(curve)))
+    [("Linear", Linear), ("Soft", Soft), ("Hard", Hard), ("Fixed", Fixed), ("Custom", Custom)].map(|(name, curve)| (name.to_string(), json!(curve)))
+}
+
+mod velocity_plot;
+
+/// The height of the custom velocity curve under the MIDI input ports.
+const CURVE_H: f32 = 156.0;
+/// How close the pointer has to be to a point of the curve to take it.
+const GRAB: f32 = 7.0;
+
+/// The struck velocities the point `i` of `points` can move between: one point to a struck velocity.
+fn room(points: &[[u8; 2]], i: usize) -> (u8, u8) {
+    let low = i.checked_sub(1).and_then(|before| points.get(before)).map_or(0, |p| p[0].saturating_add(1));
+    let high = points.get(i + 1).map_or(127, |p| p[0].saturating_sub(1));
+    (low, high.max(low))
+}
+
+/// The custom velocity curve of the MIDI input port `port`, to shape: how hard a key is struck
+/// runs to the right, how hard it plays upwards. A click adds a point, a press on one takes it
+/// (and selects it) until it is let go, moving it by as much as the pointer moves, a right-click
+/// takes one away; the last key struck on the port shows where it lands. Beside it the same from
+/// the keyboard: the selected point, its two velocities (arrow keys move them), Add and Remove.
+/// Each point registers as `settings.midi.curve.<n>`.
+fn velocity_curve(app: &mut LoopcraftApp, ui: &mut Ui, port: &str) {
+    let velocity = prefs::velocity_of(port);
+    let struck = app.settings.struck.get(port).copied();
+    let mut preview = velocity.clone();
+    if let Some((n, from, origin)) = app.settings.curve_drag
+        && velocity.points.get(n) == Some(&from)
+        && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
+        && let Some(point) = preview.points.get_mut(n)
+    {
+        *point = moved_point(&velocity.points, n, from, pos - origin);
+    }
+    let (resp, remove) = velocity_plot::show(ui, port, preview, app.settings.curve_point, struck);
+    let plot = velocity_plot::plot(resp.rect);
+    let at = |point| velocity_plot::at(plot, point);
+    let vel = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as u8;
+    let under = |pos: Pos2| [vel((pos.x - plot.left()) / plot.width()), vel((plot.bottom() - pos.y) / plot.height())];
+    // The point nearest `pos`, within reach.
+    let near = |points: &[[u8; 2]], pos: Pos2| {
+        let distances = points.iter().map(|point| at(*point).distance(pos)).enumerate();
+        distances.filter(|(_, d)| *d <= GRAB).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+    };
+
+    let mut points = velocity.points.clone();
+    let (pressed, released, down, latest, origin) = ui.input(|i| {
+        // A press let go within the same frame has no origin left: its event still has it.
+        let press = i.events.iter().find_map(|event| match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
+            _ => None,
+        });
+        (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.primary_down(), i.pointer.latest_pos(), i.pointer.press_origin().or(press))
+    });
+    // A press on a point holds it until the button is let go, however little the pointer moves.
+    let mut held = app.settings.curve_drag.filter(|(i, from, _)| points.get(*i) == Some(from));
+    if pressed && resp.contains_pointer() {
+        held = origin.and_then(|pos| near(&points, pos)).and_then(|i| Some((i, *points.get(i)?, origin?)));
+    }
+    if let (Some((i, from, origin)), Some(pos)) = (held, latest) {
+        let moved = moved_point(&points, i, from, pos - origin);
+        if let Some(slot) = points.get_mut(i) {
+            *slot = moved;
+        }
+        app.settings.curve_point = Some(moved[0]);
+    }
+    let mut changed = false;
+    if held.is_some() && !down {
+        // Written once, as it is let go (a hold the window lost track of is dropped).
+        changed = released && held.is_some_and(|(i, from, _)| points.get(i) != Some(&from));
+        held = None;
+    } else if let Some(pos) = resp.interact_pointer_pos().filter(|pos| resp.clicked() && near(&points, *pos).is_none()) {
+        if points.len() < prefs::MAX_VELOCITY_POINTS {
+            let point = under(pos);
+            (app.settings.curve_point, changed) = (Some(point[0]), true);
+            points.push(point);
+        } else {
+            app.status = format!("A velocity curve holds {} points at most: take one away first", prefs::MAX_VELOCITY_POINTS);
+        }
+    } else if let Some(i) = remove.and_then(|pos| near(&points, pos)) {
+        points.remove(i);
+        changed = true;
+    }
+    app.settings.curve_drag = held;
+    let shaped = prefs::Velocity { points: points.clone(), ..velocity };
+
+    Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+        changed |= curve_controls(app, ui, port, &mut points, &shaped);
+        let last = last_key(struck, &shaped);
+        Row::new().fill_width().show(ui, |ui, _| {
+            Text::new(last.clone()).sizing(Sizing::FillWidth).show(ui);
+            if Button::new("Straight").automation_key("settings.midi.curve.reset").tooltip("Takes every point away: notes play as struck").show(ui).clicked()
+                && !points.is_empty()
+            {
+                points.clear();
+                changed = true;
+            }
+        });
+    });
+    if changed {
+        app.exec("options.velocity", json!({"port": port, "points": points}));
+    }
+}
+
+/// Moving the pointer through the plot moves both the drag preview and the final point by the
+/// same amount. The two endpoints of each axis are one hit radius inside the square.
+fn moved_point(points: &[[u8; 2]], n: usize, [x, y]: [u8; 2], by: egui::Vec2) -> [u8; 2] {
+    let (low, high) = room(points, n);
+    let velocity = |start: u8, offset: f32| (f32::from(start) + offset * 127.0 / (CURVE_H - 2.0 * GRAB)).round().clamp(0.0, 127.0) as u8;
+    [velocity(x, by.x).clamp(low, high), velocity(y, -by.y)]
+}
+
+/// The velocity of the last strike and what the shaped curve played.
+fn last_key(struck: Option<u8>, shaped: &prefs::Velocity) -> String {
+    match struck {
+        Some(v) => format!("Last key: struck {v} plays {}", shaped.apply(v)),
+        None => "Strike a key to see where it lands".to_string(),
+    }
+}
+
+/// The selected point and its two velocities. Keep the controls beside the graph even as points change.
+fn curve_controls(app: &mut LoopcraftApp, ui: &mut Ui, port: &str, points: &mut Vec<[u8; 2]>, shaped: &prefs::Velocity) -> bool {
+    let mut changed = false;
+    Text::new(format!("Velocity curve of {port}")).show(ui);
+    let selected = points.iter().position(|point| Some(point[0]) == app.settings.curve_point).or((!points.is_empty()).then_some(0));
+    if let Some(n) = selected {
+        let options: Vec<(String, Value)> = points.iter().enumerate().map(|(n, [x, y])| (format!("Point {}: {x} to {y}", n + 1), json!(n))).collect();
+        let hint = "The point the velocities below and Remove are for";
+        if let Some(picked) = select(ui, "settings.midi.curve.point", "Point", &json!(n), &options, hint) {
+            app.settings.curve_point = picked.as_u64().and_then(|m| points.get(m as usize)).map(|point| point[0]);
+        }
+    }
+    let (add, remove) = Row::new()
+        .fill_width()
+        .gap(Gap::Tight)
+        .show(ui, |ui, _| {
+            let hint = "Adds a point in the widest gap, on the curve as it runs";
+            let add = Button::new("Add").automation_key("settings.midi.curve.add").tooltip(hint).show(ui).clicked();
+            let remove = selected.is_some()
+                && Button::new("Remove").automation_key("settings.midi.curve.remove").tooltip("Takes the selected point away").show(ui).clicked();
+            (add, remove)
+        })
+        .inner
+        .unwrap_or_default();
+    if add {
+        let xs: Vec<u8> = std::iter::once(0).chain(points.iter().map(|point| point[0])).chain([127]).collect();
+        let gap = xs.windows(2).filter_map(|pair| Some((*pair.first()?, *pair.get(1)?))).max_by_key(|(a, b)| b.saturating_sub(*a));
+        match gap.filter(|(a, b)| b.saturating_sub(*a) > 1) {
+            Some((a, b)) if points.len() < prefs::MAX_VELOCITY_POINTS => {
+                let x = a + (b - a) / 2;
+                points.push([x, shaped.apply(x)]);
+                (app.settings.curve_point, changed) = (Some(x), true);
+            }
+            _ => app.status = format!("A velocity curve holds {} points at most: take one away first", prefs::MAX_VELOCITY_POINTS),
+        }
+    }
+    if let Some(n) = selected.filter(|n| *n < points.len()) {
+        // (In reading order: Remove beside Add, before the velocities; it acts after them.)
+        let ([x, y], (low, high)) = (points.get(n).copied().unwrap_or_default(), room(points, n));
+        let show = |v: f64| format!("{v:.0}");
+        let id = "settings.midi.curve.struck";
+        let (struck, plays) = Row::new()
+            .fill_width()
+            .gap(Gap::Tight)
+            .show(ui, |ui, _| {
+                Text::new("Struck").show(ui);
+                let struck = if low < high {
+                    let hint = "How hard a key is struck at the selected point. Drag up or down, or use the arrow keys";
+                    readout(&mut app.settings.number_preview, ui, id, "Struck", f64::from(x), (1.0, f64::from(low), f64::from(high)), &show, hint)
+                } else {
+                    let hint = "How hard a key is struck at the selected point: its neighbours hold it there";
+                    SelectableText::new("Struck", &x.to_string()).field_inset().automation_key(id).tooltip(hint).show(ui);
+                    None
+                };
+                Text::new("Plays").show(ui);
+                let plays = readout(
+                    &mut app.settings.number_preview,
+                    ui,
+                    "settings.midi.curve.plays",
+                    "Plays",
+                    f64::from(y),
+                    (1.0, 0.0, 127.0),
+                    &show,
+                    "How hard it plays at the selected point. Drag up or down, or use the arrow keys",
+                );
+                (struck, plays)
+            })
+            .inner
+            .unwrap_or_default();
+        if (struck.is_some() || plays.is_some())
+            && let Some(point) = points.get_mut(n)
+        {
+            *point = [struck.map_or(x, |v| v as u8), plays.map_or(y, |v| v as u8)];
+            (app.settings.curve_point, changed) = (Some(point[0]), true);
+        }
+        if remove {
+            points.remove(n);
+            (app.settings.curve_point, changed) = (None, true);
+        }
+    }
+    changed
 }
 
 /// The engine stores keyboard combinations only. Reject unsupported triggers before a
@@ -909,6 +1242,9 @@ fn general_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
 
     lamp_row(app, ui, "settings.general.typingKeyboard", "Typing keyboard", "typing_keyboard", current, "The computer keyboard plays the selected channel");
     lamp_row(app, ui, "settings.general.metronome", "Metronome", "metronome", current, "A click on every beat while playing");
+    let sounds: Vec<_> = ClickSound::ALL.iter().map(|sound| (format!("{sound:?}"), json!(sound))).collect();
+    let hint = "What the metronome and the recording count-in click with";
+    choice_row(app, ui, "settings.general.metronomeSound", "Metronome sound", "metronome_sound", current, &sounds, hint);
     let hint = "When LoopCraft starts: open the project you last opened or saved, instead of a new one";
     lamp_row(app, ui, "settings.general.reopen", "Reopen last project", "reopen_last", current, hint);
     let hint = "When LoopCraft starts without a project: show the welcome window (Help > Welcome)";
@@ -957,11 +1293,20 @@ fn theme_page(app: &mut LoopcraftApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    use egui::{Event, Key, Modifiers, pos2, vec2};
     use std::cell::RefCell;
     use std::rc::Rc;
 
     use super::*;
     use crate::rig::{Rig, sandbox};
+
+    /// Record armed and the pattern playing from its start, as the app's frame sees it: the take is open.
+    fn start_take(app: &mut LoopcraftApp) {
+        app.exec("transport.record", json!({"on": true}));
+        app.recording = true;
+        app.transport = crate::Transport { playing: true, tick: 0.0 };
+        app.record_pass();
+    }
 
     /// The control-channel key press of the shortcut spelled `keys`.
     fn stroke(keys: &str) -> Value {
@@ -1141,6 +1486,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_combination_runs_only_the_command_it_is_bound_to() {
+        let dir = sandbox("exact-keys");
+        let mut rig = Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        let press = |rig: &mut Rig, key, modifiers| {
+            rig.h.key_press_modifiers(modifiers, key);
+            rig.frames(8);
+        };
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        rig.run("transport.tempo", json!({"bpm": 150}));
+        // A Shift or Alt that Ctrl+Z does not name makes another combination: it does not undo.
+        press(&mut rig, Key::Z, ctrl | Modifiers::ALT);
+        assert_eq!(rig.app().session.project.tempo, 150.0);
+        // With Redo moved, its old combination is bound to nothing and does nothing.
+        rig.run("options.shortcut", json!({"command": "edit.redo", "shortcut": "Ctrl+Y"}));
+        press(&mut rig, Key::Z, ctrl | Modifiers::SHIFT);
+        assert_eq!(rig.app().session.project.tempo, 150.0);
+        // The combinations it is bound to still run it.
+        press(&mut rig, Key::Z, ctrl);
+        assert_ne!(rig.app().session.project.tempo, 150.0);
+        press(&mut rig, Key::Y, ctrl);
+        assert_eq!(rig.app().session.project.tempo, 150.0);
+        rig.run("options.shortcut", json!({"command": "edit.undo", "shortcut": "Ctrl+Equals"}));
+        rig.run("options.shortcut", json!({"command": "edit.redo", "shortcut": "Ctrl+Plus"}));
+        press(&mut rig, Key::Equals, ctrl);
+        assert_ne!(rig.app().session.project.tempo, 150.0);
+        press(&mut rig, Key::Plus, ctrl);
+        assert_eq!(rig.app().session.project.tempo, 150.0);
+
+        rig.run("options.shortcut", json!({"command": "edit.undo", "shortcut": "F5"}));
+        // On macOS, physical Control can be down while Command is up.
+        press(&mut rig, Key::F5, Modifiers::CTRL);
+        assert_eq!(rig.app().session.project.tempo, 150.0);
+        press(&mut rig, Key::F5, Modifiers::NONE);
+        assert_ne!(rig.app().session.project.tempo, 150.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Two ports, "Keys" and "Pads"; a port delivers only while it is open.
     #[derive(Clone, Default)]
     struct Ports {
@@ -1199,8 +1582,7 @@ mod tests {
         assert!(app.held.is_empty() && app.session.project.patterns[0].notes.is_empty(), "not recording: nothing written");
 
         // Record armed and the pattern playing: the note lands in it, as hard as it was struck.
-        app.recording = true;
-        app.transport = crate::Transport { playing: true, tick: 0.0 };
+        start_take(&mut app);
         play(&mut app, "Keys", [0x91, 62, 64]);
         app.transport.tick = 48.0;
         play(&mut app, "Keys", [0x91, 62, 0]);
@@ -1225,6 +1607,229 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Two ports, "Keys" and "Pads", as a system has them: one can fail to open, and what a port
+    /// sent waits to be taken whether or not it is still open (as the native host's inbox does).
+    #[derive(Clone, Default)]
+    struct Plugged {
+        failing: Rc<RefCell<BTreeSet<String>>>,
+        sent: Rc<RefCell<Vec<(&'static str, [u8; 3])>>>,
+        on_open: Rc<RefCell<Option<(&'static str, [u8; 3])>>>,
+    }
+
+    impl MidiInputHost for Plugged {
+        fn ports(&self) -> Vec<String> {
+            vec!["Keys".into(), "Pads".into()]
+        }
+
+        fn open(&mut self, ports: &BTreeSet<String>) -> Result<(), String> {
+            let failed: Vec<String> = ports.intersection(&self.failing.borrow()).map(|port| format!("{port}: in use")).collect();
+            if let Some(event) = self.on_open.borrow_mut().take_if(|(port, _)| ports.contains(*port) && !self.failing.borrow().contains(*port)) {
+                self.sent.borrow_mut().push(event);
+            }
+            if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+        }
+
+        fn poll(&mut self) -> Vec<(std::sync::Arc<str>, MidiEvent)> {
+            self.sent.borrow_mut().drain(..).filter_map(|(port, message)| Some((port.into(), MidiEvent::parse(&message)?))).collect()
+        }
+    }
+
+    #[test]
+    fn ports_opened_again_end_what_they_can_no_longer_let_go() {
+        let dir = sandbox("midi-preview");
+        let mut session = loopcraft_engine::Session::default();
+        session.add_sample("tone", loopcraft_dsp::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.5; 480_000]] });
+        session.execute("channel.add", &json!({"kind": "sampler", "sample": "tone"})).unwrap();
+        // The rack preview's key of that sampler, the last row.
+        let key = prefs::RACK_PREVIEW_KEY + (session.project.channels.len() - 1) as u8;
+        let ports = Plugged::default();
+        let mut app = LoopcraftApp::new(session);
+        app.attach_midi_input(Box::new(ports.clone()));
+        // The keyboards play the sampler too.
+        app.session.channel = app.session.project.channels.len() - 1;
+        let queue = |port, message| ports.sent.borrow_mut().push((port, message));
+        let play = |app: &mut LoopcraftApp, port, message| {
+            queue(port, message);
+            app.midi_input();
+        };
+        // How many voices still sound a second on.
+        let settled = |app: &LoopcraftApp| {
+            let mut block = vec![0.0f32; 2 * 4800];
+            app.session.with_renderer(|r| {
+                (0..10).for_each(|_| r.render(&mut block));
+                r.voice_count()
+            })
+        };
+        app.exec("options.set", json!({"midi_inputs": ["Keys", "Pads"], "midi_rack_preview": 10}));
+        follow(&mut app);
+        play(&mut app, "Keys", [0x99, key, 100]);
+        play(&mut app, "Pads", [0x99, key, 100]);
+        play(&mut app, "Keys", [0x90, key, 100]);
+        assert_eq!(settled(&app), 3);
+
+        // Keys was unplugged and another device took its name, its key struck again from before
+        // still on its way: Rescan connects every port anew, so no key-up of a preview key held
+        // through that may come. Every preview note ends, and the late key does not start one.
+        queue("Keys", [0x99, key, 100]);
+        *ports.on_open.borrow_mut() = Some(("Pads", [0x99, key, 100]));
+        app.settings.rescan();
+        follow(&mut app);
+        app.midi_input();
+        // The new Pads strike survives cleanup; the old Keys preview release leaves the
+        // ordinary Keys note at the same pitch sounding until its own key-up.
+        assert_eq!(settled(&app), 2);
+        play(&mut app, "Pads", [0x89, key, 0]);
+        assert_eq!(settled(&app), 1);
+        play(&mut app, "Keys", [0x89, key, 0]);
+        assert_eq!(settled(&app), 1);
+        play(&mut app, "Keys", [0x80, key, 0]);
+        assert_eq!(settled(&app), 0);
+        // The same where a port that is there fails to open again.
+        play(&mut app, "Keys", [0x99, key, 100]);
+        assert_eq!(settled(&app), 1);
+        ports.failing.borrow_mut().insert("Keys".into());
+        app.settings.rescan();
+        follow(&mut app);
+        assert!(app.status.contains("MIDI input: Keys: in use"), "{}", app.status);
+        assert_eq!(settled(&app), 0);
+        ports.failing.borrow_mut().clear();
+        app.settings.rescan();
+        follow(&mut app);
+
+        // A keyboard's notes on a port switched off: the keys it let go before are let go, and a
+        // key it struck is not played. The other port's note sounds on until its own key-up.
+        play(&mut app, "Keys", [0x90, 60, 100]);
+        play(&mut app, "Keys", [0xB0, 64, 127]);
+        play(&mut app, "Keys", [0x90, 62, 100]);
+        play(&mut app, "Keys", [0x80, 62, 0]);
+        play(&mut app, "Keys", [0x91, 61, 100]);
+        play(&mut app, "Pads", [0x90, 64, 100]);
+        assert_eq!(settled(&app), 4);
+        app.exec("options.midiRemote", json!({"on": true}));
+        app.exec("controller.learn", json!({"target": {"type": "tempo"}}));
+        app.exec("options.set", json!({"midi_inputs": ["Pads"]}));
+        queue("Keys", [0x80, 64, 0]);
+        queue("Keys", [0x80, 61, 0]);
+        queue("Keys", [0x80, 60, 0]);
+        queue("Keys", [0xB0, 64, 0]);
+        queue("Keys", [0x90, 62, 100]);
+        app.keyboards();
+        follow(&mut app);
+        assert!(app.pedal.is_empty() && app.sustained.is_empty());
+        assert_eq!((settled(&app), app.held.iter().map(|held| held.0).collect::<Vec<_>>()), (2, vec![61, 64]));
+        play(&mut app, "Pads", [0x80, 64, 0]);
+        assert_eq!((settled(&app), app.held.len()), (1, 1));
+        assert_eq!(app.session.controllers.learning.len(), 1);
+        play(&mut app, "Pads", [0xB0, 11, 127]);
+        assert!(app.session.project.controllers.iter().any(|link| link.cc == 11));
+
+        // A newly enabled port can deliver a preview release whose strike we never received.
+        play(&mut app, "Pads", [0x90, 48, 100]);
+        app.exec("options.set", json!({"midi_inputs": ["Keys", "Pads"]}));
+        follow(&mut app);
+        play(&mut app, "Keys", [0x81, 61, 0]);
+        play(&mut app, "Keys", [0x89, 48, 0]);
+        assert_eq!(settled(&app), 1);
+        app.exec("options.set", json!({"midi_rack_preview": 1}));
+        play(&mut app, "Keys", [0x80, 48, 0]);
+        assert_eq!(settled(&app), 1);
+        play(&mut app, "Pads", [0x80, 48, 0]);
+        assert_eq!(settled(&app), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn input_scale_keeps_each_midi_ports_and_channels_pitch_until_release() {
+        let dir = sandbox("midi-scale");
+        for (port, channel) in [("Pads", 0), ("Keys", 1)] {
+            for reverse in [false, true] {
+                let ports = Ports::default();
+                let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+                app.attach_midi_input(Box::new(ports.clone()));
+                app.exec("options.set", json!({"midi_inputs": ["Keys", "Pads"]}));
+                follow(&mut app);
+                let play = |app: &mut LoopcraftApp, port, message| {
+                    ports.sent.borrow_mut().push((port, message));
+                    app.midi_input();
+                };
+                let pressure = |app: &mut LoopcraftApp, status, expected| {
+                    play(app, "Keys", if status == 0xD0 { [status, 127, 0] } else { [status, 66, 127] });
+                    let entry = app.session.log().back().unwrap();
+                    assert_eq!(entry.command, "channel.pressure");
+                    let p: Value = serde_json::from_str(&entry.params).unwrap();
+                    assert_eq!((p["channel"].clone(), p["key"].clone()), expected);
+                };
+                app.exec("piano.scale", json!({"scale": "major", "midi": true}));
+                start_take(&mut app);
+                play(&mut app, "Keys", [0x90, 66, 100]);
+                pressure(&mut app, 0xA0, (json!(0), json!(65)));
+                app.exec("piano.scale", json!({"root": 2}));
+                play(&mut app, port, [0x90 + channel, 66, 100]);
+                app.exec("channel.select", json!({"channel": 1}));
+                pressure(&mut app, 0xA0, (json!(0), json!(65)));
+                pressure(&mut app, 0xD0, (json!(1), Value::Null));
+                let mut releases = [("Keys", 0, 65), (port, channel, 66)];
+                if reverse {
+                    releases.reverse();
+                }
+                for (i, (port, channel, pitch)) in releases.into_iter().enumerate() {
+                    app.transport.tick = (i + 1) as f64 * 48.0;
+                    play(&mut app, port, [0x80 + channel, 66, 0]);
+                    let written = &app.session.project.patterns[0].notes[&app.session.project.channels[0].id];
+                    assert_eq!(written.len(), i + 1);
+                    assert!(written.iter().any(|n| n.key == pitch && n.len == (i as u32 + 1) * 48));
+                }
+                assert!(app.held.is_empty());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapped_keys_on_two_channels_and_on_screen_keys_keep_their_own_notes() {
+        use loopcraft_engine::pianoroll::InputSource;
+        let dir = sandbox("midi-scale-channels");
+        for reverse in [false, true] {
+            let ports = Ports::default();
+            let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+            app.attach_midi_input(Box::new(ports.clone()));
+            app.exec("options.set", json!({"midi_inputs": ["Keys"]}));
+            follow(&mut app);
+            let play = |app: &mut LoopcraftApp, message| {
+                ports.sent.borrow_mut().push(("Keys", message));
+                app.midi_input();
+            };
+            let voices = |app: &LoopcraftApp| app.session.with_renderer(|r| r.voice_count());
+            let channels = |app: &LoopcraftApp| app.held.iter().filter_map(|h| h.1.index(&app.session.project).map(|ch| (ch, h.0))).collect::<Vec<_>>();
+            app.exec("piano.scale", json!({"scale": "major", "midi": true}));
+            start_take(&mut app);
+            // F on the first channel, then F♯ (snapped to F) on the second: both sound.
+            play(&mut app, [0x90, 65, 100]);
+            app.exec("channel.select", json!({"channel": 1}));
+            play(&mut app, [0x90, 66, 100]);
+            assert_eq!((channels(&app), voices(&app)), (vec![(0, 65), (1, 65)], 2));
+            // The touch controller's F on the second channel shares its voice, and its release leaves it.
+            app.input_key(InputSource::Touch, 65, true, Some(1.0));
+            app.input_key(InputSource::Touch, 65, false, None);
+            assert_eq!((channels(&app), voices(&app)), (vec![(0, 65), (1, 65)], 2));
+            // Either can be let go first; each channel records its own F.
+            let mut releases = [(0, 65), (1, 66)];
+            if reverse {
+                releases.reverse();
+            }
+            for (i, (channel, key)) in releases.into_iter().enumerate() {
+                app.transport.tick = (i + 1) as f64 * 48.0;
+                play(&mut app, [0x80, key, 0]);
+                assert_eq!(channels(&app).len(), 1 - i);
+                let id = app.session.project.channels[channel].id;
+                let written: Vec<_> = app.session.project.patterns[0].notes[&id].iter().map(|n| (n.key, n.len)).collect();
+                assert_eq!(written, [(65, (i as u32 + 1) * 48)]);
+            }
+            assert!(app.held.is_empty() && app.keyed.is_empty());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_keyboard_plays_like_an_instrument_its_pedal_wheel_and_pressure_and_its_curve() {
         let dir = sandbox("midi-play");
@@ -1240,8 +1845,7 @@ mod tests {
         app.exec("options.set", json!({"midi_inputs": ["Keys", "Pads"]}));
         app.exec("options.velocity", json!({"port": "Pads", "curve": "fixed", "amount": 1.0}));
         follow(&mut app);
-        app.recording = true;
-        app.transport = crate::Transport { playing: true, tick: 0.0 };
+        start_take(&mut app);
 
         // The pedal (on any port) holds a key let go until it lifts, and the note is recorded that long.
         play(&mut app, "Pads", [0x90, 60, 10]);
@@ -1274,6 +1878,230 @@ mod tests {
         app.session.channel = 1;
         app.midi_input();
         assert_eq!((app.bent, last(&app)), (None, ("channel.bend".to_string(), json!({"channel": 0, "amount": 0}).to_string())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_custom_velocity_curve_shapes_the_notes_recorded_and_outlives_a_restart() {
+        let dir = sandbox("midi-curve");
+        let ports = Ports::default();
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+        app.attach_midi_input(Box::new(ports.clone()));
+        let play = |app: &mut LoopcraftApp, message| {
+            ports.sent.borrow_mut().push(("Keys", message));
+            app.midi_input();
+        };
+        let notes = |app: &LoopcraftApp| app.session.project.patterns[0].notes.values().flatten().map(|n| (n.key, n.start, n.len, n.vel)).collect::<Vec<_>>();
+        app.exec("options.set", json!({"midi_inputs": ["Keys"]}));
+        app.exec("options.velocity", json!({"port": "Keys", "points": [[32, 48], [96, 88]]}));
+        follow(&mut app);
+        start_take(&mut app);
+
+        // Struck at 32 and 96, the keys play and are written at 48 and 88; a note on at velocity 0
+        // lets the key go, as a note off does.
+        let strike = |app: &mut LoopcraftApp, key: u8, vel: u8, at: f64| {
+            app.transport.tick = at;
+            play(app, [0x90, key, vel]);
+            assert_eq!(app.settings.struck.get("Keys"), Some(&vel), "the curve shows where it landed");
+            app.transport.tick = at + 24.0;
+            play(app, [0x90, key, 0]);
+            assert!(app.held.is_empty(), "let go cleanly");
+        };
+        strike(&mut app, 60, 32, 0.0);
+        strike(&mut app, 64, 96, 48.0);
+        assert_eq!(notes(&app), [(60, 0, 24, 48.0 / 127.0), (64, 48, 24, 88.0 / 127.0)]);
+
+        // A new start reads the curve from the preferences file, and plays the same.
+        loopcraft_engine::prefs::reload();
+        assert_eq!(prefs::velocity_of("Keys").points, [[32, 48], [96, 88]]);
+        strike(&mut app, 67, 32, 96.0);
+        assert_eq!(notes(&app).last(), Some(&(67, 96, 24, 48.0 / 127.0)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_rack_preview_picker_is_told_by_its_name_and_channel() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let dir = sandbox("midi-rack-preview");
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.run("options.midi", json!({}));
+        let told = |rig: &crate::rig::Rig| rig.h.get_by_role_and_label(Role::ComboBox, "Rack preview").value();
+        assert_eq!(told(&rig).as_deref(), Some("off"));
+        rig.run("options.set", json!({"midi_rack_preview": 10}));
+        rig.frames(2);
+        assert_eq!(told(&rig).as_deref(), Some("ch 10"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_custom_velocity_curve_is_shaped_with_points_on_the_midi_tab() {
+        use crate::rig::Rig;
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let dir = sandbox("midi-curve-editor");
+        let ports = Ports::default();
+        let hosted = ports.clone();
+        let mut rig = Rig::hosted(loopcraft_engine::Session::default(), 1.0 / 60.0, move |mut app| {
+            app.attach_midi_input(Box::new(hosted));
+            app
+        });
+        rig.run("options.set", json!({"midi_inputs": ["Keys", "Pads"]}));
+        rig.run("options.midi", json!({}));
+        assert!(!rig.has("settings.midi.curve"), "closed until a curve is custom");
+        rig.click("settings.midi.0.curve");
+        rig.click("settings.midi.0.curve.4");
+        assert_eq!(prefs::velocity_of("Keys").curve, prefs::VelocityCurve::Custom);
+
+        // Where the struck and played velocities are on the graph.
+        let plot = rig.rect("settings.midi.curve").shrink(7.0);
+        let at = |x: f32, y: f32| pos2(plot.left() + plot.width() * x / 127.0, plot.bottom() - plot.height() * y / 127.0);
+        rig.click_at(at(32.0, 48.0), json!({}));
+        rig.click_at(at(96.0, 88.0), json!({}));
+        rig.click_at(at(64.0, 64.0), json!({}));
+        assert_eq!(prefs::velocity_of("Keys").points, [[32, 48], [64, 64], [96, 88]]);
+        // A point is dragged no further than its neighbours, and a right-click takes it away.
+        rig.drag(rig.rect("settings.midi.curve.1").center(), at(120.0, 20.0));
+        assert_eq!(prefs::velocity_of("Keys").points, [[32, 48], [95, 20], [96, 88]]);
+        rig.click_at(rig.rect("settings.midi.curve.1").center(), json!({"button": "secondary"}));
+        let shaped = prefs::velocity_of("Keys");
+        assert_eq!((shaped.points.as_slice(), shaped.apply(32), shaped.apply(96)), ([[32, 48], [96, 88]].as_slice(), 48, 88));
+        let points = || prefs::velocity_of("Keys").points;
+
+        // Of two points within reach of the pointer, the nearer is taken.
+        rig.run("options.velocity", json!({"port": "Keys", "points": [[32, 48], [38, 48], [96, 88]]}));
+        rig.click_at(rig.rect("settings.midi.curve.1").center(), json!({"button": "secondary"}));
+        assert_eq!(points(), [[32, 48], [96, 88]]);
+        // A press on a point holds it however little it moves: one velocity up is one up.
+        rig.run("options.velocity", json!({"port": "Keys", "points": [[32, 47], [96, 88]]}));
+        let from = rig.rect("settings.midi.curve.0").center();
+        rig.drag(from, from - vec2(0.0, plot.height() / 127.0));
+        assert_eq!((points(), prefs::velocity_of("Keys").apply(32)), (vec![[32, 48], [96, 88]], 48));
+        // The same when the press, the move and the release all come in one frame.
+        rig.run("options.velocity", json!({"port": "Keys", "points": [[32, 47], [96, 88]]}));
+        let (to, primary) = (from - vec2(0.0, plot.height() / 127.0), egui::PointerButton::Primary);
+        rig.h.input_mut().events.push(Event::PointerMoved(from));
+        rig.frames(2);
+        rig.h.input_mut().events.extend([
+            Event::PointerButton { pos: from, button: primary, pressed: true, modifiers: Modifiers::NONE },
+            Event::PointerMoved(to),
+            Event::PointerButton { pos: to, button: primary, pressed: false, modifiers: Modifiers::NONE },
+        ]);
+        rig.frames(3);
+        assert_eq!(points(), [[32, 48], [96, 88]]);
+
+        // The keyboard alone: the selected point's velocities move by the arrows, Add puts a point
+        // on the curve in the widest gap, Remove takes the selected one away.
+        let tab_to = |rig: &mut Rig, held: &str, id: &str| {
+            let mut went = Vec::new();
+            for _ in 0..20 {
+                went.push(crate::tests_journeys::on(rig));
+                if went.last().is_some_and(|on| on == id) {
+                    return;
+                }
+                crate::tests_journeys::chord(rig, held, "Tab");
+            }
+            panic!("Tab never reaches {id}: {went:?}");
+        };
+        // (Opened while a control has the keyboard, the window takes it; the curve stays open in it.)
+        rig.h.state_mut().session.view.settings = None;
+        rig.key("Tab");
+        rig.h.state_mut().invoke("options.midi");
+        rig.frames(3);
+        tab_to(&mut rig, "", "settings.midi.curve.add");
+        rig.key("Enter");
+        assert_eq!(points(), [[32, 48], [64, 68], [96, 88]]);
+        tab_to(&mut rig, "", "settings.midi.curve.plays");
+        rig.key("ArrowUp");
+        rig.key("ArrowUp");
+        assert_eq!(points(), [[32, 48], [64, 70], [96, 88]]);
+        rig.key("ArrowDown");
+        rig.key("ArrowDown");
+        // What assistive technology is told: the point, its velocities, and the curve in words.
+        let told = |rig: &mut Rig| {
+            let widgets = rig.send("ui.widgets", json!({"prefix": "settings.midi.curve"}));
+            let value = |id: &str| widgets.as_array().into_iter().flatten().find(|w| w["id"] == id).map(|w| w["value"].clone()).unwrap_or_default();
+            ["settings.midi.curve", "settings.midi.curve.point", "settings.midi.curve.struck", "settings.midi.curve.plays"].map(value)
+        };
+        assert_eq!(
+            told(&mut rig),
+            [json!("32 plays 48, 64 plays 68, 96 plays 88. Strike a key to see where it lands"), json!("Point 2: 64 to 68"), json!("64"), json!("68")]
+        );
+        tab_to(&mut rig, "shift", "settings.midi.curve.remove");
+        rig.key("Enter");
+        assert_eq!(points(), [[32, 48], [96, 88]]);
+
+        // A drag cut short by a change of tab is not written, and leaves nothing for the next
+        // display's drag to start from.
+        let center = |rig: &Rig, id: &str| rig.rect(id).center();
+        let tempo_was = prefs::stored().default_tempo;
+        rig.run("options.general", json!({}));
+        let tempo = center(&rig, "settings.general.tempo");
+        rig.h
+            .input_mut()
+            .events
+            .extend([Event::PointerMoved(tempo), Event::PointerButton { pos: tempo, button: primary, pressed: true, modifiers: Modifiers::NONE }]);
+        rig.frames(2);
+        for step in 1..=10 {
+            rig.h.input_mut().events.push(Event::PointerMoved(tempo - vec2(0.0, 30.0 * step as f32)));
+            rig.frames(1);
+        }
+        rig.run("options.midi", json!({}));
+        rig.h.input_mut().events.push(Event::PointerButton { pos: tempo - vec2(0.0, 300.0), button: primary, pressed: false, modifiers: Modifiers::NONE });
+        rig.frames(3);
+        assert_eq!(prefs::stored().default_tempo, tempo_was);
+        let plays = center(&rig, "settings.midi.curve.plays");
+        rig.drag(plays, plays - vec2(0.0, 30.0));
+        let y = points()[0][1];
+        assert!(y > 48 && y <= 63, "from its own 48, not from the tempo: {:?}", points());
+        rig.run("options.velocity", json!({"port": "Keys", "points": [[32, 48], [96, 88]]}));
+
+        // Each velocity's display keeps its own drag, written when it is let go.
+        let plays = center(&rig, "settings.midi.curve.plays");
+        rig.drag(plays, plays - vec2(0.0, 30.0));
+        let [[x, y], next] = points()[..] else { panic!("{:?}", points()) };
+        assert!(x == 32 && y > 48 && next == [96, 88], "{:?}", points());
+        let struck = center(&rig, "settings.midi.curve.struck");
+        rig.drag(struck, struck - vec2(0.0, 30.0));
+        assert!(points()[0][0] > 32 && points()[0][1] == y && points()[1] == [96, 88], "{:?}", points());
+
+        // A point its neighbours leave no room has its struck velocity shown, not set: a value, no NaN.
+        rig.run("options.velocity", json!({"port": "Keys", "points": [[31, 40], [32, 48], [33, 50]]}));
+        rig.click("settings.midi.curve.1");
+        let group = rig.h.get_by_role_and_label(Role::Group, "Velocity curve of Keys");
+        let locked = group.get_by(|node| node.role() == Role::Label && node.value().as_deref() == Some("32")).accesskit_node();
+        assert_eq!(
+            (locked.description().as_deref(), locked.numeric_value()),
+            (Some("How hard a key is struck at the selected point: its neighbours hold it there"), None)
+        );
+        rig.run("options.velocity", json!({"port": "Keys", "points": [[32, 48], [96, 88]]}));
+
+        // Each port keeps its own last strike, shown on its own curve.
+        ports.sent.borrow_mut().extend([("Keys", [0x90, 60, 32]), ("Pads", [0x90, 62, 100]), ("Keys", [0x90, 60, 0]), ("Pads", [0x90, 62, 0])]);
+        rig.frames(2);
+        assert_eq!(told(&mut rig)[0], json!("32 plays 48, 96 plays 88. Last key: struck 32 plays 48"));
+        rig.run("options.velocity", json!({"port": "Pads", "curve": "custom"}));
+        // A screen reader tells the two ports' controls apart, and whose curve is open.
+        let editing = |rig: &Rig| ["Keys", "Pads"].map(|port| rig.h.query_by_role_and_label(Role::Group, &format!("Velocity curve of {port}")).is_some());
+        for port in ["Keys", "Pads"] {
+            rig.h.get_by_role_and_label(Role::Button, &format!("Edit the velocity curve of {port}"));
+            rig.h.get_by_role_and_label(Role::ComboBox, &format!("Velocity curve of {port}"));
+        }
+        assert_eq!(editing(&rig), [true, false]);
+        rig.h.get_by_role_and_label(Role::Button, "Edit the velocity curve of Pads").click_accesskit();
+        rig.frames(4);
+        assert_eq!(editing(&rig), [false, true]);
+        assert_eq!(told(&mut rig)[0], json!("as struck. Last key: struck 100 plays 100"));
+        rig.click("settings.midi.0.edit");
+        assert_eq!(editing(&rig), [true, false]);
+        assert_eq!(told(&mut rig)[0], json!("32 plays 48, 96 plays 88. Last key: struck 32 plays 48"));
+
+        // Edit closes it and opens it again; Straight takes the points away.
+        rig.click("settings.midi.0.edit");
+        assert!(!rig.has("settings.midi.curve"));
+        rig.click("settings.midi.0.edit");
+        rig.click("settings.midi.curve.reset");
+        assert!(prefs::velocity_of("Keys").points.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1316,14 +2144,13 @@ mod tests {
         // The pedal holds the key let go; lifted, it lets it go.
         play(&mut app, [0xB0, 64, 127]);
         play(&mut app, [0x80, 69, 0]);
-        assert_eq!((app.held.len(), app.sustained.as_slice()), (1, &[69][..]));
+        assert_eq!((app.held.len(), app.sustained.iter().map(|s| s.0).collect::<Vec<_>>()), (1, vec![69]));
         play(&mut app, [0xB0, 64, 0]);
         assert!(app.held.is_empty() && app.sustained.is_empty());
 
         // Linked while the wheel is bent and the pedal down, the wheel moves the tempo and the pedal the
         // channel's volume. Taking over, the wheel lets the bend go and the pedal what it held, recorded that long.
-        app.recording = true;
-        app.transport = crate::Transport { playing: true, tick: 0.0 };
+        start_take(&mut app);
         play(&mut app, [0x90, 69, 127]);
         play(&mut app, [0xB0, 64, 127]);
         app.transport.tick = 24.0;
@@ -1361,7 +2188,7 @@ mod tests {
         play(&mut app, [0xB0, 64, 0]);
         play(&mut app, [0xE0, 0, 0x40]);
         assert!(app.session.project.channels[ch].volume == 0.0 && app.session.project.tempo < TEMPO_RANGE.1);
-        assert_eq!((app.pedal.as_slice(), app.sustained.as_slice(), app.bent), (&[1][..], &[62][..], Some((ch, 1))));
+        assert_eq!((app.pedal.as_slice(), app.sustained.iter().map(|s| s.0).collect::<Vec<_>>(), app.bent), (&[1][..], vec![62], Some((ch, 1))));
 
         // The pedal learns the volume it is linked to, and with multilink on, tweaked, the volume
         // waits for a controller again. In one poll the pedal moves it, a knob relearns it, and the
@@ -1379,7 +2206,7 @@ mod tests {
         assert_eq!((app.pedal.as_slice(), app.session.project.channels[ch].volume), (&[1, 0][..], 1.0));
         // One pedal coming up leaves what the other still holds.
         play(&mut app, [0xB1, 64, 0]);
-        assert_eq!((app.pedal.as_slice(), app.sustained.as_slice()), (&[0][..], &[62][..]));
+        assert_eq!((app.pedal.as_slice(), app.sustained.iter().map(|s| s.0).collect::<Vec<_>>()), (&[0][..], vec![62]));
         play(&mut app, [0xB0, 64, 0]);
         play(&mut app, [0xE1, 0, 0x40]);
         assert!(app.pedal.is_empty() && app.sustained.is_empty() && app.held.is_empty() && app.bent.is_none());
@@ -1457,12 +2284,23 @@ mod tests {
         assert_eq!(calls.borrow().len(), 2);
         assert!(app.status.contains("No audio: no such device") && matches!(app.settings.opened, Some(Err(_))));
 
-        // The test tone ends by itself.
-        app.exec("channel.noteOn", json!({"key": loopcraft_project::ROOT_KEY}));
-        app.settings.tone = Some((1.0, 0));
+        // The test tone ends by itself: on its own channel, which the rack moved meanwhile, while
+        // the song plays on.
+        app.exec("channel.add", json!({"kind": "triple-osc", "at": 0}));
+        app.exec("transport.play", json!({}));
+        app.exec("channel.noteOn", json!({"channel": 0, "key": loopcraft_project::ROOT_KEY}));
+        app.settings.tone = Some((1.0, app.session.project.channels[0].id));
+        app.exec("channel.moveDown", json!({"channel": 0}));
         app.now = 2.0;
         follow(&mut app);
         assert!(app.settings.tone.is_none());
+        let heard = app.session.with_renderer(|r| {
+            for _ in 0..20 {
+                r.render(&mut vec![0.0; 9600]);
+            }
+            (r.playing, r.voice_count())
+        });
+        assert_eq!(heard, (true, 0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1528,6 +2366,110 @@ mod tests {
         assert!(!app.settings.opening);
         assert!(app.status.contains("No audio: audio server busy"));
         assert_eq!(app.settings.opened, Some(Err("audio server busy".into())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A host that keeps the output playing by itself, as the desktop one does: what it delivers
+    /// after the first open comes unasked.
+    struct Keeper(Rc<RefCell<Vec<Result<String, String>>>>);
+
+    impl AudioSettingsHost for Keeper {
+        fn outputs(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn inputs(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn apply(&mut self, _: &prefs::Prefs) -> Result<String, String> {
+            Err("the interface must not wait for a device".into())
+        }
+
+        fn start_apply(&mut self, _: &prefs::Prefs) -> Option<Result<String, String>> {
+            None
+        }
+
+        fn poll(&mut self) -> Option<Result<String, String>> {
+            let mut queue = self.0.borrow_mut();
+            (!queue.is_empty()).then(|| queue.remove(0))
+        }
+    }
+
+    #[test]
+    fn what_the_host_says_by_itself_reaches_the_status_line_once() {
+        let dir = sandbox("reopen");
+        let queue = Rc::new(RefCell::new(Vec::new()));
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+        app.attach_audio_settings(Box::new(Keeper(queue.clone())));
+        let deliver = |app: &mut LoopcraftApp, outcomes: &[Result<&str, &str>]| {
+            queue.borrow_mut().extend(outcomes.iter().map(|o| o.map(str::to_string).map_err(str::to_string)));
+            follow(app);
+        };
+        let down = Err("Host is down");
+
+        // Nothing to open at start (the sound server is not up): said.
+        follow(&mut app);
+        deliver(&mut app, &[down]);
+        assert_eq!(app.status, "No audio: Host is down");
+        // The host tries again by itself and fails as before: the status line is left alone.
+        app.status = "Saved".into();
+        deliver(&mut app, &[down, down]);
+        assert_eq!(app.status, "Saved");
+        // Another reason is said.
+        deliver(&mut app, &[Err("busy")]);
+        assert_eq!(app.status, "No audio: busy");
+        // It opens: the output is back, and that is said once.
+        deliver(&mut app, &[Ok("Speakers\n48000 Hz, 2 ch")]);
+        assert_eq!(app.status, "Audio output back: Speakers");
+        assert_eq!(app.settings.opened, Some(Ok("Speakers\n48000 Hz, 2 ch".into())));
+        app.status = "Saved".into();
+        follow(&mut app);
+        assert_eq!(app.status, "Saved");
+
+        // It stops while playing and comes back on its own, between two frames: both are seen.
+        deliver(&mut app, &[Err("the output stopped; opening it again"), Ok("Speakers")]);
+        assert_eq!(app.status, "Audio output back: Speakers");
+
+        // A change of settings that fails as the host failed before is said all the same.
+        deliver(&mut app, &[down]);
+        app.status = "Saved".into();
+        app.exec("options.set", json!({"buffer_size": 512}));
+        follow(&mut app);
+        deliver(&mut app, &[down]);
+        assert_eq!(app.status, "No audio: Host is down");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_combination_bound_to_nothing_runs_nothing_though_it_holds_a_shortcut() {
+        let dir = sandbox("unbound-keys");
+        use crate::tests_journeys::chord;
+        let mut rig = Rig::with(loopcraft_engine::Session::default(), 0.01);
+        rig.run("transport.tempo", json!({"bpm": 150}));
+        // Redo moved to Ctrl+Y: Ctrl+Shift+Z is no one's now, and is not Undo's Ctrl+Z either.
+        rig.run("options.shortcut", json!({"command": "edit.redo", "shortcut": "Ctrl+Y"}));
+        chord(&mut rig, "ctrl+shift", "Z");
+        // Nor is Ctrl+Alt+Z, which nothing ever had.
+        chord(&mut rig, "ctrl+alt", "Z");
+        assert_eq!(rig.app().session.project.tempo, 150.0, "an undo the user never asked for");
+        // Shift+F5 is not the playlist's F5.
+        rig.run("view.playlist", json!({"open": false}));
+        let closed = serde_json::to_value(&rig.app().session.view).ok();
+        chord(&mut rig, "shift", "F5");
+        assert_eq!(serde_json::to_value(&rig.app().session.view).ok(), closed);
+        // The keys themselves still run their commands, with Ctrl and without.
+        chord(&mut rig, "ctrl", "Z");
+        assert_ne!(rig.app().session.project.tempo, 150.0);
+        chord(&mut rig, "", "F5");
+        assert_ne!(serde_json::to_value(&rig.app().session.view).ok(), closed);
+        // Shift counts with Minus too: Undo on Ctrl+Shift+Minus leaves Ctrl+Minus unbound.
+        rig.run("transport.tempo", json!({"bpm": 150}));
+        rig.run("options.shortcut", json!({"command": "edit.undo", "shortcut": "Ctrl+Shift+Minus"}));
+        chord(&mut rig, "ctrl", "Minus");
+        assert_eq!(rig.app().session.project.tempo, 150.0, "Ctrl+Minus is bound to nothing");
+        chord(&mut rig, "ctrl+shift", "Minus");
+        assert_ne!(rig.app().session.project.tempo, 150.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

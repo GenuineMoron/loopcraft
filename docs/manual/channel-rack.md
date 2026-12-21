@@ -65,6 +65,9 @@ The Patterns menu also has:
 
 - **Find first empty** (<kbd>Shift</kbd>+<kbd>F4</kbd>): selects the first pattern without notes,
   or makes one.
+- **Find next empty** (<kbd>F4</kbd>): selects the next pattern without notes after the selected
+  one, or makes one, and asks for its name. <kbd>Ctrl</kbd>+<kbd>F4</kbd> does the same without
+  asking.
 - **Delete unused**: removes every pattern that has no notes and no playlist clip.
 
 Playlist clips follow their pattern when patterns move or go, and all of this can be undone.
@@ -85,9 +88,9 @@ Right-click a channel's name.
 | Rename…, Color… | The name and the colour of the row |
 | Move to group | Files the channel into a group, or makes a new one |
 | Piano roll | Opens the channel's notes |
-| Fill each 2 steps, Fill each 4 steps | Lights every second or fourth step |
+| Fill each 2 steps, Fill each 4 steps | Replaces the steps of the first bar with every second or fourth step; longer notes stay |
 | Rotate left, Rotate right | Moves the steps round by one; the bar wraps |
-| Randomize | Replaces the steps with a random pattern |
+| Randomize | Replaces the steps of the first bar with a random pattern; longer notes stay |
 | Copy steps, Paste steps | Carries one row's steps to another |
 | Clear steps | Removes the steps and keeps longer notes |
 | Clear notes in this pattern | Removes everything the channel plays in this pattern |

@@ -11,6 +11,7 @@ use craft::ui::contract::{
 use craft::ui::list::List;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::PopupList;
+use craft::ui::runtime::overlay;
 use egui::{Response, Ui};
 use loopcraft_project::Rgb;
 use serde_json::{Value, json};
@@ -31,6 +32,7 @@ const ITEMS: [(&str, &str); 6] = [
 
 /// What the list asked for in a pass; it runs once the popup has shown, where the app is free.
 enum Pick {
+    Find(&'static str),
     /// A command and its parameters.
     Run(&'static str, Value),
     /// The rename prompt for the pattern.
@@ -69,17 +71,27 @@ pub fn picker(app: &mut LoopcraftApp, ui: &mut Ui, opener: &Response) {
     let current = app.session.pattern;
     let list = opener.id.with("pattern.picker.list");
     let shown = PopupList::new("Patterns", Bind::kept()).overlay(|overlay| overlay.opened_by(opener, Trigger::Click)).list(list).show(ui, |ui, _| {
-        let out = List::<usize>::new("Patterns")
+        for (label, command) in [("Find next empty", "pattern.nextEmpty"), ("Find next empty (no naming)", "pattern.nextEmptyNoName")] {
+            if MenuItem::new(label).automation_key(format!("pattern.picker.{}", widgets::menu_id(label))).show(ui).ran {
+                return Some((Pick::Find(command), true));
+            }
+        }
+        craft::ui::display::Divider::horizontal().show(ui);
+        let rows = List::<usize>::new("Patterns")
             .id(list)
             .select(SelectMode::Single)
             .activate(ActivateOn::Click)
-            .reorder(ReorderRule::new())
-            .selection(Bind::given(Selection::single(current)))
-            .show_items(ui, &Names(&names), &mut |key, _| {
-                let name = names.get(*key).map_or("", String::as_str);
-                let color = colors.get(*key).copied().unwrap_or_default();
-                crate::project_picker::picker_row(name.to_owned(), color).automation_key(format!("pattern.picker.{key}"))
-            });
+            .reorder(ReorderRule::new().onto_row())
+            .selection(Bind::given(Selection::single(current)));
+        // Start a long list at the current pattern and its neighbours. Reveal only on
+        // opening so the keyboard and wheel can then move away from the selection.
+        let opening = overlay::drawing_parent(ui.ctx()).is_some_and(|id| overlay::opening(ui.ctx(), id));
+        let rows = if opening { rows.reveal(current).center_reveal(true) } else { rows };
+        let out = rows.show_items(ui, &Names(&names), &mut |key, _| {
+            let name = names.get(*key).map_or("", String::as_str);
+            let color = colors.get(*key).copied().unwrap_or_default();
+            crate::project_picker::picker_row(name.to_owned(), color).automation_key(format!("pattern.picker.{key}"))
+        });
         // One choice in a pass: a click both selects and activates the same row.
         let mut pick = None;
         for event in &out.events {
@@ -115,9 +127,10 @@ pub fn picker(app: &mut LoopcraftApp, ui: &mut Ui, opener: &Response) {
     let picked = shown.inner.flatten();
     // A pick from a row's menu runs a command, which closes the list with it, as a pick of a row does.
     if picked.as_ref().is_some_and(|(_, from_menu)| *from_menu) {
-        craft::ui::runtime::overlay::close_popups(ui.ctx());
+        overlay::close_popups(ui.ctx());
     }
     match picked.map(|(pick, _)| pick) {
+        Some(Pick::Find(command)) => app.invoke(command),
         Some(Pick::Rename(at)) => {
             let name = app.session.project.patterns.get(at).map(|pattern| pattern.name.clone()).unwrap_or_default();
             app.ask("Rename pattern", &name, "pattern.set", json!({"pattern": at}));

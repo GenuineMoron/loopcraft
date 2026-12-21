@@ -32,6 +32,9 @@ const DOCK_SHARE: f32 = 0.25;
 const SIDE_WIDTH: f32 = 532.0;
 /// The least the rack-and-mixer column narrows to.
 const SIDE_LEAST: f32 = 260.0;
+/// A newly floated rack needs space for the channel controls and at least four steps, as in
+/// production. Its tools have a row of their own below the title bar.
+const RACK_WINDOW_LEAST: egui::Vec2 = vec2(352.0, 180.0);
 /// The least the playlist and piano roll keep beside the rack-and-mixer column.
 const LEFT_RESERVE: f32 = 320.0;
 /// Leave space for the mixer even when the rack needs to scroll.
@@ -40,6 +43,14 @@ const MAX_RACK_SHARE: f32 = 0.55;
 const TOOLS_SHARE: f32 = 0.7;
 /// The workspace production placed the windows' first places in: a 1920 by 1080 app window's.
 const HOME_ROOM: egui::Vec2 = vec2(1711.0, 997.0);
+/// Production’s initial floating playlist size in the home workspace.
+const PLAYLIST_HOME_SIZE: egui::Vec2 = vec2(1126.0, 378.0);
+/// Production’s initial floating mixer size in the home workspace.
+const MIXER_HOME_SIZE: egui::Vec2 = vec2(1552.0, 435.0);
+/// Production’s initial floating roll size in the home workspace.
+const ROLL_HOME_SIZE: egui::Vec2 = vec2(1000.0, 640.0);
+/// Production’s initial floating rack size in the home workspace.
+const RACK_HOME_SIZE: egui::Vec2 = vec2(580.0, 290.0);
 /// How far each next plugin editor opens down and right of the one before.
 const EDITOR_STEP: f32 = 24.0;
 /// How far up and left of the workspace's centre the first plugin editor's corner is (production's).
@@ -167,8 +178,13 @@ impl Desk {
         app.desk.toggled = floating.into_iter().chain(covered).collect();
         follow_view(app, room);
         let titles = titles(app);
-        if app.desk.specs.titles != titles {
-            app.desk.specs.edit(|specs| specs.titles = titles);
+        // As in the original desk, a docked browser leaves at least half the workspace to the other panels.
+        let browser_limit = (!app.desk.is_floating(Panel::Browser)).then_some(room.width() * 0.5);
+        if app.desk.specs.titles != titles || app.desk.specs.browser_limit != browser_limit {
+            app.desk.specs.edit(|specs| {
+                specs.titles = titles;
+                specs.browser_limit = browser_limit;
+            });
         }
         let before = states(&app.desk.workspace);
         let opened_before: Vec<Panel> = app.desk.workspace.layout().panels().into_iter().copied().collect();
@@ -190,10 +206,11 @@ impl Desk {
             // Every window has its panel menu (undock or dock, close), as every production window had its float and
             // close buttons. In the Windows layout a window's menu also minimizes it to its title bar, as production's
             // windows did there (and only there).
-            // A window's title bar only moves it, as production's header did: windows dock from their menu.
+            // Dragging a title moves the window. Double-clicking returns its panel to the workspace.
             // Each panel's header is its bold title, with no tab strip, and a window of one panel is one
             // title band with its title centred, as production's were.
-            let config = DockConfig::default().panel_menu_always(true).group_order_items(windows).title_bar_docks(false).titled_headers(true);
+            let config =
+                DockConfig::default().panel_menu_always(true).group_order_items(windows).title_bar_docks(false).title_double_docks(true).titled_headers(true);
             let mut area = DockArea::new("Workspace", Bind::bound(&mut shown), &specs, &mut bodies, config);
             if let Some(panel) = raise {
                 area = area.raise(panel);
@@ -501,10 +518,10 @@ fn frame_field(panel: Panel) -> Option<fn(&mut Frames) -> &mut Frame> {
 /// the workspace's centre (`Desk::open`) at its body's size.
 fn first_rect(panel: Panel) -> Option<Rect> {
     match panel {
-        Panel::Playlist => Some(Rect::from_min_size(egui::pos2(484.0, 18.0), vec2(1126.0, 378.0))),
-        Panel::Mixer => Some(Rect::from_min_size(egui::pos2(22.0, 482.0), vec2(1552.0, 435.0))),
-        Panel::PianoRoll => Some(Rect::from_min_size(egui::pos2(271.0, 57.0), vec2(1000.0, 640.0))),
-        Panel::Rack => Some(Rect::from_min_size(egui::pos2(108.0, 112.0), vec2(580.0, 290.0))),
+        Panel::Playlist => Some(Rect::from_min_size(egui::pos2(484.0, 18.0), PLAYLIST_HOME_SIZE)),
+        Panel::Mixer => Some(Rect::from_min_size(egui::pos2(22.0, 482.0), MIXER_HOME_SIZE)),
+        Panel::PianoRoll => Some(Rect::from_min_size(egui::pos2(271.0, 57.0), ROLL_HOME_SIZE)),
+        Panel::Rack => Some(Rect::from_min_size(egui::pos2(108.0, 112.0), RACK_HOME_SIZE)),
         Panel::Browser | Panel::Plugin(_) => None,
     }
 }
@@ -523,7 +540,11 @@ fn float_rect(view: &mut loopcraft_engine::View, desk: &Desk, panel: Panel, room
     }
     let home = home_room(desk, room);
     let k = (home.size() / HOME_ROOM).min(egui::Vec2::splat(1.0));
-    first_rect(panel).map(|first| Rect::from_min_size(home.min + first.min.to_vec2() * k, first.size() * k))
+    first_rect(panel).map(|first| {
+        let size = first.size() * k;
+        let size = if panel == Panel::Rack { size.max(RACK_WINDOW_LEAST).min(home.size()) } else { size };
+        Rect::from_min_size(home.min + first.min.to_vec2() * k, size)
+    })
 }
 
 /// The workspace a window's first place is measured in, as production's was: `room` beside the
@@ -730,19 +751,20 @@ fn title(app: &LoopcraftApp, panel: Panel) -> Option<String> {
     }
 }
 
-/// What the dock reads of the panels: their titles, kept here so the spec revision moves only
-/// when one changes.
+/// What the dock reads of the panels, kept here so the spec revision moves only when a title or width limit changes.
 #[derive(Clone, Debug, Default, PartialEq, PlainData)]
 struct Specs {
     /// The tab title of each panel.
     titles: Vec<(Panel, String)>,
+    /// Maximum browser width while docked.
+    browser_limit: Option<f32>,
 }
 
 impl PanelSpecs<Panel> for Specs {
     fn spec(&self, panel: &Panel) -> PanelSpec {
         let title = self.titles.iter().find(|(titled, _)| titled == panel).map_or_else(String::new, |(_, title)| title.clone());
         match panel {
-            Panel::Browser => browser::spec(),
+            Panel::Browser => browser::spec(self.browser_limit),
             Panel::Playlist => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(LEFT_RESERVE, 0.0))),
             // The roll's keys act from every control of its panel, the header's tools included (L-213).
             Panel::PianoRoll => PanelSpec::new(title).limits(SizeLimits::at_least(vec2(LEFT_RESERVE, 0.0))).command_scope(Some(piano::SCOPE)),
@@ -880,4 +902,29 @@ fn floating_panels_keep_their_header_tools() {
         crate::tests_journeys::panel_row(&mut rig, panel, "dock");
         assert_eq!(rig.tree().find_key(tool).len(), 1, "{tool} is back in the dock header");
     }
+}
+
+#[test]
+fn double_clicking_a_floating_rack_title_gives_the_rack_the_workspace() {
+    let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+    rig.run("view.layout", serde_json::json!({"tiled": false}));
+    rig.frames(4);
+    let title = "panel.channelRack.titlebar";
+    assert!(rig.has(title) && rig.has("rack.0.volume"));
+    rig.double_click(title);
+    rig.frames(4);
+    assert!(!rig.has(title) && rig.has("rack.0.volume") && rig.has("panel.channelRack.tab"));
+    assert!(!rig.app().desk.is_floating(Panel::Rack));
+    rig.double_click("panel.channelRack.tab");
+    rig.frames(4);
+    assert!(rig.app().desk.is_floating(Panel::Rack) && rig.has(title) && rig.has("rack.0.volume"));
+}
+
+#[test]
+fn the_initial_floating_rack_keeps_steps_in_reach_on_a_small_screen() {
+    let mut rig = crate::rig::Rig::sized(loopcraft_engine::Session::default(), 1.0 / 60.0, vec2(1024.0, 600.0), 1.0, |app| app);
+    rig.run("view.layout", serde_json::json!({"tiled":false}));
+    assert!(rig.app().desk.is_floating(Panel::Rack));
+    assert!(rig.rect("panel.channelRack").contains_rect(rig.rect("rack.0.step3")));
+    assert!(rig.rect("rack.1.volume").bottom() < rig.rect("rack.add").top());
 }

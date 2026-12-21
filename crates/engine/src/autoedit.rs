@@ -344,6 +344,22 @@ fn typed(text: &str) -> Option<f32> {
     Some(if text.ends_with("left") || text.ends_with(" l") { -number.abs() } else { number })
 }
 
+/// The curve level that `text`, typed as [`readout`] shows it, stands for: a choice by its name
+/// (or its number), anything else by its [`typed`] number.
+fn typed_level(project: &Project, target: &Target, text: &str) -> Result<f32> {
+    if let Shown::Choice(choices) = shown(project, target)
+        && let Some(index) = choices.iter().position(|name| name.eq_ignore_ascii_case(text.trim()))
+        && let Some(scale) = project.automation_scale(target)
+    {
+        let value = index as f32;
+        if !(scale.min..=scale.max).contains(&value) {
+            return Err(Error::BadParam(format!("'{text}' is outside the target's automation range")));
+        }
+        return Ok(scale.level(value));
+    }
+    level_of(project, target, typed(text).ok_or_else(|| Error::BadParam(format!("'{text}' is not a number")))?)
+}
+
 // ---- commands ----
 
 fn shape(s: &mut Session, p: &Value) -> Result<Value> {
@@ -368,7 +384,7 @@ fn point_value(s: &mut Session, p: &Value) -> Result<Value> {
     let level = match (num(p, "level"), num(p, "value"), text(p, "name")) {
         (Some(level), ..) => level as f32,
         (_, Some(value), _) => level_of(&s.project, target, value as f32)?,
-        (_, _, Some(text)) => level_of(&s.project, target, typed(text).ok_or_else(|| Error::BadParam(format!("'{text}' is not a number")))?)?,
+        (_, _, Some(text)) => typed_level(&s.project, target, text)?,
         _ => return Err(Error::BadParam("one of 'level' (0–1), 'value' (in the target's units) or 'name' (the same, typed) is required".into())),
     };
     set_levels(s, clip, &picked, level)
@@ -651,14 +667,28 @@ pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
     if id != "automation.record"
         && s.record.record_automation
         && s.live.armed
-        && let Some(target) = controllers::target_of(s, id, p)
-        && let Some(level) = s.project.automation_level(&target)
         && let Some(song) = playhead(s)
     {
-        // A curve that cannot be written (it is full of points) never takes the move back with it, and a
-        // move too small for a point of its own still belongs to the pass.
-        let _ = write(s, &target, level, before.automation_level(&target), song);
-        s.live.automation.wrote = true;
+        // Mixer tracks set alike (`mixer.set` with `inserts`) each write their own curve.
+        let grouped = p.get("inserts").and_then(Value::as_array).filter(|_| id == "mixer.set").into_iter().flatten();
+        let with = |insert: &Value| {
+            let mut q = p.clone();
+            q["insert"] = insert.clone();
+            q
+        };
+        let mut targets: Vec<Target> = Vec::new();
+        for q in std::iter::once(p.clone()).chain(grouped.map(with)) {
+            if let Some(target) = controllers::target_of(s, id, &q).filter(|t| !targets.contains(t)) {
+                targets.push(target);
+            }
+        }
+        for target in targets {
+            let Some(level) = s.project.automation_level(&target) else { continue };
+            // A curve that cannot be written (it is full of points) never takes the move back with it, and a
+            // move too small for a point of its own still belongs to the pass.
+            let _ = write(s, &target, level, before.automation_level(&target), song);
+            s.live.automation.wrote = true;
+        }
     }
     let take = &mut s.live.automation;
     std::mem::take(&mut take.wrote).then(|| format!("automation.record:{}", take.pass))
@@ -761,8 +791,8 @@ mod tests {
             (Target::ChannelVolume { channel: 99 }, 0.5, "(gone)"),
         ] {
             assert_eq!(readout(p, &target, level), shown, "{target:?}");
-            if shown != "(gone)" && target != kind {
-                assert!(close(level_of(p, &target, typed(shown).unwrap()).unwrap(), level), "{target:?}");
+            if shown != "(gone)" {
+                assert!(close(typed_level(p, &target, shown).unwrap(), level), "{target:?}");
             }
         }
         assert!(level_of(p, &Target::ChannelVolume { channel: 99 }, 1.0).is_err());
@@ -771,12 +801,63 @@ mod tests {
             (Some(1.0), Some(0.0), Some(12.5), Some(-3.0), Some(-30.0), None)
         );
 
+        // A choice is typed back by the name it is shown as, even one that holds a number.
+        let sampler = run(&mut s, "channel.add", json!({"kind": "sampler"}))["id"].clone();
+        let sync = PluginKind::Sampler.param_index("lfo_sync").unwrap_or(0);
+        run(&mut s, "automation.add", json!({"target": {"type": "channel-param", "channel": sampler, "param": sync}, "points": [[0, 0.0]]}));
+        let (clip, choices) = (s.project.automation.len() - 1, PluginKind::Sampler.params()[sync].choices);
+        for name in choices.iter().copied().chain(["4 BARS", " hz "]) {
+            run(&mut s, "automation.pointValue", json!({"automation": clip, "index": 0, "name": name}));
+            let auto = &s.project.automation[clip];
+            assert_eq!(readout(&s.project, &auto.target, auto.points[0].value).to_lowercase(), name.trim().to_lowercase());
+        }
+        run(&mut s, "automation.pointValue", json!({"automation": clip, "index": 0, "name": "3"}));
+        assert_eq!(readout(&s.project, &s.project.automation[clip].target, s.project.automation[clip].points[0].value), choices[3]);
+
         // A level is copied from one point and pasted onto others.
         assert!(s.execute("automation.pasteValue", &json!({"automation": 0, "index": 0})).is_err(), "nothing copied yet");
         run(&mut s, "automation.copyValue", json!({"automation": 0, "index": 1}));
         assert_eq!(s.view.automation.value, Some(points(&s)[1].1));
         run(&mut s, "automation.pasteValue", json!({"automation": 0, "indexes": [0, 2]}));
         assert!(points(&s).iter().all(|(_, level)| close(*level, 0.8)));
+    }
+
+    #[test]
+    fn a_choice_is_typed_by_the_name_it_shows() {
+        let mut s = Session::default();
+        run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "filter"}));
+        let channel = run(&mut s, "channel.add", json!({"kind": "sampler"}))["id"].clone();
+        let sync = json!({"type": "channel-param", "channel": channel, "param": loopcraft_project::sampler::LFO_SYNC});
+        for target in [json!({"type": "effect-param", "insert": 1, "slot": 0, "param": 0}), sync] {
+            run(&mut s, "automation.add", json!({"target": target, "points": [[0, 0.0], [384, 1.0]]}));
+        }
+        let shown = |s: &Session, clip: usize| readout(&s.project, &s.project.automation[clip].target, s.project.automation[clip].points[1].value);
+        // Names with no number, names that start with one, any case, and a choice's number still work.
+        for (clip, name, read) in [
+            (0, "High pass", "High pass"),
+            (0, " band PASS ", "Band pass"),
+            (0, "0", "Low pass"),
+            (1, "Hz", "Hz"),
+            (1, "4 bars", "4 bars"),
+            (1, "1 bar", "1 bar"),
+            (1, "1/16", "1/16"),
+            (1, "2", "2 bars"),
+        ] {
+            run(&mut s, "automation.pointValue", json!({"automation": clip, "index": 1, "name": name}));
+            assert_eq!(shown(&s, clip), read, "{name}");
+        }
+        assert!(s.execute("automation.pointValue", &json!({"automation": 0, "index": 1, "name": "Notch"})).is_err());
+    }
+
+    #[test]
+    fn a_choice_outside_the_automation_range_leaves_the_point_unchanged() {
+        let mut s = Session::default();
+        let channel = run(&mut s, "channel.add", json!({"kind": "slicer"}))["id"].clone();
+        let target = json!({"type": "channel-param", "channel": channel, "param": loopcraft_project::slicer::MODE});
+        run(&mut s, "automation.add", json!({"target": target, "points": [[0, 0.0]]}));
+        let before = points(&s);
+        assert!(s.execute("automation.pointValue", &json!({"automation": 0, "index": 0, "name": "Markers"})).is_err());
+        assert_eq!(points(&s), before);
     }
 
     #[test]
@@ -1146,5 +1227,37 @@ mod tests {
         assert_eq!((s.project.automation[0].clone(), s.project.channels[0].volume), (auto, 0.9));
         run(&mut s, "edit.undo", json!({}));
         assert!(s.project.automation.is_empty() && s.project.channels[0].volume == 0.5);
+    }
+
+    #[test]
+    fn faders_moved_together_while_recording_write_every_curve() {
+        let mut s = Session::default();
+        run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0}));
+        run(&mut s, "playlist.setClip", json!({"clip": 0, "len": 4 * 384}));
+        run(&mut s, "transport.mode", json!({"mode": "song"}));
+        let volume = |insert: usize| Target::InsertVolume { insert };
+        for insert in [1, 3] {
+            run(&mut s, "automation.add", json!({"target": volume(insert), "place": true}));
+        }
+        run(&mut s, "options.recordAutomation", json!({}));
+        run(&mut s, "transport.record", json!({"on": true}));
+        run(&mut s, "transport.play", json!({}));
+        let mut block = vec![0.0f32; 2 * 4800];
+        (0..4).for_each(|_| s.with_renderer(|r| r.render(&mut block)));
+        let (steps, curves, middle) = (s.history().0.len(), s.project.automation.clone(), s.project.mixer[2].volume);
+
+        // The fader of track 3, moved with track 1: both curves take the new level where the song is.
+        run(&mut s, "mixer.set", json!({"insert": 3, "inserts": [1, 3], "volume": 0.3, "drag": "fader"}));
+        let tick = s.with_renderer(|r| r.pos_ticks()).floor();
+        let level = s.project.automation_level(&volume(1)).unwrap();
+        assert_eq!(s.project.automation.len(), 2, "no curve for a track that was not moved");
+        for clip in &s.project.automation {
+            assert!(close(clip.curve_at(tick).unwrap(), level), "{:?}: {:?}", clip.target, clip.points);
+        }
+        assert_eq!((s.project.mixer[1].volume, s.project.mixer[2].volume, s.project.mixer[3].volume), (0.3, middle, 0.3));
+        // The pass is one step.
+        assert_eq!(s.history().0.len(), steps + 1);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project.automation, curves);
     }
 }

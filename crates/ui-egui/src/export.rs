@@ -17,7 +17,7 @@ use craft::ui::runtime::focus::Initial;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::style::SurfaceKind;
 use egui::Ui;
-use loopcraft_engine::package::{Format, Range, RenderOptions, Split, Tail};
+use loopcraft_engine::package::{Channels, Format, Range, RenderOptions, Split, Tail};
 use serde_json::json;
 
 use crate::dialogs::Then;
@@ -192,9 +192,10 @@ fn estimate(app: &LoopcraftApp, o: &RenderOptions) -> Result<String, &'static st
         return Ok(length);
     }
     let rings = o.tail_mode == Tail::Leave && o.tail > 0.0;
-    // An MP3 or Ogg Vorbis file is its bitrate (kilobits, so 125 bytes, a second); the others two channels of samples.
+    // An MP3 or Ogg Vorbis file is its bitrate (kilobits, so 125 bytes, a second); the others their channels of samples.
+    let channels = if o.format == Format::Wav && o.channels != Channels::Stereo { 1.0 } else { 2.0 };
     let rate =
-        if matches!(o.format, Format::Mp3 | Format::Ogg) { f64::from(o.bitrate) * 125.0 } else { f64::from(o.sample_rate) * 2.0 * f64::from(o.bits / 8) };
+        if matches!(o.format, Format::Mp3 | Format::Ogg) { f64::from(o.bitrate) * 125.0 } else { f64::from(o.sample_rate) * channels * f64::from(o.bits / 8) };
     let megabytes = (seconds + if rings { f64::from(o.tail) } else { 0.0 }) * rate / 1e6;
     // A tail ends when it is silent, and lossless packing depends on the music: both only shrink the file.
     Ok(format!(
@@ -249,6 +250,22 @@ fn body(ui: &mut Ui, o: &mut RenderOptions, estimate: &Result<String, &'static s
         let splits = splits.get(..if song { 4 } else { 3 }).unwrap_or_default();
         let hint = "The mix in one file, or a folder with a file per mixer track, channel or playlist track";
         pick(ui, "export", "split", "Files", &mut o.split, splits, hint, audio);
+        let layouts = [
+            (Channels::Stereo, "stereo", "Stereo"),
+            (Channels::Mono, "mono", "Mono"),
+            (Channels::Left, "left", "Left only"),
+            (Channels::Right, "right", "Right only"),
+        ];
+        pick(
+            ui,
+            "export",
+            "channels",
+            "Channels",
+            &mut o.channels,
+            &layouts,
+            "WAV: both sides, the two mixed into one channel, or one side alone",
+            o.format == Format::Wav,
+        );
         let rates = [(44100, "44100", "44.1 kHz"), (48000, "48000", "48 kHz"), (88200, "88200", "88.2 kHz"), (96000, "96000", "96 kHz")];
         let rates = rates.get(..if mp3 { 2 } else { 4 }).unwrap_or_default();
         pick(ui, "export", "rate", "Sample rate", &mut o.sample_rate, rates, "44.1 kHz is the standard for music, 48 kHz for video", audio);
@@ -342,6 +359,12 @@ mod tests {
         let mp3 = RenderOptions { format: Format::Mp3, split: Split::Single, sample_rate: 44100, bitrate: 320, ..options };
         assert_ne!(estimate(rig.app(), &mp3).unwrap(), estimate(rig.app(), &RenderOptions { bitrate: 128, ..mp3 }).unwrap());
 
+        let big = RenderOptions { sample_rate: 96000, bits: 32, ..options };
+        let sized = |format, channels| estimate(rig.app(), &RenderOptions { format, channels, ..big }).unwrap();
+        assert_eq!(
+            [sized(Format::Wav, Channels::Stereo), sized(Format::Wav, Channels::Left), sized(Format::Flac, Channels::Mono)],
+            ["Length 0:01.8, 1.4 MB per file", "Length 0:01.8, 0.7 MB per file", "Length 0:01.8, up to 1.4 MB per file"]
+        );
         // A cancelled file dialog leaves the dialog as it was.
         rig.click("export.go");
         rig.frames(3);
@@ -385,6 +408,60 @@ mod tests {
         rig.click("export.masterFx");
         rig.click("export.insertFx");
         assert_eq!(effects(&rig), Some((true, false)));
+    }
+
+    #[test]
+    fn wav_channels_are_picked_in_the_dialog_and_out_of_reach_for_other_formats() {
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        let channels = |rig: &crate::rig::Rig| rig.app().session.view.export.map(|o| o.channels);
+        rig.h.state_mut().invoke("file.export");
+        rig.frames(2);
+        assert_eq!(channels(&rig), Some(Channels::Stereo));
+        rig.click("export.channels.right");
+        assert_eq!(channels(&rig), Some(Channels::Right));
+        rig.click("export.format.flac");
+        rig.click("export.channels.mono");
+        assert_eq!(channels(&rig), Some(Channels::Right), "kept, and out of reach");
+        rig.click("export.format.wav");
+        rig.click("export.channels.mono");
+        assert_eq!(channels(&rig), Some(Channels::Mono));
+    }
+
+    #[test]
+    fn a_screen_reader_hears_which_wav_layout_is_selected() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.h.state_mut().invoke("file.export");
+        rig.frames(2);
+        let selected = |rig: &crate::rig::Rig| {
+            ["Stereo", "Mono", "Left only", "Right only"]
+                .map(|label| rig.h.get_by_role_and_label(Role::RadioButton, label).accesskit_node().toggled().map(|t| t == egui::accesskit::Toggled::True))
+        };
+        assert_eq!(selected(&rig), [Some(true), Some(false), Some(false), Some(false)]);
+        rig.h.get_by_role_and_label(Role::RadioButton, "Right only").click_accesskit();
+        rig.frames(4);
+        assert_eq!(rig.app().session.view.export.map(|o| o.channels), Some(Channels::Right));
+        assert_eq!(selected(&rig), [Some(false), Some(false), Some(false), Some(true)]);
+    }
+
+    #[test]
+    fn a_screen_reader_finds_include_master_by_its_label_and_hears_it_turn() {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.h.state_mut().invoke("file.export");
+        rig.frames(2);
+        rig.click("export.split.tracks");
+        let told = |rig: &crate::rig::Rig| rig.h.get_by_role_and_label(Role::Switch, "Include master").accesskit_node().toggled();
+        let before = rig.app().session.view.export.map(|o| o.include_master).unwrap();
+        assert_eq!(told(&rig), Some(Toggled::from(before)));
+        rig.h.get_by_role_and_label(Role::Switch, "Include master").click_accesskit();
+        rig.frames(4);
+        assert_eq!(rig.app().session.view.export.map(|o| o.include_master), Some(!before));
+        assert_eq!(told(&rig), Some(Toggled::from(!before)));
     }
 
     #[test]

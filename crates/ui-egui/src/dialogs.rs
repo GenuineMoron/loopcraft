@@ -40,6 +40,8 @@ pub enum FileDialog {
     ImportAudio,
     /// A MIDI file to import.
     ImportMidi,
+    /// A SoundFont for an open MIDI import.
+    OpenSoundFont,
     /// A MIDI file to write.
     ExportMidi,
     /// A folder to write several files into.
@@ -89,6 +91,7 @@ impl FileDialog {
             FileDialog::Save => save("document", "LoopCraft project", PROJECT_EXTENSION, format!("untitled.{PROJECT_EXTENSION}")),
             FileDialog::ExportWav => save("export", "WAV audio", "wav", "song.wav".into()),
             FileDialog::ImportAudio => open("audio", "Audio", loopcraft_audiofile::EXTENSIONS).filter("SoundFont", &["sf2"]),
+            FileDialog::OpenSoundFont => open("soundfont", "SoundFont", &["sf2"]),
             FileDialog::ImportMidi => open("midi", "MIDI file", &["mid", "midi"]),
             FileDialog::ExportMidi => save("export", "MIDI file", "mid", "song.mid".into()),
             FileDialog::ExportFolder => PickRequest::folder("export"),
@@ -121,6 +124,8 @@ pub(crate) enum Then {
     Folder(&'static str, Value),
     /// Finishes an export with the picked path.
     Export(export::Pending),
+    /// The MIDI import options in effect when the chooser opened.
+    SoundFont(Value),
 }
 
 /// What the open dialogs go on to run, and the chosen exit. The dialogs themselves are on
@@ -146,6 +151,22 @@ pub(crate) struct Pending {
     exit: bool,
     /// The close the app sent itself, which the close guard lets through.
     leaving: bool,
+}
+
+/// An import behind a question must still be the one shown in its dialog.
+pub(crate) fn check_midi_import(app: &mut LoopcraftApp, shown: Option<&Value>) {
+    let stale = |(id, params): &(String, Value)| id == "file.importMidi" && Some(params) != shown;
+    let mut close = false;
+    for pending in [&mut app.pending.jobs, &mut app.pending.unsaved] {
+        if pending.take_if(|p| stale(p)).is_some() {
+            close = true;
+        }
+    }
+    if close && let Some(question) = app.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some("confirm")) {
+        app.dialogs.close_by_id(question.id);
+    }
+    app.pending.after_save.take_if(|p| stale(p));
+    app.jobs.after.take_if(|p| stale(p));
 }
 
 impl Pending {
@@ -508,6 +529,13 @@ fn run_then(app: &mut LoopcraftApp, then: Then, path: PathBuf) {
         Then::Folder(id, mut params) => {
             set_param(&mut params, "path", json!(text));
             app.exec(id, params);
+        }
+        Then::SoundFont(expected) => {
+            if let Some(dialog) = app.session.view.midi_import.as_mut()
+                && crate::midiimport::params_of(dialog) == expected
+            {
+                dialog.options.soundfont = text;
+            }
         }
         Then::Export(pending) => export::finish(app, pending, path),
     }

@@ -741,3 +741,27 @@ fn the_keyboard_reaches_the_last_installed_instrument_of_the_add_menu() {
     let project = &rig.app().session.project;
     assert_eq!((project.channels.len(), project.channels.last().map(|c| c.plugin.name())), (channels + 1, Some("Pad 59")));
 }
+
+#[test]
+fn no_command_takes_f10_or_tab_from_the_keyboard() {
+    let mut rig = rig();
+    for keys in ["F10", "Tab"] {
+        let bound = rig.h.state_mut().session.execute("options.shortcut", &json!({"command": "options.metronome", "shortcut": keys}));
+        assert!(bound.is_err(), "{keys}");
+    }
+    let metronome = rig.app().session.metronome;
+    press(&mut rig, Modifiers::NONE, Key::F10);
+    assert_eq!((at(&rig), rig.app().session.metronome), ("menu.file".to_string(), metronome));
+}
+
+#[test]
+fn alt_s_solos_the_selected_mixer_track_with_its_routing() {
+    let mut rig = rig();
+    rig.run("mixer.routeTo", json!({"insert": 1, "to": 3}));
+    rig.run("mixer.select", json!({"insert": 3}));
+    press(&mut rig, Modifiers::ALT, Key::S);
+    let mixer = &rig.app().session.project.mixer;
+    assert!(mixer[1].solo && mixer[3].solo && !mixer[2].solo);
+    press(&mut rig, Modifiers::ALT, Key::S);
+    assert!(rig.app().session.project.mixer.iter().all(|track| !track.solo));
+}

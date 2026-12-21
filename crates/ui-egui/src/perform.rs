@@ -83,7 +83,7 @@ pub(crate) fn body(app: &mut LoopcraftApp, ui: &mut Ui) {
         });
         let picked = Select::new("MIDI pads", Bind::bound(&mut channel), &channel_entries)
             .automation_key("perform.midi")
-            .tooltip("The MIDI channel whose notes launch the pads: from C2 (note 36) on, eight to a track")
+            .tooltip("The MIDI channel whose notes launch the pads: from C3 (note 36) on, eight to a track")
             .show(ui);
         if let Some(value) = picked.value().copied() {
             asked.push(("perform.midi", json!({"channel": value})));

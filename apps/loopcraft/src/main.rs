@@ -25,6 +25,7 @@ mod midi_in;
 mod midi_out;
 mod plugins;
 mod profile_root;
+mod song_clock;
 
 /// Whether LoopCraft draws its own title bar and window buttons: always on Windows, never on macOS
 /// (the system's traffic lights and title bar stay). On Linux and the BSDs the suite's shared rule
@@ -169,7 +170,8 @@ fn main() -> eframe::Result {
     }
     // The output opens with the first frame, from the saved audio settings; the input when a take starts.
     let input = Arc::new(Mutex::new(String::new()));
-    let audio = audio_out::AudioHost::new(session.renderer.clone(), input.clone());
+    let clock = Arc::new(song_clock::SongClock::default());
+    let audio = audio_out::AudioHost::new(session.renderer.clone(), input.clone()).with_clock(clock.clone());
 
     use craft::window::policy::{self, Backend, Frame, TitleBarPref};
     let pref = if custom_chrome() { TitleBarPref::Integrated } else { TitleBarPref::System };
@@ -212,7 +214,7 @@ fn main() -> eframe::Result {
             };
             let mut app = LoopcraftApp::new(session).install_framed(cc, system, frame)?.with_recovery();
             let (wake_in, wake_out) = (wake.clone(), wake.clone());
-            app.attach_audio_recorder(Box::new(audio_in::CpalIn::new(input).with_waker(move || wake_in.wake())));
+            app.attach_audio_recorder(Box::new(audio_in::CpalIn::new(input).with_clock(clock).with_waker(move || wake_in.wake())));
             app.attach_audio_settings(Box::new(audio.with_waker(move || wake_out.wake())));
             app.attach_plugin_host(Box::new(plugins::Plugins));
             if !nightly {
@@ -229,6 +231,15 @@ fn main() -> eframe::Result {
                 && let raw_window_handle::RawWindowHandle::Win32(window) = handle.as_raw()
             {
                 loopcraft_plugins::set_owner(window.hwnd.get() as *mut std::ffi::c_void);
+            }
+            // On X11 too; under Wayland the editors' X11 windows have no owner to name.
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(cc) {
+                match handle.as_raw() {
+                    raw_window_handle::RawWindowHandle::Xlib(window) => loopcraft_plugins::set_owner(window.window as usize as *mut std::ffi::c_void),
+                    raw_window_handle::RawWindowHandle::Xcb(window) => loopcraft_plugins::set_owner(window.window.get() as usize as *mut std::ffi::c_void),
+                    _ => {}
+                }
             }
             #[cfg(not(target_os = "freebsd"))]
             {

@@ -37,7 +37,7 @@
         "warn": "#a0600a"
       }
     },
-    "accent.solid": "#8c64ec",
+    "accent.indicator": "#8c64ec",
     "line.border": "#b8bec9",
     "line.divider": "#c4cad4",
     "line.focus": "#5428aa",
@@ -50,18 +50,18 @@
     "surface.panel": "#f1f3f7",
     "surface.raised": "#e5e9ef",
     "surface.sunken": "#dee2e9",
-    "text.on_strong": "#0e041e",
+    "text.on_accent_fill": "#0e041e",
     "data.key_white": "#fcfcfd",
     "data.key_black": "#3a404c",
     "data.playhead": "#bc4e12",
     "text.muted": "#545c6a",
     "text.normal": "#1b1f27",
     "line.control_edge": "#b8bec9",
-    "line.outline": "#b8bec9",
+    "line.button_edge": "#b8bec9",
     "overlay.grid": "#bac0cb"
   },
   "dark": {
-    "accent.solid": "#a480ff",
+    "accent.indicator": "#a480ff",
     "line.border": "#06070a",
     "line.divider": "#101217",
     "line.focus": "#c4aeff",
@@ -74,19 +74,19 @@
     "surface.panel": "#181b22",
     "surface.raised": "#1f232b",
     "surface.sunken": "#0f1116",
-    "text.on_strong": "#160a30",
+    "text.on_accent_fill": "#160a30",
     "data.key_white": "#dce1e8",
     "data.key_black": "#1e222a",
     "data.playhead": "#ff9654",
     "text.muted": "#969faf",
     "text.normal": "#e4e9f1",
     "line.control_edge": "#2e3541",
-    "line.outline": "#384050",
+    "line.button_edge": "#384050",
     "overlay.grid": "#050609"
   },
   "high_contrast": {
     "light": {
-      "accent.solid": "#8658f0",
+      "accent.indicator": "#8658f0",
       "line.border": "#5c6474",
       "surface.background": "#e8ebf0",
       "surface.chrome": "#f0f2f6",
@@ -96,11 +96,11 @@
       "text.muted": "#3e4654",
       "text.normal": "#000000",
       "line.control_edge": "#5c6474",
-      "line.outline": "#5c6474",
+      "line.button_edge": "#5c6474",
       "overlay.grid": "#5c6474"
     },
     "dark": {
-      "accent.solid": "#b89cff",
+      "accent.indicator": "#b89cff",
       "line.border": "#8a92a0",
       "surface.background": "#0c0e12",
       "surface.chrome": "#101217",
@@ -110,7 +110,7 @@
       "text.muted": "#c6cdd8",
       "text.normal": "#ffffff",
       "line.control_edge": "#8a92a0",
-      "line.outline": "#8a92a0",
+      "line.button_edge": "#8a92a0",
       "overlay.grid": "#8a92a0"
     }
   }
