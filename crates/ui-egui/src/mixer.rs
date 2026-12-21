@@ -1502,6 +1502,32 @@ mod tests {
     }
 
     #[test]
+    fn a_wheel_over_the_short_mixer_still_scrolls_when_the_pointer_leaves_in_the_same_frame() {
+        let mut rig = short_demo(egui::vec2(960.0, 540.0));
+        let visible = |rig: &Rig| {
+            let tree = rig.tree();
+            tree.find_key("mixer.0.send").into_iter().any(|node| !tree.clipped(node))
+        };
+        assert!(!visible(&rig), "the master route starts below the short desk");
+        let master = rig.rect("mixer.0.select").center();
+        // X11 can deliver a whole wheel turn and the cursor leaving the window before the next redraw.
+        rig.h.input_mut().events.extend([
+            egui::Event::PointerMoved(master),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, -8.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Unknown,
+            },
+            egui::Event::PointerGone,
+        ]);
+        rig.frames(4);
+        assert!(visible(&rig), "the wheel should expose the route before the pointer leaves");
+        assert!(rig.h.ctx.input(|input| input.pointer.latest_pos().is_none()), "the pointer must still leave");
+    }
+
+    #[test]
     fn a_short_desk_scrolls_the_effect_rack_independently_to_the_last_slot() {
         let mut rig = short_demo(egui::vec2(1024.0, 600.0));
         rig.run("mixer.addEffect", json!({"insert": 1, "kind": "delay"}));

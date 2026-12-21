@@ -714,6 +714,22 @@ impl LoopcraftApp {
         }
         if let Some(button) = taken.iter().position(|e| matches!(e, egui::Event::PointerButton { .. })) {
             self.waiting_input = taken.split_off(button + 1);
+        } else if let [
+            ..,
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown | egui::MouseWheelSource::Wheel,
+                modifiers,
+                ..
+            },
+            egui::Event::PointerGone,
+        ] = taken.as_slice()
+            && modifiers.is_none()
+        {
+            // Craft routes the wheel at the frame's last hover. Let the turn reach
+            // its target before a batched window exit clears that position.
+            self.waiting_input.extend(taken.pop());
         }
         taken
     }
