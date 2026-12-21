@@ -393,18 +393,17 @@ fn strip_bank(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>, short: bool, 
         if let Some(selected) = reveal {
             row = row.reveal(strip_id(selected));
         }
-        // A hidden insert can retain its previous height after a resize. Use the
-        // same room for every visible strip inside the horizontal scroller.
-        let mut insert_height = None;
         revealing = row
             .show(ui, &ids, |ui, i| {
                 let (_, ring) = focus_in_run(&ctx, || {
-                    if i == 0 {
-                        strip(ui, desk, i, short);
-                    } else {
-                        let height = *insert_height.get_or_insert_with(|| ui.available_height());
-                        widgets::built_apart(|| Row::new().room_height(height)).show(ui, |ui, _| strip(ui, desk, i, short));
+                    // Each lazy insert owns its child UI. Constrain it to this run of
+                    // the horizontal viewport, even if a hidden strip remembers a taller
+                    // desk. A vertically scrolling desk needs the full strip height.
+                    if i != 0 && !ui.is_sizing_pass() {
+                        let height = fixed.map_or_else(|| ui.clip_rect().height(), |h| ui.available_height().min(h));
+                        ui.set_max_height(height);
                     }
+                    strip(ui, desk, i, short);
                 });
                 if i != 0 && ring == Some(true) {
                     focused = Some(i);
@@ -1534,11 +1533,14 @@ mod tests {
         session.execute("file.newFromTemplate", &json!({"template":"drum-machine-bass"})).unwrap();
         crate::rig::tiled(&mut session);
         let mut rig = Rig::sized(session, 1.0 / 60.0, egui::vec2(1920.0, 1080.0), 1.0, LoopcraftApp::with_custom_chrome);
-        for size in [egui::vec2(1024.0, 600.0), egui::vec2(1280.0, 800.0), egui::vec2(1024.0, 600.0)] {
+        for size in [egui::vec2(1920.0, 1080.0), egui::vec2(1024.0, 600.0), egui::vec2(1280.0, 800.0), egui::vec2(1024.0, 600.0), egui::vec2(1920.0, 1080.0)] {
             rig.set_size(size);
             rig.frames(4);
             let bank = rig.rect("mixer.scroll");
             let first = rig.rect("mixer.1.volume");
+            let master = rig.rect("mixer.0.volume");
+            // The scroll rail takes some room, but the inserts should grow with the master.
+            assert!((master.height() - first.height()).abs() < first.width(), "master {master:?}, first insert {first:?}, bank {bank:?}");
             for i in 2..=4 {
                 let fader = rig.rect(&format!("mixer.{i}.volume"));
                 assert!(bank.contains_rect(fader), "strip {i} after resize to {size:?}: {fader:?} exceeds {bank:?}");
