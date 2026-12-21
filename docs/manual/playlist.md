@@ -73,10 +73,11 @@ With any tool:
 
 A pattern clip that starts inside a note (one trimmed or sliced from the left) plays only the notes
 that start inside it. Turn on **Options ▸ Play cut-off notes in clips** and it also plays what is
-left of a note it starts inside, from the clip's start. When playback runs through both pieces
-of a slice, the note rings across the cut. Starting playback or a range export at the cut plays
-the remaining part of the note, and an *As heard* MIDI export of the song writes it as a note from
-the clip's start. The choice is kept with the project.
+left of a note already sounding at the cut. When playback runs through both pieces of a slice,
+the note rings across the cut. Starting playback or a range export at the cut plays the remaining
+part from there. If a channel delay puts the note's start after the cut, the note still starts
+at that later time and plays for its full length. An *As heard* MIDI export of the song follows
+the same timing. The choice is kept with the project.
 
 ## The clip menu
 
