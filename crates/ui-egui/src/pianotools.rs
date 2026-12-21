@@ -7,8 +7,9 @@
 //! replaced them ([`Dialog::on`]).
 //!
 //! The playlist's clip tools that take numbers (consolidating, a clip's pitch and stretch, chopping
-//! and stripping silence) use the same window: their commands are not `note.*`, the clip or clips
-//! they work on ride along as a fixed parameter, and Apply runs the command as the playlist does.
+//! and stripping silence) and its picker's transpose use the same window: their commands are not
+//! `note.*`, the clips or patterns they work on ride along as a fixed parameter, and Apply runs the
+//! command as the playlist does.
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::dialog_id;
@@ -187,6 +188,13 @@ pub(crate) const TOOLS: &[Tool] = &[
             ("keep_length", "Keep length", Input::Switch),
         ],
     },
+    // The playlist picker's: on the patterns picked there, by as much as `pattern.transpose` takes.
+    Tool {
+        id: "transposePatterns",
+        label: "Transpose patterns",
+        command: "pattern.transpose",
+        fields: &[("patterns", "", Input::Fixed), ("semitones", "Semitones", Input::Number(-127.0, 127.0, 0.0, 1.0))],
+    },
     Tool { id: "fitBars", label: "Fit to bars", command: "playlist.clipProps", fields: &[CLIP, ("bars", "Bars", Input::Number(1.0, 64.0, 1.0, 1.0))] },
     Tool {
         id: "chopClip",
@@ -257,6 +265,9 @@ fn stored(value: f64, step: f64) -> Value {
 /// over them.
 pub(crate) fn open(app: &mut LoopcraftApp, id: &str, given: &Value) {
     let Some(tool) = tool(id) else { return };
+    if tool.command == "pattern.transpose" {
+        app.playlist.transpose_project = std::sync::Arc::downgrade(&app.session.project);
+    }
     let start = |input: &Input| match *input {
         Input::Number(_, _, start, step) => stored(start, step),
         Input::Choice(names) => json!(names.first()),
@@ -353,7 +364,7 @@ fn rows(tool: &Tool) -> Vec<Param> {
 
 /// The form of `tool` over the values the host keeps. OK is Apply and the second button Close.
 fn build<'b>(tool: &'static Tool, fields: &'b mut DialogFields) -> ParamDialog<'b> {
-    let what = if on_clips(tool) { "clips" } else { "notes" };
+    let what = playlist_nouns(tool).map_or("notes", |(_, many)| many);
     ParamDialog::new(DIALOG_KEY, tool.label, rows(tool))
         .values(Bind::bound(fields))
         .ok_key("go")
@@ -371,10 +382,10 @@ fn target_line(app: &LoopcraftApp, tool: &Tool, params: &Map<String, Value>, on:
             n => format!("On the {n} notes it was opened on"),
         };
     }
-    let clips = params.get("clips").and_then(Value::as_array).map_or(1, Vec::len);
+    if let Some((line, _)) = playlist_target(tool, params) {
+        return line;
+    }
     match app.note_targets() {
-        _ if on_clips(tool) && clips == 1 => "On the clip".to_string(),
-        _ if on_clips(tool) => format!("On the {clips} selected clips"),
         Some(notes) if app.piano.selected.is_empty() && notes.len() == 1 => "On the note in the time selection".to_string(),
         Some(notes) if app.piano.selected.is_empty() => {
             format!("On the {} notes in the time selection", notes.len())
@@ -401,6 +412,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
         && app.session.view.piano.dialog.as_ref().and_then(|dialog| dialog.on.as_ref()).is_some_and(|on| on.live(&app.session.project).is_none())
     {
         close_properties(app);
+    }
+    // A saved index can name a different pattern after a project edit. Close the hosted
+    // form too, before processing any Apply that may already have been queued.
+    if app.session.view.piano.dialog.as_ref().is_some_and(|dialog| dialog.tool == "transposePatterns")
+        && app.playlist.transpose_project.as_ptr() != std::sync::Arc::as_ptr(&app.session.project)
+    {
+        app.session.view.piano.dialog = None;
+        app.status = "Project changed. Select the patterns to transpose again.".into();
     }
     let wanted = app.session.view.piano.dialog.clone();
     // A click or Delete queued with an Alt-click belongs to the grid the user
@@ -460,8 +479,13 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
     }
     let Some(params) = filed else { return };
     // A command that refuses its parameters keeps the dialog open on the reason (in the status).
-    let done = if on_clips(tool) {
-        app.clip_command(tool.command, Value::Object(params)).is_some()
+    let done = if playlist_nouns(tool).is_some() {
+        let done = app.clip_command(tool.command, Value::Object(params)).is_some();
+        // Transposing moves no pattern: the picker's selection still names the same ones.
+        if done && tool.command == "pattern.transpose" {
+            app.playlist.picks_held.keep(&app.session.project);
+        }
+        done
     } else if let Some(on) = &shown.on {
         app.target_tool(on, tool.command, params)
     } else {
@@ -476,9 +500,20 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Whether the tool is one of the playlist's, on clips, not one of the piano roll's, on notes.
-fn on_clips(tool: &Tool) -> bool {
-    !tool.command.starts_with("note.")
+/// The target names for the playlist's tools, or None for a note tool.
+fn playlist_nouns(tool: &Tool) -> Option<(&'static str, &'static str)> {
+    match tool.command {
+        "pattern.transpose" => Some(("pattern", "patterns")),
+        command if command.starts_with("playlist.") => Some(("clip", "clips")),
+        _ => None,
+    }
+}
+
+/// The footer and button hints for a playlist tool's fixed targets.
+fn playlist_target(tool: &Tool, params: &Map<String, Value>) -> Option<(String, &'static str)> {
+    let (one, many) = playlist_nouns(tool)?;
+    let count = params.get(many).and_then(Value::as_array).map_or(1, Vec::len);
+    Some((if count == 1 { format!("On the {one}") } else { format!("On the {count} selected {many}") }, many))
 }
 
 #[cfg(test)]
@@ -582,6 +617,15 @@ mod tests {
                 assert!(field.is_some_and(|field| field.accesskit_node().numeric_value().is_some()), "{id}: no number named {caption} that tells its value");
             }
             rig.key("Escape");
+        }
+    }
+
+    #[test]
+    fn transpose_footer_and_hints_name_the_pattern_targets() {
+        let tool = super::tool("transposePatterns").unwrap();
+        for (patterns, footer) in [(json!([1]), "On the pattern"), (json!([1, 3]), "On the 2 selected patterns")] {
+            let params = serde_json::Map::from_iter([("patterns".into(), patterns)]);
+            assert_eq!(super::playlist_target(tool, &params), Some((footer.into(), "patterns")));
         }
     }
 }

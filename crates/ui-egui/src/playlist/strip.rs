@@ -164,10 +164,13 @@ const OPEN: TrailingPart = TrailingPart::new(0);
 /// still shows it and what it does.
 fn open_hints(piano: bool) -> (&'static str, &'static str) {
     if piano {
-        ("Pattern: double-click (or Enter) to open it in the piano roll, click (or Space) to select it for placing", "Open for editing in the piano roll")
+        (
+            "Pattern: double-click (or Enter) to open it in the piano roll, click (or Space) to select it for placing; Ctrl+click or Shift+click picks several, right-click to transpose",
+            "Open for editing in the piano roll",
+        )
     } else {
         (
-            "Pattern: double-click (or Enter) to open its editor, click (or Space) to select it for placing",
+            "Pattern: double-click (or Enter) to open its editor, click (or Space) to select it for placing; Ctrl+click or Shift+click picks several, right-click to transpose",
             "Open for editing: in the channel rack when it is only steps, else in the piano roll",
         )
     }
@@ -177,27 +180,42 @@ fn open_hints(piano: bool) -> (&'static str, &'static str) {
 /// A pick makes the pattern the one a click on the grid places (`pattern.select`), or an automation clip
 /// the source of those clicks. A pattern's row opens it for editing on a double-click or Enter, as does
 /// the key at its end (`playlist.pattern<i>.open`).
-pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
+pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &std::sync::Arc<Project>) {
+    if app.session.view.arrange.pattern_picks.is_some() && app.playlist.picks_held.stale(project, |then, now| then.patterns == now.patterns) {
+        app.session.view.arrange.pattern_picks = None;
+    }
     // (An automation clip that went away can no longer be the source.)
     app.playlist.source = app.playlist.source.filter(|i| *i < project.automation.len());
     let rows: Vec<Source> = (0..project.patterns.len()).map(Source::Pattern).chain((0..project.automation.len()).map(Source::Automation)).collect();
     let current = app.playlist.source.map_or(Source::Pattern(app.session.pattern), Source::Automation);
     let colour = |[r, g, b]: [u8; 3]| DataColor::new(Color32::from_rgb(r, g, b));
     let (row_hint, key_hint) = open_hints(prefs::always_piano_roll());
-    let events = List::new("Patterns")
-        .select(SelectMode::Single)
-        .selection(Bind::given(Selection::single(current)))
+    // The placement source anchors Shift even after a Ctrl click removed it from the picks.
+    let selection = match &app.session.view.arrange.pattern_picks {
+        None => Selection::single(current),
+        Some(picks) => {
+            let mut items: Vec<_> = picks.iter().copied().map(Source::Pattern).collect();
+            items.extend(app.playlist.source.map(Source::Automation));
+            Selection::new(items, Some(current), Some(Source::Pattern(app.session.pattern)))
+        }
+    };
+    let out = List::new("Patterns")
+        .select(SelectMode::Multi)
+        .primary_picks(true)
+        .select_all(false)
+        .selection(Bind::given(selection))
         .tooltip("Pattern: click to select it, then click the grid to place it")
         .automation_key("playlist")
         .show_items(ui, &keyed(&rows, |row| *row), &mut |row, _| match *row {
             Source::Pattern(i) => {
                 let pattern = project.patterns.get(i);
-                ListRow::new(pattern.map_or_else(|| "?".to_owned(), |p| p.name.clone()))
+                let row = ListRow::new(pattern.map_or_else(|| "?".to_owned(), |p| p.name.clone()))
                     .stripe(colour(pattern.map_or([90, 90, 90], |p| p.color)), StrokeWidth::Thick)
                     .tooltip(row_hint)
                     .automation_key(format!("playlist.pattern{i}"))
                     .trailing_part(OPEN, TrailingFace::Icon(IconSpec::svg(Icon::Draw.id())), key_hint)
-                    .trailing_key(format!("playlist.pattern{i}.open"))
+                    .trailing_key(format!("playlist.pattern{i}.open"));
+                if Source::Pattern(i) == current { row.icon(IconSpec::svg(Icon::Play.id())).description("Placed by a click on the grid.") } else { row }
             }
             Source::Automation(i) => {
                 let clip = project.automation.get(i);
@@ -206,12 +224,15 @@ pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
                     .tooltip("Automation clip: click to select it, then click the grid to place it; right-click to delete")
                     .automation_key(format!("playlist.automation{i}"))
             }
-        })
-        .events;
-    let (mut chosen, mut removed, mut opened) = (None, None, None);
-    for event in events {
+        });
+    let (mut chosen, mut removed, mut opened, mut picked) = (None, None, None, None);
+    for event in out.events {
         match event {
-            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => chosen = keys.last().copied().or(chosen),
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), mods, .. } => match keys.last().copied() {
+                Some(Source::Pattern(i)) if mods.shift || keys.len() > 1 => picked = Some((i, true)),
+                key => chosen = key,
+            },
+            CollectionEvent::Selection { change: SelectionChange::Toggle(Source::Pattern(i)), mods, .. } if mods.cmd || mods.ctrl => picked = Some((i, false)),
             CollectionEvent::Selection { change: SelectionChange::Toggle(key), .. } => chosen = Some(key),
             // Enter or a double click on a pattern, or its open key, opens it for editing.
             CollectionEvent::Activate(Source::Pattern(i)) => opened = Some(i),
@@ -226,8 +247,14 @@ pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
             _ => {}
         }
     }
+    // A modified second press can also report a double click. The pick takes precedence.
+    if let Some((i, range)) = picked {
+        pick_patterns(app, project, i, range);
+        return;
+    }
     match chosen {
         Some(Source::Pattern(i)) => {
+            app.session.view.arrange.pattern_picks = None;
             app.playlist.source = None;
             app.exec("pattern.select", json!({"pattern": i}));
         }
@@ -240,4 +267,32 @@ pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project) {
     if let Some(i) = opened {
         super::open_pattern(app, project, i);
     }
+    if let Some(Source::Pattern(i)) = out.menu.as_ref().map(|request| request.key) {
+        let key = format!("playlist.pattern{i}.menu");
+        Menu::context("Pattern", &out.response).automation_key(key.clone()).show(ui, |ui, _| {
+            if MenuItem::new("Transpose…").automation_key(format!("{key}.transpose")).show(ui).ran {
+                let picks = app.session.view.arrange.pattern_picks.as_ref();
+                let patterns = picks.filter(|picks| picks.contains(&i)).cloned().unwrap_or_else(|| vec![i]);
+                crate::pianotools::open(app, "transposePatterns", &json!({"patterns": patterns}));
+            }
+        });
+    }
+}
+
+/// Shift selects the run from the placement pattern. Ctrl adds or removes a single row,
+/// initially counting the placement pattern as picked unless placing an automation clip.
+fn pick_patterns(app: &mut LoopcraftApp, project: &std::sync::Arc<Project>, i: usize, range: bool) {
+    let from = app.session.pattern.min(project.patterns.len().saturating_sub(1));
+    let picks = &mut app.session.view.arrange.pattern_picks;
+    if range {
+        *picks = Some((from.min(i)..=from.max(i)).collect());
+    } else {
+        let picks = picks.get_or_insert_with(|| app.playlist.source.is_none().then_some(from).into_iter().collect());
+        if let Some(at) = picks.iter().position(|p| *p == i) {
+            picks.remove(at);
+        } else {
+            picks.push(i);
+        }
+    }
+    app.playlist.picks_held.keep(project);
 }

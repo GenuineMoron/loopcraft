@@ -15,6 +15,9 @@ use crate::{COMMANDS as ALL, Error, Result, Session};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    /// Pattern indexes selected together in the picker. None follows the active placement pattern.
+    #[serde(skip)]
+    pub pattern_picks: Option<Vec<usize>>,
     /// The selected stretch of the song (start, end) in ticks: what the time commands work on.
     pub time: Option<(Tick, Tick)>,
     /// The stretch of the song a zoom command wants on screen, until the playlist takes it.
