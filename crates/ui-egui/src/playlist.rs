@@ -1673,9 +1673,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             _ => None,
         };
     }
-    // A stroke also takes the way to where the button was let go: a last move can come with the release.
-    let stroking = matches!(app.playlist.drag, Some(Drag::Step { .. }));
-    if let (Some(drag), Some(pos)) = (app.playlist.drag, resp.interact_pointer_pos().filter(|_| resp.dragged() || stroking && resp.drag_stopped())) {
+    // The final pointer move may arrive in the same frame as release.
+    let take_release = matches!(app.playlist.drag, Some(Drag::Step { .. } | Drag::Stretch { .. }));
+    if let (Some(drag), Some(pos)) = (app.playlist.drag, resp.interact_pointer_pos().filter(|_| resp.dragged() || take_release && resp.drag_stopped())) {
         match drag {
             Drag::Curve { clip, automation, hit } => {
                 if let Some(c) = project.clips.get(clip) {
@@ -2926,6 +2926,30 @@ mod tests {
         rig.run("file.open", json!({"path": path}));
         assert_eq!(points(&rig), held);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn releasing_a_clamped_stretch_at_its_start_leaves_no_edit() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 0.1);
+        let channel = rig.run("channel.add", json!({"kind": "sampler"}))["channel"].clone();
+        rig.run("playlist.addClip", json!({"audio": channel, "start": 384, "len": 768}));
+        rig.run("playlist.clipProps", json!({"clip": 0, "transpose": 24}));
+        let original = rig.app().session.project.clone();
+        let history = rig.app().session.history();
+        let edge = rig.rect("playlist.clip0").right_bottom() - vec2(2.0, 8.0);
+        let button = |pressed| egui::Event::PointerButton { pos: edge, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT };
+        rig.h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+        rig.h.event(egui::Event::PointerMoved(edge));
+        rig.h.event(button(true));
+        rig.frames(2);
+        rig.h.event(egui::Event::PointerMoved(edge - vec2(96.0, 0.0)));
+        rig.frames(2);
+        let clip = &rig.app().session.project.clips[0];
+        assert_eq!((clip.len, clip.audio.stretch), (768, 0.25));
+        rig.h.input_mut().events.extend([egui::Event::PointerMoved(edge), button(false)]);
+        rig.frames(3);
+        assert_eq!(rig.app().session.project, original);
+        assert_eq!(rig.app().session.history(), history);
     }
 
     /// An audio clip's own handles and drags, its keys, and the dialog its menu opens.
