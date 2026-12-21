@@ -104,7 +104,8 @@ fn select_many(s: &mut Session, p: &Value) -> Result<Value> {
 fn group(s: &mut Session, p: &Value) -> Result<Value> {
     // `name` is what the menu's prompt hands over.
     let name = text(p, "group").or_else(|| text(p, "name")).ok_or_else(|| Error::BadParam("'group' (a name; empty is unsorted) is required".into()))?;
-    let name: String = name.trim().chars().take(32).collect();
+    // Cut to 32 characters, then trim again so a cut never leaves a trailing space.
+    let name = name.trim().chars().take(32).collect::<String>().trim_end().to_string();
     let list = targets(s, p)?;
     for &i in &list {
         s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))?.group.clone_from(&name);
@@ -141,7 +142,14 @@ pub const COMMANDS: &[Command] = &[
         "channels (indexes; [] leaves only the focused one), channel? (the one to focus)",
         select_many,
     )),
-    cmd("channel.group", "Move channels to group", "", "", "channel?, channels?, group (a name; empty is unsorted; a new name makes the group)", group),
+    cmd(
+        "channel.group",
+        "Move channels to group",
+        "",
+        "",
+        "channel?, channels?, group (a name, cut to 32 characters; empty is unsorted; a new name makes the group)",
+        group,
+    ),
     no_history(cmd(
         "channel.filter",
         "Show channel group",
@@ -222,14 +230,15 @@ fn unit(state: &mut u64) -> f64 {
     ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// Replaces the first bar with steps switched on at random; `density` is the chance of each.
+/// Replaces the steps of the first bar with steps switched on at random; `density` is the chance
+/// of each. Longer notes stay, as Clear and Paste steps keep them.
 fn randomize(s: &mut Session, p: &Value) -> Result<Value> {
     let density = need(p, "density")?.clamp(0.0, 1.0);
     // Without a seed, the revision: a different roll every time, yet repeatable from the same state.
     let seed = index(p, "seed", s.revision as usize)? as u64;
     let steps = s.project.bar_ticks() / STEP;
     let notes = notes_mut(s, p)?;
-    notes.retain(|n| n.start >= steps * STEP);
+    notes.retain(|n| n.start >= steps * STEP || !is_step(n));
     let (kept, mut state) = (notes.len(), seed);
     for step in 0..steps {
         if unit(&mut state) < density {
@@ -378,6 +387,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn fill_and_randomize_keep_longer_notes() {
+        for (id, p) in [("channel.fillSteps", json!({"channel": 0, "every": 4})), ("step.randomize", json!({"channel": 0, "density": 0.5, "seed": 3}))] {
+            let mut s = Session::default();
+            // A line of half-bar notes over two bars: only steps are replaced, as by Clear and Paste steps.
+            for (start, key) in [(0, 48), (8 * STEP, 50), (16 * STEP, 52)] {
+                run(&mut s, "note.add", json!({"channel": 0, "start": start, "key": key, "len": 8 * STEP}));
+            }
+            run(&mut s, id, p);
+            let kept: Vec<_> = row(&s, 0).into_iter().filter(|&(_, key)| key != ROOT_KEY).collect();
+            assert_eq!(kept, [(0, 48), (8 * STEP, 50), (16 * STEP, 52)], "{id}");
+        }
+    }
+
     fn names(s: &Session) -> Vec<&str> {
         s.project.channels.iter().map(|c| c.name.as_str()).collect()
     }
@@ -432,6 +455,15 @@ mod tests {
         assert_eq!((names(&s), s.channel), (vec!["Kick", "Harp", "Clap", "Hat", "Snare"], 1));
         assert_eq!(run(&mut s, "channel.add", json!({"name": "End", "at": 99}))["channel"], 5);
         assert!(s.execute("channel.add", &json!({"at": -1})).is_err());
+    }
+
+    #[test]
+    fn a_long_group_name_is_cut_without_a_trailing_space() {
+        let mut s = Session::default();
+        // 32 characters end on the space after "never": the cut must not keep it.
+        let got = run(&mut s, "channel.group", json!({"channel": 0, "group": "warm pads and plucks that never quite sit"}));
+        assert_eq!(got["group"], "warm pads and plucks that never");
+        assert_eq!(s.project.channels[0].group, "warm pads and plucks that never");
     }
 
     #[test]
