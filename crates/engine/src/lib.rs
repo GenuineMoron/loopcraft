@@ -379,7 +379,7 @@ pub struct Session {
     /// Clips cut or copied in the playlist.
     pub(crate) clips: arrange::Clipboard,
     /// The effect slot copied in the mixer.
-    pub(crate) effect_clip: Option<loopcraft_project::EffectSlot>,
+    effect_clip: Option<routing::CopiedEffect>,
     /// The commands that ran last, oldest first (Options ▸ Debugging log).
     pub(crate) log: std::collections::VecDeque<views::LogEntry>,
     /// What scripts answered, and the macro being recorded (View ▸ Script output).
