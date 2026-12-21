@@ -2272,53 +2272,80 @@ impl LoopcraftApp {
         let mut template = None;
         egui::MenuBar::new().ui(ui, |ui| {
             for (top, id) in MENUS {
-                // The Add menu and File's list of templates scroll: a click on a scroll bar must
-                // not close them (their entries close them themselves when chosen).
-                let mut config = egui::containers::menu::MenuConfig::find(ui);
-                if matches!(top, "Add" | "File") {
-                    config = config.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-                }
+                // Every menu and its submenus scroll when the window is too short for them, so a
+                // click on a scroll bar must not close them (their entries close them themselves
+                // when chosen).
+                let config = egui::containers::menu::MenuConfig::find(ui).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
                 let button = egui::containers::menu::MenuButton::new(egui::RichText::new(top).font(t::font(t::BODY))).config(config);
                 let (bar, _) = button.ui(ui, |ui| {
                     let mut subs: Vec<&str> = Vec::new();
-                    for c in COMMANDS.iter() {
-                        let Some(rest) = c.menu.strip_prefix(top).and_then(|r| r.strip_prefix('/')) else { continue };
-                        match rest.split_once('/') {
-                            None => {
-                                if self.menu_command(ui, c, rest) {
-                                    chosen = Some(c.id);
+                    // The Add menu's instruments scroll by themselves, under its few commands.
+                    let scrolls = top != "Add";
+                    let mut entries = |ui: &mut egui::Ui| {
+                        for c in COMMANDS.iter() {
+                            let Some(rest) = c.menu.strip_prefix(top).and_then(|r| r.strip_prefix('/')) else { continue };
+                            match rest.split_once('/') {
+                                None => {
+                                    if self.menu_command(ui, c, rest) {
+                                        chosen = Some(c.id);
+                                    }
+                                    // What was open before sits right under Open.
+                                    if c.id == "file.open" {
+                                        recent = self.recent_menu(ui).or(recent.take());
+                                    }
                                 }
-                                // What was open before sits right under Open.
-                                if c.id == "file.open" {
-                                    recent = self.recent_menu(ui).or(recent.take());
-                                }
-                            }
-                            Some((sub, _)) if !subs.contains(&sub) => {
-                                subs.push(sub);
-                                let entry = widgets::sub_menu(ui, sub, |ui| {
-                                    for c in COMMANDS.iter() {
-                                        if let Some(leaf) = c
-                                            .menu
-                                            .strip_prefix(top)
-                                            .and_then(|r| r.strip_prefix('/'))
-                                            .and_then(|r| r.strip_prefix(sub))
-                                            .and_then(|r| r.strip_prefix('/'))
-                                            && self.menu_command(ui, c, leaf)
-                                        {
-                                            chosen = Some(c.id);
+                                Some((sub, _)) if !subs.contains(&sub) => {
+                                    subs.push(sub);
+                                    let sub_id = format!("{id}.sub.{}", widgets::menu_id(sub));
+                                    let entry = widgets::sub_menu(ui, sub, |ui| {
+                                        let mut leaves = |ui: &mut egui::Ui| {
+                                            for c in COMMANDS.iter() {
+                                                if let Some(leaf) = c
+                                                    .menu
+                                                    .strip_prefix(top)
+                                                    .and_then(|r| r.strip_prefix('/'))
+                                                    .and_then(|r| r.strip_prefix(sub))
+                                                    .and_then(|r| r.strip_prefix('/'))
+                                                    && self.menu_command(ui, c, leaf)
+                                                {
+                                                    chosen = Some(c.id);
+                                                }
+                                            }
+                                        };
+                                        if scrolls {
+                                            widgets::menu_scroll(ui, &sub_id, leaves);
+                                        } else {
+                                            leaves(ui);
                                         }
-                                    }
-                                    if (top, sub) == ("Tools", "Scripts") {
-                                        scripts::menu(self, ui);
-                                    }
-                                    if (top, sub) == ("File", "New from template") {
-                                        template = self.template_menu(ui).or(template.take());
-                                    }
-                                });
-                                widgets::submenu(self, ui, &format!("{id}.sub.{}", widgets::menu_id(sub)), sub, &entry);
+                                        if (top, sub) == ("Tools", "Scripts") {
+                                            scripts::menu(self, ui);
+                                        }
+                                        if (top, sub) == ("File", "New from template") {
+                                            template = self.template_menu(ui).or(template.take());
+                                        }
+                                    });
+                                    widgets::submenu(self, ui, &sub_id, sub, &entry);
+                                }
+                                Some(_) => {}
                             }
-                            Some(_) => {}
                         }
+                        if top == "Help" {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if widgets::menu_item(self, ui, "menu", "help.checkForUpdates", "Check for Updates…", true) {
+                                self.updates.check(ui.ctx());
+                                ui.close();
+                            }
+                            for (link, label, url) in LINKS {
+                                if widgets::menu_item(self, ui, "menu", link, label, true) {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
+                                }
+                            }
+                        }
+                    };
+                    if scrolls {
+                        widgets::menu_scroll(ui, id, entries);
+                    } else {
+                        entries(ui);
                     }
                     if top == "Add" {
                         // The picker is in the View menu too: one command, two places.
@@ -2337,18 +2364,6 @@ impl LoopcraftApp {
                             }
                             (kind, widgets::installed_instruments(self, ui, id))
                         });
-                    }
-                    if top == "Help" {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        if widgets::menu_item(self, ui, "menu", "help.checkForUpdates", "Check for Updates…", true) {
-                            self.updates.check(ui.ctx());
-                            ui.close();
-                        }
-                        for (link, label, url) in LINKS {
-                            if widgets::menu_item(self, ui, "menu", link, label, true) {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
-                            }
-                        }
                     }
                 });
                 self.register(id, bar.rect);
