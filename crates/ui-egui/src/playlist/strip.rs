@@ -45,11 +45,51 @@ pub(super) fn title(name: &str) -> String {
     letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
+/// The header follows changes to the arrangement and editing modes, independently of
+/// the moving playhead. The selected clips are read only when a command runs.
+#[derive(MemoProps)]
+struct ToolInputs<'a> {
+    generation: u64,
+    revision: u64,
+    tool: u8,
+    follow: bool,
+    tempo_lane: bool,
+    step_draw: bool,
+    stretch_mode: bool,
+    main_snap: u8,
+    snap: Option<u8>,
+    live_pass: Option<u64>,
+    #[memo_props(
+        covered_by = "generation",
+        reason = "generation and revision cover the arrangement menu. The editing modes, Follow and both snap choices are keyed separately"
+    )]
+    app: &'a mut LoopcraftApp,
+}
+
 /// The tool buttons: the tools, Follow, the zooms, the tempo lane, the arrangement menu and the
 /// snap picker. The tool segments keep one line inside a bar, so a narrow header must scroll.
 pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
+    let view = &app.session.view;
+    // A menu can receive input outside the header. Keep its actions live through release.
+    let live = widgets::menu_or_modal_open(ui.ctx()) || ui.input(|input| input.pointer.any_released());
+    let inputs = ToolInputs {
+        generation: app.desk.project_generation(),
+        revision: app.session.revision,
+        tool: view.arrange.tool as u8,
+        follow: app.session.record.auto_scroll,
+        tempo_lane: view.arrange.tempo_lane,
+        step_draw: view.arrange.step_draw,
+        stretch_mode: view.arrange.stretch_mode,
+        main_snap: view.snap as u8,
+        snap: view.arrange.snap.map(|snap| snap as u8),
+        live_pass: live.then(|| ui.ctx().cumulative_pass_nr()),
+        app,
+    };
+    MemoView::new("playlist.tools", inputs, |inputs, ui| tool_bar(inputs.app, ui)).shown_out_of_view().show(ui);
+}
+
+fn tool_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
-    let selected = app.playlist.selected.clone();
     // The dock header already provides vertical space around its tools.
     Bar::new("Playlist tools", BarKind::Tool).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
         // The tool in hand is view state, so `inspect` shows it.
@@ -80,7 +120,7 @@ pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
             ("playlist.zoom.selection", "SEL", "Zoom to the selected clips or time", "playlist.zoomSelection"),
         ] {
             if Button::new(caption).variant(Variant::GHOST).tooltip(label).automation_key(key).show(ui).clicked() {
-                app.exec(command, json!({"clips": selected, "inSight": true}));
+                app.exec(command, json!({"clips": app.playlist.selected, "inSight": true}));
             }
         }
         let lane = ToggleButton::new("BPM", Bind::given(app.session.view.arrange.tempo_lane))
@@ -89,7 +129,7 @@ pub(super) fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
             .automation_key("playlist.tempoLane")
             .show(ui);
         if lane.events.committed().is_some() {
-            app.exec("playlist.tempoLane", json!({"clips": selected}));
+            app.exec("playlist.tempoLane", json!({"clips": app.playlist.selected}));
         }
 
         if ToggleButton::new("Step drawing", Bind::given(app.session.view.arrange.step_draw))
@@ -350,6 +390,51 @@ fn pick_patterns(app: &mut LoopcraftApp, project: &std::sync::Arc<Project>, i: u
         }
     }
     app.playlist.picks_held.keep(project);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn replayed_playlist_tools_follow_editing_modes_and_zoom_the_current_selection() {
+    use crate::rig::Rig;
+    use craft::behavior::Mixed;
+    use craft::ui::testing::{MemoRun, last_pass_memo_runs};
+
+    crate::rig::scratch_data();
+    let mut session = loopcraft_engine::Session::default();
+    session.view.browser = false;
+    for start in [0, 16 * 384] {
+        session.execute("playlist.addClip", &json!({"start": start, "len": 384})).unwrap();
+    }
+    let mut rig = Rig::with(session, 1.0 / 60.0);
+    rig.run("transport.play", json!({}));
+    rig.h.state_mut().session.with_renderer(|r| r.render(&mut [0.0; 2048]));
+    rig.frames(1);
+    assert!(rig.app().transport.playing);
+    let replayed =
+        |rig: &Rig| last_pass_memo_runs(&rig.h.ctx).iter().any(|(name, _, run)| *name == std::any::type_name::<ToolInputs<'_>>() && *run == MemoRun::Replayed);
+    assert!(replayed(&rig));
+
+    // A view command changes the button without editing the song or touching the header.
+    let step = |rig: &Rig| {
+        let tree = rig.tree();
+        tree.find_key("playlist.stepDraw").into_iter().find_map(|node| tree.toggled_of(node))
+    };
+    let before = rig.app().session.view.arrange.step_draw;
+    rig.run("playlist.stepDraw", json!({}));
+    assert_eq!(step(&rig), Some(Mixed::Same(!before)));
+
+    // The selection can change while the buttons stay the same.
+    rig.run("transport.stop", json!({}));
+    rig.h.state_mut().playlist.selected = vec![1];
+    rig.frames(2);
+    assert!(replayed(&rig));
+    let start = rig.app().playlist.view.start;
+    rig.click("playlist.zoom.selection");
+    assert!(rig.app().playlist.view.start > start);
+
+    rig.click("playlist.stepDraw");
+    assert_eq!(rig.app().session.view.arrange.step_draw, before);
+    assert_eq!(step(&rig), Some(Mixed::Same(before)));
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
