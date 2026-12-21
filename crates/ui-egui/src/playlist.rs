@@ -2635,11 +2635,11 @@ mod tests {
         click(&mut h, "playlist.snap.13");
         assert_eq!(h.state().session.view.arrange.snap, Some(Snap::ThirdBeat));
         assert_eq!(draw_at(&mut h, 804.0), Some(800));
-        // In 6/8 (beat=48): 1/3 beat is 16 ticks, so 1190 floors to 1184 (vs 1152 for 1/3 of 96).
+        // In 6/8 (beat=48): 1/3 beat is 16 ticks, so 1172 floors to 1168 (vs 1152 for 1/3 of 96).
         let proj = std::sync::Arc::make_mut(&mut h.state_mut().session.project);
         (proj.beats_per_bar, proj.beat_unit) = (6, 8);
         h.run_steps(2);
-        assert_eq!(draw_at(&mut h, 1190.0), Some(1184));
+        assert_eq!(draw_at(&mut h, 1172.0), Some(1168));
         // Toolbar snap cycles through all 13 choices back to Line (Snap::Auto).
         assert_eq!(h.state().session.view.snap, Snap::Auto);
         let mut seen = Vec::new();

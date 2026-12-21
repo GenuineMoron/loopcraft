@@ -2628,12 +2628,12 @@ mod tests {
         assert_eq!(h.state().session.view.piano.snap, Some(Snap::ThirdBeat));
         click_cell(&mut h, 804.0, 64, Modifiers::NONE);
         assert_eq!(notes(&h).last().map(|n| n.0), Some(800));
-        // In 6/8 (beat=48): 1/3 beat is 16 ticks, so 1190 floors to 1184.
+        // In 6/8 (beat=48): 1/3 beat is 16 ticks, so 1172 floors to 1168 (vs 1152 for 1/3 of 96).
         let proj = std::sync::Arc::make_mut(&mut h.state_mut().session.project);
         (proj.beats_per_bar, proj.beat_unit) = (6, 8);
         h.run_steps(2);
-        click_cell(&mut h, 1190.0, 67, Modifiers::NONE);
-        assert_eq!(notes(&h).last().map(|n| n.0), Some(1184));
+        click_cell(&mut h, 1172.0, 67, Modifiers::NONE);
+        assert_eq!(notes(&h).last().map(|n| n.0), Some(1168));
     }
 
     #[test]
