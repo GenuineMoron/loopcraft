@@ -366,12 +366,14 @@ fn typed_level(project: &Project, target: &Target, text: &str) -> Result<f32> {
 
 fn shape(s: &mut Session, p: &Value) -> Result<Value> {
     let (clip, picked, _) = picked(s, p)?;
+    let span = AutomationSpan::before(s, "automation.shape", p, clip);
     let (tension, mode, steps) = (num(p, "tension"), named::<CurveMode>(p, "mode")?, num(p, "steps"));
     each(points_mut(s, clip)?, &picked, |pt| {
         pt.tension = tension.map_or(pt.tension, |tension| (tension as f32).clamp(-1.0, 1.0));
         pt.mode = mode.unwrap_or(pt.mode);
         pt.steps = steps.map_or(pt.steps, |steps| steps.clamp(1.0, f64::from(MAX_STEPS)) as u8);
     });
+    span.resize_placements(s.edit());
     Ok(json!({"points": picked.len()}))
 }
 
@@ -389,7 +391,10 @@ fn point_value(s: &mut Session, p: &Value) -> Result<Value> {
         (_, _, Some(text)) => typed_level(&s.project, target, text)?,
         _ => return Err(Error::BadParam("one of 'level' (0–1), 'value' (in the target's units) or 'name' (the same, typed) is required".into())),
     };
-    set_levels(s, clip, &picked, level)
+    let span = AutomationSpan::before(s, "automation.pointValue", p, clip);
+    let result = set_levels(s, clip, &picked, level)?;
+    span.resize_placements(s.edit());
+    Ok(result)
 }
 
 fn copy_value(s: &mut Session, p: &Value) -> Result<Value> {
@@ -402,7 +407,10 @@ fn copy_value(s: &mut Session, p: &Value) -> Result<Value> {
 fn paste_value(s: &mut Session, p: &Value) -> Result<Value> {
     let (clip, picked, _) = picked(s, p)?;
     let level = s.view.automation.value.ok_or_else(|| Error::BadParam("no value has been copied (automation.copyValue)".into()))?;
-    set_levels(s, clip, &picked, level)
+    let span = AutomationSpan::before(s, "automation.pasteValue", p, clip);
+    let result = set_levels(s, clip, &picked, level)?;
+    span.resize_placements(s.edit());
+    Ok(result)
 }
 
 fn lfo(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1019,7 +1027,46 @@ mod tests {
             plays_level(&s, 791, 0.2);
             plays_level(&s, 792, 0.5);
             plays_level(&s, 793, 0.5);
+            let neighbor = order[0] == 0;
+            let clip = usize::from(neighbor);
+            for change in [json!({"clip": clip, "muted": true}), json!({"clip": clip, "start": 1200})] {
+                run(&mut s, "playlist.setClip", change);
+                plays_level(&s, 792, 0.8);
+                run(&mut s, "edit.undo", json!({}));
+                plays_level(&s, 792, 0.5);
+            }
+            run(&mut s, "playlist.removeClip", json!({"clip": clip}));
+            plays_level(&s, 792, 0.8);
         }
+    }
+
+    #[test]
+    fn changing_the_last_stretch_changes_existing_and_fresh_placements_together() {
+        for mode in ["hold", "stairs"] {
+            let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [768, 0.8]]));
+            run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+            run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": mode}));
+            run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 1200}));
+            plays_level(&s, 768, 0.8);
+            plays_level(&s, 1968, 0.8);
+            run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "single"}));
+            assert!(s.project.clips.iter().all(|c| c.len == 768));
+            run(&mut s, "edit.undo", json!({}));
+            plays_level(&s, 768, 0.8);
+            run(&mut s, "edit.undo", json!({}));
+            run(&mut s, "edit.undo", json!({}));
+            assert_eq!(s.project.clips[0].len, 768);
+        }
+    }
+
+    #[test]
+    fn the_last_of_two_pasted_points_at_one_tick_plays() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.1], [0, 0.8], [768, 0.2]]));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        run(&mut s, "automation.copyPoints", json!({"automation": 0, "indexes": [0, 1]}));
+        run(&mut s, "automation.pastePoints", json!({"automation": 0}));
+        assert_eq!(&points(&s)[3..], &[(792, 0.1), (792, 0.8)]);
+        plays_level(&s, 792, 0.8);
     }
 
     #[test]

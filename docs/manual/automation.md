@@ -95,10 +95,10 @@ for the curve at full size.
 
 Full-length Playlist clips follow the end of the curve when you slide points, move a selection,
 draw, paste or stretch time. Moving a selection and pasting work this way even with Slide off.
-If the last stretch uses Hold or Stairs and the level changes at the final point, the clip leaves
-up to one step for that level to play, stopping where the next clip for the same control starts.
-A full-length clip always lasts at least one bar. Trimmed clips and clips
-that start partway through the curve keep their length.
+When the level jumps at the last tick (Hold, Stairs or points sharing a tick), the clip leaves
+one step for that level to play. A following clip on the same control takes over when it plays.
+Mute it or move it away to hear the last level again. A full-length clip lasts at least one bar.
+Trimmed clips and clips that start partway through the curve keep their length.
 
 Along the bottom: **Simplify** (drops points a straight line already covers, within the tolerance in
 the box beside Paste), **Flip vertically**, **Flip horizontally**, **Copy**, **Paste** (after the

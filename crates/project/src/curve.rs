@@ -295,6 +295,20 @@ impl AutomationClip {
     pub fn end(&self) -> Tick {
         self.points.last().map_or(0, |p| p.tick)
     }
+
+    /// A placement excludes its end tick. Give a level reached only at the last point
+    /// a step to play. At a shared tick the curve arrives at the first point and leaves
+    /// at the last, even when the stretch leading up to them is a straight line.
+    pub fn playback_end(&self) -> Tick {
+        let Some(last) = self.points.last() else { return 0 };
+        let first = self.points.partition_point(|p| p.tick < last.tick);
+        let before = first.checked_sub(1).and_then(|i| self.points.get(i));
+        let arrival = match before {
+            Some(p) if matches!(p.mode, CurveMode::Hold | CurveMode::Stairs) => Some(p),
+            _ => self.points.get(first),
+        };
+        if arrival.is_some_and(|p| p.value != last.value) { last.tick.saturating_add(crate::STEP).min(crate::MAX_TICK) } else { last.tick }
+    }
 }
 
 /// Thins a curve (Ramer–Douglas–Peucker, measured in level): which of `points` (sorted by tick)
