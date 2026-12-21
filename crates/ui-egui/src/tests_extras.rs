@@ -697,6 +697,13 @@ fn the_narrowest_browser_keeps_its_header_tools_clear_of_the_title_and_menu() {
         assert!(button.is_positive() && tabs.left() <= button.left() && button.right() <= tabs.right(), "{key} at {button:?} outside {tabs:?}");
     }
 
+    // Find stays at the outside edge, where a habitual click must not open the file manager.
+    let find = rig.rect("browser.find");
+    assert!(rig.rect("browser.reveal").right() <= find.left());
+    rig.click_at(find.center(), json!({}));
+    assert_eq!(rig.focused().as_deref(), Some("browser.search"));
+    rig.key("Escape");
+
     // A hit at the button's center must reach Back even with the dock's drag handle beside it.
     rig.click("browser.channel0");
     rig.click("browser.channel1");

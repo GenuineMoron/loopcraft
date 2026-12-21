@@ -18,11 +18,12 @@ use std::sync::Arc;
 
 use craft::behavior::{ColumnWidth, DisplayOrder, ItemSource, Proposal, Selection, SelectionChange};
 use craft::i18n::{TimePrecision, utc_stamp};
+use craft::theme::Size;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{
     Bind, CollectionEvent, Gap, LeadSource, ListDrag, MemoProps, MemoView, Outbox, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, SizeLimits, Sizing, Tracked, Trigger, bind_tracked,
+    ShowContainer as _, SizeLimits, Sizing, ThemeScope, Tracked, Trigger, bind_tracked,
 };
 use craft::ui::display::{Elide, Text};
 use craft::ui::docking::PanelSpec;
@@ -349,8 +350,6 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
             }
             let edit = field.show(ui);
             typed = Typed { up_down: edit.up_down, submitted: edit.submitted, escaped: edit.escaped };
-            // The Find key is Tools ▸ Browser find: its tooltip shows the command's shortcut.
-            let _ = IconButton::command(Icon::Search.id(), "tools.browserFind").label("Search").automation_key("browser.find").show(ui);
             if file_system {
                 let key = IconButton::new(Icon::Folder.id())
                     .label("Show the selected file or folder in the file manager")
@@ -359,6 +358,8 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
                     .automation_key("browser.reveal");
                 reveal |= key.show(ui).clicked();
             }
+            // The Find key is Tools ▸ Browser find: its tooltip shows the command's shortcut.
+            let _ = IconButton::command(Icon::Search.id(), "tools.browserFind").label("Search").automation_key("browser.find").show(ui);
         });
     });
     if typed.escaped && !app.browser.query.is_empty() {
@@ -574,13 +575,14 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, back: Option<&str>) {
     let asked = actions::search_requests(app);
     // The dark browser sits behind its dock header. Leave the light theme's pale panel in
     // place and avoid an extra frame around the tree in either mode.
-    let content = Stack::new().fill();
+    let content = Stack::new().fill().gap(Gap::Tight);
     let dark = StyleCx::of_env(ui.ctx(), &Env::of(ui)).mode() == craft::theme::Mode::Dark;
     let content = if dark { content.surface(SurfaceKind::Background) } else { content };
     let _ = content.show(ui, |ui, _| {
         let center = !craft::ui::runtime::measure::active(ui.ctx()) && std::mem::take(&mut app.browser.reveal);
         let reveal = if center { app.browser.cursor.clone() } else { back.or(asked.reveal.as_deref()).map(str::to_owned) };
-        tabs(app, ui);
+        // Keep the five view icons easy to hit without increasing the spacing of the file rows.
+        Stack::new().theme(ThemeScope::new().density(Size::Comfortable)).show(ui, |ui, _| tabs(app, ui));
 
         // The cursor row as the pass began: a row acted on that is not it puts it on Back's list, and a
         // cursor that moved tells the panel over the footer about its file.
