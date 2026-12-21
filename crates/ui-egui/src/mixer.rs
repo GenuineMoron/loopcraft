@@ -490,7 +490,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize, short: bool) {
         let out = with_env(
             ui,
             |overrides| {
-                overrides.values.set(DialSize::Small);
+                overrides.values.set(DialSize::Control);
             },
             |ui| {
                 let reading = pan_reading(pan);
@@ -521,7 +521,7 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize, short: bool) {
         let out = with_env(
             ui,
             |overrides| {
-                overrides.values.set(DialSize::Small);
+                overrides.values.set(DialSize::Control);
             },
             |ui| {
                 // A double click goes back to the width as it comes, as an undo step of its own.
