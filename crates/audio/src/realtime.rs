@@ -19,7 +19,7 @@
 
 use std::sync::{Arc, Mutex, TryLockError};
 
-use loopcraft_project::{Bars, ClipSource, EffectSlot, Plugin, PluginKind, Project, Target};
+use loopcraft_project::{Bars, ClipSource, EffectSlot, Plugin, PluginKind, Project, Target, Tick};
 
 use crate::fx::{FxChain, kinds};
 use crate::more::Envelope;
@@ -42,9 +42,9 @@ const FADE: usize = 64;
 const SPINS: usize = 2000;
 
 /// (pattern, local range start and end, local→song shift, performance lane from 1, or 0 for the
-/// song's, whether to resume cut notes, arrangement clip index): a stretch of a pattern a
-/// block plays.
-pub(crate) type Span = (usize, f64, f64, f64, usize, bool, Option<usize>);
+/// song's, whether to resume cut notes, arrangement clip index, clip offset, reaches the end
+/// of the clip or launched pass): a stretch of a pattern a block plays.
+pub(crate) type Span = (usize, f64, f64, f64, usize, bool, Option<usize>, Tick, bool);
 /// (channel, block frame, key to reach, frames it takes): a slide note a block starts.
 pub(crate) type Slide = (usize, usize, f32, f64);
 

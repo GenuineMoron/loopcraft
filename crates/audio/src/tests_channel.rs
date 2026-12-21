@@ -1033,6 +1033,22 @@ fn a_late_hat_rings_past_the_pattern_wrap_and_each_placement() {
 }
 
 #[test]
+fn a_range_ending_on_a_whole_frame_keeps_the_delayed_hit_in_its_tail() {
+    let mut p = Project { tempo: 140.0, ..Project::default() };
+    assert!(p.channels[2].settings.set("offset", 60.0));
+    p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 372, len: 12, ..Note::default() }]);
+    p.clips.push(Clip { track: 0, start: 0, len: 768, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() });
+    // The first bar is exactly 75600 frames. Adding up blocks in ticks can fall just short.
+    let render = |end| render_span(Arc::new(p.clone()), bank(), 44100, PlayMode::Song, Some((0, end)), 0.5);
+    let (short, body) = render(384);
+    let (whole, _) = render(768);
+    assert_eq!(body, 75600);
+    assert!(short.channels[0][..body].iter().all(|s| *s == 0.0));
+    assert!(short.channels[0][body..].iter().any(|s| s.abs() > 1e-4));
+    assert!(short.channels[0] == whole.channels[0][..short.frames()], "the tail plays the same single hit as the longer range");
+}
+
+#[test]
 fn a_slice_between_the_written_and_delayed_start_does_not_repeat_the_hit() {
     let mut p = project(vec![(hat(false, &[("offset", 60.0)]), vec![at(4, 1, 60)])]);
     let whole = Clip { track: 0, start: 0, len: 384, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() };

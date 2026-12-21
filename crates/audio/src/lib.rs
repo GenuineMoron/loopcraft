@@ -135,6 +135,9 @@ impl ClickSound {
     }
 }
 
+/// Rounding allowed at a render boundary, in frames. A range and its last block must
+/// agree on which frame ends it, even after many additions to the playhead.
+const FRAME_ROUNDING: f64 = 1e-6;
 const MAX_VOICES: usize = 256;
 /// The most keys of a chord an arpeggio runs over.
 const MAX_CHORD: usize = 16;
@@ -150,8 +153,8 @@ const MAX_HANDOFFS: usize = MAX_VOICES * MAX_EVENTS;
 /// voice limit is not.
 const MAX_WAITING: usize = MAX_VOICES * MAX_EVENTS;
 
-/// What a note becomes on a channel with portamento (an echo, an arpeggio step, the note
-/// itself), waiting for its frame rather than started as the note starts: which held note it
+/// A note, echo or arpeggio step waiting for its frame. A lane switch can cancel what a
+/// launch left pending. For a channel with portamento, which held note it
 /// glides into, and so whose filter it takes over, which note a portamento note glides in from,
 /// and which notes the polyphony limit ends, is settled as it sounds, in the order of the
 /// frames of all that waits and all that starts, whatever the size of the blocks. Its frame and
@@ -261,6 +264,8 @@ struct Later {
     channel: u32,
     /// The performance lane of its stretch ([`Gate::lane`]).
     lane: usize,
+    /// A launch delayed past this stretch waits for a possible lane switch.
+    wait_for_lane: bool,
     /// The ticks of it before the clip it plays in starts ([`Renderer::play_written`]).
     into: f64,
     /// Arrangement clip and local onset (including swing and channel offset).
@@ -1183,7 +1188,7 @@ impl Renderer {
         if let Some(ch) = project.channels.get(channel) {
             self.events.clear();
             channel::expand(&project.channels, channel, &note, &self.chord, &mut self.events);
-            self.play_events(&project.channels, note.seed, 0, tps, Some((ch.id, hold)));
+            self.play_events(&project.channels, note.seed, 0, tps, Some((ch.id, hold)), false);
         }
     }
 
@@ -1536,7 +1541,7 @@ impl Renderer {
     /// waiting for its time. `played` is the key a player holds for it.
     /// shortcut: the waiting voices keep their frame through a tempo change; schedule them in
     /// ticks if arpeggios drift audibly under tempo automation.
-    fn play_events(&mut self, channels: &[Channel], seed: u32, at: usize, tps: f64, played: Option<(u32, u8)>) {
+    fn play_events(&mut self, channels: &[Channel], seed: u32, at: usize, tps: f64, played: Option<(u32, u8)>, wait_for_lane: bool) {
         let mut events = std::mem::take(&mut self.events);
         // In the order they sound, so each finds the notes before it.
         events.sort_unstable_by(|a, b| a.at.total_cmp(&b.at));
@@ -1549,7 +1554,7 @@ impl Renderer {
             let frame = start + (e.at / tps) as u64;
             // What a voice draws at random it draws from the note it comes from, and where in that it is.
             let (gate, seed) = (e.len / tps, seed.wrapping_add(e.at as u32));
-            match channels.get(e.channel).filter(|ch| waits(ch)) {
+            match channels.get(e.channel).filter(|ch| wait_for_lane || waits(ch)) {
                 Some(ch) if frame >= now => {
                     let next = Waiting { frame, order: self.made, channel: ch.id, event: *e, tps, played, seed, lane: self.note_lane };
                     self.made += 1;
@@ -1624,7 +1629,7 @@ impl Renderer {
             }
         });
         self.chord = chord;
-        self.play_events(channels, note.seed, written.at, tps, None);
+        self.play_events(channels, note.seed, written.at, tps, None, written.wait_for_lane);
     }
 
     /// Whether something sounds, or starts within the next `frames` ([`Waiting`]): a render's
@@ -1845,7 +1850,7 @@ impl Renderer {
                 let (a, b) = (t0.max(start), t1.min(end));
                 if a < b {
                     let resume = start >= t0 && project.play_cut_notes && offset > 0.0;
-                    spans.push((index, a - start + offset, b - start + offset, start - offset, self.lane, resume, arrangement));
+                    spans.push((index, a - start + offset, b - start + offset, start - offset, self.lane, resume, arrangement, clip.offset, b == end));
                 }
             }
             ClipSource::Automation { .. } => {}
@@ -1943,7 +1948,7 @@ impl Renderer {
         }
         self.carried.retain(|(note, span, off)| f64::from(span.end) >= t0 && note.origin as f64 + off > t0);
         match self.mode {
-            PlayMode::Pattern(i) => spans.push((i, t0, t1, 0.0, 0, false, None)),
+            PlayMode::Pattern(i) => spans.push((i, t0, t1, 0.0, 0, false, None, 0, false)),
             PlayMode::Song if self.performing() => self.launched(&project, channels, (t0, t1), delay, tps, &mut spans),
             PlayMode::Song => {
                 for (i, clip) in project.clips.iter().enumerate().filter(|(_, c)| !c.muted && project.track_audible(c.track)) {
@@ -1959,14 +1964,13 @@ impl Renderer {
         let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(loopcraft_project::STEP) / 3.0;
         let ms = tps * f64::from(self.sample_rate) / 1000.0;
         let mut found = 0u32;
-        for &(pattern, a, b, shift, lane, resume, clip) in &spans {
+        for &(pattern, a, b, shift, lane, resume, clip, offset, pass_end) in &spans {
             // Its notes ring as long as they are written, as in the arrangement; what an Envelope
             // Controller hears of them ends where their lane is cut.
             self.note_lane = lane;
             let Some(pat) = project.patterns.get(pattern) else { continue };
-            let piece = clip.and_then(|i| project.clips.get(i));
-            let offset = piece.map_or(0.0, |c| f64::from(c.offset));
-            let ending = last || piece.is_some_and(|c| b >= offset + f64::from(c.len));
+            let offset = f64::from(offset);
+            let ending = last || pass_end;
             for (&id, notes) in &pat.notes {
                 let Some((ch, live)) = channel_index(id).and_then(|ch| Some((ch, channels.get(ch)?))) else { continue };
                 let swung = |n: &loopcraft_project::Note| channel::start(live, n.start, swing, ms);
@@ -2005,7 +2009,8 @@ impl Renderer {
                         continue;
                     }
                     let into = into(n);
-                    let at = delay(swung(n) + into + shift);
+                    let onset = swung(n);
+                    let at = delay(onset + into + shift);
                     if n.slide {
                         let (len, fine) = (f64::from(n.len.max(1)), n.fine.clamp(-100.0, 100.0) / 100.0);
                         slides.push((ch, at, f32::from(n.key) + fine, len / tps));
@@ -2019,8 +2024,10 @@ impl Renderer {
                         index: index as u32,
                         channel: ch as u32,
                         lane,
+                        // A lane switch cancels pending starts. A natural end leaves them to ring.
+                        wait_for_lane: lane != 0 && onset >= b,
                         into,
-                        clip: clip.map(|i| (i, swung(n))),
+                        clip: clip.map(|i| (i, onset)),
                     };
                     if later {
                         found = found.wrapping_add(1);
@@ -2175,6 +2182,9 @@ impl Renderer {
             let left = stretch_end.map_or(usize::MAX, |e| (((e - self.pos) / tps).ceil() as usize).max(1));
             let n = (frames - frame).min(left);
             let t1 = self.pos + n as f64 * tps;
+            // Offline can finish a fraction of a frame shy of the end. Advance the clock
+            // to that same boundary so its delayed starts are queued exactly once.
+            let t1 = end.filter(|&e| t1 < e && e - t1 <= FRAME_ROUNDING * tps).unwrap_or(t1);
             // The stretch's last frame can run past its end: what lies there belongs to after the wrap.
             let until = stretch_end.map_or(t1, |e| t1.min(e));
             if self.metronome {

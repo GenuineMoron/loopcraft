@@ -85,6 +85,41 @@ fn a_launched_clip_loops_in_time() {
 }
 
 #[test]
+fn a_delayed_hit_follows_each_launched_pass_unless_the_lane_is_cut() {
+    let mut p = Project { tempo: 140.0, clips: vec![clip(0, 0, 0)], ..Project::default() };
+    assert!(p.channels[2].settings.set("offset", 60.0));
+    p.patterns[0].notes.insert(p.channels[2].id, vec![Note { start: 372, len: 12, ..Note::default() }]);
+    let bar = (f64::from(SR) * 240.0 / 140.0).ceil() as usize;
+    let launch = |mode| {
+        let mut r = performing(p.clone());
+        r.launch(0, Some(0), mode, Quantize::None);
+        r.play();
+        r
+    };
+    for mode in [LaunchMode::Trigger, LaunchMode::Loop] {
+        let mut r = launch(mode);
+        let played = render(&mut r, 2 * bar + 3000);
+        assert!(played[..2 * bar].iter().all(|s| *s == 0.0));
+        assert!(played[2 * bar..4 * bar].iter().any(|s| s.abs() > 1e-4));
+        assert_eq!(played[4 * bar..].iter().any(|s| s.abs() > 1e-4), mode.loops());
+
+        let mut placed = p.clone();
+        if mode.loops() {
+            placed.clips.push(clip(0, BAR, 0));
+        }
+        let mut reference = Renderer::new(Arc::new(placed), Arc::new(SampleBank::new()), SR);
+        (reference.mode, reference.looping) = (PlayMode::Song, false);
+        reference.play();
+        same(&played, &render(&mut reference, played.len() / 2));
+    }
+
+    let mut r = launch(LaunchMode::Loop);
+    let _ = render(&mut r, bar / 2);
+    assert_eq!(r.launch(0, None, LaunchMode::Loop, Quantize::Bar), Some(f64::from(BAR)));
+    assert!(render(&mut r, bar).iter().all(|s| *s == 0.0), "a stop at the line cancels the pending hit");
+}
+
+#[test]
 fn a_queued_switch_happens_exactly_at_the_bar_line() {
     let mut r = performing(song());
     let _ = r.take(true, Vec::with_capacity(MAX_PASSES));
