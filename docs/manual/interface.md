@@ -297,10 +297,11 @@ with <kbd>+</kbd>, <kbd>=</kbd> or <kbd>−</kbd> for a fine step. Use <kbd>Page
 the level and <kbd>←</kbd> and <kbd>→</kbd> move between strips.
 
 Outside a grid, the arrows turn the focused knob. Hold <kbd>Alt</kbd> with an arrow for a finer
-step or <kbd>Shift</kbd> with an arrow for a larger one. On **Master pitch**, both shortcuts
-take fine steps. For larger changes to **Master pitch** or **Tempo**, press <kbd>Page Up</kbd>
-or <kbd>Page Down</kbd>, or hold <kbd>Ctrl</kbd> (<kbd>Command</kbd> on macOS) and press
-<kbd>↑</kbd> or <kbd>↓</kbd>.
+step. On the channel rack’s pan, volume and swing knobs, **Master volume**, **Master pitch** and
+**Tempo**, <kbd>Shift</kbd> with an arrow also takes a fine step. For larger changes on these
+controls, press <kbd>Page Up</kbd> or <kbd>Page Down</kbd>, or hold <kbd>Ctrl</kbd>
+(<kbd>Command</kbd> on macOS) and press <kbd>↑</kbd> or <kbd>↓</kbd>. On other knobs outside
+a grid, <kbd>Shift</kbd> with an arrow takes a larger step.
 Drag a knob up to increase its value or down to decrease it.
 Sideways movement has no effect. Hold <kbd>Shift</kbd> as you drag for fine control.
 Double-click a knob or fader cap to restore its default. A single click on a mixer fader’s

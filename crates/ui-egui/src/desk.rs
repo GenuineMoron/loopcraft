@@ -656,11 +656,12 @@ fn master_volume(app: &mut LoopcraftApp, ui: &mut Ui) {
         .range(0.0..=1.0)
         .step(0.001)
         .key_step(0.01)
+        .shift_fine_arrows(true)
         .sweep(DIAL_SWEEP)
         .drag(DialDrag::Relative)
         .fill(DialFill::FromStart)
         .scale(0)
-        .tooltip(format!("Master volume {reading}. Shift-drag or use Alt+Arrow for fine changes. Double-click to reset to unity gain."))
+        .tooltip(format!("Master volume {reading}. Shift-drag, Shift+Arrow or Alt+Arrow for fine changes. Page Up and Page Down take large steps. Double-click to reset to unity gain."))
         .value_text(reading)
         .automation_key("master.volume")
         .show(ui);

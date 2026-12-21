@@ -293,6 +293,38 @@ fn a_fine_dial_edit_can_move_and_report_less_than_one_percent() {
 }
 
 #[test]
+fn rack_and_master_dials_share_fine_shift_and_large_command_arrow_steps() {
+    let mut rig = rig();
+    rig.run("channel.set", json!({"channel": 0, "volume": 0.5, "pan": 0.0}));
+    rig.run("transport.swing", json!({"amount": 0.5}));
+    for id in ["rack.0.pan", "rack.0.volume", "rack.swing", "master.volume"] {
+        rig.send("ui.focus", json!({"id": id}));
+        let read = |rig: &Rig| {
+            let project = &rig.app().session.project;
+            match id {
+                "rack.0.pan" => project.channels[0].pan,
+                "rack.0.volume" => project.channels[0].volume,
+                "rack.swing" => project.swing,
+                _ => crate::mixer::gain_to_fader(project.mixer[0].volume),
+            }
+        };
+        let start = read(&rig);
+        press(&mut rig, Modifiers::SHIFT, Key::ArrowUp);
+        let fine = read(&rig) - start;
+        press(&mut rig, Modifiers::ALT, Key::ArrowDown);
+        assert!((read(&rig) - start).abs() < 1e-5, "{id} Shift and Alt agree");
+        press(&mut rig, Modifiers::NONE, Key::ArrowUp);
+        let normal = read(&rig) - start;
+        press(&mut rig, Modifiers::COMMAND, Key::ArrowUp);
+        let coarse = read(&rig) - start - normal;
+        assert!(fine > 0.0 && fine < normal && normal < coarse, "{id} step sizes {fine} {normal} {coarse}");
+        press(&mut rig, Modifiers::NONE, Key::PageDown);
+        assert!((read(&rig) - start - normal).abs() < 1e-5, "{id} Command matches Page Up");
+        assert_eq!(at(&rig), id);
+    }
+}
+
+#[test]
 fn the_pan_dials_turn_by_the_same_share_of_their_range_as_rack_volume() {
     let mut rig = rig();
     let levels = |rig: &Rig| {
@@ -317,7 +349,7 @@ fn the_pan_dials_turn_by_the_same_share_of_their_range_as_rack_volume() {
     assert_eq!(levels(&rig), before_fine, "an opposite fine turn returns to centre");
 
     // The rack keeps vertical arrows. The mixer uses its arrows to travel along the strip.
-    for (modifier, mixer_key) in [(Modifiers::NONE, Key::Plus), (Modifiers::SHIFT, Key::PageUp)] {
+    for (modifier, mixer_key) in [(Modifiers::NONE, Key::Plus), (Modifiers::COMMAND, Key::PageUp)] {
         let (volume, rack, mixer) = levels(&rig);
         rig.send("ui.focus", json!({"id": "rack.0.volume"}));
         press(&mut rig, modifier, Key::ArrowUp);
