@@ -16,7 +16,8 @@ use craft::theme::Variant;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{
-    Bind, CollectionEvent, Entry, Gap, LeastWidth, Pad, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, Trigger,
+    Bind, CollectionEvent, Entry, Gap, LeastWidth, MemoProps, MemoView, Pad, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    Trigger,
 };
 use craft::ui::display::{Divider, Elide, Picture, PictureSize, Shade, Text};
 use craft::ui::layout::{CellAlign, GridFit, RowAlign, empty_cell};
@@ -154,13 +155,51 @@ pub(crate) fn editor_body(app: &mut LoopcraftApp, ui: &mut Ui, target: PluginTar
                 env.values.set(DialSize::Panel);
             },
             |ui| {
-                parameters(app, ui, &project, target, place, plugin, &tag);
+                editor_parameters(app, ui, &project, target, place, plugin, &tag);
                 if let Place::Channel(index) = place {
                     channel_settings(app, ui, &project, index, &tag);
                 }
             },
         );
     });
+}
+
+/// Editors whose parameter tables have a fixed set of controls. Tabs, pad selection,
+/// metering, file pickers and hosted editors keep their usual passes.
+fn fixed_grids(kind: PluginKind) -> bool {
+    kind.pages().is_empty() && matches!(kind, PluginKind::DrumSynth | PluginKind::TripleOsc | PluginKind::Pluck | PluginKind::Maximizer)
+}
+
+#[derive(MemoProps)]
+struct ParameterInputs<'a> {
+    tag: &'a str,
+    kind: &'static str,
+    values: &'a [f32],
+    menu_pass: Option<u64>,
+    #[memo_props(
+        covered_by = "values",
+        reason = "the view id names the target, tag names its row or slot, kind selects the table, values cover every cell and app receives edits"
+    )]
+    editor: (&'a mut LoopcraftApp, &'a Project, PluginTarget, Place, &'a Plugin),
+}
+
+/// Keep only the parameter row. The preset bar and displays run independently.
+/// The key reads the same project snapshot as the cells even during a preset change.
+fn editor_parameters(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: PluginTarget, place: Place, plugin: &Plugin, tag: &str) {
+    use craft::ui::runtime::overlay::{OpenFilter, any_open};
+
+    if !fixed_grids(plugin.kind) {
+        return parameters(app, ui, project, target, place, plugin, tag);
+    }
+    let values = plugin.params.get(..plugin.kind.params().len()).unwrap_or(&plugin.params);
+    let menu_pass = any_open(ui.ctx(), OpenFilter::Keys).then(|| ui.ctx().cumulative_pass_nr());
+    let inputs = ParameterInputs { tag, kind: plugin.kind.id(), values, menu_pass, editor: (app, project, target, place, plugin) };
+    MemoView::new(("plugin.parameters", target), inputs, |inputs, ui| {
+        let (app, project, target, place, plugin) = &mut inputs.editor;
+        parameters(app, ui, project, *target, *place, plugin, inputs.tag);
+    })
+    .shown_out_of_view()
+    .show(ui);
 }
 
 /// The page the editor of `target` shows, of a plugin with pages: the one last picked, clamped to
@@ -502,9 +541,8 @@ fn knob_grid(
             if d.choices.is_empty()
                 && let Some(response) = &turned.response
             {
-                let driven = automation_target(project, place, i);
                 let mut picked = None;
-                let _ = Menu::context(d.name, response).show(ui, |ui, _| picked = mixer::target_menu(ui, &id, driven.clone()));
+                let _ = Menu::context(d.name, response).show(ui, |ui, _| picked = mixer::target_menu(ui, &id, automation_target(project, place, i)));
                 if let Some((command, params)) = picked {
                     app.exec(command, params);
                 }
@@ -661,15 +699,35 @@ fn channel_settings(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, inde
     if !open {
         return;
     }
+    let values = std::array::from_fn(|i| (ChannelSettings::FIELDS[i].get)(&channel.settings));
+    let mut inputs = SettingsInputs { index, tag, values, app };
+    if fixed_grids(channel.plugin.kind) {
+        MemoView::new(("plugin.channel.settings", channel.id), inputs, settings_grid).shown_out_of_view().show(ui);
+    } else {
+        settings_grid(&mut inputs, ui);
+    }
+}
+
+#[derive(MemoProps)]
+struct SettingsInputs<'a> {
+    index: usize,
+    tag: &'a str,
+    values: [f32; ChannelSettings::FIELDS.len()],
+    #[memo_props(covered_by = "values", reason = "the cells read only their input values and send edits to the app")]
+    app: &'a mut LoopcraftApp,
+}
+
+/// The disclosure and the layer names stay live above the settings grid.
+fn settings_grid(inputs: &mut SettingsInputs<'_>, ui: &mut Ui) {
     let _ = parameter_grid(COLUMNS, ColumnWidth::Even).show(ui, |ui, _| {
-        for field in ChannelSettings::FIELDS {
-            let id = format!("{tag}.channel.{}", field.desc.id);
-            for (value, drag) in cell(ui, &id, &field.desc, (field.get)(&channel.settings), field.whole).steps {
-                let mut params = json!({"channel": index, field.desc.id: value});
+        for (field, &current) in ChannelSettings::FIELDS.iter().zip(&inputs.values) {
+            let id = format!("{}.channel.{}", inputs.tag, field.desc.id);
+            for (value, drag) in cell(ui, &id, &field.desc, current, field.whole).steps {
+                let mut params = json!({"channel": inputs.index, field.desc.id: value});
                 if let Some(drag) = drag {
                     params["drag"] = json!(drag);
                 }
-                app.exec("channel.settings", params);
+                inputs.app.exec("channel.settings", params);
             }
         }
     });
@@ -1050,6 +1108,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn settled_editor_grids_follow_external_edits_and_still_take_input() {
+        use crate::rig::Rig;
+
+        let mut session = loopcraft_engine::Session::default();
+        session.execute("channel.add", &json!({"kind": "drum-synth", "at": 0})).unwrap();
+        session.view.channel_settings = true;
+        let target = PluginTarget::Channel(session.project.channels[0].id);
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.h.state_mut().open_plugin(target);
+        rig.frames(6);
+
+        let tune = "plugin.Channel(0).tune";
+        let poly = "plugin.Channel(0).channel.max_voices";
+        let before = rig.value(tune).unwrap();
+        let voices = rig.value(poly).unwrap();
+        rig.run("channel.param", json!({"channel": 0, "param": "tune", "value": 5.0}));
+        assert_ne!(rig.value(tune).unwrap(), before);
+        assert_eq!(rig.value(poly).unwrap(), voices);
+        rig.run("channel.settings", json!({"channel": 0, "max_voices": 4}));
+        assert_ne!(rig.value(poly).unwrap(), voices);
+
+        let param = PluginKind::DrumSynth.param_index("tune").unwrap();
+        let read = |rig: &Rig| rig.app().session.project.channels[0].plugin.get(param);
+        let start = read(&rig);
+        rig.send("ui.focus", json!({"id": tune}));
+        rig.key("ArrowUp");
+        assert!(read(&rig) > start);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(read(&rig), start);
+
+        let mono = |rig: &Rig| rig.app().session.project.channels[0].settings.mono();
+        let original = mono(&rig);
+        rig.click("plugin.Channel(0).channel.mono");
+        assert_ne!(mono(&rig), original);
+        rig.click("plugin.Channel(0).channel");
+        assert!(!rig.has(poly));
+        rig.click("plugin.Channel(0).channel");
+        assert!(rig.has(poly));
+        assert_ne!(mono(&rig), original);
     }
 
     #[test]
