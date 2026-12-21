@@ -275,7 +275,7 @@ pub const CORE: &[Command] = &[
         "Add or move an automation point",
         "",
         "",
-        "automation, tick, value (0–1), index? (moves that point, kept between its neighbours; adds one when omitted), slide? (the points after a moved one move with it, keeping their spacing; the automation editor's setting when omitted)",
+        "automation, tick, value (0–1), index? (moves that point, kept between its neighbours; adds one when omitted), slide? (the points after a moved one move with it, keeping their spacing; the automation editor's setting when omitted), or cancel:true with the same drag key to take back the last gesture",
         automation_point,
     ),
     cmd("automation.removePoint", "Delete automation point", "", "", "automation, index", automation_remove_point),
@@ -1676,6 +1676,12 @@ pub(crate) fn insert_point(points: &mut Vec<AutoPoint>, tick: u32, value: f32) -
 }
 
 fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
+    // A double-click takes back the entire first click, including any placement
+    // lengths it changed. The matching drag key folds both clicks into no step.
+    if flag(p, "cancel") == Some(true) {
+        s.project = drag_start(s, "automation.point", p).clone();
+        return Ok(Value::Null);
+    }
     let (tick, value) = (need(p, "tick")?.clamp(0.0, f64::from(MAX_TICK)) as u32, (need(p, "value")? as f32).clamp(0.0, 1.0));
     let slide = flag(p, "slide").unwrap_or(s.view.automation.slide);
     let automation = need(p, "automation")? as usize;

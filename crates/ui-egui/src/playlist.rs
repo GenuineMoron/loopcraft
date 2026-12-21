@@ -1823,10 +1823,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // A second click in quick succession (a third counts the click before the pair with it). Only
         // the click before it can have added the point it takes back.
         let twice = resp.double_clicked() || resp.triple_clicked();
-        if !twice {
-            app.curves.added = None;
-        }
-        match (tool, clip_at(pos)) {
+        let added = app
+            .curves
+            .added
+            .take()
+            .filter(|a| twice && !ctrl && !shift && matches!(tool, Tool::Draw | Tool::Paint) && a.revision == app.session.revision && a.rect.contains(pos));
+        let hit = added.as_ref().and_then(|a| Some((a.clip, a.rect, project.clips.get(a.clip)?))).or_else(|| clip_at(pos));
+        match (tool, hit) {
             // Ctrl-click (or the slice tool) cuts the clip at the grid line nearest the pointer.
             (_, Some((i, ..))) if ctrl || tool == Tool::Slice => {
                 app.clip_command("playlist.sliceClip", json!({"clip": i, "tick": nearest(pos.x)}));
@@ -1861,16 +1864,20 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     }
                     // A double-click opens the curve in the automation editor; the point its first click added goes again.
                     ClipSource::Automation { index } if twice => {
-                        if let Some((automation, point)) = app.curves.added.take() {
-                            app.exec("automation.removePoint", json!({"automation": automation, "index": point}));
+                        if let Some(added) = added {
+                            app.exec("automation.point", json!({"cancel": true, "drag": added.drag}));
                         }
                         app.exec("automation.edit", json!({"automation": index}));
                     }
                     // A click on an automation clip adds a point there.
                     ClipSource::Automation { index } if point_at(pos).is_none() => {
                         let curve = curve_of(c, cr);
-                        let added = app.exec("automation.point", json!({"automation": index, "tick": curve.tick(pos.x), "value": curve.level(pos.y)}));
-                        app.curves.added = added.and_then(|out| Some((index, out["index"].as_u64()? as usize)));
+                        // Separate single clicks are separate edits, even with no drag between them.
+                        let drag = format!("playlist.point#{}", app.session.revision);
+                        let params = json!({"automation": index, "tick": curve.tick(pos.x), "value": curve.level(pos.y), "drag": drag});
+                        if app.exec("automation.point", params).is_some() {
+                            app.curves.added = Some(autocurve::AddedPoint { clip: i, rect: cr, revision: app.session.revision, drag });
+                        }
                     }
                     _ => {}
                 }
