@@ -339,6 +339,23 @@ fn a_browser_item_dropped_on_a_track_header_lands_on_that_track_at_the_playhead(
 }
 
 #[test]
+fn a_browser_drop_on_a_song_track_header_uses_the_playheads_grid_cell() {
+    for (snap, expected) in [("beat", 768), ("none", 851)] {
+        let mut session = Session::default();
+        session.execute("transport.mode", &json!({"mode": "song"})).unwrap();
+        session.execute("transport.seek", &json!({"tick": 851})).unwrap();
+        session.execute("playlist.snap", &json!({"snap": snap})).unwrap();
+        let mut rig = rig(session);
+        rig.frames(2);
+        rig.send("ui.drag", json!({"from": "browser.pattern0", "to": "playlist.track2.name"}));
+        let placed: Vec<_> = rig.app().session.project.clips.iter().map(|clip| (clip.track, clip.start)).collect();
+        assert_eq!(placed, [(2, expected)], "{snap}");
+        rig.run("edit.undo", json!({}));
+        assert!(rig.app().session.project.clips.is_empty());
+    }
+}
+
+#[test]
 fn a_pattern_or_a_midi_file_dropped_on_the_piano_roll_lands_on_the_grid_line_in_one_undo_step() {
     let dir = sandbox("pianodrop");
     std::fs::create_dir_all(&dir).unwrap();

@@ -658,7 +658,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let start = if hover.in_lane {
             ticks(hover.at)
         } else if song_mode {
-            song_tick
+            ticks(snap_floor(&targets, at(song_tick)))
         } else {
             0
         };

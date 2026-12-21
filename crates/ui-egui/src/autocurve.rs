@@ -21,9 +21,8 @@ use crate::{LoopcraftApp, gesture, grid};
 /// The ticks between two samples of a curve's trace, and the most samples one stretch is drawn with.
 const STEP_TICKS: f32 = 1.5;
 const MAX_SAMPLES: f32 = 2048.0;
-/// How far the middle of a stretch between two points at one level moves for a bend handle dragged a whole level:
-/// with nothing to be half way up, the handle is a slider then.
-const SLIDER: f32 = 2.0;
+/// Full travel in points for a flat segment's bend slider, independent of the lane height.
+const SLIDER_TRAVEL: f32 = 80.0;
 /// The step counts the menu of a stairs or pulse stretch offers.
 const STEPS: [u8; 8] = [2, 3, 4, 6, 8, 12, 16, 32];
 
@@ -264,11 +263,11 @@ fn run(app: &mut LoopcraftApp, target: Target<'_>, edit: &ValueLineEdit, drag: O
                 app.exec("automation.point", merged(params, &drag));
             }
         },
-        ValueLineEdit::Bend { segment, position, .. } => {
+        ValueLineEdit::Bend { segment, position, travel, .. } => {
             let (a, b) = (points.get(*segment)?, points.get(segment + 1)?);
             let rise = b.value - a.value;
             // The tension that puts the middle of the stretch where the pointer is.
-            let mid = if rise.abs() > 1e-3 { (position - a.value) / rise } else { 0.5 + (a.value - position) * SLIDER };
+            let mid = if rise.abs() > 1e-3 { (position - a.value) / rise } else { 0.5 + travel / SLIDER_TRAVEL };
             let params = json!({"automation": automation, "index": segment, "tension": AutoPoint::tension_for(mid)});
             app.exec("automation.shape", merged(params, &drag));
         }

@@ -697,6 +697,27 @@ mod tests {
     }
 
     #[test]
+    fn flat_bends_have_the_same_travel_in_a_clip_and_the_editor_even_past_the_lane() {
+        let mut rig = Rig::new();
+        for host in ["playlist.clip0.curve", "autoedit.curve"] {
+            if host == "autoedit.curve" {
+                rig.run("automation.edit", json!({"automation": 0}));
+            }
+            // On the low stretch the handle leaves the clip's band before the drag ends.
+            for level in [0.5, 0.1] {
+                rig.run("automation.points", json!({"automation": 0, "points": [[0, level], [384, level], [768, 0.4]]}));
+                let original = rig.clip().points.clone();
+                let handle = rig.rect(&format!("{host}.bend.0")).center();
+                rig.drag(handle, handle + vec2(0.0, 8.0));
+                let bent = rig.clip().points[0].tension;
+                assert!((bent - AutoPoint::tension_for(0.6)).abs() < 0.001, "{host} at {level}: {bent}");
+                rig.run("edit.undo", json!({}));
+                assert_eq!(rig.clip().points, original, "one undo restores the points");
+            }
+        }
+    }
+
+    #[test]
     fn the_editor_draws_bends_selects_and_types_levels() {
         let mut rig = Rig::new();
         rig.run("automation.edit", json!({"automation": 0}));
