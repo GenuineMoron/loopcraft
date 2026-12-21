@@ -2926,6 +2926,55 @@ mod tests {
     }
 
     #[test]
+    fn fine_snap_subdivisions_work_through_the_playlist_picker_and_toolbar() {
+        use loopcraft_engine::views::Snap;
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_eframe(|_| LoopcraftApp::new(session));
+        h.run_steps(3);
+        type H<'a> = egui_kittest::Harness<'a, LoopcraftApp>;
+        let rect = |h: &H<'_>, id: &str| h.state().last_widgets.iter().rev().find(|w| w.0 == id).unwrap_or_else(|| panic!("no '{id}'")).1;
+        let press = |h: &mut H<'_>, at: Pos2| {
+            h.event(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            }
+            h.run_steps(3);
+        };
+        let click = |h: &mut H<'_>, id: &str| press(h, rect(h, id).center());
+        let draw_at = |h: &mut H<'_>, tick: f32| {
+            let (grid, view) = (rect(h, "playlist.grid"), &h.state().playlist);
+            let at = pos2(grid.left() + (tick - view.scroll) * view.px_per_tick + 1.0, grid.top() + 10.0);
+            press(h, at);
+            h.state().session.project.clips.last().map(|c| c.start)
+        };
+        // In 4/4 (step=24, beat=96): 1/2 step is 12 ticks, 1/3 beat is 32 ticks.
+        click(&mut h, "playlist.snap");
+        click(&mut h, "playlist.snap.10");
+        assert_eq!(h.state().session.view.arrange.snap, Some(Snap::HalfStep));
+        assert_eq!(draw_at(&mut h, 400.0), Some(396));
+        click(&mut h, "playlist.snap");
+        click(&mut h, "playlist.snap.13");
+        assert_eq!(h.state().session.view.arrange.snap, Some(Snap::ThirdBeat));
+        assert_eq!(draw_at(&mut h, 804.0), Some(800));
+        // In 6/8 (beat=48): 1/3 beat is 16 ticks, so 1172 floors to 1168 (vs 1152 for 1/3 of 96).
+        let proj = std::sync::Arc::make_mut(&mut h.state_mut().session.project);
+        (proj.beats_per_bar, proj.beat_unit) = (6, 8);
+        h.run_steps(2);
+        assert_eq!(draw_at(&mut h, 1172.0), Some(1168));
+        // Toolbar snap cycles through all 13 choices back to Line (Snap::Auto).
+        assert_eq!(h.state().session.view.snap, Snap::Auto);
+        let mut seen = Vec::new();
+        for _ in 0..13 {
+            click(&mut h, "snap");
+            seen.push(h.state().session.view.snap);
+        }
+        assert_eq!(seen.len(), 13);
+        assert_eq!(seen.last(), Some(&Snap::Auto));
+        assert!(seen.contains(&Snap::SixthStep) && seen.contains(&Snap::HalfStep) && seen.contains(&Snap::ThirdBeat));
+    }
+
+    #[test]
     fn playlist_snap_remains_accessible_after_narrowing_the_tiled_window() {
         use crate::rig::Rig;
         use loopcraft_engine::views::Snap;
