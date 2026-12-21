@@ -533,6 +533,12 @@ fn soundfont_picker(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect, id: &str, t
     widgets::caret(ui.painter(), rect.right_center() - vec2(10.0, 0.0), t::TEXT());
     let limit = d.max as usize + 1;
     let menu = egui::Popup::menu(&resp).show(|ui| {
+        // Use up Escape here before the player window checks it too.
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            ui.close();
+            resp.request_focus();
+            return;
+        }
         if count > limit {
             ui.label(format!("The player can select the first {limit} presets"));
         }
@@ -552,7 +558,7 @@ fn soundfont_picker(app: &mut LoopcraftApp, ui: &mut Ui, rect: Rect, id: &str, t
     });
     widgets::access(app, ui, resp.id, |node| {
         node.set_has_popup(egui::accesskit::HasPopup::Menu);
-        node.set_expanded(menu.is_some());
+        node.set_expanded(menu.is_some_and(|m| !m.response.should_close()));
         node.set_value(value);
     });
 }
@@ -1144,9 +1150,16 @@ mod tests {
         };
         press(&mut rig, Key::Enter);
         assert_eq!(rig.h.get_by_label("SoundFont preset").accesskit_node().data().is_expanded(), Some(true));
-        assert!(rig.h.get_by_role_and_label(Role::MenuItem, "Piano (0:5)").accesskit_node().is_focused());
+        assert!(rig.h.get_by_label("Piano (0:5)").accesskit_node().is_focused());
         press(&mut rig, Key::ArrowDown);
-        assert!(rig.h.get_by_role_and_label(Role::MenuItem, "Piano (8:5)").accesskit_node().is_focused());
+        assert!(rig.h.get_by_label("Piano (8:5)").accesskit_node().is_focused());
+        press(&mut rig, Key::Escape);
+        let selector = rig.h.get_by_role_and_label(Role::Button, "SoundFont preset").accesskit_node();
+        assert!(selector.is_focused());
+        assert_eq!(selector.data().is_expanded(), Some(false));
+        assert_eq!(current(&rig), 0.0);
+        press(&mut rig, Key::Enter);
+        press(&mut rig, Key::ArrowDown);
         press(&mut rig, Key::Enter);
         assert_eq!(current(&rig), 1.0);
         rig.run("edit.undo", json!({}));
