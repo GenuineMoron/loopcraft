@@ -84,6 +84,9 @@ pub struct Tools {
     pub exit: bool,
 }
 
+/// The narrowest cell of the playlist's Line grid, in points: a beat at the usual zoom, an eighth one too.
+pub const PLAYLIST_LINE_PX: f32 = 7.0;
+
 /// What edits in the playlist and the piano roll snap to (the toolbar's Snap display).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -154,6 +157,11 @@ impl Snap {
         let wide = |cell: &u32| *cell as f32 * px_per_tick >= min_px;
         let bars = |k: u32| bar.max(1).saturating_mul(1 << k);
         [step / 4, step / 2, step, beat.max(1)].into_iter().filter(wide).min().or_else(|| (0..16).map(bars).find(wide)).unwrap_or(bars(15))
+    }
+
+    /// The playlist's adaptive grid ([`PLAYLIST_LINE_PX`]) at `zoom` points a tick in a signature section.
+    pub fn playlist_line(zoom: f32, s: &loopcraft_project::Section) -> u32 {
+        Snap::line(zoom, PLAYLIST_LINE_PX, s.beat, s.len)
     }
 
     pub fn next(self) -> Self {

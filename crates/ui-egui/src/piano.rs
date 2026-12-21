@@ -236,8 +236,8 @@ pub(crate) struct View {
     pub top_key: f32,
     /// Length given to new notes: the last length drawn or resized to, or the grid cell picked since.
     pub note_len: u32,
-    /// The grid cell the last frame drew on, to tell when it changes.
-    grid_len: u32,
+    /// The snap setting and grid cell the last frame drew on, to tell when either changes.
+    grid_len: (Snap, u32),
     drag: Option<Drag>,
     /// A drag deleting the notes it crosses: the delete tool's, or the right button's with any tool.
     sweep: widgets::Sweep,
@@ -328,7 +328,7 @@ impl Default for View {
             scroll: 0.0,
             top_key: 84.0,
             note_len: STEP * 2,
-            grid_len: STEP,
+            grid_len: (Snap::Auto, STEP),
             drag: None,
             sweep: widgets::Sweep::default(),
             resizing: Vec::new(),
@@ -995,13 +995,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
     // The piano roll's own snap, or the toolbar's while it follows that; Line follows the zoom.
     let adaptive = Snap::line(ppt, LINE_PX, project.beat_ticks(), project.bar_ticks());
-    let grid_step = set.snap.unwrap_or(app.session.view.snap).cell(adaptive, project.beat_ticks(), project.bar_ticks());
-    // A new grid (picked, or Line's at a new zoom) is the length new notes get, until one is drawn
-    // or resized to another.
-    if grid_step > 1 && grid_step != app.piano.grid_len {
+    let mode = set.snap.unwrap_or(app.session.view.snap);
+    let grid_step = mode.cell(adaptive, project.beat_ticks(), project.bar_ticks());
+    // A new grid (picked, even one as wide as the last, or Line's at a new zoom) is the length new
+    // notes get, until one is drawn or resized to another.
+    if grid_step > 1 && (mode, grid_step) != app.piano.grid_len {
         app.piano.note_len = grid_step;
     }
-    app.piano.grid_len = grid_step;
+    app.piano.grid_len = (mode, grid_step);
     // The grid the note tools work on: the snap grid, or steps when snap is off.
     let tool_grid = match grid_step {
         1 => STEP,
@@ -1271,18 +1272,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let r = p.with_clip_rect(ruler);
     r.rect_filled(ruler, 0.0, t::RULER());
     let bar = project.bar_ticks();
-    // The lines of the snap grid; never further apart than a bar, so every bar keeps its line.
-    let lines = crate::drawn_grid(grid_step, adaptive, ppt).min(bar).max(1);
-    let first = (scroll / lines as f32).floor().max(0.0) as u32;
-    for cell in first..first + (grid.width() / (lines as f32 * ppt)).ceil() as u32 + 1 {
-        let tick = cell.saturating_mul(lines);
+    // The lines of the snap grid, and every bar line: those on the grid strongest.
+    let view = (scroll.max(0.0) as u32, (scroll + grid.width() / ppt).max(0.0) as u32);
+    for (tick, mark) in crate::grid_marks(0, view, (bar, project.beat_ticks()), crate::drawn_grid(grid_step, adaptive, ppt)) {
         let x = x_of(tick as f32);
-        let color = if tick.is_multiple_of(bar) {
-            t::GRID_BAR()
-        } else if (tick % bar).is_multiple_of(project.beat_ticks()) {
-            t::GRID_LINE().gamma_multiply(0.8)
-        } else {
-            t::GRID_LINE()
+        let color = match mark {
+            crate::Mark::Bar => t::GRID_BAR(),
+            crate::Mark::Beat => t::GRID_LINE().gamma_multiply(0.8),
+            crate::Mark::Sub => t::GRID_LINE(),
         };
         g.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], line(color));
         if tick.is_multiple_of(bar) {
@@ -2859,6 +2856,41 @@ mod tests {
         // Snap off places freely and keeps the length.
         h.state_mut().session.view.snap = Snap::None;
         assert_eq!(draw(&mut h, 1.0, 50.0, 69), Some((51, 200)));
+    }
+
+    #[test]
+    fn picking_a_grid_as_wide_as_the_last_still_sets_the_length_of_new_notes() {
+        let mut h = harness();
+        let draw = |h: &mut Harness<'_, LoopcraftApp>, snap: Snap, tick: f32, key: u8| {
+            h.state_mut().session.view.snap = snap;
+            h.run_steps(2);
+            click_cell(h, tick, key, Modifiers::NONE);
+            notes(h).last().map(|n| (n.0, n.1))
+        };
+        // Line and Step are both 24 ticks at this zoom: picking Step is still picking a grid.
+        assert_eq!(draw(&mut h, Snap::Step, 100.0, 60), Some((96, 24)));
+        // A length set by hand holds while the grid stays, and a quarter beat (as wide as a step) is a new one.
+        h.state_mut().piano.note_len = 200;
+        assert_eq!(draw(&mut h, Snap::Step, 300.0, 62), Some((288, 200)));
+        assert_eq!(draw(&mut h, Snap::QuarterBeat, 700.0, 64), Some((696, 24)));
+    }
+
+    #[test]
+    fn zoomed_out_to_two_bar_cells_every_other_bar_line_is_a_guide() {
+        let mut h = harness();
+        let grid = rect_of(&h, "piano.grid");
+        // The ticks up to four bars of the lines drawn across the grid in `color` at a zoom.
+        let lines = |h: &mut Harness<'_, LoopcraftApp>, ppt: f32, color: Color32| {
+            h.state_mut().piano.px_per_tick = ppt;
+            h.run_steps(2);
+            let at = crate::painted_grid(h.output(), grid).into_iter().filter(|(_, c)| *c == color);
+            let mut ticks: Vec<u32> = at.map(|(x, _)| ((x - grid.left()) / ppt).round() as u32).filter(|t| *t <= 1536).collect();
+            ticks.sort_unstable();
+            ticks
+        };
+        let (bar, guide) = (t::GRID_BAR(), t::GRID_LINE().gamma_multiply(0.8));
+        assert_eq!((lines(&mut h, 0.06, bar), lines(&mut h, 0.06, guide)), (vec![0, 384, 768, 1152, 1536], vec![]));
+        assert_eq!((lines(&mut h, 0.05, bar), lines(&mut h, 0.05, guide)), (vec![0, 768, 1536], vec![384, 1152]));
     }
 
     #[test]
