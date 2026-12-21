@@ -180,12 +180,16 @@ pub(crate) fn release(app: &mut LoopcraftApp, port: &str, note: MidiNote) -> boo
     note.vel == 0
 }
 
-/// Ends every note the rack preview holds: the MIDI inputs were connected again, and the key-up
+/// Ends preview notes on ports outside the retained set: the MIDI inputs were connected again, and the key-up
 /// of a key held through that may never come (its device was unplugged, or another took its name).
-pub(crate) fn release_all(app: &mut LoopcraftApp) {
+pub(crate) fn release_except(app: &mut LoopcraftApp, kept: &std::collections::BTreeSet<String>) {
     // Keep the key's route until its key-up or next strike, even after its voice has ended.
     for i in 0..app.previewed.len() {
-        let note = app.previewed.get_mut(i).and_then(|held| held.note.take());
+        let Some(held) = app.previewed.get_mut(i) else { continue };
+        if kept.contains(held.port.as_ref()) {
+            continue;
+        }
+        let note = held.note.take();
         let_go(app, note);
     }
 }

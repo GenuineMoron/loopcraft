@@ -258,7 +258,7 @@ const MAX_NAME: usize = 256;
 const MAX_INPUT_CHANNEL: u32 = 63;
 pub const MAX_OFFSET_MS: f64 = 500.0;
 /// Most MIDI input ports remembered.
-const MAX_PORTS: usize = 64;
+pub const MAX_PORTS: usize = 64;
 const MODIFIERS: [&str; 3] = ["Ctrl", "Shift", "Alt"];
 
 /// How hard the notes of a MIDI input port play, from how hard its keys are struck: what

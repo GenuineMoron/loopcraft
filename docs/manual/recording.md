@@ -25,8 +25,9 @@ recording was checked against a scripted clock; what needs a device was not.
 
   ![The Touch controller: a four by four grid of pads beside a two-octave piano keyboard](images/touch-controller.png)
 
-- **MIDI keyboards**: switch the port on under **Options ▸ MIDI settings**. Its notes play the
-  selected channel, and the keyboard plays like an instrument:
+- **MIDI keyboards**: when you plug in a keyboard while LoopCraft is running, choose **Enable** on
+  the notification that names it. You can also switch its port on under **Options ▸ MIDI settings**.
+  Its notes play the selected channel, and the keyboard plays like an instrument:
   - **Velocity**: beside each port, a curve for how hard its notes play. **Soft** makes light
     touches louder, **Hard** asks for a firmer strike, **Fixed** plays every note at one velocity;
     the percentage is how far the curve bends (or that one velocity). **Custom** follows points you
