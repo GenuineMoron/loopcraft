@@ -7,7 +7,7 @@ use egui_kittest::Harness;
 use loopcraft_ui_egui::LoopcraftApp;
 use serde_json::{Value, json};
 
-use super::{settle, step};
+use super::{settle, step_by};
 
 pub fn handle(harness: &mut Harness<'_, LoopcraftApp>, method: &str, params: &Value) -> Option<Result<Value, String>> {
     Some(match method {
@@ -81,9 +81,7 @@ fn measure_lamp_decay(harness: &mut Harness<'_, LoopcraftApp>) -> Result<Value, 
 
     // The normal harness step can span the whole fade. Advance one display frame at a time here.
     for _ in 0..8 {
-        let now = harness.ctx.input(|input| input.time);
-        harness.input_mut().time = Some(now + 1.0 / 60.0);
-        step(harness);
+        step_by(harness, 1.0 / 60.0);
         let released = tree(harness)?;
         if released.numeric_of(lamp).and_then(|reading| reading.value) != Some(0.0) {
             continue;

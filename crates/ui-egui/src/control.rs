@@ -107,11 +107,14 @@ const WINDOW: ViewportId = ViewportId::ROOT;
 /// The lists whose rows exist only while they are scrolled into view, by the prefix of their keys.
 const LIST_ROWS: [&str; 3] = ["scripts.", "welcome.", "log."];
 
+/// Shortcut cells are virtual rows keyed by a command, including parameterized script commands.
+pub(crate) const SHORTCUT_CELL: &str = "settings.keyboard.cell.";
+
 /// How a control that a request names by key, and that the window's tree lacks, comes into it.
 enum Reveal {
     /// An entry of the main menu: its menu title (`menu.<name>`), which the window shows, is clicked.
     Menu(String),
-    /// A row of one of the [`LIST_ROWS`] lists: the list scrolls to it ([`Control::revealing`]).
+    /// A shortcut cell or a row of one of the [`LIST_ROWS`] lists: the list scrolls to it ([`Control::revealing`]).
     Row,
     /// A control of mixer strip `n` (`mixer.<n>.…`) scrolled out of the strip row: the row scrolls to it
     /// (`mixer::State::reveal`), and the request waits while it is on its way (`mixer::State::revealing`).
@@ -129,6 +132,9 @@ impl Reveal {
         if let Some(rest) = key.strip_prefix("mixer.") {
             let (n, _) = rest.split_once('.')?;
             return n.parse().ok().map(Reveal::Strip);
+        }
+        if key.starts_with(SHORTCUT_CELL) {
+            return Some(Reveal::Row);
         }
         let row = key.rsplit('.').next().is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
         (row && LIST_ROWS.iter().any(|prefix| key.starts_with(prefix))).then_some(Reveal::Row)

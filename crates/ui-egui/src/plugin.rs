@@ -186,13 +186,11 @@ struct ParameterInputs<'a> {
 /// Keep only the parameter row. The preset bar and displays run independently.
 /// The key reads the same project snapshot as the cells even during a preset change.
 fn editor_parameters(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, target: PluginTarget, place: Place, plugin: &Plugin, tag: &str) {
-    use craft::ui::runtime::overlay::{OpenFilter, any_open};
-
     if !fixed_grids(plugin.kind) {
         return parameters(app, ui, project, target, place, plugin, tag);
     }
     let values = plugin.params.get(..plugin.kind.params().len()).unwrap_or(&plugin.params);
-    let menu_pass = any_open(ui.ctx(), OpenFilter::Keys).then(|| ui.ctx().cumulative_pass_nr());
+    let menu_pass = crate::widgets::menu_or_modal_open(ui.ctx()).then(|| ui.ctx().cumulative_pass_nr());
     let inputs = ParameterInputs { tag, kind: plugin.kind.id(), values, menu_pass, editor: (app, project, target, place, plugin) };
     MemoView::new(("plugin.parameters", target), inputs, |inputs, ui| {
         let (app, project, target, place, plugin) = &mut inputs.editor;

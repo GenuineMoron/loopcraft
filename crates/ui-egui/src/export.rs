@@ -11,7 +11,7 @@ use craft::ui::choice::{Segmented, SegmentedLook, Switch, SwitchLook};
 use craft::ui::contract::{Bind, BodyCx, Entry, LabelScheme, LeastWidth, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
-use craft::ui::layout_components::Stack;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::Initial;
 use craft::ui::sections::{DialogRole, FooterButton};
@@ -172,12 +172,15 @@ where
 /// One on/off row: a caption and a lamp at the field's start, keyed `<prefix>.<key>`.
 pub(crate) fn lamp(ui: &mut Ui, prefix: &str, key: &str, caption: &str, value: &mut bool, hint: &str, applies: bool) {
     Field::new(caption.to_string()).id_salt(key).enabled(applies).show(ui, |ui, _| {
-        Switch::new(Bind::bound(&mut *value))
-            .look(SwitchLook::FieldLamp)
-            .label(caption.to_string())
-            .automation_key(format!("{prefix}.{key}"))
-            .tooltip(hint.to_string())
-            .show(ui);
+        // Keep the lamp's hit area on its mark even when the field spans the dialog.
+        Row::new().show(ui, |ui, _| {
+            Switch::new(Bind::bound(&mut *value))
+                .look(SwitchLook::FieldLamp)
+                .label(caption.to_string())
+                .automation_key(format!("{prefix}.{key}"))
+                .tooltip(hint.to_string())
+                .show(ui);
+        });
     });
 }
 
@@ -399,6 +402,9 @@ mod tests {
         rig.frames(2);
         let effects = |rig: &Rig| rig.app().session.view.export.map(|o| (o.insert_fx, o.master_fx));
         assert_eq!(effects(&rig), Some((true, true)));
+        let blank = egui::pos2(rig.rect("export").center().x, rig.rect("export.masterFx").center().y);
+        rig.click_at(blank, json!({}));
+        assert_eq!(effects(&rig), Some((true, true)), "the empty part of the field leaves effects enabled");
         rig.click("export.insertFx");
         assert_eq!(effects(&rig), Some((false, true)));
         rig.click("export.format.midi");

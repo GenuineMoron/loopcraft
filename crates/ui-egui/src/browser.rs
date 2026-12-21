@@ -21,8 +21,8 @@ use craft::i18n::{TimePrecision, utc_stamp};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{
-    Bind, CollectionEvent, Gap, LeadSource, ListDrag, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SizeLimits,
-    Sizing, Tracked, Trigger, bind_tracked,
+    Bind, CollectionEvent, Gap, LeadSource, ListDrag, MemoProps, MemoView, Outbox, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, SizeLimits, Sizing, Tracked, Trigger, bind_tracked,
 };
 use craft::ui::display::{Elide, Text};
 use craft::ui::docking::PanelSpec;
@@ -33,6 +33,7 @@ use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::style::{StyleCx, SurfaceKind};
 use craft::ui::tabs::{Tab as TabFace, TabKind, TabStrip};
 use craft::ui::text::TextField;
 use egui::{Ui, vec2};
@@ -56,6 +57,8 @@ use crate::widgets::menu_id;
 #[derive(Default)]
 pub(crate) struct Browser {
     tree: Option<Arc<Tree>>,
+    /// Advances whenever the rows or their visible metadata are rebuilt.
+    tree_revision: u64,
     /// The tab shown.
     pub tab: Tab,
     /// The sections closed, by their keys (`patterns`, `files`, …).
@@ -453,6 +456,50 @@ fn act_on(app: &mut LoopcraftApp, ui: &Ui, tree: &Tree, last: &mut Option<String
     actions::apply(app, ui, node, act);
 }
 
+/// Keep command polling, tabs, details and the search field live, but replay the
+/// list when another panel needs a frame and the visible rows have not changed.
+#[derive(MemoProps)]
+struct TreeInputs<'a> {
+    revision: u64,
+    cursor: Option<String>,
+    info: Option<(String, String)>,
+    reveal: Option<String>,
+    center: bool,
+    live_pass: Option<u64>,
+    #[memo_props(
+        covered_by = "revision",
+        reason = "the tree basis tracks project, selection, library and filter changes. Cursor and audition text are keyed separately"
+    )]
+    source: (&'a mut LoopcraftApp, &'a Arc<Tree>),
+    actions: Outbox<'a, (String, Act)>,
+}
+
+fn visible_rows(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Arc<Tree>, reveal: Option<String>, center: bool) -> Vec<(String, Act)> {
+    // Successive requests may name the same row. The row menu can also be
+    // reading a changing list of tags while the project stays still.
+    let live = center || reveal.is_some() || crate::widgets::menu_or_modal_open(ui.ctx()) || ui.input(|input| input.pointer.any_released());
+    let mut actions = Vec::new();
+    let inputs = TreeInputs {
+        revision: app.browser.tree_revision,
+        cursor: app.browser.cursor.clone(),
+        info: app.browser.info.clone(),
+        reveal,
+        center,
+        live_pass: live.then(|| ui.ctx().cumulative_pass_nr()),
+        source: (app, tree),
+        actions: Outbox::new(&mut actions),
+    };
+    MemoView::new("browser.rows", inputs, |inputs, ui| {
+        let (app, tree) = &mut inputs.source;
+        for action in tree_list(app, ui, tree, inputs.reveal.take(), inputs.center) {
+            inputs.actions.send(action);
+        }
+    })
+    .shown_out_of_view()
+    .show(ui);
+    actions
+}
+
 /// The tree as one list: rows keyed by their ids, the cursor as the keyboard's lead, the rows that
 /// drag carrying their payloads, and `reveal` brought into view. Returns what was done to which
 /// rows, in order; a star clicked and a tag picked from a row's menu are done here.
@@ -525,7 +572,12 @@ fn tree_list(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Arc<Tree>, reveal: Opti
 /// dock draws the panel's surface and edge.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, back: Option<&str>) {
     let asked = actions::search_requests(app);
-    let _ = Stack::new().fill().show(ui, |ui, _| {
+    // The dark browser sits behind its dock header. Leave the light theme's pale panel in
+    // place and avoid an extra frame around the tree in either mode.
+    let content = Stack::new().fill();
+    let dark = StyleCx::of_env(ui.ctx(), &Env::of(ui)).mode() == craft::theme::Mode::Dark;
+    let content = if dark { content.surface(SurfaceKind::Background) } else { content };
+    let _ = content.show(ui, |ui, _| {
         let center = !craft::ui::runtime::measure::active(ui.ctx()) && std::mem::take(&mut app.browser.reveal);
         let reveal = if center { app.browser.cursor.clone() } else { back.or(asked.reveal.as_deref()).map(str::to_owned) };
         tabs(app, ui);
@@ -538,7 +590,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, back: Option<&str>) {
         if let Some(node) = back.and_then(|key| tree.get(key)) {
             stop_previous(app, node);
         }
-        let acts = tree_list(app, ui, &tree, reveal, center);
+        let acts = visible_rows(app, ui, &tree, reveal, center);
         details(app, ui);
         let typed = footer(app, ui, &tree, asked.focus);
         if let Some(up) = typed.up_down
@@ -624,6 +676,28 @@ mod tests {
         let plugins = rows(&mut rig);
         assert!((0..plugins.len()).all(|at| !plugins.key(at).starts_with("browser.pattern")));
         assert!((0..plugins.len()).any(|at| plugins.key(at).starts_with("browser.plugin.")));
+    }
+
+    #[test]
+    fn playing_keeps_the_tree_live_for_external_changes_and_keyboard_navigation() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        let folder = "browser.folder.project";
+        let patterns = "browser.folder.patterns";
+        rig.run("transport.play", json!({}));
+        rig.frames(4);
+        assert!(rig.has(patterns));
+        rig.h.state_mut().browser.closed.push("project");
+        rig.frames(4);
+        assert!(rig.has(folder) && !rig.has(patterns));
+        rig.click(folder);
+        rig.send("ui.move", json!({"id": "rack.0.name"}));
+        rig.frames(4);
+        assert!(rig.has(patterns));
+        rig.key("ArrowDown");
+        assert_eq!(rig.app().browser.cursor.as_deref(), Some(patterns));
+        rig.frames(4);
+        rig.key("ArrowUp");
+        assert_eq!(rig.app().browser.cursor.as_deref(), Some(folder));
     }
 
     #[test]

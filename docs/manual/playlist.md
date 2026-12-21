@@ -411,9 +411,15 @@ Right-click the selected stretch of the ruler.
 
 ## From the keyboard
 
-With the keyboard on the grid, a cursor a snap step wide stands on one track. The arrows move it
-(<kbd>Ctrl</kbd>+<kbd>←</kbd> <kbd>→</kbd>: a bar) and <kbd>Shift</kbd>+arrows select. What is
-done there works on the selection, else on the clip under the cursor:
+With the keyboard on the grid, the cursor marks one snap step on one track. Use the arrows to
+move it, <kbd>Ctrl</kbd>+<kbd>←</kbd> or <kbd>Ctrl</kbd>+<kbd>→</kbd> to move by a bar, and
+<kbd>Shift</kbd>+arrows to select clips.
+
+Use <kbd>Page Up</kbd> or <kbd>Page Down</kbd> to move a page of tracks at a time.
+<kbd>Home</kbd> and <kbd>End</kbd> take you to the first and last tracks. These keys keep the
+same song position and skip group headers and tracks in folded groups.
+
+The editing keys work on the selection or, if nothing is selected, the clip under the cursor.
 
 1. <kbd>Enter</kbd> (or <kbd>Insert</kbd>) places the selected pattern (or the automation clip
    picked in the list) at the cursor; on a clip, it selects it instead.

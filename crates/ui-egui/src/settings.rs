@@ -21,9 +21,10 @@ use craft::theme::variant::Tone;
 use craft::theme_store::ui::{ThemeChip, ThemeChipLook};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{GroupStyle, RadioGroup, Segmented, SegmentedLook, Switch, SwitchLook};
+use craft::ui::contract::overlay::OverlayFit;
 use craft::ui::contract::{
-    Access, Bind, Common, Component, Container, ContainerProps, Cx, Entry, Focus as _, Gap, LabelScheme, LeastHeight, Pad, Politeness, Props as _, Role,
-    Scroll, Show as _, ShowContainer as _, Sizing,
+    Access, Bind, Common, Component, Container, ContainerProps, Cx, Entry, Focus as _, Gap, LabelScheme, LeastHeight, LeastWidth, Pad, Politeness, Props as _,
+    Role, Scroll, Show as _, ShowContainer as _, Sizing,
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
@@ -356,7 +357,6 @@ fn hotplug(app: &mut LoopcraftApp) -> bool {
 /// app runs (`settings.midi.connected`): Enable switches it on beside the ports that are on
 /// already (`settings.midi.connected.enable`), Dismiss leaves it off.
 fn connected(app: &mut LoopcraftApp, ui: &mut Ui) {
-    use craft::ui::contract::LeastWidth;
     use craft::ui::dialog::Dialog;
     use craft::ui::display::Elide;
     use craft::ui::fonts::FontRef;
@@ -440,7 +440,7 @@ fn connected(app: &mut LoopcraftApp, ui: &mut Ui) {
 }
 
 /// The footer's grid: Reset to defaults at the start, Close at the end.
-static FOOT: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::Content];
+static FOOT: [ColumnWidth; 3] = [ColumnWidth::Content, ColumnWidth::fill(1.0), ColumnWidth::Content];
 
 /// The Settings tool window while the view has it open: the tabbed page over a footer pinned to
 /// the window's foot (Reset to defaults at the start, Close at the end), so a long page (the
@@ -453,15 +453,32 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, middle: egui::Pos2) {
     }
     let mut open = true;
     let (reset, close) = (Cell::new(false), Cell::new(false));
-    let window = crate::widgets::tool_window("settings", "Settings", &mut open).first_place(middle, egui::Align2::CENTER_CENTER).footer(|ui, _| {
-        Grid::new(&FOOT).fill_width().cells(CellAlign::Center).show(ui, |ui, _| {
-            reset.set(
-                reset.get()
-                    | (Button::new("Reset to defaults").tooltip("Puts every setting back as it came").automation_key("settings.reset").show(ui).clicks > 0),
-            );
-            close.set(close.get() | (Button::new("Close").tooltip("Close the settings").automation_key("settings.close").show(ui).clicks > 0));
+    // Keep the tabs and footer in place when the page changes or the shortcut list is filtered.
+    // Reserve space for the audio input controls. Craft limits the window to the room available
+    // and lets a longer page scroll inside it.
+    let size = egui::vec2(20.0, 22.0) * Env::of(ui).tokens.size.control.md;
+    let window = crate::widgets::tool_window("settings", "Settings", &mut open)
+        .first_place(middle, egui::Align2::CENTER_CENTER)
+        .overlay(|layer| layer.fit(OverlayFit::Resizable).size(size))
+        .footer(|ui, _| {
+            Grid::new(&FOOT).fill_width().cells(CellAlign::Center).show(ui, |ui, _| {
+                reset.set(
+                    reset.get()
+                        | (Button::new("Reset to defaults").tooltip("Puts every setting back as it came").automation_key("settings.reset").show(ui).clicks > 0),
+                );
+                empty_cell(ui);
+                close.set(
+                    close.get()
+                        | (Button::new("Close")
+                            .least_width(LeastWidth::DialogButton)
+                            .tooltip("Close the settings")
+                            .automation_key("settings.close")
+                            .show(ui)
+                            .clicks
+                            > 0),
+                );
+            });
         });
-    });
     let shown = window.show(ui, |ui, _| body(app, ui));
     open &= !app.escaped(ui.ctx(), shown.output.response.id);
     if reset.get() {
@@ -577,7 +594,9 @@ fn switched(ui: &mut Ui, id: &str, label: impl Into<Label>, on: bool, hint: &'st
 /// A captioned lamp over the boolean setting `key`.
 fn lamp_row(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, caption: &'static str, key: &str, current: &Value, hint: &'static str) {
     let on = current[key] == true;
-    if Field::new(caption).show(ui, |ui, _| switched(ui, id, caption, on, hint)).inner.unwrap_or(false) {
+    // Let the row fill the field, so the blank area beside the lamp cannot toggle the setting.
+    let pressed = Field::new(caption).show(ui, |ui, _| Row::new().show(ui, |ui, _| switched(ui, id, caption, on, hint)).inner).inner.flatten();
+    if pressed == Some(true) {
         app.exec("options.set", json!({key: !on}));
     }
 }
@@ -1431,7 +1450,16 @@ fn keyboard_page(app: &mut LoopcraftApp, ui: &mut Ui) {
     });
     // The page reads the app's keymap while its state is the app's too: the state is lent out for the pass.
     let mut state = std::mem::take(&mut app.settings.shortcuts);
-    let out = ShortcutsPage::new(app.keymap()).options(&options).automation_key("settings.keyboard").show(ui, &mut state);
+    // Ask the shared table to bring a virtual row into view before the control channel
+    // dispatches the click. Match the full key so scripts keep their parameters.
+    let reveal = app.control.as_ref().and_then(|c| c.revealing()).and_then(|id| id.strip_prefix(crate::control::SHORTCUT_CELL)).map(str::to_owned);
+    let keymap = app.keymap();
+    if let Some(key) = reveal
+        && let Some(def) = keymap.catalog().iter().find(|def| def.command.key_text() == key)
+    {
+        state.select(&def.command);
+    }
+    let out = ShortcutsPage::new(keymap).options(&options).automation_key("settings.keyboard").show(ui, &mut state);
     app.settings.shortcuts = state;
     for edit in out.edits {
         let shortcut = match &edit.to {
@@ -1601,6 +1629,52 @@ mod tests {
         assert!((first.left() - second.left()).abs() < 1.0 && first.bottom() <= second.top(), "{first:?} and {second:?}");
         assert!(second.right() < amount.left() && rig.rect("settings").contains_rect(amount), "{second:?} beside {amount:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blank_space_beside_a_settings_lamp_does_not_toggle_it() {
+        let dir = sandbox("settings-lamp");
+        let mut rig = Rig::with(loopcraft_engine::Session::default(), 0.01);
+        rig.run("options.general", json!({}));
+        let initial = rig.app().session.prefs().metronome;
+        let lamp = "settings.general.metronome";
+        let blank = pos2(rig.rect("settings.close").center().x, rig.rect(lamp).center().y);
+        rig.click_at(blank, json!({}));
+        assert_eq!(rig.app().session.prefs().metronome, initial);
+        rig.click(lamp);
+        assert_ne!(rig.app().session.prefs().metronome, initial);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clicking_the_space_between_settings_actions_leaves_preferences_alone() {
+        let dir = sandbox("settings-footer");
+        let mut rig = Rig::with(loopcraft_engine::Session::default(), 0.01);
+        let default = rig.app().session.prefs().autosave_secs;
+        let chosen = if default == 60 { 30 } else { 60 };
+        rig.run("options.set", json!({"autosave_secs": chosen}));
+        rig.run("options.general", json!({}));
+        let middle = pos2(rig.rect("settings").center().x, rig.rect("settings.close").center().y);
+        rig.click_at(middle, json!({}));
+        assert_eq!(rig.app().session.prefs().autosave_secs, chosen);
+        rig.click("settings.reset");
+        assert_eq!(rig.app().session.prefs().autosave_secs, default);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn switching_settings_pages_keeps_the_tabs_and_close_button_under_the_pointer() {
+        let mut rig = Rig::with(loopcraft_engine::Session::default(), 0.01);
+        rig.run("options.general", json!({}));
+        let theme = rig.rect("settings.tab.theme").center();
+        let keyboard = rig.rect("settings.tab.keyboard").center();
+        let close = rig.rect("settings.close").center();
+        rig.click_at(theme, json!({}));
+        assert_eq!(rig.app().session.view.settings, Some(Tab::Theme));
+        rig.click_at(keyboard, json!({}));
+        assert_eq!(rig.app().session.view.settings, Some(Tab::Keyboard));
+        rig.click_at(close, json!({}));
+        assert_eq!(rig.app().session.view.settings, None);
     }
 
     #[test]

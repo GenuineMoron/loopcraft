@@ -321,7 +321,11 @@ pub(super) fn show(app: &mut LoopcraftApp, ui: &mut Ui, model: StripModel) {
     let mut revealing = None;
     widgets::built_apart(|| Row::new().sizing(Sizing::Fill).gap(Gap::Item)).show(ui, |ui, _| {
         revealing = Some(strips(ui, &desk, reveal, bank));
-        effects(ui, &desk, rack, &mut search);
+        let inputs = EffectsInputs { model, desk: &desk, width: rack, search: &mut search };
+        MemoView::new("mixer.effects.rack", inputs, |inputs, ui| effects(ui, inputs.desk, inputs.width, inputs.search))
+            .shown_out_of_view()
+            .layout_version(model.layout)
+            .show(ui);
     });
     if !sizing && let Some((revealing, focused_strip)) = revealing {
         app.mixer.shown = Some(shown);
@@ -952,6 +956,19 @@ impl ItemSource<usize> for Slots<'_> {
     }
 }
 
+/// The meters can move on every frame. Only the strips read them. Replay the selected
+/// insert's effects separately, keeping the rows live for menu input and slot edits.
+#[derive(MemoProps)]
+struct EffectsInputs<'a> {
+    model: StripModel,
+    #[memo_props(covered_by = "model", reason = "the model tracks the selected insert, layout, project edits and open menus. The desk receives actions")]
+    desk: &'a Desk<'a>,
+    #[memo_props(hash = "the width role and its points determine the room for the effect names")]
+    width: LeastWidth,
+    #[memo_props(hash = "the search string contains the entire filter shown in an empty slot's menu")]
+    search: &'a mut String,
+}
+
 /// The effect rack of the selected insert: a header (its name, a new track, the strip width) over
 /// the slots. A click on an effect opens it, a drag moves it up or down the rack, the lamp
 /// switches it on or off and the knob is its mix; the menu of an empty slot lists the effects.
@@ -1214,6 +1231,34 @@ mod tests {
         let mut session = Session::default();
         session.view.browser = false;
         Rig::with(session, 1.0 / 60.0)
+    }
+
+    #[test]
+    fn an_effect_mix_stays_live_for_the_keyboard_and_automation_while_the_meters_move() {
+        let mut rig = rig();
+        rig.run("mixer.select", json!({"insert": 1}));
+        rig.run("mixer.addEffect", json!({"insert": 1, "kind": "delay"}));
+        rig.run("channel.step", json!({"channel": 0, "step": 0, "on": true}));
+        rig.run("transport.play", json!({}));
+        let key = "mixer.slot0.mix";
+        let mix = |rig: &Rig| rig.app().session.project.mixer[1].effects[0].mix;
+        rig.send("ui.focus", json!({"id": key}));
+        let initial = mix(&rig);
+        let reading = rig.value(key).unwrap();
+        rig.h.state_mut().session.with_renderer(|r| r.render(&mut [0.0; 2048]));
+        rig.frames(5);
+        assert_eq!(rig.focused().as_deref(), Some(key));
+        assert_eq!(rig.value(key).unwrap(), reading);
+        rig.key("Minus");
+        assert!(mix(&rig) < initial);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(mix(&rig), initial);
+        rig.run("mixer.effect", json!({"insert": 1, "slot": 0, "mix": 0.3}));
+        assert_ne!(rig.value(key).unwrap(), reading);
+        rig.run("mixer.select", json!({"insert": 2}));
+        assert!(!rig.has(key));
+        rig.run("mixer.select", json!({"insert": 1}));
+        assert_eq!(rig.value(key).unwrap(), widgets::percent(mix(&rig)));
     }
 
     #[test]
@@ -1582,6 +1627,28 @@ mod tests {
     }
 
     #[test]
+    fn right_from_the_last_visible_mixer_fader_reveals_the_next_insert() {
+        let mut session = Session::default();
+        session.execute("file.openDemo", &json!({})).unwrap();
+        crate::rig::tiled(&mut session);
+        let mut rig = Rig::sized(session, 1.0 / 60.0, egui::vec2(1600.0, 900.0), 1.0, LoopcraftApp::with_custom_chrome);
+        rig.run("view.mixer", json!({"open": true}));
+        rig.run("mixer.select", json!({"insert": 1}));
+        let end = rig.app().session.project.mixer.len() - 1;
+        assert!(!rig.has(&format!("mixer.{end}.volume")), "the last insert starts off screen");
+        rig.send("ui.focus", json!({"id": "mixer.1.volume"}));
+        rig.key("ArrowLeft");
+        assert_eq!(rig.focused().as_deref(), Some("mixer.0.volume"));
+        for i in 1..=end {
+            rig.key("ArrowRight");
+            let fader = format!("mixer.{i}.volume");
+            assert_eq!(rig.focused().as_deref(), Some(fader.as_str()), "Right reaches the next fader");
+            assert!(rig.rect("mixer.scroll").x_range().contains(rig.rect(&fader).center().x));
+        }
+        assert_eq!(rig.app().session.insert, 1, "navigating the mixer leaves the selected insert alone");
+    }
+
+    #[test]
     fn changing_to_large_strips_does_not_cut_the_second_insert_against_the_rack() {
         let mut session = Session::default();
         session.execute("file.openDemo", &json!({})).unwrap();
@@ -1593,6 +1660,23 @@ mod tests {
         let bank = rig.rect("mixer.scroll");
         let second = rig.rect("mixer.2.select");
         assert!(bank.contains_rect(second) && bank.right() < rig.rect("mixer.effects").left(), "second insert {second:?}, bank {bank:?}");
+    }
+
+    #[test]
+    fn down_reveals_the_next_control_below_a_short_mixer() {
+        let mut rig = short_demo(egui::vec2(800.0, 400.0));
+        let visible = |rig: &Rig, key: &str| {
+            let tree = rig.tree();
+            tree.find_key(key).into_iter().any(|node| !tree.clipped(node))
+        };
+        rig.send("ui.focus", json!({"id": "mixer.0.select"}));
+        assert!(!visible(&rig, "mixer.0.volume"), "the master fader starts below the viewport");
+        for key in ["mixer.0.mute", "mixer.0.pan", "mixer.0.peak", "mixer.0.volume"] {
+            rig.key("ArrowDown");
+            rig.frames(4);
+            assert_eq!(rig.focused().as_deref(), Some(key));
+            assert!(visible(&rig, key), "the focused control {key} should scroll into view");
+        }
     }
 
     #[test]

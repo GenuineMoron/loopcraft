@@ -386,6 +386,16 @@ impl Default for View {
 }
 
 impl View {
+    /// Keep the painted and spoken cursor on the track a grid command will use. After a fold
+    /// or deletion, take the next track in sight, or the nearest above if there is none below.
+    fn visible_cursor_track(&mut self, project: &Project) -> Option<usize> {
+        let len = project.tracks.len();
+        let from = usize::try_from(self.cursor.1.0).unwrap_or(len).min(len);
+        let track = (from..len).chain((0..from).rev()).find(|track| tracks::in_sight(project, *track))?;
+        self.cursor.1 = TrackId(track as u64);
+        Some(track)
+    }
+
     /// Points a tick.
     pub fn px_per_tick(&self) -> f32 {
         (self.view.points_per_second * grid::tick(1.0).seconds()) as f32
@@ -437,12 +447,7 @@ impl LoopcraftApp {
     /// there is one, else on what is under the cursor. What it selects (or moves) is the selection
     /// after it, and the cursor goes where it says (with the clip it trims, or the clips it moves).
     fn grid_command(&mut self, id: &str, step: u32) {
-        // A cursor left on a track since folded away works from the nearest one in sight (below,
-        // else above); with none in sight the keys do nothing to the grid, as nothing is shown.
-        let project = &self.session.project;
-        let from = (self.playlist.cursor.1.0 as usize).min(project.tracks.len());
-        let Some(track) = (from..project.tracks.len()).chain((0..from).rev()).find(|track| tracks::in_sight(project, *track)) else { return };
-        self.playlist.cursor.1 = TrackId(track as u64);
+        let Some(track) = self.playlist.visible_cursor_track(&self.session.project) else { return };
         let tick = ticks(self.playlist.cursor.0);
         let mut params = json!({"tick": tick, "track": track, "step": step, "inSight": true});
         match id {
@@ -623,6 +628,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let infos: Vec<TrackInfo<'_>> = track_rows.infos();
     let clip_indices = clips::by_track(&project, infos.len());
     let groups = track_rows.groups();
+    // Resolve a hidden row before reading keys so a fold alone never extends the selection.
+    let has_cursor_track = app.playlist.visible_cursor_track(&project).is_some();
     let cursor_before = app.playlist.cursor;
 
     // Where a drop would land: the grid line under the pointer over a lane, else (over a header)
@@ -769,7 +776,6 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     .fixed_header()
                                     // Keep the vertical scrollbar outside the editable clip lanes.
                                     .docked_bar()
-                                    .cursor_words(&spoken)
                                     .tracks(&infos)
                                     .groups(&groups)
                                     .scroll(Bind::bound(&mut scroll))
@@ -777,6 +783,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                     .tooltip(tool_hint)
                                     .automation_key("playlist.tracks")
                             });
+                            let stack = if has_cursor_track { stack.cursor_words(&spoken) } else { stack };
                             let stack = if std::mem::take(&mut app.playlist.focus_selection) {
                                 stack.request_focus(craft::ui::runtime::focus::FocusRequest::Take)
                             } else {
@@ -1465,6 +1472,32 @@ mod tests {
         rig.run("playlist.setClip", json!({"clip": 1, "len": 192}));
         scroll(&mut rig, 1_000_000.0);
         assert!(on_screen(&rig, "playlist.clip.1").width() < first.width());
+    }
+
+    #[test]
+    fn paging_the_playlist_keeps_focus_on_the_cursor_that_places_the_clip() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("file.newFromTemplate", json!({"template": "basic"}));
+        rig.run("view.playlist", json!({"open": true}));
+        rig.send("ui.focus", json!({"id": "playlist.tracks"}));
+        let before = clips(&rig);
+        let start = rig.app().playlist.cursor;
+        let spoken = rig.value("playlist.tracks").unwrap();
+        for key in ["PageDown", "PageDown", "ArrowDown"] {
+            rig.key(key);
+            assert_eq!(rig.focused().as_deref(), Some("playlist.tracks"), "{key} leaves the cursor's spoken position in focus");
+        }
+        let (at, track) = rig.app().playlist.cursor;
+        assert_eq!(at, start.0);
+        assert!(track.0 > start.1.0 + 1, "paging goes beyond a single row");
+        assert_ne!(rig.value("playlist.tracks").unwrap(), spoken);
+        assert_eq!(clips(&rig), before, "navigation alone leaves the song untouched");
+        rig.key("Enter");
+        let placed = clips(&rig);
+        assert_eq!(placed.len(), before.len() + 1);
+        assert_eq!(placed.last().map(|clip| (clip.0, clip.1)), Some((track.0 as usize, ticks(at))));
+        rig.run("edit.undo", json!({}));
+        assert_eq!(clips(&rig), before);
     }
 
     #[test]

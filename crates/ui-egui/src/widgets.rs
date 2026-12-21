@@ -17,6 +17,14 @@ use loopcraft_engine::views::Snap;
 use loopcraft_project::Rgb;
 use serde_json::{Value, json};
 
+/// Menus can read changing preset and plug-in lists. Keep them live while
+/// allowing a settled panel beside a floating editor to replay. A floating
+/// editor has its own keyboard scope, so the broader Keys filter includes it.
+pub(crate) fn menu_or_modal_open(ctx: &egui::Context) -> bool {
+    use craft::ui::runtime::overlay::{OpenFilter, any_open, open_popups};
+    any_open(ctx, OpenFilter::AnyModal) || !open_popups(ctx).is_empty()
+}
+
 /// Speak tenths of a percent without a trailing zero at whole values.
 pub(crate) fn percent(part: f32) -> String {
     format!("{}%", (part * 1000.0).round() / 10.0)

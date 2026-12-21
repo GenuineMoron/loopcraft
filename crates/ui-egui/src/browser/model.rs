@@ -484,6 +484,7 @@ pub(super) fn build(app: &mut LoopcraftApp, query: String, folders: Vec<String>)
         positions.entry(row.id.clone()).or_insert(at);
     }
     let tree = Arc::new(Tree { basis, nodes: rows, positions });
+    app.browser.tree_revision = app.browser.tree_revision.wrapping_add(1);
     app.browser.tree = Some(Arc::clone(&tree));
     tree
 }

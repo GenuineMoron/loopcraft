@@ -603,6 +603,8 @@ fn the_playlists_cursor_and_pointer_never_edit_a_folded_groups_tracks() {
     // Folded under the cursor: Delete takes nothing out of sight, and Enter places on the track
     // shown below, where the cursor goes.
     rig.run("playlist.trackGroup", json!({"group": 1, "folded": true}));
+    assert_eq!(rig.app().playlist.cursor.1, TrackId(3), "the cursor leaves the folded row before the next key");
+    assert_eq!(rig.value("playlist.tracks").as_deref(), Some("track 4, bar 1 beat 1"), "the spoken place names the track Enter will use");
     press(&mut rig, Modifiers::NONE, Key::Delete);
     assert_eq!(clips(&rig), [(1, 0)]);
     press(&mut rig, Modifiers::NONE, Key::Enter);
@@ -616,6 +618,7 @@ fn the_playlists_cursor_and_pointer_never_edit_a_folded_groups_tracks() {
     rig.run("playlist.groupTracks", json!({"from": 0, "to": last}));
     rig.run("playlist.trackGroup", json!({"group": 1, "folded": true}));
     rig.frames(2);
+    assert!(!rig.value("playlist.tracks").unwrap_or_default().starts_with("track "), "no hidden row is announced");
     let grid = rig.rect("playlist.grid");
     rig.click_at(grid.center(), json!({}));
     assert_eq!(clips(&rig), [(1, 0), (3, 0)]);

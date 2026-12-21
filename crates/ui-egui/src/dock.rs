@@ -63,6 +63,8 @@ pub(crate) struct Desk {
     /// A newly opened project can have the same edit revision as its predecessor.
     project: Weak<loopcraft_project::Project>,
     generation: u64,
+    #[cfg(test)]
+    mixer_runs: usize,
     workspace: Arc<Workspace<Panel>>,
     specs: Tracked<Specs>,
     /// The layout the arrangement was built for: another one rebuilds it.
@@ -908,7 +910,6 @@ struct PanelInputs<'a> {
 
 impl<'a> PanelInputs<'a> {
     fn new(app: &'a mut LoopcraftApp, ui: &Ui, panel: Panel) -> Self {
-        use craft::ui::runtime::overlay::{OpenFilter, any_open};
         use std::hash::{DefaultHasher, Hash, Hasher};
 
         // A knob drag changes the project on each move. Show its new values, but let the
@@ -934,7 +935,7 @@ impl<'a> PanelInputs<'a> {
             (mixer::content(app).filter(|_| !released), Vec::new())
         };
         // Menus can read changing preset and plug-in lists outside the project.
-        let version = version.filter(|_| !any_open(ui.ctx(), OpenFilter::Keys));
+        let version = version.filter(|_| !crate::widgets::menu_or_modal_open(ui.ctx()));
         let live_pass = version.is_none().then(|| ui.ctx().cumulative_pass_nr());
         Self { layout: state.finish(), generation: app.desk.generation, revision: session.revision, lights, version, live_pass, app }
     }
@@ -976,6 +977,10 @@ impl DockPanels<Panel> for Bodies<'_> {
                     |inputs, ui| shown_apart(ui, &mut |ui| rack::show(inputs.app, ui, &inputs.lights))
                 } else {
                     |inputs, ui| {
+                        #[cfg(test)]
+                        if !ui.is_sizing_pass() {
+                            inputs.app.desk.mixer_runs += 1;
+                        }
                         let model =
                             mixer::StripModel { layout: inputs.layout, revision: inputs.revision, generation: inputs.generation, live_pass: inputs.live_pass };
                         shown_apart(ui, &mut |ui| mixer::show(inputs.app, ui, model))
@@ -1051,6 +1056,27 @@ impl DockPanels<Panel> for Bodies<'_> {
     fn panel_key(&self, panel: &Panel) -> Option<Arc<str>> {
         Some(format!("panel.{}", key_id(*panel)).into())
     }
+}
+
+#[test]
+fn a_floating_editor_allows_the_settled_mixer_to_replay_and_still_follow_edits() {
+    let mut session = loopcraft_engine::Session::default();
+    crate::rig::tiled(&mut session);
+    session.view.piano_roll = true;
+    session.view.floating.piano_roll = true;
+    let mut rig = crate::rig::Rig::windows(session, 1.0 / 60.0, |app| app);
+    rig.frames(16);
+    assert!(rig.app().desk.is_floating(Panel::PianoRoll));
+    let key = "mixer.1.volume";
+    let level = rig.value(key).unwrap();
+    let runs = rig.app().desk.mixer_runs;
+    assert!(runs > 0);
+    rig.frames(4);
+    assert_eq!(rig.app().desk.mixer_runs, runs, "an editor with keyboard focus does not keep the mixer live");
+    assert_eq!(rig.value(key).unwrap(), level);
+    rig.run("mixer.set", serde_json::json!({"insert": 1, "volume": 0.3}));
+    assert!(rig.app().desk.mixer_runs > runs);
+    assert_ne!(rig.value(key).unwrap(), level);
 }
 
 #[test]

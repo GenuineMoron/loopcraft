@@ -311,6 +311,8 @@ any focused control:
 |---|---|---|
 | <kbd>←</kbd> <kbd>→</kbd> | A snap step earlier or later; with <kbd>Ctrl</kbd> a bar | The same |
 | <kbd>↑</kbd> <kbd>↓</kbd> | A key up or down; with <kbd>Ctrl</kbd> an octave | A track up or down |
+| <kbd>Page Up</kbd> or <kbd>Page Down</kbd> | | Moves the cursor up or down a page of tracks at the same song position |
+| <kbd>Home</kbd> or <kbd>End</kbd> | | Moves the cursor to the first or last track outside folded groups |
 | <kbd>Insert</kbd> | Writes a note at the cursor, as long as the last one drawn, and selects it until the cursor moves | Places the selected pattern (or automation clip); on a clip, selects it |
 | <kbd>Enter</kbd> | Selects the note under the cursor (where notes overlap, the one that started last); where there is none, writes one | As <kbd>Insert</kbd> |
 | <kbd>Delete</kbd> or <kbd>Backspace</kbd> | Removes the selection, else the note under the cursor | Removes the selection, else the clip under the cursor |
@@ -324,10 +326,10 @@ With snap off the step is a sixteenth in the piano roll and a beat in the playli
 scrolls to keep the cursor in sight. These keys are the grid's only while it has the keyboard; the
 piano roll's and playlist's other keys (on their pages) go by where the pointer is.
 
-On the playlist's grid, every key but the plain and <kbd>Shift</kbd> arrows runs a command of its
-own (`playlist.cursorPlace`, `playlist.cursorDelete`, `playlist.cursorEarlier`,
-`playlist.cursorEndLater`, `playlist.cursorStartLater` and the rest), one step to undo each, and
-**Options ▸ Keyboard shortcuts** changes their keys like any other. Their keys work on that grid
+On the playlist grid, the keys that place, remove, move or trim clips run commands
+(`playlist.cursorPlace`, `playlist.cursorDelete`, `playlist.cursorEarlier`,
+`playlist.cursorEndLater`, `playlist.cursorStartLater` and the rest). Each edit takes one step to
+undo. You can change these keys in **Options ▸ Keyboard shortcuts**. They work on that grid
 only and are taken only from one another: binding <kbd>Q</kbd> there leaves <kbd>Q</kbd> a note of
 the typing keyboard everywhere else. A horizontal move or trim key with <kbd>Ctrl</kbd> added does the same by a
 bar, there too: bind one to <kbd>S</kbd> and <kbd>Ctrl</kbd>+<kbd>S</kbd> on the grid is that

@@ -86,9 +86,14 @@ fn settle(h: &mut Harness<'_, LoopcraftApp>) {
 }
 
 fn step(h: &mut Harness<'_, LoopcraftApp>) {
-    // A second layout pass in the same frame must not advance the clock again.
-    // Otherwise a quick double click can fall outside the multi-click interval.
-    h.input_mut().time = Some(h.ctx.input(|input| input.time + f64::from(input.predicted_dt)));
+    let dt = h.ctx.input(|input| f64::from(input.predicted_dt));
+    step_by(h, dt);
+}
+
+fn step_by(h: &mut Harness<'_, LoopcraftApp>, dt: f64) {
+    // Set the frame time once. Layout passes share it, and a fixture can sample
+    // motion more often than the ordinary step without changing later frames.
+    h.input_mut().time = Some(h.ctx.input(|input| input.time + dt));
     // The eframe harness calls raw_input_hook once for each frame it runs.
     h.step();
     // kittest handles resize requests but has no window manager to acknowledge a
