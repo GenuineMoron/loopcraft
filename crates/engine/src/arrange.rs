@@ -117,7 +117,7 @@ pub const COMMANDS: &[Command] = &[
         "Quantize clips",
         "",
         "",
-        "clips (indexes; each start goes to the playlist snap's nearest line by itself, keeping its length, offset and track)",
+        "clips (indexes; each start goes to the playlist snap's nearest line by itself, keeping its length, offset and track); zoom? (the playlist's points a tick, which Line's grid follows; else beats)",
         quantize_clips,
     ),
     cmd("playlist.removeClips", "Delete clips", "", "", "clips (indexes); alone? (only these, not the rest of their clip groups)", remove_clips),
@@ -829,8 +829,13 @@ fn quantize_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let list = named_clips(s, p)?;
     let bars = s.project.bars();
     let mode = s.view.arrange.snap.unwrap_or(s.view.snap);
+    // Line follows the playlist's zoom when it is given, else it is the beats of its usual zoom.
+    let zoom = match p.get("zoom") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(num(p, "zoom").filter(|z| z.is_finite() && *z > 0.0).ok_or_else(|| Error::BadParam("'zoom' is points a tick, above 0".into()))?),
+    };
     let line = |start: Tick| {
-        let (before, after) = bars.grid_lines(start, |s| mode.cell(s.beat, s.beat, s.len));
+        let (before, after) = bars.grid_lines(start, |s| mode.cell(zoom.map_or(s.beat, |z| crate::views::Snap::playlist_line(z as f32, s)), s.beat, s.len));
         // A line past the song's end is out of reach: the one before stays on the grid.
         if start - before < after - start || after > MAX_TICK { before } else { after }
     };
@@ -1840,6 +1845,30 @@ mod tests {
 
         for bad in [json!({}), json!({"clips": []}), json!({"clips": [9]}), json!({"clips": ["a"]})] {
             assert!(s.execute("playlist.quantizeClips", &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn quantize_on_line_follows_the_playlist_zoom_in_each_signature() {
+        let mut s = Session::default();
+        for start in [24, 17, 29, 500] {
+            run(&mut s, "playlist.addClip", json!({"start": start}));
+        }
+        let starts = |s: &Session| s.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
+        // At a point a tick Line is half steps: a clip on one stays, the others take the nearest.
+        run(&mut s, "playlist.quantizeClips", json!({"clips": [0, 1, 2], "zoom": 1.0}));
+        assert_eq!(starts(&s), [24, 12, 24, 500]);
+        // At the usual zoom it is beats, as without a zoom.
+        run(&mut s, "playlist.quantizeClips", json!({"clips": [1], "zoom": 0.165}));
+        assert_eq!(starts(&s), [24, 0, 24, 500]);
+        // Zoomed far out, runs of two bars: in 3/4 from bar 2 (tick 384) those are 576 ticks, and
+        // the 4/4 run before it ends there.
+        run(&mut s, "marker.signature", json!({"bar": 2, "numerator": 3}));
+        s.edit().clips[0].start = 1100;
+        run(&mut s, "playlist.quantizeClips", json!({"clips": [0, 3], "zoom": 0.015}));
+        assert_eq!(starts(&s), [960, 0, 24, 384]);
+        for bad in [json!(0), json!(-1.0), json!("a")] {
+            assert!(s.execute("playlist.quantizeClips", &json!({"clips": [0], "zoom": bad})).is_err(), "{bad}");
         }
     }
 

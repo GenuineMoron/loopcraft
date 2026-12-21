@@ -49,7 +49,7 @@ Bottom row:
   with it; double-click it to go back to 0. Audio clips keep the pitch they were recorded at.
 - **Song position slider**: drag or click to move the playhead along the song (or the pattern).
 - **Typing keyboard to piano** and **Step edit**.
-- **Snap**: what edits align to. Click for the next of Line, Step, Half beat, Beat, Bar, none, 1/6 step, 1/4 step, 1/3 step, 1/2 step, 1/6 beat, 1/4 beat and 1/3 beat.
+- **Snap**: what edits align to. Click for the next of Line, Step, Half beat, Beat, Bar, none, 1/6 step, 1/4 step, 1/3 step, 1/2 step, 1/6 beat, 1/4 beat and 1/3 beat. The playlist and the piano roll draw the lines of the grid it names. **Line** is an adaptive grid that follows the zoom: a step in the piano roll and a beat in the playlist as they open, down to quarter steps zoomed in and up to bars and runs of bars zoomed out. Every bar keeps its line, drawn fainter where it is not a snap line (on a grid of several bars, or in a short bar steps run across), and a grid too dense to draw shows only its lines that fall on Line's.
 - **Pattern selector**: the arrows step through the patterns, the name opens the list, **+** makes
   a new pattern. <kbd>F4</kbd> (or **Find next empty** at the top of the list) selects the next
   empty pattern after the selected one, or makes one, and asks for its name; <kbd>Ctrl</kbd>+<kbd>F4</kbd>
