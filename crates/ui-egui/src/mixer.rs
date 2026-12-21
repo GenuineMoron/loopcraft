@@ -565,6 +565,8 @@ fn strip(ui: &mut Ui, desk: &Desk<'_>, i: usize, short: bool) {
             .automation_key(id("volume"))
             // Shift extends a strip selection. Holding it must not accelerate a level change.
             .pointer_modifiers(DragModifiers::new(Some(DragModifier::Alt), None))
+            // The printed dB scale is a guide. Snapping would swallow fine movements near unity.
+            .snap_to_marks(false)
             .tooltip("Drag to set volume, Alt for fine changes. Double-click to reset.")
             .scale(SliderScale::custom(db_position, db_at))
             .floor_text(Label::from("-∞"))
@@ -1610,6 +1612,26 @@ mod tests {
         let fine = lower(false, true);
         assert!(ordinary > 0.0 && shifted == ordinary, "Shift keeps the same travel: {ordinary} vs {shifted}");
         assert!(fine > 0.0 && fine < ordinary, "Alt gives a smaller adjustment: {fine} vs {ordinary}");
+    }
+
+    #[test]
+    fn a_marked_fader_allows_fine_adjustments_away_from_unity() {
+        for layout in ["wide", "large"] {
+            let mut h = rig();
+            h.set_size(egui::vec2(1600.0, 900.0));
+            h.run("mixer.layout", json!({"layout": layout}));
+            let lower = |h: &mut Rig, alt: bool| {
+                let cap = h.rect("mixer.1.volume.thumb").center();
+                h.send("ui.drag", json!({"from": [cap.x, cap.y], "to": [cap.x, cap.y + 28.0], "steps": 8, "alt": alt}));
+                h.app().session.project.mixer[1].volume
+            };
+            let unity = h.app().session.project.mixer[1].volume;
+            let fine = lower(&mut h, true);
+            assert!(fine < unity, "{layout}: the unity mark caught the fine drag");
+            h.run("edit.undo", json!({}));
+            assert_eq!(h.app().session.project.mixer[1].volume, unity);
+            assert!(lower(&mut h, false) < fine, "{layout}: ordinary travel lowers the gain further");
+        }
     }
 
     #[test]
