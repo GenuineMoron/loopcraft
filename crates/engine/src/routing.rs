@@ -8,7 +8,9 @@ use loopcraft_project::{ClipSource, EffectSlot, Insert, Plugin, PluginKind, Send
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, MAX_EFFECTS, cmd, describe, flag, index, insert_mut, missing, need, no_history, parse_target, path_of, plugin_kind};
+use crate::commands::{
+    Command, MAX_EFFECTS, cmd, describe, flag, index, insert_mut, missing, need, need_index, no_history, parse_target, path_of, plugin_kind,
+};
 use crate::{Error, Result, Session};
 
 pub use loopcraft_project::MAX_INSERTS;
@@ -225,7 +227,7 @@ fn mixer_sidechain(s: &mut Session, p: &Value) -> Result<Value> {
 /// Effects run top to bottom, so order is part of the sound. Automation clips and controller
 /// links of the insert's effects follow them to their new slots.
 fn move_effect(s: &mut Session, p: &Value) -> Result<Value> {
-    let (from, to) = (need(p, "slot")? as usize, need(p, "to")? as usize);
+    let (from, to) = (need_index(p, "slot")?, need(p, "to")? as usize);
     let at = index(p, "insert", s.insert)?;
     let effects = &mut insert_mut(s, p)?.effects;
     if from >= effects.len() {
@@ -241,18 +243,22 @@ fn move_effect(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(serde_json::json!({"slot": to}))
 }
 
-/// Renumbers the effect slots of insert `at` in everything that names one: `to` says where a slot
-/// went, `None` that its effect is gone, and what named it with it.
-pub(crate) fn reslot(s: &mut Session, at: usize, to: impl Fn(usize) -> Option<usize>) {
-    retarget(s, |target| match target {
+/// The insert and slot inside a target that names an effect.
+fn target_effect(target: &mut Target) -> Option<(&mut usize, &mut usize)> {
+    match target {
         Target::EffectMix { insert, slot }
         | Target::EffectParam { insert, slot, .. }
         | Target::EffectEnabled { insert, slot }
-        | Target::EffectPluginParam { insert, slot, .. }
-            if *insert == at =>
-        {
-            to(*slot).map(|new| *slot = new).is_some()
-        }
+        | Target::EffectPluginParam { insert, slot, .. } => Some((insert, slot)),
+        _ => None,
+    }
+}
+
+/// Renumbers the effect slots of insert `at` in everything that names one: `to` says where a slot
+/// went, `None` that its effect is gone, and what named it with it.
+pub(crate) fn reslot(s: &mut Session, at: usize, to: impl Fn(usize) -> Option<usize>) {
+    retarget(s, |target| match target_effect(target) {
+        Some((insert, slot)) if *insert == at => to(*slot).map(|new| *slot = new).is_some(),
         _ => true,
     });
 }
@@ -273,13 +279,13 @@ fn rekind(s: &mut Session, at: (usize, usize), was: PluginKind, now: PluginKind)
 
 /// The effect slot `slot` of the addressed insert.
 fn slot_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut EffectSlot> {
-    let i = need(p, "slot")? as usize;
+    let i = need_index(p, "slot")?;
     insert_mut(s, p)?.effects.get_mut(i).ok_or_else(|| missing("effect slot", i))
 }
 
 /// The addressed slot, as (insert, slot).
 fn slot_at(s: &Session, p: &Value) -> Result<(usize, usize)> {
-    Ok((index(p, "insert", s.insert)?, need(p, "slot")? as usize))
+    Ok((index(p, "insert", s.insert)?, need_index(p, "slot")?))
 }
 
 fn replace_effect(s: &mut Session, p: &Value) -> Result<Value> {
@@ -293,22 +299,44 @@ fn replace_effect(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+pub(super) struct CopiedEffect {
+    effect: EffectSlot,
+    // The clipboard survives edits and undo. Resolve the effect's current slot on each paste.
+    target_instance: Option<u64>,
+}
+
 fn copy_effect(s: &mut Session, p: &Value) -> Result<Value> {
-    let (i, slot) = (index(p, "insert", s.insert)?, need(p, "slot")? as usize);
+    let (i, slot) = (index(p, "insert", s.insert)?, need_index(p, "slot")?);
     let fx = s.project.mixer.get(i).ok_or_else(|| missing("mixer track", i))?.effects.get(slot).ok_or_else(|| missing("effect slot", slot))?;
     let kind = fx.plugin.kind.id();
-    s.effect_clip = Some(fx.clone());
+    let mut effect = fx.clone();
+    let target_instance = effect.link.as_mut().and_then(target_effect).and_then(|(i, n)| s.project.mixer.get(*i)?.effects.get(*n)).map(|fx| fx.instance);
+    s.effect_clip = Some(CopiedEffect { effect, target_instance });
     Ok(json!({"kind": kind}))
 }
 
 fn paste_effect(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut fx = s.effect_clip.clone().ok_or_else(|| Error::BadParam("no effect has been copied (mixer.copyEffect)".into()))?;
-    // What a copied Peak Controller drove may have left the project since.
-    fx.link = fx.link.filter(|target| s.project.can_link(target));
+    let copied = s.effect_clip.as_ref().ok_or_else(|| Error::BadParam("no effect has been copied (mixer.copyEffect)".into()))?;
+    let replacing = p.get("slot").is_some_and(|slot| !slot.is_null()).then(|| slot_at(s, p)).transpose()?;
+    let mut fx = copied.effect.clone();
+    fx.link = fx.link.and_then(|mut target| {
+        if let Some((insert, slot)) = target_effect(&mut target) {
+            let instance = copied.target_instance?;
+            let at = s.project.mixer.iter().enumerate().find_map(|(i, track)| {
+                let n = track.effects.iter().position(|effect| effect.instance == instance)?;
+                Some((i, n))
+            })?;
+            if Some(at) == replacing {
+                return None;
+            }
+            (*insert, *slot) = at;
+        }
+        s.project.can_link(&target).then_some(target)
+    });
     // A paste is an effect of its own, not the one it was copied from.
     fx.renew();
-    if p.get("slot").is_some_and(|slot| !slot.is_null()) {
-        let (at, kind) = (slot_at(s, p)?, fx.plugin.kind);
+    if let Some(at) = replacing {
+        let kind = fx.plugin.kind;
         let was = std::mem::replace(slot_mut(s, p)?, fx).plugin.kind;
         rekind(s, at, was, kind);
         return Ok(json!({"slot": at.1}));
@@ -1039,6 +1067,55 @@ mod tests {
         let warnings = opened.replace_project((*cached.project).clone(), None);
         assert!(warnings.iter().filter(|w| w.starts_with("silent.wav: ") && w.contains("silence")).count() == 1, "{warnings:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copied_controller_follows_its_effect_through_slot_and_track_moves_and_undo() {
+        let mut s = Session::default();
+        let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+        for kind in ["peak-controller", "delay", "reverb"] {
+            run(&mut s, "mixer.addEffect", json!({"insert": 2, "kind": kind}));
+        }
+        run(&mut s, "mixer.linkEffect", json!({"insert": 2, "slot": 0, "target": {"type": "effect-mix", "insert": 2, "slot": 1}}));
+        run(&mut s, "mixer.copyEffect", json!({"insert": 2, "slot": 0}));
+        run(&mut s, "mixer.moveEffect", json!({"insert": 2, "slot": 2, "to": 1}));
+        run(&mut s, "mixer.pasteEffect", json!({"insert": 2}));
+        assert_eq!(s.project.mixer[2].effects[3].link, Some(Target::EffectMix { insert: 2, slot: 2 }));
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "mixer.moveInsert", json!({"insert": 2, "to": 4}));
+        run(&mut s, "mixer.pasteEffect", json!({"insert": 2}));
+        assert_eq!(s.project.mixer[2].effects[0].link, Some(Target::EffectMix { insert: 4, slot: 1 }));
+    }
+
+    #[test]
+    fn a_pasted_controller_does_not_drive_what_took_its_targets_place() {
+        let mut s = Session::default();
+        let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+        for kind in ["envelope-controller", "delay", "delay"] {
+            run(&mut s, "mixer.addEffect", json!({"insert": 2, "kind": kind}));
+        }
+        run(&mut s, "mixer.linkEffect", json!({"insert": 2, "slot": 0, "target": {"type": "effect-enabled", "insert": 2, "slot": 1}}));
+        run(&mut s, "mixer.copyEffect", json!({"insert": 2, "slot": 0}));
+        // A second Delay in the same slot has a perfectly valid switch of its own.
+        for (id, p) in [("mixer.removeEffect", json!({"insert": 2, "slot": 1})), ("mixer.replaceEffect", json!({"insert": 2, "slot": 1, "kind": "delay"}))] {
+            run(&mut s, id, p);
+            run(&mut s, "mixer.pasteEffect", json!({"insert": 3}));
+            assert_eq!(s.project.mixer[3].effects[0].link, None, "{id}");
+            run(&mut s, "edit.undo", json!({}));
+            run(&mut s, "edit.undo", json!({}));
+        }
+        run(&mut s, "mixer.pasteEffect", json!({"insert": 2, "slot": 1}));
+        assert_eq!(s.project.mixer[2].effects[1].link, None, "the paste itself replaced the target");
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "mixer.pasteEffect", json!({"insert": 3}));
+        assert_eq!(s.project.mixer[3].effects[0].link, Some(Target::EffectEnabled { insert: 2, slot: 1 }));
+
+        // A link to the track itself needs no effect instance.
+        run(&mut s, "mixer.linkEffect", json!({"insert": 2, "slot": 0, "target": {"type": "insert-volume", "insert": 2}}));
+        run(&mut s, "mixer.copyEffect", json!({"insert": 2, "slot": 0}));
+        run(&mut s, "mixer.pasteEffect", json!({"insert": 2, "slot": 1}));
+        assert_eq!(s.project.mixer[2].effects[1].link, Some(Target::InsertVolume { insert: 2 }));
     }
 
     #[test]
@@ -1776,5 +1853,31 @@ mod tests {
         mixer[2].sends = vec![Send { to: 1, level: 1.0, ..Send::default() }];
         send(&mut s, 3, 1, 1.0).unwrap();
         assert!(send(&mut s, 2, 3, 1.0).is_err());
+    }
+
+    #[test]
+    fn a_slot_that_is_no_index_names_no_effect() {
+        let mut s = Session::default();
+        for kind in ["reverb", "delay"] {
+            s.execute("mixer.addEffect", &json!({"insert": 1, "kind": kind})).unwrap();
+        }
+        s.execute("mixer.copyEffect", &json!({"insert": 1, "slot": 1})).unwrap();
+        let before = s.project.clone();
+        for slot in [json!(-1), json!(-0.5), json!(0.9), json!("0")] {
+            for (id, p) in [
+                ("mixer.removeEffect", json!({"insert": 1, "slot": slot})),
+                ("mixer.effect", json!({"insert": 1, "slot": slot, "mix": 0.2})),
+                ("mixer.moveEffect", json!({"insert": 1, "slot": slot, "to": 1})),
+                ("mixer.replaceEffect", json!({"insert": 1, "slot": slot, "kind": "chorus"})),
+                ("mixer.pasteEffect", json!({"insert": 1, "slot": slot})),
+                ("mixer.copyEffect", json!({"insert": 1, "slot": slot})),
+            ] {
+                assert!(s.execute(id, &p).is_err(), "{id} {p}");
+            }
+        }
+        assert_eq!(s.project, before, "the first effect was taken for a slot that names none");
+        // A whole number written with a fraction part is still that slot.
+        s.execute("mixer.removeEffect", &json!({"insert": 1, "slot": 1.0})).unwrap();
+        assert_eq!(s.project.mixer[1].effects.len(), 1);
     }
 }
