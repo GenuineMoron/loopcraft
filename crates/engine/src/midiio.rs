@@ -1555,6 +1555,14 @@ fn place(project: &mut Project, (parts, feeds): (Vec<Part>, &Feeds), file: &Sour
         if smf.tempos.iter().any(|t| !(f64::from(TEMPO_RANGE.0)..=f64::from(TEMPO_RANGE.1)).contains(&t.bpm)) {
             r.warn(format!("a tempo outside {} to {} BPM was brought into that range", TEMPO_RANGE.0, TEMPO_RANGE.1));
         }
+        // Of tempos at the same tick the file plays the last.
+        map.dedup_by(|later, earlier| {
+            let same = later.0 == earlier.0;
+            if same {
+                *earlier = *later;
+            }
+            same
+        });
         if map.first().is_none_or(|(tick, _)| *tick > 0) {
             map.insert(0, (0, 120.0));
         }
