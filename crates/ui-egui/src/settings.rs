@@ -359,8 +359,11 @@ fn connected(app: &mut LoopcraftApp, ui: &mut Ui) {
     use craft::ui::contract::LeastWidth;
     use craft::ui::dialog::Dialog;
     use craft::ui::display::Elide;
+    use craft::ui::fonts::FontRef;
     use craft::ui::notices::Notice;
+    use craft::ui::primitives::DocRun;
     use craft::ui::runtime::focus::Initial;
+    use craft::ui::style::DataColor;
 
     if app.settings.midi.is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(PORT_SCAN_SECS));
@@ -403,11 +406,15 @@ fn connected(app: &mut LoopcraftApp, ui: &mut Ui) {
         })
         .show(ui, |ui, _| {
             Notice::new(Tone::Neutral, title.clone()).announce(Politeness::Polite).automation_key("settings.midi.connected").show(ui);
-            let text = Text::new(message.clone()).sizing(Sizing::FillWidth);
             if !full && error.is_some() {
-                text.elide(Elide::End).tooltip(message.clone()).show(ui);
+                // Keep the host's full diagnostic in the text layout and tooltip. A document
+                // run lets the typesetter elide the line to the available width above the actions.
+                let env = Env::of(ui);
+                let ink = StyleCx::of_env(ui.ctx(), &env).color(env.tokens.color.text.normal);
+                let diagnostic = DocRun::new(message.as_str(), FontRef::proportional(), env.tokens.typography.body.size, DataColor::new(ink.egui()));
+                Text::spans(&[diagnostic]).sizing(Sizing::FillWidth).elide(Elide::End).tooltip(message.clone()).show(ui);
             } else {
-                text.show(ui);
+                Text::new(message.clone()).sizing(Sizing::FillWidth).show(ui);
             }
         });
     if dismiss.get() || !open {
