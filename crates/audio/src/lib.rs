@@ -263,8 +263,8 @@ struct Later {
     channel: u32,
     /// The performance lane of its stretch ([`Gate::lane`]).
     lane: usize,
-    /// A launch delayed past this stretch waits for a possible lane switch.
-    wait_for_lane: bool,
+    /// A delayed start waits for the tempo or lane switch at its frame.
+    defer: bool,
     /// The ticks of it before the clip it plays in starts ([`Renderer::play_written`]).
     into: f64,
     /// Arrangement clip and local onset (including swing and channel offset).
@@ -1542,7 +1542,7 @@ impl Renderer {
     /// waiting for its time. `played` is the key a player holds for it.
     /// shortcut: the waiting voices keep their frame through a tempo change; schedule them in
     /// ticks if arpeggios drift audibly under tempo automation.
-    fn play_events(&mut self, channels: &[Channel], seed: u32, at: usize, tps: f64, played: Option<(u32, u8)>, wait_for_lane: bool) {
+    fn play_events(&mut self, channels: &[Channel], seed: u32, at: usize, tps: f64, played: Option<(u32, u8)>, defer: bool) {
         let mut events = std::mem::take(&mut self.events);
         // In the order they sound, so each finds the notes before it.
         events.sort_unstable_by(|a, b| a.at.total_cmp(&b.at));
@@ -1555,7 +1555,7 @@ impl Renderer {
             let frame = start + (e.at / tps) as u64;
             // What a voice draws at random it draws from the note it comes from, and where in that it is.
             let (gate, seed) = (e.len / tps, seed.wrapping_add(e.at as u32));
-            match channels.get(e.channel).filter(|ch| wait_for_lane || waits(ch)) {
+            match channels.get(e.channel).filter(|ch| defer || waits(ch)) {
                 Some(ch) if frame >= now => {
                     let next = Waiting { frame, order: self.made, channel: ch.id, event: *e, tps, played, seed, lane: self.note_lane };
                     self.made += 1;
@@ -1630,7 +1630,7 @@ impl Renderer {
             }
         });
         self.chord = chord;
-        self.play_events(channels, note.seed, written.at, tps, None, written.wait_for_lane);
+        self.play_events(channels, note.seed, written.at, tps, None, written.defer);
     }
 
     /// Whether something sounds, or starts within the next `frames` ([`Waiting`]): a render's
@@ -1965,6 +1965,9 @@ impl Renderer {
         let swing = f64::from(project.swing.clamp(0.0, 1.0)) * f64::from(loopcraft_project::STEP) / 3.0;
         let ms = tps * f64::from(self.sample_rate) / 1000.0;
         let window = self.loop_region();
+        let tempos = self.tempos.clone();
+        let changing = self.mode == PlayMode::Song && !tempos.0.is_empty();
+        let (seeked, speed) = (self.seeked, f64::from(self.speed()));
         let mut found = 0u32;
         for &(pattern, a, b, shift, lane, resume, clip, offset, pass_end) in &spans {
             // Its notes ring as long as they are written, as in the arrangement; what an Envelope
@@ -1975,33 +1978,68 @@ impl Renderer {
             let ending = last || pass_end;
             for (&id, notes) in &pat.notes {
                 let Some((ch, live)) = channel_index(id).and_then(|ch| Some((ch, channels.get(ch)?))) else { continue };
-                let swung = |n: &loopcraft_project::Note| channel::start(live, n.start, swing, ms);
+                // A tempo change can move a delay measured afresh in every block behind
+                // the playhead, or ahead of it a second time. Take it once at the swung
+                // start and leave the wait in frames, independent of the next block's tempo.
+                let delay_ms = f64::from(live.settings.offset());
+                let timed = changing && delay_ms > 0.0;
+                let base = |n: &loopcraft_project::Note| channel::start(live, n.start, swing, if timed { 0.0 } else { ms });
+                let elapsed_ms = |start: f64, end: f64| (tempos.secs(&project, end) - tempos.secs(&project, start)) * 1000.0 / speed;
+                let onset = |n: &loopcraft_project::Note| {
+                    let at = base(n);
+                    if !timed {
+                        at
+                    } else if at < a && at + shift >= 0.0 {
+                        // A seek or right-hand slice can land part way through the wait.
+                        a + (delay_ms - elapsed_ms(at + shift, a + shift)) * ms
+                    } else {
+                        at + delay_ms * ms
+                    }
+                };
                 // Every block looks at every note of the patterns under the playhead, and nearly all
                 // of them start nowhere near it: those are told by their written start alone.
-                let near = channel::near(live, a, b, swing, ms);
+                // A seek may look back into a faster passage.
+                let fastest = f64::from(sane_tempo(f32::MAX)) * f64::from(PPQ) / 60_000.0;
+                let near = channel::near(live, a, b, swing, if timed && seeked { fastest } else { ms });
                 // Normally wait for the block of the actual onset. At the end queue what
                 // spills over too, once, from the piece that owns the written start.
                 let due = |n: &loopcraft_project::Note| {
                     if !near.contains(&n.start) || n.muted {
                         return false;
                     }
-                    let at = swung(n);
+                    let at = base(n);
                     let tick = channel::placement_tick(n.start, at);
+                    if timed && at < a {
+                        return seeked && tick >= offset && onset(n) >= a;
+                    }
                     tick >= offset && at >= a && (at < b || ending && tick < b)
                 };
                 // Where its clip starts inside a note, the note plays the ticks it has left from there.
-                let into = |n: &loopcraft_project::Note| (a - swung(n)).max(0.0);
                 let mut longest = f64::from(live.settings.gate());
                 if resume && !live.settings.layer.is_empty() {
                     channel::layers(channels, ch, |_, layer| longest = longest.max(f64::from(layer.settings.gate())));
                 }
                 let cut = |n: &loopcraft_project::Note| {
-                    resume && !n.muted && !n.slide && (swung(n) < a || f64::from(n.start) < offset) && f64::from(n.len.max(1)) * longest > into(n)
+                    if !resume || n.muted || n.slide || (f64::from(n.start) >= offset && base(n) >= a) {
+                        return false;
+                    }
+                    // Avoid looking up the clock for notes too far back to reach the cut.
+                    let gate = f64::from(n.len.max(1)) * longest;
+                    (!timed || base(n) + delay_ms * fastest + gate > a) && gate > (a - onset(n)).max(0.0)
                 };
                 // A short loop or export inside a placement owns neither a note written
                 // before the range nor its delayed start beyond the other end.
                 let plays = |n: &loopcraft_project::Note| {
-                    (due(n) || cut(n)) && window.is_none_or(|(from, to)| f64::from(n.start) + shift >= from || swung(n) + shift < to)
+                    (due(n) || cut(n))
+                        && window.is_none_or(|(from, to)| {
+                            if f64::from(n.start) + shift >= from {
+                                true
+                            } else if timed && base(n) + shift >= 0.0 {
+                                elapsed_ms(base(n) + shift, to) > delay_ms
+                            } else {
+                                onset(n) + shift < to
+                            }
+                        })
                 };
                 if !notes.iter().any(plays) || !project.channel_audible(ch) {
                     continue;
@@ -2014,8 +2052,8 @@ impl Renderer {
                         self.live_strikes.swap_remove(at);
                         continue;
                     }
-                    let into = into(n);
-                    let onset = swung(n);
+                    let onset = onset(n);
+                    let into = (a - onset).max(0.0);
                     let at = delay(onset + into + shift);
                     if n.slide {
                         let (len, fine) = (f64::from(n.len.max(1)), n.fine.clamp(-100.0, 100.0) / 100.0);
@@ -2030,8 +2068,7 @@ impl Renderer {
                         index: index as u32,
                         channel: ch as u32,
                         lane,
-                        // A lane switch cancels pending starts. A natural end leaves them to ring.
-                        wait_for_lane: lane != 0 && onset >= b,
+                        defer: (lane != 0 || timed) && onset >= b,
                         into,
                         clip: clip.map(|i| (i, onset)),
                     };

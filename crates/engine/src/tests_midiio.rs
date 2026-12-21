@@ -1905,6 +1905,43 @@ fn a_delayed_hit_keeps_its_milliseconds_across_a_tempo_change_in_the_file() {
 }
 
 #[test]
+fn a_delay_inside_a_clip_fires_once_across_a_tempo_step_in_either_direction() {
+    // At 8192 Hz a bar at either tempo ends on an offline block boundary.
+    let mut bank = loopcraft_audio::SampleBank::new();
+    bank.insert("pulse".into(), Arc::new(loopcraft_dsp::AudioBuffer { sample_rate: 8192, channels: vec![vec![0.5; 64]] }));
+    let bank = Arc::new(bank);
+    for (before, after) in [(240.0, 120.0), (120.0, 240.0)] {
+        let mut p = Project { tempo: before, ..Project::default() };
+        let mut sampler = Plugin::new(PluginKind::Sampler);
+        sampler.sample = "pulse".into();
+        p.channels[0].plugin = sampler;
+        assert!(p.channels[0].settings.set("offset", 60.0));
+        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: 370, len: 12, key: 60, ..Note::default() }]);
+        let value = (after - TEMPO_RANGE.0) / (TEMPO_RANGE.1 - TEMPO_RANGE.0);
+        p.automation.push(AutomationClip { target: Target::Tempo, points: vec![AutoPoint::at(0, value)], ..AutomationClip::default() });
+        p.clips = vec![clip(0, 0, 388, ClipSource::Pattern { index: 0 }), clip(1, 384, 384, ClipSource::Automation { index: 0 })];
+
+        let smf = file_of(&p, 0, true, None, false, true, &mut Report::default());
+        let seconds = clock(&smf);
+        let at = seconds(smf.tracks[0].notes[0].start);
+        assert!((at - seconds(370) - 0.060).abs() < 0.003);
+        let p = Arc::new(p);
+        for (from, to) in [(0, 768), (384, 768), (384, 388)] {
+            let (out, _) = loopcraft_audio::render_span(p.clone(), bank.clone(), 8192, loopcraft_audio::PlayMode::Song, Some((from, to)), 0.5);
+            let pulse = &out.channels[0];
+            let heard = |s: &f32| s.abs() > 1e-4;
+            if !(seconds(from)..seconds(to)).contains(&at) {
+                assert!(!pulse.iter().any(heard), "neither the note nor its onset is in this range");
+            } else {
+                let first = pulse.iter().position(heard).expect("missing delayed hit");
+                assert!((seconds(from) + first as f64 / 8192.0 - at).abs() < 0.003, "{before} to {after}, from {from}");
+                assert!(pulse.iter().rposition(heard).unwrap() - first < 80, "only one short pulse");
+            }
+        }
+    }
+}
+
+#[test]
 fn an_as_heard_song_keeps_late_notes_once_past_their_clip() {
     let mut p = Project { tempo: 140.0, ..Project::default() };
     assert!(p.channels[2].settings.set("offset", 60.0));
