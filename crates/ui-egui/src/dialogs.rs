@@ -87,7 +87,7 @@ impl FileDialog {
         let save = |purpose: &str, kind: &str, extension: &str, name: String| PickRequest::save(purpose).filter(kind, &[extension]).file_name(name);
         let open = |purpose: &str, kind: &str, extensions: &[&str]| PickRequest::open(purpose).filter(kind, extensions);
         match self {
-            FileDialog::Open => open("document", "LoopCraft project", &[PROJECT_EXTENSION]),
+            FileDialog::Open => open("document", "LoopCraft project or package", &[PROJECT_EXTENSION, "zip"]),
             FileDialog::Save => save("document", "LoopCraft project", PROJECT_EXTENSION, format!("untitled.{PROJECT_EXTENSION}")),
             FileDialog::ExportWav => save("export", "WAV audio", "wav", "song.wav".into()),
             FileDialog::ImportAudio => open("audio", "Audio", loopcraft_audiofile::EXTENSIONS).filter("SoundFont", &["sf2"]),
@@ -297,7 +297,7 @@ pub(crate) fn dropped_files(app: &mut LoopcraftApp, files: Vec<craft::ui::contra
             continue;
         }
         if path.extension().and_then(|e| e.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
-            app.exec("file.openZip", json!({"path": text}));
+            app.invoke_with("file.openZip", json!({"path": text}));
         } else {
             crate::payload::open_file(app, &text, loopcraft_engine::library::kind_of(&path));
         }

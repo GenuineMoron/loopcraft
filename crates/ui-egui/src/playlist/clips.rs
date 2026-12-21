@@ -757,7 +757,7 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip:
         action = Some(("playlist.sliceClip", json!({"clip": clip, "tick": cut})));
     }
     if item(ui, "quantize", "Quantize start times", true) {
-        action = Some(("playlist.quantizeClips", json!({"clips":group,"zoom":app.playlist.px_per_tick()})));
+        action = Some((super::QUANTIZE, json!({"clips":group,"zoom":app.playlist.px_per_tick()})));
     }
     if let ClipSource::Pattern { index } = c.source
         && c.audio.frozen == 0

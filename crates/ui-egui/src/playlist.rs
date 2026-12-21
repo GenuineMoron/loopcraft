@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use craft::behavior::geometry::SnapSuspend;
 use craft::behavior::{ColumnWidth, DisplayOrder, GestureId, ScrollPos};
-use craft::keymap::Mods;
+use craft::keymap::{Chord, Keymap, Mods};
 use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::stack::{LANE, TrackSizes, Tracks};
 use craft::timeline::ui::{
@@ -32,6 +32,7 @@ use craft::ui::menu::{Menu, MenuRow, menu_rows};
 use craft::ui::runtime::commands::{CommandScope, CommandState, EditCommands};
 use craft::ui::runtime::derived::derived;
 use craft::ui::runtime::env::{Env, with_env};
+use craft::ui::runtime::{focus, keys};
 use craft::ui::style::{ScrollBarKind, StyleCx};
 use egui::{Pos2, Rect, Response, Ui, Vec2};
 use loopcraft_engine::views::Snap;
@@ -99,6 +100,9 @@ impl StepStroke {
 /// the focus is inside it.
 pub(crate) const SCOPE: CommandScope = CommandScope::new("playlist");
 
+/// Quantize has an engine binding, but only the playlist can supply its clip selection and zoom.
+pub(crate) const QUANTIZE: &str = "playlist.quantizeClips";
+
 /// Reserve both the colour strip and an inset beside the four controls (Lock,
 /// More, Arm and Mute), even before the first track is locked.
 const HEADER_CONTROLS: f32 = 4.5;
@@ -136,7 +140,7 @@ const TIME_MENU: [(&str, &str); 13] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "playlist", scope = "playlist")]
 enum PlaylistCommand {
-    #[command(label = "Quantize start times", default = "Shift+Q")]
+    #[command(id = "playlist.quantizeClips", label = "Quantize start times")]
     QuantizeSelected,
     #[command(label = "Select clip span", default = "Cmd+Enter")]
     SelectSpan,
@@ -319,6 +323,9 @@ pub(crate) struct View {
     placed: Option<crate::gesture::Placement<(usize, u32)>>,
     gesture: u64,
     focus_selection: bool,
+    /// The track stack and visible clip lanes for the next frame's input.
+    quantize_grid: Option<(egui::Id, egui::LayerId, Rect)>,
+    quantize_key: Option<(egui::Id, Chord)>,
     span: (u32, u32),
     /// The time axis, bound to the timeline and its overview.
     pub view: TimeView,
@@ -367,6 +374,8 @@ impl Default for View {
             placed: None,
             gesture: 0,
             focus_selection: false,
+            quantize_grid: None,
+            quantize_key: None,
             span: (0, 0),
             cursor: (Tick::ZERO, TrackId(0)),
             track_scroll: ScrollPos::default(),
@@ -388,6 +397,23 @@ impl Default for View {
 }
 
 impl View {
+    /// Claim the selected clips' key before pane navigation (e.g. F6) and cursor moves.
+    /// Craft routes both native and automated presses to the same owner. The claim and
+    /// the grid lapse each frame, including when another tab hides the playlist.
+    pub(super) fn capture_quantize(&mut self, ctx: &egui::Context, keymap: &Keymap) {
+        self.quantize_key = None;
+        let Some((id, layer, grid)) = self.quantize_grid.take() else { return };
+        if self.selected.is_empty() || ctx.text_edit_focused() || widgets::menu_or_modal_open(ctx) {
+            return;
+        }
+        let Some(chord) = keymap.shown_chord(&PlaylistCommand::QuantizeSelected.into()) else { return };
+        if !focus::is_focused(ctx, id) && (!ctx.rect_contains_pointer(layer, grid) || keys::focus_holds(ctx, chord)) {
+            return;
+        }
+        keys::capture(ctx, id, chord);
+        self.quantize_key = Some((id, chord));
+    }
+
     /// Keep the painted and spoken cursor on the track a grid command will use. After a fold
     /// or deletion, take the next track in sight, or the nearest above if there is none below.
     fn visible_cursor_track(&mut self, project: &Project) -> Option<usize> {
@@ -891,6 +917,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     });
     let hovered = stack_out.as_ref().and_then(|out| out.hovered).filter(|key| TrackGroup::find(&groups, *key).is_none()).map(|track| track.0 as usize);
     let stack_response = stack_out.as_ref().map(|out| out.response.clone());
+    app.playlist.quantize_grid = grid.zip(stack_response.as_ref()).map(|(rect, stack)| (stack.id, stack.layer_id, rect.intersect(ui.clip_rect())));
+    if let Some((id, chord)) = app.playlist.quantize_key
+        && keys::take_claimed(ui.ctx(), id, chord)
+    {
+        fired.push(Fired::Own(PlaylistCommand::QuantizeSelected));
+    }
     if let Some(out) = stack_out {
         let handled = pointers::apply(app, ui, &project, &rows, &out);
         lane_events(app, &project, &groups, &rows, out, stretch_min, handled);
@@ -1086,8 +1118,8 @@ fn run(app: &mut LoopcraftApp, project: &Project, command: Fired, hovered: Optio
             let (start, end) = app.playlist.span;
             app.exec("playlist.selectSpan", json!({"clips":group,"start":start,"end":end,"inSight":true}));
         }
-        Fired::Own(PlaylistCommand::QuantizeSelected) => {
-            app.clip_command("playlist.quantizeClips", json!({"clips":group,"zoom":app.playlist.px_per_tick()}));
+        Fired::Own(PlaylistCommand::QuantizeSelected) if !group.is_empty() => {
+            app.clip_command(QUANTIZE, json!({"clips":group,"zoom":app.playlist.px_per_tick()}));
         }
         Fired::Own(PlaylistCommand::DuplicateSelected) if !group.is_empty() => {
             drop(app.clip_command("playlist.duplicateClips", json!({"clips": group, "inSight": true})));
@@ -1711,6 +1743,104 @@ mod tests {
         rig.click_at(point, json!({"button": "secondary", "alt": true}));
         rig.click("playlist.menu.quantize");
         assert_eq!(rig.app().session.project.clips[0].start, 12);
+    }
+
+    #[test]
+    fn quantize_follows_its_bound_key_on_the_focused_grid_and_under_the_pointer() {
+        use egui::Key;
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(0, 22), (1, 50)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        rig.run("options.shortcut", json!({"command": QUANTIZE, "shortcut": "Q"}));
+        rig.send("ui.focus", json!({"id": "playlist.tracks"}));
+        rig.frames(3);
+        rig.send("ui.move", json!({"x": 1.0, "y": 1.0}));
+        assert_eq!(rig.focused().as_deref(), Some("playlist.tracks"));
+        assert!(!rig.rect("playlist.grid").contains(rig.h.ctx.pointer_hover_pos().unwrap()));
+        let chord = |rig: &mut Rig, modifiers, key| {
+            rig.h.key_press_modifiers(modifiers, key);
+            rig.frames(8);
+        };
+        let starts = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
+        for key in [Key::ArrowRight, Key::ArrowRight, Key::ArrowDown] {
+            chord(&mut rig, Modifiers::SHIFT, key);
+        }
+        assert_eq!(rig.app().playlist.selected, [0, 1]);
+        chord(&mut rig, Modifiers::SHIFT, Key::Q);
+        assert_eq!(starts(&rig), [22, 50], "Shift+Q is no longer quantize's");
+        for (binding, modifiers, key) in [("Q", Modifiers::NONE, Key::Q), ("Alt+Right", Modifiers::ALT, Key::ArrowRight), ("F6", Modifiers::NONE, Key::F6)] {
+            rig.run("options.shortcut", json!({"command": QUANTIZE, "shortcut": binding}));
+            chord(&mut rig, modifiers, key);
+            assert_eq!(starts(&rig), [24, 48], "{binding} on the focused grid");
+            rig.run("edit.undo", json!({}));
+            rig.h.state_mut().playlist.selected = vec![0, 1];
+        }
+        // Under the pointer too, and the default comes back with a reset.
+        rig.send("ui.focus", json!({"id": "transport.play"}));
+        let over = rig.rect("playlist.grid").center();
+        rig.send("ui.move", json!({"x": over.x, "y": over.y}));
+        assert_eq!(rig.focused().as_deref(), Some("transport.play"));
+        assert!(rig.rect("playlist.grid").contains(rig.h.ctx.pointer_hover_pos().unwrap()));
+        rig.key("F6");
+        assert_eq!(starts(&rig), [24, 48]);
+        rig.run("edit.undo", json!({}));
+        rig.run("options.resetShortcuts", json!({}));
+        rig.h.state_mut().playlist.selected = vec![0, 1];
+        rig.send("ui.key", json!({"key": "Q", "shift": true}));
+        assert_eq!(starts(&rig), [24, 48]);
+    }
+
+    #[test]
+    fn quantize_and_the_grid_commands_take_a_key_from_each_other() {
+        use egui::Key;
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(0, 22), (1, 50)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        let later = "playlist.cursorLater";
+        let moved = rig.h.state_mut().session.execute("options.shortcut", &json!({"command": QUANTIZE, "shortcut": "Alt+Right"})).unwrap();
+        assert_eq!(moved["unbound"], json!(["marker.next", later]), "the global Alt+Right too, as before");
+        assert_eq!((prefs::shortcut_of(QUANTIZE).as_str(), prefs::shortcut_of(later).as_str()), ("Alt+Right", ""));
+        let back = rig.h.state_mut().session.execute("options.shortcut", &json!({"command": later, "shortcut": "Alt+Right"})).unwrap();
+        assert_eq!(back["unbound"], json!([QUANTIZE]));
+        assert_eq!((prefs::shortcut_of(QUANTIZE).as_str(), prefs::shortcut_of(later).as_str()), ("", "Alt+Right"));
+        rig.send("ui.focus", json!({"id": "playlist.tracks"}));
+        rig.frames(3);
+        rig.h.state_mut().playlist.selected = vec![0, 1];
+        rig.h.key_press_modifiers(Modifiers::ALT, Key::ArrowRight);
+        rig.frames(8);
+        let starts: Vec<_> = rig.app().session.project.clips.iter().map(|c| c.start).collect();
+        assert_eq!(starts, [46, 74], "Alt+Right moves the clips a step, not onto the grid");
+    }
+
+    #[test]
+    fn quantize_cannot_take_the_keys_that_move_focus_off_the_grid() {
+        use egui::Key;
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(0, 22), (1, 50)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        rig.run("options.shortcut", json!({"command": QUANTIZE, "shortcut": "Q"}));
+        for keys in ["Tab", "Shift+Tab", "Escape"] {
+            let refused = rig.h.state_mut().session.execute("options.shortcut", &json!({"command": QUANTIZE, "shortcut": keys}));
+            assert!(refused.is_err_and(|e| e.to_string().contains("cannot run a grid command")), "{keys}");
+            assert_eq!(prefs::shortcut_of(QUANTIZE), "Q", "{keys} leaves the binding as it was");
+        }
+        rig.run("options.set", json!({"shortcuts": {(QUANTIZE): "Tab"}}));
+        assert_eq!(prefs::shortcut_of(QUANTIZE), "", "the settings API cannot bind Tab either");
+        rig.send("ui.focus", json!({"id": "playlist.tracks"}));
+        rig.frames(3);
+        rig.h.state_mut().playlist.selected = vec![0, 1];
+        assert_eq!(rig.focused().as_deref(), Some("playlist.tracks"));
+        rig.h.key_press_modifiers(Modifiers::NONE, Key::Tab);
+        rig.frames(8);
+        assert_ne!(rig.focused().as_deref(), Some("playlist.tracks"), "Tab still moves focus on");
+        let starts: Vec<_> = rig.app().session.project.clips.iter().map(|c| c.start).collect();
+        assert_eq!(starts, [22, 50]);
     }
 
     #[test]

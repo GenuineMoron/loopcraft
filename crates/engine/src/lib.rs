@@ -398,6 +398,8 @@ pub struct Session {
     pub(crate) steps: Vec<loopcraft_project::Note>,
     /// Clips cut or copied in the playlist.
     pub(crate) clips: arrange::Clipboard,
+    /// The jumps that follow the marker held in the `marker.set` drag going on.
+    pub(crate) marker_drag: Option<arrange::MarkerDrag>,
     /// The effect slot copied in the mixer.
     effect_clip: Option<routing::CopiedEffect>,
     /// The commands that ran last, oldest first (Options ▸ Debugging log).
@@ -471,6 +473,7 @@ impl Session {
             clipboard: Vec::new(),
             steps: Vec::new(),
             clips: arrange::Clipboard::default(),
+            marker_drag: None,
             effect_clip: None,
             log: std::collections::VecDeque::new(),
             scripts: scripts::Console::default(),

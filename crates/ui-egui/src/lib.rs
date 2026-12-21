@@ -303,13 +303,13 @@ fn binding_of(text: &str, platform: Platform) -> Option<Binding> {
 const PIANO_ROLL: &str = "pianoRoll";
 
 /// Where the engine command `id` fires: the piano grid's commands (`gridkeys`) only in the piano
-/// roll and the playlist grid's (`Command::scope` [`loopcraft_engine::PLAYLIST_GRID`]) only in the
+/// roll and the playlist grid's (including Quantize clips) only in the
 /// playlist, each of which runs them at its cursor, so their keys are free everywhere else; the
 /// rest anywhere.
 fn scope_of(id: &str) -> Scope {
     let panel = if loopcraft_engine::gridkeys::on_grid(id) {
         Some(PIANO_ROLL)
-    } else if COMMANDS.iter().any(|c| c.id == id && c.scope == loopcraft_engine::PLAYLIST_GRID) {
+    } else if COMMANDS.iter().any(|c| c.id == id && prefs::on_playlist(c)) {
         Some(playlist::SCOPE.name())
     } else {
         None
@@ -320,7 +320,7 @@ fn scope_of(id: &str) -> Scope {
 /// Whether the engine command `id` belongs to a panel's grid, which runs it at its cursor: its
 /// shortcut fires there, never as a plain command ([`LoopcraftApp::run_fired`]).
 fn on_a_grid(id: &str) -> bool {
-    loopcraft_engine::gridkeys::on_grid(id) || COMMANDS.iter().any(|c| c.id == id && !c.scope.is_empty())
+    loopcraft_engine::gridkeys::on_grid(id) || COMMANDS.iter().any(|c| c.id == id && (prefs::on_playlist(c) || !c.scope.is_empty()))
 }
 
 /// An engine command as the keymap knows it: in its scope, under its menu path, bound to its own
@@ -795,6 +795,7 @@ impl LoopcraftApp {
             }
             FrameInput::new(theme::root_env(&prefs, RootEnv::new())).commands(commands).host(self.host.clone())
         });
+        self.playlist.capture_quantize(ctx, &self.keymap);
         // Pace native batches before egui receives them. The framework already schedules
         // synthetic control-channel gestures across frames through the window host.
         raw.events = self.pace_input(std::mem::take(&mut raw.events));
@@ -1149,7 +1150,7 @@ impl LoopcraftApp {
         let confirmed = self.pending.take_confirmed();
         // Anything that throws the open project away asks first when there is unsaved work.
         // (Every demo song and starter template has a command of its own under these two ids.)
-        let discards = matches!(id, "file.new" | "file.open" | "file.revert" | "file.exit" | "file.recent" | "file.restoreBackup")
+        let discards = matches!(id, "file.new" | "file.open" | "file.openZip" | "file.revert" | "file.exit" | "file.recent" | "file.restoreBackup")
             || id.starts_with("file.newFromTemplate")
             || id.starts_with("file.openDemo")
             || (id == "file.importMidi" && params["mode"] == "newProject");
@@ -3288,6 +3289,85 @@ mod tests {
         let app = rig.app();
         assert!(!rig.has("confirm.dontSave") && app.session.project.tempo == 133.0 && !app.session.dirty, "{}", app.status);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_package_opens_by_ctrl_o_and_every_way_in_asks_about_unsaved_work_first() {
+        use crate::tests_journeys::{answer, chord, listen, project, rms, start, write_tone};
+        let (mut rig, dir) = start("open package", |_| {});
+        // A package of a beat on a sample whose file is gone since.
+        let tone = dir.join("tone.wav");
+        write_tone(&tone, 0.5);
+        rig.run("channel.add", json!({"kind": "sampler", "sample": tone.to_str().unwrap()}));
+        rig.run("channel.step", json!({"step": 0}));
+        let package = dir.join("song.zip");
+        rig.run("file.exportZip", json!({"path": package.to_str().unwrap()}));
+        let packed = std::fs::read(&package).unwrap();
+        std::fs::remove_file(&tone).unwrap();
+        let unpacked = dir.join("song_unpacked");
+        // The open project has work that is not saved.
+        rig.run("transport.tempo", json!({"bpm": 133}));
+        let (before, history) = (project(&rig), rig.app().session.history().0);
+        let kept = |rig: &rig::Rig, way: &str| {
+            let app = rig.app();
+            assert!(project(rig) == before && app.session.history().0 == history && app.session.dirty, "{way}: {}", app.status);
+            assert!(!unpacked.exists() && !rig.has("confirm.cancel"), "{way}: nothing is unpacked");
+        };
+
+        // Cancelled by every way in: Ctrl+O, the menu's own item and a drop on the window.
+        chord(&mut rig, "ctrl", "O");
+        rig.click("confirm.cancel");
+        kept(&rig, "Ctrl+O");
+        rig.click("menu.file");
+        rig.click("menu.file.openZip");
+        rig.click("confirm.cancel");
+        kept(&rig, "File > Open zipped loop package");
+        let at = rig.rect("transport.position").center();
+        rig.send("ui.drop", json!({"paths": [package], "x": at.x, "y": at.y}));
+        rig.click("confirm.cancel");
+        kept(&rig, "drop");
+        assert!(rig.files().requests().is_empty(), "an unsaved question precedes any file chooser");
+
+        // A zip without a project is reported, and the open project stays.
+        let empty = dir.join("empty.zip");
+        std::fs::write(&empty, [&b"PK\x05\x06"[..], &[0; 18]].concat()).unwrap();
+        answer(&rig, &empty);
+        chord(&mut rig, "ctrl", "O");
+        rig.click("confirm.dontSave");
+        let requests = rig.files().requests();
+        let offers = |ext: &str| requests.last().unwrap().filters.iter().any(|filter| filter.extensions.iter().any(|offered| offered == ext));
+        assert!(offers("zip") && offers(loopcraft_engine::PROJECT_EXTENSION));
+        assert!(rig.app().status.contains("empty.zip"), "{}", rig.app().status);
+        kept(&rig, "a zip without a project");
+
+        // Accepted through Ctrl+O: the packaged sample plays, and the project is untitled.
+        answer(&rig, &package);
+        chord(&mut rig, "ctrl", "O");
+        rig.click("confirm.dontSave");
+        let app = rig.app();
+        assert!(app.session.path.is_none() && !app.session.dirty && app.session.project.tempo != 133.0, "{}", app.status);
+        assert!(app.session.project.channels.iter().any(|c| std::path::Path::new(&c.plugin.sample).starts_with(&unpacked)));
+        rig.click("transport.play");
+        let sound = listen(&mut rig, 0.3);
+        rig.click("transport.stop");
+        assert!(rms(&sound, 0.0, 0.2) > 0.05, "the packaged tone plays");
+        // Save asks where to keep it (the host's dialog), and does not write over the package.
+        answer(&rig, &dir.join("picked 1"));
+        chord(&mut rig, "ctrl", "S");
+        let saved = dir.join("picked 1.loopproj");
+        assert!(saved.is_file() && rig.app().session.path.as_deref() == saved.to_str(), "{}", rig.app().status);
+        assert_eq!(std::fs::read(&package).unwrap(), packed);
+
+        // A confirmed drop already carries the package path, so it needs no chooser.
+        let picks = rig.files().requests().len();
+        rig.run("transport.tempo", json!({"bpm": 133}));
+        let at = rig.rect("transport.position").center();
+        rig.send("ui.drop", json!({"paths": [package], "x": at.x, "y": at.y}));
+        rig.click("confirm.dontSave");
+        let app = rig.app();
+        assert!(app.session.path.is_none() && !app.session.dirty && app.session.project.tempo != 133.0, "{}", app.status);
+        assert_eq!(rig.files().requests().len(), picks);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

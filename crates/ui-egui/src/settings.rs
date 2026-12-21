@@ -1462,8 +1462,7 @@ fn keyboard_page(app: &mut LoopcraftApp, ui: &mut Ui) {
         o.accept = Some(Box::new(|def, binding| {
             let shortcut = shortcut_text(&binding.trigger)?;
             let id = def.command.id.as_str();
-            let playlist_grid = loopcraft_engine::COMMANDS.iter().any(|c| c.id == id && c.scope == loopcraft_engine::PLAYLIST_GRID);
-            if !loopcraft_engine::gridkeys::on_grid(id) && !playlist_grid {
+            if !crate::on_a_grid(id) {
                 return Ok(());
             }
             match loopcraft_engine::gridkeys::reserved(&shortcut) {
