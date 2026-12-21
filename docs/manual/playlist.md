@@ -174,7 +174,7 @@ Chopping and stripping silence are each one undo step, and need a clip that play
 |---|---|
 | White square at each top corner | Drag along the clip to set the fade in and the fade out. <kbd>Alt</kbd>+drag up bends the fade to equal power, down to an S-curve, back level to a straight line |
 | Orange square in the middle | The clip's gain: drag down for quieter, up for louder. The level shows over the handle and in the clip's name; a line across the clip shows a gain that is not 0 dB. Double-click for 0 dB |
-| The clip's end, with <kbd>Shift</kbd> | Stretches the clip: it plays what it played, slower or faster, at the same pitch. Without <kbd>Shift</kbd> the end uncovers more of the sample, as for any clip |
+| Either edge of the clip, with <kbd>Shift</kbd> (or **STR** enabled) | Stretches the clip from the dragged edge, keeping the opposite edge fixed. By default pitch is preserved; enable **Resample** on the clip to link pitch and speed. Without <kbd>Shift</kbd> (and **STR** off) the edge trims or uncovers the sample, as for any clip |
 | Inside the clip, with <kbd>Ctrl</kbd>+<kbd>Alt</kbd> | Slides what the clip plays under it, without moving the clip. It stops where the sample starts and ends |
 
 The fade and gain handles sit in the upper half of the clip: take hold of an edge below them.
@@ -196,10 +196,14 @@ in of the second to the length of the overlap. The two fades show as an X over t
 
 - A clip's **stretch** makes it longer or shorter at the same pitch. The stretched audio is made in
   the background the first time; until it is ready the clip plays unstretched. The quality is the
-  sampler's **Stretch quality** (Tonal or Rhythmic).
-- Shift-dragging the end or choosing **Fit to bars** keeps the part of the sample you hear,
-  including on a transposed clip. When the fit lands at a stretch of 1 on a transposed clip,
-  **Keep length** turns on so the pitch doesn't change the fitted length.
+  sampler's **Stretch quality** (Tonal or Rhythmic). Turn on **Resample** to link pitch and speed
+  alongside any **Transpose** and **Fine** tuning: with no separate tuning it plays the sample
+  directly without time-stretching, and with Transpose or Fine set it combines the tape-speed pitch
+  shift with that tuning while preserving the stretched length.
+- Shift-dragging either edge (or dragging either edge with **STR** on) or choosing **Fit to bars**
+  keeps the part of the sample you hear, including on a transposed clip. When the fit lands at a
+  stretch of 1 on a transposed clip, **Keep length** turns on so the pitch doesn't change the fitted
+  length.
 - A clip's **pitch** on an unstretched clip plays the sample faster or slower, so what the clip
   plays gets shorter or longer. On a stretched clip the pitch changes and the length stays. To
   repitch without changing the length at a stretch of 1, switch on **Keep length** in Pitch and

@@ -30,6 +30,8 @@ pub struct State {
     /// Step drawing: the pencil's drag through an automation clip's curve writes a point on each
     /// grid line it crosses (Shift: holds with jumps) instead of moving the clip.
     pub step_draw: bool,
+    /// Stretch mode: dragging either edge of an audio clip stretches it instead of trimming.
+    pub stretch_mode: bool,
     /// The playlist track that is armed for recording: audio takes go to it.
     /// shortcut: a place, not the track itself: inserting, deleting or moving a track above it
     /// leaves the light where it was. Follow the track if arming is ever kept with the project.
@@ -41,7 +43,7 @@ pub struct State {
 impl State {
     /// What is the user's and not the project's or a window's: it stays when those go.
     pub(crate) fn kept(&self) -> State {
-        State { tool: self.tool, tempo_lane: self.tempo_lane, step_draw: self.step_draw, snap: self.snap, ..State::default() }
+        State { tool: self.tool, tempo_lane: self.tempo_lane, step_draw: self.step_draw, stretch_mode: self.stretch_mode, snap: self.snap, ..State::default() }
     }
 }
 
@@ -287,6 +289,14 @@ pub const COMMANDS: &[Command] = &[
         "",
         "open? (toggles when omitted): the pencil's drag through an automation clip writes a point on each grid line it crosses",
         |s, p| toggle(s, p, |v| &mut v.arrange.step_draw),
+    ),
+    cmd(
+        "playlist.stretchMode",
+        "Stretch mode",
+        "",
+        "",
+        "open? (toggles when omitted): dragging either edge of an audio clip stretches it instead of trimming",
+        |s, p| toggle(s, p, |v| &mut v.arrange.stretch_mode),
     ),
 ];
 

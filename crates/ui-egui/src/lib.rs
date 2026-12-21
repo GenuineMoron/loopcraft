@@ -2603,7 +2603,7 @@ impl LoopcraftApp {
                 "transport.tempo",
                 tempo,
                 Sense::click_and_drag(),
-                "Tempo: drag up or down, right-click to tap it in, play at half speed or automate it",
+                "Tempo: drag or scroll wheel to change (Shift: fine), right-click for presets, half speed, tap tempo or automation",
             );
             widgets::sunken(&p, tempo, 5.0, t::INSET_DARK());
             // Whole beats large, the thousandths small, and a mark that it turns up and down.
@@ -2617,17 +2617,75 @@ impl LoopcraftApp {
                 let x = tempo.right() - 5.0;
                 p.add(egui::Shape::convex_polygon(vec![pos2(x - 2.5, y - tip), pos2(x + 2.5, y - tip), pos2(x, y + tip)], t::TEXT_DIM(), egui::Stroke::NONE));
             }
-            let tools = || {
-                let [automate, link] = mixer::target_items(json!({"type": "tempo"}));
-                [("Tap tempo", "view.tempoTapper", json!({})), ("Half speed", "transport.halfSpeed", json!({})), automate, link]
-            };
-            match mixer::menu(self, &resp, "transport.tempo", tools) {
+            let mut tempo_cmd: Option<(&'static str, Value)> = None;
+            resp.context_menu(|ui| {
+                let menu = "transport.tempo.menu";
+                if widgets::menu_item(self, ui, menu, "tapTempo", "Tap tempo", true) {
+                    tempo_cmd = Some(("view.tempoTapper", json!({})));
+                }
+                let half_label =
+                    if self.session.half_speed_suspended().is_some() { "Half speed (suspended while audio recording is armed)" } else { "Half speed" };
+                let half_row =
+                    widgets::MenuRow::new(half_label).mark(self.session.checked("transport.halfSpeed").map_or(widgets::Mark::None, widgets::Mark::Tick));
+                if widgets::menu_entry(self, ui, menu, "halfSpeed", half_label, half_row, true) {
+                    tempo_cmd = Some(("transport.halfSpeed", json!({})));
+                }
+                for (label, command, params) in mixer::target_items(json!({"type": "tempo"})) {
+                    if widgets::menu_item(self, ui, menu, &widgets::menu_id(label), label, true) {
+                        tempo_cmd = Some((command, params));
+                    }
+                }
+                ui.separator();
+                let presets = widgets::sub_menu(ui, "Presets", |ui| {
+                    for bpm in [70, 80, 90, 100, 110, 120, 128, 130, 140, 150, 160, 170, 174, 180, 190, 200, 210, 220] {
+                        let label = format!("{bpm} BPM");
+                        if widgets::menu_item(self, ui, menu, &format!("preset.{bpm}"), &label, true) {
+                            tempo_cmd = Some(("transport.tempo", json!({"bpm": bpm})));
+                        }
+                    }
+                });
+                widgets::submenu(self, ui, "transport.tempo.menu.sub.presets", "Presets", &presets);
+                if widgets::menu_item(self, ui, menu, "halve", "Halve tempo", true) {
+                    tempo_cmd = Some(("transport.tempo", json!({"bpm": (project.tempo * 0.5).clamp(10.0, 522.0)})));
+                }
+                if widgets::menu_item(self, ui, menu, "double", "Double tempo", true) {
+                    tempo_cmd = Some(("transport.tempo", json!({"bpm": (project.tempo * 2.0).clamp(10.0, 522.0)})));
+                }
+            });
+            match tempo_cmd {
                 // The tap is timed by `invoke`.
                 Some(("view.tempoTapper", _)) => self.invoke("view.tempoTapper"),
                 Some((command, params)) => drop(self.exec(command, params)),
                 None => {}
             }
             widgets::access(self, ui, resp.id, |node| focus::slider(node, (project.tempo - 10.0) / 512.0, Some(format!("{:.3} BPM", project.tempo))));
+            // Mouse wheel adjusts BPM by 1 per line notch (0.1 with Shift, reading x when egui maps Shift-scroll horizontally).
+            if resp.hovered() {
+                let line = ui.ctx().options(|o| o.input_options.line_scroll_speed).max(1.0);
+                let notches: Vec<f32> = ui.input(|i| {
+                    i.events
+                        .iter()
+                        .filter_map(|ev| match ev {
+                            egui::Event::MouseWheel { unit, delta, modifiers, .. } => {
+                                let shift = modifiers.shift;
+                                let d = if shift && delta.y == 0.0 { delta.x } else { delta.y };
+                                let turns = match unit {
+                                    egui::MouseWheelUnit::Line => d,
+                                    egui::MouseWheelUnit::Point => d / line,
+                                    egui::MouseWheelUnit::Page => d * 3.0,
+                                };
+                                (turns != 0.0).then_some(turns * if shift { 0.1 } else { 1.0 })
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                });
+                let mut bpm = project.tempo;
+                for delta in notches {
+                    bpm = (bpm + delta).clamp(10.0, 522.0);
+                    self.exec("transport.tempo", json!({"bpm": bpm}));
+                }
+            }
             // An arrow key is a beat a minute.
             let nudged = self.focus.nudge(ui, &resp).and_then(focus::Nudge::pixels);
             if let Some(d) = widgets::drag_amount(ui, &resp, 1.0).or(nudged) {
@@ -3780,6 +3838,46 @@ mod tests {
             let room = well.with_max_x(well.right() - TEMPO_ARROWS);
             assert!(room.contains_rect(a.union(b)), "{tempo}: {:?} is not inside {room:?}", a.union(b));
         }
+    }
+
+    #[test]
+    fn tempo_wheel_normalizes_line_and_point_units() {
+        let mut rig = rig::Rig::with(Session::default(), 0.1);
+        rig.run("transport.tempo", json!({"bpm": 120.0}));
+        let pos = rig.rect("transport.tempo").center();
+        let line = rig.h.ctx.options(|o| o.input_options.line_scroll_speed).max(1.0);
+        let wheel = |unit, delta, shift| egui::Event::MouseWheel {
+            unit,
+            delta,
+            phase: egui::TouchPhase::Move,
+            modifiers: if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE },
+            source: egui::MouseWheelSource::Unknown,
+        };
+        rig.h.event(egui::Event::PointerMoved(pos));
+        rig.frames(2);
+        // Batched line notches match separate line notches (+2 BPM).
+        rig.h.input_mut().events.push(wheel(egui::MouseWheelUnit::Line, vec2(0.0, 2.0), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 122.0).abs() < 1e-3);
+        rig.h.event(wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), false));
+        rig.frames(1);
+        rig.h.event(wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 124.0).abs() < 1e-3);
+        // Equivalent point-based scrolling matches 1 line notch, and small events stay proportional.
+        rig.h.event(wheel(egui::MouseWheelUnit::Point, vec2(0.0, -line), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 123.0).abs() < 1e-3);
+        rig.h.event(wheel(egui::MouseWheelUnit::Point, vec2(0.0, line * 0.25), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 123.25).abs() < 1e-3);
+        // Shift reads from each event (0.1 BPM per notch), and idle frames leave tempo unchanged.
+        rig.h.input_mut().events.extend([wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), true), wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), false)]);
+        rig.frames(3);
+        let settled = rig.app().session.project.tempo;
+        assert!((settled - 124.35).abs() < 1e-2, "got {settled}");
+        rig.frames(4);
+        assert_eq!(rig.app().session.project.tempo, settled);
     }
 
     #[test]

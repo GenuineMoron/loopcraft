@@ -81,8 +81,8 @@ enum Drag {
     Unique { clip: usize, grab: f32, to: Option<(u32, usize)> },
     /// Resizing from the start (`left`: what the clip plays stays where it is) or from the end.
     Resize { clip: usize, left: bool },
-    /// Stretching an audio clip by its end: what it plays stays, and takes longer or shorter.
-    Stretch { clip: usize },
+    /// Stretching an audio clip by its start or end: what it plays stays, and takes longer or shorter.
+    Stretch { clip: usize, left: bool, origin_len: u32 },
     /// Sliding what an audio or automation clip plays under it: the tick the pointer took hold at,
     /// and where the clip started in its sample or curve then.
     Slip { clip: usize, grab: f32, offset: u32 },
@@ -823,7 +823,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             Some(step_draw),
         ),
     ];
-    let keys = captioned.len() as f32;
+    let keys = captioned.len() as f32 + 1.0;
     for (n, (id, caption, label, command, switch)) in captioned.into_iter().enumerate() {
         let key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * n as f32, 0.0), vec2(31.0, 21.0));
         let key = place(key);
@@ -836,6 +836,24 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if resp.clicked() {
             app.exec(command, json!({"clips": app.playlist.selected, "inSight": true}));
         }
+    }
+    let stretch_on = app.session.view.arrange.stretch_mode;
+    let str_key = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * captioned.len() as f32, 0.0), vec2(31.0, 21.0));
+    let str_key = place(str_key);
+    let str_resp = widgets::strip_button(
+        app,
+        ui,
+        &p,
+        "playlist.stretch",
+        str_key,
+        None,
+        stretch_on,
+        "STR: stretch mode. Drag either edge of an audio clip to stretch it instead of trimming (or hold Shift)",
+    );
+    widgets::access(app, ui, str_resp.id, |node| node.set_toggled(stretch_on.into()));
+    p.text(str_key.center(), Align2::CENTER_CENTER, "STR", font(10.5), if stretch_on { t::TEXT_DARK() } else { t::TEXT_DIM() });
+    if str_resp.clicked() {
+        app.exec("playlist.stretchMode", json!({}));
     }
     let arrangement = Rect::from_min_size(key_at(TOOLS.len() as f32 + 1.6).min + vec2(33.0 * keys + 6.0, 0.0), vec2(44.0, 21.0));
     let key = Rect::from_min_size(arrangement.right_top() + vec2(6.0, 0.0), vec2(84.0, 21.0));
@@ -1697,8 +1715,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 let audio = matches!(c.source, ClipSource::Audio { .. });
                 let slips = audio || matches!(c.source, ClipSource::Automation { .. });
                 Some(match edge_at(origin.x, cr) {
-                    // Shift on the end of an audio clip stretches what it plays, where a plain drag uncovers more of it.
-                    Some(false) if shift && audio => Drag::Stretch { clip: i },
+                    // Shift or Stretch mode on either edge of an audio clip stretches what it plays, where a plain drag trims or uncovers it.
+                    Some(left) if (shift || app.session.view.arrange.stretch_mode) && audio => Drag::Stretch { clip: i, left, origin_len: c.len },
                     Some(left) => Drag::Resize { clip: i, left },
                     // Ctrl+Alt slides what an audio or automation clip plays under it.
                     None if ctrl && alt && slips => Drag::Slip { clip: i, grab: tick_of(origin.x), offset: c.offset },
@@ -1799,11 +1817,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 }
             }
             // Keep the drag key so the engine stretches from the original sample span.
-            Drag::Stretch { clip } => {
+            Drag::Stretch { clip, left, origin_len } => {
                 // Clamping can change the stretch without moving the visible edge.
                 if let Some(c) = project.clips.get(clip) {
-                    let len = nearest(pos.x).saturating_sub(c.start).max(snap_to);
-                    app.clip_command("playlist.clipProps", json!({"clip": clip, "len": len, "drag": key}));
+                    let target = if left { c.end().saturating_sub(nearest(pos.x)) } else { nearest(pos.x).saturating_sub(c.start) };
+                    let len = target.max(snap_to.min(origin_len).max(1));
+                    app.clip_command("playlist.clipProps", json!({"clip": clip, "len": len, "anchor_end": left, "drag": key}));
                 }
             }
             Drag::Slip { clip, grab, offset } => {
@@ -2152,6 +2171,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             if item(ui, "resetStretch", "Reset stretch", audio.stretched()) {
                 action = Some(("playlist.clipProps", json!({"clip": i, "reset_stretch": true})));
+            }
+            let resample_label = if audio.resample { "Stretch mode: Resample (change pitch) ✓" } else { "Stretch mode: Resample (change pitch)" };
+            if item(ui, "resample", resample_label, true) {
+                action = Some(("playlist.clipProps", json!({"clip": i, "resample": !audio.resample})));
             }
             if item(ui, "chop", "Chop at transients…", !audio.reversed) {
                 dialog = Some(("chopClip", json!({"clip": i})));
@@ -3275,6 +3298,58 @@ mod tests {
         rig.frames(3);
         assert_eq!(rig.app().session.project, original);
         assert_eq!(rig.app().session.history(), history);
+    }
+
+    #[test]
+    fn str_mode_command_and_left_edge_release_frame_clamp() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 0.1);
+        let channel = rig.run("channel.add", json!({"kind": "sampler"}))["channel"].clone();
+        rig.run("playlist.addClip", json!({"audio": channel, "start": 240, "len": 384}));
+        rig.run("playlist.setClip", json!({"clip": 0, "offset": 48}));
+        rig.run("playlist.clipProps", json!({"clip": 0, "fade_in": 48}));
+        // STR mode is set through the registered engine command and reported by inspect.
+        rig.run("playlist.stretchMode", json!({"open": true}));
+        assert_eq!(rig.app().session.inspect()["view"]["arrange"]["stretch_mode"], json!(true));
+        // Bar snap (384) is larger than the 240 ticks of space available before the clip.
+        rig.run("playlist.snap", json!({"snap": "bar"}));
+        let edge = rig.rect("playlist.clip0").left_bottom() + vec2(2.0, -8.0);
+        let grid_left = rig.rect("playlist.grid").left();
+        let at_zero = pos2(grid_left, edge.y);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        rig.h.event(egui::Event::PointerMoved(edge));
+        rig.h.event(button(edge, true));
+        rig.frames(2);
+        // Drag slightly right so the clip stays above tick 0 before release, then deliver the final move to tick 0 with release.
+        rig.h.event(egui::Event::PointerMoved(edge + vec2(10.0, 0.0)));
+        rig.frames(2);
+        assert!(matches!(rig.app().playlist.drag, Some(Drag::Stretch { left: true, .. })), "drag should start as left stretch");
+        assert!(rig.app().session.project.clips[0].start > 0, "clip must stay above tick 0 before the release-frame move");
+        rig.h.input_mut().events.extend([egui::Event::PointerMoved(at_zero), button(at_zero, false)]);
+        rig.frames(3);
+        let clip = &rig.app().session.project.clips[0];
+        assert_eq!((clip.start, clip.end(), clip.len, clip.offset, clip.audio.fade_in), (0, 624, 624, 78, 78));
+        // Dragging inward on a clip shorter than the Bar snap cell never lengthens it and keeps its right edge fixed.
+        rig.run("playlist.addClip", json!({"audio": channel, "start": 672, "len": 96}));
+        // Zoom in enough so the 1-beat clip is wider than 3 * EDGE and exposes its left edge.
+        rig.h.state_mut().playlist.px_per_tick = 0.5;
+        rig.frames(2);
+        let short = rig.rect("playlist.clip1");
+        let left_edge = short.left_bottom() + vec2(2.0, -8.0);
+        let outward = pos2(grid_left + 384.0 * 0.5, left_edge.y);
+        let inward = pos2(short.right(), left_edge.y);
+        rig.h.event(egui::Event::PointerMoved(left_edge));
+        rig.h.event(button(left_edge, true));
+        rig.frames(2);
+        // Drag outward to tick 384 (length 384), then back inward to tick 768: restores length 96 with end fixed at 768.
+        rig.h.event(egui::Event::PointerMoved(outward));
+        rig.frames(2);
+        assert_eq!((rig.app().session.project.clips[1].start, rig.app().session.project.clips[1].end()), (384, 768));
+        rig.h.event(egui::Event::PointerMoved(inward));
+        rig.frames(2);
+        rig.h.event(button(inward, false));
+        rig.frames(2);
+        let short_clip = &rig.app().session.project.clips[1];
+        assert_eq!((short_clip.start, short_clip.len, short_clip.end()), (672, 96, 768));
     }
 
     /// An audio clip's own handles and drags, its keys, and the dialog its menu opens.

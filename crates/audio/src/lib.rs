@@ -1880,25 +1880,34 @@ impl Renderer {
                     // a performance, past the song's end, does not play).
                     let own = if self.performing() { None } else { self.stretched.clip(channel, clip, from - start).map(|(copy, secs)| (copy.clone(), secs)) };
                     // A clip with a stretch of its own plays its own copy, from as far in as the clip is.
-                    let stretched = project.channels.get(ch).filter(|_| props.stretched());
+                    let resampled = props.resample && props.stretched() && props.pitch() == 1.0;
+                    let stretched = project.channels.get(ch).filter(|_| props.stretched() && !resampled);
                     let copy = stretched.and_then(|c| self.stretched.own(&c.plugin, &self.bank, &props, sane_tempo(project.tempo))).cloned();
-                    // One that is only repitched runs through its sample that much faster.
+                    // A resampled stretched clip changes speed and pitch together; one that is only repitched runs through its sample faster.
                     let repitched = !props.stretched() && props.pitch() != 1.0;
                     // At half speed it plays an octave down, as slowly as the playhead goes: as far
                     // into its audio as the project's tempo puts it.
                     let (speed, slowed) = (self.speed(), self.half_speed);
-                    let mut into = (from - start + offset) / tps / f64::from(self.sample_rate) * f64::from(speed);
-                    if repitched {
-                        into *= props.pitch();
+                    let tune = if resampled {
+                        (props.speed().log2() * 12.0) as f32 + 12.0 * speed.log2()
+                    } else if repitched {
+                        props.transpose + props.fine / 100.0 + 12.0 * speed.log2()
+                    } else if slowed {
+                        12.0 * speed.log2()
+                    } else {
+                        0.0
+                    };
+                    let mut into = (from - start + offset) / tps / f64::from(self.sample_rate);
+                    if resampled || repitched || slowed {
+                        into *= f64::from(key_ratio(tune));
                     }
                     self.spare.clip = true;
                     let mut voice = self.spawn(channels, ch, root, 1.0, 0.0, delay(from), left, into, copy.as_ref());
                     if let (Some(v), Some((copy, secs))) = (voice.as_deref_mut(), own) {
                         v.play_copy(copy, secs);
                     }
-                    if let Some(v) = voice.as_deref_mut().filter(|_| repitched || slowed) {
-                        let pitched = if repitched { props.transpose + props.fine / 100.0 } else { 0.0 };
-                        v.tune(pitched + 12.0 * speed.log2());
+                    if let Some(v) = voice.as_deref_mut().filter(|_| resampled || repitched || slowed) {
+                        v.tune(tune);
                     }
                     if let Some(v) = voice.as_deref_mut().filter(|_| starts_now && props.frozen != 0) {
                         v.open();
