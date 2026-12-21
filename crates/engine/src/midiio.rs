@@ -410,7 +410,12 @@ fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
     // keeps, as a stand-in) or tracks either has. A channel whose two lists differ (a file
     // damaged or past the readers' limits) keeps the reader's rounded ticks.
     let mut order: Vec<Vec<u32>> = smf.tracks.iter().map(|t| t.changes.iter().map(|c| c.tick).collect()).collect();
+    // A signature after the file's start stays after the project's, as a change, however close.
+    let mut late: Vec<bool> = smf.time_signatures.iter().map(|s| s.tick > 0).collect();
     if let Ok(exact) = midi::read_legacy(bytes) {
+        if exact.time_signatures.len() == late.len() {
+            late = exact.time_signatures.iter().map(|s| s.tick > 0).collect();
+        }
         let wheel = |smf: &midi::Smf, channel: u8| -> Vec<(usize, usize, What, i16, u32)> {
             let changes = smf.tracks.iter().enumerate().flat_map(|(t, track)| track.changes.iter().enumerate().map(move |(i, c)| (t, i, c)));
             changes.filter(|(_, _, c)| c.channel & 15 == channel && is_wheel(c.what)).map(|(t, i, c)| (t, i, c.what, c.value, c.tick)).collect()
@@ -428,6 +433,11 @@ fn in_order(path: &str, bytes: &[u8]) -> Result<(midi::Smf, Vec<Vec<u32>>)> {
         }
     }
     smf.rescale(PPQ as u16);
+    for (signature, late) in smf.time_signatures.iter_mut().zip(late) {
+        if late {
+            signature.tick = signature.tick.max(1);
+        }
+    }
     Ok((smf, order))
 }
 

@@ -1552,6 +1552,27 @@ fn a_file_whose_first_signature_comes_later_starts_in_four_four() {
 }
 
 #[test]
+fn a_first_signature_just_after_the_start_is_still_a_change() {
+    let dir = folder("signature-after-start");
+    // 3/4 one tick in at 480 PPQ: a tick that rounds to the start at the project's 96.
+    let late = Smf {
+        ppq: 480,
+        time_signatures: vec![TimeSignature { tick: 1, beats: 3, unit: 4 }],
+        tracks: vec![Track { notes: vec![note(0, 480, 60, 100, 0)], ..Track::default() }],
+        ..Smf::default()
+    };
+    let path = saved(&dir, "near.mid", &late);
+    let mut s = Session::default();
+    assert_eq!(run(&mut s, "file.midiInfo", json!({"path": path}))["signature"], "4/4");
+    let out = run(&mut s, "file.importMidi", json!({"path": path, "mode": "newProject"}));
+    // An off-bar change takes effect at the next bar line.
+    assert_eq!(s.project.bars().sections().map(|s| (s.tick, s.beats, s.unit)).collect::<Vec<_>>(), [(0, 4, 4), (384, 3, 4)]);
+    assert_eq!((&out["signature"], &out["markers"]), (&json!("4/4"), &json!(1)));
+    sound(&s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn an_export_writes_what_is_written_or_what_is_heard() {
     let dir = folder("export");
     let path = dir.join("out.mid").to_str().unwrap().to_string();
