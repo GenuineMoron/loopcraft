@@ -145,7 +145,7 @@ pub const COMMANDS: &[Command] = &[
         "Audio clip properties",
         "",
         "",
-        "clip (an audio clip), gain? (dB, -48–24), fade_in?, fade_out? (ticks), curve_in?, curve_out? (linear|equalPower|sCurve), reversed?, transpose? (semitones, -24–24), fine? (cents, -100–100), keep_length? (repitch at the clip's length at a stretch of 1), stretch? (0.25–4 times as long at the same pitch; 1 = none) | len? (ticks the clip is stretched to last) | bars? (likewise, in bars)",
+        "clip (an audio clip), gain? (dB, -48–24), fade_in?, fade_out? (ticks), curve_in?, curve_out? (linear|equalPower|sCurve), reversed?, transpose? (semitones, -24–24), fine? (cents, -100–100), keep_length? (repitch at the clip's length at a stretch of 1), stretch? (0.25–4 times as long at the same pitch; 1 = none) | len? (ticks the clip is stretched to last) | bars? (likewise, in bars) | reset_stretch? (reset the stretch while preserving the source span)",
         clip_props,
     ),
 ];
@@ -1150,8 +1150,10 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
     // A stretch is asked for as a factor, or as the length the clip is to have (`name`: what the Fit to bars prompt hands over).
     let bars = num(p, "bars").or_else(|| text(p, "name").and_then(|bars| bars.trim().parse().ok())).filter(|bars| *bars > 0.0);
     let fit = tick(p, "len").map(f64::from).or(bars.map(|bars| bars * f64::from(s.project.bars().at(clip.start).len)));
-    let factor = num(p, "stretch");
-    let keep = flag(p, "keep_length");
+    // At unity, Keep length itself supplies the stretch. Otherwise reset only the factor.
+    let reset = flag(p, "reset_stretch") == Some(true);
+    let factor = if reset { Some(1.0) } else { num(p, "stretch") };
+    let keep = if reset { Some(audio.stretch != 1.0 && audio.keep_length) } else { flag(p, "keep_length") };
     if factor.is_some() || fit.is_some() {
         // Measure the source span once per gesture. At a stretch of one, an octave
         // up can run through twice the sample in the same number of ticks.
@@ -1162,10 +1164,9 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
         let mut target = audio;
         target.keep_length = keep.unwrap_or(before.keep_length);
         if let Some(value) = factor {
-            // The pitch dialog echoes the factor even when only the switch changed.
-            // Reset stretch asks for the factor alone, even at unity.
+            // Repeating the current factor in a pitch edit doesn't resize the clip.
             target.stretch = (value as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
-            if target.stretch == before.stretch && (p.get("transpose").is_some() || p.get("fine").is_some()) {
+            if target.stretch == before.stretch && !reset {
                 target = before;
             }
         } else if let Some(ticks) = fit.filter(|t| t.is_finite())
@@ -1398,7 +1399,7 @@ mod tests {
             let fitted = s.project.clone();
             assert!(s.execute("playlist.clipProps", &json!({"clip": 0, "len": 192, "keep_length": false})).is_err());
             assert_eq!(s.project, fitted);
-            s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1, "keep_length": false})).unwrap();
+            s.execute("playlist.clipProps", &json!({"clip": 0, "reset_stretch": true})).unwrap();
             assert_eq!(s.project, before);
             check(&s, 8000);
             s.execute("edit.undo", &json!({})).unwrap();
@@ -1438,11 +1439,13 @@ mod tests {
         assert_eq!(span(&s), (384, 20, 12, 28));
         s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1})).unwrap();
         assert_eq!(s.project, original);
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1, "keep_length": true})).unwrap();
+        assert!(s.project.clips[0].audio.keep_length);
+        assert_eq!(span(&s), (96, 5, 3, 7));
         // The pitch dialog applies both values in one edit. Use the final playback speed.
-        s.execute("playlist.clipProps", &json!({"clip": 0, "transpose": 0, "keep_length": true})).unwrap();
         s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 2, "transpose": 12})).unwrap();
         assert_eq!(span(&s), (192, 10, 6, 14));
-        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 1})).unwrap();
+        s.execute("playlist.clipProps", &json!({"clip": 0, "reset_stretch": true})).unwrap();
         assert!(s.project.clips[0].audio.keep_length);
         assert_eq!(span(&s), (96, 5, 3, 7));
         s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 2, "keep_length": false})).unwrap();
