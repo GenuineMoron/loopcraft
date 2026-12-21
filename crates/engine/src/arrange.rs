@@ -1059,6 +1059,8 @@ fn marker_signature(s: &mut Session, p: &Value) -> Result<Value> {
 #[derive(Clone, Debug)]
 pub(crate) struct MarkerDrag {
     drag: String,
+    /// Where the held marker lies now: an update of the drag that edits another starts afresh.
+    held: usize,
     /// Places among the markers that are not signatures, the held one aside: no move reorders them.
     others: Vec<usize>,
     /// The held marker jumps to itself.
@@ -1074,7 +1076,8 @@ fn marker_set(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "marker")? as usize;
     let kind = marker_kind(p)?;
     let drag = text(p, "drag").map(str::to_string);
-    let going = crate::commands::drag_start(s, "marker.set", p).and(s.marker_drag.clone()).filter(|d| Some(&d.drag) == drag.as_ref());
+    // The gesture's own record, not its undo step: that ends when the drag comes back to where it began.
+    let going = s.marker_drag.take().filter(|d| Some(&d.drag) == drag.as_ref() && d.held == i);
     let project = s.edit();
     let Some(was) = project.markers.get(i).map(|m| m.tick) else {
         return Err(missing("marker", i));
@@ -1085,7 +1088,7 @@ fn marker_set(s: &mut Session, p: &Value) -> Result<Value> {
         let free = !unheld(&mut project.markers, i).any(|m| m.tick == was);
         let aimed = |m: &Marker| free && m.kind == MarkerKind::Jump && m.to == was;
         let others = unheld(&mut project.markers, i).enumerate().filter(|(_, m)| aimed(m)).map(|(k, _)| k).collect();
-        MarkerDrag { drag: drag.clone().unwrap_or_default(), others, itself: project.markers.get(i).is_some_and(aimed) }
+        MarkerDrag { drag: drag.clone().unwrap_or_default(), held: i, others, itself: project.markers.get(i).is_some_and(aimed) }
     });
     // A target given is the one it keeps.
     follow.itself &= to.is_none();
@@ -1111,7 +1114,7 @@ fn marker_set(s: &mut Session, p: &Value) -> Result<Value> {
             m.to = now;
         }
     }
-    s.marker_drag = drag.map(|_| follow);
+    s.marker_drag = drag.and(placed).map(|held| MarkerDrag { held, ..follow });
     Ok(json!({"marker": placed}))
 }
 
@@ -2668,6 +2671,25 @@ mod tests {
         run(&mut s, "marker.set", json!({"marker": 0, "tick": 768, "to": 96, "drag": "b"}));
         run(&mut s, "marker.set", json!({"marker": 0, "tick": 1152, "drag": "b"}));
         assert_eq!((s.project.markers[0].tick, s.project.markers[0].to), (1152, 96));
+        // Back where the drag began its undo step ends, but not what it set.
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "Self", "kind": "jump", "to": 384}));
+        let mut held = run(&mut s, "marker.set", json!({"marker": 0, "tick": 768, "to": 384, "drag": "c"}))["marker"].clone();
+        for tick in [384, 960] {
+            held = run(&mut s, "marker.set", json!({"marker": held, "tick": tick, "drag": "c"}))["marker"].clone();
+        }
+        assert_eq!((s.project.markers[0].tick, s.project.markers[0].to), (960, 384));
+    }
+
+    #[test]
+    fn a_drag_key_moving_another_marker_starts_afresh() {
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "A"}));
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "B"}));
+        run(&mut s, "marker.add", json!({"tick": 1920, "name": "to A", "kind": "jump", "to": 384}));
+        run(&mut s, "marker.set", json!({"marker": 0, "tick": 576, "drag": "k"}));
+        run(&mut s, "marker.set", json!({"marker": 1, "tick": 960, "drag": "k"}));
+        assert_eq!(s.project.markers.iter().map(|m| (m.name.as_str(), m.tick, m.to)).collect::<Vec<_>>(), [("A", 576, 0), ("B", 960, 0), ("to A", 1920, 576)]);
     }
 
     #[test]
