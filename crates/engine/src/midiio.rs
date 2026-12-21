@@ -1825,7 +1825,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
     // As playback does, a clip that starts inside a note plays what is left of it, unless the
     // piece of the same placement right before it played the note (from its start or carried on).
     let resumes = expand && project.play_cut_notes;
-    if resumes {
+    if expand {
         // In song order, so each piece finds what the one before it played.
         spans.sort_by_key(|&(_, from, _, shift, _)| i64::from(from) + shift);
     }
@@ -1883,7 +1883,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                 };
                 let tick = channel::placement_tick(live, n.start, at);
                 let cut = tick < f64::from(from);
-                if tick >= f64::from(to) || (cut && (!resume || !sounds(&n))) {
+                if tick >= f64::from(to) || (cut && (!sounds(&n) || !resume && at < f64::from(from))) {
                     continue;
                 }
                 // A delayed note can be cut before it sounds, with its entire gate still to play.
@@ -1911,7 +1911,7 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                     // (A MIDI file has no note filter: the tones are their keys.)
                     let tone = |m: &Note| Tone::of(m.key);
                     channel::written(&project.channels, ch, (written, n), into, &mut chord, tone, |at_rack, instrument, chord, len| {
-                        let Some(c) = clip.filter(|_| resumes) else {
+                        let Some(c) = clip.filter(|_| resumes || live.settings.offset() > 0.0) else {
                             channel::own(instrument, at_rack, &played, chord, len, &mut events);
                             return;
                         };
@@ -1935,6 +1935,9 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                             cut.then(|| pieces.iter().position(|&(start, end, off)| end == c.start && off > f64::from(c.start) && !stacked(start))).flatten();
                         let off = match carried {
                             Some(k) => pieces.swap_remove(k).2,
+                            // Neither the written start nor the onset lies in this
+                            // piece. Only a hit from a preceding piece can cross it.
+                            None if cut && at >= f64::from(to) => return,
                             None => {
                                 let before = events.len();
                                 channel::own(instrument, at_rack, &played, chord, len, &mut events);

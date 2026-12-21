@@ -2064,15 +2064,35 @@ fn an_as_heard_song_keeps_late_notes_once_past_their_clip() {
     assert_eq!(notes(&p, true), [(385, 12), (769, 12)]);
 
     // Split a longer placement before the delayed onset. Each piece must agree on whose hit it is.
+    let hear = |p: &Project| {
+        loopcraft_audio::render_offline(Arc::new(p.clone()), Arc::new(loopcraft_audio::SampleBank::new()), 14336, loopcraft_audio::PlayMode::Song, 0.0)
+    };
+    p.clips = vec![clip(0, 0, 480, pattern.clone())];
+    let once = hear(&p);
+    assert!(once.peak() > 0.0);
     p.clips = vec![clip(0, 0, 384, pattern.clone()), Clip { offset: 384, ..clip(0, 384, 96, pattern) }];
     for resume in [false, true] {
         p.play_cut_notes = resume;
         assert_eq!(notes(&p, true), [(385, 12)]);
+        assert!(hear(&p).channels == once.channels);
     }
     p.clips[0].muted = true;
     assert_eq!(notes(&p, true), [(385, 12)]);
     p.play_cut_notes = false;
-    assert!(notes(&p, true).is_empty());
+    assert_eq!(notes(&p, true), [(385, 12)]);
+    assert!(hear(&p).channels == once.channels);
+    assert!(notes(&p, false).is_empty());
+    p.clips[1].len = 1;
+    assert!(notes(&p, true).is_empty(), "both starts are outside the short right piece");
+    let last = Clip { offset: 385, ..clip(0, 385, 95, ClipSource::Pattern { index: 0 }) };
+    p.clips.push(last);
+    p.clips[0].muted = false;
+    p.clips.reverse();
+    assert_eq!(notes(&p, true), [(385, 12)], "one hit across a chain of slices");
+    p.clips.truncate(1);
+    p.clips[0].start = 386;
+    p.clips[0].offset = 386;
+    assert!(notes(&p, true).is_empty(), "an onset before the trim is a cut note");
 }
 
 #[test]

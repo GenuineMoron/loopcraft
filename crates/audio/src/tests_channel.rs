@@ -1137,6 +1137,11 @@ fn a_slice_between_the_written_and_delayed_start_does_not_repeat_the_hit() {
     p.clips[0].muted = true;
     assert!(hear(&p).channels == once.channels, "the right piece alone can resume the pending hit");
     p.play_cut_notes = false;
+    assert!(hear(&p).channels == once.channels, "the hit has not started at the cut");
+    // At 120 BPM the hit written at 96 sounds at 107.52. A trim after it
+    // really does cut the note and must not restart it with the option off.
+    p.clips[1].start = 110;
+    p.clips[1].offset = 110;
     assert_eq!(hear(&p).peak(), 0.0);
 }
 
@@ -1204,7 +1209,25 @@ fn seeking_into_a_slice_before_a_delayed_hit_keeps_its_full_gate_once() {
         assert!(out.iter().step_by(2).eq(expected), "live seek, adjacent {adjacent}");
     }
     p.play_cut_notes = false;
-    assert_eq!(range(&p, 388).peak(), 0.0);
+    assert!(range(&p, 388).channels[0] == expected, "the delayed onset is inside the right piece");
+    // End the right piece at 392, before the pending hit. It must still
+    // ring from the left through a seek or another cut in the delay.
+    p.clips[0].len = 8;
+    assert!(range(&p, 368).channels == reference.channels);
+    assert!(range(&p, 388).channels[0] == expected);
+    let mut r = Renderer::new(Arc::new(p.clone()), bank(), 14336.0);
+    r.mode = PlayMode::Song;
+    r.set_loop(Some((388, 480)));
+    r.seek(388.0);
+    r.play();
+    let mut out = vec![0.0; 2 * expected.len()];
+    r.render(&mut out);
+    assert!(out.iter().step_by(2).eq(expected));
+    p.clips[1].muted = true;
+    assert_eq!(range(&p, 388).peak(), 0.0, "neither start belongs to the short piece alone");
+    p.clips[1].muted = false;
+    p.clips.push(Clip { start: 392, offset: 392, len: 88, ..right });
+    assert!(range(&p, 388).channels[0] == expected, "the middle piece carries only one hit");
 }
 
 #[test]
