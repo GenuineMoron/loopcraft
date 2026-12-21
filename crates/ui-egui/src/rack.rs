@@ -853,19 +853,21 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let notes = ch.map_or(&no_notes, |ch| notes_of(ch.id));
         for step in 0..steps {
             let r = Rect::from_min_max(pos2(rect.left() + beats.x(step), strip.top()), pos2(rect.left() + beats.x(step) + 13.0, strip.bottom()));
-            let resp =
-                widgets::hit(app, ui, &format!("rack.graph.bar{step}"), r, Sense::click(), "Graph: click or drag across the bars to set each step's value");
+            let note = steps::in_cell(notes, step).and_then(|at| notes.get(at));
+            // A column with no note has nothing to turn, so it takes no Tab stop; a sweep may still begin on it.
+            let sense = if note.is_some() { Sense::click() } else { Sense::CLICK };
+            let resp = widgets::hit(app, ui, &format!("rack.graph.bar{step}"), r, sense, "Graph: click or drag across the bars to set each step's value");
             widgets::sunken(&p, r, 2.0, t::INSET_DARK());
             let inner = r.shrink(2.0);
             if graph_kind.bipolar() {
                 p.line_segment([inner.left_center(), inner.right_center()], t::line(t::TEXT_DIM().gamma_multiply(0.45)));
             }
             // A bar is a slider named by its step, which the arrows turn as they turn a knob.
-            let note = steps::in_cell(notes, step).and_then(|at| notes.get(at));
             widgets::access(app, ui, resp.id, |node| {
                 node.set_label(format!("{label}, step {}", step + 1));
-                if let Some(frac) = note.map(|n| graph_kind.frac(n)) {
-                    focus::slider(node, frac, Some(graph_kind.reading(frac)));
+                match note.map(|n| graph_kind.frac(n)) {
+                    Some(frac) => focus::slider(node, frac, Some(graph_kind.reading(frac))),
+                    None => node.set_role(egui::accesskit::Role::Label),
                 }
             });
             let Some(note) = note else { continue };
@@ -1409,6 +1411,14 @@ mod tests {
         }
         assert_eq!((notes(&rig), undo(&rig) - before), (vec![(78.0, ROOT_KEY), (80.0, ROOT_KEY)], 2), "a step's velocity, an undo step a key");
         assert_eq!(rig.h.get_by_role_and_label(Role::Slider, "Velocity, step 3").value().as_deref(), Some("80%"));
+
+        // Tab goes from one note's bar to the next, over the empty columns between them.
+        rig.h.get_by_role_and_label(Role::Slider, "Velocity, step 1").focus();
+        rig.frames(3);
+        rig.h.key_press(egui::Key::Tab);
+        rig.frames(3);
+        assert!(rig.h.get_by_role_and_label(Role::Slider, "Velocity, step 3").is_focused(), "Tab skips the empty step 2");
+        assert!(rig.h.query_by_role_and_label(Role::Button, "Velocity, step 2").is_none(), "an empty column is no control");
 
         // A pitch goes a semitone a key, however small a hundredth of the bar is.
         rig.h.ctx.data_mut(|d| d.insert_temp(graph, Graph::Pitch));
