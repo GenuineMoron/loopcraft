@@ -114,7 +114,8 @@ fn own(p: &Plugin, audio: &AudioProps, tempo: f32) -> Option<Recipe> {
     }
     let (time, pitch) = factors(p, tempo).map_or((1.0, 1.0), |whole| (whole.time, whole.pitch));
     let stretch = f64::from(audio.stretch.clamp(CLIP_STRETCH.0, CLIP_STRETCH.1));
-    Some(Recipe { time: time * stretch, pitch: pitch * audio.pitch(), quality: quality(p), bend: None })
+    let clip_pitch = if audio.resample { audio.pitch() / stretch } else { audio.pitch() };
+    Some(Recipe { time: time * stretch, pitch: pitch * clip_pitch, quality: quality(p), bend: None })
 }
 
 /// How the plugin's sample is to play at `tempo`; `None` when it plays as it is.

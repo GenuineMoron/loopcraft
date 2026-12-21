@@ -98,11 +98,13 @@ fn a_clip_stretched_twice_lasts_twice_as_long_at_its_pitch() {
         // Keeping its length, a clip at a stretch of one is repitched and lasts as long.
         (AudioProps { transpose: 12.0, keep_length: true, ..AudioProps::default() }, 1.0, 880.0),
         (AudioProps { transpose: -12.0, keep_length: true, ..AudioProps::default() }, 1.0, 220.0),
-        // Resample links pitch and speed when stretched without separate transpose; toggling it at unity leaves ordinary transpose unchanged.
+        // Resample links pitch and speed while keeping independent transpose/fine active and preserving duration.
         (AudioProps { transpose: 12.0, resample: true, ..AudioProps::default() }, 0.5, 880.0),
         (AudioProps { transpose: 12.0, keep_length: true, resample: true, ..AudioProps::default() }, 1.0, 880.0),
         (AudioProps { stretch: 2.0, resample: true, ..AudioProps::default() }, 2.0, 220.0),
-        (AudioProps { stretch: 2.0, transpose: 12.0, resample: true, ..AudioProps::default() }, 2.0, 880.0),
+        (AudioProps { stretch: 2.0, fine: -50.0, resample: true, ..AudioProps::default() }, 2.0, 220.0 * 2.0f32.powf(-0.5 / 12.0)),
+        (AudioProps { stretch: 2.0, fine: 50.0, resample: true, ..AudioProps::default() }, 2.0, 220.0 * 2.0f32.powf(0.5 / 12.0)),
+        (AudioProps { stretch: 2.0, transpose: 12.0, resample: true, ..AudioProps::default() }, 2.0, 440.0),
     ] {
         let (project, bank) = song(tone(440.0, 1.0), audio);
         let (secs, hz) = heard(&render(project, bank));

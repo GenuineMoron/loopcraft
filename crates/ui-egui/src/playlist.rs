@@ -3255,12 +3255,13 @@ mod tests {
     fn str_mode_command_and_left_edge_release_frame_clamp() {
         let mut rig = crate::rig::Rig::with(Session::default(), 0.1);
         let channel = rig.run("channel.add", json!({"kind": "sampler"}))["channel"].clone();
-        rig.run("playlist.addClip", json!({"audio": channel, "start": 96, "len": 384}));
+        rig.run("playlist.addClip", json!({"audio": channel, "start": 240, "len": 384}));
         rig.run("playlist.setClip", json!({"clip": 0, "offset": 48}));
         rig.run("playlist.clipProps", json!({"clip": 0, "fade_in": 48}));
         // STR mode is set through the registered engine command and reported by inspect.
         rig.run("playlist.stretchMode", json!({"open": true}));
         assert_eq!(rig.app().session.inspect()["view"]["arrange"]["stretch_mode"], json!(true));
+        // Bar snap (384) is larger than the 240 ticks of space available before the clip.
         rig.run("playlist.snap", json!({"snap": "bar"}));
         let edge = rig.rect("playlist.clip0").left_bottom() + vec2(2.0, -8.0);
         let grid_left = rig.rect("playlist.grid").left();
@@ -3269,14 +3270,15 @@ mod tests {
         rig.h.event(egui::Event::PointerMoved(edge));
         rig.h.event(button(edge, true));
         rig.frames(2);
-        // Move past the drag threshold, then deliver the final move to tick 0 with release.
-        rig.h.event(egui::Event::PointerMoved(edge - vec2(10.0, 0.0)));
+        // Drag slightly right so the clip stays above tick 0 before release, then deliver the final move to tick 0 with release.
+        rig.h.event(egui::Event::PointerMoved(edge + vec2(10.0, 0.0)));
         rig.frames(2);
         assert!(matches!(rig.app().playlist.drag, Some(Drag::Stretch { left: true, .. })), "drag should start as left stretch");
+        assert!(rig.app().session.project.clips[0].start > 0, "clip must stay above tick 0 before the release-frame move");
         rig.h.input_mut().events.extend([egui::Event::PointerMoved(at_zero), button(at_zero, false)]);
         rig.frames(3);
         let clip = &rig.app().session.project.clips[0];
-        assert_eq!((clip.start, clip.end(), clip.len, clip.offset, clip.audio.fade_in), (0, 480, 480, 60, 60));
+        assert_eq!((clip.start, clip.end(), clip.len, clip.offset, clip.audio.fade_in), (0, 624, 624, 78, 78));
     }
 
     /// An audio clip's own handles and drags, its keys, and the dialog its menu opens.

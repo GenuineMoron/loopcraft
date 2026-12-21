@@ -1167,7 +1167,7 @@ fn clip_props(s: &mut Session, p: &Value) -> Result<Value> {
         let mut target = audio;
         target.keep_length = keep.unwrap_or(before.keep_length);
         if let Some(value) = factor {
-            let value = if anchor_end { value.min(speed * f64::from(end) / f64::from(original.len.max(1))) } else { value };
+            let value = if anchor_end { value.min(f64::from(end) / span) } else { value };
             // Repeating the current factor in a pitch edit doesn't resize the clip.
             target.stretch = (value as f32).clamp(CLIP_STRETCH.0, CLIP_STRETCH.1);
             if target.stretch == before.stretch && !reset {
@@ -1392,6 +1392,14 @@ mod tests {
         assert_eq!((clip.start, clip.len, clip.offset, clip.audio.fade_in), (0, 120, 12, 12));
         assert_eq!((&out["start"], &out["len"]), (&json!(0), &json!(120)));
         assert!((clip.audio.stretch - 1.2).abs() < 1e-4, "stretch should match clamped length: {}", clip.audio.stretch);
+        // Anchored explicit stretch factor clamps against `end / span` when already stretched.
+        s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 2})).unwrap();
+        s.execute("playlist.setClip", &json!({"clip": 0, "start": 20, "len": 100, "offset": 10})).unwrap();
+        let out = s.execute("playlist.clipProps", &json!({"clip": 0, "stretch": 3, "anchor_end": true})).unwrap();
+        let clip = &s.project.clips[0];
+        assert_eq!((clip.start, clip.end(), clip.len, clip.offset), (0, 120, 120, 12));
+        assert_eq!((&out["start"], &out["len"]), (&json!(0), &json!(120)));
+        assert!((clip.audio.stretch - 2.4).abs() < 1e-4, "expected stretch 2.4, got {}", clip.audio.stretch);
     }
 
     #[test]

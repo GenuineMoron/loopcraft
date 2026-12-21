@@ -2623,7 +2623,11 @@ impl LoopcraftApp {
                 if widgets::menu_item(self, ui, menu, "tapTempo", "Tap tempo", true) {
                     tempo_cmd = Some(("view.tempoTapper", json!({})));
                 }
-                if widgets::menu_item(self, ui, menu, "halfSpeed", "Half speed", true) {
+                let half_label =
+                    if self.session.half_speed_suspended().is_some() { "Half speed (suspended while audio recording is armed)" } else { "Half speed" };
+                let half_row =
+                    widgets::MenuRow::new(half_label).mark(self.session.checked("transport.halfSpeed").map_or(widgets::Mark::None, widgets::Mark::Tick));
+                if widgets::menu_entry(self, ui, menu, "halfSpeed", half_label, half_row, true) {
                     tempo_cmd = Some(("transport.halfSpeed", json!({})));
                 }
                 for (label, command, params) in mixer::target_items(json!({"type": "tempo"})) {
