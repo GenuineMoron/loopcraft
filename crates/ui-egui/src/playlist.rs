@@ -30,6 +30,7 @@ use craft::ui::contract::{
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuRow, menu_rows};
 use craft::ui::runtime::commands::{CommandScope, CommandState, EditCommands};
+use craft::ui::runtime::derived::derived;
 use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::style::{ScrollBarKind, StyleCx};
 use egui::{Pos2, Rect, Response, Ui, Vec2};
@@ -639,9 +640,13 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         .chain(time.map(|(from, to)| TimeBand::new(TimeRange::from_bounds(at(from), at(to)), TimeBandLook::Selection)))
         .collect();
     let selection: Vec<ClipId> = app.playlist.selected.iter().map(|i| ClipId(*i as u64)).collect();
-    let track_rows = tracks::rows(&project, app.session.view.arrange.armed);
+    // The desk notices a replacement project even at the same revision. Arming a track
+    // changes its header without touching the project or the lanes' clip membership.
+    let song = (app.desk.project_generation(), revision);
+    let armed = app.session.view.arrange.armed;
+    let track_rows = derived(ui.ctx(), egui::Id::unique("playlist.trackRows"), &(song, armed), || tracks::rows(&project, armed));
+    let clip_indices = derived(ui.ctx(), egui::Id::unique("playlist.clipIndices"), &song, || clips::by_track(&project, project.tracks.len()));
     let infos: Vec<TrackInfo<'_>> = track_rows.infos();
-    let clip_indices = clips::by_track(&project, infos.len());
     let groups = track_rows.groups();
     // Resolve a hidden row before reading keys so a fold alone never extends the selection.
     let has_cursor_track = app.playlist.visible_cursor_track(&project).is_some();
@@ -1555,6 +1560,34 @@ mod tests {
         assert_ne!(draw.rgba, paint.rgba, "the pointer changes with the tool");
         assert!(hover("select").is_none(), "Select clears the tool glyph");
         assert_eq!(rig.h.output().platform_output.cursor_icon, egui::CursorIcon::Crosshair);
+    }
+
+    #[test]
+    fn playlist_headers_and_clip_lanes_follow_changes_without_a_new_revision() {
+        let mut session = Session::default();
+        session.execute("playlist.addClip", &json!({"track": 0, "start": 0, "len": 384})).unwrap();
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let revision = rig.app().session.revision;
+        let arm = "playlist.track1.arm";
+        let armed = |rig: &Rig| {
+            let tree = rig.tree();
+            tree.find_key(arm).into_iter().find_map(|node| tree.toggled_of(node))
+        };
+        let in_lane = |rig: &Rig, track| on_screen(rig, &format!("playlist.track{track}")).contains(on_screen(rig, "playlist.clip.0").center());
+        assert!(in_lane(&rig, 0));
+        assert_eq!(armed(&rig), Some(craft::behavior::Mixed::Same(false)));
+        rig.click(arm);
+        assert_eq!(armed(&rig), Some(craft::behavior::Mixed::Same(true)));
+
+        // A replacement with the same edit counter can have different names and clip locations.
+        let project = Arc::make_mut(&mut rig.h.state_mut().session.project);
+        project.tracks[1].name = "Strings".into();
+        project.clips[0].track = 1;
+        rig.frames(3);
+        assert_eq!(rig.app().session.revision, revision);
+        let tree = rig.tree();
+        assert!(tree.find_key("playlist.track1.name").into_iter().any(|node| tree.name_of(node) == Some("Strings")));
+        assert!(in_lane(&rig, 1));
     }
 
     #[test]
