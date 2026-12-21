@@ -1956,13 +1956,26 @@ fn a_slice_during_a_delay_that_crosses_a_tempo_step_keeps_one_hit() {
         assert_eq!(starts, [403]);
         loopcraft_audio::render_offline(Arc::new(p.clone()), Arc::new(loopcraft_audio::SampleBank::new()), 8192, loopcraft_audio::PlayMode::Song, 0.5)
     };
+    // A single block from tick 360 to 408 reads the old tempo for all 2048 frames.
+    // Both the tempo change and the cut fall inside it.
+    let block = |p: &Project| {
+        let mut r = loopcraft_audio::Renderer::new(Arc::new(p.clone()), Arc::new(loopcraft_audio::SampleBank::new()), 8192.0);
+        r.mode = loopcraft_audio::PlayMode::Song;
+        r.seek(360.0);
+        r.play();
+        let mut out = vec![0.0; 2 * 2048];
+        r.render(&mut out);
+        out
+    };
     let whole = hear(&p);
-    assert!(whole.peak() > 0.0);
+    let unsliced = block(&p);
+    assert!(whole.peak() > 0.0 && unsliced.iter().any(|s| s.abs() > 1e-4));
     // The old tempo puts the note-off at 397.52, but the delay actually runs
     // past the cut. Two hits on the same frame would still have just one onset.
     p.clips[0].len = 400;
     p.clips.push(Clip { offset: 400, ..clip(0, 400, 368, pattern) });
     assert!(hear(&p).channels == whole.channels, "the right piece must not double the hit");
+    assert!(block(&p) == unsliced, "a cut in the same block must not double the hit");
     p.clips[0].muted = true;
     assert!(hear(&p).channels == whole.channels, "the right piece alone resumes the pending hit");
 }

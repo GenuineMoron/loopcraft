@@ -2071,10 +2071,10 @@ impl Renderer {
                         lane,
                         defer: (lane != 0 || timed) && onset >= b,
                         into,
-                        // A faster passage can move a queued frame beyond this block's tick
-                        // projection. Keep ownership as long as a cut can still qualify.
+                        // A faster passage can move a hit beyond this block's tick projection,
+                        // even when the block spans both the tempo change and the cut.
                         // The right piece checks the elapsed delay and each instrument's gate.
-                        clip: clip.map(|i| (i, if timed && onset >= b { latest(n) } else { onset })),
+                        clip: clip.map(|i| (i, if timed { latest(n) } else { onset })),
                     };
                     if later {
                         found = found.wrapping_add(1);
