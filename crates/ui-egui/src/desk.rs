@@ -126,10 +126,11 @@ fn group(ui: &mut Ui, id: &str, rank: Option<u8>, body: impl FnMut(&mut Ui)) {
         Some(rank) => Row::new().fit_rank(rank),
         None => Row::new(),
     });
-    // Centre the first-row controls in the line set by the two-line position display.
+    // Centre the first row against the position display. The window buttons also
+    // need the full line so their replay stays aligned with Snap and the pattern keys.
     // Keeping each group at its content width preserves the bar’s give-way order.
     let row = match id {
-        "transport" | "tempo" | "metronome" | "monitor" | "history" | "actions" => row.sizing(Sizing::FillHeight).center_line(),
+        "transport" | "tempo" | "metronome" | "monitor" | "history" | "actions" | "windows" => row.sizing(Sizing::FillHeight).center_line(),
         _ => row,
     };
     // Keep arrow navigation within the second row's groups of buttons.
@@ -817,6 +818,11 @@ fn replayed_desk_buttons_follow_playback_edits_and_keyboard_focus() {
     let runs = last_pass_memo_runs(&rig.h.ctx);
     for view in [std::any::type_name::<ProjectWell<'_>>(), std::any::type_name::<WindowKeys>()] {
         assert!(runs.iter().any(|(name, _, run)| *name == view && *run == MemoRun::Replayed), "{view} should replay during playback");
+    }
+    let line = rig.rect("snap").center().y;
+    for key in ["view.playlist", "view.mixer", "view.pluginPicker"] {
+        let button = rig.rect(key);
+        assert!((button.center().y - line).abs() < 1.0, "{key} at {button:?} must line up with Snap at {line}");
     }
     let file = rig.value("project.file");
     rig.run("options.project", json!({"title": "Live set"}));
