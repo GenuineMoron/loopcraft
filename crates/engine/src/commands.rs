@@ -1652,7 +1652,15 @@ impl AutomationSpan {
                 if clip.source == source && clip.offset == 0 && clip.audio.automation_trimmed == Some(false) {
                     let bar = bars.at(clip.start).len;
                     clip.len = if at_start { was.len } else { length.max(bar) };
-                    clip.audio.automation_tail = if at_start { was.audio.automation_tail } else { (length > point.max(bar)).then_some(point) };
+                    // A separate, vertical edit can make a jump inside time
+                    // retained by an earlier move with Slide off.
+                    clip.audio.automation_tail = if at_start {
+                        was.audio.automation_tail
+                    } else if point == initial.end() && was.audio.automation_tail.is_none() && length <= was.len {
+                        None
+                    } else {
+                        (length > point.max(bar)).then_some(point)
+                    };
                 }
             }
         }

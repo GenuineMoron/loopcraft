@@ -188,10 +188,16 @@ impl LoopcraftApp {
     /// clips the command reports having made, else where it was.
     pub(crate) fn clip_command(&mut self, command: &str, params: Value) -> Option<Value> {
         let result = self.exec(command, params)?;
-        // New clips go to the end of the list, so the selected indexes still hold.
         self.playlist.held.keep(&self.session.project);
         if let Some(made) = result["clips"].as_array() {
             self.playlist.selected = made.iter().filter_map(Value::as_u64).map(|i| i as usize).collect();
+        } else if let Some(split) = result["splitAfter"].as_array() {
+            // Each new automation half shifts the clips after its original.
+            for index in &mut self.playlist.selected {
+                let before = split.partition_point(|i| i.as_u64().is_some_and(|at| at < *index as u64));
+                *index += before;
+            }
+            self.playlist.menu = None;
         }
         Some(result)
     }
@@ -2528,6 +2534,24 @@ mod tests {
         press(&mut rig, Modifiers::SHIFT, Key::Q);
         let starts = rig.app().session.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
         assert_eq!(starts, [24, 48, 70], "the unselected clip stays put");
+    }
+
+    #[test]
+    fn a_cut_before_the_selected_pattern_keeps_delete_on_the_pattern() {
+        for (command, params) in [("playlist.sliceClip", json!({"clip": 0, "tick": 192})), ("playlist.insertSilence", json!({"start": 192, "end": 288}))] {
+            let mut session = Session::default();
+            session.execute("automation.add", &json!({"target": {"type": "tempo"}, "points": [[0, 0.2], [768, 0.8]]})).unwrap();
+            session.execute("playlist.addClip", &json!({"automation": 0, "start": 0})).unwrap();
+            session.execute("playlist.addClip", &json!({"track": 1, "start": 768})).unwrap();
+            let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+            let app = rig.h.state_mut();
+            app.playlist.selected = vec![1];
+            app.clip_command(command, params).unwrap();
+            assert_eq!(app.playlist.selected, [2]);
+            app.exec("playlist.removeClips", json!({"clips": app.playlist.selected})).unwrap();
+            assert_eq!(app.session.project.clips.len(), 2);
+            assert!(app.session.project.clips.iter().all(|clip| matches!(clip.source, ClipSource::Automation { .. })));
+        }
     }
 
     #[test]

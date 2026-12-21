@@ -295,7 +295,7 @@ fn merge_automation(s: &mut Session, p: &Value) -> Result<Value> {
             clip.len = next.start - clip.start;
         }
     }
-    let (Some(&(at, ref first, head)), Some(&(_, ref last, _)), true) = (chosen.first(), chosen.last(), chosen.len() > 1) else {
+    let (Some(&(at, ref first, head)), Some((_, last, _)), true) = (chosen.first(), chosen.last(), chosen.len() > 1) else {
         return Err(Error::BadParam("merging takes two or more automation clips".into()));
     };
     for pair in chosen.windows(2) {

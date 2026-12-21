@@ -304,8 +304,13 @@ fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
     if at <= clip.start || at >= clip.end() {
         return Err(Error::BadParam(format!("tick {at} is not inside the clip ({}–{})", clip.start, clip.end())));
     }
+    let automation = matches!(clip.source, ClipSource::Automation { .. });
     let made = split_at(s.edit(), &[i], at);
-    Ok(json!({"clip": made.last()}))
+    let mut result = json!({"clip": made.last()});
+    if automation {
+        result["splitAfter"] = json!([i]);
+    }
+    Ok(result)
 }
 
 /// A later automation clip wins when two curves play together. Keep both
@@ -379,26 +384,31 @@ pub(crate) fn piece(clip: &Clip, from: Tick, to: Tick) -> Option<Clip> {
 /// clips across its edges are cut there, and everything after it (markers too) follows the change
 /// in length. With `from` equal to `to` nothing goes: the song opens up at that point. `whole`
 /// leaves every clip that starts before `from` as it is, uncut (only for opening up).
-fn ripple(project: &mut Project, from: Tick, to: Tick, gap: Tick, whole: bool) {
+/// Returns the original indexes after which a new automation half was inserted.
+fn ripple(project: &mut Project, from: Tick, to: Tick, gap: Tick, whole: bool) -> Vec<usize> {
     // (What is pushed past the end of time stops there.)
     let land = |at: Tick| at.saturating_sub(to).saturating_add(from).saturating_add(gap).min(MAX_TICK);
-    // A clip that reaches across the whole range leaves two parts: the later ones join the end of
-    // the list, so the clips before them keep their indexes.
     let mut tails = Vec::new();
-    let clips = std::mem::take(&mut project.clips).into_iter().filter_map(|clip| {
+    let mut split = Vec::new();
+    for (i, clip) in std::mem::take(&mut project.clips).into_iter().enumerate() {
         if whole && clip.start < from {
-            return Some(clip);
+            project.clips.push(clip);
+            continue;
         }
         let tail = piece(&clip, to, Tick::MAX).map(|tail| Clip { start: land(tail.start), ..tail });
-        match piece(&clip, 0, from) {
-            Some(head) => {
+        if let Some(head) = piece(&clip, 0, from) {
+            project.clips.push(head);
+            // As in split_at, keep both halves of a curve in playback order.
+            if matches!(clip.source, ClipSource::Automation { .. }) && tail.is_some() {
+                split.push(i);
+                project.clips.extend(tail);
+            } else {
                 tails.extend(tail);
-                Some(head)
             }
-            None => tail,
+        } else {
+            project.clips.extend(tail);
         }
-    });
-    project.clips = clips.collect();
+    }
     project.clips.extend(tails);
     project.markers.retain(|m| m.tick < from || m.tick >= to);
     project.markers.iter_mut().filter(|m| m.tick >= to).for_each(|m| m.tick = land(m.tick));
@@ -406,6 +416,7 @@ fn ripple(project: &mut Project, from: Tick, to: Tick, gap: Tick, whole: bool) {
     project.markers.iter_mut().filter(|m| m.kind == MarkerKind::Jump && m.to >= from).for_each(|m| m.to = if m.to >= to { land(m.to) } else { from });
     // A change of time signature that the move took off its bar line goes on to the next.
     project.settle_signatures();
+    split
 }
 
 /// `start` and `end` when the parameters name a range: both or neither, the end after the start.
@@ -527,8 +538,12 @@ fn paste_time(s: &mut Session, p: &Value) -> Result<Value> {
 /// Opens a gap as long as the range at its start; `whole` keeps the clips across it uncut.
 fn insert_silence(s: &mut Session, p: &Value, whole: bool) -> Result<Value> {
     let (from, to) = time_range(s, p)?;
-    ripple(s.edit(), from, from, to - from, whole);
-    Ok(json!({"start": from, "end": to}))
+    let split = ripple(s.edit(), from, from, to - from, whole);
+    let mut result = json!({"start": from, "end": to});
+    if !split.is_empty() {
+        result["splitAfter"] = json!(split);
+    }
+    Ok(result)
 }
 
 /// Every clip that sounds inside the range (with the rest of its group): the playlist selects them.
