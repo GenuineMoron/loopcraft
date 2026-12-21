@@ -1215,6 +1215,8 @@ pub struct State {
     pub velocity_shade: bool,
     /// Height of a key row, in [`KEY_HEIGHTS`].
     pub key_height: f32,
+    /// Inclusive bounds fitted to the keyboard and grid, or None for free scrolling.
+    pub keyboard_range: Option<(u8, u8)>,
     /// The time selection (start, end) in ticks: what the tools and Select all keep to.
     pub range: Option<(Tick, Tick)>,
     /// The tool dialog: closed, or open on these settings.
@@ -1245,6 +1247,7 @@ impl Default for State {
             ghost_lock: true,
             velocity_shade: true,
             key_height: 13.0,
+            keyboard_range: None,
             range: None,
             dialog: None,
             tool: crate::views::Tool::default(),
