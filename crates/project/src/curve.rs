@@ -59,6 +59,10 @@ impl CurveMode {
         }
     }
 
+    fn reversed(self) -> bool {
+        matches!(self, Self::ReversedHold | Self::ReversedStairs | Self::ReversedPulse)
+    }
+
     pub fn held(self) -> bool {
         matches!(self, Self::Hold | Self::ReversedHold)
     }
@@ -90,11 +94,35 @@ pub struct AutoPoint {
     /// -1..1: how far the stretch after the point is bent. Above 0 it leaves late, below 0 early.
     #[serde(default, skip_serializing_if = "is_default")]
     pub tension: f32,
-    #[serde(default, skip_serializing_if = "is_default")]
+    #[serde(flatten, with = "point_mode")]
     pub mode: CurveMode,
     /// How many steps a stairs or pulse stretch has; 0 is [`DEFAULT_STEPS`].
     #[serde(default, skip_serializing_if = "is_default")]
     pub steps: u8,
+}
+
+// Older project readers understand the base mode and ignore the direction flag.
+mod point_mode {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Shape {
+        #[serde(default, skip_serializing_if = "is_default")]
+        mode: CurveMode,
+        #[serde(default, skip_serializing_if = "is_default")]
+        reversed: bool,
+    }
+
+    pub fn serialize<S: Serializer>(mode: &CurveMode, serializer: S) -> Result<S::Ok, S::Error> {
+        let reversed = mode.reversed();
+        Shape { mode: if reversed { mode.mirrored() } else { *mode }, reversed }.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<CurveMode, D::Error> {
+        let shape = Shape::deserialize(deserializer)?;
+        Ok(if shape.reversed { shape.mode.mirrored() } else { shape.mode })
+    }
 }
 
 impl AutoPoint {
@@ -149,10 +177,6 @@ impl AutoPoint {
         self.interpolate(self.value, next.value, tick - start, end - tick, (end - start).max(1.0), following)
     }
 
-    fn reversed(&self) -> bool {
-        matches!(self.mode, CurveMode::ReversedHold | CurveMode::ReversedStairs | CurveMode::ReversedPulse)
-    }
-
     fn pulse(&self) -> bool {
         matches!(self.mode, CurveMode::Pulse | CurveMode::ReversedPulse)
     }
@@ -163,7 +187,7 @@ impl AutoPoint {
 
     /// Distance from the start of the stretch to its i-th interior transition, in playback order.
     fn step_offset(&self, i: u8, span: f64) -> f64 {
-        let reversed = self.reversed();
+        let reversed = self.mode.reversed();
         let i = if reversed { self.intervals() - i } else { i };
         let tension = if reversed { -self.bend() } else { self.bend() };
         let steps = f64::from(self.stairs());
@@ -203,7 +227,7 @@ impl AutoPoint {
 
     fn interpolate(&self, from: f32, to: f32, elapsed: f64, remaining: f64, span: f64, following: bool) -> f32 {
         // Measure from the original start before rounding to f32, even when playing backwards.
-        let reversed = self.reversed();
+        let reversed = self.mode.reversed();
         if reversed && elapsed == 0.0 && !following {
             return from;
         }
@@ -453,6 +477,40 @@ mod tests {
     /// What the curve was before points had shapes: a straight line between two of them.
     fn line(a: AutoPoint, b: AutoPoint, tick: f64) -> f32 {
         a.value + (b.value - a.value) * ((tick - f64::from(a.tick)) / f64::from(b.tick - a.tick).max(1.0)) as f32
+    }
+
+    #[test]
+    fn flipped_points_save_with_modes_understood_by_older_readers() {
+        // The point reader in format 3 accepts only these six mode names and ignores
+        // unknown point fields. Exercise that schema on the points from a saved project.
+        #[derive(Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        enum PreviousMode {
+            Single,
+            Hold,
+            Smooth,
+            HalfSine,
+            Stairs,
+            Pulse,
+        }
+        #[derive(Deserialize)]
+        struct PreviousPoint {
+            mode: PreviousMode,
+        }
+        let points = [CurveMode::ReversedHold, CurveMode::ReversedStairs, CurveMode::ReversedPulse]
+            .into_iter()
+            .enumerate()
+            .map(|(i, mode)| AutoPoint { mode, ..AutoPoint::at(i as Tick, 0.5) })
+            .collect();
+        let mut project = crate::Project::default();
+        project.automation.push(AutomationClip { points, ..Default::default() });
+        let saved = serde_json::to_value(&project).unwrap();
+        let old: Vec<PreviousPoint> = serde_json::from_value(saved["automation"][0]["points"].clone()).unwrap();
+        assert!(matches!(
+            old.as_slice(),
+            [PreviousPoint { mode: PreviousMode::Hold }, PreviousPoint { mode: PreviousMode::Stairs }, PreviousPoint { mode: PreviousMode::Pulse }]
+        ));
+        assert_eq!(serde_json::from_value::<crate::Project>(saved).unwrap(), project);
     }
 
     #[test]

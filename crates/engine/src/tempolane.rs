@@ -111,4 +111,42 @@ mod tests {
         run(&mut s, "playlist.editTempo", json!({}));
         assert_eq!((s.view.automation.clip, s.project.automation.len(), s.project.clips[0].len), (Some(0), 1, 4 * 384));
     }
+
+    #[test]
+    fn the_tempo_clip_that_is_made_goes_on_a_track_that_plays() {
+        let mut s = Session::default();
+        run(&mut s, "playlist.track", json!({"track": 0, "locked": true}));
+        run(&mut s, "playlist.track", json!({"track": 1, "muted": true}));
+        let out = run(&mut s, "playlist.tempoChange", json!({"tick": 0, "bpm": 75}));
+        assert_eq!(out["bpm"].as_f64().map(f64::round), Some(75.0), "the change plays: {out}");
+        let track = s.project.clips.last().map(|clip| clip.track);
+        assert!(track.is_some_and(|t| s.project.track_audible(t) && !s.project.tracks[t].locked), "on {track:?}");
+    }
+
+    #[test]
+    fn with_no_track_playing_the_tempo_clip_still_goes_on_an_empty_one() {
+        let mut s = Session::default();
+        run(&mut s, "playlist.addClip", json!({"track": 0, "start": 0, "pattern": 0}));
+        for track in 0..s.project.tracks.len() {
+            run(&mut s, "playlist.track", json!({"track": track, "muted": true}));
+        }
+        run(&mut s, "playlist.tempoChange", json!({"tick": 0, "bpm": 75}));
+        let track = s.project.clips.last().map(|clip| clip.track);
+        assert!(track.is_some_and(|t| s.project.clips.iter().filter(|c| c.track == t).count() == 1), "alone on {track:?}");
+    }
+
+    #[test]
+    fn the_tempo_clip_skips_an_empty_track_whose_group_is_muted() {
+        let mut s = Session::default();
+        // Track 0 empty, its own mute off but its group muted; track 1 holds a clip and plays; every other track muted.
+        let group = run(&mut s, "playlist.groupTracks", json!({"from": 0, "to": 0}))["group"].clone();
+        run(&mut s, "playlist.trackGroup", json!({"group": group, "muted": true}));
+        run(&mut s, "playlist.addClip", json!({"track": 1, "start": 0, "pattern": 0}));
+        for track in 2..s.project.tracks.len() {
+            run(&mut s, "playlist.track", json!({"track": track, "muted": true}));
+        }
+        assert!(!s.project.tracks[0].muted && !s.project.track_audible(0), "track 0 is silenced by its group alone");
+        let out = run(&mut s, "playlist.tempoChange", json!({"tick": 0, "bpm": 75}));
+        assert_eq!((s.project.clips.last().map(|clip| clip.track), out["bpm"].as_f64().map(f64::round)), (Some(1), Some(75.0)), "{out}");
+    }
 }

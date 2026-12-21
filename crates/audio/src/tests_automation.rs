@@ -71,6 +71,28 @@ fn pulse_span_renders_each_note_at_its_song_time() {
 }
 
 #[test]
+fn fractional_steps_and_placement_ends_follow_the_song_clock() {
+    for (mode, steps, tension, point, placement, note) in
+        [(CurveMode::ReversedPulse, 64, 0.0, 1, 1, 1), (CurveMode::ReversedPulse, 4, -0.4, 25, 25, 17), (CurveMode::ReversedHold, 0, 0.0, 24, 96, 97)]
+    {
+        let mut p = Project::default();
+        let end = placement + 2;
+        let levels = if mode.held() { (1.0, 50.0 / 512.0) } else { (1.0, 0.0) };
+        let points = vec![AutoPoint { mode, steps, tension, ..AutoPoint::at(0, levels.0) }, AutoPoint::at(point, levels.1)];
+        p.automation.push(AutomationClip { target: Target::Tempo, points, ..Default::default() });
+        p.clips.push(clip(0, 0, placement, ClipSource::Automation { index: 0 }));
+        p.clips.push(clip(1, 0, end, ClipSource::Pattern { index: 0 }));
+        p.patterns[0].notes.insert(p.channels[0].id, vec![Note { start: note, ..Note::default() }]);
+        let expected = |tick| (48000.0 * song_secs(&p, f64::from(tick))).round() as usize;
+        let (duration, onset) = (expected(end), expected(note));
+        let (audio, body) = render_span(Arc::new(p), Arc::new(SampleBank::new()), 48000, PlayMode::Song, Some((0, end)), 0.0);
+        assert!(body.abs_diff(duration) <= 1, "{mode:?}: body {body}, expected {duration}");
+        let first = audio.channels[0].iter().position(|s| s.abs() > 1e-6).unwrap();
+        assert!(first.abs_diff(onset) <= 2, "{mode:?}: onset {first}, expected {onset}");
+    }
+}
+
+#[test]
 fn repeated_dense_pulses_keep_bounded_clock_data() {
     let mut p = Project::default();
     let points = (0..=128).map(|i| AutoPoint { mode: CurveMode::Pulse, steps: 64, ..AutoPoint::at(i * 256, (i % 2) as f32) }).collect();
@@ -88,6 +110,22 @@ fn repeated_dense_pulses_keep_bounded_clock_data() {
         let first_half = f64::from(tick % 4) / first_bpm * 60.0 / f64::from(PPQ);
         assert!((map.secs(&p, f64::from(tick)) - (f64::from(tick / 4) * pair + first_half)).abs() < 1e-7);
     }
+}
+
+#[test]
+fn consecutive_dense_pulses_reuse_the_curve_clock() {
+    let mut p = Project::default();
+    let points = (0..16_384).map(|i| AutoPoint { mode: CurveMode::Pulse, steps: 64, ..AutoPoint::at(i * 128, (i % 2) as f32) }).collect();
+    p.automation.push(AutomationClip { target: Target::Tempo, points, ..Default::default() });
+    let length = 16_383 * 128;
+    p.clips.extend((0..256).map(|i| clip(0, i * length, length, ClipSource::Automation { index: 0 })));
+    let started = std::time::Instant::now();
+    let map = TempoMap::of(&p);
+    let end = 256.0 * f64::from(length);
+    let expected = end * 0.5 * (1.0 / 10.0 + 1.0 / 522.0) * 60.0 / f64::from(PPQ);
+    assert!((map.secs(&p, end) - expected).abs() < 1e-4);
+    assert!(map.0.len() <= MAX_TEMPO_STEPS);
+    assert!(started.elapsed().as_secs() < 30, "staging took {:?}", started.elapsed());
 }
 
 #[test]
