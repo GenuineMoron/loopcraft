@@ -16,6 +16,8 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
   [tempo and signature lane](#tempo-and-time-signature) under the ruler, and **ARR**, the
   [arrangements](#arrangements). Turn on **STR** to stretch audio clips by dragging either edge.
   The snap box defaults to **Main**, which follows the toolbar's snap. Pick a separate grid for playlist clips and time markers without changing the piano roll.
+  The grid shows where clips snap. With **Line**, it starts at beats. Zoom in for steps and fractions
+  of a step, or zoom out for bars and groups of bars.
   In a narrow window the snap box moves below the title bar. The title says which arrangement the playlist shows.
 - **The list at the left**: the project's patterns, and under them its automation clips. Click one
   to select it (<kbd>Space</kbd> from the keyboard); the draw and paint tools then place it.

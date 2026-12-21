@@ -59,12 +59,8 @@ pub(super) fn apply(
     let mode = app.session.view.arrange.snap.unwrap_or(app.session.view.snap);
     let bars = project.bars();
     let mods = ui.input(|i| i.modifiers);
-    let lines = |at: u32| bars.grid_lines(at, |s| if mods.alt { 1 } else { mode.cell(s.beat, s.beat, s.len) });
-    let nearest = |x: f32| {
-        let tick = tick_of(x);
-        let (lo, hi) = lines(tick as u32);
-        if tick - (lo as f32) < hi as f32 - tick { lo } else { hi }
-    };
+    let snap = if mods.alt { Snap::None } else { mode };
+    let nearest = |x: f32| nearest_line(&bars, snap, ppt, tick_of(x));
     if let Some(placed) = app.playlist.placed.take() {
         app.playlist.placed = placed.follow(ui.ctx(), app.session.revision, app.gesture_escape || tool != Tool::Draw, |&(clip, origin), key, pos, dx, _| {
             if let Some(current) = project.clips.get(clip) {
@@ -300,6 +296,7 @@ pub(super) fn apply(
                 let x = x.clamp((c.start as f32 - 0.5).max(0.), end as f32 + 0.5);
                 (x, if to == tick { now } else { level + (now - level) * (x - tick) / (to - tick) })
             };
+            let lines = |at| bars.grid_lines(at, |section| playlist_cell(snap, ppt, section));
             let crossed = autocurve::crossings(over(tick), over(to), lines);
             let curve = app.session.project.automation.get(automation).map_or(&[][..], |auto| &auto.points);
             let (mut wrote, mut short) = (false, false);

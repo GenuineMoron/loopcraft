@@ -435,8 +435,10 @@ pub(crate) struct View {
     pub view: TimeView,
     /// The top row when scrolling freely, retained while fitting a keyboard.
     pub top_key: f32,
-    /// Length given to new notes: the last length drawn or resized to.
+    /// Length given to new notes: the last length drawn or resized to, or the grid cell picked since.
     pub note_len: u32,
+    /// Both the snap mode and its cell matter: different modes can give the same cell.
+    grid_len: (Snap, u32),
     /// The note sounding while the pointer is held (channel, key).
     previewing: Option<(u32, u8)>,
     ghost_held: bool,
@@ -506,6 +508,7 @@ impl Default for View {
             view: TimeView { start: at(0), points_per_second: f64::from(POINTS_PER_TICK) / at(1).seconds() },
             top_key: 84.0,
             note_len: STEP * 2,
+            grid_len: (Snap::Auto, STEP),
             previewing: None,
             ghost_held: false,
             rotated: None,
@@ -638,9 +641,11 @@ fn roll_snap(app: &LoopcraftApp) -> Snap {
     app.session.view.piano.snap.unwrap_or(app.session.view.snap)
 }
 
-/// The roll's snap grid in ticks where a bar is `bar` ticks: a step under Auto.
+/// The roll's snap grid in ticks. Line follows the zoom of the music timeline.
 fn snap_step(app: &LoopcraftApp, bar: u32) -> u32 {
-    grid::snap_cell(roll_snap(app), STEP, app.session.project.beat_ticks(), bar)
+    let beat = app.session.project.beat_ticks();
+    let line = Snap::line(app.piano.px_per_tick(), grid::PIANO_LINE_PX, beat, bar);
+    grid::snap_cell(roll_snap(app), line, beat, bar)
 }
 
 /// The grid the note tools work on: the snap grid, or steps when snap is off.
@@ -1340,13 +1345,19 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     app.piano.selected.retain(|i| *i < notes.len());
     let set = app.session.view.piano.clone();
     let bar = project.bar_ticks();
-    let grid = tool_grid(app, &project);
+    let mode = roll_snap(app);
     let step = snap_step(app, bar);
+    // A new grid sets the length until another note is drawn or resized. Free placement keeps it.
+    if step > 1 && (mode, step) != app.piano.grid_len {
+        app.piano.note_len = step;
+    }
+    app.piano.grid_len = (mode, step);
+    let grid = if step == 1 { STEP } else { step };
     let highlighted = set.highlighted();
     let lane = app.piano.lane;
     let can_export = app.host.files().can_pick();
 
-    let divisions: Arc<dyn TimeDivisions> = Arc::new(MusicGrid::pattern(&project, roll_snap(app)));
+    let divisions: Arc<dyn TimeDivisions> = Arc::new(MusicGrid::piano(&project, mode, app.piano.px_per_tick()));
     let mut targets = SnapTargets::new();
     targets.grid(Arc::clone(&divisions));
     // Alt places freely.
@@ -1997,6 +2008,86 @@ mod tests {
         assert!(mark.right() < rig.rect("piano.timeline.end").left());
     }
 
+    fn set_zoom(rig: &mut Rig, ppt: f32) {
+        rig.h.state_mut().piano.view.points_per_second = f64::from(ppt) / at(1).seconds();
+        rig.frames(3);
+    }
+
+    #[test]
+    fn line_follows_the_zoom_and_a_new_grid_sets_the_length_of_new_notes() {
+        let mut rig = rig();
+        let draw = |rig: &mut Rig, ppt, tick, key| {
+            set_zoom(rig, ppt);
+            let mut at = cell(rig, tick, key);
+            at.x += 1.0;
+            rig.click_at(at, json!({}));
+            notes(rig).last().map(|n| (n.start, n.len))
+        };
+        // The opening step grid retains the roll's initial two-step length.
+        assert_eq!(draw(&mut rig, 1.0, 100, 60), Some((96, 48)));
+        assert_eq!(draw(&mut rig, 2.0, 200, 62), Some((192, 12)));
+        assert_eq!(draw(&mut rig, 0.25, 1000, 64), Some((960, 96)));
+        rig.h.state_mut().session.view.snap = Snap::Bar;
+        assert_eq!(draw(&mut rig, 0.25, 1600, 65), Some((1536, 384)));
+        rig.h.state_mut().piano.note_len = 200;
+        assert_eq!(draw(&mut rig, 0.25, 2000, 67), Some((1920, 200)));
+        // Snap off places freely and keeps the length.
+        rig.h.state_mut().session.view.snap = Snap::None;
+        assert_eq!(draw(&mut rig, 1.0, 50, 69), Some((51, 200)));
+    }
+
+    #[test]
+    fn picking_a_grid_as_wide_as_the_last_still_sets_the_length_of_new_notes() {
+        let mut rig = rig();
+        let draw = |rig: &mut Rig, snap, tick, key| {
+            rig.h.state_mut().session.view.snap = snap;
+            rig.frames(2);
+            rig.click_at(cell(rig, tick, key), json!({}));
+            notes(rig).last().map(|n| (n.start, n.len))
+        };
+        // Line, Step and a quarter beat all have the same width at this zoom.
+        assert_eq!(draw(&mut rig, Snap::Step, 100, 60), Some((96, 24)));
+        rig.h.state_mut().piano.note_len = 200;
+        assert_eq!(draw(&mut rig, Snap::Step, 300, 62), Some((288, 200)));
+        assert_eq!(draw(&mut rig, Snap::QuarterBeat, 700, 64), Some((696, 24)));
+    }
+
+    #[test]
+    fn zoomed_out_to_two_bar_cells_every_other_bar_line_is_a_guide() {
+        let mut rig = rig();
+        // Leave the end marker beyond the lines we measure.
+        rig.run("note.add", json!({"start":1920,"key":60,"len":96}));
+        let lines = |rig: &mut Rig, ppt, positions: [u32; 4]| {
+            set_zoom(rig, ppt);
+            let app = rig.app();
+            let divisions = MusicGrid::piano(&app.session.project, roll_snap(app), ppt);
+            let range = TimeRange::from_bounds(at(0), at(1537));
+            let mut levels: Vec<_> =
+                divisions.lines(range, app.piano.view.points_per_second, 7.0, f32::INFINITY).into_iter().map(|line| (ticks(line.at), line.level)).collect();
+            levels.sort_unstable();
+            // Rules snap to physical pixels. Find the lines within a pixel of the notes' axis.
+            let grid = app.piano.grid_bounds.unwrap();
+            let painted = crate::painted_grid(rig.h.output(), grid.shrink(1.0));
+            let colors = positions.map(|tick| {
+                let x = cell(rig, tick, 60).x;
+                painted.iter().find(|(at, _)| (at - x).abs() <= 1.0).unwrap_or_else(|| panic!("missing line at {tick}")).1
+            });
+            // The first bar shares an edge with the gutter. It must have the same ink as bar three.
+            let left = cell(rig, 0, 60).x;
+            assert!(painted.iter().any(|(x, color)| (x - left).abs() <= 1.0 && *color == colors[1]), "missing bar at the gutter at {ppt}");
+            (levels, colors.map(|c| c.a()))
+        };
+        let bars = [384, 768, 1152, 1536];
+        let (single, [a, b, c, d]) = lines(&mut rig, 0.06, bars);
+        assert_eq!(single, [(0, 0), (384, 0), (768, 0), (1152, 0), (1536, 0)]);
+        assert!(a > 0 && a == b && b == c && c == d);
+        let (double, [a, b, c, d]) = lines(&mut rig, 0.05, bars);
+        assert_eq!(double, [(0, 0), (384, 1), (768, 0), (1152, 1), (1536, 0)]);
+        assert!(a > 0 && a == c && b == d && a < b);
+        let (_, [step, bar, beat, next_step]) = lines(&mut rig, 1.0, [24, 768, 96, 120]);
+        assert!(beat > 0 && beat < step && step == next_step && step < bar);
+    }
+
     #[test]
     fn fine_snap_subdivisions_work_through_the_piano_picker() {
         let mut rig = rig();
@@ -2412,6 +2503,63 @@ mod tests {
             }
             rig.frames(1);
         }
+    }
+
+    /// A note one beat long on the step grid. At this zoom a step is just 1.2 points
+    /// wide, while Line would use a two-bar cell.
+    fn zoomed_out_note(rig: &mut Rig) {
+        rig.run("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        rig.h.state_mut().session.view.snap = Snap::Step;
+        set_zoom(rig, 0.05);
+    }
+
+    #[test]
+    fn zoomed_out_a_resize_by_one_grid_cell_still_lands() {
+        let mut rig = rig();
+        zoomed_out_note(&mut rig);
+        // Far out and back to one step past the end.
+        let path = [70, 1200, 120].map(|tick| cell(&rig, tick, 60));
+        hold_through(&mut rig, &path);
+        rig.h.event(button(path[2], false));
+        rig.frames(3);
+        let len = notes(&rig)[0].len;
+        assert!(len > 96 && len <= 120, "one cell longer, not dropped: {len}");
+        // A move smaller than the drag threshold, with the last move and release
+        // first in separate frames and then in a single frame.
+        for (len, together) in [(len, false), (len + 24, true)] {
+            let from = cell(&rig, len - 26, 60);
+            let to = cell(&rig, len + 24, 60);
+            for event in [egui::Event::PointerMoved(from), button(from, true)] {
+                rig.h.event(event);
+                rig.frames(1);
+            }
+            if together {
+                rig.h.input_mut().events.extend([egui::Event::PointerMoved(to), button(to, false)]);
+            } else {
+                rig.h.event(egui::Event::PointerMoved(to));
+                rig.frames(1);
+                rig.h.event(button(to, false));
+            }
+            rig.frames(3);
+            assert_eq!(placed(&rig), [(0, len + 24, 60)], "one cell longer without drawing on release, together: {together}");
+        }
+    }
+
+    #[test]
+    fn escape_lets_go_of_a_short_resize_and_its_release_draws_nothing() {
+        let mut rig = rig();
+        zoomed_out_note(&mut rig);
+        let (from, to) = (cell(&rig, 70, 60), cell(&rig, 120, 60));
+        for event in [egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(to)] {
+            rig.h.event(event);
+            rig.frames(1);
+        }
+        assert!(matches!(rig.app().piano.drag, Some(Drag::Resize)));
+        rig.h.key_press(egui::Key::Escape);
+        rig.frames(2);
+        rig.h.event(button(to, false));
+        rig.frames(3);
+        assert_eq!(placed(&rig), [(0, 96, 60)], "no change, and no note drawn on release");
     }
 
     /// Guards the chord slice as the app runs it: what the roll reports is one `note.slice` of every note the cut

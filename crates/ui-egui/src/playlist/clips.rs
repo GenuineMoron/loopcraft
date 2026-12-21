@@ -664,8 +664,10 @@ fn context(app: &mut LoopcraftApp, project: &Project, target: &ContextTarget, re
     if project.clips.get(clip).is_none_or(|c| c.track != track) {
         return;
     }
-    let grid_cell = app.snap_grid(project.beat_ticks(), project.bar_ticks());
-    let tick = at.map_or(app.transport.tick as f32, |at| autocurve::nearest(grid::app_tick(at).max(0.0), grid_cell) as f32);
+    let tick = at.map_or(app.transport.tick as f32, |at| {
+        let snap = app.session.view.arrange.snap.unwrap_or(app.session.view.snap);
+        super::nearest_line(&project.bars(), snap, app.playlist.px_per_tick(), grid::app_tick(at).max(0.0)) as f32
+    });
     (app.playlist.clip_menu, app.curves.menu) = (Some(ClipMenuAt { clip, at: grid::tick(tick), rect }), point);
 }
 
@@ -712,7 +714,7 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip:
         action = Some(("playlist.sliceClip", json!({"clip": clip, "tick": cut})));
     }
     if item(ui, "quantize", "Quantize start times", true) {
-        action = Some(("playlist.quantizeClips", json!({"clips":group})));
+        action = Some(("playlist.quantizeClips", json!({"clips":group,"zoom":app.playlist.px_per_tick()})));
     }
     if let ClipSource::Pattern { index } = c.source
         && c.audio.frozen == 0

@@ -1880,6 +1880,60 @@ impl eframe::App for LoopcraftApp {
     }
 }
 
+/// The ticks between the lines an editor draws: its snap grid's `cell`, or, when snap is off or the
+/// cell's lines would sit closer than 7 points, the least multiple of the cell that is also one of
+/// its adaptive grid's `line`, so every line drawn is still one an edit snaps to.
+pub(crate) fn drawn_grid(cell: u32, line: u32, px_per_tick: f32) -> u32 {
+    let (cell, line) = (cell.max(1), line.max(1));
+    if cell > 1 && cell as f32 * px_per_tick >= 7.0 {
+        return cell;
+    }
+    let (mut a, mut b) = (cell, line);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    (cell / a).saturating_mul(line)
+}
+
+/// How strongly a grid line is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mark {
+    /// A bar line on the drawn grid.
+    Bar,
+    /// A beat on the drawn grid, or a bar line between its lines (on a grid of several bars).
+    Beat,
+    /// A line of the drawn grid between the beats.
+    Sub,
+}
+
+/// The lines an editor draws over ticks `from..=to` of a stretch in one signature that starts on
+/// the bar line `origin`, its bars and beats `bar` and `beat` ticks long: the drawn grid ([`drawn_grid`])
+/// counted from `origin` as the snap counts its cells, and every bar line, on that grid or not.
+pub(crate) fn grid_marks(origin: u32, (from, to): (u32, u32), (bar, beat): (u32, u32), lines: u32) -> impl Iterator<Item = (u32, Mark)> {
+    let (bar, beat, lines) = (bar.max(1), beat.max(1), lines.max(1));
+    let every = move |gap: u32| {
+        let first = from.saturating_sub(origin).div_ceil(gap);
+        let end = to.checked_sub(origin).map_or(0, |span| (span / gap).saturating_add(1));
+        (first..end).map(move |k| origin.saturating_add(k.saturating_mul(gap)))
+    };
+    let between = every(lines).filter(move |at| !(at - origin).is_multiple_of(bar));
+    let between = between.map(move |at| (at, if ((at - origin) % bar).is_multiple_of(beat) { Mark::Beat } else { Mark::Sub }));
+    between.chain(every(bar).map(move |at| (at, if (at - origin).is_multiple_of(lines) { Mark::Bar } else { Mark::Beat })))
+}
+
+/// The lines the last frame painted across the whole height of an editor's `grid`: where, and in what colour.
+#[cfg(test)]
+pub(crate) fn painted_grid(out: &egui::FullOutput, grid: egui::Rect) -> Vec<(f32, egui::Color32)> {
+    let full = |p: [egui::Pos2; 2]| p[0].x == p[1].x && p[0].y <= grid.top() && p[1].y >= grid.bottom();
+    out.shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::LineSegment { points, stroke } if full(*points) => Some((points[0].x, stroke.color)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The semitone above C5 that a key of the typing keyboard plays: `key` is the name the layout
 /// gives it, `physical` its place on a US keyboard (none for a key sent by name, from the control
 /// channel or a test: its name is its place). `None` for a key that plays nothing, and for a
@@ -1927,6 +1981,42 @@ mod tests {
     use loopcraft_engine::views::Snap;
 
     const BEAT: u32 = loopcraft_project::PPQ;
+
+    #[test]
+    fn a_dense_grid_thins_to_lines_it_still_snaps_to() {
+        // Wide enough: the cell itself. Snap off, or too dense: the adaptive grid, or the least
+        // multiple of the cell on it (1/6 beat at 0.4 points a tick: 48, not the 24 Line has).
+        assert_eq!([drawn_grid(24, 12, 1.0), drawn_grid(1, 12, 1.0), drawn_grid(1, 768, 9.0)], [24, 12, 768]);
+        assert_eq!([drawn_grid(16, 24, 0.4), drawn_grid(32, 96, 0.2), drawn_grid(24, 96, 0.2), drawn_grid(0, 0, 0.0)], [48, 96, 96, 1]);
+        for (cell, line, ppt) in [(16, 24, 0.4), (32, 12, 0.1), (24, 768, 0.01), (36, 1152, 0.01)] {
+            let drawn = drawn_grid(cell, line, ppt);
+            assert!(drawn.is_multiple_of(cell) && drawn as f32 * ppt >= 7.0, "{cell} at {ppt}: {drawn}");
+        }
+    }
+
+    #[test]
+    fn grid_marks_count_from_the_section_and_keep_every_bar() {
+        let marks = |origin, span, bar_beat, lines| grid_marks(origin, span, bar_beat, lines).collect::<Vec<_>>();
+        // 3/32 (bars of 36, beats of 12) on steps: the lines run on across the bars, which keep
+        // their own lines, strong only where a step lands on one.
+        let short = marks(0, (0, 144), (36, 12), 24);
+        let mut lines: Vec<u32> = short.iter().map(|(at, _)| *at).collect();
+        lines.sort_unstable();
+        assert_eq!(lines, [0, 24, 36, 48, 72, 96, 108, 120, 144]);
+        assert_eq!(short.iter().filter(|(_, m)| *m == Mark::Bar).map(|(at, _)| *at).collect::<Vec<_>>(), [0, 72, 144]);
+        // After a signature change at 1000 the grid counts from there; only the span is drawn.
+        assert_eq!(
+            marks(1000, (1010, 1100), (36, 12), 24),
+            [(1024, Mark::Beat), (1048, Mark::Beat), (1096, Mark::Beat), (1036, Mark::Beat), (1072, Mark::Bar)]
+        );
+        // Two bars a cell in 4/4: every other bar line is a guide; beats and subdivisions inside.
+        assert_eq!(marks(0, (0, 1536), (384, 96), 768).iter().filter(|(_, m)| *m == Mark::Bar).count(), 3);
+        assert_eq!(marks(0, (0, 400), (384, 96), 768), [(0, Mark::Bar), (384, Mark::Beat)]);
+        assert_eq!(marks(0, (0, 96), (384, 96), 48), [(48, Mark::Sub), (96, Mark::Beat), (0, Mark::Bar)]);
+        // Nothing before the section, and no overflow at the end of time.
+        assert!(marks(500, (0, 400), (384, 96), 24).is_empty());
+        assert_eq!(marks(0, (u32::MAX - 10, u32::MAX), (1, 1), 1).len(), 10);
+    }
 
     /// An input that "hears" a short ramp at this level, or cannot be opened; the take it writes.
     struct Input(bool, std::rc::Rc<std::cell::Cell<f32>>, Option<TakeFile>);

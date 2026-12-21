@@ -11,6 +11,8 @@ use loopcraft_project::{Bars, PPQ, Project, STEP, Section};
 
 /// Project ticks a framework second on a music timeline: one tick a frame of [`format`].
 const PER_SECOND: i64 = PPQ as i64 * 2;
+/// Smallest on-screen interval for the piano roll's adaptive Line setting.
+pub(crate) const PIANO_LINE_PX: f32 = 20.0;
 /// Bars a phrase groups: the shaded runs of the song grid.
 const PHRASE_BARS: u32 = 4;
 /// The sample editor's steps between second lines, in milliseconds.
@@ -41,6 +43,15 @@ impl Meter {
         }
     }
 
+    /// Adaptive Line spacing at this zoom. Automation keeps its fixed step.
+    fn line(&self, section: &Section, zoom: Option<f32>) -> u32 {
+        match (self, zoom) {
+            (Meter::Song(_), Some(ppt)) => Snap::playlist_line(ppt, section),
+            (Meter::Base(_), Some(ppt)) => Snap::line(ppt, PIANO_LINE_PX, section.beat, section.len),
+            (_, None) => STEP,
+        }
+    }
+
     /// The tick bar `bar` (from 0) starts at.
     fn bar_tick(&self, bar: u32) -> u32 {
         match self {
@@ -52,9 +63,8 @@ impl Meter {
 
 /// What a grid counts in.
 enum Kind {
-    /// Bars and beats of the project's music; `steps` adds the sixteenths (the pattern editors), and
-    /// `auto` is the cell `Snap::Auto` takes (`None`: the section's beat).
-    Music { meter: Meter, snap: Snap, auto: Option<u32>, steps: bool },
+    /// The zoom used for snapping outside paint. A fixed pattern grid leaves it unset.
+    Music { meter: Meter, snap: Snap, zoom: Option<f32> },
     /// Seconds of audio at `rate` frames a second.
     Seconds { rate: u32 },
     /// The song's bars and beats laid over audio at its tempo, in seconds.
@@ -68,15 +78,19 @@ pub(crate) struct MusicGrid {
 }
 
 impl MusicGrid {
-    /// Song divisions per section from the project's bars: a bar is level 0, a beat level 1, and
-    /// `snap` picks the cell (the section's beat under `Snap::Auto`).
-    pub(crate) fn song(project: &Project, snap: Snap) -> Self {
-        MusicGrid { kind: Kind::Music { meter: Meter::Song(project.bars()), snap, auto: None, steps: false } }
+    /// Song divisions restart at each signature change.
+    pub(crate) fn song(project: &Project, snap: Snap, px_per_tick: f32) -> Self {
+        MusicGrid { kind: Kind::Music { meter: Meter::Song(project.bars()), snap, zoom: Some(px_per_tick) } }
     }
 
-    /// Pattern divisions on the base meter: bars, beats and steps, a step the cell under `Snap::Auto`.
+    /// Adaptive divisions on the pattern's base meter.
+    pub(crate) fn piano(project: &Project, snap: Snap, px_per_tick: f32) -> Self {
+        MusicGrid { kind: Kind::Music { meter: Meter::Base(project.bars().base), snap, zoom: Some(px_per_tick) } }
+    }
+
+    /// Automation still uses a step as its automatic cell.
     pub(crate) fn pattern(project: &Project, snap: Snap) -> Self {
-        MusicGrid { kind: Kind::Music { meter: Meter::Base(project.bars().base), snap, auto: Some(STEP), steps: true } }
+        MusicGrid { kind: Kind::Music { meter: Meter::Base(project.bars().base), snap, zoom: None } }
     }
 
     /// The sample editor's divisions in seconds, snapping to a frame at `rate`.
@@ -99,7 +113,16 @@ impl TimeDivisions for MusicGrid {
         }
         let (gap, room) = (f64::from(min_gap.max(1.0)), f64::from(label_room));
         match &self.kind {
-            Kind::Music { meter, steps, .. } => music_lines(meter, *steps, range, points_per_second / PER_SECOND as f64, gap, room),
+            Kind::Music { meter, snap, zoom } => {
+                let ppt = points_per_second / PER_SECOND as f64;
+                // Grid painters ask for no labels. The ruler still counts every real bar and beat,
+                // even where a snap cell spans several bars or starts between them.
+                if zoom.is_some() && room.is_infinite() {
+                    edit_lines(meter, *snap, range, ppt as f32)
+                } else {
+                    music_lines(meter, matches!(meter, Meter::Base(_)), range, ppt, gap, room)
+                }
+            }
             Kind::Seconds { .. } => second_lines(range, points_per_second, gap, room),
             Kind::SampleBars { rate, bar, beat } => sample_bar_lines(*rate, *bar, *beat, range, points_per_second, gap, room),
         }
@@ -107,10 +130,10 @@ impl TimeDivisions for MusicGrid {
 
     fn cell_at(&self, t: Tick) -> TimeRange {
         match &self.kind {
-            Kind::Music { meter, snap, auto, .. } => {
+            Kind::Music { meter, snap, zoom } => {
                 let at_tick = app_floor(t);
                 let s = meter.at(at_tick);
-                let cell = snap_cell(*snap, auto.unwrap_or(s.beat), s.beat, s.len).max(1);
+                let cell = snap_cell(*snap, meter.line(&s, *zoom), s.beat, s.len).max(1);
                 let start = s.tick.saturating_add(at_tick.saturating_sub(s.tick) / cell * cell);
                 // A cell that does not divide the section stops at the next change, never across it.
                 let end = start.saturating_add(cell).min(meter.end_of(&s)).max(start.saturating_add(1));
@@ -179,6 +202,45 @@ fn numbered_every(wide: f64, every: u64, room: f64) -> Option<u64> {
     (wide * (numbered as f64) >= room).then_some(numbered)
 }
 
+/// A malformed view can span the whole project at once. Bound work well beyond
+/// even a one-point grid across a multi-monitor desktop.
+const MAX_VIEW_DIVISIONS: usize = 65_536;
+
+/// Visible snap lines and intervening bar guides. Count from each section's origin, not
+/// each bar: a step need not divide the bar evenly. The timeline expects time order.
+fn edit_lines(meter: &Meter, snap: Snap, range: TimeRange, ppt: f32) -> Vec<Division> {
+    let (from, to) = (app_floor(range.start), app_floor(range.end()));
+    let mut lines = Vec::new();
+    let mut append = |section: &Section, end: u32| {
+        let span = (from.max(section.tick), to.min(end));
+        if span.0 > span.1 {
+            return;
+        }
+        let auto = meter.line(section, Some(ppt));
+        let cell = snap.cell(auto, section.beat, section.len);
+        let ticks = crate::grid_marks(section.tick, span, (section.len, section.beat), crate::drawn_grid(cell, auto, ppt));
+        for (tick, mark) in ticks.take(MAX_VIEW_DIVISIONS.saturating_sub(lines.len())) {
+            let level = match mark {
+                crate::Mark::Bar => 0,
+                crate::Mark::Beat => 1,
+                crate::Mark::Sub => 2,
+            };
+            lines.push(Division::new(at(tick), level));
+        }
+    };
+    match meter {
+        Meter::Song(bars) => {
+            let ends = bars.sections().skip(1).map(|s| s.tick.saturating_sub(1)).chain([u32::MAX]);
+            for (section, end) in bars.sections().zip(ends).take_while(|(s, _)| s.tick <= to) {
+                append(section, end);
+            }
+        }
+        Meter::Base(base) => append(base, to),
+    }
+    lines.sort_unstable_by_key(|line| line.at);
+    lines
+}
+
 /// The bar, beat and (with `steps`) step lines of `meter` in `range` at `per_tick` points a tick:
 /// bars thinned to one in a power of two while closer than `gap`, beats and steps while at least
 /// `gap` apart, bar numbers at least `room` apart.
@@ -186,7 +248,10 @@ fn music_lines(meter: &Meter, steps: bool, range: TimeRange, per_tick: f64, gap:
     let (from, to) = (app_floor(range.start), app_floor(range.end()));
     let mut lines = Vec::new();
     let mut bar = meter.at(from).bar_of(from);
-    loop {
+    for _ in 0..MAX_VIEW_DIVISIONS {
+        if lines.len() >= MAX_VIEW_DIVISIONS {
+            break;
+        }
         let start = meter.bar_tick(bar);
         if start > to {
             break;
@@ -194,7 +259,7 @@ fn music_lines(meter: &Meter, steps: bool, range: TimeRange, per_tick: f64, gap:
         let s = meter.at(start);
         let wide = f64::from(s.len.max(1)) * per_tick;
         // Powers of two, so a numbered bar starts a phrase whenever phrase starts are numbered.
-        let every = ((gap / wide).ceil().max(1.0) as u32).next_power_of_two();
+        let every = ((gap / wide).ceil().max(1.0) as u32).checked_next_power_of_two().unwrap_or(1 << 31);
         let numbered = numbered_every(wide, u64::from(every), room);
         if bar.is_multiple_of(every) && start >= from {
             let line = Division::new(at(start), 0);
@@ -211,7 +276,7 @@ fn music_lines(meter: &Meter, steps: bool, range: TimeRange, per_tick: f64, gap:
         if fine > 0 {
             let end = start.saturating_add(s.len).min(meter.end_of(&s));
             for t in (start.saturating_add(fine)..end).step_by(fine as usize) {
-                if t > to {
+                if t > to || lines.len() >= MAX_VIEW_DIVISIONS {
                     break;
                 }
                 if t >= from {
@@ -345,6 +410,17 @@ mod tests {
     }
 
     #[test]
+    fn extreme_zoom_keeps_the_origin_and_bounds_the_grid() {
+        let grid = MusicGrid::piano(&Project::default(), Snap::Step, 1.0);
+        let range = craft::time::TimeRange::from_bounds(at(0), at(u32::MAX));
+        for room in [36.0, f32::INFINITY] {
+            let lines = grid.lines(range, 1e-12, 4.0, room);
+            assert_eq!(lines.first().map(|line| line.at), Some(at(0)));
+            assert!(lines.len() <= super::MAX_VIEW_DIVISIONS);
+        }
+    }
+
+    #[test]
     fn the_sample_ruler_numbers_beats_when_they_fit_and_keeps_their_ticks_when_zoomed_out() {
         use craft::time::{Tick, TimeRange};
         let range = TimeRange::from_bounds(Tick::ZERO, Tick::from_seconds_f64(2.0));
@@ -364,7 +440,7 @@ mod tests {
         project.markers.push(Marker::signature(768, 7, 8));
         let (base, seven) = (project.bar_ticks(), 7 * 48);
         let change = 2 * base;
-        let grid = MusicGrid::song(&project, Snap::Bar);
+        let grid = MusicGrid::song(&project, Snap::Bar, 1.0);
 
         // The bars restart at the change: bar 3 is numbered there and the next one a 7/8 bar on. Every bar has room
         // for its number at this zoom.
@@ -386,7 +462,7 @@ mod tests {
             assert_eq!(ticks(grid.major_at(at(t))), (start, end), "the bar is the major cell");
         }
         // A beat cell follows the beat of its section.
-        let beat = MusicGrid::song(&project, Snap::Beat);
+        let beat = MusicGrid::song(&project, Snap::Beat, 1.0);
         assert_eq!(ticks(beat.cell_at(at(change - 1))), (change - 96, change));
         assert_eq!(ticks(beat.cell_at(at(change + 50))), (change + 48, change + 96));
 

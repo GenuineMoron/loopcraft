@@ -33,6 +33,7 @@ use craft::ui::runtime::commands::{CommandScope, CommandState, EditCommands};
 use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::style::{ScrollBarKind, StyleCx};
 use egui::{Pos2, Rect, Response, Ui, Vec2};
+use loopcraft_engine::views::Snap;
 use loopcraft_engine::{Held, prefs};
 use loopcraft_project::{Channel, ClipSource, MAX_TICK, Project};
 use serde_json::{Value, json};
@@ -528,6 +529,17 @@ fn ticks(t: Tick) -> u32 {
     grid::app_tick(t).round().clamp(0.0, MAX_TICK as f32) as u32
 }
 
+/// The active cell in a section. Line follows the zoom, including at meter changes.
+fn playlist_cell(snap: Snap, ppt: f32, section: &loopcraft_project::Section) -> u32 {
+    snap.cell(Snap::playlist_line(ppt, section), section.beat, section.len)
+}
+
+/// The grid point nearest a gesture or clip menu, counting from the local signature.
+fn nearest_line(bars: &loopcraft_project::Bars, snap: Snap, ppt: f32, tick: f32) -> u32 {
+    let (lo, hi) = bars.grid_lines(tick as u32, |section| playlist_cell(snap, ppt, section));
+    if tick - (lo as f32) < hi as f32 - tick { lo } else { hi }
+}
+
 /// Slip's chord, Ctrl+Alt (Ctrl is the platform's command key): held over a clip's body, it slides
 /// what the clip plays under it.
 const SLIP: Mods = Mods { cmd: true, alt: true, ..Mods::NONE };
@@ -586,7 +598,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let bar = project.bar_ticks();
     // The playlist's own snap, or the toolbar's while it follows that.
     let snap = app.session.view.arrange.snap.unwrap_or(app.session.view.snap);
-    let divisions: Arc<dyn TimeDivisions> = Arc::new(MusicGrid::song(&project, snap));
+    let ppt = app.playlist.px_per_tick();
+    let divisions: Arc<dyn TimeDivisions> = Arc::new(MusicGrid::song(&project, snap, ppt));
     let platform = craft::keymap::egui::platform(ui.ctx());
     let mods = craft::ui::runtime::pointer::mods(ui.ctx());
     let mut targets = SnapTargets::new();
@@ -594,8 +607,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Alt takes edits off the grid.
     let unsnapped = SnapSuspend::Alt.is_held(mods, platform);
     targets.suspend(unsnapped);
-    let beat = project.beat_ticks();
-    let stretch_min = if unsnapped { 1 } else { grid::snap_cell(snap, beat, beat, bar) };
+    let bars = project.bars();
+    let stretch_min = if unsnapped { 1 } else { playlist_cell(snap, ppt, &bars.base) };
     let stretch_mode = app.session.view.arrange.stretch_mode;
     let stretch_edges = |id: ClipId| stretch_mode && project.clips.get(id.0 as usize).is_some_and(|clip| matches!(clip.source, ClipSource::Audio { .. }));
     let tool = app.session.view.arrange.tool;
@@ -778,7 +791,6 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                             let source = Tracks::new(&infos).groups(&groups);
                             let columns = header.for_tracks(&infos);
                             // The place in the bars and beats of the signature in force there.
-                            let bars = project.bars();
                             let spoken = |at: Tick, track: TrackId| {
                                 let (tick, section) = (ticks(at), bars.at(ticks(at)));
                                 let place = section.bar_of(tick).saturating_mul(section.len).saturating_add(section.offset(tick));
@@ -1072,7 +1084,7 @@ fn run(app: &mut LoopcraftApp, project: &Project, command: Fired, hovered: Optio
             app.exec("playlist.selectSpan", json!({"clips":group,"start":start,"end":end,"inSight":true}));
         }
         Fired::Own(PlaylistCommand::QuantizeSelected) => {
-            app.clip_command("playlist.quantizeClips", json!({"clips":group}));
+            app.clip_command("playlist.quantizeClips", json!({"clips":group,"zoom":app.playlist.px_per_tick()}));
         }
         Fired::Own(PlaylistCommand::DuplicateSelected) if !group.is_empty() => {
             drop(app.clip_command("playlist.duplicateClips", json!({"clips": group, "inSight": true})));
@@ -1535,7 +1547,6 @@ mod tests {
     /// changes) while it follows Main; the piano roll's own snap is not the playlist's.
     #[test]
     fn the_playlist_snaps_to_its_own_grid_or_follows_the_toolbar() {
-        use loopcraft_engine::views::Snap;
         let mut session = Session::default();
         session.view.browser = false;
         (session.view.snap, session.view.piano.snap) = (Snap::Bar, Some(Snap::Step));
@@ -1551,6 +1562,92 @@ mod tests {
         rig.h.state_mut().session.view.snap = Snap::Step;
         rig.frames(2);
         assert_eq!((rig.app().session.view.arrange.snap, draw_at(&mut rig, 2330.0)), (None, Some(2328)));
+        rig.h.state_mut().session.view.snap = Snap::Auto;
+        // Line starts on beats, expands to bars and narrows to half steps.
+        for (ppt, tick, start) in [(0.165, 3000, 2976), (0.05, 4000, 3840), (1.0, 5010, 5004)] {
+            rig.h.state_mut().playlist.view = TimeView::new(at(tick - 200), ppt / grid::tick(1.0).seconds());
+            rig.frames(3);
+            assert_eq!(draw_at(&mut rig, tick as f32), Some(start), "at {ppt} points a tick");
+        }
+    }
+
+    #[test]
+    fn shift_q_on_line_quantizes_to_the_lines_the_zoom_shows() {
+        let mut rig = Rig::with(Session::default(), 0.1);
+        for (track, start) in [(0, 24), (1, 17)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.h.state_mut().playlist.view = TimeView::new(Tick::ZERO, 1.0 / grid::tick(1.0).seconds());
+        rig.frames(3);
+        rig.click("playlist.tool.select");
+        rig.click("playlist.clip.0");
+        rig.send("ui.click", json!({"id": "playlist.clip.1", "shift": true}));
+        let starts = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| c.start).collect::<Vec<_>>();
+        // At a point per tick, Line snaps to half steps. Only the off-grid clip moves.
+        press(&mut rig, "Q", &["shift"]);
+        assert_eq!(starts(&rig), [24, 12]);
+        // At the usual zoom it snaps to beats.
+        rig.h.state_mut().playlist.view = TimeView::new(Tick::ZERO, 0.165 / grid::tick(1.0).seconds());
+        rig.frames(3);
+        press(&mut rig, "Q", &["shift"]);
+        assert_eq!(starts(&rig), [0, 0]);
+    }
+
+    #[test]
+    fn the_grid_draws_the_snap_lines_counted_from_each_signature() {
+        use craft::ui::primitives::{GridInk, GridLook};
+        let mut rig = Rig::with(Session::default(), 0.1);
+        // Check each subdivision, beat and bar in both the exact divisions and the
+        // painting, where the framework aligns strokes to physical pixels.
+        let lines = |rig: &mut Rig, ppt: f32, last: u32| {
+            let scale = f64::from(ppt) / grid::tick(1.0).seconds();
+            rig.h.state_mut().playlist.view = TimeView::new(Tick::ZERO, scale);
+            rig.frames(3);
+            let session = &rig.app().session;
+            let snap = session.view.arrange.snap.unwrap_or(session.view.snap);
+            let grid = MusicGrid::song(&session.project, snap, ppt);
+            let divisions = grid.lines(TimeRange::from_bounds(Tick::ZERO, at(last)), scale, 1.0, f32::INFINITY);
+            let lane = rig.rect("playlist.grid");
+            let env = Env::of_root(&rig.h.ctx);
+            let (major, minor) = GridInk::new().colors(&GridLook::of(&env.tokens));
+            let painted = crate::painted_grid(rig.h.output(), lane.shrink(1.0));
+            let mut levels = [Vec::new(), Vec::new(), Vec::new()];
+            for d in divisions {
+                let tick = ticks(d.at);
+                let x = lane.left() + tick as f32 * ppt;
+                if x < lane.right() - 1.0 {
+                    let matches = |ink: egui::Color32| match d.level {
+                        0 => ink == major,
+                        1 => ink == minor,
+                        _ => ink.a() > 0 && ink.a() < minor.a(),
+                    };
+                    assert!(
+                        painted.iter().any(|(px, ink)| matches(*ink) && (*px - x).abs() < 1.0),
+                        "missing level {} at tick {tick} (x={x}, zoom {ppt})",
+                        d.level
+                    );
+                }
+                levels[usize::from(d.level)].push(tick);
+            }
+            for level in &mut levels {
+                level.sort_unstable();
+            }
+            levels
+        };
+        // With two bars to a cell the intervening bars become guides.
+        assert_eq!(lines(&mut rig, 0.02, 1536), [vec![0, 384, 768, 1152, 1536], vec![], vec![]]);
+        assert_eq!(lines(&mut rig, 0.015, 1536), [vec![0, 768, 1536], vec![384, 1152], vec![]]);
+        rig.run("playlist.snap", json!({"snap": "sixthbeat"}));
+        for level in lines(&mut rig, 0.4, 3000) {
+            assert!(!level.is_empty() && level.iter().all(|t| t.is_multiple_of(16)));
+        }
+        // Steps continue across the 36-tick bars of 3/32. Keep bar lines
+        // strong where a step lands, and start a new grid at the 4/4 change.
+        rig.run("pattern.timeSignature", json!({"numerator": 3, "denominator": 32}));
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        assert_eq!(lines(&mut rig, 1.0, 144), [vec![0, 72, 144], vec![24, 36, 48, 96, 108, 120], vec![]]);
+        rig.run("marker.signature", json!({"bar": 3, "numerator": 4, "denominator": 4}));
+        assert_eq!(lines(&mut rig, 1.0, 200), [vec![0, 72], vec![24, 36, 48, 168], vec![96, 120, 144, 192]]);
     }
 
     /// A full desk should still expose the sixteenth track's name with the overview and ruler open.
@@ -1583,7 +1680,6 @@ mod tests {
 
     #[test]
     fn fine_snap_subdivisions_work_through_the_playlist_picker_and_toolbar() {
-        use loopcraft_engine::views::Snap;
         let mut session = Session::default();
         session.view.browser = false;
         session.view.mixer = false;
