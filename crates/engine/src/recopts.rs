@@ -448,29 +448,46 @@ fn step_edit(s: &mut Session, p: &Value) -> Result<Value> {
 /// A key of the typing keyboard or of a MIDI keyboard going down or coming up: it sounds, the
 /// score log remembers it, it starts a song that waits for input, and with Record armed (step
 /// edit, the song stopped) it is written at the step cursor. Keys held together share a step.
+/// A MIDI key with no `channel` plays the rows assigned to its port and MIDI channel, if any.
 fn key(s: &mut Session, p: &Value) -> Result<Value> {
     let on = flag(p, "on").unwrap_or(true);
     let channel = index(p, "channel", s.channel)?;
     let key = num(p, "key").unwrap_or(f64::from(ROOT_KEY)).clamp(0.0, 127.0) as u8;
-    let mut mapped;
-    let (key, channel, p) = if let Some(source) = InputSource::from_params(p)? {
-        // A rack move or a different selection cannot redirect a key already held.
-        let held = s.live.input_keys.iter().find(|(_, keys)| keys.sounding(&source, key).is_some());
-        let channel = held.and_then(|(id, _)| s.project.channels.iter().position(|ch| ch.id == *id)).unwrap_or(channel);
+    let Some(source) = InputSource::from_params(p)? else { return sound(s, channel, key, on, p) };
+    // A rack move, a different selection or assignment cannot redirect a key already held.
+    let mut rows: Vec<usize> = s
+        .live
+        .input_keys
+        .iter()
+        .filter(|(_, keys)| keys.sounding(&source, key).is_some())
+        .filter_map(|(id, _)| s.project.channels.iter().position(|ch| ch.id == *id))
+        .collect();
+    if rows.is_empty() {
+        if let (InputSource::Midi(port, midi), None) = (&source, p.get("channel")) {
+            rows = s.project.input_channels(port, *midi);
+        }
+        if rows.is_empty() {
+            rows.push(channel);
+        }
+    }
+    for channel in rows {
         let id = s.project.channels.get(channel).ok_or_else(|| Error::NotFound(format!("channel {channel}")))?.id;
         let keys = s.live.input_keys.entry(id).or_default();
-        let note = keys.event(&s.view.piano, source, key, on);
+        let note = keys.event(&s.view.piano, source.clone(), key, on);
         if keys.is_empty() {
             s.live.input_keys.remove(&id);
         }
-        let Some(note) = note else { return Ok(json!({"step": s.live.step})) };
-        mapped = p.clone();
+        let Some(note) = note else { continue };
+        let mut mapped = p.clone();
         mapped["key"] = json!(note);
         mapped["channel"] = json!(channel);
-        (note, channel, &mapped)
-    } else {
-        (key, channel, p)
-    };
+        sound(s, channel, note, on, &mapped)?;
+    }
+    Ok(json!({"step": s.live.step}))
+}
+
+/// Key `key` of row `channel` going down or up, as [`key`] has it.
+fn sound(s: &mut Session, channel: usize, key: u8, on: bool, p: &Value) -> Result<Value> {
     core(s, if on { "channel.noteOn" } else { "channel.noteOff" }, p)?;
     if let (Some(id), Some(at)) = (s.project.channels.get(channel).map(|c| c.id), num(p, "seconds").filter(|at| at.is_finite())) {
         s.live.log(
@@ -710,25 +727,22 @@ fn one_click(s: &mut Session, p: &Value) -> Result<Value> {
 /// Writes the score log into a pattern: the first note at its start, the rest as far behind it as
 /// they were played, in ticks at the project tempo.
 fn dump(s: &mut Session, p: &Value) -> Result<Value> {
-    let (first, grid) = (s.live.log.front().map_or(0.0, |n| n.at), tick(p, "grid").filter(|grid| *grid > 1));
+    let mut remaining = s.live.log.iter().filter(|n| s.project.channels.iter().any(|c| c.id == n.channel)).peekable();
+    let Some(first) = remaining.peek().map(|n| n.at) else {
+        return Err(Error::BadParam("the score log is empty: play some notes first".into()));
+    };
+    let grid = tick(p, "grid").filter(|grid| *grid > 1);
     let ticks = |secs: f64| {
         let ticks = (secs / ticks_to_secs(&s.project, 1)).clamp(0.0, f64::from(MAX_TICK));
         grid.map_or(ticks.round(), |grid| (ticks / f64::from(grid)).round() * f64::from(grid)) as Tick
     };
-    let played: Vec<(u32, Note)> = s
-        .live
-        .log
-        .iter()
-        .filter(|n| s.project.channels.iter().any(|c| c.id == n.channel))
+    let played: Vec<(u32, Note)> = remaining
         .map(|n| {
             // A key that is still down is a step long.
             let len = n.secs.map_or(STEP, |secs| ticks(secs).max(grid.unwrap_or(1)));
             (n.channel, Note { start: ticks(n.at - first), len, key: n.key, vel: n.vel.unwrap_or(Note::default().vel), ..Note::default() })
         })
         .collect();
-    if played.is_empty() {
-        return Err(Error::BadParam("the score log is empty: play some notes first".into()));
-    }
     let pattern = pattern_mut(s, p)?;
     for (channel, note) in &played {
         pattern.notes.entry(*channel).or_default().push(note.clone());
@@ -767,6 +781,7 @@ impl Session {
             "options.disarmOnStop" => o.disarm_on_stop,
             "options.monitorInput" => self.monitor_input,
             "options.metronome" => self.metronome,
+            "transport.halfSpeed" => self.half_speed,
             "options.typingKeyboard" => self.typing_keyboard,
             "options.playCutNotes" => self.project.play_cut_notes,
             "options.recordAudio" => self.record_audio,
@@ -1411,6 +1426,31 @@ mod tests {
     }
 
     #[test]
+    fn a_midi_key_plays_the_row_its_keyboard_is_assigned_to() {
+        let mut s = armed(&[]);
+        run(&mut s, "options.stepEdit", json!({}));
+        // Keys (on MIDI channel 2) is bound to the bass, row 1; the piano, row 3, has focus.
+        let (bass, piano) = (1, 3);
+        run(&mut s, "channel.input", json!({"channel": bass, "port": "Keys", "midiChannel": 2}));
+        run(&mut s, "channel.select", json!({"channel": piano}));
+        let key = |s: &mut Session, port: &str, on: bool, seconds: f64| {
+            run(s, "record.key", json!({"source": "midi", "port": port, "midiChannel": 1, "key": 60, "on": on, "seconds": seconds}));
+        };
+        key(&mut s, "Keys", true, 0.0);
+        key(&mut s, "Pads", true, 0.5);
+        // A new assignment does not redirect a key already held.
+        run(&mut s, "channel.input", json!({"channel": bass, "port": ""}));
+        key(&mut s, "Keys", false, 1.0);
+        key(&mut s, "Pads", false, 2.0);
+        let id = |row: usize| s.project.channels[row].id;
+        let log: Vec<_> = s.live.log.iter().map(|n| (n.channel, n.key, n.secs)).collect();
+        assert_eq!(log, [(id(bass), 60, Some(1.0)), (id(piano), 60, Some(1.5))]);
+        let starts = |row: usize| notes_of(&s, &json!({"channel": row})).iter().map(|n| (n.start, n.key)).collect::<Vec<_>>();
+        assert_eq!((starts(bass), starts(piano)), (vec![(0, 60)], vec![(0, 60)]));
+        assert!(s.live.input_keys.is_empty());
+    }
+
+    #[test]
     fn input_scale_commands_sound_log_and_release_the_mapped_pitch() {
         let mut s = armed(&[]);
         run(&mut s, "options.stepEdit", json!({}));
@@ -1484,6 +1524,22 @@ mod tests {
         key(&mut s, 76, true);
         key(&mut s, 76, false);
         assert_eq!((notes(&s).len(), run(&mut s, "record.rest", json!({}))["step"].clone()), (4, json!(432)));
+    }
+
+    #[test]
+    fn dumping_starts_at_the_first_note_whose_channel_survives() {
+        let mut s = Session::default();
+        run(&mut s, "transport.tempo", json!({"bpm": 120}));
+        for (channel, key, seconds) in [(1, 60, 10.0), (0, 64, 11.0), (0, 67, 11.4)] {
+            run(&mut s, "record.key", json!({"channel": channel, "key": key, "seconds": seconds}));
+        }
+        run(&mut s, "channel.remove", json!({"channel": 1}));
+        // At 192 ticks per second the two remaining notes are 77 ticks apart, or 72 snapped.
+        for (params, second) in [(json!({}), 77), (json!({"grid": 24}), 72)] {
+            assert_eq!(run(&mut s, "tools.dumpScoreLog", params)["notes"], 2);
+            assert_eq!(notes(&s), [(0, 64, STEP), (second, 67, STEP)]);
+            run(&mut s, "edit.undo", json!({}));
+        }
     }
 
     #[test]

@@ -635,6 +635,11 @@ pub struct LoopcraftApp {
     /// Which of `widgets` / `last_widgets` (by place) a scroll area has scrolled out of sight.
     clipped: Vec<usize>,
     last_clipped: Vec<usize>,
+    /// How far right of its left edge the piano roll's grid was first in sight last frame: on
+    /// screen, not scrolled away and not under another window. `None` with none of it in sight.
+    piano_visible_offset: Option<f32>,
+    /// Painted frames of workspace panels and plugin editors, keyed by their window layer.
+    window_bounds: Vec<(egui::Id, Rect)>,
     /// A copy or cut this frame took something ([`Self::clipboard_keys`]).
     copied: bool,
     /// What was held as the last frame ended ([`Self::clipboard_input`]).
@@ -664,6 +669,8 @@ pub struct LoopcraftApp {
     /// Bumped at the start of every drag: the undo-merge key of continuous edits.
     pub(crate) gesture: u64,
     pub(crate) plugin_windows: Vec<PluginTarget>,
+    /// The plugin window to bring to the front when it is next shown: the one last opened.
+    pub(crate) plugin_raise: Option<PluginTarget>,
     /// The project the open plugin windows were last checked against.
     pub(crate) plugins_held: Held,
     pub(crate) piano: piano::View,
@@ -766,6 +773,8 @@ impl LoopcraftApp {
             spare_ids: Vec::new(),
             clipped: Vec::new(),
             last_clipped: Vec::new(),
+            piano_visible_offset: None,
+            window_bounds: Vec::new(),
             copied: false,
             clipboard_held: egui::Modifiers::NONE,
             unhinted: Vec::new(),
@@ -784,6 +793,7 @@ impl LoopcraftApp {
             mixer: mixer::State::default(),
             gesture: 0,
             plugin_windows: Vec::new(),
+            plugin_raise: None,
             plugins_held: Held::default(),
             piano: piano::View::default(),
             playlist: playlist::View::default(),
@@ -984,9 +994,21 @@ impl LoopcraftApp {
             match self.start_capture() {
                 // Read once the device is open: opening it takes a moment, and the song plays on.
                 Ok(()) => {
-                    let pos = self.session.with_renderer(|r| r.pos_ticks());
+                    // With no loop region or marker, a looping song goes round the whole song (to
+                    // its End marker while Record is armed): with Loop record on, each pass is a take,
+                    // as round a loop; with it off, the recording is kept whole.
+                    let stack = self.session.record.loop_record;
+                    let (mut pos, song) = self.session.with_renderer(|r| (r.pos_ticks(), r.song_recording_boundary().filter(|_| stack && r.looping)));
+                    let explicit = self.session.looped(pos);
+                    let lap = explicit.or(song.map(|(from, to)| (from.unwrap_or(0), to)));
+                    // At or past the End marker the song wraps before it plays: the take starts there.
+                    if let (None, Some((from, to))) = (explicit, lap)
+                        && pos >= f64::from(to)
+                    {
+                        pos = f64::from(from);
+                    }
                     (self.take, self.waited) = (Some(pos), waiting);
-                    (self.rec.started, self.rec.lap, self.rec.clipped) = (self.now, self.session.looped(pos), false);
+                    (self.rec.started, self.rec.lap, self.rec.whole, self.rec.clipped) = (self.now, lap, explicit.is_none(), false);
                 }
                 Err(e) => self.status = format!("Audio recording did not start: {e}. Choose an input under Options > Audio settings"),
             }
@@ -1177,9 +1199,10 @@ impl LoopcraftApp {
                 if copies && v["copied"].as_u64() != Some(0) {
                     self.copied = true;
                 }
-                // What the command did but warns about (a file it could not read or play) is shown
-                // as an error would be: the command still did what it could.
-                let warned: Vec<&str> = v["warnings"].as_array().map_or(Vec::new(), |w| w.iter().filter_map(Value::as_str).collect());
+                // What the command did but warns about (a file it could not read or play, a setting
+                // it could not save) is shown as an error would be: the command still did what it could.
+                let warned: Vec<&str> =
+                    v["warning"].as_str().into_iter().chain(v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str)).collect();
                 self.status = warned.join("; ");
                 // A plugin added by hand opens its editor. (A command from outside does not come
                 // this way, and a channel made for a file is not asked to show its knobs.)
@@ -1324,6 +1347,23 @@ impl LoopcraftApp {
         let on_selection = matches!(id, "edit.copy" | "edit.cut" | "note.duplicate");
         if on_selection && !self.piano.selected.is_empty() {
             params["indexes"] = json!(self.piano.selected);
+        }
+        // The ruler of the piano roll in sight sets the repeat distance independently of the note selection.
+        if id == "note.duplicate"
+            && self.piano_visible_offset.is_some()
+            && params.get("offset").is_none()
+            && let Some((from, to)) = self.session.view.piano.range
+        {
+            params["offset"] = json!(to.saturating_sub(from));
+        }
+        // A paste lands at the first bar in sight in the piano roll's grid, so scrolling places it;
+        // with the grid out of sight the notes keep their places.
+        if id == "edit.paste"
+            && params.get("start").is_none()
+            && let Some(offset) = self.piano_visible_offset
+        {
+            let bar = self.session.project.bar_ticks().max(1);
+            params["start"] = json!((self.piano.scroll + offset / self.piano.px_per_tick) as u32 / bar * bar);
         }
         // The playlist's selection is kept here too.
         if id == "playlist.zoomSelection" {
@@ -1629,10 +1669,13 @@ impl LoopcraftApp {
         self.drag = Some(drag);
     }
 
+    /// Opens the editor window of `target`, or brings it to the front where it is already open
+    /// behind another window.
     pub(crate) fn open_plugin(&mut self, target: PluginTarget) {
         if !self.plugin_windows.contains(&target) {
             self.plugin_windows.push(target);
         }
+        self.plugin_raise = Some(target);
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -2113,6 +2156,44 @@ impl LoopcraftApp {
         })
     }
 
+    /// Cuts the piano grid drawn last frame down to what is on screen, then cuts away every
+    /// workspace window above it: the leftmost part left is [`Self::piano_visible_offset`].
+    fn piano_visible_offset(&self, ctx: &egui::Context) -> Option<f32> {
+        let grid = ctx.read_response(egui::Id::unique("piano.grid"))?;
+        let clipped = grid.interact_rect.intersect(ctx.content_rect());
+        if !clipped.is_positive() {
+            return None;
+        }
+        ctx.memory(|m| {
+            let mut visible = vec![clipped];
+            // Only workspace windows above the grid cover it for paste placement.
+            for layer in m.layer_ids().skip_while(|l| *l != grid.layer_id).skip(1).filter(|l| m.areas().is_visible(l)) {
+                let Some(&(_, cover)) = self.window_bounds.iter().find(|(id, _)| *id == layer.id) else { continue };
+                let mut next = Vec::new();
+                for rect in visible {
+                    let overlap = rect.intersect(cover);
+                    if overlap.is_positive() {
+                        let middle = rect.with_min_x(overlap.left()).with_max_x(overlap.right());
+                        next.extend(
+                            [
+                                rect.with_max_x(overlap.left()),
+                                rect.with_min_x(overlap.right()),
+                                middle.with_max_y(overlap.top()),
+                                middle.with_min_y(overlap.bottom()),
+                            ]
+                            .into_iter()
+                            .filter(Rect::is_positive),
+                        );
+                    } else {
+                        next.push(rect);
+                    }
+                }
+                visible = next;
+            }
+            visible.iter().map(|r| r.left() - grid.rect.left()).reduce(f32::min)
+        })
+    }
+
     fn begin_frame(&mut self, ctx: &egui::Context) {
         self.now = ctx.input(|i| i.time);
         self.focus.begin(ctx);
@@ -2129,6 +2210,8 @@ impl LoopcraftApp {
         std::mem::swap(&mut self.last_widgets, &mut self.widgets);
         self.last_clipped.clear();
         std::mem::swap(&mut self.last_clipped, &mut self.clipped);
+        self.piano_visible_offset = self.piano_visible_offset(ctx);
+        self.window_bounds.clear();
         self.last_unhinted.clear();
         std::mem::swap(&mut self.last_unhinted, &mut self.unhinted);
         self.hint_shown = std::mem::take(&mut self.hint);
@@ -2236,53 +2319,80 @@ impl LoopcraftApp {
         let mut template = None;
         egui::MenuBar::new().ui(ui, |ui| {
             for (top, id) in MENUS {
-                // The Add menu and File's list of templates scroll: a click on a scroll bar must
-                // not close them (their entries close them themselves when chosen).
-                let mut config = egui::containers::menu::MenuConfig::find(ui);
-                if matches!(top, "Add" | "File") {
-                    config = config.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-                }
+                // Every menu and its submenus scroll when the window is too short for them, so a
+                // click on a scroll bar must not close them (their entries close them themselves
+                // when chosen).
+                let config = egui::containers::menu::MenuConfig::find(ui).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
                 let button = egui::containers::menu::MenuButton::new(egui::RichText::new(top).font(t::font(t::BODY))).config(config);
                 let (bar, _) = button.ui(ui, |ui| {
                     let mut subs: Vec<&str> = Vec::new();
-                    for c in COMMANDS.iter() {
-                        let Some(rest) = c.menu.strip_prefix(top).and_then(|r| r.strip_prefix('/')) else { continue };
-                        match rest.split_once('/') {
-                            None => {
-                                if self.menu_command(ui, c, rest) {
-                                    chosen = Some(c.id);
+                    // The Add menu's instruments scroll by themselves, under its few commands.
+                    let scrolls = top != "Add";
+                    let mut entries = |ui: &mut egui::Ui| {
+                        for c in COMMANDS.iter() {
+                            let Some(rest) = c.menu.strip_prefix(top).and_then(|r| r.strip_prefix('/')) else { continue };
+                            match rest.split_once('/') {
+                                None => {
+                                    if self.menu_command(ui, c, rest) {
+                                        chosen = Some(c.id);
+                                    }
+                                    // What was open before sits right under Open.
+                                    if c.id == "file.open" {
+                                        recent = self.recent_menu(ui).or(recent.take());
+                                    }
                                 }
-                                // What was open before sits right under Open.
-                                if c.id == "file.open" {
-                                    recent = self.recent_menu(ui).or(recent.take());
-                                }
-                            }
-                            Some((sub, _)) if !subs.contains(&sub) => {
-                                subs.push(sub);
-                                let entry = widgets::sub_menu(ui, sub, |ui| {
-                                    for c in COMMANDS.iter() {
-                                        if let Some(leaf) = c
-                                            .menu
-                                            .strip_prefix(top)
-                                            .and_then(|r| r.strip_prefix('/'))
-                                            .and_then(|r| r.strip_prefix(sub))
-                                            .and_then(|r| r.strip_prefix('/'))
-                                            && self.menu_command(ui, c, leaf)
-                                        {
-                                            chosen = Some(c.id);
+                                Some((sub, _)) if !subs.contains(&sub) => {
+                                    subs.push(sub);
+                                    let sub_id = format!("{id}.sub.{}", widgets::menu_id(sub));
+                                    let entry = widgets::sub_menu(ui, sub, |ui| {
+                                        let mut leaves = |ui: &mut egui::Ui| {
+                                            for c in COMMANDS.iter() {
+                                                if let Some(leaf) = c
+                                                    .menu
+                                                    .strip_prefix(top)
+                                                    .and_then(|r| r.strip_prefix('/'))
+                                                    .and_then(|r| r.strip_prefix(sub))
+                                                    .and_then(|r| r.strip_prefix('/'))
+                                                    && self.menu_command(ui, c, leaf)
+                                                {
+                                                    chosen = Some(c.id);
+                                                }
+                                            }
+                                        };
+                                        if scrolls {
+                                            widgets::menu_scroll(ui, &sub_id, leaves);
+                                        } else {
+                                            leaves(ui);
                                         }
-                                    }
-                                    if (top, sub) == ("Tools", "Scripts") {
-                                        scripts::menu(self, ui);
-                                    }
-                                    if (top, sub) == ("File", "New from template") {
-                                        template = self.template_menu(ui).or(template.take());
-                                    }
-                                });
-                                widgets::submenu(self, ui, &format!("{id}.sub.{}", widgets::menu_id(sub)), sub, &entry);
+                                        if (top, sub) == ("Tools", "Scripts") {
+                                            scripts::menu(self, ui);
+                                        }
+                                        if (top, sub) == ("File", "New from template") {
+                                            template = self.template_menu(ui).or(template.take());
+                                        }
+                                    });
+                                    widgets::submenu(self, ui, &sub_id, sub, &entry);
+                                }
+                                Some(_) => {}
                             }
-                            Some(_) => {}
                         }
+                        if top == "Help" {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if widgets::menu_item(self, ui, "menu", "help.checkForUpdates", "Check for Updates…", true) {
+                                self.updates.check(ui.ctx());
+                                ui.close();
+                            }
+                            for (link, label, url) in LINKS {
+                                if widgets::menu_item(self, ui, "menu", link, label, true) {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
+                                }
+                            }
+                        }
+                    };
+                    if scrolls {
+                        widgets::menu_scroll(ui, id, entries);
+                    } else {
+                        entries(ui);
                     }
                     if top == "Add" {
                         // The picker is in the View menu too: one command, two places.
@@ -2301,18 +2411,6 @@ impl LoopcraftApp {
                             }
                             (kind, widgets::installed_instruments(self, ui, id))
                         });
-                    }
-                    if top == "Help" {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        if widgets::menu_item(self, ui, "menu", "help.checkForUpdates", "Check for Updates…", true) {
-                            self.updates.check(ui.ctx());
-                            ui.close();
-                        }
-                        for (link, label, url) in LINKS {
-                            if widgets::menu_item(self, ui, "menu", link, label, true) {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
-                            }
-                        }
                     }
                 });
                 self.register(id, bar.rect);
@@ -2567,8 +2665,14 @@ impl LoopcraftApp {
         }
         if row.group(&p, "tempo") {
             let tempo = row.slot(tempo_width(&ctx), 0.0).shrink2(vec2(0.0, 2.0));
-            let resp =
-                widgets::hit(self, ui, "transport.tempo", tempo, Sense::click_and_drag(), "Tempo: drag up or down, right-click to tap it in or automate it");
+            let resp = widgets::hit(
+                self,
+                ui,
+                "transport.tempo",
+                tempo,
+                Sense::click_and_drag(),
+                "Tempo: drag or scroll wheel to change (Shift: fine), right-click for presets, half speed, tap tempo or automation",
+            );
             widgets::sunken(&p, tempo, 5.0, t::INSET_DARK());
             // Whole beats large, the thousandths small, and a mark that it turns up and down.
             let (whole, fraction) = tempo_lettering(&ctx, project.tempo);
@@ -2581,17 +2685,75 @@ impl LoopcraftApp {
                 let x = tempo.right() - 5.0;
                 p.add(egui::Shape::convex_polygon(vec![pos2(x - 2.5, y - tip), pos2(x + 2.5, y - tip), pos2(x, y + tip)], t::TEXT_DIM(), egui::Stroke::NONE));
             }
-            let tools = || {
-                let [automate, link] = mixer::target_items(json!({"type": "tempo"}));
-                [("Tap tempo", "view.tempoTapper", json!({})), automate, link]
-            };
-            match mixer::menu(self, &resp, "transport.tempo", tools) {
+            let mut tempo_cmd: Option<(&'static str, Value)> = None;
+            resp.context_menu(|ui| {
+                let menu = "transport.tempo.menu";
+                if widgets::menu_item(self, ui, menu, "tapTempo", "Tap tempo", true) {
+                    tempo_cmd = Some(("view.tempoTapper", json!({})));
+                }
+                let half_label =
+                    if self.session.half_speed_suspended().is_some() { "Half speed (suspended while audio recording is armed)" } else { "Half speed" };
+                let half_row =
+                    widgets::MenuRow::new(half_label).mark(self.session.checked("transport.halfSpeed").map_or(widgets::Mark::None, widgets::Mark::Tick));
+                if widgets::menu_entry(self, ui, menu, "halfSpeed", half_label, half_row, true) {
+                    tempo_cmd = Some(("transport.halfSpeed", json!({})));
+                }
+                for (label, command, params) in mixer::target_items(json!({"type": "tempo"})) {
+                    if widgets::menu_item(self, ui, menu, &widgets::menu_id(label), label, true) {
+                        tempo_cmd = Some((command, params));
+                    }
+                }
+                ui.separator();
+                let presets = widgets::sub_menu(ui, "Presets", |ui| {
+                    for bpm in [70, 80, 90, 100, 110, 120, 128, 130, 140, 150, 160, 170, 174, 180, 190, 200, 210, 220] {
+                        let label = format!("{bpm} BPM");
+                        if widgets::menu_item(self, ui, menu, &format!("preset.{bpm}"), &label, true) {
+                            tempo_cmd = Some(("transport.tempo", json!({"bpm": bpm})));
+                        }
+                    }
+                });
+                widgets::submenu(self, ui, "transport.tempo.menu.sub.presets", "Presets", &presets);
+                if widgets::menu_item(self, ui, menu, "halve", "Halve tempo", true) {
+                    tempo_cmd = Some(("transport.tempo", json!({"bpm": (project.tempo * 0.5).clamp(10.0, 522.0)})));
+                }
+                if widgets::menu_item(self, ui, menu, "double", "Double tempo", true) {
+                    tempo_cmd = Some(("transport.tempo", json!({"bpm": (project.tempo * 2.0).clamp(10.0, 522.0)})));
+                }
+            });
+            match tempo_cmd {
                 // The tap is timed by `invoke`.
                 Some(("view.tempoTapper", _)) => self.invoke("view.tempoTapper"),
                 Some((command, params)) => drop(self.exec(command, params)),
                 None => {}
             }
             widgets::access(self, ui, resp.id, |node| focus::slider(node, (project.tempo - 10.0) / 512.0, Some(format!("{:.3} BPM", project.tempo))));
+            // Mouse wheel adjusts BPM by 1 per line notch (0.1 with Shift, reading x when egui maps Shift-scroll horizontally).
+            if resp.hovered() {
+                let line = ui.ctx().options(|o| o.input_options.line_scroll_speed).max(1.0);
+                let notches: Vec<f32> = ui.input(|i| {
+                    i.events
+                        .iter()
+                        .filter_map(|ev| match ev {
+                            egui::Event::MouseWheel { unit, delta, modifiers, .. } => {
+                                let shift = modifiers.shift;
+                                let d = if shift && delta.y == 0.0 { delta.x } else { delta.y };
+                                let turns = match unit {
+                                    egui::MouseWheelUnit::Line => d,
+                                    egui::MouseWheelUnit::Point => d / line,
+                                    egui::MouseWheelUnit::Page => d * 3.0,
+                                };
+                                (turns != 0.0).then_some(turns * if shift { 0.1 } else { 1.0 })
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                });
+                let mut bpm = project.tempo;
+                for delta in notches {
+                    bpm = (bpm + delta).clamp(10.0, 522.0);
+                    self.exec("transport.tempo", json!({"bpm": bpm}));
+                }
+            }
             // An arrow key is a beat a minute.
             let nudged = self.focus.nudge(ui, &resp).and_then(focus::Nudge::pixels);
             if let Some(d) = widgets::drag_amount(ui, &resp, 1.0).or(nudged) {
@@ -2601,7 +2763,7 @@ impl LoopcraftApp {
         }
         if row.group(&p, "metronome") {
             for (id, glyph, label) in [
-                ("options.metronome", Icon::Metronome, "Metronome"),
+                ("options.metronome", Icon::Metronome, "Metronome: right-click to choose the sound"),
                 ("options.startOnInput", Icon::Hourglass, "Start on input: Play waits for the first note (or, recording, a sound)"),
                 ("options.precount", Icon::Stopwatch, "Recording precount: bars are counted in before recording; right-click to choose how many"),
                 ("options.blendNotes", Icon::Blend, "Blend recorded notes: a new take adds to the notes already there"),
@@ -2612,6 +2774,18 @@ impl LoopcraftApp {
                 let resp = widgets::icon_button(self, ui, id, row.key(), glyph, lit, t::KNOB_MARK(), &widgets::shortcut_hint(label, id));
                 if resp.clicked() {
                     self.exec(id, json!({}));
+                }
+                if id == "options.metronome" {
+                    resp.context_menu(|ui| {
+                        let current = self.session.with_renderer(|r| r.click_sound);
+                        for sound in loopcraft_audio::ClickSound::ALL {
+                            let label = format!("{sound:?}");
+                            let row = widgets::MenuRow::new(label.as_str()).mark(widgets::Mark::Radio(sound == current));
+                            if widgets::menu_entry(self, ui, "options.metronome.menu", &label, &label, row, true) {
+                                self.exec(id, json!({"sound": sound}));
+                            }
+                        }
+                    });
                 }
                 if id == "options.precount" {
                     self.precount_menu(&resp);
@@ -3142,6 +3316,7 @@ impl LoopcraftApp {
         egui::Area::new(layer.id).order(egui::Order::Middle).fixed_pos(rect.min - egui::Vec2::splat(grip)).constrain(false).show(ctx, |ui| {
             let (outer, _) = ui.allocate_exact_size(rect.size() + egui::Vec2::splat(2.0 * grip), Sense::hover());
             let rect = outer.shrink(grip);
+            self.window_bounds.push((layer.id, rect));
             if let Some(at) = ui.input(|i| i.pointer.any_pressed().then_some(i.pointer.interact_pos()).flatten())
                 && ctx.layer_id_at(at) == Some(layer)
             {
@@ -3271,6 +3446,15 @@ impl LoopcraftApp {
             .corner_radius(t::RADIUS_PANEL as u8)
             .shadow(ctx.global_style().visuals.window_shadow);
         plugin::show_windows(self, &ctx, ws, frame);
+        // Plugin editors use an egui Window with no outer frame margin.
+        ctx.memory(|m| {
+            for target in &self.plugin_windows {
+                let id = plugin::window_id(*target);
+                if let Some(rect) = m.area_rect(id) {
+                    self.window_bounds.push((id, rect));
+                }
+            }
+        });
         settings::show(self, &ctx, ws, frame);
         export::show(self, &ctx, ws, frame);
         midiimport::show(self, &ctx, ws, frame);
@@ -3431,7 +3615,21 @@ impl eframe::App for LoopcraftApp {
 
 /// The settings an editor's own snap picker offers after Main. Their place is their automation id
 /// (`<picker>.<n>`), so a new one goes at the end.
-const SNAPS: [Snap; 6] = [Snap::Auto, Snap::Step, Snap::Beat, Snap::Bar, Snap::None, Snap::HalfBeat];
+const SNAPS: [Snap; 13] = [
+    Snap::Auto,
+    Snap::Step,
+    Snap::Beat,
+    Snap::Bar,
+    Snap::None,
+    Snap::HalfBeat,
+    Snap::SixthStep,
+    Snap::QuarterStep,
+    Snap::ThirdStep,
+    Snap::HalfStep,
+    Snap::SixthBeat,
+    Snap::QuarterBeat,
+    Snap::ThirdBeat,
+];
 
 /// An editor's own snap picker: `local` is its setting, `None` while it follows the toolbar's
 /// (Main). The picker and its command share an id.
@@ -3711,6 +3909,46 @@ mod tests {
     }
 
     #[test]
+    fn tempo_wheel_normalizes_line_and_point_units() {
+        let mut rig = rig::Rig::with(Session::default(), 0.1);
+        rig.run("transport.tempo", json!({"bpm": 120.0}));
+        let pos = rig.rect("transport.tempo").center();
+        let line = rig.h.ctx.options(|o| o.input_options.line_scroll_speed).max(1.0);
+        let wheel = |unit, delta, shift| egui::Event::MouseWheel {
+            unit,
+            delta,
+            phase: egui::TouchPhase::Move,
+            modifiers: if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE },
+            source: egui::MouseWheelSource::Unknown,
+        };
+        rig.h.event(egui::Event::PointerMoved(pos));
+        rig.frames(2);
+        // Batched line notches match separate line notches (+2 BPM).
+        rig.h.input_mut().events.push(wheel(egui::MouseWheelUnit::Line, vec2(0.0, 2.0), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 122.0).abs() < 1e-3);
+        rig.h.event(wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), false));
+        rig.frames(1);
+        rig.h.event(wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 124.0).abs() < 1e-3);
+        // Equivalent point-based scrolling matches 1 line notch, and small events stay proportional.
+        rig.h.event(wheel(egui::MouseWheelUnit::Point, vec2(0.0, -line), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 123.0).abs() < 1e-3);
+        rig.h.event(wheel(egui::MouseWheelUnit::Point, vec2(0.0, line * 0.25), false));
+        rig.frames(2);
+        assert!((rig.app().session.project.tempo - 123.25).abs() < 1e-3);
+        // Shift reads from each event (0.1 BPM per notch), and idle frames leave tempo unchanged.
+        rig.h.input_mut().events.extend([wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), true), wheel(egui::MouseWheelUnit::Line, vec2(0.0, 1.0), false)]);
+        rig.frames(3);
+        let settled = rig.app().session.project.tempo;
+        assert!((settled - 124.35).abs() < 1e-2, "got {settled}");
+        rig.frames(4);
+        assert_eq!(rig.app().session.project.tempo, settled);
+    }
+
+    #[test]
     fn start_on_input_waits_for_the_first_note_or_sound() {
         let (mut app, dir) = app("start-on-input");
         app.exec("options.startOnInput", json!({}));
@@ -3774,6 +4012,42 @@ mod tests {
         assert_eq!((project.channels.len(), take.name.as_str(), clip.start), (channels + 1, "Take 1", 0));
         // The ramp reaches the threshold at its 25th frame.
         assert_eq!(app.session.sample(&take.plugin.sample).unwrap().frames(), 480 - 25);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_part_recorded_at_half_speed_plays_back_in_time_at_the_tempo_it_was_saved_with() {
+        let (mut app, dir) = app("half-speed");
+        assert_eq!(app.exec("transport.halfSpeed", json!({})), Some(json!({"on": true, "active": true, "suspended": null})));
+        app.exec("transport.record", json!({}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 0);
+        // Two strikes a second (48000 frames) apart, at half of 120 BPM: a quarter note apart.
+        for key in [60, 62] {
+            app.play(key, true, None);
+            advance(&mut app, 4800);
+            app.play(key, false, None);
+            advance(&mut app, 48000 - 4800);
+        }
+        assert_eq!(notes(&app), [(0, 60, STEP), (BEAT, 62, STEP)]);
+        assert_eq!((app.session.project.tempo, app.session.inspect()["transport"]["half_speed"].clone()), (120.0, json!(true)));
+        app.exec("transport.stop", json!({}));
+        app.exec("transport.record", json!({"on": false}));
+
+        // At full speed the second strike comes half a second (24000 frames) after the first.
+        app.exec("transport.halfSpeed", json!({"on": false}));
+        app.exec("transport.play", json!({}));
+        advance(&mut app, 24000);
+        assert_eq!(app.transport.tick, f64::from(BEAT));
+        app.exec("transport.stop", json!({}));
+
+        // Half speed is no part of the project: saved on and opened again, the tempo is 120 BPM.
+        app.exec("transport.halfSpeed", json!({"on": true}));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(app.exec("file.save", json!({})).is_some(), "{}", app.status);
+        let mut reopened = Session::default();
+        reopened.execute("file.open", &json!({"path": app.session.path})).unwrap();
+        assert!(reopened.project.tempo == 120.0 && !reopened.half_speed && notes(&LoopcraftApp::new(reopened)) == [(0, 60, STEP), (BEAT, 62, STEP)]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
