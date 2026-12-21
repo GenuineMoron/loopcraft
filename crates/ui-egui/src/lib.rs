@@ -967,8 +967,10 @@ impl LoopcraftApp {
                 // Read once the device is open: opening it takes a moment, and the song plays on.
                 Ok(()) => {
                     // With no loop region or marker, a looping song goes round the whole song (to
-                    // its End marker while Record is armed): each pass is a take, as round a loop.
-                    let (pos, song) = self.session.with_renderer(|r| (r.pos_ticks(), r.song_recording_boundary().filter(|_| r.looping)));
+                    // its End marker while Record is armed): with Loop record on, each pass is a take,
+                    // as round a loop; with it off, the recording is kept whole.
+                    let stack = self.session.record.loop_record;
+                    let (pos, song) = self.session.with_renderer(|r| (r.pos_ticks(), r.song_recording_boundary().filter(|_| stack && r.looping)));
                     let lap = self.session.looped(pos).or(song.map(|(from, to)| (from.unwrap_or(0), to)));
                     (self.take, self.waited) = (Some(pos), waiting);
                     (self.rec.started, self.rec.lap, self.rec.clipped) = (self.now, lap, false);

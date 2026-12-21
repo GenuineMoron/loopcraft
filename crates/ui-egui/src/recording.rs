@@ -119,9 +119,10 @@ impl LoopcraftApp {
             stack: prefs.loop_record,
             rate: self.session.with_renderer(|r| r.sample_rate()) as u32,
         };
-        // Rounding across the end of a lap puts the first retained frame at the next lap's start.
+        // Starting on (or rounding up to) the end of a lap: the song has wrapped, so the first
+        // retained frame is at the next lap's start.
         let clip_start = match take.lap {
-            Some((from, to)) if pos < f64::from(to) && start == f64::from(to) => from,
+            Some((from, to)) if start == f64::from(to) => from,
             _ => start as u32,
         };
         (clip_start, take)
@@ -545,15 +546,22 @@ mod tests {
         let clips = &rig.app().session.project.clips;
         assert!(clips[0].group != 0 && clips.iter().all(|clip| clip.group == clips[0].group));
         rig.run("edit.undo", json!({}));
+        // Starting right on the End marker, the song has already wrapped: the same three takes.
+        record(&mut rig, &input, 384, 5.0, heard(late));
+        assert_eq!(takes(&rig.app().session), expected);
+        let clips = &rig.app().session.project.clips;
+        assert!(clips[0].group != 0 && clips.iter().all(|clip| clip.group == clips[0].group));
+        rig.run("edit.undo", json!({}));
 
-        // Loop record off keeps the first pass alone; a loop region still wins over the song's end.
+        // Loop record off keeps the whole recording as one clip; a loop region still wins over the song's end.
         rig.run("options.loopRecord", json!({"on": false}));
         record(&mut rig, &input, 0, 5.0, heard(late));
-        assert_eq!(takes(&rig.app().session), [(0, false, two, 0)]);
+        assert_eq!(takes(&rig.app().session), [(0, false, 5 * RATE as usize, 0)]);
+        rig.run("edit.undo", json!({}));
         rig.run("options.loopRecord", json!({"on": true}));
         rig.run("transport.loop", json!({"start": 0, "end": 192}));
         record(&mut rig, &input, 0, 5.0, heard(late));
-        assert_eq!(rig.app().session.project.clips.len(), 1 + 5);
+        assert_eq!(rig.app().session.project.clips.len(), 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
