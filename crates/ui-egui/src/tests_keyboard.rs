@@ -867,3 +867,66 @@ fn playlist_arrow_keys_keep_the_whole_cursor_cell_in_view() {
         "cursor cell x={left}..{right}, row={row:?}, grid={grid:?}, first row={first:?}"
     );
 }
+
+/// At 1024 × 600 and 200 % scale, both keys and the wheel must reveal the last
+/// entry of each tall menu, including menus folded under the overflow title.
+#[test]
+fn a_window_too_short_for_a_main_menu_still_reaches_its_last_entry() {
+    let shown = |rig: &Rig, key: &str| {
+        let tree = rig.tree();
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, rig.size());
+        tree.find_key(key).into_iter().any(|node| !tree.clipped(node) && tree.bounds_of(node).is_some_and(|rect| window.contains_rect(rect)))
+    };
+    for (title, menu) in [("File", "menu.file"), ("View", "menu.view"), ("Tools", "menu.tools"), ("Help", "menu.help")] {
+        let mut session = Session::default();
+        session.view.browser = false;
+        crate::rig::tiled(&mut session);
+        let mut rig = Rig::sized(session, 1.0 / 60.0, egui::vec2(512.0, 300.0), 2.0, |app| app);
+        let key = |rig: &mut Rig, key| press(rig, Modifiers::NONE, key);
+        key(&mut rig, Key::F10);
+        assert_eq!(at(&rig), "menu.file");
+        for _ in crate::menus::MENUS {
+            if at(&rig) == menu || at(&rig).is_empty() {
+                break;
+            }
+            key(&mut rig, Key::ArrowRight);
+        }
+        let folded = at(&rig) != menu;
+        key(&mut rig, Key::ArrowDown);
+        if folded {
+            // The overflow rows are submenus with accessible names but no automation keys.
+            let on_title = |rig: &Rig| {
+                let tree = rig.tree();
+                tree.name_of(tree.focused_key()) == Some(title)
+            };
+            for _ in crate::menus::MENUS {
+                if on_title(&rig) {
+                    break;
+                }
+                key(&mut rig, Key::ArrowDown);
+            }
+            assert!(on_title(&rig), "could not reach {title} in the overflow menu");
+            key(&mut rig, Key::ArrowRight);
+        }
+        let first = at(&rig);
+        assert!(shown(&rig, &first), "{title} opens with {first} in sight");
+        key(&mut rig, Key::End);
+        let last = at(&rig);
+        assert!(last != first && shown(&rig, &last), "{title} should reveal {last} on End");
+        key(&mut rig, Key::Home);
+        assert_eq!(at(&rig), first);
+        assert!(shown(&rig, &first) && rig.has(&last) && !shown(&rig, &last), "{title} should overflow on Home");
+        let over = rig.rect(&first).center();
+        for _ in 0..30 {
+            if shown(&rig, &last) {
+                break;
+            }
+            rig.send("ui.scroll", json!({"x": over.x, "y": over.y, "dy": -60.0}));
+            rig.frames(4);
+        }
+        assert!(shown(&rig, &last), "{title} should reveal {last} with the wheel");
+        key(&mut rig, Key::Escape);
+        key(&mut rig, Key::Escape);
+        assert!(!rig.has(&last), "{title} should close");
+    }
+}
