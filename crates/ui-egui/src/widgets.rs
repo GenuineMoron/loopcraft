@@ -175,9 +175,16 @@ pub fn menu_item(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, la
 /// [`menu_item`] for an entry that is more than its label (a shortcut, a tick, lettering of its
 /// own): `row` is drawn as it comes, and `label` is what the keyboard finds it by.
 pub fn menu_entry(app: &mut LoopcraftApp, ui: &mut Ui, menu: &str, item: &str, label: &str, row: MenuRow<'_>, enabled: bool) -> bool {
+    let mark = row.mark;
     let button = ui.add_enabled_ui(enabled, |ui| menu_row(ui, row, Sense::click())).inner;
     app.register_in(ui, &format!("{menu}.{item}"), button.rect);
-    access(app, ui, button.id, |node| node.set_role(Role::MenuItem));
+    access(app, ui, button.id, |node| match mark {
+        Mark::Radio(on) => {
+            node.set_role(Role::MenuItemRadio);
+            node.set_toggled(on.into());
+        }
+        _ => node.set_role(Role::MenuItem),
+    });
     // In a scroll area it is read where the area starts, wherever it has been scrolled to.
     let scrolled = ui.stack().iter().any(|above| above.kind() == Some(egui::UiKind::ScrollArea));
     app.focus.entry_at(&button, label, focus::Menu::Item, if scrolled { ui.clip_rect().min } else { button.rect.min });
