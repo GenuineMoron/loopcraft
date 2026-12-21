@@ -227,11 +227,14 @@ pub(crate) fn release(app: &mut LoopcraftApp, port: &str, note: MidiNote) -> boo
     note.vel == 0
 }
 
-/// Ends every note the rack preview holds: the MIDI inputs were connected again, and the key-up
+/// Ends preview notes on ports outside the retained set: the MIDI inputs were connected again, and the key-up
 /// of a key held through that may never come (its device was unplugged, or another took its name).
-pub(crate) fn release_all(app: &mut LoopcraftApp) {
+pub(crate) fn release_except(app: &mut LoopcraftApp, kept: &std::collections::BTreeSet<String>) {
     // Keep the key's route until its key-up or next strike, even after its voice has ended.
     for i in 0..app.previewed.len() {
+        if kept.contains(&*app.previewed[i].port) {
+            continue;
+        }
         let note = app.previewed[i].note.take();
         let_go(app, note);
     }
@@ -250,7 +253,7 @@ pub(crate) fn midi(app: &mut LoopcraftApp, port: &Arc<str>, note: MidiNote) -> b
     let target = preview_channel(&app.session, note.key).and_then(|channel| Some((channel, app.session.project.channels.get(channel)?.id)));
     // Each held note of a channel is let go by a hold of its own.
     let note_of = target.and_then(|(channel, id)| {
-        let hold = (128..=u8::MAX).find(|hold| !app.previewed.iter().any(|p| p.note == Some((id, *hold))))?;
+        let hold = (128..crate::piano::PREVIEW_HOLD).find(|hold| !app.previewed.iter().any(|p| p.note == Some((id, *hold))))?;
         Some((channel, id, hold))
     });
     if let Some((channel, _, hold)) = note_of {
