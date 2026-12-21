@@ -274,7 +274,8 @@ Two more ways to make audio from the project:
 **Render as audio clip** and **Render and replace** ask first: turn **Master effects** off to leave
 the master track's effects out of the audio, which plays through them again in the playlist (the
 mixer tracks' effects stay in). **Quick render** goes ahead with the last choice. Both render in the
-background too: the clip arrives, as one undo step, when the render is done.
+background too: the clip arrives, as one undo step, when the render is done. A pattern that is
+edited before then keeps its clips, and the audio is kept in the recordings folder.
 
 **Tools ▸ Purge unused audio clips** removes sampler channels that were made for audio clips and no
 longer have any.

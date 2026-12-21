@@ -270,11 +270,13 @@ fn a_pattern_renders_with_or_without_the_master_effects() {
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(*s.project, *before);
 
-        // In the background, with the other pattern selected and the other choice made before it
-        // ends: the same audio to the byte, in place of the pattern it began with, and the latest choice kept.
+        // In the background, with the pattern moved below the other, the other selected and the
+        // other choice made before it ends: the same audio to the byte, in place of the pattern
+        // it began with, and the latest choice kept.
         let (_, done) = background(&mut s, "pattern.renderAndReplace", &params, |s, round| {
             if round == 0 {
-                s.pattern = 1;
+                s.execute("pattern.moveDown", &json!({"pattern": 0})).unwrap();
+                s.pattern = 0;
                 s.view.composer.bypass_master = master_fx;
             }
         });
@@ -283,8 +285,9 @@ fn a_pattern_renders_with_or_without_the_master_effects() {
         let id = s.project.channels.last().unwrap().id;
         let placed: Vec<_> = s.project.clips.iter().map(|c| (c.start, c.source.clone())).collect();
         let audio = ClipSource::Audio { channel: id };
-        assert_eq!(placed, [(0, audio.clone()), (768, audio), (1536, ClipSource::Pattern { index: 1 })]);
+        assert_eq!(placed, [(0, audio.clone()), (768, audio), (1536, ClipSource::Pattern { index: 0 })]);
         assert_eq!(s.view.composer.bypass_master, master_fx, "the choice made while it rendered");
+        s.execute("edit.undo", &json!({})).unwrap();
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(*s.project, *before);
         s.pattern = 0;
@@ -298,6 +301,26 @@ fn a_pattern_renders_with_or_without_the_master_effects() {
         assert!(s.view.composer.bypass_master && near(&written(quick["path"].as_str().unwrap()), &unmastered), "{closing}");
         s.execute("pattern.quickRender", &json!({"sample_rate": 8000, "tail": 1, "master_fx": true})).unwrap();
     }
+
+    // A pattern changed while it renders is no longer what the audio is of: its clips stay.
+    let (start, steps) = (s.project.clone(), s.history().0.len());
+    let (_, done) = background(&mut s, "pattern.renderAndReplace", &json!({"sample_rate": 8000, "tail": 1}), |s, round| {
+        if round == 0 {
+            s.execute("channel.step", &json!({"channel": 0, "pattern": 0, "step": 8})).unwrap();
+        }
+    });
+    let done = done.unwrap();
+    assert!(done["replaced"] == 0 && done["warning"].is_string() && std::path::Path::new(done["path"].as_str().unwrap()).exists(), "{done}");
+    assert!(s.project.clips == start.clips && s.history().0.len() == steps + 1, "only the step was added");
+
+    // Parameters that are no object are turned away, the project untouched.
+    let start = s.project.clone();
+    for id in ["pattern.quickRender", "pattern.render", "pattern.renderAndReplace"] {
+        for bad in [json!([1]), json!(3), json!("x")] {
+            assert!(s.execute(id, &bad).is_err(), "{id} {bad}");
+        }
+    }
+    assert_eq!(*s.project, *start);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

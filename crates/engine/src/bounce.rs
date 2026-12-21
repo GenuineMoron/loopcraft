@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use loopcraft_audio::PlayMode;
 use loopcraft_audiofile::{WavFormat, encode_wav};
-use loopcraft_project::{Clip, ClipSource, Project};
+use loopcraft_project::{Clip, ClipSource, Pattern, Project};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, fits_track, flag, index, missing, no_history, num, text, tick};
@@ -105,8 +105,25 @@ fn renders_dir(s: &Session) -> Result<PathBuf> {
 /// audio instead. `id` is the command this runs as: a render in the background runs it again to
 /// place the audio.
 fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result<Value> {
-    let pattern = index(p, "pattern", s.pattern)?;
-    let name = s.project.patterns.get(pattern).ok_or_else(|| missing("pattern", pattern))?.name.clone();
+    if !(p.is_object() || p.is_null()) {
+        return Err(Error::BadParam("the parameters must be an object".into()));
+    }
+    let mut pattern = index(p, "pattern", s.pattern)?;
+    // A job's audio is placed for the pattern it rendered, wherever the list has moved it since;
+    // `None` when that pattern is gone or was changed.
+    let rendered: Option<Pattern> = match p.get("rendered").filter(|_| p.get("job").is_some()) {
+        Some(was) => Some(serde_json::from_value(was.clone()).map_err(|e| Error::BadParam(format!("'rendered': {e}")))?),
+        None => None,
+    };
+    let target = match &rendered {
+        Some(was) if s.project.patterns.get(pattern) != Some(was) => s.project.patterns.iter().position(|now| now == was),
+        _ => Some(pattern),
+    };
+    let name = match &rendered {
+        Some(was) => was.name.clone(),
+        None => s.project.patterns.get(pattern).ok_or_else(|| missing("pattern", pattern))?.name.clone(),
+    };
+    pattern = target.unwrap_or(pattern);
     // (Placing a job's audio is no new choice: the user may have made another meanwhile.)
     if let Some(on) = flag(p, "master_fx").filter(|_| p.get("job").is_none()) {
         s.view.composer.bypass_master = !on;
@@ -115,6 +132,7 @@ fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result
     // A job is placed for the pattern it rendered, whichever is selected when it ends.
     let mut params = p.clone();
     params["pattern"] = json!(pattern);
+    params["rendered"] = json!(s.project.patterns.get(pattern));
     let made = jobs::run(s, &params, format!("Render {name}"), Some(id), |s| {
         let sample_rate = rate(p);
         let tail = num(p, "tail").unwrap_or(2.0).clamp(0.0, 60.0) as f32;
@@ -130,6 +148,11 @@ fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result
     let Some(audio) = made.audio else { return Ok(made.value) };
     if audio.peak() < 1e-5 {
         return Err(Error::BadParam(format!("pattern '{name}' is silent: there is nothing to render")));
+    }
+    if replace && target.is_none() {
+        let path = s.keep_wav(&audio, |n| format!("{} {n}.wav", safe_name(&name)))?;
+        let warning = format!("The pattern changed while it was rendered: the playlist is left as it is, and the audio is kept in {path}");
+        return Ok(json!({"path": path, "replaced": 0, "warning": warning}));
     }
     let dir = renders_dir(s)?;
     let io = |at: &Path, e: std::io::Error| Error::Io(format!("{}: {e}", at.display()));
