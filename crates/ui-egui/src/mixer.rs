@@ -661,10 +661,17 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) {
     let value = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
         let clipped = held > 1.0;
         let hint = if clipped { "Peak: this track went over 0 dB and clips; click to reset" } else { "Peak level since the last reset, in dB: click to reset" };
-        // A plain figure, without a frame, until the track clips.
-        let look = if clipped { Variant::look(Emphasis::Solid, Tone::Bad) } else { Variant::look(Emphasis::Ghost, Tone::Neutral) };
-        let button =
-            Button::new(db(held)).tight().variant(look).automation_key(id("peak")).tooltip(hint).description(format!("Peak {}", db(held))).value(db(held));
+        // Keep the whole readout clickable even when its text shrinks to the silence symbol.
+        // Use a quiet tile at rest and reserve the warning colour for a clipped peak.
+        let look = if clipped { Variant::look(Emphasis::Solid, Tone::Bad) } else { Variant::look(Emphasis::Filled, Tone::Neutral) };
+        let button = Button::new(db(held))
+            .tight()
+            .sizing(Sizing::FillWidth)
+            .variant(look)
+            .automation_key(id("peak"))
+            .tooltip(hint)
+            .description(format!("Peak {}", db(held)))
+            .value(db(held));
         if button.show(ui).clicked() {
             desk.act(Act::ClearHeld(i));
         }
@@ -1487,9 +1494,13 @@ mod tests {
         rig.h.state_mut().mixer.hold(&[[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]);
         rig.frames(3);
         assert_eq!(rig.app().mixer.held[..3], [0.0, 1.5, 0.5]);
+        let reset = rig.rect("mixer.1.peak");
         let clipped = rig.value("mixer.1.peak").unwrap();
         rig.click("mixer.1.peak");
         assert_ne!(rig.value("mixer.1.peak").unwrap(), clipped);
+        let silent = rig.rect("mixer.1.peak");
+        assert!(silent.contains_rect(reset), "resetting a peak must not shrink its target");
+        assert!(rig.rect("mixer.0.peak").width() > rig.rect("mixer.0.pan").width(), "the reset spans the wider master strip");
         assert_eq!(rig.app().mixer.held[..3], [0.0, 0.0, 0.5]);
 
         // A click on a strip's head selects the track.
