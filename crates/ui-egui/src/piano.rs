@@ -2615,6 +2615,28 @@ mod tests {
     }
 
     #[test]
+    fn fine_snap_subdivisions_work_through_the_piano_picker() {
+        let mut h = harness();
+        // In 4/4 (step=24, beat=96): 1/2 step is 12 ticks, 1/3 beat is 32 ticks.
+        click(&mut h, "piano.snap");
+        click(&mut h, "piano.snap.10");
+        assert_eq!(h.state().session.view.piano.snap, Some(Snap::HalfStep));
+        click_cell(&mut h, 400.0, 60, Modifiers::NONE);
+        assert_eq!(notes(&h).last().map(|n| n.0), Some(396));
+        click(&mut h, "piano.snap");
+        click(&mut h, "piano.snap.13");
+        assert_eq!(h.state().session.view.piano.snap, Some(Snap::ThirdBeat));
+        click_cell(&mut h, 804.0, 64, Modifiers::NONE);
+        assert_eq!(notes(&h).last().map(|n| n.0), Some(800));
+        // In 6/8 (beat=48): 1/3 beat is 16 ticks, so 1190 floors to 1184.
+        let proj = std::sync::Arc::make_mut(&mut h.state_mut().session.project);
+        (proj.beats_per_bar, proj.beat_unit) = (6, 8);
+        h.run_steps(2);
+        click_cell(&mut h, 1190.0, 67, Modifiers::NONE);
+        assert_eq!(notes(&h).last().map(|n| n.0), Some(1184));
+    }
+
+    #[test]
     fn ctrl_shift_arrows_rotate_the_notes_a_snap_step_round_the_bar() {
         let both = Modifiers::COMMAND | Modifiers::SHIFT;
         let add = |h: &mut Harness<'_, LoopcraftApp>, starts: &[u32]| {
