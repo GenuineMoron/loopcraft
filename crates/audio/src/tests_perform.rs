@@ -157,7 +157,7 @@ fn a_trimmed_pad_plays_only_delayed_hits_that_reach_its_pass() {
             };
             // Tick 385.44 is 1.44 ticks into the pass, about 154 frames.
             let heard = launch(96);
-            let first = heard.chunks_exact(2).position(|s| s[0].abs() > 1e-4).unwrap();
+            let first = heard.iter().step_by(2).position(|s| s.abs() > 1e-4).unwrap();
             assert!(first.abs_diff(154) < 4, "first hit at {first}");
             assert_eq!(heard[2 * 10400..].iter().any(|s| s.abs() > 1e-4), mode.loops());
             assert!(launch(1).iter().all(|s| *s == 0.0), "neither start belongs to a one-tick pass");
