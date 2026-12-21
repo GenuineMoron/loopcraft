@@ -113,7 +113,7 @@ pub const COMMANDS: &[Command] = &[
         "Send to playlist",
         "",
         "",
-        "channel?, pad?, from?, to? (frames: the selection, else the whole sample), tick? (the song position), track? (the first one with no clips): a new sampler channel and an audio clip of it, on a new file of that audio as the editor plays it (its edits, under its gain envelope); the edits stay in the editor",
+        "channel?, pad?, from?, to? (frames: the selection, else the whole sample), tick? (the song position), track? (as record.import picks one: the first unlocked track that plays (neither it nor its track group muted; a soloed track plays even when its group is muted) with no clips first): a new sampler channel and an audio clip of it, on a new file of that audio as the editor plays it (its edits, under its gain envelope); the edits stay in the editor",
         to_playlist,
     ),
     no_history(cmd(
@@ -787,9 +787,8 @@ fn revert(s: &mut Session, _: &Value) -> Result<Value> {
     let editor = &mut s.view.audio_editor;
     let dropped = s.editing.work.take().map_or(0, |w| {
         let count = w.steps.len();
-        // The markers go back to where they were on the sample as it was opened.
-        if let Some(first) = w.steps.into_iter().next() {
-            editor.markers = first.marks.0;
+        if let Some(markers) = w.revert_markers() {
+            editor.markers = markers;
         }
         count
     });

@@ -99,10 +99,40 @@ pub enum PlayMode {
 pub enum LeadIn {
     #[default]
     None,
-    /// One bar of metronome clicks at the tempo.
+    /// [`Renderer::count_bars`] bars of metronome clicks at the tempo.
     Count,
     /// Whatever the player does first: see [`Renderer::go`].
     Input,
+}
+
+/// The sound of the metronome and the count-in: each is synthesized, and higher on the first beat of a bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClickSound {
+    /// A plain decaying sine.
+    #[default]
+    Beep,
+    /// A short hollow knock with an inharmonic overtone.
+    Wood,
+    /// Two rounded square tones a fifth-ish apart, ringing a little longer.
+    Cowbell,
+    /// A bright, very short tick.
+    Tick,
+}
+
+impl ClickSound {
+    pub const ALL: [ClickSound; 4] = [ClickSound::Beep, ClickSound::Wood, ClickSound::Cowbell, ClickSound::Tick];
+
+    /// The click `t` seconds after it starts, pitched at `hz` (higher on the bar). Never louder than 0.45.
+    fn sample(self, t: f32, hz: f32) -> f32 {
+        let tone = |hz: f32| (t * hz * std::f32::consts::TAU).sin();
+        match self {
+            ClickSound::Beep => tone(hz) * (-t * 90.0).exp() * 0.35,
+            ClickSound::Wood => (tone(hz * 0.75) + 0.5 * tone(hz * 0.75 * 2.76)) * (-t * 220.0).exp() * 0.3,
+            ClickSound::Cowbell => ((tone(hz * 0.6) * 3.0).tanh() + (tone(hz * 0.6 * 1.48) * 3.0).tanh()) * (-t * 70.0).exp() * 0.15,
+            ClickSound::Tick => tone(hz * 2.0) * (-t * 400.0).exp() * 0.35,
+        }
+    }
 }
 
 const MAX_VOICES: usize = 256;
@@ -525,6 +555,8 @@ pub struct Renderer {
     tps: f64,
     /// The playhead jumped: audio clips under it must start mid-way.
     seeked: bool,
+    /// Restart overlapping audio clips at their new speed without moving the playhead.
+    refresh_audio: bool,
     /// Scheduled notes with their placement's song range and original local note-off.
     /// Bounded like the notes waiting to play, so even dense layers never grow it in the callback.
     carried: Vec<(Carried, Placement, f64)>,
@@ -588,10 +620,17 @@ pub struct Renderer {
     pub scope: Vec<f32>,
     /// Click on every beat while playing (higher on the bar).
     pub metronome: bool,
+    /// What the metronome and the count-in sound like.
+    pub click_sound: ClickSound,
+    /// Plays at half the project's tempo, which stays as it is: to record a hard part slowly
+    /// ([`Renderer::set_half_speed`]).
+    half_speed: bool,
     /// Sounding clicks: frames until it starts, seconds elapsed, pitch.
     clicks: Vec<(usize, f32, f32)>,
     /// The lead-in [`Renderer::play`] starts with.
     pub lead_in: LeadIn,
+    /// How many bars a count-in ([`LeadIn::Count`]) clicks; 0 counts as 1.
+    pub count_bars: u32,
     /// The tick [`Renderer::stop`] goes back to outside a performance: 0 unless a start
     /// position is remembered.
     pub start: f64,
@@ -605,7 +644,7 @@ pub struct Renderer {
     pub stopped_at: Option<f64>,
     /// First departure and latest landing since the recording frontend read the playhead.
     recording_move: Option<RecordingMove>,
-    /// The lead-in in progress: the ticks of the count bar still to come, infinite while waiting
+    /// The lead-in in progress: the ticks of the count bars still to come, infinite while waiting
     /// for [`Renderer::go`].
     lead: Option<f64>,
     /// A file being auditioned from the browser, and how far into it we are (in its frames).
@@ -657,14 +696,16 @@ pub struct Renderer {
     /// Where the time of a tick of the song is read off (as staged with the project: [`TempoMap`]).
     tempos: Arc<TempoMap>,
     /// The song's clock as the hosted plugins are told it: the seconds from the start of the song
-    /// to the playhead at `clock_at` in `clock_mode`. Read off [`TempoMap`] where the playhead lands
-    /// (a seek, a wrap, a jump), and while the song stands; moved on by the frames played from there.
+    /// to the playhead at `clock_at` in `clock_mode` at half speed or not (`clock_half`). Read off
+    /// [`TempoMap`] where the playhead lands (a seek, a wrap, a jump), where the speed changes, and
+    /// while the song stands; moved on by the frames played from there.
     /// The same clock in frames at the render's rate (`clock_frames`), rounded where it is read off
     /// the map and moved on by whole frames, so a plugin counting samples sees each one played.
     secs: f64,
     clock_frames: i64,
     clock_at: f64,
     clock_mode: PlayMode,
+    clock_half: bool,
     /// The block's tempo, for the transports [`Renderer::advance`] notes.
     block_tempo: f32,
     /// The tempo a song that ran to its end (it does not loop) last played at: hosted plugins are
@@ -786,6 +827,7 @@ impl Renderer {
             pos: 0.0,
             tps: 0.0,
             seeked: true,
+            refresh_audio: false,
             carried: Vec::with_capacity(MAX_LATER),
             loop_range: None,
             markers: true,
@@ -815,8 +857,11 @@ impl Renderer {
             held: Vec::new(),
             scope: Vec::with_capacity(SCOPE),
             metronome: false,
+            click_sound: ClickSound::default(),
+            half_speed: false,
             clicks: Vec::with_capacity(MAX_CLICKS),
             lead_in: LeadIn::None,
+            count_bars: 1,
             start: 0.0,
             recording: false,
             recording_start: None,
@@ -854,6 +899,7 @@ impl Renderer {
             // Read off the map at the first block.
             clock_at: f64::NAN,
             clock_mode: PlayMode::Pattern(0),
+            clock_half: false,
             block_tempo: 130.0,
             ended_tempo: None,
             // One for each part of a block the callback renders ([`hosted::MAX_BLOCK`] at most, and
@@ -1037,7 +1083,7 @@ impl Renderer {
         self.ended_tempo = None;
         self.lead = match self.lead_in {
             LeadIn::None => None,
-            LeadIn::Count => Some(f64::from(self.metre(self.pos).len)),
+            LeadIn::Count => Some(f64::from(self.metre(self.pos).len) * f64::from(self.count_bars.max(1))),
             LeadIn::Input => Some(f64::INFINITY),
         };
     }
@@ -1125,13 +1171,19 @@ impl Renderer {
 
     /// Starts a held note (keyboard, piano-roll preview); ends with [`Renderer::note_off`].
     pub fn note_on(&mut self, channel: usize, key: u8, vel: f32) {
+        self.hold_note(channel, key, vel, key);
+    }
+
+    /// As [`Renderer::note_on`], let go by `hold` instead of its key: [`Renderer::note_off`] with
+    /// `hold` ends it, and leaves alone a note of the same key held by another.
+    pub fn hold_note(&mut self, channel: usize, key: u8, vel: f32, hold: u8) {
         let (project, tps) = (self.project.clone(), self.ticks_per_sample(self.block_tempo()));
         self.chord.clear();
         let note = Played { key, vel, pan: 0.0, fine: 0.0, cutoff: 0.0, resonance: 0.0, release: 0.0, len: f64::INFINITY, seed: u32::from(key), porta: false };
         if let Some(ch) = project.channels.get(channel) {
             self.events.clear();
             channel::expand(&project.channels, channel, &note, &self.chord, &mut self.events);
-            self.play_events(&project.channels, note.seed, 0, tps, Some((ch.id, key)));
+            self.play_events(&project.channels, note.seed, 0, tps, Some((ch.id, hold)));
         }
     }
 
@@ -1242,7 +1294,30 @@ impl Renderer {
 
     /// The tempo the next block plays at: the stored one unless a tempo clip lies under the playhead.
     fn block_tempo(&self) -> f32 {
-        if self.mode == PlayMode::Song { tempo_at(&self.project, self.pos) } else { sane_tempo(self.project.tempo) }
+        let tempo = if self.mode == PlayMode::Song { tempo_at(&self.project, self.pos) } else { sane_tempo(self.project.tempo) };
+        tempo * self.speed()
+    }
+
+    /// Whether playback goes at half the project's tempo.
+    pub fn half_speed(&self) -> bool {
+        self.half_speed
+    }
+
+    /// Plays at half the project's tempo, or at it again. Changed while playing, the notes that
+    /// sound play on (their gates keep their ticks, as at any tempo change), and the audio clips
+    /// start again from where the song is, at the new speed.
+    pub fn set_half_speed(&mut self, on: bool) {
+        if on != std::mem::replace(&mut self.half_speed, on) && self.playing {
+            for v in self.voices.iter_mut().filter(|v| v.recorded()) {
+                v.release(true);
+            }
+            self.refresh_audio = true;
+        }
+    }
+
+    /// How fast playback goes against the project's tempo ([`Renderer::half_speed`]).
+    fn speed(&self) -> f32 {
+        if self.half_speed { 0.5 } else { 1.0 }
     }
 
     fn ticks_per_sample(&self, tempo: f32) -> f64 {
@@ -1774,7 +1849,7 @@ impl Renderer {
             ClipSource::Automation { .. } => {}
             ClipSource::Audio { channel } => {
                 let starts_now = start >= t0 && start < t1;
-                let resumes = self.seeked && start < t0 && end > t0;
+                let resumes = (self.seeked || self.refresh_audio) && start < t0 && end > t0;
                 if (starts_now || resumes)
                     && let Some(ch) = project.channels.iter().position(|c| c.id == channel)
                     && project.channel_audible(ch)
@@ -1790,7 +1865,10 @@ impl Renderer {
                     let copy = stretched.and_then(|c| self.stretched.own(&c.plugin, &self.bank, &props, sane_tempo(project.tempo))).cloned();
                     // One that is only repitched runs through its sample that much faster.
                     let repitched = !props.stretched() && props.pitch() != 1.0;
-                    let mut into = (from - start + offset) / tps / f64::from(self.sample_rate);
+                    // At half speed it plays an octave down, as slowly as the playhead goes: as far
+                    // into its audio as the project's tempo puts it.
+                    let (speed, slowed) = (self.speed(), self.half_speed);
+                    let mut into = (from - start + offset) / tps / f64::from(self.sample_rate) * f64::from(speed);
                     if repitched {
                         into *= props.pitch();
                     }
@@ -1799,8 +1877,9 @@ impl Renderer {
                     if let (Some(v), Some((copy, secs))) = (voice.as_deref_mut(), own) {
                         v.play_copy(copy, secs);
                     }
-                    if let Some(v) = voice.as_deref_mut().filter(|_| repitched) {
-                        v.tune(props.transpose + props.fine / 100.0);
+                    if let Some(v) = voice.as_deref_mut().filter(|_| repitched || slowed) {
+                        let pitched = if repitched { props.transpose + props.fine / 100.0 } else { 0.0 };
+                        v.tune(pitched + 12.0 * speed.log2());
                     }
                     if let Some(v) = voice.as_deref_mut().filter(|_| starts_now && props.frozen != 0) {
                         v.open();
@@ -1972,6 +2051,7 @@ impl Renderer {
         }
         (self.mix.spans, self.mix.slides) = (spans, slides);
         self.seeked = false;
+        self.refresh_audio = false;
     }
 
     /// The time signature in force at `pos`: the song's there in song mode ([`Project::bars`]), the
@@ -2005,12 +2085,13 @@ impl Renderer {
         if left.is_infinite() {
             return frames;
         }
-        // The count is a bar like the one the song starts in, clicked from its first beat.
+        // Count on a timeline ending at tick zero. Reuse the block end as the next
+        // block's start so a beat at their boundary belongs to exactly one block.
         let count = Section { tick: 0, ..self.metre(self.pos) };
-        let (n, at) = (((left / tps).ceil() as usize).min(frames), f64::from(count.len) - left);
-        self.click(at, at + left.min(n as f64 * tps), 0, tps, Some(count));
-        let left = left - n as f64 * tps;
-        self.lead = (left > 0.0).then_some(left);
+        let n = ((left / tps).ceil() as usize).min(frames);
+        let remaining = (left - n as f64 * tps).max(0.0);
+        self.click(-left, -remaining, 0, tps, Some(count));
+        self.lead = (remaining > 0.0).then_some(remaining);
         n
     }
 
@@ -2071,15 +2152,27 @@ impl Renderer {
             self.anchor();
             // A marker that acts, or a jump that waits, cuts the stretch short where it lies.
             let stop = self.next_stop(end);
-            let end = stop.map_or(end, |(at, _)| Some(end.map_or(at, |end| end.min(at))));
-            let left = end.map_or(usize::MAX, |e| (((e - self.pos) / tps).ceil() as usize).max(1));
+            let stretch_end = stop.map_or(end, |(at, _)| Some(end.map_or(at, |end| end.min(at))));
+            let left = stretch_end.map_or(usize::MAX, |e| (((e - self.pos) / tps).ceil() as usize).max(1));
             let n = (frames - frame).min(left);
             let t1 = self.pos + n as f64 * tps;
+            // The stretch's last frame can run past its end: what lies there belongs to after the wrap.
+            let until = stretch_end.map_or(t1, |e| t1.min(e));
             if self.metronome {
-                self.click(self.pos, t1, frame, tps, None);
+                // A recording marker or a deferred jump plays through the frame that crosses it.
+                let plays_through = match stop {
+                    Some((at, Some(i))) if at < t1 => match self.project.markers[i].kind {
+                        MarkerKind::Record => true,
+                        MarkerKind::Jump => self.project.jumps.next(&self.bars, at) > at,
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                let click_end = if plays_through { end.map_or(t1, |e| t1.min(e)) } else { until };
+                self.click(self.pos, click_end, frame, tps, None);
             }
             // While performing, the stretch is cut where a lane switches, for the switch to fall there.
-            let (until, mut at) = (end.map_or(t1, |e| t1.min(e)), self.pos);
+            let mut at = self.pos;
             loop {
                 let line = if self.performing() { self.switch(at, frame + ((at - self.pos) / tps) as usize) } else { None };
                 let to = line.map_or(until, |line| line.min(until));
@@ -2125,15 +2218,15 @@ impl Renderer {
     /// Reads the song's clock off the tempo map where the playhead is, unless it is where the clock
     /// last got to by playing ([`Renderer::secs`]).
     fn anchor(&mut self) {
-        if self.clock_at != self.pos || self.clock_mode != self.mode {
+        if self.clock_at != self.pos || self.clock_mode != self.mode || self.clock_half != self.half_speed {
             self.secs = match self.mode {
                 PlayMode::Song => self.tempos.secs(&self.project, self.pos),
                 PlayMode::Pattern(_) => self.pos / f64::from(PPQ) * 60.0 / f64::from(sane_tempo(self.project.tempo)),
-            };
+            } / f64::from(self.speed());
             // Rounded to a frame once, here: from here on whole frames are added to it.
             // (A float cast to an integer saturates, and is 0 for what is not a number.)
             self.clock_frames = (self.secs * f64::from(self.sample_rate)).round() as i64;
-            (self.clock_at, self.clock_mode) = (self.pos, self.mode);
+            (self.clock_at, self.clock_mode, self.clock_half) = (self.pos, self.mode, self.half_speed);
         }
     }
 
@@ -2175,8 +2268,9 @@ impl Renderer {
         transport.cycle = self.loop_region().map(|(start, end)| hosted::Cycle {
             start: quarters(start),
             end: quarters(end),
-            start_seconds: self.tempos.secs(&self.project, start),
-            end_seconds: self.tempos.secs(&self.project, end),
+            // On the playhead's clock, which half speed slows ([`Renderer::anchor`]).
+            start_seconds: self.tempos.secs(&self.project, start) / f64::from(self.speed()),
+            end_seconds: self.tempos.secs(&self.project, end) / f64::from(self.speed()),
         });
         self.transports.push((at, transport));
     }
@@ -2630,7 +2724,7 @@ impl Renderer {
         }
         self.peaks.resize(inserts, [0.0; 2]);
 
-        let (channels, mixer, tempo) = (&live.channels[..], &live.mixer[..], sane_tempo(live.tempo));
+        let (channels, mixer, tempo) = (&live.channels[..], &live.mixer[..], sane_tempo(live.tempo) * self.speed());
         // Where the song is as the block starts, for the effects that go by it.
         let moving = self.playing && self.lead.is_none();
         let (at, metre) = (self.pos, self.metre(self.pos));
@@ -2639,6 +2733,7 @@ impl Renderer {
             tps: if moving { self.ticks_per_sample(tempo) } else { 0.0 },
             bar: f64::from(metre.len),
             stopped: !moving,
+            slowed: self.half_speed,
         };
         // Where the song is at the start of each part of the block a hosted plugin is handed, noted
         // as the playhead passes it ([`Renderer::parts`]). A pause keeps the clock where playing left
@@ -2870,12 +2965,12 @@ impl Renderer {
         }
         let [l, r] = master;
         // The metronome goes straight to the output: it is never part of the mix or its meters.
-        let dt = 1.0 / self.sample_rate;
+        let (dt, sound) = (1.0 / self.sample_rate, self.click_sound);
         self.clicks.retain_mut(|(delay, t, hz)| {
             let start = (*delay).min(frames);
             *delay -= start;
             for (l, r) in l.iter_mut().zip(r.iter_mut()).skip(start) {
-                let s = (*t * *hz * std::f32::consts::TAU).sin() * (-*t * 90.0).exp() * 0.35;
+                let s = sound.sample(*t, *hz);
                 *l += s;
                 *r += s;
                 *t += dt;
@@ -2982,7 +3077,7 @@ fn host_transport(pos: f64, metre: &Section, tempo: f32, playing: bool, (secs, s
     let bars = ((pos - from) / len).floor().max(0.0);
     let ppq = f64::from(PPQ);
     let quarters = pos / ppq;
-    let tempo = f64::from(sane_tempo(tempo));
+    let tempo = f64::from(played_tempo(tempo));
     hosted::Transport {
         playing,
         tempo,
@@ -3006,6 +3101,12 @@ pub fn ticks_to_secs(project: &Project, ticks: Tick) -> f64 {
 /// A tempo in a range that playback survives.
 pub(crate) fn sane_tempo(tempo: f32) -> f32 {
     if tempo.is_finite() { tempo.clamp(10.0, 999.0) } else { 130.0 }
+}
+
+/// A tempo playback goes at, in a range it survives: as [`sane_tempo`], down to half its floor
+/// for half speed ([`Renderer::half_speed`]).
+pub(crate) fn played_tempo(tempo: f32) -> f32 {
+    if tempo.is_finite() { tempo.clamp(5.0, 999.0) } else { 130.0 }
 }
 
 /// Whether auditioned audio has frames left to play. Played out, it is kept until the next

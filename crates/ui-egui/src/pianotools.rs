@@ -4,13 +4,18 @@
 //! shows them) and Apply runs the command on what the piano roll's tools act on: the selected
 //! notes, else the time selection, else every note.
 //!
+//! Properties is opened on notes and shows their values (one note's own start and length), so it
+//! keeps to them instead: Apply acts on the notes it was opened on, in their channel and pattern,
+//! whatever is selected or shown by then, and the dialog closes once anything edits the project
+//! ([`Dialog::on`]).
+//!
 //! The playlist's clip tools that take numbers (consolidating, a clip's pitch and stretch, chopping
 //! and stripping silence) and its picker's transpose use the same window: their commands are not
 //! `note.*`, the clips or patterns they work on ride along as a fixed parameter, and Apply runs the
 //! command as the playlist does.
 
 use egui::{Rect, Ui, pos2, vec2};
-use loopcraft_engine::pianoroll::{Dialog, SHAPES};
+use loopcraft_engine::pianoroll::{Dialog, SHAPES, Target};
 use serde_json::{Map, Value, json};
 
 use crate::theme as t;
@@ -62,6 +67,8 @@ pub(crate) const TOOLS: &[Tool] = &[
         fields: &[
             GRID,
             ("strength", "Strength", Input::Number(0.0, 1.0, 1.0, 0.05)),
+            // Starts at most this far from a line move; the default reaches past any grid's.
+            ("tolerance", "Tolerance (ticks)", Input::Number(0.0, 384.0, 384.0, 1.0)),
             ("lengths", "Lengths", Input::Choice(&["keep-length", "keep-end", "snap-length", "snap-end"])),
         ],
     },
@@ -273,7 +280,7 @@ pub(crate) fn open(app: &mut LoopcraftApp, id: &str, given: &Value) {
         Input::Fixed => json!(true),
     };
     let params = tool.fields.iter().map(|(key, _, input)| (key.to_string(), given.get(*key).cloned().unwrap_or_else(|| start(input)))).collect();
-    app.session.view.piano.dialog = Some(Dialog { tool: id.to_string(), params });
+    app.session.view.piano.dialog = Some(Dialog { tool: id.to_string(), params, on: None });
 }
 
 pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
@@ -288,6 +295,13 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
         app.status = "Project changed. Select the patterns to transpose again.".into();
         return;
     }
+    // Properties shows the values of the notes it was opened on: once any of them has changed or
+    // gone, it closes rather than write those values onto what they have become.
+    if shown.on.as_ref().is_some_and(|on| on.live(&app.session.project).is_none()) {
+        app.session.view.piano.dialog = None;
+        app.status = "Note properties closed: the notes it was opened on have changed or are gone".into();
+        return;
+    }
     let mut params = shown.params.clone();
     let rows: usize = tool.fields.iter().filter(|field| !matches!(field.2, Input::Fixed)).map(|field| lines(ctx, &field.2)).sum();
     let size = vec2(WIDTH, rows as f32 * ROW + FOOT + 34.0);
@@ -295,7 +309,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     let (id, mut done) = (egui::Id::unique(("piano.dialog", tool.id)), None);
     let open = widgets::window(app, ctx, id, tool.label, workspace.center() - size / 2.0, workspace, frame, |app, ui| {
         let area = pickers::well(ui, size);
-        done = body(app, ui, area, tool, &mut params);
+        done = body(app, ui, area, tool, shown.on.as_ref(), &mut params);
     });
     // Enter applies (and Escape leaves, as in every window), unless a number is being typed.
     done = done.or_else(|| app.entered(ctx, id).then_some(true));
@@ -309,7 +323,10 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
             }
             done
         }
-        Some(true) => app.note_tool(tool.command, Value::Object(params.clone())),
+        Some(true) => match &shown.on {
+            Some(on) => app.target_tool(on, tool.command, params.clone()),
+            None => app.note_tool(tool.command, Value::Object(params.clone())),
+        },
         Some(false) => true,
         None => !open,
     };
@@ -327,9 +344,9 @@ fn playlist_target(tool: &Tool, params: &Map<String, Value>) -> Option<(String, 
     Some((if count == 1 { format!("On the {one}") } else { format!("On the {count} selected {many}") }, many))
 }
 
-/// Paints the dialog and applies what is clicked to `params`. Returns what its buttons said:
-/// `Some(true)` to apply, `Some(false)` to leave.
-fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &mut Map<String, Value>) -> Option<bool> {
+/// Paints the dialog, open on the notes `on` (or on what the tools act on), and applies what is
+/// clicked to `params`. Returns what its buttons said: `Some(true)` to apply, `Some(false)` to leave.
+fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, on: Option<&Target>, params: &mut Map<String, Value>) -> Option<bool> {
     let mut y = area.top();
     for (key, caption, input) in tool.fields {
         if matches!(input, Input::Fixed) {
@@ -371,16 +388,18 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, tool: &Tool, params: &m
 
     let foot = Rect::from_min_max(pos2(area.left(), area.bottom() - 24.0), area.max);
     let (target, buttons) = foot.split_left_right_at_x(foot.right() - 172.0);
-    let (on, what) = playlist_target(tool, params).unwrap_or_else(|| {
-        let on = match app.note_targets() {
-            Some(notes) if app.piano.selected.is_empty() => format!("On the {} notes in the time selection", notes.len()),
-            Some(notes) if notes.len() == 1 => "On the selected note".to_string(),
-            Some(notes) => format!("On the {} selected notes", notes.len()),
-            None => "On every note".to_string(),
+    let (said, what) = playlist_target(tool, params).unwrap_or_else(|| {
+        let said = match (app.note_targets(), on.map(|on| on.indexes.len())) {
+            (_, Some(1)) => "On the note it was opened on".to_string(),
+            (_, Some(n)) => format!("On the {n} notes it was opened on"),
+            (Some(notes), None) if app.piano.selected.is_empty() => format!("On the {} notes in the time selection", notes.len()),
+            (Some(notes), None) if notes.len() == 1 => "On the selected note".to_string(),
+            (Some(notes), None) => format!("On the {} selected notes", notes.len()),
+            (None, None) => "On every note".to_string(),
         };
-        (on, "notes")
+        (said, "notes")
     });
-    widgets::label(ui.painter(), target, &on, 12.0, t::TEXT_DIM());
+    widgets::label(ui.painter(), target, &said, 12.0, t::TEXT_DIM());
     let (left, right) = buttons.split_left_right_at_fraction(0.5);
     let leave = widgets::text_button(
         app,
