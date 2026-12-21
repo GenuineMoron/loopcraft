@@ -1821,7 +1821,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 // Clamping can change the stretch without moving the visible edge.
                 if let Some(c) = project.clips.get(clip) {
                     let target = if left { c.end().saturating_sub(nearest(pos.x)) } else { nearest(pos.x).saturating_sub(c.start) };
-                    let len = target.max(snap_to);
+                    let len = target.max(snap_to.min(c.len).max(1));
                     app.clip_command("playlist.clipProps", json!({"clip": clip, "len": len, "anchor_end": left, "drag": key}));
                 }
             }
@@ -3279,6 +3279,23 @@ mod tests {
         rig.frames(3);
         let clip = &rig.app().session.project.clips[0];
         assert_eq!((clip.start, clip.end(), clip.len, clip.offset, clip.audio.fade_in), (0, 624, 624, 78, 78));
+        // Dragging inward on a clip shorter than the Bar snap cell never lengthens it and keeps its right edge fixed.
+        rig.run("playlist.addClip", json!({"audio": channel, "start": 672, "len": 96}));
+        // Zoom in enough so the 1-beat clip is wider than 3 * EDGE and exposes its left edge.
+        rig.h.state_mut().playlist.px_per_tick = 0.5;
+        rig.frames(2);
+        let short = rig.rect("playlist.clip1");
+        let left_edge = short.left_bottom() + vec2(2.0, -8.0);
+        let inward = pos2(short.right(), left_edge.y);
+        rig.h.event(egui::Event::PointerMoved(left_edge));
+        rig.h.event(button(left_edge, true));
+        rig.frames(2);
+        rig.h.event(egui::Event::PointerMoved(inward));
+        rig.frames(2);
+        rig.h.event(button(inward, false));
+        rig.frames(2);
+        let short_clip = &rig.app().session.project.clips[1];
+        assert!(short_clip.len <= 96 && short_clip.end() == 768, "short clip grew on inward drag: {short_clip:?}");
     }
 
     /// An audio clip's own handles and drags, its keys, and the dialog its menu opens.
