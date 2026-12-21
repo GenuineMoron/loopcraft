@@ -653,8 +653,8 @@ pub(crate) fn load(plugin: &mut Plugin, name: &str) -> Result<()> {
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let name = text(p, "name").ok_or_else(|| Error::BadParam("'name' is required".into()))?;
     // Several plugins share preset names: with a kind, a target of another kind is refused.
-    // A kind that is not text must not quietly drop that check.
-    if p.get("kind").is_some_and(|k| !k.is_string() && !k.is_null()) {
+    // A kind that is given but not text (null too) must not quietly drop that check.
+    if p.get("kind").is_some_and(|k| !k.is_string()) {
         return Err(Error::BadParam("'kind' must be a plugin id".into()));
     }
     let kind = kind_param(p)?;
@@ -732,7 +732,7 @@ mod tests {
         let refused = s.execute("preset.apply", &json!({"channel": channel, "kind": "fm", "name": "Bell"}));
         assert!(matches!(&refused, Err(Error::BadParam(m)) if m.contains("FM")), "{refused:?}");
         assert!(s.execute("preset.apply", &json!({"insert": 1, "slot": 0, "kind": "limiter", "name": "Loud"})).is_err());
-        for kind in [json!("nope"), json!(3), json!(true), json!(["fm"]), json!({"id": "fm"})] {
+        for kind in [json!("nope"), json!(null), json!(3), json!(true), json!(["fm"]), json!({"id": "fm"})] {
             let refused = s.execute("preset.apply", &json!({"channel": channel, "kind": kind, "name": "Bell"}));
             assert!(matches!(refused, Err(Error::BadParam(_))), "{kind}: {refused:?}");
         }
@@ -746,6 +746,11 @@ mod tests {
         };
         assert_eq!(s.project.channels[channel as usize].plugin, preset(PluginKind::Additive, "Bell").unwrap());
         assert_eq!(s.project.mixer[1].effects[0].plugin, preset(PluginKind::Multiband, "Loud").unwrap());
+        // Without a kind, the name is looked up in whatever plugin is there, as before.
+        s.execute("channel.param", &json!({"channel": channel, "param": 0, "value": 0})).unwrap();
+        assert_ne!(s.project.channels[channel as usize].plugin, preset(PluginKind::Additive, "Bell").unwrap());
+        s.execute("preset.apply", &json!({"channel": channel, "name": "Bell"})).unwrap();
+        assert_eq!(s.project.channels[channel as usize].plugin, preset(PluginKind::Additive, "Bell").unwrap());
     }
 
     #[test]
