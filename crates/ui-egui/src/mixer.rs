@@ -15,8 +15,8 @@ use craft::theme::variant::{Emphasis, Tone};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Switch, SwitchLook};
 use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, ColumnSpec, Gap, LeadOnOpen, LeastWidth, MemoProps, MemoView, Props as _, ReorderRule, Scroll, SelectMode, Show as _,
-    ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, clicked,
+    ActivateOn, Bind, CollectionEvent, ColumnSpec, Gap, LeadOnOpen, LeastWidth, LiveRoom, MemoProps, MemoView, Props as _, ReorderRule, Scroll, SelectMode,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, clicked,
 };
 use craft::ui::display::{Badge, BadgeShape, Divider, Elide, Lamp, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -268,7 +268,13 @@ fn column_widths(ui: &Ui, layout: MixerLayout) -> (LeastWidth, LeastWidth) {
     (LeastWidth::Points(bank), LeastWidth::Points(rack))
 }
 
-/// Reuse a settled desk only when its meters, peak holds and controls match.
+/// A silent bridge can replay with its strip. While either channel is moving the bridge
+/// owns a live room and receives the exact stereo reading outside both memoized views.
+fn live_meter(pair: &[f32; 2]) -> bool {
+    pair.iter().any(|&level| level > METER_FLOOR)
+}
+
+/// Reuse a settled desk only while its active bridges, peak holds and controls match.
 /// A requested reveal has to run until the strip row reaches the target.
 pub(super) fn content(app: &LoopcraftApp) -> Option<u64> {
     use std::hash::{DefaultHasher, Hash, Hasher};
@@ -279,9 +285,11 @@ pub(super) fn content(app: &LoopcraftApp) -> Option<u64> {
     }
     let mut state = DefaultHasher::new();
     (mixer.focused_strip, &mixer.search).hash(&mut state);
-    for level in mixer.held.iter().chain(app.meters.iter().flatten()) {
-        // The release tail keeps decaying long after the meter and peak readout show silence.
+    for level in &mixer.held {
         level.max(METER_FLOOR).to_bits().hash(&mut state);
+    }
+    for pair in &app.meters {
+        live_meter(pair).hash(&mut state);
     }
     Some(state.finish())
 }
@@ -444,10 +452,9 @@ fn strip_bank(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>, short: bool, 
                     }
                     // StripRow already decides which strips are in sight. Keep its focus
                     // tracking around both real and replayed controls.
-                    let [left, right] = desk.meters.get(i).copied().unwrap_or_default();
-                    let held = desk.held.get(i).copied().unwrap_or_default();
-                    let levels = [left, right, held].map(|level| level.max(METER_FLOOR).to_bits());
-                    let inputs = StripInputs { desk, model: desk.model, i, short, levels };
+                    let live = desk.meters.get(i).is_some_and(live_meter);
+                    let peak = desk.held.get(i).copied().unwrap_or_default().max(METER_FLOOR).to_bits();
+                    let inputs = StripInputs { desk, model: desk.model, i, short, live, peak };
                     MemoView::new(("mixer.strip", i), inputs, draw_strip).shown_out_of_view().layout_version(desk.model.layout).show(ui);
                 });
                 if i != 0 && ring == Some(true) {
@@ -497,20 +504,55 @@ fn pick(desk: &Desk<'_>, i: usize, (ctrl, shift): (bool, bool)) {
     desk.exec("mixer.select", json!({"insert": focus, "inserts": picked}));
 }
 
-/// A changing meter redraws the controls of just its own strip. A replay registers
-/// focus stops and accessibility nodes, and sends no edit to the desk.
+/// A new peak redraws its strip, including the clickable peak readout. The stereo
+/// bars can keep falling while all of the strip's controls replay.
 #[derive(MemoProps)]
 struct StripInputs<'a> {
     model: StripModel,
     i: usize,
     short: bool,
-    levels: [u32; 3],
-    #[memo_props(covered_by = "model", reason = "model tracks edits, selections and layout, levels tracks this strip's meters and peak")]
+    live: bool,
+    peak: u32,
+    #[memo_props(covered_by = "model", reason = "model tracks edits, selections and layout. The strip keys its held peak and whether it leaves a meter room")]
     desk: &'a Desk<'a>,
 }
 
+fn meter_room(i: usize) -> LiveRoom {
+    LiveRoom::new(("mixer.stereo", i))
+}
+
+/// Fill only the rooms the visible strips left in this pass. Off-screen strips
+/// and their clips are managed by Craft, including when the bank scrolls.
+pub(super) fn show_live_meters(app: &LoopcraftApp, ui: &mut Ui) {
+    for (i, pair) in app.meters.iter().enumerate() {
+        if live_meter(pair) {
+            let held = app.mixer.held.get(i).copied().unwrap_or_default();
+            let _ = meter_room(i).show(ui, |ui| meter_bridge(ui, i, *pair, held));
+        }
+    }
+}
+
+fn meter_bridge(ui: &mut Ui, i: usize, [left, right]: [f32; 2], held: f32) {
+    let peak = (held >= 1e-4).then(|| level_db(held));
+    let levels = [ChannelLevel { level: level_db(left), peak }, ChannelLevel { level: level_db(right), peak }];
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(MeterLook::Desk);
+        },
+        |ui| {
+            MeterBridge::new("Level", &levels)
+                .automation_key(format!("mixer.{i}.meter"))
+                .tooltip("Left and right channel levels in dB")
+                .range(-48.0..=6.0)
+                .zones(MeterZones::new(WARN_DB, 0.0))
+                .show(ui);
+        },
+    );
+}
+
 fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) {
-    let StripInputs { desk, i, short, .. } = *inputs;
+    let StripInputs { desk, i, short, live, .. } = *inputs;
     let Some(ins) = desk.project.mixer.get(i) else { return };
     let id = |what: &str| format!("mixer.{i}.{what}");
     let name = name_of(desk.project, i);
@@ -666,24 +708,16 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) {
             desk.exec(command, params);
         }
     };
-    let [left, right] = desk.meters.get(i).copied().unwrap_or_default();
-    let peak = (held >= 1e-4).then(|| level_db(held));
-    let levels = [ChannelLevel { level: level_db(left), peak }, ChannelLevel { level: level_db(right), peak }];
     let bridge = |ui: &mut Ui| {
-        with_env(
-            ui,
-            |overrides| {
-                overrides.values.set(MeterLook::Desk);
-            },
-            |ui| {
-                MeterBridge::new("Level", &levels)
-                    .automation_key(id("meter"))
-                    .tooltip("Left and right channel levels in dB")
-                    .range(-48.0..=6.0)
-                    .zones(MeterZones::new(WARN_DB, 0.0))
-                    .show(ui);
-            },
-        );
+        if live {
+            // Across a horizontal row a live room holds its previous height. In a
+            // vertical stack it receives the fader's available height on every resize.
+            widgets::built_apart(|| Stack::new().sizing(Sizing::FillHeight).gap(Gap::None)).show(ui, |ui, _| {
+                meter_room(i).reserve(ui, |ui| meter_bridge(ui, i, [0.0; 2], held));
+            });
+        } else {
+            meter_bridge(ui, i, [0.0; 2], held);
+        }
     };
     let routing = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| send(ui, desk, i);
 

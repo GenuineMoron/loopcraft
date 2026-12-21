@@ -992,6 +992,10 @@ impl DockPanels<Panel> for Bodies<'_> {
                     }
                 };
                 MemoView::new(("desk.body", panel), inputs, show).layout_version(layout).show(ui);
+                // Meter rooms must run outside both the strip and the panel replay.
+                if *panel == Panel::Mixer {
+                    mixer::show_live_meters(app, ui);
+                }
             }
             Panel::Browser => {
                 // Docked, its column is beside the workspace the windows' first places are measured in.
@@ -1082,6 +1086,44 @@ fn a_floating_editor_allows_the_settled_mixer_to_replay_and_still_follow_edits()
     rig.run("mixer.set", serde_json::json!({"insert": 1, "volume": 0.3}));
     assert!(rig.app().desk.mixer_runs > runs);
     assert_ne!(rig.value(key).unwrap(), level);
+}
+
+#[test]
+fn stereo_readings_fall_while_the_mixer_replays_and_follow_the_resized_fader() {
+    use crate::rig::Rig;
+    let mut rig = Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+    rig.h.state_mut().session.with_renderer(|r| r.render(&mut [0.0; 64]));
+    rig.frames(2);
+    let readings = |rig: &Rig| {
+        let tree = rig.tree();
+        ["mixer.1.meter.channel.0", "mixer.1.meter.channel.1"]
+            .map(|key| tree.find_key(key).into_iter().find_map(|node| tree.numeric_of(node)?.value).expect("a live stereo level"))
+    };
+    let fader = rig.rect("mixer.1.volume");
+    let silent = readings(&rig);
+    rig.h.state_mut().meters[1] = [0.9, 0.5];
+    rig.frames(6);
+    let high = readings(&rig);
+    assert!(high[0] > high[1] && high[1] > silent[1]);
+    assert_eq!(rig.rect("mixer.1.volume"), fader, "the first signal must not move the fader");
+    let held = rig.value("mixer.1.peak").unwrap();
+    let runs = rig.app().desk.mixer_runs;
+    rig.frames(3);
+    let low = readings(&rig);
+    assert!(low[0] < high[0] && low[1] < high[1]);
+    assert_eq!(rig.value("mixer.1.peak"), Some(held));
+    assert_eq!(rig.app().desk.mixer_runs, runs, "falling levels must not rebuild the bank");
+    for height in [660.0, 990.0] {
+        rig.set_size(egui::vec2(1600.0, height));
+        rig.frames(4);
+        let meter = rig.rect("mixer.1.meter");
+        let fader = rig.rect("mixer.1.volume");
+        assert!(meter.is_positive() && meter.left() >= fader.right());
+        assert_eq!(meter.y_range(), fader.y_range());
+    }
+    rig.h.state_mut().meters[1] = [0.0; 2];
+    rig.frames(2);
+    assert_eq!(readings(&rig), silent, "the last replay clears both channels");
 }
 
 #[test]
