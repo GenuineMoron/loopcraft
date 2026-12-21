@@ -24,7 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{
-    Command, automation_add, cmd, describe, drag_start, flag, free_track, index, missing, no_history, num, parse_target, points_of, set_f32, text, tick,
+    Command, automation_add, cmd, describe, drag_start, fits_track, flag, free_track, index, missing, no_history, num, parse_target, points_of, set_f32, text,
+    tick,
 };
 use crate::{Error, Result, Session, controllers};
 
@@ -597,13 +598,17 @@ fn placed(s: &Session, target: &Target, song: f64) -> Option<(usize, Tick)> {
 fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song: f64) -> Result<bool> {
     let level = level.clamp(0.0, 1.0);
     if !s.project.automation.iter().any(|a| a.target == *target) {
-        // A new curve goes on a track that plays: on a muted one it could not take the move.
-        if !s.project.track_audible(free_track(&s.project)) {
+        // A new curve goes on a track that plays (on a muted one it could not take the move) and takes it.
+        let (track, curves) = (free_track(&s.project), s.project.automation.len());
+        if !s.project.track_audible(track) || fits_track(&s.project, track, &ClipSource::Automation { index: curves }).is_err() {
             return Ok(false);
         }
         let flat = before.unwrap_or(level).clamp(0.0, 1.0);
-        // (Flat, and as long as `automation.add` makes a new clip.)
-        automation_add(s, &json!({"target": target, "place": true}))?;
+        // (Flat, and as long as `automation.add` makes a new clip.) A curve it could not place is not kept.
+        if let Err(error) = automation_add(s, &json!({"target": target, "place": true})) {
+            s.edit().automation.truncate(curves);
+            return Err(error);
+        }
         if let Some(points) = s.edit().automation.last_mut().map(|clip| &mut clip.points) {
             points.iter_mut().for_each(|point| point.value = flat);
         }
@@ -1847,6 +1852,45 @@ mod tests {
         assert_eq!(s.project.channels[0].volume, 0.25);
         assert!(s.project.automation.is_empty() && s.project.clips.len() == 1);
         assert_eq!(s.history(), history);
+    }
+
+    #[test]
+    fn a_linked_controller_with_every_track_locked_records_once_one_is_unlocked() {
+        let mut s = recording_linked_cc7([]);
+        let tracks = s.project.tracks.len();
+        run(&mut s, "transport.stop", json!({}));
+        for track in 0..tracks {
+            run(&mut s, "playlist.track", json!({"track": track, "locked": true}));
+        }
+        run(&mut s, "transport.play", json!({}));
+        s.with_renderer(|r| r.render(&mut [0.0f32; 2 * 480]));
+        let history = s.history();
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.25}));
+        assert_eq!(s.project.channels[0].volume, 0.25);
+        assert!(s.project.automation.is_empty() && s.project.clips.len() == 1);
+        assert_eq!(s.history(), history);
+
+        run(&mut s, "transport.stop", json!({}));
+        run(&mut s, "playlist.track", json!({"track": 1, "locked": false}));
+        run(&mut s, "transport.play", json!({}));
+        s.with_renderer(|r| r.render(&mut [0.0f32; 2 * 480]));
+        let steps = s.history().0.len();
+        let knob = |s: &mut Session, value: f32| {
+            run(s, "controller.input", json!({"cc": 7, "value": value}));
+            s.with_renderer(|r| r.pos_ticks())
+        };
+        let first = knob(&mut s, 0.4);
+        while s.with_renderer(|r| r.pos_ticks()) < first + f64::from(loopcraft_project::PPQ) {
+            s.with_renderer(|r| r.render(&mut [0.0f32; 2 * 480]));
+        }
+        let second = knob(&mut s, 0.75);
+        run(&mut s, "transport.stop", json!({}));
+        let auto = &s.project.automation[0];
+        assert!(close(auto.curve_at(first.floor()).unwrap(), 0.4) && close(auto.curve_at(second.floor()).unwrap(), 0.75), "{:?}", auto.points);
+        assert_eq!(s.history().0.len(), steps + 1);
+        run(&mut s, "edit.undo", json!({}));
+        assert!(s.project.automation.is_empty() && s.project.clips.len() == 1);
+        assert_eq!(s.project.controllers.len(), 1);
     }
 
     fn assert_controller_move_outside_history(configure_curve: impl FnOnce(&mut Session)) {
