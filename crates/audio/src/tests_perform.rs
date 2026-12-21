@@ -122,6 +122,21 @@ fn a_delayed_hit_follows_each_launched_pass_unless_the_lane_is_cut() {
         assert_eq!(r.launch(0, next, mode, Quantize::Bar), Some(f64::from(BAR)));
         assert!(render(&mut r, bar).iter().all(|s| *s == 0.0), "a stop or switch at the line cancels the pending hit: {mode:?}, {next:?}");
     }
+
+    // The pass ends at 380, the switch is at 384, and the hit is due at 394.4.
+    p.clips[0].len = 380;
+    assert!(p.channels[2].settings.set("offset", 100.0));
+    for switch in [false, true] {
+        let mut r = performing(p.clone());
+        r.launch(0, Some(0), LaunchMode::Trigger, Quantize::None);
+        r.play();
+        let _ = render(&mut r, bar / 2);
+        if switch {
+            assert_eq!(r.launch(0, Some(1), LaunchMode::Trigger, Quantize::Bar), Some(f64::from(BAR)));
+        }
+        let heard = render(&mut r, bar).iter().any(|s| s.abs() > 1e-4);
+        assert_eq!(heard, !switch);
+    }
 }
 
 #[test]

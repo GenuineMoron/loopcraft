@@ -142,17 +142,24 @@ impl Renderer {
     /// recorded, and with `cut`, the block frame of `to`, what it started is let go there (a clip
     /// that played out by itself leaves its last notes to ring as long as they are).
     fn end_lane(&mut self, track: usize, to: f64, cut: Option<usize>) {
-        let Some(play) = self.perform.lanes.get_mut(track).and_then(|lane| lane.playing.take()) else { return };
+        let play = self.perform.lanes.get_mut(track).and_then(|lane| lane.playing.take());
         let passes = &mut self.perform.passes;
-        if self.perform.recording && passes.len() < passes.capacity() {
+        if let Some(play) = play
+            && self.perform.recording
+            && passes.len() < passes.capacity()
+        {
             passes.push(Pass { track, clip: play.clip, origin: play.origin, to });
         }
         let Some(frame) = cut else { return };
         let lane = track + 1;
-        // What it had still to start never does; what sounds is let go.
-        self.retain_voices(|v| v.lane != lane || v.delay < frame);
+        // A one-shot may have finished before the queued switch. Cancel its
+        // pending starts too, but let notes already ringing play out as before.
+        let active = play.is_some();
+        self.retain_voices(|v| v.lane != lane || v.delay < frame || (!active && v.started_before()));
         for v in self.voices.iter_mut().filter(|v| v.lane == lane) {
-            v.gate = v.gate.min(frame.saturating_sub(v.delay) as f64);
+            if active {
+                v.gate = v.gate.min(frame.saturating_sub(v.delay) as f64);
+            }
             v.lane = 0;
         }
         // And so for the hosted instruments that play its notes, and the Envelope Controllers that hear them.
@@ -161,14 +168,20 @@ impl Renderer {
             if p.lane != lane {
                 return true;
             }
-            (p.gate, p.lane) = (p.gate.min((cut - p.on).max(0.0)), 0);
+            if active {
+                p.gate = p.gate.min((cut - p.on).max(0.0));
+            }
+            p.lane = 0;
             p.started || p.on < cut
         });
         self.gates.retain_mut(|g| {
             if g.lane != lane {
                 return true;
             }
-            (g.off, g.lane) = (g.off.min(cut), 0);
+            if active {
+                g.off = g.off.min(cut);
+            }
+            g.lane = 0;
             g.on < cut
         });
         // What its notes became that waits for its frame ([`crate::Waiting`]: echoes, arpeggio
