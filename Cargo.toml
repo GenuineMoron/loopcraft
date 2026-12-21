@@ -12,7 +12,7 @@ rust-version = "1.95"
 repository = "https://github.com/storytold/loopcraft"
 
 [workspace.dependencies]
-craft-mime = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
+craft-mime = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
 # internal (layer order: dsp < project < audio, audiofile < engine < automation, plugins < ui-egui)
 loopcraft-dsp = { path = "crates/dsp" }
 loopcraft-midi = { path = "crates/midi" }
@@ -26,17 +26,17 @@ loopcraft-ui-egui = { path = "crates/ui-egui" }
 
 # Shared Crafting Apps libraries (craftrules standards/shared-libraries.md). One pinned rev, bumped
 # deliberately alongside the egui and winit pins declared by the framework.
-craft = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc", features = ["ui-app", "quit", "window"] }
-craft-update = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
-craft-mcp = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
-craft-automation = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
-craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
-craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
-craft-midi = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
-craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
-craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc", features = ["decode", "pcm-encode", "flac-encode", "mp3-encode"] }
-craft-sf2 = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
-craft-zip = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
+craft = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17", features = ["ui-app", "quit", "window"] }
+craft-update = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
+craft-mcp = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
+craft-automation = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
+craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
+craft-fonts-build = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
+craft-midi = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
+craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
+craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17", features = ["decode", "pcm-encode", "flac-encode", "mp3-encode"] }
+craft-sf2 = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
+craft-zip = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -88,11 +88,11 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
-hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
-hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
-linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
-skrifa = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
-kurbo = { git = "https://github.com/storytold/craft-libs", rev = "de1cd337fd63d1a9630346776e61dad2421036cc" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
+linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
+skrifa = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
+kurbo = { git = "https://github.com/storytold/craft-libs", rev = "29c748b24c79eff5da827b72a389a5e768065e17" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "600b52a40c0198f45567e3768eb359182aae7675" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "600b52a40c0198f45567e3768eb359182aae7675" }
 epaint = { git = "https://github.com/storytold/egui.git", rev = "600b52a40c0198f45567e3768eb359182aae7675" }
