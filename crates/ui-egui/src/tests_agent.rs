@@ -34,6 +34,38 @@ fn notes(rig: &Rig) -> Vec<(u32, u8, u32)> {
 }
 
 #[test]
+fn the_metronome_menu_changes_the_sound_without_toggling_playback_clicks() {
+    use loopcraft_audio::ClickSound;
+    let mut rig = rig(bare());
+    for (enabled, sound) in [(false, ClickSound::Wood), (true, ClickSound::Tick)] {
+        rig.send("ui.click", json!({"id": "options.metronome", "button": "secondary"}));
+        rig.click(&format!("options.metronome.menu.{sound:?}"));
+        assert_eq!(rig.app().session.with_renderer(|r| (r.metronome, r.click_sound)), (enabled, sound));
+        rig.click("options.metronome");
+        assert_eq!(rig.app().session.metronome, !enabled);
+    }
+}
+
+#[test]
+fn a_metronome_sound_that_cannot_be_saved_still_plays_and_says_so() {
+    use loopcraft_audio::ClickSound;
+    let dir = sandbox("unsaved-click");
+    let mut rig = rig(bare());
+    // A directory where the preferences file goes makes every save fail.
+    std::fs::create_dir_all(dir.join("prefs.json")).unwrap();
+    rig.send("ui.click", json!({"id": "options.metronome", "button": "secondary"}));
+    rig.click("options.metronome.menu.Wood");
+    assert_eq!(rig.app().session.with_renderer(|r| r.click_sound), ClickSound::Wood);
+    assert!(rig.app().status.contains("not saved"), "the toolbar: {}", rig.app().status);
+    rig.run("options.general", json!({}));
+    rig.click("settings.general.metronomeSound");
+    rig.click("settings.general.metronomeSound.2");
+    assert_eq!(rig.app().session.with_renderer(|r| r.click_sound), ClickSound::Cowbell);
+    assert!(rig.app().status.contains("not saved"), "Settings: {}", rig.app().status);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_double_click_does_what_the_hints_promise() {
     let mut session = bare();
     session.execute("mixer.set", &json!({"insert": 1, "volume": 0.3})).unwrap();
@@ -881,6 +913,10 @@ fn a_dropped_project_a_backup_and_a_recent_project_ask_about_unsaved_work_first(
     rig.run("options.general", json!({}));
     rig.click("settings.general.reopen");
     assert_eq!(loopcraft_engine::prefs::reopen(), Some(at("second.loopproj")));
+    // And the drop-down that picks what the metronome clicks with.
+    rig.click("settings.general.metronomeSound");
+    rig.click("settings.general.metronomeSound.2");
+    assert_eq!(rig.app().session.with_renderer(|r| r.click_sound), loopcraft_audio::ClickSound::Cowbell);
     rig.run("options.reset", json!({}));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1145,6 +1181,7 @@ fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
     assert_eq!(rig.app().session.project.markers[1].kind, loopcraft_project::MarkerKind::Pause);
 
     // The arrangement key: a clone becomes the one shown, its name in the playlist's title.
+    rig.run("playlist.addClip", json!({"start": 0, "len": 384}));
     rig.click("playlist.arrangement");
     rig.click("playlist.arrangement.clone");
     assert_eq!((rig.app().session.project.arrangement, rig.app().session.project.markers.len()), (1, 2));
@@ -1154,12 +1191,42 @@ fn a_marker_takes_its_kind_from_its_menu_and_about_copies_the_diagnostics() {
     rig.click("playlist.arrangement");
     rig.click("playlist.arrangement.0");
     assert_eq!((rig.app().session.project.arrangement, rig.app().session.project.markers.len()), (0, 2));
+    // Layer in: the clone's clips are laid over this one's, which stay.
+    let clips = rig.app().session.project.clips.clone();
+    choose(&mut rig, &["playlist.arrangement", "playlist.arrangement.layer", "playlist.arrangement.layer1"]);
+    assert_eq!(rig.app().session.project.clips.len(), 2 * clips.len(), "{}", rig.app().status);
+    assert_eq!(rig.app().session.project.clips[..clips.len()], clips[..]);
 
     rig.run("help.about", json!({}));
     rig.click("about.diagnostics");
     assert_eq!(rig.app().notice, "Diagnostics copied");
     rig.click("about.contributors");
     assert!(rig.app().last_widgets.iter().any(|(id, _)| id.starts_with("about.contributor.")));
+}
+
+#[test]
+fn the_last_arrangement_can_be_layered_from_a_full_menu() {
+    let mut session = bare();
+    crate::rig::tiled(&mut session);
+    for _ in 1..loopcraft_project::MAX_ARRANGEMENTS {
+        session.execute("arrangement.add", &json!({})).unwrap();
+    }
+    session.execute("playlist.addClip", &json!({"start": 384})).unwrap();
+    session.execute("arrangement.select", &json!({"arrangement": 0})).unwrap();
+    let mut rig = Rig::sized(session, PACE, egui::vec2(1280.0, 720.0), 1.0, |app| app);
+    rig.click("playlist.arrangement");
+    assert!(!rig.app().out_of_sight("playlist.arrangement.layer"));
+    assert!(rig.app().out_of_sight("playlist.arrangement.63"));
+    rig.click("playlist.arrangement.layer");
+    assert!(rig.app().out_of_sight("playlist.arrangement.layer63"));
+    let first = rig.rect("playlist.arrangement.layer1");
+    rig.click_at(pos2(first.right() - 3.0, first.top() + 280.0), json!({}));
+    assert!(rig.rect("playlist.arrangement.layer1").top() < first.top());
+    rig.click("playlist.arrangement.layer63");
+    let project = &rig.app().session.project;
+    assert_eq!(project.arrangement, 0);
+    assert_eq!(project.clips.len(), 1);
+    assert_eq!(project.clips[0].start, 384);
 }
 
 #[test]

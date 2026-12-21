@@ -251,8 +251,8 @@ Use it to save processor load on a finished track.
 
 - The original clips stay in the project, muted and hidden behind the frozen clip. They are saved
   with the project, so **Unfreeze** brings them back after a save and reload too, not only by undo.
-- **Unfreeze** removes the frozen clip and its channel and unmutes the originals. The WAV stays on
-  disk.
+- **Unfreeze** removes the frozen clip from the current arrangement and unmutes its originals.
+  If another clip uses the render, its channel stays available. The WAV stays on disk.
 - Clips that were muted when you froze the track are left alone.
 - While a track is frozen, edits to its channels and effects are not heard on it until you unfreeze
   and freeze again.
@@ -275,7 +275,9 @@ While the song has markers, a lane under the ruler shows each as a tab in the co
 does, with a line down the grid. Click a tab to jump to the marker. Double-click the tab to jump
 there and select the time up to the next marker, or to the song end for the last marker.
 <kbd>Ctrl</kbd>+click the tab's left edge to select the same range while keeping the playhead
-in place. Drag the tab to move the marker on the grid, or hold <kbd>Alt</kbd> to move it off
+in place. From the keyboard, Tab to the marker and press <kbd>Ctrl</kbd>+<kbd>Enter</kbd>
+(<kbd>Cmd</kbd>+<kbd>Enter</kbd> on macOS) to select that range. Press <kbd>Enter</kbd> alone to jump.
+Drag the tab to move the marker on the grid, or hold <kbd>Alt</kbd> to move it off
 the grid. The whole drag is one step to undo.
 
 ### What a marker does
@@ -318,6 +320,13 @@ one), **Clone** (a copy of the one shown), **Move up**, **Move down**, **Delete*
 Each is one step to undo. A pattern, channel or automation clip you delete goes from every
 arrangement; a project keeps one arrangement at least, and one from before there were several
 opens as one.
+
+To layer another arrangement over the one shown, choose **ARR ▸ Layer in** and pick the source
+arrangement. The copies keep their tracks and their timing, including any silence before the first
+clip. To place them relative to a bar, <kbd>Shift</kbd>+drag on the ruler first. The start of the
+selection becomes the source arrangement’s bar 1. To layer at the song start, clear the selection
+with <kbd>Shift</kbd>+click on the ruler first. Existing clips stay in place, the source keeps
+its clips, and one undo removes the layer.
 
 ## Tempo and time signature
 

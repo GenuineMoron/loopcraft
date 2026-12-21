@@ -56,7 +56,8 @@ Work down the list.
   and values, pitch bend, pressure and transport messages. Scroll up to inspect earlier rows,
   or Tab to the log and use the arrow keys, Page Up, Page Down, Home and End.
   Play a key or move a knob to check the connection. Clock ticks and unsupported messages such as
-  program changes do not appear. Inspecting the log works with Record disarmed.
+  program changes do not appear. Inspecting the log works with Record disarmed. With MIDI settings open,
+  query `ui.widgets` with the prefix `settings.midi.monitor` to read the rows in its `value`.
 - It plays the channel selected in the rack.
 - Its knobs do nothing until you [link them](automation.md#midi-controller-links), and
   **Options ▸ Enable MIDI remote control** must be on.

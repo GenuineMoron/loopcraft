@@ -99,7 +99,7 @@ Options that change how a take is made, all in the Options menu:
 
 | Option | What it does |
 |---|---|
-| Metronome (<kbd>Ctrl</kbd>+<kbd>M</kbd>) | A click on every beat while playing |
+| Metronome (<kbd>Ctrl</kbd>+<kbd>M</kbd>) | A click on every beat while playing, higher on the first beat of a bar. Right-click the toolbar metronome or open Settings ▸ General ▸ Metronome sound to choose Beep, Wood, Cowbell or Tick for playback and count-in |
 | Recording precount | Recording starts after a count-in of one to four bars (right-click the switch in the top bar to choose how many) |
 | Start on input | The song waits; the first note or sound starts it. With Record off, the first note starts playback and is not written |
 | Blend recorded notes | On: new notes join what the pattern holds. Off: the pass replaces what it plays over |

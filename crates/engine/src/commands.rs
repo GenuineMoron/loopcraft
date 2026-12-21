@@ -107,9 +107,30 @@ pub const CORE: &[Command] = &[
         s.with_renderer(|r| r.seek(r.pos_ticks()));
         Ok(Value::Null)
     }),
-    cmd("options.metronome", "Metronome", "Options/Metronome", "Ctrl+M", "on? (toggles when omitted)", |s, p| {
-        s.metronome = flag(p, "on").unwrap_or(!s.metronome);
-        Ok(json!({"on": s.metronome}))
+    cmd(
+        "options.metronome",
+        "Metronome",
+        "Options/Metronome",
+        "Ctrl+M",
+        "on? (toggles when neither it nor sound is given), sound? (beep|wood|cowbell|tick: what it and the count-in click with)",
+        |s, p| {
+            let sound = p.get("sound");
+            let mut result = json!({});
+            if let Some(sound) = sound {
+                let saved = prefs::set(s, &json!({"metronome_sound": sound}))?;
+                if let Some(warning) = saved.get("warning") {
+                    result["warning"] = warning.clone();
+                }
+            }
+            s.metronome = flag(p, "on").unwrap_or(if sound.is_some() { s.metronome } else { !s.metronome });
+            result["on"] = json!(s.metronome);
+            result["sound"] = json!(prefs::with(|p| p.metronome_sound));
+            Ok(result)
+        },
+    ),
+    cmd("transport.halfSpeed", "Half speed", "", "", "on? (toggles when omitted)", |s, p| {
+        s.half_speed = flag(p, "on").unwrap_or(!s.half_speed);
+        Ok(json!({"on": s.half_speed, "active": s.half_speed_active(), "suspended": s.half_speed_suspended()}))
     }),
     cmd("options.typingKeyboard", "Typing keyboard to piano", "Options/Typing keyboard to piano", "Ctrl+T", "on? (toggles when omitted)", |s, p| {
         s.typing_keyboard = flag(p, "on").unwrap_or(!s.typing_keyboard);
@@ -1215,7 +1236,9 @@ fn file_new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
 /// `song.loopproj` → `song_2.loopproj` → `song_3.loopproj`.
 fn file_save_new_version(s: &mut Session, _: &Value) -> Result<Value> {
     let path = s.path.clone().ok_or_else(|| Error::BadParam("save the project once before saving a new version".into()))?;
-    let (stem, ext) = path.rsplit_once('.').unwrap_or((&path, crate::PROJECT_EXTENSION));
+    let path = std::path::Path::new(&path);
+    let stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| Error::BadParam("the project path needs a file name".into()))?;
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or(PROJECT_EXTENSION);
     let (base, version) = match stem.rsplit_once('_') {
         Some((base, n)) if n.parse::<u32>().is_ok() => (base, n.parse::<u32>().unwrap_or(1)),
         _ => (stem, 1),
@@ -1223,11 +1246,11 @@ fn file_save_new_version(s: &mut Session, _: &Value) -> Result<Value> {
     // A new version takes the next free number and never writes over another version.
     let json = project_bytes(s)?;
     for n in (version..u32::MAX).map(|n| n + 1) {
-        let path = format!("{base}_{n}.{ext}");
-        match craft_atomic::write_new(std::path::Path::new(&path), &json) {
-            Ok(()) => return Ok(finish_save(s, path, json!({"backup": null}))),
+        let next = path.with_file_name(format!("{base}_{n}.{ext}"));
+        match craft_atomic::write_new(&next, &json) {
+            Ok(()) => return Ok(finish_save(s, next.to_string_lossy().into_owned(), json!({"backup": null}))),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(Error::Io(format!("{path}: {e}"))),
+            Err(e) => return Err(Error::Io(format!("{}: {e}", next.display()))),
         }
     }
     Err(Error::BadParam("no version number is free".into()))

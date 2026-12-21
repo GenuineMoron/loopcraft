@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use egui::{Align2, Pos2, Rect, Sense, Ui, pos2, vec2};
+use loopcraft_audio::ClickSound;
 use loopcraft_engine::prefs::{self, Tab};
 use loopcraft_engine::{COMMANDS, Theme};
 use loopcraft_midi::sync::SyncMessage;
@@ -174,15 +175,21 @@ impl State {
     /// anything acts on it.
     pub fn midi_events(&mut self) -> Vec<(Arc<str>, MidiEvent)> {
         let events = self.midi.as_mut().map(|host| host.poll()).unwrap_or_default();
+        for (port, event) in &events {
+            self.note_message(port, *event);
+        }
+        events
+    }
+
+    fn note_message(&mut self, port: &Arc<str>, event: MidiEvent) {
         // The clock comes 24 times a beat: listed, it would push out everything else.
-        for (port, event) in events.iter().filter(|(_, event)| !matches!(event, MidiEvent::Sync { message: SyncMessage::Clock, .. })) {
+        if !matches!(event, MidiEvent::Sync { message: SyncMessage::Clock, .. }) {
             if self.heard.len() == HEARD {
                 self.heard.pop_front();
             }
-            self.heard.push_back((port.clone(), *event));
+            self.heard.push_back((port.clone(), event));
             self.heard_count += 1;
         }
-        events
     }
 
     /// A pending reconnect drains the old inputs later in this frame, with disabled ports
@@ -514,6 +521,11 @@ fn sync(app: &mut LoopcraftApp, ctx: &egui::Context) {
             error = Some(e);
         }
         app.settings.midi_applied = Some(prefs.midi_inputs.clone());
+        for (port, event) in &pending {
+            if prefs.midi_inputs.contains(port.as_ref()) {
+                app.settings.note_message(port, *event);
+            }
+        }
         app.route_midi(pending, Some(&prefs.midi_inputs));
         // Every connection was made again: the rack preview lets go of what it held through that.
         crate::rack::release_all(app);
@@ -1067,7 +1079,22 @@ fn heard(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
     widgets::sunken(p, well, 3.0, t::INSET_DARK());
     let hint = "Incoming MIDI history: the arrow keys, Page Up, Page Down, Home and End scroll it";
     let resp = widgets::hit(app, ui, "settings.midi.monitor", well, Sense::focusable_noninteractive(), hint);
-    widgets::access(app, ui, resp.id, |node| node.set_role(egui::accesskit::Role::ScrollView));
+    let messages: Vec<_> = app
+        .settings
+        .heard
+        .iter()
+        .map(|(port, event)| {
+            let (channel, message) = describe(event);
+            match channel {
+                Some(channel) => format!("{port}   Ch {}   {message}", channel + 1),
+                None => format!("{port}   {message}"),
+            }
+        })
+        .collect();
+    widgets::access(app, ui, resp.id, |node| {
+        node.set_role(egui::accesskit::Role::ScrollView);
+        node.set_value(messages.join("\n"));
+    });
     let pages = [egui::Key::PageUp, egui::Key::PageDown, egui::Key::Home, egui::Key::End];
     let keys = app.focus.canvas_with(ui, &resp, pages.map(|key| egui::KeyboardShortcut::new(egui::Modifiers::NONE, key)).into());
     let inner = well.shrink2(vec2(8.0, 3.0));
@@ -1103,12 +1130,7 @@ fn heard(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect) {
         }
         // Each message keeps its number as its row's identity, so that only a new one is announced.
         let first = app.settings.heard_count.saturating_sub(app.settings.heard.len() as u64);
-        for (number, (port, event)) in (first..).zip(&app.settings.heard) {
-            let (channel, message) = describe(event);
-            let text = match channel {
-                Some(channel) => format!("{port}   Ch {}   {message}", channel + 1),
-                None => format!("{port}   {message}"),
-            };
+        for (number, text) in (first..).zip(messages) {
             ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique(("settings.midi.monitor", number))), |ui| row(ui, text));
         }
     });
@@ -1500,6 +1522,9 @@ fn general(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) {
         "The computer keyboard plays the selected channel",
     );
     toggle(app, ui, "settings.general.metronome", rows.next(ui, "Metronome"), "metronome", current, "A click on every beat while playing");
+    let sounds: Vec<(String, Value)> = ClickSound::ALL.iter().map(|s| (format!("{s:?}"), json!(s))).collect();
+    let hint = "What the metronome and the recording count-in click with";
+    choice(app, ui, "settings.general.metronomeSound", rows.next(ui, "Metronome sound"), "metronome_sound", current, &sounds, hint);
     let hint = "When LoopCraft starts: open the project you last opened or saved, instead of a new one";
     toggle(app, ui, "settings.general.reopen", rows.next(ui, "Reopen last project"), "reopen_last", current, hint);
     let hint = "When LoopCraft starts without a project: show the welcome window (Help > Welcome)";
@@ -2050,7 +2075,8 @@ mod tests {
         for (port, message) in [("Keys", [0x92, 60, 100]), ("Keys", [0xB2, 74, 64]), ("Pads", [0x90, 64, 100]), ("Keys", [0x82, 60, 42])] {
             ports.sent.borrow_mut().push((port, message));
         }
-        app.midi_input();
+        app.settings.rescan();
+        sync(&mut app, &ctx);
         assert!(MidiEvent::parse_at(&[0xC2, 10], 0).is_none(), "program changes are unsupported");
         let keys = || "Keys".to_string();
         assert_eq!(
@@ -2109,6 +2135,9 @@ mod tests {
         let first = format!("{keys}   Ch 3   Note on C5 (60) vel 100");
         assert_eq!(rows, [first.clone(), format!("{pads}   Ch 3   CC 74 = 64"), format!("{keys}   Ch 3   Note off C5 (60)")]);
 
+        let widgets = rig.send("ui.widgets", json!({"prefix": "settings.midi.monitor"}));
+        assert_eq!(widgets[0]["value"], rows.join("\n"));
+
         for value in 0..24 {
             ports.sent.borrow_mut().push((pads, [0xb2, 74, value]));
         }
@@ -2160,6 +2189,96 @@ mod tests {
         rig.frames(3);
         let after = rows(&rig);
         assert_eq!((before.len(), before.difference(&after).count(), after.difference(&before).count()), (HEARD, 1, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn input_scale_keeps_each_midi_ports_and_channels_pitch_until_release() {
+        let dir = sandbox("midi-scale");
+        for (port, channel) in [("Pads", 0), ("Keys", 1)] {
+            for reverse in [false, true] {
+                let ports = Ports::default();
+                let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
+                app.exec("options.set", json!({"midi_inputs": ["Keys", "Pads"]}));
+                sync(&mut app, &egui::Context::default());
+                let play = |app: &mut LoopcraftApp, port, message| {
+                    ports.sent.borrow_mut().push((port, message));
+                    app.midi_input();
+                };
+                let pressure = |app: &mut LoopcraftApp, status, expected| {
+                    play(app, "Keys", if status == 0xD0 { [status, 127, 0] } else { [status, 66, 127] });
+                    let entry = app.session.log().back().unwrap();
+                    assert_eq!(entry.command, "channel.pressure");
+                    let p: Value = serde_json::from_str(&entry.params).unwrap();
+                    assert_eq!((p["channel"].clone(), p["key"].clone()), expected);
+                };
+                app.exec("piano.scale", json!({"scale": "major", "midi": true}));
+                start_take(&mut app);
+                play(&mut app, "Keys", [0x90, 66, 100]);
+                pressure(&mut app, 0xA0, (json!(0), json!(65)));
+                app.exec("piano.scale", json!({"root": 2}));
+                play(&mut app, port, [0x90 + channel, 66, 100]);
+                app.exec("channel.select", json!({"channel": 1}));
+                pressure(&mut app, 0xA0, (json!(0), json!(65)));
+                pressure(&mut app, 0xD0, (json!(1), Value::Null));
+                let mut releases = [("Keys", 0, 65), (port, channel, 66)];
+                if reverse {
+                    releases.reverse();
+                }
+                for (i, (port, channel, pitch)) in releases.into_iter().enumerate() {
+                    app.transport.tick = (i + 1) as f64 * 48.0;
+                    play(&mut app, port, [0x80 + channel, 66, 0]);
+                    let written = &app.session.project.patterns[0].notes[&app.session.project.channels[0].id];
+                    assert_eq!(written.len(), i + 1);
+                    assert!(written.iter().any(|n| n.key == pitch && n.len == (i as u32 + 1) * 48));
+                }
+                assert!(app.held.is_empty());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapped_keys_on_two_channels_and_on_screen_keys_keep_their_own_notes() {
+        use loopcraft_engine::pianoroll::InputSource;
+        let dir = sandbox("midi-scale-channels");
+        for reverse in [false, true] {
+            let ports = Ports::default();
+            let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
+            app.exec("options.set", json!({"midi_inputs": ["Keys"]}));
+            sync(&mut app, &egui::Context::default());
+            let play = |app: &mut LoopcraftApp, message| {
+                ports.sent.borrow_mut().push(("Keys", message));
+                app.midi_input();
+            };
+            let voices = |app: &LoopcraftApp| app.session.with_renderer(|r| r.voice_count());
+            let channels = |app: &LoopcraftApp| app.held.iter().filter_map(|h| h.1.index(&app.session.project).map(|ch| (ch, h.0))).collect::<Vec<_>>();
+            app.exec("piano.scale", json!({"scale": "major", "midi": true}));
+            start_take(&mut app);
+            // F on the first channel, then F♯ (snapped to F) on the second: both sound.
+            play(&mut app, [0x90, 65, 100]);
+            app.exec("channel.select", json!({"channel": 1}));
+            play(&mut app, [0x90, 66, 100]);
+            assert_eq!((channels(&app), voices(&app)), (vec![(0, 65), (1, 65)], 2));
+            // The touch controller's F on the second channel shares its voice, and its release leaves it.
+            app.input_key(InputSource::Touch, 65, true, Some(1.0));
+            app.input_key(InputSource::Touch, 65, false, None);
+            assert_eq!((channels(&app), voices(&app)), (vec![(0, 65), (1, 65)], 2));
+            // Either can be let go first; each channel records its own F.
+            let mut releases = [(0, 65), (1, 66)];
+            if reverse {
+                releases.reverse();
+            }
+            for (i, (channel, key)) in releases.into_iter().enumerate() {
+                app.transport.tick = (i + 1) as f64 * 48.0;
+                play(&mut app, [0x80, key, 0]);
+                assert_eq!(channels(&app).len(), 1 - i);
+                let id = app.session.project.channels[channel].id;
+                let written: Vec<_> = app.session.project.patterns[0].notes[&id].iter().map(|n| (n.key, n.len)).collect();
+                assert_eq!(written, [(65, (i as u32 + 1) * 48)]);
+            }
+            assert!(app.held.is_empty() && app.keyed.is_empty());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2474,7 +2593,7 @@ mod tests {
         // The pedal holds the key let go; lifted, it lets it go.
         play(&mut app, [0xB0, 64, 127]);
         play(&mut app, [0x80, 69, 0]);
-        assert_eq!((app.held.len(), app.sustained.as_slice()), (1, &[69][..]));
+        assert_eq!((app.held.len(), app.sustained.iter().map(|s| s.0).collect::<Vec<_>>()), (1, vec![69]));
         play(&mut app, [0xB0, 64, 0]);
         assert!(app.held.is_empty() && app.sustained.is_empty());
 
@@ -2518,7 +2637,7 @@ mod tests {
         play(&mut app, [0xB0, 64, 0]);
         play(&mut app, [0xE0, 0, 0x40]);
         assert!(app.session.project.channels[ch].volume == 0.0 && app.session.project.tempo < TEMPO_RANGE.1);
-        assert_eq!((app.pedal.as_slice(), app.sustained.as_slice(), app.bent), (&[1][..], &[62][..], Some((ch, 1))));
+        assert_eq!((app.pedal.as_slice(), app.sustained.iter().map(|s| s.0).collect::<Vec<_>>(), app.bent), (&[1][..], vec![62], Some((ch, 1))));
 
         // The pedal learns the volume it is linked to, and with multilink on, tweaked, the volume
         // waits for a controller again. In one poll the pedal moves it, a knob relearns it, and the
@@ -2536,7 +2655,7 @@ mod tests {
         assert_eq!((app.pedal.as_slice(), app.session.project.channels[ch].volume), (&[1, 0][..], 1.0));
         // One pedal coming up leaves what the other still holds.
         play(&mut app, [0xB1, 64, 0]);
-        assert_eq!((app.pedal.as_slice(), app.sustained.as_slice()), (&[0][..], &[62][..]));
+        assert_eq!((app.pedal.as_slice(), app.sustained.iter().map(|s| s.0).collect::<Vec<_>>()), (&[0][..], vec![62]));
         play(&mut app, [0xB0, 64, 0]);
         play(&mut app, [0xE1, 0, 0x40]);
         assert!(app.pedal.is_empty() && app.sustained.is_empty() && app.held.is_empty() && app.bent.is_none());
@@ -3166,6 +3285,42 @@ mod tests {
         sync(&mut app, &ctx);
         deliver(&mut app, &[down]);
         assert_eq!(app.status, "No audio: Host is down");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_combination_bound_to_nothing_runs_nothing_though_it_holds_a_shortcut() {
+        let dir = sandbox("unbound-keys");
+        let ctx = egui::Context::default();
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default());
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        app.exec("transport.tempo", json!({"bpm": 150}));
+        // Redo moved to Ctrl+Y: Ctrl+Shift+Z is no one's now, and is not Undo's Ctrl+Z either.
+        app.exec("options.shortcut", json!({"command": "edit.redo", "shortcut": "Ctrl+Y"}));
+        press(&mut app, &ctx, Key::Z, ctrl | Modifiers::SHIFT);
+        release(&ctx, Key::Z);
+        // Nor is Ctrl+Alt+Z, which nothing ever had.
+        press(&mut app, &ctx, Key::Z, ctrl | Modifiers::ALT);
+        release(&ctx, Key::Z);
+        assert_eq!(app.session.project.tempo, 150.0, "an undo the user never asked for");
+        // Shift+F5 is not the playlist's F5.
+        app.exec("view.playlist", json!({"open": false}));
+        let closed = serde_json::to_value(&app.session.view).ok();
+        press(&mut app, &ctx, Key::F5, Modifiers::SHIFT);
+        assert_eq!(serde_json::to_value(&app.session.view).ok(), closed);
+        // The keys themselves still run their commands, with Ctrl and without.
+        press(&mut app, &ctx, Key::Z, ctrl);
+        assert_ne!(app.session.project.tempo, 150.0);
+        press(&mut app, &ctx, Key::F5, Modifiers::NONE);
+        assert_ne!(serde_json::to_value(&app.session.view).ok(), closed);
+        // Shift counts with Minus too: Undo on Ctrl+Shift+Minus leaves Ctrl+Minus unbound.
+        app.exec("transport.tempo", json!({"bpm": 150}));
+        app.exec("options.shortcut", json!({"command": "edit.undo", "shortcut": "Ctrl+Shift+Minus"}));
+        press(&mut app, &ctx, Key::Minus, ctrl);
+        release(&ctx, Key::Minus);
+        assert_eq!(app.session.project.tempo, 150.0, "Ctrl+Minus is bound to nothing");
+        press(&mut app, &ctx, Key::Minus, ctrl | Modifiers::SHIFT);
+        assert_ne!(app.session.project.tempo, 150.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

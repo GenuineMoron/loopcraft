@@ -17,7 +17,7 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 | Snap box | The grid notes are drawn and moved on in the piano roll: **Main** (the default) follows the toolbar's snap and shows it, or pick a grid of its own (Line, Step, Beat, Bar, none or Half beat) that leaves the toolbar and the playlist as they are |
 | Channel box | The channel being edited. Pick another without leaving the piano roll |
 | Root and scale boxes | The scale tinted on the keys and rows. Click for the next, right-click for the one before |
-| **Snap** | Notes drawn and moved land on the tinted scale |
+| **Snap** | Notes drawn and moved land on the tinted scale. Right-click for notes played on a MIDI keyboard or the typing keyboard |
 | **Ghosts** and the padlock | Show the pattern's other channels faintly behind the grid. With the padlock off, a click on a ghost note switches to its channel |
 | **Stamp** | A chord, or a run up the scale, that the draw tool lays down |
 | **View** | Zoom to the pattern or the selection, taller or shorter keys, velocity shading, clear the time selection |
@@ -103,6 +103,13 @@ the tinted scale.
 Pick a root and a scale and its notes are tinted on the keys and across the grid. With **Snap** on,
 notes you draw or move land on the scale.
 
+Right-click **Snap** to turn on **MIDI input**, **Typing keyboard**, or both. A key off the scale
+played on that input sounds and records as the nearest note of the scale. Each input has its own
+setting, independent of **Snap**. Letting a key go ends the note it started, even after you change
+the scale. To set this up through automation, run `piano.scale {"scale":"major","root":0,"midi":true,"typing":false}`.
+Send `record.key` with `source` set to `midi` or `typing`. For MIDI, use the same `port`,
+`midiChannel` (0–15), and original `key` for the press and release.
+
 ![A C major scale tinted on the grid, a time selection on the ruler, and the outline of a major chord stamp under the pointer](images/piano-roll-scale.png)
 
 Scales: major, minor, dorian, phrygian, lydian, mixolydian, harmonic minor, major and minor
@@ -147,6 +154,13 @@ their timing and do not change the direction.
 Double-click or <kbd>Alt</kbd>+click a note, or choose **Tools ▸ Properties…**, for its velocity, pan, fine pitch in
 cents, filter cutoff and resonance, release, start and length in ticks, and its mute, slide and portamento switches. With several notes selected the
 dialog changes them all by the amounts you set.
+
+The dialog keeps to the notes it was opened on: **Apply** changes those, on their channel, even if you
+select other notes or another channel while it is open. Any edit to the project while it is open
+closes it without changing anything: a note moved, resized, added or deleted (any of them), the rack
+steps filled, a mixer or channel setting changed, **Undo** or **Redo**. Open it again for the new
+values. Notes that look the same can't be told apart, so after an edit the note in its place could be
+another one, even when everything looks as it was.
 
 A note's **Filter cutoff** and **Resonance** run from -1 to 1 and are added to the instrument's own
 cutoff and resonance knobs as the note starts: -0.5 closes the filter half the knob's travel for that
