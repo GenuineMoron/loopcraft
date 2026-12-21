@@ -1860,12 +1860,13 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                 } else {
                     f64::from(n.start)
                 };
-                // The ticks of a note cut by its clip's start that have already gone by.
-                let into = f64::from(from) - at;
-                if at >= f64::from(to) || (into > 0.0 && (!resume || !sounds(&n))) {
+                let tick = channel::placement_tick(n.start, at);
+                let cut = tick < f64::from(from);
+                if tick >= f64::from(to) || (cut && (!resume || !sounds(&n))) {
                     continue;
                 }
-                let (at, into) = (at.max(f64::from(from)), into.max(0.0));
+                // A delayed note can be cut before it sounds, with its entire gate still to play.
+                let (at, into) = (at.max(f64::from(from)), (f64::from(from) - at).max(0.0));
                 if !sounds(&n) {
                     r.lost(if n.muted { "muted notes" } else { "slide notes" }, 1);
                     continue;
@@ -1909,9 +1910,8 @@ fn file_of(project: &Project, pattern: usize, song: bool, only: Option<usize>, s
                         };
                         let pieces = playing.entry(key).or_default();
                         // Each aligned copy's piece carries one note on: a match is used up.
-                        let carried = (into > 0.0)
-                            .then(|| pieces.iter().position(|&(start, end, off)| end == c.start && off > f64::from(c.start) && !stacked(start)))
-                            .flatten();
+                        let carried =
+                            cut.then(|| pieces.iter().position(|&(start, end, off)| end == c.start && off > f64::from(c.start) && !stacked(start))).flatten();
                         let off = match carried {
                             Some(k) => pieces.swap_remove(k).2,
                             None => {

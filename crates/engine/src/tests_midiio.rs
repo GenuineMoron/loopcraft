@@ -1884,6 +1884,34 @@ fn preview_reports_limits_that_affect_the_audition() {
 }
 
 #[test]
+fn an_as_heard_song_keeps_late_notes_once_past_their_clip() {
+    let mut p = Project { tempo: 140.0, ..Project::default() };
+    assert!(p.channels[2].settings.set("offset", 60.0));
+    let hit = Note { start: 372, len: 12, key: 60, ..Note::default() };
+    p.patterns[0].notes.insert(p.channels[2].id, vec![Note { muted: true, start: 371, ..hit.clone() }, hit]);
+    let pattern = ClipSource::Pattern { index: 0 };
+    p.clips = vec![clip(0, 0, 384, pattern.clone()), clip(0, 384, 384, pattern.clone())];
+    let notes = |p: &Project, expand| {
+        let smf = file_of(p, 0, true, None, false, expand, &mut Report::default());
+        smf.tracks.iter().flat_map(|t| t.notes.iter().map(|n| (n.start, n.len))).collect::<Vec<_>>()
+    };
+    assert_eq!(notes(&p, false), [(372, 12), (756, 12)]);
+    // At 140 BPM, 60 ms is 13.44 ticks. Each hit sounds just beyond the bar line.
+    assert_eq!(notes(&p, true), [(385, 12), (769, 12)]);
+
+    // Split a longer placement before the delayed onset. Each piece must agree on whose hit it is.
+    p.clips = vec![clip(0, 0, 384, pattern.clone()), Clip { offset: 384, ..clip(0, 384, 96, pattern) }];
+    for resume in [false, true] {
+        p.play_cut_notes = resume;
+        assert_eq!(notes(&p, true), [(385, 12)]);
+    }
+    p.clips[0].muted = true;
+    assert_eq!(notes(&p, true), [(385, 12)]);
+    p.play_cut_notes = false;
+    assert!(notes(&p, true).is_empty());
+}
+
+#[test]
 fn an_as_heard_song_plays_the_rest_of_a_note_its_clip_cuts_once() {
     let dir = folder("cut-notes");
     let path = dir.join("song.mid");

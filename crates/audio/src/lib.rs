@@ -1608,7 +1608,9 @@ impl Renderer {
             // its own track comes first; another track's only when that track has moved here.
             let find =
                 |moved| self.carried.iter().position(|(old, span, off)| *old == key && *off > f64::from(clip.offset) && span.meets(clip, &self.project, moved));
-            let off = if written.into > 0.0
+            // A cut can fall between the written start and the delayed onset: it has already
+            // been scheduled, even though none of its gate has gone by.
+            let off = if (written.into > 0.0 || n.start < clip.offset)
                 && let Some(i) = find(false).or_else(|| find(true))
             {
                 self.carried.swap_remove(i).2
@@ -1925,9 +1927,10 @@ impl Renderer {
         }
     }
 
-    /// Starts every note whose start lies in `[t0, t1)`. `frame0` is the block frame of song tick
+    /// Starts every note due in `[t0, t1)`, including delayed starts past the last stretch of
+    /// a clip or lap. `frame0` is the block frame of song tick
     /// `from`, which is `t0` or before it.
-    fn trigger(&mut self, channels: &[Channel], (t0, t1): (f64, f64), (from, frame0): (f64, usize), tps: f64) {
+    fn trigger(&mut self, channels: &[Channel], (t0, t1): (f64, f64), (from, frame0): (f64, usize), tps: f64, last: bool) {
         let project = self.project.clone();
         let channel_index = |id: u32| project.channels.iter().position(|c| c.id == id);
         let delay = |tick: f64| frame0 + ((tick - from) / tps).max(0.0) as usize;
@@ -1961,20 +1964,34 @@ impl Renderer {
             // Controller hears of them ends where their lane is cut.
             self.note_lane = lane;
             let Some(pat) = project.patterns.get(pattern) else { continue };
+            let piece = clip.and_then(|i| project.clips.get(i));
+            let offset = piece.map_or(0.0, |c| f64::from(c.offset));
+            let ending = last || piece.is_some_and(|c| b >= offset + f64::from(c.len));
             for (&id, notes) in &pat.notes {
                 let Some((ch, live)) = channel_index(id).and_then(|ch| Some((ch, channels.get(ch)?))) else { continue };
                 let swung = |n: &loopcraft_project::Note| channel::start(live, n.start, swing, ms);
                 // Every block looks at every note of the patterns under the playhead, and nearly all
                 // of them start nowhere near it: those are told by their written start alone.
                 let near = channel::near(live, a, b, swing, ms);
-                let due = |n: &loopcraft_project::Note| near.contains(&n.start) && !n.muted && swung(n) >= a && swung(n) < b;
+                // Normally wait for the block of the actual onset. At the end queue what
+                // spills over too, once, from the piece that owns the written start.
+                let due = |n: &loopcraft_project::Note| {
+                    if !near.contains(&n.start) || n.muted {
+                        return false;
+                    }
+                    let at = swung(n);
+                    let tick = channel::placement_tick(n.start, at);
+                    tick >= offset && at >= a && (at < b || ending && tick < b)
+                };
                 // Where its clip starts inside a note, the note plays the ticks it has left from there.
                 let into = |n: &loopcraft_project::Note| (a - swung(n)).max(0.0);
                 let mut longest = f64::from(live.settings.gate());
                 if resume && !live.settings.layer.is_empty() {
                     channel::layers(channels, ch, |_, layer| longest = longest.max(f64::from(layer.settings.gate())));
                 }
-                let cut = |n: &loopcraft_project::Note| resume && !n.muted && !n.slide && swung(n) < a && f64::from(n.len.max(1)) * longest > into(n);
+                let cut = |n: &loopcraft_project::Note| {
+                    resume && !n.muted && !n.slide && (swung(n) < a || f64::from(n.start) < offset) && f64::from(n.len.max(1)) * longest > into(n)
+                };
                 let plays = |n: &loopcraft_project::Note| due(n) || cut(n);
                 if !notes.iter().any(plays) || !project.channel_audible(ch) {
                     continue;
@@ -2021,7 +2038,9 @@ impl Renderer {
         later.sort_unstable_by_key(Later::due);
         for l in &later {
             let Some(notes) = project.patterns.get(l.pattern as usize).and_then(|p| p.notes.get(&l.id)) else { continue };
-            self.play_later(channels, self.elapsed + l.at as u64);
+            // A delayed note can lie beyond this stretch. Leave what waits there in order
+            // with the notes the next stretch will bring.
+            self.play_later(channels, self.elapsed + l.at.min(delay(t1)) as u64);
             self.note_lane = l.lane;
             self.play_written(channels, notes, l, tps);
         }
@@ -2176,7 +2195,7 @@ impl Renderer {
             loop {
                 let line = if self.performing() { self.switch(at, frame + ((at - self.pos) / tps) as usize) } else { None };
                 let to = line.map_or(until, |line| line.min(until));
-                self.trigger(channels, (at, to), (self.pos, frame), tps);
+                self.trigger(channels, (at, to), (self.pos, frame), tps, end == Some(to));
                 if to >= until {
                     break;
                 }

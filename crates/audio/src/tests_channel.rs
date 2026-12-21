@@ -997,6 +997,61 @@ fn the_polyphony_limit_ends_the_oldest_held_note() {
 }
 
 #[test]
+fn a_late_hat_rings_past_the_pattern_wrap_and_each_placement() {
+    let mut p = Project { tempo: 140.0, ..Project::default() };
+    let hit = Note { start: 372, len: 12, key: 60, ..Note::default() };
+    p.patterns[0].notes.insert(p.channels[2].id, vec![hit]);
+    let clip =
+        |start| Clip { track: 0, start, len: 384, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() };
+    p.clips = vec![clip(0), clip(384)];
+    let hear = |p: &Project, mode| render_offline(Arc::new(p.clone()), bank(), 8000, mode, 0.5);
+    let bar = 4.0 * 60.0 / 140.0;
+    let check = |out: &AudioBuffer, end: f64, offset: f64| {
+        let expected = end - bar * 12.0 / 384.0 + offset;
+        assert_eq!(energy(out, end - 0.1, expected - 0.001), 0.0);
+        assert!(energy(out, expected, expected + 0.03) > 0.0, "missing hit at {expected}");
+    };
+    for offset in [40.0, 60.0] {
+        assert!(p.channels[2].settings.set("offset", offset));
+        let seconds = f64::from(offset) / 1000.0;
+        check(&hear(&p, PlayMode::Pattern(0)), bar, seconds);
+        let song = hear(&p, PlayMode::Song);
+        check(&song, bar, seconds);
+        check(&song, bar * 2.0, seconds);
+    }
+
+    // Across a live wrap, even when the last block is shorter than the delay.
+    let mut r = Renderer::new(Arc::new(p), bank(), 8000.0);
+    r.play();
+    let mut out = vec![0.0; 2 * 15000];
+    for block in out.chunks_mut(128) {
+        r.render(block);
+    }
+    let wrap = (bar * 8000.0).ceil() as usize;
+    assert!(out[..2 * wrap].iter().all(|s| *s == 0.0));
+    assert!(out[2 * wrap..].iter().any(|s| s.abs() > 1e-4));
+}
+
+#[test]
+fn a_slice_between_the_written_and_delayed_start_does_not_repeat_the_hit() {
+    let mut p = project(vec![(hat(false, &[("offset", 60.0)]), vec![at(4, 1, 60)])]);
+    let whole = Clip { track: 0, start: 0, len: 384, offset: 0, source: ClipSource::Pattern { index: 0 }, muted: false, group: 0, audio: Default::default() };
+    p.clips.push(whole.clone());
+    let hear = |p: &Project| render_offline(Arc::new(p.clone()), bank(), 8000, PlayMode::Song, 0.5);
+    let once = hear(&p);
+    assert!(energy(&once, 0.56, 0.6) > 0.0);
+    p.clips = vec![Clip { len: 100, ..whole.clone() }, Clip { start: 100, offset: 100, len: 284, ..whole }];
+    for resume in [false, true] {
+        p.play_cut_notes = resume;
+        assert!(hear(&p).channels == once.channels, "resume {resume}");
+    }
+    p.clips[0].muted = true;
+    assert!(hear(&p).channels == once.channels, "the right piece alone can resume the pending hit");
+    p.play_cut_notes = false;
+    assert_eq!(hear(&p).peak(), 0.0);
+}
+
+#[test]
 fn timing_tuning_and_levels_reach_the_sound() {
     let kick = |set: &[(&str, f32)], swing: f32| {
         let mut p = project(vec![(Channel { settings: settings(set), volume: 1.0, ..Channel::default() }, vec![at(1, 1, 60)])]);
