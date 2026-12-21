@@ -3580,6 +3580,12 @@ pub(crate) fn snap(tick: f32, grid: u32) -> u32 {
     ((tick.max(0.0) / grid as f32).floor() as u32).saturating_mul(grid)
 }
 
+/// The ticks between the lines an editor draws: its snap grid's `cell`, or its adaptive grid's
+/// `line` when snap is off or the cell's lines would sit closer than 7 points.
+pub(crate) fn drawn_grid(cell: u32, line: u32, px_per_tick: f32) -> u32 {
+    if cell > 1 && cell as f32 * px_per_tick >= 7.0 { cell } else { line }
+}
+
 /// Auto scrolling: turns an editor's page (`scroll`, in ticks, `page` of them wide) when the
 /// playhead leaves it, or with `smooth` on scrolls every frame so the playhead stays mid-page
 /// (from the start until it gets there). Reduce motion turns pages whatever `smooth` says.

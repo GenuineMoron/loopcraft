@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 
 use egui::{Align2, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use loopcraft_engine::views::Snap;
 use loopcraft_engine::{Held, PLAYLIST_GRID, prefs};
 use loopcraft_project::{CLIP_GAIN_DB, Channel, ClipSource, FadeCurve, Project, Section, TRACK_H, TRACK_HEIGHTS, Track, TrackGroup};
 use serde_json::{Value, json};
@@ -41,6 +42,8 @@ const ONE_LINE_NAME: f32 = 26.0;
 const WHEEL_GESTURE: f64 = 0.6;
 /// The least and most points a tick of song is drawn across.
 pub(crate) const ZOOM: (f32, f32) = (0.01, 3.0);
+/// The narrowest cell of the Line grid, in points: a beat at the usual zoom, an eighth one too.
+const LINE_PX: f32 = 7.0;
 const EDGE: f32 = 6.0;
 /// Thickness of the scroll bars.
 const SCROLL: f32 = 9.0;
@@ -1045,7 +1048,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // Alt takes edits off the grid, whose bars and beats are those of the signature in force at the place.
     // The playlist's own snap, or the toolbar's while it follows that.
     let mode = app.session.view.arrange.snap.unwrap_or(app.session.view.snap);
-    let cell = |s: &Section| if alt { 1 } else { mode.cell(s.beat, s.beat, s.len) };
+    // Line follows the zoom.
+    let adaptive = |s: &Section| Snap::line(ppt, LINE_PX, s.beat, s.len);
+    let snap_cell = |s: &Section| mode.cell(adaptive(s), s.beat, s.len);
+    let cell = |s: &Section| if alt { 1 } else { snap_cell(s) };
     // The least a clip is dragged to: a cell of the project's own signature.
     let snap_to = cell(&bars.base);
     // The grid line at or before a song position, and the one nearest a pointer position.
@@ -1070,11 +1076,12 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if b / 4 % 2 == 1 {
             g.rect_filled(Rect::from_min_max(pos2(x, grid.top()), pos2(x + wide, grid.bottom())), 0.0, t::GRID_ALT());
         }
-        if wide > 28.0 {
-            for beat in 1..s.beats {
-                let bx = x + (beat * s.beat) as f32 * ppt;
-                g.line_segment([pos2(bx, grid.top()), pos2(bx, grid.bottom())], line(t::GRID_LINE()));
-            }
+        // The lines of the snap grid inside the bar, those between the beats fainter.
+        let lines = crate::drawn_grid(snap_cell(s), adaptive(s), ppt).max(1);
+        for at in (lines..s.len).step_by(lines as usize) {
+            let bx = x + at as f32 * ppt;
+            let color = if at.is_multiple_of(s.beat.max(1)) { t::GRID_LINE() } else { t::GRID_LINE().gamma_multiply(0.5) };
+            g.line_segment([pos2(bx, grid.top()), pos2(bx, grid.bottom())], line(color));
         }
         g.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], Stroke::new(if wide > 40.0 { 2.0 } else { 1.0 }, t::GRID_BAR()));
         if b % label_every == 0 {
@@ -1549,7 +1556,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let keys = app.focus.canvas(ui, &resp, PLAYLIST_GRID);
     let distances = |tick| {
         let section = bars.at(tick);
-        let cell = mode.cell(section.beat, section.beat, section.len);
+        let cell = snap_cell(section);
         (if cell == 1 { section.beat } else { cell }, section.len)
     };
     if !keys.is_empty() {
@@ -2946,6 +2953,14 @@ mod tests {
         h.state_mut().session.view.snap = Snap::Step;
         h.run_steps(2);
         assert_eq!((h.state().session.view.arrange.snap, draw_at(&mut h, 2340.0)), (None, Some(2328)));
+        // Line follows the zoom: beats as the playlist starts out, bars zoomed out, half steps zoomed in.
+        h.state_mut().session.view.snap = Snap::Auto;
+        for (ppt, tick, start) in [(0.165, 3000.0, 2976), (0.05, 4000.0, 3840), (1.0, 5010.0, 5004)] {
+            let view = &mut h.state_mut().playlist;
+            (view.px_per_tick, view.scroll) = (ppt, tick - 200.0);
+            h.run_steps(2);
+            assert_eq!(draw_at(&mut h, tick), Some(start), "at {ppt} points a tick");
+        }
     }
 
     #[test]

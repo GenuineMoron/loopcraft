@@ -17,6 +17,7 @@ use std::collections::HashSet;
 
 use egui::{Align2, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
 use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, stamped, stretched};
+use loopcraft_engine::views::Snap;
 use loopcraft_engine::{Held, gridkeys, prefs};
 use loopcraft_project::{MAX_TICK, Note, Project, STEP};
 use serde_json::{Value, json};
@@ -39,6 +40,8 @@ pub(crate) const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#",
 const PAINT_BURST: usize = 64;
 /// How far a press of the View menu's key-height entries goes.
 const KEY_ZOOM: f32 = 1.25;
+/// The narrowest cell of the Line grid, in points: a step at the usual zoom, half steps once they are this wide.
+const LINE_PX: f32 = 20.0;
 
 pub(crate) use crate::widgets::Tool;
 
@@ -231,8 +234,10 @@ pub(crate) struct View {
     pub scroll: f32,
     /// The key in the top row when scrolling freely.
     pub top_key: f32,
-    /// Length given to new notes: the last length drawn or resized to.
+    /// Length given to new notes: the last length drawn or resized to, or the grid cell picked since.
     pub note_len: u32,
+    /// The grid cell the last frame drew on, to tell when it changes.
+    grid_len: u32,
     drag: Option<Drag>,
     /// A drag deleting the notes it crosses: the delete tool's, or the right button's with any tool.
     sweep: widgets::Sweep,
@@ -323,6 +328,7 @@ impl Default for View {
             scroll: 0.0,
             top_key: 84.0,
             note_len: STEP * 2,
+            grid_len: STEP,
             drag: None,
             sweep: widgets::Sweep::default(),
             resizing: Vec::new(),
@@ -987,8 +993,15 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         Some((low, high)) => (low, high, f32::from(high), grid.height().max(1.0) / f32::from(high - low + 1)),
         None => (0, 127, app.piano.top_key, free_h),
     };
-    // The piano roll's own snap, or the toolbar's while it follows that.
-    let grid_step = set.snap.unwrap_or(app.session.view.snap).cell(STEP, project.beat_ticks(), project.bar_ticks());
+    // The piano roll's own snap, or the toolbar's while it follows that; Line follows the zoom.
+    let adaptive = Snap::line(ppt, LINE_PX, project.beat_ticks(), project.bar_ticks());
+    let grid_step = set.snap.unwrap_or(app.session.view.snap).cell(adaptive, project.beat_ticks(), project.bar_ticks());
+    // A new grid (picked, or Line's at a new zoom) is the length new notes get, until one is drawn
+    // or resized to another.
+    if grid_step > 1 && grid_step != app.piano.grid_len {
+        app.piano.note_len = grid_step;
+    }
+    app.piano.grid_len = grid_step;
     // The grid the note tools work on: the snap grid, or steps when snap is off.
     let tool_grid = match grid_step {
         1 => STEP,
@@ -1258,18 +1271,18 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let r = p.with_clip_rect(ruler);
     r.rect_filled(ruler, 0.0, t::RULER());
     let bar = project.bar_ticks();
-    let first = (scroll / STEP as f32).floor().max(0.0) as u32;
-    for step in first..first + (grid.width() / (STEP as f32 * ppt)).ceil() as u32 + 1 {
-        let tick = step * STEP;
+    // The lines of the snap grid; never further apart than a bar, so every bar keeps its line.
+    let lines = crate::drawn_grid(grid_step, adaptive, ppt).min(bar).max(1);
+    let first = (scroll / lines as f32).floor().max(0.0) as u32;
+    for cell in first..first + (grid.width() / (lines as f32 * ppt)).ceil() as u32 + 1 {
+        let tick = cell.saturating_mul(lines);
         let x = x_of(tick as f32);
         let color = if tick.is_multiple_of(bar) {
             t::GRID_BAR()
         } else if (tick % bar).is_multiple_of(project.beat_ticks()) {
             t::GRID_LINE().gamma_multiply(0.8)
-        } else if STEP as f32 * ppt > 7.0 {
-            t::GRID_LINE()
         } else {
-            continue;
+            t::GRID_LINE()
         };
         g.line_segment([pos2(x, grid.top()), pos2(x, grid.bottom())], line(color));
         if tick.is_multiple_of(bar) {
@@ -2820,6 +2833,32 @@ mod tests {
         h.run_steps(2);
         click_cell(&mut h, 1172.0, 67, Modifiers::NONE);
         assert_eq!(notes(&h).last().map(|n| n.0), Some(1168));
+    }
+
+    #[test]
+    fn line_follows_the_zoom_and_a_new_grid_sets_the_length_of_new_notes() {
+        let mut h = harness();
+        // Drawn at `tick` with `ppt` points a tick: the new note's start and length.
+        let draw = |h: &mut Harness<'_, LoopcraftApp>, ppt: f32, tick: f32, key: u8| {
+            h.state_mut().piano.px_per_tick = ppt;
+            h.run_steps(2);
+            let at = cell(h, 0.0, key) + vec2(tick * ppt + 1.0, 0.0);
+            click_at(h, at, Modifiers::NONE);
+            notes(h).last().map(|n| (n.0, n.1))
+        };
+        // As the piano roll starts out: steps, and the length new notes start with.
+        assert_eq!(draw(&mut h, 1.0, 100.0, 60), Some((96, 48)));
+        // Zoomed in, half steps; zoomed out, beats.
+        assert_eq!(draw(&mut h, 2.0, 200.0, 62), Some((192, 12)));
+        assert_eq!(draw(&mut h, 0.25, 1000.0, 64), Some((960, 96)));
+        // A grid picked is the length too, until a note is drawn or resized to another.
+        h.state_mut().session.view.snap = Snap::Bar;
+        assert_eq!(draw(&mut h, 0.25, 1600.0, 65), Some((1536, 384)));
+        h.state_mut().piano.note_len = 200;
+        assert_eq!(draw(&mut h, 0.25, 2000.0, 67), Some((1920, 200)));
+        // Snap off places freely and keeps the length.
+        h.state_mut().session.view.snap = Snap::None;
+        assert_eq!(draw(&mut h, 1.0, 50.0, 69), Some((51, 200)));
     }
 
     #[test]
@@ -4467,9 +4506,7 @@ mod tests {
     #[test]
     fn zoomed_out_a_resize_by_one_grid_cell_still_lands() {
         let mut h = harness();
-        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
-        h.state_mut().piano.px_per_tick = 0.05;
-        h.run_steps(2);
+        zoomed_out_note(&mut h);
         // At this zoom a grid cell (24 ticks) is 1.2 points wide: well inside any pixel threshold.
         let at = |h: &Harness<'_, LoopcraftApp>, tick: f32| {
             let p = cell(h, 0.0, 60);
@@ -4503,9 +4540,11 @@ mod tests {
         assert_eq!(notes(&h), [(0, len + 24, 60)], "moved and let go together, it still resizes");
     }
 
-    /// A note a bar long (0..96 on key 60), zoomed out to 0.05 points per tick.
+    /// A note a bar long (0..96 on key 60), zoomed out to 0.05 points per tick on the step grid
+    /// (Line's cell would be two bars at this zoom).
     fn zoomed_out_note(h: &mut Harness<'_, LoopcraftApp>) {
         h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
+        h.state_mut().session.view.snap = Snap::Step;
         h.state_mut().piano.px_per_tick = 0.05;
         h.run_steps(2);
     }
@@ -4761,9 +4800,7 @@ mod tests {
     #[test]
     fn escape_lets_go_of_a_short_resize_and_its_release_draws_nothing() {
         let mut h = harness();
-        h.state_mut().exec("note.add", json!({"start": 0, "key": 60, "len": 96}));
-        h.state_mut().piano.px_per_tick = 0.05;
-        h.run_steps(2);
+        zoomed_out_note(&mut h);
         let at = |h: &Harness<'_, LoopcraftApp>, tick: f32| {
             let p = cell(h, 0.0, 60);
             pos2(p.x + tick * h.state().piano.px_per_tick, p.y)
