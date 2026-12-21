@@ -422,7 +422,8 @@ const RENAME: &str = "";
 /// channel that has such notes; one the rack can edit opens there, unless the user always wants the
 /// piano roll (then on the first channel with notes). Without notes on any channel the selected one
 /// stays. A rack whose group filter hides every channel with notes in the pattern shows them all.
-fn open_pattern(app: &mut LoopcraftApp, project: &Project, index: usize) {
+/// A piano roll opened from a clip scrolls to `at`, a tick of the pattern; from the picker it stays where it was.
+fn open_pattern(app: &mut LoopcraftApp, project: &Project, index: usize, at: Option<u32>) {
     app.playlist.source = None;
     app.exec("pattern.select", json!({"pattern": index}));
     let notes = project.patterns.get(index).map(|pat| &pat.notes);
@@ -435,6 +436,7 @@ fn open_pattern(app: &mut LoopcraftApp, project: &Project, index: usize) {
         app.exec("channel.select", json!({"channel": channel}));
     }
     if melodic.is_some() || prefs::always_piano_roll() {
+        app.piano.open_at = at;
         app.show_window(crate::Panel::PianoRoll);
         return;
     }
@@ -930,7 +932,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             }
             app.playlist.picks_held.keep(&project);
         } else if resp.double_clicked() || keyed && enter || open.clicked() {
-            open_pattern(app, &project, i);
+            open_pattern(app, &project, i, None);
         } else if resp.clicked() {
             app.session.view.arrange.pattern_picks = None;
             app.playlist.source = None;
@@ -1929,8 +1931,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     app.playlist.selected = with_group(vec![i]);
                 }
                 match c.source {
-                    // A double-click opens the pattern in its editor.
-                    ClipSource::Pattern { index } if twice => open_pattern(app, &project, index),
+                    // A double-click opens the pattern in its editor: at its first bar, or at the bar of
+                    // the pattern under the pointer (past what the clip trims off its start).
+                    ClipSource::Pattern { index } if twice => {
+                        let bar = project.bar_ticks();
+                        let source = ((tick_of(pos.x) - c.start as f32).max(0.0) as u32).saturating_add(c.offset);
+                        let at = if prefs::piano_roll_at_click() { source.min(loopcraft_project::MAX_TICK) / bar * bar } else { 0 };
+                        open_pattern(app, &project, index, Some(at));
+                    }
                     ClipSource::Pattern { index } => {
                         app.playlist.source = None;
                         app.exec("pattern.select", json!({"pattern": index}));
@@ -3192,6 +3200,94 @@ mod tests {
         // No further than the curve's end, nor before its start.
         assert_eq!(slip(&mut rig, -4.0 * beat)[0], (0, 192, 192));
         assert_eq!(slip(&mut rig, 4.0 * beat), [(0, 192, 0), (768, 192, 0)]);
+    }
+
+    /// An eight-bar tune placed twice, the second time trimmed by two bars on the left: a double-click
+    /// on its third bar opens the piano roll at the tune's fifth bar, or at its first with the
+    /// preference off. Neither clip changes and nothing is added to undo.
+    #[test]
+    fn a_double_clicked_pattern_clip_opens_the_piano_roll_at_the_bar_clicked() {
+        use crate::rig::Rig;
+        crate::rig::scratch_data();
+        let mut session = Session::default();
+        session.view.browser = false;
+        let bar = session.project.bar_ticks();
+        for i in 0..8 {
+            session.execute("note.add", &json!({"pattern": 0, "start": i * bar, "len": bar / 2, "key": 60 + i})).unwrap();
+        }
+        assert_eq!(session.project.pattern_len(0), 8 * bar);
+        session.execute("playlist.addClip", &json!({"pattern": 0, "track": 0, "start": 0, "len": 8 * bar})).unwrap();
+        session.execute("playlist.addClip", &json!({"pattern": 0, "track": 1, "start": 0, "len": 6 * bar})).unwrap();
+        session.execute("playlist.setClip", &json!({"clip": 1, "offset": 2 * bar})).unwrap();
+        let mut rig = Rig::with(session, 0.1);
+        let (clips, undo) = (rig.app().session.project.clips.clone(), rig.app().session.history().0.len());
+        let open = |rig: &mut Rig, at_click: bool| {
+            rig.run("options.set", json!({"piano_roll_at_click": at_click}));
+            let (clip, bar_px) = (rig.rect("playlist.clip1"), rig.app().playlist.px_per_tick * bar as f32);
+            rig.click_at(pos2(clip.left() + 2.5 * bar_px, clip.center().y), json!({"double": true}));
+            assert!(rig.app().session.view.piano_roll, "{}", rig.app().status);
+            rig.app().piano.scroll
+        };
+        assert_eq!(open(&mut rig, true), (4 * bar) as f32, "the fifth bar of the tune");
+        // A row of the picker opens the piano roll where it already is.
+        rig.click("panel.pianoRoll.close");
+        rig.double_click("playlist.pattern0");
+        assert_eq!(rig.app().piano.scroll, (4 * bar) as f32);
+        rig.click("panel.pianoRoll.close");
+        assert_eq!(open(&mut rig, false), 0.0, "the first bar");
+        let app = rig.app();
+        assert_eq!((&app.session.project.clips, app.session.history().0.len()), (&clips, undo));
+    }
+
+    /// Opened while the pattern plays near its start, the clicked bar stays in view as it goes on.
+    #[test]
+    fn the_clicked_bar_stays_in_view_while_the_pattern_plays() {
+        use crate::rig::Rig;
+        let mut rig = Rig::with(Session::default(), 0.1);
+        let bar = rig.app().session.project.bar_ticks();
+        rig.run("note.add", json!({"start": 7 * bar, "len": bar / 2, "key": 64}));
+        rig.run("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0, "len": 6 * bar}));
+        rig.run("playlist.setClip", json!({"clip": 0, "offset": 2 * bar}));
+        rig.run("options.set", json!({"piano_roll_at_click": true, "always_piano_roll": true}));
+        let app = rig.h.state_mut();
+        (app.session.song_mode, app.session.record.auto_scroll) = (false, true);
+        app.exec("transport.play", json!({}));
+        let (clip, bar_px) = (rig.rect("playlist.clip0"), rig.app().playlist.px_per_tick * bar as f32);
+        rig.click_at(pos2(clip.left() + 2.5 * bar_px, clip.center().y), json!({"double": true}));
+        for _ in 0..10 {
+            rig.h.state_mut().session.with_renderer(|r| (0..4).for_each(|_| r.render(&mut vec![0.0; 1024])));
+            rig.frames(1);
+        }
+        let app = rig.app();
+        assert!(app.transport.playing && app.transport.tick > 0.0, "{}", app.transport.tick);
+        assert_eq!(app.piano.scroll, (4 * bar) as f32, "the fifth bar of the pattern");
+        // Stopped and played again with the editor closed, it follows the new playhead once reopened.
+        rig.click("panel.pianoRoll.close");
+        rig.run("transport.stop", json!({}));
+        rig.frames(1);
+        rig.run("transport.play", json!({}));
+        rig.frames(1);
+        rig.double_click("playlist.pattern0");
+        rig.frames(2);
+        assert!(rig.app().session.view.piano_roll && rig.app().piano.scroll < bar as f32, "{}", rig.app().piano.scroll);
+    }
+
+    #[test]
+    fn clicked_bar_at_extreme_clip_offset_stays_within_the_ruler() {
+        use crate::rig::Rig;
+        use loopcraft_project::MAX_TICK;
+
+        let mut rig = Rig::with(Session::default(), 0.1);
+        rig.run("note.add", json!({"start": 0, "len": 96, "key": 64}));
+        rig.run("playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0, "len": MAX_TICK}));
+        rig.run("playlist.setClip", json!({"clip": 0, "offset": MAX_TICK}));
+        rig.run("options.set", json!({"piano_roll_at_click": true, "always_piano_roll": true}));
+        rig.h.state_mut().playlist.scroll = (MAX_TICK - 2048) as f32;
+        rig.frames(2);
+        rig.double_click("playlist.clip0");
+        assert!(rig.has("piano.grid"));
+        let bar = rig.app().session.project.bar_ticks();
+        assert_eq!(rig.app().piano.scroll, (MAX_TICK / bar * bar) as f32);
     }
 
     #[test]
