@@ -299,16 +299,9 @@ impl AutomationClip {
     /// Where the extra step for a final jump begins in song time. It yields to
     /// other clips only beyond the placement's original one-bar minimum.
     pub fn tail_start(&self, project: &crate::Project, clip: &crate::Clip) -> Option<Tick> {
-        // A manual trim never gets lower priority. A slice keeps the original
-        // source end so a nearby jump cannot be mistaken for the last one.
-        let end = if clip.audio.automation_trimmed == Some(false) && clip.offset == 0 { clip.len } else { clip.audio.automation_slice_end? };
+        let jump = clip.audio.automation_tail?;
         let limit = clip.offset.saturating_add(clip.len);
-        if limit > end || self.end() >= end {
-            return None;
-        }
-        // Tempo Lane can add points within the extra step. Its start stays put.
-        let jump = end.checked_sub(crate::STEP)?;
-        if !self.jumps_at(jump) {
+        if !self.jumps_at(jump) || limit > jump.saturating_add(crate::STEP) {
             return None;
         }
         let origin = clip.start.saturating_sub(clip.offset);

@@ -304,8 +304,40 @@ fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
     if at <= clip.start || at >= clip.end() {
         return Err(Error::BadParam(format!("tick {at} is not inside the clip ({}–{})", clip.start, clip.end())));
     }
-    let made = cut(s.edit(), i, &[at]);
+    let made = split_at(s.edit(), &[i], at);
     Ok(json!({"clip": made.last()}))
+}
+
+/// A later automation clip wins when two curves play together. Keep both
+/// halves at the original clip's place, even when splitting a whole group.
+/// Pattern and audio clips still put their right halves at the end.
+pub(crate) fn split_at(project: &mut Project, list: &[usize], at: Tick) -> Vec<usize> {
+    let mut selected = Vec::new();
+    let mut appended = Vec::new();
+    let mut clips = Vec::with_capacity(project.clips.len() + list.len());
+    for (i, clip) in project.clips.drain(..).enumerate() {
+        if list.binary_search(&i).is_ok() {
+            selected.push(clips.len());
+            if clip.start < at
+                && at < clip.end()
+                && let Some((left, right)) = piece(&clip, clip.start, at).zip(piece(&clip, at, clip.end()))
+            {
+                clips.push(left);
+                if matches!(clip.source, ClipSource::Automation { .. }) {
+                    selected.push(clips.len());
+                    clips.push(right);
+                } else {
+                    appended.push(right);
+                }
+                continue;
+            }
+        }
+        clips.push(clip);
+    }
+    selected.extend(clips.len()..clips.len() + appended.len());
+    clips.extend(appended);
+    project.clips = clips;
+    selected
 }
 
 /// Cuts clip `i` at each of the song ticks `cuts` (ascending) that lies inside it: the first part
@@ -336,11 +368,6 @@ pub(crate) fn piece(clip: &Clip, from: Tick, to: Tick) -> Option<Clip> {
     let sliced = matches!(clip.source, ClipSource::Automation { .. }) && (start != clip.start || end != clip.end());
     let audio = AudioProps {
         automation_trimmed: if sliced { Some(true) } else { clip.audio.automation_trimmed },
-        automation_slice_end: if sliced && clip.audio.automation_trimmed == Some(false) && clip.offset == 0 {
-            Some(clip.len)
-        } else {
-            clip.audio.automation_slice_end
-        },
         fade_in: clip.audio.fade_in.saturating_sub(start - clip.start),
         fade_out: clip.audio.fade_out.saturating_sub(clip.end().saturating_sub(end)),
         ..clip.audio

@@ -781,7 +781,7 @@ fn staging_updates_the_tempo_map_when_a_longer_bar_changes_the_overlap() {
             source: ClipSource::Automation { index },
             muted: false,
             group: 0,
-            audio: loopcraft_project::AudioProps { automation_trimmed: Some(false), ..Default::default() },
+            audio: loopcraft_project::AudioProps { automation_trimmed: Some(false), automation_tail: (start == 0).then_some(384), ..Default::default() },
         });
     }
     let bank = Arc::new(SampleBank::new());

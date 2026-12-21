@@ -1076,6 +1076,64 @@ mod tests {
     }
 
     #[test]
+    fn only_time_added_for_a_jump_yields_to_another_clip() {
+        for explicit in [false, true] {
+            let initial = if explicit { json!([[0, 0.2], [768, 0.8]]) } else { json!([[0, 0.2], [768, 0.8], [792, 0.8]]) };
+            let mut s = curve(json!({"type": "tempo"}), initial);
+            run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+            run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 0.5], [384, 0.5]]}));
+            run(&mut s, "playlist.addClip", json!({"automation": 1, "start": 768}));
+            if explicit {
+                run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0, "len": 792}));
+            } else {
+                run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+                plays_level(&s, 770, 0.8);
+                run(&mut s, "automation.point", json!({"automation": 0, "index": 2, "tick": 780, "value": 0.8, "slide": false}));
+                assert_eq!(points(&s).last(), Some(&(780, 0.8)));
+            }
+            assert_eq!(s.project.clips[1].len, 792);
+            plays_level(&s, 770, 0.8);
+        }
+    }
+
+    #[test]
+    fn cutting_the_first_of_two_final_steps_keeps_the_second_on_top() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [768, 0.8]]));
+        run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 0.2], [768, 0.5]]}));
+        for index in 0..2 {
+            run(&mut s, "automation.shape", json!({"automation": index, "index": 0, "mode": "hold"}));
+            run(&mut s, "playlist.addClip", json!({"automation": index, "start": 0, "track": index}));
+        }
+        plays_level(&s, 780, 0.5);
+        for (command, args) in [("playlist.sliceClip", json!({"clip": 0, "tick": 384})), ("playlist.split", json!({"clips": [0], "tick": 384}))] {
+            run(&mut s, command, args);
+            plays_level(&s, 780, 0.5);
+            let saved = serde_json::to_value(&*s.project).unwrap();
+            let reopened = Session::new(serde_json::from_value(saved).unwrap());
+            plays_level(&reopened, 780, 0.5);
+            run(&mut s, "edit.undo", json!({}));
+        }
+    }
+
+    #[test]
+    fn merging_at_the_final_jump_keeps_the_tempo_handover() {
+        let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [768, 0.8]]));
+        run(&mut s, "automation.shape", json!({"automation": 0, "index": 0, "mode": "hold"}));
+        run(&mut s, "automation.add", json!({"target": {"type": "tempo"}, "points": [[0, 0.5], [384, 0.5]]}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 0}));
+        run(&mut s, "playlist.addClip", json!({"automation": 1, "start": 768}));
+        let check = |song: &Session| {
+            plays_level(song, 767, 0.2);
+            plays_level(song, 768, 0.5);
+            plays_level(song, 769, 0.5);
+        };
+        check(&s);
+        run(&mut s, "playlist.mergeAutomation", json!({"clips": [0, 1]}));
+        assert_eq!(s.project.clips.len(), 1);
+        check(&s);
+    }
+
+    #[test]
     fn a_slice_keeps_the_original_jump_and_a_manual_length_keeps_its_priority() {
         let mut s = curve(json!({"type": "tempo"}), json!([[0, 0.2], [760, 0.4], [768, 0.8]]));
         run(&mut s, "automation.shape", json!({"automation": 0, "indexes": [0, 1], "mode": "hold"}));

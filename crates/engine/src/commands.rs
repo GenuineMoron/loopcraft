@@ -940,10 +940,19 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
         (ClipSource::Pattern { index: i }, s.project.pattern_len(i))
     };
     fits_track(&s.project, track, &source)?;
-    let len = tick(p, "len").unwrap_or(natural).clamp(1, MAX_TICK);
-    let automation_trimmed = matches!(source, ClipSource::Automation { .. }).then_some(len != natural);
+    let requested = tick(p, "len");
+    let len = requested.unwrap_or(natural).clamp(1, MAX_TICK);
+    let (automation_trimmed, automation_tail) = match source {
+        ClipSource::Automation { index } => {
+            let end = s.project.automation.get(index).map_or(0, AutomationClip::end);
+            let trimmed = requested.is_some() && len != end.max(bar);
+            (Some(trimmed), (requested.is_none() && len > end.max(bar)).then_some(end))
+        }
+        _ => (None, None),
+    };
     let clips = &mut s.edit().clips;
-    clips.push(Clip { track, start, len, offset: 0, source, muted: false, group: 0, audio: AudioProps { automation_trimmed, ..Default::default() } });
+    let audio = AudioProps { automation_trimmed, automation_tail, ..Default::default() };
+    clips.push(Clip { track, start, len, offset: 0, source, muted: false, group: 0, audio });
     Ok(json!({"clip": clips.len() - 1}))
 }
 
@@ -1003,7 +1012,7 @@ fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
         if matches!(clip.source, ClipSource::Automation { .. }) {
             let restored = (clip.len, clip.offset) == (original_len, original_offset);
             clip.audio.automation_trimmed = if restored { audio.automation_trimmed } else { Some(true) };
-            clip.audio.automation_slice_end = if restored { audio.automation_slice_end } else { None };
+            clip.audio.automation_tail = if restored { audio.automation_tail } else { None };
         }
     }
     if let Some(m) = flag(p, "muted") {
@@ -1629,6 +1638,7 @@ impl AutomationSpan {
         let Self { start, index, end, playable } = self;
         let Some(curve) = project.automation.get(index) else { return };
         let length = curve.playback_end();
+        let point = curve.end();
         if curve.end() == end && length == playable {
             return;
         }
@@ -1640,7 +1650,9 @@ impl AutomationSpan {
             let bars = start.bars_for(markers);
             for (was, clip) in original.iter().zip(clips) {
                 if clip.source == source && clip.offset == 0 && clip.audio.automation_trimmed == Some(false) {
-                    clip.len = if at_start { was.len } else { length.max(bars.at(clip.start).len) };
+                    let bar = bars.at(clip.start).len;
+                    clip.len = if at_start { was.len } else { length.max(bar) };
+                    clip.audio.automation_tail = if at_start { was.audio.automation_tail } else { (length > point.max(bar)).then_some(point) };
                 }
             }
         }

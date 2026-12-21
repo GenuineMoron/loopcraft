@@ -159,13 +159,11 @@ fn crossfade(s: &mut Session, p: &Value) -> Result<Value> {
 fn split(s: &mut Session, p: &Value) -> Result<Value> {
     let list = if flag(p, "alone") == Some(true) { named_clips(s, p)? } else { clip_list(s, p)? };
     let at = tick(p, "tick").unwrap_or_else(|| playhead(s));
-    let across: Vec<usize> = list.iter().copied().filter(|i| s.project.clips.get(*i).is_some_and(|c| c.start < at && at < c.end())).collect();
-    if across.is_empty() {
+    if !list.iter().any(|i| s.project.clips.get(*i).is_some_and(|c| c.start < at && at < c.end())) {
         return Err(Error::BadParam(format!("none of the clips lies across tick {at}: put the playhead inside one")));
     }
-    let project = s.edit();
-    let made: Vec<usize> = across.iter().flat_map(|i| cut(project, *i, &[at])).collect();
-    Ok(json!({"tick": at, "clips": list.into_iter().chain(made).collect::<Vec<_>>()}))
+    let clips = crate::arrange::split_at(s.edit(), &list, at);
+    Ok(json!({"tick": at, "clips": clips}))
 }
 
 /// Cuts clip `i` at the song ticks `cuts` and answers with the clips it is now.
@@ -280,10 +278,24 @@ fn merge_automation(s: &mut Session, p: &Value) -> Result<Value> {
                 "clip {i} starts or ends inside a curved or stepped stretch of its curve, which merging would reshape: move that edge onto a point first"
             )));
         }
-        chosen.push((i, clip, curve));
+        chosen.push((i, clip.clone(), curve));
     }
     chosen.sort_by_key(|(_, clip, _)| clip.start);
-    let (Some(&(at, first, head)), Some(&(_, last, _)), true) = (chosen.first(), chosen.last(), chosen.len() > 1) else {
+    // Discard only the automatically added time that the following clip
+    // already plays over. A real overlap or a tail that resumes still matters.
+    for i in 1..chosen.len() {
+        let (left, right) = chosen.split_at_mut(i);
+        let (Some((_, clip, curve)), Some((_, next, following))) = (left.last_mut(), right.first()) else { continue };
+        if clip.start < next.start
+            && next.start < clip.end()
+            && next.end() >= clip.end()
+            && curve.tail_start(project, clip).is_some_and(|tail| tail <= next.start)
+            && following.tail_start(project, next).is_none_or(|tail| tail >= clip.end())
+        {
+            clip.len = next.start - clip.start;
+        }
+    }
+    let (Some(&(at, ref first, head)), Some(&(_, ref last, _)), true) = (chosen.first(), chosen.last(), chosen.len() > 1) else {
         return Err(Error::BadParam("merging takes two or more automation clips".into()));
     };
     for pair in chosen.windows(2) {
