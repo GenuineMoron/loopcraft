@@ -708,6 +708,19 @@ impl Clip {
         self.start.saturating_add(self.len)
     }
 
+    /// Where the automatically added part of a final step yields to other clips.
+    /// Slicing changes the offset, but keeps the original source ticks.
+    pub fn automation_tail_start(&self, project: &Project) -> Option<Tick> {
+        let (jump, added) = self.audio.automation_tail?;
+        let limit = self.offset.saturating_add(self.len);
+        if limit > jump.saturating_add(STEP) {
+            return None;
+        }
+        let bar = project.bar_len_at(self.start.saturating_sub(self.offset));
+        let tail = added.max(jump).max(bar);
+        (tail < limit).then(|| self.start.saturating_add(tail.saturating_sub(self.offset)))
+    }
+
     /// A clip a frozen track's audio stands for: muted and out of sight until the track is unfrozen.
     pub fn frozen_original(&self) -> bool {
         self.audio.frozen != 0 && self.source != ClipSource::Audio { channel: self.audio.frozen }

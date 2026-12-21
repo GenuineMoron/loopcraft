@@ -922,10 +922,16 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let start = tick(p, "start").ok_or_else(|| Error::BadParam("'start' (ticks) is required".into()))?;
     // A clip with no length of its own is a bar of the signature where it lands.
     let bar = s.project.bars().at(start).len;
+    let requested = tick(p, "len");
+    let mut audio = AudioProps::default();
     let (source, natural) = if p.get("automation").is_some() {
         let i = index(p, "automation", 0)?;
         let auto = s.project.automation.get(i).ok_or_else(|| missing("automation clip", i))?;
-        (ClipSource::Automation { index: i }, auto.playback_end().max(bar))
+        let end = auto.end();
+        let len = auto.playback_end().max(bar);
+        audio.automation_trimmed = Some(requested.is_some_and(|n| n.clamp(1, MAX_TICK) != end.max(bar)));
+        audio.automation_tail = (requested.is_none() && len > end.max(bar)).then_some((end, end));
+        (ClipSource::Automation { index: i }, len)
     } else if p.get("audio").is_some() {
         let i = index(p, "audio", 0)?;
         let ch = s.project.channels.get(i).filter(|c| c.plugin.kind == PluginKind::Sampler).ok_or_else(|| Error::NotFound(format!("sampler channel {i}")))?;
@@ -940,31 +946,19 @@ fn playlist_add_clip(s: &mut Session, p: &Value) -> Result<Value> {
         (ClipSource::Pattern { index: i }, s.project.pattern_len(i))
     };
     fits_track(&s.project, track, &source)?;
-    let requested = tick(p, "len");
     let len = requested.unwrap_or(natural).clamp(1, MAX_TICK);
-    let (automation_trimmed, automation_tail) = match source {
-        ClipSource::Automation { index } => {
-            let end = s.project.automation.get(index).map_or(0, AutomationClip::end);
-            let trimmed = requested.is_some() && len != end.max(bar);
-            (Some(trimmed), (requested.is_none() && len > end.max(bar)).then_some((end, end)))
-        }
-        _ => (None, None),
-    };
     let clips = &mut s.edit().clips;
-    let audio = AudioProps { automation_trimmed, automation_tail, ..Default::default() };
     clips.push(Clip { track, start, len, offset: 0, source, muted: false, group: 0, audio });
     Ok(json!({"clip": clips.len() - 1}))
 }
 
-/// The undo snapshot shared by updates to this drag, or the current project on its first update.
-fn drag_start<'a>(s: &'a Session, command: &str, p: &Value) -> &'a std::sync::Arc<Project> {
-    if let Some(key) = text(p, "drag")
-        && s.last_drag.as_deref().and_then(|d| d.split_once(':')) == Some((command, key))
-        && let Some((start, ..)) = s.undo.last()
-    {
-        return start;
+/// The undo snapshot shared by earlier updates to this drag.
+pub(crate) fn drag_start<'a>(s: &'a Session, command: &str, p: &Value) -> Option<&'a std::sync::Arc<Project>> {
+    let key = text(p, "drag")?;
+    if s.last_drag.as_deref()?.split_once(':')? != (command, key) {
+        return None;
     }
-    &s.project
+    s.undo.last().map(|(start, ..)| start)
 }
 
 fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
@@ -998,7 +992,7 @@ fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
         fits_track(&s.project, track, &clip.source)?;
     }
     // Compare a resize with the bounds it started from, including when it returns to that edge.
-    let original = drag_start(s, "playlist.setClip", p).clips.get(i).map(|c| (c.len, c.offset, c.audio));
+    let original = drag_start(s, "playlist.setClip", p).unwrap_or(&s.project).clips.get(i).map(|c| (c.len, c.offset, c.audio));
     let (original_len, original_offset, audio) = original.unwrap_or((clip.len, clip.offset, clip.audio));
     clip.track = track;
     if let Some(v) = tick(p, "start") {
@@ -1614,58 +1608,6 @@ fn automation_points(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-/// A full-length placement follows an edit of the curve's span. Returning to the
-/// start of a drag restores the exact lengths, even after a non-slide point edit.
-pub(crate) struct AutomationSpan {
-    start: std::sync::Arc<Project>,
-    index: usize,
-    end: u32,
-    playable: u32,
-}
-
-impl AutomationSpan {
-    pub(crate) fn before(s: &Session, command: &str, p: &Value, index: usize) -> Self {
-        let start = drag_start(s, command, p).clone();
-        let curve = s.project.automation.get(index);
-        Self { start, index, end: curve.map_or(0, AutomationClip::end), playable: curve.map_or(0, AutomationClip::playback_end) }
-    }
-
-    pub(crate) fn resize_placements(self, project: &mut Project) {
-        self.size_from_start(project, false);
-    }
-
-    fn size_from_start(self, project: &mut Project, keep_length: bool) {
-        let Self { start, index, end, playable } = self;
-        let Some(curve) = project.automation.get(index) else { return };
-        let length = curve.playback_end();
-        let point = curve.end();
-        if curve.end() == end && length == playable {
-            return;
-        }
-        let Some(initial) = start.automation.get(index) else { return };
-        let source = ClipSource::Automation { index };
-        let at_start = keep_length || (initial.end() == curve.end() && initial.playback_end() == length);
-        let playlists = std::iter::once((&start.markers, &start.clips)).chain(start.arrangements.iter().map(|a| (&a.markers, &a.clips)));
-        for ((markers, original), clips) in playlists.zip(project.clip_lists()) {
-            let bars = start.bars_for(markers);
-            for (was, clip) in original.iter().zip(clips) {
-                if clip.source == source && clip.offset == 0 && clip.audio.automation_trimmed == Some(false) {
-                    let bar = bars.at(clip.start).len;
-                    clip.len = if at_start { was.len } else { length.max(bar) };
-                    // A separate, vertical edit can make a jump inside time
-                    // retained by an earlier move with Slide off.
-                    clip.audio.automation_tail = if at_start {
-                        was.audio.automation_tail
-                    } else {
-                        let added = if point == initial.end() { was.audio.automation_tail.map_or(was.len, |(_, added)| added).max(point) } else { point };
-                        (length > added.max(bar)).then_some((point, added))
-                    };
-                }
-            }
-        }
-    }
-}
-
 /// Insert after any other points on this tick. The tempo lane always inserts
 /// inside an existing placement, whereas Draw can also extend the curve.
 pub(crate) fn insert_point(points: &mut Vec<AutoPoint>, tick: u32, value: f32) -> usize {
@@ -1679,17 +1621,18 @@ fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
     // A double-click takes back the entire first click, including any placement
     // lengths it changed. The matching drag key folds both clicks into no step.
     if flag(p, "cancel") == Some(true) {
-        s.project = drag_start(s, "automation.point", p).clone();
+        if let Some(start) = drag_start(s, "automation.point", p) {
+            s.project = start.clone();
+        }
         return Ok(Value::Null);
     }
     let (tick, value) = (need(p, "tick")?.clamp(0.0, f64::from(MAX_TICK)) as u32, (need(p, "value")? as f32).clamp(0.0, 1.0));
     let slide = flag(p, "slide").unwrap_or(s.view.automation.slide);
     let automation = need(p, "automation")? as usize;
     let moving = p.get("index").filter(|v| !v.is_null());
-    let span = AutomationSpan::before(s, "automation.point", p, automation);
     let project = s.edit();
     let auto = project.automation.get_mut(automation).ok_or_else(|| missing("automation clip", automation))?;
-    let old_end = span.end;
+    let old_end = auto.end();
     let points = &mut auto.points;
     let i = match moving {
         Some(v) => {
@@ -1712,22 +1655,16 @@ fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => insert_point(points, tick, value),
     };
-    // Judge the whole drag against its starting point. With Slide off, a
-    // horizontal move keeps the original length even after a vertical move.
-    let horizontal = span.start.automation.get(automation).is_some_and(|curve| curve.end() != auto.end());
-    span.size_from_start(project, moving.is_some() && !slide && horizontal);
     Ok(json!({"index": i}))
 }
 
 fn automation_remove_point(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "index")? as usize;
-    let span = AutomationSpan::before(s, "automation.removePoint", p, need(p, "automation")? as usize);
     let points = &mut automation_mut(s, p)?.points;
     if i >= points.len() {
         return Err(missing("point", i));
     }
     points.remove(i);
-    span.resize_placements(s.edit());
     Ok(Value::Null)
 }
 

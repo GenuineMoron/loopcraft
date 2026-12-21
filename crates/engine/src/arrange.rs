@@ -305,7 +305,7 @@ fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("tick {at} is not inside the clip ({}–{})", clip.start, clip.end())));
     }
     let automation = matches!(clip.source, ClipSource::Automation { .. });
-    let made = split_at(s.edit(), &[i], at);
+    let made = cut(s.edit(), &[i], &[at]);
     let mut result = json!({"clip": made.last()});
     if automation {
         result["splitAfter"] = json!([i]);
@@ -313,52 +313,36 @@ fn slice_clip(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(result)
 }
 
-/// A later automation clip wins when two curves play together. Keep both
-/// halves at the original clip's place, even when splitting a whole group.
-/// Pattern and audio clips still put their right halves at the end.
-pub(crate) fn split_at(project: &mut Project, list: &[usize], at: Tick) -> Vec<usize> {
+/// Cut the selection at sorted song ticks and return its new indexes. Both halves
+/// of an automation clip keep its playback priority. Other tails go at the end.
+pub(crate) fn cut(project: &mut Project, list: &[usize], cuts: &[Tick]) -> Vec<usize> {
     let mut selected = Vec::new();
     let mut appended = Vec::new();
     let mut clips = Vec::with_capacity(project.clips.len() + list.len());
     for (i, clip) in project.clips.drain(..).enumerate() {
-        if list.binary_search(&i).is_ok() {
-            selected.push(clips.len());
-            if clip.start < at
-                && at < clip.end()
-                && let Some((left, right)) = piece(&clip, clip.start, at).zip(piece(&clip, at, clip.end()))
-            {
-                clips.push(left);
-                if matches!(clip.source, ClipSource::Automation { .. }) {
-                    selected.push(clips.len());
-                    clips.push(right);
-                } else {
-                    appended.push(right);
-                }
-                continue;
-            }
+        if list.binary_search(&i).is_err() {
+            clips.push(clip);
+            continue;
         }
-        clips.push(clip);
+        let start = clips.len();
+        let mut from = clip.start;
+        let inside = cuts.iter().copied().filter(|at| clip.start < *at && *at < clip.end());
+        for to in inside.chain([clip.end()]) {
+            if let Some(part) = piece(&clip, from, to) {
+                if from == clip.start || matches!(clip.source, ClipSource::Automation { .. }) {
+                    clips.push(part);
+                } else {
+                    appended.push(part);
+                }
+            }
+            from = to;
+        }
+        selected.extend(start..clips.len());
     }
     selected.extend(clips.len()..clips.len() + appended.len());
     clips.extend(appended);
     project.clips = clips;
     selected
-}
-
-/// Cuts clip `i` at each of the song ticks `cuts` (ascending) that lies inside it: the first part
-/// stays in the clip's place, the others join the end of the list, where they are returned.
-pub(crate) fn cut(project: &mut Project, i: usize, cuts: &[Tick]) -> Vec<usize> {
-    let Some(clip) = project.clips.get(i).cloned() else { return Vec::new() };
-    let inside = cuts.iter().copied().filter(|at| *at > clip.start && *at < clip.end());
-    let mut edges: Vec<Tick> = std::iter::once(clip.start).chain(inside).chain(std::iter::once(clip.end())).collect();
-    edges.dedup();
-    let mut parts = edges.windows(2).filter_map(|edge| piece(&clip, edge[0], edge[1]));
-    if let (Some(first), Some(head)) = (project.clips.get_mut(i), parts.next()) {
-        *first = head;
-    }
-    let made = project.clips.len();
-    project.clips.extend(parts);
-    (made..project.clips.len()).collect()
 }
 
 /// The part of a clip that lies in the song from `from` to `to`, if any. What is cut away is cut
@@ -398,7 +382,7 @@ fn ripple(project: &mut Project, from: Tick, to: Tick, gap: Tick, whole: bool) -
         let tail = piece(&clip, to, Tick::MAX).map(|tail| Clip { start: land(tail.start), ..tail });
         if let Some(head) = piece(&clip, 0, from) {
             project.clips.push(head);
-            // As in split_at, keep both halves of a curve in playback order.
+            // As in cut, keep both halves of a curve in playback order.
             if matches!(clip.source, ClipSource::Automation { .. }) && tail.is_some() {
                 split.push(i);
                 project.clips.extend(tail);

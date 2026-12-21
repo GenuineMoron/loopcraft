@@ -162,7 +162,7 @@ fn split(s: &mut Session, p: &Value) -> Result<Value> {
     if !list.iter().any(|i| s.project.clips.get(*i).is_some_and(|c| c.start < at && at < c.end())) {
         return Err(Error::BadParam(format!("none of the clips lies across tick {at}: put the playhead inside one")));
     }
-    let clips = crate::arrange::split_at(s.edit(), &list, at);
+    let clips = cut(s.edit(), &list, &[at]);
     Ok(json!({"tick": at, "clips": clips}))
 }
 
@@ -173,8 +173,7 @@ fn parts(s: &mut Session, i: usize, mut cuts: Vec<Tick>) -> Result<Value> {
     if cuts.len() >= MAX_PARTS {
         return Err(Error::BadParam(format!("that would cut the clip into {} parts: {MAX_PARTS} is the most", cuts.len() + 1)));
     }
-    let made = cut(s.edit(), i, &cuts);
-    Ok(json!({"clips": std::iter::once(i).chain(made).collect::<Vec<_>>()}))
+    Ok(json!({"clips": cut(s.edit(), &[i], &cuts)}))
 }
 
 /// Cuts an audio clip at the transients of its sample: each part starts on a hit.
@@ -285,12 +284,12 @@ fn merge_automation(s: &mut Session, p: &Value) -> Result<Value> {
     // already plays over. A real overlap or a tail that resumes still matters.
     for i in 1..chosen.len() {
         let (left, right) = chosen.split_at_mut(i);
-        let (Some((_, clip, curve)), Some((_, next, following))) = (left.last_mut(), right.first()) else { continue };
+        let (Some((_, clip, _)), Some((_, next, _))) = (left.last_mut(), right.first()) else { continue };
         if clip.start < next.start
             && next.start < clip.end()
             && next.end() >= clip.end()
-            && curve.tail_start(project, clip).is_some_and(|tail| tail <= next.start)
-            && following.tail_start(project, next).is_none_or(|tail| tail >= clip.end())
+            && clip.automation_tail_start(project).is_some_and(|tail| tail <= next.start)
+            && next.automation_tail_start(project).is_none_or(|tail| tail >= clip.end())
         {
             clip.len = next.start - clip.start;
         }
@@ -343,12 +342,10 @@ fn merge_automation(s: &mut Session, p: &Value) -> Result<Value> {
             && matches!(c.source, ClipSource::Automation { index } if project.automation.get(index).is_some_and(|a| a.target == head.target))
     };
     for (u, other) in project.clips.iter().enumerate().filter(|(u, c)| list.binary_search(u).is_err() && of_target(c)) {
-        let ClipSource::Automation { index } = other.source else { continue };
-        let Some(auto) = project.automation.get(index) else { continue };
-        let other_tail = auto.tail_start(project, other).unwrap_or(other.end());
-        for (k, clip, curve) in chosen.iter().filter(|(_, clip, _)| other.start < clip.end() && clip.start < other.end()) {
+        let other_tail = other.automation_tail_start(project).unwrap_or(other.end());
+        for (k, clip, _) in chosen.iter().filter(|(_, clip, _)| other.start < clip.end() && clip.start < other.end()) {
             let (from, to) = (other.start.max(clip.start), other.end().min(clip.end()));
-            let tail = curve.tail_start(project, clip).unwrap_or(clip.end());
+            let tail = clip.automation_tail_start(project).unwrap_or(clip.end());
             // The merged clip plays in ordinary list order throughout. Where both
             // were ordinary, keep that order. Where only our tail played, it yielded.
             if from < other_tail {
