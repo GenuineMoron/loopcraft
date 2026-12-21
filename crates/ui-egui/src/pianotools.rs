@@ -505,36 +505,40 @@ mod tests {
     }
 
     #[test]
-    fn the_quantize_dialog_on_a_bar_of_five_beats_quantizes_to_the_bar_as_the_menu_does() {
-        let mut session = Session::default();
-        std::sync::Arc::make_mut(&mut session.project).beats_per_bar = 5;
-        session.execute("piano.snap", &json!({"snap": "bar"})).unwrap();
-        session.execute("note.add", &json!({"start": 300, "len": 24, "key": 60})).unwrap();
-        let mut rig = Rig::with(session, 1.0 / 60.0);
-        rig.key("F7");
-        rig.frames(2);
-        let starts = |rig: &Rig| {
-            let s = &rig.app().session;
-            s.project.patterns[0].notes[&s.project.channels[s.channel].id].iter().map(|n| n.start).collect::<Vec<_>>()
-        };
-        // A bar of 5/4 is 480 ticks: every grid tool's dialog opens on it and keeps it.
-        for id in ["quantize", "arpeggiate", "chop"] {
-            rig.click("piano.tools");
-            rig.click(&format!("piano.menu.dialog.{id}"));
+    fn the_quantize_dialog_on_a_bar_longer_than_4_4_quantizes_to_the_bar_as_the_menu_does() {
+        // A bar of 5/4 is 480 ticks, one of 17/1 is 6,528 and one of 32/1, the longest, 12,288.
+        for (beats, unit, start, bar) in [(5, 4, 300, 480), (17, 1, 3264, 6528), (32, 1, 6145, 12_288)] {
+            let mut session = Session::default();
+            let project = std::sync::Arc::make_mut(&mut session.project);
+            (project.beats_per_bar, project.beat_unit) = (beats, unit);
+            session.execute("piano.snap", &json!({"snap": "bar"})).unwrap();
+            session.execute("note.add", &json!({"start": start, "len": 24, "key": 60})).unwrap();
+            let mut rig = Rig::with(session, 1.0 / 60.0);
+            rig.key("F7");
             rig.frames(2);
-            let grid = rig.app().session.view.piano.dialog.as_ref().and_then(|d| d.params.get("grid").cloned());
-            assert_eq!(grid, Some(json!(480)), "{id}");
-            rig.key("Escape");
+            let starts = |rig: &Rig| {
+                let s = &rig.app().session;
+                s.project.patterns[0].notes[&s.project.channels[s.channel].id].iter().map(|n| n.start).collect::<Vec<_>>()
+            };
+            // Every grid tool's dialog opens on the bar and keeps it.
+            for id in ["quantize", "arpeggiate", "chop"] {
+                rig.click("piano.tools");
+                rig.click(&format!("piano.menu.dialog.{id}"));
+                rig.frames(2);
+                let grid = rig.app().session.view.piano.dialog.as_ref().and_then(|d| d.params.get("grid").cloned());
+                assert_eq!(grid, Some(json!(bar)), "{beats}/{unit} {id}");
+                rig.key("Escape");
+            }
+            rig.click("piano.tools");
+            rig.click("piano.menu.quantize");
+            assert_eq!(starts(&rig), [bar], "{beats}/{unit} Tools ▸ Quantize: the nearest bar line");
+            rig.run("edit.undo", json!({}));
+            rig.click("piano.tools");
+            rig.click("piano.menu.dialog.quantize");
+            rig.frames(2);
+            rig.click("piano.dialog.go");
+            assert_eq!(starts(&rig), [bar], "{beats}/{unit} Quantize…: the same bar line, not a grid of its own");
         }
-        rig.click("piano.tools");
-        rig.click("piano.menu.quantize");
-        assert_eq!(starts(&rig), [480], "Tools ▸ Quantize: the nearest bar line");
-        rig.run("edit.undo", json!({}));
-        rig.click("piano.tools");
-        rig.click("piano.menu.dialog.quantize");
-        rig.frames(2);
-        rig.click("piano.dialog.go");
-        assert_eq!(starts(&rig), [480], "Quantize…: the same bar line, not a grid of its own");
     }
 
     #[test]
