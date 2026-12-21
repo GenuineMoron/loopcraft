@@ -1572,6 +1572,32 @@ mod tests {
     }
 
     #[test]
+    fn the_clip_menu_remembers_the_off_grid_slice_and_quantizes_on_the_zoomed_grid() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        session.view.snap = Snap::Bar;
+        session.view.arrange.snap = Some(Snap::Auto);
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.run("playlist.addClip", json!({"track": 0, "start": 17, "len": 384}));
+        rig.h.state_mut().playlist.view = TimeView::new(Tick::ZERO, 1.0 / grid::tick(1.0).seconds());
+        rig.frames(3);
+        let point = Pos2::new(rig.rect("playlist.grid").left() + 79.0, rig.rect("playlist.clip.0").center().y);
+        let before = rig.app().session.project.clone();
+        rig.click_at(point, json!({"button": "secondary", "alt": true}));
+        rig.click("playlist.menu.slice");
+        let mut spans: Vec<_> = rig.app().session.project.clips.iter().map(|clip| (clip.start, clip.len)).collect();
+        spans.sort_unstable();
+        assert_eq!(spans, [(17, 62), (79, 322)]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project, before);
+        // Quantize uses the playlist's Line grid at the current zoom, even when
+        // the toolbar is set to bars and Alt opened the menu.
+        rig.click_at(point, json!({"button": "secondary", "alt": true}));
+        rig.click("playlist.menu.quantize");
+        assert_eq!(rig.app().session.project.clips[0].start, 12);
+    }
+
+    #[test]
     fn shift_q_on_line_quantizes_to_the_lines_the_zoom_shows() {
         let mut rig = Rig::with(Session::default(), 0.1);
         for (track, start) in [(0, 24), (1, 17)] {

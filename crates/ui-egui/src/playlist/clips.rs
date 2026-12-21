@@ -436,7 +436,8 @@ pub(super) fn events(
     if let Some((target, rect, pointer)) = &event.context
         && (pointer.is_none() || ctx.input(|input| input.pointer.button_clicked(egui::PointerButton::Secondary)))
     {
-        context(app, project, target, *rect, event.context_at, track);
+        let off_grid = ctx.input(|input| input.modifiers.alt);
+        context(app, project, target, *rect, event.context_at, track, off_grid);
     }
 }
 
@@ -637,7 +638,7 @@ fn open(app: &mut LoopcraftApp, project: &Project, clip: usize) {
 /// the time the lane reports for the request (`at`; at the playhead for a request with no
 /// pointer); on a key of an automation clip's curve the menu of that point, and on a bend's handle
 /// no menu: the stretch is straightened.
-fn context(app: &mut LoopcraftApp, project: &Project, target: &ContextTarget, rect: Rect, at: Option<Tick>, track: usize) {
+fn context(app: &mut LoopcraftApp, project: &Project, target: &ContextTarget, rect: Rect, at: Option<Tick>, track: usize, off_grid: bool) {
     let owner = |line: &LineOwner| match line {
         LineOwner::Clip(id) => Some(id.0 as usize),
         _ => None,
@@ -665,6 +666,11 @@ fn context(app: &mut LoopcraftApp, project: &Project, target: &ContextTarget, re
         return;
     }
     let tick = at.map_or(app.transport.tick as f32, |at| {
+        // Alt opens the clip menu and temporarily disables snapping. Slice here
+        // keeps that exact tick when Alt comes up before the command is chosen.
+        if off_grid {
+            return super::ticks(at) as f32;
+        }
         let snap = app.session.view.arrange.snap.unwrap_or(app.session.view.snap);
         super::nearest_line(&project.bars(), snap, app.playlist.px_per_tick(), grid::app_tick(at).max(0.0)) as f32
     });
