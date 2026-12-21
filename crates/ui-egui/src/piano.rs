@@ -16,7 +16,7 @@
 use std::collections::HashSet;
 
 use egui::{Align2, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale, stamped, stretched};
+use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, stamped, stretched};
 use loopcraft_engine::{Held, gridkeys, prefs};
 use loopcraft_project::{MAX_TICK, Note, Project, STEP};
 use serde_json::{Value, json};
@@ -1196,7 +1196,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let tool = set.tool;
     // A key drawn or dragged to: on the highlighted scale, when notes snap to it.
     let in_key = |key: u8| match highlighted.filter(|_| set.snap_to_scale) {
-        Some((_, tones)) => nearest_in_scale(key, root, tones),
+        Some((_, tones)) => (low..=high).filter(|&k| in_scale(k, root, tones)).min_by_key(|&k| k.abs_diff(key)).unwrap_or(key),
         None => key,
     };
 
@@ -4019,6 +4019,14 @@ mod tests {
         assert_eq!(h.state().piano.selected, [2]);
         press(&mut h, Modifiers::NONE, Key::Delete);
         assert_eq!(notes(&h), [(0, 48, 82), (96, 48, 108), (192, 48, 20)]);
+
+        // D major: the B below the lowest C is hidden, so snap up to C sharp.
+        open(&mut h);
+        click(&mut h, "piano.view.keyboard.25");
+        h.state_mut().exec("piano.scale", json!({"root": 2, "scale": "major", "draw": true}));
+        let grid = rect_of(&h, "piano.grid");
+        click_at(&mut h, pos2(grid.left() + 300.0, grid.bottom() - grid.height() / 50.0), Modifiers::NONE);
+        assert_eq!(notes(&h).last().map(|n| n.2), Some(49));
     }
 
     #[test]
