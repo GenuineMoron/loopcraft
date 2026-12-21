@@ -103,10 +103,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars:
     let points: Vec<Pos2> = readings.iter().map(|(x, bpm)| pos2(*x, y_of(*bpm))).collect();
     curve.add(Shape::line(points, Stroke::new(1.5, t::ACCENT())));
 
-    // Signature flags: the project's own at the start, then one per signature marker.
-    let own = (None, 0, format!("{}/{}", bars.base.beats, bars.base.unit));
+    // Signature flags: the project's own at the start (unless the arrangement opens in its own), then one per signature marker.
     let changes = project.markers.iter().enumerate().filter(|(_, m)| m.kind == MarkerKind::Signature).map(|(i, m)| (Some(i), m.tick, m.name.clone()));
-    for (marker, tick, name) in std::iter::once(own).chain(changes) {
+    let own = changes.clone().all(|(_, tick, _)| tick > 0).then(|| (None, 0, format!("{}/{}", bars.base.beats, bars.base.unit)));
+    for (marker, tick, name) in own.into_iter().chain(changes) {
         let x = place.x_of(tick as f32);
         let width = p.layout_no_wrap(name.clone(), font(9.5), t::TEXT_DARK()).size().x + 10.0;
         let flag = Rect::from_min_size(pos2(x, lane.top() + 2.0), vec2(width, lane.height() - 5.0));
@@ -122,7 +122,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, bars:
                 ("playlist.tempo.signature".to_string(), "The time signature the song starts in, which patterns are written in: double-click to type another")
             }
         };
-        let resp = widgets::hit(app, ui, &id, flag, if marker.is_some() { Sense::click_and_drag() } else { Sense::click() }, hint);
+        // The song's first bar line is no place to drag from.
+        let resp = widgets::hit(app, ui, &id, flag, if tick > 0 { Sense::click_and_drag() } else { Sense::click() }, hint);
         let lit = widgets::hover(&p, &resp);
         curve.rect_filled(flag, 2.0, widgets::tint(t::STEP_B_ON(), 0.25 * lit));
         curve.line_segment([pos2(x, lane.top()), pos2(x, lane.bottom())], Stroke::new(1.0, t::STEP_B_ON()));
