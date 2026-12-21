@@ -212,6 +212,25 @@ fn mixer_tracks_moved_together_are_heard_together() {
 }
 
 #[test]
+fn a_moved_mixer_track_takes_its_meter_peak_with_it_not_the_place_it_left() {
+    // A tone on track 1; track 2 is silent.
+    let mut s = Session::default();
+    let added = run(&mut s, "channel.add", json!({"kind": "fm"}));
+    run(&mut s, "channel.set", json!({"channel": added["channel"].clone(), "insert": 1}));
+    run(&mut s, "channel.select", json!({"channel": added["channel"].clone()}));
+    run(&mut s, "note.add", json!({"start": 0, "key": 60, "len": 16 * STEP}));
+    run(&mut s, "transport.play", json!({}));
+    let mut block = vec![0.0f32; 2 * 960];
+    s.with_renderer(|r| r.render(&mut block));
+    // Moved to track 2 before the interface read the meters, then heard there.
+    run(&mut s, "mixer.moveInsert", json!({"insert": 1, "to": 2}));
+    s.with_renderer(|r| r.render(&mut block));
+    let mut heard = Snapshot::default();
+    s.with_renderer(|r| r.snapshot(&mut heard));
+    assert!(heard.peaks[1][0] == 0.0 && heard.peaks[2][0] > 0.01, "{:?}", heard.peaks);
+}
+
+#[test]
 fn undo_and_redo_keep_the_rack_selection_on_its_channels() {
     let mut s = Session::default();
     let added = run(&mut s, "channel.add", json!({"kind": "pluck"}));

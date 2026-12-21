@@ -347,6 +347,8 @@ pub struct Session {
     /// How many times the mixer tracks may have been renumbered: moved, added or deleted, by an
     /// undo or redo, or by another project. What a UI keeps by a track's place was another's then.
     pub(crate) mixer_edits: u64,
+    /// The [`Session::mixer_edits`] the renderer's meters were last installed at.
+    metered: u64,
     pub song_mode: bool,
     pub metronome: bool,
     /// Playback goes at half the project's tempo, which stays as it is. Never saved.
@@ -428,6 +430,7 @@ impl Session {
             insert: 0,
             together: Vec::new(),
             mixer_edits: 0,
+            metered: 0,
             song_mode: false,
             metronome: false,
             half_speed: false,
@@ -506,6 +509,9 @@ impl Session {
         let performing = (self.perform.on, f64::from(self.perform.home));
         let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));
         let click_sound = prefs::with(|p| p.metronome_sound);
+        // The tracks were renumbered: the peaks the meters gathered by place go with the project
+        // they were heard in, or the next frame shows them on other tracks.
+        let renumbered = std::mem::replace(&mut self.metered, self.mixer_edits) != self.mixer_edits;
         // Staged again while what it was staged from was swapped out meanwhile (plugins the worker
         // finished loading, which plan other delays; a device that opened at another rate).
         let (stretched, impulses, (hosts, rate), _replaced) = loop {
@@ -529,6 +535,9 @@ impl Session {
                 r.set_loop(loop_range);
                 r.mode = mode;
                 r.perform(performing.0, performing.1);
+                if renumbered {
+                    r.forget_peaks();
+                }
                 Some((r.stretched(), r.impulses(), (r.hosts(), r.sample_rate()), (r.install(staged), r.set_bank(bank.clone()))))
             });
             if let Some(installed) = installed {
