@@ -1220,6 +1220,14 @@ impl LoopcraftApp {
         if on_selection && !self.piano.selected.is_empty() {
             params["indexes"] = json!(self.piano.selected);
         }
+        // The ruler of the piano roll in sight sets the repeat distance independently of the note selection.
+        if id == "note.duplicate"
+            && self.piano.visible_offset.is_some()
+            && params.get("offset").is_none()
+            && let Some((from, to)) = self.session.view.piano.range
+        {
+            params["offset"] = json!(to.saturating_sub(from));
+        }
         // A paste without an explicit destination starts on the first bar in sight.
         // Read the live axis in case the user scrolled since the last layout.
         if id == "edit.paste"

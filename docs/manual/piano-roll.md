@@ -77,8 +77,11 @@ With notes selected:
   scroll to where the copy should go before pasting. With the piano roll out of sight
   (minimised, behind another tab or covered by another window), they go back where they were
   copied from.
-- <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates them right after themselves. With nothing selected it
-  duplicates the whole pattern's notes, doubling its length.
+- <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates the selected notes, or all notes in the current channel
+  and pattern if none are selected. Drag along the ruler to set the repeat interval. Each copy moves
+  forward by the width of that range, even when its source note is outside it. Choose **View ▸ Clear
+  the time selection** to use the span of the copied phrase again, rounded up to the next step if needed.
+  With the piano roll out of sight, the copies also use that span.
 - <kbd>Delete</kbd> removes them.
 - <kbd>Ctrl</kbd>+<kbd>A</kbd> selects all, <kbd>Ctrl</kbd>+<kbd>I</kbd> inverts the selection.
 

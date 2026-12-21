@@ -689,6 +689,32 @@ fn automation_commands() {
 }
 
 #[test]
+fn a_negative_or_fractional_automation_index_names_nothing() {
+    let mut s = Session::default();
+    for insert in [1, 2] {
+        run(&mut s, "automation.add", json!({"target": {"type": "insert-volume", "insert": insert}, "points": [[0, 0.2], [96, 0.8], [192, 0.4]]}));
+    }
+    let before = s.project.clone();
+    for (id, p) in [
+        ("automation.removePoint", json!({"automation": 0, "index": -1})),
+        ("automation.removePoint", json!({"automation": 0, "index": 0.9})),
+        ("automation.removePoint", json!({"automation": -1, "index": 0})),
+        ("automation.point", json!({"automation": -1, "tick": 48, "value": 0.5})),
+        ("automation.point", json!({"automation": 0.5, "tick": 48, "value": 0.5})),
+        ("automation.points", json!({"automation": -1, "points": [[0, 0.1]]})),
+        ("automation.remove", json!({"automation": -1})),
+        ("automation.remove", json!({"automation": 1.5})),
+    ] {
+        assert!(s.execute(id, &p).is_err(), "{id} {p}");
+        assert_eq!(s.project, before, "{id} {p} changed the project");
+    }
+    // A whole number written with a fraction part is still the point or clip it names.
+    run(&mut s, "automation.removePoint", json!({"automation": 1.0, "index": 2.0}));
+    run(&mut s, "automation.remove", json!({"automation": 0.0}));
+    assert_eq!((s.project.automation.len(), s.project.automation[0].points.len()), (1, 2));
+}
+
+#[test]
 fn an_automation_clips_star_stays_with_it() {
     let mut s = Session::default();
     for name in ["First", "Second"] {
