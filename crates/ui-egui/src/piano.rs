@@ -45,6 +45,7 @@ use craft::ui::runtime::commands::{CommandScope, CommandState, EditCommands};
 use craft::ui::runtime::drag;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::NudgeMods;
+use craft::ui::style::StyleCx;
 use egui::{Pos2, Rect, Ui, pos2};
 use loopcraft_engine::Held;
 use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale};
@@ -1408,14 +1409,17 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         || app.piano.lane_sweep.pins_view(ui)
         || app.piano.stretching.is_some()
         || app.piano.stretch_focus;
-    let playing = app.session.record.auto_scroll && !app.session.song_mode && app.transport.playing && !pinned;
+    // Only a playing pattern has a guide here. Follow can be off while that clock is still running:
+    // telling TimelineView it stopped would make each new tick a seek that reveals the playhead.
+    let pattern_playing = !app.session.song_mode && app.transport.playing;
+    let follow_playhead = app.session.record.auto_scroll && pattern_playing && !pinned;
     let follow =
         if app.session.record.smooth_scroll && Env::of(ui).motion.mode == craft::behavior::MotionMode::Full { FollowMode::Center } else { FollowMode::Page };
     let playhead = grid::tick(app.transport.tick as f32);
     // The timeline fills the pane, but the roll uses its first column for
     // piano keys. The visible page ends one keyboard width sooner.
     if app.piano.grid_width > 0.0
-        && let Some(start) = app.piano.follow.update(follow, playing, &app.piano.view, app.piano.grid_width, playhead, Some(divisions.as_ref()))
+        && let Some(start) = app.piano.follow.update(follow, follow_playhead, &app.piano.view, app.piano.grid_width, playhead, Some(divisions.as_ref()))
     {
         app.piano.view.start = start;
     }
@@ -1445,21 +1449,25 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             .bar()
             .divisions(Arc::clone(&divisions))
             .time_keys(TimeKeys::Cells)
-            .follow(FollowMode::None, playing, playhead)
+            .follow(FollowMode::None, pattern_playing, pattern_playing.then_some(playhead))
             .overlay(&overlay)
             .marks(&marks[..]);
         let timeline = match fit_span {
             Some(range) => timeline.show_range(range),
             None => timeline,
         };
-        let mut shown = timeline.show(ui, |ui, _| {
+        let mut shown = timeline.show(ui, |ui, body| {
+            // The music timeline floats its scroll bar over the bottom edge. Leave it clear of the level lane and its menu.
+            let rail = StyleCx::of_env(ui.ctx(), &Env::of(ui)).scroll_bar().thickness;
+            let room = body.rect.with_max_y((body.rect.bottom() - rail).max(body.rect.top()));
             // The grid's instance of the roll's scope sits inside the time view's own scope, which binds `=` and `-` to
             // zoom: the inner scope wins them, for Lengthen and Shorten. The panel's body and header are its other instances.
             crate::widgets::built_apart(|| Stack::new().sizing(Sizing::Fill).command_scope(<PianoCommand as CommandSet>::SCOPE))
-                .show(ui, |ui, cx| {
+                .show_at(ui, room, |ui, cx| {
             roll_commands(cx, on_grid, (step, bar, grid), &mut taken);
             let ruler = TimelineRuler::new("Ruler", Bind::given(playhead))
                 .look(RulerLook::Music)
+                .hide_playhead(!pattern_playing)
                 .automation_key("piano.ruler")
                 .tooltip("Ruler: click to place the step-edit cursor, drag to select a stretch of time for the note tools and Select all. The flag marks the pattern's end")
                 .sweeps(&sweeps)
@@ -1902,6 +1910,70 @@ mod tests {
     fn choose(rig: &mut Rig, field: &str, option: &str) {
         rig.click(&format!("piano.dialog.{field}"));
         rig.click(&format!("piano.dialog.{field}.{option}"));
+    }
+
+    #[test]
+    fn pressing_the_piano_scroll_bar_below_a_stem_pages_without_editing_its_level() {
+        let mut rig = rig();
+        rig.run("note.add", json!({"start":96,"key":60,"len":96}));
+        rig.frames(3);
+        let before = notes(&rig);
+        let start = rig.app().piano.scroll();
+        let rail = rig.rect("piano.timeline.scrollBar");
+        let lane = rig.rect("piano.lane");
+        let corner = rig.rect("piano.lane.kind");
+        assert!(lane.bottom() <= rail.top() && corner.bottom() <= rail.top(), "{lane:?} or {corner:?} covers {rail:?}");
+        assert!(rail.top() - lane.bottom() < rail.height(), "the roll must fill the available height above the bar");
+        // Use the pointer: activating the bar by key works even if a child covers it.
+        let stem = rig.rect("piano.note0").left();
+        rig.click_at(pos2(stem, rail.center().y), json!({}));
+        assert!(rig.app().piano.scroll() > start);
+        assert_eq!(notes(&rig), before);
+    }
+
+    #[test]
+    fn song_playback_and_a_pattern_with_follow_off_keep_the_piano_view_and_focus() {
+        for (mode, follow) in [("song", true), ("pattern", false)] {
+            let mut rig = rig();
+            let far = 12 * rig.app().session.project.bar_ticks();
+            rig.run("note.add", json!({"start":far,"key":60,"len":96}));
+            rig.run("transport.mode", json!({"mode":mode}));
+            rig.run("options.autoScroll", json!({"on":follow}));
+            rig.run("transport.play", json!({}));
+            rig.send("ui.focus", json!({"id":"piano"}));
+            rig.frames(3);
+            let before = rig.app().piano.view;
+            assert!(on_ruler(&rig, far).x > rig.rect("piano.ruler").right());
+            rig.run("transport.seek", json!({"tick":far}));
+            rig.frames(3);
+            assert!(rig.app().transport.playing && rig.app().transport.tick >= f64::from(far));
+            assert_eq!(rig.app().piano.view, before, "{mode}");
+            assert_eq!(rig.focused().as_deref(), Some("piano"));
+        }
+    }
+
+    #[test]
+    fn the_stopped_piano_ruler_places_the_step_cursor_at_the_seek_position_and_still_fits_the_pattern() {
+        let mut rig = rig();
+        let beat = rig.app().session.project.beat_ticks();
+        rig.run("note.add", json!({"start":beat * 32,"key":60,"len":96}));
+        rig.run("transport.mode", json!({"mode":"pattern"}));
+        rig.run("options.stepEdit", json!({"on":true}));
+        rig.run("transport.seek", json!({"tick":beat}));
+        rig.frames(3);
+        let at = on_ruler(&rig, beat);
+        assert!((rig.app().transport.tick - f64::from(beat)).abs() < 0.5);
+        rig.click_at(at, json!({}));
+        rig.frames(2);
+        assert_eq!(rig.app().session.live.step, beat);
+        assert!(rig.rect("piano.timeline.step").contains(at));
+        assert!(!rig.app().transport.playing);
+        let zoom = rig.app().piano.px_per_tick();
+        rig.click("piano.view");
+        rig.click("piano.view.fit");
+        rig.frames(3);
+        assert!(rig.app().piano.px_per_tick() < zoom);
+        assert!(rig.rect("piano.timeline.step").contains(on_ruler(&rig, beat)));
     }
 
     #[test]
