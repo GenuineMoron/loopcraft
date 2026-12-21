@@ -1888,11 +1888,18 @@ impl Renderer {
                     // At half speed it plays an octave down, as slowly as the playhead goes: as far
                     // into its audio as the project's tempo puts it.
                     let (speed, slowed) = (self.speed(), self.half_speed);
-                    let mut into = (from - start + offset) / tps / f64::from(self.sample_rate) * f64::from(speed);
-                    if resampled {
-                        into *= props.speed();
+                    let tune = if resampled {
+                        (props.speed().log2() * 12.0) as f32 + 12.0 * speed.log2()
                     } else if repitched {
-                        into *= props.pitch();
+                        props.transpose + props.fine / 100.0 + 12.0 * speed.log2()
+                    } else if slowed {
+                        12.0 * speed.log2()
+                    } else {
+                        0.0
+                    };
+                    let mut into = (from - start + offset) / tps / f64::from(self.sample_rate);
+                    if resampled || repitched || slowed {
+                        into *= f64::from(key_ratio(tune));
                     }
                     self.spare.clip = true;
                     let mut voice = self.spawn(channels, ch, root, 1.0, 0.0, delay(from), left, into, copy.as_ref());
@@ -1900,14 +1907,7 @@ impl Renderer {
                         v.play_copy(copy, secs);
                     }
                     if let Some(v) = voice.as_deref_mut().filter(|_| resampled || repitched || slowed) {
-                        let pitched = if resampled {
-                            (props.speed().log2() * 12.0) as f32
-                        } else if repitched {
-                            props.transpose + props.fine / 100.0
-                        } else {
-                            0.0
-                        };
-                        v.tune(pitched + 12.0 * speed.log2());
+                        v.tune(tune);
                     }
                     if let Some(v) = voice.as_deref_mut().filter(|_| starts_now && props.frozen != 0) {
                         v.open();

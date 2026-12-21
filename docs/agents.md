@@ -173,8 +173,10 @@ An audio clip's own fields are part of the clip in `engine.inspect` (`project.cl
 | `playlist.setClip` | `offset` slides what a clip plays under it (slip editing) |
 | `playlist.stretchMode` | `open?` (toggles when omitted): dragging either edge of an audio clip stretches it instead of trimming (`view.arrange.stretch_mode`) |
 
-A stretched clip plays a copy made on a worker: an offline render (`render`, an export, a bounce)
-always has it; live playback uses it once it is ready.
+A stretched clip plays a copy made on a worker (an offline render — an export, a bounce — always has
+it; live playback uses it once it is ready), except when `resample` is enabled with no separate
+`transpose` or `fine`, in which case the renderer changes the playback rate directly without a
+worker copy.
 
 ### Audio editor
 

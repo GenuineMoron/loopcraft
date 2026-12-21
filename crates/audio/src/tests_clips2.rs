@@ -134,6 +134,19 @@ fn a_reversed_resampled_clip_plays_the_same_span_backwards() {
     let seeked = render_span(project, bank, RATE as u32, PlayMode::Song, Some((PPQ / 2, PPQ)), 0.0).0.channels.swap_remove(0);
     let (secs, hz) = heard(&seeked);
     assert!((secs - 0.5).abs() < 0.05 && (hz / 110.0 - 1.0).abs() < 0.05, "after seek: {secs} s at {hz} Hz");
+    // A 1.1× reversed resampled clip seeked a quarter of the way in matches the suffix of an uninterrupted render.
+    let mut wave = tone(220.0, 0.5);
+    wave.extend(tone(660.0, 0.5));
+    let audio = AudioProps { stretch: 1.1, resample: true, reversed: true, ..AudioProps::default() };
+    let (mut project, bank) = song(wave, audio);
+    Arc::make_mut(&mut project).clips[0].len = PPQ;
+    let full = render_span(project.clone(), bank.clone(), RATE as u32, PlayMode::Song, Some((0, PPQ)), 0.0).0.channels.swap_remove(0);
+    let seeked = render_span(project, bank, RATE as u32, PlayMode::Song, Some((PPQ / 4, PPQ)), 0.0).0.channels.swap_remove(0);
+    let suffix = &full[full.len() - seeked.len()..];
+    // Skip the first few milliseconds where the voice attack envelope ramps in after a seek.
+    let skip = RATE / 100;
+    let diff = seeked[skip..].iter().zip(&suffix[skip..]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(diff < 1e-3, "1.1× reversed seek diverged from uninterrupted render: max diff {diff}");
 }
 
 #[test]
