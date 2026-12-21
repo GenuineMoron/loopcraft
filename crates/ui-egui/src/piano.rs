@@ -1094,7 +1094,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let scale_keys = captions.map(|(id, w, caption, hint)| {
         let r = cell(w);
         let resp = widgets::strip_button(app, ui, &p, id, r, None, false, hint);
-        p.with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, caption, font(11.0), if highlighted.is_some() { t::ACCENT() } else { t::TEXT() });
+        p.with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, &caption, font(11.0), if highlighted.is_some() { t::ACCENT() } else { t::TEXT() });
+        // The caption is told too, not only painted.
+        widgets::access(app, ui, resp.id, |node| node.set_value(caption));
         resp
     });
     if let Some(next) = cycled(&scale_keys[0], usize::from(root), NOTE_NAMES.len()) {
@@ -2797,6 +2799,16 @@ mod tests {
             r.render(&mut vec![0.0; 48000]);
             assert_eq!(r.voice_count(), 0);
         });
+    }
+
+    #[test]
+    fn the_scale_boxes_tell_the_root_and_scale_they_show() {
+        let mut h = harness();
+        let told = |h: &Harness<'_, LoopcraftApp>| ["Scale root", "Scale highlight"].map(|name| h.get_by_label(name).value());
+        assert_eq!(told(&h), [Some("C".to_string()), Some("Scale: Off".to_string())]);
+        click(&mut h, "piano.scale.root");
+        click(&mut h, "piano.scale.kind");
+        assert_eq!(told(&h), [Some("C#".to_string()), Some("Major".to_string())]);
     }
 
     #[test]
