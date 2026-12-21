@@ -194,11 +194,13 @@ The Options menu opens the settings window on one of five tabs.
 
 | Tab | What is there |
 |---|---|
-| Audio | Output device, input device, buffer size, sample rate, **Test tone**, **Rescan devices** |
+| Audio | Output device, input device, buffer size, sample rate, **Metronome destination**, **Test tone**, **Rescan devices** |
 | MIDI | Input ports to listen to, **Incoming MIDI** (the latest messages from them), the output port, **Rescan devices** |
 | General | Interface scale, how often the recovery copy is written, tempo of new projects, typing keyboard, metronome and its sound (Beep, Wood, Cowbell or Tick), reopen the last project on start, show the welcome window on start, **High contrast**, **Reduce motion** (interface scale, high contrast and reduce motion can each follow the system: see [Seeing](#seeing)) |
 | Keyboard | Every command with its shortcut |
 | Theme | Charcoal, Dark, Light |
+
+Under **Options ▸ Audio settings ▸ Metronome destination**, choose **Output** (the default) to bypass the mixer, or choose **Master** or an insert to send the click through that track’s fader, mute and effects. Choose an empty insert to adjust the click independently of your instruments. The click follows its insert when mixer tracks move. Removing that insert sends the click to **Output**, and so does reverting the project to a saved version that does not have it yet. Undo restores its routing. Offline exports omit the click in every case.
 
 **Reset to defaults** at the bottom puts every setting back (the list of recent projects stays). Settings are kept between runs in
 `prefs.json` in the user data folder (see [Troubleshooting](troubleshooting.md)).

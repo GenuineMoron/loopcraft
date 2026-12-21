@@ -564,7 +564,9 @@ fn select(ui: &mut Ui, id: &str, caption: &'static str, value: &Value, options: 
         .tooltip(hint)
         .automation_key(id.to_owned())
         .show(ui)
-        .value()
+        // Moving through a long list previews entries. Persist a setting only when it is picked.
+        .events
+        .committed()
         .cloned()
 }
 
@@ -711,6 +713,26 @@ fn relist(app: &mut LoopcraftApp) {
     app.rec.seen = None;
 }
 
+/// The mixer tracks to pick for the setting `key`, track 0 named `zero`; a saved one that is not
+/// in this project stays on show, saying it plays as `zero` does. A named track shows its slot
+/// too, since two (a duplicate and its source) can share a name.
+fn tracks(app: &LoopcraftApp, current: &Value, key: &str, zero: &str) -> Vec<(String, Value)> {
+    let name = |i: usize, name: &str| {
+        if i == 0 {
+            zero.to_string()
+        } else if name.is_empty() {
+            format!("Insert {i}")
+        } else {
+            format!("{i}: {name}")
+        }
+    };
+    let mut tracks: Vec<(String, Value)> = app.session.project.mixer.iter().enumerate().map(|(i, insert)| (name(i, &insert.name), json!(i))).collect();
+    if let Some(gone) = current[key].as_u64().filter(|track| *track as usize >= tracks.len()) {
+        tracks.push((format!("Insert {gone} (not here: {})", zero.to_lowercase()), json!(gone)));
+    }
+    tracks
+}
+
 fn audio_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     let listed = listed(&mut app.settings);
     let (outputs, inputs) = (devices("System default", &listed[0]), devices("System default", &listed[1]));
@@ -727,20 +749,34 @@ fn audio_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
         recording_rows(app, ui, current);
     }
 
+    let mut destinations = tracks(app, current, "metronome_track", "Output");
+    destinations.insert(0, ("Master".into(), json!(-1)));
     let sounding = app.settings.tone.is_some();
-    let (tone, again) = Row::new()
-        .fill_width()
+    const ACTIONS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::Content, ColumnWidth::Content];
+    let (picked, tone, again) = Field::new("Metronome destination")
         .show(ui, |ui, _| {
-            let tone = ToggleButton::new("Test tone", Bind::given(sounding))
-                .tooltip("Plays a short note on the selected channel")
-                .automation_key("settings.audio.test")
-                .show(ui)
-                .value()
-                .is_some();
-            (tone, rescan_button(ui, "settings.audio.rescan"))
+            Grid::new(&ACTIONS)
+                .fill_width()
+                .gap(Gap::Tight)
+                .show(ui, |ui, _| {
+                    let hint = "Metronome destination: Output bypasses the mixer. Master and inserts apply their fader, mute and effects to the click";
+                    let picked = select(ui, "settings.audio.metronomeTrack", "Metronome destination", &current["metronome_track"], &destinations, hint);
+                    let tone = ToggleButton::new("Test tone", Bind::given(sounding))
+                        .tooltip("Plays a short note on the selected channel")
+                        .automation_key("settings.audio.test")
+                        .show(ui)
+                        .value()
+                        .is_some();
+                    (picked, tone, rescan_button(ui, "settings.audio.rescan"))
+                })
+                .inner
         })
         .inner
+        .flatten()
         .unwrap_or_default();
+    if let Some(track) = picked {
+        app.exec("options.set", json!({"metronome_track": track}));
+    }
     if tone && !sounding {
         let channel = app.session.channel;
         if let Some(id) = app.session.project.channels.get(channel).map(|ch| ch.id)
@@ -879,19 +915,7 @@ fn recording_rows(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
         app.rec.measured = None;
     }
 
-    let name = |i: usize, name: &str| {
-        if i == 0 {
-            "Master".to_string()
-        } else if name.is_empty() {
-            format!("Insert {i}")
-        } else {
-            name.to_string()
-        }
-    };
-    let mut tracks: Vec<(String, Value)> = app.session.project.mixer.iter().enumerate().map(|(i, insert)| (name(i, &insert.name), json!(i))).collect();
-    if let Some(gone) = current["monitor_track"].as_u64().filter(|track| *track as usize >= tracks.len()) {
-        tracks.push((format!("Insert {gone} (not here: master)"), json!(gone)));
-    }
+    let tracks = tracks(app, current, "monitor_track", "Master");
     let monitored = app.session.monitor_input;
     let db = 20.0 * app.rec.level.max(1e-6).log10();
     // The clip latch is the recorder's (`recording::follow_input` sets it); a click on the meter's clip cell clears it.
@@ -1602,6 +1626,81 @@ mod tests {
 
     use super::*;
     use crate::rig::{Rig, sandbox};
+
+    const METRONOME_PICKER: &str = "settings.audio.metronomeTrack";
+
+    fn metronome_settings() -> Rig {
+        let mut session = loopcraft_engine::Session::default();
+        std::sync::Arc::make_mut(&mut session.project).mixer.resize_with(loopcraft_project::MAX_INSERTS, Default::default);
+        session.view.settings = Some(Tab::Audio);
+        Rig::with(session, 1.0 / 60.0)
+    }
+
+    // Craft can omit a row outside the list viewport or expose it as clipped. Check before
+    // asking the control channel to click, since a click can reveal its target automatically.
+    fn destination_visible(rig: &Rig, key: &str) -> bool {
+        let tree = rig.tree();
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, rig.size());
+        tree.find_key(key)
+            .into_iter()
+            .any(|node| !tree.clipped(node) && tree.bounds_of(node).is_some_and(|rect| rect.is_positive() && screen.contains(rect.center())))
+    }
+
+    #[test]
+    fn metronome_destinations_that_share_a_name_show_their_slots() {
+        let mut session = loopcraft_engine::Session::default();
+        session.execute("mixer.set", &json!({"insert": 2, "name": "Click"})).unwrap();
+        session.execute("mixer.set", &json!({"insert": 3, "name": "Click"})).unwrap();
+        let rig = Rig::with(session, 1.0 / 60.0);
+        let labels: Vec<String> = tracks(rig.app(), &json!({}), "metronome_track", "Output").into_iter().map(|(label, _)| label).collect();
+        assert_eq!(labels[..4], ["Output", "Insert 1", "2: Click", "3: Click"]);
+    }
+
+    #[test]
+    fn audio_settings_can_pick_master_and_the_last_metronome_insert() {
+        let mut rig = metronome_settings();
+        let picker = METRONOME_PICKER;
+        let count = loopcraft_project::MAX_INSERTS;
+        rig.click(picker);
+        rig.click(&format!("{picker}.0"));
+        assert_eq!(rig.app().session.prefs().metronome_track, -1);
+        rig.click(picker);
+        let last = format!("{picker}.{count}");
+        assert!(!destination_visible(&rig, &last));
+        let over = rig.rect(&format!("{picker}.2")).center();
+        rig.send("ui.scroll", json!({"x": over.x, "y": over.y, "dy": -5000}));
+        assert!(destination_visible(&rig, &last));
+        rig.click(&last);
+        assert_eq!(rig.app().session.prefs().metronome_track as usize, count - 1);
+    }
+
+    #[test]
+    fn keyboard_reveals_the_metronome_destination_before_selecting_it() {
+        let mut rig = metronome_settings();
+        let count = loopcraft_project::MAX_INSERTS;
+        let last = format!("{METRONOME_PICKER}.{count}");
+        let master = format!("{METRONOME_PICKER}.0");
+        let open = |rig: &mut Rig| {
+            rig.send("ui.focus", json!({"id": METRONOME_PICKER}));
+            rig.key("Enter");
+        };
+        let before = rig.app().session.prefs().metronome_track;
+        open(&mut rig);
+        assert!(!destination_visible(&rig, &last));
+        rig.key("End");
+        assert!(destination_visible(&rig, &last));
+        assert_eq!(rig.app().session.prefs().metronome_track, before, "moving through the list only previews a destination");
+        rig.key("Enter");
+        assert_eq!(rig.app().session.prefs().metronome_track as usize, count - 1);
+
+        open(&mut rig);
+        rig.key("End");
+        assert!(!destination_visible(&rig, &master));
+        rig.key("Home");
+        assert!(destination_visible(&rig, &master));
+        rig.key("Enter");
+        assert_eq!(rig.app().session.prefs().metronome_track, -1);
+    }
 
     /// Record armed and the pattern playing from its start, as the app's frame sees it: the take is open.
     fn start_take(app: &mut LoopcraftApp) {

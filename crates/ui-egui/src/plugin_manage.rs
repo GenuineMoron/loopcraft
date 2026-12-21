@@ -1,13 +1,14 @@
 //! The Plugins tool window: installed plugins and where to look for them.
 
-use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource};
+use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, keyed};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{CollectionEvent, ColumnKind, ColumnSpec, Gap, Props as _, Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn};
 use craft::ui::display::Text;
 use craft::ui::layout::CellAlign;
 use craft::ui::layout_components::{Grid, Stack};
-use craft::ui::list::{List, ListRow, ToggleCell, ToggleFace, ToggleState};
+use craft::ui::list::{List, ListRow, RowEvent, ToggleCell, ToggleFace, ToggleState, TrailingFace, TrailingPart};
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use egui::Ui;
 use loopcraft_engine::{hosting, prefs};
@@ -21,8 +22,8 @@ const FAVORITE: ColumnKey = ColumnKey::new("favorite");
 const NAME: ColumnKey = ColumnKey::new("name");
 const SHOWN: ColumnKey = ColumnKey::new("shown");
 
-/// The most extra folders the window lists.
-const FOLDERS_SHOWN: usize = 4;
+/// The rows the folder list shows before scrolling.
+const FOLDERS_SHOWN: u16 = 4;
 
 /// One row of a plugin list: its automation key, its name, the dimmer detail after it, and the two toggles.
 pub(crate) struct Line {
@@ -176,14 +177,28 @@ fn installed(app: &mut LoopcraftApp, ui: &mut Ui) {
 fn folders(app: &mut LoopcraftApp, ui: &mut Ui) {
     let folders = prefs::stored().workspace.plugin_folders;
     Text::new("Also look in").show(ui);
-    for (n, folder) in folders.iter().enumerate().take(FOLDERS_SHOWN) {
-        let dropped = ui
-            .horizontal(|ui| {
-                Text::new(folder.clone()).show(ui);
-                Button::new("×").tooltip("Stop looking in this folder").automation_key(format!("plugins.folder.{n}.remove")).show(ui).clicked()
-            })
-            .inner;
-        if dropped {
+    if folders.is_empty() {
+        return;
+    }
+    const REMOVE: TrailingPart = TrailingPart::new(0);
+    let rows: Vec<_> = (0..folders.len()).collect();
+    let out = List::new("Also look in")
+        .max_rows(FOLDERS_SHOWN)
+        .automation_key("plugins.folders")
+        .tooltip("Additional folders to look for installed plugins in")
+        .show_items(ui, &keyed(&rows, |n| *n), &mut |n, _| {
+            let folder = folders.get(*n).cloned().unwrap_or_default();
+            let remove = TrailingFace::Icon(IconSpec::svg(crate::glyphs::Icon::Delete.id()));
+            ListRow::new(folder.clone())
+                .tooltip(folder)
+                .automation_key(format!("plugins.folder.{n}"))
+                .trailing_part(REMOVE, remove, "Stop looking in this folder")
+                .trailing_key(format!("plugins.folder.{n}.remove"))
+        });
+    for event in out.events {
+        if let CollectionEvent::Item(n, RowEvent::Trailing { part: REMOVE, .. }) = event
+            && let Some(folder) = folders.get(n)
+        {
             app.exec("plugin.folders", json!({"remove": folder}));
         }
     }
@@ -232,6 +247,8 @@ fn scan(app: &mut LoopcraftApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn plugin_scan_controls_open_beside_the_built_in_list_and_inside_the_window() {
         let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 0.25);
@@ -241,5 +258,38 @@ mod tests {
         let list = rig.rect("plugins.list");
         let rescan = rig.rect("plugins.rescan");
         assert!(window.contains_rect(rescan) && list.right() <= rescan.left(), "{window:?} {list:?} {rescan:?}");
+    }
+    #[test]
+    fn every_plugin_folder_is_listed_with_its_remove_button() {
+        let dir = crate::rig::sandbox("plugin-folders");
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        for n in 0..6 {
+            let folder = dir.join(format!("f{n}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            rig.run("plugin.folders", json!({"add": folder.to_string_lossy()}));
+        }
+        rig.run("options.plugins", json!({"open": true}));
+        rig.frames(4);
+        let shown = |rig: &crate::rig::Rig, n: usize| {
+            let id = format!("plugins.folder.{n}.remove");
+            rig.has(&id) && rig.rect("plugins.folders").contains_rect(rig.rect(&id))
+        };
+        assert!((0..4).all(|n| shown(&rig, n)) && !shown(&rig, 5), "four rows show, the rest scroll");
+
+        // The wheel over the list brings the last ones into sight, and their button drops them.
+        let over = rig.rect("plugins.folder.0.remove").center();
+        for _ in 0..10 {
+            if shown(&rig, 5) {
+                break;
+            }
+            rig.send("ui.scroll", json!({"x": over.x, "y": over.y, "dy": -60.0}));
+            rig.frames(4);
+        }
+        assert!(shown(&rig, 4) && shown(&rig, 5), "the wheel scrolls to the sixth folder");
+        rig.click("plugins.folder.5.remove");
+        let left = prefs::stored().workspace.plugin_folders;
+        assert_eq!(left.len(), 5);
+        assert!(!left.iter().any(|f| f.ends_with("f5")), "{left:?}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

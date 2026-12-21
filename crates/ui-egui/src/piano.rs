@@ -2631,6 +2631,39 @@ mod tests {
     }
 
     #[test]
+    fn the_scale_boxes_tell_the_root_and_scale_they_show() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut rig = rig();
+        let told = |rig: &Rig| ["Scale root", "Scale"].map(|name| rig.h.get_by_role_and_label(Role::ComboBox, name).value());
+        assert_eq!(told(&rig), [Some("C".to_string()), Some("Scale: Off".to_string())]);
+        for key in ["piano.scale.root", "piano.scale.kind"] {
+            rig.click(key);
+            rig.click(&format!("{key}.1"));
+        }
+        assert_eq!(told(&rig), [Some("C#".to_string()), Some("Major".to_string())]);
+    }
+
+    #[test]
+    fn the_lowest_key_scrolls_into_sight_at_every_key_height() {
+        for row in [*KEY_HEIGHTS.start(), 13.0, *KEY_HEIGHTS.end()] {
+            let mut rig = rig();
+            rig.run("note.add", json!({"start": 0, "key": 0, "len": 96}));
+            rig.h.state_mut().session.view.piano.key_height = row;
+            rig.h.state_mut().piano.top_key = 0.0;
+            let grid = rig.app().piano.grid_bounds.unwrap();
+            rig.h.event(egui::Event::PointerMoved(grid.center()));
+            rig.frames(3);
+            let note = rig.rect("piano.note0");
+            let key = rig.rect("piano.keys.key0");
+            assert!(key.height() >= row - 1.0 && (key.bottom() - grid.bottom()).abs() <= 0.5, "{key:?} in {grid:?}");
+            assert!(note.height() >= row - 1.0 && grid.contains_rect(note), "key 0 at rows {row} high: {note:?} in {grid:?}");
+            rig.click_at(pos2(grid.left() + 200.0, grid.bottom() - 2.0), json!({}));
+            assert_eq!(notes(&rig).iter().map(|n| n.key).collect::<Vec<_>>(), [0, 0], "the bottom row is key 0 at rows {row} high");
+        }
+    }
+
+    #[test]
     fn key_0_can_be_scrolled_into_sight_and_edited() {
         let mut rig = rig();
         rig.run("note.add", json!({"start": 0, "key": 0, "len": 96}));

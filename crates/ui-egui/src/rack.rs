@@ -122,6 +122,37 @@ impl Graph {
             Graph::Pitch => (frac * 48.0 - 24.0).round(),
         }
     }
+
+    /// The values the bar holds, where an arrow goes to the next one: a semitone, a tick.
+    fn choices(self) -> Option<usize> {
+        match self {
+            Graph::Pitch => Some(48),
+            Graph::Shift => Some(STEP as usize),
+            Graph::Velocity | Graph::Pan => None,
+        }
+    }
+
+    /// Where the bar rests, as a fraction of its height: a new step's value.
+    fn rest(self) -> f32 {
+        match self {
+            Graph::Velocity => Note::default().vel,
+            Graph::Pan | Graph::Pitch => 0.5,
+            Graph::Shift => 0.0,
+        }
+    }
+
+    /// A height on the bar as a screen reader tells it.
+    fn reading(self, frac: f32) -> String {
+        let value = self.value(frac);
+        match self {
+            Graph::Velocity => format!("{:.0}%", value * 100.0),
+            Graph::Pan if (value * 100.0).round() == 0.0 => "Centre".into(),
+            Graph::Pan => format!("{:.0}% {}", value.abs() * 100.0, if value < 0.0 { "left" } else { "right" }),
+            Graph::Pitch if value.abs() == 1.0 => format!("{value:+} semitone"),
+            Graph::Pitch => format!("{value:+} semitones"),
+            Graph::Shift => format!("{:.0}% of a step late", value * 100.0),
+        }
+    }
 }
 
 /// The channels the rack shows, by index: all of them, or the ones in the group its filter names
@@ -1082,7 +1113,9 @@ fn graph(ui: &mut Ui, view: &RackView<'_>, graph_lead: ColumnWidth) -> Vec<Act> 
         let values: Vec<Option<f64>> =
             (0..view.steps).map(|step| steps::in_cell(notes, step).and_then(|at| notes.get(at)).map(|n| f64::from(kind.frac(n)))).collect();
         let face = if kind.bipolar() { StepFace::SignedBars } else { StepFace::Bars };
-        let lane = StepLane::new(format!("{}, {}", ch.name, kind.names().0), StepCells::Values(&values))
+        let reading = |height: f64| kind.reading(height as f32);
+        let lane = StepLane::new(kind.names().0, StepCells::Values(&values))
+            .bar_controls(kind.choices(), f64::from(kind.rest()), &reading)
             .beats(view.beats)
             .face(face)
             .graph_wells()
@@ -2008,5 +2041,53 @@ mod tests {
         let project = &rig.app().session.project;
         let kit = &project.channels[last - 1].plugin;
         assert!(project.channels.len() == last && kit.kind == PluginKind::DrumPads && kit.samples[..2] == ["kick", "snare"], "{}", rig.app().status);
+    }
+
+    #[test]
+    fn the_graph_editors_bars_are_sliders_named_by_their_step_that_the_arrows_turn() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut session = Session::default();
+        for step in [0, 2] {
+            session.execute("channel.step", &json!({"channel": 0, "step": step, "on": true})).unwrap();
+        }
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        rig.click("rack.graph");
+        rig.frames(4);
+        let notes = |rig: &crate::rig::Rig| {
+            let s = &rig.app().session;
+            s.project.patterns[0].notes[&s.project.channels[0].id].iter().map(|n| ((n.vel * 100.0).round(), n.key)).collect::<Vec<_>>()
+        };
+        let undo = |rig: &crate::rig::Rig| rig.app().session.history().0.len();
+        let bar = rig.h.get_by_role_and_label(Role::Slider, "Velocity, step 3");
+        assert_eq!(bar.value().as_deref(), Some("78%"));
+        bar.focus();
+        rig.frames(3);
+        let before = undo(&rig);
+        for key in [egui::Key::ArrowUp, egui::Key::ArrowUp] {
+            rig.h.key_press(key);
+            rig.frames(4);
+        }
+        assert_eq!((notes(&rig), undo(&rig) - before), (vec![(78.0, ROOT_KEY), (80.0, ROOT_KEY)], 2), "a step's velocity, an undo step a key");
+        assert_eq!(rig.h.get_by_role_and_label(Role::Slider, "Velocity, step 3").value().as_deref(), Some("80%"));
+
+        // Tab goes from one note's bar to the next, over the empty columns between them.
+        rig.h.get_by_role_and_label(Role::Slider, "Velocity, step 1").focus();
+        rig.frames(3);
+        rig.h.key_press(egui::Key::Tab);
+        rig.frames(3);
+        assert!(rig.h.get_by_role_and_label(Role::Slider, "Velocity, step 3").is_focused(), "Tab skips the empty step 2");
+        assert!(rig.h.query_by_role_and_label(Role::Button, "Velocity, step 2").is_none(), "an empty column is no control");
+
+        // A pitch goes a semitone a key, however small a hundredth of the bar is.
+        rig.click("rack.graph.kind");
+        rig.click("rack.graph.kind.pitch");
+        rig.frames(4);
+        rig.h.get_by_role_and_label(Role::Slider, "Pitch, step 1").focus();
+        rig.frames(3);
+        rig.h.key_press(egui::Key::ArrowUp);
+        rig.frames(4);
+        assert_eq!(notes(&rig), [(78.0, ROOT_KEY + 1), (80.0, ROOT_KEY)]);
+        assert_eq!(rig.h.get_by_role_and_label(Role::Slider, "Pitch, step 1").value().as_deref(), Some("+1 semitone"));
     }
 }

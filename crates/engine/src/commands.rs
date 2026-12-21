@@ -1308,7 +1308,12 @@ fn file_save_new_version(s: &mut Session, _: &Value) -> Result<Value> {
 
 fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     let path = s.path.clone().ok_or_else(|| Error::BadParam("the project was never saved".into()))?;
-    file_open(s, &json!({"path": path}))
+    let click = s.saved_metronome();
+    let out = file_open(s, &json!({"path": path}))?;
+    if let Some(click) = click {
+        s.rebind_metronome(click);
+    }
+    Ok(out)
 }
 
 // ---- more pattern commands ----
