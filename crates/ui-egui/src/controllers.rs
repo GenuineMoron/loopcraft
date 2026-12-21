@@ -7,7 +7,7 @@
 //! frontend has to remember from one frame to the next.
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
-use loopcraft_engine::controllers::{Controllers, Switches, relink, source_name, target_name};
+use loopcraft_engine::controllers::{Controllers, ProgramChange, Switches, relink, source_name, target_name};
 use loopcraft_engine::pianoroll::InputSource;
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
 use loopcraft_project::{ClipSource, ControllerLink, Project, ROOT_KEY};
@@ -84,7 +84,8 @@ fn spans(project: &Project, song: bool, pattern: usize) -> Vec<Span> {
 }
 
 impl LoopcraftApp {
-    /// MIDI output, once a frame: with Options ▸ Enable MIDI output the notes that the playing
+    /// MIDI output, once a frame: the program changes asked for (`midi.programChange`) go out at
+    /// once, and with Options ▸ Enable MIDI output the notes that the playing
     /// pattern or song starts and ends go to the output port, each channel on the MIDI channel of
     /// its place in the rack. The output host is told where the transport is ([`Cue`]) and times
     /// the sync on a clock of its own: with Enable MIDI master sync start, continue, stop, the
@@ -98,6 +99,10 @@ impl LoopcraftApp {
         let Switches { midi_output, midi_sync, midi_timecode, timecode_fps, .. } = self.session.controllers.switches;
         let (rolling, tick) = (self.rolling(), self.transport.tick);
         let (was, last) = std::mem::replace(&mut self.controllers.transport, (rolling, tick));
+        // Program changes go out whether or not the notes do, and before this frame's notes.
+        for message in std::mem::take(&mut self.session.controllers.outbox).iter().flat_map(ProgramChange::messages) {
+            self.settings.midi_send(&message);
+        }
         let (settings, state, session) = (&mut self.settings, &mut self.controllers, &self.session);
         let project = &session.project;
         // As the renderer loops: the loop region in song mode when one is set, else the whole pattern or song.
@@ -630,6 +635,17 @@ mod tests {
         assert_eq!(messages.iter().find(|m| m[0] == 0xF0).map(|m| m[5..9].to_vec()), Some(vec![0, 0, 0, 0]), "{messages:?}");
         assert_eq!(messages.iter().filter(|m| m[0] == 0xF1).count(), 5, "24 frames a second, 4 quarter frames each, for 50 ms");
         assert!(!messages.iter().any(|m| [START, CLOCK].contains(&m[0])));
+    }
+
+    #[test]
+    fn a_program_change_goes_to_the_midi_output_once_with_the_output_switch_off() {
+        let sent = Sent::default();
+        let mut app = LoopcraftApp::new(Session::default()).with_midi_output(Box::new(sent.clone()));
+        app.exec("midi.programChange", json!({"channel": 1, "program": 19, "msb": 0, "lsb": 3}));
+        app.midi_output();
+        assert_eq!(*sent.0.borrow(), [vec![0xB1, 0, 0], vec![0xB1, 32, 3], vec![0xC1, 19]]);
+        app.midi_output();
+        assert_eq!(sent.0.borrow().len(), 3, "sent once");
     }
 
     #[test]

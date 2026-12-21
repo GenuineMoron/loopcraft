@@ -956,7 +956,7 @@ fn recording(app: &mut LoopcraftApp, ui: &Ui, rows: &mut Rows, current: &Value) 
 }
 
 /// The MIDI input ports, each with its on/off light. A port that is switched on but not connected
-/// stays listed, so that it can be switched off. Below them, the output port that notes and clock
+/// stays listed, so that it can be switched off. Below them, the [`program_change`] row, the output port that notes and clock
 /// are sent to (Options ▸ Enable MIDI output and Enable MIDI master sync) and the rack preview's
 /// MIDI channel ([`crate::rack::midi`]).
 fn midi(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, current: &Value) {
@@ -968,7 +968,7 @@ fn midi(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, current: &Value) {
         .chain(enabled.iter().filter(|name| !connected.iter().any(|c| c == *name)).map(|name| (*name, false)))
         .collect();
     let (head, rest) = area.split_top_bottom_at_y(area.top() + LINE);
-    let (body, foot) = rest.split_top_bottom_at_y(rest.bottom() - 30.0);
+    let (body, foot) = rest.split_top_bottom_at_y(rest.bottom() - 58.0);
     // The custom curve that is open to shape, of a port listed, takes the bottom of the list's room.
     let custom = |port: &String| ports.iter().any(|(name, _)| *name == port.as_str()) && prefs::velocity_of(port).curve == prefs::VelocityCurve::Custom;
     let shaping = app.settings.velocity_port.clone().filter(custom);
@@ -1045,6 +1045,7 @@ fn midi(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, current: &Value) {
         velocity_curve(app, &group, editor.with_min_y(editor.top() + 6.0), &port);
     }
     heard(app, ui, monitor);
+    program_change(app, ui, Rect::from_min_size(foot.min, vec2(foot.width(), 24.0)));
     let (output, rest) = foot.with_min_y(foot.bottom() - 24.0).split_left_right_at_fraction(0.4);
     let (preview, at) = rest.split_left_right_at_fraction(0.5);
     let hint = "The MIDI output port: notes and clock go there when Options > Enable MIDI output and Enable MIDI master sync are on";
@@ -1060,6 +1061,37 @@ fn midi(app: &mut LoopcraftApp, ui: &mut Ui, area: Rect, current: &Value) {
         node.set_value(on);
     });
     rescan(app, ui, "settings.midi.rescan", at.shrink2(vec2(3.0, 0.0)));
+}
+
+/// The program change for the MIDI output port: its MIDI channel, bank select (MSB and LSB, each
+/// off until set) and program. Turning any of them sends the whole of it at once, as the patch
+/// knob of a hardware synth switches its sound.
+fn program_change(app: &mut LoopcraftApp, ui: &Ui, row: Rect) {
+    let (caption, dials) = row.split_left_right_at_x(row.left() + 110.0);
+    widgets::label(ui.painter(), caption.with_min_x(caption.left() + 3.0), "Program change", 12.0, t::TEXT_DIM());
+    let c = app.session.controllers.program;
+    let byte = |value: Option<u8>| value.map_or(-1.0, f64::from);
+    // (key, value, lowest, name, what is shown added to the value, hint): -1 is off.
+    let fields = [
+        ("channel", f64::from(c.channel), 0.0, "Ch", 1.0, "The MIDI channel the program change goes out on"),
+        ("msb", byte(c.msb), -1.0, "Bank MSB", 0.0, "Bank select MSB (controller 0), sent before the program; off sends none"),
+        ("lsb", byte(c.lsb), -1.0, "Bank LSB", 0.0, "Bank select LSB (controller 32), sent before the program; off sends none"),
+        ("program", f64::from(c.program), 0.0, "Program", 1.0, "The program (sound) the MIDI output port's instrument switches to"),
+    ];
+    let width = dials.width() / fields.len() as f32;
+    for (n, (key, value, lowest, name, shown, hint)) in fields.into_iter().enumerate() {
+        let cell = Rect::from_min_size(dials.min + vec2(width * n as f32, 0.0), vec2(width, dials.height())).shrink2(vec2(3.0, 1.0));
+        let id = format!("settings.midi.{key}");
+        let max = if key == "channel" { 15.0 } else { 127.0 };
+        let show = |value: f64| if value < 0.0 { format!("{name} off") } else { format!("{name} {}", value + shown) };
+        let dialled = dial(app, ui, &id, cell, value, (1.0, lowest, max), show, hint);
+        widgets::access(app, ui, egui::Id::unique(&id), |node| node.set_label(name));
+        if let Some(value) = dialled {
+            let mut p = json!({"channel": c.channel, "program": c.program, "msb": c.msb, "lsb": c.lsb});
+            p[key] = if value < 0.0 { Value::Null } else { json!(value as u8) };
+            app.exec("midi.programChange", p);
+        }
+    }
 }
 
 /// The width of a MIDI input's velocity curve and its amount.

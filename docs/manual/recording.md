@@ -223,6 +223,13 @@ song position whenever you move the playhead. **Options ▸ Send MIDI time code*
 code (25 frames a second unless `options.midiTimecode` is given 24 or 30), with a full frame on
 every locate. Both are timed on a thread of their own, so the clock leaves evenly spaced.
 
+**Program change**, in the same settings, switches the sound of the instrument on the output port:
+set its MIDI channel, the bank (**Bank MSB** and **Bank LSB**, controllers 0 and 32, each off
+until you set it) and the program, and turning any of them sends a program change at once, with
+the bank select first when it is set. Programs are counted from 1 there, as instruments print
+them. Scripts send the same with `midi.programChange` (`program` 0–127, `channel?` 0–15, `msb?`
+and `lsb?` 0–127), whether or not Enable MIDI output is on.
+
 **Options ▸ Follow external MIDI clock** lets another device lead: its start, continue, stop and
 song position move the transport, and its tempo, worked out from its clock, becomes the project's.
 It listens on the MIDI inputs switched on in the settings.

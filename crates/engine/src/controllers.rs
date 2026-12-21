@@ -17,6 +17,9 @@
 //! What another device's clock says arrives as `controller.clock`: its start, continue, stop and
 //! song position move the transport, and the tempo the frontend works out from its clocks
 //! (`loopcraft_midi::sync::Follower`) becomes the project's, neither of them undo steps.
+//!
+//! `midi.programChange` queues a program change (with bank select) in [`Controllers::outbox`]
+//! for the frontend to send to its MIDI output port; it is no undo step either.
 
 use std::collections::VecDeque;
 
@@ -85,7 +88,32 @@ pub const COMMANDS: &[Command] = &[
         "message (start|continue|stop|position|tempo), sixteenths (with position: from the start of the song), bpm (with tempo)",
         clock,
     )),
+    no_history(cmd(
+        "midi.programChange",
+        "Send MIDI program change",
+        "",
+        "",
+        "program (0–127), channel? (MIDI channel 0–15), msb? (bank select MSB, CC 0, 0–127), lsb? (bank select LSB, CC 32, 0–127)",
+        program_change,
+    )),
 ];
+
+/// A program change for the MIDI output port, with the bank select bytes sent before it when given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ProgramChange {
+    pub channel: u8,
+    pub program: u8,
+    pub msb: Option<u8>,
+    pub lsb: Option<u8>,
+}
+
+impl ProgramChange {
+    /// The messages as they go out: bank select MSB (CC 0), LSB (CC 32), then the program change.
+    pub fn messages(&self) -> Vec<Vec<u8>> {
+        let cc = |number: u8, value: Option<u8>| value.map(|value| vec![0xB0 | self.channel, number, value]);
+        cc(0, self.msb).into_iter().chain(cc(32, self.lsb)).chain([vec![0xC0 | self.channel, self.program]]).collect()
+    }
+}
 
 /// The Options-menu switches that are remembered between runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +166,12 @@ pub struct Controllers {
     pub linking: Option<(usize, usize)>,
     /// The tempo last heard from an external clock, once one has been followed.
     pub clock_in: Option<f32>,
+    /// The program change last asked for (`midi.programChange`).
+    pub program: ProgramChange,
+    /// Program changes waiting for the frontend to send, at most one per MIDI channel: a newer
+    /// one for the same channel replaces the one that waited.
+    #[serde(skip)]
+    pub outbox: Vec<ProgramChange>,
 }
 
 impl Controllers {
@@ -312,6 +346,33 @@ fn clock(s: &mut Session, p: &Value) -> Result<Value> {
         None => return Err(Error::BadParam("'message' (start|continue|stop|position|tempo) is required".into())),
     }
     Ok(json!({"followed": true}))
+}
+
+/// Queues a program change for the MIDI output port; the frontend sends it on its next frame.
+fn program_change(s: &mut Session, p: &Value) -> Result<Value> {
+    // A data byte: 0–127, `None` when omitted.
+    let byte = |key: &str| match p.get(key).filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(_) => match need_index(p, key)? {
+            n @ 0..=127 => Ok(Some(n as u8)),
+            n => Err(Error::BadParam(format!("'{key}' {n} is not 0–127"))),
+        },
+    };
+    let program = byte("program")?.ok_or_else(|| Error::BadParam("'program' (number) is required".into()))?;
+    let channel = byte("channel")?.unwrap_or(0);
+    if channel > 15 {
+        return Err(Error::BadParam(format!("'channel' {channel} is not 0–15")));
+    }
+    let change = ProgramChange { channel, program, msb: byte("msb")?, lsb: byte("lsb")? };
+    let c = &mut s.controllers;
+    c.program = change;
+    c.outbox.retain(|waiting| waiting.channel != channel);
+    c.outbox.push(change);
+    let mut out = json!(change);
+    if s.prefs().midi_output_port.is_empty() {
+        out["warning"] = json!("no MIDI output port is picked: choose one in Options > MIDI settings");
+    }
+    Ok(out)
 }
 
 fn multilink(s: &mut Session, p: &Value) -> Result<Value> {
@@ -583,6 +644,39 @@ mod tests {
         run(&mut s, "channel.remove", json!({"channel": 0}));
         assert_eq!(target_name(&s, &Target::ChannelVolume { channel: 1 }), "(gone)");
         run(&mut s, "controller.input", json!({"cc": 20, "value": 0.0}));
+    }
+
+    #[test]
+    fn a_program_change_is_checked_encoded_and_waits_once_per_channel() {
+        let mut s = Session::default();
+        let sent = run(&mut s, "midi.programChange", json!({"program": 19}));
+        assert_eq!((sent["channel"].clone(), sent["msb"].clone()), (json!(0), Value::Null));
+        assert_eq!(s.controllers.outbox[0].messages(), [vec![0xC0, 19]]);
+        assert!(!s.can_undo(), "sending to a device is no undo step");
+
+        // Bank select goes first, MSB then LSB, each on the change's channel; a null byte is left out.
+        run(&mut s, "midi.programChange", json!({"channel": 2, "program": 0, "msb": 121, "lsb": 1}));
+        run(&mut s, "midi.programChange", json!({"channel": 3, "program": 127, "msb": null, "lsb": 8}));
+        let all: Vec<_> = s.controllers.outbox.iter().map(ProgramChange::messages).collect();
+        assert_eq!(all, [vec![vec![0xC0, 19]], vec![vec![0xB2, 0, 121], vec![0xB2, 32, 1], vec![0xC2, 0]], vec![vec![0xB3, 32, 8], vec![0xC3, 127]]]);
+
+        // A newer one for a channel replaces the one that waited there; the last asked is in inspect.
+        run(&mut s, "midi.programChange", json!({"channel": 2, "program": 5}));
+        assert_eq!(s.controllers.outbox.iter().map(|c| (c.channel, c.program)).collect::<Vec<_>>(), [(0, 19), (3, 127), (2, 5)]);
+        assert_eq!(json!(s.controllers)["program"], json!({"channel": 2, "program": 5, "msb": null, "lsb": null}));
+
+        for bad in [
+            json!({}),
+            json!({"program": 128}),
+            json!({"program": -1}),
+            json!({"program": 1.5}),
+            json!({"program": 1, "channel": 16}),
+            json!({"program": 1, "msb": 128}),
+            json!({"program": 1, "lsb": "x"}),
+        ] {
+            assert!(s.execute("midi.programChange", &bad).is_err(), "{bad}");
+        }
+        assert_eq!(s.controllers.outbox.len(), 3, "a refused one queues nothing");
     }
 
     #[test]
