@@ -297,6 +297,15 @@ pub(crate) struct ClipMenuAt {
     pub rect: Rect,
 }
 
+/// The last clip edit sent for a gesture, measured from the press.
+struct ClipDrag {
+    key: String,
+    ticks: i64,
+    tracks: i64,
+    /// A speed limit can keep a stretched clip longer than the request.
+    stretch_from: Option<u32>,
+}
+
 /// What the playlist keeps between passes.
 pub(crate) struct View {
     sweep: widgets::Sweep,
@@ -316,8 +325,7 @@ pub(crate) struct View {
     pub source: Option<usize>,
     /// Selected clip indexes, valid for the clips of the project `held` keeps.
     pub selected: Vec<usize>,
-    /// The key of the clip move or trim in progress, and how far it has been applied (ticks, tracks).
-    pub dragged: Option<(String, i64, i64)>,
+    dragged: Option<ClipDrag>,
     /// The key of the Alt+wheel turn over a track header in progress, and the pointed track's height when it began.
     pub turn: Option<(String, f32)>,
     /// The Paint stroke in progress: where it lays its copies.
@@ -1104,7 +1112,7 @@ fn menus(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, stack: Option<&
 
 #[cfg(test)]
 mod tests {
-    use egui::{Pos2, vec2};
+    use egui::{Modifiers, Pos2, vec2};
     use loopcraft_engine::Session;
     use loopcraft_project::FadeCurve;
 
@@ -1346,6 +1354,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn releasing_a_clamped_stretch_at_its_start_leaves_no_edit() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 0.1);
+        let channel = rig.run("channel.add", json!({"kind": "sampler"}))["channel"].clone();
+        rig.run("playlist.addClip", json!({"audio": channel, "start": 384, "len": 768}));
+        rig.run("playlist.clipProps", json!({"clip": 0, "transpose": 24}));
+        let original = rig.app().session.project.clone();
+        let history = rig.app().session.history();
+        let edge = on_screen(&rig, &clip_key(0)).right_bottom() - vec2(2.0, 8.0);
+        let button = |pressed| egui::Event::PointerButton { pos: edge, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT };
+        rig.h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+        rig.h.event(egui::Event::PointerMoved(edge));
+        rig.h.event(button(true));
+        rig.frames(2);
+        rig.h.event(egui::Event::PointerMoved(edge - vec2(96.0, 0.0)));
+        rig.frames(2);
+        let clip = &rig.app().session.project.clips[0];
+        assert_eq!((clip.len, clip.audio.stretch), (768, 0.25));
+        rig.h.input_mut().events.extend([egui::Event::PointerMoved(edge), button(false)]);
+        rig.frames(3);
+        assert_eq!(rig.app().session.project, original);
+        assert_eq!(rig.app().session.history(), history);
+    }
+
     /// What the host decides for an audio clip: stretch and slip from the modifiers, the handles'
     /// commands, crossfade, split, and the dialog its menu opens.
     #[test]
@@ -1375,6 +1407,13 @@ mod tests {
         );
         rig.run("edit.undo", json!({}));
         assert_eq!((audio(&rig, 0).len, audio(&rig, 0).audio.stretch), (before.len, before.audio.stretch));
+
+        // At double speed, half the length needs a quarter-length copy.
+        rig.run("playlist.clipProps", json!({"clip": 0, "transpose": 12}));
+        drag_with(&mut rig, end, vec2(-4.0 * beat, 0.0), &["shift"]);
+        assert_eq!((audio(&rig, 0).len, audio(&rig, 0).audio.stretch), (384, 0.25));
+        rig.run("edit.undo", json!({}));
+        rig.run("edit.undo", json!({}));
 
         // Ctrl+Alt slides the sample under the clip: left to hear what comes later, and no further than there is.
         drag_with(&mut rig, middle, vec2(-2.0 * beat, 0.0), &["ctrl", "alt"]);

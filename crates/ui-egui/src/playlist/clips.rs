@@ -23,7 +23,7 @@ use loopcraft_engine::views::Tool;
 use loopcraft_project::{CLIP_GAIN_DB, Clip, ClipSource, FadeCurve, PPQ, Project};
 use serde_json::{Value, json};
 
-use super::ClipMenuAt;
+use super::{ClipDrag, ClipMenuAt};
 use crate::{LoopcraftApp, autocurve, gesture, grid, plots, rack};
 
 /// The clip menu's rows are `playlist.menu.<item>`; an automation point's are `playlist.point.<item>`.
@@ -409,9 +409,9 @@ fn lay(app: &mut LoopcraftApp, event: &TrackEvent, track: usize) {
 /// yet applied (`Playlist::dragged`). Shift on the end of an audio clip stretches what it plays.
 fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, shift: bool) {
     for (edit, key) in gesture::steps(edits, "clip") {
-        let (done_t, done_k) = match (&key, &app.playlist.dragged) {
-            (Some(now), Some((held, t, k))) if now == held => (*t, *k),
-            _ => (0, 0),
+        let (done_t, done_k, mut stretch_from) = match (&key, &app.playlist.dragged) {
+            (Some(now), Some(held)) if now == &held.key => (held.ticks, held.tracks, held.stretch_from),
+            _ => (0, 0, None),
         };
         let at = |t: Tick| grid::app_tick(t).round() as i64;
         let mut params = serde_json::Map::new();
@@ -440,9 +440,12 @@ fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, shift: bool)
                 params.insert("clip".into(), json!(i));
                 let audio = matches!(c.source, ClipSource::Audio { .. });
                 let command = if edge == ClipEdge::Out {
-                    let len = (i64::from(c.len) + by).clamp(1, i64::from(u32::MAX)) as u32;
-                    params.insert("len".into(), json!(len));
-                    if audio && (shift || kind == TrimKind::Stretch) { "playlist.clipProps" } else { "playlist.setClip" }
+                    let stretch = audio && (shift || kind == TrimKind::Stretch);
+                    // Craft reports the total movement from the press. A speed limit can clamp
+                    // the preview, so adding an increment to its length would move the origin.
+                    let len = if stretch { i64::from(*stretch_from.get_or_insert(c.len)) + d } else { i64::from(c.len) + by };
+                    params.insert("len".into(), json!(len.clamp(1, i64::from(u32::MAX)) as u32));
+                    if stretch { "playlist.clipProps" } else { "playlist.setClip" }
                 } else {
                     // The start gives up or takes back what the clip plays, which stays where it is.
                     let by = by.clamp(-i64::from(c.offset), i64::from(c.len) - 1);
@@ -472,7 +475,7 @@ fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, shift: bool)
             params.insert("drag".into(), json!(key));
         }
         if app.clip_command(command, Value::Object(params)).is_some() {
-            app.playlist.dragged = key.map(|key| (key, total.0, total.1));
+            app.playlist.dragged = key.map(|key| ClipDrag { key, ticks: total.0, tracks: total.1, stretch_from });
         }
     }
 }
@@ -707,7 +710,7 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip:
             dialog = Some(("fitBars", json!({"clip": clip, "bars": (c.len as f32 / bar as f32).round().max(1.0)})));
         }
         if item(ui, "resetStretch", "Reset stretch", audio.stretched()) {
-            action = Some(("playlist.clipProps", json!({"clip": clip, "stretch": 1})));
+            action = Some(("playlist.clipProps", json!({"clip": clip, "reset_stretch": true})));
         }
         if item(ui, "chop", "Chop at transients…", !audio.reversed) {
             dialog = Some(("chopClip", json!({"clip": clip})));
