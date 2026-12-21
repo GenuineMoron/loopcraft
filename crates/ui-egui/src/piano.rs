@@ -26,7 +26,9 @@ use craft::behavior::geometry::SnapSuspend;
 use craft::behavior::{EditEvent, EditEvents, SelectionChange};
 use craft::keymap::Mods;
 use craft::time::{Tick, TimeRange};
-use craft::timeline::ui::{RangeGrab, RulerLook, RulerSpan, SweepSnap, TimeAxis, TimeKeys, TimeMark, TimeMarkLook, TimelineRuler, TimelineView, time_axis};
+use craft::timeline::ui::{
+    Overlay, RangeGrab, RulerLook, RulerSpan, SweepSnap, TimeAxis, TimeKeys, TimeMark, TimeMarkLook, TimelineRuler, TimelineView, time_axis,
+};
 use craft::timeline::{FollowMode, SnapTargets, TimeDivisions, TimeView, snap_floor};
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, ToggleButton};
@@ -1428,6 +1430,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     }
     let lanes = lane_rows(lane);
 
+    let overlay = Overlay::default();
     let mut report: Option<PianoRollOutput> = None;
     let mut axis: Option<TimeAxis> = None;
     let mut taken = Taken::default();
@@ -1436,11 +1439,13 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let body = crate::widgets::built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
         // The roll paints its own pitch rows and divisions starting after the key gutter.
         let timeline = TimelineView::new("Piano roll", Bind::bound(&mut *view), grid::format(), end)
+            .automation_key("piano.timeline")
             .plain()
             .bar()
             .divisions(Arc::clone(&divisions))
             .time_keys(TimeKeys::Cells)
             .follow(FollowMode::None, playing, playhead)
+            .overlay(&overlay)
             .marks(&marks[..]);
         let timeline = match fit_span {
             Some(range) => timeline.show_range(range),
@@ -1505,6 +1510,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
                 None => roll,
             };
             let roll = roll.show(ui);
+            // The ruler starts after the piano keys. Carry its marks down the notes to the level lane.
+            if let Some(ruler) = &roll.ruler {
+                let head = ruler.playhead.response.rect;
+                let bottom = roll.lane_corner.as_ref().map_or(roll.response.rect.bottom(), |corner| corner.response.rect.top());
+                overlay.panes(Rect::from_min_max(head.left_bottom(), pos2(head.right(), bottom)), head.left());
+            }
             let env = Env::of(ui);
             Some((roll, time_axis(&env.view())))
                 })
@@ -1890,6 +1901,27 @@ mod tests {
     fn choose(rig: &mut Rig, field: &str, option: &str) {
         rig.click(&format!("piano.dialog.{field}"));
         rig.click(&format!("piano.dialog.{field}.{option}"));
+    }
+
+    #[test]
+    fn piano_pattern_end_and_step_marks_cross_the_grid_at_their_ruler_positions() {
+        let mut rig = rig();
+        rig.frames(3);
+        let session = &rig.app().session;
+        let end = session.project.pattern_len(session.pattern);
+        let step = end / 2;
+        let flag = rig.rect("piano.timeline.end");
+        assert!(flag.contains(on_ruler(&rig, end)));
+        assert!(flag.contains(cell(&rig, end, 60)));
+        assert!(!rig.has("piano.timeline.step"));
+
+        rig.run("options.stepEdit", json!({"on":true}));
+        rig.run("options.stepEdit", json!({"at":step}));
+        rig.frames(3);
+        let mark = rig.rect("piano.timeline.step");
+        assert!(mark.contains(on_ruler(&rig, step)));
+        assert!(mark.contains(cell(&rig, step, 60)));
+        assert!(mark.right() < rig.rect("piano.timeline.end").left());
     }
 
     #[test]
