@@ -236,6 +236,11 @@ fn a_pattern_renders_with_or_without_the_master_effects() {
     for start in [0, 768] {
         s.execute("playlist.addClip", &json!({"start": start})).unwrap();
     }
+    // Another pattern after them, which no render of the first may touch.
+    s.execute("pattern.add", &json!({})).unwrap();
+    s.execute("channel.step", &json!({"channel": 0, "pattern": 1, "step": 4})).unwrap();
+    s.execute("playlist.addClip", &json!({"start": 1536, "pattern": 1})).unwrap();
+    s.pattern = 0;
     let (before, steps) = (s.project.clone(), s.history().0.len());
     // The pattern as it sounds through the mixer with what `keep` leaves of the effects.
     let heard = |keep: &dyn Fn(usize) -> bool| {
@@ -247,31 +252,52 @@ fn a_pattern_renders_with_or_without_the_master_effects() {
     let apart = |a: &[Vec<f32>], b: &[Vec<f32>]| a[0].iter().zip(&b[0]).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
     assert!(apart(&unmastered, &dry) > 1e-3 && apart(&full, &unmastered) > 1e-3, "the delay and the reverb are each audible");
 
-    for (master_fx, expected) in [(false, &unmastered), (true, &full)] {
+    // What the WAV file at `path` holds, as written (24 bits).
+    let written = |path: &str| loopcraft_audiofile::decode(std::fs::read(path).unwrap(), Some("wav")).unwrap().channels;
+    let near = |a: &[Vec<f32>], b: &[Vec<f32>]| a[0].len() == b[0].len() && apart(a, b) < 1e-5;
+
+    for (master_fx, expected, other) in [(false, &unmastered, &full), (true, &full, &unmastered)] {
         let params = json!({"sample_rate": 8000, "tail": 1, "master_fx": master_fx});
         let once = s.execute("pattern.renderAndReplace", &params).unwrap();
         let path = once["path"].as_str().unwrap();
-        assert_eq!(&s.sample(path).unwrap().channels, expected, "master_fx {master_fx}");
+        let wav = written(path);
+        assert!(near(&wav, expected) && apart(&wav, other) > 1e-3 && apart(&wav, &dry) > 1e-3, "master_fx {master_fx}: the file has the right effects");
         let id = s.project.channels.last().unwrap().id;
         let placed: Vec<_> = s.project.clips.iter().map(|c| (c.start, c.source.clone())).collect();
-        assert_eq!(placed, [0, 768].map(|start| (start, ClipSource::Audio { channel: id })), "both clips stay where they were");
+        let audio = ClipSource::Audio { channel: id };
+        assert_eq!(placed, [(0, audio.clone()), (768, audio), (1536, ClipSource::Pattern { index: 1 })], "both clips stay where they were");
         assert!(s.project.mixer == before.mixer && s.history().0.len() == steps + 1, "the live mixer is untouched; one undo step");
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(*s.project, *before);
 
-        // In the background: the same audio, to the byte.
-        let (_, done) = background(&mut s, "pattern.renderAndReplace", &params, |_, _| {});
+        // In the background, with the other pattern selected and the other choice made before it
+        // ends: the same audio to the byte, in place of the pattern it began with, and the latest choice kept.
+        let (_, done) = background(&mut s, "pattern.renderAndReplace", &params, |s, round| {
+            if round == 0 {
+                s.pattern = 1;
+                s.view.composer.bypass_master = master_fx;
+            }
+        });
         let done = done.unwrap();
         assert!(done["replaced"] == 2 && std::fs::read(path).unwrap() == std::fs::read(done["path"].as_str().unwrap()).unwrap(), "master_fx {master_fx}");
+        let id = s.project.channels.last().unwrap().id;
+        let placed: Vec<_> = s.project.clips.iter().map(|c| (c.start, c.source.clone())).collect();
+        let audio = ClipSource::Audio { channel: id };
+        assert_eq!(placed, [(0, audio.clone()), (768, audio), (1536, ClipSource::Pattern { index: 1 })]);
+        assert_eq!(s.view.composer.bypass_master, master_fx, "the choice made while it rendered");
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(*s.project, *before);
+        s.pattern = 0;
     }
 
-    // The last choice is kept, also when the windows are docked again, and a quick render keeps to it.
-    s.execute("pattern.render", &json!({"sample_rate": 8000, "tail": 1, "master_fx": false})).unwrap();
-    s.execute("view.arrange", &json!({})).unwrap();
-    let quick = s.execute("pattern.quickRender", &json!({"sample_rate": 8000, "tail": 1})).unwrap();
-    assert!(s.view.composer.bypass_master && s.sample(quick["path"].as_str().unwrap()).unwrap().channels == unmastered);
+    // The last choice is kept when the windows are docked again or all closed, and a quick render keeps to it.
+    for closing in ["view.arrange", "view.closeAll"] {
+        s.execute("pattern.render", &json!({"sample_rate": 8000, "tail": 1, "master_fx": false})).unwrap();
+        s.execute(closing, &json!({})).unwrap();
+        let quick = s.execute("pattern.quickRender", &json!({"sample_rate": 8000, "tail": 1})).unwrap();
+        assert!(s.view.composer.bypass_master && near(&written(quick["path"].as_str().unwrap()), &unmastered), "{closing}");
+        s.execute("pattern.quickRender", &json!({"sample_rate": 8000, "tail": 1, "master_fx": true})).unwrap();
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

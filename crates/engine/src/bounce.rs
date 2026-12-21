@@ -107,11 +107,15 @@ fn renders_dir(s: &Session) -> Result<PathBuf> {
 fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result<Value> {
     let pattern = index(p, "pattern", s.pattern)?;
     let name = s.project.patterns.get(pattern).ok_or_else(|| missing("pattern", pattern))?.name.clone();
-    if let Some(on) = flag(p, "master_fx") {
+    // (Placing a job's audio is no new choice: the user may have made another meanwhile.)
+    if let Some(on) = flag(p, "master_fx").filter(|_| p.get("job").is_none()) {
         s.view.composer.bypass_master = !on;
     }
     let bypass_master = s.view.composer.bypass_master;
-    let made = jobs::run(s, p, format!("Render {name}"), Some(id), |s| {
+    // A job is placed for the pattern it rendered, whichever is selected when it ends.
+    let mut params = p.clone();
+    params["pattern"] = json!(pattern);
+    let made = jobs::run(s, &params, format!("Render {name}"), Some(id), |s| {
         let sample_rate = rate(p);
         let tail = num(p, "tail").unwrap_or(2.0).clamp(0.0, 60.0) as f32;
         let seconds = loopcraft_audio::ticks_to_secs(&s.project, s.project.pattern_len(pattern));

@@ -50,7 +50,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, replace: bool) -> bool {
     widgets::sunken(&p, panel, 4.0, t::INSET());
     let mut rows = Rows { area: panel.shrink(10.0), y: panel.top() + 10.0, prefix: "patternRender" };
     let mut master_fx = !app.session.view.composer.bypass_master;
-    let hint = "Off renders without the effects on the master track, which the audio plays through again";
+    let hint = "Master effects: off renders without the effects on the master track, which the audio plays through again";
     rows.toggle(app, ui, "masterFx", "Master effects", &mut master_fx, hint);
     app.session.view.composer.bypass_master = !master_fx;
 
@@ -74,7 +74,8 @@ mod tests {
     #[test]
     fn render_items_ask_about_the_master_effects_and_quick_render_keeps_the_choice() {
         let dir = sandbox("patternrender");
-        let mut session = Session { path: Some(dir.join("song.loopproj").to_str().unwrap().to_string()), ..Session::default() };
+        let mut session = Session::default();
+        session.path = Some(dir.join("song.loopproj").to_str().unwrap().to_string());
         session.execute("channel.step", &serde_json::json!({"channel": 0, "step": 0})).unwrap();
         session.jobs.sliced = true;
         let mut rig = Rig::with(session, 1.0 / 60.0);
@@ -109,5 +110,21 @@ mod tests {
         finish(&mut rig);
         assert_eq!(rig.app().session.project.clips.len(), clips + 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_screen_reader_finds_master_effects_by_its_label_and_hears_it_turn() {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.h.state_mut().invoke("pattern.render");
+        rig.frames(2);
+        let told = |rig: &Rig| rig.h.get_by_role_and_label(Role::Switch, "Master effects").accesskit_node().toggled();
+        assert_eq!(told(&rig), Some(Toggled::True), "on until it is turned off");
+        rig.h.get_by_role_and_label(Role::Switch, "Master effects").click_accesskit();
+        rig.frames(4);
+        assert!(rig.app().session.view.composer.bypass_master);
+        assert_eq!(told(&rig), Some(Toggled::False));
     }
 }

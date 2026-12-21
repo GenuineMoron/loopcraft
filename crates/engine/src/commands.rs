@@ -287,7 +287,10 @@ pub const CORE: &[Command] = &[
         let piano = crate::pianoroll::State { dialog: None, ..s.view.piano.clone() };
         let arrange = s.view.arrange.kept();
         let (theme, floating, snap, layout, frames) = (s.view.theme, s.view.floating, s.view.snap, s.view.layout, s.view.frames);
+        // The pattern render dialog closes; the master effects choice it made is no window.
+        let composer = crate::composer::State { bypass_master: s.view.composer.bypass_master, ..Default::default() };
         s.view = View {
+            composer,
             browser: false,
             channel_rack: false,
             playlist: false,
