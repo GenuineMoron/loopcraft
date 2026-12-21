@@ -64,7 +64,7 @@ use loopcraft_engine::Session;
 use loopcraft_ui_egui::LoopcraftApp;
 use serde_json::{Value, json};
 
-/// Frames run after each step: enough for queued pointer events (one per frame) to play back.
+/// Minimum frames after each step, including the time for short gestures and layout to settle.
 const SETTLE_FRAMES: usize = 24;
 
 /// Where a run keeps its preferences and recovery copy: its own, never the user's or another run's.
@@ -81,6 +81,15 @@ fn fail(message: &str) -> ! {
 
 fn settle(h: &mut Harness<'_, LoopcraftApp>) {
     for _ in 0..SETTLE_FRAMES {
+        step(h);
+    }
+    // Long drags deliver one move per frame. Finish the release before accepting
+    // the next request, without advancing idle captures or waiting indefinitely.
+    let host = WindowHost::of(&h.ctx);
+    for _ in 0..craft::automation::synthetic::MAX_DRAG_STEPS {
+        if host.injected_idle() {
+            break;
+        }
         step(h);
     }
 }
@@ -519,8 +528,7 @@ mod tests {
         assert_eq!(seen, [(0, 3, egui::Color32::WHITE)], "only the hotspot pixel is visible");
     }
 
-    #[test]
-    fn stationary_double_click_resets_the_mixer_cap() {
+    fn demo_with_controls() -> (Harness<'static, LoopcraftApp>, mpsc::Sender<ControlRequest>) {
         loopcraft_engine::scope::isolate();
         let mut session = Session::default();
         session.execute("file.openDemo", &json!({})).unwrap();
@@ -532,6 +540,24 @@ mod tests {
             app
         });
         settle(&mut h);
+        (h, tx)
+    }
+
+    #[test]
+    fn a_long_drag_releases_and_replies_before_the_next_step() {
+        let (mut h, tx) = demo_with_controls();
+        let params = json!({"from": [100, 20], "to": [120, 20], "steps": SETTLE_FRAMES + 4});
+        let (request, reply) = ControlRequest::new("ui.drag", params);
+        tx.send(request).unwrap();
+        settle(&mut h);
+        let result = reply.try_recv().unwrap();
+        assert_eq!(result["ok"], true, "{result}");
+        assert!(!h.ctx.input(|i| i.pointer.any_down()));
+    }
+
+    #[test]
+    fn stationary_double_click_resets_the_mixer_cap() {
+        let (mut h, tx) = demo_with_controls();
         let send = |h: &mut Harness<'_, LoopcraftApp>, method: &str, params| {
             let (request, reply) = ControlRequest::new(method, params);
             tx.send(request).unwrap();
