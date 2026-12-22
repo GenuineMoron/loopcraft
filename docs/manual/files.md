@@ -192,8 +192,8 @@ and the dialog stays open.
 
 **File ▸ Export ▸ WAV file…** (<kbd>Ctrl</kbd>+<kbd>R</kbd>), **FLAC file…**, **MP3 file…**,
 **OGG file…**, **MIDI file…** and **All channels as WAV files…** open the export dialog set up for that kind of
-file. **Export…** then asks where to save, closes the dialog and renders in the background: you
-can go on working, and playing, while it does (see [Renders in the background](#renders-in-the-background)).
+file. **Export…** then asks where to save. MIDI files are written immediately. Audio renders in the
+background after the dialog closes, so you can go on working and playing (see [Renders in the background](#renders-in-the-background)).
 A name typed without an extension gets the format's (`.wav`, `.flac`, `.mp3`, `.ogg`, `.mid`).
 
 ![The export dialog set to a 24 bit WAV of the full song](images/export-dialog.png)
@@ -258,7 +258,7 @@ tested that way.
 
 ### Renders in the background
 
-An export, a pattern render and a consolidation of clips (see [Playlist](playlist.md#the-clip-menu))
+An audio export, a pattern render and a consolidation of clips (see [Playlist](playlist.md#the-clip-menu))
 do not hold the window. While one runs, a strip in the lower right corner of the workspace shows it:
 
 | In the strip | What it tells |

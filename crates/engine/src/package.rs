@@ -22,7 +22,7 @@ pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav
      bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others; Ogg Vorbis 64–500, about), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), channels? (WAV: stereo|mono|left|right), split? (single|tracks|channels|lanes), \
      include_master? (include the full mix with mixer tracks, default true), master_fx? (false bypasses the master effects), \
      insert_fx? (false bypasses the effects of every insert but the master), \
-     expand? (MIDI: true writes what is heard), one_track? (MIDI: true writes one track for all channels), background? (true answers at once with {job}: see job.list)";
+     expand? (MIDI: true writes what is heard), one_track? (MIDI: true writes one track for all channels), background? (audio only: true answers at once with {job}: see job.list)";
 
 pub const COMMANDS: &[Command] = &[
     cmd("file.exportFlac", "FLAC file…", "File/Export/FLAC file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Flac, Split::Single)),
@@ -319,7 +319,9 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
     let path = path_of(p)?;
     let o = RenderOptions { format, split, ..RenderOptions::default() }.with(p)?;
     if o.format == Format::Midi {
-        flag(p, "background")?;
+        if flag(p, "background")? == Some(true) {
+            return Err(Error::BadParam("background export requires an audio format".into()));
+        }
         let mode = if o.mode == Range::Auto { Value::Null } else { json!(o.mode) };
         // (A file's `split` is of mixer tracks and channels; a MIDI file's own is `file.exportMidi`'s.)
         let split = if o.one_track { "single" } else { "byChannel" };
@@ -939,9 +941,11 @@ mod tests {
     fn invalid_midi_background_leaves_no_export() {
         let (mut s, dir) = demo();
         let path = dir.join("song.mid");
-        let result = s.execute("file.export", &json!({"format": "midi", "path": path, "background": "yes"}));
-        assert!(matches!(result, Err(Error::BadParam(_))));
-        assert!(!path.exists());
+        for background in [json!("yes"), json!(true), json!(1)] {
+            let result = s.execute("file.export", &json!({"format": "midi", "path": path, "background": background}));
+            assert!(matches!(result, Err(Error::BadParam(_))), "{background}: {result:?}");
+            assert!(!path.exists());
+        }
         std::fs::remove_dir(dir).unwrap();
     }
 

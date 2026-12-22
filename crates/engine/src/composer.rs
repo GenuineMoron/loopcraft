@@ -403,8 +403,8 @@ fn write(s: &mut Session, p: &Value, made: Vec<Note>) -> Result<Value> {
 }
 
 fn riff_machine(s: &mut Session, p: &Value) -> Result<Value> {
+    let open = flag(p, "open")?;
     if window_only(p) {
-        let open = flag(p, "open")?;
         if s.view.composer.riff.is_none() {
             s.view.composer.sitting = s.revision;
         }
@@ -438,8 +438,9 @@ fn riff_machine(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn chord_progression(s: &mut Session, p: &Value) -> Result<Value> {
+    let open = flag(p, "open")?;
     if window_only(p) {
-        return Ok(window(flag(p, "open")?, &mut s.view.composer.chords));
+        return Ok(window(open, &mut s.view.composer.chords));
     }
     let harmony: Harmony = settings(p)?;
     let made = chords(&harmony, s.project.bar_ticks())?;
@@ -748,6 +749,17 @@ mod tests {
             assert!(matches!(failure, Error::BadParam(_) | Error::NotFound(_)), "{bad}: {failure}");
         }
         assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+    }
+
+    #[test]
+    fn invalid_open_preserves_notes_with_generation_settings() {
+        let mut s = Session::default();
+        run(&mut s, "tools.chordProgression", json!({"progression": "1"}));
+        let before = s.project.clone();
+        for (id, params) in [("tools.riffMachine", json!({"bars": 2, "open": "yes"})), ("tools.chordProgression", json!({"progression": "5", "open": "yes"}))] {
+            assert!(matches!(s.execute(id, &params), Err(Error::BadParam(_))), "{id}");
+            assert_eq!(s.project.patterns, before.patterns);
+        }
     }
 
     #[test]

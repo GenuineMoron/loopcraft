@@ -763,11 +763,17 @@ fn clip_span(s: &Session, p: &Value) -> Result<Option<(Tick, Tick)>> {
 
 /// The `clips` parameter: the clips it names and the rest of their groups, each once, in ascending order.
 pub(crate) fn clip_list(s: &Session, p: &Value) -> Result<Vec<usize>> {
-    Ok(crate::workspace::grouped(&s.project, named_clips(s, p)?, in_sight(p)?))
+    clips_for_edit(s, p, false)
+}
+
+pub(crate) fn clips_for_edit(s: &Session, p: &Value, alone: bool) -> Result<Vec<usize>> {
+    let visible = in_sight(p)?;
+    let clips = named_clips(s, p)?;
+    Ok(if alone { clips } else { crate::workspace::grouped(&s.project, clips, visible) })
 }
 
 /// The clips `clips` names, in order, without the rest of their groups.
-pub(crate) fn named_clips(s: &Session, p: &Value) -> Result<Vec<usize>> {
+fn named_clips(s: &Session, p: &Value) -> Result<Vec<usize>> {
     let list = p.get("clips").and_then(Value::as_array).filter(|l| !l.is_empty());
     let list = list.ok_or_else(|| Error::BadParam("'clips' (a list of clip indexes, at least one) is required".into()))?;
     let mut clips = list
@@ -862,7 +868,7 @@ fn quantize_clips(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn remove_clips(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = if flag(p, "alone")? == Some(true) { named_clips(s, p)? } else { clip_list(s, p)? };
+    let list = clips_for_edit(s, p, flag(p, "alone")?.unwrap_or(false))?;
     let mut at = 0;
     s.edit().clips.retain(|_| {
         at += 1;
@@ -2059,6 +2065,17 @@ mod tests {
             assert!(s.execute("playlist.selectSpan", &bad).is_err(), "{bad}");
         }
         assert_eq!(s.view.arrange.time, Some((384, 1152)), "a refused call keeps the selection");
+    }
+
+    #[test]
+    fn invalid_in_sight_preserves_clips_even_when_alone() {
+        let mut s = song();
+        let before = s.project.clips.clone();
+        for id in ["playlist.removeClips", "playlist.split"] {
+            let result = s.execute(id, &json!({"clips": [0], "tick": 96, "alone": true, "inSight": "yes"}));
+            assert!(matches!(result, Err(Error::BadParam(_))), "{id}: {result:?}");
+            assert_eq!(s.project.clips, before);
+        }
     }
 
     #[test]
