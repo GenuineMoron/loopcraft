@@ -228,7 +228,7 @@ impl Module {
         let factory = self.factory.take();
         let crashed = self.crashed.load(Ordering::Acquire);
         if crashed != 0 {
-            std::mem::forget((factory, library));
+            let _ = std::mem::ManuallyDrop::new((factory, library));
             return Err(crashed);
         }
         // The factory is released while its code is still there, then the bundle is told it is let
@@ -236,7 +236,7 @@ impl Module {
         // (Left to go as a field, the factory would be released after the library is closed: a call
         // into code no longer there.)
         if let Err(code) = guard::call(move || drop(factory)).and_then(|()| guard::call(|| library.exit())) {
-            std::mem::forget(library);
+            let _ = std::mem::ManuallyDrop::new(library);
             return Err(code);
         }
         // Closing it runs the bundle's own unloading code too.
