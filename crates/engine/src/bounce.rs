@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, fits_track, flag, index, missing, no_history, num, text, tick};
 use crate::jobs::{self, RenderJob, Source};
+use crate::package::{Range, RenderOptions};
 use crate::{Error, PROJECT_EXTENSION, Result, Session, autosave};
 
 pub const COMMANDS: &[Command] = &[
@@ -49,6 +50,14 @@ pub const COMMANDS: &[Command] = &[
         freeze,
     ),
     cmd("playlist.unfreezeTrack", "Unfreeze track", "", "", "track (its original clips sound again in this arrangement)", unfreeze),
+    cmd(
+        "mixer.renderTracks",
+        "Render to audio file",
+        "",
+        "Shift+Alt+R",
+        "inserts? (mixer track indexes; the selected tracks), place? (true puts each file as an audio clip at the song's start on the first empty playlist track, played to the master; default true), background?",
+        render_tracks,
+    ),
     cmd("options.projectInfo", "Project info", "", "", "author?, genre?, comments?", project_info),
     cmd("file.saveAsTemplate", "Save as template…", "File/Save as template…", "", "name", save_template),
     cmd("file.exportData", "Project data files…", "File/Export/Project data files…", "", "path (folder the project's samples are copied into)", export_data),
@@ -100,7 +109,7 @@ fn renders_dir(s: &Session) -> Result<PathBuf> {
 fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result<Value> {
     let pattern = index(p, "pattern", s.pattern)?;
     let name = s.project.patterns.get(pattern).ok_or_else(|| missing("pattern", pattern))?.name.clone();
-    let made = jobs::run(s, p, format!("Render {name}"), Some(id), |s| {
+    let mut made = jobs::run(s, p, format!("Render {name}"), Some(id), |s| {
         let sample_rate = rate(p);
         let tail = num(p, "tail").unwrap_or(2.0).clamp(0.0, 60.0) as f32;
         let seconds = loopcraft_audio::ticks_to_secs(&s.project, s.project.pattern_len(pattern));
@@ -108,7 +117,7 @@ fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result
         let project = (*s.project).clone();
         Ok(RenderJob::audio(Source { project, bank: s.bank(), sample_rate, mode: PlayMode::Pattern(pattern), span: None, tail, seconds }))
     })?;
-    let Some(audio) = made.audio else { return Ok(made.value) };
+    let Some(audio) = made.audio.pop() else { return Ok(made.value) };
     if audio.peak() < 1e-5 {
         return Err(Error::BadParam(format!("pattern '{name}' is silent: there is nothing to render")));
     }
@@ -254,8 +263,8 @@ fn consolidate(s: &mut Session, p: &Value) -> Result<Value> {
     let track = chosen.iter().map(|c| c.track).min().unwrap_or(0);
     let effects = flag(p, "effects")?.unwrap_or(true);
     let label = format!("Consolidate {} clip{}", chosen.len(), if chosen.len() == 1 { "" } else { "s" });
-    let made = bounce(s, p, "playlist.consolidate", label, &chosen, effects)?;
-    let Some(audio) = made.audio else { return Ok(made.value) };
+    let mut made = bounce(s, p, "playlist.consolidate", label, &chosen, effects)?;
+    let Some(audio) = made.audio.pop() else { return Ok(made.value) };
     if audio.peak() < 1e-5 {
         return Err(Error::BadParam("the clips are silent: there is nothing to consolidate".into()));
     }
@@ -306,8 +315,8 @@ fn freeze(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let span = chosen.iter().map(|c| c.start).min().zip(chosen.iter().map(Clip::end).max());
     let span = span.ok_or_else(|| Error::BadParam(format!("track {} has no sounding clips to freeze (or is frozen already)", track + 1)))?;
-    let made = bounce(s, p, "playlist.freezeTrack", format!("Freeze track {}", track + 1), &chosen, true)?;
-    let Some(audio) = made.audio else { return Ok(made.value) };
+    let mut made = bounce(s, p, "playlist.freezeTrack", format!("Freeze track {}", track + 1), &chosen, true)?;
+    let Some(audio) = made.audio.pop() else { return Ok(made.value) };
     if audio.peak() < 1e-5 {
         return Err(Error::BadParam(format!("track {} is silent: there is nothing to freeze", track + 1)));
     }
@@ -361,6 +370,86 @@ fn unfreeze(s: &mut Session, p: &Value) -> Result<Value> {
         crate::commands::remove_channels(s, &ids);
     }
     Ok(json!({"track": track, "restored": restored}))
+}
+
+/// Renders the song through each chosen mixer track's own output (what its file in a Mixer-tracks
+/// stem export holds) to `<track name>.wav` in the recordings folder, never over an earlier file.
+/// With `place` each file becomes an audio clip at the song's start on the first empty playlist
+/// track, at unity level straight to the master: one undo step, which leaves the files.
+fn render_tracks(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut inserts = match p.get("inserts").filter(|v| !v.is_null()) {
+        None => s.inserts(),
+        Some(list) => list
+            .as_array()
+            .and_then(|list| list.iter().map(crate::commands::whole).collect::<Option<Vec<_>>>())
+            .ok_or_else(|| Error::BadParam("'inserts' must be a list of mixer track indexes".into()))?,
+    };
+    inserts.sort_unstable();
+    inserts.dedup();
+    if let Some(&i) = inserts.iter().find(|i| **i >= s.project.mixer.len()) {
+        return Err(missing("mixer track", i));
+    }
+    if inserts.is_empty() {
+        return Err(Error::BadParam("'inserts' names no mixer track to render".into()));
+    }
+    let place = flag(p, "place")?.unwrap_or(true);
+    let names: Vec<String> = inserts.iter().map(|&i| crate::package::insert_name(&s.project, i)).collect();
+    // The tracks the render began with, whatever is selected by the time it is placed.
+    let mut params = p.clone();
+    params["inserts"] = json!(inserts);
+    let made = jobs::run(s, &params, format!("Render {}", names.join(", ")), Some("mixer.renderTracks"), |s| {
+        // As a Mixer-tracks stem export of the song renders, with the tail it leaves.
+        let o = RenderOptions { mode: Range::Song, ..RenderOptions::default() };
+        let seconds = o.seconds(s)?;
+        crate::package::check_length(s, seconds, o.sample_rate)?;
+        let source =
+            Source { project: (*s.project).clone(), bank: s.bank(), sample_rate: o.sample_rate, mode: PlayMode::Song, span: Some(None), tail: o.tail, seconds };
+        Ok(RenderJob::outputs(source, &inserts))
+    })?;
+    if made.audio.is_empty() {
+        return Ok(made.value);
+    }
+    if let Some((name, _)) = names.iter().zip(&made.audio).find(|(_, audio)| audio.peak() < 1e-5) {
+        return Err(Error::BadParam(format!("mixer track '{name}' is silent in the song: there is nothing to render")));
+    }
+    let mut files = Vec::new();
+    match keep_tracks(s, names.iter().zip(made.audio), place, &mut files) {
+        Ok(placed) => Ok(json!({"files": files, "placed": placed})),
+        Err(e) => {
+            // A render that is turned away leaves no file behind.
+            for path in files {
+                let _ = std::fs::remove_file(path);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Writes each named render as a file (its path into `files`) and, with `place`, puts it in the
+/// playlist. Returns where each clip went.
+fn keep_tracks<'a>(
+    s: &mut Session,
+    renders: impl Iterator<Item = (&'a String, loopcraft_dsp::AudioBuffer)>,
+    place: bool,
+    files: &mut Vec<String>,
+) -> Result<Vec<Value>> {
+    let mut placed = Vec::new();
+    for (name, audio) in renders {
+        let stem = safe_name(name);
+        let path = s.keep_wav(&audio, |n| if n == 1 { format!("{stem}.wav") } else { format!("{stem} {n}.wav") })?;
+        files.push(path.clone());
+        if !place {
+            continue;
+        }
+        s.add_sample(&path, audio);
+        // The render has the track's effects and level in it: it plays to the master as it is.
+        let clip = sub(s, "record.import", &json!({"path": path, "tick": 0, "insert": 0}))?;
+        if let Some(channel) = clip["channel"].as_u64().and_then(|i| s.edit().channels.get_mut(i as usize)) {
+            (channel.volume, channel.pan) = (1.0, 0.0);
+        }
+        placed.push(json!({"channel": clip["channel"], "clip": clip["clip"], "track": clip["track"]}));
+    }
+    Ok(placed)
 }
 
 /// Copies every sample the project uses into `path`, for handing the project to someone else
@@ -616,6 +705,73 @@ mod tests {
         assert!(done["frozen"] == 2 && s.project.clips.last().unwrap().len == 768 && s.project.clips[0].frozen_original(), "{done}");
         s.execute("edit.undo", &json!({})).unwrap();
         assert!(*s.project == *before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_mixer_track_renders_to_its_stem_and_lands_on_the_first_empty_track() {
+        let (mut s, dir) = saved_session("render-tracks");
+        for step in [0, 4, 8, 12] {
+            s.execute("channel.step", &json!({"channel": 0, "step": step})).unwrap();
+        }
+        s.execute("channel.set", &json!({"channel": 0, "insert": 3})).unwrap();
+        s.execute("playlist.addClip", &json!({"track": 0, "start": 0})).unwrap();
+        let recordings = dir.join("recordings");
+        let refused = s.execute("mixer.renderTracks", &json!({"inserts": [4]})).unwrap_err().to_string();
+        assert!(refused.contains("silent") && !recordings.exists(), "{refused}");
+        assert!(s.execute("mixer.renderTracks", &json!({"inserts": [99]})).is_err() && s.execute("mixer.renderTracks", &json!({"inserts": 3})).is_err());
+
+        // The stem of the same track, as a Mixer-tracks export writes it.
+        let stems = dir.join("stems");
+        s.execute("file.export", &json!({"path": stems.to_str().unwrap(), "split": "tracks", "mode": "song"})).unwrap();
+        let stem = std::fs::read_dir(&stems).unwrap().flatten().map(|f| f.path()).find(|f| f.file_name().unwrap().to_str().unwrap().starts_with("03 "));
+        let read = |path: &Path| loopcraft_audiofile::decode(std::fs::read(path).unwrap(), Some("wav")).unwrap();
+        let stem = read(&stem.unwrap());
+
+        s.execute("mixer.select", &json!({"insert": 3})).unwrap();
+        let (before, steps) = (s.project.clone(), s.history().0.len());
+        let out = s.execute("mixer.renderTracks", &json!({})).unwrap();
+        let name = safe_name(&crate::package::insert_name(&s.project, 3));
+        let path = out["files"][0].as_str().unwrap().to_string();
+        assert!(out["files"].as_array().unwrap().len() == 1 && path.ends_with(&format!("{name}.wav")), "{out}");
+        assert_eq!(out["placed"], json!([{"channel": 4, "clip": 1, "track": 1}]));
+        let rendered = read(Path::new(&path));
+        let lsb = 1.5 / f32::from(1u16 << 15) / 256.0;
+        let off = rendered.channels.iter().flatten().zip(stem.channels.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(
+            rendered.frames() == stem.frames() && rendered.channels.len() == 2 && off <= lsb,
+            "{} frames against {}, off by {off}",
+            rendered.frames(),
+            stem.frames()
+        );
+        // One clip at the song's start on the first empty track, its channel at unity to the master.
+        let clip = s.project.clips.last().unwrap();
+        let ClipSource::Audio { channel } = clip.source else { panic!("{clip:?}") };
+        let channel = s.project.channels.iter().find(|c| c.id == channel).unwrap();
+        assert!(s.project.clips.len() == 2 && (clip.track, clip.start) == (1, 0), "{clip:?}");
+        assert_eq!((channel.insert, channel.volume, channel.pan), (0, 1.0, 0.0));
+        assert_eq!(s.history().0.len(), steps + 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(*s.project == *before && Path::new(&path).is_file(), "undo takes the clip back and leaves the file");
+
+        // Never over an earlier file; left unplaced, the project stays as it is.
+        let kept = s.execute("mixer.renderTracks", &json!({"inserts": [3, 0, 3], "place": false})).unwrap();
+        let kept_files: Vec<&str> = kept["files"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(kept_files.len() == 2 && kept_files[0].ends_with("Master.wav") && kept_files[1].ends_with(&format!("{name} 2.wav")), "{kept}");
+        assert!(kept["placed"] == json!([]) && *s.project == *before, "{kept}");
+
+        // In the background the tracks it began with are placed when it is done, as one undo step.
+        s.jobs.sliced = true;
+        assert!(s.execute("mixer.renderTracks", &json!({"background": true})).unwrap()["job"].is_u64());
+        s.execute("mixer.select", &json!({"insert": 4})).unwrap();
+        let steps = s.history().0.len();
+        while s.jobs.busy() {
+            s.advance_jobs(1 << 20);
+        }
+        let done = s.jobs.finished.last().unwrap().result.clone().unwrap();
+        assert!(done["files"][0].as_str().unwrap().ends_with(&format!("{name} 3.wav")) && s.project.clips.len() == 2, "{done}");
+        assert_eq!(s.history().0.len(), steps + 1);
+        assert_eq!(std::fs::read_dir(&recordings).unwrap().count(), 4);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

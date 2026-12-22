@@ -1321,7 +1321,7 @@ impl LoopcraftApp {
             return;
         }
         // A bounce asked for by hand renders in the background: the render strip shows it.
-        if matches!(id, "pattern.quickRender" | "pattern.render" | "pattern.renderAndReplace" | "playlist.consolidate") {
+        if matches!(id, "pattern.quickRender" | "pattern.render" | "pattern.renderAndReplace" | "playlist.consolidate" | "mixer.renderTracks") {
             params["background"] = json!(true);
         }
         let dialog = match id {

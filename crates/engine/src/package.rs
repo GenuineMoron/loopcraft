@@ -402,15 +402,17 @@ fn stems(project: &Project, o: &RenderOptions, path: &str) -> Vec<Part> {
         .iter()
         .enumerate()
         .filter(|(i, _)| sounding[*i])
-        .map(|(i, insert)| {
-            let name = match (insert.name.is_empty(), i) {
-                (false, _) => insert.name.clone(),
-                (true, 0) => "Master".into(),
-                (true, _) => format!("Insert {i}"),
-            };
-            Part { file: file(i, &name), insert: Some(i), ..Part::default() }
-        })
+        .map(|(i, _)| Part { file: file(i, &insert_name(project, i)), insert: Some(i), ..Part::default() })
         .collect()
+}
+
+/// What mixer track `i` is called: its name, else `Master` or `Insert <i>`.
+pub(crate) fn insert_name(project: &Project, i: usize) -> String {
+    match project.mixer.get(i) {
+        Some(insert) if !insert.name.is_empty() => insert.name.clone(),
+        _ if i == 0 => "Master".into(),
+        _ => format!("Insert {i}"),
+    }
 }
 
 /// The path of every file a plugin plays: a sampler's sample, a SoundFont, each pad of a kit, a
