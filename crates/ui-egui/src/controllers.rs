@@ -218,6 +218,8 @@ pub(crate) struct Route {
     pub(crate) sent: bool,
     /// Its source has a link, so the wheel and pedal do not also bend or hold notes.
     pub(crate) linked: bool,
+    /// The source is waiting for confirmation, including repeat messages from the same control.
+    pub(crate) detection_only: bool,
 }
 
 impl Routing {
@@ -229,7 +231,7 @@ impl Routing {
     pub(crate) fn route(&mut self, project: &Project, control: &MidiControl) -> Route {
         let source = (control.channel, control.cc);
         if !self.controllers.switches.midi_remote {
-            return Route { sent: false, linked: false };
+            return Route { sent: false, linked: false, detection_only: false };
         }
         let (waiting, detected) = (self.controllers.learning.len(), self.controllers.detected());
         let outcome = self.controllers.learn(project, source);
@@ -241,7 +243,7 @@ impl Routing {
         let learned = waiting != self.controllers.learning.len() || detected != self.controllers.detected();
         self.learned += usize::from(learned);
         let linked = self.links.iter().any(|l| (l.channel, l.cc) == source);
-        Route { sent: learned || (linked && !detection_only), linked }
+        Route { sent: learned || (linked && !detection_only), linked, detection_only }
     }
 }
 
@@ -365,7 +367,7 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
             "options.midiAutoAccept",
             "Auto accept",
             auto_accept,
-            "While on, the first controller you move is linked at once; while off, it is shown here to accept or cancel",
+            "Auto accept. Link the first controller you move immediately. Turn off to confirm each link.",
         ),
     ];
     let width = switches.width() / cells.len() as f32;
@@ -609,7 +611,43 @@ mod tests {
     }
 
     #[test]
+    fn detecting_the_wheel_and_pedal_only_allows_active_bend_and_sustain_to_release() {
+        let feed = Feed::default();
+        let mut app = LoopcraftApp::new(Session::default()).with_midi_input(Box::new(feed.clone()));
+        let play = |app: &mut LoopcraftApp, message| {
+            feed.0.borrow_mut().push(message);
+            app.midi_input();
+        };
+        play(&mut app, [0x90, 60, 100]);
+        play(&mut app, [0xE0, 0, 96]);
+        play(&mut app, [0xB0, 64, 127]);
+        play(&mut app, [0x80, 60, 0]);
+        app.exec("options.midiAutoAccept", json!({"on": false}));
+        app.exec("controller.learn", json!({"target": {"type": "channel-volume", "channel": 1}}));
+        play(&mut app, [0xE1, 0, 64]);
+        play(&mut app, [0xB1, 64, 0]);
+        assert_eq!(app.bent, Some((app.session.channel, 0)));
+        assert_eq!(app.sustained.len(), 1);
+        play(&mut app, [0xE0, 0, 64]);
+        play(&mut app, [0xB0, 64, 0]);
+        assert!(app.bent.is_none() && app.sustained.is_empty() && app.held.is_empty());
+
+        play(&mut app, [0x90, 60, 100]);
+        for cc in [PITCH_BEND, 64] {
+            let message = if cc == PITCH_BEND { [0xE0, 127, 127] } else { [0xB0, 64, 127] };
+            for _ in 0..2 {
+                play(&mut app, message);
+                assert_eq!(app.session.controllers.detected().map(|l| l.cc), Some(cc));
+                assert!(app.bent.is_none() && app.pedal.is_empty());
+            }
+        }
+        play(&mut app, [0x80, 60, 0]);
+        assert!(app.held.is_empty() && app.session.project.controllers.is_empty());
+    }
+
+    #[test]
     fn with_auto_accept_off_the_remote_control_window_shows_the_detected_controller_to_accept() {
+        use egui::accesskit::{Role, Toggled};
         use egui_kittest::kittest::{NodeT, Queryable};
 
         let feed = Feed::default();
@@ -638,6 +676,8 @@ mod tests {
         let app = rig.app();
         assert!(app.session.view.remote_control && app.notice.starts_with("CC 10 (ch 1) detected for Kick volume"), "{}", app.notice);
         assert!(rig.has("remote.accept") && rig.has("remote.cancel"));
+        let auto_accept = |rig: &crate::rig::Rig| rig.h.get_by_role_and_label(Role::Switch, "Auto accept").accesskit_node().toggled();
+        assert_eq!(auto_accept(&rig), Some(Toggled::False));
 
         // Accept makes the link; with auto accept back on, the next parameter links at once.
         rig.click("remote.accept");
@@ -645,6 +685,7 @@ mod tests {
         assert!(!rig.has("remote.accept"));
         rig.click("remote.autoAccept");
         assert!(rig.app().session.controllers.switches.auto_accept);
+        assert_eq!(auto_accept(&rig), Some(Toggled::True));
         rig.run("controller.learn", json!({"target": {"type": "tempo"}}));
         feed.0.borrow_mut().push([0xB0, 11, 0]);
         rig.frames(3);

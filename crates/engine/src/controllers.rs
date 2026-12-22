@@ -261,6 +261,9 @@ impl Controllers {
         if self.learning.is_empty() {
             // What was detected was for a parameter that no longer waits.
             self.detected = None;
+            if !self.switches.auto_accept {
+                self.learned = None;
+            }
         }
         if !self.learning.contains(&target) && self.learning.len() < MAX_LINKS {
             self.learning.push_back(target);
@@ -802,6 +805,29 @@ mod tests {
         assert_eq!((&s.project.controllers, s.history().0.len()), (&links, steps));
         run(&mut s, "controller.unlink", json!({"link": 1.0}));
         assert_eq!(s.project.controllers, links[..1]);
+    }
+
+    #[test]
+    fn a_new_manual_multilink_queue_can_detect_the_last_accepted_controller() {
+        let mut s = Session::default();
+        run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        run(&mut s, "options.multilink", json!({"on": true}));
+        run(&mut s, "channel.set", json!({"channel": 0, "volume": 0.4}));
+        let turn = |s: &mut Session| run(s, "controller.input", json!({"cc": 7, "value": 1.0}));
+        turn(&mut s);
+        run(&mut s, "controller.learn", json!({"accept": true}));
+        let links = s.project.controllers.clone();
+        run(&mut s, "channel.set", json!({"channel": 1, "volume": 0.3}));
+        run(&mut s, "transport.tempo", json!({"bpm": 90}));
+        turn(&mut s);
+        assert_eq!(s.project.controllers, links);
+        assert_eq!(s.project.channels[0].volume, 0.4);
+        assert_eq!(s.controllers.detected(), Some(ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 2 } }));
+        run(&mut s, "controller.learn", json!({"accept": true}));
+        turn(&mut s);
+        assert_eq!(s.project.channels[1].volume, 1.0);
+        assert_eq!(s.controllers.learning, [Target::Tempo]);
+        assert!(s.controllers.detected().is_none());
     }
 
     #[test]

@@ -2049,6 +2049,17 @@ impl LoopcraftApp {
                             None => moved.push((control, routing.learned)),
                         }
                     }
+                    if route.detection_only {
+                        // A detected control may release a bend or sustain it already owns.
+                        if control.pedal() == Some(false) && self.pedal.contains(&control.channel) {
+                            self.pedal(control.channel, false);
+                        }
+                        let active_wheel = bend.map(|(_, wheel)| wheel).or(self.bent.map(|(_, wheel)| wheel));
+                        if control.bend() == Some(0.0) && active_wheel == Some(control.channel) {
+                            bend = Some((0.0, control.channel));
+                        }
+                        continue;
+                    }
                     match (route.linked, control.pedal()) {
                         (false, Some(down)) => self.pedal(control.channel, down),
                         (false, None) => bend = control.bend().map(|amount| (amount, control.channel)).or(bend),
