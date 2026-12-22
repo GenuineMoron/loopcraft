@@ -382,7 +382,7 @@ without `--bridge`) has no window and is not affected.
   `performance.allocations`. `ui.widgets` gives their places and their values, the hint bar says
   what each measures.
 - `ui.widgets` gives each control's `value` where it has one: what a screen reader is told of it,
-  in its own units (`"Position: 5:01:00"` on `transport.position`, `"+3.2 dB"` on a fader or a
+  in its own units (`"Position in bars: 5:01:00"` on `transport.position`, `"+3.2 dB"` on a fader or a
   mixer peak read-out, `"Voices: 3"` on `performance.voices`, a knob's setting). Nothing is spent
   on that until it is asked for: the answer comes after the frame that follows the request, which
   notes the values as it lays the controls out.
@@ -480,7 +480,7 @@ project's clip in the same place is not starred), and starring it is an edit tha
 
 ## Automation ids
 
-`ui_widgets` lists what is on screen. The patterns: `transport.play`, `transport.tempo`, `transport.position` (a read-out: a screen reader is told `Position: bar:step:tick`),
+`ui_widgets` lists what is on screen. The patterns: `transport.play`, `transport.tempo`, `transport.position` (the song position: a screen reader is told `Position in bars: bar:step:tick`, or `Position in time: minutes:seconds:centiseconds` once a click or its right-click menu `transport.position.menu` switches it; the choice is the `position_in_time` preference),
 `view.mixer`, `snap`, `pattern.picker` (its rows are `pattern.picker.<n>`), `rack.<channel>.step<n>`, `rack.<channel>.volume`,
 `rack.<channel>.name`, `playlist.grid`, `playlist.clip<n>`, `playlist.track<n>.mute`, `playlist.track<n>.arm`, `playlist.track<n>.more` (the
 track's menu key; it and the arm light only on a track 40 points tall or more), `playlist.group<id>.fold`, `.mute` and `.name` (a

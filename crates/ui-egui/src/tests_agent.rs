@@ -1897,3 +1897,58 @@ fn only_a_copy_that_took_something_leaves_text_on_the_clipboard() {
     assert!(marked(&mut rig, "edit.copy"), "Edit ▸ Copy took a note");
     assert!(!rig.app().copied, "the frame put the text there and is done");
 }
+
+#[test]
+fn the_song_position_switches_to_real_time_follows_tempo_automation_and_is_remembered() {
+    let shown = |rig: &mut Rig| {
+        let listed = rig.send("ui.widgets", json!({}));
+        listed.as_array().unwrap().iter().find(|w| w["id"] == "transport.position").and_then(|w| w["value"].as_str()).map(str::to_string)
+    };
+    // At 120 BPM in 4/4, in a song, with the playhead at bar 3.
+    let start = || {
+        let mut session = bare();
+        session.execute("transport.mode", &json!({"mode": "song"})).unwrap();
+        session.execute("transport.tempo", &json!({"bpm": 120})).unwrap();
+        session.execute("transport.seek", &json!({"tick": 768})).unwrap();
+        rig(session)
+    };
+    let mut first = start();
+    assert_eq!(shown(&mut first).as_deref(), Some("Position in bars: 3:01:00"));
+
+    // A click switches to real time, and the choice is a preference.
+    first.click("transport.position");
+    assert_eq!(shown(&mut first).as_deref(), Some("Position in time: 0:04:00"));
+    assert!(loopcraft_engine::prefs::stored().position_in_time);
+
+    // A new start of the app finds it on disk.
+    loopcraft_engine::prefs::reload();
+    let mut rig = start();
+    assert_eq!(shown(&mut rig).as_deref(), Some("Position in time: 0:04:00"));
+
+    // Tempo automation that speeds up after bar 2: the readout counts as the hint bar does.
+    rig.run("automation.add", json!({"target": {"type": "tempo"}, "place": true, "points": [[0, 0.2], [384, 0.2], [385, 0.8]]}));
+    rig.run("transport.seek", json!({"tick": 768}));
+    let secs = rig.app().session.secs_at(768.0);
+    assert!((secs - 4.0).abs() > 0.05, "the automation is in force: {secs}");
+    assert_eq!(shown(&mut rig), Some(format!("Position in time: {}", crate::clock_time(secs))));
+
+    // In a pattern it counts from the pattern's start at the project's tempo.
+    rig.run("transport.mode", json!({"mode": "pattern"}));
+    rig.run("transport.seek", json!({"tick": 384}));
+    let secs = rig.app().session.secs_at(384.0);
+    assert_eq!(shown(&mut rig), Some(format!("Position in time: {}", crate::clock_time(secs))));
+
+    // The right-click menu chooses either way.
+    let at = rig.rect("transport.position").center();
+    rig.pick(at, "transport.position.menu", "barsStepsTicks");
+    assert_eq!(shown(&mut rig).as_deref(), Some("Position in bars: 2:01:00"));
+    assert!(!loopcraft_engine::prefs::stored().position_in_time);
+}
+
+#[test]
+fn real_time_reads_as_minutes_seconds_and_centiseconds() {
+    assert_eq!(
+        [0.0, 4.0, 3.999_999_999, 65.437, 600.0, f64::NAN, -1.0].map(crate::clock_time),
+        ["0:00:00", "0:04:00", "0:04:00", "1:05:43", "10:00:00", "0:00:00", "0:00:00"]
+    );
+}
