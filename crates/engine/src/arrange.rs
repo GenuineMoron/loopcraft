@@ -129,7 +129,14 @@ pub const COMMANDS: &[Command] = &[
         "clips (indexes; the copies land the time selection's length later, else just after the group's span)",
         duplicate_clips,
     ),
-    cmd("playlist.muteClips", "Mute clips", "", "", "clips (indexes), muted? (toggles when omitted)", mute_clips),
+    cmd(
+        "playlist.muteClips",
+        "Mute clips",
+        "",
+        "",
+        "clips (indexes), muted? (toggles when omitted), alone? (only these, not the rest of their clip groups)",
+        mute_clips,
+    ),
     cmd(
         "playlist.makeUnique",
         "Make clip unique",
@@ -921,7 +928,7 @@ fn duplicate_clips(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Mutes or unmutes a group of clips; with no `muted`, unmutes when all are muted, else mutes.
 fn mute_clips(s: &mut Session, p: &Value) -> Result<Value> {
-    let list = clip_list(s, p)?;
+    let list = clips_for_edit(s, p, flag(p, "alone")?.unwrap_or(false))?;
     let all = list.iter().all(|i| s.project.clips.get(*i).is_some_and(|c| c.muted));
     let muted = flag(p, "muted")?.unwrap_or(!all);
     let clips = &mut s.edit().clips;

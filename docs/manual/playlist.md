@@ -229,6 +229,7 @@ only its name and mute light; arm it for recording from its menu.
 |---|---|
 | Rename…, Color… | |
 | Mute, Solo | Solo mutes every other track; again brings them back. The light beside the name does the same: click to mute, right-click to solo |
+| Mute all clips, Unmute all clips | Mutes or unmutes every clip on the track, as the Mute tool does, in one step to undo. Only this track's clips change, not the rest of their clip groups; the track's mute switch stays as it is, and so do the originals hidden behind a frozen clip (Unfreeze still brings them back as they were). Use it to bring back clips a consolidate muted. Greyed out on a track with no clips |
 | Arm for recording | Audio takes land on it, as the record-arm light does |
 | Lock to content | The track then takes only clips of what it already holds; a padlock shows on it |
 | Freeze to audio / Unfreeze | Plays the track's clips as one rendered audio clip, and brings them back: see below |
