@@ -918,6 +918,8 @@ impl LoopcraftApp {
     /// Installs the app's fonts and active theme on `ctx` before the first pass so the first
     /// rendered frame draws the workspace immediately instead of presenting a blank frame.
     pub fn with_context(mut self, ctx: &egui::Context) -> Self {
+        let wake = ctx.clone();
+        self.session.set_hosts_ready_waker(move || wake.request_repaint());
         theme::install_fonts(ctx);
         theme::set(self.session.view.theme);
         theme::install(ctx);
