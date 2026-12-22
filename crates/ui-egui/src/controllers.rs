@@ -688,17 +688,22 @@ mod tests {
 
     /// MIDI outputs "A" and "B" that keep what each is sent. With the clock on, a clock tick falls
     /// due during every send and goes where the host's sync sends it: the open port.
-    #[derive(Default)]
     struct Ports {
         open: String,
-        clocking: bool,
+        master: Master,
+        now: f64,
         sent: Rc<RefCell<Vec<Delivery>>>,
     }
 
     impl Ports {
-        fn tick(&self) {
-            if self.clocking {
-                self.sent.borrow_mut().push((self.open.clone(), vec![CLOCK]));
+        fn new() -> Self {
+            Self { open: String::new(), master: Master::new(PPQ), now: 0.0, sent: Rc::default() }
+        }
+
+        fn advance_to_deadline(&mut self) {
+            if let Some(next) = self.master.next_due() {
+                self.now = next;
+                self.master.due(next, &mut |message| self.sent.borrow_mut().push((self.open.clone(), message.to_vec())));
             }
         }
     }
@@ -714,24 +719,26 @@ mod tests {
         }
 
         fn send(&mut self, message: &[u8]) {
-            self.tick();
+            self.advance_to_deadline();
             self.sent.borrow_mut().push((self.open.clone(), message.to_vec()));
         }
 
         fn send_to(&mut self, port: &str, messages: &[Vec<u8>]) -> Result<(), String> {
-            self.tick();
+            self.advance_to_deadline();
             self.sent.borrow_mut().extend(messages.iter().map(|message| (port.to_owned(), message.clone())));
             Ok(())
         }
 
         fn cue(&mut self, cue: Cue) {
-            self.clocking = cue.clock;
+            let mut out = |message: &[u8]| self.sent.borrow_mut().push((self.open.clone(), message.to_vec()));
+            self.master.cue(cue, self.now, &mut out);
+            self.master.due(self.now, &mut out);
         }
     }
 
     #[test]
     fn scripted_program_changes_reach_the_requested_ports_in_order_only_on_success() {
-        let ports = Ports::default();
+        let ports = Ports::new();
         let sent = ports.sent.clone();
         let mut rig = crate::rig::Rig::hosted(Session::default(), 1.0 / 60.0, move |app| app.with_midi_output(Box::new(ports)));
         rig.run("options.set", json!({"midi_output_port": "A"}));
@@ -775,12 +782,13 @@ midi.programChange {"program":21}"#;
 
     #[test]
     fn a_patch_sent_to_another_port_leaves_the_clock_on_the_playback_port() {
-        let ports = Ports::default();
+        let ports = Ports::new();
         let sent = ports.sent.clone();
         let mut rig = crate::rig::Rig::hosted(Session::default(), 1.0 / 60.0, move |app| app.with_midi_output(Box::new(ports)));
         rig.run("options.set", json!({"midi_output_port": "A"}));
-        rig.run("options.midiSync", json!({}));
-        rig.frames(1);
+        rig.run("options.midiSync", json!({"on": true}));
+        rig.run("transport.play", json!({}));
+        assert!(sent.borrow().contains(&("A".into(), vec![START])));
         sent.borrow_mut().clear();
         let script = "options.set {\"midi_output_port\":\"B\"}\nmidi.programChange {\"program\":19}\noptions.set {\"midi_output_port\":\"A\"}";
         rig.run("script.run", json!({"text": script}));

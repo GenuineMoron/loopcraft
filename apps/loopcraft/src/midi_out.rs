@@ -70,6 +70,13 @@ fn sync(port: &Port, cues: &Receiver<(Cue, Instant)>, epoch: Instant) {
     }
 }
 
+fn send_patch(name: &str, messages: &[Vec<u8>], mut send: impl FnMut(&[u8]) -> Result<(), midir::SendError>) -> Result<(), String> {
+    for message in messages {
+        send(message).map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(())
+}
+
 impl MidiOutputHost for MidirOut {
     fn ports(&self) -> Vec<String> {
         client().map(|c| c.ports().iter().filter_map(|port| c.port_name(port).ok()).collect()).unwrap_or_default()
@@ -96,10 +103,7 @@ impl MidiOutputHost for MidirOut {
         let Some(port) = client.ports().into_iter().find(|port| client.port_name(port).is_ok_and(|n| n == name)) else { return Ok(()) };
         // A connection of its own, closed when dropped: the sync thread keeps the playback port.
         let mut out = client.connect(&port, "loopcraft-out").map_err(|e| format!("{name}: {e}"))?;
-        for message in messages {
-            let _ = out.send(message);
-        }
-        Ok(())
+        send_patch(name, messages, |message| out.send(message))
     }
 
     fn cue(&mut self, cue: Cue) {
@@ -109,5 +113,23 @@ impl MidiOutputHost for MidirOut {
             let _ = tx.send((cue, Instant::now()));
         }
         self.syncing = syncing;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_bank_select_stops_the_patch_and_names_the_port() {
+        let patch = [vec![0xB0, 0, 4], vec![0xB0, 32, 3], vec![0xC0, 19]];
+        let mut attempted = Vec::new();
+        let error = send_patch("Synth B", &patch, |message| {
+            attempted.push(message.to_vec());
+            if message == patch[1] { Err(midir::SendError::Other("disconnected")) } else { Ok(()) }
+        })
+        .unwrap_err();
+        assert_eq!(attempted, patch[..2]);
+        assert!(error.contains("Synth B") && error.contains("disconnected"), "{error}");
     }
 }

@@ -223,7 +223,7 @@ forgets them.
 ## MIDI out and sync
 
 **Options ▸ MIDI settings** also picks an output port. **Options ▸ Enable MIDI output** sends the
-notes there, and **Options ▸ Enable MIDI master sync** sends clock, start, continue, stop and the
+notes there once per UI frame, and **Options ▸ Enable MIDI master sync** sends clock, start, continue, stop and the
 song position whenever you move the playhead. **Options ▸ Send MIDI time code** sends MIDI time
 code (25 frames a second unless `options.midiTimecode` is given 24 or 30), with a full frame on
 every locate. Both are timed on a thread of their own, so the clock leaves evenly spaced.
@@ -235,7 +235,8 @@ the bank select first when it is set. Programs are counted from 1 there, as inst
 them. Scripts send the same with `midi.programChange` (`program` 0–127, `channel?` 0–15, `msb?`
 and `lsb?` 0–127), whether or not Enable MIDI output is on. Each change goes to the port selected
 when the command ran, in script order; one for another port goes there beside the selected port,
-which keeps its notes and sync. A failed script discards its pending changes. To send to
+which keeps its notes and sync. If a send to the other port fails, the status names the port
+and the rest of that patch is skipped. A failed script discards its pending changes. To send to
 hardware from MCP, start the desktop app with `--control <port>` and connect with
 `loopcraft-cli mcp --bridge <port>`. A headless session warns and queues nothing. The command
 warns if no port is selected or the host has yet to confirm that port opened. If you unplug a
