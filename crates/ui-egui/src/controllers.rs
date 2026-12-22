@@ -11,7 +11,7 @@ use loopcraft_engine::controllers::{Controllers, GlobalLink, Switches, linked, r
 use loopcraft_engine::pianoroll::InputSource;
 use loopcraft_engine::prefs;
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
-use loopcraft_project::{ClipSource, ControllerLink, Project, ROOT_KEY};
+use loopcraft_project::{ClipSource, ControllerLink, Mapping, Project, ROOT_KEY};
 use serde_json::json;
 
 use crate::midi::MidiControl;
@@ -20,7 +20,7 @@ use crate::widgets::{self, LINE};
 use crate::{LoopcraftApp, piano};
 
 const PAD: f32 = 12.0;
-const REMOTE: egui::Vec2 = vec2(460.0, 270.0);
+const REMOTE: egui::Vec2 = vec2(580.0, 270.0);
 /// The touch controller: a 4×4 grid of pads beside two octaves of keys, both from C5 up.
 const PAD_SIZE: f32 = 44.0;
 const GAP: f32 = 6.0;
@@ -275,9 +275,9 @@ fn announce(app: &mut LoopcraftApp) {
         app.notice = format!("Move a knob or slider on your controller to link it to {}{every}", target_name(session, &next.target));
     } else if waiting < before
         && let Some((channel, cc)) = session.controllers.learned()
-        && let Some(target) = linked(&session.project, (channel, cc))
+        && let Some(link) = linked(&session.project, (channel, cc))
     {
-        app.notice = format!("{} now moves {}", source_name(&ControllerLink { channel, cc, target: target.clone() }), target_name(session, &target));
+        app.notice = format!("{} now moves {}", source_name(&link), target_name(session, &link.target));
     }
 }
 
@@ -359,11 +359,12 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     let session = &app.session;
-    let row = |link: &ControllerLink| (source_name(link), target_name(session, &link.target));
-    let links: Vec<(String, String)> = session.project.controllers.iter().map(row).collect();
-    let global: Vec<(String, String)> = prefs::global_links()
+    // Each link with what its target is called.
+    let row = |link: &ControllerLink| (link.clone(), target_name(session, &link.target));
+    let links: Vec<(ControllerLink, String)> = session.project.controllers.iter().map(row).collect();
+    let global: Vec<(ControllerLink, String)> = prefs::global_links()
         .iter()
-        .map(|l| (source_name(&l.link), l.target(&session.project).map_or_else(|| "(gone)".into(), |target| target_name(session, target))))
+        .map(|l| (l.link.clone(), l.target(&session.project).map_or_else(|| "(gone)".into(), |target| target_name(session, target))))
         .collect();
     let count = links.len() + global.len();
     let waiting = session.controllers.learning.len();
@@ -382,20 +383,29 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     // The project's links, then a heading and the global ones (`remote.global.<n>`).
     let heading = usize::from(!global.is_empty());
+    let mappings = Mapping::ALL.map(Mapping::label);
     widgets::list(app, ui, "remote.list", list, links.len() + heading + global.len(), |app, ui, n, line| {
         let (is_global, k) = match n.checked_sub(links.len()) {
             None => (false, n),
             Some(0) => return widgets::label(ui.painter(), line.shrink2(vec2(4.0, 0.0)), "Global: in every project", 11.0, t::TEXT_DIM()),
             Some(k) => (true, k - 1),
         };
-        let Some((source, target)) = (if is_global { global.get(k) } else { links.get(k) }) else { return };
+        let Some((link, target)) = (if is_global { global.get(k) } else { links.get(k) }) else { return };
         let id = if is_global { format!("remote.global.{k}") } else { format!("remote.{k}") };
         let (text, buttons) = line.split_left_right_at_x(line.right() - 128.0);
         let (regroup, remove) = buttons.split_left_right_at_fraction(0.5);
+        let (text, shape) = text.split_left_right_at_x(text.right() - 128.0);
         let (from, to) = text.shrink2(vec2(4.0, 0.0)).split_left_right_at_fraction(0.4);
         app.register(&id, text);
-        widgets::label(ui.painter(), from, source, 12.0, t::TEXT_DIM());
+        widgets::label(ui.painter(), from, &source_name(link), 12.0, t::TEXT_DIM());
         widgets::label(ui.painter(), to, target, 12.0, t::TEXT());
+        let current = Mapping::ALL.iter().position(|m| *m == link.mapping);
+        let hint = "How the controller moves the parameter";
+        let picker = format!("{}.{}.{}.{:?}.mapping", if is_global { "remote.global" } else { "remote" }, link.channel, link.cc, link.target);
+        let picked = widgets::dropdown(app, ui, &picker, shape.shrink2(vec2(4.0, 2.0)), link.mapping.label(), &mappings, current, hint);
+        if let Some(mapping) = picked.and_then(|m| Mapping::ALL.get(m)).filter(|m| **m != link.mapping) {
+            app.exec("controller.set", json!({"link": k, "mapping": mapping, "global": is_global}));
+        }
         let (caption, hint) = if is_global { ("Project", "Make this link this project's own") } else { ("Global", "Make this link work in every project") };
         if widgets::text_button(app, ui, &format!("{id}.global"), regroup.shrink2(vec2(2.0, 2.0)), caption, false, hint) {
             app.exec("controller.global", json!({"link": k, "global": !is_global}));
@@ -476,7 +486,7 @@ mod tests {
     use std::rc::Rc;
 
     use loopcraft_engine::Session;
-    use loopcraft_project::{ControllerLink, PITCH_BEND, PPQ, Target};
+    use loopcraft_project::{ControllerLink, Mapping, PITCH_BEND, PPQ, Target};
     use serde_json::Value;
 
     use loopcraft_midi::sync::{CLOCK, CONTINUE, Master, START, STOP};
@@ -571,7 +581,10 @@ mod tests {
         assert!(app.notice.contains("link it to Kick volume") && app.status.is_empty(), "a notice, not an error: {}", app.notice);
         let revision = app.session.revision;
         turn(&mut app, &[[0xB0, 7, 10], [0xB0, 7, 64], [0xB0, 7, 127]]);
-        assert_eq!(app.session.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 } }]);
+        assert_eq!(
+            app.session.project.controllers,
+            [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 }, mapping: Mapping::Default }]
+        );
         assert_eq!((volume(&app), app.session.revision), (1.0, revision + 1), "one command for the frame's sweep");
         announce(&mut app);
         assert_eq!(app.notice, "CC 7 (ch 1) now moves Kick volume");
@@ -582,7 +595,7 @@ mod tests {
         // The pitch wheel and other MIDI channels are controllers of their own.
         app.exec("controller.learn", json!({"target": {"type": "tempo"}}));
         turn(&mut app, &[[0xE2, 0x7F, 0x7F]]);
-        assert_eq!(app.session.project.controllers[1], ControllerLink { channel: 2, cc: PITCH_BEND, target: Target::Tempo });
+        assert_eq!(app.session.project.controllers[1], ControllerLink { channel: 2, cc: PITCH_BEND, target: Target::Tempo, mapping: Mapping::Default });
         assert_eq!(app.session.project.tempo, loopcraft_project::TEMPO_RANGE.1);
         turn(&mut app, &[[0xB1, 7, 127]]);
         assert_eq!(volume(&app), 0.0, "controller 7 on another MIDI channel is not the linked one");
@@ -895,8 +908,8 @@ midi.programChange {"program":21}"#;
         assert_eq!(notes.iter().map(|n| n.0).collect::<Vec<_>>(), [ROOT_KEY + 2, ROOT_KEY + 1]);
         assert!(notes[0].1 > 0.95 && notes[1].1 < SOFTEST + 0.05, "{notes:?}");
 
-        // The Remote control window lists the link, moves it to the global links in a section of
-        // their own and back, and removes it.
+        // The Remote control window lists the link, shapes it, moves it to the global links in a
+        // section of their own and back, and removes it.
         assert!(place(&h, "remote.0").width() > 0.0);
         // A click is whole within one frame: the harness's frames are long, and a slow press is no click.
         let click = |h: &mut egui_kittest::Harness<'_, LoopcraftApp>, id: &str| {
@@ -907,11 +920,20 @@ midi.programChange {"program":21}"#;
             }
             h.run_steps(3);
         };
+        click(&mut h, "remote.0.1.Tempo.mapping");
+        click(&mut h, "remote.0.1.Tempo.mapping.1");
+        assert_eq!(h.state().session.project.controllers[0].mapping, Mapping::Inverted);
+        // Made global and back, a link keeps its mapping, and a global link's mapping is picked in its own row.
         click(&mut h, "remote.0.global");
-        assert!(h.state().session.project.controllers.is_empty() && prefs::global_links().len() == 1);
+        assert!(h.state().session.project.controllers.is_empty());
+        assert_eq!(prefs::global_links().iter().map(|l| l.link.mapping).collect::<Vec<_>>(), [Mapping::Inverted]);
         assert!(place(&h, "remote.global.0").width() > 0.0);
+        click(&mut h, "remote.global.0.1.Tempo.mapping");
+        click(&mut h, "remote.global.0.1.Tempo.mapping.2");
+        assert_eq!(prefs::global_links()[0].link.mapping, Mapping::Log);
         click(&mut h, "remote.global.0.global");
-        assert!(h.state().session.project.controllers.len() == 1 && prefs::global_links().is_empty());
+        assert!(prefs::global_links().is_empty());
+        assert_eq!(h.state().session.project.controllers.iter().map(|l| l.mapping).collect::<Vec<_>>(), [Mapping::Log]);
         click(&mut h, "remote.0.remove");
         assert!(h.state().session.project.controllers.is_empty());
     }
@@ -930,7 +952,10 @@ midi.programChange {"program":21}"#;
         turn(&mut app, &[[0x90, 60, 100], [0xE0, 0x7F, 0x7F]]);
         assert_eq!(
             prefs::global_links(),
-            [GlobalLink::new(&app.session.project, ControllerLink { channel: 0, cc: PITCH_BEND, target: Target::ChannelPan { channel: 1 } })]
+            [GlobalLink::new(
+                &app.session.project,
+                ControllerLink { channel: 0, cc: PITCH_BEND, target: Target::ChannelPan { channel: 1 }, mapping: Mapping::Default }
+            )]
         );
         assert!(app.session.project.controllers.is_empty() && app.bent.is_none(), "taken by the link, the wheel bends nothing");
         announce(&mut app);
@@ -941,5 +966,22 @@ midi.programChange {"program":21}"#;
         app.exec("options.midiRemote", json!({"on": true}));
         turn(&mut app, &[[0xE0, 0, 0]]);
         assert!(app.session.project.channels[0].pan < 0.0 && app.bent.is_none());
+    }
+
+    #[test]
+    fn relearning_a_source_closes_its_mapping_picker() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("view.remoteControl", json!({}));
+        for (cc, channel) in [(7, 1), (8, 2)] {
+            rig.run("controller.link", json!({"cc": cc, "target": {"type": "channel-volume", "channel": channel}}));
+        }
+        rig.run("controller.learn", json!({"target": {"type": "tempo"}}));
+        rig.click("remote.0.7.ChannelVolume { channel: 1 }.mapping");
+        assert!(rig.has("remote.0.7.ChannelVolume { channel: 1 }.mapping.1"));
+        rig.run("controller.input", json!({"cc": 7, "value": 0.25}));
+        assert!(!rig.app().last_widgets.iter().any(|(id, _)| id.ends_with(".mapping.1")));
+        let links = &rig.app().session.project.controllers;
+        assert_eq!((links[0].cc, links[0].mapping), (8, Mapping::Default));
+        assert_eq!((links[1].cc, &links[1].target), (7, &Target::Tempo));
     }
 }

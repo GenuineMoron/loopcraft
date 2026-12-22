@@ -140,7 +140,16 @@ the parameter had none. The whole pass is one undo step.
 Right-click a control and choose **Link to controller…**, then move a knob or slider on your MIDI
 controller. From then on that controller moves the parameter. The hint bar says what is waiting.
 
-**View ▸ Remote control** lists the links and removes them.
+**View ▸ Remote control** lists the links and removes them. The drop-down on each link sets how
+the controller moves its parameter:
+
+- **Default**: one to one.
+- **Inverted**: the other way round.
+- **Log scale** / **Inverted log scale**: more sensitive at the low end / the high end.
+- **Switch**: the bottom of the range until the controller passes halfway, then the top.
+- **First half** / **Last half**: the controller sweeps the lower / upper half of the range.
+
+Changing it is an undo step.
 
 ![The Remote control window listing one link: controller 7 on channel 1 moves the Hats track's volume](images/remote-control.png)
 
@@ -160,7 +169,9 @@ Moves recorded as automation belong to the pass's single undo step.
 A global link works in every project and is kept with your preferences, so it survives
 **File ▸ New**, opening another project and restarting LoopCraft. In **View ▸ Remote control**,
 **Global** on a row makes that link global; global links are listed in a section of their own,
-where **Project** makes one this project's own again.
+where **Project** makes one this project's own again. A link keeps its mapping as it moves between
+the lists; the mapping of a global link is saved with your preferences at once and is not an undo
+step.
 
 Undo and Redo affect only the project side of a conversion. If you choose **Project** and then
 undo, the link disappears from both lists. Redo restores the project link. Choose **Global** on

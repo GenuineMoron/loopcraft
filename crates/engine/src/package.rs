@@ -402,15 +402,17 @@ fn stems(project: &Project, o: &RenderOptions, path: &str) -> Vec<Part> {
         .iter()
         .enumerate()
         .filter(|(i, _)| sounding[*i])
-        .map(|(i, insert)| {
-            let name = match (insert.name.is_empty(), i) {
-                (false, _) => insert.name.clone(),
-                (true, 0) => "Master".into(),
-                (true, _) => format!("Insert {i}"),
-            };
-            Part { file: file(i, &name), insert: Some(i), ..Part::default() }
-        })
+        .map(|(i, _)| Part { file: file(i, &insert_name(project, i)), insert: Some(i), ..Part::default() })
         .collect()
+}
+
+/// What mixer track `i` is called: its name, else `Master` or `Insert <i>`.
+pub(crate) fn insert_name(project: &Project, i: usize) -> String {
+    match project.mixer.get(i) {
+        Some(insert) if !insert.name.is_empty() => insert.name.clone(),
+        _ if i == 0 => "Master".into(),
+        _ => format!("Insert {i}"),
+    }
 }
 
 /// The path of every file a plugin plays: a sampler's sample, a SoundFont, each pad of a kit, a
@@ -1025,6 +1027,23 @@ mod tests {
     /// The reason a plugin did not load ends the warning, whatever loader the tests have set.
     fn says_why(warning: &str) -> bool {
         warning.ends_with(" installed plugins)") || warning.ends_with("no plugin Surge XT)") || warning.ends_with("no plugin Big Verb)")
+    }
+
+    #[test]
+    fn mixer_track_render_reports_a_bypassed_effect_after_placement() {
+        let (mut s, dir) = demo();
+        s.path = Some(dir.join("song.loopproj").to_string_lossy().into_owned());
+        reverb(&mut s, 902, true);
+        s.jobs.sliced = true;
+        run(&mut s, "mixer.renderTracks", json!({"inserts": [1], "background": true}));
+        while s.jobs.busy() {
+            s.advance_jobs(1 << 20);
+        }
+        let result = s.jobs.finished.last().unwrap().result.as_ref().unwrap();
+        assert_eq!(result["placed"].as_array().unwrap().len(), 1);
+        let warning = result["warnings"][0].as_str().unwrap();
+        assert!(warning.contains("Big Verb") && warning.contains("passes through") && says_why(warning), "{warning}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -282,7 +282,7 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, i: usize, rect: Rect, m: &Metrics)
         &id("select"),
         head,
         Sense::click(),
-        "Mixer track: click to select and see its effects, Ctrl+click or Shift+click to select several and move their faders together, double-click to rename, right-click to move, copy, save or delete it",
+        "Mixer track: click to select and see its effects, Ctrl+click or Shift+click to select several and move their faders together, double-click to rename, right-click to move, copy, save, render or delete it",
     );
     app.focus.cell(ui, head_resp.id, cell(i, 0));
     widgets::access(app, ui, head_resp.id, |node| {
@@ -513,7 +513,11 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
         });
         widgets::submenu(app, ui, &format!("{menu}.width"), "Stereo width", &entry);
         ui.separator();
+        // The tracks selected together when this is one of them, as the shortcut renders.
+        let selected = app.session.inserts();
+        let render = if selected.contains(&i) { selected } else { vec![i] };
         for (label, command, params, enabled) in [
+            ("Render to audio file", "mixer.renderTracks", json!({"inserts": render, "background": true}), true),
             ("Move left", "mixer.moveInsert", json!({"insert": i, "to": i.saturating_sub(1)}), i > 1),
             ("Move right", "mixer.moveInsert", json!({"insert": i, "to": i + 1}), i > 0 && i < last),
             ("Solo with its routing", "mixer.soloRouted", json!({"insert": i}), i > 0),
@@ -527,6 +531,14 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
                 picked = Some((command, params));
             }
         }
+        let entry = widgets::sub_menu(ui, "Trim unused tracks", |ui| {
+            for (item, label, with_effects) in [("unlinked", "Remove empty unused tracks", false), ("nonEmpty", "Remove all unused tracks", true)] {
+                if widgets::menu_item(app, ui, &menu, item, label, true) {
+                    picked = Some(("mixer.trimUnused", json!({"with_effects": with_effects})));
+                }
+            }
+        });
+        widgets::submenu(app, ui, &format!("{menu}.trim"), "Trim unused tracks", &entry);
     });
     if rename {
         let name = insert_name(&app.session, i);
@@ -541,7 +553,7 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
         let Some(path) = app.pick(dialog) else { return };
         params["path"] = json!(path);
     }
-    if !matches!(command, "channel.set" | "mixer.set" | "mixer.saveState" | "mixer.soloRouted") {
+    if !matches!(command, "channel.set" | "mixer.set" | "mixer.saveState" | "mixer.soloRouted" | "mixer.renderTracks" | "mixer.trimUnused") {
         renumbered(app);
     }
     app.exec(command, params);
@@ -984,6 +996,37 @@ mod tests {
             assert_eq!(position, Some(numeric));
             assert_eq!(text.as_deref(), Some(reading));
         }
+    }
+
+    #[test]
+    fn the_track_menu_trims_unused_tracks_with_or_without_effects() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut h = harness();
+        let last = h.state().session.project.mixer.len() - 1;
+        run(&mut h, "mixer.addEffect", json!({"insert": last, "kind": "eq"}));
+        let trim = |h: &mut Harness, label: &str| {
+            let head = rect(h, "mixer.1.select").center();
+            h.event(Event::PointerMoved(head));
+            for pressed in [true, false] {
+                h.event(Event::PointerButton { pos: head, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+            }
+            h.run_steps(3);
+            click(h, "mixer.1.menu.trim", Modifiers::NONE);
+            h.get_by_role_and_label(egui::accesskit::Role::MenuItem, label).click_accesskit();
+            h.run_steps(4);
+            h.state().session.project.mixer.clone()
+        };
+        let kept = trim(&mut h, "Remove empty unused tracks");
+        assert!(kept.len() < last + 1 && kept.last().is_some_and(|ins| !ins.effects.is_empty()), "the track with the EQ stays");
+        h.state_mut().session.with_renderer(|r| r.render(&mut [0.0; 64]));
+        h.run_steps(1);
+        let levels = vec![[1.5, 1.5]; kept.len()];
+        h.state_mut().mixer.hold(&levels);
+        trim(&mut h, "Remove empty unused tracks");
+        assert_eq!(h.state().mixer.held[1], 1.5, "a no-op trim preserves the clipping indicator");
+        let kept = trim(&mut h, "Remove all unused tracks");
+        assert!(kept.iter().all(|ins| ins.effects.is_empty()), "now it goes too");
     }
 
     #[test]
