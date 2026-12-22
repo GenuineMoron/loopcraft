@@ -290,19 +290,19 @@ fn copy_row(s: &mut Session, p: &Value) -> Result<Value> {
     let pattern = s.project.patterns.get(pat).ok_or_else(|| missing("pattern", pat))?;
     let steps: Vec<Note> = pattern.notes.get(&id).into_iter().flatten().filter(|n| is_step(n)).cloned().collect();
     let count = steps.len();
-    s.steps = steps;
+    s.steps = Some(steps);
     Ok(json!({"steps": count}))
 }
 
 fn paste_row(s: &mut Session, p: &Value) -> Result<Value> {
-    let steps = s.steps.clone();
-    if steps.is_empty() {
+    let Some(steps) = s.steps.clone() else {
         return Err(Error::BadParam("no steps have been copied (step.copyRow)".into()));
-    }
+    };
+    let count = steps.len();
     let notes = notes_mut(s, p)?;
     notes.retain(|n| !is_step(n));
-    notes.extend(steps.iter().cloned());
-    Ok(json!({"steps": steps.len()}))
+    notes.extend(steps);
+    Ok(json!({"steps": count}))
 }
 
 #[cfg(test)]
@@ -585,8 +585,9 @@ mod tests {
         assert_eq!(run(&mut s, "step.clear", json!({"channel": 0}))["steps"], 2);
         assert_eq!(row(&s, 0), [(96, 62)]);
         assert!(s.execute("step.clear", &json!({"channel": 9})).is_err() && s.execute("step.copyRow", &json!({"pattern": 9})).is_err());
-        // Copying a row without steps empties the clipboard.
+        // An empty copy replaces the previous copy and clears only the target's steps.
         assert_eq!(run(&mut s, "step.copyRow", json!({"channel": 0}))["steps"], 0);
-        assert!(s.execute("step.pasteRow", &json!({"channel": 1})).is_err());
+        assert_eq!(run(&mut s, "step.pasteRow", json!({"channel": 1}))["steps"], 0);
+        assert_eq!(row(&s, 1), [(192, 70)]);
     }
 }
