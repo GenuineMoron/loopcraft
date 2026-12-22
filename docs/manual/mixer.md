@@ -89,7 +89,14 @@ go to tracks 4, 5 and 6; it is greyed out on the master or when the run would pa
 **Copy state to** (name, colour, level, pan, polarity, width and effects to another
 track; routing stays), **Reverse polarity**, **Stereo width**, **Move left**, **Move right**,
 **Solo with its routing** (as <kbd>Alt</kbd>+click on the light), **Add track after**, **Save state…** and **Load state…** (a `.loopmix` file), **Reset**,
-**Delete track**.
+**Delete track**, **Trim unused tracks**.
+
+**Trim unused tracks** deletes every track the project doesn't use, in one undo step. **Unlinked tracks
+only** deletes the tracks that nothing plays into and that have no effects; **Unlinked and non-empty
+tracks** deletes those with effects too. A track is in use when a channel plays into it, a track in use
+sends to it (a sidechain too), a Playlist track is linked to it, the metronome plays on it, or an
+automation clip or a controller drives it. The master always stays, and the tracks that stay close up
+in order, taking everything that points at them along.
 
 **Reverse polarity** flips both channels after the track's level and pan controls. If two aligned
 recordings of the same signal have opposite polarity, reversing one makes them add together. If the
