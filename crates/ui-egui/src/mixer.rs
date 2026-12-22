@@ -934,8 +934,10 @@ fn strip_menu(ui: &mut Ui, desk: &Desk<'_>, i: usize, opener: &Response, menu: &
                 }
             }
         });
-        if MenuItem::new("Reverse polarity").check(ins.invert).automation_key(format!("{menu}.polarity")).show(ui).ran {
-            picked = Some(("mixer.set", json!({"insert": i, "invert": !ins.invert})));
+        for (id, label, key, on) in [("polarity", "Reverse polarity", "invert", ins.invert), ("swap", "Swap left and right", "swap", ins.swap)] {
+            if MenuItem::new(label).check(on).automation_key(format!("{menu}.{id}")).show(ui).ran {
+                picked = Some(("mixer.set", json!({"insert": i, key: !on})));
+            }
         }
         // The presets of the width dial, which a strip too short for it leaves to this menu.
         Menu::submenu_row_keyed(ui, "Stereo width", format!("{menu}.width"), true, None, |ui, _| {
@@ -1977,6 +1979,16 @@ mod tests {
             assert!(rig.rect("mixer.scroll").x_range().contains(rig.rect(&fader).center().x));
         }
         assert_eq!(rig.app().session.insert, 1, "navigating the mixer leaves the selected insert alone");
+    }
+
+    #[test]
+    fn the_strip_menu_swaps_only_the_chosen_tracks_sides() {
+        let mut rig = rig();
+        for on in [true, false] {
+            rig.pick(rig.rect("mixer.2.select").center(), "mixer.2.menu", "swap");
+            assert_eq!(rig.app().session.project.mixer[2].swap, on);
+            assert!(!rig.app().session.project.mixer[1].swap);
+        }
     }
 
     #[test]

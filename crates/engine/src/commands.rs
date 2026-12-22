@@ -313,7 +313,7 @@ pub const CORE: &[Command] = &[
         "Mixer track settings",
         "",
         "",
-        "insert?, inserts? (more tracks set alike, as one step), name?, volume? (0–2, 1 = 0 dB), pan?, invert? (reverse polarity), width? (stereo width 0–2: 0 = mono, 1 = as it comes), muted?, solo?, color?",
+        "insert?, inserts? (more tracks set alike, as one step), name?, volume? (0–2, 1 = 0 dB), pan?, invert? (reverse polarity), swap? (exchange left and right), width? (stereo width 0–2: 0 = mono, 1 = as it comes), muted?, solo?, color?",
         mixer_set,
     ),
     cmd(
@@ -1230,6 +1230,9 @@ fn mixer_set(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some(invert) = flag(p, "invert")? {
             ins.invert = invert;
+        }
+        if let Some(swap) = flag(p, "swap")? {
+            ins.swap = swap;
         }
     }
     Ok(Value::Null)
