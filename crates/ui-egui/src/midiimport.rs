@@ -266,6 +266,10 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         let on = o.parts.as_ref().is_none_or(|parts| parts.contains(&n));
         let lamp = Rect::from_min_size(line.min, vec2(line.height(), line.height()));
         let resp = widgets::led(app, ui, &format!("midiImport.parts.{n}"), lamp, on, "Click to bring in this part of the file or leave it out");
+        if on {
+            let c = lamp.center();
+            ui.painter().add(egui::Shape::line(vec![c + vec2(-5.0, 0.0), c + vec2(-1.5, 3.5), c + vec2(5.0, -4.0)], egui::Stroke::new(2.0, t::INSET())));
+        }
         widgets::access(app, ui, resp.id, |node| node.set_label(name.as_str()));
         if resp.clicked() {
             let mut chosen = o.parts.take().unwrap_or_else(|| (0..parts.len()).collect());
@@ -761,6 +765,45 @@ mod tests {
     }
 
     #[test]
+    fn part_rows_stay_inside_the_scrolling_dialog() {
+        use loopcraft_midi::{Note, Smf, Track};
+        let dir = sandbox("midipartsclip");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("parts.mid");
+        let tracks = (0..4)
+            .map(|n| Track { name: format!("Import part {n}"), notes: vec![Note { start: 0, len: 96, key: 60, vel: 100, channel: n }], ..Track::default() })
+            .collect();
+        std::fs::write(&path, loopcraft_midi::write(&Smf { ppq: 96, tracks, ..Smf::default() })).unwrap();
+        let mut rig = Rig::sized(Session::default(), 0.05, vec2(900.0, 350.0), 1.0, |app| app);
+        rig.h.state_mut().open_file(path.to_str().unwrap(), "midi");
+        rig.frames(5);
+        let visible = |rig: &Rig| {
+            let shapes = &rig.h.output().shapes;
+            let body = shapes.iter().find(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect.size() == SIZE && r.fill == t::RACK())).unwrap().clip_rect;
+            shapes
+                .iter()
+                .filter(|s| {
+                    if let egui::Shape::Text(text) = &s.shape
+                        && text.galley.text().starts_with("Import part ")
+                        && s.clip_rect.is_positive()
+                    {
+                        assert!(body.contains_rect(s.clip_rect), "part clip {:?} outside body {body:?}", s.clip_rect);
+                        return true;
+                    }
+                    false
+                })
+                .count()
+        };
+        assert_eq!(visible(&rig), 0);
+        let over = rig.rect("midiImport.mode.append").center();
+        for (dy, shown) in [(-1000, true), (1000, false)] {
+            rig.send("ui.scroll", json!({"x": over.x, "y": over.y, "dy": dy}));
+            assert_eq!(visible(&rig) > 0, shown);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn only_the_parts_ticked_are_brought_in() {
         let dir = sandbox("midiparts");
         std::fs::create_dir_all(&dir).unwrap();
@@ -775,6 +818,18 @@ mod tests {
         assert_eq!(parts(&rig), None);
         rig.click("midiImport.parts.0");
         assert_eq!(parts(&rig), Some(vec![1]));
+        // Each included switch carries a painted tick as well as its accessible name and state.
+        for (n, name, on) in [(0, "Kick", false), (1, "Lead", true)] {
+            use egui::accesskit::Role;
+            use egui_kittest::kittest::NodeT;
+            let lamp = rig.rect(&format!("midiImport.parts.{n}"));
+            let tick = rig.h.output().shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Path(p)
+                if p.points.len() == 3 && p.points.iter().all(|p| lamp.contains(*p)))
+            });
+            assert_eq!(tick, on, "{name}");
+            assert_eq!(rig.h.get_by_role_and_label(Role::Switch, name).accesskit_node().toggled(), Some(on.into()));
+        }
         rig.click("midiImport.parts.0");
         assert_eq!(parts(&rig), None);
         // With none ticked, Import (and Enter) does nothing.
