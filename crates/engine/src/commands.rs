@@ -3,8 +3,8 @@
 
 use loopcraft_audio::ticks_to_secs;
 use loopcraft_project::{
-    AudioProps, AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MASTER_PITCH, MAX_TICK, Note, Pattern, Plugin,
-    PluginKind, Project, ROOT_KEY, Rgb, STEP, TEMPO_RANGE, TRACK_HEIGHT, Target, Track,
+    AudioProps, AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MASTER_PITCH, MAX_TICK, NOTE_COLORS, Note, Pattern,
+    Plugin, PluginKind, Project, ROOT_KEY, Rgb, STEP, TEMPO_RANGE, TRACK_HEIGHT, Target, Track,
 };
 use serde_json::{Value, json};
 
@@ -217,7 +217,7 @@ pub const CORE: &[Command] = &[
         "Add note",
         "",
         "",
-        "channel?, pattern?, start (ticks), key, len? (ticks), vel? (0–1), pan? (-1–1), cutoff? (-1–1), resonance? (-1–1), release? (-1–1: the instrument's release times 2^(2×release)), slide? (a slide note), porta? (a portamento note)",
+        "channel?, pattern?, start (ticks), key, len? (ticks), vel? (0–1), pan? (-1–1), cutoff? (-1–1), resonance? (-1–1), release? (-1–1: the instrument's release times 2^(2×release)), slide? (a slide note), porta? (a portamento note), color? (0–15: its colour group)",
         note_add,
     ),
     cmd(
@@ -225,7 +225,7 @@ pub const CORE: &[Command] = &[
         "Change note",
         "",
         "",
-        "channel?, pattern?, index, start?, key?, len?, vel?, pan?, cutoff?, resonance?, release?, slide?, porta?",
+        "channel?, pattern?, index, start?, key?, len?, vel?, pan?, cutoff?, resonance?, release?, slide?, porta?, color?",
         note_set,
     ),
     cmd("note.remove", "Delete note", "", "", "channel?, pattern?, index", note_remove),
@@ -362,6 +362,15 @@ pub(crate) fn num(p: &Value, key: &str) -> Option<f64> {
     p.get(key).and_then(Value::as_f64)
 }
 
+/// An optional number: `None` when left out; anything given that is no number (null too) is
+/// refused rather than taken as left out.
+pub(crate) fn maybe_num(p: &Value, key: &str) -> Result<Option<f64>> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(v) => v.as_f64().map(Some).ok_or_else(|| Error::BadParam(format!("'{key}' must be a number"))),
+    }
+}
+
 pub(crate) fn need(p: &Value, key: &str) -> Result<f64> {
     num(p, key).ok_or_else(|| Error::BadParam(format!("'{key}' (number) is required")))
 }
@@ -422,7 +431,12 @@ pub(crate) fn delta(p: &Value, key: &str) -> i64 {
 }
 
 pub(crate) fn tick(p: &Value, key: &str) -> Option<u32> {
-    num(p, key).map(|v| v.clamp(0.0, f64::from(MAX_TICK)) as u32)
+    maybe_tick(p, key).ok().flatten()
+}
+
+/// [`tick`], refusing a value given as anything but a number ([`maybe_num`]).
+pub(crate) fn maybe_tick(p: &Value, key: &str) -> Result<Option<u32>> {
+    Ok(maybe_num(p, key)?.map(|v| v.clamp(0.0, f64::from(MAX_TICK)) as u32))
 }
 
 pub(crate) fn color(p: &Value) -> Result<Option<Rgb>> {
@@ -898,6 +912,9 @@ pub(crate) fn apply_note(p: &Value, n: &mut Note) -> Result<()> {
     if let Some(on) = flag(p, "porta")? {
         n.porta = on;
     }
+    if let Some(v) = num(p, "color") {
+        n.color = v.clamp(0.0, f64::from(NOTE_COLORS - 1)) as u8;
+    }
     Ok(())
 }
 
@@ -1292,11 +1309,9 @@ fn file_save_new_version(s: &mut Session, _: &Value) -> Result<Value> {
 
 fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     let path = s.path.clone().ok_or_else(|| Error::BadParam("the project was never saved".into()))?;
-    let click = s.saved_metronome();
+    let routes = s.saved_input_routes();
     let out = file_open(s, &json!({"path": path}))?;
-    if let Some(click) = click {
-        s.rebind_metronome(click);
-    }
+    s.rebind_input_routes(routes);
     Ok(out)
 }
 

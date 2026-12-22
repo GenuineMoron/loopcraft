@@ -47,6 +47,7 @@ pub const COMMANDS: &[Command] = &[
     // The projects worked on are no setting: the list of recent ones stays.
     cmd("options.reset", "Reset preferences to defaults", "", "", "", |s, _| {
         s.metronome_insert = None;
+        s.monitor_insert = None;
         commit(s, Prefs { recent_projects: recent_projects(), ..Prefs::default() })
     }),
     cmd(
@@ -97,8 +98,9 @@ pub const COMMANDS: &[Command] = &[
 /// value chosen from one left alone; one set otherwise holds. After that the user's choice holds
 /// again. Before 5 Find next empty had no keys of its own (F4 and Ctrl+F4 since): a command or
 /// script the user bound to one of them keeps it, and Find next empty goes without. Version 6
-/// likewise preserves existing assignments when Quantize clips gains Shift+Q.
-pub const PREFS_VERSION: u32 = 6;
+/// likewise preserves existing assignments when Quantize clips gains Shift+Q, as does version 7 when
+/// Render to audio file gains Shift+Alt+R.
+pub const PREFS_VERSION: u32 = 7;
 
 /// A page of the settings window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -688,7 +690,7 @@ impl Prefs {
                 Some((own_shortcut(&id).map(|_| id)?, usable(&keys).unwrap_or_default()))
             })
             .collect();
-        for (version, id) in [(5, "pattern.nextEmpty"), (5, "pattern.nextEmptyNoName"), (6, "playlist.quantizeClips")] {
+        for (version, id) in [(5, "pattern.nextEmpty"), (5, "pattern.nextEmptyNoName"), (6, "playlist.quantizeClips"), (7, "mixer.renderTracks")] {
             if self.version < version {
                 let mut saved = self.shortcuts.values().chain(self.script_shortcuts.values());
                 if saved.any(|keys| spelled(keys).as_deref() == own_shortcut(id)) {
@@ -830,13 +832,15 @@ pub(crate) fn remember(s: &mut Session, path: &str) {
         return;
     }
     let mut prefs = stored();
-    let slot = s.metronome_slot(prefs.metronome_track);
-    if slot != prefs.metronome_track {
-        prefs.metronome_track = slot;
-        if let Some((saved, _)) = &mut s.metronome_insert {
-            *saved = slot;
+    let click = s.mixer_slot(prefs.metronome_track, s.metronome_insert);
+    let monitor = s.mixer_slot(prefs.monitor_track as i32, s.monitor_insert);
+    for (slot, saved, binding) in [(click, prefs.metronome_track, &mut s.metronome_insert), (monitor, prefs.monitor_track as i32, &mut s.monitor_insert)] {
+        if let Some((bound, _)) = binding.as_mut().filter(|(bound, _)| *bound == saved) {
+            *bound = slot;
         }
     }
+    prefs.metronome_track = click;
+    prefs.monitor_track = monitor as u32;
     // In full, so that it opens from wherever LoopCraft is started next.
     let path = std::path::absolute(path).map_or_else(|_| path.to_string(), |full| full.to_string_lossy().into_owned());
     prefs.recent_projects.insert(0, path);
@@ -906,6 +910,9 @@ fn commit(s: &mut Session, mut prefs: Prefs) -> Result<Value> {
     if s.metronome_insert.is_some_and(|(saved, _)| saved != prefs.metronome_track) {
         prefs.metronome_track = with(|p| p.metronome_track);
     }
+    if s.monitor_insert.is_some_and(|(saved, _)| saved != prefs.monitor_track as i32) {
+        prefs.monitor_track = with(|p| p.monitor_track);
+    }
     s.apply_prefs(&prefs);
     let mut out = json!(s.prefs());
     if let Err(e) = save(&prefs) {
@@ -930,8 +937,14 @@ pub(crate) fn set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     fields.extend(given.clone());
     let mut prefs = serde_json::from_value::<Prefs>(merged).map_err(|e| Error::BadParam(e.to_string()))?.clamped();
+    if given.contains_key("monitor_track") {
+        s.monitor_insert = s.choose_insert(prefs.monitor_track as i32);
+        if let Some((saved, _)) = s.monitor_insert {
+            prefs.monitor_track = saved as u32;
+        }
+    }
     if given.contains_key("metronome_track") {
-        s.metronome_insert = s.choose_metronome(prefs.metronome_track);
+        s.metronome_insert = s.choose_insert(prefs.metronome_track);
         if let Some((saved, _)) = s.metronome_insert {
             prefs.metronome_track = saved;
         }
@@ -1063,8 +1076,8 @@ fn shadowed(prefs: &Prefs, id: &str) -> Vec<(String, &'static str)> {
 
 impl Session {
     /// Resolve the saved preference against this version of the mixer, including undo states.
-    fn metronome_slot(&self, saved: i32) -> i32 {
-        if let Some((bound, instance)) = self.metronome_insert
+    fn mixer_slot(&self, saved: i32, binding: Option<(i32, u64)>) -> i32 {
+        if let Some((bound, instance)) = binding
             && bound == saved
             && self.project.mixer.get(saved as usize).is_none_or(|t| t.instance != instance)
         {
@@ -1073,36 +1086,39 @@ impl Session {
         saved
     }
 
-    /// The binding for a click the user sends to mixer track `live` as the mixer is now: that
-    /// track, with the slot its file has it at (as opened or last saved), so that reverting unsaved
-    /// moves takes the click back with it. A track the file does not have yet plays the click live
-    /// but is saved as the direct output (0) until the project is saved with it, so that reverting
-    /// does not send the click to whichever track then holds its slot.
-    /// None for the direct output or the master.
-    fn choose_metronome(&self, live: i32) -> Option<(i32, u64)> {
+    /// Binds a destination chosen in the live mixer to its instance and its last saved slot.
+    /// A track added since the last save has no slot in the file yet and uses the default (0).
+    fn choose_insert(&self, live: i32) -> Option<(i32, u64)> {
         let instance = usize::try_from(live).ok().filter(|&i| i > 0).and_then(|i| self.project.mixer.get(i))?.instance;
         let saved = self.saved_mixer.iter().position(|&t| t == instance).filter(|&i| i > 0).and_then(|i| i32::try_from(i).ok());
         Some((saved.unwrap_or(0), instance))
     }
 
-    /// The click's saved preference and its track's slot in the file as last opened or saved, for
-    /// a revert to find the track there: a headless save of a copy leaves the shared slot alone.
-    pub(crate) fn saved_metronome(&self) -> Option<(i32, usize)> {
-        let (bound, instance) = self.metronome_insert.filter(|&(bound, _)| bound == with(|p| p.metronome_track))?;
-        Some((bound, self.saved_mixer.iter().position(|&t| t == instance).filter(|&i| i > 0)?))
+    /// Remember both destinations by file position across a revert, which creates new instances.
+    pub(crate) fn saved_input_routes(&self) -> [Option<(i32, usize)>; 2] {
+        let (monitor, click) = with(|p| (p.monitor_track as i32, p.metronome_track));
+        [(monitor, self.monitor_insert), (click, self.metronome_insert)].map(|(saved, binding)| {
+            let (_, instance) = binding.filter(|(bound, _)| *bound == saved)?;
+            Some((saved, self.saved_mixer.iter().position(|&t| t == instance).filter(|&i| i > 0)?))
+        })
     }
 
-    /// Binds the click to the track at `slot` of the project just reopened, leaving the preference.
-    pub(crate) fn rebind_metronome(&mut self, (saved, slot): (i32, usize)) {
-        self.metronome_insert = self.project.mixer.get(slot).map(|t| (saved, t.instance));
-    }
-
-    pub(crate) fn follow_metronome(&mut self) -> i32 {
-        let saved = with(|p| p.metronome_track);
-        if self.metronome_insert.is_none_or(|(bound, _)| bound != saved) {
-            self.metronome_insert = usize::try_from(saved).ok().filter(|&i| i > 0).and_then(|i| self.project.mixer.get(i)).map(|t| (saved, t.instance));
+    pub(crate) fn rebind_input_routes(&mut self, routes: [Option<(i32, usize)>; 2]) {
+        for (route, binding) in routes.into_iter().zip([&mut self.monitor_insert, &mut self.metronome_insert]) {
+            if let Some((saved, slot)) = route {
+                *binding = self.project.mixer.get(slot).map(|t| (saved, t.instance));
+            }
         }
-        self.metronome_slot(saved)
+    }
+
+    pub(crate) fn follow_input_routes(&mut self) -> (i32, i32) {
+        let (monitor, click) = with(|p| (p.monitor_track as i32, p.metronome_track));
+        for (saved, binding) in [(monitor, &mut self.monitor_insert), (click, &mut self.metronome_insert)] {
+            if binding.is_none_or(|(bound, _)| bound != saved) {
+                *binding = usize::try_from(saved).ok().filter(|&i| i > 0).and_then(|i| self.project.mixer.get(i)).map(|t| (saved, t.instance));
+            }
+        }
+        (self.mixer_slot(monitor, self.monitor_insert), self.mixer_slot(click, self.metronome_insert))
     }
 
     /// The preferences as they stand: the saved ones, with this session's theme and options.
@@ -1116,7 +1132,8 @@ impl Session {
             record_audio: self.record_audio,
             record: self.record,
             controllers: self.controllers.switches,
-            metronome_track: self.metronome_slot(saved.metronome_track),
+            metronome_track: self.mixer_slot(saved.metronome_track, self.metronome_insert),
+            monitor_track: self.mixer_slot(saved.monitor_track as i32, self.monitor_insert) as u32,
             ..saved
         }
     }
@@ -1334,12 +1351,15 @@ pub(crate) mod tests {
             store(None);
             assert_eq!(stored().shortcut_of("playlist.quantizeClips"), "", "{keys}");
         }
-        for (setting, owner) in [("script_shortcuts", "Slower"), ("shortcuts", "view.mixer")] {
-            std::fs::write(&path, json!({"version": 5, (setting): {(owner): "Shift+Q"}}).to_string()).unwrap();
-            store(None);
-            let prefs = stored();
-            assert_eq!(prefs.shortcut_of("playlist.quantizeClips"), "");
-            assert_eq!(json!(prefs)[setting][owner], "Shift+Q");
+        for (version, command, keys) in [(5, "playlist.quantizeClips", "Shift+Q"), (6, "mixer.renderTracks", "Shift+Alt+R")] {
+            assert_eq!(Prefs::default().shortcut_of(command), keys);
+            for (setting, owner) in [("script_shortcuts", "Slower"), ("shortcuts", "view.mixer")] {
+                std::fs::write(&path, json!({"version": version, (setting): {(owner): keys}}).to_string()).unwrap();
+                store(None);
+                let prefs = stored();
+                assert_eq!(prefs.shortcut_of(command), "");
+                assert_eq!(json!(prefs)[setting][owner], keys);
+            }
         }
         std::fs::write(&path, kept).unwrap();
         store(None);

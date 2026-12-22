@@ -1065,25 +1065,31 @@ fn follow(ui: &Ui, mut held: Held, keep: &mut Option<Held>, cut: &mut Vec<(egui:
 
 /// Which of `rects` (in the order they are drawn, a later one over an earlier) the pointer's
 /// `path` passes over where they show: the topmost one at a point of the path, with no other
-/// layer over `layer` there. Looked at a point apart at most, and at each one's edges. In order.
+/// layer over `layer` there. Looked at a point apart at most, and at each one's edges. Returned
+/// in the order the path first crosses them.
 /// A stretch the pointer did not move along (the release where it last was) crosses nothing.
 pub fn swept_over(ctx: &egui::Context, layer: egui::LayerId, path: &[(Pos2, Pos2)], rects: &[Rect]) -> Vec<usize> {
     let mut hit = vec![false; rects.len()];
+    let mut crossed = Vec::new();
     for &(a, b) in path.iter().filter(|(a, b)| a != b) {
         let spans: Vec<(f32, f32)> = rects.iter().filter_map(|r| span((a, b), *r)).collect();
         let Some((enter, leave)) = spans.iter().copied().reduce(|(e, l), (e2, l2)| (e.min(e2), l.max(l2))) else { continue };
         let steps = ((b - a).length() * (leave - enter)).ceil().clamp(1.0, 4096.0) as usize;
         let along = (0..=steps).map(|k| egui::lerp(enter..=leave, k as f32 / steps as f32));
-        for t in along.chain(spans.iter().flat_map(|&(e, l)| [e, (e + l) / 2.0, l])) {
+        let mut samples: Vec<_> = along.chain(spans.iter().flat_map(|&(e, l)| [e, (e + l) / 2.0, l])).collect();
+        samples.sort_unstable_by(f32::total_cmp);
+        for t in samples {
             let at = a + (b - a) * t;
             if ctx.layer_id_at(at) == Some(layer)
                 && let Some(i) = rects.iter().rposition(|r| r.contains(at))
+                && !hit[i]
             {
                 hit[i] = true;
+                crossed.push(i);
             }
         }
     }
-    hit.iter().enumerate().filter(|(_, hit)| **hit).map(|(i, _)| i).collect()
+    crossed
 }
 
 /// The stretch of the straight path from `a` to `b` (0 at `a`, 1 at `b`) inside `rect`, its edges
@@ -1539,7 +1545,7 @@ pub const LINE: f32 = 24.0;
 /// lines on screen are laid out.
 pub fn list(app: &mut LoopcraftApp, ui: &mut Ui, id: &str, area: Rect, count: usize, mut line: impl FnMut(&mut LoopcraftApp, &Ui, usize, Rect)) {
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(id));
-    ui.set_clip_rect(area);
+    ui.shrink_clip_rect(area);
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical().auto_shrink(false).show_rows(&mut ui, LINE, count, |ui, range| {
         for n in range {

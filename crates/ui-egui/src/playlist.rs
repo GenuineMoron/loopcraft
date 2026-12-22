@@ -68,7 +68,7 @@ const TOOLS: [(Tool, &str, &str); 6] = [
     (Tool::Draw, "draw", "Draw: click to place the selected pattern, drag a clip to move it or an edge to resize"),
     (Tool::Paint, "paint", "Paint: drag to lay copies of the selected pattern end to end along a track"),
     (Tool::Delete, "delete", "Delete: click or drag over clips to remove them"),
-    (Tool::Mute, "mute", "Mute: click a clip to mute or unmute it"),
+    (Tool::Mute, "mute", "Mute: click a clip to mute or unmute it, or drag across clips to give them all the state the first one turns to"),
     (Tool::Slice, "slice", "Slice: click a clip to cut it in two at the grid, or drag up or down across lanes to cut every clip crossed"),
     (Tool::Select, "select", "Select: drag a box around clips, click one to pick it, drag the selection to move it"),
 ];
@@ -111,6 +111,9 @@ pub(crate) struct View {
     sweep: widgets::Sweep,
     /// A stroke of the slice tool: let go, it cuts the clips of every lane it crossed.
     knife: widgets::Sweep,
+    /// A drag of the mute tool, and the mute state it gives the clips it crosses (by its undo key).
+    muting: widgets::Sweep,
+    mute_to: Option<(String, bool)>,
     /// The automation clip a click on the grid places, instead of the selected pattern.
     pub source: Option<usize>,
     /// The project whose pattern indexes the open transpose dialog targets.
@@ -160,6 +163,8 @@ impl Default for View {
             stroke: StepStroke::default(),
             sweep: widgets::Sweep::default(),
             knife: widgets::Sweep::default(),
+            muting: widgets::Sweep::default(),
+            mute_to: None,
             source: None,
             transpose_project: Default::default(),
             picks_held: Held::default(),
@@ -1028,7 +1033,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     app.playlist.selected.retain(reach);
     let rows_h = tops.last().copied().unwrap_or(0.0);
     let max_scroll_y = (rows_h - grid.height()).max(0.0);
-    let pinned = app.input_batched() || app.playlist.sweep.pins_view(ui) || app.playlist.knife.pins_view(ui);
+    let pinned = app.input_batched() || app.playlist.sweep.pins_view(ui) || app.playlist.knife.pins_view(ui) || app.playlist.muting.pins_view(ui);
     // The row of the track headers an arrow sends the keyboard to (a track's header or a group's
     // header row) comes into sight before the headers are laid out. A folded group's tracks take
     // no height: the first row shown beyond them, the way the arrow goes, comes into sight instead.
@@ -1657,6 +1662,32 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             app.exec("playlist.removeClips", json!({"clips": gone, "drag": swept.key, "inSight": true, "alone": swept.button == PointerButton::Secondary}));
         }
     }
+    // The mute tool's drag gives every clip it crosses (with its group, as a click does) the state
+    // the first one it touched turns to: one undo step, and no clip turned back within it. Muting
+    // leaves the clips in their places.
+    let mutes = |press: &widgets::Press| tool == Tool::Mute && !press.modifiers.command && !menu_open && !on_handle(press.at);
+    for press in widgets::Sweep::presses_on(ui, &resp, &[PointerButton::Primary]).into_iter().filter(mutes) {
+        app.gesture += 1;
+        let key = app.drag_key("mute");
+        app.playlist.muting.press(ui, press, key);
+    }
+    let (mute_strokes, mute_click_at, _) = app.playlist.muting.take(ui, &resp);
+    let click_at = if tool == Tool::Mute { mute_click_at } else { click_at };
+    for swept in mute_strokes {
+        let now = &app.session.project;
+        let rects: Vec<Rect> = now.clips.iter().map(|c| if shown(c) { clip_rect(c).intersect(grid) } else { Rect::NOTHING }).collect();
+        let crossed = widgets::swept_over(ui.ctx(), resp.layer_id, &swept.path, &rects);
+        let to = match &app.playlist.mute_to {
+            Some((key, to)) if *key == swept.key => Some(*to),
+            _ => crossed.first().and_then(|i| now.clips.get(*i)).map(|c| !c.muted),
+        };
+        let Some(to) = to else { continue };
+        let turns = loopcraft_engine::workspace::grouped(now, crossed.clone(), true).iter().any(|i| now.clips.get(*i).is_some_and(|c| c.muted != to));
+        app.playlist.mute_to = Some((swept.key.clone(), to));
+        if turns {
+            app.clip_command("playlist.muteClips", json!({"clips": crossed, "muted": to, "drag": swept.key, "inSight": true}));
+        }
+    }
     // The slice tool's stroke, from its press to its release (in one frame or across several),
     // cuts every clip in sight on the lanes it crossed at the grid line nearest where it was let
     // go: those clips alone, in one undo step. Escape calls it off. A split only adds clips after
@@ -1878,7 +1909,11 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                         _ => app.session.clip_audio(c).map(|audio| audio.ticks() as f32),
                     };
                     let room = whole.map_or(0.0, |whole| whole - c.len as f32).max(0.0);
-                    let to = (offset as f32 - (tick_of(pos.x) - grab)).clamp(0.0, room).round() as u32;
+                    let moved = tick_of(pos.x) - grab;
+                    // A reversed clip starts from the far end of what it shows: sliding it later uncovers more of that end.
+                    let backwards = c.audio.reversed && matches!(c.source, ClipSource::Audio { .. });
+                    let to = if backwards { offset as f32 + moved } else { offset as f32 - moved };
+                    let to = to.clamp(0.0, room).round() as u32;
                     if to != c.offset {
                         app.clip_command("playlist.setClip", json!({"clip": clip, "offset": to, "drag": key}));
                     }
@@ -3325,6 +3360,35 @@ mod tests {
         // No further than the curve's end, nor before its start.
         assert_eq!(slip(&mut rig, -4.0 * beat)[0], (0, 192, 192));
         assert_eq!(slip(&mut rig, 4.0 * beat), [(0, 192, 0), (768, 192, 0)]);
+        // A project file can call an automation clip reversed: it plays, and slides, as any other.
+        std::sync::Arc::make_mut(&mut rig.h.state_mut().session.project).clips[0].audio.reversed = true;
+        assert!(slip(&mut rig, -beat)[0].2.abs_diff(96) <= 1);
+    }
+
+    #[test]
+    fn a_reversed_clip_slides_its_sample_the_way_the_pointer_goes() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        // Ten seconds, 2080 ticks at 130 BPM, of which the clip plays the first 768 backwards.
+        session.add_sample("take.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![vec![0.4; 80_000]] });
+        let channel = session.execute("channel.add", &json!({"kind": "sampler", "sample": "take.wav"})).unwrap()["channel"].clone();
+        session.execute("playlist.addClip", &json!({"audio": channel, "start": 384, "len": 768})).unwrap();
+        session.execute("playlist.clipProps", &json!({"clip": 0, "reversed": true})).unwrap();
+        let mut rig = crate::rig::Rig::with(session, 0.1);
+        let beat = rig.app().playlist.px_per_tick * 96.0;
+        // (Below the handles, which sit in the upper half of the clip.)
+        let from = rig.rect("playlist.clip0").center() + vec2(30.0, 8.0);
+        let mut slip = |by: f32| {
+            rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [from.x + by, from.y], "ctrl": true, "alt": true}));
+            let clip = &rig.app().session.project.clips[0];
+            assert_eq!((clip.start, clip.len), (384, 768), "the clip stays put");
+            clip.offset
+        };
+        // Two beats right, what it started with plays two beats later, after more of the sample's end.
+        assert!(slip(2.0 * beat).abs_diff(192) <= 1);
+        assert!(slip(-beat).abs_diff(96) <= 2);
+        assert_eq!(slip(-400.0), 0, "it ends with the sample's start");
+        assert_eq!(slip(1000.0), 2080 - 768, "it starts with the sample's end");
     }
 
     /// An eight-bar tune placed twice, the second time trimmed by two bars on the left: a double-click

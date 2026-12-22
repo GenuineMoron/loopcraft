@@ -33,6 +33,8 @@ pub use settings::{ARPS, ChannelSettings, DIVISIONS, Setting, division};
 pub const PPQ: u32 = 96;
 /// One step-sequencer step (a sixteenth note).
 pub const STEP: u32 = PPQ / 4;
+/// How many colour groups notes come in ([`Note::color`]).
+pub const NOTE_COLORS: u8 = 16;
 /// The key a step-sequencer step plays (C5 in LoopCraft's octave numbering, MIDI 60).
 pub const ROOT_KEY: u8 = 60;
 /// The tempo range in BPM: what the transport takes, and what a tempo automation curve spans.
@@ -73,6 +75,10 @@ pub struct Note {
     /// to its own key over the channel's porta time. Left out of the file when off.
     #[serde(skip_serializing_if = "is_false")]
     pub porta: bool,
+    /// The note's colour group, 0 to [`NOTE_COLORS`] − 1: the piano roll tints the note by it and
+    /// selects by it, so overlapping notes can be edited apart. Left out of the file at 0.
+    #[serde(skip_serializing_if = "is_zero_u8")]
+    pub color: u8,
 }
 
 impl Default for Note {
@@ -90,6 +96,7 @@ impl Default for Note {
             muted: false,
             slide: false,
             porta: false,
+            color: 0,
         }
     }
 }
@@ -411,6 +418,10 @@ fn is_zero_f32(x: &f32) -> bool {
     *x == 0.0
 }
 
+fn is_zero_u8(n: &u8) -> bool {
+    *n == 0
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -536,12 +547,82 @@ impl Scale {
 pub const PITCH_BEND: u8 = 128;
 
 /// A hardware controller driving a parameter: the control change `cc` (or [`PITCH_BEND`]) on MIDI
-/// channel `channel` (0..=15) moves `target` across its range.
+/// channel `channel` (0..=15) moves `target` across its range, shaped by `mapping`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ControllerLink {
     pub channel: u8,
     pub cc: u8,
     pub target: Target,
+    /// (Projects saved before links had one load as [`Mapping::Default`].)
+    #[serde(default, skip_serializing_if = "Mapping::is_default")]
+    pub mapping: Mapping,
+}
+
+/// How a linked controller's position (0..1) becomes its parameter's level (0..1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mapping {
+    /// One to one.
+    #[default]
+    Default,
+    /// The other way round: the bottom of the controller is the top of the range.
+    Inverted,
+    /// More sensitive at the low end.
+    Log,
+    /// More sensitive at the high end.
+    InvertedLog,
+    /// The bottom of the range until the controller passes halfway, then the top.
+    Switch,
+    /// The controller sweeps the lower half of the range.
+    FirstHalf,
+    /// The controller sweeps the upper half of the range.
+    LastHalf,
+}
+
+impl Mapping {
+    pub const ALL: [Mapping; 7] =
+        [Mapping::Default, Mapping::Inverted, Mapping::Log, Mapping::InvertedLog, Mapping::Switch, Mapping::FirstHalf, Mapping::LastHalf];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mapping::Default => "Default",
+            Mapping::Inverted => "Inverted",
+            Mapping::Log => "Log scale",
+            Mapping::InvertedLog => "Inverted log scale",
+            Mapping::Switch => "Switch",
+            Mapping::FirstHalf => "First half",
+            Mapping::LastHalf => "Last half",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Mapping::Default
+    }
+
+    /// The level a controller at `value` gives. A value that is no number is the bottom of the
+    /// controller, as [`Scale::units`] takes it.
+    pub fn apply(self, value: f32) -> f32 {
+        // How far the log curves bend: Log gives about 0.74 at mid-travel, Inverted log about 0.24.
+        const BEND: f32 = 9.0;
+        let v = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+        let level = match self {
+            Mapping::Default => v,
+            Mapping::Inverted => 1.0 - v,
+            Mapping::Log => (BEND * v).ln_1p() / BEND.ln_1p(),
+            Mapping::InvertedLog => (v * BEND.ln_1p()).exp_m1() / BEND,
+            Mapping::Switch => {
+                if v > 0.5 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Mapping::FirstHalf => v * 0.5,
+            Mapping::LastHalf => 0.5 + v * 0.5,
+        };
+        // (The log curves may round a hair past the ends.)
+        level.clamp(0.0, 1.0)
+    }
 }
 
 /// What a control of the user's own control surface looks like and how it moves.
@@ -1456,6 +1537,17 @@ mod tests {
         assert_eq!(serde_json::from_str::<Note>(&json).unwrap(), flagged);
         // A note from before the flag is a plain one.
         assert!(!serde_json::from_str::<Note>(r#"{"start": 0, "len": 24, "key": 60, "slide": true}"#).unwrap().porta);
+    }
+
+    #[test]
+    fn a_note_writes_its_color_group_only_when_it_is_not_the_first() {
+        assert!(serde_json::to_value(Note::default()).unwrap().get("color").is_none());
+        let grouped = Note { color: 3, ..Note::default() };
+        let json = serde_json::to_string(&grouped).unwrap();
+        assert!(json.contains("\"color\":3"), "{json}");
+        assert_eq!(serde_json::from_str::<Note>(&json).unwrap(), grouped);
+        // A note from before the groups is in the first.
+        assert_eq!(serde_json::from_str::<Note>(r#"{"start": 0, "len": 24, "key": 60}"#).unwrap().color, 0);
     }
 
     #[test]

@@ -149,6 +149,26 @@ pub const TITLE: f32 = 15.0;
 pub const TOOLBAR_H: f32 = 81.0;
 pub const BROWSER_W: f32 = 248.0;
 
+/// The piano roll's note colour groups after the first, which wears its channel's colour: one set
+/// for every theme, apart in hue and light enough for dark lettering on them.
+pub const NOTE_GROUPS: [Color32; 15] = [
+    Color32::from_rgb(240, 110, 110),
+    Color32::from_rgb(244, 150, 92),
+    Color32::from_rgb(238, 196, 86),
+    Color32::from_rgb(206, 222, 96),
+    Color32::from_rgb(140, 214, 110),
+    Color32::from_rgb(96, 208, 150),
+    Color32::from_rgb(88, 206, 200),
+    Color32::from_rgb(96, 180, 236),
+    Color32::from_rgb(118, 142, 240),
+    Color32::from_rgb(152, 124, 246),
+    Color32::from_rgb(196, 120, 236),
+    Color32::from_rgb(236, 118, 204),
+    Color32::from_rgb(240, 128, 160),
+    Color32::from_rgb(176, 186, 200),
+    Color32::from_rgb(214, 170, 130),
+];
+
 pub fn line(color: Color32) -> Stroke {
     Stroke::new(1.0, color)
 }
