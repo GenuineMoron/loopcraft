@@ -27,7 +27,7 @@ pub(super) const TOOLS: [(Tool, &str, &str); 6] = [
     (Tool::Draw, "draw", "Draw: click to place the selected pattern, drag a clip to move it or an edge to resize"),
     (Tool::Paint, "paint", "Paint: drag to lay copies of the selected pattern end to end along a track"),
     (Tool::Delete, "delete", "Delete: click or drag over clips to remove them"),
-    (Tool::Mute, "mute", "Mute: click a clip to mute or unmute it"),
+    (Tool::Mute, "mute", "Mute: click a clip to mute or unmute it, or drag across clips to give them all the state the first one turns to"),
     (Tool::Slice, "slice", "Slice: click a clip to cut it in two at the grid"),
     (Tool::Select, "select", "Select: drag a box around clips, click one to pick it, drag the selection to move it"),
 ];

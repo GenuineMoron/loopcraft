@@ -316,6 +316,9 @@ struct ClipDrag {
 pub(crate) struct View {
     sweep: widgets::Sweep,
     knife: widgets::Sweep,
+    /// Mute paints the first crossed clip's new state across lanes, under one undo key.
+    muting: widgets::Sweep,
+    mute_to: Option<(String, bool)>,
     /// A Ctrl press on a clip owns its release, even if Ctrl goes up first.
     ctrl_cut: bool,
     stroke: StepStroke,
@@ -368,6 +371,8 @@ impl Default for View {
             view: TimeView::new(Tick::ZERO, ZOOM_AT_START / grid::tick(1.0).seconds()),
             sweep: widgets::Sweep::default(),
             knife: widgets::Sweep::default(),
+            muting: widgets::Sweep::default(),
+            mute_to: None,
             ctrl_cut: false,
             stroke: StepStroke::default(),
             held_drag: None,
@@ -643,7 +648,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let song_mode = app.session.song_mode;
     let song_tick = app.transport.tick as u32;
     let playhead = song_mode.then(|| at(song_tick));
-    let pinned = app.input_batched() || app.playlist.placed.is_some() || app.playlist.sweep.pins_view(ui) || app.playlist.knife.pins_view(ui);
+    let pinned = app.input_batched()
+        || app.playlist.placed.is_some()
+        || app.playlist.sweep.pins_view(ui)
+        || app.playlist.knife.pins_view(ui)
+        || app.playlist.muting.pins_view(ui);
     let follow = if !song_mode || !app.session.record.auto_scroll || pinned {
         FollowMode::None
     } else if app.session.record.smooth_scroll && Env::of(ui).motion.mode == craft::behavior::MotionMode::Full {

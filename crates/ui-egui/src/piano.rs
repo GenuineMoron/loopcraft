@@ -24,7 +24,8 @@ use craft::audio::ui::piano_keys::PianoKeys;
 use craft::audio::ui::piano_roll::{EditKeys, NoteEdit, NoteLevels, NoteTool, PianoNote, PianoRoll, PianoRollOutput};
 use craft::behavior::geometry::SnapSuspend;
 use craft::behavior::{EditEvent, EditEvents, SelectionChange};
-use craft::keymap::Mods;
+use craft::keymap::{Chord, CommandRef, Keymap, Mods};
+use craft::theme::{Rgba, Srgba};
 use craft::time::{Tick, TimeRange};
 use craft::timeline::ui::{
     Overlay, RangeGrab, RulerLook, RulerSpan, SweepSnap, TimeAxis, TimeKeys, TimeMark, TimeMarkLook, TimelineRuler, TimelineView, time_axis,
@@ -46,16 +47,18 @@ use craft::ui::runtime::commands::{CommandScope, CommandState, EditCommands};
 use craft::ui::runtime::drag;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::NudgeMods;
-use craft::ui::style::StyleCx;
+use craft::ui::runtime::keys;
+use craft::ui::style::{DataColor, StyleCx};
 use egui::{Pos2, Rect, Ui, pos2};
-use loopcraft_engine::Held;
 use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, nearest_in_scale};
 use loopcraft_engine::views::{Snap, Tool};
-use loopcraft_project::{MAX_TICK, Note, Project, STEP};
+use loopcraft_engine::{Held, prefs};
+use loopcraft_project::{MAX_TICK, NOTE_COLORS, Note, Project, STEP};
 use serde_json::{Value, json};
 
 use crate::grid::{self, MusicGrid, at};
 use crate::pianotools::{self, PROPS, PROPS_MANY};
+use crate::theme::NOTE_GROUPS;
 use crate::{DragPayload, LoopcraftApp, export, gesture, glyphs, readout, widgets};
 
 pub(crate) const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
@@ -266,7 +269,7 @@ fn grid_command(app: &mut LoopcraftApp, ctx: &egui::Context, command: GridComman
     if writes {
         // A note written is of the kind the draw mode says.
         let draw = &app.session.view.piano;
-        (params["slide"], params["porta"]) = (json!(draw.slide), json!(draw.porta));
+        (params["slide"], params["porta"], params["color"]) = (json!(draw.slide), json!(draw.porta), json!(draw.color));
     } else if !app.piano.selected.is_empty() {
         params["indexes"] = json!(app.piano.selected);
     }
@@ -384,6 +387,8 @@ enum Pick {
     Time(&'static str, Value),
     Rotate(i64),
     Stacked,
+    ChangeColor,
+    SelectColor,
     /// A command to run on the notes the tools act on.
     Run(&'static str, Value),
     /// A tool of [`pianotools::TOOLS`] whose dialog to open.
@@ -432,6 +437,10 @@ enum ViewPick {
 }
 
 pub(crate) struct View {
+    /// The two parts of the panel where the roll's colour shortcuts take precedence.
+    color_header: Option<(egui::LayerId, Rect)>,
+    color_body: Option<(egui::Id, egui::LayerId, Rect)>,
+    color_keys: Vec<(egui::Id, Chord, Pick)>,
     /// The time axis the roll sits on: its zoom and scroll.
     pub view: TimeView,
     /// Source bar requested by a Playlist clip, consumed when the grid first draws.
@@ -510,6 +519,9 @@ struct Fit {
 impl Default for View {
     fn default() -> Self {
         View {
+            color_header: None,
+            color_body: None,
+            color_keys: Vec::new(),
             view: TimeView { start: at(0), points_per_second: f64::from(POINTS_PER_TICK) / at(1).seconds() },
             open_at: None,
             open_held: false,
@@ -553,6 +565,40 @@ impl Default for View {
 }
 
 impl View {
+    /// Claim the current bindings before Craft dispatches grid, navigation or window commands.
+    /// The pointer may cross the panel edge in the same window batch as the shortcut.
+    pub(super) fn capture_color_shortcut(&mut self, ctx: &egui::Context, keymap: &Keymap, events: &[egui::Event], enabled: bool) {
+        self.color_keys.clear();
+        let header = self.color_header.take();
+        let Some((id, layer, body)) = self.color_body.take() else { return };
+        if !enabled || ctx.text_edit_focused() || widgets::menu_or_modal_open(ctx) {
+            return;
+        }
+        let pointer = events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                egui::Event::PointerMoved(pos) | egui::Event::PointerButton { pos, .. } => Some(Some(*pos)),
+                egui::Event::PointerGone => Some(None),
+                _ => None,
+            })
+            .unwrap_or_else(|| ctx.pointer_interact_pos());
+        let Some(pos) = pointer else { return };
+        let top = ctx.layer_id_at(pos);
+        let over = |(layer, rect): (egui::LayerId, Rect)| {
+            top == Some(layer) && rect.contains(ctx.layer_transform_from_global(layer).map_or(pos, |transform| transform * pos))
+        };
+        if !over((layer, body)) && !header.is_some_and(over) {
+            return;
+        }
+        for (command, pick) in [("note.color", Pick::ChangeColor), ("note.selectColor", Pick::SelectColor)] {
+            if let Some(chord) = keymap.shown_chord(&CommandRef::new(command)) {
+                keys::capture(ctx, id, chord);
+                self.color_keys.push((id, chord, pick));
+            }
+        }
+    }
+
     pub(crate) fn read_stretch_key(&mut self, events: &[egui::Event]) {
         self.stretch_key = events.iter().find_map(|event| match event {
             egui::Event::Key { key: Key::ArrowRight, pressed: true, modifiers, .. } => Some((1, modifiers.command)),
@@ -687,6 +733,12 @@ fn keyed(pick: Pick, id: &str, label: &'static str, keys: &'static str) -> MenuR
     MenuRow::Shortcut(Entry::new(pick, label).key(id.to_owned()), keys.into())
 }
 
+/// Keep the visible and spoken command labels together when a shortcut is rebound.
+fn color_item(pick: Pick, id: &'static str, label: &'static str, command: &str) -> MenuRow<Pick> {
+    let keys = prefs::shortcut_of(command);
+    if keys.is_empty() { item(pick, id, label) } else { MenuRow::Entry(Entry::new(pick, format!("{label} ({keys})")).key(id)) }
+}
+
 /// The note tools: what a right-click on the roll and the strip's Tools key open, as rows of the
 /// menu they show in. The quick ones work on `grid`; `scale` is the highlighted scale, as its root
 /// and name; the score export leads them where the host has a file picker (`can_export`).
@@ -757,6 +809,7 @@ fn tools_menu(ui: &mut Ui, has_range: bool, grid: u32, scale: Option<(u8, &str)>
         [("mute", "Mute or unmute", "note.mute"), ("slide", "Slide on or off", "note.slide"), ("porta", "Portamento on or off", "note.porta")]
             .map(|(id, label, command)| item(Pick::Run(command, json!({})), id, label)),
     );
+    rows.push(color_item(Pick::ChangeColor, "color", "Change color", "note.color"));
     pick = menu_rows(ui, &rows).or(pick);
     let mut moves: Vec<MenuRow<Pick>> = TRANSPOSE
         .iter()
@@ -773,6 +826,7 @@ fn tools_menu(ui: &mut Ui, has_range: bool, grid: u32, scale: Option<(u8, &str)>
         keyed(Pick::Props, "props", "Properties…", "Alt+click a note"),
         MenuRow::Entry(Entry::separator()),
         keyed(Pick::SelectAll, "selectAll", "Select all", "Ctrl+A"),
+        color_item(Pick::SelectColor, "selectColor", "Select by color", "note.selectColor"),
         item(Pick::Stacked, "selectStacked", "Select stacked duplicates"),
         keyed(Pick::Invert, "invertSelection", "Invert selection", "Ctrl+I"),
     ]);
@@ -873,6 +927,12 @@ fn run(app: &mut LoopcraftApp, pick: Pick) {
             }
         }
         Pick::Rotate(by) => app.rotate_notes(by),
+        Pick::ChangeColor => {
+            app.note_tool("note.color", json!({"color": app.session.view.piano.color}));
+        }
+        Pick::SelectColor => {
+            app.piano.selected = app.exec("note.selectColor", json!({"color": app.session.view.piano.color})).map(|r| indexes_of(&r)).unwrap_or_default();
+        }
         Pick::Stacked => app.piano.selected = app.exec("note.stacked", json!({})).map(|r| indexes_of(&r)).unwrap_or_default(),
         // A dialog opens on the grid in use and on the level the lane shows, where its tool has those.
         Pick::Dialog(id) => {
@@ -1038,6 +1098,7 @@ impl LoopcraftApp {
 /// `cx` is the header's instance of the roll's
 /// command scope: what is fired at it with focus on a tool, this runs as the body does.
 pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+    app.piano.color_header = Some((ui.layer_id(), ui.max_rect().intersect(ui.clip_rect())));
     let project = app.session.project.clone();
     let channel = app.session.channel;
     let (grid, step, bar) = (tool_grid(app, &project), snap_step(app, project.bar_ticks()), project.bar_ticks());
@@ -1086,11 +1147,43 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     taken.run_all(app, ui.ctx(), (channel, pattern), (step, bar));
 }
 
+/// The first group uses the channel. The remaining swatches have the same numbering in
+/// the strip and the note names, and keep their colours across themes.
+fn color_groups() -> &'static [(DataColor, String)] {
+    static GROUPS: std::sync::LazyLock<Vec<(DataColor, String)>> = std::sync::LazyLock::new(|| {
+        NOTE_GROUPS.iter().enumerate().map(|(i, &color)| (DataColor::new(Srgba::from(color).into()), format!("color {}", i + 2))).collect()
+    });
+    &GROUPS
+}
+
+fn color_button(ui: &mut Ui, group: u8, channel: Rgba) -> u8 {
+    let color = group.checked_sub(1).and_then(|i| NOTE_GROUPS.get(usize::from(i))).copied().unwrap_or(channel);
+    let number = u16::from(group) + 1;
+    let swatch = Button::new("Note color")
+        .automation_key("piano.color")
+        .tooltip("Note color: the notes drawn, painted and stamped join this color group, which Change color and Select by color use. Click for the next, right-click for the one before")
+        .painted(number.to_string())
+        .value(format!("Color {number}"))
+        .room_for(NOTE_COLORS.to_string())
+        .tight()
+        .tint(color)
+        .show(ui);
+    let step = if swatch.clicked() {
+        1
+    } else if swatch.context {
+        NOTE_COLORS - 1
+    } else {
+        return group;
+    };
+    (group % NOTE_COLORS + step) % NOTE_COLORS
+}
+
 /// The second row holds the ghost controls, stamp, view, note tools, note kind and grid snap.
 fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let project = app.session.project.clone();
     let channel = app.session.channel;
     let grid = tool_grid(app, &project);
+    let Some(ch) = project.channels.get(channel) else { return };
     let set = app.session.view.piano.clone();
     let stamp_name = |kind: &str| match kind {
         "" => "Stamp: Off".to_owned(),
@@ -1171,6 +1264,7 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             .automation_key("piano.porta")
             .tooltip("Portamento: the notes drawn and painted glide in from the note played before them, over the channel's Porta time")
             .show(ui);
+        piano.color = color_button(ui, set.color, widgets::srgba_of(ch.color).into());
         snapped = widgets::snap_picker(ui, "piano.snap", main, set.snap);
     });
     if let Some(snap) = snapped {
@@ -1326,6 +1420,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         Text::new("Add a channel to edit its notes").show(ui);
         return;
     }
+    app.piano.color_body = Some((ui.scope_id().with("note colors"), ui.layer_id(), ui.max_rect().intersect(ui.clip_rect())));
     // The strip's second row, over the roll. What its tools and menus run is in the notes the roll
     // reads after it, so the selection they keep is not taken for one made on other notes.
     strip(app, ui, cx);
@@ -1365,7 +1460,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let mut rolled: Vec<PianoNote> = notes
         .iter()
         .enumerate()
-        .map(|(i, n)| PianoNote::new(i as u64, at(n.start), at(n.len), n.key).level(lane.frac(n).clamp(0.0, 1.0)).velocity(n.vel).muted(n.muted))
+        .map(|(i, n)| {
+            PianoNote::new(i as u64, at(n.start), at(n.len), n.key).level(lane.frac(n).clamp(0.0, 1.0)).velocity(n.vel).muted(n.muted).color_group(n.color)
+        })
         .collect();
     if let Some(stretch) = &app.piano.stretching {
         stretch.preview(&mut rolled, notes, (ch.id, pattern));
@@ -1522,6 +1619,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
                 .cursor(Bind::bound(&mut *cursor))
                 .cursor_anchor(Bind::bound(&mut *anchor))
                 .note_color(egui::Color32::from(widgets::srgba_of(ch.color)))
+                .color_groups(color_groups())
                 .shade_by_level(set.velocity_shade)
                 .keys(keys)
                 .ruler(ruler)
@@ -1644,6 +1742,19 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         }
         applied(app, out, (channel, notes), &set, asked.as_ref(), ghost);
     }
+    // A batch makes one colour pick, the last press. An earlier Change color must
+    // not recolour the whole phrase when the batch ends with Select by color.
+    let mut last = None;
+    for &(id, chord, ref pick) in &app.piano.color_keys {
+        while let Some((_, place)) = keys::take_first_claimed_placed(ui.ctx(), id, &[chord]) {
+            if last.is_none_or(|(previous, _)| place > previous) {
+                last = Some((place, pick));
+            }
+        }
+    }
+    if let Some((_, pick)) = last {
+        taken.fired.push(pick.clone());
+    }
     taken.run(app);
     if let Some(asked) = asked {
         asked.settle(app, ui.input(|i| i.focused && i.pointer.primary_down()));
@@ -1732,7 +1843,7 @@ fn applied(
     let run_scale = highlighted.map_or("major", |(name, _)| name);
     for (t, key, press) in out.place {
         // Of the kind the draw mode says: plain, slide or portamento notes.
-        let mut params = json!({"channel": channel, "start": ticks(t), "key": in_key(key), "len": app.piano.note_len, "slide": set.slide, "porta": set.porta});
+        let mut params = json!({"channel": channel, "start": ticks(t), "key": in_key(key), "len": app.piano.note_len, "slide": set.slide, "porta": set.porta, "color": set.color});
         let made = if stamping {
             // A stamp is one undo step, and stays selected so a drag moves all of it.
             (params["kind"], params["scale"]) = (json!(set.stamp), json!(run_scale));

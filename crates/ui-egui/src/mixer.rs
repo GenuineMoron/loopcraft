@@ -790,7 +790,7 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) -> [Option<egui::Id>; 3
             .width(width)
             .name_turn(turn)
             .selected(selected)
-            .head_hint(format!("{name}\nClick to select, Ctrl+click to toggle one track, Shift+click for a range. Selected faders move together. Double-click to rename, right-click for track actions."))
+            .head_hint(format!("{name}\nClick to select, Ctrl+click to toggle one track, Shift+click for a range. Selected faders move together. Double-click to rename, right-click to render or manage the track."))
             .audible(audible)
             // The track's number on a cap, lit in the accent on the selected track.
             .head(move |ui, _| {
@@ -924,7 +924,11 @@ fn strip_menu(ui: &mut Ui, desk: &Desk<'_>, i: usize, opener: &Response, menu: &
             }
         });
         Divider::horizontal().show(ui);
+        // A menu outside the selection renders just its track, keeping the selection intact.
+        let selected = desk.session.inserts();
+        let render = if selected.contains(&i) { selected } else { vec![i] };
         let items = [
+            ("Render to audio file", "mixer.renderTracks", json!({"inserts": render, "background": true}), true),
             ("Solo with its routing", "mixer.soloRouted", json!({"insert": i}), i > 0),
             ("Move left", "mixer.moveInsert", json!({"insert": i, "to": i.saturating_sub(1)}), i > 1),
             ("Move right", "mixer.moveInsert", json!({"insert": i, "to": i + 1}), i > 0 && i < last),
@@ -934,7 +938,15 @@ fn strip_menu(ui: &mut Ui, desk: &Desk<'_>, i: usize, opener: &Response, menu: &
             ("Reset", "mixer.reset", json!({"insert": i}), true),
             ("Delete track", "mixer.removeInsert", json!({"insert": i}), i > 0),
         ];
-        menu_items(ui, menu, items).or(picked)
+        picked = menu_items(ui, menu, items).or(picked);
+        Menu::submenu_row_keyed(ui, "Trim unused tracks", format!("{menu}.trim"), true, None, |ui, _| {
+            for (id, label, with_effects) in [("unlinked", "Remove empty unused tracks", false), ("nonEmpty", "Remove all unused tracks", true)] {
+                if item(ui, menu, id, label, true) {
+                    picked = Some(("mixer.trimUnused", json!({"with_effects": with_effects})));
+                }
+            }
+        });
+        picked
     });
     let Some((command, params)) = shown.inner.flatten() else { return };
     // The state files are picked in the host's dialog; a programmatic call names its path. Loading a
@@ -943,7 +955,8 @@ fn strip_menu(ui: &mut Ui, desk: &Desk<'_>, i: usize, opener: &Response, menu: &
         desk.act(Act::Pick(dialog, command, params));
         return;
     }
-    if !matches!(command, "channel.set" | "channel.routeFrom" | "mixer.set" | "mixer.soloRouted") {
+    // A trim may leave every track in place. Let follow_mixer forget peaks only when the track count changes.
+    if !matches!(command, "channel.set" | "channel.routeFrom" | "mixer.set" | "mixer.soloRouted" | "mixer.renderTracks" | "mixer.trimUnused") {
         desk.act(Act::Renumber);
     }
     desk.exec(command, params);
@@ -1848,6 +1861,34 @@ mod tests {
         let fader = rig.rect("mixer.1.volume");
         let meter = rig.rect("mixer.1.meter");
         assert!(fader.right() <= meter.left() && meter.right() <= strip.right(), "{fader:?} and {meter:?} under {strip:?}");
+    }
+
+    #[test]
+    fn the_track_menu_trims_unused_tracks_with_or_without_effects() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut rig = rig();
+        let last = rig.app().session.project.mixer.len() - 1;
+        rig.run("mixer.addEffect", json!({"insert": last, "kind": "eq"}));
+        let trim = |rig: &mut Rig, label: &str| {
+            rig.click_at(rig.rect("mixer.1.select").center(), json!({"button": "secondary"}));
+            rig.click("mixer.1.menu.trim");
+            assert!(rig.has("mixer.1.menu.unlinked") && rig.has("mixer.1.menu.nonEmpty"));
+            rig.h.get_by_role_and_label(egui::accesskit::Role::MenuItem, label).click_accesskit();
+            rig.frames(4);
+            rig.app().session.project.mixer.clone()
+        };
+        let kept = trim(&mut rig, "Remove empty unused tracks");
+        assert!(kept.len() < last + 1 && kept.last().is_some_and(|ins| !ins.effects.is_empty()), "the track with the EQ stays");
+        rig.h.state_mut().session.with_renderer(|r| r.render(&mut [0.0; 64]));
+        rig.frames(1);
+        let levels = vec![[1.5, 1.5]; kept.len()];
+        rig.h.state_mut().mixer.hold(&levels);
+        trim(&mut rig, "Remove empty unused tracks");
+        assert_eq!(rig.app().mixer.held[1], 1.5, "a no-op trim preserves the clipping indicator");
+        let kept = trim(&mut rig, "Remove all unused tracks");
+        assert!(kept.iter().all(|ins| ins.effects.is_empty()), "now it goes too");
+        assert!(rig.app().mixer.held.iter().all(|peak| *peak <= 1.0), "a track removed clears the old peaks");
     }
 
     #[test]

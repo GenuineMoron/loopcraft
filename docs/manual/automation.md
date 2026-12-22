@@ -140,7 +140,16 @@ the parameter had none. The whole pass is one undo step.
 Right-click a control and choose **Link to controller…**, then move a knob or slider on your MIDI
 controller. From then on that controller moves the parameter. The hint bar says what is waiting.
 
-**View ▸ Remote control** lists the links and removes them.
+**View ▸ Remote control** lists the links and removes them. The drop-down on each link sets how
+the controller moves its parameter:
+
+- **Default**: one to one.
+- **Inverted**: the other way round.
+- **Log scale** / **Inverted log scale**: more sensitive at the low end / the high end.
+- **Switch**: the bottom of the range until the controller passes halfway, then the top.
+- **First half** / **Last half**: the controller sweeps the lower / upper half of the range.
+
+Changing it is an undo step.
 
 ![The Remote control window listing one link: controller 7 on channel 1 moves the Hats track's volume](images/remote-control.png)
 

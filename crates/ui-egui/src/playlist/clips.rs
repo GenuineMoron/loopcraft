@@ -374,6 +374,16 @@ pub(super) fn events(
     clip_edits(app, &event.clip, stretch_min, destination);
     lay(app, event, track, ctx);
     let on_track = |id: ClipId| Some(id.0 as usize).filter(|i| project.clips.get(*i).is_some_and(|clip| clip.track == track));
+    // Mute owns pointer presses as a cross-track sweep. Its remaining single-clip
+    // picks are keyboard and accessibility activations, which have no pointer release.
+    if app.session.view.arrange.tool == Tool::Mute
+        && let Some(SelectionChange::Set(ids)) = &event.select
+        && let [id] = ids.as_slice()
+        && let Some(clip) = on_track(*id)
+    {
+        app.clip_command("playlist.muteClips", json!({"clips": [clip], "inSight": true}));
+        return;
+    }
     if let Some((id, edit)) = &event.handle
         && let Some(clip) = on_track(*id)
     {
@@ -473,8 +483,8 @@ pub(super) fn events(
 /// - Draw places the picker's choice where it pressed.
 /// - Paint places it there too, then lays copies end to end, a copy's length apart, as far as its
 ///   drag reaches, back or forward; back over what is already laid it adds nothing.
-/// - Mute toggles the clips the press and its drag crossed. Delete belongs to the cross-row
-///   sweep in `pointers`, because the lane reports an erase as early as the press.
+/// - Delete and Mute belong to the cross-row sweeps in `pointers`. A single lane reports
+///   the press before it knows whether it starts a stroke or ends as a click.
 fn lay(app: &mut LoopcraftApp, event: &TrackEvent, track: usize, ctx: &egui::Context) {
     for (at, gesture) in &event.place {
         let key = gesture::drag_key("lay", *gesture);
@@ -503,11 +513,6 @@ fn lay(app: &mut LoopcraftApp, event: &TrackEvent, track: usize, ctx: &egui::Con
             }
         }
         app.playlist.painting = Some(painting);
-    }
-    if let Some((_, gesture)) = event.mute.first() {
-        let clips: Vec<_> = event.mute.iter().map(|(clip, _)| clip.0 as usize).collect();
-        let key = gesture::drag_key("lay", *gesture);
-        app.clip_command("playlist.muteClips", json!({"clips": clips, "drag": key, "inSight": true}));
     }
 }
 

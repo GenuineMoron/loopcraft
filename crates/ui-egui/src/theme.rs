@@ -8,7 +8,7 @@
 use std::sync::{Arc, OnceLock};
 
 use craft::audio::ui::meter::MeterLook;
-use craft::theme::{AppSizes, ContrastChoice, ModeChoice, MotionChoice, ThemeDef, ThemeId};
+use craft::theme::{AppSizes, ContrastChoice, ModeChoice, MotionChoice, Rgba, ThemeDef, ThemeId};
 use craft::timeline::ui::{TimelineLook, TransportLook};
 use craft::ui::buttons::{ActiveLook, PushButtonLook, TextToggleLook};
 use craft::ui::controls::disclosure::SubmenuArrow;
@@ -23,6 +23,26 @@ use craft::ui::text::NumberEnter;
 use craft::ui::value_drag::{DialDragAxes, DialDragModifiers, DialDragThreshold, DialLook, DialTravel, SliderCapLook};
 use loopcraft_engine::Theme;
 use loopcraft_engine::prefs::Prefs;
+
+/// The piano roll's note colour groups after the first, which wears its channel's colour: one set
+/// for every theme, apart in hue and light enough for dark lettering on them.
+pub(crate) const NOTE_GROUPS: [Rgba; 15] = [
+    Rgba::rgb(240, 110, 110),
+    Rgba::rgb(244, 150, 92),
+    Rgba::rgb(238, 196, 86),
+    Rgba::rgb(206, 222, 96),
+    Rgba::rgb(140, 214, 110),
+    Rgba::rgb(96, 208, 150),
+    Rgba::rgb(88, 206, 200),
+    Rgba::rgb(96, 180, 236),
+    Rgba::rgb(118, 142, 240),
+    Rgba::rgb(152, 124, 246),
+    Rgba::rgb(196, 120, 236),
+    Rgba::rgb(236, 118, 204),
+    Rgba::rgb(240, 128, 160),
+    Rgba::rgb(176, 186, 200),
+    Rgba::rgb(214, 170, 130),
+];
 
 /// Roboto Condensed (SIL OFL 1.1, see ATTRIBUTION.md), a variable font: one file gives both faces.
 const UI_FONT: &[u8] = include_bytes!("../../../assets/fonts/RobotoCondensed-Variable.ttf");

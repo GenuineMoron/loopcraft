@@ -65,6 +65,7 @@ mod project_picker;
 mod rack;
 mod readout;
 mod recording;
+mod render;
 #[cfg(test)]
 mod rig;
 mod scripts;
@@ -300,14 +301,14 @@ fn binding_of(text: &str, platform: Platform) -> Option<Binding> {
 }
 
 /// The keymap scope of the piano roll's grid: its body's command scope (`piano::PianoCommand`).
-const PIANO_ROLL: &str = "pianoRoll";
+const PIANO_ROLL: &str = loopcraft_engine::pianoroll::PIANO_ROLL;
 
 /// Where the engine command `id` fires: the piano grid's commands (`gridkeys`) only in the piano
 /// roll and the playlist grid's (including Quantize clips) only in the
 /// playlist, each of which runs them at its cursor, so their keys are free everywhere else; the
 /// rest anywhere.
 fn scope_of(id: &str) -> Scope {
-    let panel = if loopcraft_engine::gridkeys::on_grid(id) {
+    let panel = if loopcraft_engine::gridkeys::on_grid(id) || COMMANDS.iter().any(|c| c.id == id && c.scope == PIANO_ROLL) {
         Some(PIANO_ROLL)
     } else if COMMANDS.iter().any(|c| c.id == id && prefs::on_playlist(c)) {
         Some(playlist::SCOPE.name())
@@ -327,6 +328,11 @@ fn on_a_grid(id: &str) -> bool {
 /// shortcut.
 fn command_def(command: &loopcraft_engine::Command, platform: Platform) -> CommandDef {
     let mut def = CommandDef::new(CommandRef::new(command.id), command.label, scope_of(command.id));
+    // The roll claims colour commands under the pointer, even when another grid has focus.
+    // Leave their bindings available for rebinding and avoid also firing at keyboard focus.
+    if command.scope == PIANO_ROLL {
+        def = def.with_dispatch(craft::keymap::Dispatch::App);
+    }
     if !command.menu.is_empty() {
         def = def.with_path(command.menu.split('/').map(str::to_string).collect());
     }
@@ -801,7 +807,6 @@ impl LoopcraftApp {
             }
             FrameInput::new(theme::root_env(&prefs, RootEnv::new())).commands(commands).host(self.host.clone())
         });
-        self.playlist.capture_quantize(ctx, &self.keymap);
         // Pace native batches before egui receives them. The framework already schedules
         // synthetic control-channel gestures across frames through the window host.
         raw.events = self.pace_input(std::mem::take(&mut raw.events));
@@ -812,6 +817,11 @@ impl LoopcraftApp {
             raw.events.append(&mut self.waiting_input);
         }
         self.piano.read_stretch_key(&raw.events);
+        let recording = self.session.view.settings == Some(prefs::Tab::Keyboard) && self.settings.recording_shortcut();
+        // Craft delivers a shared chord to the first capture. Over the roll its colour
+        // command comes before Quantize even if the playlist still has keyboard focus.
+        self.piano.capture_color_shortcut(ctx, &self.keymap, &raw.events, self.session.view.piano_roll && !recording);
+        self.playlist.capture_quantize(ctx, &self.keymap);
         // Key dispatch can consume Escape before a surface sees its held pointer.
         // Observe it without taking it from the focused control or an open dialog.
         self.gesture_escape = raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }))
@@ -1218,11 +1228,11 @@ impl LoopcraftApp {
             return;
         }
         // Rendering asks how first: the export dialog picks the path once the options are set.
-        if export::open(self, id) {
+        if export::open(self, id) || render::open(self, id) {
             return;
         }
         // A bounce asked for by hand renders in the background: the render strip shows it.
-        if matches!(id, "pattern.quickRender" | "pattern.render" | "pattern.renderAndReplace" | "playlist.consolidate") {
+        if matches!(id, "pattern.quickRender" | "playlist.consolidate" | "mixer.renderTracks") {
             params["background"] = json!(true);
         }
         // The answer runs this again with the path; the questions above were asked before the pick,
@@ -1783,9 +1793,10 @@ impl LoopcraftApp {
     fn desk_body(&mut self, ui: &mut egui::Ui) {
         // Each part in a frame of its own (`widgets::shown_apart`): the dock nests every panel,
         // and must not hold the dialogs' frames while it does.
-        let parts: [fn(&mut LoopcraftApp, &mut egui::Ui); 13] = [
+        let parts: [fn(&mut LoopcraftApp, &mut egui::Ui); 14] = [
             dock::Desk::show,
             export::show,
+            render::show,
             midiimport::show,
             pickers::show,
             workspace::show,

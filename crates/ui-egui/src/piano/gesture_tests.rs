@@ -2305,3 +2305,157 @@ fn properties_of_several_notes_applies_to_those_after_the_selection_changes() {
     assert_eq!(h.state().session.view.piano.dialog, None, "applied: {}", h.state().status);
     assert_eq!(notes(&h).iter().map(|n| n.0).collect::<Vec<_>>(), [6, 102, 192], "the notes it was opened on move, the one selected since stays");
 }
+
+#[test]
+fn notes_drawn_in_a_color_group_keep_its_tint_and_are_selected_by_it() {
+    let mut h = harness();
+    h.state_mut().session.view.piano.velocity_shade = false;
+    let colors = |h: &Harness<'_, LoopcraftApp>| {
+        let session = &h.state().session;
+        session.project.patterns[0].notes[&session.project.channels[session.channel].id].iter().map(|n| n.color).collect::<Vec<_>>()
+    };
+    for (index, tick) in [0.0, 100.0, 200.0].into_iter().enumerate() {
+        click_cell(&mut h, tick, 70, Modifiers::NONE);
+        assert_eq!(notes(&h).len(), index + 1, "tick {tick} at {:?}, bounds {:?}", cell(&h, tick, 70), h.state().piano.grid_bounds);
+    }
+    for _ in 0..3 {
+        click(&mut h, "piano.color");
+    }
+    assert_eq!(h.state().session.view.piano.color, 3);
+    for tick in [300.0, 400.0] {
+        click_cell(&mut h, tick, 70, Modifiers::NONE);
+    }
+    assert_eq!(colors(&h), [0, 0, 0, 3, 3]);
+    // Saved and opened again.
+    let dir = std::env::temp_dir().join(format!("loopcraft-note-colors-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("colors.loopproj");
+    h.state_mut().exec("file.save", json!({"path": path})).unwrap();
+    h.state_mut().exec("file.open", json!({"path": path})).unwrap();
+    h.run_steps(3);
+    std::fs::remove_dir_all(dir).unwrap();
+    press(&mut h, Modifiers::SHIFT, Key::C);
+    assert_eq!(h.state().piano.selected, [3, 4]);
+    // They wear the group's tint (on the grid: the strip's swatch wears it too).
+    let grid = rect_of(&h, "piano.grid");
+    let tinted = h
+        .output()
+        .shapes
+        .iter()
+        .filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == egui::Color32::from(Srgba::from(NOTE_GROUPS[2])) && grid.contains_rect(r.rect)))
+        .count();
+    assert_eq!(tinted, 2);
+    // Alt+C gives the selection the current group, as one undo step; with nothing selected, every note.
+    h.state_mut().piano.selected = vec![0];
+    press(&mut h, Modifiers::ALT, Key::C);
+    assert_eq!(colors(&h), [3, 0, 0, 3, 3]);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(colors(&h), [0, 0, 0, 3, 3]);
+    // An extra modifier cannot turn an unbound combination into a recolor.
+    h.state_mut().piano.selected.clear();
+    let history = h.state().session.history().0.len();
+    let both = Modifiers::SHIFT | Modifiers::ALT;
+    press(&mut h, both, Key::C);
+    assert!(h.state().piano.selected.is_empty());
+    h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor", "shortcut": "Shift+Alt+C"})).unwrap();
+    press(&mut h, both, Key::C);
+    assert_eq!(h.state().piano.selected, [3, 4]);
+    assert_eq!(colors(&h), [0, 0, 0, 3, 3]);
+    assert_eq!(h.state().session.history().0.len(), history);
+    // The roll takes a shared local or global shortcut only while the pointer is over it.
+    let metronome = h.state().session.metronome;
+    for (binding, key) in [("Ctrl+A", Key::A), ("Ctrl+M", Key::M)] {
+        h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor", "shortcut": binding})).unwrap();
+        h.state_mut().piano.selected.clear();
+        press(&mut h, Modifiers::COMMAND, key);
+        assert_eq!(h.state().piano.selected, [3, 4]);
+    }
+    assert_eq!(h.state().session.metronome, metronome);
+    h.event(egui::Event::PointerMoved(pos2(1.0, 1.0)));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    h.run_steps(3);
+    assert_ne!(h.state().session.metronome, metronome);
+    h.state_mut().piano.selected.clear();
+    press(&mut h, Modifiers::ALT, Key::C);
+    assert_eq!(colors(&h), [3; 5]);
+    // Both default shortcuts also work immediately after picking a swatch.
+    h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor"})).unwrap();
+    h.state_mut().piano.selected = vec![0];
+    click(&mut h, "piano.color");
+    h.key_press_modifiers(Modifiers::ALT, Key::C);
+    h.run_steps(3);
+    assert_eq!(colors(&h), [4, 3, 3, 3, 3]);
+    h.state_mut().piano.selected.clear();
+    h.key_press_modifiers(Modifiers::SHIFT, Key::C);
+    h.run_steps(3);
+    assert_eq!(h.state().piano.selected, [0]);
+    // Rebound, the keys follow; the menu shows the binding.
+    h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor", "shortcut": "Ctrl+Alt+K"})).unwrap();
+    h.state_mut().piano.selected.clear();
+    press(&mut h, Modifiers::SHIFT, Key::C);
+    assert!(h.state().piano.selected.is_empty());
+    press(&mut h, Modifiers::COMMAND | Modifiers::ALT, Key::K);
+    assert_eq!(h.state().piano.selected, [0]);
+    click(&mut h, "piano.tools");
+    h.get_by_label("Select by color (Ctrl+Alt+K)");
+    h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor"})).unwrap();
+}
+
+#[test]
+fn the_last_color_shortcut_in_a_batch_decides_whether_to_edit_the_notes() {
+    let mut h = harness();
+    for color in [0, 1] {
+        h.state_mut().exec("note.add", json!({"start": color * 96, "key": 70, "color": color})).unwrap();
+    }
+    h.run_steps(3);
+    let history = h.state().session.history().0.len();
+    let over = cell(&h, 200.0, 70);
+    let presses = |keys: [Modifiers; 2]| {
+        let mut events = vec![egui::Event::PointerMoved(over)];
+        for modifiers in keys {
+            for pressed in [true, false] {
+                events.push(egui::Event::Key { key: Key::C, physical_key: Some(Key::C), pressed, repeat: false, modifiers });
+            }
+        }
+        events
+    };
+    batch_with(&mut h, presses([Modifiers::ALT, Modifiers::SHIFT]), |_| {});
+    assert_eq!(h.state().session.history().0.len(), history, "selection must not change the notes");
+    assert_eq!(h.state().piano.selected, [0]);
+
+    h.state_mut().piano.selected.clear();
+    batch_with(&mut h, presses([Modifiers::SHIFT, Modifiers::ALT]), |_| {});
+    assert_eq!(h.state().session.history().0.len(), history + 1);
+    assert!(h.state().piano.selected.is_empty(), "the earlier pick must not select notes");
+    press(&mut h, Modifiers::SHIFT, Key::C);
+    assert_eq!(h.state().piano.selected, [0, 1]);
+}
+
+#[test]
+fn a_shared_shortcut_selects_by_color_over_the_roll_before_quantizing_the_focused_playlist() {
+    let mut session = Session::default();
+    session.view = View { browser: false, channel_rack: false, mixer: false, playlist: true, piano_roll: true, ..View::default() };
+    session.view.floating.piano_roll = true;
+    let mut rig = crate::rig::Rig::windows(session, 1.0 / 60.0, |app| app);
+    rig.run("note.add", json!({"start": 0, "key": 72}));
+    rig.run("playlist.addClip", json!({"track": 0, "start": 22}));
+    rig.run("playlist.snap", json!({"snap": "step"}));
+    rig.run("options.shortcut", json!({"command": crate::playlist::QUANTIZE, "shortcut": "Shift+C"}));
+    rig.send("ui.focus", json!({"id": "playlist.tracks"}));
+    let over = rig.rect("piano").center();
+    rig.send("ui.move", json!({"x": over.x, "y": over.y}));
+    assert_eq!(rig.focused().as_deref(), Some("playlist.tracks"));
+    rig.h.state_mut().playlist.selected = vec![0];
+    let before = rig.app().session.project.clips[0].start;
+    rig.h.key_press_modifiers(Modifiers::SHIFT, Key::C);
+    rig.frames(5);
+    assert_eq!(rig.app().session.project.clips[0].start, before);
+    assert_eq!(rig.app().piano.selected, [0]);
+    assert_eq!(rig.focused().as_deref(), Some("playlist.tracks"));
+
+    // The focused playlist takes the same chord as soon as the pointer leaves the roll.
+    rig.send("ui.move", json!({"x": 1.0, "y": 1.0}));
+    rig.h.key_press_modifiers(Modifiers::SHIFT, Key::C);
+    rig.frames(5);
+    assert_ne!(rig.app().session.project.clips[0].start, before);
+}

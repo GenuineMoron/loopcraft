@@ -105,7 +105,7 @@ const MAX_ADVANCE_SECS: f64 = 60.0;
 const WINDOW: ViewportId = ViewportId::ROOT;
 
 /// The lists whose rows exist only while they are scrolled into view, by the prefix of their keys.
-const LIST_ROWS: [&str; 3] = ["scripts.", "welcome.", "log."];
+const LIST_ROWS: [&str; 4] = ["scripts.", "welcome.", "log.", "midiImport.parts."];
 
 /// Shortcut cells are virtual rows keyed by a command, including parameterized script commands.
 pub(crate) const SHORTCUT_CELL: &str = "settings.keyboard.cell.";

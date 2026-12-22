@@ -240,6 +240,62 @@ fn a_delete_tool_drag_takes_the_group_and_a_right_button_drag_the_clip() {
     assert_eq!((starts(&rig), history(&rig)), (vec![384, 768], before + 1), "{}", rig.app().status);
 }
 
+/// The Mute tool's drag gives every clip it crosses the state the first one turns to, each once,
+/// in one undo step; a click still flips one clip.
+#[test]
+fn a_mute_tool_drag_gives_the_clips_it_crosses_the_state_the_first_turns_to() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    for start in [0, 384, 768] {
+        rig.run("playlist.addClip", json!({"track": 0, "start": start}));
+    }
+    rig.frames(2);
+    let (first, last) = (rig.rect("playlist.clip.0"), rig.rect("playlist.clip.2"));
+    let (from, to) = (first.left_center() + vec2(4.0, 0.0), last.right_center() - vec2(4.0, 0.0));
+    let drag = |rig: &mut Rig| rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [to.x, to.y], "steps": 16}));
+    let muted = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| c.muted).collect::<Vec<_>>();
+    let history = |rig: &Rig| rig.app().session.history().0.len();
+    rig.send("ui.click", json!({"id": "playlist.tool.mute"}));
+    let before = history(&rig);
+    drag(&mut rig);
+    assert_eq!((muted(&rig), history(&rig)), (vec![true; 3], before + 1), "{}", rig.app().status);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(muted(&rig), [false; 3]);
+    // A muted clip in the middle stays muted.
+    rig.send("ui.click", json!({"id": "playlist.clip.1"}));
+    assert_eq!(muted(&rig), [false, true, false], "{}", rig.app().status);
+    drag(&mut rig);
+    assert_eq!(muted(&rig), [true; 3], "{}", rig.app().status);
+    // Across muted clips the same drag unmutes them all.
+    drag(&mut rig);
+    assert_eq!(muted(&rig), [false; 3], "{}", rig.app().status);
+
+    // A release can be the first event at the new position. It finishes the stroke without
+    // also clicking the last clip.
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let before = history(&rig);
+    batch(&mut rig, vec![egui::Event::PointerMoved(from), button(from, true), button(to, false)], |_| {});
+    assert_eq!((muted(&rig), history(&rig)), (vec![true; 3], before + 1));
+    rig.run("edit.undo", json!({}));
+    assert_eq!(muted(&rig), [false; 3]);
+}
+
+#[test]
+fn a_mute_tool_drag_from_a_gap_follows_the_pointer_through_a_turn() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    for start in [0, 768] {
+        rig.run("playlist.addClip", json!({"track": 0, "start": start}));
+    }
+    rig.send("ui.click", json!({"id": "playlist.tool.mute"}));
+    rig.send("ui.click", json!({"id": "playlist.clip.0"}));
+    let near = rig.rect("playlist.clip.0");
+    let gap = near.right_center() + vec2(4.0, 0.0);
+    let far = rig.rect("playlist.clip.1").center();
+    let moved = egui::Event::PointerMoved;
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    batch(&mut rig, vec![moved(gap), button(gap, true), moved(far), moved(near.center()), button(near.center(), false)], |_| {});
+    assert!(rig.app().session.project.clips.iter().all(|c| c.muted));
+}
+
 /// A batch of input as a window hands it over, each click and drag in it taken in turn; before
 /// each frame after the first, `between`.
 fn batch(rig: &mut Rig, events: Vec<egui::Event>, mut between: impl FnMut(&mut Rig)) {
@@ -320,6 +376,16 @@ fn a_batch_of_input_keeps_the_page_it_came_on_and_the_keys_each_press_was_made_w
     batch(&mut rig, sweep[2..].to_vec(), |_| {});
     assert_eq!(clips(&rig), [(0, 1920)], "{}", rig.app().status);
     assert!(crate::grid::app_tick(rig.app().playlist.view.start) >= 1536.0, "the page turned once the sweep was let go");
+    replay(&mut rig);
+    rig.h.state_mut().session.view.arrange.tool = crate::playlist::Tool::Mute;
+    batch(&mut rig, vec![moved(from), button(left, from, true, none)], |_| {});
+    next_page(&mut rig);
+    batch(&mut rig, vec![moved(to)], |_| {});
+    assert_eq!(crate::grid::app_tick(rig.app().playlist.view.start), 0.0, "the mute stroke holds its page");
+    assert_eq!(rig.app().session.project.clips.iter().map(|c| c.muted).collect::<Vec<_>>(), [true, false]);
+    batch(&mut rig, vec![button(left, to, false, none)], |_| {});
+    assert!(crate::grid::app_tick(rig.app().playlist.view.start) >= 1536.0, "the page turned after the mute stroke");
+    rig.h.state_mut().session.view.arrange.tool = crate::playlist::Tool::Select;
     rig.run("transport.stop", json!({}));
     rig.run("edit.undo", json!({}));
     rig.h.state_mut().playlist.view.start = crate::grid::tick(0.0);

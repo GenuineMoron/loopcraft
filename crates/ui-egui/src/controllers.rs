@@ -13,16 +13,17 @@ use craft::theme::Size;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, ButtonOutput};
 use craft::ui::choice::{Switch, SwitchLook};
-use craft::ui::contract::{Bind, CollectionEvent, Pad as Inset, Props, SelectMode, Show, ShowCollection, ShowContainer, Sizing, ThemeScope};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, Pad as Inset, Props, SelectMode, Show, ShowCollection, ShowContainer, Sizing, ThemeScope};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow};
+use craft::ui::pickers::Select;
 use craft::ui::style::SurfaceKind;
 use egui::Ui;
 use loopcraft_engine::controllers::{Controllers, Switches, relink, source_name, target_name};
 use loopcraft_engine::pianoroll::InputSource;
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
-use loopcraft_project::{ClipSource, ControllerLink, Project, ROOT_KEY};
+use loopcraft_project::{ClipSource, ControllerLink, Mapping, Project, ROOT_KEY};
 use serde_json::json;
 
 use crate::midi::MidiControl;
@@ -298,11 +299,19 @@ pub(crate) fn follow(app: &mut LoopcraftApp) {
 }
 
 /// The Remote control tool-window body: the two switches, what is waiting for a controller, and the links with a
-/// button to remove each.
+/// mapping picker and a button to remove each.
 pub(crate) fn body_remote(app: &mut LoopcraftApp, ui: &mut Ui) {
     let session = &app.session;
     let (remote_on, multilink) = (session.controllers.switches.midi_remote, session.controllers.multilink);
-    let links: Vec<(String, String)> = session.project.controllers.iter().map(|link| (source_name(link), target_name(session, &link.target))).collect();
+    let links: Vec<_> = session
+        .project
+        .controllers
+        .iter()
+        .map(|link| {
+            let key = format!("remote.{}.{}.{:?}.mapping", link.channel, link.cc, link.target);
+            (source_name(link), target_name(session, &link.target), key, link.mapping)
+        })
+        .collect();
     let waiting = session.controllers.learning.len();
     let (line, accent) = match session.controllers.learning.front() {
         Some(next) if waiting > 1 => (format!("Waiting for a controller: {} (and {} more)", target_name(session, next), waiting - 1), true),
@@ -353,21 +362,37 @@ pub(crate) fn body_remote(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.exec("controller.learn", json!({"cancel": true}));
     }
 
+    let choices: Vec<_> = Mapping::ALL.into_iter().enumerate().map(|(i, m)| Entry::new(m, m.label()).key(i.to_string())).collect();
+    let look = crate::widgets::form_choice(ui);
+    let changed = std::cell::Cell::new(None);
+    let changed = &changed;
     let removed = std::cell::Cell::new(None);
     let removed = &removed;
-    let order: Vec<usize> = (0..links.len()).collect();
+    // Hosted fields inherit the row identity. Relearning a controller can replace
+    // the row at the same index, so include the source and target in that identity.
+    let order: Vec<_> = links.iter().enumerate().map(|(n, (_, _, key, _))| (n, egui::IdSalt::new(key.as_str()))).collect();
     List::new("Links")
         .tooltip("The parameters linked to a controller")
         .automation_key("remote.list")
         .select(SelectMode::None)
         .sizing(Sizing::Content)
-        .show_items(ui, &keyed(&order, |n| *n), &mut |n, _| {
-            let n = *n;
-            let (source, target) = links.get(n).cloned().unwrap_or_default();
+        .show_items(ui, &keyed(&order, |row| *row), &mut |&(n, _), _| {
+            let (source, target, key, mapping) = links.get(n).cloned().unwrap_or_default();
+            let picker = Select::new(format!("Mapping for {target}"), Bind::given(mapping), &choices)
+                .id_salt(key.as_str())
+                .look(look)
+                .sizing(Sizing::Content)
+                .tooltip("How the controller moves the parameter")
+                .automation_key(key);
             ListRow::new(target)
                 .detail(source)
                 .tooltip("A parameter linked to a controller, and the controller that moves it")
                 .automation_key(format!("remote.{n}"))
+                .trailing_field(picker, move |out| {
+                    if let Some(value) = out.value().copied().filter(|v| *v != mapping) {
+                        changed.set(Some((n, value)));
+                    }
+                })
                 .trailing_field(Button::new("Remove").automation_key(format!("remote.{n}.remove")).tooltip("Remove this link"), move |out: ButtonOutput| {
                     if out.clicks > 0 {
                         removed.set(Some(n));
@@ -376,6 +401,8 @@ pub(crate) fn body_remote(app: &mut LoopcraftApp, ui: &mut Ui) {
         });
     if let Some(link) = removed.get() {
         app.exec("controller.unlink", json!({"link": link}));
+    } else if let Some((link, mapping)) = changed.get() {
+        app.exec("controller.set", json!({"link": link, "mapping": mapping}));
     }
 }
 
@@ -461,7 +488,7 @@ mod tests {
     use std::rc::Rc;
 
     use loopcraft_engine::Session;
-    use loopcraft_project::{ControllerLink, PITCH_BEND, PPQ, Target};
+    use loopcraft_project::{ControllerLink, Mapping, PITCH_BEND, PPQ, Target};
     use serde_json::Value;
 
     use loopcraft_midi::sync::{CLOCK, CONTINUE, Master, START, STOP};
@@ -558,7 +585,10 @@ mod tests {
         assert!(app.notice.contains("link it to Kick volume") && app.status.is_empty(), "a notice, not an error: {}", app.notice);
         let revision = app.session.revision;
         turn(&mut app, &[[0xB0, 7, 10], [0xB0, 7, 64], [0xB0, 7, 127]]);
-        assert_eq!(app.session.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 } }]);
+        assert_eq!(
+            app.session.project.controllers,
+            [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 }, mapping: Mapping::Default }]
+        );
         assert_eq!((volume(&app), app.session.revision), (1.0, revision + 1), "one command for the frame's sweep");
         announce(&mut app);
         assert_eq!(app.notice, "CC 7 (ch 1) now moves Kick volume");
@@ -569,7 +599,7 @@ mod tests {
         // The pitch wheel and other MIDI channels are controllers of their own.
         app.exec("controller.learn", json!({"target": {"type": "tempo"}}));
         turn(&mut app, &[[0xE2, 0x7F, 0x7F]]);
-        assert_eq!(app.session.project.controllers[1], ControllerLink { channel: 2, cc: PITCH_BEND, target: Target::Tempo });
+        assert_eq!(app.session.project.controllers[1], ControllerLink { channel: 2, cc: PITCH_BEND, target: Target::Tempo, mapping: Mapping::Default });
         assert_eq!(app.session.project.tempo, loopcraft_project::TEMPO_RANGE.1);
         turn(&mut app, &[[0xB1, 7, 127]]);
         assert_eq!(volume(&app), 0.0, "controller 7 on another MIDI channel is not the linked one");
@@ -915,5 +945,36 @@ midi.programChange {"program":21}"#;
         rig.frames(2);
         assert!(rig.app().controllers.touch.is_none() && rig.app().held.is_empty());
         rig.send("ui.release", json!({}));
+    }
+
+    #[test]
+    fn a_remote_link_can_be_shaped_and_removed() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("controller.link", json!({"cc": 1, "target": {"type": "tempo"}}));
+        rig.run("view.remoteControl", json!({}));
+        rig.frames(3);
+        assert!(rig.rect("remote.0").width() > 0.0);
+        rig.click("remote.0.1.Tempo.mapping");
+        rig.click("remote.0.1.Tempo.mapping.1");
+        assert_eq!(rig.app().session.project.controllers[0].mapping, Mapping::Inverted);
+        rig.click("remote.0.remove");
+        assert!(rig.app().session.project.controllers.is_empty());
+    }
+
+    #[test]
+    fn relearning_a_source_closes_its_mapping_picker() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("view.remoteControl", json!({}));
+        for (cc, channel) in [(7, 1), (8, 2)] {
+            rig.run("controller.link", json!({"cc": cc, "target": {"type": "channel-volume", "channel": channel}}));
+        }
+        rig.run("controller.learn", json!({"target": {"type": "tempo"}}));
+        rig.click("remote.0.7.ChannelVolume { channel: 1 }.mapping");
+        assert!(rig.has("remote.0.7.ChannelVolume { channel: 1 }.mapping.1"));
+        rig.run("controller.input", json!({"cc": 7, "value": 0.25}));
+        assert!(!rig.keys("").iter().any(|id| id.ends_with(".mapping.1")));
+        let links = &rig.app().session.project.controllers;
+        assert_eq!((links[0].cc, links[0].mapping), (8, Mapping::Default));
+        assert_eq!((links[1].cc, &links[1].target), (7, &Target::Tempo));
     }
 }

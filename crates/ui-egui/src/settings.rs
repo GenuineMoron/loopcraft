@@ -104,6 +104,11 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// Leave a chord for the shortcut recorder while it is waiting for a key.
+    pub(crate) fn recording_shortcut(&self) -> bool {
+        self.shortcuts.is_recording()
+    }
+
     pub(crate) fn master_levels(&self) -> Option<[f32; 2]> {
         self.host.as_ref()?.master_levels().filter(|levels| levels.iter().all(|v| v.is_finite() && *v >= 0.0))
     }
@@ -468,7 +473,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, middle: egui::Pos2) {
     // Keep the tabs and footer in place when the page changes or the shortcut list is filtered.
     // Reserve space for the audio input controls. Craft limits the window to the room available
     // and lets a longer page scroll inside it.
-    let size = egui::vec2(20.0, 22.0) * Env::of(ui).tokens.size.control.md;
+    let control = Env::of(ui).tokens.size.control.md;
+    let mut size = egui::vec2(20.0, 22.0) * control;
+    // Hosts with recording have one more row for the saved take format.
+    if app.recorder.is_some() {
+        size.y += control + Gap::Row.points(ui);
+    }
     let window = crate::widgets::tool_window("settings", "Settings", &mut open)
         .first_place(middle, egui::Align2::CENTER_CENTER)
         .overlay(|layer| layer.fit(OverlayFit::Resizable).size(size))
@@ -841,7 +851,7 @@ fn opened(app: &LoopcraftApp, ui: &mut Ui) {
         });
 }
 
-/// The recording rows of the Audio tab: which input channels a take is made of, the recording
+/// The recording rows of the Audio tab: the input channels, saved take format, recording
 /// offset and the measurement that finds it, and input monitoring with the input's meter.
 fn recording_rows(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     let stereo = current["input_stereo"] == true;
@@ -856,6 +866,11 @@ fn recording_rows(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
     lamp_row(app, ui, "settings.audio.stereo", "Stereo pair", "input_stereo", current, hint);
     let hint = "Keep a take of one channel as a mono file; off, as a stereo file with it on both sides";
     lamp_row(app, ui, "settings.audio.monoFiles", "Mono files", "mono_files", current, hint);
+
+    let formats: Vec<(String, Value)> =
+        prefs::RECORD_BITS.iter().map(|&bits| (if bits == 32 { "32-bit float".into() } else { format!("{bits}-bit integer") }, json!(bits))).collect();
+    let hint = "The format kept takes are written in; 32-bit float keeps peaks above full scale. The device records at its own depth either way";
+    choice_row(app, ui, "settings.audio.recordBits", "Take format", "record_bits", current, &formats, hint);
 
     // Listening for the sweep, then looking for it in what was heard (off the thread that draws).
     let (listening, finding) = (app.rec.measuring.is_some(), app.rec.analysis.is_some());
@@ -1678,6 +1693,39 @@ mod tests {
         assert!(destination_visible(&rig, &last));
         rig.click(&last);
         assert_eq!(rig.app().session.prefs().metronome_track as usize, count - 1);
+    }
+
+    /// An input that records nothing: enough for the Audio tab to show its recording rows.
+    struct NoInput;
+
+    impl crate::AudioRecorder for NoInput {
+        fn start(&mut self, _: crate::TakeFile) -> Result<(), String> {
+            Err("no input".into())
+        }
+
+        fn stop(&mut self) -> Result<crate::TakeFile, String> {
+            Err("no input".into())
+        }
+    }
+
+    #[test]
+    fn the_take_format_is_picked_on_the_audio_tab_above_the_footer() {
+        let mut rig = Rig::hosted(loopcraft_engine::Session::default(), 1.0 / 60.0, |mut app| {
+            app.attach_audio_recorder(Box::new(NoInput));
+            app
+        });
+        rig.run("options.audio", json!({}));
+        let picker = "settings.audio.recordBits";
+        assert_eq!(rig.app().session.prefs().record_bits, 24);
+        rig.click(picker);
+        rig.click(&format!("{picker}.2"));
+        assert_eq!(rig.app().session.prefs().record_bits, 32);
+        rig.click(picker);
+        rig.click(&format!("{picker}.0"));
+        assert_eq!(rig.app().session.prefs().record_bits, 16);
+        // The tab's last row still clears the window's footer.
+        assert!(destination_visible(&rig, METRONOME_PICKER));
+        assert!(rig.rect(METRONOME_PICKER).bottom() < rig.rect("settings.reset").top());
     }
 
     #[test]

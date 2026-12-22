@@ -3,12 +3,17 @@
 //! `Session::view.midi_import` (so `inspect` shows them, and `view.midiImport` sets them), and
 //! Import runs `file.importMidi` with them.
 
-use craft::behavior::ColumnWidth;
+use craft::behavior::{ColumnKey, ColumnWidth, keyed};
 use craft::ui::buttons::{Button, ToggleButton};
-use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{
+    Bind, CollectionEvent, ColumnSpec, Gap, LeadOnOpen, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, SpaceAction,
+    ToggleColumn,
+};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Grid;
+use craft::ui::list::{List, ListRow, ToggleCell, ToggleFace, ToggleState};
+use craft::ui::runtime::env::Label;
 use craft::ui::sections::{DialogRole, FooterButton};
 use egui::Ui;
 use loopcraft_engine::midiio::{Dialog, Mode, Patterns, Split};
@@ -35,6 +40,11 @@ pub(crate) fn params_of(dialog: &Dialog) -> Value {
     params
 }
 
+/// Project imports need at least one part. Into a pattern, Take and the MIDI channels decide instead.
+fn can_import(dialog: &Dialog) -> bool {
+    dialog.options.mode == Mode::IntoPattern || dialog.options.parts.as_ref().is_none_or(|parts| !parts.is_empty())
+}
+
 /// The MIDI import tool window: a modeless dialog with the import's rows.
 pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let Some(mut dialog) = app.session.view.midi_import.clone() else {
@@ -46,10 +56,23 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut choose = false;
     let split = dialog.options.split;
     let mut open = true;
-    let buttons = [FooterButton::new("Cancel", DialogRole::Cancel).key("cancel"), FooterButton::new("Import", DialogRole::Accept).key("go").stays_open(true)];
-    let shown =
-        widgets::tool_window("midiImport", "Import MIDI file", &mut open).buttons(buttons).show(ui, |ui, _| body(ui, &mut dialog, can_pick, &mut choose));
-    if !open || (shown.picked == Some(1) && import(app, &dialog)) {
+    let buttons = [
+        FooterButton::new("Cancel", DialogRole::Cancel).key("cancel"),
+        FooterButton::new("Import", DialogRole::Accept)
+            .key("go")
+            .enabled(can_import(&dialog))
+            .disabled_reason("Choose at least one part to import")
+            .stays_open(true),
+    ];
+    let reveal = app.control.as_ref().and_then(|control| control.revealing()).and_then(|id| id.strip_prefix("midiImport.parts.")?.parse::<usize>().ok());
+    let shown = widgets::tool_window("midiImport", "Import MIDI file", &mut open)
+        .buttons(buttons)
+        .show(ui, |ui, _| body(ui, &mut dialog, can_pick, &mut choose, reveal));
+    if dialog.options.split != split {
+        // A new split describes different parts. Never carry the old indices into the next import.
+        dialog.options.parts = None;
+    }
+    if !open || (shown.picked == Some(1) && can_import(&dialog) && import(app, &dialog)) {
         drop_asked(app, None);
         app.session.view.midi_import = None;
         return;
@@ -114,7 +137,7 @@ pub(crate) fn report(out: &serde_json::Value) -> Option<String> {
 }
 
 /// The dialog's rows; what is clicked is applied to its options.
-fn body(ui: &mut Ui, dialog: &mut Dialog, can_pick: bool, choose: &mut bool) {
+fn body(ui: &mut Ui, dialog: &mut Dialog, can_pick: bool, choose: &mut bool, reveal: Option<usize>) {
     Text::new(dialog.summary.clone()).shade(Shade::Faint).show(ui);
     let (o, parts) = (&mut dialog.options, &dialog.parts);
     form(ui, "Import options", |ui, _| {
@@ -223,7 +246,53 @@ fn body(ui: &mut Ui, dialog: &mut Dialog, can_pick: bool, choose: &mut bool) {
                 }
             });
         });
+
+        // Keep the shorter Into pattern dialog: the project parts do not apply there.
+        if arranged {
+            Field::new("Parts").id_salt("parts").show(ui, |ui, _| part_list(ui, parts, &mut o.parts, reveal));
+        }
     });
+}
+
+/// Three rows before scrolling. Space toggles the current part, like clicking its tick.
+fn part_list(ui: &mut Ui, names: &[String], chosen: &mut Option<Vec<usize>>, reveal: Option<usize>) {
+    const TAKE: ColumnKey = ColumnKey::new("take");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let columns = vec![ColumnSpec::toggle(TAKE, Label::Empty, ToggleColumn::default()), ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0))];
+    let list = List::<usize>::new("Parts")
+        .select(SelectMode::None)
+        .lead_on_open(LeadOnOpen::First)
+        .space(SpaceAction::ToggleCell)
+        .sizing(Sizing::FillWidth)
+        .max_rows(3)
+        .header(false)
+        .columns(columns)
+        .automation_key("midiImport.parts");
+    let list = if let Some(n) = reveal.filter(|n| *n < names.len()) { list.reveal(n) } else { list };
+    let out = {
+        let included = |n: usize| chosen.as_ref().is_none_or(|parts| parts.binary_search(&n).is_ok());
+        let rows: Vec<_> = (0..names.len()).collect();
+        let source = keyed(&rows, |n| *n).with_toggled(|n, _| included(*n));
+        list.show_items(ui, &source, &mut |n, icx| {
+            let name = names.get(*n).cloned().unwrap_or_default();
+            // Keep the switch's name and checked state on the same node as its painted tick.
+            let tick = ToggleCell::new(TAKE, ToggleFace::Check, ToggleState::of(included(*n)), "{row}")
+                .tooltip("Click to bring in this part of the file or leave it out")
+                .key(format!("midiImport.parts.{n}"));
+            ListRow::new(name.clone()).cells(icx.cells()).state(icx.row.clone()).tooltip(name).toggle(tick)
+        })
+    };
+    for event in &out.events {
+        let CollectionEvent::Toggle(edit) = event else { continue };
+        let Some(cell) = edit.landed() else { continue };
+        let mut parts = chosen.take().unwrap_or_else(|| (0..names.len()).collect());
+        match (parts.binary_search(&cell.key), cell.on) {
+            (Ok(at), false) => _ = parts.remove(at),
+            (Err(at), true) => parts.insert(at, cell.key),
+            _ => {}
+        }
+        *chosen = (parts.len() < names.len()).then_some(parts);
+    }
 }
 
 #[cfg(test)]
@@ -700,6 +769,126 @@ mod tests {
         rig.h.key_press(egui::Key::Enter);
         rig.frames(3);
         assert!(rig.app().session.view.midi_import.is_some() && rig.app().session.with_renderer(|r| r.preview_pos()).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn part_rows_stay_inside_the_scrolling_dialog() {
+        use loopcraft_midi::{Note, Smf, Track};
+        let dir = sandbox("midipartsclip");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("parts.mid");
+        let tracks = (0..4)
+            .map(|n| Track { name: format!("Import part {n}"), notes: vec![Note { start: 0, len: 96, key: 60, vel: 100, channel: n }], ..Track::default() })
+            .collect();
+        std::fs::write(&path, loopcraft_midi::write(&Smf { ppq: 96, tracks, ..Smf::default() })).unwrap();
+        let mut rig = Rig::sized(Session::default(), 0.05, egui::vec2(900.0, 350.0), 1.0, |app| app);
+        crate::payload::open_file(rig.h.state_mut(), path.to_str().unwrap(), "midi");
+        rig.frames(5);
+        let visible = |rig: &Rig| {
+            let shapes = &rig.h.output().shapes;
+            // The footer stays pinned while the dialog body scrolls above it.
+            let body = rig.rect("midiImport").with_max_y(rig.rect("midiImport.go").top());
+            shapes
+                .iter()
+                .filter(|s| {
+                    if let egui::Shape::Text(text) = &s.shape
+                        && text.galley.text().starts_with("Import part ")
+                        && s.clip_rect.is_positive()
+                    {
+                        assert!(body.contains_rect(s.clip_rect), "part clip {:?} outside body {body:?}", s.clip_rect);
+                        return true;
+                    }
+                    false
+                })
+                .count()
+        };
+        assert_eq!(visible(&rig), 0);
+        let over = rig.rect("midiImport.mode.append").center();
+        for (dy, shown) in [(-1000, true), (1000, false)] {
+            rig.send("ui.scroll", json!({"x": over.x, "y": over.y, "dy": dy}));
+            assert_eq!(visible(&rig) > 0, shown);
+        }
+        // A control-channel click can reveal even a virtual row. Keyboard users reach the
+        // same part with End and can bring it in again with Space.
+        rig.set_size(egui::vec2(1400.0, 900.0));
+        rig.frames(4);
+        rig.click("midiImport.parts.3");
+        assert_eq!(rig.app().session.view.midi_import.as_ref().unwrap().options.parts, Some(vec![0, 1, 2]));
+        rig.send("ui.focus", json!({"id": "midiImport.parts"}));
+        rig.key("End");
+        rig.key("Space");
+        assert_eq!(rig.app().session.view.midi_import.as_ref().unwrap().options.parts, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_parts_ticked_are_brought_in() {
+        let dir = sandbox("midiparts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = file(&dir);
+        let mut rig = Rig::with(Session::default(), 0.05);
+        let before = rig.app().session.project.channels.len();
+        let parts = |rig: &Rig| rig.app().session.view.midi_import.as_ref().unwrap().options.parts.clone();
+        crate::payload::open_file(rig.h.state_mut(), &path, "midi");
+        rig.frames(3);
+        rig.click("midiImport.mode.append");
+        // Every part is ticked when it opens; a click leaves one out, another takes it again.
+        assert_eq!(parts(&rig), None);
+        rig.click("midiImport.parts.0");
+        assert_eq!(parts(&rig), Some(vec![1]));
+        // Each included switch carries a painted tick as well as its accessible name and state.
+        for (n, name, on) in [(0, "Kick", false), (1, "Lead", true)] {
+            use egui::accesskit::Role;
+            let lamp = rig.rect(&format!("midiImport.parts.{n}"));
+            let tick = rig.h.output().shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Path(p)
+                if p.points.len() == 3 && p.points.iter().all(|p| lamp.contains(*p)))
+            });
+            assert_eq!(tick, on, "{name}");
+            assert_eq!(rig.h.get_by_role_and_label(Role::Switch, name).accesskit_node().toggled(), Some(on.into()));
+        }
+        rig.click("midiImport.parts.0");
+        assert_eq!(parts(&rig), None);
+        // With none ticked, Import (and Enter) does nothing.
+        rig.click("midiImport.parts.0");
+        rig.click("midiImport.parts.1");
+        assert_eq!(parts(&rig), Some(vec![]));
+        let tree = rig.tree();
+        let button = tree.find_key("midiImport.go").into_iter().next().unwrap();
+        assert!(tree.is_disabled_key(button));
+        rig.click("midiImport.go");
+        rig.key("Enter");
+        assert!(rig.app().session.view.midi_import.is_some() && rig.app().session.project.channels.len() == before);
+        // Split another way, the file is read again and every part is ticked.
+        rig.click("midiImport.split.single");
+        assert_eq!(parts(&rig), None);
+        rig.click("midiImport.split.track");
+        // Into a pattern the smaller body fits above the fold, with Take and Import in reach.
+        rig.set_size(egui::vec2(900.0, 480.0));
+        rig.frames(4);
+        rig.click("midiImport.mode.pattern");
+        rig.frames(4);
+        assert!(!rig.has("midiImport.parts.0") && !rig.has("midiImport.parts.1"));
+        assert!(
+            rig.h
+                .output()
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Import" && s.clip_rect.contains_rect(rig.rect("midiImport.go"))))
+        );
+        rig.click("midiImport.part");
+        assert_eq!(rig.app().session.view.midi_import.as_ref().unwrap().options.part, Some(0));
+        rig.set_size(egui::vec2(1400.0, 900.0));
+        rig.frames(4);
+        // The Lead alone: one channel, and the hint bar counts the Kick's notes.
+        rig.click("midiImport.mode.append");
+        rig.click("midiImport.parts.0");
+        rig.click("midiImport.go");
+        rig.frames(1);
+        let names: Vec<String> = rig.app().session.project.channels.iter().skip(before).map(|c| c.name.clone()).collect();
+        assert_eq!((names, rig.app().session.view.midi_import.is_none()), (vec!["Lead".to_string()], true));
+        assert!(rig.app().notice.contains("2 notes of parts left out"), "{}", rig.app().notice);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

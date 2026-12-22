@@ -134,11 +134,30 @@ pub(super) fn apply(
         row_of(clip.track).map(|row| look.inset_clip_band(row.rect))
     };
     let level_at = |band: Rect, y: f32| ((band.bottom() - y) / band.height().max(1.)).clamp(0., 1.);
+    // The stack's response also includes its docked scrollbar. A stroke on its thumb must
+    // never mute clips, including when the pointer moves back across the lane.
+    let mute_grid = if tool == Tool::Mute {
+        let env = Env::of(ui);
+        let bar = StyleCx::of_env(ui.ctx(), &env).scroll_bar_of(ScrollBarKind::Docked);
+        grid.with_max_x(grid.right().min(resp.rect.right() - bar.thickness))
+    } else {
+        grid
+    };
     for press in widgets::Sweep::presses_on(ui, &resp, &[PointerButton::Primary]) {
         app.playlist.ctrl_cut = press.modifiers.command && !press.modifiers.alt && project.clips.iter().any(|c| clip_rect(c).contains(press.at));
         if (tool == Tool::Slice && !press.modifiers.command) || app.playlist.ctrl_cut {
             app.playlist.knife.press(ui, press, String::new());
             continue;
+        }
+        if tool == Tool::Mute
+            && !press.modifiers.command
+            && mute_grid.contains(press.at)
+            && app.playlist.clip_menu.is_none()
+            && !widgets::menu_or_modal_open(ui.ctx())
+        {
+            app.playlist.gesture = app.playlist.gesture.wrapping_add(1);
+            let key = format!("mute:{}", app.playlist.gesture);
+            app.playlist.muting.press(ui, press, key);
         }
         if !matches!(tool, Tool::Draw | Tool::Select) {
             continue;
@@ -174,6 +193,44 @@ pub(super) fn apply(
             }
         }
         app.playlist.gesture = app.playlist.gesture.wrapping_add(1);
+    }
+    // The sweep owns the primary press across rows. Only a release without a drag toggles
+    // a clip. The menu arrow, Ctrl-cut and Shift selection still own their clicks.
+    let (muting, mute_click, _) = app.playlist.muting.take(ui, &resp, app.gesture_escape);
+    let visible = |c: &Clip| if c.frozen_original() { Rect::NOTHING } else { clip_rect(c).intersect(mute_grid) };
+    for sweep in muting {
+        handled = true;
+        let now = &app.session.project;
+        let rects: Vec<_> = now.clips.iter().map(visible).collect();
+        let crossed = widgets::swept_over(ui.ctx(), resp.layer_id, &sweep.path, &rects);
+        let Some(first) = crossed.first().and_then(|&i| now.clips.get(i)) else { continue };
+        // Use the first clip touched, even when the press was in a gap or the pointer
+        // doubles back later. A group expands only after that choice.
+        let muted = app.playlist.mute_to.as_ref().filter(|(key, _)| *key == sweep.key).map_or(!first.muted, |(_, to)| *to);
+        app.playlist.mute_to = Some((sweep.key.clone(), muted));
+        if loopcraft_engine::workspace::grouped(now, crossed.clone(), true).iter().any(|&i| now.clips.get(i).is_some_and(|c| c.muted != muted)) {
+            app.clip_command("playlist.muteClips", json!({"clips": crossed, "muted": muted, "drag": sweep.key, "inSight": true}));
+        }
+    }
+    if tool == Tool::Mute
+        && !menu_hit
+        && !app.playlist.ctrl_cut
+        && !mods.command
+        && app.playlist.clip_menu.is_none()
+        && let Some(at) = mute_click
+        && let Some(clip) = app.session.project.clips.iter().rposition(|c| visible(c).contains(at))
+    {
+        if mods.shift {
+            let selected = &mut app.playlist.selected;
+            if let Some(index) = selected.iter().position(|&i| i == clip) {
+                selected.remove(index);
+            } else {
+                selected.push(clip);
+            }
+        } else {
+            app.clip_command("playlist.muteClips", json!({"clips": [clip], "inSight": true}));
+        }
+        handled = true;
     }
     // The lane reports Cut on press, before a click can be distinguished
     // from a multi-track stroke. Use the release for both, so Escape cancels
