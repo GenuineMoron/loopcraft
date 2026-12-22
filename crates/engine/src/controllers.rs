@@ -329,11 +329,46 @@ pub(crate) fn moved(s: &Session, id: &str, p: &Value) -> Option<Target> {
     linked(&s.project, source(p).ok()?)
 }
 
+/// A preference link remembers which built-in plugin parameter occupied its target index.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GlobalLink {
+    #[serde(flatten)]
+    pub link: ControllerLink,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parameter: Option<(String, String)>,
+}
+
+fn parameter(project: &Project, target: &Target) -> Option<(&'static str, &'static str)> {
+    let (kind, param) = match *target {
+        Target::ChannelParam { channel, param } => (project.channels.iter().find(|ch| ch.id == channel)?.plugin.kind, param),
+        Target::EffectParam { insert, slot, param } => (project.mixer.get(insert)?.effects.get(slot)?.plugin.kind, param),
+        _ => return None,
+    };
+    Some((kind.id(), kind.params().get(param)?.id))
+}
+
+impl GlobalLink {
+    pub fn new(project: &Project, link: ControllerLink) -> Self {
+        let parameter = parameter(project, &link.target).map(|(kind, id)| (kind.to_owned(), id.to_owned()));
+        Self { link, parameter }
+    }
+
+    pub fn target(&self, project: &Project) -> Option<&Target> {
+        let target = &self.link.target;
+        if matches!(target, Target::ChannelParam { .. } | Target::EffectParam { .. }) {
+            let (kind, id) = self.parameter.as_ref()?;
+            (parameter(project, target)? == (kind.as_str(), id.as_str())).then_some(target)
+        } else {
+            project.automation_scale(target).map(|_| target)
+        }
+    }
+}
+
 /// What the controller `source` (MIDI channel, controller number) moves in `project`: its link in
 /// `links`, else its link in `global` when the project has that target.
-pub fn resolve<'a>(project: &Project, links: &'a [ControllerLink], global: &'a [ControllerLink], source: (u8, u8)) -> Option<&'a Target> {
-    let of = |links: &'a [ControllerLink]| links.iter().find(|l| (l.channel, l.cc) == source).map(|l| &l.target);
-    of(links).or_else(|| of(global).filter(|target| project.automation_scale(target).is_some()))
+pub fn resolve<'a>(project: &Project, links: &'a [ControllerLink], global: &'a [GlobalLink], source: (u8, u8)) -> Option<&'a Target> {
+    let matches = |link: &ControllerLink| (link.channel, link.cc) == source;
+    links.iter().find(|link| matches(link)).map(|link| &link.target).or_else(|| global.iter().find(|global| matches(&global.link))?.target(project))
 }
 
 /// What the controller `source` (MIDI channel, controller number) is linked to in `project`, by
@@ -521,7 +556,12 @@ fn learn(s: &mut Session, p: &Value) -> Result<Value> {
 /// Adds `link` to the project's links, or to the global ones; with it, why the global ones were
 /// not saved (null when they were, or are untouched).
 fn connect(s: &mut Session, link: ControllerLink, global: bool) -> Result<(usize, Value)> {
-    if global { crate::prefs::edit_global_links(|links| relink(links, link)) } else { Ok((relink(&mut s.edit().controllers, link)?, Value::Null)) }
+    if global {
+        let global = GlobalLink::new(&s.project, link);
+        crate::prefs::edit_global_links(|links| relink_global(links, global))
+    } else {
+        Ok((relink(&mut s.edit().controllers, link)?, Value::Null))
+    }
 }
 
 /// `out`, with the warning the preference save gave when there is one.
@@ -535,6 +575,16 @@ fn warned(mut out: Value, warning: Value) -> Value {
 /// One parameter per controller and one controller per parameter: a new link replaces both.
 pub fn relink(links: &mut Vec<ControllerLink>, link: ControllerLink) -> Result<usize> {
     links.retain(|l| (l.channel, l.cc) != (link.channel, link.cc) && l.target != link.target);
+    append_link(links, link)
+}
+
+pub fn relink_global(links: &mut Vec<GlobalLink>, global: GlobalLink) -> Result<usize> {
+    let link = &global.link;
+    links.retain(|l| (l.link.channel, l.link.cc) != (link.channel, link.cc) && (l.link.target != link.target || l.parameter != global.parameter));
+    append_link(links, global)
+}
+
+fn append_link<T>(links: &mut Vec<T>, link: T) -> Result<usize> {
     if links.len() >= MAX_LINKS {
         return Err(Error::BadParam(format!("a project, and the global links, hold at most {MAX_LINKS} controller links each")));
     }
@@ -543,7 +593,7 @@ pub fn relink(links: &mut Vec<ControllerLink>, link: ControllerLink) -> Result<u
 }
 
 /// Takes the link at `i` out of `links`.
-fn take(links: &mut Vec<ControllerLink>, i: usize) -> Result<ControllerLink> {
+fn take<T>(links: &mut Vec<T>, i: usize) -> Result<T> {
     if i >= links.len() {
         return Err(missing("controller link", i));
     }
@@ -576,13 +626,13 @@ fn regroup(s: &mut Session, p: &Value) -> Result<Value> {
     if global {
         let link = s.project.controllers.get(i).cloned().ok_or_else(|| missing("controller link", i))?;
         midi_target_label(s, &link.target)?;
-        let (at, warning) = crate::prefs::edit_global_links(|links| relink(links, link))?;
+        let (at, warning) = connect(s, link, true)?;
         take(&mut s.edit().controllers, i)?;
         return Ok(warned(json!({"link": at, "global": true}), warning));
     }
     let link = crate::prefs::with(|prefs| prefs.global_links.get(i).cloned()).ok_or_else(|| missing("global controller link", i))?;
-    describe(s, &link.target)?;
-    let at = relink(&mut s.edit().controllers, link)?;
+    link.target(&s.project).ok_or_else(|| Error::NotFound("global controller target is missing".into()))?;
+    let at = relink(&mut s.edit().controllers, link.link)?;
     let (_, warning) = crate::prefs::edit_global_links(|links| take(links, i))?;
     Ok(warned(json!({"link": at, "global": false}), warning))
 }
@@ -821,7 +871,7 @@ mod tests {
 
         // Read again from disk, as the next start of the app does, it is still there.
         crate::prefs::reload();
-        assert_eq!(crate::prefs::global_links(), [ControllerLink { channel: 0, cc: 20, target: master }]);
+        assert_eq!(crate::prefs::global_links(), [GlobalLink::new(&s.project, ControllerLink { channel: 0, cc: 20, target: master })]);
     }
 
     #[test]
@@ -833,7 +883,7 @@ mod tests {
         assert_eq!(s.inspect()["controllers"]["learning"], json!([{"type": "channel-pan", "channel": hat, "global": true}]));
         run(&mut s, "controller.input", json!({"cc": 21, "value": 1.0}));
         assert_eq!((s.project.controllers.len(), s.project.channels[2].pan), (0, 1.0));
-        assert_eq!(crate::prefs::global_links(), [ControllerLink { channel: 0, cc: 21, target: pan.clone() }]);
+        assert_eq!(crate::prefs::global_links(), [GlobalLink::new(&s.project, ControllerLink { channel: 0, cc: 21, target: pan.clone() })]);
 
         // It joins the project as an undo step that leaves the global links alone (undone, it is in
         // neither list until redone), and goes global again.
@@ -859,6 +909,61 @@ mod tests {
     }
 
     #[test]
+    fn global_plugin_parameters_skip_replacements_and_resume_when_the_original_returns() {
+        let mut s = Session::default();
+        let channel = s.project.channels[0].id;
+        let instrument = Target::ChannelParam { channel, param: 0 };
+        let effect = Target::EffectParam { insert: 2, slot: 0, param: 0 };
+        run(&mut s, "mixer.addEffect", json!({"insert": 2, "kind": "reverb"}));
+        run(&mut s, "controller.link", json!({"cc": 20, "target": effect}));
+        run(&mut s, "controller.global", json!({"global": true, "link": 0}));
+        run(&mut s, "controller.learn", json!({"global": true, "target": instrument}));
+        run(&mut s, "controller.input", json!({"cc": 21, "value": 0.5}));
+        crate::prefs::reload();
+
+        let original = s.project.channels[0].plugin.kind;
+        run(&mut s, "file.new", json!({}));
+        run(&mut s, "options.midiRemote", json!({"on": true}));
+        run(&mut s, "mixer.addEffect", json!({"insert": 2, "kind": "delay"}));
+        s.edit().channels[0].plugin = loopcraft_project::Plugin::new(PluginKind::TripleOsc);
+        let values = |s: &Session| (s.project.channels[0].plugin.get(0), s.project.mixer[2].effects[0].plugin.get(0));
+        let before = values(&s);
+        for (i, cc) in [(0, 20), (1, 21)] {
+            assert_eq!(run(&mut s, "controller.input", json!({"cc": cc, "value": 1})), json!({"linked": false}));
+            assert!(s.execute("controller.global", &json!({"global": false, "link": i})).is_err());
+        }
+        assert_eq!(values(&s), before);
+        assert!(s.project.controllers.is_empty());
+
+        run(&mut s, "mixer.removeEffect", json!({"insert": 2, "slot": 0}));
+        run(&mut s, "mixer.addEffect", json!({"insert": 2, "kind": "reverb"}));
+        s.edit().channels[0].plugin = loopcraft_project::Plugin::new(original);
+        for (cc, target) in [(20, effect), (21, instrument)] {
+            assert_eq!(run(&mut s, "controller.input", json!({"cc": cc, "value": 1}))["target"], json!(target));
+        }
+        assert_eq!(values(&s), (original.params()[0].max, PluginKind::Reverb.params()[0].max));
+        run(&mut s, "controller.global", json!({"global": false, "link": 0}));
+        assert_eq!(s.project.controllers[0].target, Target::EffectParam { insert: 2, slot: 0, param: 0 });
+    }
+
+    #[test]
+    fn an_unidentified_plugin_parameter_in_preferences_cannot_claim_a_knob_by_index() {
+        let mut s = Session::default();
+        let target = Target::ChannelParam { channel: s.project.channels[0].id, param: 0 };
+        let mut link = json!({"cc": 20, "channel": 0, "target": target});
+        run(&mut s, "options.midiRemote", json!({"on": true}));
+        for identity in [None, Some(json!([s.project.channels[0].plugin.kind.id(), "absent"]))] {
+            if let Some(identity) = identity {
+                link["parameter"] = identity;
+            }
+            run(&mut s, "options.set", json!({"global_links": [link]}));
+            assert_eq!(run(&mut s, "controller.input", json!({"cc": 20, "value": 1})), json!({"linked": false}));
+            assert!(s.execute("controller.global", &json!({"global": false, "link": 0})).is_err());
+            assert_eq!(crate::prefs::global_links().len(), 1);
+        }
+    }
+
+    #[test]
     fn editing_global_links_from_a_fresh_session_preserves_saved_settings() {
         let mut first = Session::default();
         run(&mut first, "options.set", json!({"midi_remote": true, "theme": "light", "metronome": true}));
@@ -867,7 +972,7 @@ mod tests {
         assert!(expected.controllers.midi_remote && !fresh.controllers.switches.midi_remote);
         let master = Target::InsertVolume { insert: 0 };
         run(&mut fresh, "controller.link", json!({"global": true, "target": master, "cc": 20}));
-        expected.global_links.push(ControllerLink { channel: 0, cc: 20, target: master });
+        expected.global_links.push(GlobalLink::new(&fresh.project, ControllerLink { channel: 0, cc: 20, target: master }));
         crate::prefs::reload();
         assert_eq!(crate::prefs::stored(), expected);
         assert!(!fresh.controllers.switches.midi_remote);
@@ -887,7 +992,7 @@ mod tests {
         let out = run(&mut s, "controller.input", json!({"cc": 20, "value": 0.5}));
         assert!(out["warning"].as_str().unwrap().contains("not saved"));
         assert_eq!(out["target"], json!(target));
-        assert_eq!(crate::prefs::global_links(), [ControllerLink { channel: 0, cc: 20, target }]);
+        assert_eq!(crate::prefs::global_links(), [GlobalLink::new(&s.project, ControllerLink { channel: 0, cc: 20, target })]);
         std::fs::remove_dir(path).unwrap();
     }
 
@@ -905,7 +1010,7 @@ mod tests {
         assert!(error.to_string().contains("a MIDI controller cannot drive"));
         assert_eq!(s.project.controllers, [imported]);
         crate::prefs::reload();
-        assert_eq!(crate::prefs::global_links(), [ControllerLink { channel: 0, cc: 20, target: master }]);
+        assert_eq!(crate::prefs::global_links(), [GlobalLink::new(&s.project, ControllerLink { channel: 0, cc: 20, target: master })]);
     }
 
     #[test]
@@ -922,7 +1027,10 @@ mod tests {
             link(0, 9, json!({"type": "channel-plugin-param", "channel": 1, "id": 0})),
         ];
         run(&mut s, "options.set", json!({"global_links": links}));
-        assert_eq!(crate::prefs::global_links(), [ControllerLink { channel: 0, cc: 8, target: Target::ChannelVolume { channel: 3 } }]);
+        assert_eq!(
+            crate::prefs::global_links(),
+            [GlobalLink::new(&s.project, ControllerLink { channel: 0, cc: 8, target: Target::ChannelVolume { channel: 3 } })]
+        );
     }
 
     #[test]

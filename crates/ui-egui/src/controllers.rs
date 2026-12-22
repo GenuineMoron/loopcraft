@@ -7,7 +7,7 @@
 //! frontend has to remember from one frame to the next.
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
-use loopcraft_engine::controllers::{Controllers, Switches, linked, relink, resolve, source_name, target_name};
+use loopcraft_engine::controllers::{Controllers, GlobalLink, Switches, linked, relink, relink_global, resolve, source_name, target_name};
 use loopcraft_engine::pianoroll::InputSource;
 use loopcraft_engine::prefs;
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
@@ -205,7 +205,7 @@ pub(crate) fn moved(app: &mut LoopcraftApp, controls: &[MidiControl]) {
 pub(crate) struct Routing {
     controllers: Controllers,
     links: Vec<ControllerLink>,
-    global: Vec<ControllerLink>,
+    global: Vec<GlobalLink>,
     /// How many parameters the poll has learned so far: the links only change when it grows.
     pub(crate) learned: usize,
 }
@@ -233,7 +233,7 @@ impl Routing {
         let waiting = self.controllers.learning.len();
         if let Some((link, global)) = self.controllers.learn(project, source) {
             // A link the engine refuses (too many) is refused here too.
-            let _ = relink(if global { &mut self.global } else { &mut self.links }, link);
+            let _ = if global { relink_global(&mut self.global, GlobalLink::new(project, link)) } else { relink(&mut self.links, link) };
         }
         let learned = waiting != self.controllers.learning.len();
         self.learned += usize::from(learned);
@@ -361,7 +361,10 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
     let session = &app.session;
     let row = |link: &ControllerLink| (source_name(link), target_name(session, &link.target));
     let links: Vec<(String, String)> = session.project.controllers.iter().map(row).collect();
-    let global: Vec<(String, String)> = prefs::global_links().iter().map(row).collect();
+    let global: Vec<(String, String)> = prefs::global_links()
+        .iter()
+        .map(|l| (source_name(&l.link), l.target(&session.project).map_or_else(|| "(gone)".into(), |target| target_name(session, target))))
+        .collect();
     let count = links.len() + global.len();
     let waiting = session.controllers.learning.len();
     let (text, cancel) = state.split_left_right_at_x(state.right() - 70.0);
@@ -925,7 +928,10 @@ midi.programChange {"program":21}"#;
         announce(&mut app);
         assert!(app.notice.ends_with("link it to Kick pan in every project"), "{}", app.notice);
         turn(&mut app, &[[0x90, 60, 100], [0xE0, 0x7F, 0x7F]]);
-        assert_eq!(prefs::global_links(), [ControllerLink { channel: 0, cc: PITCH_BEND, target: Target::ChannelPan { channel: 1 } }]);
+        assert_eq!(
+            prefs::global_links(),
+            [GlobalLink::new(&app.session.project, ControllerLink { channel: 0, cc: PITCH_BEND, target: Target::ChannelPan { channel: 1 } })]
+        );
         assert!(app.session.project.controllers.is_empty() && app.bent.is_none(), "taken by the link, the wheel bends nothing");
         announce(&mut app);
         assert_eq!(app.notice, "Pitch wheel (ch 1) now moves Kick pan");

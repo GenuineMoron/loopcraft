@@ -8,12 +8,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use loopcraft_audio::ClickSound;
-use loopcraft_project::{ControllerLink, PITCH_BEND, Project, Target};
+use loopcraft_project::{PITCH_BEND, Project, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, flag, index, missing, no_history, text};
-use crate::controllers::Switches;
+use crate::controllers::{GlobalLink, Switches};
 use crate::recopts::RecordOptions;
 use crate::scope::Scoped;
 use crate::{COMMANDS as ALL, Error, Result, Session, Theme, autosave, bounce, gridkeys, views, workspace};
@@ -195,7 +195,7 @@ pub struct Prefs {
     /// Controller links that work in every project (`controller.link` with `global`): one whose
     /// target the open project lacks is skipped, and the project's own link on the same
     /// controller wins.
-    pub global_links: Vec<ControllerLink>,
+    pub global_links: Vec<GlobalLink>,
     /// Keyboard shortcuts that differ from the commands' own: command id to shortcut; empty is none.
     pub shortcuts: BTreeMap<String, String>,
     /// Keyboard shortcuts of the user's scripts (Tools ▸ Scripts): script name to shortcut. A
@@ -671,12 +671,13 @@ impl Prefs {
         self.controllers.timecode_fps = loopcraft_midi::sync::Rate::of(self.controllers.timecode_fps).fps();
         // As `controller.link` keeps them: one parameter per controller and one controller per
         // parameter (the last named wins), and none that a MIDI controller cannot drive.
-        let drivable = |l: &ControllerLink| {
+        let drivable = |global: &GlobalLink| {
+            let l = &global.link;
             l.channel <= 15 && l.cc <= PITCH_BEND && !matches!(l.target, Target::ChannelPluginParam { .. } | Target::EffectPluginParam { .. })
         };
         for link in std::mem::take(&mut self.global_links).into_iter().filter(drivable) {
             // Past the most kept, the rest are dropped.
-            let _full = crate::controllers::relink(&mut self.global_links, link);
+            let _full = crate::controllers::relink_global(&mut self.global_links, link);
         }
         for name in [&mut self.output_device, &mut self.input_device, &mut self.midi_output_port] {
             if name.chars().count() > MAX_NAME {
@@ -814,13 +815,13 @@ pub fn reload() {
 }
 
 /// The controller links that work in every project ([`Prefs::global_links`]).
-pub fn global_links() -> Vec<ControllerLink> {
+pub fn global_links() -> Vec<GlobalLink> {
     with(|prefs| prefs.global_links.clone())
 }
 
 /// Saves a global link edit independently of the open session's settings. A failed write
 /// leaves the edit in memory and returns a warning alongside the result.
-pub(crate) fn edit_global_links<T>(change: impl FnOnce(&mut Vec<ControllerLink>) -> Result<T>) -> Result<(T, Value)> {
+pub(crate) fn edit_global_links<T>(change: impl FnOnce(&mut Vec<GlobalLink>) -> Result<T>) -> Result<(T, Value)> {
     let mut prefs = stored();
     let result = change(&mut prefs.global_links)?;
     let warning = save(&prefs).err().map(|e| format!("not saved: {e}"));

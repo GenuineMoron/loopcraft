@@ -162,6 +162,10 @@ A global link works in every project and is kept with your preferences, so it su
 **Global** on a row makes that link global; global links are listed in a section of their own,
 where **Project** makes one this project's own again.
 
+Undo and Redo affect only the project side of a conversion. If you choose **Project** and then
+undo, the link disappears from both lists. Redo restores the project link. Choose **Global** on
+that row to restore it in your preferences.
+
 - A project's own link on the same controller wins over the global link.
 - A global link whose parameter the open project does not have is skipped.
 - A controller is its number and its MIDI channel: sent on another channel, it is another
