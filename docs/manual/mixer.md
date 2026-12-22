@@ -82,8 +82,11 @@ an effect from the [browser](browser.md) onto a strip.
 
 ## The track menu
 
-Right-click a strip's name: **Rename…**, **Color…**, **Route *channel* here** (the channel selected
-in the rack), **Copy state to** (name, colour, level, pan, polarity, width and effects to another
+Right-click a strip's name: **Rename…**, **Color…**, **Route selected channels here** (every channel
+selected in the rack goes to this track), **Route selected channels starting here** (the selected
+channels, in rack order, go to this track and the ones after it, one each: three channels from track 4
+go to tracks 4, 5 and 6; it is greyed out on the master or when the run would pass the last track),
+**Copy state to** (name, colour, level, pan, polarity, width and effects to another
 track; routing stays), **Reverse polarity**, **Stereo width**, **Render to audio file**, **Move left**, **Move right**,
 **Solo with its routing** (as <kbd>Alt</kbd>+click on the light), **Add track after**, **Save state…** and **Load state…** (a `.loopmix` file), **Reset**,
 **Delete track**.
@@ -94,9 +97,10 @@ over sends: the same sound as its file in a Mixer-tracks stem export. When the t
 several selected together, each of them is rendered. Each track becomes `<track name>.wav` in the
 `recordings` folder beside the project; an earlier file is never overwritten, the next one gets a
 number. Each file is then placed as an audio clip at the start of the song, on the first empty
-playlist track, playing straight to the master at full channel level. The render runs in the
+unlocked playlist track, playing straight to the master at full channel level. The render runs in the
 background with progress and **Cancel** in the render strip. Undo removes the clips and keeps the
-files. A track that is silent in the song is not rendered. `mixer.renderTracks` with
+files. If any selected track is silent or there are too few empty unlocked tracks for placement,
+the render ends with an error and keeps no files. `mixer.renderTracks` with
 `"place": false` only writes the files.
 
 **Reverse polarity** flips both channels after the track's level and pan controls. If two aligned

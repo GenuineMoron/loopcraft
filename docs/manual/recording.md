@@ -159,6 +159,12 @@ with it on both sides. An input that runs at another sample rate than the output
 the output's rate when the take is kept (a windowed-sinc resampler: some 70 dB down in the stop
 band, flat to near the top of the band), so it plays at the right pitch.
 
+**Take format** picks what kept takes are written in: **16-bit integer**, **24-bit integer** (the
+default) or **32-bit float** (`record_bits` 16, 24 or 32 in `options.set`). It changes only the
+saved file, not the depth the device records at. Integer files clip at full scale; 32-bit float
+keeps the input's full range, peaks above full scale included, so it is the one to choose when in
+doubt. Either way a sample the driver delivers broken (not a number) becomes silence.
+
 ### Latency
 
 What you hear is a little behind the song, and what you play reaches LoopCraft a little later

@@ -421,6 +421,7 @@ fn lfo(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
+    let (snap, slide) = (flag(p, "snap")?, flag(p, "slide")?);
     if flag(p, "open")? == Some(false) {
         (s.view.automation.clip, s.view.automation.selected) = (None, Vec::new());
         return Ok(json!({"open": false}));
@@ -430,7 +431,6 @@ pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(gone) = selected.iter().flatten().find(|i| **i >= len) {
         return Err(missing("point", *gone));
     }
-    let (snap, slide) = (flag(p, "snap")?, flag(p, "slide")?);
     let state = &mut s.view.automation;
     if state.clip != Some(clip) {
         state.selected.clear();
@@ -942,6 +942,11 @@ mod tests {
         let state = s.view.automation.clone();
         assert_eq!((state.clip, state.tool, state.snap, &state.selected[..], state.tolerance), (Some(0), Tool::Select, false, &[1, 2][..], 0.1));
         assert_eq!(s.inspect()["view"]["automation"]["selected"], json!([1, 2]));
+        for key in ["snap", "slide"] {
+            let result = s.execute("automation.edit", &json!({"open": false, key: "yes"}));
+            assert!(matches!(result, Err(Error::BadParam(_))), "{key}: {result:?}");
+            assert_eq!(s.view.automation, state);
+        }
         assert!(s.execute("automation.edit", &json!({"select": [7]})).is_err() && s.execute("automation.edit", &json!({"tool": "brush"})).is_err());
 
         // The selection moves as one, past its neighbours, and stays selected where it lands.

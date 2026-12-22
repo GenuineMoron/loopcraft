@@ -335,7 +335,10 @@ pub const CORE: &[Command] = &[
         let piano = crate::pianoroll::State { dialog: None, ..s.view.piano.clone() };
         let arrange = s.view.arrange.kept();
         let (theme, floating, snap, layout, frames) = (s.view.theme, s.view.floating, s.view.snap, s.view.layout, s.view.frames);
+        // The pattern render dialog closes; the master effects choice it made is no window.
+        let composer = crate::composer::State { bypass_master: s.view.composer.bypass_master, ..Default::default() };
         s.view = View {
+            composer,
             browser: false,
             channel_rack: false,
             playlist: false,
@@ -1330,7 +1333,7 @@ fn pattern_insert(s: &mut Session, p: &Value) -> Result<Value> {
     project.patterns.insert(i, Pattern { name: format!("Pattern {}", project.patterns.len() + 1), ..Pattern::default() });
     let shift = |old: usize| if old >= i { old + 1 } else { old };
     remap_clips(project, shift);
-    crate::midiio::follow_patterns(s, |old| Some(shift(old)));
+    crate::patterns::follow_patterns(s, |old| Some(shift(old)));
     s.pattern = i;
     Ok(json!({"pattern": i}))
 }
@@ -1352,7 +1355,7 @@ fn pattern_move(s: &mut Session, p: &Value, up: bool) -> Result<Value> {
     };
     remap_clips(project, swap);
     s.view.arrange.pattern_picks = None;
-    crate::midiio::follow_patterns(s, |old| Some(swap(old)));
+    crate::patterns::follow_patterns(s, |old| Some(swap(old)));
     s.pattern = j;
     Ok(json!({"pattern": j}))
 }

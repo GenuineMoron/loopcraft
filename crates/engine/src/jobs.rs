@@ -109,6 +109,64 @@ impl Progress {
 pub struct Output {
     pub value: Value,
     pub audio: Vec<AudioBuffer>,
+    pub(crate) recordings: Option<Recordings>,
+}
+
+/// Encoded mixer outputs owned by the job until placement succeeds.
+#[derive(Debug)]
+pub(crate) struct Recordings {
+    paths: Vec<(String, String)>,
+    folder: Option<String>,
+}
+
+impl Recordings {
+    /// Reserve each destination before renaming, including when two jobs chose the same name.
+    fn publish(&mut self) -> Result<()> {
+        for (owned, target) in &mut self.paths {
+            let target = std::path::Path::new(target);
+            let stem = target.file_stem().and_then(|s| s.to_str()).unwrap_or("Untitled");
+            let mut named = false;
+            for n in 1..=10_000 {
+                let file = target.with_file_name(if n == 1 { format!("{stem}.wav") } else { format!("{stem} {n}.wav") });
+                let path = file.to_string_lossy();
+                match std::fs::File::create_new(&file) {
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    result => drop(result.map_err(io(&path))?),
+                }
+                if let Err(e) = std::fs::rename(&*owned, &file) {
+                    let _ = std::fs::remove_file(&file);
+                    return Err(io(&path)(e));
+                }
+                *owned = path.into_owned();
+                named = true;
+                break;
+            }
+            if !named {
+                return Err(Error::Io(format!("{}: no free file name", target.display())));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn files(&self) -> impl Iterator<Item = &String> {
+        self.paths.iter().map(|(path, _)| path)
+    }
+
+    pub fn keep(mut self) {
+        self.paths.clear();
+        self.folder = None;
+    }
+}
+
+impl Drop for Recordings {
+    fn drop(&mut self) {
+        for (path, _) in &self.paths {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Some(folder) = &self.folder {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
 }
 
 /// One file and the channel, insert output or playlist lane it renders.
@@ -144,6 +202,8 @@ pub struct RenderJob {
     /// The folder the parts of a split export go into.
     folder: Option<String>,
     made_folder: bool,
+    /// Mixer recordings stage every file, retaining audio only for requested placement.
+    place_recordings: Option<bool>,
     /// (parts in all, parts rendered, frames a part is expected to have)
     count: (usize, usize, usize),
     rendering: Option<(Offline, String)>,
@@ -189,11 +249,11 @@ impl RenderJob {
         Self::new(source, None, vec![Part::default()], None)
     }
 
-    /// A job that hands back the audio of each of `inserts`' own outputs, in their order.
-    pub(crate) fn outputs(source: Source, inserts: &[usize]) -> Self {
-        Self::new(source, None, inserts.iter().map(|&insert| Part { insert: Some(insert), ..Part::default() }).collect(), None)
+    pub(crate) fn recordings(source: Source, options: RenderOptions, parts: Vec<Part>, folder: String, place: bool) -> Self {
+        let mut job = Self::export(source, options, parts, Some(folder));
+        job.place_recordings = Some(place);
+        job
     }
-
     fn new(source: Source, write: Option<RenderOptions>, parts: Vec<Part>, folder: Option<String>) -> Self {
         let expected = ((source.seconds.max(0.0) + f64::from(source.tail.max(0.0))) * f64::from(source.sample_rate)) as usize + 1;
         RenderJob {
@@ -203,6 +263,7 @@ impl RenderJob {
             parts: parts.into(),
             folder,
             made_folder: false,
+            place_recordings: None,
             rendering: None,
             rendered: None,
             temps: Vec::new(),
@@ -262,7 +323,15 @@ impl RenderJob {
     pub fn step(&mut self, frames: usize) -> Result<Option<Output>> {
         if let Some(((audio, file), o)) = self.rendered.take().zip(self.write) {
             self.make_folder()?;
-            let bytes = o.encode(audio)?;
+            let bytes = if let Some(place) = self.place_recordings {
+                let bytes = loopcraft_audiofile::try_encode_wav(&audio, loopcraft_audiofile::WavFormat::Pcm24).map_err(|e| Error::Io(e.to_string()))?;
+                if place {
+                    self.out.audio.push(audio);
+                }
+                bytes
+            } else {
+                o.encode(audio)?
+            };
             let (mut staged, temp) = staging_file(&file).map_err(io(&file))?;
             self.temps.push((temp, file.clone()));
             staged.write_all(&bytes).map_err(io(&file))?;
@@ -298,6 +367,9 @@ impl RenderJob {
         let audio = o.shape(audio, body);
         let (frames, peak) = (audio.frames(), audio.peak());
         let quiet = |peak: f32| peak == 0.0 || (o.split != Split::Lanes && peak < 1e-5);
+        if self.place_recordings.is_some() && quiet(peak) {
+            return Err(Error::BadParam(format!("mixer track output '{file}' is silent in the song: there is nothing to render")));
+        }
         if o.split == Split::Single {
             self.out.value = json!({"path": file, "frames": frames, "seconds": frames as f64 / f64::from(o.sample_rate), "peak": peak});
         } else if quiet(peak) && (o.channels == Channels::Stereo || quiet(heard)) {
@@ -309,6 +381,12 @@ impl RenderJob {
     }
 
     fn finish(&mut self) -> Result<Output> {
+        if self.place_recordings.is_some() {
+            let mut recordings = Recordings { paths: std::mem::take(&mut self.temps), folder: self.folder.take().filter(|_| self.made_folder) };
+            recordings.publish()?;
+            self.out.recordings = Some(recordings);
+            return Ok(std::mem::take(&mut self.out));
+        }
         self.make_folder()?;
         // Nothing is renamed that would leave a half-made set behind on a cancel: this is the last step.
         while let Some((temp, file)) = self.temps.first() {
@@ -432,7 +510,7 @@ pub struct Jobs {
     /// How many have ended in all: a host that tells of each keeps count against it.
     pub ended: u64,
     /// The audio of the job whose command is being run to place it.
-    ready: Option<(u64, Vec<AudioBuffer>)>,
+    ready: Option<(u64, Output)>,
     /// Jobs are advanced by [`Session::poll_jobs`] alone, a slice a call, also where there are
     /// threads: what a test or a scripted run wants, where a frame is the only clock.
     pub sliced: bool,
@@ -471,8 +549,12 @@ pub(crate) fn run<J: Job + 'static>(
     job: impl FnOnce(&Session) -> Result<J>,
 ) -> Result<Output> {
     if let Some(id) = p.get("job").and_then(Value::as_u64) {
-        let audio = s.jobs.ready.take_if(|(ready, _)| *ready == id).map(|(_, audio)| audio);
-        return Ok(Output { value: Value::Null, audio: audio.ok_or_else(|| Error::BadParam(format!("job {id} has no audio waiting to be placed")))? });
+        return s
+            .jobs
+            .ready
+            .take_if(|(ready, _)| *ready == id)
+            .map(|(_, out)| out)
+            .ok_or_else(|| Error::BadParam(format!("job {id} has no audio waiting to be placed")));
     }
     let background = flag(p, "background")? == Some(true);
     if background && s.jobs.running.len() >= MAX_JOBS {
@@ -502,7 +584,7 @@ pub(crate) fn run<J: Job + 'static>(
     let mut params = p.clone();
     params["job"] = json!(id);
     s.jobs.running.push(Running { id, label: label.clone(), then: then.map(|command| (command, params)), shared, local, thread });
-    Ok(Output { value: json!({"job": id, "label": label}), audio: Vec::new() })
+    Ok(Output { value: json!({"job": id, "label": label}), ..Output::default() })
 }
 
 impl Session {
@@ -538,8 +620,8 @@ impl Session {
             let Some(at) = self.jobs.running.iter().position(|job| job.id == id) else { continue };
             let job = self.jobs.running.remove(at);
             let result = match (result, job.then) {
-                (Ok(Output { audio, .. }), Some((command, params))) if !audio.is_empty() => {
-                    self.jobs.ready = Some((id, audio));
+                (Ok(out), Some((command, params))) if !out.audio.is_empty() || out.recordings.is_some() => {
+                    self.jobs.ready = Some((id, out));
                     let placed = self.execute(command, &params);
                     self.jobs.ready = None;
                     placed
