@@ -7,8 +7,8 @@ use loopcraft_project::{AudioProps, Clip, ClipSource, MAX_TICK, Marker, MarkerKi
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{Command, channel_ids, cmd, fits_track, flag, index, missing, need, notes_mut, num, rack_full, text, tick, toggle};
-use crate::steps::{MANY, each};
+use crate::commands::{Command, channel_ids, cmd, fits_track, flag, index, missing, need, need_index, notes_mut, num, rack_full, text, tick, toggle};
+use crate::steps::{MANY, each, targets};
 use crate::{COMMANDS as ALL, Error, Result, Session};
 
 /// The playlist's time selection and tool, and what the zoom commands ask of the playlist.
@@ -279,6 +279,14 @@ pub const COMMANDS: &[Command] = &[
     cmd("channel.sort", "Sort channels", "", "", "by (name: then by mixer track | insert: ties keep their order)", sort_channels),
     cmd("channel.fillSteps", "Fill steps", "", "", "channel?, pattern?, every (steps: 2, 4, 8…), offset? (steps)", fill_steps),
     cmd("channel.routeToFree", "Route to free mixer track", "", "", MANY, |s, p| each(s, p, false, route_to_free)),
+    cmd(
+        "channel.routeFrom",
+        "Route channels starting from mixer track",
+        "",
+        "",
+        "channel?, channels? (indexes; the rack's selection when neither is given), insert (the first channel's mixer track; the next ones take the tracks after it, one each)",
+        route_from,
+    ),
     cmd("options.project", "Project settings", "", "", "title? (or name), beats_per_bar? (1–32)", project_settings),
     cmd("view.tempoTapper", "Tap tempo", "View/Tap tempo", "Ctrl+Shift+T", "seconds (a clock reading; tap again within two seconds)", tap_tempo),
     cmd("view.undoHistory", "Undo history", "View/Undo history", "", "", |s, _| {
@@ -1307,6 +1315,27 @@ fn route_to_free(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.insert = free;
     Ok(json!({"insert": free}))
+}
+
+/// Routes the channels, in rack order, to `insert`, `insert + 1` and on: refused as a whole when
+/// the run would start on the master or pass the last mixer track.
+fn route_from(s: &mut Session, p: &Value) -> Result<Value> {
+    let list = targets(s, p)?;
+    let start = need_index(p, "insert")?;
+    let tracks = s.project.mixer.len();
+    if let Some(gone) = list.iter().find(|i| **i >= s.project.channels.len()) {
+        return Err(missing("channel", *gone));
+    }
+    if start == 0 || start.saturating_add(list.len()) > tracks {
+        return Err(Error::BadParam(format!("{} channels from mixer track {start} need tracks 1 to {}", list.len(), tracks.saturating_sub(1))));
+    }
+    let channels = &mut s.edit().channels;
+    for (k, i) in list.iter().enumerate() {
+        if let Some(ch) = channels.get_mut(*i) {
+            ch.insert = start + k;
+        }
+    }
+    Ok(json!({"channels": list.len(), "insert": start}))
 }
 
 fn project_settings(s: &mut Session, p: &Value) -> Result<Value> {
@@ -3193,6 +3222,31 @@ mod tests {
         let extra = run(&mut s, "channel.add", json!({"kind": "pluck", "name": "Harp"}))["channel"].as_u64().unwrap();
         assert_eq!(run(&mut s, "channel.routeToFree", json!({"channel": extra}))["insert"], 5);
         assert_eq!((s.project.mixer[5].name.as_str(), s.insert), ("Harp", 5));
+    }
+
+    #[test]
+    fn selected_channels_route_to_one_track_or_a_run_of_tracks() {
+        let mut s = Session::default();
+        let inserts = |s: &Session| s.project.channels.iter().take(3).map(|c| c.insert).collect::<Vec<_>>();
+        run(&mut s, "channel.selectMany", json!({"channels": [0, 1, 2], "channel": 0}));
+        let before = inserts(&s);
+        assert_eq!(run(&mut s, "channel.routeFrom", json!({"insert": 4}))["channels"], 3);
+        assert_eq!(inserts(&s), [4, 5, 6]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(inserts(&s), before, "one undo step");
+        run(&mut s, "channel.set", json!({"insert": 7}));
+        assert_eq!(inserts(&s), [7, 7, 7]);
+        // A run that would pass the last track, or start on the master, changes nothing.
+        let last = s.project.mixer.len() - 1;
+        let project = s.project.clone();
+        for insert in [last, 0] {
+            assert!(matches!(s.execute("channel.routeFrom", &json!({"insert": insert})), Err(Error::BadParam(_))));
+        }
+        assert!(s.execute("channel.routeFrom", &json!({"channels": [0, 99], "insert": 1})).is_err());
+        assert_eq!(s.project, project);
+        // The run fits exactly up to the last track.
+        run(&mut s, "channel.routeFrom", json!({"channels": [2, 0], "insert": last - 1}));
+        assert_eq!(inserts(&s), [last - 1, 7, last]);
     }
 
     #[test]
