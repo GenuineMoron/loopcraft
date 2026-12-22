@@ -404,7 +404,7 @@ fn link(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = need(p, "link")? as usize;
+    let i = need_index(p, "link")?;
     let links = &mut s.edit().controllers;
     if i >= links.len() {
         return Err(missing("controller link", i));
@@ -548,6 +548,10 @@ mod tests {
         assert_eq!(s.project.controllers.len(), 2);
         for (id, bad) in [
             ("controller.unlink", json!({"link": 9})),
+            // A negative or fractional place names no link, not the first or a nearby one.
+            ("controller.unlink", json!({"link": -1})),
+            ("controller.unlink", json!({"link": 0.7})),
+            ("controller.unlink", json!({"link": 1.9})),
             ("controller.link", json!({"target": {"type": "channel-volume", "channel": 99}, "cc": 1})),
             ("controller.link", json!({"target": {"type": "tempo"}, "cc": 129})),
             ("controller.input", json!({"cc": 1, "channel": 16, "value": 0})),
@@ -574,6 +578,20 @@ mod tests {
         assert_eq!(s.project.tempo, tempo);
         run(&mut s, "controller.input", json!({"cc": 7, "channel": 2, "value": 1}));
         assert_ne!(s.project.tempo, tempo);
+    }
+
+    #[test]
+    fn a_negative_or_fractional_place_unlinks_nothing() {
+        let mut s = Session::default();
+        run(&mut s, "controller.link", json!({"target": {"type": "tempo"}, "cc": 1}));
+        run(&mut s, "controller.link", json!({"target": {"type": "channel-volume", "channel": 1}, "cc": 2}));
+        let (links, steps) = (s.project.controllers.clone(), s.history().0.len());
+        for link in [json!(-1), json!(-0.5), json!(0.7), json!(1.9), json!(2), json!("0"), Value::Null] {
+            assert!(s.execute("controller.unlink", &json!({"link": link})).is_err(), "{link}");
+        }
+        assert_eq!((&s.project.controllers, s.history().0.len()), (&links, steps));
+        run(&mut s, "controller.unlink", json!({"link": 1.0}));
+        assert_eq!(s.project.controllers, links[..1]);
     }
 
     #[test]

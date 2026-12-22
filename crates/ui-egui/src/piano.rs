@@ -232,6 +232,10 @@ enum Pick {
 pub(crate) struct View {
     pub px_per_tick: f32,
     pub scroll: f32,
+    /// Source bar requested by a Playlist clip, consumed when the grid first draws.
+    pub open_at: Option<u32>,
+    /// That bar holds the view against playback follow until the transport stops, open or not.
+    pub open_held: bool,
     /// The key in the top row when scrolling freely.
     pub top_key: f32,
     /// Length given to new notes: the last length drawn or resized to, or the grid cell picked since.
@@ -326,6 +330,8 @@ impl Default for View {
         View {
             px_per_tick: 1.0,
             scroll: 0.0,
+            open_at: None,
+            open_held: false,
             top_key: 84.0,
             note_len: STEP * 2,
             grid_len: (Snap::Auto, STEP),
@@ -971,7 +977,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // While the stretch handle has the keyboard, the arrows are its alone, and the view follows
     // the phrase end it moves rather than the playhead.
     let stretch_keys = ui.memory(|m| m.has_focus(egui::Id::unique("piano.stretch")));
-    if app.session.record.auto_scroll
+    if let Some(at) = app.piano.open_at.take() {
+        app.piano.scroll = at as f32;
+        // The bar a clip opened at stays in view for the rest of this playback run.
+        app.piano.open_held = app.transport.playing;
+    }
+    if !app.piano.open_held
+        && app.session.record.auto_scroll
         && !app.session.song_mode
         && app.transport.playing
         && !app.input_batched()
@@ -3423,6 +3435,28 @@ mod tests {
         assert_eq!((notes(&h), h.state().session.history().0.len()), (vec![(96, 48, 60), (480, 48, 60)], before));
         batch_with(&mut h, vec![moved(from), right(from, true), moved(to), right(to, false)], |_| {});
         assert_eq!((notes(&h), h.state().session.history().0.len()), (vec![(480, 48, 60)], before + 1));
+    }
+
+    #[test]
+    fn clicked_bar_holds_against_playback_follow_until_the_next_run() {
+        let mut h = harness();
+        let app = h.state_mut();
+        app.session.record.auto_scroll = true;
+        app.session.song_mode = false;
+        app.exec("transport.play", json!({}));
+        let fifth = app.session.project.bar_ticks() * 4;
+        app.piano.open_at = Some(fifth);
+        for _ in 0..10 {
+            h.state_mut().session.with_renderer(|r| (0..4).for_each(|_| r.render(&mut vec![0.0; 1024])));
+            h.run_steps(1);
+            assert_eq!(h.state().piano.scroll, fifth as f32);
+        }
+        // Played again, the view follows the playhead once more.
+        h.state_mut().exec("transport.stop", json!({}));
+        h.run_steps(1);
+        h.state_mut().exec("transport.play", json!({}));
+        h.run_steps(1);
+        assert!(h.state().piano.scroll < fifth as f32);
     }
 
     #[test]
