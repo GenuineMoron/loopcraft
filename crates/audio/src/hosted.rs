@@ -22,6 +22,8 @@ pub struct Note {
     pub at: u32,
     pub key: u8,
     pub vel: f32,
+    /// Identifies one sounding note through its release, or -1 for a channel or key-wide touch.
+    pub note_id: i32,
     pub touch: Touch,
 }
 

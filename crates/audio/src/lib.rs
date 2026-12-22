@@ -171,7 +171,7 @@ struct Waiting {
     event: Event,
     /// The ticks a frame when it was made, for one that starts with the song stopped.
     tps: f64,
-    played: Option<(u32, u8)>,
+    played: Option<LiveKey>,
     seed: u32,
     /// The performance lane its note came from ([`Gate::lane`]).
     lane: usize,
@@ -405,7 +405,7 @@ struct Again {
     event: Event,
     channel: u32,
     gate: f64,
-    played: Option<(u32, u8)>,
+    played: Option<LiveKey>,
     seed: u32,
     cue: u64,
     cut: u64,
@@ -422,7 +422,7 @@ fn cut_taken(handoffs: &mut [Handoff], voice: u64, frame: u64) {
 
 /// Mono legato: held voice `v` plays the note of [`Gate::seq`] `cue` from block frame `at`, held
 /// for `gate` frames, with the step it plays; the note it played ends there.
-fn take_over(gates: &mut [Gate], v: &mut Voice, at: usize, (gate, played, cue): (f64, Option<(u32, u8)>, u64)) {
+fn take_over(gates: &mut [Gate], v: &mut Voice, at: usize, (gate, played, cue): (f64, Option<LiveKey>, u64)) {
     v.legato(at, gate, played);
     hand_gate(gates, v, at, cue);
 }
@@ -745,7 +745,7 @@ pub struct Renderer {
 #[derive(Clone, Copy)]
 struct Gate {
     id: u32,
-    played: Option<(u32, u8)>,
+    played: Option<LiveKey>,
     lane: usize,
     hosted: bool,
     seq: u64,
@@ -779,9 +779,10 @@ const MAX_BUILT_IN_GATES: usize = 2 * MAX_VOICES;
 /// its gate does.
 #[derive(Clone, Copy)]
 struct Pending {
+    note_id: i32,
     channel: u32,
     key: u8,
-    played: Option<(u32, u8)>,
+    played: Option<LiveKey>,
     lane: usize,
     vel: f32,
     on: f64,
@@ -816,6 +817,14 @@ impl Load {
     pub fn dropouts(&self) -> u32 {
         self.contended.saturating_add(self.overruns)
     }
+}
+
+/// The original rack instrument and physical strike owning a live voice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LiveKey {
+    channel: u32,
+    key: u8,
+    strike: u64,
 }
 
 impl Renderer {
@@ -1193,27 +1202,40 @@ impl Renderer {
         self.hold_note(channel, key, vel, key);
     }
 
-    /// As [`Renderer::note_on`], let go by `hold` instead of its key: [`Renderer::note_off`] with
-    /// `hold` ends it, and leaves alone a note of the same key held by another.
+    /// Play a pitch that will be released with a different key.
     pub fn hold_note(&mut self, channel: usize, key: u8, vel: f32, hold: u8) {
+        self.hold_strike(channel, key, vel, hold, 0);
+    }
+
+    /// Start an independently releasable strike of this pitch.
+    pub fn strike_on(&mut self, channel: usize, key: u8, vel: f32, strike: u64) {
+        self.hold_strike(channel, key, vel, key, strike);
+    }
+
+    /// Start a strike whose release key can differ from its sounding pitch.
+    pub fn hold_strike(&mut self, channel: usize, key: u8, vel: f32, hold: u8, strike: u64) {
         let (project, tps) = (self.project.clone(), self.ticks_per_sample(self.block_tempo()));
         self.chord.clear();
         let note = Played { key, vel, pan: 0.0, fine: 0.0, cutoff: 0.0, resonance: 0.0, release: 0.0, len: f64::INFINITY, seed: u32::from(key), porta: false };
         if let Some(ch) = project.channels.get(channel) {
             self.events.clear();
             channel::expand(&project.channels, channel, &note, &self.chord, &mut self.events);
-            self.play_events(&project.channels, note.seed, 0, tps, Some((ch.id, hold)), false);
+            self.play_events(&project.channels, note.seed, 0, tps, Some(LiveKey { channel: ch.id, key: hold, strike }), false);
         }
     }
 
     pub fn note_off(&mut self, channel: usize, key: u8) {
+        self.strike_off(channel, key, 0);
+    }
+
+    pub fn strike_off(&mut self, channel: usize, key: u8, strike: u64) {
         let Some(ch) = self.project.channels.get(channel) else { return };
-        let played = Some((ch.id, key));
+        let played = Some(LiveKey { channel: ch.id, key, strike });
         self.let_go(|held| held == played);
     }
 
     /// Ends the notes of the keys `held` picks (a player's channel ID and key).
-    fn let_go(&mut self, held: impl Fn(Option<(u32, u8)>) -> bool) {
+    fn let_go(&mut self, held: impl Fn(Option<LiveKey>) -> bool) {
         // Its notes still to start (an arpeggio's, an echo's) never do; those that sound, held or
         // an arpeggio's step that had longer to go, end here: on a hosted instrument as on the
         // built-in ones, and for the Envelope Controllers alike. A hosted instrument is let go of
@@ -1254,7 +1276,7 @@ impl Renderer {
         if let Some(bend) = self.bends.get_mut(channel) {
             bend[1] = (amount * range / 12.0).exp2();
         }
-        self.touch(channel, Note { at: 0, key: 0, vel: amount, touch: Touch::Bend });
+        self.touch(channel, Note { at: 0, key: 0, vel: amount, note_id: -1, touch: Touch::Bend });
     }
 
     /// How hard `key` of `channel` is pressed (0–1), or every key of it for `None`: for a hosted
@@ -1262,7 +1284,7 @@ impl Renderer {
     pub fn press(&mut self, channel: usize, key: Option<u8>, pressure: f32) {
         let vel = if pressure.is_finite() { pressure.clamp(0.0, 1.0) } else { 0.0 };
         let (key, touch) = key.map_or((0, Touch::ChannelPressure), |key| (key.min(127), Touch::Pressure));
-        self.touch(channel, Note { at: 0, key, vel, touch });
+        self.touch(channel, Note { at: 0, key, vel, note_id: -1, touch });
     }
 
     fn touch(&mut self, channel: usize, note: Note) {
@@ -1565,7 +1587,7 @@ impl Renderer {
     /// waiting for its time. `played` is the key a player holds for it.
     /// shortcut: the waiting voices keep their frame through a tempo change; schedule them in
     /// ticks if arpeggios drift audibly under tempo automation.
-    fn play_events(&mut self, channels: &[Channel], seed: u32, at: usize, tps: f64, played: Option<(u32, u8)>, defer: bool) {
+    fn play_events(&mut self, channels: &[Channel], seed: u32, at: usize, tps: f64, played: Option<LiveKey>, defer: bool) {
         let mut events = std::mem::take(&mut self.events);
         // In the order they sound, so each finds the notes before it.
         events.sort_unstable_by(|a, b| a.at.total_cmp(&b.at));
@@ -1723,7 +1745,7 @@ impl Renderer {
         }
     }
 
-    fn start(&mut self, channels: &[Channel], e: &Event, at: usize, gate: f64, played: Option<(u32, u8)>, seed: u32) {
+    fn start(&mut self, channels: &[Channel], e: &Event, at: usize, gate: f64, played: Option<LiveKey>, seed: u32) {
         let Some(ch) = channels.get(e.channel) else { return };
         self.gate_seq = self.gate_seq.wrapping_add(1);
         let hosted = ch.plugin.kind == PluginKind::HostedInstrument;
@@ -1743,7 +1765,13 @@ impl Renderer {
         // dropped, and heard by none.
         if hosted {
             if self.pending.len() < MAX_VOICES {
+                let mut note_id = self.gate_seq as i32 & i32::MAX;
+                // After the sequence wraps into the plugin's ID range, a long-held note may still own it.
+                while self.gate_seq > i32::MAX as u64 && self.pending.iter().any(|p| p.note_id == note_id) {
+                    note_id = note_id.wrapping_add(1) & i32::MAX;
+                }
                 self.pending.push(Pending {
+                    note_id,
                     channel: ch.id,
                     key: e.key,
                     played,
@@ -1823,7 +1851,7 @@ impl Renderer {
         channels: &[Channel],
         e: &Event,
         at: usize,
-        (gate, played, seed, cue): (f64, Option<(u32, u8)>, u32, u64),
+        (gate, played, seed, cue): (f64, Option<LiveKey>, u32, u64),
         cut: Option<usize>,
     ) -> bool {
         let Some(ch) = channels.get(e.channel) else { return false };
@@ -2549,15 +2577,15 @@ impl Renderer {
         }
         for (index, ch) in channels.iter().enumerate().filter(|(_, ch)| ch.plugin.kind == PluginKind::HostedInstrument) {
             self.notes.clear();
-            // A note that ended before it ever reached the instrument (it was busy, then the note
-            // was cut) is never handed to it: its end would come before its start.
-            let lapsed = |p: &Pending| !p.started && p.on + p.gate <= 0.0;
+            // Skip an unstarted note when no sample separates its start and end. This also
+            // covers notes that expired while the instrument was busy.
+            let lapsed = |p: &Pending| !p.started && (p.on + p.gate).max(0.0).floor() <= p.on.max(0.0).floor();
             for p in self.pending.iter().filter(|p| p.channel == ch.id && !lapsed(p)) {
                 if !p.started && p.on < span {
-                    self.notes.push(Note { at: p.on.max(0.0) as u32, key: p.key, vel: p.vel.clamp(0.0, 1.0), touch: Touch::Key });
+                    self.notes.push(Note { at: p.on.max(0.0) as u32, key: p.key, vel: p.vel.clamp(0.0, 1.0), note_id: p.note_id, touch: Touch::Key });
                 }
                 if p.on + p.gate < span {
-                    self.notes.push(Note { at: (p.on + p.gate).max(0.0) as u32, key: p.key, vel: 0.0, touch: Touch::Key });
+                    self.notes.push(Note { at: (p.on + p.gate).max(0.0) as u32, key: p.key, vel: 0.0, note_id: p.note_id, touch: Touch::Key });
                 }
             }
             self.notes.extend(self.touches.iter().filter(|(channel, _)| *channel == index).map(|(_, touch)| *touch));

@@ -2843,10 +2843,10 @@ mod tests {
         assert_eq!((voices(&app), app.held.len(), notes(&app).len()), (1, 1, 0), "still sounding");
         // A key struck again under the pedal ends the note it held and starts over; the typing keyboard is held too.
         app.transport.tick = 48.0;
-        play(&mut app, "Keys", [0x90, 60, 127]);
+        play(&mut app, "Pads", [0x90, 60, 127]);
         app.play(62, true, None);
         app.play(62, false, None);
-        play(&mut app, "Keys", [0x80, 60, 0]);
+        play(&mut app, "Pads", [0x80, 60, 0]);
         assert_eq!(notes(&app), [(60, 0, 48, 1.0)], "fixed at full, as Pads has it, though struck softly");
         assert_eq!(app.held.len(), 2);
         app.transport.tick = 96.0;
@@ -2854,7 +2854,11 @@ mod tests {
         assert!(app.held.is_empty() && app.sustained.is_empty());
         let mut written = notes(&app);
         written.sort_by_key(|n| n.0);
-        assert_eq!(written, [(60, 0, 48, 1.0), (60, 48, 48, 1.0), (62, 48, 48, 0.78)], "Keys plays as struck; the typing keyboard leaves it to the engine");
+        assert_eq!(
+            written,
+            [(60, 0, 48, 1.0), (60, 48, 48, 1.0), (62, 48, 48, 0.78)],
+            "Pads plays at full velocity; the typing keyboard leaves it to the engine"
+        );
         app.recording = false;
 
         // The wheel bends the selected channel and lets it go when another is selected; pressure goes to it too.
@@ -2867,6 +2871,104 @@ mod tests {
         app.midi_input();
         assert_eq!((app.bent, last(&app)), (None, ("channel.bend".to_string(), json!({"channel": 0, "amount": 0}).to_string())));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_keyboard_bound_to_a_channel_plays_it_while_another_has_focus() {
+        let dir = sandbox("midi-bound");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let ports = Ports::default();
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
+        let play = |app: &mut LoopcraftApp, port, message| {
+            ports.sent.borrow_mut().push((port, message));
+            app.midi_input();
+        };
+        let notes = |app: &LoopcraftApp, channel: usize| {
+            let id = app.session.project.channels[channel].id;
+            app.session.project.patterns[0].notes.get(&id).into_iter().flatten().map(|n| (n.key, n.start, n.len)).collect::<Vec<_>>()
+        };
+        app.exec("options.set", json!({"midi_inputs": ["Keys", "Pads"]}));
+        sync(&mut app, &ctx);
+        // Keys (on MIDI channel 2 only) is bound to the bass, row 1; the piano, row 3, has focus.
+        let (bass, piano) = (1, 3);
+        app.exec("channel.input", json!({"channel": bass, "port": "Keys", "midiChannel": 2}));
+        app.exec("channel.select", json!({"channel": piano}));
+        start_take(&mut app);
+
+        // The same key on both keyboards, and on Keys' other MIDI channel: each ends on its own release.
+        play(&mut app, "Keys", [0x91, 60, 100]);
+        play(&mut app, "Pads", [0x90, 60, 100]);
+        app.transport.tick = 24.0;
+        play(&mut app, "Keys", [0x81, 60, 0]);
+        assert_eq!((app.held.len(), notes(&app, bass)), (1, vec![(60, 0, 24)]));
+        app.transport.tick = 48.0;
+        play(&mut app, "Keys", [0x90, 62, 100]);
+        app.transport.tick = 72.0;
+        play(&mut app, "Pads", [0x80, 60, 0]);
+        play(&mut app, "Keys", [0x80, 62, 0]);
+        assert!(app.held.is_empty());
+        assert_eq!((notes(&app, bass), notes(&app, piano)), (vec![(60, 0, 24)], vec![(60, 0, 72), (62, 48, 24)]));
+
+        // The binding is kept in the project file.
+        let path = dir.join("bound.loopproj").to_string_lossy().into_owned();
+        assert!(app.exec("file.save", json!({"path": path})).is_some(), "{}", app.status);
+        app.exec("channel.input", json!({"channel": bass, "port": ""}));
+        assert!(app.exec("file.open", json!({"path": path})).is_some(), "{}", app.status);
+        assert_eq!(app.session.project.input_channels("Keys", 1), [bass]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn layered_midi_keys_keep_their_instruments_and_release_independently() {
+        let dir = sandbox("midi-layers");
+        let ports = Ports::default();
+        let mut app = LoopcraftApp::new(loopcraft_engine::Session::default()).with_midi_input(Box::new(ports.clone()));
+        app.exec("options.set", json!({"midi_inputs": ["Keys"]}));
+        sync(&mut app, &egui::Context::default());
+        let play = |app: &mut LoopcraftApp, tick, status| {
+            app.transport.tick = tick;
+            ports.sent.borrow_mut().push(("Keys", [status, 60, 100]));
+            app.midi_input();
+        };
+        for _ in 0..2 {
+            app.exec("channel.add", json!({"kind": "triple-osc", "at": 0}));
+        }
+        let (bass, layer) = (app.session.project.channels[0].id, app.session.project.channels[1].id);
+        app.exec("channel.input", json!({"channel": 0, "port": "Keys"}));
+        app.exec("channel.input", json!({"channel": 1, "port": "Keys", "midiChannel": 1}));
+        app.exec("channel.select", json!({"channel": 3}));
+        start_take(&mut app);
+        play(&mut app, 0.0, 0x90);
+        assert_eq!(app.session.with_renderer(|r| r.voice_count()), 2);
+        play(&mut app, 24.0, 0x91);
+        assert_eq!(app.held.len(), 3);
+
+        app.exec("channel.input", json!({"channel": 0, "port": ""}));
+        app.exec("channel.moveDown", json!({"channel": 0}));
+        play(&mut app, 36.0, 0xA0);
+        // The log groups consecutive pressure commands and keeps the final destination.
+        let pressure = app.session.log().back().unwrap();
+        assert_eq!((pressure.command.as_str(), pressure.count), ("channel.pressure", 2));
+        let params: Value = serde_json::from_str(&pressure.params).unwrap();
+        assert_eq!((&params["channel"], &params["key"]), (&json!(0), &json!(60)));
+        play(&mut app, 48.0, 0x80);
+        assert_eq!(app.held.len(), 1);
+        app.session.with_renderer(|r| {
+            for _ in 0..200 {
+                r.render(&mut [0.0; 512]);
+            }
+            assert_eq!(r.voice_count(), 1, "the second MIDI channel still sounds");
+        });
+        play(&mut app, 96.0, 0x81);
+        assert!(app.held.is_empty());
+
+        let recorded = &app.session.project.patterns[0].notes;
+        let times = |id| recorded[&id].iter().map(|n| (n.start, n.len)).collect::<Vec<_>>();
+        assert_eq!(times(bass), [(0, 48), (24, 72)]);
+        assert_eq!(times(layer), [(0, 48)]);
+        assert_eq!(recorded.len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -3168,7 +3270,7 @@ mod tests {
         // The pedal holds the key let go; lifted, it lets it go.
         play(&mut app, [0xB0, 64, 127]);
         play(&mut app, [0x80, 69, 0]);
-        assert_eq!((app.held.len(), app.sustained.iter().map(|s| s.0).collect::<Vec<_>>()), (1, vec![69]));
+        assert_eq!((app.held.len(), app.sustained.iter().map(|s| (s.0, s.2.clone())).collect::<Vec<_>>()), (1, vec![(69, Some(("Keys".into(), 0)))]));
         play(&mut app, [0xB0, 64, 0]);
         assert!(app.held.is_empty() && app.sustained.is_empty());
 
@@ -3212,7 +3314,10 @@ mod tests {
         play(&mut app, [0xB0, 64, 0]);
         play(&mut app, [0xE0, 0, 0x40]);
         assert!(app.session.project.channels[ch].volume == 0.0 && app.session.project.tempo < TEMPO_RANGE.1);
-        assert_eq!((app.pedal.as_slice(), app.sustained.iter().map(|s| s.0).collect::<Vec<_>>(), app.bent), (&[1][..], vec![62], Some((ch, 1))));
+        assert_eq!(
+            (app.pedal.as_slice(), app.sustained.iter().map(|s| (s.0, s.2.clone())).collect::<Vec<_>>(), app.bent),
+            (&[1][..], vec![(62, Some(("Keys".into(), 0)))], Some((ch, 1)))
+        );
 
         // The pedal learns the volume it is linked to, and with multilink on, tweaked, the volume
         // waits for a controller again. In one poll the pedal moves it, a knob relearns it, and the
@@ -3230,7 +3335,10 @@ mod tests {
         assert_eq!((app.pedal.as_slice(), app.session.project.channels[ch].volume), (&[1, 0][..], 1.0));
         // One pedal coming up leaves what the other still holds.
         play(&mut app, [0xB1, 64, 0]);
-        assert_eq!((app.pedal.as_slice(), app.sustained.iter().map(|s| s.0).collect::<Vec<_>>()), (&[0][..], vec![62]));
+        assert_eq!(
+            (app.pedal.as_slice(), app.sustained.iter().map(|s| (s.0, s.2.clone())).collect::<Vec<_>>()),
+            (&[0][..], vec![(62, Some(("Keys".into(), 0)))])
+        );
         play(&mut app, [0xB0, 64, 0]);
         play(&mut app, [0xE1, 0, 0x40]);
         assert!(app.pedal.is_empty() && app.sustained.is_empty() && app.held.is_empty() && app.bent.is_none());
