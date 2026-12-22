@@ -28,7 +28,7 @@ use std::collections::VecDeque;
 
 use loopcraft_audio::{LeadIn, Renderer};
 use loopcraft_midi::sync::{MAX_POSITION, Rate};
-use loopcraft_project::{ChannelSettings, ControllerLink, PITCH_BEND, Project, STEP, Setting, TEMPO_RANGE, Target};
+use loopcraft_project::{ChannelSettings, ControllerLink, Mapping, PITCH_BEND, Project, STEP, Setting, TEMPO_RANGE, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -85,6 +85,14 @@ pub const COMMANDS: &[Command] = &[
         link,
     ),
     cmd("controller.unlink", "Remove controller link", "", "", "link (its place in the project's controllers)", unlink),
+    cmd(
+        "controller.set",
+        "Set controller mapping",
+        "",
+        "",
+        "link (its place in the project's controllers), mapping (default|inverted|log|inverted-log|switch|first-half|last-half)",
+        set_mapping,
+    ),
     no_history(cmd("controller.input", "Controller moved", "", "", "cc (0–127; 128 is the pitch wheel), value (0–1), channel? (MIDI channel 0–15)", input)),
     no_history(cmd(
         "controller.clock",
@@ -234,7 +242,9 @@ impl Controllers {
         self.detected = None;
         self.learned = Some(source);
         match self.learning.pop_front() {
-            Some(target) if project.automation_scale(&target).is_some() => Learn::Link(ControllerLink { channel: source.0, cc: source.1, target }),
+            Some(target) if project.automation_scale(&target).is_some() => {
+                Learn::Link(ControllerLink { channel: source.0, cc: source.1, target, mapping: Mapping::Default })
+            }
             _ => Learn::Pass,
         }
     }
@@ -242,7 +252,7 @@ impl Controllers {
     /// The link Accept makes: the controller detected, to the first parameter waiting.
     pub fn detected(&self) -> Option<ControllerLink> {
         let (channel, cc) = self.detected?;
-        Some(ControllerLink { channel, cc, target: self.learning.front()?.clone() })
+        Some(ControllerLink { channel, cc, target: self.learning.front()?.clone(), mapping: Mapping::Default })
     }
 
     /// Nothing waits for a controller any more.
@@ -335,12 +345,12 @@ pub(crate) fn moved(s: &Session, id: &str, p: &Value) -> Option<Target> {
     if s.controllers.detected == Some(source) {
         return None;
     }
-    linked(&s.project, source)
+    linked(&s.project, source).map(|l| l.target.clone())
 }
 
-/// What the controller `source` (MIDI channel, controller number) is linked to.
-fn linked(project: &Project, source: (u8, u8)) -> Option<Target> {
-    project.controllers.iter().find(|l| (l.channel, l.cc) == source).map(|l| l.target.clone())
+/// The link of the controller `source` (MIDI channel, controller number).
+fn linked(project: &Project, source: (u8, u8)) -> Option<&ControllerLink> {
+    project.controllers.iter().find(|l| (l.channel, l.cc) == source)
 }
 
 /// Follows the command that just ran: a parameter it set is the last tweaked one, and with
@@ -539,7 +549,7 @@ pub fn relink(links: &mut Vec<ControllerLink>, link: ControllerLink) -> Result<u
 
 fn link(s: &mut Session, p: &Value) -> Result<Value> {
     let ((target, label), (channel, cc)) = (target(s, p)?, source(p)?);
-    Ok(json!({"link": connect(s, ControllerLink { channel, cc, target })?, "label": label}))
+    Ok(json!({"link": connect(s, ControllerLink { channel, cc, target, mapping: Mapping::Default })?, "label": label}))
 }
 
 fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
@@ -550,6 +560,14 @@ fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
     }
     links.remove(i);
     Ok(Value::Null)
+}
+
+fn set_mapping(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = need_index(p, "link")?;
+    let mapping: Mapping = serde_json::from_value(p["mapping"].clone())
+        .map_err(|_| Error::BadParam("'mapping' is default, inverted, log, inverted-log, switch, first-half or last-half".into()))?;
+    s.edit().controllers.get_mut(i).ok_or_else(|| missing("controller link", i))?.mapping = mapping;
+    Ok(json!({"mapping": mapping}))
 }
 
 fn input(s: &mut Session, p: &Value) -> Result<Value> {
@@ -564,10 +582,11 @@ fn input(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Learn::Pass => {}
     }
-    let Some(target) = linked(&s.project, (channel, cc)) else {
+    let Some(link) = linked(&s.project, (channel, cc)) else {
         return Ok(json!({"linked": false}));
     };
-    s.edit().apply_automation(&target, value);
+    let (target, level) = (link.target.clone(), link.mapping.apply(value));
+    s.edit().apply_automation(&target, level);
     // Not an undo step (see the module notes) unless automation records it, but still a change worth saving.
     s.dirty = true;
     Ok(json!({"linked": true, "target": target}))
@@ -657,7 +676,7 @@ mod tests {
         let kick = json!({"type": "channel-volume", "channel": 1});
         assert_eq!(run(&mut s, "controller.learn", json!({"target": kick})), json!({"waiting": 1, "label": "Kick volume"}));
         cc(&mut s, 7, 0.25);
-        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 } }]);
+        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 }, mapping: Mapping::Default }]);
         assert!(volume(&s, 0) == 0.25 && s.controllers.learning.is_empty() && s.dirty);
         run(&mut s, "controller.link", json!({"target": {"type": "channel-param", "channel": 1, "param": drum::DECAY}, "cc": 74, "channel": 2}));
         run(&mut s, "controller.input", json!({"cc": 74, "channel": 2, "value": 1}));
@@ -725,7 +744,7 @@ mod tests {
 
         // Accept links it as Link a controller does; what it sends next moves the parameter.
         assert_eq!(run(&mut s, "controller.learn", json!({"accept": true})), json!({"link": 0, "label": "Kick volume", "waiting": 0}));
-        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 10, target: Target::ChannelVolume { channel: 1 } }]);
+        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 10, target: Target::ChannelVolume { channel: 1 }, mapping: Mapping::Default }]);
         assert!(s.controllers.detected().is_none() && s.controllers.learning.is_empty());
         run(&mut s, "controller.input", json!({"cc": 10, "value": 0.25}));
         assert_eq!(s.project.channels[0].volume, 0.25);
@@ -756,7 +775,7 @@ mod tests {
         run(&mut s, "controller.input", json!({"cc": 7, "value": 0.1}));
         run(&mut s, "options.midiAutoAccept", json!({"on": true}));
         run(&mut s, "controller.input", json!({"cc": 10, "value": 0.2}));
-        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 10, target: Target::ChannelVolume { channel: 1 } }]);
+        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 10, target: Target::ChannelVolume { channel: 1 }, mapping: Mapping::Default }]);
         assert_eq!(s.controllers.learning, [Target::Tempo]);
         assert!(s.controllers.detected().is_none());
         assert!(s.execute("controller.learn", &json!({"accept": true})).is_err());
@@ -772,7 +791,55 @@ mod tests {
         run(&mut s, "controller.input", json!({"cc": 7, "value": 0.1}));
         run(&mut s, "channel.remove", json!({"channel": 1}));
         run(&mut s, "controller.learn", json!({"accept": true}));
-        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 } }]);
+        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 }, mapping: Mapping::Default }]);
+    }
+
+    #[test]
+    fn a_mapping_shapes_how_a_controller_moves_its_parameter() {
+        let mut s = Session::default();
+        run(&mut s, "options.midiRemote", json!({"on": true}));
+        run(&mut s, "controller.link", json!({"target": {"type": "channel-volume", "channel": 1}, "cc": 7}));
+        let level = |s: &mut Session, mapping: &str, value: f32| {
+            run(s, "controller.set", json!({"link": 0, "mapping": mapping}));
+            run(s, "controller.input", json!({"cc": 7, "value": value}));
+            s.project.channels[0].volume
+        };
+        assert_eq!(level(&mut s, "inverted", 0.25), 0.75);
+        assert_eq!((level(&mut s, "switch", 0.49), level(&mut s, "switch", 0.51)), (0.0, 1.0));
+        assert_eq!((level(&mut s, "first-half", 1.0), level(&mut s, "last-half", 0.0)), (0.5, 0.5));
+        for curve in ["log", "inverted-log"] {
+            assert_eq!((level(&mut s, curve, 0.0), level(&mut s, curve, 1.0)), (0.0, 1.0), "{curve}");
+        }
+        assert!(level(&mut s, "log", 0.5) > 0.5 && level(&mut s, "inverted-log", 0.5) < 0.5);
+        assert_eq!(level(&mut s, "default", 0.3), 0.3);
+
+        // Setting it is an undo step; a saved project keeps it, and one saved before mappings loads as Default.
+        run(&mut s, "controller.set", json!({"link": 0, "mapping": "switch"}));
+        run(&mut s, "controller.set", json!({"link": 0, "mapping": "inverted"}));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project.controllers[0].mapping, Mapping::Switch);
+        let saved: Project = serde_json::from_str(&serde_json::to_string(&*s.project).unwrap()).unwrap();
+        assert_eq!(saved.controllers[0].mapping, Mapping::Switch);
+        let old: ControllerLink = serde_json::from_value(json!({"channel": 0, "cc": 7, "target": {"type": "tempo"}})).unwrap();
+        assert_eq!(old.mapping, Mapping::Default);
+        assert_eq!(json!(old), json!({"channel": 0, "cc": 7, "target": {"type": "tempo"}}), "Default is not written");
+
+        let missing = s.execute("controller.set", &json!({"link": 1, "mapping": "inverted"})).unwrap_err();
+        assert!(matches!(missing, Error::NotFound(link) if link == "controller link 1"));
+        for bad in [json!({"link": 0, "mapping": "upside-down"}), json!({"link": 0}), json!({"mapping": "log"})] {
+            assert!(s.execute("controller.set", &bad).is_err(), "{bad}");
+        }
+        assert_eq!(s.project.controllers[0].mapping, Mapping::Switch);
+    }
+
+    #[test]
+    fn mappings_stay_in_range_for_any_input() {
+        for mapping in Mapping::ALL {
+            for value in [f32::NAN, f32::NEG_INFINITY, -1.0, 0.0, 0.25, 0.5, 1.0, 2.0, f32::INFINITY] {
+                let level = mapping.apply(value);
+                assert!((0.0..=1.0).contains(&level), "{mapping:?} {value} gave {level}");
+            }
+        }
     }
 
     #[test]
@@ -822,7 +889,10 @@ mod tests {
         turn(&mut s);
         assert_eq!(s.project.controllers, links);
         assert_eq!(s.project.channels[0].volume, 0.4);
-        assert_eq!(s.controllers.detected(), Some(ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 2 } }));
+        assert_eq!(
+            s.controllers.detected(),
+            Some(ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 2 }, mapping: Mapping::Default })
+        );
         run(&mut s, "controller.learn", json!({"accept": true}));
         turn(&mut s);
         assert_eq!(s.project.channels[1].volume, 1.0);

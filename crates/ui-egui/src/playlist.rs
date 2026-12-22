@@ -68,7 +68,7 @@ const TOOLS: [(Tool, &str, &str); 6] = [
     (Tool::Draw, "draw", "Draw: click to place the selected pattern, drag a clip to move it or an edge to resize"),
     (Tool::Paint, "paint", "Paint: drag to lay copies of the selected pattern end to end along a track"),
     (Tool::Delete, "delete", "Delete: click or drag over clips to remove them"),
-    (Tool::Mute, "mute", "Mute: click a clip to mute or unmute it"),
+    (Tool::Mute, "mute", "Mute: click a clip to mute or unmute it, or drag across clips to give them all the state the first one turns to"),
     (Tool::Slice, "slice", "Slice: click a clip to cut it in two at the grid, or drag up or down across lanes to cut every clip crossed"),
     (Tool::Select, "select", "Select: drag a box around clips, click one to pick it, drag the selection to move it"),
 ];
@@ -111,6 +111,9 @@ pub(crate) struct View {
     sweep: widgets::Sweep,
     /// A stroke of the slice tool: let go, it cuts the clips of every lane it crossed.
     knife: widgets::Sweep,
+    /// A drag of the mute tool, and the mute state it gives the clips it crosses (by its undo key).
+    muting: widgets::Sweep,
+    mute_to: Option<(String, bool)>,
     /// The automation clip a click on the grid places, instead of the selected pattern.
     pub source: Option<usize>,
     /// The project whose pattern indexes the open transpose dialog targets.
@@ -160,6 +163,8 @@ impl Default for View {
             stroke: StepStroke::default(),
             sweep: widgets::Sweep::default(),
             knife: widgets::Sweep::default(),
+            muting: widgets::Sweep::default(),
+            mute_to: None,
             source: None,
             transpose_project: Default::default(),
             picks_held: Held::default(),
@@ -1028,7 +1033,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     app.playlist.selected.retain(reach);
     let rows_h = tops.last().copied().unwrap_or(0.0);
     let max_scroll_y = (rows_h - grid.height()).max(0.0);
-    let pinned = app.input_batched() || app.playlist.sweep.pins_view(ui) || app.playlist.knife.pins_view(ui);
+    let pinned = app.input_batched() || app.playlist.sweep.pins_view(ui) || app.playlist.knife.pins_view(ui) || app.playlist.muting.pins_view(ui);
     // The row of the track headers an arrow sends the keyboard to (a track's header or a group's
     // header row) comes into sight before the headers are laid out. A folded group's tracks take
     // no height: the first row shown beyond them, the way the arrow goes, comes into sight instead.
@@ -1655,6 +1660,32 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             took = true;
             app.playlist.selected.clear();
             app.exec("playlist.removeClips", json!({"clips": gone, "drag": swept.key, "inSight": true, "alone": swept.button == PointerButton::Secondary}));
+        }
+    }
+    // The mute tool's drag gives every clip it crosses (with its group, as a click does) the state
+    // the first one it touched turns to: one undo step, and no clip turned back within it. Muting
+    // leaves the clips in their places.
+    let mutes = |press: &widgets::Press| tool == Tool::Mute && !press.modifiers.command && !menu_open && !on_handle(press.at);
+    for press in widgets::Sweep::presses_on(ui, &resp, &[PointerButton::Primary]).into_iter().filter(mutes) {
+        app.gesture += 1;
+        let key = app.drag_key("mute");
+        app.playlist.muting.press(ui, press, key);
+    }
+    let (mute_strokes, mute_click_at, _) = app.playlist.muting.take(ui, &resp);
+    let click_at = if tool == Tool::Mute { mute_click_at } else { click_at };
+    for swept in mute_strokes {
+        let now = &app.session.project;
+        let rects: Vec<Rect> = now.clips.iter().map(|c| if shown(c) { clip_rect(c).intersect(grid) } else { Rect::NOTHING }).collect();
+        let crossed = widgets::swept_over(ui.ctx(), resp.layer_id, &swept.path, &rects);
+        let to = match &app.playlist.mute_to {
+            Some((key, to)) if *key == swept.key => Some(*to),
+            _ => crossed.first().and_then(|i| now.clips.get(*i)).map(|c| !c.muted),
+        };
+        let Some(to) = to else { continue };
+        let turns = loopcraft_engine::workspace::grouped(now, crossed.clone(), true).iter().any(|i| now.clips.get(*i).is_some_and(|c| c.muted != to));
+        app.playlist.mute_to = Some((swept.key.clone(), to));
+        if turns {
+            app.clip_command("playlist.muteClips", json!({"clips": crossed, "muted": to, "drag": swept.key, "inSight": true}));
         }
     }
     // The slice tool's stroke, from its press to its release (in one frame or across several),
