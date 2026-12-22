@@ -631,6 +631,10 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
         }
     }
     let Some((clip, at)) = placed(s, target, song) else { return Ok(false) };
+    let curve = s.project.automation.get(clip).ok_or_else(|| missing("automation clip", clip))?;
+    let range = curve.output_range();
+    let level = level.clamp(range.min.min(range.max), range.min.max(range.max));
+    let drawn = range.level(level);
     let take = &mut s.live.automation;
     if song < take.at {
         take.end();
@@ -642,10 +646,10 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
     if last.is_some_and(|(_, was)| (was - level).abs() <= EPSILON) {
         return Ok(false);
     }
-    let held = s.project.automation.get(clip).and_then(|a| a.curve_at(f64::from(at))).unwrap_or(level);
+    let held = curve.curve_at(f64::from(at)).unwrap_or(drawn);
     let points = points_mut(s, clip)?;
     // The newest point holds its level, as the control does, until the curve's next point.
-    let newest = AutoPoint { mode: CurveMode::Hold, ..AutoPoint::at(at, level) };
+    let newest = AutoPoint { mode: CurveMode::Hold, ..AutoPoint::at(at, drawn) };
     let stays = match last {
         // A straight line from the last point that stays to here, over what the curve held between
         // them and over the point that followed the hand since.
@@ -1188,6 +1192,22 @@ mod tests {
                 plays_level(&s, 770, value);
             }
             plays_level(&s, 780, if length == 780 { 0.5 } else { 0.8 });
+        }
+    }
+
+    #[test]
+    fn recording_uses_the_clips_output_range() {
+        let target = json!({"type": "insert-volume", "insert": 1});
+        for (min, max) in [(0.4_f32, 0.8_f32), (0.8, 0.4), (0.6, 0.6)] {
+            let mut s = Session::default();
+            run(&mut s, "automation.add", json!({"target": target, "place": true}));
+            run(&mut s, "automation.range", json!({"automation": 0, "min": min, "max": max}));
+            for (tick, level) in [(24, 0.5_f32), (48, 0.1), (72, 0.9)] {
+                let result = run(&mut s, "automation.record", json!({"target": target, "tick": tick, "level": level}));
+                assert_eq!(result["recorded"], tick == 24 || min != max);
+                let output = s.project.automation[0].value_at(f64::from(tick), s.project.tempo).unwrap();
+                assert!((output - level.clamp(min.min(max), min.max(max))).abs() < 1e-6);
+            }
         }
     }
 

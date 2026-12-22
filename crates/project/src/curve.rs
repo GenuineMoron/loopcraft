@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{PPQ, Rgb, TEMPO_RANGE, Target, Tick};
+use crate::{PPQ, Rgb, Scale, TEMPO_RANGE, Target, Tick};
 
 /// How the curve gets from a point to the next one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -437,12 +437,14 @@ impl AutomationClip {
         Some(self.points.get(after).map_or(a.value, |b| a.level(b, tick, following)))
     }
 
+    /// The scale from the LFO's output to the target level.
+    pub fn output_range(&self) -> Scale {
+        Scale::linear(sane(self.min, (0.0, 1.0), 0.0), sane(self.max, (0.0, 1.0), 1.0))
+    }
+
     /// Apply the clip's LFO and output range to a drawn level.
     pub fn output(&self, level: f32, tick: f64, tempo: f32) -> f32 {
-        let level = sane(self.lfo.apply(level, tick, tempo), (0.0, 1.0), 0.0);
-        let min = sane(self.min, (0.0, 1.0), 0.0);
-        let max = sane(self.max, (0.0, 1.0), 1.0);
-        if level == 1.0 { max } else { min + (max - min) * level }
+        self.output_range().units(self.lfo.apply(level, tick, tempo))
     }
 
     /// What the clip sets its target to at `tick`, including the LFO and output range. `tempo` is

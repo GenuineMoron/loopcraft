@@ -117,6 +117,10 @@ The range applies after the LFO, even when the LFO is off. For example, a range 
 sends a level of 0.6 at the midpoint. The points and the Playlist drawing stay the same.
 Double-click each knob to restore the full range.
 
+Recording a fader or linked controller writes the curve level for the requested output.
+Moves beyond the range record at the nearest endpoint. When Min and Max match, the clip sends
+that single level. An enabled LFO still modulates the recorded curve before the range is applied.
+
 ## LFO
 
 **Properties and LFO…** in the clip's menu, or **LFO…** in the editor, adds an oscillation on top of
