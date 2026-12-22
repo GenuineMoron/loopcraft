@@ -22,7 +22,7 @@ pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav
      bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others; Ogg Vorbis 64–500, about), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), channels? (WAV: stereo|mono|left|right), split? (single|tracks|channels|lanes), \
      include_master? (include the full mix with mixer tracks, default true), master_fx? (false bypasses the master effects), \
      insert_fx? (false bypasses the effects of every insert but the master), \
-     expand? (MIDI: true writes what is heard), one_track? (MIDI: true writes one track for all channels), background? (true answers at once with {job}: see job.list)";
+     expand? (MIDI: true writes what is heard), one_track? (MIDI: true writes one track for all channels), background? (audio only: true answers at once with {job}: see job.list)";
 
 pub const COMMANDS: &[Command] = &[
     cmd("file.exportFlac", "FLAC file…", "File/Export/FLAC file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Flac, Split::Single)),
@@ -189,12 +189,12 @@ impl RenderOptions {
         self.tail = num(p, "tail").map_or(self.tail, |t| t.clamp(0.0, 60.0) as f32);
         self.bits = num(p, "bits").map_or(self.bits, |b| b as u8);
         self.bitrate = num(p, "bitrate").map_or(self.bitrate, |b| b as u32);
-        self.dither = flag(p, "dither").unwrap_or(self.dither);
+        self.dither = flag(p, "dither")?.unwrap_or(self.dither);
         self.include_master = choice(p, "include_master", self.include_master)?;
-        self.master_fx = flag(p, "master_fx").unwrap_or(self.master_fx);
-        self.insert_fx = flag(p, "insert_fx").unwrap_or(self.insert_fx);
-        self.expand = flag(p, "expand").unwrap_or(self.expand);
-        self.one_track = flag(p, "one_track").unwrap_or(self.one_track);
+        self.master_fx = flag(p, "master_fx")?.unwrap_or(self.master_fx);
+        self.insert_fx = flag(p, "insert_fx")?.unwrap_or(self.insert_fx);
+        self.expand = flag(p, "expand")?.unwrap_or(self.expand);
+        self.one_track = flag(p, "one_track")?.unwrap_or(self.one_track);
         if let Some(v) = p.get("normalize").filter(|v| !v.is_null()) {
             let peak = v.as_f64().filter(|db| (-60.0..=0.0).contains(db));
             self.normalize = Some(peak.ok_or_else(|| Error::BadParam(format!("'normalize' must be -60 to 0 dBFS, not {v}")))? as f32);
@@ -319,6 +319,9 @@ pub(crate) fn export(s: &mut Session, p: &Value, format: Format, split: Split) -
     let path = path_of(p)?;
     let o = RenderOptions { format, split, ..RenderOptions::default() }.with(p)?;
     if o.format == Format::Midi {
+        if flag(p, "background")? == Some(true) {
+            return Err(Error::BadParam("background export requires an audio format".into()));
+        }
         let mode = if o.mode == Range::Auto { Value::Null } else { json!(o.mode) };
         // (A file's `split` is of mixer tracks and channels; a MIDI file's own is `file.exportMidi`'s.)
         let split = if o.one_track { "single" } else { "byChannel" };
@@ -932,6 +935,18 @@ mod tests {
 
     fn read(path: &str) -> AudioBuffer {
         loopcraft_audiofile::decode(std::fs::read(path).unwrap(), path.rsplit('.').next()).unwrap()
+    }
+
+    #[test]
+    fn invalid_midi_background_leaves_no_export() {
+        let (mut s, dir) = demo();
+        let path = dir.join("song.mid");
+        for background in [json!("yes"), json!(true), json!(1)] {
+            let result = s.execute("file.export", &json!({"format": "midi", "path": path, "background": background}));
+            assert!(matches!(result, Err(Error::BadParam(_))), "{background}: {result:?}");
+            assert!(!path.exists());
+        }
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

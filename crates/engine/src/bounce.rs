@@ -252,7 +252,7 @@ fn consolidate(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("track {} is frozen: unfreeze it before consolidating its clips", frozen.track + 1)));
     }
     let track = chosen.iter().map(|c| c.track).min().unwrap_or(0);
-    let effects = flag(p, "effects").unwrap_or(true);
+    let effects = flag(p, "effects")?.unwrap_or(true);
     let label = format!("Consolidate {} clip{}", chosen.len(), if chosen.len() == 1 { "" } else { "s" });
     let made = bounce(s, p, "playlist.consolidate", label, &chosen, effects)?;
     let Some(audio) = made.audio else { return Ok(made.value) };

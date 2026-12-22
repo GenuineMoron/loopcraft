@@ -31,6 +31,45 @@ fn steps_toggle_and_undo_redo() {
 }
 
 #[test]
+fn boolean_params_take_numbers_and_strings_as_scripts_send_them() {
+    let mut s = Session::default();
+    let step = |s: &mut Session, on: Value| run(s, "channel.step", json!({"channel": 0, "step": 0, "on": on}))["on"].clone();
+    // An `on` the step already has sets it again, never toggles it the other way.
+    for (on, want) in [
+        (json!(1), true),
+        (json!(1), true),
+        (json!(1.0), true),
+        (json!("true"), true),
+        (json!(0), false),
+        (json!(0), false),
+        (json!(0.0), false),
+        (json!("false"), false),
+    ] {
+        assert_eq!(step(&mut s, on.clone()), want, "on: {on}");
+        assert_eq!(s.project.patterns[0].step_on(s.project.channels[0].id, 0), want, "on: {on}");
+    }
+}
+
+#[test]
+fn invalid_boolean_params_leave_the_step_on() {
+    let mut s = Session::default();
+    run(&mut s, "channel.step", json!({"channel": 0, "step": 0, "on": true}));
+    for on in [json!(2), json!(-1), json!(0.5), json!("yes"), json!([]), json!({}), json!(null)] {
+        let result = s.execute("channel.step", &json!({"channel": 0, "step": 0, "on": on}));
+        assert!(matches!(result, Err(Error::BadParam(_))), "on: {on}, result: {result:?}");
+        assert!(s.project.patterns[0].step_on(s.project.channels[0].id, 0), "on: {on}");
+    }
+}
+
+#[test]
+fn invalid_play_flag_leaves_record_disarmed() {
+    let mut s = Session::default();
+    let result = s.execute("transport.record", &json!({"on": true, "play": "yes"}));
+    assert!(matches!(result, Err(Error::BadParam(_))));
+    assert!(!s.live.armed);
+}
+
+#[test]
 fn failed_commands_change_nothing_and_never_panic() {
     let mut s = Session::default();
     let before = s.project.clone();
