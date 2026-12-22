@@ -809,7 +809,12 @@ fn channel_select(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn channel_step(s: &mut Session, p: &Value) -> Result<Value> {
-    let step = need(p, "step")?.clamp(0.0, 4096.0) as u32;
+    let step = need(p, "step")?;
+    // A step outside the rack names no cell, rather than the nearest one (as `step.set`).
+    if !(0.0..=4096.0).contains(&step) || step.fract() != 0.0 {
+        return Err(Error::BadParam(format!("'step' must be a whole number from 0 to 4096, not {step}")));
+    }
+    let step = step as u32;
     let want = flag(p, "on")?;
     let notes = notes_mut(s, p)?;
     // The step is whatever note starts inside its cell, however late or at whatever pitch.
@@ -1782,4 +1787,24 @@ fn automation_favorite(s: &mut Session, p: &Value) -> Result<Value> {
         clip.favorite = on;
     }
     Ok(json!({"automation": i, "on": on}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_step_refuses_a_step_outside_the_rack() {
+        let mut s = Session::default();
+        s.execute("channel.step", &json!({"channel": 0, "step": 0})).unwrap();
+        let before = s.project.clone();
+        for step in [json!(-1), json!(2.7), json!(4097), json!(99999)] {
+            for p in [json!({"channel": 0, "step": step, "on": true}), json!({"channel": 0, "step": step})] {
+                let err = s.execute("channel.step", &p).unwrap_err().to_string();
+                assert!(err.contains("whole number from 0 to 4096"), "{p}: {err}");
+            }
+        }
+        assert_eq!(*before, *s.project, "a refused step changes nothing");
+        assert_eq!(s.execute("channel.step", &json!({"channel": 0, "step": 4096, "on": true})).unwrap(), json!({"on": true}));
+    }
 }
