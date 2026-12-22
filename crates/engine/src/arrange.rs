@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use loopcraft_project::{AudioProps, Clip, ClipSource, MAX_TICK, Marker, MarkerKind, PPQ, Project, Tick, Track, TrackGroup, settle_groups};
+use loopcraft_project::{AudioProps, AutomationClip, Clip, ClipSource, MAX_TICK, Marker, MarkerKind, PPQ, Project, Tick, Track, TrackGroup, settle_groups};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -130,7 +130,14 @@ pub const COMMANDS: &[Command] = &[
         duplicate_clips,
     ),
     cmd("playlist.muteClips", "Mute clips", "", "", "clips (indexes), muted? (toggles when omitted)", mute_clips),
-    cmd("playlist.makeUnique", "Make clip unique", "", "", "clip (it gets its own copy of its pattern, or of its audio channel)", make_unique),
+    cmd(
+        "playlist.makeUnique",
+        "Make clip unique",
+        "",
+        "",
+        "clip (it gets its own copy of its pattern, its audio channel or its automation curve)",
+        make_unique,
+    ),
     cmd(
         "playlist.duplicateUnique",
         "Duplicate clip as unique",
@@ -923,18 +930,20 @@ fn mute_clips(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"muted": muted}))
 }
 
-/// Gives a pattern clip its own copy of its pattern, or an audio clip its own copy of its channel
-/// (the same file, its own settings), and selects the copy, so editing it leaves the other clips
-/// of that source alone. The clip keeps its place, trim and fades.
+/// Gives a pattern clip its own copy of its pattern, an audio clip its own copy of its channel
+/// (the same file, its own settings), or an automation clip its own copy of its curve, and selects
+/// the pattern or channel copy, so editing it leaves the other clips of that source alone. The
+/// clip keeps its place, trim and fades.
 fn make_unique(s: &mut Session, p: &Value) -> Result<Value> {
     let (i, clip) = clip_at(s, p)?;
     if clip.audio.frozen != 0 {
         return Err(Error::BadParam("unfreeze the track before making its clip unique".into()));
     }
-    if let ClipSource::Audio { channel } = clip.source {
-        return unique_channel(s, i, clip.track, channel);
-    }
-    let ClipSource::Pattern { index } = clip.source else { return Err(Error::BadParam(format!("clip {i} is neither a pattern nor an audio clip"))) };
+    let index = match clip.source {
+        ClipSource::Audio { channel } => return unique_channel(s, i, clip.track, channel),
+        ClipSource::Automation { index } => return unique_curve(s, i, clip.track, index),
+        ClipSource::Pattern { index } => index,
+    };
     let clone = ALL.iter().find(|c| c.id == "pattern.clone").ok_or_else(|| Error::UnknownCommand("pattern.clone".into()))?;
     let made = (clone.run)(s, &json!({"pattern": index}))?;
     let pattern = made["pattern"].as_u64().ok_or_else(|| Error::NotFound("the cloned pattern".into()))? as usize;
@@ -964,6 +973,22 @@ fn duplicate_unique(s: &mut Session, p: &Value) -> Result<Value> {
     let copy = clips.len() - 1;
     let made = make_unique(s, &json!({"clip": copy}))?;
     Ok(json!({"clip": copy, "pattern": made["pattern"]}))
+}
+
+/// Points automation clip `i` at a copy of curve `index`, added at the end of the automation
+/// list under a numbered name, so its points can change without moving the other clips' curve.
+fn unique_curve(s: &mut Session, i: usize, track: usize, index: usize) -> Result<Value> {
+    let curve = s.project.automation.get(index).ok_or_else(|| missing("automation clip", index))?;
+    let made = s.project.automation.len();
+    let copy = AutomationClip { name: format!("{} #{}", curve.name, made + 1), favorite: false, ..curve.clone() };
+    let source = ClipSource::Automation { index: made };
+    fits_track(&s.project, track, &source)?;
+    let project = s.edit();
+    project.automation.push(copy);
+    if let Some(clip) = project.clips.get_mut(i) {
+        clip.source = source;
+    }
+    Ok(json!({"automation": made}))
 }
 
 /// Points audio clip `i` at a copy of channel `id`, placed after it in the rack. Unlike
@@ -2551,6 +2576,44 @@ mod tests {
         assert_eq!((&clip.source, clip.offset, clip.len), (&ClipSource::Pattern { index: 1 }, 0, 384));
         s.edit().clips[0].source = ClipSource::Automation { index: 0 };
         assert!(s.execute("playlist.setClip", &swap).is_err());
+    }
+
+    #[test]
+    fn an_automation_clip_gets_its_own_curve() {
+        let mut s = Session::default();
+        run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "filter"}));
+        run(&mut s, "automation.add", json!({"target": {"type": "effect-param", "insert": 1, "slot": 0, "param": 1}, "place": true}));
+        run(&mut s, "automation.points", json!({"automation": 0, "points": [[0, 0.0], [384, 1.0]]}));
+        s.edit().automation[0].favorite = true;
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 1536}));
+        s.edit().clips[1].offset = 96;
+        let placed = s.project.clips[1].clone();
+        assert_eq!(placed.source, ClipSource::Automation { index: 0 });
+        let before = s.project.clone();
+
+        assert_eq!(run(&mut s, "playlist.makeUnique", json!({"clip": 1})), json!({"automation": 1}));
+        assert_eq!(s.project.automation.len(), 2);
+        let clip = &s.project.clips[1];
+        assert_eq!((&clip.source, clip.start, clip.len, clip.offset), (&ClipSource::Automation { index: 1 }, placed.start, placed.len, placed.offset));
+        let (a, b) = (&s.project.automation[0], &s.project.automation[1]);
+        assert_eq!((&b.target, &b.points, &b.lfo, b.color), (&a.target, &a.points, &a.lfo, a.color), "the same curve");
+        assert!(b.name != a.name && !b.favorite, "{}", b.name);
+
+        run(&mut s, "automation.points", json!({"automation": 1, "points": [[0, 0.5]]}));
+        assert_eq!(s.project.automation[0], before.automation[0], "the other placement's curve is untouched");
+        assert_eq!((s.project.automation[1].points.len(), &s.project.clips[0]), (1, &before.clips[0]));
+        let saved: loopcraft_project::Project = serde_json::from_value(serde_json::to_value(&*s.project).unwrap()).unwrap();
+        assert_eq!((&saved.automation, &saved.clips), (&s.project.automation, &s.project.clips), "a save and reopen keeps both curves");
+
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((&s.project.automation, &s.project.clips), (&before.automation, &before.clips), "one undo step");
+
+        let track = s.project.clips[1].track;
+        s.edit().tracks[track].locked = true;
+        let refused = s.execute("playlist.makeUnique", &json!({"clip": 1})).unwrap_err();
+        assert!(refused.to_string().contains("locked to its content"), "{refused}");
+        assert_eq!((&s.project.automation, &s.project.clips), (&before.automation, &before.clips), "a refusal leaves nothing behind");
     }
 
     #[test]
