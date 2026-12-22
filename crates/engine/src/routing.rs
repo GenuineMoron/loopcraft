@@ -480,7 +480,12 @@ pub(crate) fn retarget(s: &mut Session, mut keep: impl FnMut(&mut Target) -> boo
     for clips in project.clip_lists() {
         clips.retain_mut(&mut follows);
     }
+    let waiting = s.controllers.learning.len();
     s.controllers.learning.retain_mut(&mut keep);
+    if s.controllers.learning.len() != waiting {
+        // The parameter it was detected for may be gone: Accept must not link it to the next one.
+        s.controllers.detected = None;
+    }
     s.controllers.last_tweaked = s.controllers.last_tweaked.take().and_then(|mut tweak| keep(&mut tweak.target).then_some(tweak));
     // A Peak Controller that waited for a parameter is named by its place, which may be another's now.
     s.controllers.linking = None;
