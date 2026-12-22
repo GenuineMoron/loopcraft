@@ -948,6 +948,15 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let hovered = stack_out.as_ref().and_then(|out| out.hovered).filter(|key| TrackGroup::find(&groups, *key).is_none()).map(|track| track.0 as usize);
     let stack_response = stack_out.as_ref().map(|out| out.response.clone());
     app.playlist.quantize_grid = grid.zip(stack_response.as_ref()).map(|(rect, stack)| (stack.id, stack.layer_id, rect.intersect(ui.clip_rect())));
+    // The playlist scope also routes its default chord to a hovered panel. A pointer
+    // over the docked scrollbar may scroll the stack, but cannot target a clip lane.
+    if let Some((id, layer, lanes)) = app.playlist.quantize_grid
+        && !focus::is_focused(ui.ctx(), id)
+        && stack_response.as_ref().is_some_and(|stack| ui.ctx().rect_contains_pointer(layer, stack.rect))
+        && !ui.ctx().rect_contains_pointer(layer, lanes)
+    {
+        fired.retain(|action| !matches!(action, Fired::Own(PlaylistCommand::QuantizeSelected)));
+    }
     if let Some((id, chord)) = app.playlist.quantize_key
         && keys::take_claimed(ui.ctx(), id, chord)
     {
@@ -1620,6 +1629,63 @@ mod tests {
         assert_ne!(draw.rgba, paint.rgba, "the pointer changes with the tool");
         assert!(hover("select").is_none(), "Select clears the tool glyph");
         assert_eq!(rig.h.output().platform_output.cursor_icon, egui::CursorIcon::Crosshair);
+    }
+
+    /// The track menu mutes and unmutes every clip on its track in one undo step, apart from the
+    /// track's own mute, other tracks' clips and the originals a freeze keeps muted.
+    #[test]
+    fn the_track_menu_mutes_and_unmutes_all_its_clips() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(1, 0), (1, 384), (0, 0), (1, 768), (1, 1152), (3, 0)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.muteClips", json!({"clips": [1, 2, 3], "muted": true}));
+        // A clip group reaching other tracks (and, once frozen, a hidden original) gives the menu no reach past its track.
+        rig.run("playlist.group", json!({"clips": [1, 2, 3, 5]}));
+        assert!(loopcraft_engine::workspace::groups_on());
+        let muted = |rig: &crate::rig::Rig| rig.app().session.project.clips.iter().map(|c| c.muted).collect::<Vec<_>>();
+        let pick = |rig: &mut crate::rig::Rig, track: usize, item: &str| {
+            let name = rig.rect(&format!("playlist.track{track}.name")).center();
+            rig.pick(name, &format!("playlist.track{track}.menu"), item);
+        };
+        let mixed = muted(&rig);
+        let steps = rig.app().session.history().0.len();
+        pick(&mut rig, 1, "unmuteClips");
+        assert_eq!(muted(&rig), [false, false, true, false, false, false], "the other tracks' clips keep their mutes");
+        assert!(!rig.app().session.project.tracks[1].muted, "the track's own mute stays off");
+        pick(&mut rig, 1, "muteClips");
+        assert_eq!(muted(&rig), [true, true, true, true, true, false]);
+        assert_eq!(rig.app().session.history().0.len(), steps + 2, "one undo step each");
+        rig.run("edit.undo", json!({}));
+        rig.run("edit.undo", json!({}));
+        assert_eq!(muted(&rig), mixed);
+
+        // An empty track offers neither.
+        let empty = rig.rect("playlist.track2.name").center();
+        rig.click_at(empty, json!({"button":"secondary"}));
+        for item in ["muteClips", "unmuteClips"] {
+            let tree = rig.tree();
+            let id = format!("playlist.track2.menu.{item}");
+            assert!(tree.find_key(&id).into_iter().any(|node| tree.is_disabled_key(node)), "{id} should be disabled");
+        }
+        let disabled = rig.rect("playlist.track2.menu.unmuteClips").center();
+        rig.click_at(disabled, json!({}));
+        assert_eq!(rig.app().session.history().0.len(), steps, "{}", rig.app().status);
+        if rig.has("playlist.track2.menu.unmuteClips") {
+            rig.key("Escape");
+        }
+
+        // Frozen: the originals stay muted behind the render until Unfreeze brings them back.
+        for clip in [0, 1] {
+            std::sync::Arc::make_mut(&mut rig.h.state_mut().session.project).clips[clip].audio.frozen = 99;
+        }
+        pick(&mut rig, 1, "unmuteClips");
+        assert_eq!(muted(&rig), [false, true, true, false, false, false], "the original grouped with a shown clip stays muted");
+        pick(&mut rig, 1, "muteClips");
+        assert_eq!(muted(&rig), [false, true, true, true, true, false]);
+        pick(&mut rig, 1, "unfreeze");
+        let clips = &rig.app().session.project.clips;
+        assert!(clips[..2].iter().all(|c| !c.muted && c.audio.frozen == 0), "{}", rig.app().status);
     }
 
     #[test]

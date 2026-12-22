@@ -13,14 +13,15 @@ use craft::theme::Size;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, ButtonOutput};
 use craft::ui::choice::{Switch, SwitchLook};
-use craft::ui::contract::{Bind, CollectionEvent, Entry, Pad as Inset, Props, SelectMode, Show, ShowCollection, ShowContainer, Sizing, ThemeScope};
-use craft::ui::display::{Shade, Text};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, Pad as Inset, Politeness, Props, SelectMode, Show, ShowCollection, ShowContainer, Sizing, ThemeScope};
+use craft::ui::display::Text;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow};
+use craft::ui::notices::{Notice, NoticeIcon, NoticeLayout};
 use craft::ui::pickers::Select;
 use craft::ui::style::SurfaceKind;
 use egui::Ui;
-use loopcraft_engine::controllers::{Controllers, GlobalLink, Switches, linked, relink, relink_global, resolve, source_name, target_name};
+use loopcraft_engine::controllers::{Controllers, GlobalLink, Learn, Switches, linked, relink, relink_global, resolve, source_name, target_name};
 use loopcraft_engine::pianoroll::InputSource;
 use loopcraft_engine::prefs;
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
@@ -61,6 +62,8 @@ pub(crate) struct State {
     touch: Option<u8>,
     /// How many parameters waited for a controller last frame.
     waiting: usize,
+    /// The link Accept would have made last frame.
+    detected: Option<ControllerLink>,
     /// The tempo of an external clock, from when its clocks came.
     follower: Follower,
 }
@@ -216,17 +219,20 @@ pub(crate) struct Routing {
     controllers: Controllers,
     links: Vec<ControllerLink>,
     global: Vec<GlobalLink>,
-    /// How many parameters the poll has learned so far: the links only change when it grows.
+    /// How many parameters the poll has learned, or controllers it has detected, so far: the
+    /// links and the detection only change when it grows.
     pub(crate) learned: usize,
 }
 
 /// What `controller.input` does with one message, as [`Routing::route`] works it out.
 pub(crate) struct Route {
     /// It goes to the engine: it moves a link, or a parameter waiting for a controller is learned
-    /// from it (even one that is then not linked).
+    /// from it (even one that is then not linked), or detects it (with auto accept off).
     pub(crate) sent: bool,
-    /// It moves a link, and so neither bends nor holds.
+    /// Its source has a link, so the wheel and pedal do not also bend or hold notes.
     pub(crate) linked: bool,
+    /// The source is waiting for confirmation, including repeat messages from the same control.
+    pub(crate) detection_only: bool,
 }
 
 impl Routing {
@@ -238,17 +244,19 @@ impl Routing {
     pub(crate) fn route(&mut self, project: &Project, control: &MidiControl) -> Route {
         let source = (control.channel, control.cc);
         if !self.controllers.switches.midi_remote {
-            return Route { sent: false, linked: false };
+            return Route { sent: false, linked: false, detection_only: false };
         }
-        let waiting = self.controllers.learning.len();
-        if let Some((link, global)) = self.controllers.learn(project, source) {
+        let (waiting, detected) = (self.controllers.learning.len(), self.controllers.detected());
+        let outcome = self.controllers.learn(project, source);
+        let detection_only = matches!(outcome, Learn::Detected);
+        if let Learn::Link(link, global) = outcome {
             // A link the engine refuses (too many) is refused here too.
             let _ = if global { relink_global(&mut self.global, GlobalLink::new(project, link)) } else { relink(&mut self.links, link) };
         }
-        let learned = waiting != self.controllers.learning.len();
+        let learned = waiting != self.controllers.learning.len() || detected != self.controllers.detected();
         self.learned += usize::from(learned);
         let linked = resolve(project, &self.links, &self.global, source).is_some();
-        Route { sent: learned || linked, linked }
+        Route { sent: learned || (linked && !detection_only), linked, detection_only }
     }
 }
 
@@ -288,6 +296,18 @@ fn announce(app: &mut LoopcraftApp) {
         && let Some(link) = linked(&session.project, (channel, cc))
     {
         app.notice = format!("{} now moves {}", source_name(&link), target_name(session, &link.target));
+    }
+    // With auto accept off: the Remote control window opens on what was detected, to accept it.
+    let detected = session.controllers.detected();
+    if detected != app.controllers.detected {
+        if let Some(link) = &detected {
+            let notice = format!("{} detected for {}: accept or cancel it in Remote control", source_name(link), target_name(session, &link.target));
+            if !app.session.view.remote_control {
+                app.exec("view.remoteControl", json!({"open": true}));
+            }
+            app.notice = notice;
+        }
+        app.controllers.detected = detected;
     }
 }
 
@@ -355,7 +375,11 @@ pub(crate) fn body_remote(app: &mut LoopcraftApp, ui: &mut Ui) {
         }));
     }
     let waiting = session.controllers.learning.len();
+    let detected = session.controllers.detected();
     let (line, accent) = match session.controllers.learning.front() {
+        Some(next) if detected.is_some() => {
+            (format!("Detected: {} for {}", detected.as_ref().map(source_name).unwrap_or_default(), target_name(session, &next.target)), true)
+        }
         Some(next) if waiting > 1 => (format!("Waiting for a controller: {} (and {} more)", target_name(session, &next.target), waiting - 1), true),
         Some(next) => (format!("Waiting for a controller: {}", target_name(session, &next.target)), true),
         None if count == 0 => ("Right-click a knob or fader and choose Link to controller…".to_string(), false),
@@ -371,10 +395,17 @@ pub(crate) fn body_remote(app: &mut LoopcraftApp, ui: &mut Ui) {
             multilink,
             "While on, every control you tweak waits for a controller: move one for each, in the same order",
         ),
+        (
+            "remote.autoAccept",
+            "options.midiAutoAccept",
+            "Auto accept",
+            session.controllers.switches.auto_accept,
+            "Auto accept. Link the first controller you move immediately. Turn off to confirm each link.",
+        ),
     ];
 
-    // Each switch is a form lamp with its caption after it, the two sharing the row equally.
-    let mut flipped = [false; 2];
+    // Each switch is a form lamp with its caption after it, sharing the row equally.
+    let mut flipped = switches.map(|_| false);
     Row::new().fill_width().show(ui, |ui, _| {
         for (n, (key, _, caption, on, hint)) in switches.iter().enumerate() {
             Row::new().fill_width().show(ui, |ui, _| {
@@ -391,16 +422,25 @@ pub(crate) fn body_remote(app: &mut LoopcraftApp, ui: &mut Ui) {
         }
     }
 
-    let mut cancel = false;
-    Row::new().show(ui, |ui, _| {
-        let text = Text::new(line.clone());
-        let text = if accent { text.tone(Tone::Accent) } else { text.shade(Shade::Muted) };
-        text.show(ui);
+    let (mut accept, mut cancel) = (false, false);
+    Row::new().fill_width().show(ui, |ui, _| {
+        Notice::new(if accent { Tone::Accent } else { Tone::Neutral }, line.clone())
+            .layout(NoticeLayout::Line)
+            .icon(NoticeIcon::None)
+            .announce(Politeness::Polite)
+            .automation_key("remote.status")
+            .sizing(Sizing::FillWidth)
+            .show(ui);
+        if detected.is_some() {
+            accept = Button::new("Accept").automation_key("remote.accept").tooltip("Link the detected controller").show(ui).clicks > 0;
+        }
         if waiting > 0 {
             cancel = Button::new("Cancel").automation_key("remote.cancel").tooltip("Stop waiting for a controller").show(ui).clicks > 0;
         }
     });
-    if cancel {
+    if accept {
+        app.exec("controller.learn", json!({"accept": true}));
+    } else if cancel {
         app.exec("controller.learn", json!({"cancel": true}));
     }
 
@@ -653,6 +693,138 @@ mod tests {
         app.exec("options.midiRemote", json!({"on": false}));
         turn(&mut app, &[[0xB0, 7, 127]]);
         assert_eq!((volume(&app), app.session.project.controllers.len()), (0.0, 2));
+    }
+
+    #[test]
+    fn detecting_the_wheel_and_pedal_only_allows_active_bend_and_sustain_to_release() {
+        let feed = Feed::default();
+        let mut app = LoopcraftApp::new(Session::default());
+        app.attach_midi_input(Box::new(feed.clone()));
+        let play = |app: &mut LoopcraftApp, message| {
+            feed.0.borrow_mut().push(message);
+            app.midi_input();
+        };
+        play(&mut app, [0x90, 60, 100]);
+        play(&mut app, [0xE0, 0, 96]);
+        play(&mut app, [0xB0, 64, 127]);
+        play(&mut app, [0x80, 60, 0]);
+        app.exec("options.midiAutoAccept", json!({"on": false}));
+        app.exec("controller.learn", json!({"target": {"type": "channel-volume", "channel": 1}}));
+        play(&mut app, [0xE1, 0, 64]);
+        play(&mut app, [0xB1, 64, 0]);
+        assert_eq!(app.bent, Some((app.session.channel, 0)));
+        assert_eq!(app.sustained.len(), 1);
+        play(&mut app, [0xE0, 0, 64]);
+        play(&mut app, [0xB0, 64, 0]);
+        assert!(app.bent.is_none() && app.sustained.is_empty() && app.held.is_empty());
+
+        play(&mut app, [0x90, 60, 100]);
+        for cc in [PITCH_BEND, 64] {
+            let message = if cc == PITCH_BEND { [0xE0, 127, 127] } else { [0xB0, 64, 127] };
+            for _ in 0..2 {
+                play(&mut app, message);
+                assert_eq!(app.session.controllers.detected().map(|l| l.cc), Some(cc));
+                assert!(app.bent.is_none() && app.pedal.is_empty());
+            }
+        }
+        play(&mut app, [0x80, 60, 0]);
+        assert!(app.held.is_empty() && app.session.project.controllers.is_empty());
+    }
+
+    #[test]
+    fn with_auto_accept_off_the_remote_control_window_shows_the_detected_controller_to_accept() {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let feed = Feed::default();
+        let input = feed.clone();
+        let mut rig = Rig::hosted(Session::default(), 1.0 / 60.0, move |mut app| {
+            app.attach_midi_input(Box::new(input));
+            app
+        });
+        rig.run("options.midiAutoAccept", json!({"on": false}));
+        rig.run("controller.link", json!({"target": {"type": "channel-volume", "channel": 1}, "cc": 7}));
+        rig.run("controller.learn", json!({"target": {"type": "channel-volume", "channel": 1}}));
+        let was = rig.app().session.project.channels[0].volume;
+
+        let links = rig.app().session.project.controllers.clone();
+        rig.send("ui.focus", json!({"id": "transport.play"}));
+        let focus = rig.h.ctx.memory(|m| m.focused()).expect("Play has keyboard focus");
+        let mut status_id = None;
+        for cc in [7, 10] {
+            feed.0.borrow_mut().extend_from_slice(&[[0xB0, 7, 100], [0xB0, cc, 20], [0xB0, cc, 30]]);
+            rig.frames(3);
+            let expected = format!("Detected: CC {cc} (ch 1) for Kick volume");
+            // Craft exposes the live status as its accessible name.
+            let keys = rig.tree().find_key("remote.status");
+            assert_eq!(keys.len(), 1);
+            let key = egui::accesskit::NodeId::from(keys[0]);
+            let status = rig.h.get_by(move |node| node.locate().0 == key);
+            let node = status.accesskit_node();
+            assert_eq!(node.role(), Role::Status);
+            assert_eq!(node.live(), egui::accesskit::Live::Polite);
+            assert_eq!(node.label().as_deref(), Some(expected.as_str()));
+            let id = node.id();
+            assert_eq!(*status_id.get_or_insert(id), id);
+            assert_eq!(rig.h.ctx.memory(|m| m.focused()), Some(focus));
+            assert_eq!(rig.focused().as_deref(), Some("transport.play"));
+            assert_eq!(rig.app().session.project.channels[0].volume, was);
+            assert_eq!(rig.app().session.project.controllers, links);
+        }
+        let app = rig.app();
+        assert!(app.session.view.remote_control && app.notice.starts_with("CC 10 (ch 1) detected for Kick volume"), "{}", app.notice);
+        assert!(rig.has("remote.accept") && rig.has("remote.cancel"));
+        let auto_accept = |rig: &Rig| rig.h.get_by_role_and_label(Role::Switch, "Auto accept").accesskit_node().toggled();
+        assert_eq!(auto_accept(&rig), Some(Toggled::False));
+
+        // Accept makes the link; with auto accept back on, the next parameter links at once.
+        rig.click("remote.accept");
+        assert_eq!(
+            rig.app().session.project.controllers,
+            [ControllerLink { channel: 0, cc: 10, target: Target::ChannelVolume { channel: 1 }, mapping: Mapping::Default }]
+        );
+        assert!(!rig.has("remote.accept"));
+        rig.click("remote.autoAccept");
+        assert!(rig.app().session.controllers.switches.auto_accept);
+        assert_eq!(auto_accept(&rig), Some(Toggled::True));
+        rig.run("controller.learn", json!({"target": {"type": "tempo"}}));
+        feed.0.borrow_mut().push([0xB0, 11, 0]);
+        rig.frames(3);
+        assert_eq!(rig.app().session.project.controllers.len(), 2);
+    }
+
+    #[test]
+    fn closing_the_remote_control_window_stops_manual_learning_before_or_after_detection() {
+        let feed = Feed::default();
+        let input = feed.clone();
+        let mut rig = Rig::hosted(Session::default(), 1.0 / 60.0, move |mut app| {
+            app.attach_midi_input(Box::new(input));
+            app
+        });
+        rig.run("options.midiAutoAccept", json!({"on": false}));
+        rig.run("controller.link", json!({"target": {"type": "channel-volume", "channel": 1}, "cc": 7}));
+        for detected in [false, true] {
+            if !detected {
+                rig.run("view.remoteControl", json!({"open": true}));
+            }
+            rig.run("controller.learn", json!({"target": {"type": "tempo"}}));
+            if detected {
+                feed.0.borrow_mut().push([0xB0, 7, 20]);
+            }
+            rig.frames(3);
+            assert!(rig.app().session.view.remote_control);
+            assert_eq!(rig.app().session.controllers.detected().is_some(), detected);
+
+            rig.key("Escape");
+            rig.frames(2);
+            let app = rig.app();
+            assert!(!app.session.view.remote_control && app.session.controllers.detected().is_none() && app.session.controllers.learning.is_empty());
+            let value = if detected { 127 } else { 0 };
+            feed.0.borrow_mut().push([0xB0, 7, value]);
+            rig.frames(3);
+            assert_eq!(rig.app().session.project.channels[0].volume, f32::from(value) / 127.0);
+            assert!(!rig.app().session.view.remote_control);
+        }
     }
 
     /// The audio device plays `frames` (at 48 kHz, as the output's clock moves on) and the next

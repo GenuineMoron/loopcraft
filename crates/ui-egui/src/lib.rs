@@ -324,6 +324,13 @@ fn on_a_grid(id: &str) -> bool {
     loopcraft_engine::gridkeys::on_grid(id) || COMMANDS.iter().any(|c| c.id == id && (prefs::on_playlist(c) || !c.scope.is_empty()))
 }
 
+/// `secs` as the hint bar and the song position show real time: minutes:seconds:centiseconds,
+/// `0:04:00`. A whole centisecond that float arithmetic leaves a hair short of stays whole.
+pub(crate) fn clock_time(secs: f64) -> String {
+    let cs = (secs.max(0.0) * 100.0 + 1e-6) as u64;
+    format!("{}:{:02}:{:02}", cs / 6000, cs / 100 % 60, cs % 100)
+}
+
 /// An engine command as the keymap knows it: in its scope, under its menu path, bound to its own
 /// shortcut.
 fn command_def(command: &loopcraft_engine::Command, platform: Platform) -> CommandDef {
@@ -687,7 +694,7 @@ impl LoopcraftApp {
     /// before the first pass. It installs no root values: the root env goes in every frame through
     /// [`LoopcraftApp::before_input`].
     fn install_with(
-        self,
+        mut self,
         ctx: &egui::Context,
         windows: Arc<dyn craft::window::system::WindowSystem>,
         system: SystemReader,
@@ -702,6 +709,8 @@ impl LoopcraftApp {
         let spec = spec.open_links(craft::platform::open::open_external);
         let _fonts = embed::install(ctx, spec, &theme::fonts(&craft::ui::fonts::I18nScripts))?;
         glyphs::register();
+        let wake = ctx.clone();
+        self.session.set_hosts_ready_waker(move || wake.request_repaint());
         Ok(self)
     }
 
@@ -1621,6 +1630,17 @@ impl LoopcraftApp {
                             Some(m) => m.0 = control,
                             None => moved.push((control, routing.learned)),
                         }
+                    }
+                    if route.detection_only {
+                        // A detected control may release a bend or sustain it already owns.
+                        if control.pedal() == Some(false) && self.pedal.contains(&control.channel) {
+                            self.pedal(control.channel, false);
+                        }
+                        let active_wheel = bend.map(|(_, wheel)| wheel).or(self.bent.map(|(_, wheel)| wheel));
+                        if control.bend() == Some(0.0) && active_wheel == Some(control.channel) {
+                            bend = Some((0.0, control.channel));
+                        }
+                        continue;
                     }
                     match (route.linked, control.pedal()) {
                         (false, Some(down)) => self.pedal(control.channel, down),

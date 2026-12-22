@@ -529,18 +529,39 @@ fn tempo_presets_and_ratio_commands_edit_the_song_without_changing_playback_spee
     assert_eq!(rig.app().session.half_speed, speed);
 }
 
-/// Where the playhead is, as bar, step and tick. A place in the song goes by the signature in force
-/// there; one in a pattern by the project's own.
+/// Keep the digits in one place as the playhead moves or the user switches units.
 fn position(app: &mut LoopcraftApp, ui: &mut Ui) {
-    let tick = app.transport.tick.max(0.0) as u32;
-    let bars = app.session.project.bars();
-    let metre = if app.session.song_mode { *bars.at(tick) } else { bars.base };
-    let time = format!("{}:{:02}:{:02}", metre.bar_of(tick).saturating_add(1), metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
-    // Reserve four bar digits so the steps and ticks stay in the same columns as playback advances.
-    toolbar_clock(&time, "B:S:T", "8888:88:88", LeastWidth::Points(128))
-        .tooltip("Position: where the playhead is, as bar, step and tick")
+    let in_time = prefs::position_in_time();
+    let (time, caption, mode, hint) = if in_time {
+        let time = crate::clock_time(app.session.secs_at(app.transport.tick.max(0.0)));
+        (time, "M:S:CS", "time", "Position: the playhead in minutes, seconds and centiseconds; click for bars, right-click to choose")
+    } else {
+        let tick = app.transport.tick.max(0.0) as u32;
+        let bars = app.session.project.bars();
+        let metre = if app.session.song_mode { *bars.at(tick) } else { bars.base };
+        let time = format!("{}:{:02}:{:02}", metre.bar_of(tick).saturating_add(1), metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
+        (time, "B:S:T", "bars", "Position: the playhead as bar, step and tick; click for real time, right-click to choose")
+    };
+    let clock = toolbar_clock(&time, caption, "8888:88:88", LeastWidth::Points(128)).show(ui);
+    let out = Button::new("Position")
+        .variant(Variant::GHOST)
+        .painted("")
+        .value(format!("Position in {mode}: {time}"))
+        .tooltip(hint)
         .automation_key("transport.position")
-        .show(ui);
+        .show_at(ui, clock.rect);
+    let mut picked = out.clicked().then_some(!in_time);
+    Menu::context("Position", &out.response).show(ui, |ui, _| {
+        for (on, label) in [(false, "Bars:Steps:Ticks"), (true, "Minutes:Seconds:Centiseconds")] {
+            let key = format!("transport.position.menu.{}", crate::widgets::menu_id(label));
+            if MenuItem::new(label).radio_mark(on == in_time).automation_key(key).show(ui).ran {
+                picked = Some(on);
+            }
+        }
+    });
+    if let Some(on) = picked.filter(|&on| on != in_time) {
+        app.exec("options.set", json!({"position_in_time":on}));
+    }
 }
 
 /// The hint of the engine's load well: its read-out, bar and graph.
@@ -682,8 +703,8 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
         if compact {
             well.width(MENU_WELL)
         } else {
-            // Anchor the titles at the top of the second line, even beside taller keys.
-            let well = well.pad(Pad::Tight).sizing(Sizing::FillHeight);
+            // Match the project label inset in the dense menu without shrinking the hit targets.
+            let well = well.pad(if dense { Pad::Chip } else { Pad::Tight }).sizing(Sizing::FillHeight);
             if app.chrome {
                 well.least_width(TITLE_MENU_WELL)
             } else if full {
@@ -833,8 +854,7 @@ fn hint_line(app: &LoopcraftApp, ctx: &egui::Context) -> (String, HintInk) {
         // The toolbar has one line. Keep the details after a tooltip heading visible here too.
         (hovered.lines().collect::<Vec<_>>().join(" "), HintInk::Shade(Shade::Normal))
     } else {
-        let secs = app.session.secs_at(app.transport.tick);
-        let time = format!("{}:{:02}:{:02}", (secs / 60.0) as u32, (secs % 60.0) as u32, (secs.fract() * 100.0) as u32);
+        let time = crate::clock_time(app.session.secs_at(app.transport.tick));
         (time, HintInk::Shade(Shade::Faint))
     }
 }

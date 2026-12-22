@@ -68,7 +68,15 @@ pub const COMMANDS: &[Command] = &[
         timecode,
     ),
     cmd("options.multilink", "Multilink to controllers", "Options/Multilink to controllers", "", ON, multilink),
-    cmd("view.remoteControl", "Remote control", "View/Remote control", "", OPEN, |s, p| toggle(s, p, |v| &mut v.remote_control)),
+    cmd("options.midiAutoAccept", "Auto accept detected controller", "", "", ON, |s, p| switch(s, p, |c| &mut c.switches.auto_accept)),
+    cmd("view.remoteControl", "Remote control", "View/Remote control", "", OPEN, |s, p| {
+        let was_open = s.view.remote_control;
+        let result = toggle(s, p, |v| &mut v.remote_control)?;
+        if was_open && !s.view.remote_control && (!s.controllers.switches.auto_accept || s.controllers.detected.is_some()) {
+            s.controllers.stop_waiting();
+        }
+        Ok(result)
+    }),
     cmd("view.touchController", "Touch controller", "View/Touch controller", "", OPEN, |s, p| toggle(s, p, |v| &mut v.touch_controller)),
     cmd(
         "controller.learn",
@@ -76,7 +84,7 @@ pub const COMMANDS: &[Command] = &[
         "",
         "",
         "target? (as automation.add takes it; the last tweaked parameter when omitted), global? (the link learned works in every project), \
-         cancel? (nothing waits any more)",
+         cancel? (nothing waits any more), accept? (links the controller detected to the first parameter waiting)",
         learn,
     ),
     cmd(
@@ -165,11 +173,22 @@ pub struct Switches {
     pub midi_timecode: bool,
     /// 24, 25 or 30 frames a second.
     pub timecode_fps: u8,
+    /// A parameter waiting for a controller is linked to the first one that moves. Off, the
+    /// controller is only detected, and Accept links it.
+    pub auto_accept: bool,
 }
 
 impl Default for Switches {
     fn default() -> Self {
-        Switches { midi_remote: false, midi_output: false, midi_sync: false, midi_clock_in: false, midi_timecode: false, timecode_fps: Rate::default().fps() }
+        Switches {
+            midi_remote: false,
+            midi_output: false,
+            midi_sync: false,
+            midi_clock_in: false,
+            midi_timecode: false,
+            timecode_fps: Rate::default().fps(),
+            auto_accept: true,
+        }
     }
 }
 
@@ -205,6 +224,9 @@ pub struct Controllers {
     /// does not take the next parameter in line.
     #[serde(skip)]
     learned: Option<(u8, u8)>,
+    /// With auto accept off: the controller (MIDI channel, controller number) that last moved
+    /// while a parameter waited, for Accept to link.
+    pub(crate) detected: Option<(u8, u8)>,
     /// The Peak Controller (mixer track, slot) that waits to be linked: the next parameter that
     /// is tweaked is what it drives (`mixer.linkEffect`).
     pub linking: Option<(usize, usize)>,
@@ -223,6 +245,14 @@ pub struct Controllers {
     pub outbox: Vec<(String, ProgramChange)>,
 }
 
+/// How the learn queue handles an incoming hardware control.
+pub enum Learn {
+    Pass,
+    Detected,
+    /// The link learned, and whether it is global.
+    Link(ControllerLink, bool),
+}
+
 impl Controllers {
     /// As [`Session::checked`]: whether the switch the command `id` toggles is on.
     pub fn checked(&self, id: &str) -> Option<bool> {
@@ -233,22 +263,58 @@ impl Controllers {
             "options.midiClockIn" => self.switches.midi_clock_in,
             "options.midiTimecode" => self.switches.midi_timecode,
             "options.multilink" => self.multilink,
+            "options.midiAutoAccept" => self.switches.auto_accept,
             _ => return None,
         })
     }
 
-    /// What a move of the controller `source` (MIDI channel, controller number) learns, as
-    /// `controller.input` takes it: the first parameter waiting, unless it is the controller the
-    /// last link was learned from. `None` when nothing is learned, or when the parameter has left
-    /// the project since (it is still taken from the queue). With it, whether the link is global.
-    pub fn learn(&mut self, project: &Project, source: (u8, u8)) -> Option<(ControllerLink, bool)> {
-        if self.learned == Some(source) {
-            return None;
+    /// What a move of the controller `source` (MIDI channel, controller number) does while
+    /// parameters wait, as `controller.input` takes it. A repeated move from the last learned
+    /// controller continues to drive its link. With auto accept off the controller is only
+    /// detected, and the detection belongs to the first waiting target until that target leaves
+    /// the queue. On, it links the first parameter waiting, with whether the link is global
+    /// (`Pass` when the parameter has left the project since; it is still taken from the queue).
+    pub fn learn(&mut self, project: &Project, source: (u8, u8)) -> Learn {
+        if self.learned == Some(source) || self.learning.is_empty() {
+            return Learn::Pass;
         }
-        let Waiting { target, global } = self.learning.pop_front()?;
+        if !self.switches.auto_accept {
+            self.detected = Some(source);
+            return Learn::Detected;
+        }
+        self.detected = None;
         self.learned = Some(source);
-        let link = ControllerLink { channel: source.0, cc: source.1, target, mapping: Mapping::Default };
-        project.automation_scale(&link.target).is_some().then_some((link, global))
+        match self.learning.pop_front() {
+            Some(Waiting { target, global }) if project.automation_scale(&target).is_some() => {
+                Learn::Link(ControllerLink { channel: source.0, cc: source.1, target, mapping: Mapping::Default }, global)
+            }
+            _ => Learn::Pass,
+        }
+    }
+
+    /// The link Accept makes: the controller detected, to the first parameter waiting.
+    pub fn detected(&self) -> Option<ControllerLink> {
+        let (channel, cc) = self.detected?;
+        Some(ControllerLink { channel, cc, target: self.learning.front()?.target.clone(), mapping: Mapping::Default })
+    }
+
+    /// A detected source stays with the first request, including when its target is renumbered.
+    pub(crate) fn retain_waiting(&mut self, mut keep: impl FnMut(&mut Target) -> bool) {
+        if let Some(mut first) = self.learning.pop_front() {
+            let survives = keep(&mut first.target);
+            self.learning.retain_mut(|waiting| keep(&mut waiting.target));
+            if survives {
+                self.learning.push_front(first);
+            } else {
+                self.detected = None;
+            }
+        }
+    }
+
+    /// Nothing waits for a controller any more.
+    pub(crate) fn stop_waiting(&mut self) {
+        self.learning.clear();
+        self.detected = None;
     }
 
     /// The controller (MIDI channel, controller number) the last link was learned from.
@@ -259,11 +325,18 @@ impl Controllers {
     /// Another project: what was tweaked and what waited were the old one's.
     pub(crate) fn forget(&mut self) {
         (self.last_tweaked, self.learned, self.linking) = (None, None, None);
-        self.learning.clear();
+        self.stop_waiting();
     }
 
     /// Puts `target` in line, once (a per-project link until said otherwise); `None` when the line is full.
     fn wait_for(&mut self, target: Target) -> Option<&mut Waiting> {
+        if self.learning.is_empty() {
+            // What was detected was for a parameter that no longer waits.
+            self.detected = None;
+            if !self.switches.auto_accept {
+                self.learned = None;
+            }
+        }
         let at = match self.learning.iter().position(|waiting| waiting.target == target) {
             Some(at) => at,
             None if self.learning.len() < MAX_LINKS => {
@@ -336,7 +409,11 @@ pub(crate) fn moved(s: &Session, id: &str, p: &Value) -> Option<Target> {
     if !s.controllers.switches.midi_remote {
         return None;
     }
-    linked(&s.project, source(p).ok()?).map(|l| l.target)
+    let source = source(p).ok()?;
+    if s.controllers.detected == Some(source) {
+        return None;
+    }
+    linked(&s.project, source).map(|l| l.target)
 }
 
 /// A preference link remembers which built-in plugin parameter occupied its target index.
@@ -517,7 +594,7 @@ fn multilink(s: &mut Session, p: &Value) -> Result<Value> {
         c.switches.midi_remote = true;
     } else {
         // What still waited was only waiting because of the switch.
-        c.learning.clear();
+        c.stop_waiting();
     }
     Ok(out)
 }
@@ -552,8 +629,24 @@ fn source(p: &Value) -> Result<(u8, u8)> {
 
 fn learn(s: &mut Session, p: &Value) -> Result<Value> {
     if flag(p, "cancel")? == Some(true) {
-        s.controllers.learning.clear();
+        s.controllers.stop_waiting();
         return Ok(json!({"waiting": 0}));
+    }
+    if flag(p, "accept")? == Some(true) {
+        let link = s.controllers.detected().ok_or_else(|| Error::NotFound("no controller has been detected for a parameter waiting".into()))?;
+        let label = target(s, &json!({"target": link.target}))?.1;
+        let source = (link.channel, link.cc);
+        let global = s.controllers.learning.front().is_some_and(|waiting| waiting.global);
+        let (at, warning) = connect(s, link, global)?;
+        let c = &mut s.controllers;
+        c.learning.pop_front();
+        // As if learned: what more it sends moves the link, it is not detected for the next parameter.
+        (c.learned, c.detected) = (Some(source), None);
+        let mut out = json!({"link": at, "label": label, "waiting": c.learning.len()});
+        if global {
+            out["global"] = json!(true);
+        }
+        return Ok(warned(out, warning));
     }
     let (target, label) = if p.get("target").is_some() { target(s, p)? } else { target(s, &json!({"target": last_tweaked(s)?}))? };
     let global = flag(p, "global")?.unwrap_or(false);
@@ -670,7 +763,11 @@ fn input(s: &mut Session, p: &Value) -> Result<Value> {
     if !s.controllers.switches.midi_remote {
         return Ok(json!({"ignored": true}));
     }
-    let warning = if let Some((link, global)) = s.controllers.learn(&s.project, (channel, cc)) { connect(s, link, global)?.1 } else { Value::Null };
+    let warning = match s.controllers.learn(&s.project, (channel, cc)) {
+        Learn::Detected => return Ok(json!({"linked": false})),
+        Learn::Link(link, global) => connect(s, link, global)?.1,
+        Learn::Pass => Value::Null,
+    };
     let Some(link) = linked(&s.project, (channel, cc)) else {
         return Ok(warned(json!({"linked": false}), warning));
     };
@@ -814,6 +911,137 @@ mod tests {
     }
 
     #[test]
+    fn with_auto_accept_off_the_detected_controller_waits_for_accept_or_cancel() {
+        let mut s = Session::default();
+        let cc = |s: &mut Session, cc: u8| run(s, "controller.input", json!({"cc": cc, "value": 0.9}));
+        assert_eq!(s.controllers.checked("options.midiAutoAccept"), Some(true), "on by default, as linking always was");
+        assert_eq!(run(&mut s, "options.midiAutoAccept", json!({})), json!({"on": false}));
+        assert!(!s.prefs().controllers.auto_accept, "kept with the switches in the preferences");
+        assert!(s.execute("controller.learn", &json!({"accept": true})).is_err(), "nothing waits");
+
+        // Detected, not linked: the last controller that moved is the one shown, and nothing moves.
+        run(&mut s, "controller.learn", json!({"target": {"type": "channel-volume", "channel": 1}}));
+        let was = s.project.channels[0].volume;
+        cc(&mut s, 7);
+        cc(&mut s, 10);
+        assert!(s.project.controllers.is_empty() && s.project.channels[0].volume == was);
+        assert_eq!(s.controllers.detected().as_ref().map(source_name).as_deref(), Some("CC 10 (ch 1)"));
+        assert_eq!(s.inspect()["controllers"]["detected"], json!([0, 10]));
+
+        // Accept links it as Link a controller does; what it sends next moves the parameter.
+        assert_eq!(run(&mut s, "controller.learn", json!({"accept": true})), json!({"link": 0, "label": "Kick volume", "waiting": 0}));
+        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 10, target: Target::ChannelVolume { channel: 1 }, mapping: Mapping::Default }]);
+        assert!(s.controllers.detected().is_none() && s.controllers.learning.is_empty());
+        run(&mut s, "controller.input", json!({"cc": 10, "value": 0.25}));
+        assert_eq!(s.project.channels[0].volume, 0.25);
+
+        // Cancel stops waiting and forgets what was detected.
+        run(&mut s, "controller.learn", json!({"target": {"type": "tempo"}}));
+        cc(&mut s, 20);
+        assert!(s.controllers.detected().is_some());
+        run(&mut s, "controller.learn", json!({"cancel": true}));
+        assert!(s.controllers.detected.is_none() && s.controllers.learning.is_empty());
+        assert!(s.execute("controller.learn", &json!({"accept": true})).is_err());
+
+        // What was detected for a parameter that left the project is not accepted for the next one.
+        run(&mut s, "controller.learn", json!({"target": {"type": "channel-volume", "channel": 2}}));
+        run(&mut s, "controller.learn", json!({"target": {"type": "tempo"}}));
+        cc(&mut s, 30);
+        run(&mut s, "channel.remove", json!({"channel": 1}));
+        assert!(s.controllers.detected().is_none() && s.controllers.learning.len() == 1);
+        assert_eq!(s.project.controllers.len(), 1);
+    }
+
+    #[test]
+    fn automatic_learning_discards_the_detection_for_the_target_it_links() {
+        let mut s = Session::default();
+        run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        run(&mut s, "controller.learn", json!({"target": {"type": "channel-volume", "channel": 1}}));
+        run(&mut s, "controller.learn", json!({"target": {"type": "tempo"}}));
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.1}));
+        run(&mut s, "options.midiAutoAccept", json!({"on": true}));
+        run(&mut s, "controller.input", json!({"cc": 10, "value": 0.2}));
+        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 10, target: Target::ChannelVolume { channel: 1 }, mapping: Mapping::Default }]);
+        assert_eq!(s.controllers.learning, [Waiting { target: Target::Tempo, global: false }]);
+        assert!(s.controllers.detected().is_none());
+        assert!(s.execute("controller.learn", &json!({"accept": true})).is_err());
+    }
+
+    #[test]
+    fn removing_a_later_target_preserves_the_first_targets_detection() {
+        let mut s = Session::default();
+        run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        for channel in [1, 2] {
+            run(&mut s, "controller.learn", json!({"target": {"type": "channel-volume", "channel": channel}}));
+        }
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.1}));
+        run(&mut s, "channel.remove", json!({"channel": 1}));
+        run(&mut s, "controller.learn", json!({"accept": true}));
+        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 }, mapping: Mapping::Default }]);
+    }
+
+    #[test]
+    fn undoing_a_tempo_edit_preserves_controller_learning_order() {
+        let mut s = Session::default();
+        run(&mut s, "controller.learn", json!({"target": {"type": "insert-volume", "insert": 1}}));
+        run(&mut s, "controller.learn", json!({"target": {"type": "channel-volume", "channel": 1}}));
+        run(&mut s, "transport.tempo", json!({"bpm": 90}));
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.5}));
+        assert_eq!(s.project.controllers[0].target, Target::InsertVolume { insert: 1 });
+        assert_eq!(s.controllers.learning, [Waiting { target: Target::ChannelVolume { channel: 1 }, global: false }]);
+    }
+
+    #[test]
+    fn undoing_a_channel_addition_cancels_its_request_before_the_id_is_reused() {
+        let mut s = Session::default();
+        run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        let channel = run(&mut s, "channel.add", json!({"kind": "pluck"}))["id"].clone();
+        run(&mut s, "controller.learn", json!({"target": {"type": "channel-volume", "channel": channel}}));
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.5}));
+        assert!(s.controllers.detected().is_some());
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(run(&mut s, "channel.add", json!({"kind": "sampler"}))["id"], channel);
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.5}));
+        assert!(s.controllers.learning.is_empty() && s.controllers.detected.is_none());
+        assert!(s.execute("controller.learn", &json!({"accept": true})).is_err());
+        assert!(s.project.controllers.is_empty());
+    }
+
+    #[test]
+    fn undo_and_redo_keep_a_detection_when_only_a_later_target_disappears() {
+        let mut s = Session::default();
+        run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        let channel = run(&mut s, "channel.add", json!({"kind": "pluck"}))["id"].clone();
+        run(&mut s, "controller.learn", json!({"target": {"type": "insert-volume", "insert": 1}}));
+        run(&mut s, "controller.learn", json!({"target": {"type": "channel-volume", "channel": channel}}));
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.5}));
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "edit.redo", json!({}));
+        run(&mut s, "controller.learn", json!({"accept": true}));
+        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::InsertVolume { insert: 1 }, mapping: Mapping::Default }]);
+        assert!(s.controllers.learning.is_empty());
+    }
+
+    #[test]
+    fn undo_cancels_learning_for_a_mixer_track_that_may_have_moved() {
+        let mut s = Session::default();
+        run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        run(&mut s, "mixer.set", json!({"insert": 1, "name": "Drums"}));
+        run(&mut s, "mixer.moveInsert", json!({"insert": 1, "to": 3}));
+        run(&mut s, "controller.learn", json!({"target": {"type": "insert-volume", "insert": 3}}));
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.5}));
+        assert!(s.controllers.detected().is_some());
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project.mixer[1].name, "Drums");
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.5}));
+        assert!(s.controllers.learning.is_empty());
+        assert!(s.controllers.detected().is_none());
+        assert!(s.execute("controller.learn", &json!({"accept": true})).is_err());
+        assert!(s.project.controllers.is_empty());
+    }
+
+    #[test]
     fn a_mapping_shapes_how_a_controller_moves_its_parameter() {
         let mut s = Session::default();
         run(&mut s, "options.midiRemote", json!({"on": true}));
@@ -894,6 +1122,32 @@ mod tests {
     }
 
     #[test]
+    fn a_new_manual_multilink_queue_can_detect_the_last_accepted_controller() {
+        let mut s = Session::default();
+        run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        run(&mut s, "options.multilink", json!({"on": true}));
+        run(&mut s, "channel.set", json!({"channel": 0, "volume": 0.4}));
+        let turn = |s: &mut Session| run(s, "controller.input", json!({"cc": 7, "value": 1.0}));
+        turn(&mut s);
+        run(&mut s, "controller.learn", json!({"accept": true}));
+        let links = s.project.controllers.clone();
+        run(&mut s, "channel.set", json!({"channel": 1, "volume": 0.3}));
+        run(&mut s, "transport.tempo", json!({"bpm": 90}));
+        turn(&mut s);
+        assert_eq!(s.project.controllers, links);
+        assert_eq!(s.project.channels[0].volume, 0.4);
+        assert_eq!(
+            s.controllers.detected(),
+            Some(ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 2 }, mapping: Mapping::Default })
+        );
+        run(&mut s, "controller.learn", json!({"accept": true}));
+        turn(&mut s);
+        assert_eq!(s.project.channels[1].volume, 1.0);
+        assert_eq!(s.controllers.learning, [Waiting { target: Target::Tempo, global: false }]);
+        assert!(s.controllers.detected().is_none());
+    }
+
+    #[test]
     fn multilink_links_what_is_tweaked_to_the_controllers_that_move_next_in_order() {
         let mut s = Session::default();
         run(&mut s, "options.multilink", json!({}));
@@ -951,6 +1205,23 @@ mod tests {
         assert_eq!(
             crate::prefs::global_links(),
             [GlobalLink::new(&s.project, ControllerLink { channel: 0, cc: 20, target: master, mapping: Mapping::Default })]
+        );
+    }
+
+    #[test]
+    fn accepting_a_detected_controller_keeps_the_link_global_when_it_was_asked_for() {
+        let mut s = Session::default();
+        run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        let master = Target::InsertVolume { insert: 0 };
+        run(&mut s, "controller.learn", json!({"target": master, "global": true}));
+        run(&mut s, "controller.input", json!({"cc": 22, "value": 0.5}));
+        assert!(crate::prefs::global_links().is_empty() && s.controllers.detected().is_some());
+        let out = run(&mut s, "controller.learn", json!({"accept": true}));
+        assert_eq!(out, json!({"link": 0, "label": "Master volume", "waiting": 0, "global": true}));
+        assert!(s.project.controllers.is_empty());
+        assert_eq!(
+            crate::prefs::global_links(),
+            [GlobalLink::new(&s.project, ControllerLink { channel: 0, cc: 22, target: master, mapping: Mapping::Default })]
         );
     }
 

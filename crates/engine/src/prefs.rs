@@ -33,7 +33,7 @@ pub const COMMANDS: &[Command] = &[
          monitor_track (the mixer track Options > Monitor input plays through; 0 = master), \
          metronome_track (0 = direct output, -1 = master, positive = mixer insert), \
          buffer_size (frames, 0 = device default), sample_rate (Hz, 0 = device default), ui_scale (0.5–2.5; null = the system's text scale), autosave_secs (5–3600), default_tempo (10–522), \
-         midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_rack_preview (1–16: the MIDI channel whose keys play the channel rack's rows in turn from C4 (48); 0 = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), global_links (controller links of every project: see controller.link), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         always_piano_roll (a double-click on a pattern opens the piano roll even when the pattern is only steps), \n         piano_roll_at_click (a double-click on a pattern clip opens the piano roll at the pattern's bar under the pointer, else at its first bar), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
+         midi_inputs (names of the MIDI input ports to listen to), midi_velocity (see options.velocity), midi_output_port ('' = none), midi_rack_preview (1–16: the MIDI channel whose keys play the channel rack's rows in turn from C4 (48); 0 = none), midi_remote, midi_output, midi_sync, midi_clock_in, midi_timecode, timecode_fps (24|25|30), global_links (controller links of every project: see controller.link), shortcuts, script_shortcuts (see options.shortcut), hidden_toolbars (see view.toolbars), \n         backups_keep (0–100), backup_folder ('' = in the user data folder), favorite_plugins, hidden_plugins (plugin ids), plugin_folders (folders looked through for installed plugins), favorite_installed, hidden_installed (keys of installed plugins: see plugin.installed), \n         background (shade|solid|grid), background_tone (desk|panel|well|deep|accent|mint), groups, \n         recent_projects (paths, newest first: see file.recent), reopen_last (open the newest of them on start), \n         show_welcome (the welcome window on start, when no project opens), \n         always_piano_roll (a double-click on a pattern opens the piano roll even when the pattern is only steps), \n         piano_roll_at_click (a double-click on a pattern clip opens the piano roll at the pattern's bar under the pointer, else at its first bar), \n         position_in_time (the toolbar's song position shows minutes:seconds:centiseconds, else bar:step:tick), \n         high_contrast, reduce_motion (Settings > General: stronger lettering and outlines; no fades, easing or smooth scrolling; null = as the system's own setting says)",
         set,
     ),
     no_history(cmd(
@@ -220,6 +220,9 @@ pub struct Prefs {
     /// A double-click on a pattern clip opens the piano roll at the pattern's bar under the pointer
     /// (counting the clip's trimmed start), instead of at the pattern's first bar.
     pub piano_roll_at_click: bool,
+    /// The toolbar's song position shows real time, minutes:seconds:centiseconds, instead of
+    /// bar:step:tick.
+    pub position_in_time: bool,
     /// Lettering and the outlines of controls stand out more from what they are on; `None`
     /// follows the system's high-contrast setting.
     pub high_contrast: Option<bool>,
@@ -267,6 +270,7 @@ impl Default for Prefs {
             show_welcome: true,
             always_piano_roll: false,
             piano_roll_at_click: false,
+            position_in_time: false,
             high_contrast: None,
             reduce_motion: None,
         }
@@ -909,6 +913,11 @@ pub fn always_piano_roll() -> bool {
 /// Whether a double-click on a pattern clip opens the piano roll at the bar clicked (Settings ▸ General).
 pub fn piano_roll_at_click() -> bool {
     with(|prefs| prefs.piano_roll_at_click)
+}
+
+/// Whether the toolbar's song position shows minutes:seconds:centiseconds (a click on it switches).
+pub fn position_in_time() -> bool {
+    with(|prefs| prefs.position_in_time)
 }
 
 /// Whether the app starts on the welcome window: when it `opened` no project (none was named, and
@@ -1864,11 +1873,16 @@ pub(crate) mod tests {
         let recording = json!({"precount_bars": 2, "punch": true, "record_steps": true, "smooth_scroll": true, "remember_start": true, "play_on_record": true, "disarm_on_stop": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "record_bits": 32, "monitor_track": 4, "metronome_track": -1});
         let midi = json!({
             "midi_output_port": "Synth", "midi_rack_preview": 10, "midi_remote": true, "midi_output": true, "midi_sync": false,
-            "midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30,
+            "midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30, "auto_accept": false,
             "global_links": [{"channel": 1, "cc": 20, "target": {"type": "insert-volume", "insert": 0}}],
         });
         let installed = json!({"plugin_folders": [], "favorite_installed": ["clap:c:/p/keys.clap:keys"], "hidden_installed": []});
-        for more in [recording, midi, installed, json!({"always_piano_roll": true, "piano_roll_at_click": true, "metronome_sound": "cowbell"})] {
+        for more in [
+            recording,
+            midi,
+            installed,
+            json!({"always_piano_roll": true, "piano_roll_at_click": true, "position_in_time": true, "metronome_sound": "cowbell"}),
+        ] {
             wanted.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         }
         assert_eq!(s.execute("options.set", &wanted).unwrap(), wanted);

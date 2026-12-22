@@ -135,10 +135,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if app.session.view.remote_control {
         let mut open = true;
         let window = widgets::tool_window("remote", "Remote control", &mut open).first_place(room.min + REMOTE_AT, Align2::LEFT_TOP);
+        let window = if app.session.controllers.detected().is_some() { window.initial_focus(craft::ui::runtime::focus::Initial::Keep) } else { window };
         let shown = window.show(ui, |ui, _| controllers::body_remote(app, ui));
         open &= !app.escaped(ui.ctx(), shown.output.response.id);
         if !open {
-            app.session.view.remote_control = false;
+            app.exec("view.remoteControl", json!({"open":false}));
         }
     }
 

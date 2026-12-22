@@ -130,7 +130,7 @@ pub(super) fn rows(project: &Project, armed: Option<usize>) -> TrackRows {
                 TrackAction::new(
                     ActionId::new("more"),
                     "more",
-                    "Track menu: rename, colour, mute, solo, lock, freeze, height, mixer track, insert, delete, move, group",
+                    "Track menu: rename, colour, mute, mute clips, solo, lock, freeze, height, mixer track, insert, delete, move, group",
                 ),
                 TrackAction::new(
                     ActionId::new("arm"),
@@ -294,6 +294,9 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, track
     }
     if !colour_only {
         let armed = app.session.view.arrange.armed == Some(track);
+        // The Mute tool leaves frozen originals alone. Collect the indices only when a command runs.
+        let clips = || project.clips.iter().enumerate().filter(|(_, c)| c.track == track && !c.frozen_original()).map(|(i, _)| i);
+        let has_clips = clips().next().is_some();
         // A frozen track plays one audio clip in place of its clips, which wait behind it.
         let frozen = project.clips.iter().any(|c| c.track == track && c.audio.frozen != 0);
         let freeze = if frozen {
@@ -304,6 +307,8 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, track
         let groups = [
             vec![
                 ("mute", if row.muted { "Unmute" } else { "Mute" }, true, "playlist.track", on("muted", json!(!row.muted))),
+                ("muteClips", "Mute all clips", has_clips, "playlist.muteClips", json!({"muted":true, "alone":true})),
+                ("unmuteClips", "Unmute all clips", has_clips, "playlist.muteClips", json!({"muted":false, "alone":true})),
                 ("solo", "Solo", true, "playlist.soloTrack", json!({"track": track})),
                 ("arm", "Arm for recording", !armed, "playlist.armTrack", json!({"track": track})),
                 ("lock", if row.locked { "Unlock from content" } else { "Lock to content" }, true, "playlist.track", on("locked", json!(!row.locked))),
@@ -339,8 +344,11 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, track
         ];
         for group in groups {
             Divider::horizontal().show(ui);
-            for (item, label, enabled, command, params) in group {
+            for (item, label, enabled, command, mut params) in group {
                 if MenuItem::new(label).enabled(enabled).automation_key(format!("{menu}.{item}")).show(ui).ran {
+                    if command == "playlist.muteClips" {
+                        params["clips"] = json!(clips().collect::<Vec<_>>());
+                    }
                     action = Some((command, params));
                 }
             }

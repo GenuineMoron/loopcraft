@@ -10,7 +10,8 @@ use craft::audio::ui::step_lane::{BeatGroups, StepCells, StepEdit, StepFace, Ste
 use craft::behavior::{
     CancelReason, ColumnWidth, DragModifier, DragModifiers, DropOperation, EditEvent, EditEvents, IconId, NavShape, Proposal, Roving, Sense,
 };
-use craft::theme::{ControlSize, Opacity, Rgba, Srgba, ensure_contrast, over, text_contrast_min};
+use craft::theme::variant::Emphasis;
+use craft::theme::{ControlSize, Opacity, Rgba, Srgba, Variant, ensure_contrast, over, text_contrast_min};
 use craft::ui::buttons::{ActiveLook, Button, ButtonOutput, IconButton, ToggleButton};
 use craft::ui::choice::{GroupStyle, Switch, SwitchLook};
 use craft::ui::contract::{
@@ -33,7 +34,7 @@ use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize};
 use egui::{CornerRadius, PointerButton, Pos2, Rect, Response, Ui, pos2, vec2};
 use loopcraft_audio::channel::{MAX_EVENTS, Played, Tone, expand};
 use loopcraft_engine::{Session, prefs, steps};
-use loopcraft_project::{Channel, ClipSource, Note, PluginKind, Project, ROOT_KEY, STEP, drum_pads};
+use loopcraft_project::{Channel, ClipSource, Note, Plugin, PluginKind, Project, ROOT_KEY, STEP, drum_pads};
 use serde_json::{Value, json};
 
 use crate::dialogs::Then;
@@ -484,8 +485,9 @@ fn header_tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     apply(app, ui, acts);
 }
 
-/// What the rack shows this pass, read from the app before the controls run, so the bodies borrow nothing of it.
+/// What the rack shows this pass. The controls read the session, then `apply` performs their edits.
 struct RackView<'a> {
+    session: &'a Session,
     project: Arc<Project>,
     revision: u64,
     pattern: usize,
@@ -530,7 +532,7 @@ fn routing_field(insert: usize, last: usize) -> NumberField<'static> {
 }
 
 impl<'a> RackView<'a> {
-    fn of(app: &LoopcraftApp, ui: &Ui, lit: &'a [u32]) -> Self {
+    fn of(session: &'a Session, ui: &Ui, lit: &'a [u32], graph: bool, kind: Graph) -> Self {
         let tokens = &Env::of(ui).tokens;
         let control = tokens.size.control.md;
         // Reserve room for the controls and a run of steps before the name takes its full width.
@@ -538,31 +540,32 @@ impl<'a> RackView<'a> {
         let run = StepLane::new("", StepCells::Toggles(&[false; 16])).measure_in(ui, Proposal::Ideal);
         // The lamp, two icon dials, routing, activity light and selector. Keep the
         // four-beat run intact when the name can yield to it.
-        let routing = routing_field(0, app.session.project.mixer.len().saturating_sub(1)).measure_in(ui, Proposal::Ideal);
+        let routing = routing_field(0, session.project.mixer.len().saturating_sub(1)).measure_in(ui, Proposal::Ideal);
         let name_offset = tokens.size.control.sm + 2.0 * tokens.size.icon.md + routing.x + 4.0 * tokens.space.gap.tight;
         // The passive playback pin sits between the name and selector. The selector's
         // square target ends where the step lane starts.
         let controls = name_offset + tokens.size.handle.sm + control + 2.0 * tokens.space.gap.tight;
         let width = (ui.available_width() - controls - run.x).max(3.0 * control).min(CHANNEL_NAME.points(tokens));
-        let project = app.session.project.clone();
-        let pattern = app.session.pattern;
+        let project = session.project.clone();
+        let pattern = session.pattern;
         let beat = (project.beat_ticks() / STEP).max(1) as usize;
         let bar = (project.bar_ticks() / STEP).max(1) as usize;
         RackView {
+            session,
             pattern,
-            revision: app.session.revision,
-            rows: shown(&app.session),
+            revision: session.revision,
+            rows: shown(session),
             name_width: LeastWidth::Points(width as u16),
             name_offset,
-            selected: steps::selection(&app.session),
+            selected: steps::selection(session),
             lit,
-            channel: app.session.channel,
+            channel: session.channel,
             groups: steps::groups(&project).iter().map(|group| group.to_string()).collect(),
             // One step per sixteenth of the pattern's length, which is whole bars of the time signature.
             steps: steps_of(&project, pattern),
             beats: BeatGroups::new(beat, bar),
-            graph: app.rack_graph,
-            kind: app.rack_graph_kind,
+            graph,
+            kind,
             project,
         }
     }
@@ -675,6 +678,12 @@ pub(super) fn layout_key(app: &LoopcraftApp, ui: &Ui) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut state = DefaultHasher::new();
     (shown_count(&app.session), app.session.project.mixer.len()).hash(&mut state);
+    // The loader can finish without a project edit. Only lock the renderer for racks
+    // with hosted instruments when checking whether their warnings changed.
+    let hosts = std::cell::LazyCell::new(|| app.session.with_renderer(|r| r.hosts()));
+    for hosted in app.session.project.channels.iter().filter_map(|ch| ch.plugin.hosted.as_ref()) {
+        hosts.failure(hosted.uid).hash(&mut state);
+    }
     (app.session.pattern, &rack.filter, &rack.selected, app.rack_graph, app.rack_graph_kind as u8, compact_tools(ui)).hash(&mut state);
     state.finish()
 }
@@ -686,7 +695,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, lights: &[u32]) {
             // Keep one line below the tab. A long user-defined group can scroll sideways.
             built_apart(|| Row::new().fill_width().gap(Gap::Tight).scroll(Scroll::horizontal()).center_line()).show(ui, |ui, _| show_tools(app, ui));
         }
-        let view = RackView::of(app, ui, lights);
+        let view = RackView::of(&app.session, ui, lights, app.rack_graph, app.rack_graph_kind);
         // The rows scroll both ways (a long row of steps is reached sideways, and steps out of sight are not described);
         // the footer stays at the panel's foot, in reach however short the window.
         let rows = Stack::new().fill().pad(ROW_INSET).pad_edges(PadEdges::Block).scroll(Scroll::both()).show(ui, |ui, _| {
@@ -1011,6 +1020,23 @@ fn selection(view: &RackView<'_>, i: usize, select: &ButtonOutput) -> Option<Vec
     Some(vec![i])
 }
 
+fn load_problem(session: &Session, plugin: &Plugin) -> Option<String> {
+    if let Some(hosted) = &plugin.hosted {
+        return session.with_renderer(|r| r.hosts()).failure(hosted.uid).map(str::to_owned);
+    }
+    let path = plugin.files().find(|path| match plugin.kind {
+        PluginKind::SoundFont => session.soundfont(path).is_none(),
+        _ => session.sample(path).is_none(),
+    })?;
+    let file = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path);
+    Some(format!("{file} not found"))
+}
+
+// Button's built-in outlines cover neutral and accent. Bind the theme's error outline to this button explicitly.
+const LOAD_ERROR: Variant = Variant::Custom(craft::theme::CustomVariant::new::<craft::ui::buttons::button::ButtonStyleKey>("loopcraft.load-error", |tokens| {
+    craft::theme::VariantLook::of(Emphasis::Outline, craft::theme::variant::Tone::Bad, tokens)
+}));
+
 /// The channel button of row `i`: a click selects the channel and opens its instrument, a drag moves the row where
 /// the line shows (a `RowMove` drag that the rack's grid takes), and a right-click opens the row menu.
 fn channel_button(ui: &mut Ui, view: &RackView<'_>, i: usize, ch: &Channel) -> Vec<Act> {
@@ -1026,17 +1052,26 @@ fn channel_button(ui: &mut Ui, view: &RackView<'_>, i: usize, ch: &Channel) -> V
     } else {
         face
     };
-    let name = Button::new(format!("{}, channel {}", ch.name, i + 1))
-        .painted(ch.name.clone())
-        .text_role(TypeRole::Body)
-        .sizing(Sizing::FillWidth)
-        .align(HAlign::Start)
-        .tint(tint)
-        .stripe(DataColor::new(egui::Color32::from(Srgba::from(over(colors.text.normal.faded(0.25), color)))))
-        .selected(view.channel == i)
-        .drag_source(RowMove(i), DragPreview::Named(ch.name.clone().into()))
-        .automation_key(format!("rack.{i}.name"))
-        .tooltip("Channel: click to open the instrument, drag up or down to move it, right-click for more");
+    let hint = "Channel: click to open the instrument, drag up or down to move it, right-click for more";
+    let name = if let Some(why) = load_problem(view.session, &ch.plugin) {
+        // Keep the channel action, focus and drag target. The mark also reads without colour.
+        Button::new(format!("! {}, channel {} — Open instrument — {why}", ch.name, i + 1))
+            .painted(format!("! {}", ch.name))
+            .variant(LOAD_ERROR)
+            .tooltip(format!("{why} — {hint}"))
+    } else {
+        Button::new(format!("{}, channel {}", ch.name, i + 1))
+            .painted(ch.name.clone())
+            .tint(tint)
+            .stripe(DataColor::new(egui::Color32::from(Srgba::from(over(colors.text.normal.faded(0.25), color)))))
+            .tooltip(hint)
+    }
+    .text_role(TypeRole::Body)
+    .sizing(Sizing::FillWidth)
+    .align(HAlign::Start)
+    .selected(view.channel == i)
+    .drag_source(RowMove(i), DragPreview::Named(ch.name.clone().into()))
+    .automation_key(format!("rack.{i}.name"));
     // The current channel and the multi-selection are independent.
     let name = if view.channel == i { name.trailing_icon(Icon::Left.id()) } else { name };
     let name = name.show(ui);
@@ -1615,6 +1650,73 @@ mod tests {
         rig.run("edit.undo", json!({}));
         assert_eq!(rig.app().session.project.channels[0].volume, before);
         assert_eq!(rig.app().session.project.channels[0].pan, defaults.pan);
+    }
+
+    #[test]
+    fn the_rack_checks_soundfonts_and_each_assigned_pad_in_their_own_banks() {
+        let mut session = Session::default();
+        let mut font = Plugin::new(PluginKind::SoundFont);
+        font.sample = "keys.sf2".into();
+        assert_eq!(load_problem(&session, &font).as_deref(), Some("keys.sf2 not found"));
+        session.add_soundfont(&font.sample, Default::default());
+        assert_eq!(load_problem(&session, &font), None);
+
+        let mut kit = Plugin::new(PluginKind::DrumPads);
+        kit.samples = vec![String::new(), "sounds/snare.wav".into()];
+        assert_eq!(load_problem(&session, &kit).as_deref(), Some("snare.wav not found"));
+    }
+
+    #[test]
+    fn the_rack_marks_a_missing_sample_until_it_is_replaced() {
+        use crate::tests_journeys::{answer, start, write_tone};
+        use egui_kittest::kittest::Queryable;
+
+        let (mut rig, dir) = start("rack missing sample", |_| {});
+        let wave = dir.join("tone.wav");
+        let moved = dir.join("moved.wav");
+        let song = dir.join("song.loopproj");
+        write_tone(&wave, 0.5);
+        // Open in a different session so the original sample isn't still in the bank.
+        let mut original = Session::default();
+        original.execute("channel.add", &json!({"kind": "sampler", "at": 0, "sample": wave})).unwrap();
+        original.execute("channel.add", &json!({"kind": "sampler", "at": 1})).unwrap();
+        original.execute("file.saveAs", &json!({"path": song})).unwrap();
+        std::fs::rename(&wave, &moved).unwrap();
+        rig.run("file.open", json!({"path": song}));
+
+        let marked = |rig: &Rig, id: &str| {
+            fn outline(shape: &egui::Shape, button: Rect, edge: egui::Color32) -> bool {
+                match shape {
+                    egui::Shape::Vec(parts) => parts.iter().any(|part| outline(part, button, edge)),
+                    egui::Shape::PaintChunk(parts) => parts.iter().any(|part| part.clip_rect.contains(button.center()) && outline(&part.shape, button, edge)),
+                    egui::Shape::Rect(r) => {
+                        r.rect.contains(button.center()) && button.expand(1.0).contains_rect(r.rect) && r.stroke.width > 0.0 && r.stroke.color == edge
+                    }
+                    _ => false,
+                }
+            }
+            let edge = egui::Color32::from(Srgba::from(Env::of_root(&rig.h.ctx).tokens.color.status.bad.border));
+            let button = rig.rect(id);
+            rig.h.output().shapes.iter().any(|s| outline(&s.shape, button, edge))
+        };
+        rig.send("ui.move", json!({"id": "rack.0.name"}));
+        rig.frames(2);
+        assert!(marked(&rig, "rack.0.name"));
+        assert!(!marked(&rig, "rack.1.name") && !marked(&rig, "rack.2.name"));
+        assert!(craft::ui::contract::tooltip::hovered_hint(&rig.h.ctx).unwrap_or_default().contains("tone.wav not found"));
+        rig.h.get_by_label_contains("Open instrument — tone.wav not found");
+
+        rig.click("rack.0.name");
+        answer(&rig, &moved);
+        rig.click("plugin.Channel(0).sample");
+        rig.key("Escape");
+        rig.send("ui.move", json!({"id": "rack.0.name"}));
+        rig.frames(2);
+        assert!(rig.app().session.sample(moved.to_str().unwrap()).is_some());
+        assert!(!marked(&rig, "rack.0.name"));
+        assert!(!craft::ui::contract::tooltip::hovered_hint(&rig.h.ctx).unwrap_or_default().contains("not found"));
+        assert!(rig.h.query_by_label_contains("tone.wav not found").is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
