@@ -1671,7 +1671,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let key = app.drag_key("mute");
         app.playlist.muting.press(ui, press, key);
     }
-    for swept in app.playlist.muting.take(ui, &resp).0 {
+    let (mute_strokes, mute_click_at, _) = app.playlist.muting.take(ui, &resp);
+    let click_at = if tool == Tool::Mute { mute_click_at } else { click_at };
+    for swept in mute_strokes {
         let now = &app.session.project;
         let rects: Vec<Rect> = now.clips.iter().map(|c| if shown(c) { clip_rect(c).intersect(grid) } else { Rect::NOTHING }).collect();
         let crossed = widgets::swept_over(ui.ctx(), resp.layer_id, &swept.path, &rects);

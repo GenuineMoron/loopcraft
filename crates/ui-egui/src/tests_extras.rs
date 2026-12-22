@@ -272,6 +272,15 @@ fn a_mute_tool_drag_gives_the_clips_it_crosses_the_state_the_first_turns_to() {
     // Across muted clips the same drag unmutes them all.
     drag(&mut rig);
     assert_eq!(muted(&rig), [false; 3], "{}", rig.app().status);
+
+    // A release can be the first event at the new position. It finishes the stroke without
+    // also clicking the last clip.
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let before = history(&rig);
+    batch(&mut rig, vec![egui::Event::PointerMoved(from), button(from, true), button(to, false)], |_| {});
+    assert_eq!((muted(&rig), history(&rig)), (vec![true; 3], before + 1));
+    rig.run("edit.undo", json!({}));
+    assert_eq!(muted(&rig), [false; 3]);
 }
 
 #[test]
