@@ -74,7 +74,12 @@ With **Look-ahead** at 0 the Maximizer acts on a peak as it arrives: nothing is 
 steps down, and a peak between two samples can pass the ceiling for a few samples. Turn it up
 (5 ms is a good start; the presets **Clean Look-Ahead** and **Loud Look-Ahead** use it) and the
 Maximizer delays the sound by that long and has its gain glide down before the peak arrives:
-less distortion, and true peaks stay at the ceiling to within a few hundredths of a dB.
+less distortion, and fewer true peaks over the ceiling. On steady tones they stay at the ceiling to
+within a few hundredths of a dB. The Maximizer reads between the samples from a short stretch of
+the sound, though, and reads a crest near the top of the band low when it falls between two
+samples: a short, bright burst can pass the ceiling by about half a dB, and loud broadband noise by
+more (over 2 dB when pushed 12 dB into it). The Loudness Meter's **True peak** reads those crests
+low the same way. Where a file must stay under a true-peak limit, set the ceiling that much below it.
 
 The mixer makes up for the delay. Every other track, send and sidechain key is held back by the same
 amount, so everything still sounds together, and an exported file starts where the song starts.
