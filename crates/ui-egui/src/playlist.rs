@@ -512,8 +512,8 @@ fn track_menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, i: usize, 
     for (item, label, enabled, command, params) in [
         ("", "", true, "", Value::Null),
         ("mute", if track.muted { "Unmute" } else { "Mute" }, true, "playlist.track", on("muted", json!(!track.muted))),
-        ("muteClips", "Mute all clips", !clips.is_empty(), "playlist.muteClips", json!({"clips": clips, "muted": true})),
-        ("unmuteClips", "Unmute all clips", !clips.is_empty(), "playlist.muteClips", json!({"clips": clips, "muted": false})),
+        ("muteClips", "Mute all clips", !clips.is_empty(), "playlist.muteClips", json!({"clips": clips, "muted": true, "alone": true})),
+        ("unmuteClips", "Unmute all clips", !clips.is_empty(), "playlist.muteClips", json!({"clips": clips, "muted": false, "alone": true})),
         ("solo", "Solo", true, "playlist.soloTrack", json!({"track": i})),
         ("arm", "Arm for recording", !armed, "playlist.armTrack", json!({"track": i})),
         ("lock", if track.locked { "Unlock from content" } else { "Lock to content" }, true, "playlist.track", on("locked", json!(!track.locked))),
@@ -2693,10 +2693,13 @@ mod tests {
     #[test]
     fn the_track_menu_mutes_and_unmutes_all_its_clips() {
         let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
-        for (track, start) in [(1, 0), (1, 384), (0, 0), (1, 768), (1, 1152)] {
+        for (track, start) in [(1, 0), (1, 384), (0, 0), (1, 768), (1, 1152), (3, 0)] {
             rig.run("playlist.addClip", json!({"track": track, "start": start}));
         }
         rig.run("playlist.muteClips", json!({"clips": [1, 2, 3], "muted": true}));
+        // A clip group reaching other tracks (and, once frozen, a hidden original) gives the menu no reach past its track.
+        rig.run("playlist.group", json!({"clips": [1, 2, 3, 5]}));
+        assert!(loopcraft_engine::workspace::groups_on());
         let muted = |rig: &crate::rig::Rig| rig.app().session.project.clips.iter().map(|c| c.muted).collect::<Vec<_>>();
         let pick = |rig: &mut crate::rig::Rig, track: usize, item: &str| {
             let name = rig.rect(&format!("playlist.track{track}.name")).center();
@@ -2705,10 +2708,10 @@ mod tests {
         let mixed = muted(&rig);
         let steps = rig.app().session.history().0.len();
         pick(&mut rig, 1, "unmuteClips");
-        assert_eq!(muted(&rig), [false, false, true, false, false], "the other track's clip keeps its mute");
+        assert_eq!(muted(&rig), [false, false, true, false, false, false], "the other tracks' clips keep their mutes");
         assert!(!rig.app().session.project.tracks[1].muted, "the track's own mute stays off");
         pick(&mut rig, 1, "muteClips");
-        assert_eq!(muted(&rig), [true, true, true, true, true]);
+        assert_eq!(muted(&rig), [true, true, true, true, true, false]);
         assert_eq!(rig.app().session.history().0.len(), steps + 2, "one undo step each");
         rig.run("edit.undo", json!({}));
         rig.run("edit.undo", json!({}));
@@ -2723,9 +2726,9 @@ mod tests {
             std::sync::Arc::make_mut(&mut rig.h.state_mut().session.project).clips[clip].audio.frozen = 99;
         }
         pick(&mut rig, 1, "unmuteClips");
-        assert_eq!(muted(&rig), [false, true, true, false, false]);
+        assert_eq!(muted(&rig), [false, true, true, false, false, false], "the original grouped with a shown clip stays muted");
         pick(&mut rig, 1, "muteClips");
-        assert_eq!(muted(&rig), [false, true, true, true, true]);
+        assert_eq!(muted(&rig), [false, true, true, true, true, false]);
         pick(&mut rig, 1, "unfreeze");
         let clips = &rig.app().session.project.clips;
         assert!(clips[..2].iter().all(|c| !c.muted && c.audio.frozen == 0), "{}", rig.app().status);
