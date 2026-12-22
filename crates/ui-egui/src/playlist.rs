@@ -1880,7 +1880,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     let room = whole.map_or(0.0, |whole| whole - c.len as f32).max(0.0);
                     let moved = tick_of(pos.x) - grab;
                     // A reversed clip starts from the far end of what it shows: sliding it later uncovers more of that end.
-                    let to = if c.audio.reversed { offset as f32 + moved } else { offset as f32 - moved };
+                    let backwards = c.audio.reversed && matches!(c.source, ClipSource::Audio { .. });
+                    let to = if backwards { offset as f32 + moved } else { offset as f32 - moved };
                     let to = to.clamp(0.0, room).round() as u32;
                     if to != c.offset {
                         app.clip_command("playlist.setClip", json!({"clip": clip, "offset": to, "drag": key}));
@@ -3328,6 +3329,9 @@ mod tests {
         // No further than the curve's end, nor before its start.
         assert_eq!(slip(&mut rig, -4.0 * beat)[0], (0, 192, 192));
         assert_eq!(slip(&mut rig, 4.0 * beat), [(0, 192, 0), (768, 192, 0)]);
+        // A project file can call an automation clip reversed: it plays, and slides, as any other.
+        std::sync::Arc::make_mut(&mut rig.h.state_mut().session.project).clips[0].audio.reversed = true;
+        assert!(slip(&mut rig, -beat)[0].2.abs_diff(96) <= 1);
     }
 
     #[test]
