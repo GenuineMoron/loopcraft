@@ -28,6 +28,10 @@ fi
 # hosts and CDNs have similar caps. Fail well before that so a regression shows up here, not at
 # upload time. Override with LOOPCRAFT_WASM_MAX_BYTES only to investigate.
 MAX_WASM_BYTES="${LOOPCRAFT_WASM_MAX_BYTES:-25165824}" # 24 MiB
+# [[ -gt ]] evaluates its operands as arithmetic: accept plain decimal digits only, and read a
+# leading zero as decimal rather than octal.
+[[ "$MAX_WASM_BYTES" =~ ^[0-9]+$ ]] || { echo "error: LOOPCRAFT_WASM_MAX_BYTES must be a whole number of bytes" >&2; exit 1; }
+MAX_WASM_BYTES=$((10#$MAX_WASM_BYTES))
 WASM_COUNT=0
 for wasm in "$SITE"/*.wasm; do
   [[ -f "$wasm" ]] || continue
