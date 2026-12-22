@@ -13,6 +13,9 @@
 //! onto a target's own range (automation clips go the same way). Controller moves, and links
 //! learned from one, are not undo steps: a hardware knob has no "before" to go back to, and a
 //! sweep would bury the history. Undoing an earlier step takes the moves made since with it.
+//! While automation is recorded, a move is written into its parameter's curve as a fader's is
+//! ([`crate::autoedit`]), and the pass is one undo step. Undoing the pass also removes any
+//! controller link learned during it.
 //!
 //! What another device's clock says arrives as `controller.clock`: its start, continue, stop and
 //! song position move the transport, and the tempo the frontend works out from its clocks
@@ -33,6 +36,8 @@ use crate::commands::{
     Command, automation_add, cmd, describe, flag, index, missing, need, need_index, no_history, num, param_index, parse_target, text, toggle,
 };
 use crate::{Error, Result, Session};
+
+const MAX_PROGRAM_CHANGES: usize = 256;
 
 const ON: &str = "on? (toggles when omitted)";
 const OPEN: &str = "open? (toggles when omitted)";
@@ -171,10 +176,9 @@ pub struct Controllers {
     /// The selected output last reported available by the MIDI host.
     #[serde(skip)]
     pub available_output: Option<String>,
-    /// Program changes waiting for the frontend to send, at most one per MIDI channel: a newer
-    /// one for the same channel replaces the one that waited.
+    /// Program changes in command order, each with the port selected when it was requested.
     #[serde(skip)]
-    pub outbox: Vec<ProgramChange>,
+    pub outbox: Vec<(String, ProgramChange)>,
 }
 
 impl Controllers {
@@ -266,6 +270,23 @@ pub(crate) fn target_of(s: &Session, id: &str, p: &Value) -> Option<Target> {
         }
         _ => return None,
     })
+}
+
+/// The parameter the command `id` with `p` moved, as recorded automation takes it: what
+/// [`target_of`] names, or what a linked controller moved with remote control on.
+pub(crate) fn moved(s: &Session, id: &str, p: &Value) -> Option<Target> {
+    if id != "controller.input" {
+        return target_of(s, id, p);
+    }
+    if !s.controllers.switches.midi_remote {
+        return None;
+    }
+    linked(&s.project, source(p).ok()?)
+}
+
+/// What the controller `source` (MIDI channel, controller number) is linked to.
+fn linked(project: &Project, source: (u8, u8)) -> Option<Target> {
+    project.controllers.iter().find(|l| (l.channel, l.cc) == source).map(|l| l.target.clone())
 }
 
 /// Follows the command that just ran: a parameter it set is the last tweaked one, and with
@@ -367,17 +388,21 @@ fn program_change(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("'channel' {channel} is not 0–15")));
     }
     let change = ProgramChange { channel, program, msb: byte("msb")?, lsb: byte("lsb")? };
-    let c = &mut s.controllers;
-    c.program = change;
-    c.outbox.retain(|waiting| waiting.channel != channel);
-    c.outbox.push(change);
-    let mut out = json!(change);
     let port = s.prefs().midi_output_port;
+    let c = &mut s.controllers;
+    let mut out = json!(change);
     if port.is_empty() {
         out["warning"] = json!("no MIDI output port is picked: choose one in Options > MIDI settings");
-    } else if s.controllers.available_output.as_ref() != Some(&port) {
-        out["warning"] = json!(format!("MIDI output port '{port}' is unavailable"));
+    } else {
+        if c.outbox.len() >= MAX_PROGRAM_CHANGES {
+            return Err(Error::BadParam("MIDI program change queue is full".into()));
+        }
+        if c.available_output.as_ref() != Some(&port) {
+            out["warning"] = json!(format!("MIDI output port '{port}' has not been confirmed open"));
+        }
+        c.outbox.push((port, change));
     }
+    c.program = change;
     Ok(out)
 }
 
@@ -451,7 +476,7 @@ fn link(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = need(p, "link")? as usize;
+    let i = need_index(p, "link")?;
     let links = &mut s.edit().controllers;
     if i >= links.len() {
         return Err(missing("controller link", i));
@@ -468,11 +493,11 @@ fn input(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(link) = s.controllers.learn(&s.project, (channel, cc)) {
         connect(s, link)?;
     }
-    let Some(target) = s.project.controllers.iter().find(|l| (l.channel, l.cc) == (channel, cc)).map(|l| l.target.clone()) else {
+    let Some(target) = linked(&s.project, (channel, cc)) else {
         return Ok(json!({"linked": false}));
     };
     s.edit().apply_automation(&target, value);
-    // Not an undo step (see the module notes), but still a change worth saving.
+    // Not an undo step (see the module notes) unless automation records it, but still a change worth saving.
     s.dirty = true;
     Ok(json!({"linked": true, "target": target}))
 }
@@ -595,6 +620,10 @@ mod tests {
         assert_eq!(s.project.controllers.len(), 2);
         for (id, bad) in [
             ("controller.unlink", json!({"link": 9})),
+            // A negative or fractional place names no link, not the first or a nearby one.
+            ("controller.unlink", json!({"link": -1})),
+            ("controller.unlink", json!({"link": 0.7})),
+            ("controller.unlink", json!({"link": 1.9})),
             ("controller.link", json!({"target": {"type": "channel-volume", "channel": 99}, "cc": 1})),
             ("controller.link", json!({"target": {"type": "tempo"}, "cc": 129})),
             ("controller.input", json!({"cc": 1, "channel": 16, "value": 0})),
@@ -621,6 +650,20 @@ mod tests {
         assert_eq!(s.project.tempo, tempo);
         run(&mut s, "controller.input", json!({"cc": 7, "channel": 2, "value": 1}));
         assert_ne!(s.project.tempo, tempo);
+    }
+
+    #[test]
+    fn a_negative_or_fractional_place_unlinks_nothing() {
+        let mut s = Session::default();
+        run(&mut s, "controller.link", json!({"target": {"type": "tempo"}, "cc": 1}));
+        run(&mut s, "controller.link", json!({"target": {"type": "channel-volume", "channel": 1}, "cc": 2}));
+        let (links, steps) = (s.project.controllers.clone(), s.history().0.len());
+        for link in [json!(-1), json!(-0.5), json!(0.7), json!(1.9), json!(2), json!("0"), Value::Null] {
+            assert!(s.execute("controller.unlink", &json!({"link": link})).is_err(), "{link}");
+        }
+        assert_eq!((&s.project.controllers, s.history().0.len()), (&links, steps));
+        run(&mut s, "controller.unlink", json!({"link": 1.0}));
+        assert_eq!(s.project.controllers, links[..1]);
     }
 
     #[test]
@@ -653,22 +696,23 @@ mod tests {
     }
 
     #[test]
-    fn a_program_change_is_checked_encoded_and_waits_once_per_channel() {
+    fn a_program_change_is_checked_encoded_and_queued_in_order() {
         let mut s = Session::default();
+        run(&mut s, "options.set", json!({"midi_output_port": "Keys"}));
         let sent = run(&mut s, "midi.programChange", json!({"program": 19}));
         assert_eq!((sent["channel"].clone(), sent["msb"].clone()), (json!(0), Value::Null));
-        assert_eq!(s.controllers.outbox[0].messages(), [vec![0xC0, 19]]);
+        assert_eq!(s.controllers.outbox[0].1.messages(), [vec![0xC0, 19]]);
         assert!(!s.can_undo(), "sending to a device is no undo step");
 
         // Bank select goes first, MSB then LSB, each on the change's channel; a null byte is left out.
         run(&mut s, "midi.programChange", json!({"channel": 2, "program": 0, "msb": 121, "lsb": 1}));
         run(&mut s, "midi.programChange", json!({"channel": 3, "program": 127, "msb": null, "lsb": 8}));
-        let all: Vec<_> = s.controllers.outbox.iter().map(ProgramChange::messages).collect();
+        let all: Vec<_> = s.controllers.outbox.iter().map(|(_, c)| c.messages()).collect();
         assert_eq!(all, [vec![vec![0xC0, 19]], vec![vec![0xB2, 0, 121], vec![0xB2, 32, 1], vec![0xC2, 0]], vec![vec![0xB3, 32, 8], vec![0xC3, 127]]]);
 
-        // A newer one for a channel replaces the one that waited there; the last asked is in inspect.
+        // A later change on the same channel follows the bank selection already queued.
         run(&mut s, "midi.programChange", json!({"channel": 2, "program": 5}));
-        assert_eq!(s.controllers.outbox.iter().map(|c| (c.channel, c.program)).collect::<Vec<_>>(), [(0, 19), (3, 127), (2, 5)]);
+        assert_eq!(s.controllers.outbox.iter().map(|(_, c)| (c.channel, c.program)).collect::<Vec<_>>(), [(0, 19), (2, 0), (3, 127), (2, 5)]);
         assert_eq!(json!(s.controllers)["program"], json!({"channel": 2, "program": 5, "msb": null, "lsb": null}));
 
         for bad in [
@@ -682,7 +726,16 @@ mod tests {
         ] {
             assert!(s.execute("midi.programChange", &bad).is_err(), "{bad}");
         }
-        assert_eq!(s.controllers.outbox.len(), 3, "a refused one queues nothing");
+        assert_eq!(s.controllers.outbox.len(), 4, "a refused one queues nothing");
+        let pending = s.controllers.outbox.clone();
+        let script = "midi.programChange {\"program\":6}\nmidi.programChange {\"program\":128}";
+        assert!(s.execute("script.run", &json!({"text":script})).is_err());
+        assert_eq!(s.controllers.outbox, pending, "rollback keeps earlier sends");
+
+        s.controllers.outbox.resize(MAX_PROGRAM_CHANGES, ("Keys".into(), s.controllers.program));
+        assert!(s.execute("midi.programChange", &json!({"program": 6})).unwrap_err().to_string().contains("queue is full"));
+        assert_eq!(s.controllers.outbox.len(), MAX_PROGRAM_CHANGES);
+        assert_eq!(s.controllers.program.program, 5);
     }
 
     #[test]

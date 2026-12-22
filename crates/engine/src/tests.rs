@@ -212,6 +212,72 @@ fn mixer_tracks_moved_together_are_heard_together() {
 }
 
 #[test]
+fn a_moved_mixer_track_takes_its_meter_peak_with_it_not_the_place_it_left() {
+    // A tone on track 1; track 2 is silent.
+    let mut s = Session::default();
+    let added = run(&mut s, "channel.add", json!({"kind": "fm"}));
+    run(&mut s, "channel.set", json!({"channel": added["channel"].clone(), "insert": 1}));
+    run(&mut s, "channel.select", json!({"channel": added["channel"].clone()}));
+    run(&mut s, "note.add", json!({"start": 0, "key": 60, "len": 16 * STEP}));
+    run(&mut s, "transport.play", json!({}));
+    let mut block = vec![0.0f32; 2 * 960];
+    s.with_renderer(|r| r.render(&mut block));
+    // Moved to track 2 before the interface read the meters, then heard there.
+    run(&mut s, "mixer.moveInsert", json!({"insert": 1, "to": 2}));
+    s.with_renderer(|r| r.render(&mut block));
+    let mut heard = Snapshot::default();
+    s.with_renderer(|r| r.snapshot(&mut heard));
+    assert!(heard.peaks[1][0] == 0.0 && heard.peaks[2][0] > 0.01, "{:?}", heard.peaks);
+}
+
+#[test]
+fn a_failed_script_that_moved_a_mixer_track_leaves_no_meter_peak_where_it_had_been() {
+    // A tone on track 1; track 2 is silent.
+    let mut s = Session::default();
+    let added = run(&mut s, "channel.add", json!({"kind": "fm"}));
+    run(&mut s, "channel.set", json!({"channel": added["channel"].clone(), "insert": 1}));
+    run(&mut s, "channel.select", json!({"channel": added["channel"].clone()}));
+    run(&mut s, "note.add", json!({"start": 0, "key": 60, "len": 64 * STEP}));
+    run(&mut s, "transport.play", json!({}));
+    // The audio callback keeps playing while the script moves the track to 2 and then fails. It
+    // notes when it has heard the tone on track 2, which only the script's order routes there.
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let (renderer, done, moved) = (s.renderer.clone(), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let playing = {
+        let (done, moved) = (done.clone(), moved.clone());
+        std::thread::spawn(move || {
+            let mut block = vec![0.0f32; 2 * 64];
+            while !done.load(Relaxed) {
+                if let Ok(mut r) = renderer.lock() {
+                    r.render(&mut block);
+                    if r.peaks.get(2).is_some_and(|p| p[0] > 0.0) {
+                        moved.store(true, Relaxed);
+                    }
+                }
+                std::thread::yield_now();
+            }
+        })
+    };
+    let text = "mixer.moveInsert {\"insert\": 1, \"to\": 2}\nrepeat 400 {\nmixer.set {\"insert\": 5, \"volume\": 0.5}\n}\nmixer.moveInsert {\"insert\": 999, \"to\": 1}";
+    // Run again until a block has been heard under the script's order, so the peak to forget exists.
+    for _ in 0..1000 {
+        assert!(s.execute("script.run", &json!({"text": text})).is_err());
+        if moved.load(Relaxed) {
+            break;
+        }
+    }
+    done.store(true, Relaxed);
+    playing.join().ok();
+    assert!(moved.load(Relaxed), "no block was heard while the track was on 2");
+    // Heard again under the order put back, then read once.
+    let mut block = vec![0.0f32; 2 * 960];
+    s.with_renderer(|r| r.render(&mut block));
+    let mut heard = Snapshot::default();
+    s.with_renderer(|r| r.snapshot(&mut heard));
+    assert!(heard.peaks[2][0] == 0.0 && heard.peaks[1][0] > 0.01, "{:?}", heard.peaks);
+}
+
+#[test]
 fn undo_and_redo_keep_the_rack_selection_on_its_channels() {
     let mut s = Session::default();
     let added = run(&mut s, "channel.add", json!({"kind": "pluck"}));
@@ -661,6 +727,32 @@ fn automation_commands() {
         assert!(s.execute("automation.add", &bad).is_err(), "{bad}");
     }
     assert!(s.execute("playlist.addClip", &json!({"automation": 7, "start": 0})).is_err());
+}
+
+#[test]
+fn a_negative_or_fractional_automation_index_names_nothing() {
+    let mut s = Session::default();
+    for insert in [1, 2] {
+        run(&mut s, "automation.add", json!({"target": {"type": "insert-volume", "insert": insert}, "points": [[0, 0.2], [96, 0.8], [192, 0.4]]}));
+    }
+    let before = s.project.clone();
+    for (id, p) in [
+        ("automation.removePoint", json!({"automation": 0, "index": -1})),
+        ("automation.removePoint", json!({"automation": 0, "index": 0.9})),
+        ("automation.removePoint", json!({"automation": -1, "index": 0})),
+        ("automation.point", json!({"automation": -1, "tick": 48, "value": 0.5})),
+        ("automation.point", json!({"automation": 0.5, "tick": 48, "value": 0.5})),
+        ("automation.points", json!({"automation": -1, "points": [[0, 0.1]]})),
+        ("automation.remove", json!({"automation": -1})),
+        ("automation.remove", json!({"automation": 1.5})),
+    ] {
+        assert!(s.execute(id, &p).is_err(), "{id} {p}");
+        assert_eq!(s.project, before, "{id} {p} changed the project");
+    }
+    // A whole number written with a fraction part is still the point or clip it names.
+    run(&mut s, "automation.removePoint", json!({"automation": 1.0, "index": 2.0}));
+    run(&mut s, "automation.remove", json!({"automation": 0.0}));
+    assert_eq!((s.project.automation.len(), s.project.automation[0].points.len()), (1, 2));
 }
 
 #[test]

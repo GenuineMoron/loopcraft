@@ -25,8 +25,9 @@ recording was checked against a scripted clock; what needs a device was not.
 
   ![The Touch controller: a four by four grid of pads beside a two-octave piano keyboard](images/touch-controller.png)
 
-- **MIDI keyboards**: switch the port on under **Options ▸ MIDI settings**. Its notes play the
-  selected channel, and the keyboard plays like an instrument:
+- **MIDI keyboards**: when you plug in a keyboard while LoopCraft is running, choose **Enable** on
+  the notification that names it. You can also switch its port on under **Options ▸ MIDI settings**.
+  Its notes play the selected channel, and the keyboard plays like an instrument:
   - **Velocity**: beside each port, a curve for how hard its notes play. **Soft** makes light
     touches louder, **Hard** asks for a firmer strike, **Fixed** plays every note at one velocity;
     the percentage is how far the curve bends (or that one velocity). **Custom** follows points you
@@ -139,9 +140,13 @@ take away without writing a file.
   with none, the loop region) is kept, placed at its start. Start the song before it to hear a
   run-up: that part is not kept.
 - **Takes:** with a loop region set and **Loop record** on, every time the song goes round the loop
-  makes a take of its own, all on the same track, grouped, and all muted but the last. A clip's
+  makes a take of its own, all on the same track, grouped, and all muted but the last. With no loop
+  region or loop marker, a song with an End marker goes round the whole song, and each pass through
+  it is a take the same way. A clip's
   menu then has **Use this take**, **Use next take**, **Use previous take** and **Delete other
-  takes**; the take that plays is drawn on top. With Loop record off only the first pass is kept.
+  takes**; the take that plays is drawn on top. With Loop record off, a loop region or loop marker
+  keeps only its first pass, while going round the whole song keeps the recording whole as one
+  clip, as does a song with no End marker, which plays on.
   A sliver of a pass after the last wrap (under a quarter of a second) is not kept; at most the
   last 32 passes are.
 
@@ -228,8 +233,10 @@ set its MIDI channel, the bank (**Bank MSB** and **Bank LSB**, controllers 0 and
 until you set it) and the program, and turning any of them sends a program change at once, with
 the bank select first when it is set. Programs are counted from 1 there, as instruments print
 them. Scripts send the same with `midi.programChange` (`program` 0–127, `channel?` 0–15, `msb?`
-and `lsb?` 0–127), whether or not Enable MIDI output is on. The command queues the change and
-returns a warning if the host has no available output for the selected port.
+and `lsb?` 0–127), whether or not Enable MIDI output is on. Each change goes to the port selected
+when the command ran, in script order. A failed script discards its pending changes. The command
+warns if no port is selected or the host has yet to confirm that port opened. If you unplug a
+device after it opens, the warning may only appear after you rescan devices.
 
 **Options ▸ Follow external MIDI clock** lets another device lead: its start, continue, stop and
 song position move the transport, and its tempo, worked out from its clock, becomes the project's.

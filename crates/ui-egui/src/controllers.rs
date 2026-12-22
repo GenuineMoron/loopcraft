@@ -7,7 +7,7 @@
 //! frontend has to remember from one frame to the next.
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
-use loopcraft_engine::controllers::{Controllers, ProgramChange, Switches, relink, source_name, target_name};
+use loopcraft_engine::controllers::{Controllers, Switches, relink, source_name, target_name};
 use loopcraft_engine::pianoroll::InputSource;
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
 use loopcraft_project::{ClipSource, ControllerLink, Project, ROOT_KEY};
@@ -100,8 +100,17 @@ impl LoopcraftApp {
         let (rolling, tick) = (self.rolling(), self.transport.tick);
         let (was, last) = std::mem::replace(&mut self.controllers.transport, (rolling, tick));
         // Program changes go out whether or not the notes do, and before this frame's notes.
-        for message in std::mem::take(&mut self.session.controllers.outbox).iter().flat_map(ProgramChange::messages) {
-            self.settings.midi_send(&message);
+        if !self.session.controllers.outbox.is_empty() {
+            for (port, change) in std::mem::take(&mut self.session.controllers.outbox) {
+                crate::settings::apply_midi_output(self, &port);
+                if self.session.controllers.available_output.as_ref() == Some(&port) {
+                    for message in change.messages() {
+                        self.settings.midi_send(&message);
+                    }
+                }
+            }
+            let selected = self.session.prefs().midi_output_port;
+            crate::settings::apply_midi_output(self, &selected);
         }
         let (settings, state, session) = (&mut self.settings, &mut self.controllers, &self.session);
         let project = &session.project;
@@ -650,6 +659,63 @@ mod tests {
         assert_eq!(sent.0.borrow().len(), 3, "sent once");
         rig.run("options.set", json!({"midi_output_port": "Disconnected"}));
         assert!(rig.run("midi.programChange", json!({"program": 19}))["warning"].as_str().unwrap().contains("Disconnected"));
+        assert_eq!(sent.0.borrow().len(), 3, "no send to a port that did not open");
+    }
+
+    #[test]
+    fn scripted_program_changes_reach_the_requested_ports_in_order_only_on_success() {
+        type Delivery = (String, Vec<u8>);
+        #[derive(Default)]
+        struct Ports {
+            open: String,
+            sent: Rc<RefCell<Vec<Delivery>>>,
+        }
+        impl MidiOutputHost for Ports {
+            fn ports(&self) -> Vec<String> {
+                vec!["A".into(), "B".into()]
+            }
+
+            fn open(&mut self, port: &str) -> Result<(), String> {
+                self.open = port.into();
+                Ok(())
+            }
+
+            fn send(&mut self, message: &[u8]) {
+                self.sent.borrow_mut().push((self.open.clone(), message.to_vec()));
+            }
+
+            fn cue(&mut self, _: Cue) {}
+        }
+
+        let ports = Ports::default();
+        let sent = ports.sent.clone();
+        let mut rig = crate::rig::Rig::hosted(Session::default(), 1.0 / 60.0, move |app| app.with_midi_output(Box::new(ports)));
+        rig.run("options.set", json!({"midi_output_port": "A"}));
+        let script = r#"midi.programChange {"program":1}
+options.set {"midi_output_port":"B"}
+midi.programChange {"program":19,"msb":4,"lsb":3}
+midi.programChange {"program":20}
+options.set {"midi_output_port":""}
+midi.programChange {"program":21}"#;
+        rig.run("script.run", json!({"text": script}));
+        assert_eq!(
+            *sent.borrow(),
+            [
+                ("A".into(), vec![0xC0, 1]),
+                ("B".into(), vec![0xB0, 0, 4]),
+                ("B".into(), vec![0xB0, 32, 3]),
+                ("B".into(), vec![0xC0, 19]),
+                ("B".into(), vec![0xC0, 20])
+            ]
+        );
+
+        sent.borrow_mut().clear();
+        rig.run("options.set", json!({"midi_output_port": "A"}));
+        let script = "midi.programChange {\"program\":22}\nmidi.programChange {\"program\":128}";
+        let reply = rig.request("engine.execute", json!({"command":"script.run", "params":{"text":script}}));
+        assert_eq!(reply["ok"], false);
+        assert!(sent.borrow().is_empty());
+        assert_eq!(rig.app().session.controllers.program.program, 21);
     }
 
     #[test]
