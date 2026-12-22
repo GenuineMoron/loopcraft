@@ -1191,6 +1191,9 @@ fn marker_set(s: &mut Session, p: &Value) -> Result<Value> {
         marker.name = name.chars().take(64).collect();
     }
     marker.tick = tick(p, "tick").unwrap_or(marker.tick);
+    if opening && marker.kind == MarkerKind::Signature && marker.tick != 0 {
+        return Err(Error::BadParam("the arrangement's opening signature stays at tick 0".into()));
+    }
     marker.to = to.unwrap_or(marker.to);
     // What is typed for a signature marker is its signature ("7/8").
     let typed = p.get("name").filter(|_| marker.kind == MarkerKind::Signature);
@@ -2947,6 +2950,11 @@ mod tests {
         let bars = s.project.bars();
         assert_eq!([0, 288, 576, 864, 1152, 1536].map(|tick| bars.locate(tick).0), [0, 1, 2, 3, 4, 5], "four bars of 3/4, then 4/4");
         assert_eq!((bars.at(0).len, bars.at(1152).len, s.project.bar_ticks(), s.project.pattern_len(0)), (288, 384, 384, 384));
+        let drag = |tick| json!({"marker": 0, "tick": tick, "drag": "opening"});
+        assert!(matches!(s.execute("marker.set", &drag(384)), Err(Error::BadParam(_))));
+        assert_eq!(s.project.markers[0].tick, 0);
+        assert_eq!(run(&mut s, "marker.set", drag(0))["marker"], 0);
+        assert_eq!((s.project.beats_per_bar, s.project.beat_unit), (4, 4));
         // The other arrangement, its pattern metre and its song all stay in 4/4; this one keeps its 3/4 opening.
         run(&mut s, "arrangement.select", json!({"arrangement": 0}));
         assert_eq!((s.project.bars().at(0).len, s.project.markers.len()), (384, 0));
