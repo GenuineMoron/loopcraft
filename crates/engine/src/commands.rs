@@ -1441,7 +1441,7 @@ pub(crate) fn note_indexes(p: &Value, len: usize) -> Result<Vec<usize>> {
 
 fn note_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let (dstart, dkey, dlen) = (delta(p, "dstart"), delta(p, "dkey"), delta(p, "dlen"));
-    let grid = num(p, "quantize").map(|g| g.clamp(1.0, 96.0 * 64.0) as i64);
+    let grid = num(p, "quantize").map(|g| g.clamp(1.0, crate::pianoroll::MAX_GRID) as i64);
     // A resize by a grid keeps every note at least a grid cell long.
     let shortest = num(p, "shortest").map_or(1, |t| t.clamp(1.0, f64::from(MAX_TICK)) as i64);
     let notes = notes_mut(s, p)?;
@@ -1449,7 +1449,7 @@ fn note_edit(s: &mut Session, p: &Value) -> Result<Value> {
         let Some(n) = notes.get_mut(i) else { continue };
         let mut start = (i64::from(n.start) + dstart).clamp(0, i64::from(MAX_TICK));
         if let Some(grid) = grid {
-            start = (start + grid / 2) / grid * grid;
+            start = ((start + grid / 2) / grid * grid).min(i64::from(MAX_TICK));
         }
         n.start = start as u32;
         n.key = (i64::from(n.key) + dkey).clamp(0, 127) as u8;

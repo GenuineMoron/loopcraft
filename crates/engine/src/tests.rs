@@ -652,6 +652,21 @@ fn concurrent_version_saves_keep_both_projects() {
 }
 
 #[test]
+fn note_edit_snaps_to_a_full_bar_without_passing_the_tick_limit() {
+    use loopcraft_project::{MAX_TICK, PPQ};
+
+    let mut s = Session::default();
+    let bar = 32 * 4 * PPQ; // 32/1
+    for start in [8000, MAX_TICK - 1] {
+        run(&mut s, "note.add", json!({"start": start, "key": 60}));
+    }
+    run(&mut s, "note.edit", json!({"quantize": bar}));
+    let notes = &s.project.patterns[0].notes[&1];
+    assert_eq!(notes[0].start, bar);
+    assert_eq!(notes[1].start, MAX_TICK);
+}
+
+#[test]
 fn editing_several_notes_at_once() {
     let mut s = Session::default();
     for (start, key) in [(0, 60), (30, 62), (50, 64), (96, 65)] {
