@@ -65,6 +65,30 @@ fn a_long_clips_menu_arrow_stays_clear_of_the_track_scrollbar() {
     assert_eq!(rig.app().playlist.track_scroll.y, scroll);
 }
 
+/// The scroll thumb owns the full drag, even if the pointer strays over long clips.
+#[test]
+fn dragging_from_the_track_scrollbar_into_the_grid_never_edits_clips() {
+    for tool in ["delete", "slice", "mute"] {
+        let mut session = Session::default();
+        let len = 64 * session.project.bar_ticks();
+        for track in 0..session.project.tracks.len() {
+            session.execute("playlist.addClip", &json!({"track": track, "start": 0, "len": len})).unwrap();
+        }
+        let mut rig = crate::rig::Rig::with(session, 1.0 / 60.0);
+        rig.click(&format!("playlist.tool.{tool}"));
+        let tracks = rig.rect("playlist.tracks");
+        let from = pos2(tracks.right() - 1.0, tracks.top() + tracks.height() * 0.25);
+        let to = pos2(rig.rect("playlist.clip.0").center().x, tracks.top() + tracks.height() * 0.75);
+        let before = rig.app().session.project.clips.clone();
+        let history = rig.app().session.history();
+        let scroll = rig.app().playlist.track_scroll.y;
+        rig.drag(from, to);
+        assert!(rig.app().playlist.track_scroll.y > scroll, "{tool} should leave the thumb free to scroll");
+        assert_eq!(rig.app().session.project.clips, before, "the thumb drag leaked into {tool}");
+        assert_eq!(rig.app().session.history(), history, "scrolling recorded an edit with {tool}");
+    }
+}
+
 /// Leave only the first 27 points of a long clip beside the track scrollbar, as in the narrow web layout.
 #[test]
 fn a_partly_visible_clip_keeps_its_menu_between_the_start_and_the_scrollbar() {
@@ -552,6 +576,88 @@ fn step_drawing_writes_a_point_on_each_crossed_grid_line() {
     rig.run("file.open", json!({"path": path}));
     assert_eq!(points(&rig), held);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn audio_above_pattern() -> crate::rig::Rig {
+    let mut session = Session::default();
+    session.add_sample("take.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![vec![0.0; 80_000]] });
+    let channel = session.execute("channel.add", &json!({"kind": "sampler", "sample": "take.wav"})).unwrap()["channel"].clone();
+    session.execute("playlist.addClip", &json!({"audio": channel, "track": 0, "start": 0, "len": 768})).unwrap();
+    session.execute("playlist.addClip", &json!({"track": 1, "start": 0, "len": 768})).unwrap();
+    crate::rig::Rig::with(session, 1.0 / 60.0)
+}
+
+#[test]
+fn delete_and_slice_respect_audio_handles_but_still_edit_the_clip_body() {
+    for tool in ["delete", "slice"] {
+        let mut rig = audio_above_pattern();
+        rig.click(&format!("playlist.tool.{tool}"));
+        let gain = rig.rect("playlist.clip.0.gain").center();
+        let below = rig.rect("playlist.clip.1").center();
+        let before = rig.app().session.project.clips.clone();
+        rig.drag(gain, pos2(gain.x, below.y));
+        let clips = &rig.app().session.project.clips;
+        assert_eq!(clips.len(), before.len(), "{tool} reached a clip during the gain drag");
+        assert!(clips[0].audio.gain < before[0].audio.gain);
+        assert_eq!(clips[1], before[1]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.clips, before);
+
+        let fade = rig.rect("playlist.clip.0.fadeIn").center();
+        rig.click_at(fade, json!({}));
+        assert_eq!(rig.app().session.project.clips, before, "{tool} ran on a handle click");
+        rig.drag(fade, fade + vec2(24.0, 0.0));
+        assert!(rig.app().session.project.clips[0].audio.fade_in > 0);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.clips, before);
+
+        // Away from the handles the selected tool still acts on the audio clip.
+        let body = rig.rect("playlist.clip.0");
+        rig.click_at(pos2(body.left() + body.width() * 0.25, body.center().y), json!({}));
+        let clips = &rig.app().session.project.clips;
+        if tool == "delete" {
+            assert_eq!(clips.as_slice(), &before[1..]);
+        } else {
+            assert_eq!(clips.len(), 3);
+            assert_eq!(clips[1], before[1]);
+            assert_eq!(clips[0].len + clips[2].len, before[0].len);
+        }
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.clips, before);
+
+        // Secondary still erases at the handle, whichever primary tool is active.
+        rig.click_at(gain, json!({"button":"secondary"}));
+        assert_eq!(rig.app().session.project.clips, before[1..]);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.clips, before);
+        rig.send("ui.drag", json!({"from":[gain.x, gain.y],"to":[gain.x, below.y],"button":"secondary"}));
+        assert!(rig.app().session.project.clips.is_empty());
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project.clips, before);
+    }
+}
+
+/// The Mute tool leaves gain and fade presses to the clip's handles, including a drag onto another lane.
+#[test]
+fn muting_keeps_audio_handles_editable_without_muting_the_clip_below() {
+    let mut rig = audio_above_pattern();
+    rig.click("playlist.tool.mute");
+    let gain = rig.rect("playlist.clip.0.gain").center();
+    let below = rig.rect("playlist.clip.1").center();
+    rig.drag(gain, pos2(gain.x, below.y));
+    let clips = &rig.app().session.project.clips;
+    assert!(clips[0].audio.gain < 0.0 && clips.iter().all(|clip| !clip.muted));
+    rig.run("edit.undo", json!({}));
+    assert_eq!(rig.app().session.project.clips[0].audio.gain, 0.0);
+
+    for (key, dx) in [("playlist.clip.0.fadeIn", 24.0), ("playlist.clip.0.fadeOut", -24.0)] {
+        let fade = rig.rect(key).center();
+        rig.drag(fade, fade + vec2(dx, 0.0));
+    }
+    let clips = &rig.app().session.project.clips;
+    assert!(clips[0].audio.fade_in > 0 && clips[0].audio.fade_out > 0 && clips.iter().all(|clip| !clip.muted));
+    rig.click("playlist.clip.1");
+    assert!(rig.app().session.project.clips[1].muted);
 }
 
 #[test]

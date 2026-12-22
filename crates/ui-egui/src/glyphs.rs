@@ -12,7 +12,7 @@ use craft::ui::primitives::{AppIcons, register_app_icons};
 use egui::Vec2;
 use loopcraft_engine::views::Tool;
 
-/// The app's glyphs: the transport, window, editing and file glyphs, then the six the browser's
+/// The app's glyphs: the transport, window, channel, editing and file glyphs, then the six the browser's
 /// tree shows before its rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -22,6 +22,8 @@ pub enum Icon {
     Playlist,
     PianoRoll,
     Rack,
+    ChannelSelector,
+    ChannelSelected,
     Mixer,
     Browser,
     Plus,
@@ -99,7 +101,7 @@ macro_rules! glyphs {
         }
 
         /// Each glyph's name and document, in the order of [`Icon`].
-        const DOCUMENTS: [(&str, &[u8]); 52] = [$(($name, svg!($($part),*)),)*];
+        const DOCUMENTS: [(&str, &[u8]); 54] = [$(($name, svg!($($part),*)),)*];
     };
 }
 
@@ -126,6 +128,9 @@ glyphs! {
         r#"<circle cx="4.56" cy="5.4" r="2.04"/><circle cx="4.56" cy="12" r="2.04"/><circle cx="4.56" cy="18.6" r="2.04"/>"#,
         r#"<path d="M9 5.4 H21.84 M9 12 H21.84 M9 18.6 H21.84"/>"#,
     ],
+    // The rack's narrow selector changes from a single line to a filled bar.
+    ChannelSelector => "loopcraft-channel-selector" [r#"<path d="M12 2 V22"/>"#],
+    ChannelSelected => "loopcraft-channel-selected" [r#"<rect x="9" y="1" width="6" height="22" rx="1.2" fill="black" stroke="none"/>"#],
     // Three faders.
     Mixer => "loopcraft-mixer" [
         r#"<path d="M5.4 2.4 V21.6 M12 2.4 V21.6 M18.6 2.4 V21.6"/>"#,

@@ -381,6 +381,8 @@ fn dial(ui: &mut Ui, key: &str, name: &str, at: f32, default: f32, shown: &str, 
             .label(name.to_owned())
             .range(0.0..=1.0)
             .step(0.001)
+            .key_step(0.01)
+            .shift_fine_arrows(true)
             .drag(DialDrag::Relative)
             .sweep(135.0)
             .fill(DialFill::FromStart)
@@ -713,6 +715,28 @@ mod tests {
         assert_eq!(rig.ticks(), [0, 72, 120, 168]);
         rig.run("edit.undo", json!({}));
         assert_eq!(rig.ticks(), [0, 48, 96, 144]);
+    }
+
+    #[test]
+    fn lfo_dials_step_by_a_percent_and_keep_shift_finer_than_command() {
+        let mut rig = Rig::new();
+        rig.run("automation.edit", json!({"automation": 0}));
+        rig.click("autoedit.lfo");
+        rig.run("automation.lfo", json!({"automation": 0, "on": true, "depth": 0.5}));
+        rig.send("ui.focus", json!({"id": "autoprops.lfo.depth"}));
+        let start = rig.clip().lfo.depth;
+        rig.key("ArrowUp");
+        let plain = rig.clip().lfo.depth;
+        // A normal turn changes the displayed whole percent.
+        assert!((plain * 100.0).round() > (start * 100.0).round());
+        rig.send("ui.key", json!({"key": "ArrowUp", "shift": true}));
+        let fine = rig.clip().lfo.depth;
+        rig.send("ui.key", json!({"key": "ArrowUp", "ctrl": true}));
+        let large = rig.clip().lfo.depth;
+        assert!(fine > plain && fine - plain < plain - start && large - fine > plain - start);
+        rig.key("PageDown");
+        assert!((rig.clip().lfo.depth - fine).abs() < 1e-5);
+        assert_eq!(rig.focused().as_deref(), Some("autoprops.lfo.depth"));
     }
 
     #[test]

@@ -19,15 +19,20 @@ pub(super) fn apply(
 ) -> bool {
     let Some(first) = rows.first() else { return false };
     let mut resp = out.response.clone();
-    let grid = resp.rect.with_min_x(first.lane_left).intersect(ui.clip_rect());
+    // Ctrl+Enter selects the page shown by the ruler and reported by playlist.grid.
+    // Only the pointer targets stop at the edge of the docked scrollbar.
+    let page = resp.rect.with_min_x(first.lane_left);
+    let ppt = app.playlist.px_per_tick();
+    let start = grid::app_tick(app.playlist.view.start);
+    let tick_of = |x: f32| (start + (x - page.left()) / ppt).max(0.);
+    let x_of = |tick: u32| page.left() + (tick as f32 - start) * ppt;
+    app.playlist.span = (start.round() as u32, tick_of(page.right()).round() as u32);
+
+    let grid = page.intersect(Rect::from_x_y_ranges(first.visible.x_range(), page.y_range())).intersect(ui.clip_rect());
     if !grid.is_positive() {
         return false;
     }
     resp.interact_rect = grid;
-    let ppt = app.playlist.px_per_tick();
-    let start = grid::app_tick(app.playlist.view.start);
-    let tick_of = |x: f32| (start + (x - grid.left()) / ppt).max(0.);
-    let x_of = |tick: u32| grid.left() + (tick as f32 - start) * ppt;
     let row_of = |track: usize| rows.iter().find(|r| r.track.0 as usize == track);
     let clip_rect = |clip: &Clip| {
         row_of(clip.track)
@@ -45,6 +50,11 @@ pub(super) fn apply(
     // The arrow in the clip title opens its menu even with the eraser or knife in hand.
     let menu_hit =
         out.events.iter().any(|event| matches!(event, CollectionEvent::Item(_, row) if matches!(row.context, Some((ContextTarget::Clip(_), _, None)))));
+    // A press on an audio handle adjusts only that handle, even when the drag crosses other clips.
+    let handle_press = out.events.iter().find_map(|event| match event {
+        CollectionEvent::Item(_, row) => row.handle_press,
+        _ => None,
+    });
     // A marquee belongs to the lane where the press began, but can reach
     // other tracks. Both Select and Ctrl-drag replace the previous selection.
     if let Some(band) = marquee {
@@ -73,7 +83,6 @@ pub(super) fn apply(
             app.session.revision
         });
     }
-    app.playlist.span = (start.round() as u32, tick_of(grid.right()).round() as u32);
     // The first click can shorten an automation placement out from under
     // the pointer. Only the second click of that gesture may undo the edit.
     if ui.input(|i| i.pointer.button_clicked(PointerButton::Primary))
@@ -95,7 +104,12 @@ pub(super) fn apply(
         return true;
     }
     let buttons: &[PointerButton] = if tool == Tool::Delete { &[PointerButton::Secondary, PointerButton::Primary] } else { &[PointerButton::Secondary] };
-    let erases = |p: &widgets::Press| !p.modifiers.command && (p.button == PointerButton::Primary || !p.modifiers.alt) && app.playlist.clip_menu.is_none();
+    // An audio handle owns a primary drag even with Delete selected. A secondary drag still erases.
+    let erases = |p: &widgets::Press| {
+        !p.modifiers.command
+            && app.playlist.clip_menu.is_none()
+            && if p.button == PointerButton::Primary { handle_press != Some(p.at) } else { !p.modifiers.alt }
+    };
     for press in widgets::Sweep::presses_on(ui, &resp, buttons).into_iter().filter(erases) {
         app.playlist.gesture = app.playlist.gesture.wrapping_add(1);
         let key = format!("erase:{}", app.playlist.gesture);
@@ -134,27 +148,16 @@ pub(super) fn apply(
         row_of(clip.track).map(|row| look.inset_clip_band(row.rect))
     };
     let level_at = |band: Rect, y: f32| ((band.bottom() - y) / band.height().max(1.)).clamp(0., 1.);
-    // The stack's response also includes its docked scrollbar. A stroke on its thumb must
-    // never mute clips, including when the pointer moves back across the lane.
-    let mute_grid = if tool == Tool::Mute {
-        let env = Env::of(ui);
-        let bar = StyleCx::of_env(ui.ctx(), &env).scroll_bar_of(ScrollBarKind::Docked);
-        grid.with_max_x(grid.right().min(resp.rect.right() - bar.thickness))
-    } else {
-        grid
-    };
     for press in widgets::Sweep::presses_on(ui, &resp, &[PointerButton::Primary]) {
+        if handle_press == Some(press.at) {
+            continue;
+        }
         app.playlist.ctrl_cut = press.modifiers.command && !press.modifiers.alt && project.clips.iter().any(|c| clip_rect(c).contains(press.at));
         if (tool == Tool::Slice && !press.modifiers.command) || app.playlist.ctrl_cut {
             app.playlist.knife.press(ui, press, String::new());
             continue;
         }
-        if tool == Tool::Mute
-            && !press.modifiers.command
-            && mute_grid.contains(press.at)
-            && app.playlist.clip_menu.is_none()
-            && !widgets::menu_or_modal_open(ui.ctx())
-        {
+        if tool == Tool::Mute && !press.modifiers.command && app.playlist.clip_menu.is_none() && !widgets::menu_or_modal_open(ui.ctx()) {
             app.playlist.gesture = app.playlist.gesture.wrapping_add(1);
             let key = format!("mute:{}", app.playlist.gesture);
             app.playlist.muting.press(ui, press, key);
@@ -197,7 +200,7 @@ pub(super) fn apply(
     // The sweep owns the primary press across rows. Only a release without a drag toggles
     // a clip. The menu arrow, Ctrl-cut and Shift selection still own their clicks.
     let (muting, mute_click, _) = app.playlist.muting.take(ui, &resp, app.gesture_escape);
-    let visible = |c: &Clip| if c.frozen_original() { Rect::NOTHING } else { clip_rect(c).intersect(mute_grid) };
+    let visible = |c: &Clip| if c.frozen_original() { Rect::NOTHING } else { clip_rect(c).intersect(grid) };
     for sweep in muting {
         handled = true;
         let now = &app.session.project;
@@ -217,6 +220,7 @@ pub(super) fn apply(
         && !app.playlist.ctrl_cut
         && !mods.command
         && app.playlist.clip_menu.is_none()
+        && handle_press.is_none()
         && let Some(at) = mute_click
         && let Some(clip) = app.session.project.clips.iter().rposition(|c| visible(c).contains(at))
     {
@@ -236,7 +240,7 @@ pub(super) fn apply(
     // from a multi-track stroke. Use the release for both, so Escape cancels
     // cleanly and a drag never cuts the first clip twice.
     let (strokes, click, _) = app.playlist.knife.take(ui, &resp, app.gesture_escape);
-    if let Some(at) = click.filter(|_| !menu_hit && (tool == Tool::Slice || app.playlist.ctrl_cut))
+    if let Some(at) = click.filter(|_| !menu_hit && handle_press.is_none() && (tool == Tool::Slice || app.playlist.ctrl_cut))
         && let Some(clip) = app.session.project.clips.iter().rposition(|clip| clip_rect(clip).contains(at))
     {
         app.clip_command("playlist.sliceClip", json!({"clip":clip,"tick":nearest(at.x)}));
@@ -250,7 +254,7 @@ pub(super) fn apply(
     }
     // Delete and the secondary button share the sweep above. Wait for a
     // click's release so Escape can cancel it and a stroke has just one undo.
-    if let Some(at) = clicked.filter(|_| tool == Tool::Delete && !mods.command && !menu_hit && app.playlist.clip_menu.is_none())
+    if let Some(at) = clicked.filter(|_| tool == Tool::Delete && !mods.command && !menu_hit && handle_press.is_none() && app.playlist.clip_menu.is_none())
         && let Some(clip) = app.session.project.clips.iter().rposition(|clip| clip_rect(clip).contains(at))
     {
         app.playlist.selected.clear();

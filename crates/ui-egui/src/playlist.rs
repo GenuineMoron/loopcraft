@@ -33,7 +33,7 @@ use craft::ui::runtime::commands::{CommandScope, CommandState, EditCommands};
 use craft::ui::runtime::derived::derived;
 use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::runtime::{focus, keys};
-use craft::ui::style::{ScrollBarKind, StyleCx, TypeRole};
+use craft::ui::style::{StyleCx, TypeRole};
 use egui::{Pos2, Rect, Response, Ui, Vec2};
 use loopcraft_engine::views::Snap;
 use loopcraft_engine::{Held, prefs};
@@ -583,12 +583,12 @@ fn with_tool<'a>(lane: ClipLane<'a>, tool: Tool) -> ClipLane<'a> {
     let moving =
         |lane: ClipLane<'a>, tool: TimelineTool| lane.tool(tool).modifier_tool(SLIP, TimelineTool::Slip).modifier_tool(Mods::SHIFT, TimelineTool::RateStretch);
     match tool {
-        Tool::Slice => lane.tool(TimelineTool::Razor),
+        Tool::Slice => lane.tool(TimelineTool::Razor).sweep_handles(true),
         // The pencil on a curve's clip: a click on it adds a point, a drag draws.
         Tool::Draw => moving(lane, TimelineTool::Draw).line_tool(ValueTool::Draw),
         Tool::Paint => lane.tool(TimelineTool::Paint),
-        Tool::Delete => lane.tool(TimelineTool::Delete),
-        Tool::Mute => lane.tool(TimelineTool::Mute),
+        Tool::Delete => lane.tool(TimelineTool::Delete).sweep_handles(true),
+        Tool::Mute => lane.tool(TimelineTool::Mute).sweep_handles(true),
         Tool::Select => moving(lane, TimelineTool::Selection),
     }
     // Ctrl-drag on an empty lane boxes clips with every tool. The more
@@ -737,7 +737,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             // the row for the picker and grid when the track switches fit in the other half.
             let normal = HEADER_CONTROLS * Env::of(ui).tokens.size.control.md;
             let width = normal.min(ui.available_width() * 0.5);
-            let header = HeaderColumns::measure(ui, &infos, Some(ColumnWidth::Fixed(width)), 0.0);
+            // Keep the track menu under the start of the name, away from Arm and Mute.
+            let header = HeaderColumns::measure(ui, &infos, Some(ColumnWidth::Fixed(width)), 0.0).first_action_at_start();
             built_apart(|| Stack::new().sizing(Sizing::Fill)).show(ui, |ui, _| {
                 // On a very narrow tile the lock column can leave less than a control
                 // width for the picker. Give it the gap so a click still reaches the row.
@@ -905,7 +906,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                 .filter_map(|row| {
                                     let lane = row.cells.iter().find(|(column, _)| *column == LANE)?.1;
                                     let kind = infos.iter().find(|track| track.id == row.key).map_or(TrackKind::Audio, |track| track.kind);
-                                    Some(TimelineRow::new(row.key, kind, row.rect, row.rect.intersect(area), lane.left()))
+                                    Some(TimelineRow::new(row.key, kind, row.rect, row.visible_rect, lane.left()))
                                 })
                                 .collect();
                             overlay.panes(area, shown.first().map_or(area.left() + header.extent(), |row| row.lane_left));
@@ -940,7 +941,9 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let grid = stack_out.as_ref().and_then(|out| {
         let row = out.shown.first()?;
         let lane = row.cells.iter().find(|(column, _)| *column == LANE)?.1;
-        Some(out.response.rect.with_min_x(lane.left()).with_max_x(lane.right().min(out.response.rect.right())))
+        // Pointer shortcuts and cursor reveal use the lanes that can actually be reached.
+        // A docked bar only takes space when the collection has enough rows to scroll.
+        Some(out.response.rect.with_min_x(lane.left().max(row.visible_rect.left())).with_max_x(lane.right().min(row.visible_rect.right())))
     });
     let hovered = stack_out.as_ref().and_then(|out| out.hovered).filter(|key| TrackGroup::find(&groups, *key).is_none()).map(|track| track.0 as usize);
     let stack_response = stack_out.as_ref().map(|out| out.response.clone());
@@ -1025,11 +1028,9 @@ fn reveal_cell(list: &mut View, ui: &Ui, grid: Rect, divisions: &dyn TimeDivisio
     if !grid.is_positive() {
         return;
     }
-    // Cell layout extends under the docked scrollbar. Leave the bar clear.
     let env = Env::of(ui);
-    let bar = StyleCx::of_env(ui.ctx(), &env).scroll_bar_of(ScrollBarKind::Docked);
     let (tick, track) = list.cursor;
-    let span = list.view.time_at((grid.width() - bar.thickness).max(0.0), 0.0) - list.view.start;
+    let span = list.view.time_at(grid.width(), 0.0) - list.view.start;
     let end = tick + divisions.cell_at(tick).duration;
     list.view.start = list.view.start.max(end - span).min(tick).max(Tick::ZERO);
     let sizes = TrackSizes::of(&env.tokens);
@@ -1841,6 +1842,25 @@ mod tests {
     }
 
     #[test]
+    fn hovering_the_track_scrollbar_does_not_claim_the_lanes_quantize_shortcut() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("playlist.addClip", json!({"track": 0, "start": 22}));
+        rig.run("playlist.snap", json!({"snap": "step"}));
+        rig.h.state_mut().playlist.selected = vec![0];
+        rig.send("ui.focus", json!({"id": "transport.play"}));
+        let tracks = rig.rect("playlist.tracks");
+        let y = rig.rect("playlist.track0.name").center().y;
+        let shortcut_at = |rig: &mut Rig, x| {
+            rig.send("ui.move", json!({"x": x, "y": y}));
+            rig.send("ui.key", json!({"key": "Q", "shift": true}));
+            rig.app().session.project.clips[0].start
+        };
+        assert_eq!(shortcut_at(&mut rig, tracks.right() - 1.0), 22);
+        let lane = rig.rect("playlist.grid").center().x;
+        assert_eq!(shortcut_at(&mut rig, lane), 24);
+    }
+
+    #[test]
     fn quantize_and_the_grid_commands_take_a_key_from_each_other() {
         use egui::Key;
         let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
@@ -2096,6 +2116,24 @@ mod tests {
         let name = on_screen(&rig, "playlist.track0.name").center();
         rig.pick(name, "playlist.track0.menu", "mixer.none");
         assert_eq!(insert(&rig), None);
+    }
+
+    #[test]
+    fn the_track_menu_stays_at_the_start_of_the_name_when_a_lock_appears() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        let button = "playlist.track0.more";
+        let more = on_screen(&rig, button);
+        let name = on_screen(&rig, "playlist.track0.name");
+        let arm = on_screen(&rig, "playlist.track0.arm");
+        assert!(more.left() >= name.left() && more.left() - name.left() < more.width());
+        assert!(more.right() + more.width() < arm.left());
+        rig.run("playlist.track", json!({"track": 0, "locked": true}));
+        rig.frames(3);
+        assert_eq!(on_screen(&rig, button), more);
+        let armed = rig.app().session.view.arrange.armed;
+        rig.click_at(more.center(), json!({}));
+        assert!(rig.has("playlist.track0.menu.rename"));
+        assert_eq!(rig.app().session.view.arrange.armed, armed);
     }
 
     #[test]

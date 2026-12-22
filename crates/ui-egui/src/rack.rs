@@ -27,7 +27,7 @@ use craft::ui::primitives::{ContentPainterCx, HAlign, PaintShape};
 use craft::ui::runtime::drag::{self, DragPreview, DropMark, DropTarget, DropZone};
 use craft::ui::runtime::env::{Env, WheelScope, with_env};
 use craft::ui::runtime::measure;
-use craft::ui::style::{DataColor, RuleKind, StyleCx, TypeRole};
+use craft::ui::style::{DataColor, GlyphRole, RuleKind, StyleCx, TypeRole};
 use craft::ui::text::{NumberFace, NumberField};
 use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize};
 use egui::{CornerRadius, PointerButton, Pos2, Rect, Response, Ui, pos2, vec2};
@@ -871,19 +871,27 @@ fn row(
                 .show(ui);
 
             let on = view.selected.contains(&i);
-            let select = IconButton::new(IconId::new(if on { "check" } else { "square" }))
+            // Keep the full square target beside the steps. The narrow light thickens when
+            // selected, and high contrast retains the larger square and check marks.
+            let mark = if !standard {
+                IconId::new(if on { "check" } else { "square" })
+            } else if on {
+                Icon::ChannelSelected.id()
+            } else {
+                Icon::ChannelSelector.id()
+            };
+            let select = IconButton::new(mark)
                 .label("Selected")
                 .selected(on)
                 .automation_key(id("select"))
                 .tooltip("Channel selector: click to select, Ctrl+click to add or take away, Shift+click up to here, right-click for all");
-            // Leave the broad accent fills to the steps. The selector changes shape as well as ink.
             let select = if standard {
                 with_env(
                     ui,
                     |overrides| {
-                        overrides.values.set(ActiveLook::Ink);
+                        overrides.values.set(ActiveLook::Indicator);
                     },
-                    |ui| select.show(ui),
+                    |ui| select.glyphs(GlyphRole::ToolRail).show(ui),
                 )
             } else {
                 select.show(ui)

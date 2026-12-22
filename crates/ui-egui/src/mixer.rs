@@ -740,7 +740,7 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) -> [Option<egui::Id>; 3
         let fader = Fader::new("Volume", Bind::given(gain_db(volume)), FLOOR_DB..=top_db())
             .automation_key(id("volume"))
             // Clicking the rail to focus a strip must never jump its level.
-            .track_press(TrackPress::DragOnly)
+            .track_press(TrackPress::DesktopDragOnly)
             // Shift extends a strip selection. Holding it must not accelerate a level change.
             .pointer_modifiers(DragModifiers::new(Some(DragModifier::Alt), None))
             // The printed dB scale is a guide. Snapping would swallow fine movements near unity.
@@ -2202,6 +2202,27 @@ mod tests {
             assert!(control.left() >= effects.left() && control.right() <= effects.right(), "{key} at {control:?} outside the column {effects:?}");
         }
         assert!(rig.rect("mixer.1.select").right() <= effects.left(), "the first insert fits beside the effects");
+    }
+
+    #[test]
+    fn a_quick_fader_click_can_drift_without_changing_gain_or_history() {
+        for layout in ["compact", "wide", "large"] {
+            let mut h = rig();
+            h.set_size(egui::vec2(1600.0, 900.0));
+            h.run("mixer.layout", json!({"layout": layout}));
+            let gain = |h: &Rig| h.app().session.project.mixer[1].volume;
+            let before = gain(&h);
+            let history = h.app().session.history();
+            let cap = h.rect("mixer.1.volume.thumb").center();
+            h.send("ui.drag", json!({"from": [cap.x, cap.y], "to": [cap.x, cap.y + 6.0], "steps": 1}));
+            assert_eq!(gain(&h), before, "{layout}: click drift");
+            assert_eq!(h.app().session.history(), history, "{layout}: no phantom edit");
+            h.frames(30);
+            h.send("ui.drag", json!({"from": [cap.x, cap.y], "to": [cap.x, cap.y + 8.0], "steps": 1}));
+            assert!(gain(&h) < before, "{layout}: a deliberate pull lowers the gain");
+            h.run("edit.undo", json!({}));
+            assert_eq!(gain(&h), before);
+        }
     }
 
     #[test]

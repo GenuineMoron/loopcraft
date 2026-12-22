@@ -106,7 +106,8 @@ fn cell(ui: &mut Ui, session: &Session, tweaked: Option<&str>, n: usize, control
         None => format!("{}: linked to nothing. Tweak a parameter, then right-click this and link it", control.name),
     };
     // A key goes a choice at a time on a parameter of choices: a choice is the step.
-    let step = steps(session, control).map_or(SMOOTH_STEP, |intervals| 1.0 / intervals.max(1) as f64);
+    let choices = steps(session, control);
+    let step = choices.map_or(SMOOTH_STEP, |intervals| 1.0 / intervals.max(1) as f64);
     let mut asked = Asked::default();
     let _ = Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         asked = Asked::default();
@@ -131,6 +132,7 @@ fn cell(ui: &mut Ui, session: &Session, tweaked: Option<&str>, n: usize, control
                     .label(control.name.clone())
                     .range(0.0..=1.0)
                     .step(step)
+                    .shift_fine_arrows(choices.is_none())
                     .drag(DialDrag::Relative)
                     .sweep(135.0)
                     .fill(DialFill::FromStart)
@@ -142,11 +144,13 @@ fn cell(ui: &mut Ui, session: &Session, tweaked: Option<&str>, n: usize, control
                 out.response
             }
             ControlKind::Slider => {
-                let out = Slider::new(Bind::given(at), 0.0..=1.0)
+                let slider = Slider::new(Bind::given(at), 0.0..=1.0);
+                // Fine key turns on a smooth control can land between the pointer's stops.
+                let slider = if choices.is_some() { slider.step(step) } else { slider.pointer_model_step(step).shift_fine_arrows(true) };
+                let out = slider
                     .label(control.name.clone())
                     .axis(Axis::Y)
                     .thumb(SliderThumb::Cap)
-                    .step(step)
                     .value_text(percent)
                     .automation_key(key.clone())
                     .tooltip(hint.clone())
@@ -299,6 +303,28 @@ mod tests {
         secondary(&mut rig, "surface.0");
         rig.click("surface.0.menu.remove");
         assert_eq!(rig.app().session.project.surface.len(), 2);
+    }
+
+    #[test]
+    fn smooth_surface_knobs_and_sliders_take_fine_shift_and_large_command_steps() {
+        for kind in ["knob", "slider"] {
+            let mut rig = rig();
+            rig.run("channel.set", json!({"channel": 0, "volume": 0.5}));
+            rig.run("surface.add", json!({"kind": kind, "target": {"type": "channel-volume", "channel": 1}}));
+            rig.send("ui.focus", json!({"id": "surface.0"}));
+            let volume = |rig: &Rig| rig.app().session.project.channels[0].volume;
+            let start = volume(&rig);
+            rig.key("ArrowUp");
+            let plain = volume(&rig);
+            rig.send("ui.key", json!({"key": "ArrowUp", "shift": true}));
+            let fine = volume(&rig);
+            rig.send("ui.key", json!({"key": "ArrowUp", "ctrl": true}));
+            let large = volume(&rig);
+            assert!(fine > plain && fine - plain < plain - start && large - fine > plain - start, "{kind}");
+            assert_eq!(rig.focused().as_deref(), Some("surface.0"));
+            rig.run("edit.undo", json!({}));
+            assert_eq!(volume(&rig), fine, "one undo returns to the fine adjustment on the {kind}");
+        }
     }
 
     /// Guards the keys on a parameter of choices going a choice a press (a knob up two from Kick, a

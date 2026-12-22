@@ -30,7 +30,8 @@ use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, ButtonFrame, FILLED, IconButton, SwitchTones};
 use craft::ui::contract::{
-    Bind, Gap, LeastWidth, MemoProps, MemoView, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing, ThemeScope, TooltipSpec, WrapWidth,
+    Bind, Gap, LeastHeight, LeastWidth, MemoProps, MemoView, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing, ThemeScope, TooltipSpec,
+    WrapWidth,
 };
 use craft::ui::display::{Divider, Elide, Shade, Text};
 use craft::ui::layout::RowUnitCount;
@@ -121,8 +122,18 @@ fn rows(app: &mut LoopcraftApp, ui: &mut Ui) {
     // The compact clock fits within the transport keys. Give both lines their outer
     // inset so the first row clears the title edge and the second clears the panels.
     let edges = if ui.available_width() < COMPACT_DESK.points(&Env::of(ui).tokens) { PadEdges::Inline } else { PadEdges::All };
-    built_apart(|| Bar::new("Desk", BarKind::Tool).rows(two).pad_edges(edges).tab_stops()).show(ui, |ui, _| {
-        built_apart(|| Row::new().fill_width().roving(Roving::new(NavShape::Flat))).show(ui, |ui, _| row_one(app, ui));
+    built_apart(|| {
+        let bar = Bar::new("Desk", BarKind::Tool).rows(two).pad_edges(edges).tab_stops();
+        if edges == PadEdges::All { bar.pad(Pad::Chip) } else { bar }
+    })
+    .show(ui, |ui, _| {
+        // The reduced vertical inset leaves the rows at their original height.
+        // Keep their horizontal inset unchanged without shrinking the hit targets.
+        let line = || {
+            let row = Row::new().fill_width();
+            if edges == PadEdges::All { row.pad(Pad::Tight).pad_edges(PadEdges::Inline) } else { row }
+        };
+        built_apart(|| line().roving(Roving::new(NavShape::Flat))).show(ui, |ui, _| row_one(app, ui));
         // Count the window keys at their own width before the lower-ranked groups leave.
         // Otherwise the keys keep the narrow space left beside the seek slider after it goes.
         with_env(
@@ -131,7 +142,7 @@ fn rows(app: &mut LoopcraftApp, ui: &mut Ui) {
                 overrides.values.set(RowUnitCount::Asked);
             },
             |ui| {
-                built_apart(|| Row::new().fill_width()).show(ui, |ui, _| row_two(app, ui));
+                built_apart(line).show(ui, |ui, _| row_two(app, ui));
             },
         );
     });
@@ -168,7 +179,9 @@ fn group(ui: &mut Ui, id: &str, rank: Option<u8>, body: impl FnMut(&mut Ui)) {
     };
     // Keep the same space between groups when each key has a face of its own.
     let row = match id {
-        "monitor" => row.surface(SurfaceKind::Background),
+        // Keep the readouts in the measured row. A second row inside its ranked group
+        // clips live changes to the memory label in the native options bar.
+        "monitor" => row.framed_surface(SurfaceKind::Background).gap(Gap::Tight),
         "patterns" | "volume" => row.gap(Gap::Tight),
         "metronome" | "history" | "actions" | "modes" | "windows" => {
             let row = row.pad(Pad::Tight).gap(Gap::Tight);
@@ -271,6 +284,7 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
     // ranked monitor loses its width in the options bar used with native frames.
     let graph = !app.load_meter.details;
     group(ui, "monitor", Some(1), |ui| monitor(app, ui));
+    group(ui, "monitor", Some(1), |ui| load_well(app, ui));
     if graph {
         group(ui, "monitor", Some(0), |ui| {
             let history = LoadHistory::new("Load", app.load_meter.readings()).warn_above(WARN).automation_key("monitor.graph").tooltip(MONITOR_HINT).show(ui);
@@ -350,22 +364,29 @@ fn project_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     } else {
         PROJECT_WELL
     };
-    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(width)).surface(SurfaceKind::Background).pad(Pad::Tight)).show(ui, |ui, _| {
+    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(width)).gap(Gap::None).framed_surface(SurfaceKind::Canvas)).show(ui, |ui, _| {
+        // Centre the display itself when other controls are taller than its two lines.
+        Stack::new().fill().show(ui, |_, _| {});
         let inputs = ProjectWell { file, dirty: app.session.dirty, title: &app.session.project.title };
         MemoView::new("desk.project", inputs, project_labels).shown_out_of_view().show(ui);
+        Stack::new().fill().show(ui, |_, _| {});
     });
 }
 
 fn project_labels(project: &mut ProjectWell<'_>, ui: &mut Ui) {
-    built_apart(|| Row::new().fill().center_line()).show(ui, |ui, _| {
-        built_apart(|| Stack::new().sizing(Sizing::FillWidth).gap(Gap::None)).show(ui, |ui, _| {
-            let dirty = if project.dirty { " •" } else { "" };
-            let title = if project.title.is_empty() { "New project" } else { project.title };
-            Text::new(format!("[{}]{dirty}", project.file)).shade(Shade::Faint).elide(Elide::End).automation_key("project.file").show(ui);
-            Text::new(title.to_owned()).role(TypeRole::Title).elide(Elide::End).automation_key("project.title").show(ui);
-        });
-        command_icon(Icon::Settings, "options.project").show(ui);
-    });
+    let height = Env::of(ui).tokens.size.bar.options;
+    built_apart(|| Row::new().fill_width().least_height(LeastHeight::Points(height)).pad(Pad::Chip).pad_edges(PadEdges::Inline).center_line()).show(
+        ui,
+        |ui, _| {
+            built_apart(|| Stack::new().sizing(Sizing::FillWidth).gap(Gap::None)).show(ui, |ui, _| {
+                let dirty = if project.dirty { " •" } else { "" };
+                let title = if project.title.is_empty() { "New project" } else { project.title };
+                Text::new(format!("[{}]{dirty}", project.file)).shade(Shade::Faint).elide(Elide::End).automation_key("project.file").show(ui);
+                Text::new(title.to_owned()).role(TypeRole::Title).elide(Elide::End).automation_key("project.title").show(ui);
+            });
+            command_icon(Icon::Settings, "options.project").show(ui);
+        },
+    );
 }
 
 /// The transport capsule: the pattern/song switch, Play, Stop, and Record in its own slot. The
@@ -525,7 +546,7 @@ fn position(app: &mut LoopcraftApp, ui: &mut Ui) {
 /// The hint of the engine's load well: its read-out, bar and graph.
 const MONITOR_HINT: &str = "Engine load: the share of its time the audio thread takes and its last 15 seconds, the memory the app holds, the dropouts heard. Click for the voices and the frame rate";
 
-/// The output monitor: the scope trace, the master's peak lanes, and the engine's load well.
+/// The output monitor’s scope trace and the master’s peak lanes.
 fn monitor(app: &mut LoopcraftApp, ui: &mut Ui) {
     let scope = &app.heard.scope;
     let last = scope.len().saturating_sub(1);
@@ -564,11 +585,10 @@ fn monitor(app: &mut LoopcraftApp, ui: &mut Ui) {
         peak_lanes(ui, left, right);
         Stack::new().fill().show(ui, |_, _| {});
     });
-    load_well(app, ui);
 }
 
 fn peak_lanes(ui: &mut Ui, left: f32, right: f32) {
-    built_apart(|| Stack::new().fill_width().surface(SurfaceKind::Background).pad(Pad::Tight).gap(Gap::Tight)).show(ui, |ui, _| {
+    built_apart(|| Stack::new().fill_width().framed_surface(SurfaceKind::Background).pad(Pad::Tight).gap(Gap::Tight)).show(ui, |ui, _| {
         for (name, key, level) in [("Left", "monitor.peak.left", left), ("Right", "monitor.peak.right", right)] {
             let db = 20.0 * level.max(1e-6).log10();
             // The desk signals an overload across the whole lane. The first fraction above
@@ -613,8 +633,6 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     let details = app.load_meter.details;
     let summary = format!("Load {:.0}%, memory {memory}, dropouts {dropouts}, voices {voices}, {rate} Hz, {fps} fps", used * 100.0);
     let reading = if details { format!("{voices} voices, {rate} Hz, {fps} fps") } else { format!("{:.0}%", used * 100.0) };
-    // Lay out the readouts directly in the ranked monitor group so the options bar
-    // includes their widths when it measures the first row.
     // The monitor was one control in production, with one hint: its bar and graph tell it too.
     let bar = LevelMeter::new("Load", used)
         .range(0.0..=1.0)
@@ -625,7 +643,7 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
         .show(ui);
 
     let mut toggled = load_readout_clicked(ui, &bar);
-    toggled |= Button::new(reading).description(summary).tooltip(MONITOR_HINT).automation_key("monitor.load").show(ui).clicked();
+    toggled |= Button::new(reading).variant(Variant::GHOST).description(summary).tooltip(MONITOR_HINT).automation_key("monitor.load").show(ui).clicked();
     if !details {
         // Keep the unit on the same line as its value when the first row gives up space.
         let reading = Text::new(memory.clone()).sample(memory).shade(Shade::Faint).tooltip(MONITOR_HINT).automation_key("monitor.memory").show(ui);
@@ -930,6 +948,29 @@ fn pattern_selector(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.exec("pattern.select", json!({"delta": 1}));
     }
     command_icon(Icon::Plus, "pattern.add").show(ui);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn desk_readouts_have_distinct_wells_around_their_own_controls() {
+    fn surrounds(shape: &egui::Shape, content: &[egui::Pos2], beside: egui::Pos2) -> bool {
+        match shape {
+            egui::Shape::Vec(parts) => parts.iter().any(|part| surrounds(part, content, beside)),
+            egui::Shape::Rect(frame) => {
+                frame.stroke.width > 0.0 && frame.corner_radius.nw > 0 && !frame.rect.contains(beside) && content.iter().all(|at| frame.rect.contains(*at))
+            }
+            _ => false,
+        }
+    }
+
+    let rig = crate::rig::Rig::sized(loopcraft_engine::Session::default(), 1.0 / 60.0, egui::vec2(1600.0, 900.0), 1.0, |app| app);
+    for (members, beside) in
+        [(["project.file", "project.title", "options.project"], "menu.file"), (["monitor.load.bar", "monitor.load", "monitor.memory"], "monitor.peak.left")]
+    {
+        let content = members.map(|key| rig.rect(key).center());
+        let outside = rig.rect(beside).center();
+        assert!(rig.h.output().shapes.iter().any(|paint| surrounds(&paint.shape, &content, outside)), "well missing around {members:?}");
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
