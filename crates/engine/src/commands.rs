@@ -1185,7 +1185,7 @@ fn pattern_insert(s: &mut Session, p: &Value) -> Result<Value> {
     project.patterns.insert(i, Pattern { name: format!("Pattern {}", project.patterns.len() + 1), ..Pattern::default() });
     let shift = |old: usize| if old >= i { old + 1 } else { old };
     remap_clips(project, shift);
-    crate::midiio::follow_patterns(s, |old| Some(shift(old)));
+    crate::patterns::follow_patterns(s, |old| Some(shift(old)));
     s.pattern = i;
     Ok(json!({"pattern": i}))
 }
@@ -1206,7 +1206,7 @@ fn pattern_move(s: &mut Session, p: &Value, up: bool) -> Result<Value> {
         }
     };
     remap_clips(project, swap);
-    crate::midiio::follow_patterns(s, |old| Some(swap(old)));
+    crate::patterns::follow_patterns(s, |old| Some(swap(old)));
     s.pattern = j;
     Ok(json!({"pattern": j}))
 }

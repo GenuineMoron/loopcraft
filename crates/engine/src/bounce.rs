@@ -108,22 +108,17 @@ fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result
     if !(p.is_object() || p.is_null()) {
         return Err(Error::BadParam("the parameters must be an object".into()));
     }
-    let mut pattern = index(p, "pattern", s.pattern)?;
-    // A job's audio is placed for the pattern it rendered, wherever the list has moved it since;
-    // `None` when that pattern is gone or was changed.
+    let pattern = index(p, "pattern", s.pattern)?;
+    // A replacement job follows its pattern's index (null if lost). The snapshot checks for edits.
     let rendered: Option<Pattern> = match p.get("rendered").filter(|_| p.get("job").is_some()) {
         Some(was) => Some(serde_json::from_value(was.clone()).map_err(|e| Error::BadParam(format!("'rendered': {e}")))?),
         None => None,
     };
-    let target = match &rendered {
-        Some(was) if s.project.patterns.get(pattern) != Some(was) => s.project.patterns.iter().position(|now| now == was),
-        _ => Some(pattern),
-    };
+    let target_changed = rendered.as_ref().is_some_and(|was| p["pattern"].is_null() || s.project.patterns.get(pattern) != Some(was));
     let name = match &rendered {
         Some(was) => was.name.clone(),
         None => s.project.patterns.get(pattern).ok_or_else(|| missing("pattern", pattern))?.name.clone(),
     };
-    pattern = target.unwrap_or(pattern);
     // (Placing a job's audio is no new choice: the user may have made another meanwhile.)
     if let Some(on) = flag(p, "master_fx").filter(|_| p.get("job").is_none()) {
         s.view.composer.bypass_master = !on;
@@ -149,7 +144,7 @@ fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result
     if audio.peak() < 1e-5 {
         return Err(Error::BadParam(format!("pattern '{name}' is silent: there is nothing to render")));
     }
-    if replace && target.is_none() {
+    if replace && target_changed {
         let path = s.keep_wav(&audio, |n| format!("{} {n}.wav", safe_name(&name)))?;
         let warning = format!("The pattern changed while it was rendered: the playlist is left as it is, and the audio is kept in {path}");
         return Ok(json!({"path": path, "replaced": 0, "warning": warning}));

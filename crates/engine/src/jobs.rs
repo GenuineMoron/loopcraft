@@ -377,6 +377,15 @@ pub struct Jobs {
 }
 
 impl Jobs {
+    /// Keep pending replacements on the same patterns as their playlist clips.
+    pub(crate) fn follow_patterns(&mut self, now: &impl Fn(usize) -> Option<usize>) {
+        for job in &mut self.running {
+            if let Some(("pattern.renderAndReplace", params)) = &mut job.then {
+                params["pattern"] = json!(crate::commands::whole(&params["pattern"]).and_then(now));
+            }
+        }
+    }
+
     /// Whether a job is running.
     pub fn busy(&self) -> bool {
         !self.running.is_empty()

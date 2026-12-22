@@ -25,6 +25,12 @@ pub const COMMANDS: &[Command] = &[
     cmd("pattern.removeUnused", "Delete unused", "Patterns/Delete unused", "", "", remove_unused),
 ];
 
+/// Apply the playlist's pattern index map to operations that will use those indexes later.
+pub(crate) fn follow_patterns(s: &mut Session, now: impl Fn(usize) -> Option<usize>) {
+    s.jobs.follow_patterns(&now);
+    crate::midiio::follow_patterns(s, now);
+}
+
 /// Puts the patterns in `order`, each named by the place it has now. One that is left out is
 /// deleted, and its playlist clips with it; the clips of the others and the selection follow
 /// their patterns to where they land. A project always has a pattern: with none kept, an empty one.
@@ -52,7 +58,7 @@ pub(crate) fn relist(s: &mut Session, order: &[usize]) {
     }
     // A selected pattern that went leaves the one that took its place selected.
     s.pattern = now(selected).unwrap_or(selected).min(s.project.patterns.len().saturating_sub(1));
-    crate::midiio::follow_patterns(s, now);
+    follow_patterns(s, now);
 }
 
 /// The addressed pattern's place, which must exist.

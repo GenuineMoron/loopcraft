@@ -236,9 +236,10 @@ fn a_pattern_renders_with_or_without_the_master_effects() {
     for start in [0, 768] {
         s.execute("playlist.addClip", &json!({"start": start})).unwrap();
     }
-    // Another pattern after them, which no render of the first may touch.
-    s.execute("pattern.add", &json!({})).unwrap();
-    s.execute("channel.step", &json!({"channel": 0, "pattern": 1, "step": 4})).unwrap();
+    // Even an identical clone owns different clips.
+    s.execute("pattern.clone", &json!({})).unwrap();
+    s.execute("pattern.set", &json!({"name": s.project.patterns[0].name})).unwrap();
+    assert_eq!(s.project.patterns[0], s.project.patterns[1]);
     s.execute("playlist.addClip", &json!({"start": 1536, "pattern": 1})).unwrap();
     s.pattern = 0;
     let (before, steps) = (s.project.clone(), s.history().0.len());
@@ -273,9 +274,11 @@ fn a_pattern_renders_with_or_without_the_master_effects() {
         // In the background, with the pattern moved below the other, the other selected and the
         // other choice made before it ends: the same audio to the byte, in place of the pattern
         // it began with, and the latest choice kept.
+        let mut moved = before.clone();
         let (_, done) = background(&mut s, "pattern.renderAndReplace", &params, |s, round| {
             if round == 0 {
                 s.execute("pattern.moveDown", &json!({"pattern": 0})).unwrap();
+                moved = s.project.clone();
                 s.pattern = 0;
                 s.view.composer.bypass_master = master_fx;
             }
@@ -288,6 +291,7 @@ fn a_pattern_renders_with_or_without_the_master_effects() {
         assert_eq!(placed, [(0, audio.clone()), (768, audio), (1536, ClipSource::Pattern { index: 0 })]);
         assert_eq!(s.view.composer.bypass_master, master_fx, "the choice made while it rendered");
         s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.project, moved, "one undo restores the original clips in the moved order");
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(*s.project, *before);
         s.pattern = 0;
@@ -312,6 +316,19 @@ fn a_pattern_renders_with_or_without_the_master_effects() {
     let done = done.unwrap();
     assert!(done["replaced"] == 0 && done["warning"].is_string() && std::path::Path::new(done["path"].as_str().unwrap()).exists(), "{done}");
     assert!(s.project.clips == start.clips && s.history().0.len() == steps + 1, "only the step was added");
+
+    // Deleting the original leaves its identical clone at the saved index.
+    s.execute("edit.undo", &json!({})).unwrap();
+    let mut remaining = start.clone();
+    let (_, done) = background(&mut s, "pattern.renderAndReplace", &json!({"pattern": 0, "sample_rate": 8000}), |s, round| {
+        if round == 0 {
+            s.execute("pattern.remove", &json!({"pattern": 0})).unwrap();
+            remaining = s.project.clone();
+        }
+    });
+    let done = done.unwrap();
+    assert!(done["replaced"] == 0 && done["warning"].is_string() && std::path::Path::new(done["path"].as_str().unwrap()).is_file());
+    assert_eq!(s.project, remaining);
 
     // Parameters that are no object are turned away, the project untouched.
     let start = s.project.clone();

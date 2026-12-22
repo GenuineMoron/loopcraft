@@ -646,6 +646,7 @@ impl Session {
         self.dirty = true;
         midiio::forget_places(self);
         self.live.follow_patterns(&|_| None);
+        self.jobs.follow_patterns(&|_| None);
         true
     }
 
