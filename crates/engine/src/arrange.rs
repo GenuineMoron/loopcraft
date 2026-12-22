@@ -821,16 +821,17 @@ fn in_sight_of(s: &Session, visible: bool, track: usize) -> Result<()> {
 }
 
 /// Moves a group of clips in time and across tracks. The group keeps its shape: it stops as a
-/// whole at the start of the song and at the first and last track.
+/// whole at the start and the end of the song and at the first and last track.
 fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let list = clip_list(s, p)?;
     let delta = |key: &str| crate::commands::delta(p, key);
     let last = i64::try_from(s.project.tracks.len().saturating_sub(1)).unwrap_or(i64::MAX);
     let track = |c: &Clip| i64::try_from(c.track).unwrap_or(i64::MAX);
     let chosen = || list.iter().filter_map(|i| s.project.clips.get(*i));
-    let first_start = chosen().map(|c| i64::from(c.start)).min().unwrap_or(0);
+    let (first_start, last_start) = (chosen().map(|c| i64::from(c.start)).min().unwrap_or(0), chosen().map(|c| i64::from(c.start)).max().unwrap_or(0));
     let (top, bottom) = (chosen().map(track).min().unwrap_or(0), chosen().map(track).max().unwrap_or(0));
-    let (dstart, dtrack) = (delta("dstart").max(-first_start), delta("dtrack").min(last.saturating_sub(bottom)).max(-top));
+    let dstart = delta("dstart").min(i64::from(MAX_TICK) - last_start).max(-first_start);
+    let dtrack = delta("dtrack").min(last.saturating_sub(bottom)).max(-top);
     // Nothing to do is not an edit (a drag held against the edge asks for this every frame).
     if dstart != 0 || dtrack != 0 {
         if dtrack != 0 {
@@ -1891,6 +1892,17 @@ mod tests {
     }
 
     #[test]
+    fn the_cursor_stops_with_clips_held_at_the_end_of_the_song() {
+        let mut s = Session::default();
+        for start in [0, 384] {
+            run(&mut s, "playlist.addClip", json!({"track": 0, "start": start, "pattern": 0}));
+        }
+        let moved = run(&mut s, "playlist.cursorLater", json!({"tick": 0, "track": 0, "clips": [0, 1], "step": MAX_TICK}));
+        assert_eq!(moved["cursor"], json!([MAX_TICK - 384, 0]));
+        assert_eq!(spans(&s), [(0, MAX_TICK - 384), (0, MAX_TICK)]);
+    }
+
+    #[test]
     fn clip_groups_move_duplicate_mute_and_go() {
         let mut s = Session::default();
         for (track, start) in [(0, 0), (1, 384), (2, 768)] {
@@ -1903,6 +1915,11 @@ mod tests {
         let moved = run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": -5000, "dtrack": -9}));
         assert_eq!((moved["dstart"].as_i64(), moved["dtrack"].as_i64()), (Some(-96), Some(-2)));
         assert_eq!(spans(&s), [(0, 0), (1, 384), (2, 768)]);
+        // And at the end of the song, reporting how far it went.
+        let moved = run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": MAX_TICK}));
+        assert_eq!(moved["dstart"].as_i64(), Some(i64::from(MAX_TICK) - 384));
+        assert_eq!(spans(&s), [(0, MAX_TICK - 384), (1, MAX_TICK), (2, 768)]);
+        run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dstart": -1e12}));
         let last = s.project.tracks.len() - 1;
         run(&mut s, "playlist.moveClips", json!({"clips": [0, 1], "dtrack": 1e12}));
         assert_eq!(spans(&s), [(last - 1, 0), (last, 384), (2, 768)]);
