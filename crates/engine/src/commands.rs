@@ -3,8 +3,8 @@
 
 use loopcraft_audio::ticks_to_secs;
 use loopcraft_project::{
-    AudioProps, AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MASTER_PITCH, MAX_TICK, Note, Pattern, Plugin,
-    PluginKind, Project, ROOT_KEY, Rgb, STEP, TEMPO_RANGE, TRACK_HEIGHT, Target, Track,
+    AudioProps, AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MASTER_PITCH, MAX_TICK, NOTE_COLORS, Note, Pattern,
+    Plugin, PluginKind, Project, ROOT_KEY, Rgb, STEP, TEMPO_RANGE, TRACK_HEIGHT, Target, Track,
 };
 use serde_json::{Value, json};
 
@@ -217,7 +217,7 @@ pub const CORE: &[Command] = &[
         "Add note",
         "",
         "",
-        "channel?, pattern?, start (ticks), key, len? (ticks), vel? (0–1), pan? (-1–1), cutoff? (-1–1), resonance? (-1–1), release? (-1–1: the instrument's release times 2^(2×release)), slide? (a slide note), porta? (a portamento note)",
+        "channel?, pattern?, start (ticks), key, len? (ticks), vel? (0–1), pan? (-1–1), cutoff? (-1–1), resonance? (-1–1), release? (-1–1: the instrument's release times 2^(2×release)), slide? (a slide note), porta? (a portamento note), color? (0–15: its colour group)",
         note_add,
     ),
     cmd(
@@ -225,7 +225,7 @@ pub const CORE: &[Command] = &[
         "Change note",
         "",
         "",
-        "channel?, pattern?, index, start?, key?, len?, vel?, pan?, cutoff?, resonance?, release?, slide?, porta?",
+        "channel?, pattern?, index, start?, key?, len?, vel?, pan?, cutoff?, resonance?, release?, slide?, porta?, color?",
         note_set,
     ),
     cmd("note.remove", "Delete note", "", "", "channel?, pattern?, index", note_remove),
@@ -898,6 +898,9 @@ pub(crate) fn apply_note(p: &Value, n: &mut Note) -> Result<()> {
     if let Some(on) = flag(p, "porta")? {
         n.porta = on;
     }
+    if let Some(v) = num(p, "color") {
+        n.color = v.clamp(0.0, f64::from(NOTE_COLORS - 1)) as u8;
+    }
     Ok(())
 }
 
@@ -1292,11 +1295,9 @@ fn file_save_new_version(s: &mut Session, _: &Value) -> Result<Value> {
 
 fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     let path = s.path.clone().ok_or_else(|| Error::BadParam("the project was never saved".into()))?;
-    let click = s.saved_metronome();
+    let routes = s.saved_input_routes();
     let out = file_open(s, &json!({"path": path}))?;
-    if let Some(click) = click {
-        s.rebind_metronome(click);
-    }
+    s.rebind_input_routes(routes);
     Ok(out)
 }
 

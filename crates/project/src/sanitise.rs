@@ -234,6 +234,10 @@ impl Report {
                     note.key = 127;
                     self.say("a note above the highest key was moved to it", 1);
                 }
+                if note.color >= crate::NOTE_COLORS {
+                    note.color = crate::NOTE_COLORS - 1;
+                    self.say("a note colour past the last was brought to it", 1);
+                }
                 self.float(&mut note.vel, (0.0, 1.0), 0.78, "a note velocity out of its range was brought into it");
                 self.float(&mut note.pan, (-1.0, 1.0), 0.0, "a pan out of its range was brought into it");
                 self.float(&mut note.fine, (-100.0, 100.0), 0.0, "a note's fine pitch out of its range was brought into it");
@@ -451,7 +455,9 @@ mod tests {
             (f32::NAN, f32::INFINITY, f32::NAN, f32::NEG_INFINITY, f32::NAN);
         p.master_pitch = f32::NAN;
         p.channels[2].plugin.params[0] = f32::NAN;
-        p.patterns[0].notes.insert(1, vec![Note { vel: f32::NAN, pan: f32::INFINITY, fine: f32::NAN, cutoff: 3.0, resonance: f32::NAN, ..Note::default() }]);
+        p.patterns[0]
+            .notes
+            .insert(1, vec![Note { vel: f32::NAN, pan: f32::INFINITY, fine: f32::NAN, cutoff: 3.0, resonance: f32::NAN, color: 200, ..Note::default() }]);
         p.mixer[1].effects.push(EffectSlot { mix: f32::NAN, ..EffectSlot::default() });
         p.automation.push(AutomationClip { target: Target::EffectMix { insert: 1, slot: 0 }, ..AutomationClip::default() });
         p.automation.push(AutomationClip { target: Target::EffectMix { insert: 1, slot: 5 }, ..AutomationClip::default() });
@@ -475,7 +481,7 @@ mod tests {
         );
         assert_eq!(p.master_pitch, 0.0);
         let note = &p.patterns[0].notes[&1][0];
-        assert_eq!((note.cutoff, note.resonance), (1.0, 0.0));
+        assert_eq!((note.cutoff, note.resonance, note.color), (1.0, 0.0, 15));
         // The clips of the automation clips that stayed follow them to their new places.
         assert_eq!(p.clips.iter().map(|c| c.source.clone()).collect::<Vec<_>>(), [ClipSource::Automation { index: 0 }, ClipSource::Automation { index: 1 }]);
         assert_eq!(p.automation[1].target, Target::Tempo);

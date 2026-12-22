@@ -89,7 +89,15 @@ go to tracks 4, 5 and 6; it is greyed out on the master or when the run would pa
 **Copy state to** (name, colour, level, pan, polarity, width and effects to another
 track; routing stays), **Reverse polarity**, **Stereo width**, **Render to audio file**, **Move left**, **Move right**,
 **Solo with its routing** (as <kbd>Alt</kbd>+click on the light), **Add track after**, **Save state…** and **Load state…** (a `.loopmix` file), **Reset**,
-**Delete track**.
+**Delete track**, **Trim unused tracks**.
+
+**Trim unused tracks** offers two choices. **Remove empty unused tracks** keeps unused tracks that
+have effects. **Remove all unused tracks** removes those too. Both choices keep the master and
+preserve the order and routing of the surviving tracks. One undo restores the removed tracks.
+
+A track is in use if a channel, the metronome or live input plays through it, a Playlist track links
+to it, or an automation clip or controller targets it. Sends from tracks that stay also keep their
+destinations, including sidechains.
 
 **Render to audio file** (<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> for the selected tracks)
 renders the song through the track's own output, after its effects and fader, with what reaches it

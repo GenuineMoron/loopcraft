@@ -61,6 +61,14 @@ pub const COMMANDS: &[Command] = &[
         remove_insert,
     ),
     cmd(
+        "mixer.trimUnused",
+        "Trim unused mixer tracks",
+        "",
+        "",
+        "with_effects? (true: tracks with effects but nothing playing into them go too; the master always stays)",
+        trim_unused,
+    ),
+    cmd(
         "mixer.duplicate",
         "Copy mixer track state",
         "",
@@ -546,6 +554,45 @@ fn remove_insert(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"inserts": order.len()}))
 }
 
+/// Deletes, as one step, every mixer track nothing plays into or names: no channel, Playlist track,
+/// metronome, automation clip or controller link, and no send (sidechain too) from a track that
+/// stays. A track with effects stays unless `with_effects`; the master always stays.
+fn trim_unused(s: &mut Session, p: &Value) -> Result<Value> {
+    let with_effects = flag(p, "with_effects")?.unwrap_or(false);
+    let project = &s.project;
+    let mut kept: Vec<bool> = project.mixer.iter().enumerate().map(|(i, ins)| i == 0 || (!with_effects && !ins.effects.is_empty())).collect();
+    let tracks = project.tracks.iter().chain(project.arrangements.iter().flat_map(|a| &a.tracks)).filter_map(|track| track.insert);
+    let prefs = s.prefs();
+    let metronome = usize::try_from(prefs.metronome_track).ok();
+    let monitor = s.monitor_input.then_some(prefs.monitor_track as usize);
+    let slots = project.mixer.iter().flat_map(|ins| &ins.effects).filter_map(|slot| slot.link.as_ref());
+    let surface = project.surface.iter().filter_map(|control| control.target.as_ref());
+    let targets = project.automation.iter().map(|a| &a.target).chain(project.controllers.iter().map(|link| &link.target)).chain(slots).chain(surface);
+    let named = targets.filter_map(|t| target_insert(&mut t.clone()).copied());
+    for i in project.channels.iter().map(|ch| ch.insert).chain(tracks).chain(metronome).chain(monitor).chain(named) {
+        if let Some(k) = kept.get_mut(i) {
+            *k = true;
+        }
+    }
+    // What a track that stays sends into stays too, however indirectly.
+    let stays = |kept: &[bool]| kept.iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| i).collect::<Vec<_>>();
+    let mut queue = stays(&kept);
+    while let Some(i) = queue.pop() {
+        for send in project.mixer.get(i).map_or(&[][..], |ins| &ins.sends) {
+            if let Some(k) = kept.get_mut(send.to).filter(|k| !**k) {
+                *k = true;
+                queue.push(send.to);
+            }
+        }
+    }
+    let order: Vec<Option<usize>> = stays(&kept).into_iter().map(Some).collect();
+    let removed = kept.len() - order.len();
+    if removed > 0 {
+        renumber(s, &order);
+    }
+    Ok(json!({"removed": removed, "inserts": order.len()}))
+}
+
 /// Gives `dst` the sound of `src`: its name, colour, level, pan and effects. `dst` keeps its own
 /// routing, mute and solo. `src` may come from a file: its numbers are brought into range. What a
 /// Peak or Envelope Controller in it drove comes along, as the place in the mixer or the channel
@@ -855,6 +902,104 @@ mod tests {
         }
         assert!(s.project.channels.iter().all(|c| c.insert == 0) && s.insert == 0);
         assert!(s.execute("mixer.removeInsert", &json!({})).is_err() && s.execute("mixer.moveInsert", &json!({"to": 1})).is_err());
+    }
+
+    /// A mixer of the master and 20 tracks; the channels play into 1 and 2, nothing else names a track.
+    fn twenty_tracks() -> Session {
+        let mut s = Session::default();
+        let project = s.edit();
+        project.mixer = (0..21).map(|i| Insert { name: format!("T{i}"), ..Default::default() }).collect();
+        for (n, ch) in project.channels.iter_mut().enumerate() {
+            ch.insert = if n == 0 { 1 } else { 2 };
+        }
+        for track in project.tracks.iter_mut().chain(project.arrangements.iter_mut().flat_map(|a| &mut a.tracks)) {
+            track.insert = None;
+        }
+        project.automation.clear();
+        project.controllers.clear();
+        s
+    }
+
+    fn names(s: &Session) -> Vec<&str> {
+        s.project.mixer.iter().map(|ins| ins.name.as_str()).collect()
+    }
+
+    #[test]
+    fn trimming_keeps_what_plays_into_a_track_and_one_undo_brings_the_rest_back() {
+        let mut s = twenty_tracks();
+        send(&mut s, 2, 7, 1.0).unwrap();
+        s.execute("mixer.addEffect", &json!({"insert": 5, "kind": "eq"})).unwrap();
+        // An empty track that sends on keeps nothing alive: it is not used itself.
+        send(&mut s, 9, 10, 1.0).unwrap();
+        let before = s.project.clone();
+        let channels = |s: &Session| s.project.channels.iter().map(|ch| s.project.mixer[ch.insert].name.clone()).collect::<Vec<_>>();
+        let played = channels(&s);
+
+        assert_eq!(s.execute("mixer.trimUnused", &json!({})).unwrap(), json!({"removed": 16, "inserts": 5}));
+        assert_eq!(names(&s), ["T0", "T1", "T2", "T5", "T7"]);
+        assert_eq!(channels(&s), played, "the channels play into the same strips");
+        assert_eq!(s.project.mixer[2].sends, [Send { to: 4, level: 1.0, sidechain: false }]);
+        assert_eq!(s.execute("mixer.trimUnused", &json!({})).unwrap()["removed"], 0, "nothing more to trim");
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.project, before, "one undo step brings all 20 tracks back with their routing");
+        assert_eq!(s.execute("mixer.trimUnused", &json!({"with_effects": true})).unwrap(), json!({"removed": 17, "inserts": 4}));
+        assert_eq!(names(&s), ["T0", "T1", "T2", "T7"]);
+        assert!(s.execute("mixer.trimUnused", &json!({"with_effects": "yes"})).is_err());
+    }
+
+    #[test]
+    fn trimming_follows_the_live_input_through_its_strip_and_undo() {
+        let mut s = twenty_tracks();
+        s.edit().mixer[7].volume = 0.5;
+        s.execute("options.set", &json!({"monitor_track": 7})).unwrap();
+        s.execute("options.monitorInput", &json!({"on": true})).unwrap();
+        let check = |s: &Session, track: usize| {
+            assert_eq!(s.prefs().monitor_track as usize, track);
+            assert_eq!(s.project.mixer[track].name, "T7");
+            s.with_renderer(|r| {
+                let ring = r.monitor_ring();
+                for _ in 0..4096 {
+                    ring.push(0.25, 0.25);
+                }
+                let mut out = [0.0; 2048];
+                r.render(&mut out);
+                assert!(out.iter().all(|sample| (*sample - 0.125).abs() < 1e-6));
+            });
+        };
+        check(&s, 7);
+        s.execute("mixer.trimUnused", &json!({"with_effects": true})).unwrap();
+        check(&s, 3);
+        assert_eq!(s.execute("mixer.trimUnused", &json!({})).unwrap()["removed"], 0);
+        s.execute("edit.undo", &json!({})).unwrap();
+        check(&s, 7);
+        s.execute("options.monitorInput", &json!({"on": false})).unwrap();
+        s.execute("mixer.trimUnused", &json!({})).unwrap();
+        assert!(!names(&s).contains(&"T7"));
+        s.execute("options.set", &json!({"monitor_track": 0})).unwrap();
+    }
+
+    #[test]
+    fn trimming_keeps_tracks_that_playlist_tracks_the_metronome_automation_and_controllers_name() {
+        use loopcraft_project::{ControllerLink, Target};
+        let mut s = twenty_tracks();
+        s.edit().tracks[0].insert = Some(3);
+        s.execute("options.set", &json!({"metronome_track": 4})).unwrap();
+        s.execute("automation.add", &json!({"target": {"type": "insert-pan", "insert": 6}, "place": true})).unwrap();
+        s.edit().controllers = vec![ControllerLink { channel: 0, cc: 7, target: Target::InsertVolume { insert: 8 } }];
+        // A Peak Controller on a used track drives track 11; track 1 keys 12's sidechain, 12 feeds 13.
+        s.execute("mixer.addEffect", &json!({"insert": 1, "kind": "peak-controller"})).unwrap();
+        s.execute("mixer.linkEffect", &json!({"insert": 1, "slot": 0, "target": {"type": "insert-volume", "insert": 11}})).unwrap();
+        s.execute("mixer.sidechain", &json!({"insert": 1, "to": 12})).unwrap();
+        send(&mut s, 12, 13, 1.0).unwrap();
+
+        assert_eq!(s.execute("mixer.trimUnused", &json!({"with_effects": true})).unwrap()["inserts"], 10);
+        assert_eq!(names(&s), ["T0", "T1", "T2", "T3", "T4", "T6", "T8", "T11", "T12", "T13"]);
+        let p = &s.project;
+        assert_eq!((p.tracks[0].insert, s.prefs().metronome_track), (Some(3), 4));
+        assert_eq!((&p.automation[0].target, &p.controllers[0].target), (&Target::InsertPan { insert: 5 }, &Target::InsertVolume { insert: 6 }));
+        assert_eq!(p.mixer[1].effects[0].link, Some(Target::InsertVolume { insert: 7 }));
+        s.execute("options.set", &json!({"metronome_track": 0})).unwrap();
     }
 
     #[test]
