@@ -818,6 +818,16 @@ pub fn global_links() -> Vec<ControllerLink> {
     with(|prefs| prefs.global_links.clone())
 }
 
+/// Saves a global link edit independently of the open session's settings. A failed write
+/// leaves the edit in memory and returns a warning alongside the result.
+pub(crate) fn edit_global_links<T>(change: impl FnOnce(&mut Vec<ControllerLink>) -> Result<T>) -> Result<(T, Value)> {
+    let mut prefs = stored();
+    let result = change(&mut prefs.global_links)?;
+    let warning = save(&prefs).err().map(|e| format!("not saved: {e}"));
+    store(Some(prefs));
+    Ok((result, json!(warning)))
+}
+
 /// Whether the toolbar shows the group `id` (View ▸ Toolbars).
 pub fn toolbar_shown(id: &str) -> bool {
     with(|prefs| !prefs.hidden_toolbars.contains(id))
@@ -919,7 +929,7 @@ pub(crate) fn new_project() -> Project {
 
 /// Applies and saves. Preferences that cannot be written (no data folder, a full disk) still
 /// apply for this run; the result says why they will not be remembered.
-pub(crate) fn commit(s: &mut Session, mut prefs: Prefs) -> Result<Value> {
+fn commit(s: &mut Session, mut prefs: Prefs) -> Result<Value> {
     // An explicit destination change binds its track and gives its saved slot. Other settings
     // must leave the saved slot alone, even if the open project's edits moved the click elsewhere.
     if s.metronome_insert.is_some_and(|(saved, _)| saved != prefs.metronome_track) {

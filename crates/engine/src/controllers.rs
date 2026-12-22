@@ -479,13 +479,17 @@ fn multilink(s: &mut Session, p: &Value) -> Result<Value> {
 /// for one ([`loopcraft_project::Project::plugin_param`]).
 fn target(s: &Session, p: &Value) -> Result<(Target, String)> {
     let target = parse_target(p)?;
+    let label = midi_target_label(s, &target)?;
+    Ok((target, label))
+}
+
+fn midi_target_label(s: &Session, target: &Target) -> Result<String> {
     if matches!(target, Target::ChannelPluginParam { .. } | Target::EffectPluginParam { .. }) {
         return Err(Error::BadParam(
             "a MIDI controller cannot drive an installed plugin's parameter: use an automation clip, or a Peak or Envelope Controller".into(),
         ));
     }
-    let label = describe(s, &target)?.0;
-    Ok((target, label))
+    Ok(describe(s, target)?.0)
 }
 
 /// The controller a command names: (MIDI channel, controller number).
@@ -517,19 +521,10 @@ fn learn(s: &mut Session, p: &Value) -> Result<Value> {
 /// Adds `link` to the project's links, or to the global ones; with it, why the global ones were
 /// not saved (null when they were, or are untouched).
 fn connect(s: &mut Session, link: ControllerLink, global: bool) -> Result<(usize, Value)> {
-    if global { globally(s, |links| relink(links, link)) } else { Ok((relink(&mut s.edit().controllers, link)?, Value::Null)) }
+    if global { crate::prefs::edit_global_links(|links| relink(links, link)) } else { Ok((relink(&mut s.edit().controllers, link)?, Value::Null)) }
 }
 
-/// Changes the global links and saves them with the preferences; with what `change` gave, why
-/// they were not saved (null when they were).
-fn globally<T>(s: &mut Session, change: impl FnOnce(&mut Vec<ControllerLink>) -> Result<T>) -> Result<(T, Value)> {
-    let mut prefs = s.prefs();
-    let done = change(&mut prefs.global_links)?;
-    let out = crate::prefs::commit(s, prefs)?;
-    Ok((done, out["warning"].clone()))
-}
-
-/// `out`, with the warning `globally` gave when there is one.
+/// `out`, with the warning the preference save gave when there is one.
 fn warned(mut out: Value, warning: Value) -> Value {
     if !warning.is_null() {
         out["warning"] = warning;
@@ -566,7 +561,7 @@ fn link(s: &mut Session, p: &Value) -> Result<Value> {
 fn unlink(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need_index(p, "link")?;
     if flag(p, "global")? == Some(true) {
-        let (_, warning) = globally(s, |links| take(links, i))?;
+        let (_, warning) = crate::prefs::edit_global_links(|links| take(links, i))?;
         return Ok(warned(Value::Null, warning));
     }
     take(&mut s.edit().controllers, i)?;
@@ -580,14 +575,15 @@ fn regroup(s: &mut Session, p: &Value) -> Result<Value> {
     let global = flag(p, "global")?.ok_or_else(|| Error::BadParam("'global' (true or false: the list the link goes to) is required".into()))?;
     if global {
         let link = s.project.controllers.get(i).cloned().ok_or_else(|| missing("controller link", i))?;
-        let (at, warning) = globally(s, |links| relink(links, link))?;
+        midi_target_label(s, &link.target)?;
+        let (at, warning) = crate::prefs::edit_global_links(|links| relink(links, link))?;
         take(&mut s.edit().controllers, i)?;
         return Ok(warned(json!({"link": at, "global": true}), warning));
     }
     let link = crate::prefs::with(|prefs| prefs.global_links.get(i).cloned()).ok_or_else(|| missing("global controller link", i))?;
     describe(s, &link.target)?;
     let at = relink(&mut s.edit().controllers, link)?;
-    let (_, warning) = globally(s, |links| take(links, i))?;
+    let (_, warning) = crate::prefs::edit_global_links(|links| take(links, i))?;
     Ok(warned(json!({"link": at, "global": false}), warning))
 }
 
@@ -596,16 +592,14 @@ fn input(s: &mut Session, p: &Value) -> Result<Value> {
     if !s.controllers.switches.midi_remote {
         return Ok(json!({"ignored": true}));
     }
-    if let Some((link, global)) = s.controllers.learn(&s.project, (channel, cc)) {
-        connect(s, link, global)?;
-    }
+    let warning = if let Some((link, global)) = s.controllers.learn(&s.project, (channel, cc)) { connect(s, link, global)?.1 } else { Value::Null };
     let Some(target) = linked(&s.project, (channel, cc)) else {
-        return Ok(json!({"linked": false}));
+        return Ok(warned(json!({"linked": false}), warning));
     };
     s.edit().apply_automation(&target, value);
     // Not an undo step (see the module notes) unless automation records it, but still a change worth saving.
     s.dirty = true;
-    Ok(json!({"linked": true, "target": target}))
+    Ok(warned(json!({"linked": true, "target": target}), warning))
 }
 
 #[cfg(test)]
@@ -862,6 +856,56 @@ mod tests {
         assert!(s.execute("controller.unlink", &json!({"link": 1, "global": true})).is_err());
         run(&mut s, "controller.unlink", json!({"link": 0, "global": true}));
         assert!(crate::prefs::global_links().is_empty());
+    }
+
+    #[test]
+    fn editing_global_links_from_a_fresh_session_preserves_saved_settings() {
+        let mut first = Session::default();
+        run(&mut first, "options.set", json!({"midi_remote": true, "theme": "light", "metronome": true}));
+        let mut expected = crate::prefs::stored();
+        let mut fresh = Session::default();
+        assert!(expected.controllers.midi_remote && !fresh.controllers.switches.midi_remote);
+        let master = Target::InsertVolume { insert: 0 };
+        run(&mut fresh, "controller.link", json!({"global": true, "target": master, "cc": 20}));
+        expected.global_links.push(ControllerLink { channel: 0, cc: 20, target: master });
+        crate::prefs::reload();
+        assert_eq!(crate::prefs::stored(), expected);
+        assert!(!fresh.controllers.switches.midi_remote);
+        run(&mut fresh, "controller.unlink", json!({"global": true, "link": 0}));
+        expected.global_links.clear();
+        crate::prefs::reload();
+        assert_eq!(crate::prefs::stored(), expected);
+    }
+
+    #[test]
+    fn learning_a_global_link_reports_save_failure_and_keeps_the_link() {
+        let mut s = Session::default();
+        let path = crate::autosave::data_dir().unwrap().join("prefs.json");
+        std::fs::create_dir_all(&path).unwrap();
+        let target = Target::InsertVolume { insert: 0 };
+        run(&mut s, "controller.learn", json!({"global": true, "target": target}));
+        let out = run(&mut s, "controller.input", json!({"cc": 20, "value": 0.5}));
+        assert!(out["warning"].as_str().unwrap().contains("not saved"));
+        assert_eq!(out["target"], json!(target));
+        assert_eq!(crate::prefs::global_links(), [ControllerLink { channel: 0, cc: 20, target }]);
+        std::fs::remove_dir(path).unwrap();
+    }
+
+    #[test]
+    fn promoting_an_imported_plugin_parameter_preserves_both_links_on_error() {
+        let mut project = Project::default();
+        project.channels[0].plugin = loopcraft_project::Plugin::of_hosted(loopcraft_project::Hosted { uid: 7, ..Default::default() }, true);
+        let imported = ControllerLink { channel: 0, cc: 20, target: Target::ChannelPluginParam { channel: project.channels[0].id, id: 40 } };
+        project.controllers.push(imported.clone());
+        project.sanitise();
+        let mut s = Session::new(project);
+        let master = Target::InsertVolume { insert: 0 };
+        run(&mut s, "controller.link", json!({"global": true, "target": master, "cc": 20}));
+        let error = s.execute("controller.global", &json!({"global": true, "link": 0})).unwrap_err();
+        assert!(error.to_string().contains("a MIDI controller cannot drive"));
+        assert_eq!(s.project.controllers, [imported]);
+        crate::prefs::reload();
+        assert_eq!(crate::prefs::global_links(), [ControllerLink { channel: 0, cc: 20, target: master }]);
     }
 
     #[test]
