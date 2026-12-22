@@ -14,7 +14,8 @@ use crate::{Confirm, FileDialog, LoopcraftApp};
 
 /// The lines of the list of parts on view at once; it scrolls for more.
 const PARTS_SHOWN: f32 = 3.0;
-const SIZE: egui::Vec2 = vec2(500.0, 346.0 + PARTS_SHOWN * widgets::LINE);
+const PATTERN_SIZE: egui::Vec2 = vec2(500.0, 314.0);
+const PROJECT_SIZE: egui::Vec2 = vec2(PATTERN_SIZE.x, PATTERN_SIZE.y + 32.0 + PARTS_SHOWN * widgets::LINE);
 const PAD: f32 = 12.0;
 
 /// Opens the dialog on the MIDI file at `path`: set to make a project of it when the open one is
@@ -60,8 +61,9 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     drop_asked(app, Some(&params_of(&dialog)));
     let split = dialog.options.split;
     let mut done = false;
-    let at = workspace.center() - SIZE / 2.0;
-    let open = widgets::window(app, ctx, window_id(), "Import MIDI file", at, workspace, frame, |app, ui| done = body(app, ui, &mut dialog));
+    let size = if dialog.options.mode == Mode::IntoPattern { PATTERN_SIZE } else { PROJECT_SIZE };
+    let at = workspace.center() - size / 2.0;
+    let open = widgets::window(app, ctx, window_id(), "Import MIDI file", at, workspace, frame, |app, ui| done = body(app, ui, &mut dialog, size));
     if !open || done {
         drop_asked(app, None);
         return;
@@ -120,8 +122,8 @@ pub(crate) fn report(out: &serde_json::Value) -> Option<String> {
 
 /// Paints the dialog and applies what is clicked to its options. Returns whether the dialog is
 /// done with (imported or cancelled).
-fn body(app: &mut LoopcraftApp, ui: &mut Ui, dialog: &mut Dialog) -> bool {
-    let (rect, _) = ui.allocate_exact_size(SIZE, Sense::hover());
+fn body(app: &mut LoopcraftApp, ui: &mut Ui, dialog: &mut Dialog, size: egui::Vec2) -> bool {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
     let inner = rect.shrink(PAD);
@@ -248,9 +250,6 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         });
     }
 
-    // Into a project: the parts of the file brought in, each one a light (all lit when it opens).
-    let at = rows.next(when(arranged), "Parts");
-    let list = at.with_max_y(at.top() + PARTS_SHOWN * widgets::LINE);
     // (Nothing ticked brings in nothing: Import waits for a part.)
     let any = !arranged || o.parts.as_ref().is_none_or(|parts| !parts.is_empty());
 
@@ -261,26 +260,31 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, dialog: &mut Dialog) -> bool {
     // Enter is the Import button.
     let go = any && (clicked || app.entered(ui.ctx(), window_id()));
 
-    widgets::list(app, if arranged { ui } else { &mut off }, "midiImport.parts", list, parts.len(), |app, ui, n, line| {
-        let Some(name) = parts.get(n) else { return };
-        let on = o.parts.as_ref().is_none_or(|parts| parts.contains(&n));
-        let lamp = Rect::from_min_size(line.min, vec2(line.height(), line.height()));
-        let resp = widgets::led(app, ui, &format!("midiImport.parts.{n}"), lamp, on, "Click to bring in this part of the file or leave it out");
-        if on {
-            let c = lamp.center();
-            ui.painter().add(egui::Shape::line(vec![c + vec2(-5.0, 0.0), c + vec2(-1.5, 3.5), c + vec2(5.0, -4.0)], egui::Stroke::new(2.0, t::INSET())));
-        }
-        widgets::access(app, ui, resp.id, |node| node.set_label(name.as_str()));
-        if resp.clicked() {
-            let mut chosen = o.parts.take().unwrap_or_else(|| (0..parts.len()).collect());
-            match chosen.binary_search(&n) {
-                Ok(at) => _ = chosen.remove(at),
-                Err(at) => chosen.insert(at, n),
+    if arranged {
+        // Into a project: the parts of the file brought in, each one a light (all lit when it opens).
+        let at = rows.next(ui, "Parts");
+        let list = at.with_max_y(at.top() + PARTS_SHOWN * widgets::LINE);
+        widgets::list(app, ui, "midiImport.parts", list, parts.len(), |app, ui, n, line| {
+            let Some(name) = parts.get(n) else { return };
+            let on = o.parts.as_ref().is_none_or(|parts| parts.contains(&n));
+            let lamp = Rect::from_min_size(line.min, vec2(line.height(), line.height()));
+            let resp = widgets::led(app, ui, &format!("midiImport.parts.{n}"), lamp, on, "Click to bring in this part of the file or leave it out");
+            if on {
+                let c = lamp.center();
+                ui.painter().add(egui::Shape::line(vec![c + vec2(-5.0, 0.0), c + vec2(-1.5, 3.5), c + vec2(5.0, -4.0)], egui::Stroke::new(2.0, t::INSET())));
             }
-            o.parts = (chosen.len() < parts.len()).then_some(chosen);
-        }
-        widgets::label(ui.painter(), Rect::from_min_max(pos2(lamp.right() + 6.0, line.top()), line.max), name, 12.0, t::TEXT());
-    });
+            widgets::access(app, ui, resp.id, |node| node.set_label(name.as_str()));
+            if resp.clicked() {
+                let mut chosen = o.parts.take().unwrap_or_else(|| (0..parts.len()).collect());
+                match chosen.binary_search(&n) {
+                    Ok(at) => _ = chosen.remove(at),
+                    Err(at) => chosen.insert(at, n),
+                }
+                o.parts = (chosen.len() < parts.len()).then_some(chosen);
+            }
+            widgets::label(ui.painter(), Rect::from_min_max(pos2(lamp.right() + 6.0, line.top()), line.max), name, 12.0, t::TEXT());
+        });
+    }
     cancelled || (go && import(app, dialog))
 }
 
@@ -779,7 +783,8 @@ mod tests {
         rig.frames(5);
         let visible = |rig: &Rig| {
             let shapes = &rig.h.output().shapes;
-            let body = shapes.iter().find(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect.size() == SIZE && r.fill == t::RACK())).unwrap().clip_rect;
+            let body =
+                shapes.iter().find(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect.size() == PROJECT_SIZE && r.fill == t::RACK())).unwrap().clip_rect;
             shapes
                 .iter()
                 .filter(|s| {
@@ -843,10 +848,23 @@ mod tests {
         rig.click("midiImport.split.single");
         assert_eq!(parts(&rig), None);
         rig.click("midiImport.split.track");
-        // Into a pattern the list is out of reach.
+        // Into a pattern the smaller body fits above the fold, with Take and Import in reach.
+        rig.h.set_size(vec2(900.0, 480.0));
+        rig.frames(4);
         rig.click("midiImport.mode.pattern");
-        rig.click("midiImport.parts.1");
-        assert_eq!(parts(&rig), None);
+        rig.frames(4);
+        assert!(!rig.has("midiImport.parts.0") && !rig.has("midiImport.parts.1"));
+        assert!(
+            rig.h
+                .output()
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Import" && s.clip_rect.contains_rect(rig.rect("midiImport.go"))))
+        );
+        rig.click("midiImport.part");
+        assert_eq!(rig.app().session.view.midi_import.as_ref().unwrap().options.part, Some(0));
+        rig.h.set_size(vec2(1400.0, 900.0));
+        rig.frames(4);
         // The Lead alone: one channel, and the hint bar counts the Kick's notes.
         rig.click("midiImport.mode.append");
         rig.click("midiImport.parts.0");
