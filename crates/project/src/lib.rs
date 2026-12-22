@@ -533,12 +533,24 @@ impl Scale {
     pub fn units(&self, level: f32) -> f32 {
         // (A level that is no number is the bottom of the range, not a number that is none either.)
         let v = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
-        if self.fader { (v / 0.8).powi(2) } else { self.min + v * (self.max - self.min) }
+        if self.fader {
+            (v / 0.8).powi(2)
+        } else if v == 1.0 {
+            self.max
+        } else {
+            self.min + v * (self.max - self.min)
+        }
     }
 
     /// The curve level that stands for `units`.
     pub fn level(&self, units: f32) -> f32 {
-        let level = if self.fader { units.max(0.0).sqrt() * 0.8 } else { (units - self.min) / (self.max - self.min).max(1e-9) };
+        let level = if self.fader {
+            units.max(0.0).sqrt() * 0.8
+        } else if self.min == self.max || !units.is_finite() {
+            0.0
+        } else {
+            ((units - self.min) / (self.max - self.min)).clamp(0.0, 1.0)
+        };
         if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 }
     }
 }
@@ -547,12 +559,82 @@ impl Scale {
 pub const PITCH_BEND: u8 = 128;
 
 /// A hardware controller driving a parameter: the control change `cc` (or [`PITCH_BEND`]) on MIDI
-/// channel `channel` (0..=15) moves `target` across its range.
+/// channel `channel` (0..=15) moves `target` across its range, shaped by `mapping`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ControllerLink {
     pub channel: u8,
     pub cc: u8,
     pub target: Target,
+    /// (Projects saved before links had one load as [`Mapping::Default`].)
+    #[serde(default, skip_serializing_if = "Mapping::is_default")]
+    pub mapping: Mapping,
+}
+
+/// How a linked controller's position (0..1) becomes its parameter's level (0..1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mapping {
+    /// One to one.
+    #[default]
+    Default,
+    /// The other way round: the bottom of the controller is the top of the range.
+    Inverted,
+    /// More sensitive at the low end.
+    Log,
+    /// More sensitive at the high end.
+    InvertedLog,
+    /// The bottom of the range until the controller passes halfway, then the top.
+    Switch,
+    /// The controller sweeps the lower half of the range.
+    FirstHalf,
+    /// The controller sweeps the upper half of the range.
+    LastHalf,
+}
+
+impl Mapping {
+    pub const ALL: [Mapping; 7] =
+        [Mapping::Default, Mapping::Inverted, Mapping::Log, Mapping::InvertedLog, Mapping::Switch, Mapping::FirstHalf, Mapping::LastHalf];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mapping::Default => "Default",
+            Mapping::Inverted => "Inverted",
+            Mapping::Log => "Log scale",
+            Mapping::InvertedLog => "Inverted log scale",
+            Mapping::Switch => "Switch",
+            Mapping::FirstHalf => "First half",
+            Mapping::LastHalf => "Last half",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Mapping::Default
+    }
+
+    /// The level a controller at `value` gives. A value that is no number is the bottom of the
+    /// controller, as [`Scale::units`] takes it.
+    pub fn apply(self, value: f32) -> f32 {
+        // How far the log curves bend: Log gives about 0.74 at mid-travel, Inverted log about 0.24.
+        const BEND: f32 = 9.0;
+        let v = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+        let level = match self {
+            Mapping::Default => v,
+            Mapping::Inverted => 1.0 - v,
+            Mapping::Log => (BEND * v).ln_1p() / BEND.ln_1p(),
+            Mapping::InvertedLog => (v * BEND.ln_1p()).exp_m1() / BEND,
+            Mapping::Switch => {
+                if v > 0.5 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Mapping::FirstHalf => v * 0.5,
+            Mapping::LastHalf => 0.5 + v * 0.5,
+        };
+        // (The log curves may round a hair past the ends.)
+        level.clamp(0.0, 1.0)
+    }
 }
 
 /// What a control of the user's own control surface looks like and how it moves.
@@ -635,9 +717,22 @@ impl Project {
             let Some(clip) = self.automation.get(i) else { continue };
             let Some(scale) = self.automation_scale(&clip.target) else { continue };
             let Some(clip) = self.automation.get_mut(i) else { continue };
-            for point in &mut clip.points {
-                if let Some(moved) = follow(scale.units(point.value)) {
-                    point.value = scale.level(moved);
+            let range = clip.output_range();
+            let moved_level = |level| follow(scale.units(level)).map_or(level, |row| scale.level(row));
+            if range.min == range.max {
+                clip.min = moved_level(range.min);
+                clip.max = clip.min;
+                continue;
+            }
+            // A channel can move outside the clip's range. Widen it just enough for the
+            // new point levels, keeping the direction of an inverted clip.
+            let levels = clip.points.iter().map(|point| moved_level(range.units(point.value))).collect::<Vec<_>>();
+            let (lo, hi) = levels.iter().fold((range.min.min(range.max), range.min.max(range.max)), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+            (clip.min, clip.max) = if range.min < range.max { (lo, hi) } else { (hi, lo) };
+            let updated = clip.output_range();
+            for (point, moved) in clip.points.iter_mut().zip(levels) {
+                if updated.units(point.value) != moved {
+                    point.value = updated.level(moved);
                 }
             }
         }

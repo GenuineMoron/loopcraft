@@ -25,7 +25,9 @@ Top row:
 - **Metronome** (<kbd>Ctrl</kbd>+<kbd>M</kbd>), **Start on input**, **Recording precount**,
   **Blend recorded notes** and **Loop record** (lit means on), then **Stop sound**
   (<kbd>Ctrl</kbd>+<kbd>H</kbd>), which silences everything that is ringing. Right-click **Metronome** to choose its sound.
-- **Song position** in bars, steps and ticks.
+- **Song position** shows bars, steps and ticks (`B:S:T`) or minutes, seconds and centiseconds
+  (`M:S:CS`). Click the readout to switch formats, or right-click to choose one. LoopCraft remembers
+  the selection after a restart.
 - The output monitor: a scope of the output, the master's peaks, and the engine's load: a bar and
   the share of its time the audio thread takes, a graph of the last 15 seconds of it (turning red
   above 80%, where the output comes close to dropping out), the memory LoopCraft holds, and, in
