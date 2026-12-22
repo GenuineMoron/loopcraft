@@ -116,7 +116,7 @@ pub const COMMANDS: &[Command] = &[
         "playlist.quantizeClips",
         "Quantize clips",
         "",
-        "",
+        "Shift+Q",
         "clips (indexes; each start goes to the playlist snap's nearest line by itself, keeping its length, offset and track); zoom? (the playlist's points a tick, which Line's grid follows; else beats)",
         quantize_clips,
     ),
@@ -1042,7 +1042,9 @@ fn place_marker(project: &mut Project, mut marker: Marker, p: &Value, opening: b
         project.markers.sort_by_key(|m| m.tick);
     }
     project.settle_signatures();
-    Ok(project.markers.iter().position(|m| m.tick == at && (!signature || m.kind == MarkerKind::Signature)))
+    // The sorts are stable, so the marker pushed last is the last of its sort on its tick (a
+    // signature marker may have settled onto it since).
+    Ok(project.markers.iter().rposition(|m| m.tick == at && (m.kind == MarkerKind::Signature) == signature))
 }
 
 fn marker_add(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1117,10 +1119,9 @@ fn signature_time(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam("the selected bars reach beyond the timeline limit".into()));
     }
     let signature = |m: &Marker| m.kind == MarkerKind::Signature;
-    // A change from the selection's end to the bar line it rounds to is never lost, replaced or
-    // moved by the rounding of either end: the edit is refused instead.
-    let kept: Vec<_> =
-        s.project.markers.iter().filter(|m| signature(m) && (to..=end.max(to)).contains(&m.tick)).map(|m| (m.tick, m.numerator, m.denominator)).collect();
+    // Rounding either boundary and settling the later bars must preserve changes outside the selection.
+    let meter = |m: &Marker| (m.tick, m.numerator, m.denominator);
+    let kept: Vec<_> = s.project.markers.iter().filter(|m| signature(m) && !(from..to).contains(&m.tick)).map(meter).collect();
     let project = s.edit();
     project.markers.retain(|m| !signature(m) || m.tick < start || m.tick >= end);
     // A change of signature at the end is in force after the range already.
@@ -1136,19 +1137,51 @@ fn signature_time(s: &mut Session, p: &Value) -> Result<Value> {
     if project.markers.len() < marker_count {
         return Err(Error::BadParam("the selected signature would merge later signature changes onto one bar line".into()));
     }
-    if let Some(lost) = kept.iter().find(|k| !project.markers.iter().any(|m| signature(m) && (m.tick, m.numerator, m.denominator) == **k)) {
-        return Err(Error::BadParam(format!("the change of signature at tick {} is on no bar line of {beats}/{unit} there", lost.0)));
+    let mut settled = project.markers.iter().filter(|m| signature(m)).map(meter);
+    if let Some(lost) = kept.into_iter().find(|k| !settled.any(|m| m == *k)) {
+        return Err(Error::BadParam(format!("the selected bars would change the signature marker at tick {}", lost.0)));
     }
     Ok(json!({"start": start, "end": end, "numerator": beats, "denominator": unit}))
+}
+
+/// The jumps that follow the marker a `marker.set` drag holds, kept for the whole drag: once it
+/// shares a tick with another marker, the tick alone no longer tells which one a jump goes to.
+#[derive(Clone, Debug)]
+pub(crate) struct MarkerDrag {
+    drag: String,
+    /// Where the held marker lies now: an update of the drag that edits another starts afresh.
+    held: usize,
+    /// Places among the markers that are not signatures, the held one aside: no move reorders them.
+    others: Vec<usize>,
+    /// The held marker jumps to itself.
+    itself: bool,
+}
+
+/// The markers that are not signatures, but the one at `held`.
+fn unheld(markers: &mut [Marker], held: usize) -> impl Iterator<Item = &mut Marker> {
+    markers.iter_mut().enumerate().filter(move |(k, m)| *k != held && m.kind != MarkerKind::Signature).map(|(_, m)| m)
 }
 
 fn marker_set(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "marker")? as usize;
     let kind = marker_kind(p)?;
+    let drag = text(p, "drag").map(str::to_string);
+    // The gesture's own record, not its undo step: that ends when the drag comes back to where it began.
+    let going = s.marker_drag.take().filter(|d| Some(&d.drag) == drag.as_ref() && d.held == i);
     let project = s.edit();
-    if i >= project.markers.len() {
+    let Some(was) = project.markers.get(i).map(|m| m.tick) else {
         return Err(missing("marker", i));
-    }
+    };
+    let to = tick(p, "to");
+    // The jumps to where it was follow it, unless another marker is still there to jump to.
+    let mut follow = going.unwrap_or_else(|| {
+        let free = !unheld(&mut project.markers, i).any(|m| m.tick == was);
+        let aimed = |m: &Marker| free && m.kind == MarkerKind::Jump && m.to == was;
+        let others = unheld(&mut project.markers, i).enumerate().filter(|(_, m)| aimed(m)).map(|(k, _)| k).collect();
+        MarkerDrag { drag: drag.clone().unwrap_or_default(), held: i, others, itself: project.markers.get(i).is_some_and(aimed) }
+    });
+    // A target given is the one it keeps.
+    follow.itself &= to.is_none();
     // Taken out and put back: the bar line a signature marker goes to is one of the song without it.
     let mut marker = project.markers.remove(i);
     // The arrangement's own opening metre stays its own; a signature moved to the start is the project's.
@@ -1157,17 +1190,23 @@ fn marker_set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(name) = text(p, "name").filter(|_| marker.kind != MarkerKind::Signature) {
         marker.name = name.chars().take(64).collect();
     }
-    let was = marker.tick;
     marker.tick = tick(p, "tick").unwrap_or(marker.tick);
-    marker.to = tick(p, "to").unwrap_or(marker.to);
+    marker.to = to.unwrap_or(marker.to);
     // What is typed for a signature marker is its signature ("7/8").
     let typed = p.get("name").filter(|_| marker.kind == MarkerKind::Signature);
     let signature = json!({"numerator": p.get("numerator"), "denominator": p.get("denominator"), "name": typed});
     let placed = place_marker(project, marker, &signature, opening)?;
-    // The jumps to it follow it to where it went.
-    if let Some(now) = placed.and_then(|i| project.markers.get(i)).map(|m| m.tick).filter(|now| *now != was) {
-        project.markers.iter_mut().filter(|m| m.kind == MarkerKind::Jump && m.to == was).for_each(|m| m.to = now);
+    if let Some((at, now)) = placed.and_then(|at| project.markers.get(at).map(|m| (at, m.tick))) {
+        for (k, m) in unheld(&mut project.markers, at).enumerate() {
+            if follow.others.contains(&k) && m.kind == MarkerKind::Jump {
+                m.to = now;
+            }
+        }
+        if let Some(m) = project.markers.get_mut(at).filter(|m| follow.itself && m.kind == MarkerKind::Jump) {
+            m.to = now;
+        }
     }
+    s.marker_drag = drag.and(placed).map(|held| MarkerDrag { held, ..follow });
     Ok(json!({"marker": placed}))
 }
 
@@ -2669,6 +2708,118 @@ mod tests {
     }
 
     #[test]
+    fn a_marker_set_or_added_onto_another_answers_with_itself() {
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "A"}));
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "B"}));
+        assert_eq!(run(&mut s, "marker.set", json!({"marker": 0, "tick": 768}))["marker"], 1);
+        assert_eq!(run(&mut s, "marker.set", json!({"marker": 1, "tick": 960}))["marker"], 1);
+        assert_eq!(s.project.markers.iter().map(|m| (m.tick, m.name.as_str())).collect::<Vec<_>>(), [(768, "B"), (960, "A")]);
+        assert_eq!(run(&mut s, "marker.add", json!({"tick": 768, "name": "C"}))["marker"], 1);
+        assert_eq!(s.project.markers[1].name, "C");
+    }
+
+    #[test]
+    fn a_drag_through_a_marker_leaves_the_jumps_to_it_alone() {
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "A"}));
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "B"}));
+        run(&mut s, "marker.add", json!({"tick": 1536, "name": "to A", "kind": "jump", "to": 384}));
+        run(&mut s, "marker.add", json!({"tick": 1920, "name": "to B", "kind": "jump", "to": 768}));
+        let mut held = 0;
+        for tick in [768, 960] {
+            held = run(&mut s, "marker.set", json!({"marker": held, "tick": tick, "drag": "m"}))["marker"].as_u64().unwrap_or(9) as usize;
+        }
+        fn markers(s: &Session) -> Vec<(u32, &str, u32)> {
+            s.project.markers.iter().map(|m| (m.tick, m.name.as_str(), m.to)).collect()
+        }
+        assert_eq!(held, 1);
+        assert_eq!(markers(&s), [(768, "B", 0), (960, "A", 0), (1536, "to A", 960), (1920, "to B", 768)]);
+        run(&mut s, "marker.set", json!({"marker": held, "tick": 384, "drag": "m"}));
+        assert_eq!(markers(&s), [(384, "A", 0), (768, "B", 0), (1536, "to A", 384), (1920, "to B", 768)]);
+    }
+
+    #[test]
+    fn jumps_stay_with_a_marker_still_on_their_tick() {
+        fn targets(s: &Session) -> Vec<u32> {
+            s.project.markers.iter().filter(|m| m.kind == MarkerKind::Jump).map(|m| m.to).collect()
+        }
+        // Moves of their own: once on B's tick, the jumps there are B's.
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "A"}));
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "B"}));
+        run(&mut s, "marker.add", json!({"tick": 1920, "name": "to B", "kind": "jump", "to": 768}));
+        let held = run(&mut s, "marker.set", json!({"marker": 0, "tick": 768}))["marker"].clone();
+        run(&mut s, "marker.set", json!({"marker": held, "tick": 960}));
+        assert_eq!(targets(&s), [768]);
+        // A drag of a signature marker that moves a later one along.
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "Verse"}));
+        run(&mut s, "marker.signature", json!({"tick": 768, "numerator": 3, "denominator": 4}));
+        run(&mut s, "marker.signature", json!({"tick": 1344, "numerator": 4, "denominator": 4}));
+        run(&mut s, "marker.add", json!({"tick": 3072, "name": "Back", "kind": "jump", "to": 384}));
+        let mut held = 1;
+        for tick in [384, 768] {
+            held = run(&mut s, "marker.set", json!({"marker": held, "tick": tick, "drag": "sig"}))["marker"].as_u64().unwrap_or(9) as usize;
+        }
+        assert_eq!(targets(&s), [384]);
+    }
+
+    #[test]
+    fn a_drag_keeps_hold_of_one_of_two_jumps_alike() {
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "Go", "kind": "jump", "to": 384}));
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "Go", "kind": "jump", "to": 576}));
+        let mut held = 1;
+        for tick in [672, 480] {
+            held = run(&mut s, "marker.set", json!({"marker": held, "tick": tick, "drag": "go"}))["marker"].as_u64().unwrap_or(9) as usize;
+        }
+        assert_eq!(s.project.markers.iter().map(|m| (m.tick, m.to)).collect::<Vec<_>>(), [(480, 576), (768, 384)]);
+    }
+
+    #[test]
+    fn a_jump_to_itself_follows_it_until_given_another_target() {
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "Self", "kind": "jump", "to": 384}));
+        run(&mut s, "marker.set", json!({"marker": 0, "tick": 768, "drag": "a"}));
+        run(&mut s, "marker.set", json!({"marker": 0, "tick": 960, "drag": "a"}));
+        assert_eq!(s.project.markers[0].to, 960);
+        run(&mut s, "marker.set", json!({"marker": 0, "tick": 768, "to": 96, "drag": "b"}));
+        run(&mut s, "marker.set", json!({"marker": 0, "tick": 1152, "drag": "b"}));
+        assert_eq!((s.project.markers[0].tick, s.project.markers[0].to), (1152, 96));
+        // Back where the drag began its undo step ends, but not what it set.
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "Self", "kind": "jump", "to": 384}));
+        let mut held = run(&mut s, "marker.set", json!({"marker": 0, "tick": 768, "to": 384, "drag": "c"}))["marker"].clone();
+        for tick in [384, 960] {
+            held = run(&mut s, "marker.set", json!({"marker": held, "tick": tick, "drag": "c"}))["marker"].clone();
+        }
+        assert_eq!((s.project.markers[0].tick, s.project.markers[0].to), (960, 384));
+    }
+
+    #[test]
+    fn a_drag_key_moving_another_marker_starts_afresh() {
+        let mut s = Session::default();
+        run(&mut s, "marker.add", json!({"tick": 384, "name": "A"}));
+        run(&mut s, "marker.add", json!({"tick": 768, "name": "B"}));
+        run(&mut s, "marker.add", json!({"tick": 1920, "name": "to A", "kind": "jump", "to": 384}));
+        run(&mut s, "marker.set", json!({"marker": 0, "tick": 576, "drag": "k"}));
+        run(&mut s, "marker.set", json!({"marker": 1, "tick": 960, "drag": "k"}));
+        assert_eq!(s.project.markers.iter().map(|m| (m.name.as_str(), m.tick, m.to)).collect::<Vec<_>>(), [("A", 576, 0), ("B", 960, 0), ("to A", 1920, 576)]);
+    }
+
+    #[test]
+    fn a_marker_set_where_a_signature_settles_answers_with_itself() {
+        let mut s = Session::default();
+        run(&mut s, "marker.signature", json!({"tick": 384, "numerator": 1, "denominator": 4}));
+        run(&mut s, "marker.signature", json!({"tick": 2147483616}));
+        let set = run(&mut s, "marker.set", json!({"marker": 0, "kind": "plain", "name": "Late", "tick": 2147483520}));
+        let i = set["marker"].as_u64().unwrap_or(9) as usize;
+        assert_eq!(s.project.markers[i].name, "Late");
+        assert!(s.project.markers.iter().all(|m| m.tick == 2147483520), "{:?}", s.project.markers);
+    }
+
+    #[test]
     fn markers_sort_rename_and_guide_the_playhead() {
         let mut s = Session::default();
         run(&mut s, "marker.add", json!({"tick": 768}));
@@ -2766,9 +2917,16 @@ mod tests {
 
         // A change at the selection's end is not swallowed by rounding the end on to a bar of 5/4,
         // replaced by rounding the start onto it, or moved by rounding the end back to a bar of 7/4.
-        for (at, start, end, name) in [(384, 0, 384, "5/4"), (384, 288, 384, "5/4"), (768, 0, 768, "7/4")] {
+        // Settling can also move a later change, or rounding the start back can replace an earlier one.
+        for (at, signature, start, end, name) in [
+            (384, "3/4", 0, 384, "5/4"),
+            (384, "3/4", 288, 384, "5/4"),
+            (768, "3/4", 0, 768, "7/4"),
+            (1536, "7/8", 384, 1152, "3/4"),
+            (384, "3/4", 400, 672, "4/4"),
+        ] {
             let mut s = Session::default();
-            run(&mut s, "marker.signature", json!({"tick": at, "name": "3/4"}));
+            run(&mut s, "marker.signature", json!({"tick": at, "name": signature}));
             let original = s.project.clone();
             let applied = s.execute("playlist.timeSignature", &json!({"start": start, "end": end, "name": name}));
             assert!(matches!(applied, Err(Error::BadParam(_))), "{start}–{end} in {name}");

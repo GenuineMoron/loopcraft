@@ -1251,7 +1251,7 @@ impl LoopcraftApp {
     pub(crate) fn invoke_with(&mut self, id: &str, mut params: Value) {
         // Anything that throws the open project away asks first when there is unsaved work.
         // (Every demo song and starter template has a command of its own under these two ids.)
-        let discards = matches!(id, "file.new" | "file.open" | "file.revert" | "file.exit" | "file.recent" | "file.restoreBackup")
+        let discards = matches!(id, "file.new" | "file.open" | "file.openZip" | "file.revert" | "file.exit" | "file.recent" | "file.restoreBackup")
             || id.starts_with("file.newFromTemplate")
             || id.starts_with("file.openDemo")
             || (id == "file.importMidi" && params["mode"] == "newProject");
@@ -1592,7 +1592,7 @@ impl LoopcraftApp {
         for path in paths {
             let file = std::path::Path::new(&path);
             if file.extension().and_then(|e| e.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
-                self.exec("file.openZip", json!({"path": path}));
+                self.invoke_with("file.openZip", json!({"path": path}));
             } else {
                 self.open_file(&path, loopcraft_engine::library::kind_of(file));
             }
@@ -1676,8 +1676,8 @@ impl LoopcraftApp {
         let (typing, focused) = (ctx.text_edit_focused(), ctx.egui_wants_keyboard_input());
         let revision = prefs::revision();
         if self.bound.0 != Some(revision) {
-            // Each grid dispatches its own shortcuts while it has the keyboard.
-            let everywhere = COMMANDS.iter().filter(|c| c.scope.is_empty() && !loopcraft_engine::gridkeys::on_grid(c.id));
+            // Each grid dispatches its own shortcuts while it has the keyboard; the playlist its quantize.
+            let everywhere = COMMANDS.iter().filter(|c| c.scope.is_empty() && !loopcraft_engine::gridkeys::on_grid(c.id) && c.id != playlist::QUANTIZE);
             let commands = everywhere.filter_map(|c| Some((control::parse_shortcut(&prefs::shortcut_of(c.id))?, Bound::Command(c.id))));
             let scripts = prefs::script_shortcuts().into_iter().filter_map(|(name, keys)| Some((control::parse_shortcut(&keys)?, Bound::Script(name))));
             let mut bound: Vec<_> = commands.chain(scripts).collect();
@@ -2159,8 +2159,19 @@ impl LoopcraftApp {
         })
     }
 
+    /// Forgets the peaks held when the mixer tracks may have been renumbered since: before the
+    /// frame's meter levels are taken, and again before the strips are drawn, as a control request
+    /// or a shortcut may have moved them in between. The meters falling back are by place too:
+    /// renumbered, they would hold the old peaks again.
+    pub(crate) fn follow_mixer(&mut self) {
+        if self.mixer.follow(self.session.mixer_edits()) {
+            self.meters.clear();
+        }
+    }
+
     fn begin_frame(&mut self, ctx: &egui::Context) {
         self.now = ctx.input(|i| i.time);
+        self.playlist.take_quantize(ctx, self.settings.capture.is_some());
         self.focus.begin(ctx);
         let wanted = self.session.view.theme;
         if !self.styled || wanted != theme::current() {
@@ -2195,7 +2206,9 @@ impl LoopcraftApp {
         }
         let playing = self.heard.playing;
         self.transport = Transport { playing, tick: self.heard.tick };
+        self.piano.open_held &= playing;
         (self.lead, self.recording) = (self.heard.lead, self.session.live.armed);
+        self.follow_mixer();
         self.meters.resize(self.heard.peaks.len(), [0.0; 2]);
         // The meters fall back slowly, unless motion is reduced: then they show the level as it is.
         let fall = if t::eases() { 0.86 } else { 0.0 };
@@ -4994,22 +5007,22 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[test]
-    fn a_dropped_soundfont_gets_its_player_and_a_dropped_project_asks_about_unsaved_work() {
-        /// A file as the windowing backend hands it over: only its path is asked for.
-        #[derive(Debug)]
-        struct Dropped(std::path::PathBuf);
+    /// A file as the windowing backend hands it over: only its path is asked for.
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
 
-        impl egui::DroppedFile for Dropped {
-            fn path(&self) -> &std::path::Path {
-                &self.0
-            }
-
-            fn bytes(&self) -> Result<Vec<u8>, String> {
-                Err("not read".into())
-            }
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
         }
 
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Err("not read".into())
+        }
+    }
+
+    #[test]
+    fn a_dropped_soundfont_gets_its_player_and_a_dropped_project_asks_about_unsaved_work() {
         let mut app = LoopcraftApp::new(Session::default());
         let ctx = egui::Context::default();
         let drop = |app: &mut LoopcraftApp, path: &str| {
@@ -5028,6 +5041,68 @@ mod tests {
         drop(&mut app, "another song.loopproj");
         let asked = matches!(&app.confirm, Some(Confirm::Unsaved(then, params)) if then == "file.open" && params["path"] == "another song.loopproj");
         assert!(asked && app.session.project == project && app.session.dirty, "{}", app.status);
+    }
+
+    #[test]
+    fn a_package_opens_by_ctrl_o_and_every_way_in_asks_about_unsaved_work_first() {
+        use crate::tests_journeys::{chord, listen, project, rms, start_answering, write_tone};
+        let (mut rig, dir, answers) = start_answering("open package", |_| {});
+        // A package of a beat on a sample whose file is gone since.
+        let tone = dir.join("tone.wav");
+        write_tone(&tone, 0.5);
+        rig.run("channel.add", json!({"kind": "sampler", "sample": tone.to_str().unwrap()}));
+        rig.run("channel.step", json!({"step": 0}));
+        let package = dir.join("song.zip");
+        rig.run("file.exportZip", json!({"path": package.to_str().unwrap()}));
+        std::fs::remove_file(&tone).unwrap();
+        let unpacked = dir.join("song_unpacked");
+        // The open project has work that is not saved.
+        rig.run("transport.tempo", json!({"bpm": 133}));
+        let (before, history) = (project(&rig), rig.app().session.history().0);
+        let kept = |rig: &rig::Rig, way: &str| {
+            let app = rig.app();
+            assert!(project(rig) == before && app.session.history().0 == history && app.session.dirty, "{way}: {}", app.status);
+            assert!(!unpacked.exists() && !rig.has("confirm.cancel"), "{way}: nothing is unpacked");
+        };
+
+        // Cancelled by every way in: Ctrl+O, the menu's own item and a drop on the window.
+        chord(&mut rig, "ctrl", "O");
+        rig.click("confirm.cancel");
+        kept(&rig, "Ctrl+O");
+        rig.click("menu.file");
+        rig.click("menu.file.openZip");
+        rig.click("confirm.cancel");
+        kept(&rig, "File > Open zipped loop package");
+        rig.h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(package.clone())));
+        rig.frames(2);
+        rig.click("confirm.cancel");
+        kept(&rig, "drop");
+
+        // A zip without a project is reported, and the open project stays.
+        let empty = dir.join("empty.zip");
+        std::fs::write(&empty, [&b"PK\x05\x06"[..], &[0; 18]].concat()).unwrap();
+        answers.borrow_mut().push_back(empty.to_str().unwrap().to_string());
+        chord(&mut rig, "ctrl", "O");
+        rig.click("confirm.dontsave");
+        assert!(rig.app().status.contains("empty.zip"), "{}", rig.app().status);
+        kept(&rig, "a zip without a project");
+
+        // Accepted through Ctrl+O: the packaged sample plays, and the project is untitled.
+        answers.borrow_mut().push_back(package.to_str().unwrap().to_string());
+        chord(&mut rig, "ctrl", "O");
+        rig.click("confirm.dontsave");
+        let app = rig.app();
+        assert!(app.session.path.is_none() && !app.session.dirty && app.session.project.tempo != 133.0, "{}", app.status);
+        assert!(app.session.project.channels.iter().any(|c| std::path::Path::new(&c.plugin.sample).starts_with(&unpacked)));
+        rig.click("transport.play");
+        let sound = listen(&mut rig, 0.3);
+        rig.click("transport.stop");
+        assert!(rms(&sound, 0.0, 0.2) > 0.05, "the packaged tone plays");
+        // Save asks where to keep it (the host's dialog), and does not write over the package.
+        chord(&mut rig, "ctrl", "S");
+        let saved = dir.join("picked 1.loopproj");
+        assert!(saved.is_file() && rig.app().session.path.as_deref() == saved.to_str(), "{}", rig.app().status);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

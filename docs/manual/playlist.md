@@ -27,6 +27,8 @@ Open it with <kbd>F5</kbd>. The transport must read **SONG** (<kbd>L</kbd>) for 
   them all. A pattern with melodic notes, or with steps past the 64th that the rack's rows can't
   reach, opens in the piano roll on the first channel that has such notes. With
   **Options ▸ General settings ▸ Always open piano roll** on, every pattern opens in the piano roll.
+  A pattern clip opens the piano roll at the pattern's first bar; with **Piano roll at clicked bar**
+  on, it opens at the bar of the pattern under the pointer, counting what the clip trims off its start.
   <kbd>Ctrl</kbd>+click patterns to pick several, or <kbd>Shift</kbd>+click to pick every one from
   the selected pattern to the one you click; a plain click picks one again. Right-click a pattern
   and choose **Transpose…** to move every note of the picked patterns (or of that pattern alone,
@@ -78,7 +80,8 @@ With any tool:
 - <kbd>Ctrl</kbd>+<kbd>E</kbd> splits the selected clips at the playhead; <kbd>Ctrl</kbd>+<kbd>F</kbd>
   crossfades the selected audio clips (see [Crossfades](#crossfades)). Both work while the pointer is
   over the playlist and clips are selected.
-- <kbd>Shift</kbd>+<kbd>Q</kbd> quantizes the selected clips: each start moves to the nearest line of
+- **Quantize clips** defaults to <kbd>Shift</kbd>+<kbd>Q</kbd>. Change it under **Options ▸ Keyboard shortcuts**.
+  Each selected clip start moves to the nearest line of
   the playlist's snap on its own, so with Step snap clips at ticks 22 and 50 land at 24 and 48.
   Lengths, offsets and tracks stay; with snap set to (none) nothing moves. It works with the pointer
   over the playlist or while the playlist's grid has the keyboard.
@@ -99,7 +102,7 @@ Click the small triangle at a clip's top right corner, or <kbd>Alt</kbd>+right-c
 |---|---|
 | Mute, Duplicate | |
 | Slice at the playhead | Cuts the clip where the playhead is, when it is inside the clip |
-| Quantize start times | Moves the start of the clip, or of each selected clip, to the nearest snap line (<kbd>Shift</kbd>+<kbd>Q</kbd>) |
+| Quantize start times | Moves the start of the clip, or of each selected clip, to the nearest snap line (default shortcut <kbd>Shift</kbd>+<kbd>Q</kbd>) |
 | Split selected at the playhead | Cuts every selected clip the playhead lies inside (<kbd>Ctrl</kbd>+<kbd>E</kbd>) |
 | Make unique | Gives a pattern clip its own copy of the pattern, or an audio clip its own sampler channel. Both samplers use the original WAV, so you can retune one placement independently. Unfreeze a frozen track first. |
 | Replace with full pattern | Choose another pattern. This clip stays in place and plays the replacement from its beginning for its full length. |
@@ -372,7 +375,7 @@ lane under the ruler for both.
 | Move a signature change | Drag its flag. It moves by whole bars, and stops before the next change |
 | Type another signature for it | Double-click its flag, or right-click it and choose **Change…** |
 | Delete a signature change | Right-click its flag, **Delete** |
-| Put a stretch of the song in another signature | Select the time on the ruler (see [Time selection](#time-selection)), right-click the lane, **Set signature of selection…**, and type it. The selection, from its nearest bar line to the bar line of the new signature nearest its end and at least a bar long, takes that signature; the signature that was in force at its start comes back at its end. Changes inside it go; a change already at its end stays, and so does every change after it. A selection whose rounding would move or replace the change at its end is refused: select up to a bar line of the new signature. From the start of the song it opens only this arrangement in that signature: patterns and the other arrangements keep theirs. One step to undo |
+| Put a stretch of the song in another signature | Select the time on the ruler (see [Time selection](#time-selection)), right-click the lane, **Set signature of selection…**, and type it. The selection, from its nearest bar line to the bar line of the new signature nearest its end and at least a bar long, takes that signature; the signature that was in force at its start comes back at its end. Changes inside it go; a change already at its end stays, and so does every change after it. If applying the signature would move or replace a signature marker outside the selection, the edit is refused. From the start of the song it opens only this arrangement in that signature: patterns and the other arrangements keep theirs. One step to undo |
 | Add a tempo change | Right-click the lane, **Add tempo change here**: a point on the tempo clip's curve, on the beat you clicked |
 | Draw the tempo curve | Right-click the lane, **Edit tempo curve…**: the tempo clip opens in the [automation editor](automation.md) |
 

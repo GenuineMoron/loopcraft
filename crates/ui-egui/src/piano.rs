@@ -232,6 +232,10 @@ enum Pick {
 pub(crate) struct View {
     pub px_per_tick: f32,
     pub scroll: f32,
+    /// Source bar requested by a Playlist clip, consumed when the grid first draws.
+    pub open_at: Option<u32>,
+    /// That bar holds the view against playback follow until the transport stops, open or not.
+    pub open_held: bool,
     /// The key in the top row when scrolling freely.
     pub top_key: f32,
     /// Length given to new notes: the last length drawn or resized to, or the grid cell picked since.
@@ -326,6 +330,8 @@ impl Default for View {
         View {
             px_per_tick: 1.0,
             scroll: 0.0,
+            open_at: None,
+            open_held: false,
             top_key: 84.0,
             note_len: STEP * 2,
             grid_len: (Snap::Auto, STEP),
@@ -971,7 +977,13 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     // While the stretch handle has the keyboard, the arrows are its alone, and the view follows
     // the phrase end it moves rather than the playhead.
     let stretch_keys = ui.memory(|m| m.has_focus(egui::Id::unique("piano.stretch")));
-    if app.session.record.auto_scroll
+    if let Some(at) = app.piano.open_at.take() {
+        app.piano.scroll = at as f32;
+        // The bar a clip opened at stays in view for the rest of this playback run.
+        app.piano.open_held = app.transport.playing;
+    }
+    if !app.piano.open_held
+        && app.session.record.auto_scroll
         && !app.session.song_mode
         && app.transport.playing
         && !app.input_batched()
@@ -1021,8 +1033,8 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let y_of = |key: f32| grid.top() + (top_key - key) * key_h;
     // A row starts at y_of(key). Keep the fractional scroll offset until we have the pitch.
     let key_of = |y: f32| ((top_key - (y - grid.top()) / key_h).ceil() as u8).clamp(low, high);
-    // The top row the keyboard can be scrolled to in the free view.
-    let top_row = |top: f32| top.clamp((grid.height() / free_h).min(127.0), 127.0);
+    // The top row the keyboard can be scrolled to in the free view: as low as key 0's row on the grid's bottom.
+    let top_row = |top: f32| top.clamp((grid.height() / free_h - 1.0).clamp(0.0, 127.0), 127.0);
     // Leave room for the note itself even when fitting many keys to a short panel.
     let row_gap = (key_h * 0.25).min(1.0);
     let note_rect = |n: &Note| {
@@ -1094,7 +1106,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let scale_keys = captions.map(|(id, w, caption, hint)| {
         let r = cell(w);
         let resp = widgets::strip_button(app, ui, &p, id, r, None, false, hint);
-        p.with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, caption, font(11.0), if highlighted.is_some() { t::ACCENT() } else { t::TEXT() });
+        p.with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, &caption, font(11.0), if highlighted.is_some() { t::ACCENT() } else { t::TEXT() });
+        // The caption is told too, not only painted.
+        widgets::access(app, ui, resp.id, |node| node.set_value(caption));
         resp
     });
     if let Some(next) = cycled(&scale_keys[0], usize::from(root), NOTE_NAMES.len()) {
@@ -1107,7 +1121,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.exec("piano.scale", json!({"scale": name}));
     }
     let hint = "Scale snap: notes drawn and moved land on the highlighted scale. Right-click to snap notes played on a MIDI or the typing keyboard too";
-    let resp = caption_key(app, ui, &p, "piano.scale.snap", cell(38.0), "Snap", set.snap_to_scale, hint);
+    let resp = switch_key(app, ui, &p, "piano.scale.snap", cell(38.0), "Snap", set.snap_to_scale, hint);
     if resp.clicked() {
         app.exec("piano.scale", json!({"draw": !set.snap_to_scale}));
     }
@@ -1122,14 +1136,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     });
     cell(8.0);
     let ghosts_on = set.ghosts;
-    if caption_key(app, ui, &p, "piano.ghosts", cell(54.0), "Ghosts", ghosts_on, "Ghost notes: show the pattern's other channels faintly behind the grid")
+    if switch_key(app, ui, &p, "piano.ghosts", cell(54.0), "Ghosts", ghosts_on, "Ghost notes: show the pattern's other channels faintly behind the grid")
         .clicked()
     {
         app.session.view.piano.ghosts = !ghosts_on;
     }
     let r = cell(22.0);
     let hint = "Ghost lock: ghost notes cannot be grabbed. Unlocked, a click on one edits its channel";
-    if widgets::strip_button(app, ui, &p, "piano.ghosts.lock", r, None, set.ghost_lock, hint).clicked() {
+    let lock = widgets::strip_button(app, ui, &p, "piano.ghosts.lock", r, None, set.ghost_lock, hint);
+    widgets::access(app, ui, lock.id, |node| node.set_toggled(set.ghost_lock.into()));
+    if lock.clicked() {
         app.session.view.piano.ghost_lock = !set.ghost_lock;
     }
     widgets::padlock(&p, Rect::from_center_size(r.center(), vec2(10.0, 10.0)), if set.ghost_lock { t::TEXT_DARK() } else { t::TEXT() });
@@ -2694,6 +2710,41 @@ mod tests {
     }
 
     #[test]
+    fn key_0_can_be_scrolled_into_sight_and_edited() {
+        let mut h = harness();
+        h.state_mut().exec("note.add", json!({"start": 0, "key": 0, "len": 96}));
+        let grid = rect_of(&h, "piano.grid");
+        let in_sight = |h: &Harness<'_, LoopcraftApp>| {
+            let (note, grid) = (rect_of(h, "piano.note0"), rect_of(h, "piano.grid"));
+            note.top() >= grid.top() && note.bottom() <= grid.bottom() + 0.5 && note.height() > 0.0
+        };
+        // The wheel as far down as it goes puts key 0's row on the grid's bottom.
+        let (phase, source) = (egui::TouchPhase::Move, egui::MouseWheelSource::Unknown);
+        h.event(egui::Event::PointerMoved(grid.center()));
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -100_000.0), phase, modifiers: Modifiers::NONE, source });
+        h.run_steps(20);
+        assert!(in_sight(&h), "the note on key 0 shows at the bottom");
+        click_at(&mut h, pos2(grid.left() + 200.0, grid.bottom() - 2.0), Modifiers::NONE);
+        assert_eq!(notes(&h)[1].2, 0, "the bottom row is key 0");
+        h.state_mut().exec("edit.undo", json!({}));
+        // Zoom to selection brings it back from higher up.
+        h.state_mut().piano.top_key = 84.0;
+        h.state_mut().piano.selected = vec![0];
+        click(&mut h, "piano.view");
+        click(&mut h, "piano.view.selection");
+        assert!(in_sight(&h), "zoom to selection shows key 0");
+        // So does the keyboard cursor going down to it.
+        h.state_mut().piano.top_key = 84.0;
+        h.state_mut().piano.selected.clear();
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("piano.grid")));
+        h.run_steps(1);
+        h.state_mut().piano.cursor = (0, 1);
+        press(&mut h, Modifiers::NONE, Key::ArrowDown);
+        assert_eq!(h.state().piano.cursor.1, 0);
+        assert!(in_sight(&h), "the cursor on key 0 keeps it in sight");
+    }
+
+    #[test]
     fn a_slice_released_with_delete_cuts_the_surviving_chord_at_its_live_indexes() {
         let mut h = harness();
         for key in [55, 60, 64, 67, 72] {
@@ -2760,6 +2811,16 @@ mod tests {
             r.render(&mut vec![0.0; 48000]);
             assert_eq!(r.voice_count(), 0);
         });
+    }
+
+    #[test]
+    fn the_scale_boxes_tell_the_root_and_scale_they_show() {
+        let mut h = harness();
+        let told = |h: &Harness<'_, LoopcraftApp>| ["Scale root", "Scale highlight"].map(|name| h.get_by_label(name).value());
+        assert_eq!(told(&h), [Some("C".to_string()), Some("Scale: Off".to_string())]);
+        click(&mut h, "piano.scale.root");
+        click(&mut h, "piano.scale.kind");
+        assert_eq!(told(&h), [Some("C#".to_string()), Some("Major".to_string())]);
     }
 
     #[test]
@@ -3374,6 +3435,28 @@ mod tests {
         assert_eq!((notes(&h), h.state().session.history().0.len()), (vec![(96, 48, 60), (480, 48, 60)], before));
         batch_with(&mut h, vec![moved(from), right(from, true), moved(to), right(to, false)], |_| {});
         assert_eq!((notes(&h), h.state().session.history().0.len()), (vec![(480, 48, 60)], before + 1));
+    }
+
+    #[test]
+    fn clicked_bar_holds_against_playback_follow_until_the_next_run() {
+        let mut h = harness();
+        let app = h.state_mut();
+        app.session.record.auto_scroll = true;
+        app.session.song_mode = false;
+        app.exec("transport.play", json!({}));
+        let fifth = app.session.project.bar_ticks() * 4;
+        app.piano.open_at = Some(fifth);
+        for _ in 0..10 {
+            h.state_mut().session.with_renderer(|r| (0..4).for_each(|_| r.render(&mut vec![0.0; 1024])));
+            h.run_steps(1);
+            assert_eq!(h.state().piano.scroll, fifth as f32);
+        }
+        // Played again, the view follows the playhead once more.
+        h.state_mut().exec("transport.stop", json!({}));
+        h.run_steps(1);
+        h.state_mut().exec("transport.play", json!({}));
+        h.run_steps(1);
+        assert!(h.state().piano.scroll < fifth as f32);
     }
 
     #[test]
@@ -4160,6 +4243,22 @@ mod tests {
     }
 
     #[test]
+    fn the_strips_on_off_keys_tell_a_screen_reader_their_state_both_ways() {
+        use egui::accesskit::Toggled;
+        use egui_kittest::kittest::NodeT;
+        let mut h = harness();
+        let keys = [("Scale snap", "piano.scale.snap"), ("Ghost notes", "piano.ghosts"), ("Ghost lock", "piano.ghosts.lock"), ("Slide", "piano.slide")];
+        let states = |h: &Harness<'_, LoopcraftApp>| keys.map(|(label, _)| h.get_by_label(label).accesskit_node().toggled());
+        let before = states(&h);
+        assert!(before.iter().all(Option::is_some), "{before:?}");
+        for (_, id) in keys {
+            click(&mut h, id);
+        }
+        let flipped = |state: Option<Toggled>| state.map(|on| if on == Toggled::True { Toggled::False } else { Toggled::True });
+        assert_eq!(states(&h), before.map(flipped));
+    }
+
+    #[test]
     fn ghost_notes_are_grabbed_only_when_unlocked_and_the_strip_switches_channel() {
         let mut h = harness();
         h.state_mut().exec("note.add", json!({"channel": 2, "start": 96, "key": 64, "len": 96}));
@@ -4183,6 +4282,24 @@ mod tests {
         click(&mut h, "piano.view");
         click(&mut h, "piano.view.fit");
         assert!(h.state().piano.px_per_tick > 2.0, "the one bar fills the grid");
+    }
+
+    #[test]
+    fn the_lowest_key_scrolls_into_sight_at_every_key_height() {
+        for row in [*KEY_HEIGHTS.start(), 13.0, *KEY_HEIGHTS.end()] {
+            let mut h = harness();
+            h.state_mut().exec("note.add", json!({"start": 0, "key": 0, "len": 96}));
+            h.state_mut().session.view.piano.key_height = row;
+            // Scrolled as far down as the keyboard goes, the pointer over the grid.
+            h.state_mut().piano.top_key = 0.0;
+            let grid = rect_of(&h, "piano.grid");
+            h.event(egui::Event::PointerMoved(grid.center()));
+            h.run_steps(3);
+            let note = rect_of(&h, "piano.note0");
+            assert!(note.height() >= row - 1.0 && grid.contains_rect(note), "key 0 at rows {row} high: {note:?} in {grid:?}");
+            click_at(&mut h, pos2(grid.left() + 200.0, grid.bottom() - 2.0), Modifiers::NONE);
+            assert_eq!(notes(&h).iter().map(|n| n.2).collect::<Vec<_>>(), [0, 0], "the bottom row is key 0 at rows {row} high");
+        }
     }
 
     #[test]
