@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use loopcraft_project::{
-    AutoPoint, ClipSource, CurveMode, LFO_BEAT_RANGE, LFO_HZ_RANGE, LfoShape, MAX_STEPS, MAX_TICK, Project, STEP, Target, Tick, simplify as thin,
+    AutoPoint, ClipSource, CurveMode, LFO_BEAT_RANGE, LFO_HZ_RANGE, LfoShape, MAX_STEPS, MAX_TICK, Project, STEP, Scale, Target, Tick, simplify as thin,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -173,8 +173,8 @@ pub(crate) struct Take {
     pass: u64,
     /// Where the song was at the last write: a write before it belongs to the next pass (the song looped).
     at: f64,
-    /// Per parameter: the curve, the last point that stays in it, and the level last written.
-    last: Vec<(Target, usize, Tick, f32)>,
+    /// Per parameter: the curve and its range, the last point that stays, and the last drawn level.
+    last: Vec<(Target, (usize, Scale), Tick, f32)>,
     /// The command that is running is part of the pass.
     wrote: bool,
 }
@@ -633,7 +633,6 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
     let Some((clip, at)) = placed(s, target, song) else { return Ok(false) };
     let curve = s.project.automation.get(clip).ok_or_else(|| missing("automation clip", clip))?;
     let range = curve.output_range();
-    let level = level.clamp(range.min.min(range.max), range.min.max(range.max));
     let drawn = range.level(level);
     let take = &mut s.live.automation;
     if song < take.at {
@@ -641,9 +640,10 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
     }
     take.at = song;
     let known = take.last.iter().position(|(of, ..)| of == target);
-    // The last point on another curve cannot anchor or suppress this write.
-    let last = known.and_then(|i| take.last.get(i)).filter(|(_, index, stays, _)| *index == clip && *stays <= at).map(|(_, _, stays, level)| (*stays, *level));
-    if last.is_some_and(|(_, was)| (was - level).abs() <= EPSILON) {
+    // A different curve or range cannot anchor or suppress this write.
+    let last =
+        known.and_then(|i| take.last.get(i)).filter(|(_, key, stays, _)| *key == (clip, range) && *stays <= at).map(|(_, _, stays, level)| (*stays, *level));
+    if last.is_some_and(|(_, was)| (was - drawn).abs() <= EPSILON) {
         return Ok(false);
     }
     let held = curve.curve_at(f64::from(at)).unwrap_or(drawn);
@@ -667,9 +667,9 @@ fn write(s: &mut Session, target: &Target, level: f32, before: Option<f32>, song
     };
     let take = &mut s.live.automation;
     if let Some(entry) = known.and_then(|i| take.last.get_mut(i)) {
-        (entry.1, entry.2, entry.3) = (clip, stays, level);
+        (entry.1, entry.2, entry.3) = ((clip, range), stays, drawn);
     } else if take.last.len() < MAX_TAKES {
-        take.last.push((target.clone(), clip, stays, level));
+        take.last.push((target.clone(), (clip, range), stays, drawn));
     }
     take.wrote = true;
     Ok(true)
@@ -1209,6 +1209,33 @@ mod tests {
                 assert!((output - level.clamp(min.min(max), min.max(max))).abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn recording_preserves_switches_across_a_narrow_range() {
+        let mut s = Session::default();
+        let target = json!({"type": "effect-enabled", "insert": 1, "slot": 0});
+        run(&mut s, "mixer.addEffect", json!({"insert": 1, "kind": "delay"}));
+        run(&mut s, "automation.add", json!({"target": target, "place": true}));
+        run(&mut s, "automation.range", json!({"automation": 0, "min": 0.499, "max": 0.501}));
+        for (tick, level) in [(24, 0), (48, 1)] {
+            assert_eq!(run(&mut s, "automation.record", json!({"target": target, "tick": tick, "level": level}))["recorded"], true);
+        }
+        let output = |tick| s.project.automation[0].value_at(tick, s.project.tempo).unwrap();
+        assert!(output(24.0) < 0.5 && output(48.0) >= 0.5);
+    }
+
+    #[test]
+    fn recording_after_a_range_edit_starts_from_the_current_curve() {
+        let mut s = Session::default();
+        let target = json!({"type": "insert-volume", "insert": 1});
+        run(&mut s, "automation.add", json!({"target": target, "place": true}));
+        for (tick, min, max) in [(24, 0.4, 0.8), (48, 0.0, 1.0)] {
+            run(&mut s, "automation.range", json!({"automation": 0, "min": min, "max": max}));
+            assert_eq!(run(&mut s, "automation.record", json!({"target": target, "tick": tick, "level": 0.5}))["recorded"], true);
+            assert!(close(s.project.automation[0].value_at(f64::from(tick), s.project.tempo).unwrap(), 0.5));
+        }
+        assert!(close(s.project.automation[0].value_at(47.0, s.project.tempo).unwrap(), 0.25));
     }
 
     #[test]

@@ -460,8 +460,11 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usiz
     let dial = |app: &mut LoopcraftApp, n: f32, id: &str, name: &str, at: f32, default: f32, shown: String, hint: &str| {
         let cell = cell(n);
         p.text(cell.center_top() + vec2(0.0, 7.0), Align2::CENTER_CENTER, name, font(11.0), t::TEXT_DIM());
-        p.with_clip_rect(cell).text(cell.center_bottom() - vec2(0.0, 7.0), Align2::CENTER_CENTER, shown, font(11.0), t::TEXT());
-        widgets::knob(app, ui, &format!("autoprops.{id}"), Rect::from_center_size(cell.center(), egui::Vec2::splat(40.0)), at, default, hint)
+        p.with_clip_rect(cell).text(cell.center_bottom() - vec2(0.0, 7.0), Align2::CENTER_CENTER, &shown, font(11.0), t::TEXT());
+        let id = format!("autoprops.{id}");
+        let changed = widgets::knob(app, ui, &id, Rect::from_center_size(cell.center(), egui::Vec2::splat(40.0)), at, default, hint);
+        widgets::access(app, ui, egui::Id::unique(&id), |node| node.set_value(shown));
+        changed
     };
     let key = app.drag_key("lfo");
     if lfo.sync {
@@ -729,6 +732,24 @@ mod tests {
             rig.run(command, json!({"open": false}));
         }
         assert!(!rig.h.state().last_widgets.iter().any(|(id, _)| id.starts_with("autoedit.") || id.starts_with("autoprops.")));
+    }
+
+    #[test]
+    fn output_knobs_expose_the_fader_readout_and_numeric_travel() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut rig = Rig::with(Session::default(), 0.25);
+        rig.run("automation.add", json!({"target": {"type": "insert-volume", "insert": 1}}));
+        rig.run("automation.props", json!({"automation": 0}));
+        for (min, max) in [(0.4, 0.8), (0.8, 0.4)] {
+            rig.run("automation.range", json!({"automation": 0, "min": min, "max": max}));
+            for (name, level) in [("Min", min), ("Max", max)] {
+                let knob = rig.h.get_by_role_and_label(Role::Slider, name);
+                assert_eq!(knob.value().as_deref(), Some(if level == 0.4 { "-12.0 dB" } else { "+0.0 dB" }));
+                assert_eq!(knob.accesskit_node().numeric_value(), Some(level * 100.0));
+            }
+        }
     }
 
     #[test]
