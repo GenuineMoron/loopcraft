@@ -315,6 +315,10 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
     if app.session.view.remote_control && !window(app, ctx, "Remote control", workspace.min + vec2(60.0, 60.0), workspace, frame, remote) {
         app.session.view.remote_control = false;
     }
+    // Closing the window cancels a confirmation, so MIDI is not held back for detection.
+    if !app.session.view.remote_control && app.session.controllers.detected().is_some() {
+        app.exec("controller.learn", json!({"cancel": true}));
+    }
     let mut pressed = None;
     if app.session.view.touch_controller {
         let at = pos2(workspace.center().x - 320.0, workspace.bottom() - 300.0);
@@ -705,6 +709,28 @@ mod tests {
         feed.0.borrow_mut().push([0xB0, 11, 0]);
         rig.frames(3);
         assert_eq!(rig.app().session.project.controllers.len(), 2);
+    }
+
+    #[test]
+    fn closing_the_remote_control_window_cancels_a_detection_and_linked_knobs_move_again() {
+        let feed = Feed::default();
+        let input = feed.clone();
+        let mut rig = crate::rig::Rig::hosted(Session::default(), 1.0 / 60.0, move |app| app.with_midi_input(Box::new(input)));
+        rig.run("options.midiAutoAccept", json!({"on": false}));
+        rig.run("controller.link", json!({"target": {"type": "channel-volume", "channel": 1}, "cc": 7}));
+        rig.run("controller.learn", json!({"target": {"type": "tempo"}}));
+        feed.0.borrow_mut().push([0xB0, 7, 20]);
+        rig.frames(3);
+        assert!(rig.app().session.view.remote_control && rig.app().session.controllers.detected().is_some());
+
+        rig.key("Escape");
+        rig.frames(2);
+        let app = rig.app();
+        assert!(!app.session.view.remote_control && app.session.controllers.detected().is_none() && app.session.controllers.learning.is_empty());
+        feed.0.borrow_mut().push([0xB0, 7, 127]);
+        rig.frames(3);
+        assert_eq!(rig.app().session.project.channels[0].volume, 1.0);
+        assert!(!rig.app().session.view.remote_control);
     }
 
     /// The audio device plays `frames` (at 48 kHz, as the output's clock moves on) and the next

@@ -795,6 +795,20 @@ mod tests {
     }
 
     #[test]
+    fn an_undo_drops_a_detection_its_mixer_track_may_no_longer_be_at() {
+        let mut s = Session::default();
+        run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        run(&mut s, "mixer.moveInsert", json!({"insert": 1, "to": 3}));
+        run(&mut s, "controller.learn", json!({"target": {"type": "insert-volume", "insert": 3}}));
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.5}));
+        assert!(s.controllers.detected().is_some());
+        run(&mut s, "edit.undo", json!({}));
+        assert!(s.controllers.detected().is_none());
+        assert!(s.execute("controller.learn", &json!({"accept": true})).is_err());
+        assert!(s.project.controllers.is_empty());
+    }
+
+    #[test]
     fn a_mapping_shapes_how_a_controller_moves_its_parameter() {
         let mut s = Session::default();
         run(&mut s, "options.midiRemote", json!({"on": true}));

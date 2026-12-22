@@ -58,7 +58,7 @@ Moving a control counts as tweaking its parameter, so the rest of LoopCraft's li
 **Tools ▸ Last tweaked** names it, **Add ▸ Automation for last tweaked parameter** makes a curve for
 it. With **Options ▸ Multilink to controllers** on, move a hardware knob to link it to the parameter.
 If **Auto accept** is off, select **Accept** in the Remote control window to confirm the detected
-knob, or **Cancel** to stop waiting. See [Automation](automation.md). While automation is being
+knob, or **Cancel** (or close the window) to stop waiting. See [Automation](automation.md). While automation is being
 recorded, a control's moves are written to the curve.
 
 When what a control moves goes away (its channel is deleted, its effect removed), the control
