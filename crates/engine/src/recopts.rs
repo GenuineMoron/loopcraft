@@ -149,6 +149,15 @@ impl Default for RecordOptions {
     }
 }
 
+/// The destination row and the MIDI input whose pitches sound independently there.
+type InputGroup = (u32, Option<(Arc<str>, u8)>);
+
+#[derive(Default)]
+struct HeldInput {
+    keys: InputKeys,
+    strikes: BTreeMap<u8, u64>,
+}
+
 /// What is being played and recorded right now. Not saved.
 #[derive(Default)]
 pub struct Live {
@@ -163,7 +172,8 @@ pub struct Live {
     pub start: f64,
     /// The keys that are down.
     held: u32,
-    input_keys: BTreeMap<u32, InputKeys>,
+    input_keys: BTreeMap<InputGroup, HeldInput>,
+    last_strike: u64,
     sounding_channels: BTreeMap<u32, Arc<u32>>,
     /// The grid of the chord written at the step cursor: the cursor moves on when its keys are up.
     stepped: Option<Tick>,
@@ -329,17 +339,23 @@ impl PartialEq for HeldChannel {
 }
 
 impl Live {
+    /// A nonzero ID to distinguish live notes sharing a channel and pitch.
+    pub fn next_strike(&mut self) -> u64 {
+        self.last_strike = self.last_strike.wrapping_add(1).max(1);
+        self.last_strike
+    }
+
     pub fn hold_channel(&mut self, id: u32) -> HeldChannel {
         HeldChannel(Arc::downgrade(self.sounding_channels.entry(id).or_insert_with(|| Arc::new(id))))
     }
 
     pub(crate) fn retain_channels(&mut self, ids: &[u32]) {
         let mut released = 0;
-        self.input_keys.retain(|id, keys| {
+        self.input_keys.retain(|(id, _), input| {
             if ids.contains(id) {
                 true
             } else {
-                released += keys.sounding_count();
+                released += input.keys.sounding_count();
                 false
             }
         });
@@ -455,30 +471,46 @@ fn key(s: &mut Session, p: &Value) -> Result<Value> {
     let key = num(p, "key").unwrap_or(f64::from(ROOT_KEY)).clamp(0.0, 127.0) as u8;
     let Some(source) = InputSource::from_params(p)? else { return sound(s, channel, key, on, p) };
     // A rack move, a different selection or assignment cannot redirect a key already held.
-    let mut rows: Vec<usize> = s
-        .live
-        .input_keys
-        .iter()
-        .filter(|(_, keys)| keys.sounding(&source, key).is_some())
-        .filter_map(|(id, _)| s.project.channels.iter().position(|ch| ch.id == *id))
-        .collect();
-    if rows.is_empty() {
-        if let (InputSource::Midi(port, midi), None) = (&source, p.get("channel")) {
-            rows = s.project.input_channels(port, *midi);
+    let mut groups: Vec<InputGroup> =
+        s.live.input_keys.iter().filter(|(_, input)| input.keys.sounding(&source, key).is_some()).map(|(group, _)| group.clone()).collect();
+    if groups.is_empty() {
+        let mut rows = Vec::new();
+        let mut input = None;
+        if let InputSource::Midi(port, midi) = &source {
+            if p["channel"].is_null() {
+                rows = s.project.input_channels(port, *midi);
+            }
+            if !rows.is_empty() || !s.view.piano.snap_midi {
+                input = Some((port.clone(), *midi));
+            }
         }
         if rows.is_empty() {
             rows.push(channel);
         }
-    }
-    for channel in rows {
-        let id = s.project.channels.get(channel).ok_or_else(|| Error::NotFound(format!("channel {channel}")))?.id;
-        let keys = s.live.input_keys.entry(id).or_default();
-        let note = keys.event(&s.view.piano, source.clone(), key, on);
-        if keys.is_empty() {
-            s.live.input_keys.remove(&id);
+        for row in rows {
+            let id = s.project.channels.get(row).ok_or_else(|| Error::NotFound(format!("channel {row}")))?.id;
+            groups.push((id, input.clone()));
         }
-        let Some(note) = note else { continue };
+    }
+    for group in groups {
+        let Some(channel) = s.project.channels.iter().position(|ch| ch.id == group.0) else { continue };
+        let strike = on.then(|| s.live.next_strike());
+        let input = s.live.input_keys.entry(group.clone()).or_default();
+        let note = input.keys.event(&s.view.piano, source.clone(), key, on);
+        let event = note.and_then(|note| {
+            if let Some(strike) = strike {
+                input.strikes.insert(note, strike);
+                Some((note, strike))
+            } else {
+                input.strikes.remove(&note).map(|strike| (note, strike))
+            }
+        });
+        if input.keys.is_empty() {
+            s.live.input_keys.remove(&group);
+        }
+        let Some((note, strike)) = event else { continue };
         let mut mapped = p.clone();
+        mapped["strike"] = json!(strike);
         mapped["key"] = json!(note);
         mapped["channel"] = json!(channel);
         sound(s, channel, note, on, &mapped)?;
@@ -1448,6 +1480,33 @@ mod tests {
         let starts = |row: usize| notes_of(&s, &json!({"channel": row})).iter().map(|n| (n.start, n.key)).collect::<Vec<_>>();
         assert_eq!((starts(bass), starts(piano)), (vec![(0, 60)], vec![(0, 60)]));
         assert!(s.live.input_keys.is_empty());
+    }
+
+    #[test]
+    fn overlapping_midi_keys_on_the_focused_bound_row_end_independently() {
+        let mut s = Session::default();
+        run(&mut s, "channel.input", json!({"channel": 0, "port": "Keys"}));
+        for (port, on, seconds) in [("Keys", true, 0.0), ("Pads", true, 0.5), ("Keys", false, 1.0), ("Pads", false, 2.0)] {
+            run(&mut s, "record.key", json!({"source": "midi", "port": port, "key": 60, "on": on, "seconds": seconds}));
+        }
+        let id = s.project.channels[0].id;
+        assert_eq!(s.live.log.iter().map(|n| (n.channel, n.key, n.secs)).collect::<Vec<_>>(), [(id, 60, Some(1.0)), (id, 60, Some(1.5))]);
+    }
+
+    #[test]
+    fn midi_assignment_accepts_missing_and_null_targets_and_an_explicit_override() {
+        let mut s = Session::default();
+        run(&mut s, "channel.input", json!({"channel": 1, "port": "Keys"}));
+        for (target, row) in [(None, 1), (Some(Value::Null), 1), (Some(json!(2)), 2)] {
+            let mut p = json!({"source": "midi", "port": "Keys", "seconds": 0});
+            if let Some(target) = target {
+                p["channel"] = target;
+            }
+            run(&mut s, "record.key", p.clone());
+            p["on"] = json!(false);
+            run(&mut s, "record.key", p);
+            assert_eq!(s.live.log.back().map(|n| (n.channel, n.secs)), Some((s.project.channels[row].id, Some(0.0))));
+        }
     }
 
     #[test]

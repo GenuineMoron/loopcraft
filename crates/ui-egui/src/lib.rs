@@ -708,7 +708,6 @@ pub struct LoopcraftApp {
     /// went down (`None` when it is not to be recorded, or Record as steps wrote it then) and how
     /// hard (see [`LoopcraftApp::input_key`]).
     held: Vec<HeldKey>,
-    next_strike: u64,
     /// The MIDI channels whose sustain pedal is down, and the keys let go while one is, still
     /// sounding on their channel.
     pedal: Vec<u8>,
@@ -825,7 +824,6 @@ impl LoopcraftApp {
             recording_move: None,
             next_lap: Vec::new(),
             held: Vec::new(),
-            next_strike: 1,
             pedal: Vec::new(),
             sustained: Vec::new(),
             keyed: Vec::new(),
@@ -1945,8 +1943,7 @@ impl LoopcraftApp {
     fn strike(&mut self, channel: usize, source: MidiSource, note: u8, vel: Option<f32>) {
         let Some(ch) = self.session.project.channels.get(channel) else { return };
         let held = self.session.live.hold_channel(ch.id);
-        let strike = self.next_strike;
-        self.next_strike = strike.wrapping_add(1).max(1);
+        let strike = self.session.live.next_strike();
         self.record_key(channel, note, true, vel, strike);
         // Playback that started in this frame's input (this key ending a wait for input, an
         // external clock's Start or Continue, Space) opens the take now, for this note.
