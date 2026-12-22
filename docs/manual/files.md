@@ -150,6 +150,7 @@ a preview tone.)
 | SoundFont | Built-in synths, or an `.sf2` file | Click for the file dialog: every channel then plays the SoundFont's preset for its track's bank and program (drums on the percussion bank) instead of a built-in synth. **Built-in** goes back to the synths. Not for Into pattern, and not in the web app |
 | Take | All parts, or one of them | Into pattern only, for a file of more than one import part (tracks or channels, as Channels splits it): click to go round them |
 | MIDI channels | 1 to 16, each on or off | Into pattern only: only the notes on the lit MIDI channels of the file are taken, whichever track they are on and whatever Take is set to. All are lit when the dialog opens; with none lit, or none of the taken part's channels, Import brings in nothing and says so |
+| Parts | Each import part of the file, on or off | New project and Add to project only: the parts (tracks or channels, as Channels splits it) brought in. All are lit when the dialog opens and again when Channels changes; a part left out makes no channel, notes, clips or automation, and its notes are counted in the report. With none lit, Import is out of reach |
 
 From the browser a MIDI file can also be dragged: onto the **channel rack** or the **playlist** it
 is added to the project at once (on the playlist its clips start on the track and at the bar under
@@ -185,7 +186,9 @@ wrong, and the command's answer lists every warning and everything dropped. Very
 held to bounds: 64 MB, 500,000 notes, 256 channels.
 
 By command (`file.importMidi`, see [Agents](agents.md)) the dialog's SoundFont is `soundfont`, the
-path of an `.sf2` file. A file that cannot be read as a SoundFont is refused: the hint bar says why,
+path of an `.sf2` file, and its Parts is `parts`, a list of the parts' places in the dialog's list
+(from 0; `view.midiImport` answers the list): all of them when it is not given. A place past the
+end of the list, or a list that leaves out every part, is refused. A file that cannot be read as a SoundFont is refused: the hint bar says why,
 and the dialog stays open.
 
 ## Export
