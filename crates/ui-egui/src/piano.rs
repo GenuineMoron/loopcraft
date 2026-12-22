@@ -249,6 +249,8 @@ fn with_keys(label: &str, id: &str) -> String {
 }
 
 pub(crate) struct View {
+    surface: Option<egui::Id>,
+    color_command: Option<&'static str>,
     pub px_per_tick: f32,
     pub scroll: f32,
     /// Source bar requested by a Playlist clip, consumed when the grid first draws.
@@ -344,9 +346,34 @@ impl LoopcraftApp {
     }
 }
 
+impl View {
+    /// Claim the roll's shortcuts before focus navigation, global bindings and grid commands.
+    pub(super) fn take_color_shortcut(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.color_command = None;
+        let Some(surface) = self.surface.take().and_then(|id| ctx.read_response(id)) else { return };
+        if !enabled || ctx.text_edit_focused() || !ctx.rect_contains_pointer(surface.layer_id, surface.interact_rect) {
+            return;
+        }
+        let bound = focus::bindings(PIANO_ROLL);
+        ctx.input_mut(|i| {
+            i.events.retain(|event| {
+                if let egui::Event::Key { key, modifiers, pressed: true, .. } = event
+                    && let Some((_, id)) = bound.iter().find(|(s, _)| s.logical_key == *key && focus::same_held(s.modifiers, *modifiers))
+                {
+                    self.color_command = Some(id);
+                    return false;
+                }
+                true
+            });
+        });
+    }
+}
+
 impl Default for View {
     fn default() -> Self {
         View {
+            surface: None,
+            color_command: None,
             px_per_tick: 1.0,
             scroll: 0.0,
             open_at: None,
@@ -961,7 +988,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (channel, pattern) = (app.session.channel, app.session.pattern);
     // The title bar is the top of the panel; the rest is the body.
     let whole = ui.max_rect();
-    ui.allocate_rect(whole, Sense::hover());
+    app.piano.surface = Some(ui.allocate_rect(whole, Sense::hover()).id);
     let rect = whole.with_min_y(app.dock.bar.bottom());
     let p = ui.painter().with_clip_rect(whole);
     p.rect_filled(rect, 0.0, t::WINDOW());
@@ -2050,6 +2077,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
     egui::Popup::context_menu(&resp).open_memory(open).show(|ui| pick = tools_menu(app, ui, tool_grid, scale).or(pick.take()));
 
+    if let Some(command) = app.piano.color_command.take() {
+        pick = colored(command, set.color);
+    }
     if ui.rect_contains_pointer(rect) && !ui.ctx().text_edit_focused() {
         let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
         // (While the grid has the keyboard, deleting is its command's, by whatever key that is bound to.)
@@ -2091,9 +2121,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 (Modifiers::ALT, Key::R, Pick::Dialog("randomize")),
                 (Modifiers::ALT, Key::W, Pick::Dialog("claw")),
                 (Modifiers::ALT, Key::F, Pick::Dialog("flam")),
-            ])
-            // Change color and Select by color, by the keys the user has bound them to.
-            .chain(focus::bindings(PIANO_ROLL).into_iter().filter_map(|(keys, id)| Some((keys.modifiers, keys.logical_key, colored(id, set.color)?))));
+            ]);
         let arrow = |key: &Key| matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown);
         for (modifiers, key, picked) in keyed.filter(|(_, key, _)| !(stretch_keys && arrow(key))) {
             if pressed(modifiers, key) {
@@ -4259,16 +4287,51 @@ mod tests {
         assert_eq!(colors(&h), [3, 0, 0, 3, 3]);
         press(&mut h, Modifiers::COMMAND, Key::Z);
         assert_eq!(colors(&h), [0, 0, 0, 3, 3]);
+        // An extra modifier cannot turn an unbound combination into a recolor.
+        h.state_mut().piano.selected.clear();
+        let history = h.state().session.history().0.len();
+        let both = Modifiers::SHIFT | Modifiers::ALT;
+        press(&mut h, both, Key::C);
+        assert!(h.state().piano.selected.is_empty());
+        h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor", "shortcut": "Shift+Alt+C"})).unwrap();
+        press(&mut h, both, Key::C);
+        assert_eq!(h.state().piano.selected, [3, 4]);
+        assert_eq!(colors(&h), [0, 0, 0, 3, 3]);
+        assert_eq!(h.state().session.history().0.len(), history);
+        // The roll takes a shared local or global shortcut only while the pointer is over it.
+        let metronome = h.state().session.metronome;
+        for (binding, key) in [("Ctrl+A", Key::A), ("Ctrl+M", Key::M)] {
+            h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor", "shortcut": binding})).unwrap();
+            h.state_mut().piano.selected.clear();
+            press(&mut h, Modifiers::COMMAND, key);
+            assert_eq!(h.state().piano.selected, [3, 4]);
+        }
+        assert_eq!(h.state().session.metronome, metronome);
+        h.event(egui::Event::PointerMoved(pos2(1.0, 1.0)));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+        h.run_steps(3);
+        assert_ne!(h.state().session.metronome, metronome);
         h.state_mut().piano.selected.clear();
         press(&mut h, Modifiers::ALT, Key::C);
         assert_eq!(colors(&h), [3; 5]);
+        // Both default shortcuts also work immediately after picking a swatch.
+        h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor"})).unwrap();
+        h.state_mut().piano.selected = vec![0];
+        click(&mut h, "piano.color");
+        h.key_press_modifiers(Modifiers::ALT, Key::C);
+        h.run_steps(3);
+        assert_eq!(colors(&h), [4, 3, 3, 3, 3]);
+        h.state_mut().piano.selected.clear();
+        h.key_press_modifiers(Modifiers::SHIFT, Key::C);
+        h.run_steps(3);
+        assert_eq!(h.state().piano.selected, [0]);
         // Rebound, the keys follow; the menu shows the binding.
         h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor", "shortcut": "Ctrl+Alt+K"})).unwrap();
         h.state_mut().piano.selected.clear();
         press(&mut h, Modifiers::SHIFT, Key::C);
         assert!(h.state().piano.selected.is_empty());
         press(&mut h, Modifiers::COMMAND | Modifiers::ALT, Key::K);
-        assert_eq!(h.state().piano.selected, [0, 1, 2, 3, 4]);
+        assert_eq!(h.state().piano.selected, [0]);
         click(&mut h, "piano.tools");
         h.get_by_label("Select by color (Ctrl+Alt+K)");
         h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor"})).unwrap();
