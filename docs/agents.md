@@ -3,6 +3,10 @@
 Everything in LoopCraft is a command, and every control on screen has an automation id. There are
 three ways in; they share one command set.
 
+Command parameters that use the shared flag parser accept JSON booleans (`true` and `false`),
+numbers (`1` and `0`, respectively), and the lowercase strings `"true"` and `"false"`.
+Omitting a flag selects its command-specific default. Any other supplied value returns `BadParam`.
+
 ## MCP
 
 ```bash
@@ -127,8 +131,9 @@ A rendering command (`file.export` and its siblings, `pattern.quickRender`, `pat
 `pattern.renderAndReplace`, `playlist.consolidate`) renders before it answers: the file is there,
 or the clip placed, when the result comes back. With `"background": true` it answers at once with
 `{"job": <id>, "label": …}` and the render goes on by itself, on a copy of the project as it was;
-this is what the app's own Export dialog and bounce items use for audio. MIDI export writes the
-file before returning and rejects an enabled `background` flag with `BadParam`.
+this is what the app's own Export dialog and bounce items use for audio. With `"format": "midi"`,
+`file.export` writes synchronously and rejects an enabled `background` flag with `BadParam`.
+The dedicated `file.exportMidi` command ignores `background` and writes synchronously.
 
 | | |
 |---|---|
