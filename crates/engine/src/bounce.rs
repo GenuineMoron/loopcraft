@@ -487,7 +487,7 @@ fn render_tracks(s: &mut Session, p: &Value) -> Result<Value> {
             .collect();
         let source =
             Source { project: (*s.project).clone(), bank: s.bank(), sample_rate: o.sample_rate, mode: PlayMode::Song, span: Some(None), tail: o.tail, seconds };
-        Ok(RenderJob::recordings(source, o, parts, dir.to_string_lossy().into_owned(), place))
+        Ok(RenderJob::recordings(source, o, parts, dir.to_string_lossy().into_owned(), place, s.render_limit))
     })?;
     let Some(recordings) = made.recordings else { return Ok(made.value) };
     let tracks: Vec<_> = s
@@ -513,7 +513,7 @@ fn render_tracks(s: &mut Session, p: &Value) -> Result<Value> {
         placed.push(json!({"channel": clip["channel"], "clip": clip["clip"], "track": clip["track"]}));
     }
     recordings.keep();
-    Ok(json!({"files": files, "placed": placed}))
+    Ok(json!({"files": files, "placed": placed, "warnings": made.value["warnings"]}))
 }
 
 /// Copies every sample the project uses into `path`, for handing the project to someone else
@@ -838,6 +838,26 @@ mod tests {
         assert!(done["files"][0].as_str().unwrap().ends_with(&format!("{name} 3.wav")) && s.project.clips.len() == 2, "{done}");
         assert_eq!(s.history().0.len(), steps + 1);
         assert_eq!(std::fs::read_dir(&recordings).unwrap().count(), 4);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mixer_track_renders_count_replayed_frames_against_the_limit() {
+        let (mut s, dir) = saved_session("render-jump");
+        s.execute("transport.tempo", &json!({"bpm": 120})).unwrap();
+        s.execute("channel.step", &json!({"channel": 0, "step": 0})).unwrap();
+        s.execute("channel.set", &json!({"channel": 0, "insert": 3})).unwrap();
+        s.execute("playlist.addClip", &json!({"track": 0, "start": 0})).unwrap();
+        let bar = s.project.bar_ticks();
+        s.edit().clips[0].len = bar * 8;
+        s.execute("marker.add", &json!({"tick": bar * 6, "kind": "jump", "to": 0})).unwrap();
+        let before = s.project.clone();
+        s.render_limit = 42 * RenderOptions::default().sample_rate as usize;
+        let error = s.execute("mixer.renderTracks", &json!({"inserts": [0, 3]})).unwrap_err().to_string();
+        assert!(error.contains("render frame limit"), "{error}");
+        assert!(s.project == before && !dir.join("recordings").exists());
+        let out = s.execute("mixer.renderTracks", &json!({"inserts": [0, 3], "place": false})).unwrap();
+        assert_eq!(out["files"].as_array().unwrap().len(), 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

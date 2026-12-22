@@ -1030,6 +1030,23 @@ mod tests {
     }
 
     #[test]
+    fn mixer_track_render_reports_a_bypassed_effect_after_placement() {
+        let (mut s, dir) = demo();
+        s.path = Some(dir.join("song.loopproj").to_string_lossy().into_owned());
+        reverb(&mut s, 902, true);
+        s.jobs.sliced = true;
+        run(&mut s, "mixer.renderTracks", json!({"inserts": [1], "background": true}));
+        while s.jobs.busy() {
+            s.advance_jobs(1 << 20);
+        }
+        let result = s.jobs.finished.last().unwrap().result.as_ref().unwrap();
+        assert_eq!(result["placed"].as_array().unwrap().len(), 1);
+        let warning = result["warnings"][0].as_str().unwrap();
+        assert!(warning.contains("Big Verb") && warning.contains("passes through") && says_why(warning), "{warning}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn an_export_names_the_installed_plugins_that_did_not_load() {
         let (mut s, dir) = demo();
         let ch = lead(&mut s, true);

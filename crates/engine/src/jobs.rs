@@ -193,6 +193,12 @@ pub(crate) struct Source {
     pub seconds: f64,
 }
 
+struct RecordingOptions {
+    place: bool,
+    /// Frames available for the active render after accounting for buffers kept for placement.
+    remaining_frames: usize,
+}
+
 /// An export or a bounce in progress. Dropped before it has finished, it removes what it wrote.
 pub struct RenderJob {
     source: Source,
@@ -203,7 +209,7 @@ pub struct RenderJob {
     folder: Option<String>,
     made_folder: bool,
     /// Mixer recordings stage every file, retaining audio only for requested placement.
-    place_recordings: Option<bool>,
+    recording_options: Option<RecordingOptions>,
     /// (parts in all, parts rendered, frames a part is expected to have)
     count: (usize, usize, usize),
     rendering: Option<(Offline, String)>,
@@ -249,9 +255,9 @@ impl RenderJob {
         Self::new(source, None, vec![Part::default()], None)
     }
 
-    pub(crate) fn recordings(source: Source, options: RenderOptions, parts: Vec<Part>, folder: String, place: bool) -> Self {
+    pub(crate) fn recordings(source: Source, options: RenderOptions, parts: Vec<Part>, folder: String, place: bool, render_limit: usize) -> Self {
         let mut job = Self::export(source, options, parts, Some(folder));
-        job.place_recordings = Some(place);
+        job.recording_options = Some(RecordingOptions { place, remaining_frames: render_limit });
         job
     }
     fn new(source: Source, write: Option<RenderOptions>, parts: Vec<Part>, folder: Option<String>) -> Self {
@@ -263,7 +269,7 @@ impl RenderJob {
             parts: parts.into(),
             folder,
             made_folder: false,
-            place_recordings: None,
+            recording_options: None,
             rendering: None,
             rendered: None,
             temps: Vec::new(),
@@ -323,9 +329,9 @@ impl RenderJob {
     pub fn step(&mut self, frames: usize) -> Result<Option<Output>> {
         if let Some(((audio, file), o)) = self.rendered.take().zip(self.write) {
             self.make_folder()?;
-            let bytes = if let Some(place) = self.place_recordings {
+            let bytes = if let Some(options) = &self.recording_options {
                 let bytes = loopcraft_audiofile::try_encode_wav(&audio, loopcraft_audiofile::WavFormat::Pcm24).map_err(|e| Error::Io(e.to_string()))?;
-                if place {
+                if options.place {
                     self.out.audio.push(audio);
                 }
                 bytes
@@ -347,7 +353,17 @@ impl RenderJob {
             }
             return Ok(None);
         };
-        if render.step(frames) {
+        let frames = self.recording_options.as_ref().map_or(frames, |o| frames.min(o.remaining_frames.saturating_sub(render.rendered()).saturating_add(1)));
+        let more = render.step(frames);
+        if let Some(options) = &mut self.recording_options {
+            if render.rendered() > options.remaining_frames {
+                return Err(Error::BadParam("mixer tracks exceed the render frame limit: render a shorter song or fewer tracks".into()));
+            }
+            if !more && options.place {
+                options.remaining_frames -= render.rendered();
+            }
+        }
+        if more {
             return Ok(None);
         }
         let Some((render, file)) = self.rendering.take() else { return Ok(None) };
@@ -367,7 +383,7 @@ impl RenderJob {
         let audio = o.shape(audio, body);
         let (frames, peak) = (audio.frames(), audio.peak());
         let quiet = |peak: f32| peak == 0.0 || (o.split != Split::Lanes && peak < 1e-5);
-        if self.place_recordings.is_some() && quiet(peak) {
+        if self.recording_options.is_some() && quiet(peak) {
             return Err(Error::BadParam(format!("mixer track output '{file}' is silent in the song: there is nothing to render")));
         }
         if o.split == Split::Single {
@@ -381,21 +397,21 @@ impl RenderJob {
     }
 
     fn finish(&mut self) -> Result<Output> {
-        if self.place_recordings.is_some() {
+        if self.recording_options.is_some() {
             let mut recordings = Recordings { paths: std::mem::take(&mut self.temps), folder: self.folder.take().filter(|_| self.made_folder) };
             recordings.publish()?;
             self.out.recordings = Some(recordings);
-            return Ok(std::mem::take(&mut self.out));
-        }
-        self.make_folder()?;
-        // Nothing is renamed that would leave a half-made set behind on a cancel: this is the last step.
-        while let Some((temp, file)) = self.temps.first() {
-            std::fs::rename(temp, file).map_err(io(file))?;
-            self.temps.remove(0);
-        }
-        self.made_folder = false;
-        if self.folder.is_some() {
-            self.out.value = json!({"files": self.files});
+        } else {
+            self.make_folder()?;
+            // Nothing is renamed that would leave a half-made set behind on a cancel: this is the last step.
+            while let Some((temp, file)) = self.temps.first() {
+                std::fs::rename(temp, file).map_err(io(file))?;
+                self.temps.remove(0);
+            }
+            self.made_folder = false;
+            if self.folder.is_some() {
+                self.out.value = json!({"files": self.files});
+            }
         }
         if self.write.is_some() {
             self.unloaded.sort_by_key(|(place, _)| *place);
