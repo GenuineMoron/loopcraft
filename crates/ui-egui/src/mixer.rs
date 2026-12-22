@@ -282,7 +282,7 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, i: usize, rect: Rect, m: &Metrics)
         &id("select"),
         head,
         Sense::click(),
-        "Mixer track: click to select and see its effects, Ctrl+click or Shift+click to select several and move their faders together, double-click to rename, right-click to move, copy, save or delete it",
+        "Mixer track: click to select and see its effects, Ctrl+click or Shift+click to select several and move their faders together, double-click to rename, right-click to move, copy, save, render or delete it",
     );
     app.focus.cell(ui, head_resp.id, cell(i, 0));
     widgets::access(app, ui, head_resp.id, |node| {
@@ -499,9 +499,11 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
             });
         });
         widgets::submenu(app, ui, &format!("{menu}.copyTo"), "Copy state to", &entry);
-        let polarity = widgets::MenuRow::new("Reverse polarity").mark(widgets::Mark::Tick(ins.invert));
-        if widgets::menu_entry(app, ui, &menu, "polarity", "Reverse polarity", polarity, true) {
-            picked = Some(("mixer.set", json!({"insert": i, "invert": !ins.invert})));
+        for (id, label, key, on) in [("polarity", "Reverse polarity", "invert", ins.invert), ("swap", "Swap left and right", "swap", ins.swap)] {
+            let row = widgets::MenuRow::new(label).mark(widgets::Mark::Tick(on));
+            if widgets::menu_entry(app, ui, &menu, id, label, row, true) {
+                picked = Some(("mixer.set", json!({"insert": i, key: !on})));
+            }
         }
         let entry = widgets::sub_menu(ui, "Stereo width", |ui| {
             for (label, width) in [("Mono", 0.0), ("50%", 0.5), ("100%", 1.0), ("150%", 1.5), ("200%", 2.0)] {
@@ -513,7 +515,11 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
         });
         widgets::submenu(app, ui, &format!("{menu}.width"), "Stereo width", &entry);
         ui.separator();
+        // The tracks selected together when this is one of them, as the shortcut renders.
+        let selected = app.session.inserts();
+        let render = if selected.contains(&i) { selected } else { vec![i] };
         for (label, command, params, enabled) in [
+            ("Render to audio file", "mixer.renderTracks", json!({"inserts": render, "background": true}), true),
             ("Move left", "mixer.moveInsert", json!({"insert": i, "to": i.saturating_sub(1)}), i > 1),
             ("Move right", "mixer.moveInsert", json!({"insert": i, "to": i + 1}), i > 0 && i < last),
             ("Solo with its routing", "mixer.soloRouted", json!({"insert": i}), i > 0),
@@ -527,6 +533,14 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
                 picked = Some((command, params));
             }
         }
+        let entry = widgets::sub_menu(ui, "Trim unused tracks", |ui| {
+            for (item, label, with_effects) in [("unlinked", "Remove empty unused tracks", false), ("nonEmpty", "Remove all unused tracks", true)] {
+                if widgets::menu_item(app, ui, &menu, item, label, true) {
+                    picked = Some(("mixer.trimUnused", json!({"with_effects": with_effects})));
+                }
+            }
+        });
+        widgets::submenu(app, ui, &format!("{menu}.trim"), "Trim unused tracks", &entry);
     });
     if rename {
         let name = insert_name(&app.session, i);
@@ -541,7 +555,7 @@ fn head_menu(app: &mut LoopcraftApp, resp: &Response, i: usize) {
         let Some(path) = app.pick(dialog) else { return };
         params["path"] = json!(path);
     }
-    if !matches!(command, "channel.set" | "mixer.set" | "mixer.saveState" | "mixer.soloRouted") {
+    if !matches!(command, "channel.set" | "mixer.set" | "mixer.saveState" | "mixer.soloRouted" | "mixer.renderTracks" | "mixer.trimUnused") {
         renumbered(app);
     }
     app.exec(command, params);
@@ -987,6 +1001,37 @@ mod tests {
     }
 
     #[test]
+    fn the_track_menu_trims_unused_tracks_with_or_without_effects() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut h = harness();
+        let last = h.state().session.project.mixer.len() - 1;
+        run(&mut h, "mixer.addEffect", json!({"insert": last, "kind": "eq"}));
+        let trim = |h: &mut Harness, label: &str| {
+            let head = rect(h, "mixer.1.select").center();
+            h.event(Event::PointerMoved(head));
+            for pressed in [true, false] {
+                h.event(Event::PointerButton { pos: head, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+            }
+            h.run_steps(3);
+            click(h, "mixer.1.menu.trim", Modifiers::NONE);
+            h.get_by_role_and_label(egui::accesskit::Role::MenuItem, label).click_accesskit();
+            h.run_steps(4);
+            h.state().session.project.mixer.clone()
+        };
+        let kept = trim(&mut h, "Remove empty unused tracks");
+        assert!(kept.len() < last + 1 && kept.last().is_some_and(|ins| !ins.effects.is_empty()), "the track with the EQ stays");
+        h.state_mut().session.with_renderer(|r| r.render(&mut [0.0; 64]));
+        h.run_steps(1);
+        let levels = vec![[1.5, 1.5]; kept.len()];
+        h.state_mut().mixer.hold(&levels);
+        trim(&mut h, "Remove empty unused tracks");
+        assert_eq!(h.state().mixer.held[1], 1.5, "a no-op trim preserves the clipping indicator");
+        let kept = trim(&mut h, "Remove all unused tracks");
+        assert!(kept.iter().all(|ins| ins.effects.is_empty()), "now it goes too");
+    }
+
+    #[test]
     fn short_docked_strips_keep_the_fader_and_send_usable() {
         let mut h = harness();
         run(&mut h, "view.channelRack", json!({"open": false}));
@@ -1103,6 +1148,15 @@ mod tests {
         click(&mut h, "mixer.2.menu.soloWithItsRouting", Modifiers::NONE);
         assert_eq!(solos(&h), [1, 2]);
         run(&mut h, "mixer.routeTo", json!({"insert": 1, "to": 0}));
+        // The same menu ticks the swap of the track's sides on and off.
+        for on in [true, false] {
+            for pressed in [true, false] {
+                h.event(Event::PointerButton { pos: head, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+            }
+            h.run_steps(3);
+            click(&mut h, "mixer.2.menu.swap", Modifiers::NONE);
+            assert_eq!(h.state().session.project.mixer[2].swap, on);
+        }
 
         // With more tracks than fit, a newly selected one scrolls into view; the master stays put.
         let master = rect(&h, "mixer.0.select");

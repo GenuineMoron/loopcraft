@@ -57,7 +57,7 @@ Any kind of clip can go on any track.
 | Draw | Click to place the selected pattern. Drag a clip to move it, drag either edge to resize it |
 | Paint | Drag to lay copies of the selected pattern end to end along a track |
 | Delete | Click or drag over clips to remove them |
-| Mute | Click a clip to mute or unmute it |
+| Mute | Click a clip to mute or unmute it. Drag across clips to mute or unmute them all: the first clip you touch flips, and every clip after it takes the same state. A clip's mute is its own, apart from the track's mute switch. The stroke undoes in one step |
 | Slice | Click a clip to cut it in two at the grid. Drag up or down across lanes to cut every clip you cross (and no other clip of its group) at the grid line nearest where you let go; <kbd>Esc</kbd> calls the stroke off. The cuts undo together |
 | Select | Drag a box around clips, click one to pick it, drag the selection to move it |
 
@@ -104,7 +104,7 @@ Click the small triangle at a clip's top right corner, or <kbd>Alt</kbd>+right-c
 | Slice at the playhead | Cuts the clip where the playhead is, when it is inside the clip |
 | Quantize start times | Moves the start of the clip, or of each selected clip, to the nearest snap line (default shortcut <kbd>Shift</kbd>+<kbd>Q</kbd>) |
 | Split selected at the playhead | Cuts every selected clip the playhead lies inside (<kbd>Ctrl</kbd>+<kbd>E</kbd>) |
-| Make unique | Gives a pattern clip its own copy of the pattern, or an audio clip its own sampler channel. Both samplers use the original WAV, so you can retune one placement independently. Unfreeze a frozen track first. |
+| Make unique | Gives a pattern clip its own copy of the pattern, an audio clip its own sampler channel. Both samplers use the original WAV, so you can retune one placement independently. An automation clip gets its own copy of the curve, to edit without changing the other clips of that curve. Unfreeze a frozen track first. |
 | Replace with full pattern | Choose another pattern. This clip stays in place and plays the replacement from its beginning for its full length. |
 | Replace pattern and keep trim | Choose another pattern. This clip keeps its position, source offset and length. A clip trimmed to its second bar plays the replacement's second bar. |
 | Group, Ungroup | With two or more clips selected: they then move, mute and delete as one while **Options ▸ Enable groups** is on |
@@ -229,6 +229,7 @@ only its name and mute light; arm it for recording from its menu.
 |---|---|
 | Rename…, Color… | |
 | Mute, Solo | Solo mutes every other track; again brings them back. The light beside the name does the same: click to mute, right-click to solo |
+| Mute all clips, Unmute all clips | Mutes or unmutes every clip on the track, as the Mute tool does, in one step to undo. Only this track's clips change, not the rest of their clip groups; the track's mute switch stays as it is, and so do the originals hidden behind a frozen clip (Unfreeze still brings them back as they were). Use it to bring back clips a consolidate muted. Greyed out on a track with no clips |
 | Arm for recording | Audio takes land on it, as the record-arm light does |
 | Lock to content | The track then takes only clips of what it already holds; a padlock shows on it |
 | Freeze to audio / Unfreeze | Plays the track's clips as one rendered audio clip, and brings them back: see below |

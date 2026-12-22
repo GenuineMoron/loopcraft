@@ -3,13 +3,13 @@
 
 use loopcraft_audio::ticks_to_secs;
 use loopcraft_project::{
-    AudioProps, AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MASTER_PITCH, MAX_TICK, Note, Pattern, Plugin,
-    PluginKind, Project, ROOT_KEY, Rgb, STEP, TEMPO_RANGE, TRACK_HEIGHT, Target, Track,
+    AudioProps, AutoPoint, AutomationClip, Channel, ChannelSettings, Clip, ClipSource, EffectSlot, Insert, MASTER_PITCH, MAX_TICK, NOTE_COLORS, Note, Pattern,
+    Plugin, PluginKind, Project, ROOT_KEY, Rgb, STEP, TEMPO_RANGE, TRACK_HEIGHT, Target, Track,
 };
 use serde_json::{Value, json};
 
 use crate::package::{EXPORT_PARAMS, Format, Split, export};
-use crate::steps::{MANY, each};
+use crate::steps::{MANY, each, is_step};
 use crate::{Error, PROJECT_EXTENSION, Result, Session, View, midiio, prefs, templates};
 
 #[derive(Clone, Copy)]
@@ -217,7 +217,7 @@ pub const CORE: &[Command] = &[
         "Add note",
         "",
         "",
-        "channel?, pattern?, start (ticks), key, len? (ticks), vel? (0–1), pan? (-1–1), cutoff? (-1–1), resonance? (-1–1), release? (-1–1: the instrument's release times 2^(2×release)), slide? (a slide note), porta? (a portamento note)",
+        "channel?, pattern?, start (ticks), key, len? (ticks), vel? (0–1), pan? (-1–1), cutoff? (-1–1), resonance? (-1–1), release? (-1–1: the instrument's release times 2^(2×release)), slide? (a slide note), porta? (a portamento note), color? (0–15: its colour group)",
         note_add,
     ),
     cmd(
@@ -225,7 +225,7 @@ pub const CORE: &[Command] = &[
         "Change note",
         "",
         "",
-        "channel?, pattern?, index, start?, key?, len?, vel?, pan?, cutoff?, resonance?, release?, slide?, porta?",
+        "channel?, pattern?, index, start?, key?, len?, vel?, pan?, cutoff?, resonance?, release?, slide?, porta?, color?",
         note_set,
     ),
     cmd("note.remove", "Delete note", "", "", "channel?, pattern?, index", note_remove),
@@ -304,7 +304,7 @@ pub const CORE: &[Command] = &[
         "Mixer track settings",
         "",
         "",
-        "insert?, inserts? (more tracks set alike, as one step), name?, volume? (0–2, 1 = 0 dB), pan?, invert? (reverse polarity), width? (stereo width 0–2: 0 = mono, 1 = as it comes), muted?, solo?, color?",
+        "insert?, inserts? (more tracks set alike, as one step), name?, volume? (0–2, 1 = 0 dB), pan?, invert? (reverse polarity), swap? (exchange left and right), width? (stereo width 0–2: 0 = mono, 1 = as it comes), muted?, solo?, color?",
         mixer_set,
     ),
     cmd(
@@ -360,6 +360,15 @@ pub const CORE: &[Command] = &[
 
 pub(crate) fn num(p: &Value, key: &str) -> Option<f64> {
     p.get(key).and_then(Value::as_f64)
+}
+
+/// An optional number: `None` when left out; anything given that is no number (null too) is
+/// refused rather than taken as left out.
+pub(crate) fn maybe_num(p: &Value, key: &str) -> Result<Option<f64>> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(v) => v.as_f64().map(Some).ok_or_else(|| Error::BadParam(format!("'{key}' must be a number"))),
+    }
 }
 
 pub(crate) fn need(p: &Value, key: &str) -> Result<f64> {
@@ -422,7 +431,12 @@ pub(crate) fn delta(p: &Value, key: &str) -> i64 {
 }
 
 pub(crate) fn tick(p: &Value, key: &str) -> Option<u32> {
-    num(p, key).map(|v| v.clamp(0.0, f64::from(MAX_TICK)) as u32)
+    maybe_tick(p, key).ok().flatten()
+}
+
+/// [`tick`], refusing a value given as anything but a number ([`maybe_num`]).
+pub(crate) fn maybe_tick(p: &Value, key: &str) -> Result<Option<u32>> {
+    Ok(maybe_num(p, key)?.map(|v| v.clamp(0.0, f64::from(MAX_TICK)) as u32))
 }
 
 pub(crate) fn color(p: &Value) -> Result<Option<Rgb>> {
@@ -610,15 +624,19 @@ fn transport_tempo(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn transport_mode(s: &mut Session, p: &Value) -> Result<Value> {
-    s.song_mode = match text(p, "mode") {
+    let song = match text(p, "mode") {
         Some("song") => true,
         Some("pattern") => false,
         None => !s.song_mode,
         Some(m) => return Err(Error::BadParam(format!("mode '{m}' is not song or pattern"))),
     };
-    // The playhead, and the start it remembers, mean something else in the other mode.
-    s.live.start = 0.0;
-    s.with_renderer(|r| r.seek(0.0));
+    if song != s.song_mode {
+        s.song_mode = song;
+        // The playhead, and the start it remembers, mean something else in the other mode.
+        s.live.start = 0.0;
+        s.with_renderer(|r| r.seek(0.0));
+        s.live.automation.end();
+    }
     Ok(json!({"mode": if s.song_mode { "song" } else { "pattern" }}))
 }
 
@@ -795,16 +813,23 @@ fn channel_select(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn channel_step(s: &mut Session, p: &Value) -> Result<Value> {
-    let step = need(p, "step")?.clamp(0.0, 4096.0) as u32;
+    let step = need(p, "step")?;
+    // A step outside the rack names no cell, rather than the nearest one (as `step.set`).
+    if !(0.0..=4096.0).contains(&step) || step.fract() != 0.0 {
+        return Err(Error::BadParam(format!("'step' must be a whole number from 0 to 4096, not {step}")));
+    }
+    let step = step as u32;
     let want = flag(p, "on")?;
     let notes = notes_mut(s, p)?;
-    // The step is whatever note starts inside its cell, however late or at whatever pitch.
-    let was_on = notes.iter().any(|n| n.start / STEP == step);
+    // The step is whatever step-long note starts inside its cell, however late or at whatever
+    // pitch; longer piano-roll notes that start there are kept, as the row tools keep them.
+    let in_cell = |n: &Note| is_step(n) && n.start / STEP == step;
+    let was_on = notes.iter().any(in_cell);
     let on = want.unwrap_or(!was_on);
     if on && !was_on {
         notes.push(Note { start: step * STEP, key: ROOT_KEY, ..Note::default() });
     } else if !on {
-        notes.retain(|n| n.start / STEP != step);
+        notes.retain(|n| !in_cell(n));
     }
     Ok(json!({"on": on}))
 }
@@ -897,6 +922,9 @@ pub(crate) fn apply_note(p: &Value, n: &mut Note) -> Result<()> {
     }
     if let Some(on) = flag(p, "porta")? {
         n.porta = on;
+    }
+    if let Some(v) = num(p, "color") {
+        n.color = v.clamp(0.0, f64::from(NOTE_COLORS - 1)) as u8;
     }
     Ok(())
 }
@@ -1158,6 +1186,9 @@ fn mixer_set(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(invert) = flag(p, "invert")? {
             ins.invert = invert;
         }
+        if let Some(swap) = flag(p, "swap")? {
+            ins.swap = swap;
+        }
     }
     Ok(Value::Null)
 }
@@ -1292,11 +1323,9 @@ fn file_save_new_version(s: &mut Session, _: &Value) -> Result<Value> {
 
 fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     let path = s.path.clone().ok_or_else(|| Error::BadParam("the project was never saved".into()))?;
-    let click = s.saved_metronome();
+    let routes = s.saved_input_routes();
     let out = file_open(s, &json!({"path": path}))?;
-    if let Some(click) = click {
-        s.rebind_metronome(click);
-    }
+    s.rebind_input_routes(routes);
     Ok(out)
 }
 
@@ -1767,4 +1796,24 @@ fn automation_favorite(s: &mut Session, p: &Value) -> Result<Value> {
         clip.favorite = on;
     }
     Ok(json!({"automation": i, "on": on}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_step_refuses_a_step_outside_the_rack() {
+        let mut s = Session::default();
+        s.execute("channel.step", &json!({"channel": 0, "step": 0})).unwrap();
+        let before = s.project.clone();
+        for step in [json!(-1), json!(2.7), json!(4097), json!(99999)] {
+            for p in [json!({"channel": 0, "step": step, "on": true}), json!({"channel": 0, "step": step})] {
+                let err = s.execute("channel.step", &p).unwrap_err().to_string();
+                assert!(err.contains("whole number from 0 to 4096"), "{p}: {err}");
+            }
+        }
+        assert_eq!(*before, *s.project, "a refused step changes nothing");
+        assert_eq!(s.execute("channel.step", &json!({"channel": 0, "step": 4096, "on": true})).unwrap(), json!({"on": true}));
+    }
 }

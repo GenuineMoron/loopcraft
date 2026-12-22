@@ -86,15 +86,40 @@ Right-click a strip's name: **Rename…**, **Color…**, **Route selected channe
 selected in the rack goes to this track), **Route selected channels starting here** (the selected
 channels, in rack order, go to this track and the ones after it, one each: three channels from track 4
 go to tracks 4, 5 and 6; it is greyed out on the master or when the run would pass the last track),
-**Copy state to** (name, colour, level, pan, polarity, width and effects to another
-track; routing stays), **Reverse polarity**, **Stereo width**, **Move left**, **Move right**,
+**Copy state to** (name, colour, level, pan, polarity, swap, width and effects to another
+track; routing stays), **Reverse polarity**, **Swap left and right**, **Stereo width**, **Render to audio file**, **Move left**, **Move right**,
 **Solo with its routing** (as <kbd>Alt</kbd>+click on the light), **Add track after**, **Save state…** and **Load state…** (a `.loopmix` file), **Reset**,
-**Delete track**.
+**Delete track**, **Trim unused tracks**.
+
+**Trim unused tracks** offers two choices. **Remove empty unused tracks** keeps unused tracks that
+have effects. **Remove all unused tracks** removes those too. Both choices keep the master and
+preserve the order and routing of the surviving tracks. One undo restores the removed tracks.
+
+A track is in use if a channel, the metronome or live input plays through it, a Playlist track links
+to it, or an automation clip or controller targets it. Sends from tracks that stay also keep their
+destinations, including sidechains.
+
+**Render to audio file** (<kbd>Shift</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> for the selected tracks)
+renders the song through the track's own output, after its effects and fader, with what reaches it
+over sends: the same sound as its file in a Mixer-tracks stem export. When the track is one of
+several selected together, each of them is rendered. Each track becomes `<track name>.wav` in the
+`recordings` folder beside the project; an earlier file is never overwritten, the next one gets a
+number. Each file is then placed as an audio clip at the start of the song, on the first empty
+unlocked playlist track, playing straight to the master at full channel level. The render runs in the
+background with progress and **Cancel** in the render strip. Undo removes the clips and keeps the
+files. If any selected track is silent or there are too few empty unlocked tracks for placement,
+the render ends with an error and keeps no files. `mixer.renderTracks` with
+`"place": false` only writes the files.
 
 **Reverse polarity** flips both channels after the track's level and pan controls. If two aligned
 recordings of the same signal have opposite polarity, reversing one makes them add together. If the
 recordings are identical, aligned and at equal levels, reversing one makes them cancel to silence.
 A tick shows that polarity is reversed. The project saves this setting. Choose it again to turn it off.
+
+**Swap left and right** exchanges the track's two channels after its effects, before its width, level
+and pan, so pan still means the left and right of the screen. Use it to fix a stereo recording whose
+cables were crossed, or to make recorded panning match the picture. A tick shows it is on; the project,
+**Copy state to** and `.loopmix` files keep it, and `mixer.set` takes it as `swap`.
 
 **Stereo width** narrows or widens the track's stereo image before its level and pan: **Mono** sends
 the same signal to both sides, **100%** leaves it as it comes, and **150%** and **200%** raise the
