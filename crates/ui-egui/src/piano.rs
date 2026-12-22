@@ -16,10 +16,10 @@
 use std::collections::HashSet;
 
 use egui::{Align2, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
-use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, SCALES, STAMP_RUN, in_scale, stamped, stretched};
+use loopcraft_engine::pianoroll::{CHORDS, KEY_HEIGHTS, PIANO_ROLL, SCALES, STAMP_RUN, in_scale, stamped, stretched};
 use loopcraft_engine::views::Snap;
 use loopcraft_engine::{Held, gridkeys, prefs};
-use loopcraft_project::{MAX_TICK, Note, Project, STEP};
+use loopcraft_project::{MAX_TICK, NOTE_COLORS, Note, Project, STEP};
 use serde_json::{Value, json};
 
 use crate::pianotools::{self, PROPS, PROPS_MANY};
@@ -226,10 +226,31 @@ enum Pick {
     SelectAll,
     /// The extra notes of exact stacks, as `note.stacked` finds them.
     Stacked,
+    /// The notes of the current colour group, as `note.selectColor` finds them.
+    SelectColor,
     Invert,
 }
 
+/// What the piano roll's own command `id` ([`PIANO_ROLL`]) does with the current colour group `color`.
+fn colored(id: &str, color: u8) -> Option<Pick> {
+    match id {
+        "note.color" => Some(Pick::Run("note.color", json!({"color": color}))),
+        "note.selectColor" => Some(Pick::SelectColor),
+        _ => None,
+    }
+}
+
+/// A menu label with the shortcut the user has bound the command `id` to, if any.
+fn with_keys(label: &str, id: &str) -> String {
+    match prefs::shortcut_of(id).as_str() {
+        "" => label.to_string(),
+        keys => format!("{label} ({keys})"),
+    }
+}
+
 pub(crate) struct View {
+    surface: Option<egui::Id>,
+    color_command: Option<&'static str>,
     pub px_per_tick: f32,
     pub scroll: f32,
     /// Source bar requested by a Playlist clip, consumed when the grid first draws.
@@ -325,9 +346,34 @@ impl LoopcraftApp {
     }
 }
 
+impl View {
+    /// Claim the roll's shortcuts before focus navigation, global bindings and grid commands.
+    pub(super) fn take_color_shortcut(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.color_command = None;
+        let Some(surface) = self.surface.take().and_then(|id| ctx.read_response(id)) else { return };
+        if !enabled || ctx.text_edit_focused() || !ctx.rect_contains_pointer(surface.layer_id, surface.interact_rect) {
+            return;
+        }
+        let bound = focus::bindings(PIANO_ROLL);
+        ctx.input_mut(|i| {
+            i.events.retain(|event| {
+                if let egui::Event::Key { key, modifiers, pressed: true, .. } = event
+                    && let Some((_, id)) = bound.iter().find(|(s, _)| s.logical_key == *key && focus::same_held(s.modifiers, *modifiers))
+                {
+                    self.color_command = Some(id);
+                    return false;
+                }
+                true
+            });
+        });
+    }
+}
+
 impl Default for View {
     fn default() -> Self {
         View {
+            surface: None,
+            color_command: None,
             px_per_tick: 1.0,
             scroll: 0.0,
             open_at: None,
@@ -484,7 +530,8 @@ fn grid_command(app: &mut LoopcraftApp, command: &str, far: bool, (channel, patt
         _ if writes => {
             // A note written is of the kind the draw mode says.
             let draw = &app.session.view.piano;
-            (params["len"], params["slide"], params["porta"]) = (json!(app.piano.note_len), json!(draw.slide), json!(draw.porta));
+            (params["len"], params["slide"], params["porta"], params["color"]) =
+                (json!(app.piano.note_len), json!(draw.slide), json!(draw.porta), json!(draw.color));
         }
         "pianoRoll.moveUp" | "pianoRoll.moveDown" => params["semitones"] = json!(if far { 12 } else { 1 }),
         "pianoRoll.moveLeft" | "pianoRoll.moveRight" => params["grid"] = json!(if far { bar } else { step }),
@@ -777,6 +824,10 @@ fn tool_items(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
             pick = Some(Pick::Run(command, json!({})));
         }
     }
+    let color = app.session.view.piano.color;
+    if menu_item(app, ui, "color", &with_keys("Change color", "note.color")) {
+        pick = colored("note.color", color);
+    }
     let entry = widgets::sub_menu(ui, "Transpose", |ui| {
         for (.., semitones, id, label) in TRANSPOSE {
             if menu_item(app, ui, &format!("transpose.{id}"), label) {
@@ -794,11 +845,12 @@ fn tool_items(app: &mut LoopcraftApp, ui: &mut Ui, grid: u32, scale: Option<(u8,
     }
     ui.separator();
     for (id, label, picked) in [
-        ("selectAll", "Select all (Ctrl+A)", Pick::SelectAll),
-        ("selectStacked", "Select stacked duplicates", Pick::Stacked),
-        ("invertSelection", "Invert selection (Ctrl+I)", Pick::Invert),
+        ("selectAll", "Select all (Ctrl+A)".to_string(), Pick::SelectAll),
+        ("selectColor", with_keys("Select by color", "note.selectColor"), Pick::SelectColor),
+        ("selectStacked", "Select stacked duplicates".to_string(), Pick::Stacked),
+        ("invertSelection", "Invert selection (Ctrl+I)".to_string(), Pick::Invert),
     ] {
-        if menu_item(app, ui, id, label) {
+        if menu_item(app, ui, id, &label) {
             pick = Some(picked);
         }
     }
@@ -936,7 +988,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let (channel, pattern) = (app.session.channel, app.session.pattern);
     // The title bar is the top of the panel; the rest is the body.
     let whole = ui.max_rect();
-    ui.allocate_rect(whole, Sense::hover());
+    app.piano.surface = Some(ui.allocate_rect(whole, Sense::hover()).id);
     let rect = whole.with_min_y(app.dock.bar.bottom());
     let p = ui.painter().with_clip_rect(whole);
     p.rect_filled(rect, 0.0, t::WINDOW());
@@ -966,6 +1018,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     let set = app.session.view.piano.clone();
     let free_h = set.key_height.clamp(*KEY_HEIGHTS.start(), *KEY_HEIGHTS.end());
+    // The first colour group wears the channel's colour, the others the palette's.
+    let color = t::rgb_of(ch.color).gamma_multiply(1.35);
+    let group_color = |group: u8| group.checked_sub(1).and_then(|at| t::NOTE_GROUPS.get(usize::from(at))).copied().unwrap_or(color);
 
     // The tool strip starts in the title bar and goes on, as far as it needs, in rows under it.
     let (bar, title_min) = (app.dock.bar, app.dock.title_min);
@@ -1078,6 +1133,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     if switch_key(app, ui, &p, "piano.porta", cell(36.0), "Porta", set.porta, hint).clicked() {
         let piano = &mut app.session.view.piano;
         (piano.porta, piano.slide) = (!set.porta, false);
+    }
+    // The current colour group: a swatch with its number.
+    let r = cell(26.0);
+    let hint = "Note color: the notes drawn, painted and stamped join this color group, which Change color and Select by color use. Click for the next, right-click for the one before";
+    let resp = widgets::strip_button(app, ui, &p, "piano.color", r, None, false, hint);
+    p.rect_filled(r.shrink(4.0), t::RADIUS_SMALL, group_color(set.color));
+    let caption = (u16::from(set.color) + 1).to_string();
+    p.text(r.center(), Align2::CENTER_CENTER, &caption, font(11.0), t::TEXT_DARK());
+    widgets::access(app, ui, resp.id, |node| node.set_value(format!("Color {caption}")));
+    if let Some(next) = cycled(&resp, usize::from(set.color), usize::from(NOTE_COLORS)) {
+        app.session.view.piano.color = next as u8;
     }
     cell(8.0);
     crate::snap_picker(app, ui, "piano.snap", cell(84.0), set.snap);
@@ -1349,7 +1415,6 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     app.piano.selected.retain(|i| *i < notes.len());
     // Looked up once per note drawn: a set keeps a large selection from making each frame quadratic.
     let chosen: std::collections::HashSet<usize> = app.piano.selected.iter().copied().collect();
-    let color = t::rgb_of(ch.color).gamma_multiply(1.35);
     let v = p.with_clip_rect(lane);
     v.rect_filled(lane, 0.0, t::INSET());
     v.line_segment([lane.left_top(), lane.right_top()], line(t::BORDER()));
@@ -1374,14 +1439,16 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let name = || crate::pads::key_pad(&ch.plugin, n.key).unwrap_or_else(|| key_name(n.key));
         focus::item(app, ui, egui::Id::unique(("piano.note", i)), nr.intersect(grid), || {
             let porta = if n.porta { ", portamento" } else { "" };
-            (format!("{}, {}{porta}", name(), focus::place(n.start, n.len, project.bar_ticks())), chosen.contains(&i))
+            let group = if n.color > 0 { format!(", color {}", n.color + 1) } else { String::new() };
+            (format!("{}, {}{porta}{group}", name(), focus::place(n.start, n.len, project.bar_ticks())), chosen.contains(&i))
         });
+        let tint = group_color(n.color);
         if resize_group.contains(&i) {
-            g.rect_stroke(nr, 3.0, line(color.gamma_multiply(0.4)), egui::StrokeKind::Inside);
+            g.rect_stroke(nr, 3.0, line(tint.gamma_multiply(0.4)), egui::StrokeKind::Inside);
             continue;
         }
         // Shaded, a note is as bright as it is loud.
-        let fill = color.gamma_multiply(if set.velocity_shade { 0.4 + 0.6 * n.vel.clamp(0.0, 1.0) } else { 1.0 });
+        let fill = tint.gamma_multiply(if set.velocity_shade { 0.4 + 0.6 * n.vel.clamp(0.0, 1.0) } else { 1.0 });
         // A muted note is hollow and dim, in the grid and in the lane.
         let ink = if n.muted { fill } else { t::TEXT_DARK() };
         if n.muted {
@@ -1411,7 +1478,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     let reach = lane.x_range().expand(4.0);
     v.extend(notes.iter().map(|n| (n, x_of(n.start as f32))).filter(|(_, x)| reach.contains(*x)).flat_map(|(n, x)| {
-        let (top, stem) = (lane_y(kind.frac(n).clamp(0.0, 1.0)), color.gamma_multiply(if n.muted { 0.4 } else { 1.0 }));
+        let (top, stem) = (lane_y(kind.frac(n).clamp(0.0, 1.0)), group_color(n.color).gamma_multiply(if n.muted { 0.4 } else { 1.0 }));
         [Shape::line_segment([pos2(x, rest), pos2(x, top)], Stroke::new(2.0, stem)), Shape::circle_filled(pos2(x, top), 3.0, stem)]
     }));
 
@@ -1479,7 +1546,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             let to = pos.map(|pos| nearest(pos.x)).filter(|to| *to != nearest(stretch.at));
             let now = to.map_or_else(|| stretch.held.clone(), |to| stretched(&stretch.held, to, snap_to));
             for n in &now {
-                preview(&g, note_rect(n), color);
+                preview(&g, note_rect(n), group_color(n.color));
             }
             shown_end = phrase_end(&now).unwrap_or(end);
             let x = x_of(shown_end as f32);
@@ -1670,7 +1737,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if stamping && !ctrl && app.piano.drag.is_none() && note_at(pos).is_none() && ghost_at(pos).is_none() {
             let root = Note { start: snap(tick_of(pos.x), snap_to), len: app.piano.note_len, key: in_key(key_of(pos.y)), ..Note::default() };
             for n in stamped(&set.stamp, run_scale, &root).unwrap_or_default() {
-                preview(&g, note_rect(&n), color);
+                preview(&g, note_rect(&n), group_color(set.color));
             }
         }
     }
@@ -1883,7 +1950,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
             (_, None) => {
                 let (start, pitch) = (snap(tick_of(origin.x), snap_to), in_key(key_of(origin.y)));
                 let painting = tool == Tool::Paint && resp.drag_started();
-                let mut params = json!({"channel": channel, "start": start, "key": pitch, "len": app.piano.note_len, "slide": set.slide, "porta": set.porta});
+                let mut params = json!({"channel": channel, "start": start, "key": pitch, "len": app.piano.note_len, "slide": set.slide, "porta": set.porta, "color": set.color});
                 if painting {
                     // The whole run is one undo step.
                     params["drag"] = json!(key);
@@ -1969,7 +2036,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     if start >= 0 {
                         app.exec(
                             "note.add",
-                            json!({"channel": channel, "start": start, "key": pitch, "len": len, "slide": set.slide, "porta": set.porta, "drag": key}),
+                            json!({"channel": channel, "start": start, "key": pitch, "len": len, "slide": set.slide, "porta": set.porta, "color": set.color, "drag": key}),
                         );
                     }
                 }
@@ -2010,6 +2077,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     };
     egui::Popup::context_menu(&resp).open_memory(open).show(|ui| pick = tools_menu(app, ui, tool_grid, scale).or(pick.take()));
 
+    if let Some(command) = app.piano.color_command.take() {
+        pick = colored(command, set.color);
+    }
     if ui.rect_contains_pointer(rect) && !ui.ctx().text_edit_focused() {
         let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
         // (While the grid has the keyboard, deleting is its command's, by whatever key that is bound to.)
@@ -2098,10 +2168,10 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     if !in_sight(&shown) {
                         continue;
                     }
-                    preview(&g, note_rect(&shown), color);
+                    preview(&g, note_rect(&shown), group_color(n.color));
                     if *j == index {
                         let (x, top) = (x_of(n.start.saturating_add(*len) as f32), y_of(f32::from(n.key)));
-                        g.line_segment([pos2(x, top), pos2(x, top + key_h)], Stroke::new(2.0, color));
+                        g.line_segment([pos2(x, top), pos2(x, top + key_h)], Stroke::new(2.0, group_color(n.color)));
                     }
                 }
                 if moved && release.is_some() {
@@ -2349,6 +2419,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         // With a time selection, all is all of it.
         Some(Pick::SelectAll) => app.piano.selected = set.range.map_or_else(|| (0..notes.len()).collect(), |range| in_range(notes, range)),
         Some(Pick::Stacked) => app.piano.selected = app.exec("note.stacked", json!({})).map(|found| indexes_of(&found)).unwrap_or_default(),
+        Some(Pick::SelectColor) => {
+            app.piano.selected = app.exec("note.selectColor", json!({"color": set.color})).map(|found| indexes_of(&found)).unwrap_or_default();
+        }
         Some(Pick::Invert) => app.piano.selected = (0..notes.len()).filter(|i| !app.piano.selected.contains(i)).collect(),
         None => {}
     }
@@ -4172,6 +4245,96 @@ mod tests {
         click(&mut h, "piano.porta");
         let set = &h.state().session.view.piano;
         assert!(!set.slide && set.porta);
+    }
+
+    #[test]
+    fn notes_drawn_in_a_color_group_keep_its_tint_and_are_selected_by_it() {
+        let mut h = harness();
+        h.state_mut().session.view.piano.velocity_shade = false;
+        let colors = |h: &Harness<'_, LoopcraftApp>| {
+            let session = &h.state().session;
+            session.project.patterns[0].notes[&session.project.channels[session.channel].id].iter().map(|n| n.color).collect::<Vec<_>>()
+        };
+        for tick in [0.0, 100.0, 200.0] {
+            click_cell(&mut h, tick, 70, Modifiers::NONE);
+        }
+        for _ in 0..3 {
+            click(&mut h, "piano.color");
+        }
+        assert_eq!(h.state().session.view.piano.color, 3);
+        for tick in [300.0, 400.0] {
+            click_cell(&mut h, tick, 70, Modifiers::NONE);
+        }
+        assert_eq!(colors(&h), [0, 0, 0, 3, 3]);
+        // Saved and opened again.
+        let dir = std::env::temp_dir().join(format!("loopcraft-note-colors-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("colors.loopproj");
+        h.state_mut().exec("file.save", json!({"path": path})).unwrap();
+        h.state_mut().exec("file.open", json!({"path": path})).unwrap();
+        h.run_steps(3);
+        std::fs::remove_dir_all(dir).unwrap();
+        press(&mut h, Modifiers::SHIFT, Key::C);
+        assert_eq!(h.state().piano.selected, [3, 4]);
+        // They wear the group's tint (on the grid: the strip's swatch wears it too).
+        let grid = rect_of(&h, "piano.grid");
+        let tinted =
+            h.output().shapes.iter().filter(|s| matches!(&s.shape, Shape::Rect(r) if r.fill == t::NOTE_GROUPS[2] && grid.contains_rect(r.rect))).count();
+        assert_eq!(tinted, 2);
+        // Alt+C gives the selection the current group, as one undo step; with nothing selected, every note.
+        h.state_mut().piano.selected = vec![0];
+        press(&mut h, Modifiers::ALT, Key::C);
+        assert_eq!(colors(&h), [3, 0, 0, 3, 3]);
+        press(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(colors(&h), [0, 0, 0, 3, 3]);
+        // An extra modifier cannot turn an unbound combination into a recolor.
+        h.state_mut().piano.selected.clear();
+        let history = h.state().session.history().0.len();
+        let both = Modifiers::SHIFT | Modifiers::ALT;
+        press(&mut h, both, Key::C);
+        assert!(h.state().piano.selected.is_empty());
+        h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor", "shortcut": "Shift+Alt+C"})).unwrap();
+        press(&mut h, both, Key::C);
+        assert_eq!(h.state().piano.selected, [3, 4]);
+        assert_eq!(colors(&h), [0, 0, 0, 3, 3]);
+        assert_eq!(h.state().session.history().0.len(), history);
+        // The roll takes a shared local or global shortcut only while the pointer is over it.
+        let metronome = h.state().session.metronome;
+        for (binding, key) in [("Ctrl+A", Key::A), ("Ctrl+M", Key::M)] {
+            h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor", "shortcut": binding})).unwrap();
+            h.state_mut().piano.selected.clear();
+            press(&mut h, Modifiers::COMMAND, key);
+            assert_eq!(h.state().piano.selected, [3, 4]);
+        }
+        assert_eq!(h.state().session.metronome, metronome);
+        h.event(egui::Event::PointerMoved(pos2(1.0, 1.0)));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+        h.run_steps(3);
+        assert_ne!(h.state().session.metronome, metronome);
+        h.state_mut().piano.selected.clear();
+        press(&mut h, Modifiers::ALT, Key::C);
+        assert_eq!(colors(&h), [3; 5]);
+        // Both default shortcuts also work immediately after picking a swatch.
+        h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor"})).unwrap();
+        h.state_mut().piano.selected = vec![0];
+        click(&mut h, "piano.color");
+        h.key_press_modifiers(Modifiers::ALT, Key::C);
+        h.run_steps(3);
+        assert_eq!(colors(&h), [4, 3, 3, 3, 3]);
+        h.state_mut().piano.selected.clear();
+        h.key_press_modifiers(Modifiers::SHIFT, Key::C);
+        h.run_steps(3);
+        assert_eq!(h.state().piano.selected, [0]);
+        // Rebound, the keys follow; the menu shows the binding.
+        h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor", "shortcut": "Ctrl+Alt+K"})).unwrap();
+        h.state_mut().piano.selected.clear();
+        press(&mut h, Modifiers::SHIFT, Key::C);
+        assert!(h.state().piano.selected.is_empty());
+        press(&mut h, Modifiers::COMMAND | Modifiers::ALT, Key::K);
+        assert_eq!(h.state().piano.selected, [0]);
+        click(&mut h, "piano.tools");
+        h.get_by_label("Select by color (Ctrl+Alt+K)");
+        h.state_mut().exec("options.shortcut", json!({"command": "note.selectColor"})).unwrap();
     }
 
     #[test]

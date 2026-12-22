@@ -2205,6 +2205,7 @@ impl LoopcraftApp {
 
     fn begin_frame(&mut self, ctx: &egui::Context) {
         self.now = ctx.input(|i| i.time);
+        self.piano.take_color_shortcut(ctx, self.session.view.piano_roll && self.settings.capture.is_none());
         self.playlist.take_quantize(ctx, self.settings.capture.is_some());
         self.focus.begin(ctx);
         let wanted = self.session.view.theme;
