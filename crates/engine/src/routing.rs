@@ -562,12 +562,14 @@ fn trim_unused(s: &mut Session, p: &Value) -> Result<Value> {
     let project = &s.project;
     let mut kept: Vec<bool> = project.mixer.iter().enumerate().map(|(i, ins)| i == 0 || (!with_effects && !ins.effects.is_empty())).collect();
     let tracks = project.tracks.iter().chain(project.arrangements.iter().flat_map(|a| &a.tracks)).filter_map(|track| track.insert);
-    let metronome = usize::try_from(s.prefs().metronome_track).ok();
+    let prefs = s.prefs();
+    let metronome = usize::try_from(prefs.metronome_track).ok();
+    let monitor = s.monitor_input.then_some(prefs.monitor_track as usize);
     let slots = project.mixer.iter().flat_map(|ins| &ins.effects).filter_map(|slot| slot.link.as_ref());
     let surface = project.surface.iter().filter_map(|control| control.target.as_ref());
     let targets = project.automation.iter().map(|a| &a.target).chain(project.controllers.iter().map(|link| &link.target)).chain(slots).chain(surface);
     let named = targets.filter_map(|t| target_insert(&mut t.clone()).copied());
-    for i in project.channels.iter().map(|ch| ch.insert).chain(tracks).chain(metronome).chain(named) {
+    for i in project.channels.iter().map(|ch| ch.insert).chain(tracks).chain(metronome).chain(monitor).chain(named) {
         if let Some(k) = kept.get_mut(i) {
             *k = true;
         }
@@ -944,6 +946,37 @@ mod tests {
         assert_eq!(s.execute("mixer.trimUnused", &json!({"with_effects": true})).unwrap(), json!({"removed": 17, "inserts": 4}));
         assert_eq!(names(&s), ["T0", "T1", "T2", "T7"]);
         assert!(s.execute("mixer.trimUnused", &json!({"with_effects": "yes"})).is_err());
+    }
+
+    #[test]
+    fn trimming_follows_the_live_input_through_its_strip_and_undo() {
+        let mut s = twenty_tracks();
+        s.edit().mixer[7].volume = 0.5;
+        s.execute("options.set", &json!({"monitor_track": 7})).unwrap();
+        s.execute("options.monitorInput", &json!({"on": true})).unwrap();
+        let check = |s: &Session, track: usize| {
+            assert_eq!(s.prefs().monitor_track as usize, track);
+            assert_eq!(s.project.mixer[track].name, "T7");
+            s.with_renderer(|r| {
+                let ring = r.monitor_ring();
+                for _ in 0..4096 {
+                    ring.push(0.25, 0.25);
+                }
+                let mut out = [0.0; 2048];
+                r.render(&mut out);
+                assert!(out.iter().all(|sample| (*sample - 0.125).abs() < 1e-6));
+            });
+        };
+        check(&s, 7);
+        s.execute("mixer.trimUnused", &json!({"with_effects": true})).unwrap();
+        check(&s, 3);
+        assert_eq!(s.execute("mixer.trimUnused", &json!({})).unwrap()["removed"], 0);
+        s.execute("edit.undo", &json!({})).unwrap();
+        check(&s, 7);
+        s.execute("options.monitorInput", &json!({"on": false})).unwrap();
+        s.execute("mixer.trimUnused", &json!({})).unwrap();
+        assert!(!names(&s).contains(&"T7"));
+        s.execute("options.set", &json!({"monitor_track": 0})).unwrap();
     }
 
     #[test]

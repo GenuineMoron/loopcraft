@@ -358,6 +358,7 @@ pub struct Session {
     pub metronome: bool,
     /// Saved preference and its track instance, retained while deletion can be undone.
     metronome_insert: Option<(i32, u64)>,
+    monitor_insert: Option<(i32, u64)>,
     /// The mixer tracks in the order the project's file has them (as opened or last saved), by
     /// instance: the click's saved slot counts in this order, so a revert finds its track.
     saved_mixer: Vec<u64>,
@@ -447,6 +448,7 @@ impl Session {
             song_mode: false,
             metronome: false,
             metronome_insert: None,
+            monitor_insert: None,
             saved_mixer,
             half_speed: false,
             loop_range: None,
@@ -523,8 +525,9 @@ impl Session {
         let (lead_in, count_bars, recording) = (self.lead_in(), self.record.precount_bars, self.live.armed);
         let start = if self.record.remember_start { self.live.start } else { 0.0 };
         let performing = (self.perform.on, f64::from(self.perform.home));
-        let monitor = self.monitor_input.then(|| prefs::with(|p| p.monitor_track as usize));
-        let metronome_track = match self.follow_metronome() {
+        let (monitor, click) = self.follow_input_routes();
+        let monitor = self.monitor_input.then_some(monitor as usize);
+        let metronome_track = match click {
             -1 => Some(0),
             0 => None,
             insert => usize::try_from(insert).ok(),
@@ -751,6 +754,7 @@ impl Session {
         });
         self.cancel_placing_jobs();
         self.metronome_insert = None;
+        self.monitor_insert = None;
         self.project = Arc::new(project);
         prune(&mut self.project);
         self.saved_mixer = self.project.mixer.iter().map(|t| t.instance).collect();
