@@ -308,6 +308,9 @@ struct ClipDrag {
     key: String,
     ticks: i64,
     tracks: i64,
+    /// The targets of a live body move, valid only at this project revision.
+    moving: Vec<usize>,
+    revision: u64,
     /// A speed limit can keep a stretched clip longer than the request.
     stretch_from: Option<u32>,
 }
@@ -439,7 +442,13 @@ impl LoopcraftApp {
     /// Runs a command that leaves the clips in place or adds some, keeping the selection: on the
     /// clips the command reports having made, else where it was.
     pub(crate) fn clip_command(&mut self, command: &str, params: Value) -> Option<Value> {
+        let moving = (command == "playlist.moveClips" && params["drag"].is_string()).then(|| (Arc::clone(&self.session.project), self.session.revision));
         let result = self.exec(command, params)?;
+        if let Some((before, revision)) = moving
+            && ["dstart", "dtrack"].iter().any(|&key| result[key].as_i64().is_some_and(|by| by != 0))
+        {
+            self.desk.moved_clips(&before, revision, &self.session);
+        }
         self.playlist.held.keep(&self.session.project);
         if let Some(made) = result["clips"].as_array() {
             self.playlist.selected = made.iter().filter_map(Value::as_u64).map(|i| i as usize).collect();
@@ -879,6 +888,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                 let (clips, content, has_lines) = &*lanes[row];
                                 let lane = with_tool(ClipLane::new(clips), tool)
                                     .track(*key)
+                                    .live_moves(true)
                                     .stretch_edges(&stretch_edges)
                                     .snap(Some(&targets))
                                     .selection(&selection)

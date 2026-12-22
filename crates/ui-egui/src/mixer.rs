@@ -219,7 +219,6 @@ enum Act {
 #[derive(Clone, Copy, MemoProps)]
 pub(super) struct StripModel {
     pub(super) layout: u64,
-    pub(super) revision: u64,
     pub(super) generation: u64,
     pub(super) live_pass: Option<u64>,
 }
