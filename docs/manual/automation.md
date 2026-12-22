@@ -177,11 +177,17 @@ Changing it is an undo step.
   heard.
 - **Multilink** (also **Options ▸ Multilink to controllers**): every control you tweak waits for a
   controller; move one for each, in the same order.
+- **Auto accept** (on by default): the first controller you move is linked at once. Switched off,
+  it is only detected: the window opens and shows it ("Detected: CC 10 (ch 1) for Kick volume"),
+  keeping the last one you moved. **Accept** links it. **Cancel** or closing the window stops
+  waiting, even before you move a controller.
 - The sustain pedal and the pitch wheel link like any knob. Linked, with Remote control on, they
   move their parameter instead of holding or bending the notes; unlinked, they keep playing the
   selected channel.
 
 Links are saved with the project. Ordinary controller moves stay outside the undo history.
+Undo and redo keep pending links in order. A request is canceled if its parameter disappears or
+its slot now belongs to another mixer track or effect.
 Moves recorded as automation belong to the pass's single undo step.
 
 ### Global links

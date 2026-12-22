@@ -1864,7 +1864,7 @@ pub(crate) mod tests {
         let recording = json!({"precount_bars": 2, "punch": true, "record_steps": true, "smooth_scroll": true, "remember_start": true, "play_on_record": true, "disarm_on_stop": true, "input_channel": 2, "input_stereo": false, "mono_files": false, "record_offset_ms": 3.5, "record_bits": 32, "monitor_track": 4, "metronome_track": -1});
         let midi = json!({
             "midi_output_port": "Synth", "midi_rack_preview": 10, "midi_remote": true, "midi_output": true, "midi_sync": false,
-            "midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30,
+            "midi_clock_in": true, "midi_timecode": true, "timecode_fps": 30, "auto_accept": false,
             "global_links": [{"channel": 1, "cc": 20, "target": {"type": "insert-volume", "insert": 0}}],
         });
         let installed = json!({"plugin_folders": [], "favorite_installed": ["clap:c:/p/keys.clap:keys"], "hidden_installed": []});

@@ -4,7 +4,7 @@
 //! its slots. Inserts are addressed by index, so whatever moves them renumbers everything that
 //! names one ([`renumber`]).
 
-use loopcraft_project::{ClipSource, EffectSlot, Insert, Plugin, PluginKind, Send, Target};
+use loopcraft_project::{ClipSource, EffectSlot, Insert, Plugin, PluginKind, Project, Send, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -427,6 +427,29 @@ fn target_insert(target: &mut Target) -> Option<&mut usize> {
     }
 }
 
+/// Whether the parameter at this address still belongs to the same channel, track or effect.
+pub(crate) fn same_target(before: &Project, after: &Project, target: &mut Target) -> bool {
+    if after.automation_scale(target).is_none() {
+        return false;
+    }
+    let same_track = |i: usize| before.mixer.get(i).map(|t| t.instance) == after.mixer.get(i).map(|t| t.instance);
+    if target_insert(target).is_some_and(|i| !same_track(*i)) {
+        return false;
+    }
+    if let Some((insert, slot)) = target_effect(target) {
+        let instance = |p: &Project| p.mixer.get(*insert)?.effects.get(*slot).map(|fx| fx.instance);
+        return instance(before) == instance(after);
+    }
+    match *target {
+        Target::SendLevel { to, .. } => same_track(to),
+        Target::ChannelParam { channel, .. } => {
+            let kind = |p: &Project| p.channels.iter().find(|c| c.id == channel).map(|c| c.plugin.kind);
+            kind(before) == kind(after)
+        }
+        _ => true,
+    }
+}
+
 /// Rebuilds the mixer as `order` lists it (each entry the present index of the insert that goes
 /// there, `None` for a blank one) and renumbers everything that names an insert: channel routes,
 /// playlist tracks' links, sends and sidechains, automation targets, controller links and the
@@ -488,7 +511,7 @@ pub(crate) fn retarget(s: &mut Session, mut keep: impl FnMut(&mut Target) -> boo
     for clips in project.clip_lists() {
         clips.retain_mut(&mut follows);
     }
-    s.controllers.learning.retain_mut(|waiting| keep(&mut waiting.target));
+    s.controllers.retain_waiting(&mut keep);
     s.controllers.last_tweaked = s.controllers.last_tweaked.take().and_then(|mut tweak| keep(&mut tweak.target).then_some(tweak));
     // A Peak Controller that waited for a parameter is named by its place, which may be another's now.
     s.controllers.linking = None;
