@@ -179,7 +179,7 @@ pub(crate) struct Take {
 }
 
 impl Take {
-    fn end(&mut self) {
+    pub(crate) fn end(&mut self) {
         self.pass = self.pass.wrapping_add(1);
         self.at = 0.0;
         self.last.clear();
@@ -722,7 +722,7 @@ fn resize_placements(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>
 pub(crate) fn follow(s: &mut Session, id: &str, p: &Value, before: &Arc<Project>) -> Option<String> {
     resize_placements(s, id, p, before);
     let clocked = id == "controller.clock" && p["message"] != "tempo";
-    if clocked || matches!(id, "transport.play" | "transport.stop" | "transport.toggle" | "transport.seek" | "transport.mode") {
+    if clocked || matches!(id, "transport.play" | "transport.stop" | "transport.toggle" | "transport.seek") {
         s.live.automation.end();
     }
     if before.automation.len() != s.project.automation.len() {
@@ -1810,6 +1810,8 @@ mod tests {
         let steps = s.history().0.len();
         let first = fader(&mut s, 0.3);
         play(&s, 6);
+        // Asking for the mode the song is already in is no move of the transport.
+        run(&mut s, "transport.mode", json!({"mode": "song"}));
         let second = fader(&mut s, 0.9);
         play(&s, 1);
         fader(&mut s, 0.9);
@@ -1826,6 +1828,13 @@ mod tests {
         play(&s, 2);
         fader(&mut s, 0.4);
         assert_eq!(s.history().0.len(), steps + 2);
+        // Changing the mode is one.
+        run(&mut s, "transport.mode", json!({}));
+        run(&mut s, "transport.mode", json!({}));
+        play(&s, 2);
+        fader(&mut s, 0.2);
+        assert_eq!(s.history().0.len(), steps + 3);
+        run(&mut s, "edit.undo", json!({}));
         run(&mut s, "edit.undo", json!({}));
         assert_eq!((s.project.automation[0].clone(), s.project.channels[0].volume), (auto, 0.9));
         run(&mut s, "edit.undo", json!({}));

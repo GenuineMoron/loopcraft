@@ -621,6 +621,7 @@ fn transport_mode(s: &mut Session, p: &Value) -> Result<Value> {
         // The playhead, and the start it remembers, mean something else in the other mode.
         s.live.start = 0.0;
         s.with_renderer(|r| r.seek(0.0));
+        s.live.automation.end();
     }
     Ok(json!({"mode": if s.song_mode { "song" } else { "pattern" }}))
 }
