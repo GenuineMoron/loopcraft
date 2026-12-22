@@ -245,6 +245,8 @@ fn a_pattern_renders_with_or_without_the_master_effects() {
     s.execute("playlist.addClip", &json!({"start": 1536, "pattern": 1})).unwrap();
     s.pattern = 0;
     let (before, steps) = (s.project.clone(), s.history().0.len());
+    let error = s.execute("pattern.renderAndReplace", &json!({"master_fx": 2})).unwrap_err();
+    assert!(matches!(error, crate::Error::BadParam(message) if message.contains("master_fx")));
     // The pattern as it sounds through the mixer with what `keep` leaves of the effects.
     let heard = |keep: &dyn Fn(usize) -> bool| {
         let mut project = (*before).clone();

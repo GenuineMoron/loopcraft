@@ -466,7 +466,7 @@ fn source(p: &Value) -> Result<String> {
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let text = source(p)?;
-    let typed = flag(p, "typed") == Some(true);
+    let typed = flag(p, "typed")? == Some(true);
     if typed {
         let history = &mut s.scripts.history;
         if history.back() != Some(&text) {
@@ -804,7 +804,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn output(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut out = if flag(p, "clear") == Some(true) {
+    let mut out = if flag(p, "clear")? == Some(true) {
         s.scripts.entries.clear();
         json!({"open": s.view.tools.script_output})
     } else {

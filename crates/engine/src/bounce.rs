@@ -126,7 +126,7 @@ fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result
         None => s.project.patterns.get(pattern).ok_or_else(|| missing("pattern", pattern))?.name.clone(),
     };
     // (Placing a job's audio is no new choice: the user may have made another meanwhile.)
-    if let Some(on) = flag(p, "master_fx").filter(|_| p.get("job").is_none()) {
+    if let Some(on) = flag(p, "master_fx")?.filter(|_| p.get("job").is_none()) {
         s.view.composer.bypass_master = !on;
     }
     let bypass_master = s.view.composer.bypass_master;
@@ -298,7 +298,7 @@ fn consolidate(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("track {} is frozen: unfreeze it before consolidating its clips", frozen.track + 1)));
     }
     let track = chosen.iter().map(|c| c.track).min().unwrap_or(0);
-    let effects = flag(p, "effects").unwrap_or(true);
+    let effects = flag(p, "effects")?.unwrap_or(true);
     let label = format!("Consolidate {} clip{}", chosen.len(), if chosen.len() == 1 { "" } else { "s" });
     let made = bounce(s, p, "playlist.consolidate", label, &chosen, effects)?;
     let Some(audio) = made.audio else { return Ok(made.value) };

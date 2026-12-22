@@ -391,8 +391,8 @@ fn window_only(p: &Value) -> bool {
 }
 
 /// Shows or hides a generator's window: it is open while it has settings.
-fn window<T: Default>(p: &Value, settings: &mut Option<T>) -> Value {
-    let open = flag(p, "open").unwrap_or(settings.is_none());
+fn window<T: Default>(open: Option<bool>, settings: &mut Option<T>) -> Value {
+    let open = open.unwrap_or(settings.is_none());
     if !open {
         *settings = None;
     } else if settings.is_none() {
@@ -409,13 +409,14 @@ fn write(s: &mut Session, p: &Value, made: Vec<Note>) -> Result<Value> {
 }
 
 fn riff_machine(s: &mut Session, p: &Value) -> Result<Value> {
+    let open = flag(p, "open")?;
     if window_only(p) {
         if s.view.composer.riff.is_none() {
             s.view.composer.sitting = s.revision;
         }
-        return Ok(window(p, &mut s.view.composer.riff));
+        return Ok(window(open, &mut s.view.composer.riff));
     }
-    if flag(p, "cancel") == Some(true) {
+    if flag(p, "cancel")? == Some(true) {
         // The preview is one undo step, kept open by its drag key: while it is still the last
         // edit, dropping that step is all there is to taking it back.
         // shortcut: an edit made elsewhere while the window is open ends the preview's step, and
@@ -443,8 +444,9 @@ fn riff_machine(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn chord_progression(s: &mut Session, p: &Value) -> Result<Value> {
+    let open = flag(p, "open")?;
     if window_only(p) {
-        return Ok(window(p, &mut s.view.composer.chords));
+        return Ok(window(open, &mut s.view.composer.chords));
     }
     let harmony: Harmony = settings(p)?;
     let made = chords(&harmony, s.project.bar_ticks())?;
@@ -497,7 +499,7 @@ fn prepare_midi_export(s: &mut Session, _: &Value) -> Result<Value> {
 
 fn smart_disable(s: &mut Session, p: &Value) -> Result<Value> {
     let slots = || s.project.mixer.iter().flat_map(|insert| &insert.effects);
-    let on = flag(p, "on").unwrap_or_else(|| !slots().all(|slot| slot.smart_disable));
+    let on = flag(p, "on")?.unwrap_or_else(|| !slots().all(|slot| slot.smart_disable));
     let (effects, differ) = (slots().count(), slots().any(|slot| slot.smart_disable != on));
     if differ {
         for slot in s.edit().mixer.iter_mut().flat_map(|insert| &mut insert.effects) {
@@ -753,6 +755,17 @@ mod tests {
             assert!(matches!(failure, Error::BadParam(_) | Error::NotFound(_)), "{bad}: {failure}");
         }
         assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+    }
+
+    #[test]
+    fn invalid_open_preserves_notes_with_generation_settings() {
+        let mut s = Session::default();
+        run(&mut s, "tools.chordProgression", json!({"progression": "1"}));
+        let before = s.project.clone();
+        for (id, params) in [("tools.riffMachine", json!({"bars": 2, "open": "yes"})), ("tools.chordProgression", json!({"progression": "5", "open": "yes"}))] {
+            assert!(matches!(s.execute(id, &params), Err(Error::BadParam(_))), "{id}");
+            assert_eq!(s.project.patterns, before.patterns);
+        }
     }
 
     #[test]
