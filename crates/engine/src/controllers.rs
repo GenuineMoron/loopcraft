@@ -66,7 +66,14 @@ pub const COMMANDS: &[Command] = &[
     ),
     cmd("options.multilink", "Multilink to controllers", "Options/Multilink to controllers", "", ON, multilink),
     cmd("options.midiAutoAccept", "Auto accept detected controller", "", "", ON, |s, p| switch(s, p, |c| &mut c.switches.auto_accept)),
-    cmd("view.remoteControl", "Remote control", "View/Remote control", "", OPEN, |s, p| toggle(s, p, |v| &mut v.remote_control)),
+    cmd("view.remoteControl", "Remote control", "View/Remote control", "", OPEN, |s, p| {
+        let was_open = s.view.remote_control;
+        let result = toggle(s, p, |v| &mut v.remote_control)?;
+        if was_open && !s.view.remote_control && (!s.controllers.switches.auto_accept || s.controllers.detected.is_some()) {
+            s.controllers.stop_waiting();
+        }
+        Ok(result)
+    }),
     cmd("view.touchController", "Touch controller", "View/Touch controller", "", OPEN, |s, p| toggle(s, p, |v| &mut v.touch_controller)),
     cmd(
         "controller.learn",
@@ -795,14 +802,18 @@ mod tests {
     }
 
     #[test]
-    fn an_undo_drops_a_detection_its_mixer_track_may_no_longer_be_at() {
+    fn undo_cancels_learning_for_a_mixer_track_that_may_have_moved() {
         let mut s = Session::default();
         run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        run(&mut s, "mixer.set", json!({"insert": 1, "name": "Drums"}));
         run(&mut s, "mixer.moveInsert", json!({"insert": 1, "to": 3}));
         run(&mut s, "controller.learn", json!({"target": {"type": "insert-volume", "insert": 3}}));
         run(&mut s, "controller.input", json!({"cc": 7, "value": 0.5}));
         assert!(s.controllers.detected().is_some());
         run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project.mixer[1].name, "Drums");
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.5}));
+        assert!(s.controllers.learning.is_empty());
         assert!(s.controllers.detected().is_none());
         assert!(s.execute("controller.learn", &json!({"accept": true})).is_err());
         assert!(s.project.controllers.is_empty());

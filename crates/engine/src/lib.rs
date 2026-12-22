@@ -736,7 +736,8 @@ impl Session {
         // same in either order: the tracks selected together may be others now.
         self.together.clear();
         self.mixer_edits = self.mixer_edits.wrapping_add(1);
-        // So may the parameter a detected controller waits to be accepted for: it is detected again.
+        // A queued mixer parameter may now name a different track at the same index.
+        self.controllers.learning.retain_mut(|target| routing::target_insert(target).is_none());
         self.controllers.detected = None;
         // A step can also swap identical patterns and remap their clips.
         self.view.arrange.pattern_picks = None;

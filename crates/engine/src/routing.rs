@@ -408,7 +408,7 @@ fn routed(mixer: &[Insert], i: usize) -> Vec<bool> {
 }
 
 /// The insert index inside `target`, when it names one.
-fn target_insert(target: &mut Target) -> Option<&mut usize> {
+pub(crate) fn target_insert(target: &mut Target) -> Option<&mut usize> {
     match target {
         Target::InsertVolume { insert }
         | Target::InsertPan { insert }
