@@ -6,9 +6,10 @@
 //! out) and `index?` or `indexes?` (the editor's selection, else every point, when left out).
 //!
 //! **Recording.** With `options.recordAutomation` on, Record armed and the song playing, a command
-//! that sets a parameter (a linked controller's move too) also writes the parameter's level into its automation clip under the
-//! playhead ([`follow`], which `Session::execute` runs after every command; a parameter without a
-//! clip is given one). `automation.record` is the same write by name. Points are thinned as they
+//! that sets a parameter, including a linked controller move, also writes the level into its
+//! automation clip under the playhead (`follow`, which `Session::execute` runs after every
+//! command, creates a clip for a parameter without one). `automation.record` is the same write
+//! by name. Points are thinned as they
 //! are written: none while the level stays within [`EPSILON`] of the last one, and at most one a
 //! sixteenth note that stays (in between, one point follows the hand, so the last level is kept).
 //! The newest point holds its level until the curve's next point, as the control it was recorded

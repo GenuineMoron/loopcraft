@@ -458,6 +458,24 @@ pub const KEYS: &[&str] = &[
     "7",
     "8",
     "9",
+    "NumpadEnter",
+    "Numpad0",
+    "Numpad1",
+    "Numpad2",
+    "Numpad3",
+    "Numpad4",
+    "Numpad5",
+    "Numpad6",
+    "Numpad7",
+    "Numpad8",
+    "Numpad9",
+    "NumpadAdd",
+    "NumpadSubtract",
+    "NumpadMultiply",
+    "NumpadDivide",
+    "NumpadDecimal",
+    "NumpadComma",
+    "NumpadEqual",
     "A",
     "B",
     "C",
@@ -560,7 +578,7 @@ pub const KEYS: &[&str] = &[
 ];
 
 /// The other names the frontend knows keys by (beside a letter in lower case, `KeyA`, `Digit0`
-/// and `Numpad0`; see [`key_named`]), each with the one name in [`KEYS`] it stands for. Shortcuts
+/// and `Digit0`; see [`key_named`]), each with the one name in [`KEYS`] it stands for. Shortcuts
 /// saved by earlier versions may use them: they are read as that key.
 pub const KEY_ALIASES: &[(&str, &str)] = &[
     ("Esc", "Escape"),
@@ -574,13 +592,6 @@ pub const KEY_ALIASES: &[(&str, &str)] = &[
     ("ArrowUp", "Up"),
     ("ArrowLeft", "Left"),
     ("ArrowRight", "Right"),
-    ("NumpadAdd", "Plus"),
-    ("NumpadSubtract", "Minus"),
-    ("NumpadEnter", "Enter"),
-    ("NumpadDecimal", "Period"),
-    ("NumpadDivide", "Slash"),
-    ("NumpadEqual", "Equals"),
-    ("NumpadComma", "Comma"),
     ("OSLeft", "SuperLeft"),
     ("OSRight", "SuperRight"),
     ("MetaLeft", "SuperLeft"),
@@ -597,7 +608,7 @@ pub fn key_named(name: &str) -> Option<&'static str> {
         return Some(key);
     }
     let letter = name.strip_prefix("Key").unwrap_or(name);
-    let digit = name.strip_prefix("Digit").or_else(|| name.strip_prefix("Numpad"));
+    let digit = name.strip_prefix("Digit");
     match (letter.as_bytes(), digit.map(str::as_bytes)) {
         ([c], _) if c.is_ascii_alphabetic() && (letter.len() < name.len()) == c.is_ascii_uppercase() => one(&letter.to_ascii_uppercase()),
         (_, Some([c])) if c.is_ascii_digit() => one(digit.unwrap_or_default()),
@@ -605,7 +616,7 @@ pub fn key_named(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether `keys` (spelled as [`spelled`] spells them) is a combination the desktop's window
+/// Whether `keys` (spelled as `spelled` spells them) is a combination the desktop's window
 /// system turns into copy, cut or paste before any shortcut sees it as keys: Ctrl with C, X or V
 /// (whatever else is held), Ctrl or Shift with Insert, Shift with Delete, and the Copy, Cut and
 /// Paste keys. The commands that are bound to them by default (Edit ▸ Copy, Cut, Paste) are the
@@ -634,7 +645,7 @@ fn own_shortcut(id: &str) -> Option<&'static str> {
 
 /// Whether the playlist grid runs `command` itself: its cursor commands, and Quantize clips, which
 /// takes its key there before them.
-fn on_playlist(command: &Command) -> bool {
+pub fn on_playlist(command: &Command) -> bool {
     command.scope == crate::PLAYLIST_GRID || command.id == "playlist.quantizeClips"
 }
 
@@ -1233,14 +1244,16 @@ pub(crate) mod tests {
         bind(s, json!({"command": "pianoRoll.deleteNotes"})).unwrap();
         bind(s, json!({"command": "pianoRoll.moveLeft"})).unwrap();
         assert_eq!(
-            (spelled("Ctrl+a"), spelled("Shift+KeyQ"), spelled("Numpad7"), spelled("Return")),
+            (spelled("Ctrl+a"), spelled("Shift+KeyQ"), spelled("Digit7"), spelled("Return")),
             (Some("Ctrl+A".into()), Some("Shift+Q".into()), Some("7".into()), Some("Enter".into()))
         );
-        // NumpadEqual is Equals: it takes the key from the command that had it.
-        let out = bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": "NumpadEqual"})).unwrap();
-        assert_eq!((&out["unbound"], shortcut_of("pianoRoll.deleteNotes")), (&json!(["pianoRoll.lengthen"]), "Equals".to_string()));
-        bind(s, json!({"command": "pianoRoll.deleteNotes"})).unwrap();
-        bind(s, json!({"command": "pianoRoll.lengthen"})).unwrap();
+        // Return is Enter, Equal is Equals: each takes the key from the command that had it.
+        for (other, holder, own) in [("Return", "pianoRoll.selectNote", "Enter"), ("Equal", "pianoRoll.lengthen", "Equals")] {
+            let out = bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": other})).unwrap();
+            assert_eq!((&out["unbound"], shortcut_of("pianoRoll.deleteNotes")), (&json!([holder]), own.to_string()), "{other}");
+            bind(s, json!({"command": "pianoRoll.deleteNotes"})).unwrap();
+            bind(s, json!({"command": holder})).unwrap();
+        }
         // A name for no key the keyboard has is refused: it could be another name for one that is taken.
         assert!(matches!(bind(s, json!({"command": "pianoRoll.deleteNotes", "shortcut": "Ctrl+Hyperspace"})), Err(Error::BadParam(_))));
         for tab in ["Tab", "Shift+Tab", "Escape", "Esc"] {
@@ -1280,12 +1293,8 @@ pub(crate) mod tests {
         // There = is + and Shift does not count with + and −: such a key is taken from the command that had it.
         for (keys, had) in [
             ("Equals", "playlist.cursorEndLater"),
-            ("NumpadAdd", "playlist.cursorEndLater"),
             ("Equal", "playlist.cursorEndLater"),
-            ("NumpadEqual", "playlist.cursorEndLater"),
-            ("Shift+NumpadAdd", "playlist.cursorEndLater"),
             ("Shift+Equal", "playlist.cursorEndLater"),
-            ("Shift+NumpadEqual", "playlist.cursorEndLater"),
             ("Shift+Plus", "playlist.cursorEndLater"),
             ("Shift+Minus", "playlist.cursorEndEarlier"),
         ] {
@@ -1419,7 +1428,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!((&out["script_shortcuts"], &out["shortcuts"]), (&json!({"Slower": "Alt+Q"}), &json!({"file.open": "Ctrl+Shift+7"})));
-        for (name, key) in [("Esc", "Escape"), ("ArrowUp", "Up"), ("a", "A"), ("KeyZ", "Z"), ("Numpad3", "3"), ("F12", "F12")] {
+        for (name, key) in [("Esc", "Escape"), ("ArrowUp", "Up"), ("a", "A"), ("KeyZ", "Z"), ("Digit3", "3"), ("Numpad3", "Numpad3"), ("F12", "F12")] {
             assert_eq!(key_named(name), Some(key), "{name}");
         }
         for name in ["Keya", "Key", "aa", "Digit10", "Numpad", "Del"] {

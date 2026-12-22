@@ -23,6 +23,9 @@ pub struct Command {
     pub params: &'static str,
     /// Whether a project change made by this command is an undo step.
     pub history: bool,
+    /// Whether a run under the drag key of the gesture in progress starts from the project as the
+    /// gesture found it, so the command's amounts are totals since the gesture began.
+    pub from_gesture_base: bool,
     /// Where the shortcut works: empty for everywhere, else only while that place has the keyboard
     /// ([`PLAYLIST_GRID`]). There the place runs the command itself, with what it knows (its
     /// cursor); a shortcut only clashes with the shortcuts of commands of the same place.
@@ -42,11 +45,17 @@ pub(crate) const fn cmd(
     params: &'static str,
     run: fn(&mut Session, &Value) -> Result<Value>,
 ) -> Command {
-    Command { id, label, menu, shortcut, params, history: true, scope: "", run }
+    Command { id, label, menu, shortcut, params, history: true, from_gesture_base: false, scope: "", run }
 }
 
 pub(crate) const fn no_history(mut c: Command) -> Command {
     c.history = false;
+    c
+}
+
+/// Marks `c` as taking totals since its gesture began: see [`Command::from_gesture_base`].
+pub(crate) const fn gesture_relative(mut c: Command) -> Command {
+    c.from_gesture_base = true;
     c
 }
 
@@ -229,14 +238,14 @@ pub const CORE: &[Command] = &[
         note_set,
     ),
     cmd("note.remove", "Delete note", "", "", "channel?, pattern?, index", note_remove),
-    cmd(
+    gesture_relative(cmd(
         "note.edit",
         "Change notes",
         "",
         "",
-        "channel?, pattern?, indexes? (all when omitted), dstart?, dkey?, dlen? (deltas), shortest? (ticks: no note ends up shorter), vel?, quantize? (grid in ticks)",
+        "channel?, pattern?, indexes? (all when omitted), dstart?, dkey?, dlen? (deltas; under a drag key, totals since the drag began), shortest? (ticks: no note ends up shorter), vel?, quantize? (grid in ticks)",
         note_edit,
-    ),
+    )),
     cmd("note.removeMany", "Delete notes", "", "", "channel?, pattern?, indexes? (all when omitted)", note_remove_many),
     cmd("note.stacked", "Find stacked duplicates", "", "", "channel?, pattern?", note_stacked),
     cmd("note.duplicate", "Duplicate notes", "", "Ctrl+D", "channel?, pattern?, indexes?, offset? (ticks; the notes' own span when omitted)", note_duplicate),
@@ -258,7 +267,7 @@ pub const CORE: &[Command] = &[
         "Change clip",
         "",
         "",
-        "clip, track?, start?, len?, offset?, muted?, pattern?, preserveTrim? (keep offset and length instead of using the full replacement pattern)",
+        "clip, track?, start?, len?, offset?, muted?, pattern?, preserveTrim? (keep offset and length instead of using the full replacement pattern); or clips (indexes) and dlen (ticks, the change of length), least? (ticks, the shortest a shortening leaves)",
         playlist_set_clip,
     ),
     cmd("playlist.removeClip", "Delete clip", "", "", "clip", playlist_remove_clip),
@@ -270,14 +279,14 @@ pub const CORE: &[Command] = &[
         "track, name?, muted?, color? (#rrggbb), locked? (to the content it holds), height? (points, 16–280, or small, normal, large), insert? (the mixer track audio placed on it plays into; null unlinks it)",
         playlist_track,
     ),
-    cmd(
+    gesture_relative(cmd(
         "playlist.trackHeight",
         "Track height",
         "",
         "",
-        "height (points, 16–280, or small, normal, large), track? (every track when omitted)",
+        "height? (points, 16–280, or small, normal, large), notches? (whole steps of 6 points from the height, or from each track's own; under a drag key, the total since the drag began), track? (every track when omitted)",
         playlist_track_height,
-    ),
+    )),
     cmd("playlist.resetEmptyTracks", "Reset empty playlist tracks", "Tools/Reset empty playlist tracks", "", "", playlist_reset_empty),
     cmd(
         "automation.add",
@@ -1036,6 +1045,9 @@ pub(crate) fn drag_start<'a>(s: &'a Session, command: &str, p: &Value) -> Option
 }
 
 fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
+    if p.get("clips").is_some() {
+        return set_clip_lengths(s, p);
+    }
     let i = p.get("clip").and_then(whole_valued).ok_or_else(|| Error::BadParam("'clip' must be a non-negative integer".into()))?;
     let mut clip = s.project.clips.get(i).cloned().ok_or_else(|| missing("clip", i))?;
     let track = index(p, "track", clip.track)?;
@@ -1090,6 +1102,21 @@ fn playlist_set_clip(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// `playlist.setClip` on `clips` (and the groups they are in): each one's length changes by
+/// `dlen`, and a shortening stops at `least` (1 when omitted), or at the clip's own length when it
+/// is already shorter. One command for every clip, so one undo step.
+fn set_clip_lengths(s: &mut Session, p: &Value) -> Result<Value> {
+    let list = crate::arrange::clip_list(s, p)?;
+    let (by, least) = (delta(p, "dlen"), i64::from(tick(p, "least").unwrap_or(1).max(1)));
+    let clips = &mut s.edit().clips;
+    for i in list {
+        let Some(clip) = clips.get_mut(i) else { continue };
+        let len = i64::from(clip.len);
+        clip.len = len.saturating_add(by).max(least.min(len)).clamp(1, i64::from(MAX_TICK)) as u32;
+    }
+    Ok(Value::Null)
+}
+
 fn playlist_remove_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need(p, "clip")? as usize;
     let clips = &mut s.edit().clips;
@@ -1139,16 +1166,34 @@ fn track_height(p: &Value) -> Result<Option<f32>> {
     points.map(|h| Some(h.clamp(TRACK_HEIGHT.0, TRACK_HEIGHT.1))).ok_or_else(bad)
 }
 
+/// What a notch of Alt+wheel adds to a track's height, in points.
+const HEIGHT_NOTCH: f32 = 6.0;
+
 fn playlist_track_height(s: &mut Session, p: &Value) -> Result<Value> {
-    let tall = track_height(p)?.ok_or_else(|| Error::BadParam("'height' is required".into()))?;
+    let tall = track_height(p)?;
+    let notches = match p.get("notches") {
+        None => None,
+        Some(n) => Some(n.as_f64().filter(|n| n.is_finite()).ok_or_else(|| Error::BadParam(format!("notches {n} is not a number")))?.trunc() as f32),
+    };
+    if tall.is_none() && notches.is_none() {
+        return Err(Error::BadParam("'height' or 'notches' is required".into()));
+    }
+    // A turn's notches count from each track's own height, which under the turn's drag key is the
+    // height the turn found it at.
+    let to = |own: f32| (tall.unwrap_or(own) + HEIGHT_NOTCH * notches.unwrap_or(0.0)).clamp(TRACK_HEIGHT.0, TRACK_HEIGHT.1);
     let tracks = &mut s.edit().tracks;
     if p.get("track").is_some() {
         let i = need(p, "track")? as usize;
-        tracks.get_mut(i).ok_or_else(|| missing("track", i))?.height = tall;
-    } else {
-        tracks.iter_mut().for_each(|track| track.height = tall);
+        let track = tracks.get_mut(i).ok_or_else(|| missing("track", i))?;
+        track.height = to(track.height);
+        return Ok(json!({"height": track.height}));
     }
-    Ok(json!({"height": tall}))
+    tracks.iter_mut().for_each(|track| track.height = to(track.height));
+    match (tall, notches) {
+        // Every track at one height.
+        (Some(tall), None) => Ok(json!({"height": tall})),
+        _ => Ok(json!({"heights": tracks.iter().map(|track| track.height).collect::<Vec<_>>()})),
+    }
 }
 
 // ---- mixer ----
@@ -1801,6 +1846,29 @@ fn automation_favorite(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The playlist's Lengthen and Shorten keys: one command changes every taken clip's length, a
+    /// shortening stops at a cell (or at a clip already shorter than one), and the press is one
+    /// undo step however many clips it changed.
+    #[test]
+    fn a_length_change_of_several_clips_is_one_step() {
+        let mut s = Session::default();
+        for (start, len) in [(0, 384), (768, 48)] {
+            s.execute("playlist.addClip", &json!({"start": start, "len": len})).unwrap();
+        }
+        let lens = |s: &Session| s.project.clips.iter().map(|c| c.len).collect::<Vec<_>>();
+        let before = s.project.clone();
+
+        s.execute("playlist.setClip", &json!({"clips": [0, 1], "dlen": 96})).unwrap();
+        let longer = lens(&s);
+        assert!(longer[0] > 384 && longer[1] > 48, "{longer:?}");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.project, before, "one press is one undo step");
+
+        s.execute("playlist.setClip", &json!({"clips": [0, 1], "dlen": -960, "least": 96})).unwrap();
+        let shorter = lens(&s);
+        assert!(shorter[0] == 96 && shorter[1] == 48, "a shortening stops at a cell, or at a clip already shorter: {shorter:?}");
+    }
 
     #[test]
     fn channel_step_refuses_a_step_outside_the_rack() {

@@ -102,7 +102,7 @@ pub(crate) fn set_snap(local: &mut Option<crate::views::Snap>, p: &Value) -> Res
 
 pub const COMMANDS: &[Command] = &[
     cmd("playlist.snap", "Playlist snap", "", "", SNAP_PARAMS, |s, p| set_snap(&mut s.view.arrange.snap, p)),
-    cmd("playlist.duplicateClip", "Duplicate clip", "", "", "clip (the copy follows it on the same track)", duplicate_clip),
+    cmd("playlist.duplicateClip", "Duplicate clip", "", "", "clip, start? (defaults to its end), track? (defaults to its track)", duplicate_clip),
     cmd("playlist.sliceClip", "Slice clip", "", "", "clip, tick (song position inside the clip)", slice_clip),
     cmd(
         "playlist.moveClips",
@@ -338,8 +338,14 @@ pub(crate) fn clip_at(s: &Session, p: &Value) -> Result<(usize, Clip)> {
 
 fn duplicate_clip(s: &mut Session, p: &Value) -> Result<Value> {
     let (_, clip) = clip_at(s, p)?;
+    let start = tick(p, "start").unwrap_or_else(|| clip.end()).min(MAX_TICK);
+    let track = index(p, "track", clip.track)?;
+    if track >= s.project.tracks.len() {
+        return Err(missing("track", track));
+    }
+    fits_track(&s.project, track, &clip.source)?;
     let clips = &mut s.edit().clips;
-    clips.push(Clip { start: clip.end().min(MAX_TICK), group: 0, ..clip });
+    clips.push(Clip { start, track, group: 0, ..clip });
     Ok(json!({"clip": clips.len() - 1}))
 }
 

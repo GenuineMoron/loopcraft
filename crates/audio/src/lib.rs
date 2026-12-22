@@ -622,7 +622,7 @@ pub struct Renderer {
     /// The highest of those since the interface last read them ([`Renderer::snapshot`]): a hit that
     /// falls between two frames still reaches the meters and their peak hold.
     held: Vec<[f32; 2]>,
-    /// The last block of the master output, mono, thinned to about [`SCOPE`] points (for a scope).
+    /// The last block of the master output, mono, thinned to about `SCOPE` points (for a scope).
     pub scope: Vec<f32>,
     /// Click on every beat while playing (higher on the bar).
     pub metronome: bool,
@@ -939,7 +939,7 @@ impl Renderer {
         self.sample_rate
     }
 
-    /// The ring a host's input callback pushes the live input into for monitoring ([`monitor`]).
+    /// The ring a host's input callback pushes the live input into for monitoring (`monitor`).
     pub fn monitor_ring(&self) -> Arc<MonitorRing> {
         self.monitor.ring.clone()
     }
@@ -951,7 +951,7 @@ impl Renderer {
     }
 
     /// The frames by which the output is late: the delay of the effects that look ahead on the
-    /// longest way to the selected output, which every other way is held back to ([`pdc`]). An offline
+    /// longest way to the selected output, which every other way is held back to (`pdc`). An offline
     /// render cuts that much from its start.
     pub fn latency(&self) -> usize {
         self.pdc.output.get(self.output_insert.unwrap_or(0)).copied().unwrap_or(0)

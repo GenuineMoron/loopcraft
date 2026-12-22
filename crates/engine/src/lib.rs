@@ -330,6 +330,8 @@ fn same_project(a: &Arc<Project>, b: &Arc<Project>) -> bool {
 type HistoryStep = (Arc<Project>, &'static str, bool, Arc<Vec<u64>>);
 
 pub struct Session {
+    /// Checked at dispatch so that a script cannot bypass its caller's restrictions.
+    command_guard: Option<Box<dyn Fn(&str, &Value) -> Result<()> + Send + Sync>>,
     pub project: Arc<Project>,
     /// Earlier states, oldest first, each with the label of the command that left it and whether
     /// that step put playlist tracks elsewhere: an undo or redo of such a step disarms the armed
@@ -344,6 +346,9 @@ pub struct Session {
     /// Shared with the audio callback.
     pub renderer: Arc<Mutex<Renderer>>,
     bank: Arc<SampleBank>,
+    /// How many times audio was registered under each sample name: what is drawn from a sample is
+    /// made again when its audio is replaced under the same name.
+    sample_revisions: std::collections::HashMap<String, u64>,
     /// The stretched sampler audio waiting to be made for the renderer.
     restretch: Arc<Mutex<stretch::Restretch>>,
     /// Selected pattern, channel and mixer insert.
@@ -436,6 +441,7 @@ impl Session {
         let saved_mixer = project.mixer.iter().map(|t| t.instance).collect();
         let bank = Arc::new(SampleBank::new());
         let mut s = Session {
+            command_guard: None,
             renderer: Arc::new(Mutex::new(Renderer::new(project.clone(), bank.clone(), DEFAULT_SAMPLE_RATE))),
             project,
             pattern_ids: Arc::default(),
@@ -443,6 +449,7 @@ impl Session {
             redo: Vec::new(),
             track_edits: 0,
             bank,
+            sample_revisions: std::collections::HashMap::new(),
             restretch: Arc::default(),
             pattern: 0,
             channel: 0,
@@ -662,10 +669,18 @@ impl Session {
             bank.markers.insert(name.to_string(), markers.into());
         }
         bank.insert(name.to_string(), Arc::new(buf));
+        *self.sample_revisions.entry(name.to_string()).or_default() += 1;
     }
 
     pub fn sample(&self, name: &str) -> Option<&Arc<AudioBuffer>> {
         self.bank.get(name)
+    }
+
+    /// The revision of the sample `name`: it changes each time audio is registered under the name
+    /// ([`Session::add_sample`]), so a picture of the sample is redrawn only when the sample
+    /// changes. 0 for a name with no audio.
+    pub fn sample_revision(&self, name: &str) -> u64 {
+        self.sample_revisions.get(name).copied().unwrap_or(0)
     }
 
     /// Registers a parsed SoundFont under `name`, as [`Session::add_sample`] does audio.
@@ -789,9 +804,18 @@ impl Session {
         warnings
     }
 
+    /// Apply the host's command policy, including to nested commands in scripts.
+    pub fn with_command_guard(mut self, guard: impl Fn(&str, &Value) -> Result<()> + Send + Sync + 'static) -> Self {
+        self.command_guard = Some(Box::new(guard));
+        self
+    }
+
     /// Runs a command by id. A failed command leaves the project untouched. Pass `"drag": "<key>"`
     /// in `params` to merge a continuous gesture (a knob drag) into one undo step.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        if let Some(check) = &self.command_guard {
+            check(id, params)?;
+        }
         let result = self.run(id, params);
         if result.is_ok() {
             controllers::tweaked(self, id, params);
@@ -807,6 +831,17 @@ impl Session {
         patterns::identify_appended(self);
         let pattern_ids = self.pattern_ids.clone();
         let track_edits = self.track_edits;
+        // A gesture-relative command in the gesture in progress applies its totals to the project
+        // as the gesture found it, the start of the gesture's undo step: a total clamps once.
+        let drag = params.get("drag").and_then(Value::as_str).map(|d| format!("{id}:{d}"));
+        if cmd.from_gesture_base
+            && cmd.history
+            && drag.is_some()
+            && drag == self.last_drag
+            && let Some((began, ..)) = self.undo.last()
+        {
+            self.project = began.clone();
+        }
         let result = (cmd.run)(self, params);
         if result.is_err() {
             // The selection and the armed track go back with the project: they may name what the
@@ -834,9 +869,9 @@ impl Session {
             self.project = before.clone();
         }
         if !Arc::ptr_eq(&before, &self.project) {
-            // A recorded pass is a step even when its moves are not (a linked controller's).
+            // A recorded pass is one undo step even for linked controller moves.
             if cmd.history || pass.is_some() {
-                let drag = pass.or_else(|| params.get("drag").and_then(Value::as_str).map(|d| format!("{id}:{d}")));
+                let drag = pass.or(drag);
                 if drag.is_none() || drag != self.last_drag {
                     self.undo.push((before, cmd.label, self.track_edits != track_edits, pattern_ids));
                     if self.undo.len() > UNDO_LIMIT {

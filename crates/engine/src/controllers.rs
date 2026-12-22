@@ -2,7 +2,7 @@
 //! parameters), the switches for MIDI output and sync, and the transport following an external
 //! MIDI clock.
 //!
-//! [`tweaked`] runs after every command and recognises the ones that set a parameter (volume, pan
+//! `tweaked` runs after every command and recognises the ones that set a parameter (volume, pan
 //! and pitch of channels, their note settings, volume, pan and sends of mixer tracks, plugin
 //! parameters, effect mix and switch, the tempo, a control of the control surface), so no control has to report what it changed. A link ([`ControllerLink`]) is project data: its target is one of
 //! the project's channels or mixer tracks. The switches belong to the machine and are kept with

@@ -19,14 +19,15 @@ From top to bottom of a strip:
 |---|---|
 | Number and name | Click to select the track and see its effects. <kbd>Ctrl</kbd>+click (or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+click) to add a track to the selection or take it out, <kbd>Shift</kbd>+click to select every track from the selected one to this one; a plain click selects one track again, and so does moving, adding or deleting a mixer track, or an undo or redo. Double-click to rename it. Right-click for the track menu |
 | Light | Mute. Right-click to solo. <kbd>Ctrl</kbd>+click to solo this track alone. <kbd>Alt</kbd>+click (or <kbd>Alt</kbd>+<kbd>S</kbd> for the selected track) to solo it with every track routed into or out of it, so a bus keeps its sources and its way to the master; do it again to end the solo |
-| Upper knob | Pan |
-| Lower knob | Stereo width. Turn it clockwise to narrow toward 0% (mono) and counterclockwise to widen toward 200%. Hold <kbd>Shift</kbd> for fine adjustment. Hover to read the value or double-click to reset to 100% |
+| First knob | Pan |
+| Second knob | Stereo width. Turn it clockwise to narrow toward 0% (mono) and counterclockwise to widen toward 200%. Hold <kbd>Shift</kbd> for fine adjustment. Hover to read the value or double-click to reset to 100% |
 | Readout | The highest peak since the last reset, in dB. It turns red once the track has gone over 0 dB. Click to reset |
 | Fader and meter | Level. Drag; hold <kbd>Alt</kbd> for fine steps; double-click for 0 dB. With several tracks selected, the fader of any of them sets them all to the same level, as one undo step. Right-click for **Create automation clip**, **Link to controller…** and **Reset this track** |
 | Small knob and light at the foot | Routing from the selected track: see below |
 
-The master stays in view while the other strips scroll with the bar underneath. In a short mixer
-pane, use **Stereo width** in the track menu when the lower knob is hidden.
+The master stays in view while the other strips scroll with the bar underneath. In **Compact**,
+the stereo width knob sits below pan. In **Wide** and **Large**, the two knobs sit side by side
+when they fit. If the pane is too short for the second knob, use **Stereo width** in the track menu.
 
 ## Routing, sends and sidechain
 
@@ -141,8 +142,9 @@ with taller meters. **+** beside it adds a track after the selected one.
 ## From the keyboard
 
 <kbd>←</kbd> and <kbd>→</kbd> go from a control to the same control of the strip beside it, and
-the mixer scrolls along; <kbd>↑</kbd> and <kbd>↓</kbd> go along a strip, except on the pan knob,
-stereo width knob, fader and send knob, which they turn (<kbd>Tab</kbd> steps off those). See
+the mixer scrolls along. <kbd>↑</kbd> and <kbd>↓</kbd> move along a strip. On a fader they
+change the level. To turn a focused knob, use <kbd>+</kbd> or <kbd>−</kbd>. For larger changes
+use <kbd>Page Up</kbd> or <kbd>Page Down</kbd>. See
 [Keyboard and screen readers](interface.md#keyboard-and-screen-readers).
 
 ## Known limits
