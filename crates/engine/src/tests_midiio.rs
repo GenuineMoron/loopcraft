@@ -1503,6 +1503,11 @@ fn the_dialog_opens_on_a_file_keeps_its_options_and_imports_at_once_when_there_i
     // The options are the parameters of the import, as the dialog passes them on.
     assert_eq!(ImportOptions::default().with(&json!(shown.options)).unwrap(), shown.options);
     assert!(!s.can_undo() && s.project.channels.len() == 4, "opening the dialog imports nothing");
+    for key in ["choose", "tempo"] {
+        let result = s.execute("view.midiImport", &json!({"open": false, key: "yes"}));
+        assert!(matches!(result, Err(Error::BadParam(_))), "{key}: {result:?}");
+        assert_eq!(s.view.midi_import.as_ref(), Some(&shown));
+    }
     assert_eq!(run(&mut s, "view.midiImport", json!({"open": false}))["open"], false);
     assert!(s.view.midi_import.is_none() && s.execute("view.midiImport", &json!({})).is_err());
 

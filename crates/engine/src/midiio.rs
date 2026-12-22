@@ -1769,7 +1769,9 @@ pub(crate) fn follow_channel(s: &mut Session) {
 /// Opens the import dialog on a file and the options given (over the ones it was open on), or
 /// with `choose` imports at once a file that leaves nothing to choose: one part.
 fn dialog(s: &mut Session, p: &Value) -> Result<Value> {
+    let choose = flag(p, "choose")?;
     if flag(p, "open")? == Some(false) {
+        flag(p, "tempo")?;
         s.view.midi_import = None;
         return Ok(json!({"open": false}));
     }
@@ -1788,7 +1790,7 @@ fn dialog(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Into a pattern, a part of several MIDI channels leaves the channels to choose.
     let channels: BTreeSet<usize> = listed.iter().flat_map(|part| part.sources.iter()).filter(|(_, notes)| **notes > 0).map(|((_, ch), _)| *ch).collect();
-    if flag(p, "choose")? == Some(true) && listed.len() == 1 && (o.mode != Mode::IntoPattern || channels.len() == 1) {
+    if choose == Some(true) && listed.len() == 1 && (o.mode != Mode::IntoPattern || channels.len() == 1) {
         return import(s, &path, &o);
     }
     let parts: Vec<String> = listed.iter().map(Part::name).collect();
