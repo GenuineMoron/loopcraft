@@ -217,6 +217,11 @@ impl State {
         }
     }
 
+    /// Sends messages to another MIDI output port, leaving the open one as it is.
+    pub fn midi_send_to(&mut self, port: &str, messages: &[Vec<u8>]) -> Result<(), String> {
+        self.midi_out.as_mut().map_or(Ok(()), |host| host.send_to(port, messages))
+    }
+
     /// Tells the MIDI output where the transport is and what its sync sends.
     pub fn midi_cue(&mut self, cue: loopcraft_midi::sync::Cue) {
         if let Some(host) = self.midi_out.as_mut() {
