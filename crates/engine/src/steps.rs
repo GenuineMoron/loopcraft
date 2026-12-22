@@ -8,7 +8,7 @@
 //! commands work on when they are given no channel), its groups and the filter that shows one, and
 //! the length a pattern is set to.
 
-use loopcraft_project::{MAX_PATTERN_BARS, Note, ROOT_KEY, STEP};
+use loopcraft_project::{MAX_PATTERN_BARS, Note, NoteInput, ROOT_KEY, STEP};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -104,12 +104,34 @@ fn select_many(s: &mut Session, p: &Value) -> Result<Value> {
 fn group(s: &mut Session, p: &Value) -> Result<Value> {
     // `name` is what the menu's prompt hands over.
     let name = text(p, "group").or_else(|| text(p, "name")).ok_or_else(|| Error::BadParam("'group' (a name; empty is unsorted) is required".into()))?;
-    let name: String = name.trim().chars().take(32).collect();
+    // Cut to 32 characters, then trim again so a cut never leaves a trailing space.
+    let name = name.trim().chars().take(32).collect::<String>().trim_end().to_string();
     let list = targets(s, p)?;
     for &i in &list {
         s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))?.group.clone_from(&name);
     }
     Ok(json!({"group": name, "channels": list}))
+}
+
+fn input(s: &mut Session, p: &Value) -> Result<Value> {
+    let port: String =
+        text(p, "port").ok_or_else(|| Error::BadParam("'port' (a MIDI input's name; empty is none) is required".into()))?.chars().take(256).collect();
+    let midi = match &p["midiChannel"] {
+        Value::Null => None,
+        value => {
+            let m = value
+                .as_f64()
+                .filter(|m| (1.0..=16.0).contains(m) && m.fract() == 0.0)
+                .ok_or_else(|| Error::BadParam(format!("'midiChannel' must be a whole number from 1 to 16, not {value}")))?;
+            Some(m as u8 - 1)
+        }
+    };
+    let input = (!port.is_empty()).then_some(NoteInput { port, channel: midi });
+    let list = targets(s, p)?;
+    for &i in &list {
+        s.edit().channels.get_mut(i).ok_or_else(|| missing("channel", i))?.input.clone_from(&input);
+    }
+    Ok(json!({"input": input, "channels": list}))
 }
 
 fn filter(s: &mut Session, p: &Value) -> Result<Value> {
@@ -141,7 +163,22 @@ pub const COMMANDS: &[Command] = &[
         "channels (indexes; [] leaves only the focused one), channel? (the one to focus)",
         select_many,
     )),
-    cmd("channel.group", "Move channels to group", "", "", "channel?, channels?, group (a name; empty is unsorted; a new name makes the group)", group),
+    cmd(
+        "channel.group",
+        "Move channels to group",
+        "",
+        "",
+        "channel?, channels?, group (a name, cut to 32 characters; empty is unsorted; a new name makes the group)",
+        group,
+    ),
+    cmd(
+        "channel.input",
+        "Receive notes from",
+        "",
+        "",
+        "channel?, channels?, port (a MIDI input's name; empty follows the focused channel again), midiChannel? (1–16; every channel when omitted)",
+        input,
+    ),
     no_history(cmd(
         "channel.filter",
         "Show channel group",
@@ -166,8 +203,15 @@ pub const COMMANDS: &[Command] = &[
     cmd("step.pasteRow", "Paste steps", "", "", "channel?, pattern? (replaces the row's steps)", paste_row),
 ];
 
-fn is_step(n: &Note) -> bool {
+pub(crate) fn is_step(n: &Note) -> bool {
     n.len <= STEP
+}
+
+/// Where the note the rack edits as step `step` is in `notes`: the step in that cell, else the
+/// first note that starts in it.
+pub fn in_cell(notes: &[Note], step: u32) -> Option<usize> {
+    let cell = |n: &Note| n.start / STEP == step;
+    notes.iter().position(|n| cell(n) && is_step(n)).or_else(|| notes.iter().position(cell))
 }
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
@@ -176,7 +220,8 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(Error::BadParam(format!("'step' must be a whole number from 0 to 4096, not {step}")));
     }
     let step = step as u32;
-    let note = notes_mut(s, p)?.iter_mut().find(|n| n.start / STEP == step).ok_or_else(|| Error::NotFound(format!("step {step} has no note")))?;
+    let notes = notes_mut(s, p)?;
+    let note = in_cell(notes, step).and_then(|at| notes.get_mut(at)).ok_or_else(|| Error::NotFound(format!("step {step} has no note")))?;
     set_f32(p, "velocity", &mut note.vel, 0.0, 1.0);
     set_f32(p, "pan", &mut note.pan, -1.0, 1.0);
     if let Some(pitch) = num(p, "pitch") {
@@ -214,14 +259,15 @@ fn unit(state: &mut u64) -> f64 {
     ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// Replaces the first bar with steps switched on at random; `density` is the chance of each.
+/// Replaces the steps of the first bar with steps switched on at random; `density` is the chance
+/// of each. Longer notes stay, as Clear and Paste steps keep them.
 fn randomize(s: &mut Session, p: &Value) -> Result<Value> {
     let density = need(p, "density")?.clamp(0.0, 1.0);
     // Without a seed, the revision: a different roll every time, yet repeatable from the same state.
     let seed = index(p, "seed", s.revision as usize)? as u64;
     let steps = s.project.bar_ticks() / STEP;
     let notes = notes_mut(s, p)?;
-    notes.retain(|n| n.start >= steps * STEP);
+    notes.retain(|n| n.start >= steps * STEP || !is_step(n));
     let (kept, mut state) = (notes.len(), seed);
     for step in 0..steps {
         if unit(&mut state) < density {
@@ -370,6 +416,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn fill_and_randomize_keep_longer_notes() {
+        for (id, p) in [("channel.fillSteps", json!({"channel": 0, "every": 4})), ("step.randomize", json!({"channel": 0, "density": 0.5, "seed": 3}))] {
+            let mut s = Session::default();
+            // A line of half-bar notes over two bars: only steps are replaced, as by Clear and Paste steps.
+            for (start, key) in [(0, 48), (8 * STEP, 50), (16 * STEP, 52)] {
+                run(&mut s, "note.add", json!({"channel": 0, "start": start, "key": key, "len": 8 * STEP}));
+            }
+            run(&mut s, id, p);
+            let kept: Vec<_> = row(&s, 0).into_iter().filter(|&(_, key)| key != ROOT_KEY).collect();
+            assert_eq!(kept, [(0, 48), (8 * STEP, 50), (16 * STEP, 52)], "{id}");
+        }
+    }
+
     fn names(s: &Session) -> Vec<&str> {
         s.project.channels.iter().map(|c| c.name.as_str()).collect()
     }
@@ -427,6 +487,15 @@ mod tests {
     }
 
     #[test]
+    fn a_long_group_name_is_cut_without_a_trailing_space() {
+        let mut s = Session::default();
+        // 32 characters end on the space after "never": the cut must not keep it.
+        let got = run(&mut s, "channel.group", json!({"channel": 0, "group": "warm pads and plucks that never quite sit"}));
+        assert_eq!(got["group"], "warm pads and plucks that never");
+        assert_eq!(s.project.channels[0].group, "warm pads and plucks that never");
+    }
+
+    #[test]
     fn groups_file_channels_and_the_filter_shows_one() {
         let mut s = Session::default();
         run(&mut s, "channel.selectMany", json!({"channels": [0, 3]}));
@@ -450,6 +519,34 @@ mod tests {
         // Groups are project data: they come back from the file.
         let json = serde_json::to_string(&*s.project).unwrap();
         assert_eq!(serde_json::from_str::<loopcraft_project::Project>(&json).unwrap().channels[3].group, "Drums");
+    }
+
+    #[test]
+    fn a_channel_receives_notes_from_its_own_keyboard_and_keeps_it_in_the_file() {
+        let mut s = Session::default();
+        assert_eq!(run(&mut s, "channel.input", json!({"channel": 2, "port": "Keys", "midiChannel": 3}))["input"], json!({"port": "Keys", "channel": 2}));
+        run(&mut s, "channel.input", json!({"channel": 1, "port": "Keys"}));
+        assert_eq!(s.project.input_channels("Keys", 2), [1, 2]);
+        assert_eq!(s.project.input_channels("Keys", 0), [1]);
+        assert!(s.project.input_channels("Pads", 0).is_empty());
+        run(&mut s, "channel.input", json!({"channel": 1, "port": ""}));
+        assert_eq!(s.project.input_channels("Keys", 2), [2]);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(s.project.input_channels("Keys", 0), [1]);
+        for invalid in [json!("2"), json!(true), json!([]), json!(17)] {
+            assert!(matches!(s.execute("channel.input", &json!({"channel": 2, "port": "Pads", "midiChannel": invalid})), Err(Error::BadParam(_))));
+            assert_eq!(s.project.channels[2].input, Some(NoteInput { port: "Keys".into(), channel: Some(2) }));
+        }
+        run(&mut s, "channel.input", json!({"channel": 2, "port": "Keys", "midiChannel": null}));
+        assert_eq!(s.project.input_channels("Keys", 0), [1, 2]);
+        for bad in [json!({}), json!({"port": "Keys", "midiChannel": 0}), json!({"port": "Keys", "midiChannel": 1.5}), json!({"channel": 9, "port": "Keys"})] {
+            assert!(s.execute("channel.input", &bad).is_err(), "{bad}");
+        }
+        // The assignment is project data: it comes back from the file, and a channel without one writes none.
+        let json = serde_json::to_string(&*s.project).unwrap();
+        let back = serde_json::from_str::<loopcraft_project::Project>(&json).unwrap();
+        assert_eq!((back.input_channels("Keys", 2), back.channels[0].input.clone()), (vec![1, 2], None));
+        assert_eq!(json.matches("\"input\"").count(), 2);
     }
 
     #[test]

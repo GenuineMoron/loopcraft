@@ -3,6 +3,7 @@
 //! sampler sample under `samples/`, with the sample paths in the packaged project pointing at
 //! those entries, so it opens on a machine that has none of the original files.
 
+use std::io::Read;
 use std::path::Path;
 
 use loopcraft_audio::{PlayMode, song_secs, ticks_to_secs};
@@ -18,7 +19,7 @@ use crate::{Error, Result, Session};
 
 /// The parameters of every export command: `path` and the fields of [`RenderOptions`].
 pub(crate) const EXPORT_PARAMS: &str = "path (a folder when split), format? (wav|flac|mp3|ogg|midi), mode? (song|pattern|loop), sample_rate? (MP3 32000|44100|48000), \
-     bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others; Ogg Vorbis 64–500, about), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), split? (single|tracks|channels|lanes), \
+     bits? (16|24|32; FLAC 16|24), bitrate? (MP3 kbit/s: 128|160|192|256|320 and the format's others; Ogg Vorbis 64–500, about), dither? (at 16 bits), tail_mode? (cut|leave|wrap), tail? (seconds), normalize? (peak in dBFS, -60–0), channels? (WAV: stereo|mono|left|right), split? (single|tracks|channels|lanes), \
      include_master? (include the full mix with mixer tracks, default true), master_fx? (false bypasses the master effects), \
      insert_fx? (false bypasses the effects of every insert but the master), \
      expand? (MIDI: true writes what is heard), one_track? (MIDI: true writes one track for all channels), background? (true answers at once with {job}: see job.list)";
@@ -27,14 +28,16 @@ pub const COMMANDS: &[Command] = &[
     cmd("file.exportFlac", "FLAC file…", "File/Export/FLAC file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Flac, Split::Single)),
     cmd("file.exportMp3", "MP3 file…", "File/Export/MP3 file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Mp3, Split::Single)),
     cmd("file.exportOgg", "OGG file…", "File/Export/OGG file…", "", EXPORT_PARAMS, |s, p| export(s, p, Format::Ogg, Split::Single)),
-    cmd("file.exportZip", "Zipped loop package…", "File/Export/Zipped loop package…", "", "path", export_zip),
-    no_history(cmd("file.openZip", "Open zipped loop package…", "File/Open zipped loop package…", "", "path", open_zip)),
+    cmd("file.exportZip", "Zipped loop package…", "File/Export/Zipped loop package…", "", "path", |s, p| export_zip(s, p, MAX_PACKAGE_BYTES)),
+    no_history(cmd("file.openZip", "Open zipped loop package…", "File/Open zipped loop package…", "", "path", |s, p| open_zip(s, p, MAX_PACKAGE_BYTES))),
 ];
 
 /// The project inside a package (`project.` + [`crate::PROJECT_EXTENSION`]).
 const PROJECT_ENTRY: &str = "project.loopproj";
 /// Where a package keeps its samples. Only entries below it are ever unpacked.
 const SAMPLES: &str = "samples/";
+// A stored entry can take as much memory as the package while its checksum is checked.
+pub(crate) const MAX_PACKAGE_BYTES: u64 = 256 << 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -92,6 +95,20 @@ pub enum Split {
     Lanes,
 }
 
+/// The channels of an exported WAV file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channels {
+    #[default]
+    Stereo,
+    /// One channel: the two sides mixed at half level each.
+    Mono,
+    /// One channel: the left side only.
+    Left,
+    /// One channel: the right side only.
+    Right,
+}
+
 /// How an export renders. One struct for every export command, the export dialog and the CLI; as
 /// JSON its fields are the commands' parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,6 +128,8 @@ pub struct RenderOptions {
     pub tail: f32,
     /// Peak level each file is brought to, in dBFS; `None` leaves the level as mixed.
     pub normalize: Option<f32>,
+    /// The channels of a WAV file; other formats are written in stereo.
+    pub channels: Channels,
     pub split: Split,
     /// Off renders without the master insert's effects.
     pub master_fx: bool,
@@ -137,6 +156,7 @@ impl Default for RenderOptions {
             tail_mode: Tail::Leave,
             tail: 4.0,
             normalize: None,
+            channels: Channels::Stereo,
             split: Split::Single,
             master_fx: true,
             insert_fx: true,
@@ -157,12 +177,14 @@ pub(crate) fn choice<T: serde::de::DeserializeOwned>(p: &Value, key: &str, defau
 
 impl RenderOptions {
     /// These options with the ones in a command's parameters laid over them. Rates and tails are
-    /// brought into range; anything else that is off is refused.
-    fn with(mut self, p: &Value) -> Result<Self> {
+    /// brought into range; anything else that is off is refused. Public so that a caller with work
+    /// to do before the export (the CLI) can have its options refused first.
+    pub fn with(mut self, p: &Value) -> Result<Self> {
         self.format = choice(p, "format", self.format)?;
         self.mode = choice(p, "mode", self.mode)?;
         self.tail_mode = choice(p, "tail_mode", self.tail_mode)?;
         self.split = choice(p, "split", self.split)?;
+        self.channels = choice(p, "channels", self.channels)?;
         self.sample_rate = num(p, "sample_rate").map_or(self.sample_rate, |r| r.clamp(8000.0, 384_000.0) as u32);
         self.tail = num(p, "tail").map_or(self.tail, |t| t.clamp(0.0, 60.0) as f32);
         self.bits = num(p, "bits").map_or(self.bits, |b| b as u8);
@@ -223,8 +245,8 @@ impl RenderOptions {
         if self.tail_mode == Tail::Cut { 0.0 } else { self.tail }
     }
 
-    /// A rendered range, of which `body` frames are the range itself, with the tail and level
-    /// these options ask for.
+    /// A rendered range, of which `body` frames are the range itself, with the tail, channels and
+    /// level these options ask for.
     pub(crate) fn shape(&self, mut audio: AudioBuffer, body: usize) -> AudioBuffer {
         if self.tail_mode == Tail::Wrap && body > 0 {
             for channel in &mut audio.channels {
@@ -236,6 +258,20 @@ impl RenderOptions {
                     }
                 }
             }
+        }
+        if self.format == Format::Wav && self.channels != Channels::Stereo {
+            // A render is stereo; a mono one stands for both sides.
+            let mut sides = std::mem::take(&mut audio.channels).into_iter();
+            let (mut left, right) = (sides.next().unwrap_or_default(), sides.next());
+            let one = match (self.channels, right) {
+                (Channels::Right, Some(right)) => right,
+                (Channels::Mono, Some(right)) => {
+                    left.iter_mut().zip(right).for_each(|(l, r)| *l = (*l + r) * 0.5);
+                    left
+                }
+                _ => left,
+            };
+            audio.channels = vec![one];
         }
         let peak = audio.peak();
         let gain = self.normalize.filter(|_| peak > 1e-9).map_or(1.0, |target| db_to_gain(target) / peak);
@@ -380,7 +416,7 @@ fn samplers(project: &mut Project) -> impl Iterator<Item = &mut String> {
     project.plugins_mut().flat_map(Plugin::files_mut)
 }
 
-fn export_zip(s: &mut Session, p: &Value) -> Result<Value> {
+fn export_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> {
     let mut path = path_of(p)?.to_string();
     if Path::new(&path).extension().is_none() {
         path += ".zip";
@@ -437,34 +473,52 @@ fn export_zip(s: &mut Session, p: &Value) -> Result<Value> {
         *json = serde_json::to_vec_pretty(&project).map_err(|e| Error::Io(e.to_string()))?;
     }
     let bytes = zip::write(&entries).map_err(|e| Error::Io(format!("{path}: {e}")))?;
+    check_package_size(bytes.len() as u64, limit).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     // Atomic: a failed export never truncates an existing package.
     craft_atomic::atomic_write(std::path::Path::new(&path), &bytes).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     Ok(json!({"path": path, "samples": entries.len() - 1, "bytes": bytes.len(), "warnings": warnings}))
 }
 
-fn open_zip(s: &mut Session, p: &Value) -> Result<Value> {
+fn check_package_size(size: u64, limit: u64) -> std::io::Result<()> {
+    if size > limit {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("package exceeds {limit} bytes")));
+    }
+    Ok(())
+}
+
+fn read_package(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a file"));
+    }
+    check_package_size(meta.len(), limit)?;
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    // Bound the read even if the file grows after the metadata check.
+    std::fs::File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    check_package_size(bytes.len() as u64, limit)?;
+    Ok(bytes)
+}
+
+pub(crate) fn open_zip(s: &mut Session, p: &Value, limit: u64) -> Result<Value> {
     let path = path_of(p)?;
     let io = |e: &dyn std::fmt::Display| Error::Io(format!("{path}: {e}"));
-    let bytes = crate::read_file(path).map_err(|e| io(&e))?;
-    // The reader rejects archives with entry names that are not plain relative paths.
-    let entries = zip::read(&bytes).map_err(|e| io(&e))?;
-    let json = entries
-        .iter()
-        .find(|(name, _)| name == PROJECT_ENTRY)
-        .ok_or_else(|| io(&format_args!("not a LoopCraft package (no {PROJECT_ENTRY} inside)")))?
-        .1
-        .clone();
+    let bytes = read_package(Path::new(path), limit).map_err(|e| io(&e))?;
+    let mut archive = zip::open_validated(&bytes).map_err(|e| io(&e))?;
+    let json = archive.read(PROJECT_ENTRY).map_err(|e| io(&e))?.ok_or_else(|| io(&format_args!("not a LoopCraft package (no {PROJECT_ENTRY} inside)")))?;
     let mut project: Project = serde_json::from_slice(&json).map_err(|e| io(&format_args!("the packaged project is damaged: {e}")))?;
+    drop(json);
     let stem = Path::new(path).file_stem().and_then(|n| n.to_str()).unwrap_or("package");
     let folder = Path::new(path).with_file_name(format!("{stem}_unpacked"));
     let mut unpacked = 0;
-    for (name, data) in entries.iter().filter(|(name, _)| name.starts_with(SAMPLES)) {
-        // Nothing but samples the project uses is written, and only below `folder`.
-        let target = folder.join(name);
-        let mut users = samplers(&mut project).filter(|sample| *sample == name).peekable();
+    let names: Vec<String> = archive.names().iter().filter(|name| name.starts_with(SAMPLES)).cloned().collect();
+    for name in names {
+        // Only unpack samples the project uses.
+        let target = folder.join(&name);
+        let mut users = samplers(&mut project).filter(|sample| **sample == name).peekable();
         if users.peek().is_none() {
             continue;
         }
+        let data = archive.read(&name).map_err(|e| io(&e))?.unwrap_or_default();
         target
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
@@ -473,6 +527,8 @@ fn open_zip(s: &mut Session, p: &Value) -> Result<Value> {
         users.for_each(|sample| *sample = target.to_string_lossy().into_owned());
         unpacked += 1;
     }
+    drop(archive);
+    drop(bytes);
     // Save asks for a place: the package itself is not a project file to overwrite.
     let warnings = s.replace_project(project, None);
     Ok(json!({"folder": folder.to_string_lossy(), "samples": unpacked, "warnings": warnings}))
@@ -563,6 +619,17 @@ mod tests {
         assert_eq!(without_paths(&t.project), without_paths(&before));
         let (original, reopened) = (render(&s), render(&t));
         assert!(original.peak() > 0.1 && original == reopened, "the audio is identical");
+        // File ▸ Open takes the package too, over another project: untitled, and the same audio plays.
+        let mut u = Session::default();
+        run(&mut u, "channel.step", json!({"step": 3}));
+        run(&mut u, "file.open", json!({"path": zip_path}));
+        assert!(u.path.is_none() && !u.dirty && !u.can_undo() && render(&u) == original);
+        // A project saved under a `.zip` name is no package: it reopens as the project it is.
+        let named = dir.join("named.zip");
+        run(&mut u, "file.saveAs", json!({"path": named.to_str().unwrap()}));
+        let mut v = Session::default();
+        run(&mut v, "file.open", json!({"path": named.to_str().unwrap()}));
+        assert!(*v.project == *u.project && v.path.as_deref() == named.to_str());
 
         // A sample that can't be found is reported and left out; the rest still exports.
         let missing = dir.join("missing.wav");
@@ -653,6 +720,53 @@ mod tests {
     }
 
     #[test]
+    fn export_and_open_share_the_inclusive_package_size_limit() {
+        let dir = temp("package-size");
+        let path = dir.join("sample.zip");
+        let params = json!({"path": path});
+        let mut s = Session::default();
+        s.add_sample("tone", tone(220.0));
+        sampler(&mut s, "tone", 0);
+        run(&mut s, "file.exportZip", params.clone());
+        let size = std::fs::metadata(&path).unwrap().len();
+
+        assert_eq!(export_zip(&mut s, &params, size).unwrap()["bytes"], size);
+        let mut opened = Session::default();
+        assert_eq!(open_zip(&mut opened, &params, size).unwrap()["samples"], 1);
+        assert!(open_zip(&mut opened, &params, size - 1).unwrap_err().to_string().contains("exceeds"));
+
+        std::fs::write(&path, b"previous destination").unwrap();
+        assert!(export_zip(&mut s, &params, size - 1).unwrap_err().to_string().contains("exceeds"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous destination");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn corrupt_later_and_unused_entries_preserve_unpacked_files() {
+        let dir = temp("unpack-checksums");
+        let folder = dir.join("song_unpacked/samples");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("first.wav"), b"previous unpack").unwrap();
+        let path = dir.join("song.zip");
+        for used in [true, false] {
+            let mut project = Project::default();
+            for name in ["samples/first.wav", "samples/last.wav"].into_iter().take(if used { 2 } else { 1 }) {
+                project.add_channel(Channel { plugin: Plugin { sample: name.into(), ..Plugin::new(PluginKind::Sampler) }, ..Channel::default() }).unwrap();
+            }
+            let json = serde_json::to_vec(&project).unwrap();
+            let mut bytes =
+                zip::write(&[(PROJECT_ENTRY, json.as_slice()), ("samples/first.wav", b"new sample"), ("samples/last.wav", b"last payload")]).unwrap();
+            let at = bytes.windows(12).position(|w| w == b"last payload").unwrap();
+            bytes[at] ^= 1;
+            std::fs::write(&path, bytes).unwrap();
+            assert!(Session::default().execute("file.openZip", &json!({"path": path})).is_err());
+            assert_eq!(std::fs::read(folder.join("first.wav")).unwrap(), b"previous unpack");
+            assert!(!folder.join("last.wav").exists());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn malformed_and_hostile_packages_are_errors_and_write_nothing() {
         let dir = temp("hostile").join("inner");
         std::fs::create_dir_all(&dir).unwrap();
@@ -672,7 +786,12 @@ mod tests {
         let at = corrupt.windows(4).position(|w| w == b"RIFF").unwrap();
         corrupt[at + 60] ^= 1;
         let absolute = dir.join("evil.wav");
+        // A sample that deflates a thousandfold: refused, never expanded in memory.
+        let mut bomb = zip::CraftZipWriter::new();
+        bomb.add(PROJECT_ENTRY, &project("samples/a.wav"), zip::Compression::Stored).unwrap();
+        bomb.add("samples/a.wav", &vec![0u8; 16 << 20], zip::Compression::Deflated).unwrap();
         let cases = [
+            ("compressed", bomb.finish().unwrap()),
             ("garbage", vec![0x42; 5000]),
             ("empty", Vec::new()),
             ("truncated", good[..good.len() / 2].to_vec()),
@@ -696,6 +815,9 @@ mod tests {
         }
         assert!(s.execute("file.openZip", &json!({"path": dir.join("nowhere.zip").to_str().unwrap()})).is_err());
         assert!(s.execute("file.openZip", &json!({})).is_err());
+        // File ▸ Open reports a package without a project the same way and keeps the open one.
+        assert!(s.execute("file.open", &json!({"path": dir.join("no project.zip").to_str().unwrap()})).is_err());
+        assert!(*s.project == *before && s.can_undo());
         // Nothing was unpacked, inside or outside the folder.
         let files = |d: &Path| std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
         assert!(files(&dir).iter().all(|f| f.ends_with(".zip")), "{:?}", files(&dir));
@@ -846,6 +968,194 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// An installed instrument or effect under `name` that no build of the tests loads.
+    fn installed(name: &str, uid: u64, instrument: bool) -> Plugin {
+        let hosted = loopcraft_project::Hosted {
+            format: loopcraft_project::Format::Vst3,
+            path: "x.vst3".into(),
+            id: name.into(),
+            name: name.into(),
+            uid,
+            ..Default::default()
+        };
+        Plugin::of_hosted(hosted, instrument)
+    }
+
+    /// Adds the channel "Lead", played by an installed instrument that does not load. With
+    /// `notes`, it plays every note any channel of the demo plays, so it sounds in the loop.
+    fn lead(s: &mut Session, notes: bool) -> usize {
+        let project = s.edit();
+        let ch = project.add_channel(Channel { name: "Lead".into(), plugin: installed("Surge XT", 901, true), ..Channel::default() }).unwrap();
+        let id = project.channels[ch].id;
+        for pattern in project.patterns.iter_mut().filter(|_| notes) {
+            let all: Vec<_> = pattern.notes.values().flatten().cloned().collect();
+            pattern.notes.insert(id, all);
+        }
+        ch
+    }
+
+    /// Adds the installed effect `name` (which does not load) to mixer track 1: its slot.
+    fn reverb(s: &mut Session, uid: u64, enabled: bool) -> usize {
+        let effects = &mut s.edit().mixer[1].effects;
+        effects.push(loopcraft_project::EffectSlot { plugin: installed("Big Verb", uid, false), enabled, ..Default::default() });
+        effects.len() - 1
+    }
+
+    /// The loop of the demo, cut at its end: what the warnings of these tests are of.
+    fn loop_export(s: &mut Session, path: &Path, extra: Value) -> Vec<String> {
+        let out = export(s, "file.export", path, &[json!({"mode": "loop", "sample_rate": 8000, "tail_mode": "cut"}), extra]);
+        out["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect()
+    }
+
+    /// The reason a plugin did not load ends the warning, whatever loader the tests have set.
+    fn says_why(warning: &str) -> bool {
+        warning.ends_with(" installed plugins)") || warning.ends_with("no plugin Surge XT)") || warning.ends_with("no plugin Big Verb)")
+    }
+
+    #[test]
+    fn an_export_names_the_installed_plugins_that_did_not_load() {
+        let (mut s, dir) = demo();
+        let ch = lead(&mut s, true);
+        let slot = reverb(&mut s, 902, true);
+        // Whole mix, and stems of every channel: each plugin is named once, with its place and what it costs.
+        for (name, extra) in [("mix.wav", json!({})), ("stems", json!({"split": "channels"}))] {
+            let warnings = loop_export(&mut s, &dir.join(name), extra);
+            assert_eq!(warnings.len(), 2, "{warnings:?}");
+            assert!(
+                warnings[0].contains("Lead") && warnings[0].contains("Surge XT") && warnings[0].contains("silent") && says_why(&warnings[0]),
+                "{warnings:?}"
+            );
+            assert!(
+                warnings[1].contains(&s.project.mixer[1].name)
+                    && warnings[1].contains("Big Verb")
+                    && warnings[1].contains("passes through")
+                    && says_why(&warnings[1]),
+                "{warnings:?}"
+            );
+        }
+        // A muted channel is not heard, so its plugin is not worth a warning.
+        run(&mut s, "channel.set", json!({"channel": ch, "muted": true}));
+        assert_eq!(loop_export(&mut s, &dir.join("muted.wav"), json!({})).len(), 1);
+        // Nor is an effect that is switched off.
+        run(&mut s, "mixer.effect", json!({"insert": 1, "slot": slot, "enabled": false}));
+        assert!(loop_export(&mut s, &dir.join("off.wav"), json!({})).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_instrument_that_is_not_heard_in_the_export_is_not_blamed() {
+        let (mut s, dir) = demo();
+        // No notes in the loop: the instrument would have played nothing.
+        lead(&mut s, false);
+        assert!(loop_export(&mut s, &dir.join("quiet.wav"), json!({})).is_empty());
+        // Notes in the loop, routed through a muted mixer track: nothing of it reaches the file.
+        let (mut s, _) = demo();
+        let ch = lead(&mut s, true);
+        let track = s.project.mixer.len() - 1;
+        s.edit().channels[ch].insert = track;
+        run(&mut s, "mixer.set", json!({"insert": track, "muted": true}));
+        assert!(loop_export(&mut s, &dir.join("muted.wav"), json!({})).is_empty());
+        // The same track unmuted: now it would have been heard.
+        run(&mut s, "mixer.set", json!({"insert": track, "muted": false}));
+        assert_eq!(loop_export(&mut s, &dir.join("heard.wav"), json!({})).len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_instrument_is_blamed_where_a_send_opens_under_its_held_note() {
+        let dir = temp("held");
+        // One note held four bars by an installed instrument that does not load, on mixer track 1,
+        // whose only way out is its send to track 2, shut as the note starts. With `opens`, a curve
+        // turns the send up from the second bar, while the note is still held.
+        let warnings = |opens: bool| {
+            let mut s = Session::default();
+            let bar = s.project.bar_ticks();
+            let project = s.edit();
+            let ch = project.add_channel(Channel { name: "Pad".into(), plugin: installed("Surge XT", 901, true), insert: 1, ..Channel::default() }).unwrap();
+            let id = project.channels[ch].id;
+            project.patterns[0].notes.insert(id, vec![loopcraft_project::Note { key: 60, start: 0, len: bar * 4, ..Default::default() }]);
+            project.mixer[1].to_master = false;
+            project.mixer[1].sends = vec![loopcraft_project::Send { to: 2, level: 0.0, sidechain: false }];
+            run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": 0, "len": bar * 4}));
+            if opens {
+                run(&mut s, "automation.add", json!({"target": {"type": "send-level", "insert": 1, "to": 2}, "points": [[0, 1.0]]}));
+                let automation = s.project.automation.len() - 1;
+                run(&mut s, "playlist.addClip", json!({"automation": automation, "track": 1, "start": bar, "len": bar * 2}));
+            }
+            let name = dir.join(if opens { "opens.wav" } else { "shut.wav" });
+            let out = export(&mut s, "file.export", &name, &[json!({"mode": "song", "sample_rate": 8000, "tail_mode": "cut"})]);
+            out["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        let opened = warnings(true);
+        assert!(opened.len() == 1 && opened[0].contains("Pad") && opened[0].contains("Surge XT"), "{opened:?}");
+        // The send never opens: nothing of the instrument would have been heard.
+        assert!(warnings(false).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_instrument_whose_notes_lie_outside_the_export_is_not_blamed() {
+        let dir = temp("outside");
+        // An installed instrument that does not load plays half a bar at the start of bars 1 and
+        // 4 of the song. What is exported is the loop over bar `at` (counting from 1) alone.
+        let warnings = |at: u32| {
+            let mut s = Session::default();
+            let bar = s.project.bar_ticks();
+            let project = s.edit();
+            let ch = project.add_channel(Channel { name: "Pad".into(), plugin: installed("Surge XT", 901, true), ..Channel::default() }).unwrap();
+            let id = project.channels[ch].id;
+            project.patterns[0].notes.insert(id, vec![loopcraft_project::Note { key: 60, start: 0, len: bar / 2, ..Default::default() }]);
+            for start in [0, bar * 3] {
+                run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": start, "len": bar}));
+            }
+            run(&mut s, "transport.loop", json!({"start": bar * (at - 1), "end": bar * at}));
+            let out = export(&mut s, "file.export", &dir.join(format!("bar{at}.wav")), &[json!({"mode": "loop", "sample_rate": 8000, "tail_mode": "cut"})]);
+            out["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        // Bars 2 and 3 lie between the notes: the instrument would have played nothing there.
+        assert_eq!(warnings(2), Vec::<String>::new());
+        assert_eq!(warnings(3), Vec::<String>::new());
+        // Bars 1 and 4 have them.
+        for at in [1, 4] {
+            let heard = warnings(at);
+            assert!(heard.len() == 1 && heard[0].contains("Pad") && heard[0].contains("Surge XT"), "bar {at}: {heard:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_effect_is_blamed_as_automation_switches_it_in_the_export() {
+        let (mut s, dir) = demo();
+        let bar = s.project.bar_ticks();
+        // A curve on an effect's switch, on a playlist track of its own, from `start` for three bars.
+        let switch = |s: &mut Session, slot: usize, on: f32, start: u32| {
+            run(s, "automation.add", json!({"target": {"type": "effect-enabled", "insert": 1, "slot": slot}, "points": [[0, on]]}));
+            let (automation, track) = (s.project.automation.len() - 1, s.project.tracks.len() - 1);
+            run(s, "playlist.addClip", json!({"automation": automation, "track": track, "start": start, "len": bar * 3}));
+        };
+        // Saved off, switched on for the second half of the loop: it is missed there.
+        let slot = reverb(&mut s, 902, false);
+        switch(&mut s, slot, 1.0, bar + bar / 2);
+        let warnings = loop_export(&mut s, &dir.join("on.wav"), json!({}));
+        assert!(warnings.len() == 1 && warnings[0].contains("Big Verb"), "{warnings:?}");
+        // Saved on, switched off all through the loop: it was never wanted.
+        let (mut s, _) = demo();
+        let slot = reverb(&mut s, 902, true);
+        switch(&mut s, slot, 0.0, 0);
+        assert!(loop_export(&mut s, &dir.join("off.wav"), json!({})).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn two_copies_of_one_installed_effect_are_each_named() {
+        let (mut s, dir) = demo();
+        reverb(&mut s, 902, true);
+        reverb(&mut s, 903, true);
+        let warnings = loop_export(&mut s, &dir.join("two.wav"), json!({}));
+        assert!(warnings.len() == 2 && warnings[0] != warnings[1] && warnings.iter().all(|w| w.contains("Big Verb")), "{warnings:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn depths_round_trip_and_normalise_hits_its_peak() {
         let (mut s, dir) = demo();
@@ -878,6 +1188,102 @@ mod tests {
             let want = db_to_gain(target);
             assert!((read(&at(name)).peak() - want).abs() < 1e-4 && (out["peak"].as_f64().unwrap() as f32 - want).abs() < 1e-4, "{name}: {out}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wav_channels_keep_both_sides_mix_them_or_keep_one_in_mixes_and_stems() {
+        let dir = temp("channels");
+        let mut s = Session::default();
+        // A low tone hard left on insert 1 at the start, a high one hard right on insert 2 half a bar on.
+        for (name, hz, step, pan, insert) in [("low", 220.0, 0, -1.0, 1), ("high", 880.0, 8, 1.0, 2)] {
+            s.add_sample(name, tone(hz));
+            sampler(&mut s, name, step);
+            let channel = s.project.channels.len() - 1;
+            run(&mut s, "channel.set", json!({"channel": channel, "pan": pan, "insert": insert}));
+        }
+        let mut project = (*s.project).clone();
+        project.mixer.iter_mut().for_each(|insert| insert.effects.clear());
+        s.replace_project(project, None);
+        let base = json!({"mode": "pattern", "tail_mode": "cut", "sample_rate": 22050, "bits": 16});
+        let at = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        // The loudest sample of each channel in the first half of the file (the low tone) and in the second (the high one).
+        let halves = |audio: &AudioBuffer| {
+            let half = audio.frames() / 2;
+            let peak = |samples: &[f32]| samples.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            audio
+                .channels
+                .iter()
+                .map(|c| (peak(&c[..half]) > 0.05, peak(&c[half..]) > 0.05, peak(&c[..half]) < 1e-4 || peak(&c[half..]) < 1e-4))
+                .collect::<Vec<_>>()
+        };
+        // The size of a WAV file's audio data, as its data chunk gives it.
+        let data = |bytes: &[u8]| {
+            let at = bytes.windows(4).position(|w| w == b"data").unwrap() + 4;
+            u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
+        };
+        // The files at `path` (one, or a folder of stems), by name.
+        let written = |path: std::path::PathBuf| {
+            let mut files: Vec<_> = if path.is_dir() { std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()).collect() } else { vec![path] };
+            files.sort();
+            files.into_iter().map(|f| (f.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&f).unwrap())).collect::<Vec<_>>()
+        };
+        // Exports `name` at once and in the background: the two write the same files.
+        std::fs::create_dir_all(dir.join("background")).unwrap();
+        s.jobs.sliced = true;
+        let both = |s: &mut Session, name: &str, more: Value| {
+            export(s, "file.export", &dir.join(name), &[base.clone(), more.clone()]);
+            export(s, "file.export", &dir.join("background").join(name), &[base.clone(), more, json!({"background": true})]);
+            while s.jobs.busy() {
+                s.poll_jobs();
+            }
+            assert!(s.jobs.finished.last().is_some_and(|ended| ended.result.is_ok()), "{name}");
+            let files = written(dir.join(name));
+            assert!(files == written(dir.join("background").join(name)), "{name}: the background export differs");
+            files
+        };
+        // Per layout, what each channel of the mix (or master), insert 1 and insert 2 holds: stereo keeps
+        // the sides apart, merged mono holds both tones, each side only its own, and a stem whose side is
+        // silent is still written, silent.
+        let (low, high, silent, both_tones) = ((true, false, true), (false, true, true), (false, false, true), (true, true, false));
+        let layouts = [
+            ("stereo", [vec![low, high], vec![low, silent], vec![silent, high]]),
+            ("mono", [vec![both_tones], vec![low], vec![high]]),
+            ("left", [vec![low], vec![low], vec![silent]]),
+            ("right", [vec![high], vec![silent], vec![high]]),
+        ];
+        // Per layout, the frames and audio data size of the mix and of each stem.
+        let mut sizes = Vec::new();
+        for (layout, holds) in layouts {
+            let mix = both(&mut s, &format!("{layout}.wav"), json!({"channels": layout}));
+            let stems = both(&mut s, layout, json!({"channels": layout, "split": "tracks"}));
+            let names: Vec<&str> = stems.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, ["00 Master.wav", "01 Insert 1.wav", "02 Insert 2.wav"], "{layout}: every audible insert has a file");
+            let want = std::iter::once(&holds[0]).chain(&holds);
+            sizes.push(
+                mix.iter()
+                    .chain(&stems)
+                    .zip(want)
+                    .map(|((name, bytes), want)| {
+                        let audio = loopcraft_audiofile::decode(bytes.clone(), Some("wav")).unwrap();
+                        assert_eq!(halves(&audio), *want, "{layout}: {name}");
+                        (audio.frames(), data(bytes))
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        // A one-channel file is as long as its stereo counterpart, with half its audio data.
+        let stereo = &sizes[0];
+        assert!(stereo.iter().all(|&(frames, data)| frames > 0 && data == frames * 4), "{stereo:?}");
+        for one in &sizes[1..] {
+            assert_eq!(*one, stereo.iter().map(|&(frames, data)| (frames, data / 2)).collect::<Vec<_>>());
+        }
+        // Normalising comes after the channels are chosen: the one side left reaches the peak asked for.
+        let out = export(&mut s, "file.export", &dir.join("loud.wav"), &[base.clone(), json!({"channels": "right", "normalize": -1.0, "bits": 32})]);
+        assert!((read(&at("loud.wav")).peak() - db_to_gain(-1.0)).abs() < 1e-4, "{out}");
+        // Other formats stay stereo.
+        export(&mut s, "file.exportFlac", &dir.join("still.flac"), &[base.clone(), json!({"channels": "mono"})]);
+        assert_eq!(read(&at("still.flac")).channels.len(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1211,6 +1617,7 @@ mod tests {
             ("file.export", json!({"normalize": 3})),
             ("file.export", json!({"normalize": -200})),
             ("file.export", json!({"normalize": "loud"})),
+            ("file.export", json!({"channels": "surround"})),
             ("file.export", json!({"format": "midi", "mode": "loop"})),
         ] {
             let mut p = options.clone();

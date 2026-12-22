@@ -11,18 +11,20 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
+use loopcraft_audio::hosted::Place;
 use loopcraft_audio::{Offline, PlayMode, SampleBank};
 use loopcraft_dsp::AudioBuffer;
-use loopcraft_project::{ClipSource, Project};
+use loopcraft_project::{ClipSource, Plugin, Project};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::commands::{Command, cmd, flag, no_history};
-use crate::package::{Format, RenderOptions, Split};
+use crate::package::{Channels, Format, RenderOptions, Split};
 use crate::{Error, Result, Session};
 
 pub const COMMANDS: &[Command] = &[
@@ -151,11 +153,29 @@ pub struct RenderJob {
     temps: Vec<(String, String)>,
     stage: Stage,
     files: Vec<String>,
+    /// The installed plugins that did not load where a part would have heard them, each place
+    /// once, with why: what the result warns of.
+    unloaded: Vec<(Place, String)>,
     out: Output,
 }
 
 fn io(path: &str) -> impl Fn(std::io::Error) -> Error + '_ {
     move |e| Error::Io(format!("{path}: {e}"))
+}
+
+/// Makes the file that `file` is written to before it gets its name, `<file>.<n>.tmp`. It is always a
+/// new one: what is there already, whoever made it and whenever, is left alone and the next `n` taken.
+fn staging_file(file: &str) -> std::io::Result<(std::fs::File, String)> {
+    // A name of its own: two jobs may be writing to one place.
+    static TEMPS: AtomicU64 = AtomicU64::new(0);
+    let mut tries = 0;
+    loop {
+        let temp = format!("{file}.{}.tmp", TEMPS.fetch_add(1, Ordering::Relaxed));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 10_000 => tries += 1,
+            made => return made.map(|made| (made, temp)),
+        }
+    }
 }
 
 impl RenderJob {
@@ -183,6 +203,7 @@ impl RenderJob {
             temps: Vec::new(),
             stage: Stage::Rendering,
             files: Vec::new(),
+            unloaded: Vec::new(),
             out: Output::default(),
         }
     }
@@ -236,12 +257,11 @@ impl RenderJob {
     pub fn step(&mut self, frames: usize) -> Result<Option<Output>> {
         if let Some(((audio, file), o)) = self.rendered.take().zip(self.write) {
             self.make_folder()?;
-            // A name of its own: two jobs may be writing to one place.
-            static TEMPS: AtomicU64 = AtomicU64::new(0);
-            let temp = format!("{file}.{}.tmp", TEMPS.fetch_add(1, Ordering::Relaxed));
-            self.temps.push((temp.clone(), file.clone()));
             let bytes = o.encode(audio)?;
-            std::fs::write(&temp, bytes).map_err(io(&file))?;
+            let (mut staged, temp) = staging_file(&file).map_err(io(&file))?;
+            self.temps.push((temp, file.clone()));
+            staged.write_all(&bytes).map_err(io(&file))?;
+            drop(staged);
             self.files.push(file);
             return Ok(None);
         }
@@ -258,16 +278,24 @@ impl RenderJob {
         }
         let Some((render, file)) = self.rendering.take() else { return Ok(None) };
         self.count.1 += 1;
+        for (place, why) in render.unloaded() {
+            if !self.unloaded.iter().any(|(was, _)| *was == place) {
+                self.unloaded.push((place, why.to_string()));
+            }
+        }
         let (audio, body) = render.finish();
         let Some(o) = self.write else {
             self.out.audio = Some(audio);
             return Ok(None);
         };
+        // A stem is heard when its stereo render is: the one side a file keeps may be silent.
+        let heard = audio.peak();
         let audio = o.shape(audio, body);
         let (frames, peak) = (audio.frames(), audio.peak());
+        let quiet = |peak: f32| peak == 0.0 || (o.split != Split::Lanes && peak < 1e-5);
         if o.split == Split::Single {
             self.out.value = json!({"path": file, "frames": frames, "seconds": frames as f64 / f64::from(o.sample_rate), "peak": peak});
-        } else if peak == 0.0 || (o.split != Split::Lanes && peak < 1e-5) {
+        } else if quiet(peak) && (o.channels == Channels::Stereo || quiet(heard)) {
             // What is silent in the mix gets no file.
             return Ok(None);
         }
@@ -286,8 +314,39 @@ impl RenderJob {
         if self.folder.is_some() {
             self.out.value = json!({"files": self.files});
         }
+        if self.write.is_some() {
+            self.unloaded.sort_by_key(|(place, _)| *place);
+            self.out.value["warnings"] = json!(unloaded(&self.source.project, &self.unloaded));
+        }
         Ok(std::mem::take(&mut self.out))
     }
+}
+
+/// What each installed plugin a render missed costs it, in words, by its place in `project` and
+/// why it did not load: an instrument leaves its channel silent, an effect passes the sound
+/// through. The renderer says which it missed ([`Offline::unloaded`]): only what it would have
+/// heard, so a channel with no notes in the range, a track that does not reach the output and an
+/// effect switched off (by automation too) are not mentioned.
+fn unloaded(project: &Project, missed: &[(Place, String)]) -> Vec<String> {
+    let name = |plugin: &Plugin| plugin.hosted.as_deref().map(|h| format!("{} ({})", h.name, h.format.label()));
+    let said = |(place, why): &(Place, String)| match *place {
+        Place::Channel(ch) => {
+            let channel = project.channels.get(ch)?;
+            Some(format!("channel \"{}\": {} is not loaded, so the channel is silent in this render ({why})", channel.name, name(&channel.plugin)?))
+        }
+        Place::Effect { insert, slot } => {
+            let track = project.mixer.get(insert)?;
+            let plugin = &track.effects.get(slot)?.plugin;
+            let track = match (track.name.is_empty(), insert) {
+                (false, _) => track.name.clone(),
+                (true, 0) => "Master".into(),
+                (true, _) => format!("Insert {insert}"),
+            };
+            // The slot tells two copies of one plugin on a track apart.
+            Some(format!("mixer track \"{track}\", slot {}: {} is not loaded, so the sound passes through it unchanged ({why})", slot + 1, name(plugin)?))
+        }
+    };
+    missed.iter().filter_map(said).collect()
 }
 
 impl Job for RenderJob {
@@ -377,15 +436,6 @@ pub struct Jobs {
 }
 
 impl Jobs {
-    /// Keep pending replacements on the same patterns as their playlist clips.
-    pub(crate) fn follow_patterns(&mut self, now: &impl Fn(usize) -> Option<usize>) {
-        for job in &mut self.running {
-            if let Some(("pattern.renderAndReplace", params)) = &mut job.then {
-                params["pattern"] = json!(crate::commands::whole(&params["pattern"]).and_then(now));
-            }
-        }
-    }
-
     /// Whether a job is running.
     pub fn busy(&self) -> bool {
         !self.running.is_empty()

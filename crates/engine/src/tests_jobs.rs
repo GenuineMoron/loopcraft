@@ -82,6 +82,8 @@ fn a_job_writes_byte_for_byte_what_the_render_at_once_writes() {
         ("loud.flac", json!({"format": "flac", "mode": "pattern", "normalize": -1.0, "master_fx": false})),
         ("song.mp3", json!({"format": "mp3", "mode": "loop", "sample_rate": 32000, "bitrate": 128, "normalize": -3.0})),
         ("tracks", json!({"split": "tracks", "mode": "loop", "normalize": 0.0})),
+        ("left.wav", json!({"mode": "pattern", "channels": "left", "bits": 16, "dither": true, "normalize": -1.0})),
+        ("mono tracks", json!({"split": "tracks", "mode": "loop", "channels": "mono"})),
         ("channels", json!({"split": "channels", "mode": "pattern", "format": "flac", "tail_mode": "wrap"})),
     ];
     for (name, options) in cases {
@@ -294,6 +296,37 @@ fn a_pattern_renders_with_or_without_the_master_effects() {
         assert_eq!(s.project, moved, "one undo restores the original clips in the moved order");
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(*s.project, *before);
+        s.pattern = 0;
+    }
+
+    // Undoing a move of the clone's clip while rendering leaves the original eligible.
+    // Redoing a swap of the identical patterns must carry the target to its new place.
+    for redo_swap in [false, true] {
+        let (history, original) = if redo_swap {
+            s.execute("pattern.moveDown", &json!({"pattern": 0})).unwrap();
+            s.execute("edit.undo", &json!({})).unwrap();
+            ("edit.redo", 1)
+        } else {
+            s.execute("playlist.moveClips", &json!({"clips": [2], "dstart": 96})).unwrap();
+            ("edit.undo", 0)
+        };
+        let mut restored = before.clone();
+        let (_, done) = background(&mut s, "pattern.renderAndReplace", &json!({"pattern": 0, "sample_rate": 8000}), |s, round| {
+            if round == 0 {
+                s.execute(history, &json!({})).unwrap();
+                restored = s.project.clone();
+            }
+        });
+        assert_eq!(done.unwrap()["replaced"], 2);
+        let audio = ClipSource::Audio { channel: s.project.channels.last().unwrap().id };
+        let placed: Vec<_> = s.project.clips.iter().map(|c| (c.start, c.source.clone())).collect();
+        assert_eq!(placed, [(0, audio.clone()), (768, audio), (1536, ClipSource::Pattern { index: 1 - original })]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.project, restored);
+        if redo_swap {
+            s.execute("edit.undo", &json!({})).unwrap();
+        }
+        assert_eq!(s.project, before);
         s.pattern = 0;
     }
 

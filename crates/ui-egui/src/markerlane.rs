@@ -1,10 +1,11 @@
 //! The playlist's marker lane, under the ruler while the song has markers: each time marker a
 //! tab in the colour of what it does, with a line down the grid. Click a tab to jump there, drag
-//! it to move the marker (on the grid; Alt: off it), double-click to rename it, right-click for
-//! what it does to song playback (where a jump goes, and the line jumps wait for) or to delete it.
-//! Everything it does is a command (`transport.seek`, `marker.set`, `marker.remove`,
-//! `playlist.quantizeJumps`). A change of time signature is a flag of the tempo and signature lane while
-//! that shows.
+//! it to move the marker (on the grid; Alt: off it), double-click it (or Ctrl+click its left edge)
+//! to select the time up to the next marker or the song end, right-click for what it does to song
+//! playback (where a jump goes, and the line jumps wait for), to rename it or to delete it.
+//! Everything it does is a command (`transport.seek`, `playlist.selectTime`, `marker.set`,
+//! `marker.remove`, `playlist.quantizeJumps`). A change of time signature is a flag of the tempo
+//! and signature lane while that shows.
 
 use egui::{Align2, Color32, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use loopcraft_project::perform::Quantize;
@@ -65,7 +66,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, place
     p.text(head.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, "Markers", font(12.0), t::TEXT_DIM());
     p.line_segment([head.left_bottom(), lane.right_bottom()], line(t::BORDER()));
     let down = ui.painter().with_clip_rect(Rect::from_min_max(lane.min, pos2(lane.right(), foot)));
-    let hint = "Time marker: click to jump, drag to move (Alt: off the grid), double-click to rename, right-click for more";
+    let hint = "Time marker: click or press Enter to jump, drag to move (Alt: off the grid), double-click, Ctrl+click its left edge or press Ctrl+Enter (Cmd+Enter on Mac) to select up to the next marker, right-click to rename and more";
     for (i, marker) in marks.iter().filter_map(|i| Some((*i, project.markers.get(*i)?))) {
         let x = place.x_of(marker.tick as f32);
         let wide = p.layout_no_wrap(marker.name.clone(), font(12.0), Color32::WHITE).size().x + 2.0 * PAD;
@@ -74,7 +75,12 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, place
         if bounds.right() < lane.left() || x > lane.right() {
             continue;
         }
-        let resp = widgets::hit(app, ui, &format!("playlist.marker{i}"), bounds.intersect(lane), Sense::click_and_drag(), hint);
+        let (sense, hint) = if marker.kind == MarkerKind::Signature && marker.tick == 0 {
+            (Sense::click(), "Opening time signature: click to jump, double-click to select its section, right-click to edit")
+        } else {
+            (Sense::click_and_drag(), hint)
+        };
+        let resp = widgets::hit(app, ui, &format!("playlist.marker{i}"), bounds.intersect(lane), sense, hint);
         let (kind, lit) = (color(marker.kind), widgets::hover(&p, &resp));
         p.add(Shape::convex_polygon(shape, widgets::mix(t::RULER(), kind, 0.22 + 0.18 * lit), Stroke::new(1.0, kind.gamma_multiply(0.6))));
         down.line_segment([pos2(x, lane.top()), pos2(x, foot)], Stroke::new(1.0, kind.gamma_multiply(0.45)));
@@ -82,9 +88,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, place
         if resp.drag_started_by(egui::PointerButton::Primary) {
             app.playlist.markers.drag = Some(i);
         }
-        if resp.double_clicked() {
-            let title = if marker.kind == MarkerKind::Signature { "Time signature" } else { "Rename marker" };
-            app.ask(title, &marker.name, "marker.set", json!({"marker": i}));
+        let edge = resp.interact_pointer_pos().is_some_and(|at| at.x < x + PAD) && ui.input(|input| input.modifiers.command);
+        let select = resp.has_focus() && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+        if select || resp.double_clicked() || (edge && resp.clicked()) {
+            app.exec("playlist.selectTime", json!({"marker": i}));
         } else if resp.clicked() {
             app.exec("transport.seek", json!({"tick": marker.tick}));
         }
@@ -144,8 +151,48 @@ fn menu(app: &mut LoopcraftApp, resp: &egui::Response, project: &Project, i: usi
         });
         widgets::submenu(app, ui, &format!("{MENU}.quantize"), "Quantise jumps", &entry);
         ui.separator();
-        if widgets::menu_item(app, ui, "playlist.marker.menu", "delete", "Delete", true) {
+        let (item, title) = if marker.kind == MarkerKind::Signature { ("Time signature…", "Time signature") } else { ("Rename…", "Rename marker") };
+        if widgets::menu_item(app, ui, MENU, "rename", item, true) {
+            app.ask(title, &marker.name, "marker.set", json!({"marker": i}));
+        }
+        if widgets::menu_item(app, ui, MENU, "delete", "Delete", true) {
             app.exec("marker.remove", json!({"marker": i}));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rig::Rig;
+
+    #[test]
+    fn only_the_opening_signature_is_anchored_in_the_marker_lane() {
+        let mut rig = Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.run("playlist.tempoLane", json!({"open": false}));
+        rig.run("playlist.timeSignature", json!({"start": 0, "end": 1152, "name": "3/4"}));
+        let sense = |id: &str| rig.h.ctx.read_response(egui::Id::unique(id)).unwrap().sense;
+        assert!(sense("playlist.marker0").senses_click());
+        assert!(!sense("playlist.marker0").senses_drag());
+        assert!(sense("playlist.marker1").senses_drag());
+    }
+
+    #[test]
+    fn a_focused_marker_selects_its_section_from_the_keyboard() {
+        const BAR: u32 = 384;
+        let mut rig = Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.run("playlist.addClip", json!({"track": 0, "start": 0, "len": 8 * BAR}));
+        for (bar, name) in [(0, "Intro"), (2, "Verse"), (6, "Outro")] {
+            rig.run("marker.add", json!({"tick": bar * BAR, "name": name}));
+        }
+        rig.run("transport.mode", json!({"mode": "song"}));
+        rig.h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("playlist.marker0")));
+        rig.key("Tab");
+        assert!(rig.h.ctx.memory(|m| m.has_focus(egui::Id::unique("playlist.marker1"))));
+        rig.send("ui.key", json!({"key": "Enter", "ctrl": true}));
+        assert_eq!(rig.app().session.view.arrange.time, Some((2 * BAR, 6 * BAR)));
+        assert_eq!(rig.app().transport.tick, 0.0);
+        rig.key("Enter");
+        assert_eq!(rig.app().transport.tick, f64::from(2 * BAR));
+    }
 }
