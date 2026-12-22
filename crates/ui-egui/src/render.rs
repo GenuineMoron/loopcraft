@@ -20,7 +20,7 @@ pub fn open(app: &mut LoopcraftApp, id: &str) -> bool {
         "pattern.renderAndReplace" => true,
         _ => return false,
     };
-    app.session.view.composer.render = Some(replace);
+    app.session.view.composer.render = loopcraft_engine::bounce::RenderDialog::selected(&mut app.session, replace);
     true
 }
 
@@ -29,11 +29,17 @@ fn window_id() -> egui::Id {
 }
 
 pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame: egui::Frame) {
-    let Some(replace) = app.session.view.composer.render else { return };
+    let Some(dialog) = app.session.view.composer.render else { return };
+    let Some(pattern) = dialog.pattern(&app.session) else {
+        app.session.view.composer.render = None;
+        return;
+    };
+    let replace = dialog.replace;
     let title = if replace { "Render and replace" } else { "Render as audio clip" };
+    let title = format!("{title}: {}", app.session.project.patterns[pattern].name);
     let mut done = false;
     let at = workspace.center() - SIZE / 2.0;
-    let open = widgets::window(app, ctx, window_id(), title, at, workspace, frame, |app, ui| done = body(app, ui, replace));
+    let open = widgets::window(app, ctx, window_id(), &title, at, workspace, frame, |app, ui| done = body(app, ui, pattern, replace));
     if !open || done {
         app.session.view.composer.render = None;
     }
@@ -41,7 +47,7 @@ pub fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect, frame:
 
 /// Paints the dialog and applies what is clicked. Returns whether it is done with (rendering or
 /// cancelled): a render that is refused (its reason is in the hint bar) keeps it open.
-fn body(app: &mut LoopcraftApp, ui: &mut Ui, replace: bool) -> bool {
+fn body(app: &mut LoopcraftApp, ui: &mut Ui, pattern: usize, replace: bool) -> bool {
     let (rect, _) = ui.allocate_exact_size(SIZE, Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, t::RACK());
@@ -49,10 +55,13 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, replace: bool) -> bool {
     let panel = Rect::from_min_max(inner.min, inner.max - vec2(0.0, 36.0));
     widgets::sunken(&p, panel, 4.0, t::INSET());
     let mut rows = Rows { area: panel.shrink(10.0), y: panel.top() + 10.0, prefix: "patternRender" };
-    let mut master_fx = !app.session.view.composer.bypass_master;
+    let previous = !app.session.view.composer.bypass_master;
+    let mut master_fx = previous;
     let hint = "Master effects: off renders without the effects on the master track, which the audio plays through again";
     rows.toggle(app, ui, "masterFx", "Master effects", &mut master_fx, hint);
-    app.session.view.composer.bypass_master = !master_fx;
+    if master_fx != previous {
+        app.exec("pattern.setRenderMasterFx", json!({"master_fx": master_fx}));
+    }
 
     let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 24.0), inner.max);
     let (cancel, go) = Rect::from_min_max(pos2(foot.right() - 196.0, foot.top()), foot.max).split_left_right_at_fraction(0.5);
@@ -62,7 +71,7 @@ fn body(app: &mut LoopcraftApp, ui: &mut Ui, replace: bool) -> bool {
     // Enter is the Render button.
     let go = clicked || app.entered(ui.ctx(), window_id());
     let id = if replace { "pattern.renderAndReplace" } else { "pattern.render" };
-    cancelled || (go && app.exec(id, json!({"master_fx": master_fx, "background": true})).is_some())
+    cancelled || (go && app.exec(id, json!({"pattern": pattern, "background": true})).is_some())
 }
 
 #[cfg(test)]
@@ -90,7 +99,7 @@ mod tests {
         rig.h.state_mut().invoke("pattern.render");
         rig.frames(2);
         let idle = |rig: &Rig| !rig.app().session.jobs.busy() && rig.app().session.jobs.finished.is_empty();
-        assert!(rig.app().session.view.composer.render == Some(false) && idle(&rig));
+        assert!(rig.app().session.view.composer.render.is_some_and(|dialog| !dialog.replace) && idle(&rig));
         rig.click("patternRender.masterFx");
         assert!(rig.app().session.view.composer.bypass_master);
         rig.click("patternRender.go");
@@ -100,7 +109,7 @@ mod tests {
         // Cancel renders nothing; the choice stays, and Quick render goes ahead with it.
         rig.h.state_mut().invoke("pattern.renderAndReplace");
         rig.frames(2);
-        assert_eq!(rig.app().session.view.composer.render, Some(true));
+        assert!(rig.app().session.view.composer.render.is_some_and(|dialog| dialog.replace));
         let ended = rig.app().session.jobs.ended;
         rig.click("patternRender.cancel");
         assert!(rig.app().session.view.composer.render.is_none() && !rig.app().session.jobs.busy() && rig.app().session.jobs.ended == ended);
@@ -110,6 +119,43 @@ mod tests {
         finish(&mut rig);
         assert_eq!(rig.app().session.project.clips.len(), clips + 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn replacement_follows_the_dialogs_pattern_and_opening_a_project_dismisses_it() {
+        use loopcraft_project::ClipSource;
+        use serde_json::json;
+
+        let dir = sandbox("pattern-render-target");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.loopproj");
+        let mut session = Session::default();
+        session.execute("channel.step", &json!({"channel": 0, "step": 0})).unwrap();
+        session.execute("playlist.addClip", &json!({"pattern": 0, "start": 0})).unwrap();
+        session.execute("pattern.clone", &json!({})).unwrap();
+        session.execute("playlist.addClip", &json!({"pattern": 1, "start": 768})).unwrap();
+        session.execute("pattern.select", &json!({"pattern": 0})).unwrap();
+        session.execute("file.saveAs", &json!({"path": path})).unwrap();
+        session.jobs.sliced = true;
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        rig.h.state_mut().invoke("pattern.renderAndReplace");
+        rig.run("pattern.moveDown", json!({"pattern": 0}));
+        rig.run("pattern.select", json!({"pattern": 0}));
+        rig.click("patternRender.go");
+        while rig.app().session.jobs.busy() {
+            rig.h.state_mut().session.poll_jobs();
+        }
+        let clips = &rig.app().session.project.clips;
+        assert_eq!(clips.len(), 2);
+        assert!(matches!(clips[0].source, ClipSource::Audio { .. }));
+        assert_eq!(clips[1].source, ClipSource::Pattern { index: 0 });
+
+        rig.h.state_mut().invoke("pattern.renderAndReplace");
+        rig.frames(2);
+        assert!(rig.has("patternRender.go"));
+        rig.run("file.open", json!({"path": path}));
+        assert!(rig.app().session.view.composer.render.is_none() && !rig.has("patternRender.go"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -300,6 +300,10 @@ mixer tracks' effects stay in). **Quick render** goes ahead with the last choice
 background too: the clip arrives, as one undo step, when the render is done. A pattern that is
 edited before then keeps its clips, and the audio is kept in the recordings folder.
 
+The dialog targets the pattern selected when it opens, even if you move it or select another.
+Opening a project closes the dialog. Automation can set the same switch with
+`pattern.setRenderMasterFx` and a boolean `master_fx` before calling `pattern.quickRender`.
+
 **Tools ▸ Purge unused audio clips** removes sampler channels that were made for audio clips and no
 longer have any.
 

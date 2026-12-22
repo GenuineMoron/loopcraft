@@ -12,7 +12,30 @@ use crate::commands::{Command, cmd, fits_track, flag, index, missing, no_history
 use crate::jobs::{self, RenderJob, Source};
 use crate::{Error, PROJECT_EXTENSION, Result, Session, autosave};
 
+/// The pattern a render dialog was opened for, even if the user moves it or selects another.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct RenderDialog {
+    pattern_id: u64,
+    pub replace: bool,
+}
+
+impl RenderDialog {
+    pub fn selected(s: &mut Session, replace: bool) -> Option<Self> {
+        crate::patterns::identify_appended(s);
+        Some(Self { pattern_id: *s.pattern_ids.get(s.pattern)?, replace })
+    }
+
+    pub fn pattern(self, s: &Session) -> Option<usize> {
+        s.pattern_ids.iter().position(|&id| id == self.pattern_id)
+    }
+}
+
 pub const COMMANDS: &[Command] = &[
+    no_history(cmd("pattern.setRenderMasterFx", "Set pattern render master effects", "", "", "master_fx", |s, p| {
+        let on = flag(p, "master_fx")?.ok_or_else(|| Error::BadParam("'master_fx' is required".into()))?;
+        s.view.composer.bypass_master = !on;
+        Ok(json!({"master_fx": on}))
+    })),
     cmd(
         "pattern.quickRender",
         "Quick render as audio clip",
@@ -108,6 +131,17 @@ fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result
     if !(p.is_object() || p.is_null()) {
         return Err(Error::BadParam("the parameters must be an object".into()));
     }
+    // Placing a completed job must preserve any choice made since it began.
+    let choice = flag(p, "master_fx")?.filter(|_| p.get("job").is_none());
+    let master_fx = choice.unwrap_or(!s.view.composer.bypass_master);
+    let result = render_pattern(s, p, id, replace, master_fx)?;
+    if let Some(on) = choice {
+        s.view.composer.bypass_master = !on;
+    }
+    Ok(result)
+}
+
+fn render_pattern(s: &mut Session, p: &Value, id: &'static str, replace: bool, master_fx: bool) -> Result<Value> {
     let pattern = index(p, "pattern", s.pattern)?;
     // History and pattern moves carry the identity. The snapshot checks for edits.
     let rendered: Option<Pattern> = match p.get("rendered").filter(|_| p.get("job").is_some()) {
@@ -125,11 +159,6 @@ fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result
         Some(was) => was.name.clone(),
         None => s.project.patterns.get(pattern).ok_or_else(|| missing("pattern", pattern))?.name.clone(),
     };
-    // (Placing a job's audio is no new choice: the user may have made another meanwhile.)
-    if let Some(on) = flag(p, "master_fx")?.filter(|_| p.get("job").is_none()) {
-        s.view.composer.bypass_master = !on;
-    }
-    let bypass_master = s.view.composer.bypass_master;
     // A job is placed for the pattern it rendered, whichever is selected when it ends.
     let mut params = p.clone();
     params["pattern"] = json!(pattern);
@@ -144,7 +173,7 @@ fn render(s: &mut Session, p: &Value, id: &'static str, replace: bool) -> Result
         crate::package::check_length(s, seconds, sample_rate)?;
         let mut project = (*s.project).clone();
         // Only the render's copy: the audio plays through the master's effects again.
-        if bypass_master && let Some(master) = project.mixer.first_mut() {
+        if !master_fx && let Some(master) = project.mixer.first_mut() {
             master.effects.clear();
         }
         Ok(RenderJob::audio(Source { project, bank: s.bank(), sample_rate, mode: PlayMode::Pattern(pattern), span: None, tail, seconds }))

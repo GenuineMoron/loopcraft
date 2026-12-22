@@ -332,6 +332,21 @@ fn a_pattern_renders_with_or_without_the_master_effects() {
         s.pattern = 0;
     }
 
+    let quick = json!({"sample_rate": 8000, "tail": 1});
+    let ended = s.jobs.ended;
+    s.execute("pattern.setRenderMasterFx", &json!({"master_fx": true})).unwrap();
+    let error = s.execute("pattern.render", &json!({"master_fx": false, "background": "yes"})).unwrap_err();
+    assert!(matches!(error, crate::Error::BadParam(message) if message.contains("background")));
+    for (on, expected) in [(true, &full), (false, &unmastered)] {
+        if !on {
+            s.execute("pattern.setRenderMasterFx", &json!({"master_fx": false})).unwrap();
+        }
+        assert!(!s.jobs.busy() && s.jobs.ended == ended && s.project == before);
+        let out = s.execute("pattern.quickRender", &quick).unwrap();
+        assert!(near(&written(out["path"].as_str().unwrap()), expected));
+        s.execute("edit.undo", &json!({})).unwrap();
+    }
+
     // The last choice is kept when the windows are docked again or all closed, and a quick render keeps to it.
     for closing in ["view.arrange", "view.closeAll"] {
         s.execute("pattern.render", &json!({"sample_rate": 8000, "tail": 1, "master_fx": false})).unwrap();

@@ -760,6 +760,7 @@ impl Session {
         prune(&mut self.project);
         self.saved_mixer = self.project.mixer.iter().map(|t| t.instance).collect();
         self.pattern_ids = Arc::default();
+        self.view.composer.render = None;
         self.undo.clear();
         self.redo.clear();
         self.path = path;

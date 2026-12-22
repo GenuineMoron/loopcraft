@@ -198,9 +198,9 @@ pub struct State {
     pub sitting: u64,
     /// The chord progression tool: closed, or open on these settings.
     pub chords: Option<Harmony>,
-    /// The pattern render dialog: closed, or open on Render as audio clip (`false`) or Render
-    /// and replace (`true`).
-    pub render: Option<bool>,
+    /// The pending render targets a pattern identity in this session.
+    #[serde(skip_deserializing)]
+    pub render: Option<crate::bounce::RenderDialog>,
     /// Pattern renders leave the master track's effects out: the last choice made, which Quick
     /// render keeps to.
     pub bypass_master: bool,
