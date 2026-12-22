@@ -775,7 +775,10 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                         timeline.show(ui, |ui, _| {
                             TopStrip::new(header.extent()).show(ui, |ui, _| {
                                 Stack::new().show(ui, |_, _| {});
-                                Stack::new().fill_width().show(ui, |ui, _| {
+                                // The phrase numbers use the larger label face. Give this ruler its taller
+                                // caption line so a complete phrase label fits alongside ordinary bar numbers.
+                                let ruler_theme = craft::ui::contract::ThemeScope::new().density(craft::theme::Size::Comfortable);
+                                Stack::new().fill_width().theme(ruler_theme).show(ui, |ui, _| {
                                     let mut ruler = TimelineRuler::new("Song position", Bind::given(playhead.unwrap_or(Tick::ZERO)))
                                         .look(RulerLook::Music)
                                         .hide_playhead(playhead.is_none())
@@ -1920,6 +1923,25 @@ mod tests {
         assert_eq!(lines(&mut rig, 1.0, 144), [vec![0, 72, 144], vec![24, 36, 48, 96, 108, 120], vec![]]);
         rig.run("marker.signature", json!({"bar": 3, "numerator": 4, "denominator": 4}));
         assert_eq!(lines(&mut rig, 1.0, 200), [vec![0, 72], vec![24, 36, 48, 168], vec![96, 120, 144, 192]]);
+    }
+
+    /// The larger first bar of each phrase must fit the ruler alongside ordinary bar numbers.
+    #[test]
+    fn the_playlist_ruler_paints_both_phrase_starts_and_the_bars_between() {
+        crate::rig::scratch_data();
+        let mut session = Session::default();
+        session.execute("file.openDemo", &json!({})).unwrap();
+        crate::rig::tiled(&mut session);
+        let mut rig = Rig::sized(session, 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, LoopcraftApp::with_custom_chrome);
+        rig.frames(4);
+        let ruler = on_screen(&rig, "playlist.ruler");
+        for bar in ["1", "2", "3", "4", "5"] {
+            let visible = rig.h.output().shapes.iter().any(|shape| {
+                let egui::Shape::Text(text) = &shape.shape else { return false };
+                text.galley.text() == bar && !text.galley.elided && ruler.intersect(shape.clip_rect).contains(text.visual_bounding_rect().center())
+            });
+            assert!(visible, "missing bar {bar} in playlist ruler {ruler:?}");
+        }
     }
 
     /// A full desk should still expose the sixteenth track's name with the overview and ruler open.

@@ -4,7 +4,7 @@
 //! cables along the foot of the strips show where the selected insert goes.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use craft::audio::ui::controls::Fader;
 use craft::audio::ui::meter::{ChannelLevel, MeterBridge, MeterLook, MeterZones};
@@ -25,7 +25,7 @@ use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::drag::{self, DropMark, DropTarget, DropZone};
 use craft::ui::runtime::env::{Env, Label, with_env};
-use craft::ui::runtime::focus::focus_in_run;
+use craft::ui::runtime::focus::{self, FocusTarget, focus_in_run};
 use craft::ui::runtime::measure;
 use craft::ui::style::{DataColor, StyleCx, SurfaceKind};
 use craft::ui::text::TextField;
@@ -232,6 +232,7 @@ struct Desk<'a> {
     together: Vec<usize>,
     channel: usize,
     held: &'a [f32],
+    focused_strip: Option<usize>,
     meters: &'a [[f32; 2]],
     layout: MixerLayout,
     acts: &'a RefCell<Vec<Act>>,
@@ -338,6 +339,7 @@ pub(super) fn show(app: &mut LoopcraftApp, ui: &mut Ui, model: StripModel) {
         together: app.session.inserts(),
         channel: app.session.channel,
         held: &app.mixer.held,
+        focused_strip: app.mixer.focused_strip,
         meters: &app.meters,
         layout,
         acts: &acts,
@@ -437,6 +439,8 @@ fn strip_bank(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>, short: bool, 
     let ids: Vec<u64> = (0..desk.project.mixer.len()).map(strip_id).collect();
     let mut revealing = false;
     let mut focused = None;
+    let mut edge = None;
+    let mut clipped = None;
     let ctx = ui.ctx().clone();
     // The strips are one spatial group (L-234): Left and Right go to the same control of the strip beside, while a
     // fader keeps Up and Down. Leave Home and End to the controls and the scroll owner.
@@ -458,7 +462,7 @@ fn strip_bank(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>, short: bool, 
         }
         revealing = row
             .show(ui, &ids, |ui, i| {
-                let (_, ring) = focus_in_run(&ctx, || {
+                let (stops, ring) = focus_in_run(&ctx, || {
                     // Each lazy insert owns its child UI. Constrain it to this run of
                     // the horizontal viewport, even if a hidden strip remembers a taller
                     // desk. A vertically scrolling desk needs the full strip height.
@@ -471,14 +475,38 @@ fn strip_bank(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>, short: bool, 
                     let live = desk.meters.get(i).is_some_and(live_meter);
                     let peak = desk.held.get(i).copied().unwrap_or_default().max(METER_FLOOR).to_bits();
                     let inputs = StripInputs { desk, model: desk.model, i, short, live, peak };
-                    MemoView::new(("mixer.strip", i), inputs, draw_strip).shown_out_of_view().layout_version(desk.model.layout).show(ui);
+                    MemoView::new(("mixer.strip", i), inputs, draw_strip).shown_out_of_view().layout_version(desk.model.layout).show(ui)
                 });
-                if i != 0 && ring == Some(true) {
+                if i == 0 || ui.is_sizing_pass() {
+                    return;
+                }
+                let Some(stops) = stops else { return };
+                let visible = ui.clip_rect().x_range().contains(ui.min_rect().center().x);
+                // An arrow can focus the adjacent lazy strip before it scrolls into view.
+                // Only a button previously in view can be left behind by Home or End.
+                if visible && ring.is_some() {
                     focused = Some(i);
+                }
+                if visible && (i == 1 || i + 1 == ids.len()) {
+                    edge = Some((i, stops));
+                } else if !visible && ring.is_some() && desk.focused_strip == Some(i) {
+                    clipped = stops.iter().position(|stop| stop.is_some_and(|id| focus::is_focused(&ctx, id)));
                 }
             })
             .revealing;
     });
+    // Home and End scroll the bank without selecting a strip. A lazy strip can still run
+    // off screen to keep focus. Move the same button to the edge that came into view
+    // before Space or Enter can operate a hidden track. Never preempt a pending reveal.
+    if !ui.is_sizing_pass()
+        && !revealing
+        && reveal.is_none()
+        && let (Some((index, stops)), Some(part)) = (edge, clipped)
+        && let Some(&Some(id)) = stops.get(part)
+        && focus::request(&ctx, FocusTarget::Id(id))
+    {
+        focused = Some(index);
+    }
     (revealing, focused)
 }
 
@@ -567,9 +595,13 @@ fn meter_bridge(ui: &mut Ui, i: usize, [left, right]: [f32; 2], held: f32) {
     );
 }
 
-fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) {
+/// Return the buttons whose Home and End reach the bank, even on a memoized replay.
+/// The dials and fader keep those keys for their ranges.
+fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) -> [Option<egui::Id>; 3] {
     let StripInputs { desk, i, short, live, .. } = *inputs;
-    let Some(ins) = desk.project.mixer.get(i) else { return };
+    let Some(ins) = desk.project.mixer.get(i) else { return [None; 3] };
+    let mute = Cell::new(None);
+    let peak = Cell::new(None);
     let id = |what: &str| format!("mixer.{i}.{what}");
     let name = name_of(desk.project, i);
     let number = if i == 0 { "M".to_string() } else { i.to_string() };
@@ -593,6 +625,7 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) {
             })
             .automation_key(id("mute"))
             .show(ui);
+        mute.set(Some(out.response.id));
         if out.events.landed().is_some() {
             if out.activation_mods.cmd || out.activation_mods.alt {
                 if i > 0 {
@@ -681,6 +714,7 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) {
         // Use a quiet tile at rest and reserve the warning colour for a clipped peak.
         let look = if clipped { Variant::look(Emphasis::Solid, Tone::Bad) } else { Variant::look(Emphasis::Filled, Tone::Neutral) };
         let button = Button::new(db(held))
+            .frame(craft::ui::buttons::ButtonFrame::Dropdown)
             .tight()
             .sizing(Sizing::FillWidth)
             .variant(look)
@@ -688,7 +722,9 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) {
             .tooltip(hint)
             .description(format!("Peak {}", db(held)))
             .value(db(held));
-        if button.show(ui).clicked() {
+        let out = button.show(ui);
+        peak.set(Some(out.response.id));
+        if out.clicked() {
             desk.act(Act::ClearHeld(i));
         }
     };
@@ -784,7 +820,7 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) {
     // no size, and the target it registered would take the owner's ordinal, so the real run's
     // target would change ordinal from pass to pass and never be handed the drop it won.
     if ui.is_sizing_pass() {
-        return;
+        return [None; 3];
     }
     // Autoscrolling can take the strip's head under the panel title. Only the visible part
     // of the strip may accept a drop or draw the outline.
@@ -793,6 +829,7 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) {
     if let Some((command, params)) = drag::zone_target(ui, out.response.id.with("drop"), zone, &StripDrop { insert: i, rect }) {
         desk.exec(command, params);
     }
+    [out.head.as_ref().map(|head| head.id), mute.get(), peak.get()]
 }
 
 /// `params` with the gesture's merge key, when the step has one.
@@ -1361,6 +1398,55 @@ mod tests {
         rig.key("Home");
         assert!(visible(&rig, 1) && !visible(&rig, last), "Home must return to the first scrolling strip");
         assert_eq!(rig.app().session.insert, 1);
+    }
+
+    #[test]
+    fn home_and_end_keep_the_mixer_button_visible_and_activate_only_the_visible_track() {
+        let mut rig = rig();
+        rig.run("mixer.select", json!({"insert": 1}));
+        let last = rig.app().session.project.mixer.len() - 1;
+        for part in ["peak", "select", "mute"] {
+            let first = format!("mixer.1.{part}");
+            let end = format!("mixer.{last}.{part}");
+            rig.send("ui.focus", json!({"id": first}));
+            for (key, target) in [("End", &end), ("Home", &first)] {
+                rig.key(key);
+                assert_eq!(rig.focused().as_deref(), Some(target.as_str()), "{part} after {key}");
+                assert!(rig.rect("mixer.scroll").x_range().contains(rig.rect(target).center().x));
+                assert_eq!(rig.app().session.insert, 1);
+            }
+        }
+        let muted = |rig: &Rig, i: usize| rig.app().session.project.mixer[i].muted;
+        let (first, end) = (muted(&rig, 1), muted(&rig, last));
+        rig.key("End");
+        rig.key("Space");
+        assert_eq!(muted(&rig, 1), first);
+        assert_ne!(muted(&rig, last), end);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(muted(&rig, last), end);
+    }
+
+    #[test]
+    fn mixer_arrows_cross_the_visible_bank_one_strip_at_a_time_after_home_and_end() {
+        let mut session = Session::default();
+        session.execute("file.openDemo", &json!({})).unwrap();
+        crate::rig::tiled(&mut session);
+        let mut rig = Rig::sized(session, 1.0 / 60.0, egui::vec2(1600.0, 900.0), 1.0, LoopcraftApp::with_custom_chrome);
+        rig.frames(4);
+        let last = rig.app().session.project.mixer.len() - 1;
+        let selected = rig.app().session.insert;
+        rig.send("ui.focus", json!({"id": "mixer.1.peak"}));
+        for (edge, arrow) in [("End", "ArrowLeft"), ("Home", "ArrowRight")] {
+            rig.key(edge);
+            for n in 1..=last / 2 {
+                rig.key(arrow);
+                let i = if edge == "End" { last - n } else { n + 1 };
+                let key = format!("mixer.{i}.peak");
+                assert_eq!(rig.focused().as_deref(), Some(key.as_str()), "{n} {arrow} presses after {edge}");
+                assert!(rig.rect("mixer.scroll").x_range().contains(rig.rect(&key).center().x));
+                assert_eq!(rig.app().session.insert, selected);
+            }
+        }
     }
 
     #[test]

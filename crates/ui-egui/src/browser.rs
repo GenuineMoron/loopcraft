@@ -29,10 +29,10 @@ use craft::ui::display::{Elide, Text};
 use craft::ui::docking::PanelSpec;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Grid, Row, Stack};
-use craft::ui::list::{List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart};
+use craft::ui::list::{List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart, TreeIndent};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::style::{StyleCx, SurfaceKind};
 use craft::ui::tabs::{Tab as TabFace, TabKind, TabStrip};
@@ -277,8 +277,8 @@ struct Typed {
     escaped: bool,
 }
 
-/// The footer: the TAGS key and its menu, the search field, the Find key and the Reveal key (on
-/// platforms with a file manager). `focus` gives the search field the caret, in the pass Tools ▸
+/// The footer: the TAGS key and its menu, the search field, Reveal (on platforms with a
+/// file manager) and Find. `focus` gives the search field the caret, in the pass Tools ▸
 /// Browser find asked for it. Escape clears the search; a tag picked narrows the tree to it.
 fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Typed {
     let mut all: Vec<String> = library::tags().into_values().flatten().collect();
@@ -302,18 +302,17 @@ fn footer(app: &mut LoopcraftApp, ui: &mut Ui, tree: &Tree, focus: bool) -> Type
     // width, keeping a few characters and both actions. A narrow browser stacks the rows instead.
     let tags = || {
         Button::new("TAGS")
-            .tight()
             .popup(PopupKind::Menu)
             .selected(!filter.is_empty())
             .tooltip("Tags: show only what carries the tags you choose (tag a row from its menu)")
             .automation_key("browser.tags")
     };
     let controls = Env::of(ui).tokens.size.control.md;
-    let gap = Gap::Tight.points(ui);
     let tag_width = tags().measure_in(ui, Proposal::Ideal).x;
-    let remaining = ui.available_width() - tag_width - gap;
-    let search = if remaining.is_finite() { ColumnWidth::Fixed(remaining.max(controls * 5.0 + gap * 2.0)) } else { ColumnWidth::fill(1.0) };
-    let _ = Grid::of_columns(vec![ColumnWidth::Fixed(tag_width), search]).gap(Gap::Tight).sizing(Sizing::FillWidth).show(ui, |ui, _| {
+    let remaining = ui.available_width() - tag_width - Gap::Item.points(ui);
+    let search_min = controls * 5.0 + Gap::Tight.points(ui) * 2.0;
+    let search = if remaining.is_finite() { ColumnWidth::Fixed(remaining.max(search_min)) } else { ColumnWidth::fill(1.0) };
+    let _ = Grid::of_columns(vec![ColumnWidth::Fixed(tag_width), search]).gap(Gap::Item).sizing(Sizing::FillWidth).show(ui, |ui, _| {
         let opener = tags().show(ui);
         let shown = Menu::new("Tags").opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             let mut chosen = None;
@@ -592,7 +591,16 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui, back: Option<&str>) {
         if let Some(node) = back.and_then(|key| tree.get(key)) {
             stop_previous(app, node);
         }
-        let acts = visible_rows(app, ui, &tree, reveal, center);
+        // Indent a level by one body em so deep folders leave room for sample names.
+        // The disclosure targets remain full size and the tree keeps its actual depth.
+        let indent = Env::of(ui).tokens.typography.body.size.floor();
+        let acts = with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(TreeIndent::new(indent));
+            },
+            |ui| visible_rows(app, ui, &tree, reveal, center),
+        );
         details(app, ui);
         let typed = footer(app, ui, &tree, asked.focus);
         if let Some(up) = typed.up_down
@@ -976,6 +984,21 @@ mod tests {
         rig.frames(3);
         assert!(!rig.app().session.project.automation[0].favorite && !rig.has("browser.automation0"));
         assert!(rig.has("browser.favorites.none"));
+    }
+
+    #[test]
+    fn nested_browser_folders_indent_less_than_a_disclosure_but_still_toggle_independently() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        let divider = rig.rect("dock.browser").center();
+        rig.drag(divider, egui::pos2(0.0, divider.y));
+        let project = rig.rect("browser.folder.project.toggle");
+        let patterns = rig.rect("browser.folder.patterns.toggle");
+        assert!(project.left() < patterns.left() && patterns.left() < project.right(), "{project:?} and {patterns:?}");
+        assert!(rig.has("browser.pattern0"));
+        rig.click_at(patterns.center(), json!({}));
+        assert!(rig.has("browser.folder.patterns") && !rig.has("browser.pattern0"));
+        rig.click_at(patterns.center(), json!({}));
+        assert!(rig.has("browser.pattern0"));
     }
 
     #[test]

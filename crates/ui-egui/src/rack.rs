@@ -14,8 +14,8 @@ use craft::theme::{ControlSize, Opacity, Rgba, Srgba, ensure_contrast, over, tex
 use craft::ui::buttons::{Button, ButtonOutput, IconButton, ToggleButton};
 use craft::ui::choice::{GroupStyle, Switch, SwitchLook};
 use craft::ui::contract::{
-    Bind, Common, Component, Container, ContainerProps, Cx, Entry, Gap, LeastWidth, PaintUi, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
-    Trigger,
+    Bind, Common, Component, Container, ContainerProps, Cx, Entry, Gap, LeastWidth, Pad, PadEdges, PaintUi, Props as _, Role, Scroll, Show as _,
+    ShowContainer as _, Sizing, Trigger,
 };
 use craft::ui::display::{Divider, Elide, Lamp, Picture, Shade, Text};
 use craft::ui::layout::{CellAlign, GridFit};
@@ -49,6 +49,8 @@ const LENGTHS: [u32; 5] = [0, 1, 2, 4, 8];
 const MAX_STEPS: u32 = 64;
 /// Width of the channel name well in the sequencer. A rename never moves the beat columns.
 const CHANNEL_NAME: LeastWidth = LeastWidth::Points(112);
+/// Inset between the tool strip and the first row, also reserved by the tiled dock.
+pub(super) const ROW_INSET: Pad = Pad::Regular;
 /// Space between channels, shared with the tiled dock's height calculation.
 pub(super) const ROW_GAP: Gap = Gap::Stack;
 
@@ -491,6 +493,7 @@ struct RackView<'a> {
     rows: Vec<usize>,
     /// The same name width on every row, chosen before the horizontal scroll takes the step lane.
     name_width: LeastWidth,
+    name_offset: f32,
     selected: Vec<usize>,
     /// The ids of the channels playing now.
     lit: &'a [u32],
@@ -504,6 +507,25 @@ struct RackView<'a> {
     kind: Graph,
 }
 
+/// Size every routing field for the same range. A track change must not shift the steps.
+fn routing_field(insert: usize, last: usize) -> NumberField<'static> {
+    NumberField::new("Target mixer track", Bind::given(Some(insert as f64)))
+        .range(0.0..=last as f64)
+        .step(1.0)
+        .floor_text("—")
+        .look(craft::ui::text::FieldLook::Quiet)
+        .face(NumberFace::Readout)
+        .fixed_decimals(0)
+        .sizing(Sizing::Content)
+        .scrub_axis(craft::behavior::Axis::Y)
+        // A whole track per eight points from the press, in either direction.
+        .desktop_scrub()
+        .scrub_step(1.0 / 8.0)
+        .scrub_decimals(0)
+        .truncate_scrubbed()
+        .pointer_modifiers(DragModifiers::new(Some(DragModifier::Shift), None))
+}
+
 impl<'a> RackView<'a> {
     fn of(app: &LoopcraftApp, ui: &Ui, lit: &'a [u32]) -> Self {
         let tokens = &Env::of(ui).tokens;
@@ -511,7 +533,12 @@ impl<'a> RackView<'a> {
         // Reserve room for the controls and a run of steps before the name takes its full width.
         // Measure a fixed four beats so editing or changing a pattern never moves the first step.
         let run = StepLane::new("", StepCells::Toggles(&[false; 16])).measure_in(ui, Proposal::Ideal);
-        let width = (ui.available_width() - 7.0 * control - run.x).max(3.0 * control).min(CHANNEL_NAME.points(tokens));
+        // The lamp, two icon dials, routing, activity light and selector. Keep the
+        // four-beat run intact when the name can yield to it.
+        let routing = routing_field(0, app.session.project.mixer.len().saturating_sub(1)).measure_in(ui, Proposal::Ideal);
+        let name_offset = tokens.size.control.sm + 2.0 * tokens.size.icon.md + routing.x + 4.0 * tokens.space.gap.tight;
+        let controls = name_offset + tokens.size.icon.sm + control + 3.0 * tokens.space.gap.tight;
+        let width = (ui.available_width() - controls - run.x).max(3.0 * control).min(CHANNEL_NAME.points(tokens));
         let project = app.session.project.clone();
         let pattern = app.session.pattern;
         let beat = (project.beat_ticks() / STEP).max(1) as usize;
@@ -521,6 +548,7 @@ impl<'a> RackView<'a> {
             revision: app.session.revision,
             rows: shown(&app.session),
             name_width: LeastWidth::Points(width as u16),
+            name_offset,
             selected: steps::selection(&app.session),
             lit,
             channel: app.session.channel,
@@ -656,7 +684,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, lights: &[u32]) {
         let view = RackView::of(app, ui, lights);
         // The rows scroll both ways (a long row of steps is reached sideways, and steps out of sight are not described);
         // the footer stays at the panel's foot, in reach however short the window.
-        let rows = Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
+        let rows = Stack::new().fill().pad(ROW_INSET).pad_edges(PadEdges::Block).scroll(Scroll::both()).show(ui, |ui, _| {
             let mut acts = Vec::new();
             let mut graph_lead = ColumnWidth::Content;
             let mut lanes = Vec::new();
@@ -706,7 +734,17 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui, lights: &[u32]) {
         let mut blank = rows.output.rect.intersect(ui.clip_rect());
         blank.min.y = blank.top().max(bottom);
         acts.extend(RowDrop::append(tail, blank).offer(ui, &rows.output));
-        acts.extend(footer(ui, tail));
+        // Keep the add action under the channel names, even for an empty rack.
+        // In a narrow dock the button takes priority over the leading space.
+        let tokens = &Env::of(ui).tokens;
+        let before = view.name_offset;
+        let width = view.name_width.points(tokens).min(ui.available_width());
+        let lead = before.min((ui.available_width() - width).max(0.0));
+        let foot = Grid::of_columns(vec![ColumnWidth::Fixed(lead), ColumnWidth::Fixed(width)]).fit(GridFit::Fixed).gap(Gap::None).show(ui, |ui, _| {
+            Stack::new().show(ui, |_, _| {});
+            footer(ui, tail)
+        });
+        acts.extend(foot.inner.into_iter().flatten());
         acts
     });
     apply(app, ui, body.inner.unwrap_or_default());
@@ -725,11 +763,12 @@ fn row(
     // To a screen reader a row is a group named by its channel, and its controls are named by what they are within it:
     // `Volume` in `Kick, channel 1`.
     let group = format!("{}, channel {}", ch.name, i + 1);
-    let shown = built_apart(|| Row::new().label(group)).show(ui, |ui, _| {
+    let shown = built_apart(|| Row::new().gap(Gap::Tight).label(group)).show(ui, |ui, _| {
         let mut acts = Vec::new();
         let id = |what: &str| format!("rack.{i}.{what}");
 
-        let controls = Row::new().roving(Roving::new(NavShape::Flat).grid_row("rack.controls").vertical_members(true).keeps_lead_moves()).show(ui, |ui, _| {
+        let roving = Roving::new(NavShape::Flat).grid_row("rack.controls").vertical_members(true).keeps_lead_moves();
+        let controls = Row::new().gap(Gap::Tight).roving(roving).show(ui, |ui, _| {
             let mut acts = Vec::new();
             let audible = view.project.channel_audible(i);
             // Keep the same small square target, with the lamp filling it so the off mark is legible.
@@ -804,19 +843,7 @@ fn row(
                 ui,
                 |overrides| overrides.wheel = Some(WheelScope::Free),
                 |ui| {
-                    NumberField::new("Target mixer track", Bind::given(Some(ch.insert as f64)))
-                        .range(0.0..=last as f64)
-                        .step(1.0)
-                        .floor_text("—")
-                        .look(craft::ui::text::FieldLook::Quiet)
-                        .face(NumberFace::Readout)
-                        .sizing(Sizing::Content)
-                        .scrub_axis(craft::behavior::Axis::Y)
-                        // A whole track per eight points from the press, in either direction.
-                        .scrub_step(1.0 / 8.0)
-                        .scrub_decimals(0)
-                        .truncate_scrubbed()
-                        .pointer_modifiers(DragModifiers::new(Some(DragModifier::Shift), None))
+                    routing_field(ch.insert, last)
                         .automation_key(id("insert"))
                         .tooltip("Target mixer track. Drag up or down, holding Shift for fine control, or turn the wheel. — is the master.")
                         .show(ui)
@@ -828,7 +855,6 @@ fn row(
                     acts.push(Act::Run("channel.set", json!({"channel": i, "insert": target, "drag": key})));
                 }
             }
-
             let name = built_apart(|| Stack::new().width(view.name_width)).show(ui, |ui, _| channel_button(ui, view, i, ch));
             acts.extend(name.inner.unwrap_or_default());
             // The level is reported to assistive technology, but only playback can change it.
@@ -1142,9 +1168,10 @@ fn graph(ui: &mut Ui, view: &RackView<'_>, graph_lead: ColumnWidth) -> Vec<Act> 
 /// (the menu scrolls when they are more than the window has room for).
 fn footer(ui: &mut Ui, tail: usize) -> Vec<Act> {
     let add = Button::new("Add a channel")
+        .painted(craft::ui::runtime::env::Label::Empty)
         .icon(Icon::Plus.id())
         .tight()
-        .sizing(Sizing::RoleWidthAtMost(CHANNEL_NAME))
+        .sizing(Sizing::FillWidth)
         .tooltip("Add a channel")
         .automation_key("rack.add")
         .show(ui);
@@ -1600,6 +1627,10 @@ mod tests {
         let mut rig = Rig::sized(demo, 1.0 / 60.0, egui::vec2(1600.0, 900.0), 1.0, crate::LoopcraftApp::with_custom_chrome);
         rig.run("view.browser", json!({"open": true}));
         let wide = rig.rect("rack.0.name");
+        let final_step = rig.rect("rack.0.step15");
+        assert!(rig.rect("panel.channelRack").contains_rect(final_step), "the whole bar should be visible before narrowing");
+        let add = rig.rect("rack.add");
+        assert!((add.center().x - wide.center().x).abs() < rig.rect("rack.0.pan").width(), "the add button aligns with the names");
         rig.set_size(egui::vec2(1024.0, 600.0));
         rig.frames(4);
         let panel = rig.rect("panel.channelRack");
@@ -1733,6 +1764,9 @@ mod tests {
         let first = rig.rect("rack.0.step0");
         let second = rig.rect("rack.1.step0");
         assert_eq!(first.x_range(), second.x_range(), "beat columns align across short and long labels");
+        let add = rig.rect("rack.add");
+        let name = rig.rect("rack.0.name");
+        assert!(name.x_range().contains(add.center().x) && add.x_range().contains(name.center().x), "the add action belongs below the channel names");
         assert!(first.bottom() < second.top(), "a visible gap separates neighbouring step lanes");
         assert!(rig.rect("rack.0.name").bottom() < rig.rect("rack.1.name").top(), "channel faces stay separate");
         let notes = rig.rect("rack.2.notes");

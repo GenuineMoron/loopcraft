@@ -20,7 +20,7 @@ use craft::ui::runtime::drag::DragBadgeLook;
 use craft::ui::runtime::env::{RootEnv, Scale};
 use craft::ui::style::ModalBackdrop;
 use craft::ui::text::NumberEnter;
-use craft::ui::value_drag::{DialDragAxes, DialDragModifiers, DialLook, DialTravel, SliderCapLook};
+use craft::ui::value_drag::{DialDragAxes, DialDragModifiers, DialDragThreshold, DialLook, DialTravel, SliderCapLook};
 use loopcraft_engine::Theme;
 use loopcraft_engine::prefs::Prefs;
 
@@ -100,7 +100,7 @@ pub fn root_env(prefs: &Prefs, base: RootEnv) -> RootEnv {
     env.values.set(DragBadgeLook::Status).set(MeterLook::Desk).set(TransportLook::Sequencer);
     env.values.set(DialLook::Knob).set(DialTravel::Fixed(140)).set(SliderCapLook::Ridged);
     // A knob follows only the vertical part of a drag. Shift gives fine pointer control.
-    env.values.set(DialDragAxes::VerticalClamped).set(DialDragModifiers::ShiftFine);
+    env.values.set(DialDragAxes::VerticalClamped).set(DialDragModifiers::ShiftFine).set(DialDragThreshold::Desktop);
     // One accent for what is on: an on key, tool or picked segment is a solid accent tile.
     env.values.set(ActiveLook::Solid);
     // A filled face separates idle actions without boxing every label in a bright outline.

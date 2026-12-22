@@ -34,7 +34,8 @@ use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{
-    Bind, BodyCx, CommandSet, Commands, DropMark, DropOperation, DropTarget, DropZone, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger,
+    Bind, BodyCx, CommandSet, Commands, DropMark, DropOperation, DropTarget, DropZone, Entry, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing,
+    Trigger,
 };
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
@@ -1032,10 +1033,9 @@ impl LoopcraftApp {
     }
 }
 
-/// The piano roll panel's header controls, the strip's first row: the tools, the channel, the scale
-/// and the ghost notes, on a tool bar as the playlist's are: when the header is too narrow for them
-/// the bar narrows its selects, then scrolls. The stamp, the view and the note tools are the
-/// second row, at the top of the pane ([`strip`]). `cx` is the header's instance of the roll's
+/// The header holds the tools, the channel and the scale. The ghost controls start the
+/// next row ([`strip`]) so both stay visible beside the editor tabs on a tiled desk.
+/// `cx` is the header's instance of the roll's
 /// command scope: what is fired at it with focus on a tool, this runs as the body does.
 pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let project = app.session.project.clone();
@@ -1053,7 +1053,7 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         .collect();
     let mut chosen = channel;
     let piano = &mut app.session.view.piano;
-    Bar::new("Piano roll tools", BarKind::Tool).show(ui, |ui, _| {
+    Bar::new("Piano roll tools", BarKind::Tool).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
         Segmented::new("Tool", Bind::bound(&mut piano.tool), &tools).automation_key("piano.tool").show(ui);
         Select::new("Channel", Bind::bound(&mut chosen), &channels)
             .automation_key("piano.channel")
@@ -1078,14 +1078,6 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
                 }
             }
         });
-        ToggleButton::new("Ghosts", Bind::bound(&mut piano.ghosts))
-            .automation_key("piano.ghosts")
-            .tooltip("Ghost notes: show the pattern's other channels faintly behind the grid")
-            .show(ui);
-        ToggleButton::new("Lock", Bind::bound(&mut piano.ghost_lock))
-            .automation_key("piano.ghosts.lock")
-            .tooltip("Ghost lock: ghost notes cannot be grabbed. Unlocked, a click on one edits its channel")
-            .show(ui);
     });
     if chosen != channel {
         app.exec("channel.select", json!({"channel": chosen}));
@@ -1094,8 +1086,7 @@ pub(crate) fn tools(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     taken.run_all(app, ui.ctx(), (channel, pattern), (step, bar));
 }
 
-/// The piano roll strip's second row, at the top of the pane under its header: the stamp, the view, the note tools, the
-/// kind of note drawn and the roll's own snap.
+/// The second row holds the ghost controls, stamp, view, note tools, note kind and grid snap.
 fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let project = app.session.project.clone();
     let channel = app.session.channel;
@@ -1131,9 +1122,17 @@ fn strip(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let piano = &mut app.session.view.piano;
     // The row is in the body's instance of the roll's command scope, so the roll's keys act from its controls (L-213).
     roll_commands(cx, on_grid, (step, bar, grid), &mut taken);
-    Bar::new("Piano roll options", BarKind::Tool).show(ui, |ui, _| {
+    Bar::new("Piano roll options", BarKind::Tool).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
         // A body may run twice in a pass: only the last run's picks count.
         picks.clear();
+        ToggleButton::new("Ghosts", Bind::bound(&mut piano.ghosts))
+            .automation_key("piano.ghosts")
+            .tooltip("Ghost notes: show the pattern's other channels faintly behind the grid")
+            .show(ui);
+        ToggleButton::new("Lock", Bind::bound(&mut piano.ghost_lock))
+            .automation_key("piano.ghosts.lock")
+            .tooltip("Ghost lock: ghost notes cannot be grabbed. Unlocked, a click on one edits its channel")
+            .show(ui);
         Select::new("Stamp", Bind::bound(&mut piano.stamp), &stamps)
             .automation_key("piano.stamp")
             .lists_every_option()
@@ -2785,6 +2784,28 @@ mod tests {
     }
 
     #[test]
+    fn tiled_roll_keeps_both_ghost_switches_in_reach_without_scrolling_the_tools() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        rig.set_size(vec2(1600.0, 900.0));
+        rig.run("view.pianoRoll", json!({"open": true}));
+        let draw = rig.rect("piano.tool.draw");
+        let menu = rig.rect("panel.pianoRoll.menu");
+        let settings = |rig: &Rig| {
+            let piano = &rig.app().session.view.piano;
+            (piano.ghosts, piano.ghost_lock)
+        };
+        let (ghosts, locked) = settings(&rig);
+        for (key, expected) in [("piano.ghosts.lock", (ghosts, !locked)), ("piano.ghosts", (!ghosts, !locked))] {
+            let button = rig.rect(key);
+            assert!(!button.intersects(menu), "{key} overlaps the panel menu");
+            // Use screen coordinates. Addressing a hidden tool by its id can scroll it into view.
+            rig.click_at(button.center(), json!({}));
+            assert_eq!(settings(&rig), expected, "{key}");
+            assert_eq!(rig.rect("piano.tool.draw"), draw);
+        }
+    }
+
+    #[test]
     fn a_long_channel_in_the_active_tab_keeps_the_piano_picker_in_reach() {
         let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
         rig.set_size(egui::vec2(1600.0, 900.0));
@@ -2794,6 +2815,10 @@ mod tests {
 
         let picker = rig.rect("piano.channel");
         assert!(picker.right() <= rig.rect("panel.pianoRoll.menu").left());
+        // A long name must leave the final control on the same line reachable too.
+        let snap = rig.app().session.view.piano.snap_to_scale;
+        rig.click_at(rig.rect("piano.scale.snap").center(), json!({}));
+        assert_ne!(rig.app().session.view.piano.snap_to_scale, snap);
         rig.click("piano.channel");
         rig.click("piano.channel.1");
         assert_eq!(rig.app().session.channel, 1);

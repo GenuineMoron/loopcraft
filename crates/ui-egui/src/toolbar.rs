@@ -83,6 +83,14 @@ mod tests {
         framed.run("transport.seek", json!({"tick": loopcraft_project::STEP * 16 * 999}));
         framed.frames(3);
         check_monitor(&framed);
+
+        // After the monitor gives way to a narrower desktop, both lanes must get their
+        // width back on the wide desk, including after the layout has settled.
+        framed.set_size(vec2(1024.0, 600.0));
+        framed.frames(3);
+        framed.set_size(vec2(1600.0, 900.0));
+        framed.frames(4);
+        check_monitor(&framed);
     }
 
     fn check_monitor(rig: &Rig) {
@@ -92,10 +100,13 @@ mod tests {
         let load = rig.rect("monitor.load.bar");
         let left = rig.rect("monitor.peak.left");
         let right = rig.rect("monitor.peak.right");
+        assert_eq!(left.x_range(), right.x_range(), "the stereo lanes share a scale");
         for lane in [left, right] {
+            assert!(lane.width() > lane.height(), "the lane needs room to show a horizontal reading: {lane:?}");
             assert!(lane.is_positive() && scope.right() <= lane.left() && lane.right() <= load.left(), "{scope:?} {lane:?} {load:?}");
         }
         assert!(left.bottom() <= right.top(), "{left:?} {right:?}");
+        assert!(left.center().y < scope.center().y && scope.center().y < right.center().y, "{left:?} {right:?} around {scope:?}");
     }
 
     #[test]
@@ -136,6 +147,13 @@ mod tests {
     fn the_load_readouts_share_one_toggle_and_give_up_the_hint_on_leave() {
         for chrome in [false, true] {
             let mut rig = Rig::sized(Session::default(), 1.0 / 60.0, vec2(1600.0, 900.0), 1.0, move |app| if chrome { app.with_custom_chrome() } else { app });
+            let app = rig.h.state_mut();
+            app.load_meter.memory = Some(218.0);
+            app.load_meter.taken = app.now;
+            rig.frames(1);
+            let memory = rig.rect("monitor.memory");
+            let load = rig.rect("monitor.load");
+            assert!(memory.height() <= load.height() && memory.left() >= load.right(), "memory and unit should share one line: {memory:?}, {load:?}");
             for id in ["monitor.graph", "monitor.memory", "monitor.load.bar"] {
                 let at = rig.rect(id).center();
                 rig.send("ui.move", json!({"x":at.x,"y":at.y}));

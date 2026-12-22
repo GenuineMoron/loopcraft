@@ -8,9 +8,9 @@ use std::path::Path;
 use craft::host::target::Caps;
 use craft::ui::contract::{Props as _, Show as _};
 use craft::ui::display::Divider;
-use craft::ui::menu::{Menu, MenuBar, MenuItem, MenuTitle};
+use craft::ui::menu::{Menu, MenuBar, MenuItem, MenuTitle, MenuTitlePad};
 use craft::ui::runtime::commands::CommandRef;
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::env::{Env, with_env};
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use egui::Ui;
 use loopcraft_engine::{COMMANDS, Command, LINKS, prefs};
@@ -68,7 +68,15 @@ pub(crate) fn menu_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
                     .hint(format!("Open the {top} menu; Alt+{} opens it from the keyboard", top.chars().next().unwrap_or_default()))
             })
             .collect();
-        let _ = MenuBar::new("Main menu", titles).show(ui);
+        with_env(
+            ui,
+            |env| {
+                env.values.set(MenuTitlePad::Control);
+            },
+            |ui| {
+                let _ = MenuBar::new("Main menu", titles).show(ui);
+            },
+        );
     }
     for chosen in chosen.into_inner() {
         apply(app, ui, chosen);

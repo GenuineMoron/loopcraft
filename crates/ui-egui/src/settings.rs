@@ -1014,8 +1014,9 @@ fn midi_page(app: &mut LoopcraftApp, ui: &mut Ui, current: &Value) {
                     })
                     .inner
                     .unwrap_or(false);
+                // Measure the curve and its amount or Edit button as one cell. The grid can move
+                // the whole pair below a long port name when there is too little room beside it.
                 let asked = Row::new()
-                    .wrap(true)
                     .show(ui, |ui, _| {
                         let hint =
                             "How hard this keyboard's notes play: Soft makes light touches louder, Hard asks for a firmer strike, Fixed plays every note alike";

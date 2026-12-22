@@ -25,7 +25,7 @@ use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::list::{ChosenOption, ThumbAspect};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
-use craft::ui::primitives::{PaintShape, StrokeWidth};
+use craft::ui::primitives::{HAlign, PaintShape, StrokeWidth};
 use craft::ui::runtime::env::{Env, Label, with_env};
 use craft::ui::style::{SurfaceKind, TypeRole};
 use craft::ui::tabs::{Tab, TabKind, TabStrip, TabWidth};
@@ -261,24 +261,22 @@ fn presets(app: &mut LoopcraftApp, ui: &mut Ui, place: Place, plugin: &Plugin, t
     let kind = plugin.kind;
     let factory: Vec<&'static str> = loopcraft_engine::presets::of(kind).map(|preset| preset.name).collect();
     let count = factory.len() + userpresets::of(kind).len();
-    // A bar across the window: what it is at the start, how many there are to choose from at the end.
-    let mut opener = None;
-    header_bar(ui, "PRESETS", |ui| {
-        let button = Button::new("Presets")
-            .painted(format!("{count} to choose from"))
-            .trailing_icon(Icon::Down.id())
-            .automation_key(format!("{tag}.presets"))
-            .popup(PopupKind::Menu)
-            .variant(Variant::GHOST)
-            .tooltip("Presets: click to choose one, or to save these settings as your own")
-            .show(ui);
-        opener = Some(button.response);
-    });
-    let Some(opener) = opener else { return };
+    // The entire bar opens the menu, including its caption. Its centre follows the centre of the plot below.
+    let value = format!("{count} to choose from");
+    let opener = Button::new("Presets")
+        .painted(format!("PRESETS  {value}"))
+        .value(value)
+        .align(HAlign::Start)
+        .trailing_icon(Icon::Down.id())
+        .sizing(Sizing::FillWidth)
+        .automation_key(format!("{tag}.presets"))
+        .popup(PopupKind::Menu)
+        .tooltip("Presets: click to choose one, or to save these settings as your own")
+        .show(ui);
     // What was picked: a preset to load, or one of the user's to rename or delete, or to save one.
     let (mut chosen, mut renamed, mut deleted, mut save) = (None::<String>, None::<String>, None::<String>, false);
     let menu = format!("{tag}.presets.menu");
-    let _ = Menu::new("Presets").automation_key(menu.clone()).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+    let _ = Menu::new("Presets").automation_key(menu.clone()).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
         for name in &factory {
             if MenuItem::new(*name).automation_key(format!("{menu}.{}", widgets::menu_id(name))).show(ui).ran {
                 chosen = Some(name.to_string());
@@ -418,17 +416,6 @@ fn link_row(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, (insert, slo
     });
 }
 
-/// A bar across the window, on the raised surface: `caption` in small capitals at the start, then what `end` shows at
-/// the end (the control the bar opens).
-fn header_bar(ui: &mut Ui, caption: &'static str, mut end: impl FnMut(&mut Ui)) {
-    let _ = widgets::built_apart(|| Stack::new().surface(SurfaceKind::Raised).fill_width()).show(ui, |ui, _| {
-        let _ = widgets::built_apart(|| Row::new().fill_width().align(RowAlign::SpaceBetween)).show(ui, |ui, _| {
-            Text::new(caption).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-            end(ui);
-        });
-    });
-}
-
 /// The parameter cells: the page tabs of a plugin with pages, then the cells of the page shown (of
 /// a kit, the selected pad's and the kit's own), laid out as the plugin's table shapes them, and
 /// beside them the envelope the page shapes.
@@ -514,6 +501,11 @@ fn knob_grid(
     let params = plugin.kind.params();
     // A long channel picker should widen only its own column.
     let width = if plugin.kind == PluginKind::EnvelopeController { ColumnWidth::Content } else { ColumnWidth::Even };
+    // The equalizer has a dial per band in every row, with no choice buttons. Include the grid gap in
+    // its pitch so the five bands do not push the master strip out of view. Longer captions can still grow.
+    let tokens = &Env::of(ui).tokens;
+    let pitch = LeastWidth::StripLarge.points(tokens);
+    let cell_width = if plugin.kind == PluginKind::ParametricEq { pitch - tokens.space.gap.section } else { pitch };
     let grid = parameter_grid(columns, width);
     let grid = match named {
         Some(name) => grid.label(name.to_string()),
@@ -534,7 +526,7 @@ fn knob_grid(
             let turned = if plugin.kind == PluginKind::EnvelopeController && i == envelope_controller::CHANNEL {
                 channel_picker(ui, &id, &d, project, plugin.get(i))
             } else {
-                cell(ui, &id, &d, plugin.get(i), false)
+                cell(ui, &id, &d, plugin.get(i), false, cell_width)
             };
             if d.choices.is_empty()
                 && let Some(response) = &turned.response
@@ -593,10 +585,7 @@ const TURN_UNITS: f64 = 1000.0;
 /// One parameter's cell, `id` naming its gesture: a dial over its range, its value under it, or
 /// for a parameter with choices a button showing the chosen one that steps through them. `whole`
 /// values show and step as whole numbers.
-fn cell(ui: &mut Ui, id: &str, d: &ParamDesc, value: f32, whole: bool) -> Turned {
-    // Keep the same pitch across pages and the channel settings. A longer caption or choice
-    // can still widen a cell. The grid only sets the vertical alignment.
-    let width = LeastWidth::StripLarge.points(&Env::of(ui).tokens);
+fn cell(ui: &mut Ui, id: &str, d: &ParamDesc, value: f32, whole: bool, width: f32) -> Turned {
     widgets::built_apart(|| Row::new().least_points(width).align(RowAlign::Center))
         .show(ui, |ui, _| parameter(ui, id, d, value, whole))
         .inner
@@ -718,10 +707,11 @@ struct SettingsInputs<'a> {
 
 /// The disclosure and the layer names stay live above the settings grid.
 fn settings_grid(inputs: &mut SettingsInputs<'_>, ui: &mut Ui) {
+    let width = LeastWidth::StripLarge.points(&Env::of(ui).tokens);
     let _ = parameter_grid(COLUMNS, ColumnWidth::Even).show(ui, |ui, _| {
         for (field, &current) in ChannelSettings::FIELDS.iter().zip(&inputs.values) {
             let id = format!("{}.channel.{}", inputs.tag, field.desc.id);
-            for (value, drag) in cell(ui, &id, &field.desc, current, field.whole).steps {
+            for (value, drag) in cell(ui, &id, &field.desc, current, field.whole, width).steps {
                 let mut params = json!({"channel": inputs.index, field.desc.id: value});
                 if let Some(drag) = drag {
                     params["drag"] = json!(drag);
@@ -901,6 +891,39 @@ mod tests {
     use egui::vec2;
     use loopcraft_dsp::AudioBuffer;
     use loopcraft_project::sampler;
+
+    #[test]
+    fn dragging_a_band_to_the_presets_bar_centre_uses_the_middle_of_the_log_scale() {
+        let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+        rig.run("mixer.select", json!({"insert": 1}));
+        rig.run("mixer.addEffect", json!({"insert": 1, "kind": "parametric-eq"}));
+        rig.h.state_mut().open_plugin(PluginTarget::Effect(1, 0));
+        rig.frames(4);
+        let tag = "plugin.Effect(1, 0)";
+        let bar = rig.rect(&format!("{tag}.presets"));
+        let node = rig.rect(&format!("{tag}.band1"));
+        let before = rig.app().session.project.mixer[1].effects[0].plugin.clone();
+        rig.drag(node.center(), bar.center());
+        let edited = &rig.app().session.project.mixer[1].effects[0].plugin;
+        let freq = &before.kind.params()[peq::FREQ];
+        let middle = (freq.min * freq.max).sqrt();
+        assert!((edited.get(peq::FREQ) - middle).abs() < 1.0, "the centre lands within a hertz of {middle}");
+        assert_eq!(edited.get(peq::GAIN), before.kind.params()[peq::GAIN].max);
+        assert_eq!(edited.get(peq::Q), before.get(peq::Q));
+        rig.send("ui.key", json!({"key": "Z", "ctrl": true}));
+        assert_eq!(rig.app().session.project.mixer[1].effects[0].plugin, before);
+
+        // Both outer dials line up under the opener. A click on the caption side opens the same menu.
+        let left = rig.rect(&format!("{tag}.band1_freq"));
+        let right = rig.rect(&format!("{tag}.band5_freq"));
+        let bottom = rig.rect(&format!("{tag}.band1_q"));
+        assert!(bar.left() <= left.left() && bar.right() >= right.right());
+        let span = right.center().x - left.center().x;
+        let height = bottom.center().y - left.center().y;
+        assert!((span - 2.0 * height).abs() < left.width(), "five bands by three rows keep a roughly square pitch");
+        rig.click_at(pos2(left.center().x, bar.center().y), json!({}));
+        assert!(rig.has(&format!("{tag}.presets.menu.save")));
+    }
 
     #[test]
     fn a_channel_click_brings_its_open_editor_back_in_front_of_the_floating_rack() {

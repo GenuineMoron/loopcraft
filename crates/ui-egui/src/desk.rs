@@ -23,23 +23,25 @@ use craft::audio::ui::load::LoadHistory;
 use craft::audio::ui::meter::{LevelMeter, MeterLook, MeterZones};
 use craft::audio::ui::response::{PlotAxis, PlotCurve, PlotInk, PlotKind, ResponsePlot};
 use craft::behavior::{Axis, DragModifier, DragModifiers, EditEvent, NavShape, Roving};
+use craft::theme::Size;
 use craft::theme::variant::Tone;
 use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::buttons::{Button, IconButton, SwitchTones};
+use craft::ui::buttons::{Button, ButtonFrame, IconButton, SwitchTones};
 use craft::ui::contract::{
-    Bind, Gap, LeastWidth, MemoProps, MemoView, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing, TooltipSpec, WrapWidth,
+    Bind, Gap, LeastWidth, MemoProps, MemoView, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing, ThemeScope, TooltipSpec, WrapWidth,
 };
 use craft::ui::display::{Divider, Elide, Shade, Text};
-use craft::ui::layout::RowUnitCount;
+use craft::ui::layout::{RowAlign, RowUnitCount};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::primitives::HAlign;
 use craft::ui::runtime::env::{Env, WheelScope, with_env};
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::shell::TitleBar;
 use craft::ui::style::{GlyphRole, SurfaceKind, TypeRole};
 use craft::ui::text::{NumberFace, NumberField, StepArrows};
-use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize, Slider};
+use craft::ui::value_drag::{AngleDial, DialDrag, DialFill, DialSize, Slider, SliderThumb};
 use egui::Ui;
 use loopcraft_engine::{LINKS, prefs};
 use loopcraft_project::{MASTER_PITCH, STEP, TEMPO_RANGE};
@@ -67,6 +69,16 @@ const MENU_WELL: LeastWidth = LeastWidth::Points(152);
 
 /// Below this width, the menu well and the permanent controls no longer fit beside the window keys.
 const COMPACT_DESK: LeastWidth = LeastWidth::Points(640);
+
+/// Room for the full desk including the monitor, its history, and quick actions. Measure
+/// the whole row, so a group cannot shrink when its own neighbours grow.
+fn full_desk(ui: &Ui) -> bool {
+    ui.max_rect().width() >= LeastWidth::Points(1440).points(&Env::of(ui).tokens)
+}
+
+/// The production song position and snap controls in the full desk.
+const SEEK_WELL: LeastWidth = LeastWidth::Points(190);
+const SNAP_WELL: LeastWidth = LeastWidth::Points(89);
 
 /// The output meter slot in the production desk. Both lanes fill the available width.
 const PEAK_WELL: u16 = 77;
@@ -126,6 +138,12 @@ fn group(ui: &mut Ui, id: &str, rank: Option<u8>, body: impl FnMut(&mut Ui)) {
         Some(rank) => Row::new().fit_rank(rank),
         None => Row::new(),
     });
+    // The large keys have the production pitch. Leave the quick actions compact so the
+    // graph and meter lanes still fit beside them, including with integrated chrome.
+    let row = match id {
+        "tempo" | "metronome" | "history" | "modes" | "snap" | "windows" if full_desk(ui) => row.theme(ThemeScope::new().density(Size::Comfortable)),
+        _ => row,
+    };
     // Centre the first row against the position display. The window buttons also
     // need the full line so their replay stays aligned with Snap and the pattern keys.
     // Keeping each group at its content width preserves the bar’s give-way order.
@@ -287,7 +305,7 @@ fn project_labels(project: &mut ProjectWell<'_>, ui: &mut Ui) {
             let dirty = if project.dirty { " •" } else { "" };
             let title = if project.title.is_empty() { "New project" } else { project.title };
             Text::new(format!("[{}]{dirty}", project.file)).shade(Shade::Faint).elide(Elide::End).automation_key("project.file").show(ui);
-            Text::new(title.to_owned()).role(TypeRole::Heading).elide(Elide::End).automation_key("project.title").show(ui);
+            Text::new(title.to_owned()).role(TypeRole::Title).elide(Elide::End).automation_key("project.title").show(ui);
         });
         command_icon(Icon::Settings, "options.project").show(ui);
     });
@@ -299,7 +317,9 @@ fn transport(app: &mut LoopcraftApp, ui: &mut Ui) {
     let buttons = [TransportButton::Mode, TransportButton::PlayStop, TransportButton::Stop, TransportButton::Record];
     // Play keeps production's key; the other buttons are keyed by their own ids.
     let ids = [(TransportButton::PlayStop, "play")];
+    let icons = [(TransportButton::PlayStop, Icon::Play.id()), (TransportButton::Stop, Icon::Stop.id())];
     let bar = TransportBar::new("Transport", &buttons)
+        .icons(&icons)
         .song(app.session.song_mode)
         .playing(app.transport.playing)
         .recording(app.recording)
@@ -347,6 +367,7 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
         .step_keeps_decimals()
         .proportional_wheel()
         .shift_fine_arrows(true)
+        .desktop_scrub()
         .scrub_step(0.5)
         .scrub_axis(Axis::Y)
         .pointer_modifiers(DragModifiers::new(Some(DragModifier::Shift), None))
@@ -436,17 +457,20 @@ fn position(app: &mut LoopcraftApp, ui: &mut Ui) {
     let metre = if app.session.song_mode { *bars.at(tick) } else { bars.base };
     let time = format!("{}:{:02}:{:02}", metre.bar_of(tick).saturating_add(1), metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
     built_apart(|| Stack::new().surface(SurfaceKind::Background).pad(Pad::Tight).pad_edges(PadEdges::Inline).gap(Gap::None)).show(ui, |ui, _| {
-        Text::new("B:S:T").role(TypeRole::Caption).shade(Shade::Faint).show(ui);
-        // Reserve four bar digits so passing a bar boundary does not move the buttons.
-        // Larger counts can still ask the bar for the full reading.
-        let sample = if time.len() <= "8888:88:88".len() { "8888:88:88" } else { &time };
-        Text::new(time.clone())
-            .sample(sample.to_owned())
-            .role(TypeRole::PageTitle)
-            .tone(Tone::Accent)
-            .tooltip("Position: where the playhead is, as bar, step and tick")
-            .automation_key("transport.position")
-            .show(ui);
+        // Keep the least width of the four-digit readout. The last tick stays in the
+        // same column as bars gain digits, and longer readings can still widen the well.
+        let width = LeastWidth::Points(124).points(&Env::of(ui).tokens);
+        built_apart(|| Row::new().least_points(width).align(RowAlign::End)).show(ui, |ui, _| {
+            Text::new("B:S:T").role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+        });
+        built_apart(|| Row::new().least_points(width).align(RowAlign::End)).show(ui, |ui, _| {
+            Text::new(time.clone())
+                .role(TypeRole::PageTitle)
+                .tone(Tone::Accent)
+                .tooltip("Position: where the playhead is, as bar, step and tick")
+                .automation_key("transport.position")
+                .show(ui);
+        });
     });
 }
 
@@ -484,30 +508,39 @@ fn monitor(app: &mut LoopcraftApp, ui: &mut Ui) {
         .show(ui);
     // Left over right, each as long as its peak reads on the lanes' scale.
     let [left, right] = app.meters.first().copied().unwrap_or_default();
-    // A content-sized stack has no intrinsic width when all its children fill horizontally.
-    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(PEAK_WELL))).surface(SurfaceKind::Background).pad(Pad::Tight).gap(Gap::Tight))
-        .show(ui, |ui, _| {
-            for (name, key, level) in [("Left", "monitor.peak.left", left), ("Right", "monitor.peak.right", right)] {
-                let db = 20.0 * level.max(1e-6).log10();
-                // The desk signals an overload across the whole lane. The first fraction above
-                // the transition (89% of the scale) is too short to show as a separate zone.
-                let hot = db > egui::lerp(LANE_RANGE, 0.89);
-                let meter = LevelMeter::new(name, db).axis(Axis::X).range(LANE_RANGE).automation_key(key);
-                if hot {
-                    let floor = *LANE_RANGE.start();
-                    with_env(
-                        ui,
-                        |env| {
-                            env.values.set(MeterLook::Standard);
-                        },
-                        |ui| meter.zones(MeterZones::new(floor, floor)).tooltip("Master output peak in dB (above full scale)").show(ui),
-                    );
-                } else {
-                    meter.zones(MeterZones::new(0.0, 0.0)).tooltip("Master output peak in dB").show(ui);
-                }
-            }
-        });
+    // Horizontal meters fill the width offered to them and request none of their own.
+    // Assign the well its width, then centre the two lanes as a unit beside the scope.
+    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Points(PEAK_WELL))).gap(Gap::None)).show(ui, |ui, _| {
+        // Split any spare height equally above and below the two lanes.
+        Stack::new().fill().show(ui, |_, _| {});
+        peak_lanes(ui, left, right);
+        Stack::new().fill().show(ui, |_, _| {});
+    });
     load_well(app, ui);
+}
+
+fn peak_lanes(ui: &mut Ui, left: f32, right: f32) {
+    built_apart(|| Stack::new().fill_width().surface(SurfaceKind::Background).pad(Pad::Tight).gap(Gap::Tight)).show(ui, |ui, _| {
+        for (name, key, level) in [("Left", "monitor.peak.left", left), ("Right", "monitor.peak.right", right)] {
+            let db = 20.0 * level.max(1e-6).log10();
+            // The desk signals an overload across the whole lane. The first fraction above
+            // the transition (89% of the scale) is too short to show as a separate zone.
+            let hot = db > egui::lerp(LANE_RANGE, 0.89);
+            let meter = LevelMeter::new(name, db).axis(Axis::X).range(LANE_RANGE).automation_key(key);
+            if hot {
+                let floor = *LANE_RANGE.start();
+                with_env(
+                    ui,
+                    |env| {
+                        env.values.set(MeterLook::Standard);
+                    },
+                    |ui| meter.zones(MeterZones::new(floor, floor)).tooltip("Master output peak in dB (above full scale)").show(ui),
+                );
+            } else {
+                meter.zones(MeterZones::new(0.0, 0.0)).tooltip("Master output peak in dB").show(ui);
+            }
+        }
+    });
 }
 
 /// The readouts share the load button's action. Add only a primary pointer click to
@@ -546,7 +579,8 @@ fn load_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     let mut toggled = load_readout_clicked(ui, &bar);
     toggled |= Button::new(reading).description(summary).tooltip(MONITOR_HINT).automation_key("monitor.load").show(ui).clicked();
     if !details {
-        let reading = Text::new(memory).shade(Shade::Faint).tooltip(MONITOR_HINT).automation_key("monitor.memory").show(ui);
+        // Keep the unit on the same line as its value when the first row gives up space.
+        let reading = Text::new(memory.clone()).sample(memory).shade(Shade::Faint).tooltip(MONITOR_HINT).automation_key("monitor.memory").show(ui);
         toggled |= load_readout_clicked(ui, &reading);
     }
     if dropouts > 0 {
@@ -594,7 +628,14 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
             },
         );
     });
-    group(ui, "seek", Some(0), |ui| seek(app, ui));
+    let full = full_desk(ui);
+    group(ui, "seek", Some(0), |ui| {
+        if full {
+            built_apart(|| Stack::new().width(SEEK_WELL)).show(ui, |ui, _| seek(app, ui, Sizing::FillWidth));
+        } else {
+            seek(app, ui, Sizing::Content);
+        }
+    });
     group(ui, "modes", Some(1), |ui| {
         for (id, icon) in [("options.typingKeyboard", Icon::Keyboard), ("options.stepEdit", Icon::StepEdit)] {
             command_icon(icon, id).show(ui);
@@ -602,12 +643,9 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     });
     group(ui, "snap", None, |ui| {
         let snap = app.session.view.snap;
-        let clicked = Button::new(snap.label())
-            .icon(Icon::Magnet.id())
-            .tooltip("Snap: what edits align to. Click for the next setting")
-            .automation_key("snap")
-            .show(ui)
-            .clicked();
+        let button = Button::new(snap.label());
+        let button = if full { button.least_width(SNAP_WELL) } else { button };
+        let clicked = button.icon(Icon::Magnet.id()).tooltip("Snap: what edits align to. Click for the next setting").automation_key("snap").show(ui).clicked();
         if clicked {
             app.session.view.snap = snap.next();
         }
@@ -632,10 +670,22 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
                 ("view.browser", Icon::Browser, v.browser),
                 ("view.pluginPicker", Icon::Plug, v.picker),
             ];
-            for (id, icon, open) in windows {
-                // An open window shows its key in the accent.
-                command_icon(icon, id).selected(open).show(ui);
-            }
+            // Several panels can be open together. Light their icons,
+            // keeping the stronger selection fill for high contrast.
+            let standard = craft::ui::style::StyleCx::of_env(ui.ctx(), &Env::of(ui)).contrast() == craft::theme::Contrast::Standard;
+            with_env(
+                ui,
+                |overrides| {
+                    if standard {
+                        overrides.values.set(craft::ui::buttons::ActiveLook::Ink);
+                    }
+                },
+                |ui| {
+                    for (id, icon, open) in windows {
+                        command_icon(icon, id).selected(open).show(ui);
+                    }
+                },
+            );
         })
         .shown_out_of_view()
         .show(ui);
@@ -760,12 +810,14 @@ fn master_pitch(app: &mut LoopcraftApp, ui: &mut Ui) {
 
 /// The song position slider over the song (song mode) or the pattern: a click or a drag moves the
 /// playhead.
-fn seek(app: &mut LoopcraftApp, ui: &mut Ui) {
+fn seek(app: &mut LoopcraftApp, ui: &mut Ui, sizing: Sizing) {
     let project = &app.session.project;
     let len = if app.session.song_mode { project.song_len() } else { project.pattern_len(app.session.pattern) }.max(1) as f64;
     let tick = app.transport.tick.clamp(0.0, len);
     let out = Slider::new(Bind::given(tick), 0.0..=len)
+        .sizing(sizing)
         .label("Song position")
+        .thumb(SliderThumb::Tab)
         .tooltip("Song position: drag or click to move the playhead")
         .automation_key("transport.seek")
         .show(ui);
@@ -788,9 +840,12 @@ fn pattern_selector(app: &mut LoopcraftApp, ui: &mut Ui) {
         app.exec("pattern.select", json!({"delta": -1}));
     }
     let name = app.session.project.patterns.get(app.session.pattern).map_or_else(String::new, |pattern| pattern.name.clone());
-    let opener = built_apart(|| Stack::new().width(PATTERN_WELL)).show(ui, |ui, _| {
+    let opener = built_apart(|| Stack::new().width(PATTERN_WELL).theme(ThemeScope::new().density(Size::Comfortable))).show(ui, |ui, _| {
         Button::new(name.clone())
             .sizing(Sizing::FillWidth)
+            .frame(ButtonFrame::Dropdown)
+            .align(HAlign::End)
+            .text_role(TypeRole::Heading)
             .tooltip("Pattern selector: click to pick. In the list, drag a pattern to another place, right-click it for more")
             .automation_key("pattern.picker")
             .show(ui)

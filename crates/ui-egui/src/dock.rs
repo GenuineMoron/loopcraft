@@ -146,7 +146,7 @@ impl Desk {
         let gaps = &style.tokens.space.gap;
         let extra = if graph { StepLane::GRAPH_ROWS * row + 2.0 * gaps.stack } else { gaps.row };
         let between = rows.saturating_sub(1) as f32 * rack::ROW_GAP.points(ui);
-        let wanted = (rows as f32 + 2.0) * row + between + 2.0 * style.tokens.space.gap.section + extra;
+        let wanted = (rows as f32 + 2.0) * row + between + 2.0 * (gaps.section + craft::ui::contract::pad_of(style.tokens, rack::ROW_INSET)) + extra;
         let share = (wanted / ui.max_rect().height().max(1.0)).min(MAX_RACK_SHARE);
         if share == previous {
             return;
@@ -1073,9 +1073,9 @@ impl DockPanels<Panel> for Bodies<'_> {
     fn header_place(&self, panels: &[Panel], active: usize) -> HeaderPlace {
         match panels.get(active) {
             Some(Panel::Browser) => HeaderPlace::Start,
-            // The two editor tabs share one row with the editing tools. Keep a majority of the
+            // The editor tools sit before both tabs on the same row. Keep a majority of the
             // line for the tools even when a project gives a channel or arrangement a long name.
-            Some(Panel::PianoRoll | Panel::Playlist) => HeaderPlace::end_capped(0.6),
+            Some(Panel::PianoRoll | Panel::Playlist) => HeaderPlace::start_capped(0.6),
             // Let the title shorten before the channel filter reaches the panel menu.
             Some(Panel::Rack) => HeaderPlace::end_capped(TOOLS_SHARE),
             _ => HeaderPlace::end(TOOLS_SHARE),
@@ -1202,6 +1202,38 @@ fn stereo_readings_fall_while_the_mixer_replays_and_follow_the_resized_fader() {
     rig.h.state_mut().meters[1] = [0.0; 2];
     rig.frames(2);
     assert_eq!(readings(&rig), silent, "the last replay clears both channels");
+}
+
+#[test]
+fn tiled_editor_tools_precede_the_titles_and_keep_both_tabs_clickable() {
+    use crate::rig::Rig;
+    use serde_json::json;
+
+    let mut rig = Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+    rig.set_size(vec2(1600.0, 900.0));
+    rig.run("view.browser", json!({"open": true}));
+    let check = |rig: &Rig, keys: &[&str]| {
+        let tree = rig.tree();
+        let mut previous: Option<Rect> = None;
+        for &key in keys {
+            let rect = rig.rect(key);
+            assert!(rect.is_positive() && tree.find_key(key).into_iter().any(|node| !tree.clipped(node)), "{key} clipped at {rect:?}");
+            if let Some(left) = previous {
+                assert!(
+                    left.right() <= rect.left() && left.bottom().min(rect.bottom()) > left.top().max(rect.top()),
+                    "{key} at {rect:?} must follow {left:?} on the same line"
+                );
+            }
+            previous = Some(rect);
+        }
+    };
+    check(&rig, &["playlist.tool.draw", "playlist.snap", "panel.playlist.tab", "panel.playlist.menu"]);
+    rig.run("view.pianoRoll", json!({"open": true}));
+    check(&rig, &["piano.tool.draw", "piano.scale.snap", "panel.pianoRoll.tab", "panel.playlist.tab", "panel.pianoRoll.menu"]);
+    rig.click_at(rig.rect("panel.playlist.tab").center(), json!({}));
+    assert!(rig.has("playlist.grid"));
+    rig.click_at(rig.rect("panel.pianoRoll.tab").center(), json!({}));
+    assert!(rig.has("piano.ruler"));
 }
 
 #[test]

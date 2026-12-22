@@ -236,6 +236,55 @@ fn deleting_a_focused_flag_removes_only_its_marker_and_leaves_the_initial_meter(
 }
 
 #[test]
+fn short_pointer_drift_leaves_pan_and_tempo_alone_and_a_deliberate_drag_uses_its_full_distance() {
+    for id in ["rack.0.pan", "transport.tempo"] {
+        let value = |rig: &Rig| {
+            let project = &rig.app().session.project;
+            if id == "rack.0.pan" { project.channels[0].pan } else { project.tempo }
+        };
+        let turn = |dy: f32, steps: usize| {
+            let mut rig = rig();
+            let at = rig.rect(id).center();
+            let start = value(&rig);
+            let count = rig.app().session.history().0.len();
+            rig.send("ui.drag", json!({"from": [at.x, at.y], "to": [at.x, at.y - dy], "steps": steps}));
+            let delta = value(&rig) - start;
+            if delta == 0.0 {
+                assert_eq!(rig.app().session.history().0.len(), count, "{id}: click drift made an undo step");
+            } else {
+                rig.run("edit.undo", json!({}));
+                assert_eq!(value(&rig), start, "{id}: one drag undoes in one step");
+            }
+            delta
+        };
+        for drift in [4.0, 5.0, 6.0] {
+            assert_eq!(turn(drift, 1), 0.0, "{id}: {drift} points of click drift");
+        }
+        let deliberate = turn(8.0, 1);
+        assert!(deliberate > 0.0);
+        assert_eq!(turn(8.0, 4), deliberate, "{id}: crossing the radius keeps the entire drag");
+    }
+}
+
+#[test]
+fn leaving_tempo_text_entry_restores_dragging_the_tempo() {
+    let mut rig = rig();
+    let id = "transport.tempo";
+    let tempo = |rig: &Rig| rig.app().session.project.tempo;
+    let start = tempo(&rig);
+    let center = rig.rect(id).center();
+    rig.send("ui.drag", json!({"from": id, "to": [center.x, center.y - 6.0], "steps": 1}));
+    assert_eq!(tempo(&rig), start);
+    assert_eq!(at(&rig), id);
+    rig.key("Escape");
+    assert_ne!(rig.focused().as_deref(), Some(id));
+    rig.drag(center, center - egui::vec2(0.0, 12.0));
+    assert!(tempo(&rig) > start, "the previous text edit must not consume a new drag");
+    rig.run("edit.undo", json!({}));
+    assert_eq!(tempo(&rig), start);
+}
+
+#[test]
 fn the_rack_pan_follows_vertical_travel_even_when_the_pointer_drifts_sideways() {
     let mut rig = rig();
     let pan = |rig: &Rig| rig.app().session.project.channels[0].pan;

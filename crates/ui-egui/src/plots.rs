@@ -634,7 +634,7 @@ fn clicking_beside_the_empty_sampler_hint_opens_the_file_picker() {
     let well = rig.rect("plugin.Channel(0).sample");
     let presets = rig.rect("plugin.Channel(0).presets");
     // Above the hint and toward the right edge, directly under the preset button.
-    let edge = egui::pos2(presets.center().x, well.center().y - SAMPLE_WELL_HEIGHT * 0.35);
+    let edge = egui::pos2(presets.right() - presets.width() * 0.1, well.center().y - SAMPLE_WELL_HEIGHT * 0.35);
     assert!(well.contains(edge), "a click anywhere in the well loads a sample: {well:?}, {edge:?}");
     rig.files().queue(craft::host::Picked::Cancelled);
     rig.click_at(edge, json!({}));
