@@ -48,6 +48,7 @@ mod playlist;
 mod plugin;
 mod rack;
 mod recording;
+mod render;
 #[cfg(test)]
 mod rig;
 mod scripts;
@@ -1317,7 +1318,7 @@ impl LoopcraftApp {
             return;
         }
         // Rendering asks how first: the export dialog picks the path once the options are set.
-        if export::open(self, id) {
+        if export::open(self, id) || render::open(self, id) {
             return;
         }
         // A bounce asked for by hand renders in the background: the render strip shows it.
@@ -3468,6 +3469,7 @@ impl LoopcraftApp {
         });
         settings::show(self, &ctx, ws, frame);
         export::show(self, &ctx, ws, frame);
+        render::show(self, &ctx, ws, frame);
         midiimport::show(self, &ctx, ws, frame);
         pickers::show(self, &ctx, ws, frame);
         workspace::show(self, &ctx, ws, frame);

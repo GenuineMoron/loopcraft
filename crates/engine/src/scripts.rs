@@ -489,6 +489,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         Err(fault) => return Err(failed(s, fault)),
     };
     let (before, selected, undo, redo) = (s.project.clone(), (s.pattern, s.channel, s.insert), s.undo.clone(), s.redo.clone());
+    let pattern_ids = s.pattern_ids.clone();
     let (program, pending) = (s.controllers.program, s.controllers.outbox.len());
     let (armed, track_edits, mixer_edits) = (s.view.arrange.armed, s.track_edits, s.mixer_edits);
     let (path, dirty, stepped) = (s.path.clone(), s.dirty, s.scripts.stepped);
@@ -514,6 +515,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             // it counts as unsaved.
             s.dirty |= dirty || !Arc::ptr_eq(&before, &s.project);
             (s.project, (s.pattern, s.channel, s.insert), s.undo, s.redo, s.last_drag, s.path) = (before, selected, undo, redo, None, path);
+            s.pattern_ids = pattern_ids;
             s.view.arrange.armed = armed;
             s.controllers.program = program;
             s.controllers.outbox.truncate(pending);
@@ -532,11 +534,12 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // A script that undid or redid leaves the history as it would be by hand: an undo is no edit.
     if !script.each && s.path == path && s.scripts.stepped == stepped {
         // A script that only took the armed track elsewhere among tracks like it changed it too.
-        let changed = !Arc::ptr_eq(&before, &s.project) && (!crate::same_project(&before, &s.project) || s.view.arrange.armed != armed);
+        let changed =
+            !Arc::ptr_eq(&before, &s.project) && (!crate::same_project(&before, &s.project) || s.view.arrange.armed != armed || s.pattern_ids != pattern_ids);
         (s.undo, s.last_drag) = (undo, None);
         if changed {
             // Its undo or redo disarms if it put tracks elsewhere.
-            s.undo.push((before, LABEL, s.track_edits != track_edits));
+            s.undo.push((before, LABEL, s.track_edits != track_edits, pattern_ids));
             if s.undo.len() > UNDO_LIMIT {
                 s.undo.remove(0);
             }
