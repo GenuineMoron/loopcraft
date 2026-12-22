@@ -1930,6 +1930,17 @@ mod tests {
     }
 
     #[test]
+    fn detecting_a_linked_controller_during_recording_leaves_its_parameter_and_automation_alone() {
+        let mut s = recording_linked_cc7([]);
+        run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        run(&mut s, "controller.learn", json!({"target": {"type": "channel-volume", "channel": 1}}));
+        let was = s.project.channels[0].volume;
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.25}));
+        assert_eq!(s.project.channels[0].volume, was);
+        assert!(s.project.automation.is_empty());
+    }
+
+    #[test]
     fn a_linked_controller_with_no_track_that_plays_only_moves_its_parameter() {
         let tracks = Session::default().project.tracks.len();
         let mut s = recording_linked_cc7(0..tracks);

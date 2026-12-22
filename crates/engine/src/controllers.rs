@@ -199,6 +199,13 @@ pub struct Controllers {
     pub outbox: Vec<(String, ProgramChange)>,
 }
 
+/// How the learn queue handles an incoming hardware control.
+pub enum Learn {
+    Pass,
+    Detected,
+    Link(ControllerLink),
+}
+
 impl Controllers {
     /// As [`Session::checked`]: whether the switch the command `id` toggles is on.
     pub fn checked(&self, id: &str) -> Option<bool> {
@@ -214,24 +221,22 @@ impl Controllers {
         })
     }
 
-    /// What a move of the controller `source` (MIDI channel, controller number) learns, as
-    /// `controller.input` takes it: the first parameter waiting, unless it is the controller the
-    /// last link was learned from. `None` when nothing is learned, or when the parameter has left
-    /// the project since (it is still taken from the queue). With auto accept off nothing is
-    /// learned: the controller is only detected.
-    pub fn learn(&mut self, project: &Project, source: (u8, u8)) -> Option<ControllerLink> {
-        if self.learned == Some(source) {
-            return None;
+    /// A repeated move from the last learned controller continues to drive its link.
+    /// A detection belongs to the first waiting target until that target leaves the queue.
+    pub fn learn(&mut self, project: &Project, source: (u8, u8)) -> Learn {
+        if self.learned == Some(source) || self.learning.is_empty() {
+            return Learn::Pass;
         }
         if !self.switches.auto_accept {
-            if !self.learning.is_empty() {
-                self.detected = Some(source);
-            }
-            return None;
+            self.detected = Some(source);
+            return Learn::Detected;
         }
-        let target = self.learning.pop_front()?;
+        self.detected = None;
         self.learned = Some(source);
-        project.automation_scale(&target).is_some().then_some(ControllerLink { channel: source.0, cc: source.1, target })
+        match self.learning.pop_front() {
+            Some(target) if project.automation_scale(&target).is_some() => Learn::Link(ControllerLink { channel: source.0, cc: source.1, target }),
+            _ => Learn::Pass,
+        }
     }
 
     /// The link Accept makes: the controller detected, to the first parameter waiting.
@@ -323,7 +328,11 @@ pub(crate) fn moved(s: &Session, id: &str, p: &Value) -> Option<Target> {
     if !s.controllers.switches.midi_remote {
         return None;
     }
-    linked(&s.project, source(p).ok()?)
+    let source = source(p).ok()?;
+    if s.controllers.detected == Some(source) {
+        return None;
+    }
+    linked(&s.project, source)
 }
 
 /// What the controller `source` (MIDI channel, controller number) is linked to.
@@ -545,8 +554,12 @@ fn input(s: &mut Session, p: &Value) -> Result<Value> {
     if !s.controllers.switches.midi_remote {
         return Ok(json!({"ignored": true}));
     }
-    if let Some(link) = s.controllers.learn(&s.project, (channel, cc)) {
-        connect(s, link)?;
+    match s.controllers.learn(&s.project, (channel, cc)) {
+        Learn::Detected => return Ok(json!({"linked": false})),
+        Learn::Link(link) => {
+            connect(s, link)?;
+        }
+        Learn::Pass => {}
     }
     let Some(target) = linked(&s.project, (channel, cc)) else {
         return Ok(json!({"linked": false}));
@@ -729,6 +742,34 @@ mod tests {
         run(&mut s, "channel.remove", json!({"channel": 1}));
         assert!(s.controllers.detected().is_none() && s.controllers.learning.len() == 1);
         assert_eq!(s.project.controllers.len(), 1);
+    }
+
+    #[test]
+    fn automatic_learning_discards_the_detection_for_the_target_it_links() {
+        let mut s = Session::default();
+        run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        run(&mut s, "controller.learn", json!({"target": {"type": "channel-volume", "channel": 1}}));
+        run(&mut s, "controller.learn", json!({"target": {"type": "tempo"}}));
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.1}));
+        run(&mut s, "options.midiAutoAccept", json!({"on": true}));
+        run(&mut s, "controller.input", json!({"cc": 10, "value": 0.2}));
+        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 10, target: Target::ChannelVolume { channel: 1 } }]);
+        assert_eq!(s.controllers.learning, [Target::Tempo]);
+        assert!(s.controllers.detected().is_none());
+        assert!(s.execute("controller.learn", &json!({"accept": true})).is_err());
+    }
+
+    #[test]
+    fn removing_a_later_target_preserves_the_first_targets_detection() {
+        let mut s = Session::default();
+        run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        for channel in [1, 2] {
+            run(&mut s, "controller.learn", json!({"target": {"type": "channel-volume", "channel": channel}}));
+        }
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.1}));
+        run(&mut s, "channel.remove", json!({"channel": 1}));
+        run(&mut s, "controller.learn", json!({"accept": true}));
+        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 } }]);
     }
 
     #[test]

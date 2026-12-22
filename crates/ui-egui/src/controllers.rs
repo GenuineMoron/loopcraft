@@ -7,7 +7,7 @@
 //! frontend has to remember from one frame to the next.
 
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
-use loopcraft_engine::controllers::{Controllers, Switches, relink, source_name, target_name};
+use loopcraft_engine::controllers::{Controllers, Learn, Switches, relink, source_name, target_name};
 use loopcraft_engine::pianoroll::InputSource;
 use loopcraft_midi::sync::{Cue, Follower, Rate, SyncMessage};
 use loopcraft_project::{ClipSource, ControllerLink, Project, ROOT_KEY};
@@ -216,7 +216,7 @@ pub(crate) struct Route {
     /// It goes to the engine: it moves a link, or a parameter waiting for a controller is learned
     /// from it (even one that is then not linked), or detects it (with auto accept off).
     pub(crate) sent: bool,
-    /// It moves a link, and so neither bends nor holds.
+    /// Its source has a link, so the wheel and pedal do not also bend or hold notes.
     pub(crate) linked: bool,
 }
 
@@ -232,14 +232,16 @@ impl Routing {
             return Route { sent: false, linked: false };
         }
         let (waiting, detected) = (self.controllers.learning.len(), self.controllers.detected());
-        if let Some(link) = self.controllers.learn(project, source) {
+        let outcome = self.controllers.learn(project, source);
+        let detection_only = matches!(outcome, Learn::Detected);
+        if let Learn::Link(link) = outcome {
             // A link the engine refuses (too many) is refused here too.
             let _ = relink(&mut self.links, link);
         }
         let learned = waiting != self.controllers.learning.len() || detected != self.controllers.detected();
         self.learned += usize::from(learned);
         let linked = self.links.iter().any(|l| (l.channel, l.cc) == source);
-        Route { sent: learned || linked, linked }
+        Route { sent: learned || (linked && !detection_only), linked }
     }
 }
 
@@ -283,7 +285,11 @@ fn announce(app: &mut LoopcraftApp) {
     if detected != app.controllers.detected {
         if let Some(link) = &detected {
             app.notice = format!("{} detected for {}: accept or cancel it in Remote control", source_name(link), target_name(session, &link.target));
-            app.session.view.remote_control = true;
+            if !app.session.view.remote_control {
+                // MIDI opened the window in the background. Keep the keyboard on its current control.
+                app.focus.dialog(egui::Id::unique(("controllers", "Remote control")));
+                app.session.view.remote_control = true;
+            }
         }
         app.controllers.detected = detected;
     }
@@ -388,6 +394,13 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
         None => (format!("{} linked", if links.len() == 1 { "1 controller".to_string() } else { format!("{} controllers", links.len()) }), t::TEXT_DIM()),
     };
     widgets::label(ui.painter(), text, &line, 12.0, color);
+    let status = widgets::hit(app, ui, "remote.status", text, Sense::hover(), &line);
+    widgets::access(app, ui, status.id, |node| {
+        node.clear_label();
+        node.clear_description();
+        node.set_value(line.as_str());
+        node.set_live(egui::accesskit::Live::Polite);
+    });
     if detected.is_some() && widgets::text_button(app, ui, "remote.accept", accept.shrink2(vec2(4.0, 3.0)), "Accept", false, "Link the detected controller") {
         app.exec("controller.learn", json!({"accept": true}));
     }
@@ -597,18 +610,32 @@ mod tests {
 
     #[test]
     fn with_auto_accept_off_the_remote_control_window_shows_the_detected_controller_to_accept() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+
         let feed = Feed::default();
         let input = feed.clone();
         let mut rig = crate::rig::Rig::hosted(Session::default(), 1.0 / 60.0, move |app| app.with_midi_input(Box::new(input)));
         rig.run("options.midiAutoAccept", json!({"on": false}));
+        rig.run("controller.link", json!({"target": {"type": "channel-volume", "channel": 1}, "cc": 7}));
         rig.run("controller.learn", json!({"target": {"type": "channel-volume", "channel": 1}}));
         let was = rig.app().session.project.channels[0].volume;
 
-        // Two controllers in one poll: the last one is detected, nothing is linked or moved, and the window opens on it.
-        feed.0.borrow_mut().extend_from_slice(&[[0xB0, 7, 100], [0xB0, 10, 20], [0xB0, 10, 30]]);
-        rig.frames(3);
+        let links = rig.app().session.project.controllers.clone();
+        let focus = egui::Id::unique("transport.play");
+        rig.h.ctx.memory_mut(|m| m.request_focus(focus));
+        let mut status_id = None;
+        for cc in [7, 10] {
+            feed.0.borrow_mut().extend_from_slice(&[[0xB0, 7, 100], [0xB0, cc, 20], [0xB0, cc, 30]]);
+            rig.frames(3);
+            let expected = format!("Detected: CC {cc} (ch 1) for Kick volume");
+            let status = rig.h.get_by(|node| node.live() == egui::accesskit::Live::Polite && node.value().as_deref() == Some(expected.as_str()));
+            let id = status.accesskit_node().id();
+            assert_eq!(*status_id.get_or_insert(id), id);
+            assert_eq!(rig.h.ctx.memory(|m| m.focused()), Some(focus));
+            assert_eq!(rig.app().session.project.channels[0].volume, was);
+            assert_eq!(rig.app().session.project.controllers, links);
+        }
         let app = rig.app();
-        assert!(app.session.project.controllers.is_empty() && app.session.project.channels[0].volume == was);
         assert!(app.session.view.remote_control && app.notice.starts_with("CC 10 (ch 1) detected for Kick volume"), "{}", app.notice);
         assert!(rig.has("remote.accept") && rig.has("remote.cancel"));
 
