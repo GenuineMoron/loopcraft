@@ -274,6 +274,23 @@ fn a_mute_tool_drag_gives_the_clips_it_crosses_the_state_the_first_turns_to() {
     assert_eq!(muted(&rig), [false; 3], "{}", rig.app().status);
 }
 
+#[test]
+fn a_mute_tool_drag_from_a_gap_follows_the_pointer_through_a_turn() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    for start in [0, 768] {
+        rig.run("playlist.addClip", json!({"track": 0, "start": start}));
+    }
+    rig.send("ui.click", json!({"id": "playlist.tool.mute"}));
+    rig.send("ui.click", json!({"id": "playlist.clip0"}));
+    let near = rig.rect("playlist.clip0");
+    let gap = near.right_center() + vec2(4.0, 0.0);
+    let far = rig.rect("playlist.clip1").center();
+    let moved = egui::Event::PointerMoved;
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    batch(&mut rig, vec![moved(gap), button(gap, true), moved(far), moved(near.center()), button(near.center(), false)], |_| {});
+    assert!(rig.app().session.project.clips.iter().all(|c| c.muted));
+}
+
 /// A batch of input as a window hands it over, each click and drag in it taken in turn; before
 /// each frame after the first, `between`.
 fn batch(rig: &mut Rig, events: Vec<egui::Event>, mut between: impl FnMut(&mut Rig)) {
@@ -354,6 +371,16 @@ fn a_batch_of_input_keeps_the_page_it_came_on_and_the_keys_each_press_was_made_w
     batch(&mut rig, sweep[2..].to_vec(), |_| {});
     assert_eq!(clips(&rig), [(0, 1920)], "{}", rig.app().status);
     assert!(rig.app().playlist.scroll >= 1536.0, "the page turned once the sweep was let go");
+    replay(&mut rig);
+    rig.h.state_mut().session.view.arrange.tool = widgets::Tool::Mute;
+    batch(&mut rig, vec![moved(from), button(left, from, true, none)], |_| {});
+    next_page(&mut rig);
+    batch(&mut rig, vec![moved(to)], |_| {});
+    assert_eq!(rig.app().playlist.scroll, 0.0, "the mute stroke holds its page");
+    assert_eq!(rig.app().session.project.clips.iter().map(|c| c.muted).collect::<Vec<_>>(), [true, false]);
+    batch(&mut rig, vec![button(left, to, false, none)], |_| {});
+    assert!(rig.app().playlist.scroll >= 1536.0, "the page turned after the mute stroke");
+    rig.h.state_mut().session.view.arrange.tool = widgets::Tool::Select;
     rig.run("transport.stop", json!({}));
     rig.run("edit.undo", json!({}));
     rig.h.state_mut().playlist.scroll = 0.0;

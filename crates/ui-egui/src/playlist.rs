@@ -1033,7 +1033,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     app.playlist.selected.retain(reach);
     let rows_h = tops.last().copied().unwrap_or(0.0);
     let max_scroll_y = (rows_h - grid.height()).max(0.0);
-    let pinned = app.input_batched() || app.playlist.sweep.pins_view(ui) || app.playlist.knife.pins_view(ui);
+    let pinned = app.input_batched() || app.playlist.sweep.pins_view(ui) || app.playlist.knife.pins_view(ui) || app.playlist.muting.pins_view(ui);
     // The row of the track headers an arrow sends the keyboard to (a track's header or a group's
     // header row) comes into sight before the headers are laid out. A folded group's tracks take
     // no height: the first row shown beyond them, the way the arrow goes, comes into sight instead.
@@ -1675,12 +1675,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         let now = &app.session.project;
         let rects: Vec<Rect> = now.clips.iter().map(|c| if shown(c) { clip_rect(c).intersect(grid) } else { Rect::NOTHING }).collect();
         let crossed = widgets::swept_over(ui.ctx(), resp.layer_id, &swept.path, &rects);
-        // The first touched: the one pressed on (the topmost there), else the nearest to the press.
-        let near = |i: &&usize| rects.get(**i).map_or(f32::INFINITY, |r| r.distance_sq_to_pos(swept.origin));
-        let first = crossed.iter().rev().min_by(|a, b| near(a).total_cmp(&near(b)));
         let to = match &app.playlist.mute_to {
             Some((key, to)) if *key == swept.key => Some(*to),
-            _ => first.and_then(|i| now.clips.get(*i)).map(|c| !c.muted),
+            _ => crossed.first().and_then(|i| now.clips.get(*i)).map(|c| !c.muted),
         };
         let Some(to) = to else { continue };
         let turns = loopcraft_engine::workspace::grouped(now, crossed.clone(), true).iter().any(|i| now.clips.get(*i).is_some_and(|c| c.muted != to));
