@@ -244,6 +244,36 @@ fn a_delete_tool_drag_takes_the_group_and_a_right_button_drag_the_clip() {
     assert_eq!((starts(&rig), history(&rig)), (vec![384, 768], before + 1), "{}", rig.app().status);
 }
 
+/// The Mute tool's drag gives every clip it crosses the state the first one turns to, each once,
+/// in one undo step; a click still flips one clip.
+#[test]
+fn a_mute_tool_drag_gives_the_clips_it_crosses_the_state_the_first_turns_to() {
+    let mut rig = Rig::with(Session::default(), STEP);
+    for start in [0, 384, 768] {
+        rig.run("playlist.addClip", json!({"track": 0, "start": start}));
+    }
+    rig.frames(2);
+    let (first, last) = (rig.rect("playlist.clip0"), rig.rect("playlist.clip2"));
+    let (from, to) = (first.left_center() + vec2(4.0, 0.0), last.right_center() - vec2(4.0, 0.0));
+    let drag = |rig: &mut Rig| rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [to.x, to.y], "steps": 16}));
+    let muted = |rig: &Rig| rig.app().session.project.clips.iter().map(|c| c.muted).collect::<Vec<_>>();
+    let history = |rig: &Rig| rig.app().session.history().0.len();
+    rig.send("ui.click", json!({"id": "playlist.tool.mute"}));
+    let before = history(&rig);
+    drag(&mut rig);
+    assert_eq!((muted(&rig), history(&rig)), (vec![true; 3], before + 1), "{}", rig.app().status);
+    rig.run("edit.undo", json!({}));
+    assert_eq!(muted(&rig), [false; 3]);
+    // A muted clip in the middle stays muted.
+    rig.send("ui.click", json!({"id": "playlist.clip1"}));
+    assert_eq!(muted(&rig), [false, true, false], "{}", rig.app().status);
+    drag(&mut rig);
+    assert_eq!(muted(&rig), [true; 3], "{}", rig.app().status);
+    // Across muted clips the same drag unmutes them all.
+    drag(&mut rig);
+    assert_eq!(muted(&rig), [false; 3], "{}", rig.app().status);
+}
+
 /// A batch of input as a window hands it over, each click and drag in it taken in turn; before
 /// each frame after the first, `between`.
 fn batch(rig: &mut Rig, events: Vec<egui::Event>, mut between: impl FnMut(&mut Rig)) {
