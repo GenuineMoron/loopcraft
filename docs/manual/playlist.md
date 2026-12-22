@@ -57,7 +57,7 @@ Any kind of clip can go on any track.
 | Draw | Click to place the selected pattern. Drag a clip to move it, drag either edge to resize it |
 | Paint | Drag to lay copies of the selected pattern end to end along a track |
 | Delete | Click or drag over clips to remove them |
-| Mute | Click a clip to mute or unmute it |
+| Mute | Click a clip to mute or unmute it. Drag across clips to mute or unmute them all: the first clip you touch flips, and every clip after it takes the same state. A clip's mute is its own, apart from the track's mute switch. The stroke undoes in one step |
 | Slice | Click a clip to cut it in two at the grid. Drag up or down across lanes to cut every clip you cross (and no other clip of its group) at the grid line nearest where you let go; <kbd>Esc</kbd> calls the stroke off. The cuts undo together |
 | Select | Drag a box around clips, click one to pick it, drag the selection to move it |
 
