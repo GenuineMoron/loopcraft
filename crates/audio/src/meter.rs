@@ -6,7 +6,7 @@
 //! squares summed over blocks of 400 ms that start every 100 ms, and for the integrated figure the
 //! blocks under -70 LUFS and those more than 10 LU under the mean of the rest left out (here
 //! counted into bins of a tenth of an LU, so a running song costs no memory). True peak is the highest sample
-//! of the sound at four times the rate (Annex 2), from a short windowed-sinc interpolator. The
+//! of the sound at four times the rate, read through the interpolating filter Annex 2 gives. The
 //! Tuner finds the period by the YIN difference function (de Cheveigné and Kawahara, "YIN, a
 //! fundamental frequency estimator for speech and music", JASA 111, 2002) on a copy thinned to
 //! about 11 kHz, a few lags a frame so that no block pays for a whole measurement.
@@ -59,6 +59,37 @@ impl TruePeak {
         self.at = (self.at + 1) % TAPS;
         let oldest_first = || self.recent.iter().cycle().skip(self.at);
         self.weights.iter().map(|phase| phase.iter().zip(oldest_first()).map(|(w, x)| w * x).sum::<f32>().abs()).fold(0.0, f32::max)
+    }
+}
+
+/// The interpolating filter of ITU-R BS.1770-5, Annex 2 (order 48, four phases of twelve taps),
+/// in 8192ths, which every coefficient there is a whole number of: each row reads the sound at
+/// one point between the sixth and seventh newest samples. Each row reversed is another row, so
+/// the four readings are the same whichever end the taps count from.
+const ANNEX_2: [[i16; TAPS]; PHASES] = [
+    [14, 90, -161, 272, -487, 1125, 7964, -838, 390, -218, 122, -68],
+    [-239, 240, -424, 730, -1364, 3810, 6388, -1641, 832, -477, 271, -155],
+    [-155, 271, -477, 832, -1641, 6388, 3810, -1364, 730, -424, 240, -239],
+    [-68, 122, -218, 390, -838, 7964, 1125, -487, 272, -161, 90, 14],
+];
+
+/// The true peak of one side as the Loudness Meter reads it: the last [`TAPS`] samples, read
+/// through [`ANNEX_2`]. (The Maximizer reads its input through [`TruePeak`].)
+#[derive(Default)]
+pub(crate) struct MeterPeak {
+    recent: [f32; TAPS],
+    at: usize,
+}
+
+impl MeterPeak {
+    /// Takes in a sample and answers with the peak around the sample half the taps back.
+    pub fn push(&mut self, x: f32) -> f32 {
+        if let Some(s) = self.recent.get_mut(self.at) {
+            *s = if x.is_finite() { x } else { 0.0 };
+        }
+        self.at = (self.at + 1) % TAPS;
+        let oldest_first = || self.recent.iter().cycle().skip(self.at);
+        ANNEX_2.iter().map(|phase| phase.iter().zip(oldest_first()).map(|(w, x)| f32::from(*w) * x).sum::<f32>().abs() / 8192.0).fold(0.0, f32::max)
     }
 }
 
@@ -251,7 +282,7 @@ const BINS: usize = 800;
 
 pub(crate) struct Loudness {
     weighting: [[Section; 2]; 2],
-    peaks: [TruePeak; 2],
+    peaks: [MeterPeak; 2],
     /// Frames in a step of 100 ms, how many of the current one have passed and their squares summed.
     step: usize,
     passed: usize,

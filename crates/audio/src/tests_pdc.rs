@@ -166,7 +166,7 @@ fn the_metronome_waits_with_the_mix_and_the_delays_are_staged_not_made_in_a_bloc
     assert_eq!((r.load.allocations, r.latency()), (warm, 0));
 }
 
-/// The highest level of `x` between its samples, as the loudness meter reads true peak.
+/// The highest level of `x` between its samples, as the Maximizer reads it.
 fn true_peak(x: &[f32]) -> f32 {
     let mut between = meter::TruePeak::default();
     x.iter().fold(0.0f32, |top, s| top.max(between.push(*s)).max(s.abs()))
@@ -179,6 +179,27 @@ fn distortion(x: &[f32], hz: f32) -> f32 {
     let (sin, cos) = (2.0 * sin / x.len() as f64, 2.0 * cos / x.len() as f64);
     let rest: Vec<f32> = x.iter().enumerate().map(|(i, s)| (f64::from(*s) - sin * wave(i).0 - cos * wave(i).1) as f32).collect();
     rms(&rest) / (sin.hypot(cos) as f32 * std::f32::consts::FRAC_1_SQRT_2)
+}
+
+/// A full-scale tone at two fifths of the rate, set so that no sample falls near a crest: the
+/// samples top out half a dB under its amplitude, 1, which is its true peak.
+fn crests_between(frames: usize) -> Vec<f32> {
+    let phase = std::f32::consts::FRAC_PI_2 + std::f32::consts::PI / 10.0;
+    (0..frames).map(|i| (std::f32::consts::TAU * 0.4 * (i % 5) as f32 + phase).sin()).collect()
+}
+
+#[test]
+fn the_loudness_meter_reads_the_crests_a_bright_tone_hides_between_its_samples() {
+    let tone = crests_between(4410);
+    // Read once the interpolator holds nothing but the tone: it rings for its first samples.
+    let mut between = meter::MeterPeak::default();
+    for s in &tone[..64] {
+        between.push(*s);
+    }
+    let read = tone[64..].iter().fold(0.0f32, |top, s| top.max(between.push(*s)));
+    let sampled = peak(&tone);
+    assert!(sampled < 0.96, "the samples miss the crests: {sampled}");
+    assert!(read > sampled * 1.03 && read < 1.05, "{read} for samples up to {sampled}");
 }
 
 #[test]
