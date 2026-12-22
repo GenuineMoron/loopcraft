@@ -9,7 +9,7 @@ use std::sync::Arc;
 use egui::{Align2, PointerButton, Pos2, Rect, Response, Sense, Ui, pos2, vec2};
 use loopcraft_audio::channel::{MAX_EVENTS, Played, Tone, expand};
 use loopcraft_engine::{Session, prefs, steps};
-use loopcraft_project::{ClipSource, Note, PluginKind, Project, ROOT_KEY, STEP, drum_pads};
+use loopcraft_project::{ClipSource, Note, Plugin, PluginKind, Project, ROOT_KEY, STEP, drum_pads};
 use serde_json::json;
 
 use crate::focus::{self, Cell};
@@ -474,6 +474,18 @@ pub fn tools(app: &mut LoopcraftApp, ui: &mut Ui) {
     app.dock.tools_end(left, swing.left() - 4.0);
 }
 
+fn load_problem(session: &Session, plugin: &Plugin) -> Option<String> {
+    if let Some(hosted) = &plugin.hosted {
+        return session.with_renderer(|r| r.hosts()).failure(hosted.uid).map(str::to_owned);
+    }
+    let path = plugin.files().find(|path| match plugin.kind {
+        PluginKind::SoundFont => session.soundfont(path).is_none(),
+        _ => session.sample(path).is_none(),
+    })?;
+    let file = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path);
+    Some(format!("{file} not found"))
+}
+
 pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
     let project = app.session.project.clone();
     let pattern = app.session.pattern;
@@ -611,9 +623,14 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
 
         let name = cell(108.0, 112.0, 26.0);
         let hint = "Channel: click to open the instrument, drag up or down to move it, right-click for more";
-        let resp = widgets::hit(app, ui, &id("name"), name, Sense::click_and_drag(), hint);
+        let problem = load_problem(&app.session, &ch.plugin);
+        let warning = problem.as_ref().map(|why| format!("{why} — {hint}"));
+        let resp = widgets::hit(app, ui, &id("name"), name, Sense::click_and_drag(), warning.as_deref().unwrap_or(hint));
         app.focus.cell(ui, resp.id, control(4));
-        widgets::access(app, ui, resp.id, |node| node.set_label("Open instrument"));
+        widgets::access(app, ui, resp.id, |node| match &problem {
+            Some(why) => node.set_label(format!("Open instrument — {why}")),
+            None => node.set_label("Open instrument"),
+        });
         // The lettering leaves the right end to the light that shows the channel playing.
         let lettering = p.with_clip_rect(Rect::from_min_max(name.min + vec2(2.0, 2.0), name.max - vec2(14.0, 2.0)));
         let sink = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
@@ -625,6 +642,9 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         widgets::raised(&p, name, 3.0, face, resp.is_pointer_button_down_on());
         if on {
             p.rect_stroke(name, t::RADIUS, egui::Stroke::new(1.0, t::ACCENT()), egui::StrokeKind::Inside);
+        }
+        if problem.is_some() {
+            p.rect_stroke(name.shrink(1.0), t::RADIUS, egui::Stroke::new(2.0, t::RECORD()), egui::StrokeKind::Inside);
         }
         p.rect_filled(Rect::from_min_size(name.min + vec2(3.0, 5.0), vec2(3.0, name.height() - 10.0)), 1.5, widgets::tint(t::rgb_of(ch.color), 0.25));
         lettering.text(name.left_center() + vec2(9.0, sink), Align2::LEFT_CENTER, &ch.name, t::font(t::BODY), widgets::ink(face));
@@ -1028,6 +1048,63 @@ mod tests {
     use super::*;
     use crate::ControlRequest;
     use serde_json::Value;
+
+    #[test]
+    fn the_rack_checks_soundfonts_and_each_assigned_pad_in_their_own_banks() {
+        let mut session = Session::default();
+        let mut font = Plugin::new(PluginKind::SoundFont);
+        font.sample = "keys.sf2".into();
+        assert_eq!(load_problem(&session, &font).as_deref(), Some("keys.sf2 not found"));
+        session.add_soundfont(&font.sample, Default::default());
+        assert_eq!(load_problem(&session, &font), None);
+
+        let mut kit = Plugin::new(PluginKind::DrumPads);
+        kit.samples = vec![String::new(), "sounds/snare.wav".into()];
+        assert_eq!(load_problem(&session, &kit).as_deref(), Some("snare.wav not found"));
+    }
+
+    #[test]
+    fn the_rack_marks_a_missing_sample_until_it_is_replaced() {
+        use crate::rig::Rig;
+        use crate::tests_journeys::{start_answering, write_tone};
+        use egui_kittest::kittest::Queryable;
+
+        let (mut rig, dir, answers) = start_answering("rack missing sample", |_| {});
+        let wave = dir.join("tone.wav");
+        let moved = dir.join("moved.wav");
+        let song = dir.join("song.loopproj");
+        write_tone(&wave, 0.5);
+        // Open in a different session so the original sample isn't still in the bank.
+        let mut original = Session::default();
+        original.execute("channel.add", &json!({"kind": "sampler", "at": 0, "sample": wave})).unwrap();
+        original.execute("channel.add", &json!({"kind": "sampler", "at": 1})).unwrap();
+        original.execute("file.saveAs", &json!({"path": song})).unwrap();
+        std::fs::rename(&wave, &moved).unwrap();
+        rig.run("file.open", json!({"path": song}));
+
+        let marked = |rig: &Rig, id: &str| {
+            let button = rig.rect(id).shrink(1.0);
+            rig.h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect == button && r.stroke.color == t::RECORD()))
+        };
+        rig.send("ui.move", json!({"id": "rack.0.name"}));
+        rig.frames(2);
+        assert!(marked(&rig, "rack.0.name"));
+        assert!(!marked(&rig, "rack.1.name") && !marked(&rig, "rack.2.name"));
+        assert!(rig.app().hint.contains("tone.wav not found"));
+        rig.h.get_by_label_contains("Open instrument — tone.wav not found");
+
+        rig.click("rack.0.name");
+        answers.borrow_mut().push_back(moved.to_str().unwrap().to_owned());
+        rig.click("plugin.Channel(0).sample");
+        rig.key("Escape");
+        rig.send("ui.move", json!({"id": "rack.0.name"}));
+        rig.frames(2);
+        assert!(rig.app().session.sample(moved.to_str().unwrap()).is_some());
+        assert!(!marked(&rig, "rack.0.name"));
+        assert!(!rig.app().hint.contains("not found"));
+        assert!(rig.h.query_by_label_contains("tone.wav not found").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn the_rack_edits_notes_that_are_steps_on_the_buttons_a_row_has() {
