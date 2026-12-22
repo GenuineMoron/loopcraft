@@ -507,9 +507,13 @@ fn track_menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, i: usize, 
     }
     let last = i + 1 == project.tracks.len();
     let armed = app.session.view.arrange.armed == Some(i);
+    // The track's clips as the Mute tool reaches them: the originals behind a frozen render stay muted.
+    let clips: Vec<usize> = project.clips.iter().enumerate().filter(|(_, c)| c.track == i && !c.frozen_original()).map(|(n, _)| n).collect();
     for (item, label, enabled, command, params) in [
         ("", "", true, "", Value::Null),
         ("mute", if track.muted { "Unmute" } else { "Mute" }, true, "playlist.track", on("muted", json!(!track.muted))),
+        ("muteClips", "Mute all clips", !clips.is_empty(), "playlist.muteClips", json!({"clips": clips, "muted": true})),
+        ("unmuteClips", "Unmute all clips", !clips.is_empty(), "playlist.muteClips", json!({"clips": clips, "muted": false})),
         ("solo", "Solo", true, "playlist.soloTrack", json!({"track": i})),
         ("arm", "Arm for recording", !armed, "playlist.armTrack", json!({"track": i})),
         ("lock", if track.locked { "Unlock from content" } else { "Lock to content" }, true, "playlist.track", on("locked", json!(!track.locked))),
@@ -1216,7 +1220,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                 &format!("{id}.more"),
                 more,
                 Sense::click(),
-                "Track menu: rename, colour, mute, solo, lock, freeze, height, mixer track, insert, delete, move",
+                "Track menu: rename, colour, mute, mute clips, solo, lock, freeze, height, mixer track, insert, delete, move",
             );
             app.focus.cell(ui, resp.id, slot(1));
             let ink = widgets::mix(t::TEXT_DIM(), t::TEXT(), widgets::hover(&h, &resp));
@@ -2682,6 +2686,49 @@ mod tests {
         rig.run("file.open", json!({"path": path}));
         assert_eq!(kinds(&rig).2[3], [loopcraft_project::PluginKind::Reverb]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The track menu mutes and unmutes every clip on its track in one undo step, apart from the
+    /// track's own mute, other tracks' clips and the originals a freeze keeps muted.
+    #[test]
+    fn the_track_menu_mutes_and_unmutes_all_its_clips() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        for (track, start) in [(1, 0), (1, 384), (0, 0), (1, 768), (1, 1152)] {
+            rig.run("playlist.addClip", json!({"track": track, "start": start}));
+        }
+        rig.run("playlist.muteClips", json!({"clips": [1, 2, 3], "muted": true}));
+        let muted = |rig: &crate::rig::Rig| rig.app().session.project.clips.iter().map(|c| c.muted).collect::<Vec<_>>();
+        let pick = |rig: &mut crate::rig::Rig, track: usize, item: &str| {
+            let name = rig.rect(&format!("playlist.track{track}.name")).center();
+            rig.pick(name, &format!("playlist.track{track}.menu"), item);
+        };
+        let mixed = muted(&rig);
+        let steps = rig.app().session.history().0.len();
+        pick(&mut rig, 1, "unmuteClips");
+        assert_eq!(muted(&rig), [false, false, true, false, false], "the other track's clip keeps its mute");
+        assert!(!rig.app().session.project.tracks[1].muted, "the track's own mute stays off");
+        pick(&mut rig, 1, "muteClips");
+        assert_eq!(muted(&rig), [true, true, true, true, true]);
+        assert_eq!(rig.app().session.history().0.len(), steps + 2, "one undo step each");
+        rig.run("edit.undo", json!({}));
+        rig.run("edit.undo", json!({}));
+        assert_eq!(muted(&rig), mixed);
+
+        // An empty track offers neither.
+        pick(&mut rig, 2, "unmuteClips");
+        assert_eq!(rig.app().session.history().0.len(), steps, "{}", rig.app().status);
+
+        // Frozen: the originals stay muted behind the render until Unfreeze brings them back.
+        for clip in [0, 1] {
+            std::sync::Arc::make_mut(&mut rig.h.state_mut().session.project).clips[clip].audio.frozen = 99;
+        }
+        pick(&mut rig, 1, "unmuteClips");
+        assert_eq!(muted(&rig), [false, true, true, false, false]);
+        pick(&mut rig, 1, "muteClips");
+        assert_eq!(muted(&rig), [false, true, true, true, true]);
+        pick(&mut rig, 1, "unfreeze");
+        let clips = &rig.app().session.project.clips;
+        assert!(clips[..2].iter().all(|c| !c.muted && c.audio.frozen == 0), "{}", rig.app().status);
     }
 
     /// A stack of two on the first track, a partial overlap on the second, a pair that only touch on the
