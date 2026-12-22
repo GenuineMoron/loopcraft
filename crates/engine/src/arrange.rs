@@ -256,7 +256,7 @@ pub const COMMANDS: &[Command] = &[
         "",
         "",
         "start?, end? (ticks; the time selection when omitted), numerator (1–32), denominator? (1, 2, 4, 8, 16 or 32), or name ('7/8'): the selection, from \
-         and to its nearest bar lines, is in that signature, and the one that was in force at its start comes back at its end; the changes inside it go",
+         and to its nearest bar lines, takes that signature. The preceding signature resumes at the end unless a change is already there.",
         signature_time,
     ),
     cmd("marker.remove", "Delete time marker", "", "", "marker", marker_remove),
@@ -1089,9 +1089,8 @@ fn marker_signature(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"marker": marker, "tick": tick, "bar": there.bar_of(tick) + 1, "numerator": there.beats, "denominator": there.unit}))
 }
 
-/// Puts the time range in the signature `p` names and, at its end, the one in force at its start
-/// before: the metre the range interrupts comes back after it. The changes of signature inside the
-/// range go; those after it keep their tick while that is still a bar line. From the start of the
+/// Applies the requested metre to the range and restores the preceding metre at its end.
+/// The changes of signature inside the range go; those after it keep their tick while that is still a bar line. From the start of the
 /// song it is this arrangement's opening metre: the patterns and the other arrangements keep theirs.
 fn signature_time(s: &mut Session, p: &Value) -> Result<Value> {
     // Never the signature in force: a range without one to put in would only lose its changes.
@@ -1107,8 +1106,9 @@ fn signature_time(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, to) = time_range(s, p)?;
     let bars = s.project.bars();
     let start = bars.round(from);
-    let before = *bars.at(start);
-    let (beats, unit) = crate::views::signature(p, (before.beats, before.unit))?;
+    let current = bars.at(start);
+    let (beats, unit) = crate::views::signature(p, (current.beats, current.unit))?;
+    let before = *bars.at(start.saturating_sub(1));
     if !(1..=32).contains(&beats) {
         return Err(Error::BadParam(format!("a bar has 1 to 32 beats, not {beats}")));
     }
@@ -3027,6 +3027,11 @@ mod tests {
         run(&mut s, "marker.signature", json!({"tick": 1920, "name": "1/8"}));
         assert_eq!(run(&mut s, "playlist.timeSignature", json!({"start": 1056, "end": 1968, "name": "4/4"}))["end"], 1824);
         assert_eq!(signatures(&s), [(768, "3/4".to_string()), (1056, "4/4".into()), (1824, "3/4".into()), (2112, "1/8".into())]);
+        // Replacing a change at the start restores the signature from the bar before it.
+        let mut on_change = Session::default();
+        run(&mut on_change, "marker.signature", json!({"tick": 768, "name": "3/4"}));
+        run(&mut on_change, "playlist.timeSignature", json!({"start": 768, "end": 1344, "name": "6/8"}));
+        assert_eq!(signatures(&on_change), [(768, "6/8".to_string()), (1344, "4/4".into())]);
         // Ending on a change keeps it; shorter than a bar, the selection gets one.
         let mut s = Session::default();
         run(&mut s, "marker.signature", json!({"tick": 768, "numerator": 3}));
@@ -3040,9 +3045,9 @@ mod tests {
         run(&mut near, "playlist.timeSignature", json!({"start": 768, "end": 1290, "name": "6/8"}));
         assert_eq!(signatures(&near), [(768, "6/8".to_string()), (1344, "7/8".into())]);
         assert_eq!(run(&mut s, "playlist.timeSignature", json!({"start": 1344, "end": 1350, "name": "5/4"}))["end"], 1824);
-        assert_eq!(signatures(&s), [(768, "6/8".to_string()), (1344, "5/4".into()), (1824, "7/8".into())]);
-        // The signature the song is in already adds nothing after it; a bad one changes nothing.
-        run(&mut s, "playlist.timeSignature", json!({"start": 1824, "end": 2160, "name": "7/8"}));
+        assert_eq!(signatures(&s), [(768, "6/8".to_string()), (1344, "5/4".into()), (1824, "6/8".into())]);
+        // Continuing the preceding signature adds nothing after the range; a bad one changes nothing.
+        run(&mut s, "playlist.timeSignature", json!({"start": 1824, "end": 2304, "name": "5/4"}));
         assert_eq!(signatures(&s).len(), 3);
         let kept = s.project.clone();
         for bad in [
