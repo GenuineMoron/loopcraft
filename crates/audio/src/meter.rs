@@ -6,7 +6,8 @@
 //! squares summed over blocks of 400 ms that start every 100 ms, and for the integrated figure the
 //! blocks under -70 LUFS and those more than 10 LU under the mean of the rest left out (here
 //! counted into bins of a tenth of an LU, so a running song costs no memory). True peak is the highest sample
-//! of the sound at four times the rate, read through the interpolating filter Annex 2 gives. The
+//! of the sound at four times the rate, read through the interpolating filter Annex 2 gives, and
+//! never less than the highest sample itself. The
 //! Tuner finds the period by the YIN difference function (de Cheveigné and Kawahara, "YIN, a
 //! fundamental frequency estimator for speech and music", JASA 111, 2002) on a copy thinned to
 //! about 11 kHz, a few lags a frame so that no block pays for a whole measurement.
@@ -74,7 +75,10 @@ const ANNEX_2: [[i16; TAPS]; PHASES] = [
 ];
 
 /// The true peak of one side as the Loudness Meter reads it: the last [`TAPS`] samples, read
-/// through [`ANNEX_2`]. (The Maximizer reads its input through [`TruePeak`].)
+/// through [`ANNEX_2`] between the sixth and seventh newest, and never less than the sixth newest.
+/// None of the four phases falls on a sample, so a tone near half the rate whose samples catch its
+/// crests reads lower between them than on them (a ramped 19.2 kHz tone at 48 kHz, a quarter of a
+/// dB). (The Maximizer reads its input through [`TruePeak`].)
 #[derive(Default)]
 pub(crate) struct MeterPeak {
     recent: [f32; TAPS],
@@ -89,7 +93,8 @@ impl MeterPeak {
         }
         self.at = (self.at + 1) % TAPS;
         let oldest_first = || self.recent.iter().cycle().skip(self.at);
-        ANNEX_2.iter().map(|phase| phase.iter().zip(oldest_first()).map(|(w, x)| f32::from(*w) * x).sum::<f32>().abs() / 8192.0).fold(0.0, f32::max)
+        let sample = oldest_first().nth(TAPS / 2).map_or(0.0, |x| x.abs());
+        ANNEX_2.iter().map(|phase| phase.iter().zip(oldest_first()).map(|(w, x)| f32::from(*w) * x).sum::<f32>().abs() / 8192.0).fold(sample, f32::max)
     }
 }
 

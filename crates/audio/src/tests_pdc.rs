@@ -2,6 +2,7 @@
 
 use super::tests_more::{plugin_with, rms, sine, through};
 use super::*;
+use loopcraft_dsp::gain_to_db;
 use loopcraft_project::{Channel, EffectSlot, Note, Plugin, PluginKind, STEP, Send, envelope_controller as ev, maximizer as mx, peak_controller as pk};
 
 const RATE: u32 = 44100;
@@ -200,6 +201,52 @@ fn the_loudness_meter_reads_the_crests_a_bright_tone_hides_between_its_samples()
     let sampled = peak(&tone);
     assert!(sampled < 0.96, "the samples miss the crests: {sampled}");
     assert!(read > sampled * 1.03 && read < 1.05, "{read} for samples up to {sampled}");
+}
+
+/// A full-scale cosine of `hz` at `sr`, `phase` into its cycle at the first sample.
+fn cosine(sr: f32, hz: f32, phase: f64, frames: usize) -> Vec<f32> {
+    (0..frames).map(|i| (std::f64::consts::TAU * f64::from(hz) * i as f64 / f64::from(sr) + phase).cos() as f32).collect()
+}
+
+/// The tones whose samples fall the same few ways every period, the worst case for reading what
+/// is between them: at `a / b` of the rate, `b` up to twelve, from a sixth of the rate to 20 kHz.
+fn tones_near_half_the_rate(sr: f32) -> impl Iterator<Item = (usize, usize)> {
+    let gcd = |mut a: usize, mut b: usize| {
+        while b > 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    (2..=12usize).flat_map(|b| (1..b).map(move |a| (a, b))).filter(move |&(a, b)| gcd(a, b) == 1 && a * 6 >= b && sr * a as f32 / b as f32 <= 20000.0)
+}
+
+/// The true peak the Loudness Meter reads of `input` on both sides at `sr`, in dB, with a tenth
+/// of a second of silence after it, so that its last reading has heard all of it.
+fn metered(sr: f32, input: &[f32]) -> f32 {
+    let (mut meter, key) = (meter::Loudness::new(sr), [Vec::new(), Vec::new()]);
+    let ctx = more::Ctx { key: &key, sr, tempo: 120.0, song: more::Song::default(), mix: 1.0 };
+    for block in [input, &vec![0.0; sr as usize / 10 + 64]].concat().chunks(500) {
+        meter.process(block, block, &ctx);
+    }
+    meter.readings()[3]
+}
+
+#[test]
+fn the_loudness_meter_never_reads_a_true_peak_under_the_samples() {
+    // 19.2 kHz at 48 kHz brought up over a second, its samples on its crests at full scale. No
+    // phase of Annex 2 falls on a sample, and the four between them read it a quarter of a dB low.
+    let ramped: Vec<f32> = cosine(48000.0, 19200.0, 0.0, 96000).iter().enumerate().map(|(i, s)| s * (i as f32 / 48000.0).min(1.0)).collect();
+    let (read, sampled) = (metered(48000.0, &ramped), gain_to_db(peak(&ramped)));
+    assert!(read >= sampled, "{read} dBTP for samples at {sampled} dB");
+    for sr in [44100.0, 48000.0] {
+        for (a, b) in tones_near_half_the_rate(sr) {
+            for turn in 0..12 {
+                let tone = cosine(sr, sr * a as f32 / b as f32, std::f64::consts::PI * f64::from(turn) / 12.0, 9600);
+                let (read, sampled) = (metered(sr, &tone), gain_to_db(peak(&tone)));
+                assert!(read >= sampled, "{a}/{b} of {sr} Hz, {turn}/24 of a turn in: {read} dBTP for samples at {sampled} dB");
+            }
+        }
+    }
 }
 
 #[test]
