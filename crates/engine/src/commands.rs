@@ -362,11 +362,11 @@ pub(crate) fn num(p: &Value, key: &str) -> Option<f64> {
     p.get(key).and_then(Value::as_f64)
 }
 
-/// An optional number: `None` when left out (or null); anything else that is no number is refused
-/// rather than taken as left out.
+/// An optional number: `None` when left out; anything given that is no number (null too) is
+/// refused rather than taken as left out.
 pub(crate) fn maybe_num(p: &Value, key: &str) -> Result<Option<f64>> {
     match p.get(key) {
-        None | Some(Value::Null) => Ok(None),
+        None => Ok(None),
         Some(v) => v.as_f64().map(Some).ok_or_else(|| Error::BadParam(format!("'{key}' must be a number"))),
     }
 }

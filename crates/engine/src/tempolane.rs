@@ -115,7 +115,13 @@ mod tests {
         assert!(matches!(s.execute("playlist.tempoChange", &json!({"tick": 9000})), Err(Error::BadParam(_))));
         assert!(std::sync::Arc::ptr_eq(&kept, &s.project));
         // A tick or tempo given as anything but a number is refused, not taken as left out.
-        for p in [json!({"tick": "768", "bpm": 75}), json!({"tick": 768, "bpm": "75"}), json!({"tick": [768]})] {
+        for p in [
+            json!({"tick": "768", "bpm": 75}),
+            json!({"tick": 768, "bpm": "75"}),
+            json!({"tick": [768]}),
+            json!({"tick": null, "bpm": 75}),
+            json!({"tick": 768, "bpm": null}),
+        ] {
             assert!(matches!(s.execute("playlist.tempoChange", &p), Err(Error::BadParam(_))), "{p}");
             assert!(std::sync::Arc::ptr_eq(&kept, &s.project), "{p}");
         }
