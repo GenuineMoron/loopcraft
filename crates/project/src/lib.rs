@@ -33,6 +33,8 @@ pub use settings::{ARPS, ChannelSettings, DIVISIONS, Setting, division};
 pub const PPQ: u32 = 96;
 /// One step-sequencer step (a sixteenth note).
 pub const STEP: u32 = PPQ / 4;
+/// How many colour groups notes come in ([`Note::color`]).
+pub const NOTE_COLORS: u8 = 16;
 /// The key a step-sequencer step plays (C5 in LoopCraft's octave numbering, MIDI 60).
 pub const ROOT_KEY: u8 = 60;
 /// The tempo range in BPM: what the transport takes, and what a tempo automation curve spans.
@@ -73,6 +75,10 @@ pub struct Note {
     /// to its own key over the channel's porta time. Left out of the file when off.
     #[serde(skip_serializing_if = "is_false")]
     pub porta: bool,
+    /// The note's colour group, 0 to [`NOTE_COLORS`] − 1: the piano roll tints the note by it and
+    /// selects by it, so overlapping notes can be edited apart. Left out of the file at 0.
+    #[serde(skip_serializing_if = "is_zero_u8")]
+    pub color: u8,
 }
 
 impl Default for Note {
@@ -90,6 +96,7 @@ impl Default for Note {
             muted: false,
             slide: false,
             porta: false,
+            color: 0,
         }
     }
 }
@@ -409,6 +416,10 @@ fn is_zero(n: &u32) -> bool {
 
 fn is_zero_f32(x: &f32) -> bool {
     *x == 0.0
+}
+
+fn is_zero_u8(n: &u8) -> bool {
+    *n == 0
 }
 
 fn is_false(b: &bool) -> bool {
@@ -1526,6 +1537,17 @@ mod tests {
         assert_eq!(serde_json::from_str::<Note>(&json).unwrap(), flagged);
         // A note from before the flag is a plain one.
         assert!(!serde_json::from_str::<Note>(r#"{"start": 0, "len": 24, "key": 60, "slide": true}"#).unwrap().porta);
+    }
+
+    #[test]
+    fn a_note_writes_its_color_group_only_when_it_is_not_the_first() {
+        assert!(serde_json::to_value(Note::default()).unwrap().get("color").is_none());
+        let grouped = Note { color: 3, ..Note::default() };
+        let json = serde_json::to_string(&grouped).unwrap();
+        assert!(json.contains("\"color\":3"), "{json}");
+        assert_eq!(serde_json::from_str::<Note>(&json).unwrap(), grouped);
+        // A note from before the groups is in the first.
+        assert_eq!(serde_json::from_str::<Note>(r#"{"start": 0, "len": 24, "key": 60}"#).unwrap().color, 0);
     }
 
     #[test]
