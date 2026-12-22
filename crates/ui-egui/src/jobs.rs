@@ -3,13 +3,14 @@
 //! bar, what it is at, how long it has been at it and Cancel (`jobs.<id>.cancel`); one that has
 //! ended says so, with its folder (`jobs.done.<id>.reveal` shows the file there) or why it failed,
 //! until it is dismissed (`jobs.done.<id>.dismiss`). What it warns of (the installed plugins an
-//! export left out) is above that, each warning whole and wrapped (`jobs.done.<id>.warning.<n>`).
+//! export left out) is above that, each warning whole and wrapped (`jobs.done.<id>.warning.<n>`),
+//! in a list that scrolls and is one stop for the keyboard (`jobs.done.<id>.warnings`).
 //! The jobs themselves are the session's (`jobs` in `inspect`, `job.list`): this carries them on
 //! once a frame and draws them.
 
 use std::sync::Arc;
 
-use egui::{Galley, Rect, Sense, pos2, vec2};
+use egui::{Galley, Key, KeyboardShortcut, Modifiers, Rect, Response, Sense, Ui, pos2, vec2};
 use loopcraft_engine::jobs::Finished;
 use serde_json::Value;
 
@@ -20,6 +21,8 @@ use crate::{LoopcraftApp, browser};
 const WIDTH: f32 = 400.0;
 const ROW: f32 = 50.0;
 const PAD: f32 = 8.0;
+/// Space between the strip and the edges of the workspace.
+const MARGIN: f32 = 12.0;
 /// Seconds a job that ended well stays up by itself; one that failed stays until dismissed.
 const SHOWN_SECS: f64 = 20.0;
 
@@ -56,6 +59,42 @@ fn folder(result: &Value) -> String {
 /// Space under each warning of a notice.
 const WARNING_GAP: f32 = 4.0;
 
+/// The heights of lists that want `wants` each and share `room` between them: a list that wants
+/// no more than an even share has what it wants, and the rest share what is left evenly.
+fn shares(wants: &[f32], room: f32) -> Vec<f32> {
+    let mut order: Vec<(usize, f32)> = wants.iter().copied().enumerate().collect();
+    order.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let (mut heights, mut left) = (vec![0.0; wants.len()], room.max(0.0));
+    for (k, (list, want)) in order.into_iter().enumerate() {
+        let share = want.min(left / (wants.len() - k) as f32);
+        if let Some(height) = heights.get_mut(list) {
+            *height = share;
+        }
+        left -= share;
+    }
+    heights
+}
+
+/// How far the keys pressed on the warning list `resp`, `height` tall, scroll it while it has the
+/// keyboard, as the MIDI monitor is scrolled: a line for an arrow, a page for Page Up and Page
+/// Down, to its ends for Home and End. Positive scrolls back, towards the first warning.
+fn scrolled(app: &mut LoopcraftApp, ui: &Ui, resp: &Response, height: f32) -> f32 {
+    let pages = [Key::PageUp, Key::PageDown, Key::Home, Key::End];
+    let keys = app.focus.canvas_with(ui, resp, pages.map(|key| KeyboardShortcut::new(Modifiers::NONE, key)).into());
+    let page = (height - widgets::LINE).max(widgets::LINE);
+    keys.iter()
+        .map(|(_, key)| match key {
+            Key::ArrowUp => widgets::LINE,
+            Key::ArrowDown => -widgets::LINE,
+            Key::PageUp => page,
+            Key::PageDown => -page,
+            Key::Home => 1e6,
+            Key::End => -1e6,
+            _ => 0.0,
+        })
+        .sum()
+}
+
 pub(crate) fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect) {
     app.session.poll_jobs();
     let now = app.now;
@@ -82,7 +121,8 @@ pub(crate) fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect)
         ctx.request_repaint();
     }
     // Each warning of a notice is laid out whole, wrapped to the strip (clear of a scroll bar),
-    // and the notice is as much taller as they are, up to half the workspace; more scroll.
+    // and the notice is as much taller as they are. The lists of all the notices together take at
+    // most half the workspace, and no more than leaves the whole strip in it; more scroll.
     let wrap = WIDTH - PAD * 2.0 - 10.0;
     let warnings: Vec<Vec<Arc<Galley>>> = app
         .jobs
@@ -93,10 +133,11 @@ pub(crate) fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect)
             ctx.fonts_mut(|fonts| said.into_iter().map(|w| fonts.layout(w.to_owned(), t::font(11.0), t::TEXT(), wrap)).collect())
         })
         .collect();
-    let room = (workspace.height() / 2.0).max(ROW);
-    let said = |galleys: &[Arc<Galley>]| galleys.iter().map(|g| g.size().y + WARNING_GAP).sum::<f32>().min(room);
-    let size = vec2(WIDTH, rows as f32 * ROW + warnings.iter().map(|g| said(g)).sum::<f32>() + PAD);
-    let panel = Rect::from_min_size(workspace.max - size - vec2(12.0, 12.0), size);
+    let wants: Vec<f32> = warnings.iter().map(|galleys| galleys.iter().map(|g| g.size().y + WARNING_GAP).sum()).collect();
+    let fixed = rows as f32 * ROW + PAD;
+    let heights = shares(&wants, (workspace.height() / 2.0).min(workspace.height() - MARGIN * 2.0 - fixed));
+    let size = vec2(WIDTH, fixed + heights.iter().sum::<f32>());
+    let panel = Rect::from_min_size(workspace.max - size - vec2(MARGIN, MARGIN), size);
     egui::Area::new(egui::Id::unique("jobs")).order(egui::Order::Foreground).fixed_pos(panel.min).show(ctx, |ui| {
         ui.allocate_exact_size(size, Sense::hover());
         // The panel takes the clicks that land on it.
@@ -159,7 +200,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect)
         }
 
         let mut dismissed = None;
-        for ((ended, _), galleys) in app.jobs.notices.clone().iter().zip(&warnings) {
+        for (((ended, _), galleys), &apart) in app.jobs.notices.clone().iter().zip(&warnings).zip(&heights) {
             let id = format!("jobs.done.{}", ended.id);
             // (the heading and its colour, what is told beside the buttons, the file to show)
             let (title, color, detail, file) = match &ended.result {
@@ -168,17 +209,27 @@ pub(crate) fn show(app: &mut LoopcraftApp, ctx: &egui::Context, workspace: Rect)
             };
             // The web build has no file manager to show anything in.
             let file = file.filter(|_| !cfg!(target_arch = "wasm32"));
-            let apart = said(galleys);
             let (top, text, bottom) = lines(next(apart), if file.is_some() { 204.0 } else { 64.0 }, apart);
             widgets::hit(app, ui, &id, top, Sense::hover(), if detail.is_empty() { &title } else { &detail });
             widgets::label(&p, top, &title, 12.0, color);
             if !galleys.is_empty() {
                 // Every warning whole, one under another, as the scripts console shows a long answer.
+                // The keyboard scrolls the list, and a screen reader is told all of it.
                 let area = Rect::from_min_size(top.left_bottom(), vec2(top.width(), apart));
+                let hint = "What this job warns of: the arrow keys, Page Up, Page Down, Home and End scroll it";
+                let resp = widgets::hit(app, ui, &format!("{id}.warnings"), area, Sense::focusable_noninteractive(), hint);
+                widgets::access(app, ui, resp.id, |node| {
+                    node.set_role(egui::accesskit::Role::ScrollView);
+                    node.set_value(galleys.iter().map(|g| g.text()).collect::<Vec<_>>().join("\n"));
+                });
+                let scroll = scrolled(app, ui, &resp, apart);
                 let mut list = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(format!("{id}.warnings")));
                 list.set_clip_rect(area);
                 list.spacing_mut().item_spacing.y = 0.0;
                 egui::ScrollArea::vertical().auto_shrink(false).show(&mut list, |ui| {
+                    if scroll != 0.0 {
+                        ui.scroll_with_delta(vec2(0.0, scroll));
+                    }
                     for (n, galley) in galleys.iter().enumerate() {
                         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y + WARNING_GAP), Sense::hover());
                         ui.painter().galley(rect.min, galley.clone(), t::TEXT());
@@ -220,16 +271,25 @@ mod tests {
 
     use super::WIDTH;
     use crate::rig::Rig;
+    use crate::tests_journeys::on;
     use crate::theme as t;
 
-    /// The app once an export has ended with `result`, its notice in the render strip.
-    fn ended(result: Value) -> Rig {
+    /// The app once exports have ended together with `results`, numbered from 1, their notices
+    /// in the render strip.
+    fn ended(results: Vec<Value>) -> Rig {
         let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
         let jobs = &mut rig.h.state_mut().session.jobs;
-        jobs.finished.push(Finished { id: 1, label: "Export song.wav".into(), result: Ok(result) });
-        jobs.ended += 1;
+        for (id, result) in (1..).zip(results) {
+            jobs.finished.push(Finished { id, label: format!("Export song {id}.wav"), result: Ok(result) });
+            jobs.ended += 1;
+        }
         rig.frames(3);
         rig
+    }
+
+    /// Sixty warnings, more than a notice has room for.
+    fn many() -> Vec<String> {
+        (0..60).map(|n| format!("channel \"Lead {n}\": Surge XT (VST3) is not loaded, so the channel is silent in this render")).collect()
     }
 
     /// Each text the last frame drew: what it says, where it lies and what it was clipped to.
@@ -249,7 +309,7 @@ mod tests {
             .iter()
             .map(|name| format!("channel \"{name}\": Surge XT (VST3) is not loaded, so the channel is silent in this render ({why})"))
             .collect();
-        let rig = ended(json!({"path": "/songs/song.wav", "warnings": missed}));
+        let rig = ended(vec![json!({"path": "/songs/song.wav", "warnings": missed})]);
         let drawn = drawn(&rig);
         // Each warning is drawn on its own, wrapped to the strip and nowhere cut off, so the first
         // reason and the last plugin are read as much as the rest.
@@ -262,8 +322,51 @@ mod tests {
         assert!(drawn.iter().any(|(text, ..)| text == "/songs") && rig.has("jobs.done.1.dismiss"));
 
         // However many there are, the notice stays on screen: the warnings past its room scroll.
-        let many: Vec<String> = (0..60).map(|n| format!("{} {n}", missed[0])).collect();
-        let rig = ended(json!({"path": "/songs/song.wav", "warnings": many}));
+        let rig = ended(vec![json!({"path": "/songs/song.wav", "warnings": many()})]);
         assert!(rig.rect("jobs.done.1").top() > t::TOOLBAR_H && rig.has("jobs.done.1.warning.0") && rig.has("jobs.done.1.dismiss"));
+    }
+
+    #[test]
+    fn the_keyboard_reaches_the_last_warning_of_a_long_list() {
+        let mut rig = ended(vec![json!({"path": "/songs/song.wav", "warnings": many()})]);
+        let (list, first, last) = ("jobs.done.1.warnings", "jobs.done.1.warning.0", "jobs.done.1.warning.59");
+        let seen = |rig: &Rig, id: &str| rig.rect(list).contains(rig.rect(id).center());
+        // From Dismiss, Shift+Tab goes back through the notice to its warnings.
+        rig.h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("jobs.done.1.dismiss")));
+        rig.frames(2);
+        let mut went = Vec::new();
+        while on(&rig) != list {
+            went.push(on(&rig));
+            rig.send("ui.key", json!({"key": "Tab", "shift": true}));
+            assert!(went.len() < 6, "Shift+Tab never reaches the warnings: {went:?}");
+        }
+        assert!(seen(&rig, first) && !seen(&rig, last));
+        // End scrolls to the last warning, Home back to the first, the arrows and Page keys between.
+        rig.key("End");
+        assert!(seen(&rig, last) && !seen(&rig, first), "End does not bring the last warning into sight");
+        rig.key("Home");
+        assert!(seen(&rig, first) && !seen(&rig, last));
+        rig.key("PageDown");
+        rig.key("ArrowDown");
+        assert!(!seen(&rig, first));
+        rig.key("ArrowUp");
+        rig.key("PageUp");
+        assert!(seen(&rig, first));
+        // Tab goes on to the notice's buttons.
+        rig.key("Tab");
+        assert_eq!(on(&rig), "jobs.done.1.reveal");
+    }
+
+    #[test]
+    fn long_notices_that_end_together_share_the_workspace() {
+        let notice = || json!({"path": "/songs/song.wav", "warnings": many()});
+        let rig = ended(vec![notice(), notice()]);
+        let bottom = rig.h.ctx.content_rect().bottom();
+        // Every notice's heading and Dismiss are in the workspace, and each shows its warnings.
+        for id in [1, 2] {
+            let (heading, dismiss) = (rig.rect(&format!("jobs.done.{id}")), rig.rect(&format!("jobs.done.{id}.dismiss")));
+            assert!(heading.top() >= t::TOOLBAR_H && dismiss.bottom() <= bottom, "notice {id}: heading {heading:?}, Dismiss {dismiss:?}");
+            assert!(rig.rect(&format!("jobs.done.{id}.warning.0")).height() > 0.0);
+        }
     }
 }

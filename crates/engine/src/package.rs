@@ -1094,6 +1094,36 @@ mod tests {
     }
 
     #[test]
+    fn an_instrument_whose_notes_lie_outside_the_export_is_not_blamed() {
+        let dir = temp("outside");
+        // An installed instrument that does not load plays half a bar at the start of bars 1 and
+        // 4 of the song. What is exported is the loop over bar `at` (counting from 1) alone.
+        let warnings = |at: u32| {
+            let mut s = Session::default();
+            let bar = s.project.bar_ticks();
+            let project = s.edit();
+            let ch = project.add_channel(Channel { name: "Pad".into(), plugin: installed("Surge XT", 901, true), ..Channel::default() }).unwrap();
+            let id = project.channels[ch].id;
+            project.patterns[0].notes.insert(id, vec![loopcraft_project::Note { key: 60, start: 0, len: bar / 2, ..Default::default() }]);
+            for start in [0, bar * 3] {
+                run(&mut s, "playlist.addClip", json!({"pattern": 0, "track": 0, "start": start, "len": bar}));
+            }
+            run(&mut s, "transport.loop", json!({"start": bar * (at - 1), "end": bar * at}));
+            let out = export(&mut s, "file.export", &dir.join(format!("bar{at}.wav")), &[json!({"mode": "loop", "sample_rate": 8000, "tail_mode": "cut"})]);
+            out["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        // Bars 2 and 3 lie between the notes: the instrument would have played nothing there.
+        assert_eq!(warnings(2), Vec::<String>::new());
+        assert_eq!(warnings(3), Vec::<String>::new());
+        // Bars 1 and 4 have them.
+        for at in [1, 4] {
+            let heard = warnings(at);
+            assert!(heard.len() == 1 && heard[0].contains("Pad") && heard[0].contains("Surge XT"), "bar {at}: {heard:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn an_effect_is_blamed_as_automation_switches_it_in_the_export() {
         let (mut s, dir) = demo();
         let bar = s.project.bar_ticks();
