@@ -533,12 +533,24 @@ impl Scale {
     pub fn units(&self, level: f32) -> f32 {
         // (A level that is no number is the bottom of the range, not a number that is none either.)
         let v = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
-        if self.fader { (v / 0.8).powi(2) } else { self.min + v * (self.max - self.min) }
+        if self.fader {
+            (v / 0.8).powi(2)
+        } else if v == 1.0 {
+            self.max
+        } else {
+            self.min + v * (self.max - self.min)
+        }
     }
 
     /// The curve level that stands for `units`.
     pub fn level(&self, units: f32) -> f32 {
-        let level = if self.fader { units.max(0.0).sqrt() * 0.8 } else { (units - self.min) / (self.max - self.min).max(1e-9) };
+        let level = if self.fader {
+            units.max(0.0).sqrt() * 0.8
+        } else if self.min == self.max || !units.is_finite() {
+            0.0
+        } else {
+            ((units - self.min) / (self.max - self.min)).clamp(0.0, 1.0)
+        };
         if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 }
     }
 }
@@ -705,9 +717,22 @@ impl Project {
             let Some(clip) = self.automation.get(i) else { continue };
             let Some(scale) = self.automation_scale(&clip.target) else { continue };
             let Some(clip) = self.automation.get_mut(i) else { continue };
-            for point in &mut clip.points {
-                if let Some(moved) = follow(scale.units(point.value)) {
-                    point.value = scale.level(moved);
+            let range = clip.output_range();
+            let moved_level = |level| follow(scale.units(level)).map_or(level, |row| scale.level(row));
+            if range.min == range.max {
+                clip.min = moved_level(range.min);
+                clip.max = clip.min;
+                continue;
+            }
+            // A channel can move outside the clip's range. Widen it just enough for the
+            // new point levels, keeping the direction of an inverted clip.
+            let levels = clip.points.iter().map(|point| moved_level(range.units(point.value))).collect::<Vec<_>>();
+            let (lo, hi) = levels.iter().fold((range.min.min(range.max), range.min.max(range.max)), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+            (clip.min, clip.max) = if range.min < range.max { (lo, hi) } else { (hi, lo) };
+            let updated = clip.output_range();
+            for (point, moved) in clip.points.iter_mut().zip(levels) {
+                if updated.units(point.value) != moved {
+                    point.value = updated.level(moved);
                 }
             }
         }
