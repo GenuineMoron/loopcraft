@@ -2390,7 +2390,7 @@ mod tests {
         assert!(rig.app().focus.values.is_empty());
         let listed = rig.send("ui.widgets", json!({}));
         let value = |id: &str| listed.as_array().unwrap().iter().find(|w| w["id"] == id).and_then(|w| w["value"].as_str()).map(str::to_string);
-        assert_eq!(value("transport.position").as_deref(), Some("Position: 1:01:00"));
+        assert_eq!(value("transport.position").as_deref(), Some("Position in bars: 1:01:00"));
         assert_eq!(value("performance.voices").as_deref(), Some("Voices: 0"));
         assert_eq!(value("mixer.1.volume").as_deref(), Some("-6.0 dB"));
         assert_eq!(value("transport.play"), None, "a button has no value");

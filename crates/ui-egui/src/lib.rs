@@ -2562,8 +2562,7 @@ impl LoopcraftApp {
         } else if !self.hint_shown.is_empty() {
             (self.hint_shown.clone(), t::TEXT())
         } else {
-            let secs = self.session.secs_at(self.transport.tick);
-            (format!("{}:{:02}:{:02}", (secs / 60.0) as u32, (secs % 60.0) as u32, (secs.fract() * 100.0) as u32), t::TEXT_DIM())
+            (clock_time(self.session.secs_at(self.transport.tick)), t::TEXT_DIM())
         };
         widgets::label(p, inner, &text, 12.5, color);
     }
@@ -2809,15 +2808,37 @@ impl LoopcraftApp {
         }
         if row.group(&p, "position") {
             // A place in the song goes by the signature in force there; one in a pattern by the project's own.
-            let (tick, bars) = (self.transport.tick.max(0.0) as u32, project.bars());
-            let metre = if self.session.song_mode { *bars.at(tick) } else { bars.base };
-            let time = format!("{}:{:02}:{:02}", metre.bar_of(tick) + 1, metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
+            // Real time (a click switches) counts as the hint bar does: through the tempo automation in a
+            // song, from the pattern's start in a pattern.
+            let in_time = prefs::position_in_time();
+            let (time, caption, mode, hint) = if in_time {
+                let time = clock_time(self.session.secs_at(self.transport.tick.max(0.0)));
+                (time, "M:S:CS", "time", "Position: the playhead in minutes, seconds and centiseconds; click for bars, right-click to choose")
+            } else {
+                let (tick, bars) = (self.transport.tick.max(0.0) as u32, project.bars());
+                let metre = if self.session.song_mode { *bars.at(tick) } else { bars.base };
+                let time = format!("{}:{:02}:{:02}", metre.bar_of(tick) + 1, metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
+                (time, "B:S:T", "bars", "Position: the playhead as bar, step and tick; click for real time, right-click to choose")
+            };
             let clock = row.slot(128.0, 0.0).shrink2(vec2(0.0, 1.0));
-            widgets::readout(self, ui, "transport.position", clock, "Position", &time, "Position: where the playhead is, as bar, step and tick");
+            let resp = widgets::hit(self, ui, "transport.position", clock, Sense::click(), hint);
+            widgets::access(self, ui, resp.id, |node| node.set_value(format!("Position in {mode}: {time}")));
+            let mut picked = resp.clicked().then_some(!in_time);
+            resp.context_menu(|ui| {
+                for (on, label) in [(false, "Bars:Steps:Ticks"), (true, "Minutes:Seconds:Centiseconds")] {
+                    let row = widgets::MenuRow::new(label).mark(widgets::Mark::Radio(on == in_time));
+                    if widgets::menu_entry(self, ui, "transport.position.menu", &widgets::menu_id(label), label, row, true) {
+                        picked = Some(on);
+                    }
+                }
+            });
+            if let Some(on) = picked.filter(|&on| on != in_time) {
+                self.exec("options.set", json!({"position_in_time": on}));
+            }
             widgets::sunken(&p, clock, 5.0, t::INSET_DARK());
             let digits = t::ACCENT();
             p.with_clip_rect(clock).text(clock.right_center() + vec2(-9.0, 3.0), Align2::RIGHT_CENTER, &time, t::font(28.0), digits);
-            p.text(clock.right_top() + vec2(-9.0, 2.0), Align2::RIGHT_TOP, "B:S:T", t::font(8.0), t::TEXT_DIM());
+            p.text(clock.right_top() + vec2(-9.0, 2.0), Align2::RIGHT_TOP, caption, t::font(8.0), t::TEXT_DIM());
         }
         if row.group(&p, "monitor") {
             let graph = !row.away.contains(&"monitor.graph");
@@ -3729,6 +3750,13 @@ pub(crate) fn follow(scroll: &mut f32, tick: f32, page: f32, bar: u32, smooth: b
         let bar_start = (tick / bar as f32).floor() * bar as f32;
         *scroll = if tick - bar_start < page { bar_start } else { tick };
     }
+}
+
+/// `secs` as the hint bar and the song position show real time: minutes:seconds:centiseconds,
+/// `0:04:00`. A whole centisecond that float arithmetic leaves a hair short of stays whole.
+pub(crate) fn clock_time(secs: f64) -> String {
+    let cs = (secs.max(0.0) * 100.0 + 1e-6) as u64;
+    format!("{}:{:02}:{:02}", cs / 6000, cs / 100 % 60, cs % 100)
 }
 
 /// The semitone above C5 that a key of the typing keyboard plays: `key` is the name the layout

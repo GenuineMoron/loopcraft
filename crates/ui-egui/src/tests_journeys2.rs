@@ -390,8 +390,8 @@ fn journey_11_a_song_out_as_midi_and_in_again() {
 
 /// What the transport's position display reads: `bar:step:tick`.
 pub(super) fn position(rig: &Rig) -> String {
-    let shown = rig.h.get_by(|node| node.value().is_some_and(|value| value.starts_with("Position: "))).value().unwrap_or_default();
-    shown.trim_start_matches("Position: ").to_string()
+    let shown = rig.h.get_by(|node| node.value().is_some_and(|value| value.starts_with("Position in bars: "))).value().unwrap_or_default();
+    shown.trim_start_matches("Position in bars: ").to_string()
 }
 
 /// The pitch of the metronome's click that falls `at` seconds into `sound`, if there is one.
