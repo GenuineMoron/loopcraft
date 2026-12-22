@@ -364,6 +364,39 @@ fn a_trimmed_automation_clip_slips_its_curve_within_the_curve() {
     // No further than the curve's end, nor before its start.
     assert_eq!(slip(&mut rig, -4.0 * beat)[0], (0, 192, 192));
     assert_eq!(slip(&mut rig, 4.0 * beat), [(0, 192, 0), (768, 192, 0)]);
+    // A project file can call an automation clip reversed: it plays, and slides, as any other.
+    std::sync::Arc::make_mut(&mut rig.h.state_mut().session.project).clips[0].audio.reversed = true;
+    assert!(slip(&mut rig, -beat)[0].2.abs_diff(96) <= 1);
+}
+
+#[test]
+fn a_reversed_clip_slides_its_sample_the_way_the_pointer_goes() {
+    let mut session = Session::default();
+    session.view.browser = false;
+    // Ten seconds, 2080 ticks at 130 BPM, of which the clip plays the first 768 backwards.
+    session.add_sample("take.wav", loopcraft_dsp::AudioBuffer { sample_rate: 8000, channels: vec![vec![0.4; 80_000]] });
+    let channel = session.execute("channel.add", &json!({"kind": "sampler", "sample": "take.wav"})).unwrap()["channel"].clone();
+    session.execute("playlist.addClip", &json!({"audio": channel, "start": 384, "len": 768})).unwrap();
+    session.execute("playlist.clipProps", &json!({"clip": 0, "reversed": true})).unwrap();
+    let mut rig = crate::rig::Rig::with(session, 0.1);
+    let beat = rig.app().playlist.px_per_tick() * 96.0;
+    // (Below the handles, which sit in the upper half of the clip.)
+    let from = rig.rect("playlist.clip.0").center() + vec2(30.0, 8.0);
+    let mut slip = |by: f32| {
+        rig.send("ui.drag", json!({"from": [from.x, from.y], "to": [from.x + by, from.y], "ctrl": true, "alt": true}));
+        let clip = &rig.app().session.project.clips[0];
+        assert_eq!((clip.start, clip.len), (384, 768), "the clip stays put");
+        clip.offset
+    };
+    // Two beats right, what it started with plays two beats later, after more of the sample's end.
+    assert!(slip(2.0 * beat).abs_diff(192) <= 1);
+    assert!(slip(-beat).abs_diff(96) <= 2);
+    assert_eq!(slip(-400.0), 0, "it ends with the sample's start");
+    assert_eq!(slip(1000.0), 2080 - 768, "it starts with the sample's end");
+    rig.run("edit.undo", json!({}));
+    assert_eq!(rig.app().session.project.clips[0].offset, 0, "one undo restores the entire drag");
+    rig.run("edit.redo", json!({}));
+    assert_eq!(rig.app().session.project.clips[0].offset, 2080 - 768);
 }
 
 #[test]

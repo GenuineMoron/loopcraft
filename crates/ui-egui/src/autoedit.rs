@@ -1,6 +1,6 @@
 //! The automation editor: one automation clip's curve at full size, with a pencil and a line
 //! tool, a selection that moves as one, and a key for every edit; and the automation clip
-//! properties, which hold the clip's LFO.
+//! properties, which hold the clip's output range and LFO.
 //!
 //! What both show is `Session::view.automation` (so `inspect` shows it too), and every edit is an
 //! `automation.*` command. The curve is the track line of a framework clip lane over
@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use craft::behavior::{EditEvents, SelectionChange};
+use craft::behavior::{ColumnWidth, EditEvents, SelectionChange};
 use craft::time::Tick;
 use craft::timeline::ui::{ClipLane, ContextTarget, Overlay, PressView, RulerLook, TimelineRuler, TimelineTool, TimelineView, ValueTool};
 use craft::timeline::{ClipId, FollowMode, TimeDivisions, TimeView, TrackId, ValueLineInfo};
@@ -22,8 +22,8 @@ use craft::ui::contract::{
 };
 use craft::ui::dialog::ButtonPlace;
 use craft::ui::display::{Elide, Shade, Text};
-use craft::ui::layout::RowAlign;
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout::{CellAlign, RowAlign};
+use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::commands::{CommandState, EditCommands};
@@ -54,6 +54,9 @@ const CURVE_DRAG: &str = "autoedit";
 const LFO_DRAG: &str = "lfo";
 /// The width of the editor's body, in points, where the window has the room.
 const EDITOR_WIDTH: u16 = 940;
+/// Room for the three LFO controls and the two output dials, with the target's readouts.
+const PROPERTIES_WIDTH: u16 = 640;
+static DIALS: [ColumnWidth; 5] = [ColumnWidth::fill(1.0); 5];
 /// The editor's 312-point range below the music ruler and lane header, with both margins.
 const WELL_HEIGHT: f32 = 366.0;
 /// The height of the clip properties' preview well, in points.
@@ -343,10 +346,7 @@ fn editor(app: &mut LoopcraftApp, ui: &mut Ui, cx: &mut BodyCx<'_>, project: &Pr
                 }
             });
         });
-        let lfo = ToggleButton::new("LFO…", Bind::given(auto.lfo.on))
-            .automation_key("autoedit.lfo")
-            .tooltip("The clip's properties: an LFO on top of the drawn curve")
-            .show(ui);
+        let lfo = ToggleButton::new("LFO…", Bind::given(auto.lfo.on)).automation_key("autoedit.lfo").tooltip("The clip's output range and LFO").show(ui);
         if lfo.clicks > 0 {
             app.exec("automation.props", of(clip, json!({})));
         }
@@ -376,20 +376,23 @@ fn knob_hz(at: f32) -> f32 {
 /// One of the LFO's dials, under its name and over its value: the edits of a turn from `at` (0 to 1), which a
 /// double click sets back to `default`.
 fn dial(ui: &mut Ui, key: &str, name: &str, at: f32, default: f32, shown: &str, tip: &str) -> EditEvents<f64> {
-    let cell = Stack::new().show(ui, |ui, _| {
-        let _ = Text::new(name.to_owned()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-        let turned = AngleDial::new(Bind::given(f64::from(at)).reset(f64::from(default)))
+    dial_cell(ui, key, name, shown, tip, || {
+        AngleDial::new(Bind::given(f64::from(at)).reset(f64::from(default)))
             .label(name.to_owned())
             .range(0.0..=1.0)
             .step(0.001)
             .drag(DialDrag::Relative)
             .sweep(135.0)
             .fill(DialFill::FromStart)
-            .value_text(shown.to_owned())
-            .automation_key(key.to_owned())
-            .tooltip(tip.to_owned())
-            .show(ui);
-        let _ = Text::new(shown.to_owned()).role(TypeRole::Caption).show(ui);
+    })
+}
+
+/// Keep the whole readout on the dial even if the target's units overflow the caption.
+fn dial_cell(ui: &mut Ui, key: &str, name: &str, shown: &str, tip: &str, dial: impl Fn() -> AngleDial<'static>) -> EditEvents<f64> {
+    let cell = Stack::new().show(ui, |ui, _| {
+        let _ = Text::new(name.to_owned()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        let turned = dial().value_text(shown.to_owned()).automation_key(key.to_owned()).tooltip(tip.to_owned()).show(ui);
+        let _ = Text::new(shown.to_owned()).role(TypeRole::Caption).elide(Elide::End).show(ui);
         turned.events
     });
     cell.inner.unwrap_or_else(EditEvents::new)
@@ -399,7 +402,7 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usiz
     let lfo = auto.lfo;
     let set = |app: &mut LoopcraftApp, params: Value| app.exec("automation.lfo", of(clip, params));
 
-    // What the song hears, over the drawn curve: the whole clip at a glance.
+    // The LFO over the drawn curve, before the output range.
     let line = autocurve::line(project, clip, "autoprops.preview", Tick::ZERO);
     let length = auto.end().max(project.bar_ticks());
     // In a recessed well across the window, as the editor's own well.
@@ -418,7 +421,7 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usiz
                         .tool(None)
                         .lines(&no_clip_line, Some(line.info()))
                         .label("Automation curve")
-                        .tooltip("What the song hears: the drawn curve, with the LFO over it while it is on")
+                        .tooltip("The drawn curve with the LFO applied, before the output range")
                         .sizing(Sizing::Fill)
                         .show(ui)
                 })
@@ -460,8 +463,8 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usiz
         }
     });
 
-    // Rate, depth and phase: three captioned cells across the window.
-    let _ = Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+    // Equal cells keep the output dials still as the readouts change.
+    let _ = Grid::new(&DIALS).sizing(Sizing::RoleWidthAtMost(LeastWidth::Points(PROPERTIES_WIDTH))).cells(CellAlign::Top).show(ui, |ui, _| {
         if lfo.sync {
             let beats: Vec<Entry<usize>> = LFO_BEATS.iter().enumerate().map(|(n, beats)| Entry::new(n, beats_label(*beats)).key(n.to_string())).collect();
             let current = LFO_BEATS.iter().position(|beats| *beats == lfo.beats).unwrap_or_default();
@@ -485,6 +488,29 @@ fn properties(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip: usiz
         let turned = dial(ui, "autoprops.lfo.phase", "Phase", lfo.phase, 0.0, &format!("{:.0}°", lfo.phase * 360.0), "Where in its cycle the LFO starts");
         for (phase, drag) in gesture::steps(&turned, LFO_DRAG) {
             set(app, autocurve::merged(json!({"phase": phase}), &drag));
+        }
+
+        // The accessible numeric travel is percent. The engine takes normalized levels and
+        // allows either end to cross the other to invert the output.
+        for (id, name, value, default, hint) in
+            [("min", "Min", auto.min, 0.0, "Min: output at the bottom of the curve"), ("max", "Max", auto.max, 100.0, "Max: output at the top of the curve")]
+        {
+            let key = format!("autoprops.{id}");
+            let shown = readout(project, &auto.target, value);
+            let turned = dial_cell(ui, &key, name, &shown, hint, || {
+                AngleDial::new(Bind::given(f64::from(value * 100.0)).reset(default))
+                    .label(name.to_owned())
+                    .range(0.0..=100.0)
+                    .step(0.1)
+                    .key_step(1.0)
+                    .shift_fine_arrows(true)
+                    .drag(DialDrag::Relative)
+                    .sweep(135.0)
+                    .fill(DialFill::FromStart)
+            });
+            for (at, drag) in gesture::steps(&turned, &key) {
+                app.exec("automation.range", of(clip, autocurve::merged(json!({(id): at / 100.0}), &drag)));
+            }
         }
     });
 }
@@ -817,6 +843,13 @@ mod tests {
         // The LFO key opens the clip's properties, where the LFO is set.
         rig.click("autoedit.lfo");
         assert_eq!(rig.state().props, Some(0));
+        let points = rig.clip().points.clone();
+        let min = rig.rect("autoprops.min").center();
+        rig.drag(min, min - vec2(0.0, 40.0));
+        let max = rig.rect("autoprops.max").center();
+        rig.drag(max, max + vec2(0.0, 40.0));
+        assert!(rig.clip().min > 0.0 && rig.clip().max < 1.0);
+        assert_eq!(rig.clip().points, points);
         for key in ["on", "sync", "multiply"] {
             rig.click(&format!("autoprops.lfo.{key}"));
         }
@@ -836,6 +869,24 @@ mod tests {
             rig.run(command, json!({"open": false}));
         }
         assert!(!rig.has("autoedit.curve") && rig.keys("autoedit.").is_empty() && rig.keys("autoprops.").is_empty());
+    }
+
+    #[test]
+    fn output_knobs_expose_the_fader_readout_and_numeric_travel() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut rig = Rig::with(Session::default(), 0.25);
+        rig.run("automation.add", json!({"target": {"type": "insert-volume", "insert": 1}}));
+        rig.run("automation.props", json!({"automation": 0}));
+        for (min, max) in [(0.4, 0.8), (0.8, 0.4)] {
+            rig.run("automation.range", json!({"automation": 0, "min": min, "max": max}));
+            for (name, level) in [("Min", min), ("Max", max)] {
+                let knob = rig.h.get_by_role_and_label(Role::Slider, name);
+                assert_eq!(knob.value().as_deref(), Some(if level == 0.4 { "-12.0 dB" } else { "+0.0 dB" }));
+                assert_eq!(knob.accesskit_node().numeric_value(), Some(level * 100.0));
+            }
+        }
     }
 
     #[test]

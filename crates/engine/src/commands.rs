@@ -9,7 +9,7 @@ use loopcraft_project::{
 use serde_json::{Value, json};
 
 use crate::package::{EXPORT_PARAMS, Format, Split, export};
-use crate::steps::{MANY, each};
+use crate::steps::{MANY, each, is_step};
 use crate::{Error, PROJECT_EXTENSION, Result, Session, View, midiio, prefs, templates};
 
 #[derive(Clone, Copy)]
@@ -371,6 +371,15 @@ pub(crate) fn num(p: &Value, key: &str) -> Option<f64> {
     p.get(key).and_then(Value::as_f64)
 }
 
+/// An optional number: `None` when left out; anything given that is no number (null too) is
+/// refused rather than taken as left out.
+pub(crate) fn maybe_num(p: &Value, key: &str) -> Result<Option<f64>> {
+    match p.get(key) {
+        None => Ok(None),
+        Some(v) => v.as_f64().map(Some).ok_or_else(|| Error::BadParam(format!("'{key}' must be a number"))),
+    }
+}
+
 pub(crate) fn need(p: &Value, key: &str) -> Result<f64> {
     num(p, key).ok_or_else(|| Error::BadParam(format!("'{key}' (number) is required")))
 }
@@ -431,7 +440,12 @@ pub(crate) fn delta(p: &Value, key: &str) -> i64 {
 }
 
 pub(crate) fn tick(p: &Value, key: &str) -> Option<u32> {
-    num(p, key).map(|v| v.clamp(0.0, f64::from(MAX_TICK)) as u32)
+    maybe_tick(p, key).ok().flatten()
+}
+
+/// [`tick`], refusing a value given as anything but a number ([`maybe_num`]).
+pub(crate) fn maybe_tick(p: &Value, key: &str) -> Result<Option<u32>> {
+    Ok(maybe_num(p, key)?.map(|v| v.clamp(0.0, f64::from(MAX_TICK)) as u32))
 }
 
 pub(crate) fn color(p: &Value) -> Result<Option<Rgb>> {
@@ -619,15 +633,19 @@ fn transport_tempo(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn transport_mode(s: &mut Session, p: &Value) -> Result<Value> {
-    s.song_mode = match text(p, "mode") {
+    let song = match text(p, "mode") {
         Some("song") => true,
         Some("pattern") => false,
         None => !s.song_mode,
         Some(m) => return Err(Error::BadParam(format!("mode '{m}' is not song or pattern"))),
     };
-    // The playhead, and the start it remembers, mean something else in the other mode.
-    s.live.start = 0.0;
-    s.with_renderer(|r| r.seek(0.0));
+    if song != s.song_mode {
+        s.song_mode = song;
+        // The playhead, and the start it remembers, mean something else in the other mode.
+        s.live.start = 0.0;
+        s.with_renderer(|r| r.seek(0.0));
+        s.live.automation.end();
+    }
     Ok(json!({"mode": if s.song_mode { "song" } else { "pattern" }}))
 }
 
@@ -804,16 +822,23 @@ fn channel_select(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn channel_step(s: &mut Session, p: &Value) -> Result<Value> {
-    let step = need(p, "step")?.clamp(0.0, 4096.0) as u32;
+    let step = need(p, "step")?;
+    // A step outside the rack names no cell, rather than the nearest one (as `step.set`).
+    if !(0.0..=4096.0).contains(&step) || step.fract() != 0.0 {
+        return Err(Error::BadParam(format!("'step' must be a whole number from 0 to 4096, not {step}")));
+    }
+    let step = step as u32;
     let want = flag(p, "on")?;
     let notes = notes_mut(s, p)?;
-    // The step is whatever note starts inside its cell, however late or at whatever pitch.
-    let was_on = notes.iter().any(|n| n.start / STEP == step);
+    // The step is whatever step-long note starts inside its cell, however late or at whatever
+    // pitch; longer piano-roll notes that start there are kept, as the row tools keep them.
+    let in_cell = |n: &Note| is_step(n) && n.start / STEP == step;
+    let was_on = notes.iter().any(in_cell);
     let on = want.unwrap_or(!was_on);
     if on && !was_on {
         notes.push(Note { start: step * STEP, key: ROOT_KEY, ..Note::default() });
     } else if !on {
-        notes.retain(|n| n.start / STEP != step);
+        notes.retain(|n| !in_cell(n));
     }
     Ok(json!({"on": on}))
 }
@@ -1840,5 +1865,20 @@ mod tests {
         s.execute("playlist.setClip", &json!({"clips": [0, 1], "dlen": -960, "least": 96})).unwrap();
         let shorter = lens(&s);
         assert!(shorter[0] == 96 && shorter[1] == 48, "a shortening stops at a cell, or at a clip already shorter: {shorter:?}");
+    }
+
+    #[test]
+    fn channel_step_refuses_a_step_outside_the_rack() {
+        let mut s = Session::default();
+        s.execute("channel.step", &json!({"channel": 0, "step": 0})).unwrap();
+        let before = s.project.clone();
+        for step in [json!(-1), json!(2.7), json!(4097), json!(99999)] {
+            for p in [json!({"channel": 0, "step": step, "on": true}), json!({"channel": 0, "step": step})] {
+                let err = s.execute("channel.step", &p).unwrap_err().to_string();
+                assert!(err.contains("whole number from 0 to 4096"), "{p}: {err}");
+            }
+        }
+        assert_eq!(*before, *s.project, "a refused step changes nothing");
+        assert_eq!(s.execute("channel.step", &json!({"channel": 0, "step": 4096, "on": true})).unwrap(), json!({"on": true}));
     }
 }

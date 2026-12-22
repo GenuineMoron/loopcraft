@@ -577,11 +577,13 @@ fn clip_edits(app: &mut LoopcraftApp, edits: &EditEvents<ClipEdit>, stretch_min:
                 };
                 (command, (d, 0))
             }
-            // The lane has already stopped the slip where the sample ends: the delta moves what the clip plays.
             ClipEdit::Slip { clip, delta } => {
                 let i = clip.0 as usize;
-                let Some(c) = app.session.project.clips.get(i).cloned() else { continue };
-                let d = at(delta);
+                let Some(c) = app.session.project.clips.get(i) else { continue };
+                // The lane clamps the source delta against the waveform as shown. For reversed
+                // audio, its visible lead shrinks as the stored sample offset grows.
+                let reversed = c.audio.reversed && matches!(c.source, ClipSource::Audio { .. });
+                let d = at(if reversed { -delta } else { delta });
                 let by = d - done_t;
                 if by == 0 {
                     continue;
@@ -781,9 +783,9 @@ pub(super) fn menu(app: &mut LoopcraftApp, ui: &mut Ui, project: &Project, clip:
     if item(ui, "split", "Split selected at the playhead", true) {
         action = Some(("playlist.split", json!({"clips": group, "tick": playhead, "inSight": true})));
     }
-    // A pattern clip gets a pattern of its own, an audio clip a sampler channel of its own; a
-    // frozen track's audio stands for clips and is not made unique.
-    if matches!(c.source, ClipSource::Pattern { .. } | ClipSource::Audio { .. }) && item(ui, "unique", "Make unique", c.audio.frozen == 0) {
+    // Copy the pattern, sampler channel or automation curve for this placement alone.
+    // A frozen track's audio stands for clips and cannot be made unique.
+    if item(ui, "unique", "Make unique", c.audio.frozen == 0) {
         action = Some(("playlist.makeUnique", json!({"clip": clip})));
     }
     if item(ui, "group", "Group", group.len() > 1) {

@@ -1747,6 +1747,27 @@ mod tests {
     }
 
     #[test]
+    fn the_clip_menu_makes_only_the_chosen_automation_clip_unique() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        let curve = json!({"target": {"type": "insert-volume", "insert": 1}, "place": true, "points": [[0, 0.0], [384, 1.0]]});
+        session.execute("automation.add", &curve).unwrap();
+        let track = session.project.clips[0].track;
+        session.execute("playlist.addClip", &json!({"automation": 0, "track": track, "start": 768, "len": 384})).unwrap();
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let before = rig.app().session.project.clone();
+        rig.click("playlist.clip.1.menu");
+        rig.click("playlist.menu.unique");
+        let after = &rig.app().session.project;
+        assert_eq!(after.clips[0], before.clips[0]);
+        assert_ne!(after.clips[1].source, before.clips[1].source);
+        let ClipSource::Automation { index } = after.clips[1].source else { panic!("the copy must still play a curve") };
+        assert_eq!(after.automation[index].points, before.automation[0].points);
+        rig.run("edit.undo", json!({}));
+        assert_eq!(rig.app().session.project, before);
+    }
+
+    #[test]
     fn the_clip_menu_remembers_the_off_grid_slice_and_quantizes_on_the_zoomed_grid() {
         let mut session = Session::default();
         session.view.browser = false;
