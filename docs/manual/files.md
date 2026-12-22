@@ -231,7 +231,7 @@ notes that start inside it, once, where it lies; muted clips and muted tracks gi
 | Drum Synth, Drum Machine and Drum Pads channels | MIDI channel 10, each drum on its General MIDI percussion key |
 | Notes | Notes, with velocity and length |
 | Tempo, and a tempo automation clip | The tempo map: the curve is read every 12 ticks where it bends, and changes under 0.05 BPM are left out |
-| Time signature | The project's own. Exporting the song, every signature change as well, each as a Time Signature event on its bar line |
+| Time signature | Exporting a pattern, the project's own. Exporting the song, the one it opens in (the arrangement's own opening signature where it has one, else the project's), then every signature change, each as a Time Signature event on its bar line |
 | Playlist markers | Markers (the song only). A signature change is written as a Time Signature event, not as a marker |
 | Muted notes, slide notes | Never written, and counted |
 | A note's own pan and fine pitch | Dropped, and counted: in a MIDI file pan is a setting of the whole channel |
