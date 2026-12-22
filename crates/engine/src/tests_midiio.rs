@@ -829,6 +829,13 @@ fn controllers_follow_their_midi_channel_across_tracks_and_merged_channels_keep_
     let both: Vec<_> = p.channels.iter().map(|c| (Target::ChannelVolume { channel: c.id }, vec![(0, 1.0), (192, 0.0)])).collect();
     assert_eq!((p.channels.len(), curves), (2, both));
     assert_eq!(out["dropped"], json!({"controller changes of a MIDI channel no notes are brought in for": 1}));
+    // With only the later note selected, the mixing track sets the starting volume before that note.
+    let mut later = shared.clone();
+    later.tracks[1].notes[0].start = 240;
+    let mut s = Session::default();
+    run(&mut s, "file.importMidi", json!({"path": saved(&dir, "later.mid", &later), "mode": "newProject", "split": "byTrack", "parts": [1]}));
+    assert_eq!((s.project.channels[0].name.as_str(), s.project.channels[0].volume), ("Bass", 0.0));
+    assert!(s.project.automation.is_empty());
     // The same with the volume on one of the two tracks that play the channel: it sets the
     // channel, so the other track, which sets nothing of its own, follows it too.
     let mut on_keys = shared.clone();
@@ -1264,7 +1271,7 @@ fn only_the_parts_chosen_come_into_a_project() {
         ppq: 96,
         tracks: vec![
             track("Bass", 36, 0, Vec::new()),
-            track("Pad", 60, 1, vec![set(0, 1, What::Control(cc::VOLUME), 100), set(48, 1, What::Control(cc::VOLUME), 40)]),
+            track("Pad", 60, 0, vec![set(0, 0, What::Control(cc::VOLUME), 100), set(48, 0, What::Control(cc::VOLUME), 40), set(72, 0, What::Bend, 4096)]),
             track("Lead", 72, 2, Vec::new()),
         ],
         ..Smf::default()
@@ -1283,7 +1290,9 @@ fn only_the_parts_chosen_come_into_a_project() {
     let keys: Vec<u8> = s.project.patterns.iter().flat_map(|p| p.notes.values().flatten()).map(|n| n.key).collect();
     assert!(!keys.contains(&60) && !keys.contains(&62), "{keys:?}");
     assert_eq!((out["notes"].clone(), out["dropped"]["notes of parts left out"].clone()), (json!(4), json!(2)));
-    assert_eq!(s.project.automation.len(), curves, "the Pad's volume makes no curve");
+    assert_eq!(out["dropped"]["controller changes of parts left out"], json!(2));
+    assert_eq!(out["dropped"]["pitch bend of parts left out"], json!(1));
+    assert_eq!(s.project.automation.len(), curves, "the Pad's volume and pitch bend must not reach the Bass on the same MIDI channel");
     sound(&s);
 
     // So does a new project of the file.
@@ -1303,7 +1312,11 @@ fn only_the_parts_chosen_come_into_a_project() {
             (names(&s, before), out["notes"].clone(), out["dropped"].get("notes of parts left out")),
             (vec!["Bass".into(), "Pad".into(), "Lead".into()], json!(6), None)
         );
-        assert!(s.project.automation.len() > curves, "the Pad's volume is a curve when it comes in");
+        for channel in &s.project.channels[before..before + 2] {
+            for target in [Target::ChannelVolume { channel: channel.id }, Target::ChannelPitch { channel: channel.id }] {
+                assert!(s.project.automation.iter().any(|a| a.target == target), "{} shares {target:?}", channel.name);
+            }
+        }
     }
 
     // A place past the list, a list that leaves out every part and a list of no places are refused,

@@ -1184,7 +1184,18 @@ fn parts(
             }
         }
         let mut setups = setups(track, order.get(t).map_or(&[], Vec::as_slice), smf.ticks, controllers, r);
+        // A mixing track has no selectable part, so its controllers still reach the selected tracks.
+        let excluded_track = split == Split::ByTrack && left_out.contains(&t);
         for (ch, (notes, setup)) in by_channel.iter().zip(&mut setups).enumerate() {
+            if excluded_track {
+                r.lost("controller changes of parts left out", setup.controls.len());
+                if !setup.wheel.is_empty() {
+                    let (_, moves, lost) = bends(&setup.wheel);
+                    r.lost("pitch bend of parts left out", moves);
+                    r.lost("other controllers", lost);
+                }
+                continue;
+            }
             if let Some(first) = notes.iter().map(|n| n.start).min() {
                 let at = first_notes.entry((sequence, ch)).or_insert(first);
                 *at = (*at).min(first);
@@ -1218,7 +1229,6 @@ fn parts(
             if !chose(ch) {
                 continue;
             }
-            // (Its controllers are then of a channel no notes are brought in for, and counted below.)
             if left_out.contains(&key) {
                 r.lost("notes of parts left out", notes.len());
                 continue;

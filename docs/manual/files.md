@@ -315,12 +315,12 @@ longer have any.
 - MIDI import and export were tested on files LoopCraft's tests build by hand and on its own
   exports, not on files from other programs. A MIDI export writes no pitch bend or controller
   curves: only each channel's volume and pan at the start.
-- Controllers belong to a MIDI channel: every channel of the project that plays a MIDI channel's
-  notes follows its controllers, wherever they are in the file (on a mixing track, say, or on
-  another track that plays it too). What a track sets up to the MIDI channel's first note (on any
-  track) is its own setting: a channel of the project starts at its track's own settings (at the MIDI channel's,
-  for one its track does not set), so tracks that share a MIDI channel keep their own. Every change
-  after that, on any track, moves every channel that plays the MIDI channel. When every such track
+- Controllers belong to a MIDI channel. When importing by track, only selected tracks and
+  controller-only tracks contribute controller changes and pitch bends. Every project channel
+  playing that MIDI channel follows those changes. Settings at or before the MIDI channel's
+  first included note set the starting values. Each project channel uses its track's own
+  settings and takes the MIDI channel's values for any its track leaves unset. Later changes
+  on a contributing track move every channel that plays the MIDI channel. When every such track
   sets a controller itself, other tracks' settings of it are counted as dropped. (In a format 2 file each track is a
   sequence of its own, so a track's controllers only go to its own notes.) A channel made of several MIDI
   channels (one track of several, or Merged) follows the controllers of the one that plays most of
