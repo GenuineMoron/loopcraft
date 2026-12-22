@@ -980,7 +980,15 @@ fn duplicate_unique(s: &mut Session, p: &Value) -> Result<Value> {
 fn unique_curve(s: &mut Session, i: usize, track: usize, index: usize) -> Result<Value> {
     let curve = s.project.automation.get(index).ok_or_else(|| missing("automation clip", index))?;
     let made = s.project.automation.len();
-    let copy = AutomationClip { name: format!("{} #{}", curve.name, made + 1), favorite: false, ..curve.clone() };
+    let mut number = made + 1;
+    let name = loop {
+        let name = format!("{} #{number}", curve.name);
+        if !s.project.automation.iter().any(|other| other.name == name) {
+            break name;
+        }
+        number += 1;
+    };
+    let copy = AutomationClip { name, favorite: false, ..curve.clone() };
     let source = ClipSource::Automation { index: made };
     fits_track(&s.project, track, &source)?;
     let project = s.edit();
@@ -2602,8 +2610,14 @@ mod tests {
         run(&mut s, "automation.points", json!({"automation": 1, "points": [[0, 0.5]]}));
         assert_eq!(s.project.automation[0], before.automation[0], "the other placement's curve is untouched");
         assert_eq!((s.project.automation[1].points.len(), &s.project.clips[0]), (1, &before.clips[0]));
-        let saved: loopcraft_project::Project = serde_json::from_value(serde_json::to_value(&*s.project).unwrap()).unwrap();
-        assert_eq!((&saved.automation, &saved.clips), (&s.project.automation, &s.project.clips), "a save and reopen keeps both curves");
+        let dir = std::env::temp_dir().join(format!("loopcraft-unique-curve-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.loopproj");
+        run(&mut s, "file.saveAs", json!({"path": path}));
+        let mut opened = Session::default();
+        run(&mut opened, "file.open", json!({"path": path}));
+        assert_eq!((&opened.project.automation, &opened.project.clips), (&s.project.automation, &s.project.clips), "a save and reopen keeps both curves");
+        std::fs::remove_dir_all(dir).unwrap();
 
         run(&mut s, "edit.undo", json!({}));
         run(&mut s, "edit.undo", json!({}));
@@ -2614,6 +2628,19 @@ mod tests {
         let refused = s.execute("playlist.makeUnique", &json!({"clip": 1})).unwrap_err();
         assert!(refused.to_string().contains("locked to its content"), "{refused}");
         assert_eq!((&s.project.automation, &s.project.clips), (&before.automation, &before.clips), "a refusal leaves nothing behind");
+    }
+
+    #[test]
+    fn unique_automation_curve_names_survive_deletion() {
+        let mut s = Session::default();
+        run(&mut s, "automation.add", json!({"name": "Cutoff", "target": {"type": "tempo"}, "place": true}));
+        run(&mut s, "automation.add", json!({"name": "Other", "target": {"type": "tempo"}}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "start": 384}));
+        run(&mut s, "playlist.makeUnique", json!({"clip": 1}));
+        run(&mut s, "automation.remove", json!({"automation": 1}));
+        run(&mut s, "playlist.makeUnique", json!({"clip": 0}));
+        assert_eq!(s.project.automation[1].name, "Cutoff #3");
+        assert_eq!(s.project.automation[2].name, "Cutoff #4");
     }
 
     #[test]
