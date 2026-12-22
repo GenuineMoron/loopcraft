@@ -4,7 +4,7 @@
 //! its slots. Inserts are addressed by index, so whatever moves them renumbers everything that
 //! names one ([`renumber`]).
 
-use loopcraft_project::{ClipSource, EffectSlot, Insert, Plugin, PluginKind, Send, Target};
+use loopcraft_project::{ClipSource, EffectSlot, Insert, Plugin, PluginKind, Project, Send, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -408,7 +408,7 @@ fn routed(mixer: &[Insert], i: usize) -> Vec<bool> {
 }
 
 /// The insert index inside `target`, when it names one.
-pub(crate) fn target_insert(target: &mut Target) -> Option<&mut usize> {
+fn target_insert(target: &mut Target) -> Option<&mut usize> {
     match target {
         Target::InsertVolume { insert }
         | Target::InsertPan { insert }
@@ -424,6 +424,29 @@ pub(crate) fn target_insert(target: &mut Target) -> Option<&mut usize> {
         | Target::ChannelPitch { .. }
         | Target::ChannelSetting { .. }
         | Target::Tempo => None,
+    }
+}
+
+/// Whether the parameter at this address still belongs to the same channel, track or effect.
+pub(crate) fn same_target(before: &Project, after: &Project, target: &mut Target) -> bool {
+    if after.automation_scale(target).is_none() {
+        return false;
+    }
+    let same_track = |i: usize| before.mixer.get(i).map(|t| t.instance) == after.mixer.get(i).map(|t| t.instance);
+    if target_insert(target).is_some_and(|i| !same_track(*i)) {
+        return false;
+    }
+    if let Some((insert, slot)) = target_effect(target) {
+        let instance = |p: &Project| p.mixer.get(*insert)?.effects.get(*slot).map(|fx| fx.instance);
+        return instance(before) == instance(after);
+    }
+    match *target {
+        Target::SendLevel { to, .. } => same_track(to),
+        Target::ChannelParam { channel, .. } => {
+            let kind = |p: &Project| p.channels.iter().find(|c| c.id == channel).map(|c| c.plugin.kind);
+            kind(before) == kind(after)
+        }
+        _ => true,
     }
 }
 
@@ -488,15 +511,7 @@ pub(crate) fn retarget(s: &mut Session, mut keep: impl FnMut(&mut Target) -> boo
     for clips in project.clip_lists() {
         clips.retain_mut(&mut follows);
     }
-    if let Some(mut first) = s.controllers.learning.pop_front() {
-        let survives = keep(&mut first);
-        s.controllers.learning.retain_mut(&mut keep);
-        if survives {
-            s.controllers.learning.push_front(first);
-        } else {
-            s.controllers.detected = None;
-        }
-    }
+    s.controllers.retain_waiting(&mut keep);
     s.controllers.last_tweaked = s.controllers.last_tweaked.take().and_then(|mut tweak| keep(&mut tweak.target).then_some(tweak));
     // A Peak Controller that waited for a parameter is named by its place, which may be another's now.
     s.controllers.linking = None;

@@ -729,6 +729,7 @@ impl Session {
             self.view.arrange.armed = None;
             self.track_edits = self.track_edits.wrapping_add(1);
         }
+        self.controllers.retain_waiting(|target| routing::same_target(&self.project, &p, target));
         to.push((std::mem::replace(&mut self.project, p), label, moves_tracks, std::mem::replace(&mut self.pattern_ids, ids)));
         self.last_drag = None;
         self.scripts.stepped = self.scripts.stepped.wrapping_add(1);
@@ -736,9 +737,6 @@ impl Session {
         // same in either order: the tracks selected together may be others now.
         self.together.clear();
         self.mixer_edits = self.mixer_edits.wrapping_add(1);
-        // A queued mixer parameter may now name a different track at the same index.
-        self.controllers.learning.retain_mut(|target| routing::target_insert(target).is_none());
-        self.controllers.detected = None;
         // A step can also swap identical patterns and remap their clips.
         self.view.arrange.pattern_picks = None;
         self.dirty = true;

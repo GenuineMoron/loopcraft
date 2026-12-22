@@ -262,6 +262,19 @@ impl Controllers {
         Some(ControllerLink { channel, cc, target: self.learning.front()?.clone(), mapping: Mapping::Default })
     }
 
+    /// A detected source stays with the first request, including when its target is renumbered.
+    pub(crate) fn retain_waiting(&mut self, mut keep: impl FnMut(&mut Target) -> bool) {
+        if let Some(mut first) = self.learning.pop_front() {
+            let survives = keep(&mut first);
+            self.learning.retain_mut(keep);
+            if survives {
+                self.learning.push_front(first);
+            } else {
+                self.detected = None;
+            }
+        }
+    }
+
     /// Nothing waits for a controller any more.
     pub(crate) fn stop_waiting(&mut self) {
         self.learning.clear();
@@ -799,6 +812,49 @@ mod tests {
         run(&mut s, "channel.remove", json!({"channel": 1}));
         run(&mut s, "controller.learn", json!({"accept": true}));
         assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::ChannelVolume { channel: 1 }, mapping: Mapping::Default }]);
+    }
+
+    #[test]
+    fn undoing_a_tempo_edit_preserves_controller_learning_order() {
+        let mut s = Session::default();
+        run(&mut s, "controller.learn", json!({"target": {"type": "insert-volume", "insert": 1}}));
+        run(&mut s, "controller.learn", json!({"target": {"type": "channel-volume", "channel": 1}}));
+        run(&mut s, "transport.tempo", json!({"bpm": 90}));
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.5}));
+        assert_eq!(s.project.controllers[0].target, Target::InsertVolume { insert: 1 });
+        assert_eq!(s.controllers.learning, [Target::ChannelVolume { channel: 1 }]);
+    }
+
+    #[test]
+    fn undoing_a_channel_addition_cancels_its_request_before_the_id_is_reused() {
+        let mut s = Session::default();
+        run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        let channel = run(&mut s, "channel.add", json!({"kind": "pluck"}))["id"].clone();
+        run(&mut s, "controller.learn", json!({"target": {"type": "channel-volume", "channel": channel}}));
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.5}));
+        assert!(s.controllers.detected().is_some());
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(run(&mut s, "channel.add", json!({"kind": "sampler"}))["id"], channel);
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.5}));
+        assert!(s.controllers.learning.is_empty() && s.controllers.detected.is_none());
+        assert!(s.execute("controller.learn", &json!({"accept": true})).is_err());
+        assert!(s.project.controllers.is_empty());
+    }
+
+    #[test]
+    fn undo_and_redo_keep_a_detection_when_only_a_later_target_disappears() {
+        let mut s = Session::default();
+        run(&mut s, "options.midiAutoAccept", json!({"on": false}));
+        let channel = run(&mut s, "channel.add", json!({"kind": "pluck"}))["id"].clone();
+        run(&mut s, "controller.learn", json!({"target": {"type": "insert-volume", "insert": 1}}));
+        run(&mut s, "controller.learn", json!({"target": {"type": "channel-volume", "channel": channel}}));
+        run(&mut s, "controller.input", json!({"cc": 7, "value": 0.5}));
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "edit.redo", json!({}));
+        run(&mut s, "controller.learn", json!({"accept": true}));
+        assert_eq!(s.project.controllers, [ControllerLink { channel: 0, cc: 7, target: Target::InsertVolume { insert: 1 }, mapping: Mapping::Default }]);
+        assert!(s.controllers.learning.is_empty());
     }
 
     #[test]

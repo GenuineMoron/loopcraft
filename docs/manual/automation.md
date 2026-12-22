@@ -166,7 +166,8 @@ Changing it is an undo step.
   selected channel.
 
 Links are saved with the project. Ordinary controller moves stay outside the undo history.
-Undo and redo cancel pending links to mixer parameters because the track at a given slot can change.
+Undo and redo keep pending links in order. A request is canceled if its parameter disappears or
+its slot now belongs to another mixer track or effect.
 Moves recorded as automation belong to the pass's single undo step.
 
 ## Known limits
