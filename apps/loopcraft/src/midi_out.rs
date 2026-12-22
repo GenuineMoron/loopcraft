@@ -91,6 +91,17 @@ impl MidiOutputHost for MidirOut {
         send(&self.port, message);
     }
 
+    fn send_to(&mut self, name: &str, messages: &[Vec<u8>]) -> Result<(), String> {
+        let client = client()?;
+        let Some(port) = client.ports().into_iter().find(|port| client.port_name(port).is_ok_and(|n| n == name)) else { return Ok(()) };
+        // A connection of its own, closed when dropped: the sync thread keeps the playback port.
+        let mut out = client.connect(&port, "loopcraft-out").map_err(|e| format!("{name}: {e}"))?;
+        for message in messages {
+            let _ = out.send(message);
+        }
+        Ok(())
+    }
+
     fn cue(&mut self, cue: Cue) {
         // The last cue with nothing to send still goes: it is what stops the devices that follow.
         let syncing = cue.clock || cue.timecode.is_some();

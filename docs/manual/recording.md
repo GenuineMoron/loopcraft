@@ -234,7 +234,8 @@ until you set it) and the program, and turning any of them sends a program chang
 the bank select first when it is set. Programs are counted from 1 there, as instruments print
 them. Scripts send the same with `midi.programChange` (`program` 0–127, `channel?` 0–15, `msb?`
 and `lsb?` 0–127), whether or not Enable MIDI output is on. Each change goes to the port selected
-when the command ran, in script order. A failed script discards its pending changes. To send to
+when the command ran, in script order; one for another port goes there beside the selected port,
+which keeps its notes and sync. A failed script discards its pending changes. To send to
 hardware from MCP, start the desktop app with `--control <port>` and connect with
 `loopcraft-cli mcp --bridge <port>`. A headless session warns and queues nothing. The command
 warns if no port is selected or the host has yet to confirm that port opened. If you unplug a
