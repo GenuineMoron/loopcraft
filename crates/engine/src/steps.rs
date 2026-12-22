@@ -359,6 +359,21 @@ mod tests {
     }
 
     #[test]
+    fn channel_step_keeps_longer_notes_in_its_cell() {
+        let mut s = Session::default();
+        for key in [ROOT_KEY + 4, ROOT_KEY + 7, ROOT_KEY + 12] {
+            run(&mut s, "note.add", json!({"channel": 0, "start": 4 * STEP, "key": key, "len": 384}));
+        }
+        let chord = row(&s, 0);
+        assert_eq!(run(&mut s, "channel.step", json!({"channel": 0, "step": 4}))["on"], true, "a chord is not a step");
+        assert_eq!(row(&s, 0), [vec![(4 * STEP, ROOT_KEY)], chord.clone()].concat());
+        assert_eq!(run(&mut s, "channel.step", json!({"channel": 0, "step": 4}))["on"], false);
+        assert_eq!(row(&s, 0), chord, "toggling the step off keeps the chord");
+        assert_eq!(run(&mut s, "channel.step", json!({"channel": 0, "step": 4, "on": false}))["on"], false);
+        assert_eq!(row(&s, 0), chord);
+    }
+
+    #[test]
     fn rotate_wraps_the_first_bar() {
         let mut s = Session::default();
         for step in [0, 15] {

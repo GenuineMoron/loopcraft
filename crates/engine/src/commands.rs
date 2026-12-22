@@ -9,7 +9,7 @@ use loopcraft_project::{
 use serde_json::{Value, json};
 
 use crate::package::{EXPORT_PARAMS, Format, Split, export};
-use crate::steps::{MANY, each};
+use crate::steps::{MANY, each, is_step};
 use crate::{Error, PROJECT_EXTENSION, Result, Session, View, midiio, prefs, templates};
 
 #[derive(Clone, Copy)]
@@ -798,13 +798,15 @@ fn channel_step(s: &mut Session, p: &Value) -> Result<Value> {
     let step = need(p, "step")?.clamp(0.0, 4096.0) as u32;
     let want = flag(p, "on")?;
     let notes = notes_mut(s, p)?;
-    // The step is whatever note starts inside its cell, however late or at whatever pitch.
-    let was_on = notes.iter().any(|n| n.start / STEP == step);
+    // The step is whatever step-long note starts inside its cell, however late or at whatever
+    // pitch; longer piano-roll notes that start there are kept, as the row tools keep them.
+    let in_cell = |n: &Note| is_step(n) && n.start / STEP == step;
+    let was_on = notes.iter().any(in_cell);
     let on = want.unwrap_or(!was_on);
     if on && !was_on {
         notes.push(Note { start: step * STEP, key: ROOT_KEY, ..Note::default() });
     } else if !on {
-        notes.retain(|n| n.start / STEP != step);
+        notes.retain(|n| !in_cell(n));
     }
     Ok(json!({"on": on}))
 }
