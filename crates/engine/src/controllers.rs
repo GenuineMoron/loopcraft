@@ -173,6 +173,9 @@ pub struct Controllers {
     pub clock_in: Option<f32>,
     /// The program change last asked for (`midi.programChange`).
     pub program: ProgramChange,
+    /// Whether this session has a host that can deliver MIDI output.
+    #[serde(skip)]
+    pub has_output_host: bool,
     /// The selected output last reported available by the MIDI host.
     #[serde(skip)]
     pub available_output: Option<String>,
@@ -391,7 +394,9 @@ fn program_change(s: &mut Session, p: &Value) -> Result<Value> {
     let port = s.prefs().midi_output_port;
     let c = &mut s.controllers;
     let mut out = json!(change);
-    if port.is_empty() {
+    if !c.has_output_host {
+        out["warning"] = json!("no MIDI output host: connect to the desktop app with loopcraft-cli mcp --bridge <port>");
+    } else if port.is_empty() {
         out["warning"] = json!("no MIDI output port is picked: choose one in Options > MIDI settings");
     } else {
         if c.outbox.len() >= MAX_PROGRAM_CHANGES {
@@ -696,8 +701,20 @@ mod tests {
     }
 
     #[test]
+    fn headless_program_changes_explain_the_bridge_without_queueing() {
+        let mut s = Session::default();
+        run(&mut s, "options.set", json!({"midi_output_port": "Keys"}));
+        for _ in 0..=MAX_PROGRAM_CHANGES {
+            let reply = run(&mut s, "midi.programChange", json!({"program": 19}));
+            assert!(reply["warning"].as_str().unwrap().contains("--bridge"));
+            assert!(s.controllers.outbox.is_empty());
+        }
+    }
+
+    #[test]
     fn a_program_change_is_checked_encoded_and_queued_in_order() {
         let mut s = Session::default();
+        s.controllers.has_output_host = true;
         run(&mut s, "options.set", json!({"midi_output_port": "Keys"}));
         let sent = run(&mut s, "midi.programChange", json!({"program": 19}));
         assert_eq!((sent["channel"].clone(), sent["msb"].clone()), (json!(0), Value::Null));

@@ -903,6 +903,7 @@ impl LoopcraftApp {
     /// For hosts with MIDI output ports: the one chosen in the settings is sent the notes that
     /// play and the clock (Options ▸ Enable MIDI output, Enable MIDI master sync).
     pub fn with_midi_output(mut self, host: Box<dyn midi::MidiOutputHost>) -> Self {
+        self.session.controllers.has_output_host = true;
         self.settings.attach_midi_output(host);
         self
     }
@@ -3560,6 +3561,7 @@ impl eframe::App for LoopcraftApp {
             host.idle();
         }
         self.drain_control(ctx);
+        self.send_program_changes();
         self.collect_screenshots(ctx);
         if !self.synthetic.is_empty() {
             ctx.request_repaint();

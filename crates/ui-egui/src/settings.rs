@@ -501,6 +501,7 @@ pub(crate) fn apply_midi_output(app: &mut LoopcraftApp, port: &str) {
         return;
     }
     let Some(midi) = app.settings.midi_out.as_mut() else { return };
+    app.controllers.release_output_notes(midi.as_mut());
     app.session.controllers.available_output = match midi.open(port) {
         Ok(()) => midi.ports().into_iter().find(|name| !port.is_empty() && name == port),
         Err(e) => {
