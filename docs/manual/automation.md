@@ -179,6 +179,24 @@ Changing it is an undo step.
 Links are saved with the project. Ordinary controller moves stay outside the undo history.
 Moves recorded as automation belong to the pass's single undo step.
 
+### Global links
+
+A global link works in every project and is kept with your preferences, so it survives
+**File ▸ New**, opening another project and restarting LoopCraft. In **View ▸ Remote control**,
+**Global** on a row makes that link global; global links are listed in a section of their own,
+where **Project** makes one this project's own again. A link keeps its mapping as it moves between
+the lists; the mapping of a global link is saved with your preferences at once and is not an undo
+step.
+
+Undo and Redo affect only the project side of a conversion. If you choose **Project** and then
+undo, the link disappears from both lists. Redo restores the project link. Choose **Global** on
+that row to restore it in your preferences.
+
+- A project's own link on the same controller wins over the global link.
+- A global link whose parameter the open project does not have is skipped.
+- A controller is its number and its MIDI channel: sent on another channel, it is another
+  controller and its global link does not apply.
+
 ## Known limits
 
 - Instrument knobs, channel pitch and channel note settings under automation change from note to
