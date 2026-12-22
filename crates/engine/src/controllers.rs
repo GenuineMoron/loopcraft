@@ -168,6 +168,9 @@ pub struct Controllers {
     pub clock_in: Option<f32>,
     /// The program change last asked for (`midi.programChange`).
     pub program: ProgramChange,
+    /// The selected output last reported available by the MIDI host.
+    #[serde(skip)]
+    pub available_output: Option<String>,
     /// Program changes waiting for the frontend to send, at most one per MIDI channel: a newer
     /// one for the same channel replaces the one that waited.
     #[serde(skip)]
@@ -369,8 +372,11 @@ fn program_change(s: &mut Session, p: &Value) -> Result<Value> {
     c.outbox.retain(|waiting| waiting.channel != channel);
     c.outbox.push(change);
     let mut out = json!(change);
-    if s.prefs().midi_output_port.is_empty() {
+    let port = s.prefs().midi_output_port;
+    if port.is_empty() {
         out["warning"] = json!("no MIDI output port is picked: choose one in Options > MIDI settings");
+    } else if s.controllers.available_output.as_ref() != Some(&port) {
+        out["warning"] = json!(format!("MIDI output port '{port}' is unavailable"));
     }
     Ok(out)
 }

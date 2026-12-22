@@ -640,12 +640,16 @@ mod tests {
     #[test]
     fn a_program_change_goes_to_the_midi_output_once_with_the_output_switch_off() {
         let sent = Sent::default();
-        let mut app = LoopcraftApp::new(Session::default()).with_midi_output(Box::new(sent.clone()));
-        app.exec("midi.programChange", json!({"channel": 1, "program": 19, "msb": 0, "lsb": 3}));
-        app.midi_output();
+        let host = sent.clone();
+        let mut rig = crate::rig::Rig::hosted(Session::default(), 1.0 / 60.0, move |app| app.with_midi_output(Box::new(host)));
+        rig.run("options.set", json!({"midi_output_port": "Synth"}));
+        let reply = rig.run("midi.programChange", json!({"channel": 1, "program": 19, "msb": 0, "lsb": 3}));
+        assert!(reply.get("warning").is_none());
         assert_eq!(*sent.0.borrow(), [vec![0xB1, 0, 0], vec![0xB1, 32, 3], vec![0xC1, 19]]);
-        app.midi_output();
+        rig.frames(2);
         assert_eq!(sent.0.borrow().len(), 3, "sent once");
+        rig.run("options.set", json!({"midi_output_port": "Disconnected"}));
+        assert!(rig.run("midi.programChange", json!({"program": 19}))["warning"].as_str().unwrap().contains("Disconnected"));
     }
 
     #[test]

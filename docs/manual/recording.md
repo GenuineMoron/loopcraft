@@ -228,7 +228,8 @@ set its MIDI channel, the bank (**Bank MSB** and **Bank LSB**, controllers 0 and
 until you set it) and the program, and turning any of them sends a program change at once, with
 the bank select first when it is set. Programs are counted from 1 there, as instruments print
 them. Scripts send the same with `midi.programChange` (`program` 0–127, `channel?` 0–15, `msb?`
-and `lsb?` 0–127), whether or not Enable MIDI output is on.
+and `lsb?` 0–127), whether or not Enable MIDI output is on. The command queues the change and
+returns a warning if the host has no available output for the selected port.
 
 **Options ▸ Follow external MIDI clock** lets another device lead: its start, continue, stop and
 song position move the transport, and its tempo, worked out from its clock, becomes the project's.
