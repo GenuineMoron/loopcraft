@@ -888,7 +888,6 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                 let (clips, content, has_lines) = &*lanes[row];
                                 let lane = with_tool(ClipLane::new(clips), tool)
                                     .track(*key)
-                                    .live_moves(true)
                                     .stretch_edges(&stretch_edges)
                                     .snap(Some(&targets))
                                     .selection(&selection)
@@ -903,6 +902,7 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                                 // The lane's parts are the row's (the row draws the lane), so the row
                                 // carries the tool's hint: a clip's menu arrow and handles say it too.
                                 TrackRow::new(&infos[row], icx.cells().to_vec(), lane, false, false)
+                                    .live_moves(true)
                                     .automation_key(format!("playlist.track{row}"))
                                     .tooltip(tool_hint)
                             });
