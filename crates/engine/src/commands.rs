@@ -204,7 +204,7 @@ pub const CORE: &[Command] = &[
     cmd("pattern.insert", "Insert one", "Patterns/Insert one", "", "pattern?", pattern_insert),
     cmd("pattern.moveUp", "Move up", "Patterns/Move up", "", "pattern?", |s, p| pattern_move(s, p, true)),
     cmd("pattern.moveDown", "Move down", "Patterns/Move down", "", "pattern?", |s, p| pattern_move(s, p, false)),
-    cmd("pattern.transpose", "Transpose", "", "", "pattern?, semitones", pattern_transpose),
+    cmd("pattern.transpose", "Transpose", "", "", "pattern?, patterns?, semitones", pattern_transpose),
     cmd("pattern.randomColor", "Random color", "Patterns/Random color", "", "pattern?", pattern_random_color),
     cmd("pattern.splitByChannel", "Split by channel", "Patterns/Split by channel", "", "pattern?", pattern_split),
     cmd("pattern.clone", "Clone", "Patterns/Clone", "Ctrl+B", "pattern?", pattern_clone),
@@ -514,6 +514,15 @@ pub(crate) fn path_of(p: &Value) -> Result<&str> {
 
 fn file_open(s: &mut Session, p: &Value) -> Result<Value> {
     let path = path_of(p)?;
+    // A package opens as File ▸ Open zipped loop package does: untitled, so not a recent project.
+    // A project saved under a `.zip` name is JSON: only a file that starts as a zip is a package.
+    let mut magic = [0; 2];
+    let zipped = std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        && std::fs::File::open(path).and_then(|mut file| std::io::Read::read_exact(&mut file, &mut magic)).is_ok()
+        && magic == *b"PK";
+    if zipped {
+        return crate::package::open_zip(s, p, crate::package::MAX_PACKAGE_BYTES);
+    }
     let bytes = crate::read_file(path).map_err(|e| Error::Io(format!("{path}: {e}")))?;
     let project: Project = serde_json::from_slice(&bytes).map_err(|e| Error::Io(format!("{path} is not a LoopCraft project: {e}")))?;
     let warnings = s.replace_project(project, Some(path.to_string()));
@@ -1279,7 +1288,12 @@ fn file_save_new_version(s: &mut Session, _: &Value) -> Result<Value> {
 
 fn file_revert(s: &mut Session, _: &Value) -> Result<Value> {
     let path = s.path.clone().ok_or_else(|| Error::BadParam("the project was never saved".into()))?;
-    file_open(s, &json!({"path": path}))
+    let click = s.saved_metronome();
+    let out = file_open(s, &json!({"path": path}))?;
+    if let Some(click) = click {
+        s.rebind_metronome(click);
+    }
+    Ok(out)
 }
 
 // ---- more pattern commands ----
@@ -1336,15 +1350,25 @@ fn pattern_move(s: &mut Session, p: &Value, up: bool) -> Result<Value> {
         }
     };
     remap_clips(project, swap);
+    s.view.arrange.pattern_picks = None;
     crate::midiio::follow_patterns(s, |old| Some(swap(old)));
     s.pattern = j;
     Ok(json!({"pattern": j}))
 }
 
+/// Transposes the addressed pattern, or each of `patterns` once, in one undo step.
 fn pattern_transpose(s: &mut Session, p: &Value) -> Result<Value> {
     let semitones = need(p, "semitones")?.clamp(-127.0, 127.0) as i32;
-    for n in pattern_mut(s, p)?.notes.values_mut().flatten() {
-        n.key = (i32::from(n.key) + semitones).clamp(0, 127) as u8;
+    let picked = match index_set(p, "patterns", "pattern", s.project.patterns.len())? {
+        Some(list) if list.is_empty() => return Err(Error::BadParam("'patterns' names no pattern".into())),
+        Some(list) => list,
+        None => vec![index(p, "pattern", s.pattern)?],
+    };
+    let patterns = &mut s.edit().patterns;
+    for i in picked {
+        for n in patterns.get_mut(i).ok_or_else(|| missing("pattern", i))?.notes.values_mut().flatten() {
+            n.key = (i32::from(n.key) + semitones).clamp(0, 127) as u8;
+        }
     }
     Ok(Value::Null)
 }
@@ -1395,18 +1419,23 @@ fn playlist_reset_empty(s: &mut Session, _: &Value) -> Result<Value> {
 
 // ---- editing several notes ----
 
-/// `indexes` as sorted, distinct note indexes below `len`; every note when omitted.
-pub(crate) fn note_indexes(p: &Value, len: usize) -> Result<Vec<usize>> {
-    let Some(list) = p.get("indexes").filter(|v| !v.is_null()) else { return Ok((0..len).collect()) };
+/// `key` as sorted, distinct indexes of `what` below `len`; `None` when omitted.
+fn index_set(p: &Value, key: &str, what: &str, len: usize) -> Result<Option<Vec<usize>>> {
+    let Some(list) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
     let mut out = list
         .as_array()
-        .ok_or_else(|| Error::BadParam("'indexes' must be a list of note indexes".into()))?
+        .ok_or_else(|| Error::BadParam(format!("'{key}' must be a list of {what} indexes")))?
         .iter()
-        .map(|v| whole(v).filter(|i| *i < len).ok_or_else(|| Error::NotFound(format!("note {v}"))))
+        .map(|v| whole(v).filter(|i| *i < len).ok_or_else(|| Error::NotFound(format!("{what} {v}"))))
         .collect::<Result<Vec<_>>>()?;
     out.sort_unstable();
     out.dedup();
-    Ok(out)
+    Ok(Some(out))
+}
+
+/// `indexes` as sorted, distinct note indexes below `len`; every note when omitted.
+pub(crate) fn note_indexes(p: &Value, len: usize) -> Result<Vec<usize>> {
+    Ok(index_set(p, "indexes", "note", len)?.unwrap_or_else(|| (0..len).collect()))
 }
 
 fn note_edit(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1520,7 +1549,7 @@ pub(crate) fn points_of(p: &Value) -> Result<Vec<AutoPoint>> {
 }
 
 fn automation_mut<'a>(s: &'a mut Session, p: &Value) -> Result<&'a mut AutomationClip> {
-    let i = need(p, "automation")? as usize;
+    let i = need_index(p, "automation")?;
     s.edit().automation.get_mut(i).ok_or_else(|| missing("automation clip", i))
 }
 
@@ -1661,7 +1690,7 @@ fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (tick, value) = (need(p, "tick")?.clamp(0.0, f64::from(MAX_TICK)) as u32, (need(p, "value")? as f32).clamp(0.0, 1.0));
     let slide = flag(p, "slide")?.unwrap_or(s.view.automation.slide);
-    let automation = need(p, "automation")? as usize;
+    let automation = need_index(p, "automation")?;
     let moving = p.get("index").filter(|v| !v.is_null());
     let project = s.edit();
     let auto = project.automation.get_mut(automation).ok_or_else(|| missing("automation clip", automation))?;
@@ -1692,7 +1721,7 @@ fn automation_point(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn automation_remove_point(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = need(p, "index")? as usize;
+    let i = need_index(p, "index")?;
     let points = &mut automation_mut(s, p)?.points;
     if i >= points.len() {
         return Err(missing("point", i));
@@ -1702,7 +1731,7 @@ fn automation_remove_point(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn automation_remove(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = need(p, "automation")? as usize;
+    let i = need_index(p, "automation")?;
     let project = s.edit();
     if i >= project.automation.len() {
         return Err(missing("automation clip", i));

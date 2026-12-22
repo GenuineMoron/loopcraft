@@ -14,14 +14,19 @@ channel's note miniature. It edits the selected channel in the selected pattern.
 |---|---|
 | Six tool buttons | Draw, paint, delete, mute, select, slice |
 | **Slide**, **Porta** | The notes the draw and paint tools lay down are slide notes, or portamento notes (see [Portamento notes](#portamento-notes)). One at a time; with both off they lay down plain notes |
-| Snap box | The grid notes are drawn and moved on in the piano roll: **Main** (the default) follows the toolbar's snap and shows it, or pick a grid of its own (Line, Step, Beat, Bar, none or Half beat) that leaves the toolbar and the playlist as they are |
+| Snap box | The grid notes are drawn and moved on in the piano roll: **Main** (the default) follows the toolbar's snap and shows it, or pick a grid of its own (Line, Step, Beat, Bar, none, Half beat, 1/6 step, 1/4 step, 1/3 step, 1/2 step, 1/6 beat, 1/4 beat or 1/3 beat) that leaves the toolbar and the playlist as they are. The grid draws its lines, and **Line** follows the zoom (quarter steps zoomed right in, steps as the piano roll opens, then beats, bars and runs of bars zoomed out). A new grid, picked or Line's at a new zoom, is the length of the next notes drawn, until you draw or resize a note to another length |
 | Channel box | The channel being edited. Pick another without leaving the piano roll |
 | Root and scale boxes | The scale tinted on the keys and rows. Click for the next, right-click for the one before |
 | **Snap** | Notes drawn and moved land on the tinted scale. Right-click for notes played on a MIDI keyboard or the typing keyboard |
 | **Ghosts** and the padlock | Show the pattern's other channels faintly behind the grid. With the padlock off, a click on a ghost note switches to its channel |
 | **Stamp** | A chord, or a run up the scale, that the draw tool lays down |
-| **View** | Zoom to the pattern or the selection, taller or shorter keys, velocity shading, clear the time selection |
+| **View** | Zoom to the pattern or the selection, keyboard range, taller or shorter keys, velocity shading, clear the time selection |
 | **Tools** | The note tools |
+
+Choose **View ▸ Keyboard range** to fit 25, 49, 61, 76 or 88 keys to the height of the grid.
+The menu shows the lowest and highest notes for each size. Notes outside the range still play.
+Choose **Free scrolling** to restore your previous view. Scrolling vertically, changing key height
+or moving the keyboard cursor beyond the range also leaves the preset.
 
 ## Tools
 
@@ -72,8 +77,11 @@ With notes selected:
   scroll to where the copy should go before pasting. With the piano roll out of sight
   (minimised, behind another tab or covered by another window), they go back where they were
   copied from.
-- <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates them right after themselves. With nothing selected it
-  duplicates the whole pattern's notes, doubling its length.
+- <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicates the selected notes, or all notes in the current channel
+  and pattern if none are selected. Drag along the ruler to set the repeat interval. Each copy moves
+  forward by the width of that range, even when its source note is outside it. Choose **View ▸ Clear
+  the time selection** to use the span of the copied phrase again, rounded up to the next step if needed.
+  With the piano roll out of sight, the copies also use that span.
 - <kbd>Delete</kbd> removes them.
 - <kbd>Ctrl</kbd>+<kbd>A</kbd> selects all, <kbd>Ctrl</kbd>+<kbd>I</kbd> inverts the selection.
 
