@@ -49,6 +49,44 @@ fn an_effect_dropped_on_a_linked_track_header_joins_its_mixer_track() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A clip longer than the visible timeline keeps its title arrow clear of the vertical track scrollbar.
+#[test]
+fn a_long_clips_menu_arrow_stays_clear_of_the_track_scrollbar() {
+    let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+    let bar = rig.app().session.project.bar_ticks();
+    rig.run("playlist.addClip", json!({"track": 0, "start": 0, "len": 64 * bar}));
+    let body = rig.rect("playlist.clip.0");
+    let arrow = rig.rect("playlist.clip.0.menu");
+    assert!(body.right() < rig.rect("playlist.tracks").right(), "the scrolling tracks keep room for their bar");
+    assert!(arrow.right() < body.right() && arrow.expand(0.5).width() >= arrow.height(), "{arrow:?} is cut off at {body:?}");
+    let scroll = rig.app().playlist.track_scroll.y;
+    rig.click_at(arrow.center(), json!({}));
+    assert!(rig.app().playlist.clip_menu.is_some());
+    assert_eq!(rig.app().playlist.track_scroll.y, scroll);
+}
+
+/// Leave only the first 27 points of a long clip beside the track scrollbar, as in the narrow web layout.
+#[test]
+fn a_partly_visible_clip_keeps_its_menu_between_the_start_and_the_scrollbar() {
+    let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+    let bar = rig.app().session.project.bar_ticks();
+    rig.run("playlist.addClip", json!({"track": 0, "start": 0, "len": 64 * bar}));
+    let lane = rig.rect("playlist.clip.0");
+    let ppt = rig.app().playlist.px_per_tick();
+    let start = ((lane.width() - 27.0) / ppt).round() as u32;
+    rig.run("playlist.addClip", json!({"track": 1, "start": start, "len": 4 * bar}));
+    let body = rig.rect("playlist.clip.1");
+    let arrow = rig.rect("playlist.clip.1.menu");
+    assert!(body.left() < arrow.left() && arrow.right() < lane.right() && body.contains_rect(arrow), "{body:?} {arrow:?}");
+    assert_eq!(arrow.size(), rig.rect("playlist.clip.0.menu").size(), "the target is whole");
+    let scroll = rig.app().playlist.track_scroll.y;
+    let clips = rig.app().session.project.clips.clone();
+    rig.click_at(arrow.center(), json!({}));
+    assert_eq!(rig.app().playlist.clip_menu.as_ref().map(|menu| menu.clip), Some(1));
+    assert_eq!(rig.app().session.project.clips, clips);
+    assert_eq!(rig.app().playlist.track_scroll.y, scroll);
+}
+
 #[test]
 fn the_clip_menu_selects_stacked_and_overlapping_clips() {
     let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);

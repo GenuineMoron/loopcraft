@@ -25,14 +25,15 @@ use craft::audio::ui::response::{PlotAxis, PlotCurve, PlotInk, PlotKind, Respons
 use craft::behavior::{Axis, DragModifier, DragModifiers, EditEvent, NavShape, Roving};
 use craft::theme::variant::Tone;
 use craft::theme::{Size, Variant};
+use craft::timeline::ui::timecode::toolbar_clock;
 use craft::timeline::ui::{TransportBar, TransportButton};
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::buttons::{Button, ButtonFrame, IconButton, SwitchTones};
+use craft::ui::buttons::{Button, ButtonFrame, FILLED, IconButton, SwitchTones};
 use craft::ui::contract::{
     Bind, Gap, LeastWidth, MemoProps, MemoView, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, Sizing, ThemeScope, TooltipSpec, WrapWidth,
 };
 use craft::ui::display::{Divider, Elide, Shade, Text};
-use craft::ui::layout::{RowAlign, RowUnitCount};
+use craft::ui::layout::RowUnitCount;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::HAlign;
@@ -55,8 +56,10 @@ use crate::{LoopcraftApp, gesture, menus, mixer, patterns};
 /// Degrees either side of noon, for three quarters of a turn in all.
 const DIAL_SWEEP: f64 = 135.0;
 
-/// The project well's width in points: production's, so the bar's groups keep their places.
+/// The project well in the options bar, and in the title bar where it also takes up
+/// the empty start inset so Play and the recording keys keep their places.
 const PROJECT_WELL: LeastWidth = LeastWidth::Points(305);
+const TITLE_PROJECT_WELL: LeastWidth = LeastWidth::Points(315);
 
 /// Keep the selector at its original width so a long pattern name cannot hide the master controls.
 const PATTERN_WELL: LeastWidth = LeastWidth::Points(104);
@@ -68,6 +71,7 @@ const CLOCK_WELL: LeastWidth = LeastWidth::Points(48);
 const MENU_WELL: LeastWidth = LeastWidth::Points(152);
 /// Keep the master dials aligned under the project well when all menu titles fit.
 const OPEN_MENU_WELL: LeastWidth = LeastWidth::Points(279);
+const TITLE_MENU_WELL: LeastWidth = LeastWidth::Points(289);
 
 /// Below this width, the menu well and the permanent controls no longer fit beside the window keys.
 const COMPACT_DESK: LeastWidth = LeastWidth::Points(640);
@@ -96,7 +100,10 @@ pub(crate) fn desk_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
     if app.chrome {
         // The title bar owns the window's drag, its double-click maximise and the captions at its end;
         // its Close is only reported, so the app's exit path asks about unsaved changes.
-        let close = TitleBar::new().show_fitted(ui, |ui, _| rows(app, ui), |_, _| {}).close_requested;
+        // The desk bar supplies its own end insets. Occupied edges keep their caption or traffic light space.
+        let bar = TitleBar::new();
+        let bar = if ui.available_width() < COMPACT_DESK.points(&Env::of(ui).tokens) { bar } else { bar.edge_pad(Pad::None) };
+        let close = bar.show_fitted(ui, |ui, _| rows(app, ui), |_, _| {}).close_requested;
         if close {
             app.invoke("file.exit");
         }
@@ -111,9 +118,10 @@ fn rows(app: &mut LoopcraftApp, ui: &mut Ui) {
     let two = NonZeroU8::MIN.saturating_add(1);
     // Home and End belong to each master dial and the seek slider. A roving group around
     // both rows would move focus to the first or last button instead.
-    // The two rows already include the controls’ hit areas and a gap. Keep the bar’s
-    // end insets without adding another band above and below the controls.
-    built_apart(|| Bar::new("Desk", BarKind::Tool).rows(two).pad_edges(PadEdges::Inline).tab_stops()).show(ui, |ui, _| {
+    // The compact clock fits within the transport keys. Give both lines their outer
+    // inset so the first row clears the title edge and the second clears the panels.
+    let edges = if ui.available_width() < COMPACT_DESK.points(&Env::of(ui).tokens) { PadEdges::Inline } else { PadEdges::All };
+    built_apart(|| Bar::new("Desk", BarKind::Tool).rows(two).pad_edges(edges).tab_stops()).show(ui, |ui, _| {
         built_apart(|| Row::new().fill_width().roving(Roving::new(NavShape::Flat))).show(ui, |ui, _| row_one(app, ui));
         // Count the window keys at their own width before the lower-ranked groups leave.
         // Otherwise the keys keep the narrow space left beside the seek slider after it goes.
@@ -150,7 +158,7 @@ fn group(ui: &mut Ui, id: &str, rank: Option<u8>, body: impl FnMut(&mut Ui)) {
     // need the full line so their replay stays aligned with Snap and the pattern keys.
     // Keeping each group at its content width preserves the bar’s give-way order.
     let row = match id {
-        "transport" | "tempo" | "metronome" | "monitor" | "history" | "actions" | "windows" => row.sizing(Sizing::FillHeight).center_line(),
+        "transport" | "tempo" | "metronome" | "position" | "monitor" | "history" | "actions" | "windows" => row.sizing(Sizing::FillHeight).center_line(),
         _ => row,
     };
     // Keep arrow navigation within the second row's groups of buttons.
@@ -158,11 +166,14 @@ fn group(ui: &mut Ui, id: &str, rank: Option<u8>, body: impl FnMut(&mut Ui)) {
         "modes" | "patterns" | "windows" => row.roving(Roving::new(NavShape::Flat)),
         _ => row,
     };
-    // One quiet edge around each cluster. The keys keep their full hit area and their own focus ring.
+    // Keep the same space between groups when each key has a face of its own.
     let row = match id {
         "monitor" => row.surface(SurfaceKind::Background),
         "patterns" | "volume" => row.gap(Gap::Tight),
-        "metronome" | "history" | "actions" | "modes" | "windows" => row.surface(SurfaceKind::Raised).pad(Pad::Tight).gap(Gap::Tight),
+        "metronome" | "history" | "actions" | "modes" | "windows" => {
+            let row = row.pad(Pad::Tight).gap(Gap::Tight);
+            if desk_variant(ui) == FILLED { row } else { row.surface(SurfaceKind::Raised) }
+        }
         _ => row,
     };
     row.show(ui, |ui, _| body(ui));
@@ -174,6 +185,11 @@ fn keyed(mut params: Value, key: Option<String>) -> Value {
         map.insert("drag".into(), Value::String(key));
     }
     params
+}
+
+/// The desk keys sit on individual tiles. High contrast keeps the outlined groups and keys.
+fn desk_variant(ui: &Ui) -> Variant {
+    if craft::ui::style::StyleCx::of_env(ui.ctx(), &Env::of(ui)).contrast() == craft::theme::Contrast::Standard { FILLED } else { Variant::SECONDARY }
 }
 
 /// Toolbar commands use the larger glyph inside the existing control square.
@@ -192,6 +208,7 @@ struct RecordingKeys<'a> {
 }
 
 fn recording_keys(keys: &mut RecordingKeys<'_>, ui: &mut Ui) {
+    let variant = desk_variant(ui);
     for (id, icon) in [
         ("options.metronome", Icon::Metronome),
         ("options.startOnInput", Icon::Hourglass),
@@ -200,7 +217,7 @@ fn recording_keys(keys: &mut RecordingKeys<'_>, ui: &mut Ui) {
         ("options.loopRecord", Icon::Loop),
         ("transport.panic", Icon::Panic),
     ] {
-        let out = command_icon(icon, id).variant(Variant::SECONDARY).show(ui);
+        let out = command_icon(icon, id).variant(variant).show(ui);
         if id == "options.metronome" {
             let mut picked = None;
             Menu::context("Metronome sound", &out.response).show(ui, |ui, _| {
@@ -264,10 +281,11 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
     group(ui, "history", Some(3), |ui| {
         MemoView::new("desk.history", (), |_, ui| {
+            let variant = desk_variant(ui);
             // The focused editor supplies the command state and may have no hint of its own.
             // Keep the toolbar's descriptions independent of which editor owns the selection.
             for (id, icon, hint) in [("edit.undo", Icon::Undo, "Undo"), ("edit.redo", Icon::Redo, "Redo")] {
-                command_icon(icon, id).variant(Variant::SECONDARY).tooltip(hint).show(ui);
+                command_icon(icon, id).variant(variant).tooltip(hint).show(ui);
             }
         })
         .shown_out_of_view()
@@ -277,7 +295,8 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
         // Keep the ranked row in the bar. Craft tracks the command states and delivers
         // clicks on these buttons, including the manual link, only when the view runs.
         MemoView::new("desk.actions", (), |_, ui| {
-            command_icon(Icon::Cut, "edit.cut").tooltip("Cut the selection").show(ui);
+            let variant = if desk_variant(ui) == FILLED { FILLED } else { Variant::GHOST };
+            command_icon(Icon::Cut, "edit.cut").variant(variant).tooltip("Cut the selection").show(ui);
             for (id, icon) in [
                 ("options.recordAudio", Icon::Mic),
                 ("help.index", Icon::Help),
@@ -289,6 +308,7 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
                     // A link opens its page; it is no command of the session.
                     Some((_, label, url)) => {
                         if IconButton::new(icon.id())
+                            .variant(variant)
                             .glyphs(GlyphRole::LargeTool)
                             .label(*label)
                             .tooltip("Help: the manual")
@@ -300,7 +320,7 @@ fn row_one(app: &mut LoopcraftApp, ui: &mut Ui) {
                         }
                     }
                     None => {
-                        command_icon(icon, id).show(ui);
+                        command_icon(icon, id).variant(variant).show(ui);
                     }
                 }
             }
@@ -323,7 +343,13 @@ fn project_well(app: &mut LoopcraftApp, ui: &mut Ui) {
     let file = app.session.path.as_deref().and_then(|path| std::path::Path::new(path).file_name()).and_then(|f| f.to_str()).unwrap_or("untitled");
     // At compact widths, give the file and title the same space as the pattern name so
     // Play, Stop, Record and tempo fit beside them. Elide long names at either width.
-    let width = if ui.available_width() < COMPACT_DESK.points(&Env::of(ui).tokens) { PATTERN_WELL } else { PROJECT_WELL };
+    let width = if ui.available_width() < COMPACT_DESK.points(&Env::of(ui).tokens) {
+        PATTERN_WELL
+    } else if app.chrome {
+        TITLE_PROJECT_WELL
+    } else {
+        PROJECT_WELL
+    };
     built_apart(|| Stack::new().sizing(Sizing::RoleWidth(width)).surface(SurfaceKind::Background).pad(Pad::Tight)).show(ui, |ui, _| {
         let inputs = ProjectWell { file, dirty: app.session.dirty, title: &app.session.project.title };
         MemoView::new("desk.project", inputs, project_labels).shown_out_of_view().show(ui);
@@ -404,7 +430,8 @@ fn tempo(app: &mut LoopcraftApp, ui: &mut Ui) {
         .scrub_axis(Axis::Y)
         .pointer_modifiers(DragModifiers::new(Some(DragModifier::Shift), None))
         .look(craft::ui::text::FieldLook::Quiet)
-        .face(NumberFace::SplitFraction)
+        .face(NumberFace::ToolbarSplitFraction)
+        .sizing(Sizing::Content)
         .step_arrows(StepArrows::Trailing)
         // Always the thousandths: `126.000`, `60.500`.
         .fixed_decimals(3)
@@ -488,22 +515,11 @@ fn position(app: &mut LoopcraftApp, ui: &mut Ui) {
     let bars = app.session.project.bars();
     let metre = if app.session.song_mode { *bars.at(tick) } else { bars.base };
     let time = format!("{}:{:02}:{:02}", metre.bar_of(tick).saturating_add(1), metre.offset(tick) / STEP + 1, metre.offset(tick) % STEP);
-    built_apart(|| Stack::new().surface(SurfaceKind::Background).pad(Pad::Tight).pad_edges(PadEdges::Inline).gap(Gap::None)).show(ui, |ui, _| {
-        // Keep the least width of the four-digit readout. The last tick stays in the
-        // same column as bars gain digits, and longer readings can still widen the well.
-        let width = LeastWidth::Points(124).points(&Env::of(ui).tokens);
-        built_apart(|| Row::new().least_points(width).align(RowAlign::End)).show(ui, |ui, _| {
-            Text::new("B:S:T").role(TypeRole::Caption).shade(Shade::Faint).show(ui);
-        });
-        built_apart(|| Row::new().least_points(width).align(RowAlign::End)).show(ui, |ui, _| {
-            Text::new(time.clone())
-                .role(TypeRole::PageTitle)
-                .tone(Tone::Accent)
-                .tooltip("Position: where the playhead is, as bar, step and tick")
-                .automation_key("transport.position")
-                .show(ui);
-        });
-    });
+    // Reserve four bar digits so the steps and ticks stay in the same columns as playback advances.
+    toolbar_clock(&time, "B:S:T", "8888:88:88", LeastWidth::Points(128))
+        .tooltip("Position: where the playhead is, as bar, step and tick")
+        .automation_key("transport.position")
+        .show(ui);
 }
 
 /// The hint of the engine's load well: its read-out, bar and graph.
@@ -642,17 +658,24 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     // when the window keys have to give way. Their commands remain available through View.
     let compact = ui.available_width() < COMPACT_DESK.points(&Env::of(ui).tokens);
     let full = full_desk(ui);
+    let dense = !compact && (app.chrome || full);
     built_apart(|| {
         let well = Stack::new().surface(SurfaceKind::Raised);
         if compact {
             well.width(MENU_WELL)
-        } else if full {
-            well.pad(Pad::Tight).least_width(OPEN_MENU_WELL)
         } else {
-            well.pad(Pad::Tight)
+            // Anchor the titles at the top of the second line, even beside taller keys.
+            let well = well.pad(Pad::Tight).sizing(Sizing::FillHeight);
+            if app.chrome {
+                well.least_width(TITLE_MENU_WELL)
+            } else if full {
+                well.least_width(OPEN_MENU_WELL)
+            } else {
+                well
+            }
         }
     })
-    .show(ui, |ui, _| menus::menu_bar(app, ui));
+    .show(ui, |ui, _| menus::menu_bar(app, ui, dense));
     group(ui, "volume", Some(3), |ui| {
         // The dials are knobs of the bar's row, not the standard dial a panel stands alone.
         with_env(
@@ -676,8 +699,9 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
     });
     group(ui, "modes", Some(1), |ui| {
         MemoView::new("desk.modes", (), |_, ui| {
+            let variant = desk_variant(ui);
             for (id, icon) in [("options.typingKeyboard", Icon::Keyboard), ("options.stepEdit", Icon::StepEdit)] {
-                command_icon(icon, id).variant(Variant::SECONDARY).show(ui);
+                command_icon(icon, id).variant(variant).show(ui);
             }
         })
         .shown_out_of_view()
@@ -714,17 +738,17 @@ fn row_two(app: &mut LoopcraftApp, ui: &mut Ui) {
             ];
             // Several panels can be open together. Light their icons,
             // keeping the stronger selection fill for high contrast.
-            let standard = craft::ui::style::StyleCx::of_env(ui.ctx(), &Env::of(ui)).contrast() == craft::theme::Contrast::Standard;
+            let variant = desk_variant(ui);
             with_env(
                 ui,
                 |overrides| {
-                    if standard {
+                    if variant == FILLED {
                         overrides.values.set(craft::ui::buttons::ActiveLook::Indicator);
                     }
                 },
                 |ui| {
                     for (id, icon, open) in windows {
-                        command_icon(icon, id).variant(Variant::SECONDARY).selected(open).show(ui);
+                        command_icon(icon, id).variant(variant).selected(open).show(ui);
                     }
                 },
             );
@@ -980,6 +1004,27 @@ fn replayed_desk_commands_follow_external_edits_and_fire_once() {
     assert_eq!(rig.app().session.project.title, title);
     rig.click("edit.redo");
     assert_eq!(rig.app().session.project.title, "History test");
+}
+
+#[test]
+fn desk_menus_start_under_the_project_and_keep_their_targets_after_resize() {
+    let mut rig = crate::rig::Rig::sized(loopcraft_engine::Session::default(), 1.0 / 60.0, egui::vec2(1600.0, 900.0), 1.0, LoopcraftApp::with_custom_chrome);
+    let first = rig.rect("menu.file");
+    let volume = rig.rect("master.volume");
+    assert!((first.left() - rig.rect("project.file").left()).abs() < 1.0);
+    assert!(first.center().y < volume.center().y, "menu titles start above the taller dial's centre");
+    let mut right = first.left();
+    for (_, key) in menus::MENUS {
+        let title = rig.rect(key);
+        assert!(title.width() >= title.height() && title.left() >= right && title.right() <= volume.left(), "{key}: {title:?}");
+        right = title.right();
+    }
+    rig.set_size(egui::vec2(480.0, 320.0));
+    rig.frames(4);
+    let add = rig.rect("menu.add");
+    rig.click_at(add.center(), json!({}));
+    rig.frames(2);
+    assert!(rig.has("menu.add.pluck"));
 }
 
 #[test]

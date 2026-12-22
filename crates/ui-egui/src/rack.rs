@@ -11,7 +11,7 @@ use craft::behavior::{
     CancelReason, ColumnWidth, DragModifier, DragModifiers, DropOperation, EditEvent, EditEvents, IconId, NavShape, Proposal, Roving, Sense,
 };
 use craft::theme::{ControlSize, Opacity, Rgba, Srgba, ensure_contrast, over, text_contrast_min};
-use craft::ui::buttons::{Button, ButtonOutput, IconButton, ToggleButton};
+use craft::ui::buttons::{ActiveLook, Button, ButtonOutput, IconButton, ToggleButton};
 use craft::ui::choice::{GroupStyle, Switch, SwitchLook};
 use craft::ui::contract::{
     Bind, Common, Component, Container, ContainerProps, Cx, Entry, Gap, LeastWidth, Pad, PadEdges, PaintUi, Props as _, Role, Scroll, Show as _,
@@ -515,6 +515,9 @@ fn routing_field(insert: usize, last: usize) -> NumberField<'static> {
         .floor_text("—")
         .look(craft::ui::text::FieldLook::Quiet)
         .face(NumberFace::Readout)
+        .readout_role(TypeRole::Title)
+        .readout_align(HAlign::End)
+        .least_width(LeastWidth::Points(34))
         .fixed_decimals(0)
         .sizing(Sizing::Content)
         .scrub_axis(craft::behavior::Axis::Y)
@@ -537,7 +540,9 @@ impl<'a> RackView<'a> {
         // four-beat run intact when the name can yield to it.
         let routing = routing_field(0, app.session.project.mixer.len().saturating_sub(1)).measure_in(ui, Proposal::Ideal);
         let name_offset = tokens.size.control.sm + 2.0 * tokens.size.icon.md + routing.x + 4.0 * tokens.space.gap.tight;
-        let controls = name_offset + tokens.size.icon.sm + control + 3.0 * tokens.space.gap.tight;
+        // The passive playback pin sits between the name and selector. The selector's
+        // square target ends where the step lane starts.
+        let controls = name_offset + tokens.size.handle.sm + control + 2.0 * tokens.space.gap.tight;
         let width = (ui.available_width() - controls - run.x).max(3.0 * control).min(CHANNEL_NAME.points(tokens));
         let project = app.session.project.clone();
         let pattern = app.session.pattern;
@@ -763,7 +768,7 @@ fn row(
     // To a screen reader a row is a group named by its channel, and its controls are named by what they are within it:
     // `Volume` in `Kick, channel 1`.
     let group = format!("{}, channel {}", ch.name, i + 1);
-    let shown = built_apart(|| Row::new().gap(Gap::Tight).label(group)).show(ui, |ui, _| {
+    let shown = built_apart(|| Row::new().gap(Gap::None).label(group)).show(ui, |ui, _| {
         let mut acts = Vec::new();
         let id = |what: &str| format!("rack.{i}.{what}");
 
@@ -771,9 +776,10 @@ fn row(
         let controls = Row::new().gap(Gap::Tight).roving(roving).show(ui, |ui, _| {
             let mut acts = Vec::new();
             let audible = view.project.channel_audible(i);
-            // Keep the same small square target, with the lamp filling it so the off mark is legible.
+            let standard = StyleCx::of_env(ui.ctx(), &Env::of(ui)).contrast() == craft::theme::Contrast::Standard;
+            // The compact lamp keeps the same square target. In high contrast let the mark fill it.
             let mute = Switch::new(Bind::given(audible))
-                .look(SwitchLook::FieldLamp)
+                .look(if standard { SwitchLook::Lamp } else { SwitchLook::FieldLamp })
                 .size(ControlSize::Sm)
                 .label("Audible")
                 .automation_key(id("mute"))
@@ -860,7 +866,7 @@ fn row(
             // The level is reported to assistive technology, but only playback can change it.
             Lamp::new("Playing", if view.lit.contains(&ch.id) { 1.0 } else { 0.0 })
                 .tone(craft::theme::variant::Tone::Accent)
-                .dot()
+                .pin()
                 .automation_key(id("playing"))
                 .show(ui);
 
@@ -869,8 +875,19 @@ fn row(
                 .label("Selected")
                 .selected(on)
                 .automation_key(id("select"))
-                .tooltip("Channel selector: click to select, Ctrl+click to add or take away, Shift+click up to here, right-click for all")
-                .show(ui);
+                .tooltip("Channel selector: click to select, Ctrl+click to add or take away, Shift+click up to here, right-click for all");
+            // Leave the broad accent fills to the steps. The selector changes shape as well as ink.
+            let select = if standard {
+                with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(ActiveLook::Ink);
+                    },
+                    |ui| select.show(ui),
+                )
+            } else {
+                select.show(ui)
+            };
             if let Some(picked) = selection(view, i, &select) {
                 // The row clicked takes the focus, unless the click took it out of the selection.
                 acts.push(Act::Run("channel.selectMany", json!({"channels": picked, "channel": picked.contains(&i).then_some(i)})));
@@ -991,13 +1008,23 @@ fn selection(view: &RackView<'_>, i: usize, select: &ButtonOutput) -> Option<Vec
 fn channel_button(ui: &mut Ui, view: &RackView<'_>, i: usize, ch: &Channel) -> Vec<Act> {
     let mut acts = Vec::new();
     // Give Button the final opaque face so it can choose a contrasting label.
-    let surface = StyleCx::of_env(ui.ctx(), &Env::of(ui)).tokens.color.surface.control;
-    let tint = over(Rgba::from(widgets::srgba_of(ch.color)).faded(Opacity::SPAN), surface);
+    let colors = &Env::of(ui).tokens.color;
+    let color = Rgba::from(widgets::srgba_of(ch.color));
+    // The rack mixes two parts channel colour with three parts control surface.
+    let face = over(color.faded(0.4), colors.surface.control);
+    let tint = if view.channel == i {
+        let highlight = over(colors.text.normal.faded(Opacity::TINT), colors.surface.control);
+        over(highlight.faded(Opacity::TINT), face)
+    } else {
+        face
+    };
     let name = Button::new(format!("{}, channel {}", ch.name, i + 1))
         .painted(ch.name.clone())
+        .text_role(TypeRole::Body)
         .sizing(Sizing::FillWidth)
         .align(HAlign::Start)
         .tint(tint)
+        .stripe(DataColor::new(egui::Color32::from(Srgba::from(over(colors.text.normal.faded(0.25), color)))))
         .selected(view.channel == i)
         .drag_source(RowMove(i), DragPreview::Named(ch.name.clone().into()))
         .automation_key(format!("rack.{i}.name"))
@@ -1153,9 +1180,20 @@ fn row_menu(ui: &mut Ui, view: &RackView<'_>, i: usize, ch: &Channel, menu: &str
 
 /// The graph editor: what the bars edit, then a bar per step of the selected channel.
 fn graph(ui: &mut Ui, view: &RackView<'_>, graph_lead: ColumnWidth) -> Vec<Act> {
-    // Both columns keep their width in the horizontal scroll, as the note preview does.
-    let grid = built_apart(|| Grid::of_columns(vec![graph_lead, ColumnWidth::Content]).fit(GridFit::Fixed).cells(CellAlign::Top).gap(Gap::None));
+    // The graph picker starts under the channel names. Keep the bars under the steps by taking
+    // the inset out of the measured control column, giving the picker priority in a narrow rack.
+    let (inset, tools) = match graph_lead {
+        ColumnWidth::Fixed(width) => {
+            let picker = CHANNEL_NAME.points(&Env::of(ui).tokens);
+            let inset = view.name_offset.min((width - picker).max(0.0));
+            (inset, ColumnWidth::Fixed(width - inset))
+        }
+        _ => (0.0, graph_lead),
+    };
+    let grid =
+        built_apart(|| Grid::of_columns(vec![ColumnWidth::Fixed(inset), tools, ColumnWidth::Content]).fit(GridFit::Fixed).cells(CellAlign::Top).gap(Gap::None));
     let shown = grid.show(ui, |ui, _| {
+        Stack::new().show(ui, |_, _| {});
         let mut acts = Vec::new();
         let kind = view.kind;
         // The entries stand for the kinds by their place in `Graph::ALL`.
@@ -1501,6 +1539,28 @@ mod tests {
     }
 
     #[test]
+    fn routing_keeps_a_wide_drag_target_without_displacing_the_beats() {
+        let mut session = Session::default();
+        session.view.browser = false;
+        let mut rig = Rig::with(session, 1.0 / 60.0);
+        let route = rig.rect("rack.0.insert");
+        let name = rig.rect("rack.0.name");
+        let pin = rig.rect("rack.0.playing");
+        let select = rig.rect("rack.0.select");
+        let beat = rig.rect("rack.0.step0");
+        assert!(route.width() > rig.rect("rack.0.pan").width() + rig.rect("rack.0.volume").width());
+        assert!(route.right() <= name.left() && name.right() <= pin.left() && pin.right() <= select.left());
+        assert!(select.width() >= select.height() && select.right() <= beat.left());
+        assert!(beat.left() - name.right() < select.width() + beat.width(), "the passive lamp must not take a full control slot");
+        let before = rig.app().session.project.channels[0].insert;
+        let at = route.left_center() + egui::vec2(2.0, 0.0);
+        rig.send("ui.drag", json!({"from": [at.x, at.y], "to": [at.x, at.y - 9.0]}));
+        assert_eq!(rig.app().session.project.channels[0].insert, before + 1, "the well's padding scrubs too");
+        assert_eq!(rig.rect("rack.0.name").x_range(), name.x_range());
+        assert_eq!(rig.rect("rack.0.step0").x_range(), beat.x_range());
+    }
+
+    #[test]
     fn routing_waits_for_a_whole_track_and_shift_slows_both_vertical_readouts() {
         let mut session = Session::default();
         session.view.browser = false;
@@ -1718,7 +1778,10 @@ mod tests {
         assert!(graph.bottom() <= rig.rect("rack.add").top(), "the graph must clear the footer");
         assert!(graph.height() > 2.0 * first.height(), "leave room for fine adjustments");
         let caption = rig.rect("rack.graph.channel");
-        assert!(caption.top() >= rig.rect("rack.graph.kind").bottom() && caption.bottom() <= graph.bottom());
+        let picker = rig.rect("rack.graph.kind");
+        let name = rig.rect(&format!("rack.{next}.name"));
+        assert!((picker.left() - name.left()).abs() < 1.0 && (caption.left() - name.left()).abs() < 1.0, "graph controls align with the names");
+        assert!(caption.top() >= picker.bottom() && caption.bottom() <= graph.bottom());
         for i in [0, next] {
             rig.click(&format!("rack.{i}.select"));
             let name = &rig.app().session.project.channels[i].name;
@@ -1812,6 +1875,23 @@ mod tests {
         assert_eq!(first.left(), notes.left(), "the piano roll preview starts on the same beat");
         assert_eq!(rig.rect("rack.0.step15").right(), notes.right(), "the preview spans the bar");
         assert!(rig.rect("rack.1.name").right() <= rig.rect("rack.1.select").left(), "the name stays clear of the selector");
+    }
+
+    #[test]
+    fn the_rack_lamp_and_selector_accept_clicks_beyond_their_marks() {
+        let mut rig = Rig::with(Session::default(), 1.0 / 60.0);
+        let state = |rig: &Rig, key: &str| {
+            let tree = rig.tree();
+            tree.find_key(key).into_iter().find_map(|node| tree.toggled_of(node)).unwrap()
+        };
+        let (lamp, selector) = ("rack.1.mute", "rack.1.select");
+        let (on, off) = (craft::behavior::Mixed::Same(true), craft::behavior::Mixed::Same(false));
+        assert_eq!((state(&rig, lamp), state(&rig, selector)), (on, off));
+        rig.click_at(rig.rect(selector).right_center() - vec2(2.0, 0.0), json!({}));
+        assert_eq!(steps::selection(&rig.app().session), [1]);
+        rig.click_at(rig.rect(lamp).left_center() + vec2(2.0, 0.0), json!({}));
+        assert!(rig.app().session.project.channels[1].muted);
+        assert_eq!((state(&rig, lamp), state(&rig, selector)), (off, on));
     }
 
     #[test]

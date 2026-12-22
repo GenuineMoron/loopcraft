@@ -9,17 +9,17 @@ use craft::ui::contract::{
     Bind, CollectionEvent, Entry, MemoProps, MemoView, PadEdges, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger,
 };
 use craft::ui::display::Divider;
-use craft::ui::list::{List, ListRow, RowEvent, TrailingFace, TrailingPart};
+use craft::ui::list::{LabelLeast, List, RowEvent, RowInk, TrailingFace, TrailingPart};
 use craft::ui::menu::{Menu, MenuItem};
-use craft::ui::primitives::{IconSpec, StrokeWidth};
-use craft::ui::style::DataColor;
-use egui::{Color32, Ui};
+use craft::ui::primitives::IconSpec;
+use egui::Ui;
 use loopcraft_engine::prefs;
 use loopcraft_project::Project;
 use serde_json::json;
 
 use super::Tool;
 use crate::glyphs::{self, Icon};
+use crate::project_picker::picker_row;
 use crate::{LoopcraftApp, widgets};
 
 /// Each tool with its automation name and hint.
@@ -283,7 +283,6 @@ pub(super) fn picker(app: &mut LoopcraftApp, ui: &mut Ui, project: &std::sync::A
 fn picker_rows(app: &mut LoopcraftApp, ui: &mut Ui, project: &std::sync::Arc<Project>) {
     let rows: Vec<Source> = (0..project.patterns.len()).map(Source::Pattern).chain((0..project.automation.len()).map(Source::Automation)).collect();
     let current = app.playlist.source.map_or(Source::Pattern(app.session.pattern), Source::Automation);
-    let colour = |[r, g, b]: [u8; 3]| DataColor::new(Color32::from_rgb(r, g, b));
     let (row_hint, key_hint) = open_hints(prefs::always_piano_roll());
     // The placement source anchors Shift even after a Ctrl click removed it from the picks.
     let selection = match &app.session.view.arrange.pattern_picks {
@@ -296,34 +295,42 @@ fn picker_rows(app: &mut LoopcraftApp, ui: &mut Ui, project: &std::sync::Arc<Pro
     };
     let out = List::new("Patterns")
         .select(SelectMode::Multi)
+        .current(Some(current))
         .primary_picks(true)
         .select_all(false)
         .selection(Bind::given(selection))
         .tooltip("Pattern: click to select it, then click the grid to place it")
         .automation_key("playlist")
-        .show_items(ui, &keyed(&rows, |row| *row), &mut |row, _| match *row {
-            Source::Pattern(i) => {
-                let pattern = project.patterns.get(i);
-                let row = ListRow::new(pattern.map_or_else(|| "?".to_owned(), |p| p.name.clone()))
-                    .stripe(colour(pattern.map_or([90, 90, 90], |p| p.color)), StrokeWidth::Thick)
-                    .tooltip(row_hint)
-                    .automation_key(format!("playlist.pattern{i}"))
-                    .trailing_part(OPEN, TrailingFace::Icon(IconSpec::svg(Icon::Draw.id())), key_hint)
-                    .trailing_key(format!("playlist.pattern{i}.open"));
-                if Source::Pattern(i) == current { row.icon(IconSpec::svg(Icon::Play.id())).description("Placed by a click on the grid.") } else { row }
+        .show_items(ui, &keyed(&rows, |row| *row), &mut |row, _| {
+            let placed = *row == current;
+            match *row {
+                Source::Pattern(i) => {
+                    let pattern = project.patterns.get(i);
+                    let row = picker_row(pattern.map_or_else(|| "?".to_owned(), |p| p.name.clone()), pattern.map_or([90, 90, 90], |p| p.color))
+                        .label_least(LabelLeast::Short)
+                        .tooltip(row_hint)
+                        .automation_key(format!("playlist.pattern{i}"))
+                        .trailing_part(OPEN, TrailingFace::Icon(IconSpec::svg(Icon::Draw.id())), key_hint)
+                        .trailing_key(format!("playlist.pattern{i}.open"));
+                    if placed { row.description("Placed by a click on the grid.") } else { row }
+                }
+                Source::Automation(i) => {
+                    let clip = project.automation.get(i);
+                    picker_row(clip.map_or_else(|| "?".to_owned(), |a| a.name.clone()), clip.map_or([90, 90, 90], |a| a.color))
+                        .tooltip("Automation clip: click to select it, then click the grid to place it; right-click to delete")
+                        .automation_key(format!("playlist.automation{i}"))
+                }
             }
-            Source::Automation(i) => {
-                let clip = project.automation.get(i);
-                ListRow::new(clip.map_or_else(|| "?".to_owned(), |a| a.name.clone()))
-                    .stripe(colour(clip.map_or([90, 90, 90], |a| a.color)), StrokeWidth::Thick)
-                    .tooltip("Automation clip: click to select it, then click the grid to place it; right-click to delete")
-                    .automation_key(format!("playlist.automation{i}"))
-            }
+            .corner_mark(placed)
+            .ink(if placed { RowInk::Normal } else { RowInk::Muted })
         });
     let (mut chosen, mut removed, mut opened, mut picked) = (None, None, None, None);
     for event in out.events {
         match event {
             CollectionEvent::Selection { change: SelectionChange::Set(keys), mods, .. } => match keys.last().copied() {
+                // With an empty selection the list seeds Ctrl-click with its marked current row.
+                // Placement is independent of the transpose picks, so toggle only the clicked row.
+                Some(Source::Pattern(i)) if !mods.shift && (mods.cmd || mods.ctrl) => picked = Some((i, false)),
                 Some(Source::Pattern(i)) if mods.shift || keys.len() > 1 => picked = Some((i, true)),
                 key => chosen = key,
             },
@@ -456,9 +463,45 @@ fn replayed_picker_follows_edits_and_placement_changes() {
     let placed = |rig: &crate::rig::Rig| {
         rig.h.get_by_role_and_label(Role::ListItem, "Bowed bass").accesskit_node().description().is_some_and(|d| d.starts_with("Placed"))
     };
+    let marked = |rig: &crate::rig::Rig| {
+        let tree = rig.tree();
+        tree.find_key(&format!("playlist.pattern{next}")).into_iter().any(|node| tree.current_of(node))
+    };
     assert!(!placed(&rig));
+    assert!(!marked(&rig));
     rig.run("pattern.select", json!({"pattern": next}));
     assert!(placed(&rig));
+    assert!(marked(&rig));
     rig.click("playlist.pattern0");
     assert!(!placed(&rig));
+    assert!(!marked(&rig));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn the_placement_mark_does_not_seed_a_cleared_transpose_selection() {
+    let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+    for name in ["Bass", "Lead"] {
+        rig.run("pattern.add", json!({"name": name}));
+    }
+    rig.run("pattern.select", json!({"pattern": 0}));
+    rig.send("ui.click", json!({"id": "playlist.pattern0", "ctrl": true}));
+    assert_eq!(rig.app().session.view.arrange.pattern_picks, Some(vec![]));
+    rig.send("ui.click", json!({"id": "playlist.pattern2", "ctrl": true}));
+    assert_eq!(rig.app().session.view.arrange.pattern_picks, Some(vec![2]));
+    assert_eq!(rig.app().session.pattern, 0);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn the_narrow_pickers_pencil_opens_the_pattern_beside_its_name() {
+    let mut rig = crate::rig::Rig::with(loopcraft_engine::Session::default(), 1.0 / 60.0);
+    rig.run("note.add", json!({"channel": 0, "pattern": 0, "start": 0, "key": 72, "len": 96}));
+    rig.set_size(egui::vec2(1024.0, 600.0));
+    rig.frames(4);
+    let row = rig.rect("playlist.pattern0");
+    let pencil = rig.rect("playlist.pattern0.open");
+    assert!(row.contains_rect(pencil) && pencil.left() > row.center().x, "{pencil:?} outside the end of {row:?}");
+    rig.click_at(pencil.center(), json!({}));
+    assert!(rig.app().session.view.piano_roll);
 }

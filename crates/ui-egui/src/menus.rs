@@ -55,7 +55,7 @@ enum Chosen {
 /// The main menu bar. A catalog command's row is bound to its command (`menu.<command id>`), a
 /// submenu head is `menu.<top>.sub.<name>`, a recent project `menu.file.recent.<n>`, a generator
 /// `menu.add.<kind>`, an installed instrument `menu.add.installed.<n>` and a link `menu.<link id>`.
-pub(crate) fn menu_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
+pub(crate) fn menu_bar(app: &mut LoopcraftApp, ui: &mut Ui, dense: bool) {
     let chosen = RefCell::new(Vec::new());
     let files = Env::of(ui).view().shell().caps.contains(Caps::FILE_SYSTEM);
     {
@@ -71,7 +71,8 @@ pub(crate) fn menu_bar(app: &mut LoopcraftApp, ui: &mut Ui) {
         with_env(
             ui,
             |env| {
-                env.values.set(MenuTitlePad::Compact).set(MenuTitleRole::new(craft::ui::style::TypeRole::Body));
+                let pad = if dense { MenuTitlePad::Dense } else { MenuTitlePad::Compact };
+                env.values.set(pad).set(MenuTitleRole::new(craft::ui::style::TypeRole::Body));
             },
             |ui| {
                 let _ = MenuBar::new("Main menu", titles).show(ui);

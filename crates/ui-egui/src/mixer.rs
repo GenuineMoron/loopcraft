@@ -10,8 +10,8 @@ use craft::audio::ui::controls::Fader;
 use craft::audio::ui::meter::{ChannelLevel, MeterBridge, MeterLook, MeterZones};
 use craft::audio::ui::mixer::{ChannelStrip, NameTurn, RouteKind, StripLayout, StripRoute, StripRow, StripWidth, fader_meter};
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, DragModifier, DragModifiers, DropOperation, EditEvent, IconId, ItemSource, NavShape, Roving};
-use craft::theme::Variant;
 use craft::theme::variant::{Emphasis, Tone};
+use craft::theme::{Contrast, Mode, Opacity, Rgba, Srgba, Variant, over};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::{Switch, SwitchLook};
 use craft::ui::contract::{
@@ -436,6 +436,10 @@ fn strips(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>, width: LeastWidth
     shown
 }
 
+fn dark_bank(env: &Env) -> bool {
+    env.view().mode() == Mode::Dark && env.view().contrast() == Contrast::Standard
+}
+
 fn strip_bank(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>, short: bool, fixed: Option<f32>) -> (bool, Option<usize>) {
     let ids: Vec<u64> = (0..desk.project.mixer.len()).map(strip_id).collect();
     let mut revealing = false;
@@ -446,10 +450,13 @@ fn strip_bank(ui: &mut Ui, desk: &Desk<'_>, reveal: Option<usize>, short: bool, 
     // The strips are one spatial group (L-234): Left and Right go to the same control of the strip beside, while a
     // fader keeps Up and Down. Leave Home and End to the controls and the scroll owner.
     // The roving group only knows the strips that have run, and includes the fixed master.
+    let dark = dark_bank(&Env::of(ui));
     let bank = widgets::built_apart(|| {
         // Inside the vertical scroller the master would otherwise take an unbounded height
         // while the sideways viewport gives the inserts a finite one. Align their footers.
         let row = Row::new().gap(Gap::None).roving(Roving::new(NavShape::Spatial).home_end(false));
+        // Keep the narrow gaps between strips recessed instead of showing the lighter panel through them.
+        let row = if dark { row.surface(SurfaceKind::Sunken) } else { row };
         match fixed {
             Some(height) => row.fill_width().room_height(height),
             None => row.fill(),
@@ -613,7 +620,7 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) -> [Option<egui::Id>; 3
     let (muted, pan, stereo, volume) = (ins.muted, ins.pan, ins.width, ins.volume);
 
     let head_number = number.clone();
-    let track_color = DataColor::new(widgets::srgba_of(ins.color).into());
+    let track_color = widgets::srgba_of(ins.color);
     let selected = desk.together.contains(&i);
     let switches = |ui: &mut Ui, _: &mut craft::ui::contract::BodyCx<'_>| {
         let out = Switch::new(Bind::given(audible))
@@ -795,7 +802,23 @@ fn draw_strip(inputs: &mut StripInputs<'_>, ui: &mut Ui) -> [Option<egui::Id>; 3
             // The track's number on a cap, lit in the accent on the selected track.
             .head(move |ui, _| {
                 let cap = Badge::new(head_number.clone()).shape(BadgeShape::Tag).sizing(Sizing::FillWidth);
-                let cap = if selected { cap.variant(Variant::look(Emphasis::Solid, Tone::Accent)) } else { cap.tint(track_color) };
+                // The original caps let the strip show through. Composite first so the number's ink
+                // contrasts with the visible colour, even on tracks painted by the user.
+                let env = Env::of(ui);
+                let cap = if dark_bank(&env) {
+                    let colors = &env.tokens.color;
+                    let (ink, base) = if selected {
+                        (colors.accent.indicator, colors.surface.chrome)
+                    } else {
+                        (Rgba::from(track_color), colors.surface.background)
+                    };
+                    let face = over(ink.faded(Opacity::SECONDARY), base);
+                    cap.tint(DataColor::new(Srgba::from(face).into()))
+                } else if selected {
+                    cap.variant(Variant::look(Emphasis::Solid, Tone::Accent))
+                } else {
+                    cap.tint(DataColor::new(track_color.into()))
+                };
                 cap.show(ui);
             })
             .switches(switches)

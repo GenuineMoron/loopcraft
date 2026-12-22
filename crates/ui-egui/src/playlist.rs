@@ -754,8 +754,15 @@ pub(crate) fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
                     let rail = tokens.size.rail.width;
                     let preferred = (room - 10.0 * rail).max(LeastWidth::Popup.points(tokens)).min(4.0 * rail);
                     // Count the row's gap inside the picker allowance, leaving the grid its share.
-                    let picker = LeastWidth::Points((preferred.min(room * share) - gap.points(ui)).max(0.0) as u16);
-                    built_apart(|| Stack::new().sizing(Sizing::RoleWidth(picker)).command_scope(SCOPE)).show(ui, |ui, cx| {
+                    let picker_width = (preferred.min(room * share) - gap.points(ui)).max(0.0);
+                    let picker = LeastWidth::Points(picker_width as u16);
+                    // Roomy rows in the main view. Keep compact padding in a narrow tile
+                    // so the name and pencil still fit together.
+                    let roomy = picker_width >= 4.0 * tokens.size.control.md;
+                    built_apart(|| {
+                        let column = Stack::new().sizing(Sizing::RoleWidth(picker)).command_scope(SCOPE);
+                        if roomy { column.theme(craft::ui::contract::ThemeScope::new().density(craft::theme::Size::Comfortable)) } else { column }
+                    }).show(ui, |ui, cx| {
                         strip::picker(app, ui, &project);
                         take_playlist_commands(cx, &mut fired);
                     });
