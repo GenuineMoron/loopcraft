@@ -45,6 +45,11 @@ With the draw or select tool, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+drag inside a trimm
 without moving the clip: left to play a later part of the curve. It stops where the curve starts and
 ends. Other clips of the same curve keep playing the part they did.
 
+Every clip of a curve plays that one curve, so editing its points changes them all. To edit one
+placement on its own, click the triangle at the clip's top right or <kbd>Alt</kbd>+right-click the
+clip, then choose **Make unique**. The clip keeps its place and trim and gets a numbered copy of
+the curve with the same target, points, LFO and colour.
+
 ![An automation clip for the Lead track's volume in the playlist, with the menu of one of its points open on the Mode submenu](images/automation-clip.png)
 
 The point menu:

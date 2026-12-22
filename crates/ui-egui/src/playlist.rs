@@ -2167,7 +2167,7 @@ pub fn show(app: &mut LoopcraftApp, ui: &mut Ui) {
         if item(ui, "split", "Split selected at the playhead", true) {
             action = Some(("playlist.split", json!({"clips": group, "tick": playhead, "inSight": true})));
         }
-        if matches!(clip.source, ClipSource::Pattern { .. } | ClipSource::Audio { .. }) && item(ui, "unique", "Make unique", clip.audio.frozen == 0) {
+        if item(ui, "unique", "Make unique", clip.audio.frozen == 0) {
             action = Some(("playlist.makeUnique", json!({"clip": i})));
         }
         if let ClipSource::Pattern { index } = clip.source
