@@ -354,8 +354,7 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
     }
 
     let session = &app.session;
-    let links: Vec<(String, String, Mapping)> =
-        session.project.controllers.iter().map(|link| (source_name(link), target_name(session, &link.target), link.mapping)).collect();
+    let links = session.project.controllers.clone();
     let waiting = session.controllers.learning.len();
     let (text, cancel) = state.split_left_right_at_x(state.right() - 70.0);
     let (line, color) = match session.controllers.learning.front() {
@@ -372,17 +371,18 @@ fn remote(app: &mut LoopcraftApp, ui: &mut Ui) {
 
     let mappings = Mapping::ALL.map(Mapping::label);
     widgets::list(app, ui, "remote.list", list, links.len(), |app, ui, n, line| {
-        let Some((source, target, mapping)) = links.get(n) else { return };
+        let Some(link) = links.get(n) else { return };
         let (text, remove) = line.split_left_right_at_x(line.right() - 64.0);
         let (text, shape) = text.split_left_right_at_x(text.right() - 128.0);
         let (from, to) = text.shrink2(vec2(4.0, 0.0)).split_left_right_at_fraction(0.4);
         app.register(&format!("remote.{n}"), text);
-        widgets::label(ui.painter(), from, source, 12.0, t::TEXT_DIM());
-        widgets::label(ui.painter(), to, target, 12.0, t::TEXT());
-        let current = Mapping::ALL.iter().position(|m| m == mapping);
+        widgets::label(ui.painter(), from, &source_name(link), 12.0, t::TEXT_DIM());
+        widgets::label(ui.painter(), to, &target_name(&app.session, &link.target), 12.0, t::TEXT());
+        let current = Mapping::ALL.iter().position(|m| *m == link.mapping);
         let hint = "How the controller moves the parameter";
-        let picked = widgets::dropdown(app, ui, &format!("remote.{n}.mapping"), shape.shrink2(vec2(4.0, 2.0)), mapping.label(), &mappings, current, hint);
-        if let Some(mapping) = picked.and_then(|m| Mapping::ALL.get(m)).filter(|m| *m != mapping) {
+        let id = format!("remote.{}.{}.{:?}.mapping", link.channel, link.cc, link.target);
+        let picked = widgets::dropdown(app, ui, &id, shape.shrink2(vec2(4.0, 2.0)), link.mapping.label(), &mappings, current, hint);
+        if let Some(mapping) = picked.and_then(|m| Mapping::ALL.get(m)).filter(|m| **m != link.mapping) {
             app.exec("controller.set", json!({"link": n, "mapping": mapping}));
         }
         if widgets::text_button(app, ui, &format!("remote.{n}.remove"), remove.shrink2(vec2(0.0, 2.0)), "Remove", false, "Remove this link") {
@@ -894,10 +894,27 @@ midi.programChange {"program":21}"#;
             }
             h.run_steps(3);
         };
-        click(&mut h, "remote.0.mapping");
-        click(&mut h, "remote.0.mapping.1");
+        click(&mut h, "remote.0.1.Tempo.mapping");
+        click(&mut h, "remote.0.1.Tempo.mapping.1");
         assert_eq!(h.state().session.project.controllers[0].mapping, Mapping::Inverted);
         click(&mut h, "remote.0.remove");
         assert!(h.state().session.project.controllers.is_empty());
+    }
+
+    #[test]
+    fn relearning_a_source_closes_its_mapping_picker() {
+        let mut rig = crate::rig::Rig::with(Session::default(), 1.0 / 60.0);
+        rig.run("view.remoteControl", json!({}));
+        for (cc, channel) in [(7, 1), (8, 2)] {
+            rig.run("controller.link", json!({"cc": cc, "target": {"type": "channel-volume", "channel": channel}}));
+        }
+        rig.run("controller.learn", json!({"target": {"type": "tempo"}}));
+        rig.click("remote.0.7.ChannelVolume { channel: 1 }.mapping");
+        assert!(rig.has("remote.0.7.ChannelVolume { channel: 1 }.mapping.1"));
+        rig.run("controller.input", json!({"cc": 7, "value": 0.25}));
+        assert!(!rig.app().last_widgets.iter().any(|(id, _)| id.ends_with(".mapping.1")));
+        let links = &rig.app().session.project.controllers;
+        assert_eq!((links[0].cc, links[0].mapping), (8, Mapping::Default));
+        assert_eq!((links[1].cc, &links[1].target), (7, &Target::Tempo));
     }
 }

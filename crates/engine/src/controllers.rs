@@ -502,10 +502,7 @@ fn set_mapping(s: &mut Session, p: &Value) -> Result<Value> {
     let i = need_index(p, "link")?;
     let mapping: Mapping = serde_json::from_value(p["mapping"].clone())
         .map_err(|_| Error::BadParam("'mapping' is default, inverted, log, inverted-log, switch, first-half or last-half".into()))?;
-    if i >= s.project.controllers.len() {
-        return Err(missing("controller link", i));
-    }
-    s.edit().controllers[i].mapping = mapping;
+    s.edit().controllers.get_mut(i).ok_or_else(|| missing("controller link", i))?.mapping = mapping;
     Ok(json!({"mapping": mapping}))
 }
 
@@ -689,7 +686,9 @@ mod tests {
         assert_eq!(old.mapping, Mapping::Default);
         assert_eq!(json!(old), json!({"channel": 0, "cc": 7, "target": {"type": "tempo"}}), "Default is not written");
 
-        for bad in [json!({"link": 1, "mapping": "inverted"}), json!({"link": 0, "mapping": "upside-down"}), json!({"link": 0}), json!({"mapping": "log"})] {
+        let missing = s.execute("controller.set", &json!({"link": 1, "mapping": "inverted"})).unwrap_err();
+        assert!(matches!(missing, Error::NotFound(link) if link == "controller link 1"));
+        for bad in [json!({"link": 0, "mapping": "upside-down"}), json!({"link": 0}), json!({"mapping": "log"})] {
             assert!(s.execute("controller.set", &bad).is_err(), "{bad}");
         }
         assert_eq!(s.project.controllers[0].mapping, Mapping::Switch);
