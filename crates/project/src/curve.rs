@@ -379,6 +379,10 @@ impl Lfo {
     }
 }
 
+fn is_one(value: &f32) -> bool {
+    *value == 1.0
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutomationClip {
@@ -390,6 +394,11 @@ pub struct AutomationClip {
     pub points: Vec<AutoPoint>,
     #[serde(skip_serializing_if = "is_default")]
     pub lfo: Lfo,
+    /// Output at the bottom and top of the curve after the LFO. Either can be higher.
+    #[serde(skip_serializing_if = "is_default")]
+    pub min: f32,
+    #[serde(skip_serializing_if = "is_one")]
+    pub max: f32,
     /// Starred in the browser: kept with the clip, so the star stays on it wherever it moves in
     /// the list and never passes to another project's clip.
     #[serde(skip_serializing_if = "is_default")]
@@ -404,6 +413,8 @@ impl Default for AutomationClip {
             target: Target::InsertVolume { insert: 0 },
             points: Vec::new(),
             lfo: Lfo::default(),
+            min: 0.0,
+            max: 1.0,
             favorite: false,
         }
     }
@@ -426,15 +437,23 @@ impl AutomationClip {
         Some(self.points.get(after).map_or(a.value, |b| a.level(b, tick, following)))
     }
 
-    /// What the clip sets its target to at `tick`: the drawn curve with the LFO on it. `tempo` is
+    /// Apply the clip's LFO and output range to a drawn level.
+    pub fn output(&self, level: f32, tick: f64, tempo: f32) -> f32 {
+        let level = sane(self.lfo.apply(level, tick, tempo), (0.0, 1.0), 0.0);
+        let min = sane(self.min, (0.0, 1.0), 0.0);
+        let max = sane(self.max, (0.0, 1.0), 1.0);
+        if level == 1.0 { max } else { min + (max - min) * level }
+    }
+
+    /// What the clip sets its target to at `tick`, including the LFO and output range. `tempo` is
     /// the stored one, which times an LFO that runs by the clock.
     pub fn value_at(&self, tick: f64, tempo: f32) -> Option<f32> {
-        self.curve_at(tick).map(|level| self.lfo.apply(level, tick, tempo))
+        self.curve_at(tick).map(|level| self.output(level, tick, tempo))
     }
 
     /// The value governing the interval immediately after `tick`, including at a jump.
     pub fn value_after(&self, tick: f64, tempo: f32) -> Option<f32> {
-        self.curve_level(tick, true).map(|level| self.lfo.apply(level, tick, tempo))
+        self.curve_level(tick, true).map(|level| self.output(level, tick, tempo))
     }
 
     /// Whether the clip is straight lines between its points and nothing more.
@@ -537,6 +556,22 @@ mod tests {
             [PreviousPoint { mode: PreviousMode::Hold }, PreviousPoint { mode: PreviousMode::Stairs }, PreviousPoint { mode: PreviousMode::Pulse }]
         ));
         assert_eq!(serde_json::from_value::<crate::Project>(saved).unwrap(), project);
+    }
+
+    #[test]
+    fn automation_range_follows_the_lfo_and_defaults_to_the_original_curve() {
+        let mut auto = clip(&[AutoPoint::at(0, 0.0), AutoPoint::at(96, 1.0)]);
+        let old = serde_json::to_value(&auto).unwrap();
+        assert!(old.get("min").is_none() && old.get("max").is_none());
+        assert_eq!(serde_json::from_value::<AutomationClip>(old).unwrap(), auto);
+        auto.min = 0.9;
+        auto.max = 0.1;
+        auto.lfo = Lfo { on: true, depth: 1.0, phase: 0.25, ..Lfo::default() };
+        assert!((auto.value_at(0.0, 120.0).unwrap() - 0.5).abs() < 1e-6);
+        assert_eq!(auto.value_after(96.0, 120.0), Some(0.1));
+        auto.min = f32::NAN;
+        auto.max = 2.0;
+        assert_eq!(auto.value_at(0.0, 120.0), Some(0.5));
     }
 
     #[test]

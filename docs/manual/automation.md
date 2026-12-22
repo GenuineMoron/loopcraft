@@ -106,6 +106,16 @@ Along the bottom: **Simplify** (drops points a straight line already covers, wit
 the box beside Paste), **Flip vertically**, **Flip horizontally**, **Copy**, **Paste** (after the
 curve's end), **Delete**, **Scale levels** and **LFO…**.
 
+## Output range
+
+Choose **Properties and LFO…** in the clip's menu or **LFO…** in the editor. **Min** sets the
+output at the bottom of the curve and **Max** sets it at the top. Both knobs show the target's
+units, such as dB for a mixer fader. Set **Min** above **Max** to invert the response.
+
+The range applies after the LFO, even when the LFO is off. For example, a range of 0.4 to 0.8
+sends a level of 0.6 at the midpoint. The points and the Playlist drawing stay the same.
+Double-click each knob to restore the full range.
+
 ## LFO
 
 **Properties and LFO…** in the clip's menu, or **LFO…** in the editor, adds an oscillation on top of

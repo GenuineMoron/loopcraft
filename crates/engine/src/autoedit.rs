@@ -60,6 +60,7 @@ pub const COMMANDS: &[Command] = &[
     ),
     no_history(cmd("automation.copyValue", "Copy value", "", "", picking!(""), copy_value)),
     cmd("automation.pasteValue", "Paste value", "", "", picking!(""), paste_value),
+    cmd("automation.range", "Automation clip range", "", "", "automation?, min?, max? (0–1 after the LFO, min above max inverts the curve)", range),
     cmd(
         "automation.lfo",
         "Automation clip LFO",
@@ -144,7 +145,7 @@ impl Tool {
 pub struct State {
     /// The automation clip the editor is open on.
     pub clip: Option<usize>,
-    /// The automation clip whose properties (its LFO) are shown.
+    /// The automation clip whose range and LFO are shown.
     pub props: Option<usize>,
     pub tool: Tool,
     /// Points land on the grid.
@@ -404,6 +405,17 @@ fn paste_value(s: &mut Session, p: &Value) -> Result<Value> {
     let (clip, picked, _) = picked(s, p)?;
     let level = s.view.automation.value.ok_or_else(|| Error::BadParam("no value has been copied (automation.copyValue)".into()))?;
     set_levels(s, clip, &picked, level)
+}
+
+fn range(s: &mut Session, p: &Value) -> Result<Value> {
+    let clip = clip_index(s, p)?;
+    let auto = s.edit().automation.get_mut(clip).ok_or_else(|| missing("automation clip", clip))?;
+    for (key, endpoint) in [("min", &mut auto.min), ("max", &mut auto.max)] {
+        if p.get(key).is_some() {
+            *endpoint = crate::commands::need(p, key)?.clamp(0.0, 1.0) as f32;
+        }
+    }
+    Ok(json!({"min": auto.min, "max": auto.max}))
 }
 
 fn lfo(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1666,6 +1678,36 @@ mod tests {
                 assert_eq!(after.curve_at(tick), before.curve_at(32768.0 - tick), "{tick}");
             }
         }
+    }
+
+    #[test]
+    fn automation_range_changes_the_render_without_moving_points() {
+        use loopcraft_audio::{PlayMode, render_span};
+
+        let mut s = curve(json!({"type": "insert-volume", "insert": 0}), json!([[0, 0.0], [96, 1.0]]));
+        let ch = run(&mut s, "channel.add", json!({"kind": "triple-osc"}))["channel"].clone();
+        run(&mut s, "note.add", json!({"channel": ch, "start": 0, "key": 60, "len": 192}));
+        run(&mut s, "playlist.addClip", json!({"start": 0, "len": 192}));
+        run(&mut s, "playlist.addClip", json!({"automation": 0, "track": 1, "start": 0, "len": 192}));
+        let bank = s.bank();
+        let render = |p| render_span(p, bank.clone(), 8000, PlayMode::Song, Some((0, 192)), 0.0).0;
+        let old = serde_json::to_vec(&*s.project).unwrap();
+        let original = render(s.project.clone());
+        assert_eq!(render(Arc::new(serde_json::from_slice(&old).unwrap())).channels, original.channels);
+        run(&mut s, "automation.range", json!({"automation": 0, "min": 0.4, "max": 0.8}));
+        let auto = &s.project.automation[0];
+        assert_eq!((auto.value_at(0.0, 120.0), auto.value_at(96.0, 120.0)), (Some(0.4), Some(0.8)));
+        assert_eq!(points(&s), [(0, 0.0), (96, 1.0)]);
+        let saved = serde_json::to_vec(&*s.project).unwrap();
+        let reopened: Project = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(&reopened.automation[0], auto);
+        let ranged = render(Arc::new(reopened));
+        assert!(ranged.peak() > 0.0 && ranged.channels != original.channels);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!((s.project.automation[0].min, s.project.automation[0].max), (0.0, 1.0));
+        s.edit().automation[0].points = vec![AutoPoint::at(0, 0.4), AutoPoint::at(96, 0.8)];
+        let expected = render(s.project.clone());
+        assert!(ranged.channels[0].iter().zip(&expected.channels[0]).all(|(a, b)| close(*a, *b)));
     }
 
     #[test]
