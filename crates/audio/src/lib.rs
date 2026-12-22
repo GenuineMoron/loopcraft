@@ -3064,6 +3064,10 @@ impl Renderer {
             let Some(ins) = mixer.get(index) else { return };
             let [l, r] = buf;
             unstaged += u32::from(fx.process_at(&ins.effects, l, r, key, impulses, hosts, sent, transports, self.sample_rate, tempo, song));
+            // Before the pan, so pan still means the left and right of the screen.
+            if ins.swap {
+                std::mem::swap(l, r);
+            }
             if ins.width != 1.0 {
                 let w = ins.width.clamp(0.0, 2.0);
                 for (a, b) in l.iter_mut().zip(r.iter_mut()) {
